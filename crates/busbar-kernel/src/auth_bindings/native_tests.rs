@@ -177,7 +177,7 @@ fn spec(flags: u64, namespace: u64) -> NativeBindingSpec {
     NativeBindingSpec {
         key: SelectedRouteKey {
             plane: "plane".into(),
-            pool: "p".into(),
+            member_set: "p".into(),
             member: "m0".into(),
         },
         destination: DestinationId::new(1),
@@ -302,7 +302,7 @@ async fn two_route_policies_share_one_cache_without_sharing_credentials() {
     let cache = cache();
     let first = NativeBinding::new(spec(0, 1), port.clone(), Arc::clone(&cache)).unwrap();
     let mut other = spec(0, 2);
-    other.key.pool = "other".into();
+    other.key.member_set = "other".into();
     other.cache_max_s = Some(7);
     let second = NativeBinding::new(other, port.clone(), cache).unwrap();
     assert_eq!(

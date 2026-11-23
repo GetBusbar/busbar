@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Test fixture only: the Standard Webhooks arithmetic a signed route's bound auth instance answers by
+//! Test fixture only: the signature arithmetic a signed route's bound auth instance answers by, restated
+//! here because the instance is a plugin (protocols live in plugins) and these are core's chain tests
 //! (HMAC-SHA256 over `{id}.{timestamp}.{body}`, five minutes either way). Core holds no signed-ingress
 //! verifier (D6, CC-52): a signed route is verified only by its bound auth instance (auth-webhook-signature).
 //! The kernel's chain tests stand that instance in with this check, so a wrong signature, a stale timestamp

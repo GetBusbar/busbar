@@ -557,6 +557,27 @@ crate::kind! {
             pub status: u32,
             pub expires_at_s: u64,
         }
+        /// "How is this pool doing now?" for the plane's admin views (beside TRUST_STATE). Tail = the pool
+        /// name (UTF-8, 1..=128 bytes), a pool of this instance's own block. Allowed in `request` and `piece`
+        /// answers only (BadRecords elsewhere); a DATA unit's answer may not state it. Answered by
+        /// POOL_HEALTH_ANS (P_POOL), in intent order.
+        pub struct PoolRec {
+            pub check: u32,
+            pub _r: u32,
+        }
+        /// Core-built, read from core's lane state at one clock reading. status 0 = answered, else a generic
+        /// REFUSED code (R_NOT_FOUND: no such pool; R_DENIED: not an operator's admin session; R_UNSUPPORTED:
+        /// core cannot read pool health here), every count 0 when refused. usable = 1 when any member can take
+        /// a call now, else 0; inflight = the calls now running on its members (sum); trip_count = its members'
+        /// breaker trips (sum). No tail: the plane never learns a member's own state.
+        pub struct PoolAns {
+            pub check: u32,
+            pub status: u32,
+            pub usable: u32,
+            pub _r: u32,
+            pub inflight: u64,
+            pub trip_count: u64,
+        }
         }
         tags {
             /// to client: RESPOND (head; followed by PAIR* headers), BODY* (byte stream) or MSG* (framed), END.
@@ -818,6 +839,9 @@ crate::kind! {
             RESOURCE_ECHO = 0x0171;
             RESOURCE_POOL = 0x0172;
             RESOURCE_MEMBER = 0x0173;
+            /// The pool-health intent (PoolRec + pool name) and its core-built answer (PoolAns, P_POOL).
+            POOL_HEALTH = 0x0174;
+            POOL_HEALTH_ANS = 0x0175;
             /// 1.6 growth (E01), describe: the one root config key this plane owns (TEXT,
             /// `[a-z][a-z0-9_]{0,31}`; at most one). Core hands the whole block under that key to the plane,
             /// opaque, and reads none of it beyond its own reserved keys.
@@ -872,6 +896,19 @@ crate::kind! {
             PROJECT_FIELD = 0x015B;
             /// 1.6 growth, `request` answer under RQ_PROJECT: the content document (≤ 4 MiB) of D_CONTENT_TYPE.
             CONTENT = 0x015C;
+            /// OUTPUT-GATE, `piece` answer of a unit whose request carried RQ_OUTPUT: the output document
+            /// (≤ 4 MiB) of D_OUTPUT_CONTENT_TYPE, at most once per answer, stating the facts of the client
+            /// records that answer carries (the delta since the plane's last OUTPUT of the attempt). A whole
+            /// answer states it once, with the to-client END. A streamed answer states it with every answer
+            /// that carries client records (BODY, MSG) or the END. Core holds the attempt's client records
+            /// in a window (the smallest `output_window_bytes` of the unit's output gates): when the held
+            /// bytes reach it, or at END, it gates the window's OUTPUT documents as their concatenation in
+            /// order, led by the previous window's last one (the overlap), then releases the window or ends
+            /// the stream with the refusal; what an earlier window released stays released. So a plane's
+            /// output type is one whose concatenation is a document of that type (a JSON text sequence). A
+            /// window without any OUTPUT is refused (fail closed). OUTPUT in an answer with neither client
+            /// records nor the END is a fault. A plane that declared no output type states none.
+            OUTPUT = 0x0176;
             /// 1.6 growth, describe: a legacy name of one of this plane's classes, for migrate. Nested, in order:
             /// LG_FROM (TEXT ≤ 64: a 1.5.5 column, rate-card field or API member name) and LG_CLASS (TEXT: one of
             /// this plane's D_USAGE_CLASS names). At most 64. An unqualified 1.5.5 lane belongs to the one plane
@@ -932,6 +969,12 @@ crate::kind! {
             /// reads a caller's credential is not mounted: it is never served unbound. Absent: the plane
             /// states no resource. A describe written without it still loads.
             D_MOUNT = 0x01B4;
+            /// OUTPUT-GATE, describe: the name of the output document this plane states as OUTPUT (TEXT,
+            /// `[a-z0-9][a-z0-9.+-]{0,63}`; at most one): what its unit answered (assistant text, refusal
+            /// text, tool calls; a tool result; task messages and artifacts), built from its IR, never from
+            /// dialect bytes. Absent: the plane cannot state its output, and an output gate attached to a
+            /// scope it serves is refused at load. A describe written without it still loads.
+            D_OUTPUT_CONTENT_TYPE = 0x01B5;
             /// 1.6 growth, describe: RFC 6901 pointer (same grammar and rules as D_UPSTREAM_PATH) to this plane's
             /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
             /// and names no group key of its own. At most four.
@@ -1010,6 +1053,10 @@ crate::kind! {
             RQ_PROJECT: u32 = 1;
             RQ_RECOVERY: u32 = 2;
             RQ_AFFINITY: u32 = 4;
+        /// OUTPUT-GATE: RQ_OUTPUT = the unit's frozen hook selection holds an output gate: keep the IR facts
+        /// of what the upstream answers and state OUTPUT (see OUTPUT: per answer of a stream). Never set when no output
+        /// gate is selected (that unit is today's path, byte for byte).
+            RQ_OUTPUT: u32 = 8;
         /// RouteRec.flags: ROUTE_CATALOG = a model listing; core answers it with render(RENDER_CATALOG).
         /// Round 8: ROUTE_ADMIN = an admin verb. Core mounts it on the **admin router** (`admin_listen`) at
         /// `<this instance's admin mount>` + the path pattern, never on the data listener, behind the existing
@@ -1275,6 +1322,8 @@ crate::kind! {
             ISSUE_ONCE: u32 = 1;
             MAX_ISSUED_RECORD: u64 = 65_536;
             P_ISSUED: u32 = 0x400_0000;
+        /// The FROM_CORE flag carrying POOL_HEALTH_ANS*, in intent order.
+            P_POOL: u32 = 0x800_0000;
         /// 1.6 growth, KeyDeclRec.flags: FK_TEXT = the value is FACT_TEXT (else FACT); FK_LABEL = core may
         /// copy the fact, opaque, into audit, usage and export attributes under its declared name.
             FK_TEXT: u32 = 1;

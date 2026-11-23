@@ -33,7 +33,7 @@ fn the_process_has_one_connector_and_every_path_takes_it() {
         judge(),
         &[],
         Arc::new(|_, _| {}),
-        PoolPosture::NONE,
+        ReusePosture::NONE,
         busbar_core_connector::spawn_env::linked_spawn_secret,
     );
     let built = built.expect("the process connector builds");
@@ -44,7 +44,7 @@ fn the_process_has_one_connector_and_every_path_takes_it() {
         judge(),
         &[],
         Arc::new(|_, _| {}),
-        PoolPosture::NONE,
+        ReusePosture::NONE,
         busbar_core_connector::spawn_env::linked_spawn_secret,
     )
     .expect("a second one builds");
@@ -201,7 +201,7 @@ async fn metadata_stays_refused_across_reload() {
     .await
     .expect("the reload builds");
     limits.stage_boot();
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .keep_in_store(
             app.governance
                 .as_ref()
@@ -211,7 +211,7 @@ async fn metadata_stays_refused_across_reload() {
             122,
         )
         .expect("native rate history attaches");
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("the actual configured Store boots its rate history");
@@ -271,7 +271,7 @@ async fn provider_configuration_never_grants_global_hostname_authority_across_re
     .await
     .expect("the reload builds");
     limits.stage_boot();
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .keep_in_store(
             app.governance
                 .as_ref()
@@ -281,7 +281,7 @@ async fn provider_configuration_never_grants_global_hostname_authority_across_re
             122,
         )
         .expect("native rate history attaches");
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("the actual configured Store boots its rate history");
@@ -350,10 +350,10 @@ fn without_a_pool_each_request_dials() {
     let unpooled = deployment(&[], "limits:\n  pool_max_idle_per_host: 0\n");
     let settings = crate::root::policy::client_settings(&unpooled.limits);
     assert_eq!(settings.pool_max_idle_per_host, 0);
-    let posture = pool_posture(&settings);
+    let posture = idle_posture(&settings);
     assert_eq!(
         posture,
-        PoolPosture {
+        ReusePosture {
             max_idle_per_host: 0,
             idle_timeout: std::time::Duration::from_secs(settings.pool_idle_timeout_secs),
         },
@@ -370,7 +370,7 @@ fn without_a_pool_each_request_dials() {
 
     let pooled = deployment(&[], "limits:\n  pool_max_idle_per_host: 3\n");
     assert_eq!(
-        pool_posture(&crate::root::policy::client_settings(&pooled.limits)).max_idle_per_host,
+        idle_posture(&crate::root::policy::client_settings(&pooled.limits)).max_idle_per_host,
         3,
         "a stated pool is carried as stated"
     );

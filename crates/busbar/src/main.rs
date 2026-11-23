@@ -323,9 +323,8 @@ fn register_diagnostics() {
 }
 
 /// The cores this process may use, read once from the operating system
-/// ([`config::sections::data_workers`]): the non-Unix control runtime's size, and the data-plane
-/// worker count when no launch variable and no `advanced.worker_threads` chooses one
-/// ([`config::sections::resolve_data_workers`]).
+/// ([`config::sections::data_workers`]): the non-Unix control runtime's size and the data-plane
+/// worker count.
 static WORKERS: std::sync::LazyLock<usize> =
     std::sync::LazyLock::new(config::sections::data_workers);
 
@@ -792,6 +791,33 @@ async fn run(
             boot_instances
                 .check(&converting.config)
                 .unwrap_or_else(|error| die(error));
+            // The planned document is judged here as `--validate` and the serving boot judge it,
+            // before any instance opens: an instance settles (and may drop) a setting at open, and
+            // the rewritten document the restarted boot reads no longer holds what it dropped, so
+            // a reference at an undeclared field would be discarded unseen and never refused.
+            let offline_rules = |c: &config::RootCfg| {
+                root::door_steps::offline_root_rules(c).map_err(|errors| errors.join("\n  - "))
+            };
+            config_validate::check(
+                &converting.config,
+                config_validate::Check {
+                    plugins: &deploy.plugins,
+                    unset_env_vars: &[],
+                    root: &offline_rules,
+                    fetch: None,
+                    resolve_builtins: false,
+                    secret_axis: Some(&root::native_secrets::NATIVE),
+                },
+            )
+            .map(drop)
+            .unwrap_or_else(|refused| match refused {
+                config_validate::Refusal::Config(errors) => {
+                    die(format!("config validation failed:\n  - {}", errors.join("\n  - ")))
+                }
+                config_validate::Refusal::Root(e)
+                | config_validate::Refusal::Plugins(e)
+                | config_validate::Refusal::Unresolved(e) => die(e),
+            });
             let conversion = root::min3_boot::prepare_serving(
                 bootstrap_ready, &plugin_process, conversion_images, &converting.config,
                 &converting.catalogs, boot_guard,
@@ -1037,17 +1063,8 @@ async fn run(
 
     // Data workers are created after Store recovery, on their own runtimes. The
     // control runtime and bootstrap plugin dispatcher already exist and keep their own budgets.
-    // The count is read once, here, in 1.5.5's order: BUSBAR_WORKER_THREADS, then
-    // `advanced.worker_threads`, then TOKIO_WORKER_THREADS, then the cores this process may use.
-    let workers = config::sections::resolve_data_workers(
-        deploy.advanced.worker_threads,
-        |name| std::env::var_os(name),
-        *WORKERS,
-    );
-    for note in &workers.notes {
-        tracing::warn!("{note}");
-    }
-    let data_workers = workers.count;
+    // The count is the cores this process may use, read once; no variable or setting changes it.
+    let data_workers = *WORKERS;
     busbar_kernel::topology::set_data_workers(data_workers);
 
     let deregister_delay = deploy.shutdown.delay();
@@ -1113,7 +1130,6 @@ async fn run(
         crypto_backend = busbar_contract::crypto::BACKEND,
         crypto_module = busbar_contract::crypto::module_version(),
         data_workers,
-        data_workers_from = %workers.from,
         "busbar starting"
     );
 
@@ -1530,8 +1546,7 @@ async fn run(
     }
     // Start serving maintenance only after the physical routes and application owner exist.
     recovery_served.spawn_ticks();
-    export::plugin::start(&app_handle.load().exports)
-        .unwrap_or_else(|e| die_list("config errors", [e]));
+    export::plugin::start(&app_handle.load().exports);
     let export_observer_retry = root::shutdown::ExportRetry::start(Arc::clone(&export_observers));
     exports.start().unwrap_or_else(|error| die(error));
     let on_host = LINKED.on_host;
@@ -2255,6 +2270,12 @@ mod native_opens_no_money;
 #[cfg(all(test, distribution_root, unix))]
 #[path = "tests/native_full_journal.rs"]
 mod native_full_journal;
+
+/// SECURITY, LEDGER S-R14: a refused native egress dial through the HTTP image names its host,
+/// never its userinfo, and is rate-limited, on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/native_egress_refusal.rs"]
+mod native_egress_refusal;
 
 /// A kept-alive connection's stalled request is ended at its own deadline, on the fixture.
 #[cfg(all(test, distribution_root, unix))]

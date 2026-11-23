@@ -3,8 +3,8 @@
 
 //! Every refusal the native listener answers, written in one place. Core decides the row
 //! (`busbar_kernel::auth::admission_table`), core writes the body before a caller is verified
-//! (in the route's dialect where its plane declares D_REFUSAL_ENVELOPE, [`before_verification`]),
-//! and a plane renders the same record in its dialect after. Nothing here closes a connection:
+//! (in the route's wire format where its plane declares D_REFUSAL_ENVELOPE, [`before_verification`]),
+//! and a plane renders the same record in its wire format after. Nothing here closes a connection:
 //! each function returns a response.
 
 use std::sync::Arc;
@@ -87,8 +87,8 @@ pub(super) fn responded(binding: &RequestBinding, status: u16) -> Result<Respons
 /// A4 design 3: write a request's stamp onto its answer's head, just before the head is composed. The
 /// responders own CORS: every `access-control-*` field core or the plane wrote is dropped, and each
 /// field the stamp names replaces the answer's own (set), except `vary`, whose tokens are appended to the
-/// answer's, each once. A switch of protocols (101) carries none: a WebSocket has no CORS. Applying a
-/// stamp twice gives the same head.
+/// answer's, each once. A switch of protocols (101) carries none: an upgraded connection has no CORS.
+/// Applying a stamp twice gives the same head.
 pub(super) fn stamp_head(response: &mut Response, stamp: &Stamp) {
     use axum::http::header::{HeaderName, HeaderValue, VARY};
     if response.status() == axum::http::StatusCode::SWITCHING_PROTOCOLS {
@@ -202,7 +202,7 @@ pub(super) fn unverified(
 
 /// Core's answer to `refusal`, decided before its caller was verified, on the plane route
 /// `route` of `seat`. Where the route's plane declared it renders every refusal there
-/// (D_REFUSAL_ENVELOPE), the body is the plane's rendering of the row in its dialect, the plane
+/// (D_REFUSAL_ENVELOPE), the body is the plane's rendering of the row in its wire format, the plane
 /// lent the route's method and path alone; the status, the challenge and the headers the row fixes
 /// stay core's, and a rejected credential is rendered as an absent one, so every unverified caller
 /// of the route is given the same bytes. A route with no envelope, or a plane that cannot render,
@@ -228,7 +228,7 @@ pub(super) fn before_verification(
         .driver
         .render_unverified(route, &head.method, &head.target, &record)
     {
-        Some(rendered) => core_answer::in_dialect(core, refusal, rendered),
+        Some(rendered) => core_answer::in_wire_format(core, refusal, rendered),
         None => core,
     };
     data::refusal_response(answer.into_items(), &binding.request().storage())
@@ -277,7 +277,7 @@ pub(super) struct Renderer<'a> {
 }
 
 /// The answer to `refusal` on a route. Before verification core writes it (the data path's
-/// [`before_verification`] lends a D_REFUSAL_ENVELOPE route's plane the body). After, the plane renders core's record in its dialect where the table says the plane
+/// [`before_verification`] lends a D_REFUSAL_ENVELOPE route's plane the body). After, the plane renders core's record in its wire format where the table says the plane
 /// writes the body; core's shape is used when the plane cannot, and core adds the headers the
 /// row fixes (`Retry-After`, `Allow`, `WWW-Authenticate`) whoever wrote the body.
 pub(super) fn route(
@@ -301,7 +301,7 @@ pub(super) fn route(
         renderer.request_id,
         record,
     );
-    // The headers the row fixes are core's, whatever dialect the body is in.
+    // The headers the row fixes are core's, whatever wire format the body is in.
     if let Some(ToClient::Head { fields, .. }) = items.first_mut() {
         if let Some(seconds) = row.retry_after_s {
             if !fields

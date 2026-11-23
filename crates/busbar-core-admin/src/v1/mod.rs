@@ -24,3 +24,7 @@ mod read_view_redaction;
 #[cfg(test)]
 #[path = "tests/kinds_lists_root_terms.rs"]
 mod kinds_lists_root_terms;
+
+#[cfg(test)]
+#[path = "tests/library_view.rs"]
+mod library_view;

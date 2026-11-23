@@ -61,6 +61,27 @@ pub(crate) fn routed_sections() -> Vec<NamedMapSection> {
         .collect()
 }
 
+/// Whether `rel` (a path under the surface prefix) is one [`routes`] mounts, under any method:
+/// a section's root, one of its items, or an item's settings. Walked where it stands.
+pub(crate) fn serves(rel: &str) -> bool {
+    let mut segments = rel.split('/');
+    if segments.next() != Some("") {
+        return false;
+    }
+    let Some(key) = segments.next() else {
+        return false;
+    };
+    let mounted = NamedMapSection::each()
+        .any(|section| matches!(section, NamedMapSection::Plane(_)) && section.key() == key);
+    mounted
+        && match (segments.next(), segments.next(), segments.next()) {
+            (None, ..) => true,
+            (Some(name), None, _) => !name.is_empty(),
+            (Some(name), Some("settings"), None) => !name.is_empty(),
+            _ => false,
+        }
+}
+
 fn item_path(section: NamedMapSection) -> String {
     format!("{}/{{name}}", section.path_root())
 }
@@ -364,7 +385,7 @@ async fn apply(
     mutation: Mutation,
 ) -> Response {
     let actor = principal.actor_id().to_string();
-    let card_origin = format!("{} write by {actor}", section.key());
+    let rate_card_origin = format!("{} write by {actor}", section.key());
     let action = format!("{}.{}", section.singular(), mutation.verb());
     let resource = format!("{}:{name}", section.singular());
     let reject = |e: &AdminError, cond: Cond, actor: &str| -> Response {
@@ -691,7 +712,7 @@ async fn apply(
                     })
                 },
                 limits,
-                card_origin,
+                rate_card_origin,
                 async move {
                     if let Some(rotate) = gov_rotate {
                         rotate.await;

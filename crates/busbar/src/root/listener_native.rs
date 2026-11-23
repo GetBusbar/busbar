@@ -378,7 +378,7 @@ impl InputError {
     /// own doing: a full gateway (row 1), a body over the cap (row 6), request trailers (row 8).
     /// `None`: the connection's failure, or the engine's; there is no client to answer. The
     /// supervisor answers a row on the request's own stream and keeps the connection (an
-    /// HTTP/2 connection's other streams are untouched); it stops the connection only on `None`.
+    /// HTTP/2 connection's other requests are untouched); it stops the connection only on `None`.
     pub(crate) fn refusal(&self) -> Option<busbar_kernel::auth::admission_table::Refusal> {
         use busbar_kernel::auth::admission_table::Refusal;
         match self {
@@ -416,7 +416,7 @@ struct InputSlot {
     carrier_reported: bool,
     /// The request's own input refused it (a body over the cap, request trailers): the rest of
     /// its body is discarded unbuffered, and at its end the request is answered with this row
-    /// instead of being served. The connection, and its other streams, are untouched.
+    /// instead of being served. The connection, and its other requests, are untouched.
     refused: Option<busbar_kernel::auth::admission_table::Refusal>,
     /// The request was answered on its head ([`HeadScreen`]): its input was completed empty,
     /// and whatever body its client still sends is discarded as it arrives.
@@ -527,7 +527,7 @@ impl NativeIngress {
                 self.last_head = stream;
                 // A full gateway answers (refusal row 1): the head is taken under a lease that
                 // holds no place in the process count and room for one head only, the request is
-                // answered 503 on its own stream, and the connection and its other streams go on.
+                // answered 503 on its own stream, and the connection and its other requests go on.
                 let (request, shed) = match self.budget.try_enter(self.class) {
                     Ok(request) => (request, false),
                     Err(_) => (
@@ -571,6 +571,24 @@ impl NativeIngress {
                                 })
                     })
                 };
+                // A head the admin surface serves nothing at is a route miss known now (refusal row 4):
+                // it is completed on its head and its caller judged by the operator chain, so a
+                // verified operator receives the surface's 404 and an unverified caller the one 401,
+                // as on any admin route; none of its body is taken into memory.
+                let unserved = !shed && !end_stream && !declared_over && {
+                    let binding = pending.binding();
+                    matches!(
+                        binding.route().target(),
+                        busbar_kernel::inbound::native::RouteTarget::Core(
+                            busbar_contract::route::RouteAuth::Admin
+                        )
+                    ) && busbar_core_admin::transport::misses(
+                        &binding.app().port_seats,
+                        &binding.route().line().route.path,
+                        &binding.head().method,
+                        &binding.head().target,
+                    )
+                };
                 self.slots.push(InputSlot {
                     stream,
                     deadline: arrival.map(|arrival| arrival.deadline()),
@@ -589,12 +607,14 @@ impl NativeIngress {
                         })
                     } else if declared_over {
                         Some(busbar_kernel::auth::admission_table::Refusal::BodyTooLarge)
+                    } else if unserved {
+                        Some(busbar_kernel::auth::admission_table::Refusal::NoRoute)
                     } else {
                         None
                     },
-                    answered_at_head: unverifiable || shed || declared_over,
+                    answered_at_head: unverifiable || shed || declared_over || unserved,
                 });
-                if end_stream || unverifiable || shed || declared_over {
+                if end_stream || unverifiable || shed || declared_over || unserved {
                     self.end(stream).map(Some)
                 } else {
                     Ok(None)

@@ -7,7 +7,7 @@ use super::groups::GroupCfg;
 use super::PolicyOnError;
 
 /// One entry in the top-level `hooks:` NAMED-DEFINITION map (1.5.3). The map KEY is the hook
-/// INSTANCE id (the name a pool or the all-pools list references); this value says which plugin backs
+/// INSTANCE id (the name a member set or the all-member sets list references); this value says which plugin backs
 /// it and how it is scoped. The SAME `module` may back MULTIPLE named hooks (e.g. `pii-eng` and
 /// `pii-all`, same module, different `groups:`) — the name is the instance, the module is just the
 /// plugin. `groups:`/`phase:` are the SELECTION axes: a hook fires only for callers in its `groups:`
@@ -40,14 +40,17 @@ pub struct HookDefCfg {
     #[serde(default)]
     pub phase: Vec<HookStage>,
     /// The hook's MODE: `gate` (fire-and-wait) or `tap` (fire-and-forget). Default `gate` (a named
-    /// hook attached to a pool is a decision point by default).
+    /// hook attached to a member set is a decision point by default).
     #[serde(default)]
     pub kind: Option<HookKind>,
     /// Gate decision deadline in ms (default 1).
     #[serde(default)]
     pub timeout_ms: Option<u64>,
+    /// Output gate only: the streamed hold-back window in bytes ([`HookCfg::output_window_bytes`]).
+    #[serde(default)]
+    pub output_window_bytes: Option<u64>,
     /// Gate failure posture (`reject` | `nothing` | named fallback chain). Default `reject` for a
-    /// `prompt: rw` hook, `nothing` otherwise ([`default_on_error`]).
+    /// `prompt: rw` hook and an output gate, `nothing` otherwise ([`HookCfg::on_error`]).
     #[serde(default)]
     pub on_error: Option<OnErrorCfg>,
     /// Gate restrict empty-intersection behavior.
@@ -146,7 +149,7 @@ impl<'de> Deserialize<'de> for OnErrorCfg {
 
 /// A hook's MODE — the `kind:` key. A hook is one thing; `tap`/`gate` just say whether busbar waits
 /// for a reply. `tap` = fire-and-forget (watch). `gate` = fire-and-wait (decide: nothing / reject /
-/// restrict / order / rewrite). Only a gate can influence dispatch; a gate named in a pool's `hooks:`
+/// restrict / order / rewrite). Only a gate can influence dispatch; a gate named in a member set's `hooks:`
 /// list must be `kind: gate`.
 #[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -196,8 +199,10 @@ impl UserAccess {
     }
 }
 
-/// The pipeline stage a TAP observes (`at:`). Parsed now; the seam that fires taps at each stage
-/// lands in a later slice. Inert on a gate.
+/// A pipeline stage a hook names in `phase:`. The four core stages are what a TAP observes and are
+/// inert on a gate. `output` is the one gate stage: a gate whose `phase:` is `[output]` is an OUTPUT
+/// GATE, which screens what the upstream answered before the caller receives it (docs/hooks.md, "Output gates").
+/// It is not a core stage, so an omitted `phase:` never reaches it.
 #[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum HookStage {
@@ -205,6 +210,7 @@ pub enum HookStage {
     Candidate,
     Routing,
     Response,
+    Output,
 }
 
 impl HookStage {
@@ -214,6 +220,7 @@ impl HookStage {
             HookStage::Candidate => "candidate",
             HookStage::Routing => "routing",
             HookStage::Response => "response",
+            HookStage::Output => "output",
         }
     }
 }
@@ -223,6 +230,7 @@ pub const ALL_HOOK_STAGES: &[HookStage] = &[
     HookStage::Candidate,
     HookStage::Routing,
     HookStage::Response,
+    HookStage::Output,
 ];
 
 pub const CORE_HOOK_PHASES: &[HookStage] = &[
@@ -296,7 +304,7 @@ pub type HookRegistry = std::collections::HashMap<String, HookCfg>;
 /// A named entry in the top-level `hooks:` registry — a single hook (tap or gate) and the `kind: hook`
 /// PLUGIN that backs it. A hook is a plugin behind the plugin ABI: exactly ONE `plugin:`
 /// reference names the signed plugin (by manifest name/alias), loaded like a store/auth plugin. Shared runtime knobs carry over
-/// from the 1.2.1 policy block. A pool references a GATE by name via its `hook:` key; global taps/gates
+/// from the 1.2.1 policy block. A member set references a GATE by name via its `hook:` key; global taps/gates
 /// via `global_hooks:` (or inline `global: true`).
 #[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
@@ -317,9 +325,17 @@ pub struct HookCfg {
     /// On timeout the decision is coerced to `on_error` and the request proceeds.
     #[serde(default = "default_policy_timeout_ms")]
     pub timeout_ms: u64,
+    /// OUTPUT gate only (`phase: [output]`): the hold-back window of a STREAMED answer, in bytes the
+    /// client is handed. Core holds a stream's pieces until this many bytes are held (or the stream
+    /// ends), screens their output, then releases them; what a window released stays released if a
+    /// later window is refused. A unit screened by several output gates holds the smallest window.
+    /// Absent: [`DEFAULT_OUTPUT_WINDOW_BYTES`], the most one output document may carry. 1 to that bound;
+    /// any other value, or the key on a hook that is not an output gate, is refused at load.
+    #[serde(default)]
+    pub output_window_bytes: Option<u64>,
     /// Fallback when a GATE times out/errors/saturates, or its rewrite cannot be applied — a NAME
-    /// resolved against the same registry as any hook. Absent: [`default_on_error`] for this hook's
-    /// `prompt` grant (`reject` for `rw`, `nothing` otherwise); read it through
+    /// resolved against the same registry as any hook. Absent: `reject` for an output gate, else
+    /// [`default_on_error`] for this hook's `prompt` grant (`reject` for `rw`, `nothing` otherwise); read it through
     /// [`HookCfg::on_error`]. Reserved terminals:
     /// `nothing` (do not participate — a failing gate drops out and cannot displace another gate's
     /// verdict; the posture for non-routing gates like compressors) | `weighted` (same behavior,
@@ -341,7 +357,7 @@ pub struct HookCfg {
     pub user: UserAccess,
     /// Hook ordering key (default 0). Orders the rewrite transform chain and the phase-2 decision
     /// chain (which reject surfaces; which order is "last" — see design-hooks-v2). Ascending;
-    /// ties keep globals before pool gates, then config order.
+    /// ties keep globals before member set gates, then config order.
     #[serde(default)]
     pub priority: u16,
     /// GATE restrict empty-intersection behavior (default `reject`, fail-closed; `weighted` is the
@@ -369,12 +385,12 @@ pub struct HookCfg {
     /// Fire on EVERY request — inline sugar for adding this name to `global_hooks:`. Default false.
     #[serde(default)]
     pub global: bool,
-    /// Mark this hook as THE default — the base a pool inherits when it names no hook of its own.
+    /// Mark this hook as THE default — the base a member set inherits when it names no hook of its own.
     /// REPLACEMENT semantics (unlike `global:`, which is an overlay ON TOP of the base): a `default`
     /// hook becomes the base, so the compiled-in backstop (`weighted`) is not used. Exactly like
     /// `auth: [sso]` means the built-in `tokens` is not loaded. AT MOST ONE hook may set `default:
     /// true` (boot AND every admin apply → error naming both); 0 ⇒ the compiled-in backstop. Only an
-    /// ordering hook (one that returns `order`) is a meaningful default. Default false. The native bindings give this hook to every pool whose base is unnamed.
+    /// ordering hook (one that returns `order`) is a meaningful default. Default false. The native bindings give this hook to every member set whose base is unnamed.
     #[serde(default)]
     pub default: bool,
     /// 1.5.3 named-hook SCOPE: the caller groups this hook fires for. A hook fires only for a request
@@ -453,9 +469,36 @@ impl HookCfg {
     /// The `on_error` this hook runs under: the configured one, else the default for its `prompt`
     /// grant ([`default_on_error`]).
     pub fn on_error(&self) -> &str {
-        self.on_error
-            .as_deref()
-            .unwrap_or_else(|| default_on_error(self.prompt))
+        self.on_error.as_deref().unwrap_or_else(|| {
+            if self.is_output_gate() {
+                ON_ERROR_REJECT
+            } else {
+                default_on_error(self.prompt)
+            }
+        })
+    }
+
+    /// Whether this hook screens output: it names the `output` stage. Such a hook is held to
+    /// [`crate::config_validate::validate_output_gate`] at load and fails closed by default.
+    pub fn is_output_gate(&self) -> bool {
+        self.phase.contains(&HookStage::Output)
+    }
+
+    /// This output gate's streamed hold-back window in bytes (its `output_window_bytes`, else
+    /// [`DEFAULT_OUTPUT_WINDOW_BYTES`]); load refuses any value outside 1 to that bound.
+    pub fn output_window(&self) -> u64 {
+        self.output_window_bytes
+            .unwrap_or(DEFAULT_OUTPUT_WINDOW_BYTES)
+    }
+
+    /// Whether this is a gate that runs fail-open on defaults alone: no `on_error` of its own, a
+    /// prompt grant that does not fail closed, and the default deadline. Such a gate silently drops
+    /// out when it is slow (BUSBAR-3173).
+    pub fn fails_open_by_default(&self) -> bool {
+        self.kind == HookKind::Gate
+            && self.on_error.is_none()
+            && self.on_error() == ON_ERROR_NOTHING
+            && self.timeout_ms == DEFAULT_POLICY_TIMEOUT_MS
     }
 
     /// Whether this hook observes at `stage`.
@@ -504,6 +547,11 @@ pub const DEFAULT_POLICY_TIMEOUT_MS: u64 = 1;
 pub fn default_policy_timeout_ms() -> u64 {
     DEFAULT_POLICY_TIMEOUT_MS
 }
+
+/// An output gate's streamed hold-back window when its definition states none: the most one output
+/// document may carry (the plane ABI bounds OUTPUT, like CONTENT, to 4 MiB: busbar-plugin-abi
+/// `kinds/plane.rs` OUTPUT), so a window's document can always be handed to its gates.
+pub const DEFAULT_OUTPUT_WINDOW_BYTES: u64 = 4 * 1024 * 1024;
 
 #[cfg(test)]
 #[path = "tests/hooks.rs"]

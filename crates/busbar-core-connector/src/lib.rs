@@ -37,11 +37,11 @@ mod cold;
 mod off_path;
 
 // The outbound parts (delivery record, sealing, credit, lending, redial, the proxy tunnel, the
-// WebSocket upstream): each owns no socket and calls no plugin. They are bolted onto the native
+// upgraded upstream): each owns no socket and calls no plugin. They are bolted onto the native
 // dial by the plumbing cards.
 mod outbound;
 
-// The Need handlers (IF 13): `HostNeeds` over the guard, the transport-security gate, the pool and
+// The Need handlers (IF 13): `HostNeeds` over the guard, the transport-security gate, the reuse set and
 // the conn table. Core-side only; no plugin text crosses it.
 pub mod need;
 pub mod response_delivery;

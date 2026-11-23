@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use busbar_contract::conn::{DeclaredConns, NeedId, PollConns};
+use busbar_contract::conn::NeedId;
 use busbar_core_connector::fetch::{self, Table};
 
 fn the_table() -> Table {
@@ -11,8 +11,7 @@ fn the_table() -> Table {
     Table {
         owner: crate::root::connector::ROOT_OWNER,
         secured_need: NeedId(1),
-        declared: Arc::clone(one) as Arc<dyn DeclaredConns>,
-        conns: Arc::clone(one) as Arc<dyn PollConns>,
+        connector: Arc::clone(one),
     }
 }
 
@@ -34,7 +33,7 @@ pub(crate) fn downloader(blocked: &[String]) -> impl Fn(&str) -> Result<Vec<u8>,
     }
 }
 
-/// The release asset a GitHub release of a busbar plugin publishes for this binary's target.
+/// The release asset a published release of a busbar plugin publishes for this binary's target.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ReleaseAsset {
     /// Its download URL.
