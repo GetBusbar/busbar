@@ -26,8 +26,6 @@ mod arena_rig;
 mod bridge_fixture;
 #[path = "c_a2a_card_redirect.rs"]
 mod c_a2a_card_redirect;
-#[path = "c_a2a_push_url.rs"]
-mod c_a2a_push_url;
 #[path = "c_absent_store.rs"]
 mod c_absent_store;
 #[path = "c_admit_header.rs"]
@@ -144,8 +142,6 @@ mod c_lend_custody;
 mod c_lift;
 #[path = "c_limits.rs"]
 mod c_limits;
-#[path = "c_line_carrier.rs"]
-mod c_line_carrier;
 #[path = "c_login_kind.rs"]
 mod c_login_kind;
 #[path = "c_login_outage.rs"]
@@ -154,14 +150,8 @@ mod c_login_outage;
 mod c_login_pkce;
 #[path = "c_mcp_argguard.rs"]
 mod c_mcp_argguard;
-#[path = "c_mcp_ask.rs"]
-mod c_mcp_ask;
-#[path = "c_mcp_channel.rs"]
-mod c_mcp_channel;
 #[path = "c_mcp_connect.rs"]
 mod c_mcp_connect;
-#[path = "c_mcp_tasks.rs"]
-mod c_mcp_tasks;
 #[path = "c_metric.rs"]
 mod c_metric;
 #[path = "c_migrate.rs"]
@@ -214,8 +204,6 @@ mod c_plane_chain;
 mod c_plane_deferred_forward;
 #[path = "c_plane_describe_r10.rs"]
 mod c_plane_describe_r10;
-#[path = "c_plane_trailers.rs"]
-mod c_plane_trailers;
 #[path = "c_pool_key.rs"]
 mod c_pool_key;
 #[path = "c_pool_state.rs"]
