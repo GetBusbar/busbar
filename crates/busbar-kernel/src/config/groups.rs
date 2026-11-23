@@ -507,7 +507,8 @@ impl Serialize for OnExhaustion {
     }
 }
 
-/// Every key a limit map accepts, as the unknown-key refusal lists them, in 1.5.5's order.
+/// The keys the unknown-key refusal lists, in 1.5.5's order. `on_exhaustion` (1.6.0) is accepted but not
+/// listed: BOOT-P29 keeps it out of the refusal (CHANGELOG [1.6.0]).
 const LIMIT_KEYS: &[&str] = &[
     "requests",
     "tokens",
@@ -517,7 +518,6 @@ const LIMIT_KEYS: &[&str] = &[
     "pool",
     "on_exhaust",
     "downgrade_to",
-    "on_exhaustion",
     "id",
     "upstream_resource",
     "per_key",

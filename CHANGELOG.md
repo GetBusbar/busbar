@@ -505,8 +505,8 @@ Each of these is an owner-accepted difference from 1.5.5: additive, or strictly 
   parse but are not named in it.
 - **Group-limit validation messages keep 1.5.5's metric names and key-list prefix.** The
   no-metric-key sentence and the `expecting` line still name `requests | tokens | budget |
-  concurrent`. The unknown-key list keeps 1.5.5's keys first; it does not name `admission` or
-  `on_exhaustion`, even though a budget limit accepts `on_exhaustion: finish`. Refusal exit codes
+  concurrent`. The unknown-key list keeps 1.5.5's keys first; it names neither the removed
+  `admission` key nor `on_exhaustion`, even though a budget limit accepts `on_exhaustion: finish`. Refusal exit codes
   and HTTP statuses are unchanged.
 - **An inline literal where a secret reference belongs is refused without echoing it.** Every
   secret-bearing key takes a reference — `{ env: VAR }`, `{ file: /path }`, or a secret module —
