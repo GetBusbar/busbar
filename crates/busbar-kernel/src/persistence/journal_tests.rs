@@ -140,8 +140,49 @@ impl PersistenceBackend for Backend {
             })
         })
     }
-    fn scan(&self, _: Arc<Scan>) -> Call<'_, Page> {
-        Box::pin(async { panic!("replay must walk the selected immutable prefix") })
+    /// Open reads the retained audit head samples back by scan (audit-chain-digest-v4 §6), so
+    /// that schema is answered like a store; any other scan is the journal's, and replay must
+    /// never scan it.
+    fn scan(&self, request: Arc<Scan>) -> Call<'_, Page> {
+        assert!(
+            request
+                .prefix
+                .starts_with(super::audit_heads::SCHEMA.as_bytes()),
+            "replay must walk the selected immutable prefix"
+        );
+        Box::pin(async move {
+            let state = self.state.lock().unwrap();
+            let seal = crate::seal::lend();
+            let mut bytes = 0;
+            let mut rows = Vec::new();
+            let mut more = false;
+            for (address, value) in &state.rows {
+                if address.namespace != request.namespace.0
+                    || !address.key.starts_with(&request.prefix)
+                    || request
+                        .after
+                        .as_ref()
+                        .is_some_and(|key| key >= &address.key)
+                {
+                    continue;
+                }
+                bytes += address.key.len() + value.expose(&seal).len();
+                if rows.len() == request.max_items || bytes > request.max_bytes {
+                    more = true;
+                    break;
+                }
+                rows.push((address.clone(), value.clone()));
+            }
+            Ok(Page {
+                generation: 0,
+                next: if more {
+                    rows.last().map(|(address, _)| address.key.clone())
+                } else {
+                    None
+                },
+                rows,
+            })
+        })
     }
     fn clock(&self, _: DatasetId) -> Call<'_, ClockObservation> {
         Box::pin(async { Err(Failure::Unavailable) })
