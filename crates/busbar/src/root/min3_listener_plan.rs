@@ -24,14 +24,11 @@ use super::serve::{ChainAuth, CoreMount, Served};
 pub(crate) struct NativeListenerPlan {
     needs: ListenerNeeds,
     suppliers: BTreeMap<String, ServedTransport>,
-    /// The admitted instance declaring D_PROTOCOL `websocket` (§12.27's upgrade target), if any.
+    /// The admitted instance declaring an HTTP upgrade word (D_UPGRADE_WORD; §12.27's upgrade target), if any.
     websocket: Option<ServedTransport>,
     /// The routes served beside core's own on every data slot ([`CoreMount`]); none in production.
     core_mounts: Vec<CoreMount>,
 }
-
-/// The protocol a ROUTE_UPGRADE route is handed to (§12.27).
-const UPGRADE_PROTOCOL: &str = "websocket";
 
 impl std::fmt::Debug for NativeListenerPlan {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -70,7 +67,7 @@ impl NativeListenerPlan {
         Ok(Self {
             needs,
             suppliers,
-            websocket: framers.for_protocol(UPGRADE_PROTOCOL),
+            websocket: framers.for_upgrade()?,
             core_mounts: Vec::new(),
         })
     }

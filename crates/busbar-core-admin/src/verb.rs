@@ -3,7 +3,7 @@
 
 /// The two-rung authorization scope every verb requires. Mirrors 1.5.5's `Scope` exactly (a strict
 /// chain: `ReadOnly` is satisfied by anything, `Full` only by `Full`) — reproduced here rather than
-/// imported because this crate depends on nothing but `busbar-caps`, and the scope model is three
+/// imported because this crate depends on nothing but `busbar-caps`, and the scope rule is three
 /// lines of logic, not a seam worth a dependency.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerbScope {
