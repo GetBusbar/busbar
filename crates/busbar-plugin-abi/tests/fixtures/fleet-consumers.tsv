@@ -1,0 +1,106 @@
+# The fleet's consumers of the plugin contract (the E.9 rule, D-AUTH-VERIFY-IO): every item a SHIPPING plugin image
+# implements, declares or reads, enterprise (BusbarInc) images included, not only the images built in this tree.
+# E.9 removed `verify_io` and four Q_* records as "named by no image" because it counted only GetBusbar images;
+# three shipping BusbarInc images implement it. tests/fleet_consumers.rs fails when a row's item leaves the
+# contract or changes its number, so an item a shipped image uses is never cut by a usage count again. To retire
+# one, move its consumers first and drop their rows in the same change.
+#
+# Columns (tab-separated): repo, kind, item, number.
+#   item `fn:<method>`: a method the image implements; number = its slot (its M_ bit is 1 << slot).
+#   any other item: a const or tag of the kind's contract the image declares, sends or reads; number = its value.
+# Rows come from each image's source at the engine pin it ships against (read, never edited here).
+BusbarInc/busbar-auth-scim	auth	fn:verify_io	6
+BusbarInc/busbar-auth-scim	auth	fn:serve	4
+BusbarInc/busbar-auth-scim	auth	M_VERIFY_IO	0x40
+BusbarInc/busbar-auth-scim	auth	M_SERVE	0x10
+BusbarInc/busbar-auth-scim	auth	FB_PROVISION	0x40
+BusbarInc/busbar-auth-scim	auth	NOT_MINE	0x100
+BusbarInc/busbar-auth-scim	auth	BAD_CREDENTIAL	0x101
+BusbarInc/busbar-auth-scim	auth	F_CACHE_S	0x100
+BusbarInc/busbar-auth-scim	auth	D_CRED_HEADER	0x0180
+BusbarInc/busbar-auth-scim	auth	STRIP	0x0103
+BusbarInc/busbar-auth-scim	auth	Q_METHOD	0x0110
+BusbarInc/busbar-auth-scim	auth	Q_PATH	0x0111
+BusbarInc/busbar-auth-scim	auth	Q_QUERY	0x0112
+BusbarInc/busbar-auth-scim	auth	Q_AUTHORITY	0x0117
+BusbarInc/busbar-auth-scim	auth	Q_PEER	0x0113
+BusbarInc/busbar-auth-scim	auth	Q_TLS_CERT	0x0114
+BusbarInc/busbar-auth-scim	auth	Q_BODY	0x0115
+BusbarInc/busbar-auth-scim	auth	Q_ISSUED	0x0116
+BusbarInc/busbar-auth-scim	auth	Q_CLIENT	0x0118
+BusbarInc/busbar-auth-scim	auth	SV_STATUS	0x0140
+BusbarInc/busbar-auth-scim	auth	SV_HEADER	0x0141
+BusbarInc/busbar-auth-scim	auth	SV_BODY	0x0142
+BusbarInc/busbar-auth-entra	auth	fn:verify_io	6
+BusbarInc/busbar-auth-entra	auth	fn:login	1
+BusbarInc/busbar-auth-entra	auth	fn:refresh	3
+BusbarInc/busbar-auth-entra	auth	M_VERIFY_IO	0x40
+BusbarInc/busbar-auth-entra	auth	M_LOGIN	0x2
+BusbarInc/busbar-auth-entra	auth	M_REFRESH	0x8
+BusbarInc/busbar-auth-entra	auth	FB_LOGIN_REDIRECT	0x10
+BusbarInc/busbar-auth-entra	auth	LOGIN_BEGIN	1
+BusbarInc/busbar-auth-entra	auth	LOGIN_COMPLETE	2
+BusbarInc/busbar-auth-entra	auth	LOGIN_CREDENTIAL	3
+BusbarInc/busbar-auth-entra	auth	NOT_MINE	0x100
+BusbarInc/busbar-auth-entra	auth	BAD_CREDENTIAL	0x101
+BusbarInc/busbar-auth-entra	auth	SECURITY_CHECK	0x103
+BusbarInc/busbar-auth-entra	auth	KEYS_STALE	0x104
+BusbarInc/busbar-auth-entra	auth	F_CACHE_S	0x100
+BusbarInc/busbar-auth-entra	auth	F_EXPIRES_AT_S	0x101
+BusbarInc/busbar-auth-entra	auth	F_NEXT_REFRESH_S	0x102
+BusbarInc/busbar-auth-entra	auth	F_NOW_S	0x103
+BusbarInc/busbar-auth-entra	auth	D_CRED_HEADER	0x0180
+BusbarInc/busbar-auth-entra	auth	REDIRECT	0x0104
+BusbarInc/busbar-auth-entra	auth	STATE	0x0105
+BusbarInc/busbar-auth-entra	auth	Q_METHOD	0x0110
+BusbarInc/busbar-auth-entra	auth	Q_PATH	0x0111
+BusbarInc/busbar-auth-entra	auth	Q_QUERY	0x0112
+BusbarInc/busbar-auth-entra	auth	Q_AUTHORITY	0x0117
+BusbarInc/busbar-auth-entra	auth	Q_PEER	0x0113
+BusbarInc/busbar-auth-entra	auth	Q_TLS_CERT	0x0114
+BusbarInc/busbar-auth-entra	auth	Q_BODY	0x0115
+BusbarInc/busbar-auth-entra	auth	Q_ISSUED	0x0116
+BusbarInc/busbar-auth-entra	auth	L_REDIRECT_URI	0x0121
+BusbarInc/busbar-auth-entra	auth	L_STATE_KEY	0x0122
+BusbarInc/busbar-auth-entra	auth	L_CALLBACK_QUERY	0x0123
+BusbarInc/busbar-auth-entra	auth	L_STATE	0x0124
+BusbarInc/busbar-auth-entra	auth	L_CONNECT	0x0127
+BusbarInc/busbar-auth-entra	auth	L_CODE_CHALLENGE	0x0129
+BusbarInc/busbar-auth-entra	auth	L_NONCE	0x012A
+BusbarInc/busbar-auth-entra	auth	L_CODE_VERIFIER	0x012B
+BusbarInc/busbar-auth-google-workspace	auth	fn:verify_io	6
+BusbarInc/busbar-auth-google-workspace	auth	fn:login	1
+BusbarInc/busbar-auth-google-workspace	auth	fn:refresh	3
+BusbarInc/busbar-auth-google-workspace	auth	M_VERIFY_IO	0x40
+BusbarInc/busbar-auth-google-workspace	auth	M_LOGIN	0x2
+BusbarInc/busbar-auth-google-workspace	auth	M_REFRESH	0x8
+BusbarInc/busbar-auth-google-workspace	auth	FB_LOGIN_REDIRECT	0x10
+BusbarInc/busbar-auth-google-workspace	auth	LOGIN_BEGIN	1
+BusbarInc/busbar-auth-google-workspace	auth	LOGIN_COMPLETE	2
+BusbarInc/busbar-auth-google-workspace	auth	NOT_MINE	0x100
+BusbarInc/busbar-auth-google-workspace	auth	BAD_CREDENTIAL	0x101
+BusbarInc/busbar-auth-google-workspace	auth	EXPIRED	0x102
+BusbarInc/busbar-auth-google-workspace	auth	SECURITY_CHECK	0x103
+BusbarInc/busbar-auth-google-workspace	auth	KEYS_STALE	0x104
+BusbarInc/busbar-auth-google-workspace	auth	F_CACHE_S	0x100
+BusbarInc/busbar-auth-google-workspace	auth	F_EXPIRES_AT_S	0x101
+BusbarInc/busbar-auth-google-workspace	auth	F_NEXT_REFRESH_S	0x102
+BusbarInc/busbar-auth-google-workspace	auth	F_NOW_S	0x103
+BusbarInc/busbar-auth-google-workspace	auth	D_CRED_HEADER	0x0180
+BusbarInc/busbar-auth-google-workspace	auth	REDIRECT	0x0104
+BusbarInc/busbar-auth-google-workspace	auth	STATE	0x0105
+BusbarInc/busbar-auth-google-workspace	auth	Q_METHOD	0x0110
+BusbarInc/busbar-auth-google-workspace	auth	Q_PATH	0x0111
+BusbarInc/busbar-auth-google-workspace	auth	Q_QUERY	0x0112
+BusbarInc/busbar-auth-google-workspace	auth	Q_AUTHORITY	0x0117
+BusbarInc/busbar-auth-google-workspace	auth	Q_PEER	0x0113
+BusbarInc/busbar-auth-google-workspace	auth	Q_TLS_CERT	0x0114
+BusbarInc/busbar-auth-google-workspace	auth	Q_BODY	0x0115
+BusbarInc/busbar-auth-google-workspace	auth	Q_ISSUED	0x0116
+BusbarInc/busbar-auth-google-workspace	auth	L_REDIRECT_URI	0x0121
+BusbarInc/busbar-auth-google-workspace	auth	L_STATE_KEY	0x0122
+BusbarInc/busbar-auth-google-workspace	auth	L_CALLBACK_QUERY	0x0123
+BusbarInc/busbar-auth-google-workspace	auth	L_CONNECT	0x0127
+BusbarInc/busbar-auth-google-workspace	auth	L_CODE_CHALLENGE	0x0129
+BusbarInc/busbar-auth-google-workspace	auth	L_NONCE	0x012A
+BusbarInc/busbar-auth-google-workspace	auth	L_CODE_VERIFIER	0x012B

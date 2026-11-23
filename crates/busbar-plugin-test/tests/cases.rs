@@ -340,6 +340,9 @@ mod c_upstream_auth;
 mod c_usage;
 #[path = "c_verdict_cache.rs"]
 mod c_verdict_cache;
+// D-AUTH-VERIFY-IO: the I/O verify end to end over the reference I/O auth.
+#[path = "c_verify_io.rs"]
+mod c_verify_io;
 #[path = "c_watch_ceiling.rs"]
 mod c_watch_ceiling;
 #[path = "c_watch_churn.rs"]
@@ -389,6 +392,8 @@ mod min3_transport;
 mod native_store;
 #[path = "fixtures/ref_auth.rs"]
 mod ref_auth;
+#[path = "fixtures/ref_auth_io.rs"]
+mod ref_auth_io;
 #[path = "fixtures/ref_export.rs"]
 mod ref_export;
 #[path = "fixtures/ref_hook.rs"]
