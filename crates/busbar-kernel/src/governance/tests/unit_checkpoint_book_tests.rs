@@ -102,6 +102,7 @@ fn cost(groups: &[&str]) -> crate::cost::CostModel {
                     enabled: true,
                     limits: vec![LimitCfg {
                         selected: None,
+                        of: None,
                         metric: LimitMetric::Budget,
                         amount: u64::MAX / 4,
                         per: Some(LimitWindow::Total),
@@ -126,6 +127,7 @@ fn budget_refusal(group: &str) -> LimitBlocked {
         scope: None,
         downgrade_to: None,
         retry_after: None,
+        of: None,
     }
 }
 
@@ -439,6 +441,7 @@ fn chain_cost() -> crate::cost::CostModel {
         enabled: true,
         limits: vec![LimitCfg {
             selected: None,
+            of: None,
             metric: LimitMetric::Budget,
             amount: u64::MAX / 4,
             per: Some(LimitWindow::Total),

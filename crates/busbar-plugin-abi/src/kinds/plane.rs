@@ -1047,6 +1047,15 @@ crate::kind! {
             D_METRIC_LABEL = 0x01B6;
             ML_SLOT = 0x01B7;
             ML_WORD = 0x01B8;
+            /// 1.6 growth (GENERIC-UNITS), describe, additive, at most 16: a name this plane gives to the count of
+            /// some of its own D_USAGE_CLASS classes together. Body: texts as one length byte and its bytes each:
+            /// the name (`[a-z][a-z0-9_]{0,31}`, none of core's own limit words, at most once per image), then
+            /// 1..=64 class names, each one of this plane's D_USAGE_CLASS names, none twice (`unit_sum::read`).
+            /// A sum is a unit in the same list as the classes: the rate card, a limit and a budget name it as
+            /// they name a class, and core counts toward it exactly the named classes on this plane's lanes. It
+            /// carries no permission: every ledgered unit can be priced, limited and budgeted. Core reads no word
+            /// of a name. Absent: the plane declares no sum. A describe written without it still loads.
+            D_UNIT_SUM = 0x01C8;
             /// 1.6 growth, describe: RFC 6901 pointer (same grammar and rules as D_UPSTREAM_PATH) to this plane's
             /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
             /// and names no group key of its own. At most four.
