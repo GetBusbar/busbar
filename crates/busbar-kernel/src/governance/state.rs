@@ -1465,6 +1465,22 @@ impl GovState {
         self.admit_checked(cost, key, pool, now, chain, None, true, estimates)
     }
 
+    /// [`Self::try_admit_estimated`]; `money` false admits a counted unit
+    /// ([`Self::try_admit_counted`]): its money budget is not judged, its budgets of a unit are,
+    /// and they reserve its estimates as any unit's.
+    pub(crate) fn try_admit_estimated_as(
+        &self,
+        cost: &crate::cost::CostModel,
+        key: &VirtualKey,
+        pool: &str,
+        now: u64,
+        chain: Option<&crate::cost::ChainPlan>,
+        money: bool,
+        estimates: &[(&str, Count)],
+    ) -> Result<AdmitGrant, LimitBlocked> {
+        self.admit_checked(cost, key, pool, now, chain, None, money, estimates)
+    }
+
     /// A counted unit (DESIGN-REFINE MONEY-DECLARED-UNITS): its route charges no money unit, so
     /// it is admitted as [`Self::try_admit_planned`] admits a unit (frozen groups, concurrency, the
     /// request and token windows, the one request it counts) with no budget judged. The flat fee is
@@ -1493,11 +1509,13 @@ impl GovState {
         chain: Option<&crate::cost::ChainPlan>,
         observer: &super::fee_debt::FeeDebtObserver,
     ) -> Result<AdmitGrant, super::fee_debt::ObservedAdmission> {
-        self.try_admit_observed_as(cost, key, pool, now, chain, observer, true)
+        self.try_admit_observed_as(cost, key, pool, now, chain, observer, true, &[])
     }
 
     /// [`Self::try_admit_observed`]; `money` false admits a counted unit
-    /// ([`Self::try_admit_counted`]): no budget is judged.
+    /// ([`Self::try_admit_counted`]): no budget is judged. `estimates`: the unit of work's
+    /// expected count per class, reserved as [`Self::try_admit_estimated`] reserves them (empty
+    /// = none, which admits exactly as before).
     pub(crate) fn try_admit_observed_as(
         &self,
         cost: &crate::cost::CostModel,
@@ -1507,6 +1525,7 @@ impl GovState {
         chain: Option<&crate::cost::ChainPlan>,
         observer: &super::fee_debt::FeeDebtObserver,
         money: bool,
+        estimates: &[(&str, Count)],
     ) -> Result<AdmitGrant, super::fee_debt::ObservedAdmission> {
         let (_, lane_pool) = split_plane_lane(pool);
         let resolved = cost
@@ -1529,8 +1548,17 @@ impl GovState {
         observer
             .prepare(self, applicable.iter().cloned())
             .map_err(super::fee_debt::ObservedAdmission::Observer)?;
-        self.admit_checked(cost, key, pool, now, chain, Some(observer), money, &[])
-            .map_err(super::fee_debt::ObservedAdmission::Blocked)
+        self.admit_checked(
+            cost,
+            key,
+            pool,
+            now,
+            chain,
+            Some(observer),
+            money,
+            estimates,
+        )
+        .map_err(super::fee_debt::ObservedAdmission::Blocked)
     }
 
     /// `money`: the unit's route charges a money unit, so its budget is judged; a counted unit's
@@ -1885,6 +1913,57 @@ impl GovState {
             let (bi, unit) = named[refused.leg];
             unit_budget_refusal(buckets[bi], unit, now)
         })
+    }
+
+    /// SETTLED (design d): the admission's every count is posted (the unit's and each child's
+    /// sharing its grant), so its hold on capped windows is given back, under the write guards of
+    /// the shards of every bucket of its chain that carries a budget of a unit (the cells it can
+    /// hold), taken in ascending order as admission takes them: no admission reads a window with
+    /// the hold gone and the counts not yet there. The caller posted every count first. The
+    /// admission's last unit normally gave the hold back in the step that posted its counts
+    /// (`AdmitGrant::give_back_units`); this gives back what is left when the admission's last
+    /// participant ends without having done so. A grant holding nothing takes no guard. A chain
+    /// that no longer resolves gives the hold back unguarded: its counts were posted to the key's
+    /// own bucket, never to a held window.
+    pub(crate) fn settle_unit_hold(
+        &self,
+        cost: &crate::cost::CostModel,
+        key: &VirtualKey,
+        grant: &AdmitGrant,
+        pool: &str,
+    ) {
+        // Read and let go before any guard is taken: the grant's lock is never held around one.
+        if grant
+            .unit_hold()
+            .as_ref()
+            .is_none_or(super::unit_window::UnitHold::is_empty)
+        {
+            return;
+        }
+        let (_, pool) = split_plane_lane(pool);
+        let Ok(chain) = cost.chain_carried(key, grant.charge().chain()) else {
+            let hold = grant.unit_hold().take();
+            drop(hold);
+            return;
+        };
+        let shards = chain
+            .iter()
+            .filter(|b| b.applies_to_pool(pool) && !b.unit_budgets.is_empty())
+            .fold(0u64, |mask, bucket| {
+                mask | (1u64 << self.budget.shard_index(bucket.bucket_id))
+            });
+        let mut guards: ChainScratch<std::sync::RwLockWriteGuard<'_, _>> = ChainScratch::new();
+        let mut left = shards;
+        while left != 0 {
+            let sh = left.trailing_zeros() as usize;
+            left &= left - 1;
+            guards.push(self.budget.shard_at(sh).write());
+        }
+        let hold = grant.unit_hold().take();
+        if let Some(hold) = hold {
+            hold.release();
+        }
+        drop(guards);
     }
 
     /// THE DOWNGRADE READ (`on_exhaust: downgrade`, docs/configuration.md "Budgets that teach").

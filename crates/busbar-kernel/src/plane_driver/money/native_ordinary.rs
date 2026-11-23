@@ -162,9 +162,17 @@ impl PlaneMoney {
                 (200..=299).contains(&end.caller_status),
             )
             .ok_or(NativeAdmissionError::Declaration)?;
+        // The original's last participant (no child left) gives the admission's hold on capped
+        // windows back in the step that publishes its counts, under the same shard guards
+        // (design d). The money shard stays locked, so no child can join meanwhile.
+        let settling = open.settling_grant().cloned();
         let completion = self
             .gov
-            .finish_ordinary_checkpoint(snapshot, &state.reservation)
+            .finish_ordinary_checkpoint(snapshot, &state.reservation, || {
+                if let Some(grant) = &settling {
+                    grant.give_back_units();
+                }
+            })
             .map_err(NativeAdmissionError::Custody)?;
         let refundable = open.money.fee.refunds(end.caller_status, &open.last);
         // Preserve original report and fee observer before removing Open. The observer is not

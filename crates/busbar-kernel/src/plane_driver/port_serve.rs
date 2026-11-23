@@ -550,6 +550,23 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         };
         // Taken before the money is asked: a money refusal ends the request's admission.
         let completion = stage.as_ref().and_then(|stage| stage.completion());
+        // The unit of work's estimates (design d), known now: the EXPECTs of the answers that
+        // reached the walk, and those a rewrite restated, else each declared class's default.
+        // The money reserves them on every budget of a unit they reach; none known reserves
+        // nothing, and such a budget is settle-only.
+        let estimates = {
+            let (_, classes, _) = calls.usage_metadata();
+            let restated = stage.as_ref().map_or(&[][..], |stage| stage.expects());
+            super::usage::UnitEstimates::of(
+                &classes,
+                answers
+                    .iter()
+                    .flat_map(|answer| answer.expects.iter())
+                    .chain(restated.iter())
+                    .map(|item| (&*item.class, item.amount, item.scale)),
+            )
+        };
+        let resolved = resolved.estimated(estimates);
         if let Err(error) = pending.admit_money(drive.members.as_deref_mut(), resolved) {
             if let (Some(stage), SessionError::AdmissionRefused(refusal)) = (&stage, &error) {
                 stage.money_refused(refusal.status, completion.as_ref());
@@ -1169,3 +1186,7 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/unbilled_tests.rs"]
 mod unbilled_tests;
+
+#[cfg(test)]
+#[path = "tests/unit_reserve_driver_tests.rs"]
+mod unit_reserve_driver_tests;

@@ -765,7 +765,9 @@ pub struct AdmitGrant {
     /// The unit of work's hold on the capped windows of its budgets of a unit (design d): its
     /// estimate, reserved at admission inside the all-or-nothing critical section. `None` holds
     /// nothing (no estimate, or no budget of a unit it reaches). Given back after the unit's
-    /// counts are posted ([`GovState::record_counts_settled`]), resized by a retry
+    /// counts are posted ([`GovState::record_counts_settled`]; on the plane driver's path by the
+    /// admission's last fee participant in the step that publishes its counts, else by
+    /// `GovState::settle_unit_hold` once that participant ended), resized by a retry
     /// ([`GovState::resize_unit_hold`]), and released by the drop on every other end (a refund,
     /// a cancel, a drain, a panic): a hold never outlives its grant.
     unit_hold: std::sync::Mutex<Option<unit_window::UnitHold>>,
@@ -782,6 +784,17 @@ impl AdmitGrant {
         self.unit_hold
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// SETTLED (design d): the unit of work's hold on capped windows is given back. Called only
+    /// where the admission's last counts were just posted, inside the budget shard guards that
+    /// posted them (the hold table's lock rule), so no admission reads a window with the hold
+    /// gone and the counts not yet there. A grant holding nothing gives nothing back.
+    pub(crate) fn give_back_units(&self) {
+        let hold = self.unit_hold().take();
+        if let Some(hold) = hold {
+            hold.release();
+        }
     }
 
     /// Whether the grant holds part of a capped window.
