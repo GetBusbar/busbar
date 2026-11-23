@@ -64,6 +64,18 @@ enum Operation {
     AuthorizeRetirement,
     Retire,
 }
+impl Operation {
+    /// The transition's name, for the price history's diagnostics.
+    fn word(self) -> &'static str {
+        match self {
+            Self::Prepare => "prepare",
+            Self::AuthorizeActivation => "authorize_activation",
+            Self::Activate => "activate",
+            Self::AuthorizeRetirement => "authorize_retirement",
+            Self::Retire => "retire",
+        }
+    }
+}
 struct PendingVoid {
     record: VoidRecord,
     plan: tokio::sync::Mutex<Option<PricePlan>>,
@@ -478,6 +490,12 @@ impl PriceTableStore {
         {
             Ok(outcome) => outcome,
             Err(cause) => {
+                tracing::info!(
+                    entry = %pending.entry.key,
+                    operation = operation.word(),
+                    error = ?cause,
+                    "a price transition submission failed"
+                );
                 use crate::persistence::facade::AccessError;
                 use busbar_contract::persistence::Failure;
                 if matches!(
@@ -493,6 +511,14 @@ impl PriceTableStore {
                 return Err(error(cause));
             }
         };
+        if outcome != Outcome::Applied {
+            tracing::info!(
+                entry = %pending.entry.key,
+                operation = operation.word(),
+                ?outcome,
+                "a price transition was not applied"
+            );
+        }
         if matches!(
             outcome,
             Outcome::Pending(_)
