@@ -304,6 +304,8 @@ pub struct App {
     /// refusal), so a candidate refused at any step leaves the book as it was. Committed once; a copy of a
     /// published App holds an emptied set.
     staged_trust: Option<Arc<crate::trust::plane_book::StagedTrust>>,
+    /// The native candidate's one-shot ledger handover at the final admission boundary.
+    staged_request_budgets: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The directory the signed plugin tarballs live in (`plugins.dir`, default `plugins`). Carried
     /// on the snapshot so the Admin API plugin catalog (`GET /api/v1/admin/plugins?type=store`) and
     /// the install/remove/reload endpoints operate on the SAME directory the boot store-load
@@ -632,6 +634,19 @@ impl App {
             .map(|held| held.epoch())
     }
 
+    /// Stage the native lifetime request budgets on this exact candidate. The handover must be
+    /// infallible and idempotent because an in-place edit may clone a published App.
+    pub fn stage_request_budgets(
+        &mut self,
+        publish: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<(), String> {
+        if self.prepared_generation().is_none() || self.staged_request_budgets.is_some() {
+            return Err("request budgets do not belong to this reserved candidate".into());
+        }
+        self.staged_request_budgets = Some(publish);
+        Ok(())
+    }
+
     /// Hold this unpublished candidate's trust admissions until its publication (TRUST-RELOAD-STAGE): the
     /// swap that publishes it commits them after its last refusal, and a refused candidate drops them.
     pub fn stage_trust(
@@ -791,6 +806,7 @@ impl App {
             selected_predecessor: None,
             pending_selected_policy: None,
             staged_trust: None,
+            staged_request_budgets: None,
             plugins_dir,
             plugins_cfg,
             plugin_admission,
@@ -1323,6 +1339,9 @@ impl AppHandle {
             .as_ref()
             .filter(|held| held.pending())
         {
+            if let Some(publish) = &next.staged_request_budgets {
+                publish();
+            }
             held.publish();
         }
         // Past every refusal: the candidate's trust admissions enter the shared book as it is published, and

@@ -49,7 +49,7 @@ fn chat(node: &Node, key: &Key) -> Reply {
 }
 
 /// The operator rewrites the cap in `config.yaml` and reloads it.
-fn recap(node: &Node, from: usize, to: usize) {
+fn recap(node: &Node, from: i64, to: i64) {
     let path = node.config_path();
     let config = std::fs::read_to_string(&path).expect("the node's config.yaml");
     let old = format!("max_requests: {from}");
@@ -86,7 +86,11 @@ fn an_apply_raising_the_cap_does_not_refill_a_spent_budget() {
         "an apply refilled a spent max_requests: {}",
         after.text()
     );
-    assert_eq!(upstream.posts("chat/completions"), 1, "the cap was exceeded");
+    assert_eq!(
+        upstream.posts("chat/completions"),
+        1,
+        "the cap was exceeded"
+    );
 }
 
 #[test]
@@ -100,4 +104,22 @@ fn an_apply_lowering_the_cap_bounds_what_was_left() {
     let past = chat(&node, &key);
     assert_eq!(past.status, 503, "past the carried cap: {}", past.text());
     assert_eq!(upstream.posts("chat/completions"), 3);
+}
+
+#[test]
+fn removing_a_spent_cap_and_reinstalling_it_starts_a_fresh_ledger() {
+    let (upstream, node, key) = setup(1);
+    assert_eq!(chat(&node, &key).status, 200);
+    assert_eq!(chat(&node, &key).status, 503);
+    recap(&node, 1, -1);
+    assert_eq!(
+        chat(&node, &key).status,
+        200,
+        "the live route is now uncapped"
+    );
+    recap(&node, -1, 2);
+    assert_eq!(chat(&node, &key).status, 200);
+    assert_eq!(chat(&node, &key).status, 200);
+    assert_eq!(chat(&node, &key).status, 503);
+    assert_eq!(upstream.posts("chat/completions"), 4);
 }
