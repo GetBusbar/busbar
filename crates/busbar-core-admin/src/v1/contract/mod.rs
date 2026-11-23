@@ -520,7 +520,7 @@ pub struct MemberSetDetailView {
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 pub struct MemberStatusView {
-    pub model: String,
+    pub member: String,
     /// The provider the member's lane routes through, read from the same running lane as the
     /// member name. Empty only when the lane is absent from the running tables (as the member name
     /// is then).
@@ -791,8 +791,8 @@ pub struct LimitView {
     pub per: Option<&'static str>,
     /// The member-set scope: present when the limit is scoped to one member set (it accounts and
     /// enforces only that set's traffic, per `(group, set)`); absent for a group-wide limit.
-    #[serde(rename = "pool", skip_serializing_if = "Option::is_none")]
-    pub scope: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub member_set: Option<String>,
     /// The budget-exhaustion behavior: `block` or `downgrade`. Absent = block (the default).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_exhaust: Option<&'static str>,
@@ -815,7 +815,7 @@ impl LimitView {
             metric: l.metric.as_str(),
             amount: l.amount,
             per: l.per.map(|w| w.as_str()),
-            scope: l.scope.as_ref().map(|s| s.value.clone()),
+            member_set: l.scope.as_ref().map(|s| s.value.clone()),
             on_exhaust: l.on_exhaust.map(|e| match e {
                 busbar_kernel::config::groups::OnExhaust::Block => "block",
                 busbar_kernel::config::groups::OnExhaust::Downgrade => "downgrade",
@@ -868,8 +868,8 @@ pub struct GroupBucketUsageView {
     /// The accounting window: `minute` | `hour` | `day` | `month` | `total`.
     pub window: &'static str,
     /// The member-set scope for a set-qualified bucket; absent for a group-wide bucket.
-    #[serde(rename = "pool", skip_serializing_if = "Option::is_none")]
-    pub scope: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub member_set: Option<String>,
     /// Requests admitted this window (the requests-limit truth: failures are not refunded).
     pub requests: u64,
     /// Total tokens ledgered this window (all tiers).

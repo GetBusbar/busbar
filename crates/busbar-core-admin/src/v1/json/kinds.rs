@@ -487,7 +487,7 @@ fn routing_words() -> busbar_contract::member_set::MemberSetWords {
 
 /// The routing view's id and its member-set field name: the routing plane's words (`sets`, `set`),
 /// each folded to an id so a word with a space still names a view. The member field is the routing
-/// row's own key (`PoolMemberStatusView`), so it is not renamed here: the row would not carry it.
+/// row's own key (`MemberStatusView::member`), so it is not read off the plane here: the row would not carry it.
 fn routing_ids() -> (String, String) {
     let words = routing_words();
     (plane_kind(words.sets), plane_kind(words.set))
@@ -514,7 +514,7 @@ fn routing_descriptor() -> Value {
         "shape": "table",
         "fields": [
             {"name": set, "label": set_label, "type": "string", "unit": null, "format": null, "role": "dimension"},
-            {"name": "model", "label": "Model", "type": "string", "unit": null, "format": null, "role": "id"},
+            {"name": "member", "label": "Member", "type": "string", "unit": null, "format": null, "role": "id"},
             {"name": "provider", "label": "Provider", "type": "string", "unit": null, "format": null, "role": "dimension"},
             {"name": "weight", "label": "Weight", "type": "int", "unit": "count", "format": null, "role": "measure"},
             {"name": "usable", "label": "Usable", "type": "bool", "unit": null, "format": null, "role": "status"},
@@ -529,7 +529,7 @@ fn routing_descriptor() -> Value {
             {"name": "last_trip_at", "label": "Last trip", "type": "time", "unit": null, "format": null, "role": "time"}
         ],
         "default_sort": set,
-        "filters": [set, "model"],
+        "filters": [set, "member"],
         "time": null,
         "step_options": []
     })
