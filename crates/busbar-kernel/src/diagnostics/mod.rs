@@ -1406,7 +1406,7 @@ diagnostics! {
         "A pool's member list is invalid",
         "A pool has no members, a member's `weight` is 0, a member's `attempt_timeout_ms` is 0 or above the 30-year ceiling, or a member names a model that is not defined (or whose provider is not). A pool with no routable member answers every request with a misleading 503.",
         "Fix the member the message names under `pools.<pool>.members:`: name a model defined under `models:`, use a weight of at least 1 and a positive timeout, or remove the pool."
-        => config_pool_members_invalid(detail) "{detail}",
+        => config_member_set_members_invalid(detail) "{detail}",
         example "pools:\n  default:\n    members: [gpt-4o, claude-sonet]   # typo",
         detail "pool 'default' references unknown model 'claude-sonet'";
 
@@ -1414,7 +1414,7 @@ diagnostics! {
         "A pool's failover block is invalid",
         "`failover.timeout_secs` is 0 (every request would 503 before its first attempt) or above 24 hours, or `failover.exclusions` names something that is not a member of the pool (so it benches nothing).",
         "Set `failover.timeout_secs` between 1 and 86400 and list only the pool's own members under `failover.exclusions`."
-        => config_pool_failover_invalid(detail) "{detail}",
+        => config_member_set_failover_invalid(detail) "{detail}",
         example "pools:\n  default:\n    members: [gpt-4o]\n    failover: { timeout_secs: 0 }",
         detail "pool 'default' failover.timeout_secs must be >= 1; a 0 budget rejects the primary attempt before it runs (every request 503s)";
 
@@ -1422,7 +1422,7 @@ diagnostics! {
         "A pool's on_exhausted block is invalid",
         "`on_exhausted` names a fallback pool that does not exist or the pool itself, or its `queue.max_ms` is 0 or longer than the pool's whole failover budget. Such a setting never engages: the pool 503s exactly as if it had no fallback.",
         "Point `on_exhausted.fallback_pool` at a different, defined pool, and keep `queue.max_ms` above 0 and at or below the failover budget (or raise `failover.timeout_secs`)."
-        => config_pool_on_exhausted_invalid(detail) "{detail}",
+        => config_member_set_on_exhausted_invalid(detail) "{detail}",
         example "pools:\n  primary:\n    members: [gpt-4o]\n    on_exhausted: { fallback_pool: backup }   # no such pool",
         detail "pool 'primary' on_exhausted references unknown fallback pool 'backup'";
 
@@ -1430,7 +1430,7 @@ diagnostics! {
         "A pool's affinity header name is invalid",
         "`affinity.header_name` must be a valid, non-empty, ASCII HTTP field-name of at most 64 characters; anything else would silently disable session affinity.",
         "Set `affinity.header_name` to a plain header name such as `x-session-id`, or remove the affinity block."
-        => config_pool_affinity_invalid(detail) "{detail}",
+        => config_member_set_affinity_invalid(detail) "{detail}",
         example "pools:\n  chat:\n    members: [gpt-4o]\n    affinity: { mode: header, header_name: \"\" }",
         detail "pool 'chat' affinity.header_name must not be empty (an empty HTTP header field-name silently disables session affinity)";
 
@@ -1438,7 +1438,7 @@ diagnostics! {
         "Pools' on_exhausted fallbacks form a cycle",
         "Following `on_exhausted.fallback_pool` from pool to pool leads back to a pool already visited. The runtime loop guard would cut the ring on re-entry, so every pool in it 503s instead of degrading.",
         "Break the cycle the message prints: point one pool at a pool outside the ring, or remove its `on_exhausted`."
-        => config_pool_fallback_cycle(detail) "{detail}",
+        => config_member_set_fallback_cycle(detail) "{detail}",
         example "pools:\n  a: { members: [m1], on_exhausted: { fallback_pool: b } }\n  b: { members: [m2], on_exhausted: { fallback_pool: a } }",
         detail "fallback_pool cycle detected: a -> b -> a; on_exhausted fallback chains must not loop — the runtime loop guard terminates a cycle on re-entry, so every pool in the ring 503s instead of degrading. Break the cycle (point one pool at a non-looping pool or remove its on_exhausted)";
 
@@ -1446,7 +1446,7 @@ diagnostics! {
         "A pool's circuit-breaker settings are invalid",
         "A `breaker:` value is out of range: a cooldown of 0 (which re-admits a tripped backend at once), `max_cooldown_secs` below `base_cooldown_secs`, a trip `min_requests`, `window_secs` or `consecutive_n` of 0, or an error-rate `threshold` outside (0.0, 1.0].",
         "Fix the field the message names under `pools.<pool>.breaker:`; docs/circuit-breaker.md gives every default."
-        => config_pool_breaker_invalid(detail) "{detail}",
+        => config_member_set_breaker_invalid(detail) "{detail}",
         example "pools:\n  default:\n    members: [gpt-4o]\n    breaker: { base_cooldown_secs: 0 }",
         detail "pool 'default' breaker base_cooldown_secs must be >= 1 (got 0); a zero cooldown re-admits a tripped backend immediately, defeating the breaker's back-off";
 
@@ -1454,7 +1454,7 @@ diagnostics! {
         "A pool's hook list is invalid",
         "A pool's `hooks:` list names a hook that is not defined under top-level `hooks:`, names a tap (only a gate can influence routing), or names a built-in ranking strategy this binary was built without.",
         "Define the hook under top-level `hooks:`, use a gate, or name a strategy this build carries (`busbar --help` lists the build's features)."
-        => config_pool_hooks_invalid(detail) "{detail}",
+        => config_member_set_hooks_invalid(detail) "{detail}",
         example "pools:\n  default:\n    members: [gpt-4o]\n    hooks: [pii-scrub]   # not defined under hooks:",
         detail "pool 'default' references unknown hook 'pii-scrub'; define it under top-level `hooks:`";
 
@@ -1580,7 +1580,7 @@ diagnostics! {
         "A plane section's failover pool is invalid",
         "A failover pool inside a plane section (`tools.pools`, `agents.pools`, ...) cannot fail over as written: it has fewer than two members or more than the breaker's lane table holds, it shares its name with a registration, it names a member twice, a member belongs to another plane or is not defined, a member sits in two pools, or a `repeatable:` entry is empty.",
         "Fix the pool the message names: list two or more distinct members defined in the same plane section, give the pool its own name, and keep each registration in at most one pool."
-        => config_plane_pool_invalid(detail) "{detail}",
+        => config_plane_member_set_invalid(detail) "{detail}",
         example "tools:\n  pools:\n    search: { members: [brave] }",
         detail "tools.search: a failover pool needs at least TWO members (it has 1). A pool with one member has nowhere to fail over to, so it changes nothing; remove it or add the second registration";
 
