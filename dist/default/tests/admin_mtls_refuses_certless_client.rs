@@ -123,6 +123,7 @@ fn admin_listener_with_admin_tls_client_ca_rejects_certless_client() {
     )
     .unwrap();
     let (data, admin) = (common::boot::free_port(), common::boot::free_port());
+    let digest = busbar_contract::redacted::sha256_hex(ADMIN_TOKEN.as_bytes());
 
     std::fs::write(
         dir.join("config.yaml"),
@@ -137,7 +138,7 @@ store: {{module: memory}}
 identity-providers:
   admin-tokens:
     module: admin-tokens
-    token: {{ env: BUSBAR_ADMIN_TOKEN }}
+    settings: {{ sha256: "{digest}" }}
 auth:
   chain: [anonymous]
   admin_auth:

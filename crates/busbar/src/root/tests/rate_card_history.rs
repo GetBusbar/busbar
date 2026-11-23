@@ -84,14 +84,14 @@ fn the_journals_cards_migrate_under_time_keys_and_collapse_duplicates() {
     assert_eq!(
         history
             .current()
-            .card_at(4_999)
+            .rate_card_at(4_999)
             .map(|(_, card)| card.clone()),
         Some(super::rate_card_of(&boot))
     );
     assert_eq!(
         history
             .current()
-            .card_at(5_000)
+            .rate_card_at(5_000)
             .map(|(_, card)| card.clone()),
         Some(super::rate_card_of(&edit))
     );
@@ -200,8 +200,8 @@ fn the_migration_prices_every_instant_as_devs_rebuild_did_with_a_refused_correct
         for t in [0, 4_999, 5_000, 5_500, 5_999, 6_000, 9_999] {
             let dev_view = dev.history.current();
             let our_view = ours.current();
-            let dev_card = dev_view.card_at(t).map(|(_, c)| c.clone());
-            let our_card = our_view.card_at(t).map(|(_, c)| c.clone());
+            let dev_card = dev_view.rate_card_at(t).map(|(_, c)| c.clone());
+            let our_card = our_view.rate_card_at(t).map(|(_, c)| c.clone());
             assert_eq!(our_card, dev_card, "the card at {t} is dev's");
         }
     }
@@ -292,7 +292,10 @@ fn migration_preserves_boundary_sequences_and_same_timestamp_order_in_stored_his
     let history = snapshot.history(super::rate_card_of);
     for (at, fee) in [(0, 0), (99, 0), (100, 1), (199, 1), (200, 2), (1_000, 2)] {
         assert_eq!(
-            history.current().card_at(at).map(|(_, card)| card.clone()),
+            history
+                .current()
+                .rate_card_at(at)
+                .map(|(_, card)| card.clone()),
             Some(super::rate_card_of(&card(1.0, fee))),
             "same-timestamp ordering preserves the price at {at}"
         );

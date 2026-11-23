@@ -80,7 +80,7 @@ pub(crate) const CORE_SECRET_DEADLINE: Duration = Duration::from_secs(30);
 /// The budget of one native call (a hook call, a provisioning call) whose instance states no
 /// `timeout_ms` of its own: the one second the old dispatcher's default call budget gave.
 pub(crate) const DEFAULT_CALL_BUDGET: Duration = Duration::from_secs(1);
-/// Core's own secrets, resolved at boot through the secret kind into owned values (IF §11.2: the admin token,
+/// Core's own secrets, resolved at boot through the secret kind into owned values (IF §11.2: the operator token,
 /// the signing key). `None` = the config states no such reference.
 #[derive(Default)]
 pub(crate) struct CoreSecrets {
@@ -382,7 +382,7 @@ impl Booted {
         };
         format!(
             "MIN-3 boot: {} planes served through ports, {} shorthands declared, deployment dep_{}, \
-             store attached: true; core secrets: admin token {}, signing key {}",
+             store attached: true; core secrets: operator token {}, signing key {}",
             self.seats.len(),
             self.registry.sugars().len(),
             hex::encode(self.deployment),
@@ -624,8 +624,8 @@ impl ChannelAccounts {
     }
 }
 
-/// One admitted MIN-3 plane image: its identity and its signed manifest's `alias` (today's plane name, IF §12.10:
-/// `llm`, `mcp`, `a2a`, `streaming`, `decisions`; empty when the manifest states none).
+/// One admitted MIN-3 plane image: its identity and its signed manifest's `alias` (today's plane name, IF §12.10;
+/// empty when the manifest states none).
 pub(crate) struct PlaneImage {
     pub(super) identity: String,
     pub(super) alias: String,
@@ -642,7 +642,7 @@ pub(crate) struct PlaneImage {
 /// AGREED 2026-11-16), which the config read lifted off the section into `accepted` (keyed (instance, instance)), so
 /// the bag never carries it. Two images answering one name are refused, whether or not the document writes it. A
 /// section's `${VAR}` fills are bound at the document path the config read recorded them under: the section's
-/// top-level key as `grammar` records it (`pools:` for `llm`), never the instance name, so a filled credential is
+/// top-level key as `grammar` records it (a plane's own key), never the instance name, so a filled credential is
 /// handed as its handle (F:154).
 pub(super) fn plane_instances(
     images: &[PlaneImage],
@@ -666,7 +666,8 @@ pub(super) fn plane_instances(
         };
         // The section reaches the plane as written but for core's words
         // (`plane_seats::plane_section`: the section's `hooks:`, `upstream_credentials:`,
-        // `usage_observations:`, `pools:` and `work:`): the plane owns and validates the rest of its documented block,
+        // `usage_observations:`, the reserved member group key and `work:`): the plane owns and
+        // validates the rest of its documented block,
         // `canonical_uri` included (the plane settles it onto core's route audiences, [`settled_route_audiences`]).
         // A credential `${VAR}` fill is bound back to its reference (`filled::plane_bound`), so
         // the plane is handed a handle at a position it declared and never the bytes (F:154).
@@ -1052,14 +1053,14 @@ pub(crate) fn route_auth(
 
 /// The `providers:` connection library a plane registration resolves against (ARCH-PLAN D2a): every entry the
 /// operator's document states, laid over its catalog definition as the load resolved it, and every admitted plane
-/// with the config block it is written in and the dialect words it declares (D_DIALECT). A registration writing
+/// with the config block it is written in and the upstream protocol words it declares. A registration writing
 /// `provider: <name>` takes its connection from the entry; the entry belongs to the plane declaring its
 /// `protocol`, so a reference to a name the operator's document does not state, or to an entry another plane (or
 /// no plane) speaks, is refused as the library refuses it (`config::providers::resolve_connection`).
 pub(crate) struct RegistrationLibrary {
     /// The operator's entries, each already laid over its catalog definition, in the library's one grammar.
     deployed: busbar_contract::json::Map,
-    /// Every admitted plane instance: (its config block, its D_DIALECT words).
+    /// Every admitted plane instance: (its config block, its declared upstream protocol words).
     planes: Vec<(String, Vec<String>)>,
     /// The grammar of the read the registrations belong to: each one's `auth:` secret reference is read under it,
     /// so a shorthand an admitted secret module declares reads there as it reads in the rest of the document.
@@ -1086,18 +1087,18 @@ impl RegistrationLibrary {
                     instance.identity.as_str(),
                     (
                         section_key(&described, &instance.name),
-                        plane_dialects(&described),
+                        plane_protocols(&described),
                     ),
                 ))
             })
             .collect::<Result<Vec<_>, String>>()?;
-        refuse_shared_dialect_words(&planes)?;
+        refuse_shared_protocol_words(&planes)?;
         let planes = planes.into_iter().map(|(_, plane)| plane).collect();
         Self::new(providers, planes).map(|library| Self { sugars, ..library })
     }
 
     /// The library over `providers` (the operator's entries merged with the catalog's) and `planes` (each admitted
-    /// plane's block and dialect words). The entry is written in the library's grammar: `url` (the resolved
+    /// plane's block and protocol words). The entry is written in the library's grammar: `url` (the resolved
     /// `base_url`), the credential reference only when the operator wrote one (`api_key: none` states none), the
     /// auth style word, and every other key the entry carries, opaque, for the owning plane to judge.
     /// Its registrations are read under no shorthand grammar (canonical references only); [`Self::of`] carries the
@@ -1168,7 +1169,7 @@ impl RegistrationLibrary {
 
     /// Plane instance `instance`'s registrations at `pointers` in its `authored` block (written under `block`),
     /// each `provider: <name>` resolved against this library with the plane of `block` as the referrer. A plane
-    /// declaring no dialect word owns no library entry (an entry belongs to the plane declaring its protocol), so
+    /// declaring no protocol word owns no library entry (an entry belongs to the plane declaring its protocol), so
     /// its registrations are read as before the library: inline connections only, and every `provider:`
     /// reference refused as naming nothing configured.
     pub(crate) fn declared(
@@ -1182,15 +1183,15 @@ impl RegistrationLibrary {
         let words: Vec<Vec<&str>> = self
             .planes
             .iter()
-            .map(|(_, dialects)| dialects.iter().map(String::as_str).collect())
+            .map(|(_, protocols)| protocols.iter().map(String::as_str).collect())
             .collect();
         let admitted: Vec<LibraryPlane<'_>> = self
             .planes
             .iter()
             .zip(&words)
-            .map(|((plane_block, _), dialects)| LibraryPlane {
+            .map(|((plane_block, _), protocols)| LibraryPlane {
                 block: plane_block.as_str(),
-                dialects: dialects.as_slice(),
+                dialects: protocols.as_slice(),
                 schema: None,
             })
             .collect();
@@ -1232,12 +1233,12 @@ impl RegistrationLibrary {
     }
 }
 
-/// BUSBAR-3412 at admission: no dialect word (D_DIALECT) is declared by two admitted plane images. `planes` pairs
+/// BUSBAR-3412 at admission: no protocol word (D_DIALECT) is declared by two admitted plane images. `planes` pairs
 /// each configured plane instance's image identity with its (block, words); an image run as several instances
 /// declares its words once, so only distinct images can share one. Refused here, where the admitted planes are
 /// joined into the library, so boot, `--validate` and a configuration reload all judge it, and refused even when
 /// no entry or registration names the word (a hook word is refused only on use).
-fn refuse_shared_dialect_words(planes: &[(&str, (String, Vec<String>))]) -> Result<(), String> {
+fn refuse_shared_protocol_words(planes: &[(&str, (String, Vec<String>))]) -> Result<(), String> {
     let mut seen = std::collections::BTreeSet::new();
     let once: Vec<&(String, Vec<String>)> = planes
         .iter()
@@ -1246,15 +1247,15 @@ fn refuse_shared_dialect_words(planes: &[(&str, (String, Vec<String>))]) -> Resu
         .collect();
     let words: Vec<Vec<&str>> = once
         .iter()
-        .map(|(_, dialects)| dialects.iter().map(String::as_str).collect())
+        .map(|(_, protocols)| protocols.iter().map(String::as_str).collect())
         .collect();
     let admitted: Vec<busbar_kernel::config::providers::LibraryPlane<'_>> = once
         .iter()
         .zip(&words)
         .map(
-            |((block, _), dialects)| busbar_kernel::config::providers::LibraryPlane {
+            |((block, _), protocols)| busbar_kernel::config::providers::LibraryPlane {
                 block: block.as_str(),
-                dialects: dialects.as_slice(),
+                dialects: protocols.as_slice(),
                 schema: None,
             },
         )
@@ -1267,8 +1268,8 @@ fn refuse_shared_dialect_words(planes: &[(&str, (String, Vec<String>))]) -> Resu
     })
 }
 
-/// The upstream dialect words plane image `described` declares (D_DIALECT), in describe order.
-fn plane_dialects(described: &busbar_plugin_loader::instance::Described) -> Vec<String> {
+/// The upstream protocol words plane image `described` declares (D_DIALECT), in describe order.
+fn plane_protocols(described: &busbar_plugin_loader::instance::Described) -> Vec<String> {
     described
         .paths(busbar_plugin_abi::plane::tag::D_DIALECT)
         .map(str::to_owned)
@@ -1401,7 +1402,7 @@ pub(crate) fn declared_paths(
                     .paths(D_UPSTREAM_PATH)
                     .map(str::to_owned)
                     .collect(),
-                // A plane that states dialects has its members and groups resolved by the
+                // A plane that states member paths has its members and groups resolved by the
                 // provider catalog (ROOT-TERM-CUT G4): no section walk reads them twice.
                 catalog: described.member_paths().next().is_some(),
             };
@@ -1795,7 +1796,7 @@ impl Steps<'_> {
             .await
             .map_err(|denied| {
                 format!(
-                    "plane `{instance}`: its kept trust decisions could not be read ({denied:?}); \
+                    "plane `{instance}`: its kept trust rulings could not be read ({denied:?}); \
                      nothing is served on trust it cannot read"
                 )
             })?;
@@ -1930,7 +1931,7 @@ impl Steps<'_> {
             Arc::new(busbar_kernel::connections::SeatGrants::new(
                 Arc::clone(connections),
                 who.clone(),
-            )) as Arc<dyn busbar_kernel::connections::CallerGrants>
+            ))
         });
         // K9: the seat's egress walk and carrier over the boot's upstream table, under the instance's core-held
         // `insecure_transport.accept`. Neither holds a runtime handle: a session awaits them on its own task.
@@ -2037,6 +2038,13 @@ impl Steps<'_> {
             spec.public_url,
         )
         .map_err(|why| OpenError::Unknown(format!("plane `{}`: {why}", spec.name)))?;
+        if let Some(audience) = audience.as_deref() {
+            // A key minted for this seat's audience is the one its consent address is visited with.
+            self.connects
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .bind_audience(spec.name, audience);
+        }
         self.seats
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -2066,7 +2074,7 @@ impl Steps<'_> {
 
 /// The route audiences (D6 `<term>.routes.<id>.audience`) each plane instance's settled block binds,
 /// by instance name (`plane_of` names the plane instance a settled answer's index is, `None` for any
-/// other kind). Core reads an audience only there (CC-53): a plane's own audience word (MCP's
+/// other kind). Core reads an audience only there (CC-53): a plane's own audience word (such as
 /// `canonical_uri`) is the plane's to settle onto its routes, so the boot that first reads a block
 /// still stating it serves the seat bound to what the plane settled (the write-back lands it for the
 /// next boot), and core never reads the word. A settled audience that is not an absolute http(s) URI
@@ -2187,16 +2195,16 @@ pub(crate) fn seat_audience(
     }
 }
 
-/// RFC 9728 §3.1: the well-known path segment a protected resource's metadata document is published
-/// under, inserted between the resource identifier's authority and its path.
-const PROTECTED_RESOURCE_METADATA: &str = "/.well-known/oauth-protected-resource";
+// RFC 9728 §3.1: the well-known path segment a protected resource's metadata document is published
+// under, inserted between the resource identifier's authority and its path: the kernel's one definition.
+use busbar_kernel::auth::resource_metadata::WELL_KNOWN as PROTECTED_RESOURCE_METADATA;
 
 /// The `WWW-Authenticate` auth-param (RFC 9728 §5.1) naming a protected resource's metadata URL.
 const RESOURCE_METADATA_PARAM: &str = "resource_metadata=\"";
 
 /// The audience a plane instance declares for itself: the RFC 8707 resource its routes' 401
 /// challenge names. A route whose challenge points a caller at the protected-resource metadata
-/// `{public_url}/.well-known/oauth-protected-resource<path>` states that the route is the protected
+/// `{public_url}<PROTECTED_RESOURCE_METADATA><path>` states that the route is the protected
 /// resource `<public_url><path>` (RFC 9728 §3.1; §3.3: the document's `resource` is exactly the
 /// identifier its well-known URL was built from), so the route is bound to that audience: a plane
 /// that tells callers which resource to obtain a token for is never served admitting a token
@@ -2363,7 +2371,7 @@ fn deployment_read_over(
 /// A config that names no store (UD-09: config is literal, no store named = no store): no store image is
 /// admitted and no store instance opens. Core's own startup is admitted over its process table
 /// ([`busbar_kernel::persistence::unpersisted`], ephemeral, never a plugin), and the deployment id is minted
-/// there once for this process (DECISIONS-LOG 19 Nov 23:24): it changes at every restart, and the boot says so.
+/// there once for this process (owner log, 19 Nov 23:24): it changes at every restart, and the boot says so.
 async fn storeless_startup(slot: &Arc<Mutex<Option<Startup>>>) -> Result<[u8; 16], String> {
     use busbar_kernel::persistence::unpersisted::{Unpersisted, STORELESS_NOTICE};
     let table: busbar_contract::persistence::axis::OpenedBackend = Unpersisted::open()?;
@@ -2396,7 +2404,7 @@ async fn core_secrets_of(cfg: &RootCfg, secrets: &BootSecrets) -> Result<CoreSec
     if let Some(auth) = &cfg.auth {
         if let Some((instance, reference)) = auth.operator_token() {
             out.operator_token = Some(
-                resolve("the admin token", reference)
+                resolve("the operator token", reference)
                     .await
                     .map_err(|why| format!("`identity-providers.{instance}`: {why}"))?,
             );
@@ -2608,7 +2616,7 @@ pub(crate) struct ServingReady {
     /// have a trust book attached to it.
     storeless: bool,
     normalization_source: Option<(std::path::PathBuf, busbar_contract::secure::SecureString)>,
-    /// Each plane section's `pools:`, walked natively (#108, route-classes K2 amendment).
+    /// Each plane section's member groups, walked natively (#108, route-classes K2 amendment).
     section_groups: super::plane_seats::SectionGroupsByInstance,
     /// Each plane section's `work:` bounds ([`work_bounds`]): the custody this generation builds holds them.
     work_bounds: WorkBoundsByInstance,
@@ -2625,6 +2633,21 @@ impl ServingReady {
         Arc::clone(self.candidate_secrets.resolver())
     }
 
+    /// D295: this candidate's plane instances, narrated through the registry that admitted them.
+    pub(crate) fn narration(&self) -> PlaneNarration {
+        PlaneNarration {
+            registry: Arc::clone(&self.built.registry),
+            planes: self
+                .instances
+                .iter()
+                .filter(|one| one.kind == KindCode::Plane)
+                .cloned()
+                .collect(),
+            public_url: self.public_url.clone(),
+            converting: self.converting,
+        }
+    }
+
     /// Reserve the complete candidate before any export pump receives a producer handle: the
     /// exports this generation opens (a runtime candidate opens none).
     pub(crate) fn export_names(&self) -> impl Iterator<Item = String> + '_ {
@@ -2635,7 +2658,7 @@ impl ServingReady {
     }
 
     /// This build's join onto its generation's library view: the admitted planes its registrations
-    /// resolved against (block and dialect words) and each registration naming a `providers:` entry.
+    /// resolved against (block and protocol words) and each registration naming a `providers:` entry.
     pub(crate) fn library_join(&self) -> busbar_kernel::config::library_view::LibraryJoin {
         busbar_kernel::config::library_view::LibraryJoin {
             planes: self.library.planes.clone(),
@@ -2645,6 +2668,48 @@ impl ServingReady {
                 .flat_map(|declared| declared.references.iter().cloned())
                 .collect(),
         }
+    }
+}
+
+/// D295: one candidate's sessionless plane narration ([`ServingReady::narration`]): each configured plane
+/// instance's bag, bound as its serving open binds it, answered by the plane's `narrate` over the lanes core
+/// holds. A plane image that does not state `FMT_NARRATES` narrates nothing.
+pub(crate) struct PlaneNarration {
+    registry: Arc<MinRegistry>,
+    planes: Vec<Configured>,
+    public_url: Option<String>,
+    converting: bool,
+}
+
+impl busbar_kernel::appbuild::BootNarrator for PlaneNarration {
+    fn narrate<'a>(
+        &'a self,
+        lanes: &'a [busbar_plugin_abi::plugin::Lane<'a>],
+    ) -> BoxFut<'a, Result<Vec<busbar_kernel::appbuild::BootLine>, String>> {
+        use busbar_kernel::appbuild::BootLine;
+        use busbar_plugin_loader::instance::BootLineKind;
+        Box::pin(async move {
+            // The route auth facts name the auth instances a serving open reads; a narration reads none.
+            let route_auth = std::collections::BTreeMap::new();
+            let mut lines = Vec::new();
+            for (_, spec) in specifications(
+                &self.planes,
+                self.public_url.as_deref(),
+                &route_auth,
+                self.converting,
+            ) {
+                let narrated = self
+                    .registry
+                    .narrate(&spec, lanes)
+                    .await
+                    .map_err(|error| super::boot::walk::OpenText(&error).to_string())?;
+                lines.extend(narrated.into_iter().map(|line| match line.kind {
+                    BootLineKind::Stderr => BootLine::Stderr(line.text),
+                    BootLineKind::Info => BootLine::Info(line.text),
+                }));
+            }
+            Ok(lines)
+        })
     }
 }
 
@@ -2968,7 +3033,7 @@ fn prepare_serving_owned(
         .iter()
         .map(|(name, split)| {
             busbar_kernel::plane_driver::port_egress::SeatPool::of(name, &split.definitions)
-                .map(|pool| (name.clone(), pool))
+                .map(|seat| (name.clone(), seat))
         })
         .collect::<Result<std::collections::BTreeMap<_, _>, _>>()?;
     let selected_policy = (!converting)
@@ -2985,7 +3050,7 @@ fn prepare_serving_owned(
         .transpose()?;
     let mut next_destination = registrations
         .values()
-        .flat_map(|pool| pool.members.iter().map(|member| member.destination.get()))
+        .flat_map(|seat| seat.members.iter().map(|member| member.destination.get()))
         .max()
         .map_or(Ok(0), |last| {
             last.checked_add(1)
@@ -2993,7 +3058,7 @@ fn prepare_serving_owned(
         })?;
     let mut next_need = registrations
         .values()
-        .flat_map(|pool| pool.needs().map(|need| need.0))
+        .flat_map(|seat| seat.needs().map(|need| need.0))
         .max()
         .map_or(Ok(0), |last| {
             last.checked_add(1).ok_or("catalog Need IDs exhausted")
@@ -3022,13 +3087,13 @@ fn prepare_serving_owned(
                 .checked_add(1)
                 .ok_or("catalog destination IDs exhausted")?;
             let need = allocate_need()?;
-            let websocket = allocate_need()?;
+            let upgrade_need = allocate_need()?;
             allocations.insert(
                 pair.clone(),
                 super::min3_provider_catalog::Allocation {
                     destination,
                     need,
-                    websocket,
+                    upgrade_need,
                     upstream: format!("catalog-{}", destination.get()).into(),
                 },
             );
@@ -3142,12 +3207,12 @@ fn prepare_serving_owned(
     let registration_rows = declared
         .iter()
         .filter_map(|(name, split)| {
-            registrations.get(name).map(|pool| {
+            registrations.get(name).map(|seat| {
                 super::plane_seats::registration_rows(
                     name,
                     split,
-                    pool,
-                    section_groups.get(name).map(|pools| pools.as_ref()),
+                    seat,
+                    section_groups.get(name).map(|groups| groups.as_ref()),
                 )
             })
         })
@@ -3354,7 +3419,7 @@ pub(super) async fn finish_with_store(
         .transpose()?;
     let hooks = hook_environment.as_ref();
     if let Some(hooks) = hooks {
-        hooks.check_pools(&instances)?;
+        hooks.check_groups(&instances)?;
     }
     let specs = specifications(&instances, public_url.as_deref(), &route_auth, converting);
     let records = Arc::new(StoreRecords::new(Arc::clone(&core)));
@@ -3910,10 +3975,10 @@ pub(super) async fn finish_with_store(
         .insert(destination, binding);
     }
     for (name, staged) in staged_catalogs {
-        let pools = provider_plan
-            .pools
+        let groups = provider_plan
+            .groups
             .get(&name)
-            .ok_or("staged catalog has no retained pool policy")?
+            .ok_or("staged catalog has no retained member group policy")?
             .clone();
         let catalog = super::plane_seats::CatalogSeat {
             plan: Arc::new(
@@ -3922,7 +3987,7 @@ pub(super) async fn finish_with_store(
                     .ok_or("staged catalog lost its exact resolved plan")?,
             ),
             sealed: staged.seal(&outbound)?,
-            groups: pools,
+            groups,
         };
         steps.seat.catalogs.insert(name, Arc::new(catalog));
     }
@@ -4456,7 +4521,7 @@ impl ValidateOpened {
     /// `auth_bindings::bind_providers`) and closed at once: the refusal of each one its image refuses, worded
     /// "provider '<p>' <style> credential (from <reference>) is invalid: <why>". A credential served by a
     /// dropped-in secret plugin is not opened here (that plugin may reach the network): boot judges it.
-    pub(crate) async fn outbound_refusals(&self, cfg: &RootCfg) -> Vec<String> {
+    pub(crate) async fn outbound_refusals(&self, cfg: &RootCfg, unset: &[String]) -> Vec<String> {
         use busbar_contract::secret::SecretAxis as _;
         use busbar_kernel::auth_bindings::{
             self, CredentialFrom, MemberView, ProviderAuth, ProviderPlan, ProviderView,
@@ -4468,11 +4533,8 @@ impl ValidateOpened {
             .iter()
             .filter_map(|(name, provider)| {
                 let word = provider.auth.as_ref()?.as_str();
-                let module = provider.api_key.source_module()?;
-                (declared(word)
-                    && !cfg.identity_providers.contains_key(word)
-                    && super::native_secrets::NATIVE.linked(module))
-                .then_some((name.as_str(), word))
+                (declared(word) && !cfg.identity_providers.contains_key(word))
+                    .then_some((name.as_str(), word))
             })
             .collect();
         let views: Vec<ProviderView<'_>> = checked
@@ -4544,6 +4606,38 @@ impl ValidateOpened {
                 |grammar| shorthand_of(&grammar.sugars, &provider.api_key),
             );
             let refs = self.prefix.refs();
+            // Settings and endpoint declarations belong to the auth image even when the
+            // credential is unavailable offline. Its ordinary check binds secret handles,
+            // so it can judge those settings without resolving or inventing a credential.
+            if let Err(error) = self
+                .built
+                .registry
+                .check_endpoints_with_refs(&spec, &refs)
+                .await
+            {
+                refusals.push(format!(
+                    "provider '{name}' {} binding `auth.{}` was refused: {}",
+                    implicit.style,
+                    implicit.name,
+                    super::boot::walk::OpenText(&error)
+                ));
+                continue;
+            }
+            // A deferred credential remains deferred, but its owner's settings check above
+            // always runs. Dropped-in secret sources are resolved only at boot.
+            if !provider
+                .api_key
+                .source_module()
+                .is_some_and(|module| super::native_secrets::NATIVE.linked(module))
+                || unset.iter().any(|name| {
+                    !name.is_empty()
+                        && described
+                            .split_once(':')
+                            .is_some_and(|(_, value)| value == name)
+                })
+            {
+                continue;
+            }
             // 1.6 growth (D_JUDGE_CREDENTIAL): an image that states the judgement for this style judges the
             // resolved credential in its pure DRY_RUN check; its refusal is the provider's credential refusal.
             // An image that states none is not called, and its `open` below judges what it judges.

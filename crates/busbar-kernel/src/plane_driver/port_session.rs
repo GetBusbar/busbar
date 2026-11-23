@@ -606,6 +606,11 @@ pub trait Effects: Sync {
         false
     }
 
+    /// The selected route explicitly permits content declared OUTPUT_UNREAD. Default: deny.
+    fn allow_unread_output(&self) -> bool {
+        false
+    }
+
     /// OUTPUT-GATE: the client bytes a screened unit holds back of a streamed answer before its output gates
     /// screen them (the smallest `output_window_bytes` of its output gates). Read only when
     /// [`Effects::screens_output`]; default: the most one output document carries.
@@ -765,7 +770,7 @@ pub struct OutputWindow {
     /// The plane stated an OUTPUT in this window; a window without one is screened as no document (refused).
     stated: bool,
     /// The plane said it handed out content in this window that its OUTPUT does not state (OUTPUT_UNREAD):
-    /// the window is screened as no document (refused), whatever it stated.
+    /// without the selected route's explicit permission the window is refused, whatever it stated.
     unread: bool,
     /// The client bytes (BODY, MSG) held in this window, over the held items up to `counted`.
     held: u64,
@@ -837,6 +842,24 @@ impl OutputWindow {
         self.counted = client.len();
     }
 
+    /// Apply the selected route's unread policy to this window. Permission covers only explicitly
+    /// declared unread content: any stated text still reaches the gates, and undeclared content refuses.
+    pub(super) async fn screen(
+        &mut self,
+        effects: &dyn Effects,
+        end: bool,
+    ) -> Result<(), SessionError> {
+        if self.unread && effects.allow_unread_output() {
+            self.unread = false;
+            if !self.stated {
+                // Consume this window, including its overlap, without inventing a text document.
+                drop(self.cut(end));
+                return Ok(());
+            }
+        }
+        effects.screen_output(self.cut(end)).await
+    }
+
     /// Close the window for its gates: its document (`None` when the plane stated no OUTPUT in it, or said it
     /// handed out content it did not state, which the gates refuse), the last OUTPUT kept to lead the next
     /// window unless this one ends the attempt.
@@ -846,7 +869,8 @@ impl OutputWindow {
     ) -> Option<(Arc<str>, busbar_contract::secure::SecureVec)> {
         self.held = 0;
         self.ended = end;
-        let stated = std::mem::take(&mut self.stated) && !std::mem::take(&mut self.unread);
+        let unread = std::mem::take(&mut self.unread);
+        let stated = std::mem::take(&mut self.stated) && !unread;
         let document = self.document.take();
         if !end {
             if let Some((content_type, document)) = &document {
@@ -870,8 +894,8 @@ pub(super) fn content(item: &ToClient) -> bool {
 /// the upstream reply's window (a local answer, a command, a carrier's message, a duplex message, the END
 /// answer) is about to hand out on a unit whose selection holds an output gate pass its output gates first,
 /// as one window of what `window` was stated for them. Items with no content (heads, trailers, the END)
-/// pass unscreened. Content the plane stated no OUTPUT for, or said it did not state (OUTPUT_UNREAD), is
-/// screened as no document: the gates refuse it. `Err` = refused; the caller drops `new`. A unit without an
+/// pass unscreened. Unless explicitly allowed by this route, content declared OUTPUT_UNREAD is
+/// screened as no document: the gates refuse it. Missing OUTPUT without OUTPUT_UNREAD always refuses. `Err` = refused; the caller drops `new`. A unit without an
 /// output gate screens nothing.
 pub(super) async fn screen_out(
     effects: &dyn Effects,
@@ -881,7 +905,7 @@ pub(super) async fn screen_out(
     if !effects.screens_output() || !new.iter().any(content) {
         return Ok(());
     }
-    effects.screen_output(window.cut(false)).await
+    window.screen(effects, false).await
 }
 
 /// OUTPUT-GATE-SESSIONS (pm/OUTPUT-GATE-DESIGN.md section 3, sessions; section 2.5): a live session (a message
@@ -2641,3 +2665,21 @@ pub fn render<K: Calls + ?Sized>(
 #[cfg(test)]
 #[path = "tests/port_session_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod output_window_tests {
+    use super::OutputWindow;
+    use std::sync::Arc;
+
+    #[test]
+    fn unread_output_declaration_is_consumed_by_its_own_window() {
+        let mut window = OutputWindow::default();
+        window.said_unread();
+        assert!(window.cut(false).is_none());
+        window.state(Arc::from("text/plain"), b"screen this".as_slice().into());
+        let (_, text) = window
+            .cut(true)
+            .expect("the next window states all its content");
+        assert_eq!(text.as_slice(), b"screen this");
+    }
+}

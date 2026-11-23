@@ -494,7 +494,12 @@ pub const CORE_PROVIDER_KEYS: &[&str] = &[
     "auth",
     "allow_metadata_hosts",
     "health",
+    // How core reaches and trusts the entry (ARCH-PLAN D2): core's upstream grammar, never a plane's key.
+    "tls",
 ];
+
+/// The key of an entry's TLS identity (`tls.trust`, `tls.pin_spki`, `tls.client_identity`), core's.
+const PROVIDER_TLS_KEY: &str = "tls";
 
 /// ONE RESOLVED PROVIDER: its catalog definition merged with its deployment. The kernel-owned keys
 /// typed, the rest an opaque [`ProviderTable`]. Not config grammar (it is never parsed), so it is not
@@ -521,8 +526,16 @@ pub struct ResolvedProvider {
     pub auth: Option<ProviderAuth>,
     /// The per-provider metadata allow-override (see `ProviderCfg::allow_metadata_hosts`).
     pub allow_metadata_hosts: Vec<String>,
+    /// The entry's TLS identity (`tls:`) as written, read by core's upstream grammar when the entry is dialled
+    /// (ARCH-PLAN D2) and never handed to a plane.
+    pub tls: Option<Value>,
     /// Every other key of the entry, unread.
     pub table: ProviderTable,
+}
+
+/// The entry's `tls:` taken out of its plane table: core's, never the plane's. A null (unset) is none.
+fn take_tls(table: &mut ProviderTable) -> Option<Value> {
+    table.remove(PROVIDER_TLS_KEY).filter(|v| !v.is_null())
 }
 
 trait PlaneFields {
@@ -1131,6 +1144,8 @@ impl ResolvedProvider {
                 table.insert(key.clone(), Value::Null);
             }
         }
+        // The operator's `tls: null` unsets the shipped identity: none is dialled with.
+        let tls = take_tls(&mut table).filter(|_| optional(PROVIDER_TLS_KEY));
         Self {
             base_url: if optional("base_url") {
                 deploy
@@ -1172,6 +1187,7 @@ impl ResolvedProvider {
             } else {
                 Vec::new()
             },
+            tls,
             table,
         }
     }
@@ -1196,7 +1212,8 @@ impl ResolvedProvider {
 
 impl From<ProviderCfg> for ResolvedProvider {
     fn from(p: ProviderCfg) -> Self {
-        let table = with_options(&p, &p.options);
+        let mut table = with_options(&p, &p.options);
+        let tls = take_tls(&mut table);
         Self {
             base_url: p.base_url,
             api_key: p.api_key,
@@ -1208,6 +1225,7 @@ impl From<ProviderCfg> for ResolvedProvider {
             subject: p.subject,
             auth: p.auth,
             allow_metadata_hosts: p.allow_metadata_hosts,
+            tls,
             table,
         }
     }
@@ -1349,6 +1367,7 @@ impl std::fmt::Debug for ResolvedProvider {
             subject,
             auth,
             allow_metadata_hosts,
+            tls,
             table,
         } = self;
         f.debug_struct("ResolvedProvider")
@@ -1362,6 +1381,8 @@ impl std::fmt::Debug for ResolvedProvider {
             .field("subject", subject)
             .field("auth", auth)
             .field("allow_metadata_hosts", allow_metadata_hosts)
+            // Whether an identity is written, never its text.
+            .field("tls", &tls.is_some())
             .field("table", &table.keys().collect::<Vec<_>>())
             .finish()
     }

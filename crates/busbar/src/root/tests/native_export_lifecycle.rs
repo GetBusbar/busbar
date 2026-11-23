@@ -188,6 +188,7 @@ impl NativeExport {
                 rules: &(Arc::clone(&rules) as Arc<dyn RootRules>),
                 boot_store: Arc::clone(&core),
                 secret_resolver: ready.resolver(),
+                narrator: Some(&ready.narration()),
             })
             .await
             .expect("build the boot App over its actual admitted native owners");

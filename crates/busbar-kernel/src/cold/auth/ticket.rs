@@ -6,7 +6,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::auth::native_ticket::Unredeemed;
+use crate::auth::native_ticket::{
+    Binding, Unredeemed, BINDING_MARK, BINDING_ROOM, PLANE_RECORD_MAX,
+};
 
 impl Unredeemed {
     /// The full book's sweep: let go of every ticket of every issuer that has expired at `now_s`,
@@ -42,5 +44,32 @@ impl Unredeemed {
         held.insert(expires_at, 1);
         self.by_key.insert(Box::from(key), held);
         self.total += 1;
+    }
+}
+
+impl Binding<'_> {
+    /// The row: the mark, the expiry, the door, the key record, then the plane's record. The key
+    /// record is written into the row in place; its length word is filled in after it.
+    pub(crate) fn seal(&self, plane_record: &[u8]) -> Option<Vec<u8>> {
+        let door = self.door.as_bytes();
+        if plane_record.len() > PLANE_RECORD_MAX {
+            return None;
+        }
+        let mut row = Vec::with_capacity(BINDING_ROOM + plane_record.len());
+        row.extend_from_slice(BINDING_MARK);
+        row.extend_from_slice(&self.expires_at.to_be_bytes());
+        row.extend_from_slice(&u16::try_from(door.len()).ok()?.to_be_bytes());
+        row.extend_from_slice(door);
+        let len_at = row.len();
+        row.extend_from_slice(&[0; 4]);
+        busbar_contract::json::to_writer(&mut row, &self.key).ok()?;
+        let key_len = row.len() - len_at - 4;
+        if key_len + door.len() + BINDING_MARK.len() + 8 + 2 + 4 > BINDING_ROOM {
+            return None;
+        }
+        row.get_mut(len_at..len_at + 4)?
+            .copy_from_slice(&u32::try_from(key_len).ok()?.to_be_bytes());
+        row.extend_from_slice(plane_record);
+        Some(row)
     }
 }
