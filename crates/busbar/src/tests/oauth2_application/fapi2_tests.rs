@@ -21,6 +21,7 @@ const REDIRECT_URI: &str = "http://127.0.0.1:9999/cb";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 const SCOPE: &str = "read";
+const RESOURCE_REQUEST: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fapi2","version":"1"}}}"#;
 const CLIENT_ID: &str = "fapi-client";
 const OTHER_CLIENT_ID: &str = "fapi-client-2";
 
@@ -1138,12 +1139,22 @@ async fn bound_token(s: &Subject, dpop: &Key) -> String {
 async fn resource(s: &Subject, authorization: &str, proofs: &[String]) -> u16 {
     let mut req = s
         .client
-        .get(format!("{}/stats", s.base))
+        .post(format!("{}/mcp", s.base))
+        .json(RESOURCE_REQUEST)
         .header("authorization", authorization);
     for proof in proofs {
         req = req.header("DPoP", proof);
     }
-    req.send().await.expect("resource").status().as_u16()
+    let response = req.send().await.expect("resource");
+    let status = response.status().as_u16();
+    if status == 200 {
+        let body = super::read_json(response).await;
+        assert!(
+            body["result"]["protocolVersion"].as_str().is_some(),
+            "the protected MCP resource opened a session: {body}"
+        );
+    }
+    status
 }
 
 #[tokio::test]
@@ -1152,9 +1163,9 @@ async fn a_dpop_bound_token_reaches_the_resource_with_its_proof() {
     let s = serve(true).await;
     let dpop = Key::new("dpop");
     let token = bound_token(&s, &dpop).await;
-    let htu = format!("{}/stats", s.origin);
+    let htu = format!("{}/mcp", s.origin);
     for scheme in ["DPoP", "dpop", "DPOP"] {
-        let proof = dpop.resource_proof("GET", &htu, Some(&ath(&token)), now());
+        let proof = dpop.resource_proof("POST", &htu, Some(&ath(&token)), now());
         assert_eq!(
             resource(&s, &format!("{scheme} {token}"), &[proof]).await,
             200,
@@ -1177,7 +1188,8 @@ async fn with_an_authorization_server_a_bound_token_is_admitted_only_with_its_pr
     );
     let failing = s
         .client
-        .get(format!("{}/stats", s.base))
+        .post(format!("{}/mcp", s.base))
+        .json(RESOURCE_REQUEST)
         .header("authorization", "DPoP x")
         .header("DPoP", "not-a-proof")
         .header("x-api-key", &token)
@@ -1190,8 +1202,8 @@ async fn with_an_authorization_server_a_bound_token_is_admitted_only_with_its_pr
         failing, 401,
         "a failing proof never falls through to a bound x-api-key (proof_failed)"
     );
-    let htu = format!("{}/stats", s.origin);
-    let proof = dpop.resource_proof("GET", &htu, Some(&ath(&token)), now());
+    let htu = format!("{}/mcp", s.origin);
+    let proof = dpop.resource_proof("POST", &htu, Some(&ath(&token)), now());
     assert_eq!(
         resource(&s, &format!("DPoP {token}"), &[proof]).await,
         200,
@@ -1209,8 +1221,8 @@ async fn an_inbound_receipt_preserves_real_dpop_proof_checks_and_single_use() {
     let s = serve(true).await;
     let dpop = Key::new("inbound-dpop");
     let token = bound_token(&s, &dpop).await;
-    let htu = format!("{}/stats", s.origin);
-    let good = || dpop.resource_proof("GET", &htu, Some(&ath(&token)), now());
+    let htu = format!("{}/mcp", s.origin);
+    let good = || dpop.resource_proof("POST", &htu, Some(&ath(&token)), now());
     assert_eq!(
         resource(&s, &format!("DPoP {token}"), &[]).await,
         401,
@@ -1223,15 +1235,15 @@ async fn an_inbound_receipt_preserves_real_dpop_proof_checks_and_single_use() {
     );
     for proof in [
         "not.a.proof".to_string(),
-        Key::new("foreign-proof-key").resource_proof("GET", &htu, Some(&ath(&token)), now()),
-        dpop.resource_proof("POST", &htu, Some(&ath(&token)), now()),
+        Key::new("foreign-proof-key").resource_proof("POST", &htu, Some(&ath(&token)), now()),
+        dpop.resource_proof("GET", &htu, Some(&ath(&token)), now()),
         dpop.resource_proof(
-            "GET",
+            "POST",
             &format!("{}/elsewhere", s.origin),
             Some(&ath(&token)),
             now(),
         ),
-        dpop.resource_proof("GET", &htu, Some(&ath("different-token")), now()),
+        dpop.resource_proof("POST", &htu, Some(&ath("different-token")), now()),
     ] {
         assert_eq!(resource(&s, &format!("DPoP {token}"), &[proof]).await, 401);
     }
@@ -1255,8 +1267,8 @@ async fn the_resource_refuses_what_rfc_9449_forbids() {
     let s = serve(true).await;
     let dpop = Key::new("dpop");
     let token = bound_token(&s, &dpop).await;
-    let htu = format!("{}/stats", s.origin);
-    let good = || dpop.resource_proof("GET", &htu, Some(&ath(&token)), now());
+    let htu = format!("{}/mcp", s.origin);
+    let good = || dpop.resource_proof("POST", &htu, Some(&ath(&token)), now());
     let as_dpop = format!("DPoP {token}");
 
     assert_eq!(
@@ -1279,7 +1291,7 @@ async fn the_resource_refuses_what_rfc_9449_forbids() {
         resource(
             &s,
             &as_dpop,
-            &[Key::new("stranger").resource_proof("GET", &htu, Some(&ath(&token)), now())]
+            &[Key::new("stranger").resource_proof("POST", &htu, Some(&ath(&token)), now())]
         )
         .await,
         401,
@@ -1289,7 +1301,7 @@ async fn the_resource_refuses_what_rfc_9449_forbids() {
         resource(
             &s,
             &as_dpop,
-            &[dpop.resource_proof("POST", &htu, Some(&ath(&token)), now())]
+            &[dpop.resource_proof("GET", &htu, Some(&ath(&token)), now())]
         )
         .await,
         401,
@@ -1300,7 +1312,7 @@ async fn the_resource_refuses_what_rfc_9449_forbids() {
             &s,
             &as_dpop,
             &[dpop.resource_proof(
-                "GET",
+                "POST",
                 &format!("{}/elsewhere", s.origin),
                 Some(&ath(&token)),
                 now()
@@ -1314,7 +1326,7 @@ async fn the_resource_refuses_what_rfc_9449_forbids() {
         resource(
             &s,
             &as_dpop,
-            &[dpop.resource_proof("GET", &htu, None, now())]
+            &[dpop.resource_proof("POST", &htu, None, now())]
         )
         .await,
         401,
@@ -1324,7 +1336,7 @@ async fn the_resource_refuses_what_rfc_9449_forbids() {
         resource(
             &s,
             &as_dpop,
-            &[dpop.resource_proof("GET", &htu, Some(&ath("another-token")), now())]
+            &[dpop.resource_proof("POST", &htu, Some(&ath("another-token")), now())]
         )
         .await,
         401,
@@ -1334,7 +1346,7 @@ async fn the_resource_refuses_what_rfc_9449_forbids() {
         resource(
             &s,
             &as_dpop,
-            &[dpop.resource_proof("GET", &htu, Some(&ath(&token)), now() - 3600)]
+            &[dpop.resource_proof("POST", &htu, Some(&ath(&token)), now() - 3600)]
         )
         .await,
         401,
@@ -1373,8 +1385,8 @@ async fn a_token_revoked_by_code_reuse_no_longer_reaches_the_resource() {
         .as_str()
         .expect("access_token")
         .to_string();
-    let htu = format!("{}/stats", s.origin);
-    let proof = || dpop.resource_proof("GET", &htu, Some(&ath(&token)), now());
+    let htu = format!("{}/mcp", s.origin);
+    let proof = || dpop.resource_proof("POST", &htu, Some(&ath(&token)), now());
     assert_eq!(
         resource(&s, &format!("DPoP {token}"), &[proof()]).await,
         200,
@@ -1471,12 +1483,12 @@ async fn a_ps256_client_runs_the_profile_and_rs256_is_refused() {
         .to_string();
     assert_eq!(payload(&access)["cnf"]["jkt"], json!(rsa.thumbprint()));
 
-    let htu = format!("{}/stats", s.origin);
+    let htu = format!("{}/mcp", s.origin);
     assert_eq!(
         resource(
             &s,
             &format!("DPoP {access}"),
-            &[rsa.proof("GET", &htu, Some(&ath(&access)))]
+            &[rsa.proof("POST", &htu, Some(&ath(&access)))]
         )
         .await,
         200,
