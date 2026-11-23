@@ -163,7 +163,8 @@ fn names_requiring(planes: &[(&str, &[&str])]) -> SectionNames {
 
 #[test]
 fn a_section_a_described_plane_requires_is_refused_with_the_1_5_5_missing_field_text() {
-    const NO_CATALOG: &str = "listen: \"127.0.0.1:0\"\n";
+    // The document opens the models plane (writes its section): only then is its requirement judged.
+    const NO_CATALOG: &str = "listen: \"127.0.0.1:0\"\nmodels: {}\n";
     let requiring = || names_requiring(&[("models", &["providers"])]);
     let read =
         |text: &str| busbar_contract::yaml::with_deserializer(text, |d| read_named(d, requiring()));
@@ -175,7 +176,7 @@ fn a_section_a_described_plane_requires_is_refused_with_the_1_5_5_missing_field_
         .expect_err("the in-memory path agrees");
     assert_eq!(err.to_string(), "missing field `providers`");
 
-    read("listen: \"127.0.0.1:0\"\nproviders: {}\n")
+    read("listen: \"127.0.0.1:0\"\nmodels: {}\nproviders: {}\n")
         .expect("a document carrying the required section reads");
     busbar_contract::yaml::with_deserializer(NO_CATALOG, |d| {
         read_named(d, names_requiring(&[("models", &[])]))
@@ -189,10 +190,11 @@ fn every_section_any_admitted_plane_requires_is_required() {
         ("models", &["providers", "extra"]),
         ("tools", &["providers"]),
     ]);
-    let err = busbar_contract::yaml::with_deserializer("providers: {}\n", |d| {
-        read_named(d, names.clone())
-    })
-    .expect_err("`extra` is required too");
+    let err =
+        busbar_contract::yaml::with_deserializer("models: {}\ntools: {}\nproviders: {}\n", |d| {
+            read_named(d, names.clone())
+        })
+        .expect_err("`extra` is required too");
     assert_eq!(err.to_string(), "missing field `extra`");
 }
 
@@ -208,12 +210,50 @@ fn the_document_reader_refuses_a_document_omitting_a_required_section() {
             standing: Standing::Counts,
         }])
         .with_required_sections([("models".to_owned(), vec!["providers".to_owned()])]);
-    let err = deploy_from_yaml_str("listen: \"127.0.0.1:0\"\n", &grammar)
+    let err = deploy_from_yaml_str("listen: \"127.0.0.1:0\"\nmodels: {}\n", &grammar)
         .expect_err("the models plane requires `providers`")
         .to_string();
     assert!(err.contains("missing field `providers`"), "{err}");
-    deploy_from_yaml_str("listen: \"127.0.0.1:0\"\nproviders: {}\n", &grammar)
-        .expect("a document carrying `providers` reads");
+    deploy_from_yaml_str(
+        "listen: \"127.0.0.1:0\"\nmodels: {}\nproviders: {}\n",
+        &grammar,
+    )
+    .expect("a document carrying `providers` reads");
+}
+
+/// LAW 7 (pass2/NEEDS.tsv PLUGIN-MATRIX: no section, no plane): a linked plane the document never
+/// opens requires nothing of it; a plane it opens requires its own sections, and only those.
+#[test]
+fn a_linked_plane_the_document_does_not_open_requires_nothing() {
+    use crate::config::grammar::{Item, ItemKind, Standing};
+    let read = |text: &str| {
+        busbar_contract::yaml::with_deserializer(text, |d| {
+            read_named(
+                d,
+                names_requiring(&[("models", &["providers"]), ("tools", &["extra"])]),
+            )
+        })
+    };
+    read("listen: \"127.0.0.1:0\"\n").expect("no plane opened, no section required");
+    read("listen: \"127.0.0.1:0\"\nmodels: {}\nproviders: {}\n").expect(
+        "the opened plane's section is written; the unopened plane's `extra` is not required",
+    );
+    let err = read("listen: \"127.0.0.1:0\"\ntools: {}\nproviders: {}\n")
+        .expect_err("the opened tools plane requires `extra`");
+    assert_eq!(err.to_string(), "missing field `extra`");
+
+    let grammar = Grammar::empty()
+        .with_items(vec![Item {
+            kind: ItemKind::Section,
+            name: "models".to_owned(),
+            module: "plane".to_owned(),
+            image: "linked".to_owned(),
+            standing: Standing::Counts,
+        }])
+        .with_required_sections([("models".to_owned(), vec!["providers".to_owned()])]);
+    deploy_from_yaml_str("listen: \"127.0.0.1:0\"\n", &grammar).expect(
+        "the document reader: a linked models plane the document never opens requires nothing",
+    );
 }
 
 #[test]
