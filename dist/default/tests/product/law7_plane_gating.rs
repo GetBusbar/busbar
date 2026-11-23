@@ -350,7 +350,7 @@ async fn only_a_configured_plane_builds_its_slot() {
     assert_eq!(
         build(&[]).await,
         (0, false, false, false),
-        "unconfigured: no build call, no slot; LAW 7 holds for the fallback plane too (D-ENGINE-OWNER-Q-2: no section, no plane; the 1.5.5 shape is upgraded to `pools: {}` at first boot)"
+        "unconfigured: no build call, no slot; LAW 7 holds for the fallback plane too (D-ENGINE-OWNER-Q-2: no section, no plane; the 1.5.5 shape is upgraded to `pools: {{}}` at first boot)"
     );
     assert_eq!(
         build(&[PROBE_SECTION]).await,
