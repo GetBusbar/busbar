@@ -686,3 +686,82 @@ fn key_fields_name_every_emitted_field() {
         "KEY_FIELDS lists a field twice or lists a scope-kind field other than allowed_pools"
     );
 }
+
+/// A two-lane ledger carrying the four reserved classes plus one open class (`widgets`) on each
+/// lane — the fixture for the `total_where` equivalence pins.
+fn two_lane_ledger() -> UsageLedger {
+    let lane = |name: &str, base: i128| {
+        let mut usage_units = units(base, base * 2, base * 3, base * 4);
+        usage_units.insert("widgets".to_string(), base * 5);
+        ModelTokens {
+            scale: 0,
+            model: name.to_string(),
+            usage_units,
+        }
+    };
+    UsageLedger {
+        requests: 3,
+        billable_requests: 3,
+        models: vec![lane("alpha", 1), lane("beta", 10)],
+    }
+}
+
+/// `total_where` re-expresses the old fixed-class readers with identical results: the reserved
+/// four (`total_tokens`), the uncached first class (`total_input`) and each single class
+/// (`total_tier`) equal the predicate form, and the open class never leaks into them.
+#[test]
+fn total_where_matches_the_fixed_class_totals() {
+    let l = two_lane_ledger();
+    let reserved = |_: &str, class: &str| RESERVED_UNITS.contains(&class);
+    // alpha: 1+2+3+4 = 10, beta: 10+20+30+40 = 100; widgets (5 + 50) excluded.
+    assert_eq!(l.total_tokens(), 110);
+    assert_eq!(l.total_where(reserved), l.total_tokens());
+    assert_eq!(l.total_input(), 11);
+    assert_eq!(
+        l.total_where(|_, class| class == UNIT_INPUT),
+        l.total_input()
+    );
+    for unit in RESERVED_UNITS {
+        assert_eq!(
+            l.total_where(|_, class| class == unit),
+            l.total_tier(unit),
+            "class {unit}"
+        );
+    }
+    assert_eq!(l.total_tier(UNIT_OUTPUT), 22);
+    assert_eq!(l.total_tier(UNIT_CACHE_READ), 33);
+    assert_eq!(l.total_tier(UNIT_CACHE_WRITE), 44);
+}
+
+/// A made-up predicate counts exactly what it names: the open class alone, one lane alone, or
+/// nothing at all — the reader holds no class list of its own.
+#[test]
+fn total_where_counts_only_what_the_predicate_names() {
+    let l = two_lane_ledger();
+    assert_eq!(l.total_where(|_, class| class == "widgets"), 55);
+    assert_eq!(
+        l.total_where(|lane, class| lane == "beta" && class == "widgets"),
+        50
+    );
+    assert_eq!(l.total_where(|lane, _| lane == "alpha"), 15);
+    assert_eq!(l.total_where(|_, _| true), 165);
+    assert_eq!(l.total_where(|_, _| false), 0);
+    assert_eq!(l.total_where(|_, class| class == "gadgets"), 0);
+    assert_eq!(UsageLedger::default().total_where(|_, _| true), 0);
+}
+
+/// `total_where` saturates like the other totals instead of overflowing.
+#[test]
+fn total_where_saturates() {
+    let lane = |name: &str| ModelTokens {
+        scale: 0,
+        model: name.to_string(),
+        usage_units: std::collections::BTreeMap::from([("widgets".to_string(), i128::MAX)]),
+    };
+    let l = UsageLedger {
+        requests: 0,
+        billable_requests: 0,
+        models: vec![lane("alpha"), lane("beta")],
+    };
+    assert_eq!(l.total_where(|_, class| class == "widgets"), i128::MAX);
+}
