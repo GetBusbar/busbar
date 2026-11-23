@@ -860,8 +860,8 @@ crate::kind! {
             /// else FAULT BadRecords. Core opens that exchange's body and does not end it: the head states no
             /// body length, the opening UP_BODY goes out without an end, each later UP_MSG is sent as body bytes,
             /// and only UP_END ends the body (END_STREAM); UP_CUT and every other exit reset it. It rides only a
-            /// session that states S_MULTIPLEX, else the attempt fails UnsentOpenRefused. 0x0176 is OUTPUT.
-            UP_OPEN = 0x0177;
+            /// session that states S_MULTIPLEX, else the attempt fails UnsentOpenRefused. 0x0176 is OUTPUT, 0x0177 OUTPUT_UNREAD.
+            UP_OPEN = 0x0178;
             /// 1.6 growth (E01), describe: the one root config key this plane owns (TEXT,
             /// `[a-z][a-z0-9_]{0,31}`; at most one). Core hands the whole block under that key to the plane,
             /// opaque, and reads none of it beyond its own reserved keys.
