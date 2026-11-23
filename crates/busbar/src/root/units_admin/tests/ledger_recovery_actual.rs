@@ -79,28 +79,120 @@ fn lower_hex(bytes: &[u8]) -> String {
 
 const ADMIN_TOKEN: &str = "isolated-ledger-recovery-operator-token";
 
+// Keep the opened native credential owner alive for every physical operator request.
+struct AdminSurface {
+    router: axum::Router,
+    handle: Arc<busbar_kernel::state::AppHandle>,
+    _auth: crate::root::min3_boot::fixture::auth::AuthFixture,
+}
+
 async fn post_with_credential(
-    router: &axum::Router,
+    surface: &AdminSurface,
     path: &str,
     body: &Value,
     credential: Option<&str>,
 ) -> (u16, Value) {
+    use busbar_contract::route::{RouteAuth, METHOD_POST, PATH_EXACT};
+    use busbar_kernel::guest::{Claimant, GuestList, Line, LineAuth, Route};
+    use busbar_kernel::inbound::native::{
+        AcceptedConnection, PhysicalListener, PhysicalPlan, RouteBinding,
+    };
+    use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
     use tower::ServiceExt;
-    let mut request = axum::http::Request::builder()
-        .method("POST")
-        .uri(path)
-        .header("content-type", "application/json");
+
+    // Use the listener's original lease, snapshot, and completion right through the mount.
+    let app = surface.handle.load();
+    let transport = crate::root::min3_boot::transports::tests::framer(&["http"]);
+    let line = Line {
+        route: Route {
+            methods: METHOD_POST,
+            path_form: PATH_EXACT,
+            path: path.into(),
+            fields: Vec::new(),
+            rung: 0,
+        },
+        claimant: Claimant::Clean("core".into()),
+        dialect: 0,
+        auth: LineAuth::None,
+        upgrade: None,
+        offered: busbar_contract::route::AuthPoints::EMPTY,
+    };
+    let plan = PhysicalPlan::new(
+        "operator".into(),
+        transport.clone(),
+        GuestList::seal(vec![line.clone()]).expect("the admin route seals"),
+        vec![RouteBinding::core(line, RouteAuth::Admin).expect("the admin route binds")],
+    )
+    .expect("the operator listener plan");
+    let prepared = Arc::new(
+        busbar_kernel::router::PreparedListener::new(
+            &app,
+            &busbar_kernel::plugin_routes::PluginRouteTable::empty(),
+            Vec::new(),
+            Vec::new(),
+            None,
+            false,
+        )
+        .expect("the operator listener prepares")
+        .with_physical(plan)
+        .expect("the operator listener takes its physical plan"),
+    );
+    let listener = PhysicalListener::new(
+        surface.handle.clone(),
+        "operator".into(),
+        transport,
+        AdmissionClass::Operator,
+        Arc::new(move |_, slot| (slot == "operator").then(|| prepared.clone())),
+    )
+    .expect("the operator listener");
+    let budget = ProcessAdmission::new(1);
+    let connection = listener.connect(
+        AcceptedConnection::capture(
+            &budget.connection_storage(AdmissionClass::Operator),
+            "192.0.2.1",
+            "192.0.2.2",
+            "http/1.1",
+            &[],
+        )
+        .expect("the accepted operator connection"),
+    );
+    let mut fields = vec![("content-type".into(), b"application/json".to_vec())];
     if let Some(token) = credential {
-        request = request.header("authorization", format!("Bearer {token}"));
+        fields.push((
+            "authorization".into(),
+            format!("Bearer {token}").into_bytes(),
+        ));
     }
-    let request = request
-        .body(axum::body::Body::from(json::to_vec(body).unwrap()))
-        .unwrap();
-    let response = router
-        .clone()
-        .oneshot(super::charged_http_for_test(request).await)
-        .await
-        .unwrap();
+    let (request, _stream) = connection
+        .head(
+            1,
+            busbar_kernel::inbound::Head {
+                method: "POST".into(),
+                target: path.into(),
+                fields,
+                authority: String::new(),
+                query: None,
+            },
+            budget.try_enter(AdmissionClass::Operator).unwrap(),
+            None,
+        )
+        .expect("the operator request head");
+    let body = json::to_vec(body).unwrap();
+    let credit = request.binding().request().try_reserve(body.len()).unwrap();
+    let pending = request
+        .finish_input(busbar_contract::secure::SecureVec::from(body), credit)
+        .expect("the operator request input")
+        .begin_completion()
+        .expect("the physical operator request");
+    let snapshot = pending.binding().snapshot().unwrap();
+    let mut request =
+        busbar_kernel::inbound::http_projection::HttpProjection::from_snapshot(snapshot.clone())
+            .expect("the funded operator projection")
+            .into_request(axum::body::Body::from(snapshot.body_bytes()));
+    request
+        .extensions_mut()
+        .insert(pending.into_admin().unwrap());
+    let response = surface.router.clone().oneshot(request).await.unwrap();
     let status = response.status().as_u16();
     let body = axum::body::to_bytes(response.into_body(), 1 << 20)
         .await
@@ -108,8 +200,8 @@ async fn post_with_credential(
     (status, json::parse_value(&body).unwrap())
 }
 
-async fn post(router: &axum::Router, path: &str, body: &Value) -> (u16, Value) {
-    post_with_credential(router, path, body, Some(ADMIN_TOKEN)).await
+async fn post(surface: &AdminSurface, path: &str, body: &Value) -> (u16, Value) {
+    post_with_credential(surface, path, body, Some(ADMIN_TOKEN)).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -156,16 +248,22 @@ async fn actual_retained_usage_resolution(compatibility_history: bool) {
     let config = busbar_kernel::config::resolve(&config, &Default::default()).unwrap();
     let rules: Arc<dyn busbar_kernel::appbuild::RootRules> =
         Arc::new(crate::root::door_steps::Rules::default());
-    let rules = crate::root::real_store::owned_rules(&config, &Default::default(), rules).await;
+    let fixture = crate::root::min3_boot::fixture::open(&config, &Default::default(), rules)
+        .await
+        .expect("the recovery fixture opens its native images");
+    let serving = crate::root::min3_boot::fixture::ServingFixture::over(
+        fixture.owners.clone(),
+        inner.clone(),
+    );
     let (mut app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
+        crate::root::test_plugins::plaintext_listeners(config.clone()),
         Default::default(),
         None,
         Default::default(),
         Default::default(),
         (None, None),
         None,
-        &rules,
+        &fixture.rules,
         Some(inner.clone()),
         false,
     )
@@ -266,6 +364,10 @@ async fn actual_retained_usage_resolution(compatibility_history: bool) {
     );
     app.amendments = Arc::clone(restarted.amendments());
     app.governance = Some(restarted.clone());
+    let auth = serving
+        .install_admin(&config, &mut app, &[])
+        .await
+        .expect("the recovery fixture installs native admin authentication");
     let app = crate::root::real_store::hydrated(Arc::new(app)).await;
     let (_data, bare_admin, handle) =
         busbar_kernel::build_split_routers_with_limits(app, 1 << 20, 0, false);
@@ -288,6 +390,11 @@ async fn actual_retained_usage_resolution(compatibility_history: bool) {
             ))
         },
     );
+    let router = AdminSurface {
+        router,
+        handle,
+        _auth: auth,
+    };
     let (unauthenticated_status, _) = post_with_credential(
         &router,
         "/api/v1/admin/ledger/recovery/list",

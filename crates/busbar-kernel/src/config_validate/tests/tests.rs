@@ -1552,6 +1552,7 @@ static CLASS_PLANE: crate::plane_driver::registry::PlaneDeclaration =
         served_op_classes: &[],
         record_attributes: &[],
         caller_credential_refusal: None,
+        metric_labels: &[],
     };
 
 const fn bc(

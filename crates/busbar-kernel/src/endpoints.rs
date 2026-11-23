@@ -42,7 +42,7 @@ pub async fn stats(
                 n,
                 members
                     .iter()
-                    .map(|&idx| view.lane_view(idx).map(|l| l.model).unwrap_or(""))
+                    .map(|&idx| view.lane_view(idx).map(|l| l.member).unwrap_or(""))
                     .collect(),
             )
         })
@@ -78,13 +78,13 @@ pub async fn stats(
                 if let Some(reading) = app
                     .breaker_readout
                     .as_ref()
-                    .and_then(|readout| readout.lane(lane.model))
+                    .and_then(|readout| readout.lane(lane.member))
                 {
                     snap.ok = reading.ok;
                     snap.err = reading.err;
                     snap.breaker_state = reading.state;
                 }
-                if let Some(served) = served.take(lane.model, lane.provider) {
+                if let Some(served) = served.take(lane.member, lane.route) {
                     served.overlay(&mut snap, t);
                 }
             }
