@@ -9,7 +9,9 @@
 //! The refused reload here carries a new item approval under `trust.agents.billing` and names, in the data
 //! `auth.chain`, an auth instance that only presents credentials outbound (`auth-header`, no verify method):
 //! the plane is opened and its trust admitted, and the generation is refused after that, when the data
-//! listener's chain is assembled from the opened auth instances (`<name>: native data auth cannot verify`).
+//! listener's data chain is assembled from the opened auth instances (`NativeChain::data_with` refuses a
+//! member with no verify method: "native data chain has an unsupported or duplicate reservation"; it runs
+//! in `min3_admin_auth::install` and the slot assembly, both after `stage_trust`).
 //! RULED (integrator PM): a moved `listen` is restart-pending since 9e8fe89777, not refused, so this
 //! late refusal replaces it.
 //! `GET /api/v1/admin/trust` must answer exactly what it answered before. The same approval in a reload that
@@ -137,7 +139,7 @@ fn e2e_trust_reload_refused_late_leaves_the_trust_book_as_it_was() {
     assert!(
         refused
             .text()
-            .contains(&format!("{OUTBOUND}: native data auth cannot verify")),
+            .contains("native data chain has an unsupported or duplicate reservation"),
         "refused for the chain's outbound-only instance, after the plane's trust admission: {}",
         refused.text()
     );
