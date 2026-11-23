@@ -62,7 +62,7 @@ pub struct RootSettings {
     pub admin_require_mtls: Option<bool>,
     /// A STORED overlay's 1.5.5 root rate card (rate history of the root key): read so every stored
     /// overlay still decodes, and applied to the rate card of the plane declaring the 1.5.5 classes
-    /// ([`RootSettings::apply_card_to_deploy`]). A new admin write refuses it (ROOT-TERM-CUT: the
+    /// (RootSettings' apply-to-deploy step). A new admin write refuses it (ROOT-TERM-CUT: the
     /// rate card is that plane's `rate_card`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_card: Option<BTreeMap<String, RateEntryCfg>>,

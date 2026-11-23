@@ -500,7 +500,7 @@ pub enum UrlFamily {
     /// The web schemes [`UrlFamily::of`] names: the WHATWG URL rules (`\` is `/`, slashes after
     /// the scheme skipped, the host percent-decoded).
     Web,
-    /// Every other scheme (`ldap`, `ldaps`, …): RFC 3986 (the authority opens with
+    /// Every other scheme (such as a directory scheme, …): RFC 3986 (the authority opens with
     /// exactly `//` and ends at the first `/`, `?` or `#`).
     Generic,
 }
@@ -510,7 +510,7 @@ impl UrlFamily {
     #[must_use]
     pub fn of(scheme: &str) -> Self {
         // This is URL grammar, independent of which transport products are installed.
-        // `http` supplies the HTTP scheme vocabulary; RFC 6455 supplies its WebSocket twins.
+        // `http` supplies the HTTP scheme vocabulary; RFC 6455 supplies its ws and wss twins.
         static WEB: std::sync::LazyLock<[http::uri::Scheme; 4]> = std::sync::LazyLock::new(|| {
             [
                 http::uri::Scheme::HTTP,
