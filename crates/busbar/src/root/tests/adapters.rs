@@ -10,6 +10,26 @@ fn route_token() -> Pass<Route> {
 }
 
 #[test]
+fn carrying_a_live_budget_preserves_parallel_spends_and_refunds() {
+    let retained = RetainedBreaker::new();
+    let budget = retained.carried_budget("member", 1_000);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for _ in 0..500 {
+                assert!(budget.spend());
+                assert!(budget.spend());
+                budget.refund();
+            }
+        });
+        for _ in 0..1_000 {
+            let carried = retained.carried_budget("member", 1_000);
+            assert!(Arc::ptr_eq(&carried, &budget));
+        }
+    });
+    assert_eq!(budget.remaining(), Some(500));
+}
+
+#[test]
 fn a_transient_fault_reading_is_recorded_against_the_destination_and_suppresses_the_lane() {
     let breaker = adapter_for("pool");
     let dest = DestinationId::new(14);
