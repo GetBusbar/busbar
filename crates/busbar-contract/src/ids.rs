@@ -203,7 +203,7 @@ pub enum BucketScope {
     /// Every member set.
     All,
     /// One named member set, validated against the configured member sets.
-    Pool(&'static str),
+    MemberSet(&'static str),
 }
 
 /// One bucket in a principal's chain.
