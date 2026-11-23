@@ -102,7 +102,7 @@ pub trait DestJudge: Send + Sync {
 
     /// THE PLAINTEXT RULE for `dest` (a URL or `host[:port]`), as a judge alone knows it: admitted
     /// only to a host an exact `advanced.tls.destinations` entry admits plaintext to. SEC-2 (#297
-    /// model A): no loopback address or name is exempt; an instance's own plaintext acceptance is
+    /// variant A): no loopback address or name is exempt; an instance's own plaintext acceptance is
     /// its core-held `insecure_transport.accept`, applied where its dial is opened. The default
     /// knows no entries: nothing.
     fn plaintext_admitted(&self, dest: &str) -> bool {
@@ -278,7 +278,7 @@ pub trait Offload: Send + Sync {
     }
 }
 
-/// The runtime's blocking pool, with an explicit bound on the jobs it holds: at most `bound` are
+/// The runtime's blocking workers, with an explicit bound on the jobs it holds: at most `bound` are
 /// queued or running at once, and a job past the bound is dropped unrun, which answers FAILED. The
 /// runtime's `max_blocking_threads` bounds the threads under it; a runtime that is shutting down
 /// drops a job unrun too.
@@ -498,12 +498,12 @@ fn native_record_found(value: Vec<u8>) -> Stored {
 }
 
 pub(crate) fn submit_async(
-    pool: &dyn Offload,
+    workers: &dyn Offload,
     later: Later,
     job: impl std::future::Future<Output = Stored> + Send + 'static,
 ) -> Ran {
     let owed = Owed(Some(later));
-    pool.run_async(Box::pin(async move {
+    workers.run_async(Box::pin(async move {
         owed.answer(job.await);
     }));
     Ran::Later
@@ -851,7 +851,7 @@ struct NativeWorkWriter {
     batcher: Arc<WriteBehind>,
     pending: Arc<PendingRecords>,
     chains: Arc<crate::host_chains::ChainBook>,
-    pool: Arc<dyn Offload>,
+    workers: Arc<dyn Offload>,
 }
 impl NativeWorkWriter {
     fn rows(
@@ -870,9 +870,9 @@ impl NativeWorkWriter {
         let pending = Arc::clone(&self.pending);
         let store = Arc::clone(&self.store);
         let chains = Arc::clone(&self.chains);
-        // Before its first poll the scheduled job owns the unsent write. A pool
+        // Before its first poll the scheduled job owns the unsent write. A worker
         // refusal drops that owner and answers its caller without queuing a write.
-        self.pool.run_async(Box::pin(async move {
+        self.workers.run_async(Box::pin(async move {
             if batcher.push_native_private_with(move || Write {
                 instance,
                 schema: WORK_SCHEMA,
@@ -1037,7 +1037,7 @@ pub struct KernelServices {
     records: Option<Records>,
     pub(crate) persistence: Option<Arc<crate::persistence::facade::CoreStore>>,
     native_claims: NativeClaims,
-    pool: Option<Arc<dyn Offload>>,
+    workers: Option<Arc<dyn Offload>>,
     pending: Arc<PendingRecords>,
     units: Arc<crate::host_units::UnitRecords>,
     batcher: Arc<WriteBehind>,
@@ -1047,7 +1047,7 @@ pub struct KernelServices {
     pub(crate) trust: Arc<TrustBook>,
 
     trust_resync: Arc<(std::sync::atomic::AtomicU64, std::sync::atomic::AtomicBool)>,
-    /// Store upkeep jobs admitted to the pool and not yet finished or dropped unrun: `drain`
+    /// Store upkeep jobs admitted to the workers and not yet finished or dropped unrun: `drain`
     /// certifies nothing while one is outstanding.
     upkeep: Arc<std::sync::atomic::AtomicUsize>,
 
@@ -1070,15 +1070,15 @@ pub struct KernelServices {
     credentials: Option<Arc<dyn CredentialRead>>,
 
     tickets: Option<Arc<dyn TicketPress>>,
-    /// POOL_HEALTH's reader, bound late to the serving handle ([`Self::plane_pools`]).
-    pools: Arc<crate::plane_driver::LiveMemberSets>,
+    /// the member-set health reader, bound late to the serving handle ([`Self::plane_member_sets`]).
+    member_sets: Arc<crate::plane_driver::LiveMemberSets>,
 }
 
 /// All policy and I/O dependencies supplied by the S7 composition root.
 /// Optional signing and ticket services represent configured absence, never deferred wiring.
 pub struct CoreServicesInputs {
     pub persistence: Arc<crate::persistence::facade::CoreStore>,
-    pub pool: Arc<dyn Offload>,
+    pub workers: Arc<dyn Offload>,
     pub signer: Option<Arc<dyn SignKey>>,
     pub demotions: Arc<DemotionRecord>,
     pub demotion_owner: Option<Arc<str>>,
@@ -1096,7 +1096,7 @@ pub(crate) const SESSION_EMIT_ACTION: &str = "session.emit";
 pub(crate) const SESSION_NOT_OPEN: &str = "no such carrier session is open for this instance";
 
 /// ONE DECISION ATTEMPT, as either path builds it (r3 §4.2). Request context is captured here, at
-/// build time, because the durable write may run on the host pool (condition B-C2).
+/// build time, because the durable write may run on the host workers (condition B-C2).
 pub(crate) struct DecisionAttempt {
     pub(crate) instance: String,
     pub(crate) counterparty: String,
@@ -1236,7 +1236,7 @@ impl Drop for TrustResync {
     }
 }
 
-/// One admitted Store upkeep job, counted from its admission to the pool until it finishes or
+/// One admitted Store upkeep job, counted from its admission to the workers until it finishes or
 /// is dropped unrun, so a record drain never certifies an empty queue while it is outstanding.
 struct Upkeep(Arc<std::sync::atomic::AtomicUsize>);
 
@@ -1282,7 +1282,7 @@ impl KernelServices {
             records: None,
             persistence: Some(inputs.persistence),
             native_claims: Arc::default(),
-            pool: Some(inputs.pool),
+            workers: Some(inputs.workers),
             pending: Arc::default(),
             units: Arc::default(),
             batcher: Arc::default(),
@@ -1310,7 +1310,7 @@ impl KernelServices {
             outbound: crate::host_outbound::Custody::default(),
             credentials: Some(inputs.credentials),
             tickets: inputs.tickets,
-            pools: Arc::default(),
+            member_sets: Arc::default(),
         }
     }
 
@@ -1329,7 +1329,7 @@ impl KernelServices {
             records: None,
             persistence: None,
             native_claims: Arc::default(),
-            pool: None,
+            workers: None,
             pending: Arc::default(),
             units: Arc::default(),
             batcher: Arc::default(),
@@ -1354,7 +1354,7 @@ impl KernelServices {
             outbound: crate::host_outbound::Custody::default(),
             credentials: None,
             tickets: None,
-            pools: Arc::default(),
+            member_sets: Arc::default(),
         }
     }
 
@@ -1401,7 +1401,7 @@ impl KernelServices {
 
     /// Install an operator-attested cold migration grant before ANY instance admission. The
     /// attached store is immutable for this KernelServices lifetime. Never call from reload.
-    /// Blocking: the composition root invokes this on its blocking pool before serving planes.
+    /// Blocking: the composition root invokes this on its blocking workers before serving planes.
     pub async fn arm_record_bootstrap(
         &self,
         receipt: crate::host_record_bootstrap::ColdRecordReceipt,
@@ -1669,8 +1669,8 @@ impl KernelServices {
         if self.facts(caller).is_none() {
             return Err(Stored::refused(NOT_ADMITTED));
         }
-        let pool = self
-            .pool
+        let workers = self
+            .workers
             .as_ref()
             .cloned()
             .ok_or_else(|| Stored::refused(NO_WORKERS))?;
@@ -1680,7 +1680,7 @@ impl KernelServices {
             batcher: Arc::clone(&self.batcher),
             pending: Arc::clone(&self.pending),
             chains: Arc::clone(&self.chains),
-            pool,
+            workers,
         }))
     }
 
@@ -1725,8 +1725,8 @@ impl KernelServices {
     }
 
     #[must_use]
-    pub fn with_pool(mut self, pool: Arc<dyn Offload>) -> Self {
-        self.pool = Some(pool);
+    pub fn with_workers(mut self, workers: Arc<dyn Offload>) -> Self {
+        self.workers = Some(workers);
         self
     }
 
@@ -1736,8 +1736,8 @@ impl KernelServices {
         self
     }
 
-    pub(crate) fn pool(&self) -> Option<&dyn Offload> {
-        self.pool.as_deref()
+    pub(crate) fn workers(&self) -> Option<&dyn Offload> {
+        self.workers.as_deref()
     }
 
     #[must_use]
@@ -1752,7 +1752,7 @@ impl KernelServices {
         self
     }
 
-    /// ONE TRUST BOOK ACROSS GENERATIONS (A2T-RELOAD; DECISIONS-LOG TRUST-BOOT): this kernel judges and decides in
+    /// ONE TRUST BOOK ACROSS GENERATIONS (A2T-RELOAD; the design log, TRUST-BOOT): this kernel judges and decides in
     /// `serving`'s own book, never in a fresh one. A reload's kernel built over it re-admits its plane instances,
     /// when it is published (TRUST-RELOAD-STAGE: [`crate::trust::plane_book::CoreTrustBook::stage`], committed by
     /// the publishing swap), into the book the admin trust verbs decide in (the admission keeps a
@@ -1764,19 +1764,19 @@ impl KernelServices {
         self
     }
 
-    /// This kernel with `serving`'s POOL_HEALTH reader: the one reader the root binds to the serving handle, so a
+    /// This kernel with `serving`'s member-set health reader: the one reader the root binds to the serving handle, so a
     /// later generation's seats read the published App as the boot generation's do.
     #[must_use]
     pub fn sharing_plane_member_sets(mut self, serving: &KernelServices) -> Self {
-        self.pools = Arc::clone(&serving.pools);
+        self.member_sets = Arc::clone(&serving.member_sets);
         self
     }
 
-    /// POOL_HEALTH's reader for the native planes' seats ([`crate::plane_driver::LiveMemberSets`]): it answers once the
+    /// the member-set health reader for the native planes' seats ([`crate::plane_driver::LiveMemberSets`]): it answers once the
     /// root binds it to the serving handle, and reads the App that handle publishes at each call.
     #[must_use]
-    pub fn plane_pools(&self) -> Arc<crate::plane_driver::LiveMemberSets> {
-        Arc::clone(&self.pools)
+    pub fn plane_member_sets(&self) -> Arc<crate::plane_driver::LiveMemberSets> {
+        Arc::clone(&self.member_sets)
     }
 
     /// Admit `label`'s declared facts. Runs when a plane instance is admitted (boot, reload),
@@ -2217,18 +2217,18 @@ impl KernelServices {
         } else {
             None
         };
-        let (schema, records, pool) = if let Some(facts) = native_facts.as_ref() {
+        let (schema, records, workers) = if let Some(facts) = native_facts.as_ref() {
             let schema = facts
                 .record_kinds
                 .iter()
                 .find(|schema| schema.as_str() == kind)
                 .copied()
                 .ok_or(NOT_A_KIND)?;
-            (schema, None, self.pool().ok_or(NO_WORKERS)?)
+            (schema, None, self.workers().ok_or(NO_WORKERS)?)
         } else {
-            let (schema, records, pool) =
+            let (schema, records, workers) =
                 self.scope(caller, kind).map_err(|stored| stored.error)?;
-            (schema, Some(records), pool)
+            (schema, Some(records), workers)
         };
         let conditional = if let Some(facts) = native_facts.as_ref() {
             facts.conditional_record_kinds.iter().any(|index| {
@@ -2289,9 +2289,9 @@ impl KernelServices {
         match started {
             Some(true) => {
                 if let Some(store) = native {
-                    self.start_native_flush(store, pool)
+                    self.start_native_flush(store, workers)
                 } else if let Some(records) = records {
-                    self.start_flush(records, pool)
+                    self.start_flush(records, workers)
                 }
             }
             Some(false) => {}
@@ -2348,10 +2348,10 @@ impl KernelServices {
                 .native_records(caller, schema.as_str())
                 .map_err(|stored| stored.error)?
                 .ok_or(NO_STORE)?;
-            let pool = self.pool().ok_or(NO_WORKERS)?;
+            let workers = self.workers().ok_or(NO_WORKERS)?;
             let instance = Arc::clone(caller.namespace());
             let owed = LifeObservationOwed(Some(done));
-            pool.run_async(Box::pin(async move {
+            workers.run_async(Box::pin(async move {
                 owed.answer(
                     crate::host_chains::observe_life_async(&rows.rows, &instance, schema, &scope)
                         .await,
@@ -2360,14 +2360,14 @@ impl KernelServices {
             return Ok(());
         }
         let records = self.records.as_ref().ok_or(NO_STORE)?;
-        let pool = self.pool().ok_or(NO_WORKERS)?;
+        let workers = self.workers().ok_or(NO_WORKERS)?;
         if !records.reads.supports_record_transaction() {
             return Err("record transactions are unsupported");
         }
         let rows = Arc::clone(&records.reads);
         let instance = Arc::clone(caller.namespace());
         let owed = LifeObservationOwed(Some(done));
-        pool.run(Box::new(move || {
+        workers.run(Box::new(move || {
             owed.answer(crate::host_chains::observe_life(
                 &*rows, &instance, schema, &scope,
             ));
@@ -2390,7 +2390,7 @@ impl KernelServices {
         let facts = self.facts(caller).ok_or(NOT_A_KIND)?;
         let native = self.persistence.as_ref();
         let records = self.records.as_ref();
-        let pool = self.pool().ok_or(NO_WORKERS)?;
+        let workers = self.workers().ok_or(NO_WORKERS)?;
         if native.is_none()
             && !records.is_some_and(|records| records.reads.supports_record_transaction())
         {
@@ -2536,9 +2536,9 @@ impl KernelServices {
         match self.batcher.push_conditional(write) {
             Some(true) => {
                 if let Some(store) = native {
-                    self.start_native_flush(store, pool)
+                    self.start_native_flush(store, workers)
                 } else if let Some(records) = records {
-                    self.start_flush(records, pool)
+                    self.start_flush(records, workers)
                 }
             }
             Some(false) => {}
@@ -2590,12 +2590,12 @@ impl KernelServices {
             .unwrap_or_default()
     }
 
-    fn start_flush(&self, records: &Records, pool: &dyn Offload) {
+    fn start_flush(&self, records: &Records, workers: &dyn Offload) {
         let unrun = Unrun(Some(Arc::clone(&self.batcher)));
         let pending = Arc::clone(&self.pending);
         let chains = Arc::clone(&self.chains);
         let rows = Arc::clone(&records.reads);
-        pool.run(Box::new(move || {
+        workers.run(Box::new(move || {
             if let Some(batcher) = unrun.run() {
                 batcher.flush(&pending, &*rows, &chains);
             }
@@ -2605,13 +2605,13 @@ impl KernelServices {
     fn start_native_flush(
         &self,
         store: &Arc<crate::persistence::facade::CoreStore>,
-        pool: &dyn Offload,
+        workers: &dyn Offload,
     ) {
         let unrun = Unrun(Some(Arc::clone(&self.batcher)));
         let pending = Arc::clone(&self.pending);
         let chains = Arc::clone(&self.chains);
         let store = Arc::clone(store);
-        pool.run_async(Box::pin(async move {
+        workers.run_async(Box::pin(async move {
             if let Some(batcher) = unrun.run() {
                 batcher.flush_native(&pending, &store, &chains).await;
             }
@@ -2620,16 +2620,16 @@ impl KernelServices {
 
     pub fn flush_tick(&self) {
         if let Some(store) = self.persistence.as_ref() {
-            if let Some(pool) = self.pool() {
+            if let Some(workers) = self.workers() {
                 if self.batcher.start() {
-                    self.start_native_flush(store, pool);
+                    self.start_native_flush(store, workers);
                 }
             }
             return;
         }
-        if let (Some(records), Some(pool)) = (self.records.as_ref(), self.pool()) {
+        if let (Some(records), Some(workers)) = (self.records.as_ref(), self.workers()) {
             if self.batcher.start() {
-                self.start_flush(records, pool);
+                self.start_flush(records, workers);
             }
         }
     }
@@ -2661,12 +2661,12 @@ impl KernelServices {
     /// Advance one registered claim scope through the existing bounded async
     /// host lane. The attachment retains its cursor if this task is cancelled.
     pub(crate) fn sweep_claims_tick(&self) {
-        let (Some(store), Some(pool)) = (self.persistence.as_ref(), self.pool()) else {
+        let (Some(store), Some(workers)) = (self.persistence.as_ref(), self.workers()) else {
             return;
         };
         let store = Arc::clone(store);
         let upkeep = Upkeep::admit(&self.upkeep);
-        pool.run_async(Box::pin(async move {
+        workers.run_async(Box::pin(async move {
             let _upkeep = upkeep;
             if let Err(error) = store.sweep_claim_scope().await {
                 tracing::warn!(
@@ -2679,7 +2679,7 @@ impl KernelServices {
 
     pub fn trust_resync_tick(&self) {
         use std::sync::atomic::Ordering;
-        let (Some(d), Some(pool)) = (self.demotions.as_ref(), self.pool()) else {
+        let (Some(d), Some(workers)) = (self.demotions.as_ref(), self.workers()) else {
             return;
         };
         let now = (self.wall_ms)() / 1000;
@@ -2694,7 +2694,7 @@ impl KernelServices {
         last.store(now, Ordering::Relaxed);
         let (record, trust) = (Arc::clone(&d.record), Arc::clone(&self.trust));
         let upkeep = Upkeep::admit(&self.upkeep);
-        pool.run_async(Box::pin(async move {
+        workers.run_async(Box::pin(async move {
             let (_resync, _upkeep) = (resync, upkeep);
             let snapshot = trust.ruling_snapshot();
             match record.rulings().await {
@@ -2779,8 +2779,8 @@ impl KernelServices {
             .records
             .as_ref()
             .ok_or_else(|| Stored::refused(NO_STORE))?;
-        let pool = self.pool().ok_or_else(|| Stored::refused(NO_WORKERS))?;
-        Ok((schema, records, pool))
+        let workers = self.workers().ok_or_else(|| Stored::refused(NO_WORKERS))?;
+        Ok((schema, records, workers))
     }
 
     /// The refusal of a record read or claim on a host with no persistence bound.
@@ -2847,9 +2847,9 @@ pub const NO_ROOT_KEY: &str = "the counterparty declares no root key";
 
 pub const SIGNATURES_NOT_JSON: &str = "the signatures are not one JSON document";
 
-pub const NO_WORKERS: &str = "no pool is bound";
+pub const NO_WORKERS: &str = "no workers are bound";
 
-pub const WORKERS_REFUSED: &str = "the pool refused the store call";
+pub const WORKERS_REFUSED: &str = "the workers refused the store call";
 
 pub(crate) const STORE_FAILED: &str = "the store did not answer";
 
@@ -3145,12 +3145,12 @@ impl KernelServices {
                 if let Some(value) = self.pending.get(caller.namespace(), kind, key) {
                     return Ran::Now(native_record_found(value));
                 }
-                let Some(pool) = self.pool() else {
+                let Some(workers) = self.workers() else {
                     return Ran::Now(Stored::refused(NO_WORKERS));
                 };
                 let schema = records.schema.as_str();
                 let key = record_key(caller.namespace(), key);
-                return submit_async(pool, later, async move {
+                return submit_async(workers, later, async move {
                     match records.rows.get(schema, &key).await {
                         Ok(Some(value)) => {
                             native_record_found(value.into_exposed(&crate::seal::lend()))
@@ -3170,7 +3170,7 @@ impl KernelServices {
         match self.native_records(caller, &list.kind) {
             Err(refused) => return Ran::Now(refused),
             Ok(Some(records)) => {
-                let Some(pool) = self.pool() else {
+                let Some(workers) = self.workers() else {
                     return Ran::Now(Stored::refused(NO_WORKERS));
                 };
                 let limit = if list.limit == 0 {
@@ -3197,7 +3197,7 @@ impl KernelServices {
                 let instance = Arc::clone(caller.namespace());
                 let scope = crate::host_records::record_scope_len(&instance);
                 let prefix = record_key(&instance, &list.prefix);
-                return submit_async(pool, later, async move {
+                return submit_async(workers, later, async move {
                     let Ok(mut rows) = crate::fallible::vec_exact(limit) else {
                         return failed(STORE_FAILED);
                     };
@@ -3252,7 +3252,7 @@ impl KernelServices {
             if ttl_ms == 0 {
                 return Ran::Now(Stored::refused(NO_TTL));
             }
-            let Some(pool) = self.pool() else {
+            let Some(workers) = self.workers() else {
                 return Ran::Now(failed(NO_WORKERS));
             };
             let wall_ms = (self.wall_ms)();
@@ -3303,7 +3303,7 @@ impl KernelServices {
             };
             let store = Arc::clone(store);
             let instance = Arc::clone(caller.namespace());
-            return submit_async(pool, later, async move {
+            return submit_async(workers, later, async move {
                 use crate::persistence::scoped::{ClaimOutcome, ScopedStore};
                 let (_, kind, token) = &guard.key;
                 let scoped = match ScopedStore::authorized(store, &instance, Vec::<String>::new()) {
@@ -3413,9 +3413,9 @@ impl KernelServices {
     ) -> Ran {
         // The sighting's one reading of the host clock: its judgement and its audit row's.
         let at_ms = (self.wall_ms)();
-        let durable = match (self.demotions.as_ref(), self.pool()) {
+        let durable = match (self.demotions.as_ref(), self.workers()) {
             (Some(_), None) => return Ran::Now(Stored::refused(NO_WORKERS)),
-            (Some(d), Some(pool)) => Some((d, pool)),
+            (Some(d), Some(workers)) => Some((d, workers)),
             (None, _) => None,
         };
 
@@ -3447,7 +3447,7 @@ impl KernelServices {
             }
         };
         let answer = Stored::ready(sight_code(sight));
-        let Some((d, pool)) = durable.filter(|_| effect != Effect::None) else {
+        let Some((d, workers)) = durable.filter(|_| effect != Effect::None) else {
             return Ran::Now(answer);
         };
 
@@ -3458,7 +3458,7 @@ impl KernelServices {
             later: Some(later),
         };
         crate::off_path::host_services::settle_sighting(
-            (d, pool),
+            (d, workers),
             caller,
             counterparty,
             effect,
@@ -3617,13 +3617,13 @@ impl KernelServices {
         let Some(press) = self.tickets.as_ref().cloned() else {
             return Ran::Now(Stored::refused(TICKET_NO_PRESS));
         };
-        let Some(pool) = self.pool() else {
+        let Some(workers) = self.workers() else {
             return Ran::Now(Stored::refused(NO_WORKERS));
         };
         let caller = caller.clone();
         let record = busbar_contract::Secret::new(record.to_vec());
         let now = (self.wall_ms)() / 1000;
-        submit_async(pool, later, async move {
+        submit_async(workers, later, async move {
             let prefix = facts.ticket_prefix.as_deref().unwrap_or_default();
             match press
                 .mint_for_unit(
@@ -3770,12 +3770,12 @@ impl KernelServices {
                 else {
                     return Ran::Now(Stored::ready(sight_code(sight)));
                 };
-                let Some(pool) = self.pool() else {
+                let Some(workers) = self.workers() else {
                     return Ran::Now(Stored::refused(NO_WORKERS));
                 };
                 let at_ms = (self.wall_ms)();
                 let now = at_ms / 1000;
-                submit_async(pool, later, async move {
+                submit_async(workers, later, async move {
                     let _permit = permit;
                     let at = (
                         fact.instance.as_str(),
@@ -3927,8 +3927,8 @@ impl KernelServices {
                 let kind = busbar_contract::kept::Text::fixed(schema.as_str());
                 let record = record.to_vec();
                 let owed = Owed(Some(later));
-                let pool = Arc::clone(&writer.pool);
-                pool.run_async(Box::pin(async move {
+                let workers = Arc::clone(&writer.workers);
+                workers.run_async(Box::pin(async move {
                     let rows = match writer.rows() {
                         Ok(rows) => rows,
                         Err(_) => {
@@ -4013,8 +4013,8 @@ impl KernelServices {
                 let units = Arc::clone(&self.units);
                 let retain_ms = self.work_bounds_of(caller.namespace()).retain_ms;
                 let wall_ms = Arc::clone(&self.wall_ms);
-                let pool = Arc::clone(&writer.pool);
-                return submit_async(&*pool, later, async move {
+                let workers = Arc::clone(&writer.workers);
+                return submit_async(&*workers, later, async move {
                     let held = match book.by_reference(&writer.instance, &reference) {
                         Some(held) => Some(held),
                         None => {
@@ -4066,8 +4066,8 @@ impl KernelServices {
                 let book = Arc::clone(&self.work);
                 let retain_ms = self.work_bounds_of(caller.namespace()).retain_ms;
                 let wall_ms = Arc::clone(&self.wall_ms);
-                let pool = Arc::clone(&writer.pool);
-                return submit_async(&*pool, later, async move {
+                let workers = Arc::clone(&writer.workers);
+                return submit_async(&*workers, later, async move {
                     let rows = match writer.rows() {
                         Ok(rows) => rows,
                         Err(_) => return failed(STORE_FAILED),
@@ -4171,10 +4171,10 @@ impl KernelServices {
     pub fn snapshot_read(&self, _caller: &Caller, scope: u32, later: Later) -> Ran {
         // Capture the crossing's owned authorization before moving onto an async task.
         let read = crate::export::scrape::read(scope);
-        let Some(pool) = self.pool() else {
+        let Some(workers) = self.workers() else {
             return Ran::Now(Stored::refused(NO_WORKERS));
         };
-        submit_async(pool, later, async move { read.await.stored() })
+        submit_async(workers, later, async move { read.await.stored() })
     }
 }
 
