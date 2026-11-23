@@ -40,7 +40,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{json, JsonValueMutTrait as _, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueMutTrait as _, JsonValueTrait as _, Value};
 use common::upstream;
 
 /// The operator's admin token; [`ADMIN_TOKEN_SHA256`] is its digest.
