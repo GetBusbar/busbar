@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Building a pool and its members: once, when the pool configuration is loaded.
+//! Building a member set and its members: once, when the member-set configuration is loaded.
 
 use crate::pool::{Failover, Member, OnExhausted, Pool};
 use crate::ports::DestinationId;
 use crate::select::WeightedFloor;
 
-/// A configured name as shared text: made here once, as the pool is built.
+/// A configured name as shared text: made here once, as the member set is built.
 fn shared(name: String) -> busbar_contract::kept::Text {
     busbar_contract::kept::Text::from(std::sync::Arc::<str>::from(name))
 }
@@ -78,7 +78,7 @@ fn want_key(name: &str) -> bool {
 }
 
 impl Pool {
-    /// A pool of these members with every default.
+    /// A member set of these members with every default.
     #[must_use]
     pub fn new(name: impl Into<String>, members: Vec<Member>) -> Self {
         Self {
@@ -92,7 +92,7 @@ impl Pool {
     }
 
     /// Set what bounds the walk and apply its blocklist, once. A blocklist that names no member of
-    /// this pool leaves `admissible` empty, so nothing is held twice. Call it after the members are
+    /// this member set leaves `admissible` empty, so nothing is held twice. Call it after the members are
     /// final.
     pub fn set_failover(&mut self, failover: Failover) {
         let names_a_member = self
