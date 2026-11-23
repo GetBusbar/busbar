@@ -1320,9 +1320,10 @@ crate::kind! {
             ATT_HARD: u32 = 3;
             ATT_RELAY: u32 = 4;
             ATT_DECLINE: u32 = 5;
-        /// Failure classes (facts; core maps them, §12.3): CONTEXT_LENGTH drives the walk to a larger
-        /// window; BILLING and AUTH mark the member hard-down with that reason; RATE_LIMIT and OVERLOADED use
-        /// retry_after_s; CLIENT is never retried.
+        /// Failure classes (facts; core maps them, §12.3): CONTEXT_LENGTH is not the member's fault: it never
+        /// benches and the walk continues (core reads no size from it; the plane raises a W_NEEDS); BILLING
+        /// and AUTH mark the member hard-down with that reason; RATE_LIMIT and OVERLOADED use retry_after_s;
+        /// CLIENT is never retried.
             FC_NONE: u32 = 0;
             FC_CLIENT: u32 = 1;
             FC_AUTH: u32 = 2;
