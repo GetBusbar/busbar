@@ -11,7 +11,7 @@ const AUDIENCE: &str = "api://auth-self-groups";
 /// One presentation: its name, the headers it carries, and the 4032 reason it must be refused with.
 type Case = (&'static str, Vec<(&'static str, String)>, &'static str);
 
-/// What a deployment with no `oauth_as` answers for any DPoP-bound or DPoP-scheme presentation.
+/// What a deployment with no `issuer` answers for any DPoP-bound or DPoP-scheme presentation.
 const UNVERIFIABLE: &str = "This deployment does not verify DPoP proofs, so a DPoP-bound or \
                             DPoP-scheme presentation cannot be accepted (RFC 9449). Present an \
                             unbound bearer token.";
@@ -22,7 +22,7 @@ const AUTHORIZATION_SERVER: &str = "https://as.auth-dpop.example";
 /// The actual product, with a fixture verifier chain and Store, and no authorization server.
 async fn no_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, NativeAuth) {
     let (app, auth) = deployment(tag, None).await;
-    // The linked owner builds a handle on every boot, dormant or serving: with no `oauth_as`
+    // The linked owner builds a handle on every boot, dormant or serving: with no `issuer`
     // configured its settled generation serves nothing.
     assert!(
         !busbar_kernel::issuer::seam::serves(app.issuer()),
@@ -32,7 +32,7 @@ async fn no_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, 
 }
 
 /// The same deployment serving as an authorization server at [`AUTHORIZATION_SERVER`]: its
-/// `oauth_as`, and the MCP plane instance (`tools:`) whose routes name that origin as their
+/// `issuer`, and the MCP plane instance (`tools:`) whose routes name that origin as their
 /// audience, the protected resource the boot settles the issuer with (`root::min3_boot`).
 async fn with_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, NativeAuth) {
     let (app, auth) = deployment(tag, Some(AUTHORIZATION_SERVER)).await;
@@ -109,7 +109,7 @@ async fn deployment(
     });
     if let Some(origin) = authorization_server {
         document["public_url"] = busbar_contract::json::json!(origin);
-        document["oauth_as"] = busbar_contract::json::to_value(
+        document["issuer"] = busbar_contract::json::to_value(
             &busbar_core_oauth2::config::OauthAsCfg::default()
                 .authoring(&busbar_kernel::seal::acquire()),
         )
@@ -507,7 +507,7 @@ async fn a_bound_line_session_credential_is_refused(app: Arc<busbar_kernel::stat
     .await;
     drop(guard);
     let sentence = refused.err().unwrap_or_else(|| {
-        panic!("a bound session credential is refused (oauth_as configured: {configured})")
+        panic!("a bound session credential is refused (issuer configured: {configured})")
     });
     assert!(
         sentence.contains("DPoP-bound") && sentence.contains(&env),
@@ -526,6 +526,6 @@ async fn a_bound_line_session_credential_is_refused(app: Arc<busbar_kernel::stat
         .await
         .is_ok(),
         "an unbound audience-bound credential still reaches the chain and is admitted \
-         (oauth_as configured: {configured})"
+         (issuer configured: {configured})"
     );
 }
