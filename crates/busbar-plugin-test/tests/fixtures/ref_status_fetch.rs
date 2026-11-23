@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE REFERENCE CALLER OF THE STATUS-ONLY FETCH (core 3.0, `net1::FETCH_STATUS_ONLY`): the smallest image
+//! THE REFERENCE CALLER OF THE STATUS-ONLY FETCH (core 2.0, `net1::FETCH_STATUS_ONLY`): the smallest image
 //! that makes one FETCH per call, status-only or full, and answers what the host handed back. A secret
 //! plugin, because a secret's `resolve` is the plainest async method that may FETCH.
 //!

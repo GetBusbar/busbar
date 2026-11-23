@@ -123,7 +123,7 @@ impl Signal {
             .expect("Signal::ALL must list every variant") as u32
     }
 
-    /// Whether hook 3.0 retired this signal: the kernel sends it to no hook, whatever a hook's
+    /// Whether hook 2.0 retired this signal: the kernel sends it to no hook, whatever a hook's
     /// `signals:` asks for. The entry keeps its name and its bit (the catalog is append-only), so
     /// an old config that names it still parses; config load then drops it ([`configured`]).
     ///
@@ -156,7 +156,7 @@ pub fn keep_live(stated: Vec<Signal>, mut dropped: impl FnMut(Signal)) -> Vec<Si
 /// The line config load logs for a retired signal a hook's `signals:` still names.
 pub fn retired_warning(signal: Signal) -> String {
     format!(
-        "hook setting `signals`: `{}` is retired (hook 3.0 sends it to no hook) and was dropped at load; remove it from the hook's `signals:`",
+        "hook setting `signals`: `{}` is retired (hook 2.0 sends it to no hook) and was dropped at load; remove it from the hook's `signals:`",
         signal.name()
     )
 }

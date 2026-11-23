@@ -7,7 +7,7 @@ crate::kind! {
     /// A transport is a framer. Core owns listeners, sockets (TCP and UDP), child stdio pipes, TLS, DTLS,
     /// ALPN/SNI, accept and dial. The transport turns bytes or datagrams into streams and streams into bytes.
     /// Upgrades name a protocol, never a plugin. Per-connection state is `Session` (shim slots, §6.5).
-    pub trait Transport: kind = 7, abi = 2, session {
+    pub trait Transport: kind = 7, abi = 1, session {
         views {
         /// role SERVER (accepted), CLIENT (core dialled upstream) or DATAGRAM (core bound a UDP port for
         /// this session; local = the bound address, peer empty). flags (DATAGRAM): CONN_ACCEPT = core will
@@ -86,7 +86,7 @@ crate::kind! {
         pub struct StreamFlow {
             pub stream: u64,
         }
-        /// **The one output model (transport 2.0).** Everything a session writes to its connection is an
+        /// **The one output model (transport 1.0).** Everything a session writes to its connection is an
         /// ordered sequence of parts, in any answer, in wire order: WIRE_PART (these bytes), WIRE_SEALED (the
         /// engine's bytes for a sealed value, here) and WIRE_END (nothing more will name this stream). Both
         /// roles: on an accepted connection the stream is a response; on a dialled one a request, whose head is
@@ -205,7 +205,7 @@ crate::kind! {
         }
         }
         tags {
-            /// 0x0100 was WRITE (a plain write with no owner): retired with transport 2.0, see `retired`.
+            /// 0x0100 was WRITE (a plain write with no owner): retired with transport 1.0, see `retired`.
             CLOSE = 0x0101;
             WAKE_AT = 0x0102;
             /// UPGRADE (protocol text, e.g. "websocket") then LEFTOVER bytes; core hands the conn to that protocol's transport.
@@ -260,7 +260,7 @@ crate::kind! {
             EVENT_KEYING = 0x0118;
             /// WirePart + the bytes, not empty (rules L1 to L3).
             WIRE_PART = 0x0119;
-            /// WireEnd, no tail (rules L4 to L8). The layout changed with transport 2.0.
+            /// WireEnd, no tail (rules L4 to L8). The layout changed with transport 1.0.
             WIRE_END = 0x011A;
             /// WireSealed, no tail (rule L9). The number is the one RESPONSE_ABORT held: that record was
             /// never specified and never shipped, so no image in the field can hold it.
@@ -281,7 +281,7 @@ crate::kind! {
             /// Round 9: 0x0180 (round 8's D_ALPN) is retired; the ALPN offer is per instance and per side (`offer`).
             D_PROTOCOL = 0x0181;
             /// An existing core configuration slot this instance can serve as an initial stream listener.
-            /// (Specified as it is with transport 2.0. Its two limits, 64 names and 128 bytes, are stated
+            /// (Specified as it is with transport 1.0. Its two limits, 64 names and 128 bytes, are stated
             /// here and derived from nothing: an open finding of the interface revision, H item 5.)
             /// Repeatable text: at most 64 distinct, case-sensitive 1..=128-byte ASCII alphanumeric, `_` or
             /// `-` names. Requires FB_SERVER and forbids FB_DATAGRAM. Unknown slots remain inert; declaring a
@@ -413,7 +413,7 @@ crate::kind! {
             FB_DATAGRAM: u64 = 4;
         /// The head vocabulary this version of the transport contract uses (in the transport fingerprint).
             USES_HEAD: u64 = crate::vocab::head1::FP;
-        /// Fact bit 8 was FB_WIRE_PROVENANCE: retired. Labelling every byte is what transport 2.0 is, not a
+        /// Fact bit 8 was FB_WIRE_PROVENANCE: retired. Labelling every byte is what transport 1.0 is, not a
         /// role an image may or may not have; an image built for anything earlier is refused by its version.
         /// There is no bit for sealing either: a transport that declares FB_CLIENT accepts the sealed head
         /// records and covers every slot (L9).

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The `kind!` macro that declares a kind trait and its module (IF §7.6; core 3.0, interface revision C.3).
+//! The `kind!` macro that declares a kind trait and its module (IF §7.6; core 2.0, interface revision C.3).
 //! The macro writes no `unsafe` and no raw entry. Per kind it emits the trait, the module's items, one image
 //! type `Shim<T>` with its one safe `busbar_ffi::shim::Image` impl, one adapter per method (each unpacks the
 //! one `Call` into the typed trait call the plugin author implements), the kind's table as an array of

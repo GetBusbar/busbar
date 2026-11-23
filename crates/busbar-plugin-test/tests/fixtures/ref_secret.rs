@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE REFERENCE SECRET (secret 3.0): the smallest image that uses every element the secret contract keeps.
+//! THE REFERENCE SECRET (secret 2.0): the smallest image that uses every element the secret contract keeps.
 //! `resolve` crosses by the one call shape (no numbers, no texts, `blobs[0]` = the reference's settings) and
 //! answers VALUE and, when its source states a lease, the one fact `F_LEASE_S`: the element the engine reads at
 //! `plugin-loader/src/adapters/secret.rs` and that `busbar-secret-vault` sets. The boundary test

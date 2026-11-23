@@ -373,7 +373,7 @@ async fn native_fetch_uses_shared_proxy_connect_and_never_forwards_proxy_credent
     peer.await.unwrap();
 }
 
-// ---- status only (core 3.0, `net1::FETCH_STATUS_ONLY`) -------------------------------------------
+// ---- status only (core 2.0, `net1::FETCH_STATUS_ONLY`) -------------------------------------------
 
 /// A server that answers each request with `head` (a response head and the start of its body), then holds the connection
 /// open without sending another byte or closing (for `BUDGET`): a receiver whose answer never ends.

@@ -482,7 +482,7 @@ impl FakeNeeds {
         self.lock().seen.clone()
     }
 
-    /// The URL of every FETCH the plugin made as a status-only FETCH (core 3.0, `need::fetch_status`) and
+    /// The URL of every FETCH the plugin made as a status-only FETCH (core 2.0, `need::fetch_status`) and
     /// that reached its scripted answer, in order. Such a FETCH is recorded in [`FakeNeeds::seen`] and
     /// judged by [`FakeNeeds::deny`] exactly like a full one; what differs is its answer: the scripted
     /// status and headers, and NO body, whatever body the script holds (as the engine answers it).

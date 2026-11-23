@@ -283,7 +283,7 @@ fn declared_protocols<'a>(items: impl Iterator<Item = (u16, &'a [u8])>) -> Optio
 /// schemes it dials (`D_SCHEME`); the process table is built from those alone and installed once
 /// (`busbar_kernel::config_validate::schemes::install`; a later read whose declarations differ is refused). A
 /// carrier whose transport states no scheme and frames a byte stream rides another's stream scheme; a datagram
-/// scheme is never a dial row. While no assigned transport states a scheme (images built before transport 2.1)
+/// scheme is never a dial row. While no assigned transport states a scheme (images built before transport 1.1)
 /// nothing is installed and the kernel's phase-1 bridge stays in force.
 fn install_schemes(
     carriers: &Carriers<Arc<str>>,
@@ -368,7 +368,7 @@ pub(crate) fn listing() -> Result<Vec<String>, String> {
 }
 
 /// What the connector needs to know of a carrier's framing: whether it frames messages, and the head lines it
-/// writes itself on its opening, AS THE TRANSPORT DECLARES THEM (transport 2.1 `D_MESSAGES`, `D_OWNED_HEAD`).
+/// writes itself on its opening, AS THE TRANSPORT DECLARES THEM (transport 1.1 `D_MESSAGES`, `D_OWNED_HEAD`).
 /// PHASE-1 BRIDGE (ARCH-E12): an image built before 2.1 declares neither; for it alone the facts its carrier
 /// number stood for are used. The bridge goes with that carrier number in phase 2, once every transport repins.
 fn declared_framing(

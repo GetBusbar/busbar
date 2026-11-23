@@ -546,7 +546,7 @@ async fn response_stage(
 /// delivered although the request's admission has ended by the time it runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_response_stage_tells_its_hook_how_a_request_ended_before_or_at_its_money() {
-    /// `S_RESPONSE_TOKENS_OUT` until hook 3.0 retired it: never sent.
+    /// `S_RESPONSE_TOKENS_OUT` until hook 2.0 retired it: never sent.
     const RETIRED_TOKENS_OUT: u32 = 0x10B;
     for (verb, status, outcome, asked) in [
         (abi::VERB_REJECT, 409, "rejected_by_gate", vec!["gate"]),

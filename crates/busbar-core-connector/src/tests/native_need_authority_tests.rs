@@ -107,7 +107,7 @@ mod fixture {
                     };
                     need::fetch(&request).await.err() == Some(expected)
                 }
-                // The same request as a status-only FETCH (core 3.0): it is judged at the same gates.
+                // The same request as a status-only FETCH (core 2.0): it is judged at the same gates.
                 "fetch_status" => {
                     let request = need::Fetch {
                         method: "GET",

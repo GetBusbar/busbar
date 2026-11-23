@@ -72,7 +72,7 @@ pub mod tag {
     /// decides on it (§12.3 stays on `code` and facts); core renders it as `BUSBAR-<identity>-NNNN` (§11.2).
     pub const ERROR: u16 = 0x000D;
     /// The vocabularies two or three kinds share are versioned modules of `crate::vocab`, outside the core
-    /// fingerprint (core 3.0): heads (`head1`, with the engine-written sealed head records), the
+    /// fingerprint (core 2.0): heads (`head1`, with the engine-written sealed head records), the
     /// conversation (`conversation1`) and verified identity (`identity1`). Their tags keep these paths.
     pub use crate::vocab::conversation1::tag::*;
     pub use crate::vocab::head1::tag::*;

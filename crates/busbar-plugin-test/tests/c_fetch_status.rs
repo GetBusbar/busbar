@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! C-FETCH-STATUS (core 3.0, interface revision E.1 and E.7): the status-only FETCH over the whole crossing,
+//! C-FETCH-STATUS (core 2.0, interface revision E.1 and E.7): the status-only FETCH over the whole crossing,
 //! on the test host. One side is the engine's real half (admission, the driver's Need decoder, the secret
 //! adapter, reached through [`Harness`]); the other is the reference caller (`fixtures/ref_status_fetch.rs`),
 //! which makes the call the way `busbar-export-webhook` does.

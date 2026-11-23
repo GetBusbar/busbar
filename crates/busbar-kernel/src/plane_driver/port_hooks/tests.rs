@@ -254,7 +254,7 @@ fn projection() -> Projection {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_call_is_lent_the_prompt_by_grant_and_demand_and_the_caller_by_the_operators_grant_alone()
 {
-    /// The fact bits hook 3.0 retired: 2 (`FB_WANTS_BODY`) and 4 (`FB_WANTS_IDENTITY`).
+    /// The fact bits hook 2.0 retired: 2 (`FB_WANTS_BODY`) and 4 (`FB_WANTS_IDENTITY`).
     const RETIRED: u64 = 2 | 4;
     assert_eq!(abi::FB_RETIRED, RETIRED);
     for prompt in [PromptAccess::No, PromptAccess::Ro, PromptAccess::Rw] {
@@ -285,7 +285,7 @@ async fn a_call_is_lent_the_prompt_by_grant_and_demand_and_the_caller_by_the_ope
                 );
                 assert!(
                     !seen[0].identity,
-                    "the verified identity records are not part of a hook 3.0 view"
+                    "the verified identity records are not part of a hook 2.0 view"
                 );
                 assert!(!seen[0].body, "BODY has no operator grant");
             }
@@ -902,7 +902,7 @@ async fn a_non_requesting_hook_sees_no_error_rate_breaker_or_p95() {
 }
 
 /// Presence bit 32 of `CandidateRec.flags`: `error_rate_ppm` holds a breaker sample (the owner's
-/// UD-07 restored the signal under the number hook 3.0 had retired; the ABI names it again).
+/// UD-07 restored the signal under the number hook 2.0 had retired; the ABI names it again).
 const C_HAS_ERROR_RATE: u32 = abi::C_HAS_ERROR_RATE;
 
 /// RED before §E (#459): a hook that requested all three opt-in candidate signals (1.5.5 sent the

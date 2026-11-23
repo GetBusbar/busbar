@@ -190,7 +190,7 @@ pub mod crypto_status {
     /// UNAVAILABLE, which the safe layer turned into REFUSED R_UNSUPPORTED). Safe layer: Err(Rng) → FAILED.
     pub const RNG: u32 = 5;
 }
-/// Core host services (core 3.0): the ids `Host::service` serves for every kind. A core id has no kind
+/// Core host services (core 2.0): the ids `Host::service` serves for every kind. A core id has no kind
 /// code in its high 32 bits (a kind's own service has its kind code there, `service_id`), so the two
 /// spaces never meet. Each service's call follows the one call shape: numbers in `head` (little-endian,
 /// natural alignment), then `texts` and `blobs` by position. An id the host does not serve is FAULT.
@@ -394,7 +394,7 @@ pub trait HostExt {
     fn random_into(&self, buf: &mut [u8]) -> Result<(), CryptoErr>;
     fn digest(&self, h: Hash, data: &[u8]) -> Result<Digest, CryptoErr>;
     fn hmac(&self, h: Hash, key: &[u8], data: &[u8]) -> Result<Digest, CryptoErr>;
-    /// `hmac` of `parts[0] || parts[1] || ...` under `key` (core 3.0, `core_service::HMAC_PARTS`): the host
+    /// `hmac` of `parts[0] || parts[1] || ...` under `key` (core 2.0, `core_service::HMAC_PARTS`): the host
     /// MACs every part where it lies, so a signed body is never copied into one buffer and nothing is
     /// allocated on either side. `hmac_parts(Md5)` and more than `core_service::HMAC_PARTS_MAX` parts are
     /// Err(Invalid) before any call. A hash the host does not MAC parts with is Err(Unavailable): join the

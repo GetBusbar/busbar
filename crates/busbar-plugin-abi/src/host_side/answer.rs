@@ -423,7 +423,7 @@ mod tests {
 
     #[test]
     fn a_describe_answer_may_declare_plane_upstream_registration_paths() {
-        // D_UPSTREAM_PATH is the plane's own describe item (plane 2.0; the generic 0x004D is retired).
+        // D_UPSTREAM_PATH is the plane's own describe item (plane 1.0; the generic 0x004D is retired).
         let mut r = Reply::new();
         r.put_text(crate::plane::tag::D_UPSTREAM_PATH, "/upstreams/*")
             .expect("path");

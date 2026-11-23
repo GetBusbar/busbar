@@ -640,7 +640,7 @@ pub trait AuthPort: Send + Sync + 'static {
     fn responder(&self) -> Option<u32> {
         None
     }
-    /// D_BODY_MAX, if declared: the most body bytes this image's credential covers (auth 4.0; only
+    /// D_BODY_MAX, if declared: the most body bytes this image's credential covers (auth 3.0; only
     /// an image that declares FB_NEEDS_BODY may state one). `None` = the image states no bound: it
     /// verifies no route whose body must be read before its caller is judged, so a signed route
     /// it would judge is left unmounted. A port that does not answer states none.

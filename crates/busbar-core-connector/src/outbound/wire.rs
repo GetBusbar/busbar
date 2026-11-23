@@ -624,7 +624,7 @@ impl Wire {
     }
 }
 
-/// THE REFERENCE TRANSPORT, CLIENT ROLE: a stand-in that answers as transport 2.0 says a correct
+/// THE REFERENCE TRANSPORT, CLIENT ROLE: a stand-in that answers as transport 1.0 says a correct
 /// HTTP/1.1-shaped or multiplexing transport answers, so the driver is proven with no plugin. The
 /// boundary tests of the real transport (`wire`'s reference fixture) replace these scripts with
 /// the fixture's decoded answers and keep every assertion.
