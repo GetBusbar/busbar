@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! **THE busbar plugin interface** — the memory ABI (`BUSBAR-1.6.0.md` THE DESIGN, the plugin ABI:
-//! plugins speak the memory ABI only) over the shared mechanism, one folder per kind.
-//!
-//! * [`mechanism`] and `abi/<kind>/` — the ONE memory ABI: one door, one call shape, one
-//!   lifecycle, and each kind's own operations, shapes and version.
-//! * The HOT lane (`abi::hot`, a `#[repr(C)]` fn-pointer vtable) and the COLD/JSON lane, which THE
-//!   DESIGN's plugin ABI abolished, are deleted, with the handshake (`busbar_abi`,
-//!   `busbar_plugin_kind`) they shared. A 1.5.5 JSON-contract plugin is refused at boot naming the
-//!   rebuild against the 1.6.0 SDK (the plugin ABI's "no legacy loading").
+//! Legacy memory-ABI types, rendering and compatibility helpers for the retained Statement format.
+//! The native plugin interface and its record-based protocol live in the `busbar-plugin-abi` crate.
 //!
 //! # The shared root (this module)
 //!

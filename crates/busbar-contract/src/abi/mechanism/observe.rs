@@ -76,7 +76,8 @@ pub struct PluginMetric {
     /// `histogram` (a distribution reported via `quantiles` or `buckets`).
     #[serde(rename = "type")]
     pub kind: String,
-    /// The scalar value. Required for counter/gauge; for a histogram it is the observation COUNT.
+    /// Producers supply the scalar for counters and gauges. For histograms it is the observation
+    /// count. The reader accepts an absent value as zero for compatibility with hook reports.
     #[serde(default)]
     pub value: f64,
     /// Prometheus-style dimensions. Keys `^[a-z][a-z0-9_]{0,63}$`, values sanitized and bounded.

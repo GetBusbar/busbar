@@ -79,9 +79,7 @@ pub enum RenderError {
     NullWithCount(&'static str),
     /// One of the rendering's lengths or counts was above `u32::MAX`; the field.
     TooLong(&'static str),
-    /// A kind tail list or string that is not read: NULL with a count, above
-    /// [`STATEMENT_LIST_MAX`](super::check::STATEMENT_LIST_MAX) entries or
-    /// [`HARD_MAX_BYTES`](super::check::HARD_MAX_BYTES) bytes, or misaligned.
+    /// A kind-tail field or Statement measurement declaration failed validation.
     Tail(Fault),
 }
 
@@ -91,7 +89,7 @@ impl core::fmt::Display for RenderError {
             Self::NullWithCount(field) => write!(f, "{field} is NULL with a nonzero length"),
             Self::TooLong(field) => write!(f, "{field} is too long"),
             Self::Tail(fault) => {
-                write!(f, "the kind tail's {} breaks {:?}", fault.field, fault.rule)
+                write!(f, "{} breaks {:?}", fault.field, fault.rule)
             }
         }
     }
@@ -166,15 +164,15 @@ unsafe fn items<'a, T>(ptr: *const T, len: usize) -> &'a [T] {
 ///
 /// [`RenderError::NullWithCount`], naming a string or blob with a length but no bytes;
 /// [`RenderError::TooLong`], naming the field whose length or count does not fit a `u32`;
-/// [`RenderError::Tail`], naming the kind tail's list or string that is not read.
+/// [`RenderError::Tail`], naming the kind-tail field or measurement declaration that failed validation.
 ///
 /// # Safety
 ///
-/// `st` passed `super::check::check_statement`: every non-NULL list and string points at its
-/// stated count of live entries (a door's `'static` Statement does). A NULL list with a count is
-/// rendered as empty, never read. A non-NULL `kind_tail` is `'static` plugin data of at least its
-/// stated size whose lists and strings point at their stated counts of live entries (each is
-/// bounded before it is read).
+/// Every nonempty slice read through a non-null pointer, including nested lists, strings and blobs,
+/// must lie within a single live allocation and span at most `isize::MAX` bytes. Typed lists must
+/// be aligned and contain initialized elements. String and blob ranges must be readable bytes.
+/// A non-null `kind_tail` must contain its header and the matching kind's tail up to its stated size,
+/// with its fields initialized. Referenced storage must remain valid and unmodified during rendering.
 pub unsafe fn render(st: &Statement) -> Result<Vec<u8>, RenderError> {
     let mut o = Out(Vec::with_capacity(256));
     o.0.extend_from_slice(RENDERING_MAGIC);
