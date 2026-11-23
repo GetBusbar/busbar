@@ -17,7 +17,7 @@
 use std::sync::Arc;
 
 use busbar_plugin_abi::fail::refused::R_CONNECT_REQUIRED;
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_abi::host_side::caller::Caller;
 use busbar_ports::auth::{OutboundAnswer, UpstreamIn};
 use busbar_ports::{CallCx, PortError};
 
@@ -40,20 +40,8 @@ pub enum CallerPresented {
     Failed,
 }
 
-/// A seat's caller-mode presentation: the walk asks it once per attempt to a caller-mode member.
-pub trait CallerGrants: Send + Sync {
-    /// The credential `subject` (the request's verified ID_SUBJECT; `None` = no principal) presents to
-    /// `upstream` for `request` (its O_CALLER_GRANT is set here, never by the caller).
-    fn present<'a>(
-        &'a self,
-        cx: CallCx,
-        subject: Option<&'a str>,
-        upstream: &'a str,
-        request: &'a UpstreamIn<'a>,
-    ) -> BoxFut<'a, CallerPresented>;
-}
-
-/// [`CallerGrants`] over plane instance `who`'s caller connections.
+/// A seat's caller-mode presentation over plane instance `who`'s caller connections: the walk asks it
+/// once per attempt to a caller-mode member ([`Self::present`]).
 pub struct SeatGrants<R> {
     connections: Arc<StoreConnections<R>>,
     who: Namespace,
@@ -81,61 +69,59 @@ impl<R: PluginRecords> SeatGrants<R> {
                 .ok(),
         )
     }
-}
 
-impl<R: PluginRecords> CallerGrants for SeatGrants<R> {
-    fn present<'a>(
-        &'a self,
+    /// The credential `subject` (the request's verified ID_SUBJECT; `None` = no principal) presents to
+    /// `upstream` for `request` (its O_CALLER_GRANT is set here, never by the caller).
+    pub async fn present(
+        &self,
         cx: CallCx,
-        subject: Option<&'a str>,
-        upstream: &'a str,
-        request: &'a UpstreamIn<'a>,
-    ) -> BoxFut<'a, CallerPresented> {
-        Box::pin(async move {
-            let Some(subject) = subject.filter(|subject| named(subject)) else {
-                return CallerPresented::ConnectRequired(None);
-            };
-            let plane = self.who.caller_until(cx.deadline);
-            // Only a caller-mode binding whose instance logs callers in is presented here.
-            let Some((auth, port)) = self.connections.binding(upstream) else {
-                return CallerPresented::Failed;
-            };
-            if !auth.caller {
-                return CallerPresented::Failed;
+        subject: Option<&str>,
+        upstream: &str,
+        request: &UpstreamIn<'_>,
+    ) -> CallerPresented {
+        let Some(subject) = subject.filter(|subject| named(subject)) else {
+            return CallerPresented::ConnectRequired(None);
+        };
+        let plane = self.who.caller_until(cx.deadline);
+        // Only a caller-mode binding whose instance logs callers in is presented here.
+        let Some((auth, port)) = self.connections.binding(upstream) else {
+            return CallerPresented::Failed;
+        };
+        if !auth.caller {
+            return CallerPresented::Failed;
+        }
+        let grant = match self.connections.read_grant(&plane, subject, upstream).await {
+            Ok(Some(grant)) => grant,
+            Ok(None) => return self.required(&plane, subject, upstream).await,
+            Err(_) => return CallerPresented::Failed,
+        };
+        let input = UpstreamIn {
+            method: request.method,
+            url: request.url,
+            headers: request.headers,
+            body_sha256: request.body_sha256,
+            caller_cred: &[],
+            scope: request.scope.filter(|_| auth.scoped),
+            caller_grant: Some(grant.as_slice()),
+            min_valid_s: request.min_valid_s,
+        };
+        let answer = port.outbound(cx, &input).await;
+        // The grant the answer replaces (or the server revoked) is settled before anything is presented.
+        if settle_outbound(&self.connections, &plane, subject, upstream, true, &answer)
+            .await
+            .is_err()
+        {
+            return CallerPresented::Failed;
+        }
+        match answer {
+            Ok(mut answer) => {
+                answer.grant_update = None;
+                CallerPresented::Credential(answer)
             }
-            let grant = match self.connections.read_grant(&plane, subject, upstream).await {
-                Ok(Some(grant)) => grant,
-                Ok(None) => return self.required(&plane, subject, upstream).await,
-                Err(_) => return CallerPresented::Failed,
-            };
-            let input = UpstreamIn {
-                method: request.method,
-                url: request.url,
-                headers: request.headers,
-                body_sha256: request.body_sha256,
-                caller_cred: &[],
-                scope: request.scope.filter(|_| auth.scoped),
-                caller_grant: Some(grant.as_slice()),
-                min_valid_s: request.min_valid_s,
-            };
-            let answer = port.outbound(cx, &input).await;
-            // The grant the answer replaces (or the server revoked) is settled before anything is presented.
-            if settle_outbound(&self.connections, &plane, subject, upstream, true, &answer)
-                .await
-                .is_err()
-            {
-                return CallerPresented::Failed;
+            Err(PortError::Refused { code, .. }) if code == R_CONNECT_REQUIRED => {
+                self.required(&plane, subject, upstream).await
             }
-            match answer {
-                Ok(mut answer) => {
-                    answer.grant_update = None;
-                    CallerPresented::Credential(answer)
-                }
-                Err(PortError::Refused { code, .. }) if code == R_CONNECT_REQUIRED => {
-                    self.required(&plane, subject, upstream).await
-                }
-                Err(_) => CallerPresented::Failed,
-            }
-        })
+            Err(_) => CallerPresented::Failed,
+        }
     }
 }
