@@ -243,8 +243,9 @@ impl zeroize::ZeroizeOnDrop for LoginHttpResponse {}
 /// `Exchange` = the core must run this hop then call complete_login again with the response;
 /// `Identify` = identity established; `Reject` = fail closed; `Outage` = the identity provider
 /// could not be reached (the auth ABI's `LOGIN_OUTAGE`), fail closed too, but told apart from a
-/// declined credential.
-#[derive(Debug, Clone, PartialEq)]
+/// declined credential. Its diagnostic representation withholds the authorization URL, which can
+/// carry the login state and nonce.
+#[derive(Clone, PartialEq)]
 pub enum LoginOutcome {
     Authorize(String),
     /// The credential-flow START: render this form, collect the fields, POST them back. The honest
@@ -264,6 +265,23 @@ pub enum LoginOutcome {
     /// The identity provider answered, and its answer failed the login's security check (its
     /// identity token's nonce is not the login's): no identity is trusted.
     SecurityCheckFailed,
+}
+
+impl std::fmt::Debug for LoginOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Authorize(_) => f.debug_tuple("Authorize").field(&WITHHELD).finish(),
+            Self::Prompt(form) => f.debug_tuple("Prompt").field(form).finish(),
+            Self::Exchange(hop) => f.debug_tuple("Exchange").field(hop).finish(),
+            Self::Identify(principal) => f.debug_tuple("Identify").field(principal).finish(),
+            Self::Reject => f.write_str("Reject"),
+            Self::Outage { retry_after_secs } => f
+                .debug_struct("Outage")
+                .field("retry_after_secs", retry_after_secs)
+                .finish(),
+            Self::SecurityCheckFailed => f.write_str("SecurityCheckFailed"),
+        }
+    }
 }
 
 /// WHY a chain verdict did not resolve to an admitted identity. The DECISION is closed here; the
