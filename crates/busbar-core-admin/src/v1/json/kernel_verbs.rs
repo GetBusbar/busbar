@@ -554,8 +554,8 @@ pub(crate) struct AdjustReq {
     /// The member set the corrected unit was dispatched through. Required, and it must name a
     /// member set this node has configured: a group budget scoped to that member set takes the
     /// correction as well as the group-wide budgets do.
-    #[serde(rename = "pool")]
-    _set: String,
+    #[serde(rename = "member_set")]
+    _member_set: String,
 }
 
 /// `POST /adjust`'s answer: the correction as applied.
@@ -575,7 +575,7 @@ pub(crate) struct AdjustView {
     #[serde(rename = "rate_card_epoch_ms")]
     rate_card_epoch_ms: u64,
     /// The member set the correction names.
-    pool: String,
+    set: String,
     /// The signed delta applied, per class.
     delta: BTreeMap<String, i64>,
 }
