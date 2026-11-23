@@ -97,6 +97,8 @@ pub struct MintPolicy {
     pub block_binding_modes: Option<Vec<String>>,
     /// Per-role ceilings (`auth.policy.mint_ceilings.<role>`).
     pub ceilings: std::collections::BTreeMap<String, RoleCeiling>,
+    /// `auth.policy.delegated_mint`, resolved. `None` = nothing may delegate.
+    pub delegated: Option<super::delegate_mint::DelegatedMintPolicy>,
 }
 
 pub struct MintRequest<'a> {

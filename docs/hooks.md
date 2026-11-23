@@ -229,9 +229,16 @@ on its own page when it ships it. How a block lands then depends on the kind of 
   caller's dialect at the gate's status, reported `rejected_by_gate`, and billed the usage observed
   so far. A block of a later window ends the stream with the dialect's error event; what was released
   before it stays released.
-- **A realtime voice session** is screened on its text: text deltas, transcripts and tool calls (a
-  tool call is held until screened, so it never runs unscreened). A block ends the session with a
-  reason.
+- **A realtime voice session, a WebSocket session or a held session** is screened message by message
+  on what its plane states of each: text, transcripts and tool calls. A message waits for its gates
+  before it is sent (a tool call never reaches the caller, and so never runs, unscreened). The 101
+  that opens a two-way session is not screened (it is Busbar's framing). A block, a failed gate or
+  a gate that times out ends the session **policy blocked**: the blocked message is dropped, a held
+  channel or media bridge is closed so no more media flows, and the far end is let go. A plane that
+  can say goodbye in the caller's dialect is told why (the end-with-reason signal, reason
+  `policy_blocked`); its goodbye passes the same gates and is dropped if they refuse it too. Nothing
+  the caller sends after the block is relayed. The usage the session stated before the block is
+  billed, and the unit's record reports `rejected_by_gate`.
 
 **What is screened, and what is refused.** Where an output gate is attached, every piece of content
 that would reach the caller passes an output gate first, whatever produced it: the upstream's

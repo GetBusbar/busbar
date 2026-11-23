@@ -147,19 +147,45 @@ impl FleetCapStore {
         ask: Ask,
         floor: Figures,
     ) -> Result<Claimed, Error> {
+        self.claim_with_room(bucket, window, caps, ask, floor)
+            .await
+            .map(|(claimed, _)| claimed)
+    }
+
+    /// [`Self::claim`], also answering the fleet's ROOM once the claim settled: per capped metric,
+    /// the cap less everything the fleet has been granted (uncapped metrics read 0). Other nodes'
+    /// later claims only lower it, so a node may bound what it can still get by it.
+    pub async fn claim_with_room(
+        &self,
+        bucket: &str,
+        window: u64,
+        caps: Caps,
+        ask: Ask,
+        floor: Figures,
+    ) -> Result<(Claimed, Figures), Error> {
         let address = address(bucket, window);
         loop {
             let (current, record) = self.read(&address).await?;
             let mut record = record.unwrap_or(Record { granted: floor });
+            let room = Figures {
+                requests: caps
+                    .requests
+                    .map_or(0, |cap| cap.saturating_sub(record.granted.requests)),
+                tokens_micros: caps
+                    .tokens_micros
+                    .map_or(0, |cap| cap.saturating_sub(record.granted.tokens_micros)),
+                spend: caps
+                    .spend
+                    .map_or(0, |cap| cap.saturating_sub(record.granted.spend)),
+            };
             let mut granted = Figures::default();
             macro_rules! grant {
                 ($field:ident, $cap:expr, $metric:literal) => {
-                    if let Some(cap) = $cap {
-                        let room = cap.saturating_sub(record.granted.$field);
-                        if room < ask.need.$field {
-                            return Ok(Claimed::Exhausted($metric));
+                    if $cap.is_some() {
+                        if room.$field < ask.need.$field {
+                            return Ok((Claimed::Exhausted($metric), room));
                         }
-                        granted.$field = ask.want.$field.max(ask.need.$field).min(room);
+                        granted.$field = ask.want.$field.max(ask.need.$field).min(room.$field);
                     }
                 };
             }
@@ -168,11 +194,11 @@ impl FleetCapStore {
             grant!(spend, caps.spend, "budget");
             if granted == Figures::default() {
                 // Nothing more fits and nothing more is needed: no write.
-                return Ok(Claimed::Granted(granted));
+                return Ok((Claimed::Granted(granted), room));
             }
             record.granted = record.granted.plus(granted);
             if self.put(address.clone(), current, &record).await? {
-                return Ok(Claimed::Granted(granted));
+                return Ok((Claimed::Granted(granted), room.less(granted)));
             }
         }
     }

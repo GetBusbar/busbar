@@ -39,7 +39,7 @@ use busbar_ports::auth::Identity;
 
 use super::admission_table::{Admission, Facts, Verified, VerifyBy};
 use super::route_record::{RouteRecord, Who};
-use crate::governance::TicketRefusal as MintRefusal;
+use crate::governance::{TicketRefusal as MintRefusal, DELEGATED_MINTS_NO_TICKET};
 use crate::host_services::Standing;
 use crate::plane_driver::port_intents::Namespace;
 use crate::plane_grants::{TicketAdmitted, TicketDenied, TicketMint, Tickets};
@@ -247,6 +247,11 @@ struct Held {
     key: Arc<VirtualKey>,
     count: usize,
     ambiguous: bool,
+    /// A request of this subject was admitted on a delegated `bbd_` token. Its key id names the
+    /// root, so a ticket bound to it would redeem as the root's row: while it is served, a mint
+    /// for the subject is refused ([`DELEGATED_MINTS_NO_TICKET`]). It lasts, as the ambiguity
+    /// does, until every request of the subject has ended.
+    delegated: bool,
 }
 
 /// A served principal's seat (plane instance, subject) as the `held` map is asked for it: the
@@ -289,6 +294,14 @@ impl std::hash::Hash for dyn SeatKey + '_ {
     }
 }
 
+/// Whom a mint for a served subject would be bound to.
+enum Issuer {
+    /// The governed key the subject is served as.
+    Key(Arc<VirtualKey>),
+    /// A request of the subject admitted on a delegated token is being served: no mint.
+    Delegated,
+}
+
 fn same_key(a: &VirtualKey, b: &VirtualKey) -> bool {
     a.id == b.id && a.generation_hash == b.generation_hash
 }
@@ -310,11 +323,33 @@ impl Issuers {
 
     /// `subject`, verified and judged as `key`, is being served on plane instance `instance`.
     pub fn enter(self: &Arc<Self>, instance: u64, subject: &str, key: &Arc<VirtualKey>) -> Serving {
+        self.seat(instance, subject, key, false)
+    }
+
+    /// `subject`, admitted on a delegated `bbd_` token and judged as its effective `key`, is being
+    /// served on plane instance `instance`: no mint for that subject is made while it is.
+    pub fn enter_delegate(
+        self: &Arc<Self>,
+        instance: u64,
+        subject: &str,
+        key: &Arc<VirtualKey>,
+    ) -> Serving {
+        self.seat(instance, subject, key, true)
+    }
+
+    fn seat(
+        self: &Arc<Self>,
+        instance: u64,
+        subject: &str,
+        key: &Arc<VirtualKey>,
+        delegated: bool,
+    ) -> Serving {
         let at = (instance, Box::<str>::from(subject));
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
         held.entry(at.clone())
             .and_modify(|entry| {
                 entry.count += 1;
+                entry.delegated |= delegated;
                 if !same_key(&entry.key, key) {
                     entry.ambiguous = true;
                 }
@@ -323,6 +358,7 @@ impl Issuers {
                 key: Arc::clone(key),
                 count: 1,
                 ambiguous: false,
+                delegated,
             });
         Serving {
             book: Arc::clone(self),
@@ -331,13 +367,20 @@ impl Issuers {
     }
 
     /// The key a mint for `subject` on `instance` is bound to; `None` when no such principal is
-    /// being served there, or two are under different keys.
-    fn issuer(&self, instance: u64, subject: &str) -> Option<Arc<VirtualKey>> {
+    /// being served there, or two are under different keys; [`Issuer::Delegated`] while a request
+    /// of that subject admitted on a delegated token is.
+    fn issuer(&self, instance: u64, subject: &str) -> Option<Issuer> {
         let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
         // The lookup key is lent: the subject is never boxed to ask.
         held.get(&(instance, subject) as &dyn SeatKey)
             .filter(|entry| !entry.ambiguous)
-            .map(|entry| Arc::clone(&entry.key))
+            .map(|entry| {
+                if entry.delegated {
+                    Issuer::Delegated
+                } else {
+                    Issuer::Key(Arc::clone(&entry.key))
+                }
+            })
     }
 
     /// Hold a slot for one ticket of `key` expiring at `expires_at`, before anything is written.
@@ -548,13 +591,20 @@ impl<T: Tickets + ?Sized> Tickets for IssuerBound<T> {
     ) -> BoxFut<'a, Result<(Box<str>, u64), RecordsDenied>> {
         Box::pin(async move {
             let now_s = (self.clock)();
-            let Some(key) = self.issuers.issuer(who.instance, m.subject) else {
-                tracing::warn!(
-                    plane = who.name,
-                    "ticket not minted: no verified principal of its subject is being served \
-                     on this plane instance, or two are under different keys"
-                );
-                return Err(RecordsDenied::Invalid);
+            let key = match self.issuers.issuer(who.instance, m.subject) {
+                Some(Issuer::Key(key)) => key,
+                Some(Issuer::Delegated) => {
+                    tracing::info!(plane = who.name, "{DELEGATED_MINTS_NO_TICKET}");
+                    return Err(RecordsDenied::Invalid);
+                }
+                None => {
+                    tracing::warn!(
+                        plane = who.name,
+                        "ticket not minted: no verified principal of its subject is being served \
+                         on this plane instance, or two are under different keys"
+                    );
+                    return Err(RecordsDenied::Invalid);
+                }
             };
             if !stands(&key, now_s) {
                 tracing::info!(plane = who.name, key = %key.id, "ticket not minted: its issuer does not stand");
@@ -940,6 +990,13 @@ impl TicketDesk {
     /// instance: until the guard drops, a mint for that subject is bound to that key.
     pub fn serving(&self, subject: &str, key: &Arc<VirtualKey>) -> Serving {
         self.issuers.enter(self.verifier.who.instance, subject, key)
+    }
+
+    /// `subject`, admitted on a delegated `bbd_` token and judged as its effective `key`, is being
+    /// served on this instance: until the guard drops, no mint for that subject is made.
+    pub fn serving_delegate(&self, subject: &str, key: &Arc<VirtualKey>) -> Serving {
+        self.issuers
+            .enter_delegate(self.verifier.who.instance, subject, key)
     }
 }
 

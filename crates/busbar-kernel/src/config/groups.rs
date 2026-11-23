@@ -507,19 +507,6 @@ impl Serialize for OnExhaustion {
     }
 }
 
-/// What a BUDGET limit does to a unit already in flight when it runs dry. Not configurable: every
-/// limit finishes the unit in flight (`FinishUnit`); `CutStream` is the money layer's cut-at-
-/// checkpoint behavior, which no config key selects.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ExhaustionMode {
-    /// Finish the unit in flight. A unit that is not a stream overshoots by at most one request.
-    #[default]
-    FinishUnit,
-    /// Cut the unit at the checkpoint that dries the budget: the client is told in-stream, and one
-    /// Abort line bills what streamed.
-    CutStream,
-}
-
 /// Every key a limit map accepts, as the unknown-key refusal lists them, in 1.5.5's order.
 const LIMIT_KEYS: &[&str] = &[
     "requests",

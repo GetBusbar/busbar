@@ -669,6 +669,15 @@ impl OwnedHead {
         self.0.push((name, value));
     }
 
+    /// Append one empty field and lend its name and value, so the opener writes them straight
+    /// into the head's own slot (no buffer of its own first, moved in after).
+    pub fn push_slot(&mut self) -> (&mut String, &mut Vec<u8>) {
+        let at = self.0.len();
+        self.0.push((String::new(), Vec::new()));
+        let (name, value) = &mut self.0[at];
+        (name, value)
+    }
+
     /// The head as the borrowed fields an [`OpenDesc`] lends, in order.
     #[must_use]
     pub fn view(&self) -> Vec<(&str, &[u8])> {

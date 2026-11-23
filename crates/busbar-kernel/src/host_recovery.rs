@@ -6,11 +6,13 @@
 
 use super::*;
 use crate::persistence::scoped::ScopedStore;
+#[cfg(test)]
 use busbar_contract::Secret;
 
 pub(crate) const CALLERS: &str = "kernel-caller-bindings";
 
 /// Recovered work items handed back per poll.
+#[cfg(test)]
 const RECOVERY_BATCH: usize = 8;
 
 type ActiveWork = Arc<Mutex<foldhash::HashSet<(Arc<str>, crate::host_work::Reference)>>>;
@@ -18,12 +20,15 @@ type ActiveWork = Arc<Mutex<foldhash::HashSet<(Arc<str>, crate::host_work::Refer
 #[derive(Default)]
 pub(super) struct RecoveryRuntime {
     ready: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
     scan: tokio::sync::Mutex<foldhash::HashMap<Arc<str>, ScanState>>,
+    #[cfg(test)]
     active: ActiveWork,
     /// One caller-binding store handle per opened instance, bound on its first use.
     callers: Mutex<foldhash::HashMap<Arc<str>, Arc<ScopedStore>>>,
 }
 
+#[cfg(test)]
 #[derive(Default)]
 struct ScanState {
     cursor: Option<crate::persistence::scoped::Cursor>,
@@ -167,6 +172,7 @@ impl KernelServices {
                 .load(std::sync::atomic::Ordering::Acquire)
     }
 
+    #[cfg(test)]
     pub(crate) fn supports_unit_recovery(&self, caller: &Caller, unit: u64) -> bool {
         self.supports_work_recovery()
             && self.facts(caller).is_some()
@@ -200,6 +206,7 @@ impl KernelServices {
 
     /// Scan one native Store page, retaining pagination across ticks. Only the opened instance
     /// can be selected, and each item has one process-local owner until its future is retired.
+    #[cfg(test)]
     pub(crate) async fn recovery_work(
         &self,
         caller: &Caller,

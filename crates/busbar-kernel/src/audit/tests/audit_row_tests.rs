@@ -640,9 +640,25 @@ const DYNAMIC: &[Dynamic] = &[
                 "sink.record(",
                 Take::Arg(0),
             ),
+            within(
+                "busbar-kernel/src/plane_driver/money.rs",
+                "CoreAudit.record(",
+                Take::Arg(0),
+            ),
         ],
         listed: &[],
         why: "CoreAudit, the plane driver's AuditSink",
+    },
+    Dynamic {
+        file: "busbar-kernel/src/plane_driver/money.rs",
+        expr: "action",
+        feeds: &[within(
+            "busbar-kernel/src/plane_driver/money.rs",
+            "post.audit(",
+            Take::Arg(0),
+        )],
+        listed: &[],
+        why: "EndPost::audit, a unit's audit row through the root's post",
     },
     Dynamic {
         file: "busbar-kernel/src/plane_driver/port_money.rs",
