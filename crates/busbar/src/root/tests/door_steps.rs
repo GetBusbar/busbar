@@ -324,7 +324,7 @@ fn pool_member_map_without_a_name_is_refused() {
     );
 
     let named =
-        read("models:\n  m: {}\n  n: {}\npools:\n  p:\n    members: [{model: m}, {model: n}]\n")
+        read("models:\n  m: {}\n  n: {}\npools:\n  p:\n    members: [{name: m}, {name: n}]\n")
             .expect("named members read");
     assert!(named["llm"].contains_key("p"), "the named pool is read");
 }

@@ -113,6 +113,27 @@ pub struct MemberSetCfg {
     pub member_granted: bool,
 }
 
+impl MemberSetCfg {
+    /// The set's own knobs folded into its members, as core's member-set grammar defines them,
+    /// every plane alike: its `weights` give a member written without its own weight its weight,
+    /// and its `tier` and `attempt_timeout_ms` reach every member that states none.
+    pub fn fold_members(&mut self) {
+        for member in &mut self.members {
+            if let Some(&weight) = self.weights.get(&member.name) {
+                if member.weight == default_weight() {
+                    member.weight = weight;
+                }
+            }
+            if member.tier.is_none() {
+                member.tier.clone_from(&self.tier);
+            }
+            if member.attempt_timeout_ms.is_none() {
+                member.attempt_timeout_ms = self.attempt_timeout_ms;
+            }
+        }
+    }
+}
+
 /// ONE MEMBER OF A MEMBER SET: the registration it names and the kind-level member words.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MemberRef {
