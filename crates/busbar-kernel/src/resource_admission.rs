@@ -651,6 +651,13 @@ impl SelectedResources {
                 .iter()
                 .all(|(kind, value)| grants.permits(kind, value))
     }
+    /// Every selected `(kind, value)` tuple, as opaque text: what a credential core issued for one
+    /// resource is judged against (`auth::native_ticket::issued_selection_admits`).
+    pub fn scopes(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.scopes
+            .iter()
+            .map(|(kind, value)| (kind.as_str(), value.as_str()))
+    }
     /// The admitted descriptors of the selected tuples only.
     fn selected_descriptors(&self) -> impl Iterator<Item = &AdmittedForwardDescriptor> {
         self.inventory

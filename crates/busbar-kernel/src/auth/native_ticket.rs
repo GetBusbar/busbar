@@ -155,7 +155,8 @@ fn issued_resource(identity: &Identity) -> Option<&str> {
 /// route of scope none, the plane's root term (`root_term`, its `D_ROOT_TERM`; a plane that
 /// states none takes no issued credential there). The value is the plane's to judge on a
 /// scope-none route (it reads its own record) and the member's on a walk route
-/// ([`TicketVerified::admits_member`]). Kinds compare as opaque text.
+/// ([`issued_walk_member`]), and the selection's on a selected kind ([`issued_selection_admits`]).
+/// Kinds compare as opaque text.
 pub fn issued_for_route(resource: &str, scope: &Scope, root_term: Option<&str>) -> bool {
     let Some((kind, value)) = resource.split_once(':') else {
         return false;
@@ -174,11 +175,49 @@ pub fn issued_for_route(resource: &str, scope: &Scope, root_term: Option<&str>) 
 /// The session refuses a FORWARD whose walk names any other member, or none, before any upstream
 /// byte (`plane_driver::port_serve::issued_walk`): a credential issued for member A of a kind
 /// never serves member B of that kind. `None`: the credential binds no member of the walk (a
-/// selected kind, or a scope-none route's root term, whose value its plane judges). Kinds and
-/// values compare as opaque text.
+/// selected kind, whose value binds the selection, [`issued_selection_admits`]; or a scope-none
+/// route's root term, whose value its plane judges). Kinds and values compare as opaque text.
 pub fn issued_walk_member<'a>(resource: &'a str, scope: &Scope) -> Option<&'a str> {
     let (kind, value) = resource.split_once(':')?;
     (!kind.is_empty() && !value.is_empty() && scope.walk.as_deref() == Some(kind)).then_some(value)
+}
+
+/// Whether the resources a plane selected for a request admitted by a credential issued for
+/// `resource` (`<kind>:<value>`) stay within it, on a route whose scope is `scope`: where the kind
+/// is one of the route's selected kinds, the selection names exactly that value of that kind (the
+/// value, and no other value of the kind; a selection that names none of the kind is refused, as
+/// it is not the resource the credential was issued for). The data admission refuses any other
+/// selection with the one 401 before the plane's request and before any upstream byte
+/// (`auth::native_data::PendingData::select`): a credential issued for value A of a selected kind
+/// never serves value B of that kind. A kind the route does not select (its walk kind, whose
+/// member the session binds, [`issued_walk_member`]; a scope-none route's root term) binds no
+/// selection: `true`. Kinds and values compare as opaque text; other kinds in the selection are
+/// not the credential's to judge.
+pub fn issued_selection_admits<'s>(
+    resource: &str,
+    scope: &Scope,
+    selected: impl IntoIterator<Item = (&'s str, &'s str)>,
+) -> bool {
+    let Some((kind, value)) = resource.split_once(':') else {
+        return false;
+    };
+    if kind.is_empty() || value.is_empty() {
+        return false;
+    }
+    if !scope.selected.iter().any(|named| &**named == kind) {
+        return true;
+    }
+    let mut named = false;
+    for (selected_kind, selected_value) in selected {
+        if selected_kind != kind {
+            continue;
+        }
+        if selected_value != value {
+            return false;
+        }
+        named = true;
+    }
+    named
 }
 
 /// The verified principals being served on each plane instance: who a mint made now is for.
@@ -1293,6 +1332,66 @@ mod issued_tests {
         assert_eq!(issued_walk_member("streams:s1", &none), None);
         for malformed in ["", "pools", "pools:", ":small"] {
             assert_eq!(issued_walk_member(malformed, &walk), None, "{malformed:?}");
+        }
+    }
+
+    #[test]
+    fn an_issued_resource_of_a_selected_kind_binds_the_selection_to_its_value() {
+        let selected = Scope::selected(&["models"]);
+        let both = Scope::walk_and_selected("pools", &["models"]);
+        assert!(issued_selection_admits(
+            "models:m1",
+            &selected,
+            [("models", "m1")]
+        ));
+        assert!(issued_selection_admits(
+            "models:m1",
+            &both,
+            [("models", "m1")]
+        ));
+        // Another kind beside it is not the credential's to judge.
+        assert!(issued_selection_admits(
+            "models:m1",
+            &Scope::selected(&["models", "regions"]),
+            [("models", "m1"), ("regions", "eu")]
+        ));
+        // Another value of the kind, alone or beside its own, or none of the kind: refused.
+        assert!(!issued_selection_admits(
+            "models:m1",
+            &selected,
+            [("models", "m2")]
+        ));
+        assert!(!issued_selection_admits(
+            "models:m1",
+            &selected,
+            [("models", "m1"), ("models", "m2")]
+        ));
+        assert!(!issued_selection_admits(
+            "models:m1",
+            &Scope::selected(&["models", "regions"]),
+            [("regions", "eu")]
+        ));
+        assert!(!issued_selection_admits(
+            "models:m1",
+            &selected,
+            Vec::<(&str, &str)>::new()
+        ));
+        // The walk kind or a scope-none route's root term binds no selection.
+        assert!(issued_selection_admits(
+            "pools:small",
+            &both,
+            [("models", "m2")]
+        ));
+        assert!(issued_selection_admits(
+            "streams:s1",
+            &Scope::none(),
+            Vec::<(&str, &str)>::new()
+        ));
+        for malformed in ["", "models", "models:", ":m1"] {
+            assert!(
+                !issued_selection_admits(malformed, &selected, [("models", "m1")]),
+                "{malformed:?}"
+            );
         }
     }
 
