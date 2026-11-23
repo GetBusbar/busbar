@@ -38,7 +38,7 @@ use busbar_kernel::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scop
 use busbar_kernel::state::{App, AppHandle};
 use busbar_plugin_abi::fail::FaultReason;
 use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{AUTH_PRINCIPAL, AUTH_TICKET};
+use busbar_ports::plane::route_who::{PRINCIPAL as AUTH_PRINCIPAL, TICKET as AUTH_TICKET};
 use busbar_ports::plane::{
     PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
 };

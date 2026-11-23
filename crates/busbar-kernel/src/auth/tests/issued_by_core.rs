@@ -86,7 +86,7 @@ fn issued_route(keys: bool, audience: Option<&str>, bound_read: bool) -> Fixture
         .unwrap(),
     );
     let route = Arc::get_mut(&mut f.route).unwrap();
-    route.withheld = withheld_carriers(&chain, None);
+    route.withheld = withheld_carriers(&chain);
     route.owners.chain = chain;
     route.audience = audience.map(Arc::from);
     route.public_url = Some(Arc::from(PUBLIC_URL));

@@ -15,11 +15,10 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 use busbar_plugin_abi::plane::{
-    ATT_RETRY, CARRIER_WEBSOCKET, FC_SERVER, FROM_CLIENT, FROM_CORE, FROM_UPSTREAM, MSG_BINARY,
-    MSG_FIN, MSG_TEXT, P_BINARY, P_BODY, P_CLIENT_GONE, P_END, P_ERROR, P_FIN, P_HEAD, P_TEXT,
-    P_TIMER, SRC_REPORTED,
+    ATT_RETRY, FC_SERVER, FROM_CLIENT, FROM_CORE, FROM_UPSTREAM, MSG_BINARY, MSG_FIN, MSG_TEXT,
+    P_BINARY, P_BODY, P_CLIENT_GONE, P_END, P_ERROR, P_FIN, P_HEAD, P_TEXT, P_TIMER, SRC_REPORTED,
 };
-use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
+use busbar_ports::plane::{core_carrier, PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::PortError;
 
 use super::{
@@ -253,7 +252,10 @@ impl Calls for Plane {
 
 /// The handshake request of a WebSocket far end, as a plane states it.
 fn handshake() -> Vec<It> {
-    vec![It::UpCarrier(CARRIER_WEBSOCKET), It::UpPath("/v1/duplex")]
+    vec![
+        It::UpCarrier(core_carrier::WEBSOCKET),
+        It::UpPath("/v1/duplex"),
+    ]
 }
 
 /// One thing a side does, in the order the test says.
@@ -915,8 +917,16 @@ fn a_far_end_that_refuses_the_handshake_is_answered_before_any_101() {
     assert_eq!(
         far.sent,
         [
-            ("a".to_owned(), CARRIER_WEBSOCKET, "/v1/duplex".to_owned()),
-            ("b".to_owned(), CARRIER_WEBSOCKET, "/v1/duplex".to_owned()),
+            (
+                "a".to_owned(),
+                core_carrier::WEBSOCKET,
+                "/v1/duplex".to_owned()
+            ),
+            (
+                "b".to_owned(),
+                core_carrier::WEBSOCKET,
+                "/v1/duplex".to_owned()
+            ),
         ]
     );
     assert_eq!(members.failed.len(), 2);

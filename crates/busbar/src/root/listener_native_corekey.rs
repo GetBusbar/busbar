@@ -65,7 +65,7 @@ pub(super) async fn prepare(
             Ok(KeyAnswered::Served(response, owner))
         }
         Err(reason) => {
-            let carriers = withheld_carriers(&chain, None);
+            let carriers = withheld_carriers(&chain);
             let refusal = reason
                 .refusal(answer::presented(&binding, &carriers))
                 .ok_or(InputError::Invalid)?;

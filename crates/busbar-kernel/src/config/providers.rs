@@ -1478,7 +1478,7 @@ impl CatalogLocation {
 // `providers:` is core's generic connection library: named upstream data sources any plane may reference. Every
 // question about an entry has one answer, read off the entry itself. An entry is core's connection fields
 // ([`LIBRARY_CORE_KEYS`], one table for a named entry and an inline one) plus keys a plane owns, carried opaque.
-// `protocol` names the owning plane: the admitted plane that declares it as a dialect word (D_DIALECT). That
+// `protocol` names the owning plane: the admitted plane that declares it as a dialect word (D_PROVIDER_PROTOCOL). That
 // plane's provider schema (D_PROVIDER_SCHEMA, `busbar_contract::provider_keys`) judges every plane-owned key of
 // the entry, and only that plane's registrations may reference it. A registration names an entry
 // (`provider: <name>`) or writes the same keys inline, which is an unnamed entry; [`resolve_connection`] serves
@@ -1531,7 +1531,7 @@ const CATALOG_REFUSED_KEYS: &[&str] = &[
 ];
 
 /// One admitted plane as the library sees it: the config block its registrations are written in (its root term),
-/// the upstream dialect words it declares (D_DIALECT) and its provider schema (D_PROVIDER_SCHEMA), if it states
+/// the upstream dialect words it declares (D_PROVIDER_PROTOCOL) and its provider schema (D_PROVIDER_SCHEMA), if it states
 /// one.
 #[derive(Clone, Copy)]
 pub struct LibraryPlane<'a> {
@@ -1672,7 +1672,7 @@ fn auth_settings_of(
     busbar_contract::json::from_value(&busbar_contract::json::Value::from(bound))
 }
 
-/// Refuses a dialect word (D_DIALECT) that two admitted planes declare, naming the word and both planes' blocks.
+/// Refuses a dialect word (D_PROVIDER_PROTOCOL) that two admitted planes declare, naming the word and both planes' blocks.
 /// A word belongs to one plane (`owned_word`, `judge_library` find the declarer of an entry's `protocol`), so a
 /// shared word would give the entry to whichever plane is admitted first. Unlike a hook word
 /// (`busbar_contract::hook_wire::words`), which is refused only when an entry uses it, this refuses at admission

@@ -13,15 +13,24 @@ use busbar_ports::plane::HeadSpan;
 const POST: u32 = 1 << 2;
 const BAD: DescribeInvalid = DescribeInvalid("describe.head_span");
 
-/// One declared data route (id `route`) with its admission (scope walk, money unit, shared callers).
+/// One declared data route (id `route`, caller class HOLDER) with its admission (scope walk, money
+/// unit, shared callers).
 fn route(r: &mut Reply, route: u32, pattern: &[u8]) {
     let rec = p::RouteRec {
         route,
         methods: POST,
         flags: 0,
-        auth: p::AUTH_PRINCIPAL,
+        auth: 0,
     };
     r.put_pod_tail(t::D_ROUTE, &rec, pattern).unwrap();
+    r.put_pod(
+        t::D_ROUTE_CALLER,
+        &p::RouteCallerRec {
+            route,
+            class: p::CALLER_HOLDER,
+        },
+    )
+    .unwrap();
     let mut admission = Vec::new();
     for word in [route, 2, 2, 1] {
         admission.extend_from_slice(&word.to_le_bytes());

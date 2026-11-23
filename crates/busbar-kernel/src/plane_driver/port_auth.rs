@@ -3,16 +3,23 @@
 
 //! Route auth, identity and refusals over the plane port (IF §12.11, §12.15; PLANE-DRIVER.md slice 3).
 //!
-//! [`effective_classes`] picks the class set a route runs under from its `RouteRec.auth` mask and the operator's
-//! `routes.<id>.auth`; [`classify`] picks the one class one request runs under (a ticket beside a principal is
-//! decided per request); [`admit`] runs that class and answers what `PlaneIn` carries ([`Admitted`]: `auth`,
-//! `identity`, `ticket_record`) or the [`ClientRefusal`] the request gets. A refusal is rendered by the plane in
-//! its own wire format (`render(RENDER_REFUSAL)`, [`refuse`]); [`plain_refusal`] is core's own text when the plane
-//! cannot render it.
+//! [`effective_classes`] picks the class set a route runs under from its core admission bits
+//! (`busbar_ports::plane::route_who`, derived from the route's caller class) and the operator's
+//! `routes.<id>.auth`; [`classify`] picks the one class one request runs under (on a HOLDER route a credential
+//! core issued is decided per request); [`admit`] runs that class and answers what `PlaneIn` carries
+//! ([`Admitted`]: `auth`, `identity`, `ticket_record`) or the [`ClientRefusal`] the request gets. A refusal is
+//! rendered by the plane in its own wire format (`render(RENDER_REFUSAL)`, [`refuse`]); [`plain_refusal`] is core's
+//! own text when the plane cannot render it.
 //!
 //! The verified principal is an input: the data auth chain (`auth/chain_run.rs`) runs before this and hands its
-//! outcome in as a [`Principal`]. Tickets come through [`TicketDoor`], which the plane instance's boot binds to
-//! `plane_grants::Tickets` under the instance's own caller.
+//! outcome in as a [`Principal`]. Issued credentials come through [`TicketDoor`], which the plane instance's boot
+//! binds to `plane_grants::Tickets` under the instance's own caller.
+//!
+//! A credential core issued (I_ISSUE_FOR_RESOURCE) is not a class of its own: no caller class derives
+//! `route_who::TICKET`. On a HOLDER route (`route_who::PRINCIPAL`) it is one step of the HOLDER chain: a bearer
+//! holding core's marker is redeemed at the instance's door and admitted only when the resource sealed in it names
+//! a resource of THAT route ([`IssuedFor`]). An instance with no ticket store or signing key has a door that knows
+//! no ticket, so its HOLDER routes run principal-only.
 
 use std::sync::Arc;
 
@@ -22,26 +29,28 @@ use busbar_plugin_abi::fail::refused::{
     R_AUTH_REQUIRED, R_BAD_CREDENTIAL, R_EXPIRED, R_POLICY, R_REPLAYED,
 };
 use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{
-    AUTH_OPERATOR, AUTH_OPTIONAL, AUTH_PRINCIPAL, AUTH_PUBLIC, AUTH_SIGNED_INGRESS, AUTH_TICKET,
-    RENDER_REFUSAL,
-};
+use busbar_plugin_abi::plane::RENDER_REFUSAL;
 use busbar_plugin_abi::records::Reply;
 use busbar_ports::auth::Identity;
 use busbar_ports::codec::plane::encode_refusal;
+use busbar_ports::plane::route_who::{
+    OPERATOR, OPTIONAL, PRINCIPAL, PUBLIC, SIGNED_INGRESS, TICKET,
+};
 use busbar_ports::plane::PlaneIn;
 use busbar_ports::PortError;
 
 use super::port_session::{render, Calls, Effects, SessionError, ToClient};
+use crate::auth::route_record::Scope;
 use crate::plane_grants::{TicketAdmitted, TicketDenied};
 use crate::refusal::{ClientRefusal, RefusalMap};
 
-/// The route's mask or the operator's `routes.<id>.auth` names no usable class.
+/// The route's admission bits or the operator's `routes.<id>.auth` names no usable class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClassConfig;
 
-/// The effective class set (§12.11): the operator's choice when it lies inside `mask` and is not empty, else the
-/// lowest bit of `mask`, plus `AUTH_TICKET` when `mask` holds both `AUTH_PRINCIPAL` and `AUTH_TICKET`.
+/// The effective class set (§12.11): the operator's choice when it lies inside `mask` (the route's core admission
+/// bits, `route_who`) and is not empty, else the lowest bit of `mask`. No class adds `route_who::TICKET`: a
+/// credential core issued is a step of the HOLDER chain ([`classify`]), not a class of the route.
 pub fn effective_classes(mask: u32, configured: Option<u32>) -> Result<u32, ClassConfig> {
     if mask == 0 {
         return Err(ClassConfig);
@@ -49,16 +58,109 @@ pub fn effective_classes(mask: u32, configured: Option<u32>) -> Result<u32, Clas
     match configured {
         Some(set) if set != 0 && set & !mask == 0 => Ok(set),
         Some(_) => Err(ClassConfig),
-        None => {
-            let lowest = mask.isolate_lowest_one();
-            let both = AUTH_PRINCIPAL | AUTH_TICKET;
-            Ok(if mask & both == both {
-                lowest | AUTH_TICKET
-            } else {
-                lowest
-            })
+        None => Ok(mask.isolate_lowest_one()),
+    }
+}
+
+/// Where a credential core issued is redeemed on one route and what it may be good for: `door` is the plane
+/// instance's ticket door; the resource sealed in the credential (`<kind>:<value>`, I_ISSUE_FOR_RESOURCE's
+/// IR_RESOURCE) must name a kind of the route's scope (its walk kind or one of its selected kinds) or, on a route
+/// whose scope is none, the plane's root term; and, once the request names its member, that member.
+/// [`IssuedFor::nothing`] redeems nothing (a line, an admin route, an instance with no ticket store).
+#[derive(Clone, Copy)]
+pub struct IssuedFor<'a> {
+    door: &'a dyn TicketDoor,
+    scope: Option<&'a Scope>,
+    root_term: Option<&'a str>,
+    member: Option<&'a str>,
+}
+
+impl std::fmt::Debug for IssuedFor<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IssuedFor")
+            .field("scope", &self.scope)
+            .field("root_term", &self.root_term)
+            .field("member", &self.member)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> IssuedFor<'a> {
+    /// No issued credential is redeemed or good on this route: the door knows no ticket.
+    #[must_use]
+    pub const fn nothing() -> Self {
+        Self {
+            door: &NoTickets,
+            scope: None,
+            root_term: None,
+            member: None,
         }
     }
+
+    /// The instance's `door`, the route's scope as its record states it, and the plane's root term (D_ROOT_TERM)
+    /// for a scope-none route.
+    #[must_use]
+    pub const fn route(
+        door: &'a dyn TicketDoor,
+        scope: &'a Scope,
+        root_term: Option<&'a str>,
+    ) -> Self {
+        Self {
+            door,
+            scope: Some(scope),
+            root_term,
+            member: None,
+        }
+    }
+
+    /// The member the request names (W_MEMBER): the sealed value must be it.
+    #[must_use]
+    pub const fn member(self, member: &'a str) -> Self {
+        Self {
+            member: Some(member),
+            ..self
+        }
+    }
+
+    /// The door the route's issued credentials are redeemed at.
+    #[must_use]
+    pub fn door(&self) -> &'a dyn TicketDoor {
+        self.door
+    }
+
+    /// The sealed resource `<kind>:<value>` names a resource of this route.
+    #[must_use]
+    pub fn names(&self, sealed: &str) -> bool {
+        let Some(scope) = self.scope else {
+            return false;
+        };
+        let Some((kind, value)) = sealed.split_once(':') else {
+            return false;
+        };
+        if kind.is_empty() || value.is_empty() {
+            return false;
+        }
+        let kind_ok = if scope.is_none() {
+            self.root_term == Some(kind)
+        } else {
+            scope.kinds().any(|k| k == kind)
+        };
+        kind_ok && self.member.is_none_or(|m| m == value)
+    }
+
+    /// The admitted ticket's identity carries the resource sealed in it (its `scope` claim) and it names a resource
+    /// of this route.
+    fn admits(&self, identity: &Identity) -> bool {
+        sealed_resource(identity).is_some_and(|sealed| self.names(sealed))
+    }
+}
+
+/// The resource sealed in an admitted ticket (its `scope` claim, `<kind>:<value>`), as its identity carries it.
+fn sealed_resource(identity: &Identity) -> Option<&str> {
+    identity
+        .claims()
+        .find(|(name, _)| *name == "scope")
+        .and_then(|(_, sealed)| std::str::from_utf8(sealed).ok())
 }
 
 /// The tickets one plane instance admits.
@@ -73,7 +175,8 @@ pub trait TicketDoor: Send + Sync {
     ) -> BoxFut<'a, Result<TicketAdmitted, TicketDenied>>;
 }
 
-/// A door for a route that has no credential header (a line): nothing is a ticket.
+/// A door that knows no ticket (a line, or an instance with no ticket store or signing key): its HOLDER routes run
+/// principal-only.
 pub struct NoTickets;
 
 impl TicketDoor for NoTickets {
@@ -91,19 +194,16 @@ impl TicketDoor for NoTickets {
     }
 }
 
-/// The one class this request runs under. A set of {PRINCIPAL, TICKET} reads the request's credential: a ticket
-/// runs TICKET, anything else PRINCIPAL. Any other set runs its lowest bit.
+/// The one class this request runs under. A HOLDER route (`PRINCIPAL` alone) reads the request's credential: one
+/// holding core's ticket marker, at a door that knows tickets, runs the issued-credential step (`TICKET`); anything
+/// else runs PRINCIPAL. Any other set runs its lowest bit.
 #[must_use]
 pub fn classify(effective: u32, bearer: Option<&str>, tickets: &dyn TicketDoor) -> u32 {
-    if effective.count_ones() <= 1 {
-        return effective;
-    }
-    let both = AUTH_PRINCIPAL | AUTH_TICKET;
-    if effective & both == both && effective & !both == 0 {
+    if effective == PRINCIPAL {
         return if bearer.is_some_and(|b| tickets.is_ticket(b)) {
-            AUTH_TICKET
+            TICKET
         } else {
-            AUTH_PRINCIPAL
+            PRINCIPAL
         };
     }
     effective.isolate_lowest_one()
@@ -186,7 +286,7 @@ impl std::fmt::Debug for Presented<'_> {
 pub struct Credentials<'a> {
     pub bearer: Option<Presented<'a>>,
     pub principal: Principal,
-    /// An operator principal is present (AUTH_OPERATOR).
+    /// An operator principal is present (`route_who::OPERATOR`).
     pub operator: bool,
     /// A signed route's verdict from the auth instance core config binds it to: `Some(verified)`, `None` when no
     /// check ran.
@@ -199,6 +299,10 @@ pub struct Admitted {
     /// `None`: the plane is handed no identity.
     pub identity: Option<Identity>,
     ticket_record: Option<SecureVec>,
+    /// The resource (`<kind>:<value>`) sealed in the credential core issued that admitted the request on a HOLDER
+    /// route; `None` for every other admission. The session binds the request's walk to its member
+    /// (`port_serve::issued_walk`).
+    issued_for: Option<Box<str>>,
 }
 
 /// The class and the identity's length: the identity bytes and the ticket record are credentials-adjacent and
@@ -219,6 +323,7 @@ impl Admitted {
             auth,
             identity: Some(identity),
             ticket_record: None,
+            issued_for: None,
         }
     }
 
@@ -228,10 +333,25 @@ impl Admitted {
     #[must_use]
     pub(crate) fn ticket(identity: Identity, record: &[u8]) -> Self {
         Self {
-            auth: AUTH_TICKET,
+            auth: TICKET,
             identity: Some(identity),
             ticket_record: (!record.is_empty()).then(|| SecureVec::from(record)),
+            issued_for: None,
         }
+    }
+
+    /// This admission, made by a credential core issued for `resource` (the route's native desk judged it).
+    #[must_use]
+    pub(crate) fn with_issued_for(mut self, resource: Option<&str>) -> Self {
+        self.issued_for = resource.map(Box::from);
+        self
+    }
+
+    /// The resource (`<kind>:<value>`) the credential core issued that admitted this request was issued for; `None`
+    /// when no issued credential admitted it.
+    #[must_use]
+    pub fn issued_for(&self) -> Option<&str> {
+        self.issued_for.as_deref()
     }
 
     /// `PlaneIn::identity`: the identity records, empty when there is none.
@@ -282,59 +402,72 @@ fn ticket_refusal(route: u32, denied: TicketDenied, refusals: &dyn RefusalMap) -
 }
 
 /// Runs the class `classify` picked and answers `PlaneIn`'s auth, identity and ticket record, or the refusal.
-/// A ticket refusal is final: it is never retried as PRINCIPAL.
+/// On a HOLDER route a credential core issued is redeemed at `issued`'s door and admitted only when the resource
+/// sealed in it is one `issued` names; any other issued credential is the one 401 (`R_BAD_CREDENTIAL`). A ticket
+/// refusal is final: it is never retried as PRINCIPAL.
 pub async fn admit(
     route: u32,
     effective: u32,
     creds: &Credentials<'_>,
-    tickets: &dyn TicketDoor,
+    issued: IssuedFor<'_>,
     refusals: &dyn RefusalMap,
     audience: &str,
     now_s: u64,
 ) -> Result<Admitted, ClientRefusal> {
-    let class = classify(effective, creds.bearer.map(|b| b.as_str()), tickets);
+    let class = classify(effective, creds.bearer.map(|b| b.as_str()), issued.door());
     let admitted = |identity: Option<Identity>| Admitted {
         auth: class,
         identity,
         ticket_record: None,
+        issued_for: None,
     };
     match class {
-        AUTH_PRINCIPAL => match &creds.principal {
+        PRINCIPAL => match &creds.principal {
             Principal::Verified(subject) => {
                 Ok(admitted(Some(Identity::of_subject(subject.as_str()))))
             }
             Principal::Anonymous => Err(refusals.for_core(route, R_AUTH_REQUIRED)),
             Principal::Rejected(code) => Err(refusals.for_auth(route, *code)),
         },
-        AUTH_OPTIONAL => match &creds.principal {
+        OPTIONAL => match &creds.principal {
             Principal::Verified(subject) => {
                 Ok(admitted(Some(Identity::of_subject(subject.as_str()))))
             }
             Principal::Anonymous => Ok(admitted(None)),
             Principal::Rejected(code) => Err(refusals.for_auth(route, *code)),
         },
-        AUTH_PUBLIC => Ok(admitted(None)),
-        AUTH_TICKET => {
+        PUBLIC => Ok(admitted(None)),
+        TICKET => {
             let Some(credential) = creds.bearer else {
                 return Err(refusals.for_core(route, R_AUTH_REQUIRED));
             };
-            match tickets.admit(audience, credential.as_str(), now_s).await {
+            match issued
+                .door()
+                .admit(audience, credential.as_str(), now_s)
+                .await
+            {
+                // Issued for another route's resource: the same answer as a credential that does not open.
+                Ok(t) if !issued.admits(&t.identity) => {
+                    Err(refusals.for_core(route, R_BAD_CREDENTIAL))
+                }
                 Ok(t) => Ok(Admitted {
                     auth: class,
+                    // Its member is not known yet on a walk route: the session binds the walk to it.
+                    issued_for: sealed_resource(&t.identity).map(Box::from),
                     identity: Some(t.identity),
                     ticket_record: t.record.filter(|r| !r.is_empty()),
                 }),
                 Err(denied) => Err(ticket_refusal(route, denied, refusals)),
             }
         }
-        AUTH_SIGNED_INGRESS => {
+        SIGNED_INGRESS => {
             if creds.signed == Some(true) {
                 Ok(admitted(None))
             } else {
                 Err(refusals.for_core(route, R_BAD_CREDENTIAL))
             }
         }
-        AUTH_OPERATOR => {
+        OPERATOR => {
             if !creds.operator {
                 return Err(refusals.for_core(route, R_POLICY));
             }

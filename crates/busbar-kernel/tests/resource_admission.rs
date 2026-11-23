@@ -18,7 +18,8 @@ use busbar_kernel::resource_admission::{
 };
 use busbar_kernel::state::InvocationId;
 use busbar_kernel::upstreams::{ConfiguredUpstreams, UpstreamDef, UpstreamTls, Upstreams};
-use busbar_plugin_abi::plane::{CARRIER_HTTP, OUTBOUND_DEFAULT};
+use busbar_plugin_abi::plane::OUTBOUND_DEFAULT;
+use busbar_ports::plane::{core_carrier, route_who};
 
 fn caller() -> Caller {
     Caller::issue(
@@ -106,10 +107,9 @@ fn select(
         route: 3,
         methods: 4,
         flags: 0,
-        auth: busbar_plugin_abi::plane::AUTH_PRINCIPAL,
-        effective: busbar_plugin_abi::plane::AUTH_PRINCIPAL,
+        auth: route_who::PRINCIPAL,
+        effective: route_who::PRINCIPAL,
         pattern: "/requests".into(),
-        cred_header: None,
         catalog: false,
         resource_kinds: vec![Box::<str>::from("pool")].into(),
     };
@@ -149,7 +149,7 @@ fn echo(
 
 fn exchange() -> UpExchange {
     UpExchange {
-        carrier: CARRIER_HTTP,
+        carrier: core_carrier::HTTP,
         outbound: OUTBOUND_DEFAULT,
         method: Some("POST".into()),
         path: Some("/generate".into()),
@@ -219,7 +219,6 @@ fn selection_is_bound_to_actual_mounted_route_kinds_and_frozen_body() {
         auth: 1,
         effective: 1,
         pattern: "/requests".into(),
-        cred_header: None,
         catalog: false,
         resource_kinds: vec![Box::<str>::from("agent")].into(),
     };

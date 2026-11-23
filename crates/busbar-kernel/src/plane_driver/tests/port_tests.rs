@@ -12,7 +12,7 @@ use busbar_plugin_abi::records::{tag as g, Records, U64Rec};
 use busbar_ports::plane::PlaneOut;
 
 use busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED;
-use busbar_plugin_abi::plane::{AUTH_OPTIONAL, AUTH_PRINCIPAL, AUTH_PUBLIC, AUTH_TICKET};
+use busbar_ports::plane::route_who::{OPTIONAL, PRINCIPAL, PUBLIC, TICKET};
 use busbar_ports::PortError;
 
 use super::{
@@ -202,10 +202,10 @@ fn carrier(authenticated: bool) -> LineCaller {
 
 #[tokio::test]
 async fn a_line_on_a_principal_route_carries_the_carrier_principal_as_its_identity() {
-    let a = admit_line(3, AUTH_PRINCIPAL, &carrier(true), &CoreRefusals::new())
+    let a = admit_line(3, PRINCIPAL, &carrier(true), &CoreRefusals::new())
         .await
         .unwrap();
-    assert_eq!(a.auth, AUTH_PRINCIPAL);
+    assert_eq!(a.auth, PRINCIPAL);
     let mut recs = Records::new(a.identity_records());
     let first = recs.next().unwrap().unwrap();
     assert_eq!((first.tag, first.text().unwrap()), (g::ID_SUBJECT, "ada"));
@@ -213,7 +213,7 @@ async fn a_line_on_a_principal_route_carries_the_carrier_principal_as_its_identi
 
 #[tokio::test]
 async fn a_line_of_an_unauthenticated_carrier_on_a_principal_route_is_refused() {
-    let refusal = admit_line(3, AUTH_PRINCIPAL, &carrier(false), &CoreRefusals::new())
+    let refusal = admit_line(3, PRINCIPAL, &carrier(false), &CoreRefusals::new())
         .await
         .unwrap_err();
     assert_eq!((refusal.status, refusal.code), (401, R_AUTH_REQUIRED));
@@ -222,15 +222,15 @@ async fn a_line_of_an_unauthenticated_carrier_on_a_principal_route_is_refused() 
 #[tokio::test]
 async fn a_public_line_route_has_no_identity_and_an_optional_one_follows_the_carrier() {
     let refusals = CoreRefusals::new();
-    let public = admit_line(3, AUTH_PUBLIC, &carrier(true), &refusals)
+    let public = admit_line(3, PUBLIC, &carrier(true), &refusals)
         .await
         .unwrap();
     assert!(public.identity_records().is_empty());
-    let optional = admit_line(3, AUTH_OPTIONAL, &carrier(true), &refusals)
+    let optional = admit_line(3, OPTIONAL, &carrier(true), &refusals)
         .await
         .unwrap();
     assert!(!optional.identity_records().is_empty());
-    let optional = admit_line(3, AUTH_OPTIONAL, &carrier(false), &refusals)
+    let optional = admit_line(3, OPTIONAL, &carrier(false), &refusals)
         .await
         .unwrap();
     assert!(optional.identity_records().is_empty());
@@ -239,15 +239,10 @@ async fn a_public_line_route_has_no_identity_and_an_optional_one_follows_the_car
 #[tokio::test]
 async fn a_mask_holding_principal_and_ticket_runs_principal_on_a_line() {
     // No credential header exists on a line, so the ticket class never applies.
-    let a = admit_line(
-        3,
-        AUTH_PRINCIPAL | AUTH_TICKET,
-        &carrier(true),
-        &CoreRefusals::new(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(a.auth, AUTH_PRINCIPAL);
+    let a = admit_line(3, PRINCIPAL | TICKET, &carrier(true), &CoreRefusals::new())
+        .await
+        .unwrap();
+    assert_eq!(a.auth, PRINCIPAL);
 }
 
 #[test]

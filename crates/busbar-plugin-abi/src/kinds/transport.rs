@@ -223,7 +223,7 @@ crate::kind! {
             /// which is exact for one stream; a multiplexing session is given credit with `emit(E_CONSUMED)`.
             /// datagram answers: SEND_TO (SendTo + payload), SECURE (SecureRec), RENDEZVOUS (text: the local
             /// session description; core alone decides where it goes — to the plane session whose RENDEZVOUS or
-            /// UP_NEW(CARRIER_RTC) intent created this session, §12.13. The transport never learns who that is).
+            /// UP_NEW(CARRIER_DATAGRAM) intent created this session, §12.13. The transport never learns who that is).
             SEND_TO = 0x010D;
             SECURE = 0x010E;
             RENDEZVOUS = 0x010F;

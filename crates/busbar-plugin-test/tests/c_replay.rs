@@ -51,7 +51,7 @@ fn a_replay_claim_is_won_once_on_every_replica() {
 }
 
 /// An auth image whose `verify` answers an identity with a REPLAY claim keyed by the `webhook-id` header (the
-/// shape busbar-auth-webhook-signature answers), and counts its calls. It declares a credential header and no
+/// shape busbar-auth-webhook-signature answers), and counts its calls. It declares its credential carriers (D_CARRIER) and no
 /// FB_NEEDS_BODY, so the instance is verdict-cache eligible: only the REPLAY record keeps its answer out.
 mod replay_auth {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -79,7 +79,16 @@ mod replay_auth {
         fn describe(d: &mut Describe<'_>) {
             d.schema(r#"{"type":"object"}"#);
             d.methods(auth::M_VERIFY);
-            d.item_text(auth::tag::D_CRED_HEADER, "webhook-signature");
+            for field in ["webhook-signature", "webhook-id"] {
+                d.item_pod_nested(
+                    auth::tag::D_CARRIER,
+                    &auth::CarrierRec {
+                        place: auth::CF_HEADER,
+                        flags: 0,
+                    },
+                    |nested| nested.put_text(auth::tag::DC_FIELD, field),
+                );
+            }
         }
     }
     impl busbar_plugin_abi::Auth for ReplayAuth {

@@ -3,7 +3,7 @@
 
 //! STREAMS-P3 s2.9: a bridged session counts once on `busbar_translations_total{from,to}`, from the
 //! F_TRANSLATION_FROM/F_TRANSLATION_TO facts any answer of the session states, only for words the stating plane
-//! declared (D_DIALECT) and only when from != to. An undeclared word, or one fact without the other, is the plane's
+//! declared (D_PROVIDER_PROTOCOL) and only when from != to. An undeclared word, or one fact without the other, is the plane's
 //! breach.
 
 use std::sync::Mutex;

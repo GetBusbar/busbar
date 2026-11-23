@@ -72,7 +72,7 @@ pub struct ChannelAttach<'a> {
     pub key: &'a str,
     /// The request's verified subject scope, for `CH_PER_CALLER`.
     pub subject: Option<[u8; 32]>,
-    /// The nested H_METHOD, H_PATH, PAIR* of a CARRIER_HTTP channel; empty otherwise.
+    /// The nested H_METHOD, H_PATH, PAIR* of a held-request channel (`core_carrier::HTTP`); empty otherwise.
     pub head: &'a [u8],
 }
 

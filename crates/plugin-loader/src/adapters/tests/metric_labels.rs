@@ -17,9 +17,14 @@ fn route(r: &mut Reply) {
         route: 1,
         methods: 1 << 2,
         flags: 0,
-        auth: p::AUTH_PRINCIPAL,
+        auth: 0,
     };
     r.put_pod_tail(t::D_ROUTE, &rec, b"/v1/{*rest}").unwrap();
+    let caller = p::RouteCallerRec {
+        route: 1,
+        class: p::CALLER_HOLDER,
+    };
+    r.put_pod(t::D_ROUTE_CALLER, &caller).unwrap();
     let mut admission = Vec::new();
     for word in [1u32, 2, 2, 1] {
         admission.extend_from_slice(&word.to_le_bytes());

@@ -36,9 +36,9 @@ use busbar_contract::transport::trust::EgressTrust;
 use busbar_core_connector::native_dial::NativeCarrier;
 use busbar_core_connector::{Connector, Judged, Verdict};
 use busbar_kernel::plane_driver::port_egress::SeatMemberSet;
-use busbar_plugin_abi::plane::CARRIER_HTTP;
 use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
+use busbar_ports::plane::core_carrier;
 
 /// The plane instance the registrations are split for.
 const INSTANCE: &str = "p";
@@ -305,7 +305,7 @@ fn seat(owner: u64, members: Value, custody: &dyn busbar_contract::secret::Secre
                 messages: port.messages(),
                 owned_head: Arc::from(port.owned_head()),
                 port,
-                carrier: CARRIER_HTTP,
+                carrier: core_carrier::HTTP,
                 stall_ms: None,
             }],
             StorageSource::new(Arc::new(Free) as Arc<dyn StorageAccount>),

@@ -118,7 +118,7 @@ fn admission_of(
         return Ok(route.route_admission());
     }
     // No completion was bound: the only routes mounted without one verify nobody.
-    if target.mounted().auth == busbar_plugin_abi::plane::AUTH_PUBLIC {
+    if target.mounted().auth == busbar_ports::plane::route_who::PUBLIC {
         Ok(Admission::Public)
     } else {
         Err(InputError::Invalid)

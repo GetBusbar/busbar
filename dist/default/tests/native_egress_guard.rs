@@ -61,7 +61,6 @@ use busbar_kernel::plugin_records::{
 };
 use busbar_plugin_abi::host_side::caller::{BoxFut, CallStack, Caller, InstanceLimits};
 use busbar_plugin_abi::host_side::needs::{DirNeed, NeedErr, NeedOut};
-use busbar_plugin_abi::plane::CARRIER_HTTP;
 use busbar_plugin_loader::instance::{
     Ceilings, ImagesBuilder, InstanceSpec, OpenPurpose, Registry,
 };
@@ -69,6 +68,7 @@ use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
 use busbar_ports::auth::{AuthPort, UpstreamIn};
 use busbar_ports::binder::RefSource;
+use busbar_ports::plane::core_carrier::HTTP as CARRIER_HTTP;
 use busbar_ports::CallCx;
 
 // ---------------------------------------------------------------------------------------------------------------

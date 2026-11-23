@@ -26,6 +26,8 @@
 //! - S12 issuer-plane-blind: core's issuer crate (a `plugins.yaml` entry's `issuer_crate:`, tests included)
 //!   names no plane word; S2 allows that entry's vocabulary inside that crate only. R22 keeps the kernel's
 //!   top-level issuer block, so S12 does not ask the kernel to drop that identifier.
+//! - S13 protocol-word-opaque (`protocol_opaque.rs`): no string literal is compared to a provider protocol word
+//!   (D_PROVIDER_PROTOCOL), whatever the literal says; core matches the word only against words plugins state.
 //!
 //! Over a plugin repository (`plugin-boundary <repo-dir>`, run from the plugin's CI):
 //! - S7 planes-no-auth: a plane names no authn item or word outside a third-party payload module;
@@ -100,9 +102,9 @@ const AUTHN_WORDS: [&str; 7] = [
 ];
 /// S6: the only home of a chain runner's callers.
 const CHAIN_HOME: &str = "crates/busbar-kernel/src/auth/native_";
-/// S7: authn items and words a plane never states (core authenticates, then calls the plane), beside each
-/// issuer entry's `resource_paths:`.
-const PLANE_AUTH_ITEMS: [&str; 2] = ["D_ROUTE_CRED_HEADER", "D_ROUTE_CHALLENGE"];
+/// S7: authn words a plane never states (core authenticates, then calls the plane), beside each issuer entry's
+/// `resource_paths:`. The plane's former route credential items are retired: the loader refuses them
+/// (`describe.retired`), so S7 names none.
 const PLANE_AUTH_WORDS: [&str; 7] = [
     "bearer",
     "www-authenticate",
@@ -1076,6 +1078,13 @@ pub(crate) fn core_file_findings(
                 "a second chain runner: ",
             );
         }
+        emit(
+            &mut findings,
+            rel,
+            super::protocol_opaque::protocol_literal_hits(file),
+            "S13 protocol-word-opaque",
+            "core branches on a provider protocol word: ",
+        );
         if !ARRIVAL_CODE
             .iter()
             .any(|path| rel == *path || rel.starts_with(path))
@@ -1360,7 +1369,7 @@ pub(crate) fn plane_auth_hits(file: &syn::File, issuers: &[Issuer]) -> Vec<(usiz
     let toks = production_live(file);
     let mut hits = Vec::new();
     for (line, text) in &toks {
-        if text.starts_with("AUTH_") || PLANE_AUTH_ITEMS.contains(&text.as_str()) {
+        if text.starts_with("AUTH_") {
             hits.push((*line, format!("the authn item `{text}`")));
             continue;
         }

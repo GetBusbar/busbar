@@ -191,7 +191,7 @@ pub(crate) async fn judge_method<'h>(
     }
 
     // Every field the deployment's data chain reads a credential from (`NativeChain::reads_header`:
-    // its members' D_CRED_HEADER and its `keys` member's carriers), every occurrence, in one pass
+    // its members' D_CARRIER carriers and its `keys` member's carriers), every occurrence, in one pass
     // over the head: the chain this head goes on to (BA-F-9) is never handed a bound token on any
     // of them. `Authorization` is read as a bearer below.
     let data_chain_bound = app.native_data.as_deref().is_some_and(|chain| {

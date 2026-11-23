@@ -65,7 +65,7 @@ websocket = "wire-c"
 
 fn carrier_row(constant: &str, entry: &str) -> String {
     format!(
-        "    crate::root::min3_framers::LinkedCarrier {{ carrier: ::busbar_plugin_abi::plane::{constant}, \
+        "    crate::root::min3_framers::LinkedCarrier {{ carrier: {constant}, \
          admit: || ::busbar_plugin_loader::admit::admit_linked(&{entry}::PLUGIN) }},\n"
     )
 }
@@ -75,11 +75,19 @@ fn the_generator_emits_one_carrier_pair_per_assigned_enabled_row() {
     assert_eq!(
         generator::carrier_rows(CARRIER_MANIFEST),
         vec![
-            ("http".to_string(), "CARRIER_HTTP", "wire-a".to_string()),
-            ("rtc".to_string(), "CARRIER_RTC", "wire-b".to_string()),
+            (
+                "http".to_string(),
+                "::busbar_ports::plane::core_carrier::HTTP",
+                "wire-a".to_string()
+            ),
+            (
+                "rtc".to_string(),
+                "::busbar_plugin_abi::plane::CARRIER_DATAGRAM",
+                "wire-b".to_string()
+            ),
             (
                 "websocket".to_string(),
-                "CARRIER_WEBSOCKET",
+                "::busbar_ports::plane::core_carrier::WEBSOCKET",
                 "wire-c".to_string()
             ),
         ]
@@ -93,13 +101,19 @@ fn the_generator_emits_one_carrier_pair_per_assigned_enabled_row() {
     let rows = &rows[..rows.find("];\n").expect("the table closes")];
     assert_eq!(
         rows,
-        carrier_row("CARRIER_HTTP", "busbar_wire_a")
-            + &carrier_row("CARRIER_RTC", "busbar_wire_b::image"),
+        carrier_row("::busbar_ports::plane::core_carrier::HTTP", "busbar_wire_a")
+            + &carrier_row(
+                "::busbar_plugin_abi::plane::CARRIER_DATAGRAM",
+                "busbar_wire_b::image"
+            ),
         "a disabled row assigns nothing; an entry override names the header's module"
     );
     let (on, _) = linked_source(CARRIER_MANIFEST, &|_| true);
     assert!(
-        on.contains(&carrier_row("CARRIER_WEBSOCKET", "busbar_wire_c")),
+        on.contains(&carrier_row(
+            "::busbar_ports::plane::core_carrier::WEBSOCKET",
+            "busbar_wire_c"
+        )),
         "{on}"
     );
 

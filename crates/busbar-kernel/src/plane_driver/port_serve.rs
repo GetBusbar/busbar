@@ -23,7 +23,7 @@
 //! served or billed. A session whose crossing report is its last (its END piece) simply ends.
 
 use busbar_plugin_abi::fail::fact::FACT_UNSENT;
-use busbar_plugin_abi::fail::refused::R_NO_ROUTE;
+use busbar_plugin_abi::fail::refused::{R_BAD_CREDENTIAL, R_NO_ROUTE};
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_abi::plane::{FROM_CORE, P_EXHAUSTED};
 use busbar_plugin_abi::records::{Reply, Writer as _};
@@ -462,6 +462,31 @@ pub async fn run_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     }
 }
 
+/// A request a credential core issued for one member of the route's walk kind admitted ([`Effects::issued_member`])
+/// walks that member and no other: a FORWARD whose walk ([`Wants::walk_selector`]: W_MEMBER, else W_UPSTREAM)
+/// names another member, or none (the registration default is not the member it was issued for), is refused here,
+/// before the walk resolves, before anything is charged and before any upstream byte, with the one 401 a
+/// credential issued for another resource gets at admission (`R_BAD_CREDENTIAL`). Kinds and members compare as
+/// opaque text; any other admission is untouched.
+pub(super) fn issued_walk(
+    effects: &dyn Effects,
+    route: u32,
+    wants: &Wants,
+) -> Result<(), SessionError> {
+    let Some(member) = effects.issued_member() else {
+        return Ok(());
+    };
+    if wants.walk_selector() == Some(member) {
+        return Ok(());
+    }
+    tracing::info!(
+        audit = "issued_member_refused",
+        route,
+        "issued credential refused: the request walks a member it was not issued for"
+    );
+    Err(SessionError::CoreRefused(R_BAD_CREDENTIAL))
+}
+
 /// A session that broke after it began: a USAGE it refused is audited (never billed), then it ends `Failed`,
 /// which bills the usage it accepted before it broke, once (P087B).
 fn failed(books: &dyn Books, usage: &SessionUsage, error: &SessionError) {
@@ -515,6 +540,11 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
             .iter()
             .find_map(|answer| answer.forward.as_ref())
             .map(|forward| Wants::from_facts(&forward.wants));
+        // A credential issued for one member walks that member alone: refused before the walk
+        // resolves, before any hook is shown the request and before anything is charged.
+        if let Some(wants) = &wants {
+            issued_walk(drive.effects, req.route, wants)?;
+        }
         // The request's one admission, in three steps and in this order. (1) Its walk is
         // resolved and the key's grant of it judged: a key that may not take the walk is
         // refused here and no hook is shown its request. (2) The route's hooks, when it has
@@ -814,6 +844,8 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     }
     if let Some(forward) = forward {
         let wants = Wants::from_facts(&forward.wants);
+        // Every walk (and command) of a request an issued credential admitted names its member.
+        issued_walk(drive.effects, req.route, &wants)?;
         if task.is_command() {
             let answer = task.command(&wants, drive.dialect, drive.effects)?;
             let mut answers = task.lend_answers();
@@ -991,6 +1023,9 @@ impl Effects for Metered<'_> {
     }
     fn hooks(&self) -> Option<&super::port_hooks::Invocation> {
         self.inner.hooks()
+    }
+    fn issued_member(&self) -> Option<&str> {
+        self.inner.issued_member()
     }
     fn routing(&self, attempt: u32, member: &str, remaining: Option<usize>, failed: Option<&str>) {
         self.inner.routing(attempt, member, remaining, failed);

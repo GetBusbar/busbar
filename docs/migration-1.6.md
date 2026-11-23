@@ -681,6 +681,22 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   throttled. See the changelog for the limits and audit records.
 - **An identity provider that is unavailable answers `503`, not `401`.** A rejected credential is
   still `401`.
+- **A plane route's credential header no longer picks its verifiers.** Before 1.6.0 a route that
+  named the header its caller's credential arrives in (the Bedrock routes: `authorization`, where
+  SigV4 arrives) was judged by every configured identity provider reading that header, and was not
+  served at all when none did. In 1.6.0 such a route runs `auth.chain` like every other route,
+  unless you bind it: `pools.routes.<id>.auth_instances: [<provider>, ...]` (Bedrock routes 7 and
+  28 to 31). Behaviour change: under a chain that admits anyone (`auth.chain: [anonymous]`) the
+  Bedrock routes are now served to anonymous callers instead of being unmounted. To keep SigV4
+  verification on them, name your `sigv4` provider in `auth.chain` (for example `[keys, aws]`) or
+  bind it to those routes.
+- **A plane route open to anyone refuses a bad credential.** A route a plane states as open to
+  anyone (`CALLER_ANYONE`) still serves a caller who presents no credential, but a caller who
+  presents one that does not verify is now refused with `401`; 1.5.5 ignored it on some such
+  routes. A route that must ignore a presented credential (for example a push callback that
+  carries the remote party's own bearer token) is stated `CALLER_PUBLIC` by its plane: it reads
+  no credential and ignores one that is presented. Planes built for 1.6.0 state the class each
+  route needs; see the [1.6.0 SDK](plugin-sdk-migration-1.6.md).
 - **New: delegated credentials (`POST /auth/delegate`, `DELETE /auth/delegate/{id}`).** Off until
   `auth.policy.delegated_mint.enabled` is set; nothing changes for a 1.5.5 configuration. The
   path `/auth/delegate` and every path under it are core's: no plane or plugin route answers there. See

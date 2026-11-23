@@ -38,9 +38,10 @@ use busbar_kernel_egress::ports::{DestinationId, Outcome};
 use busbar_plugin_abi::host_side::caller::Accept;
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_abi::plane::{
-    ATT_HARD, CARRIER_DEFAULT, CARRIER_HTTP, CARRIER_WEBSOCKET, FC_MEMBER_DOWN, FC_RATE_LIMIT,
-    FC_RETRY_ELSEWHERE, MSG_BINARY, MSG_FIN, MSG_TEXT, OUTBOUND_NONE, TGT_SIGHT,
+    ATT_HARD, CARRIER_DEFAULT, FC_MEMBER_DOWN, FC_RATE_LIMIT, FC_RETRY_ELSEWHERE, MSG_BINARY,
+    MSG_FIN, MSG_TEXT, OUTBOUND_NONE, TGT_SIGHT,
 };
+use busbar_ports::plane::core_carrier;
 
 use super::far_end::{Egress, UnitRoute};
 use super::port_probes::ProbeFar;
@@ -968,8 +969,8 @@ fn request_of(
     attempt: u32,
     exchange: UpExchange,
 ) -> Option<OutboundRequest> {
-    let websocket = exchange.carrier == CARRIER_WEBSOCKET;
-    if !websocket && !matches!(exchange.carrier, CARRIER_DEFAULT | CARRIER_HTTP) {
+    let websocket = exchange.carrier == core_carrier::WEBSOCKET;
+    if !websocket && !matches!(exchange.carrier, CARRIER_DEFAULT | core_carrier::HTTP) {
         return None;
     }
     let UpExchange {
@@ -1012,7 +1013,7 @@ fn request_of(
 /// operator egress has no caller, so no caller's bytes can be in it; it never opens a stream to an
 /// unapproved member.
 fn sighting_fetch(exchange: &UpExchange) -> bool {
-    matches!(exchange.carrier, CARRIER_DEFAULT | CARRIER_HTTP) && exchange.msgs.is_empty()
+    matches!(exchange.carrier, CARRIER_DEFAULT | core_carrier::HTTP) && exchange.msgs.is_empty()
 }
 
 /// Whether `request` is what [`request_of`] builds from these parts for `request.attempt_no`, compared in
@@ -1023,7 +1024,7 @@ pub(super) fn is_request_of(
     member_set: &str,
     exchange: &UpExchange,
 ) -> bool {
-    if !matches!(exchange.carrier, CARRIER_DEFAULT | CARRIER_HTTP) {
+    if !matches!(exchange.carrier, CARRIER_DEFAULT | core_carrier::HTTP) {
         return false;
     }
     let (Some(method), Some(path)) = (exchange.method.as_deref(), exchange.path.as_deref()) else {

@@ -39,8 +39,8 @@
     },
     {
       "repo": "busbar-auth-sigv4",
-      "url": "https://github.com/GetBusbar/busbar-auth-sigv4",
-      "commit": "e5f634068f0cd1bfdfd3a2709fa720bce00453eb",
+      "url": "https://git.getbusbar.dev/GetBusbar/busbar-auth-sigv4",
+      "commit": "4dcb8845ca9ef3223f2f5a09d34d38fd8a8b7e6e",
       "package": "busbar-auth-sigv4-plugin",
       "kind": "auth",
       "alias": "sigv4",
@@ -95,7 +95,7 @@
     {
       "repo": "busbar-plane-llm",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm",
-      "commit": "409b1da1dfce5f962b59bdee473b067ebc3420b8",
+      "commit": "2fa0fc7ff450eb2ddef36cda6e8ccdf3c9c5bcc7",
       "package": "busbar-plane-llm-plugin",
       "kind": "plane",
       "alias": "llm",
@@ -211,7 +211,7 @@
     {
       "repo": "busbar-auth-oauth",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-auth-oauth",
-      "commit": "67a61dc70a01babf2cf8ca0b92b6b5bf347fe0e2",
+      "commit": "5d3c414504a681343553785fad44a8f3791a3003",
       "package": "busbar-auth-oauth-plugin",
       "kind": "auth",
       "alias": "oauth",
@@ -272,7 +272,7 @@
     {
       "repo": "busbar-plane-a2a",
       "url": "https://github.com/GetBusbar/busbar-plane-a2a",
-      "commit": "0332e5bf3ecbee374a2d29bc0d682dbea3135733",
+      "commit": "c83fd753709d02c57bae5acec08223fed38de76f",
       "package": "busbar-plane-a2a-plugin",
       "kind": "plane",
       "alias": "a2a",
@@ -283,7 +283,7 @@
     {
       "repo": "busbar-plane-decisions",
       "url": "https://github.com/GetBusbar/busbar-plane-decisions",
-      "commit": "580aefa7fa664ad8aad3b2845f9c8bdc732b5231",
+      "commit": "20f92153c71646ef8f004d1fcc218c75b9d57379",
       "package": "busbar-plane-decisions-plugin",
       "kind": "plane",
       "alias": "decisions",
@@ -294,7 +294,7 @@
     {
       "repo": "busbar-plane-mcp",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp",
-      "commit": "6e52b0f0569feb0d7f26d6f359885375f3c4b892",
+      "commit": "82efbcf432b67927655339e7b94a085182780109",
       "package": "busbar-plane-tools-plugin",
       "kind": "plane",
       "alias": "mcp",
@@ -305,7 +305,7 @@
     {
       "repo": "busbar-plane-streaming",
       "url": "https://github.com/GetBusbar/busbar-plane-streaming",
-      "commit": "632c0a4c15ce8dee454b5aa8275d138c8603afb0",
+      "commit": "4d54d3c9205d3d60eda4913af14bd0e9d8b45c8f",
       "package": "busbar-plane-streaming-plugin",
       "kind": "plane",
       "alias": "streaming",

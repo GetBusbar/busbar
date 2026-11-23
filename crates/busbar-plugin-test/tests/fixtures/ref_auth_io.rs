@@ -160,7 +160,14 @@ impl Open for RefAuthIo {
         );
         d.methods(auth::M_VERIFY_IO);
         d.facts(auth::FB_NEEDS_BODY);
-        d.item_text(auth::tag::D_CRED_HEADER, "authorization");
+        d.item_pod_nested(
+            auth::tag::D_CARRIER,
+            &auth::CarrierRec {
+                place: auth::CF_HEADER,
+                flags: 0,
+            },
+            |nested| nested.put_text(auth::tag::DC_FIELD, "authorization"),
+        );
         d.item_text(auth::tag::D_ISSUED_KIND, KIND);
         d.item_pod_nested(
             auth::tag::D_ISSUED_SHAPE,

@@ -370,6 +370,18 @@ impl Describe<'_> {
     pub fn route_auth_path(&mut self, pointer: &'static str) -> &mut Self {
         self.write(|w| w.put_text(crate::plane::tag::D_ROUTE_AUTH_PATH, pointer))
     }
+    /// Plane only: this plane's default outbound binding for keyed provider entries of protocol `word`
+    /// (D_PROTOCOL_AUTH, at most one per word): nested TEXT protocol word, TEXT style word, TEXT settings
+    /// (one JSON object, <= 4096 bytes). Core binds it opaque.
+    pub fn protocol_auth(&mut self, word: &str, style: &str, settings_json: &str) -> &mut Self {
+        self.write(|w| {
+            w.put_nested(crate::plane::tag::D_PROTOCOL_AUTH, |n| {
+                n.put_text(tag::TEXT, word)?;
+                n.put_text(tag::TEXT, style)?;
+                n.put_text(tag::TEXT, settings_json)
+            })
+        })
+    }
     /// A metric this plugin reports through METRIC records (D_METRIC, §12.17). kind = metric::MX_*.
     pub fn metric(
         &mut self,

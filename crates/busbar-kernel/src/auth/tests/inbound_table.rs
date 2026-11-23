@@ -1168,26 +1168,24 @@ fn a_record_is_what_its_plane_states() {
         AdmissionItem, CALLERS_DISTINCT, CALLERS_SHARED, MONEY_NONE, MONEY_UNIT, SCOPE_NONE,
         SCOPE_SELECTED, SCOPE_WALK,
     };
-    use busbar_plugin_abi::plane::{
-        AUTH_OPERATOR, AUTH_PRINCIPAL, AUTH_PUBLIC, AUTH_SIGNED_INGRESS, AUTH_TICKET, ROUTE_ADMIN,
-        ROUTE_CATALOG, ROUTE_UPGRADE,
-    };
+    use busbar_plugin_abi::plane::{ROUTE_ADMIN, ROUTE_CATALOG, ROUTE_UPGRADE};
+    use busbar_ports::plane::route_who;
     use Admission as Ad;
     let none: [Box<str>; 0] = [];
     let tools: [Box<str>; 1] = ["beta_tool".into()];
-    let key_or_ticket = AUTH_PRINCIPAL | AUTH_TICKET;
+    let key_or_ticket = route_who::PRINCIPAL | route_who::TICKET;
     let both = SCOPE_WALK | SCOPE_SELECTED;
     #[rustfmt::skip]
     let rows = [
-        (0, AUTH_PRINCIPAL, &none[..], SCOPE_WALK, MONEY_UNIT, CALLERS_SHARED, "pool", Ad::Walk, Money::Unit),
-        (0, AUTH_PRINCIPAL, &tools[..], both, MONEY_UNIT, CALLERS_DISTINCT, "alpha_server", Ad::Selected, Money::Unit),
-        (0, AUTH_PRINCIPAL, &none[..], SCOPE_NONE, MONEY_UNIT, CALLERS_SHARED, "", Ad::PrincipalOnly, Money::Unit),
-        (ROUTE_CATALOG, AUTH_PRINCIPAL, &none[..], SCOPE_WALK, MONEY_NONE, CALLERS_SHARED, "pool", Ad::Catalog, Money::None),
-        (0, AUTH_PUBLIC, &none[..], SCOPE_NONE, MONEY_NONE, CALLERS_SHARED, "", Ad::Public, Money::None),
+        (0, route_who::PRINCIPAL, &none[..], SCOPE_WALK, MONEY_UNIT, CALLERS_SHARED, "pool", Ad::Walk, Money::Unit),
+        (0, route_who::PRINCIPAL, &tools[..], both, MONEY_UNIT, CALLERS_DISTINCT, "alpha_server", Ad::Selected, Money::Unit),
+        (0, route_who::PRINCIPAL, &none[..], SCOPE_NONE, MONEY_UNIT, CALLERS_SHARED, "", Ad::PrincipalOnly, Money::Unit),
+        (ROUTE_CATALOG, route_who::PRINCIPAL, &none[..], SCOPE_WALK, MONEY_NONE, CALLERS_SHARED, "pool", Ad::Catalog, Money::None),
+        (0, route_who::PUBLIC, &none[..], SCOPE_NONE, MONEY_NONE, CALLERS_SHARED, "", Ad::Public, Money::None),
         (0, key_or_ticket, &none[..], SCOPE_NONE, MONEY_UNIT, CALLERS_SHARED, "", Ad::Ticket, Money::Unit),
-        (0, AUTH_SIGNED_INGRESS, &none[..], SCOPE_NONE, MONEY_NONE, CALLERS_SHARED, "", Ad::SignedIngress, Money::None),
-        (ROUTE_UPGRADE, AUTH_PRINCIPAL, &none[..], SCOPE_WALK, MONEY_UNIT, CALLERS_SHARED, "pool", Ad::Upgrade, Money::Unit),
-        (ROUTE_ADMIN, AUTH_OPERATOR, &none[..], SCOPE_NONE, MONEY_NONE, CALLERS_SHARED, "", Ad::Operator, Money::None),
+        (0, route_who::SIGNED_INGRESS, &none[..], SCOPE_NONE, MONEY_NONE, CALLERS_SHARED, "", Ad::SignedIngress, Money::None),
+        (ROUTE_UPGRADE, route_who::PRINCIPAL, &none[..], SCOPE_WALK, MONEY_UNIT, CALLERS_SHARED, "pool", Ad::Upgrade, Money::Unit),
+        (ROUTE_ADMIN, route_who::OPERATOR, &none[..], SCOPE_NONE, MONEY_NONE, CALLERS_SHARED, "", Ad::Operator, Money::None),
     ];
     for (flags, auth, kinds, scope, pays, callers, walk_kind, admission, money) in rows {
         let item = AdmissionItem {
@@ -1217,7 +1215,7 @@ fn a_record_is_what_its_plane_states() {
         walk_kind: "",
     };
     assert_eq!(
-        RouteRecord::from_wire(3, AUTH_PRINCIPAL, None, &none, &stated, None),
+        RouteRecord::from_wire(3, route_who::PRINCIPAL, None, &none, &stated, None),
         None
     );
     assert_eq!(
@@ -1234,7 +1232,8 @@ fn the_record_on_the_wire() {
         decode_admission, encode_admission, AdmissionItem, CALLERS_DISTINCT, CALLERS_SHARED,
         MONEY_NONE, MONEY_UNIT, SCOPE_NONE, SCOPE_SELECTED, SCOPE_WALK,
     };
-    use busbar_plugin_abi::plane::{AUTH_PRINCIPAL, AUTH_PUBLIC, ROUTE_CATALOG};
+    use busbar_plugin_abi::plane::ROUTE_CATALOG;
+    use busbar_ports::plane::route_who;
     let none: [Box<str>; 0] = [];
     let tools: [Box<str>; 1] = ["beta_tool".into()];
     let item = AdmissionItem {
@@ -1248,8 +1247,9 @@ fn the_record_on_the_wire() {
     assert_eq!(body.len(), 16 + "alpha_server".len());
     assert_eq!(decode_admission(&body), Some(item));
     assert_eq!(decode_admission(&body[..15]), None);
-    let record = RouteRecord::from_wire(0, AUTH_PRINCIPAL, None, &tools, &item, Some("Bearer"))
-        .expect("a stated record");
+    let record =
+        RouteRecord::from_wire(0, route_who::PRINCIPAL, None, &tools, &item, Some("Bearer"))
+            .expect("a stated record");
     assert_eq!(admission_of(&record), Admission::Selected);
     assert_eq!(record.scope.walk.as_deref(), Some("alpha_server"));
     assert_eq!(record.caller_state, CallerState::Distinct);
@@ -1263,11 +1263,18 @@ fn the_record_on_the_wire() {
         walk_kind,
     };
     let catalog = stated(SCOPE_WALK, MONEY_NONE, CALLERS_SHARED, "pool");
-    let record = RouteRecord::from_wire(ROUTE_CATALOG, AUTH_PRINCIPAL, None, &none, &catalog, None)
-        .expect("a stated record");
+    let record = RouteRecord::from_wire(
+        ROUTE_CATALOG,
+        route_who::PRINCIPAL,
+        None,
+        &none,
+        &catalog,
+        None,
+    )
+    .expect("a stated record");
     assert_eq!(admission_of(&record), Admission::Catalog);
     let public = stated(SCOPE_NONE, MONEY_NONE, CALLERS_SHARED, "");
-    let record = RouteRecord::from_wire(0, AUTH_PUBLIC, None, &none, &public, None)
+    let record = RouteRecord::from_wire(0, route_who::PUBLIC, None, &none, &public, None)
         .expect("a stated record");
     assert_eq!(admission_of(&record), Admission::Public);
     assert!(record.scope_stated);
@@ -1284,7 +1291,7 @@ fn the_record_on_the_wire() {
     ];
     for item in broken {
         assert_eq!(
-            RouteRecord::from_wire(0, AUTH_PRINCIPAL, None, &none, &item, None),
+            RouteRecord::from_wire(0, route_who::PRINCIPAL, None, &none, &item, None),
             None,
             "{item:?}"
         );
@@ -1455,7 +1462,7 @@ fn an_audience_bound_plane_takes_only_a_bound_credential() {
     let none: [Box<str>; 0] = [];
     let record = RouteRecord::from_wire(
         0,
-        busbar_plugin_abi::plane::AUTH_PRINCIPAL,
+        busbar_ports::plane::route_who::PRINCIPAL,
         None,
         &none,
         &crate::auth::route_record::wire::AdmissionItem {

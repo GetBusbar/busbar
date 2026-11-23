@@ -11,7 +11,7 @@ use busbar_contract::route::{
     METHOD_DELETE, METHOD_GET, METHOD_HEAD, METHOD_PATCH, METHOD_POST, METHOD_PUT,
 };
 use busbar_kernel::plane_driver::port_session::ToClient;
-use busbar_plugin_abi::plane::{AUTH_OPTIONAL, AUTH_PRINCIPAL, AUTH_PUBLIC, AUTH_TICKET};
+use busbar_ports::plane::route_who::{OPTIONAL, PRINCIPAL, PUBLIC, TICKET};
 
 use super::*;
 
@@ -34,29 +34,26 @@ fn the_method_mask_mounts_the_five_verbs_and_drops_the_rest() {
 
 #[test]
 fn only_a_principal_only_route_is_behind_the_data_auth_chain() {
-    assert_eq!(auth_of(AUTH_PRINCIPAL), RouteAuth::Key);
+    assert_eq!(auth_of(PRINCIPAL), RouteAuth::Key);
     // Core classifies these itself, per request (§12.11): the data chain must not refuse them first.
     for classes in [
-        AUTH_OPTIONAL,
-        AUTH_PUBLIC,
-        AUTH_TICKET,
-        AUTH_PRINCIPAL | AUTH_TICKET,
-        AUTH_PRINCIPAL | AUTH_OPTIONAL,
+        OPTIONAL,
+        PUBLIC,
+        TICKET,
+        PRINCIPAL | TICKET,
+        PRINCIPAL | OPTIONAL,
     ] {
         assert_eq!(auth_of(classes), RouteAuth::None, "{classes:#x}");
     }
 }
 
 #[test]
-fn the_route_credential_header_wins_over_authorization() {
+fn only_the_authorization_bearer_is_the_credential() {
     let mut h = HeaderMap::new();
     h.insert("authorization", HeaderValue::from_static("Bearer tok-a"));
-    h.insert("x-api-key", HeaderValue::from_static("tok-b"));
-    assert_eq!(bearer_of(&h, None).as_deref(), Some("tok-a"));
-    assert_eq!(bearer_of(&h, Some("x-api-key")).as_deref(), Some("tok-b"));
-    assert_eq!(bearer_of(&h, Some("x-missing")), None);
+    assert_eq!(bearer_of(&h).as_deref(), Some("tok-a"));
     h.insert("authorization", HeaderValue::from_static("Basic abc"));
-    assert_eq!(bearer_of(&h, None), None);
+    assert_eq!(bearer_of(&h), None);
 }
 
 #[test]
@@ -309,18 +306,18 @@ mod optional_principal {
 
     #[test]
     fn a_route_the_data_chain_does_not_gate_resolves_the_credential_itself() {
-        use busbar_plugin_abi::plane::{AUTH_OPTIONAL, AUTH_PRINCIPAL, AUTH_PUBLIC, AUTH_TICKET};
+        use busbar_ports::plane::route_who::{OPTIONAL, PRINCIPAL, PUBLIC, TICKET};
         // OPTIONAL takes the principal when a credential names one; PRINCIPAL beside another class is chosen per
         // request (a ticket or a key), so the key must be resolved here, as the chain does not gate the route.
-        assert!(resolves_credential(AUTH_OPTIONAL));
-        assert!(resolves_credential(AUTH_OPTIONAL | AUTH_PUBLIC));
-        assert!(resolves_credential(AUTH_PRINCIPAL | AUTH_OPTIONAL));
-        assert!(resolves_credential(AUTH_PRINCIPAL | AUTH_TICKET));
+        assert!(resolves_credential(OPTIONAL));
+        assert!(resolves_credential(OPTIONAL | PUBLIC));
+        assert!(resolves_credential(PRINCIPAL | OPTIONAL));
+        assert!(resolves_credential(PRINCIPAL | TICKET));
         // PRINCIPAL alone runs behind the data chain (`auth_of`); PUBLIC and TICKET never need a key.
-        assert!(!resolves_credential(AUTH_PRINCIPAL));
-        assert!(!resolves_credential(AUTH_PUBLIC));
-        assert!(!resolves_credential(AUTH_TICKET));
-        assert!(!resolves_credential(AUTH_PUBLIC | AUTH_TICKET));
+        assert!(!resolves_credential(PRINCIPAL));
+        assert!(!resolves_credential(PUBLIC));
+        assert!(!resolves_credential(TICKET));
+        assert!(!resolves_credential(PUBLIC | TICKET));
     }
 }
 
@@ -460,7 +457,8 @@ mod upgrade {
     use busbar_kernel::plane_driver::port_routes::Mounted;
     use busbar_kernel::plane_driver::port_session::ToClient;
     use busbar_plugin_abi::fail::refused::{R_INVALID, R_UNSUPPORTED};
-    use busbar_plugin_abi::plane::{AUTH_PRINCIPAL, ROUTE_UPGRADE};
+    use busbar_plugin_abi::plane::ROUTE_UPGRADE;
+    use busbar_ports::plane::route_who::PRINCIPAL;
 
     use super::super::*;
     use crate::root::min3_boot::transports::tests::framer;
@@ -578,10 +576,9 @@ mod upgrade {
             route,
             methods,
             flags,
-            auth: AUTH_PRINCIPAL,
-            effective: AUTH_PRINCIPAL,
+            auth: PRINCIPAL,
+            effective: PRINCIPAL,
             pattern: path.into(),
-            cred_header: None,
             resource_kinds: Default::default(),
             catalog: false,
         };
@@ -632,8 +629,9 @@ mod native_route_plan {
     use busbar_kernel::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope};
     use busbar_plugin_abi::fail::FaultReason;
     use busbar_plugin_abi::host_side::caller::BoxFut;
-    use busbar_plugin_abi::plane::{AUTH_OPERATOR, AUTH_PRINCIPAL, RENDER_REFUSAL, ROUTE_ADMIN};
+    use busbar_plugin_abi::plane::{RENDER_REFUSAL, ROUTE_ADMIN};
     use busbar_plugin_abi::records::Reply;
+    use busbar_ports::plane::route_who::{OPERATOR, PRINCIPAL};
     use busbar_ports::plane::{
         PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
     };
@@ -675,9 +673,9 @@ mod native_route_plan {
                         methods: *methods,
                         flags: *flags,
                         auth: if *flags == ROUTE_ADMIN {
-                            AUTH_OPERATOR
+                            OPERATOR
                         } else {
-                            AUTH_PRINCIPAL
+                            PRINCIPAL
                         },
                         pattern: (*pattern).into(),
                         cred_header: None,
