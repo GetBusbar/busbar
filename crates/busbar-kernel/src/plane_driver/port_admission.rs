@@ -269,6 +269,7 @@ impl Pending {
 
     /// Both steps of the request's one admission with nothing between them: its walk resolved
     /// ([`Self::resolve_walk`]), then its money asked ([`Self::admit_money`]).
+    #[cfg(test)]
     pub(crate) fn admit<M: Members>(
         &self,
         members: Option<&mut M>,
