@@ -1629,10 +1629,7 @@ fn same_counts(last: &[UnitCount], units: &[UnitCount]) -> bool {
 /// at its exact length.
 pub(super) fn instance_lane(instance: &str) -> String {
     let sep = crate::governance::PLANE_LANE_SEP;
-    let mut lane = String::with_capacity(instance.len() + sep.len_utf8());
-    lane.push_str(instance);
-    lane.push(sep);
-    lane
+    [instance, sep.encode_utf8(&mut [0; 4])].concat()
 }
 
 /// The counts that are usage (not the unit's fee classes), in their order, read lazily.

@@ -1,0 +1,36 @@
+# Where each message is defined (busbar_plugin_test::spec, shapes.tsv). Only A2A 0.3.0 publishes a JSON Schema
+# (a2a-0.3.0.json, specification/json/a2a.json at v0.3.0). The 1.0 dialects (jsonrpc-v10, http_json-v10, grpc-v10)
+# and the gRPC line are defined by a2a-1.0.0.proto (ProtoJSON for the two HTTP bindings, A2A 1.0 section 5.5), which
+# the engine's spec.rs cannot read yet: reader `proto` is PLUGIN-NEEDS (card XD-5). Until it lands every 1.0 cell
+# fails check 1 with "shapes.tsv defines no request shape": a harness gap, never counted as the plane's fault.
+# A2A 0.3.0 defines no error body for HTTP+JSON (section 3.2.3 names the status only), so http_json-v03 has no error row.
+dialect	op	kind	document	sha256	reader	pointer
+jsonrpc-v03	SendMessage	request	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/SendMessageRequest
+jsonrpc-v03	SendMessage	answer	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/SendMessageResponse
+jsonrpc-v03	SendMessage	error	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/JSONRPCErrorResponse
+jsonrpc-v03	SendStreamingMessage	request	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/SendStreamingMessageRequest
+jsonrpc-v03	SendStreamingMessage	event	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/SendStreamingMessageResponse
+jsonrpc-v03	SendStreamingMessage	error	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/JSONRPCErrorResponse
+jsonrpc-v03	GetTask	request	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/GetTaskRequest
+jsonrpc-v03	GetTask	answer	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/GetTaskResponse
+jsonrpc-v03	GetTask	error	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/JSONRPCErrorResponse
+jsonrpc-v03	CancelTask	request	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/CancelTaskRequest
+jsonrpc-v03	CancelTask	answer	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/CancelTaskResponse
+jsonrpc-v03	CancelTask	error	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/JSONRPCErrorResponse
+jsonrpc-v03	SubscribeToTask	request	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/TaskResubscriptionRequest
+jsonrpc-v03	SubscribeToTask	event	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/SendStreamingMessageResponse
+jsonrpc-v03	SubscribeToTask	error	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/JSONRPCErrorResponse
+http_json-v03	SendMessage	request	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/MessageSendParams
+http_json-v03	SendMessage	answer	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/Task
+http_json-v03	SendMessage	answer	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/Message
+http_json-v03	SendStreamingMessage	request	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/MessageSendParams
+http_json-v03	SendStreamingMessage	event	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/Message
+http_json-v03	SendStreamingMessage	event	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/Task
+http_json-v03	SendStreamingMessage	event	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/TaskStatusUpdateEvent
+http_json-v03	SendStreamingMessage	event	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/TaskArtifactUpdateEvent
+http_json-v03	GetTask	answer	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/Task
+http_json-v03	CancelTask	answer	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/Task
+http_json-v03	SubscribeToTask	event	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/Message
+http_json-v03	SubscribeToTask	event	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/Task
+http_json-v03	SubscribeToTask	event	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/TaskStatusUpdateEvent
+http_json-v03	SubscribeToTask	event	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/TaskArtifactUpdateEvent

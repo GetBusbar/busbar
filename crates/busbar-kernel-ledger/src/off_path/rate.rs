@@ -2,18 +2,18 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Building a rate card: from configuration once, at boot or on a reload, and a signed correction of
-//! one on an operator's edit; never per request. The request path only prices with the card built
+//! one on an operator's edit; never per request. The request path only prices with the rate card built
 //! here.
 
 use std::collections::BTreeMap;
 
 use crate::cost::{
-    flat_card_present, representable_nano_rate, split_measurement_lane, split_plane_lane,
+    flat_rate_card_present, representable_nano_rate, split_measurement_lane, split_plane_lane,
     CellPrices, LaneClass, PlaneFees, RateCard,
 };
 
-/// COMPOSE one card map from the flat card and each plane's own card: a plane's lanes are qualified
-pub fn compose_plane_cards<E: Clone + Default>(
+/// COMPOSE one rate card map from the flat rate card and each plane's own rate card: a plane's lanes are qualified
+pub fn compose_plane_rate_cards<E: Clone + Default>(
     flat: Option<&BTreeMap<String, E>>,
     planes: &BTreeMap<String, BTreeMap<String, E>>,
 ) -> Option<BTreeMap<String, E>> {
@@ -25,10 +25,11 @@ pub fn compose_plane_cards<E: Clone + Default>(
     if flat.is_some() {
         out.insert(sep.to_string(), E::default());
     }
-    for (plane, card) in planes {
+    for (plane, rate_card) in planes {
         out.insert(format!("{plane}{sep}"), E::default());
         out.extend(
-            card.iter()
+            rate_card
+                .iter()
                 .map(|(lane, e)| (format!("{plane}{sep}{lane}"), e.clone())),
         );
     }
@@ -36,7 +37,7 @@ pub fn compose_plane_cards<E: Clone + Default>(
 }
 
 impl RateCard {
-    /// Resolve a card from configured micro-unit rates. Each rate converts to nano-units once, by
+    /// Resolve a rate card from configured micro-unit rates. Each rate converts to nano-units once, by
     pub fn from_micro_rates(
         entries: impl IntoIterator<Item = (LaneClass, f64)>,
         per_request_fee: i64,
@@ -49,12 +50,12 @@ impl RateCard {
         )
     }
 
-    /// A present card from cells ALREADY converted at the intake: `Some` an integer nano-unit rate,
+    /// A present rate card from cells ALREADY converted at the intake: `Some` an integer nano-unit rate,
     fn from_cells(
         entries: impl IntoIterator<Item = (LaneClass, Option<u64>)>,
         per_request_fee: i64,
     ) -> Self {
-        let mut card = RateCard {
+        let mut rate_card = RateCard {
             present: true,
             prices: BTreeMap::new(),
             fee: per_request_fee.max(0),
@@ -64,13 +65,13 @@ impl RateCard {
             session_fee: 0,
         };
         for (cell, nanos) in entries {
-            card.place_rate(cell, nanos);
+            rate_card.place_rate(cell, nanos);
         }
-        card
+        rate_card
     }
 
-    /// This card with every named lane on it, priced or not: a lane configured with no unit is
-    /// named (every unit on it refuses as unpriced), never mistaken for a lane the card forgot.
+    /// This rate card with every named lane on it, priced or not: a lane configured with no unit is
+    /// named (every unit on it refuses as unpriced), never mistaken for a lane the rate card forgot.
     fn naming<'l>(mut self, lanes: impl IntoIterator<Item = &'l str>) -> Self {
         for lane in lanes {
             if !self.prices.contains_key(lane) {
@@ -80,7 +81,7 @@ impl RateCard {
         self
     }
 
-    /// Resolve a card from rates ALREADY in integer nano-units per unit — for a holder whose rates
+    /// Resolve a rate card from rates ALREADY in integer nano-units per unit — for a holder whose rates
     pub fn from_nano_rates(
         entries: impl IntoIterator<Item = (LaneClass, u64)>,
         per_request_fee: i64,
@@ -91,14 +92,14 @@ impl RateCard {
         )
     }
 
-    /// **THE CARD A DEPLOYMENT CONFIGURED**, built here and nowhere else (D3: planes declare their
-    /// billable units; the card prices `(lane, unit)`).
+    /// **THE RATE CARD A DEPLOYMENT CONFIGURED**, built here and nowhere else (D3: planes declare their
+    /// billable units; the rate card prices `(lane, unit)`).
     ///
     /// Each lane brings the units ITS plane declared, each with its rate in integer nano-units per
-    /// unit, converted once at the config intake. No unit is reserved and none is special: the card
-    /// holds whatever the plane declared. `None` is a configured rate the card cannot hold, placed as
+    /// unit, converted once at the config intake. No unit is reserved and none is special: the rate card
+    /// holds whatever the plane declared. `None` is a configured rate the rate card cannot hold, placed as
     /// an UNPRICED cell so a hit refuses (#42), never a zero. A lane configured with no units is still
-    /// a lane the card names: every unit on it refuses as unpriced.
+    /// a lane the rate card names: every unit on it refuses as unpriced.
     pub fn from_config<'a, U, C>(
         lanes: Option<impl IntoIterator<Item = (&'a str, U)>>,
         per_request_fee: i64,
@@ -129,10 +130,10 @@ impl RateCard {
                 );
             }
         }
-        let flat_present = flat_card_present(by_plane.keys().copied())
+        let flat_present = flat_rate_card_present(by_plane.keys().copied())
             && (!by_plane.is_empty() || !has_measurements);
         let (flat_named, flat) = by_plane.remove("").unwrap_or_default();
-        let mut card = if flat_present {
+        let mut rate_card = if flat_present {
             RateCard::from_cells(flat, per_request_fee).naming(flat_named)
         } else {
             RateCard::absent(per_request_fee)
@@ -146,8 +147,8 @@ impl RateCard {
                 )
             })
             .collect();
-        card.planes = planes;
-        card
+        rate_card.planes = planes;
+        rate_card
     }
 
     /// **THE OPEN CLASSES a deployment configured**: each `(lane, class)` cell set to an
@@ -158,15 +159,16 @@ impl RateCard {
                 continue;
             }
             let (plane, lane) = split_plane_lane(&cell.lane);
-            let card = match plane {
+            let rate_card = match plane {
                 "" => &mut self,
                 plane => match self.planes.get_mut(plane) {
-                    Some(card) => card,
+                    Some(rate_card) => rate_card,
                     None => continue,
                 },
             };
-            if card.present && !lane.is_empty() {
-                card.prices
+            if rate_card.present && !lane.is_empty() {
+                rate_card
+                    .prices
                     .entry(lane.to_string())
                     .or_default()
                     .entry(cell.class)
@@ -177,35 +179,36 @@ impl RateCard {
         self
     }
 
-    /// **EACH PLANE'S OWN FEES** (#47), by plane key: set on that plane's card, or on an ABSENT card
+    /// **EACH PLANE'S OWN FEES** (#47), by plane key: set on that plane's rate card, or on an ABSENT rate card
     pub fn with_plane_fees<'p>(
         mut self,
         fees: impl IntoIterator<Item = (&'p str, PlaneFees)>,
     ) -> Self {
         for (plane, f) in fees {
-            let card = self
+            let rate_card = self
                 .planes
                 .entry(plane.to_string())
                 .or_insert_with(|| RateCard::absent(0));
-            card.fee = f.per_request.max(0);
-            card.session_fee = f.per_session.max(0);
+            rate_card.fee = f.per_request.max(0);
+            rate_card.session_fee = f.per_session.max(0);
         }
         self
     }
 
-    /// **A SIGNED CORRECTION OF THIS CARD** (#79): this card with the named cells set to the
+    /// **A SIGNED CORRECTION OF THIS RATE CARD** (#79): this rate card with the named cells set to the
     pub fn corrected(
         &self,
         cells: impl IntoIterator<Item = (LaneClass, u64)>,
         fee: Option<i64>,
     ) -> Option<RateCard> {
-        let mut card = self.clone();
+        let mut rate_card = self.clone();
         if let Some(fee) = fee {
-            card.fee = fee.max(0);
+            rate_card.fee = fee.max(0);
         }
         for (cell, nanos) in cells {
             if let Some((kind, namespace)) = split_measurement_lane(&cell.lane) {
-                card.measurements
+                rate_card
+                    .measurements
                     .entry(kind.to_string())
                     .or_insert_with(|| RateCard::from_cells([], 0))
                     .place_rate(LaneClass::new(namespace, &cell.class), Some(nanos));
@@ -216,8 +219,8 @@ impl RateCard {
                 return None;
             }
             let target = match plane {
-                "" => &mut card,
-                plane => card.planes.get_mut(plane)?,
+                "" => &mut rate_card,
+                plane => rate_card.planes.get_mut(plane)?,
             };
             if !target.present {
                 return None;
@@ -234,41 +237,42 @@ impl RateCard {
                 .or_default()
                 .set(nanos);
         }
-        Some(card)
+        Some(rate_card)
     }
 
-    /// **A SIGNED CORRECTION OF ONE PER-REQUEST FEE** (#79, ROOT-TERM-CUT): this card with the fee
+    /// **A SIGNED CORRECTION OF ONE PER-REQUEST FEE** (#79, ROOT-TERM-CUT): this rate card with the fee
     /// `target` names set to `fee` minor units (never negative), exactly; every price and every
-    /// other fee, a plane's session fee included, kept. The flat fee is correctable on a card that
-    /// has a flat card or a flat fee, or prices no plane at all (1.5.5 history); a plane's on a card
-    /// that holds that plane's card or fees.
+    /// other fee, a plane's session fee included, kept. The flat fee is correctable on a rate card that
+    /// has a flat rate card or a flat fee, or prices no plane at all (1.5.5 history); a plane's on a rate card
+    /// that holds that plane's rate card or fees.
     ///
     /// # Errors
-    /// [`FeeRefused`] when the card holds no such fee to correct.
+    /// [`FeeRefused`] when the rate card holds no such fee to correct.
     pub fn fee_corrected(
         &self,
         target: crate::cost::FeeTarget<'_>,
         fee: i64,
     ) -> Result<RateCard, crate::cost::FeeRefused> {
-        let mut card = self.clone();
+        let mut rate_card = self.clone();
         match target {
             crate::cost::FeeTarget::Flat => {
-                if !(card.present || card.fee != 0 || card.planes.is_empty()) {
+                if !(rate_card.present || rate_card.fee != 0 || rate_card.planes.is_empty()) {
                     return Err(crate::cost::FeeRefused::NoFlatFee);
                 }
-                card.fee = fee.max(0);
+                rate_card.fee = fee.max(0);
             }
             crate::cost::FeeTarget::Plane(plane) => {
-                card.planes
+                rate_card
+                    .planes
                     .get_mut(plane)
                     .ok_or(crate::cost::FeeRefused::NoPlane)?
                     .fee = fee.max(0);
             }
         }
-        Ok(card)
+        Ok(rate_card)
     }
 
-    /// **THE CARD'S DIGEST**: `sha256` over every figure the card prices with, in one fixed order.
+    /// **THE RATE CARD'S DIGEST**: `sha256` over every figure the rate card prices with, in one fixed order.
     #[must_use]
     pub fn digest(&self) -> [u8; 32] {
         let mut bytes = b"busbar/rate-card-digest/v1\0".to_vec();
@@ -304,22 +308,22 @@ impl RateCard {
             }
         }
         count(out, self.planes.len());
-        for (plane, card) in &self.planes {
+        for (plane, rate_card) in &self.planes {
             text(out, plane);
-            card.digest_into(out);
+            rate_card.digest_into(out);
         }
         // Preserve every historical legacy digest when no common measurement rates exist.
         if !self.measurements.is_empty() {
             out.extend_from_slice(b"busbar/measurement-rates/v1\0");
             count(out, self.measurements.len());
-            for (kind, card) in &self.measurements {
+            for (kind, rate_card) in &self.measurements {
                 text(out, kind);
-                card.digest_into(out);
+                rate_card.digest_into(out);
             }
         }
     }
 
-    /// The one placement of a configured rate into a cell, used by the constructor alone. A card is
+    /// The one placement of a configured rate into a cell, used by the constructor alone. A rate card is
     fn place_rate(&mut self, cell: LaneClass, nanos_per_unit: Option<u64>) {
         if let Some((kind, namespace)) = split_measurement_lane(&cell.lane) {
             self.measurements
@@ -351,7 +355,7 @@ impl RateCard {
 }
 
 /// Encode a host-bound plugin kind and configured namespace without delimiter collisions. Spelled
-/// when a card or a measurement binding is configured, never per request.
+/// when a rate card or a measurement binding is configured, never per request.
 pub fn measurement_lane(kind: &str, namespace: &str) -> String {
     format!(
         "{}{}:{kind}{namespace}",

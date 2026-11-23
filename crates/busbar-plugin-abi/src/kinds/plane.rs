@@ -909,7 +909,7 @@ crate::kind! {
             PROJECT_FIELD = 0x015B;
             /// 1.6 growth, `request` answer under RQ_PROJECT: the content document (≤ 4 MiB) of D_CONTENT_TYPE.
             CONTENT = 0x015C;
-            /// OUTPUT-GATE, `piece` answer of a unit whose request carried RQ_OUTPUT: the output document
+            /// OUTPUT-GATE, request or `piece` answer of a unit whose request carried RQ_OUTPUT: the output document
             /// (≤ 4 MiB) of D_OUTPUT_CONTENT_TYPE, at most once per answer, stating the facts of the client
             /// records that answer carries (the delta since the plane's last OUTPUT of the attempt). A whole
             /// answer states it once, with the to-client END. A streamed answer states it with every answer
@@ -922,7 +922,7 @@ crate::kind! {
             /// window without any OUTPUT is refused (fail closed). OUTPUT in an answer with neither client
             /// records nor the END is a fault. A plane that declared no output type states none.
             OUTPUT = 0x0176;
-            /// OUTPUT-GATE, `piece` answer of a unit whose request carried RQ_OUTPUT (empty body, at most once per
+            /// OUTPUT-GATE, request or `piece` answer of a unit whose request carried RQ_OUTPUT (empty body, at most once per
             /// answer, beside its client records): this answer hands the client content its OUTPUT does not state
             /// (an image, audio, a block the plane does not model). A plane that cannot state what it hands out
             /// says so here and never leaves it out of OUTPUT silently. Core refuses the window that holds it
@@ -995,6 +995,12 @@ crate::kind! {
             /// dialect bytes. Absent: the plane cannot state its output, and an output gate attached to a
             /// scope it serves is refused at load. A describe written without it still loads.
             D_OUTPUT_CONTENT_TYPE = 0x01B5;
+            /// D168, additive describe fact: U32Rec (value = a declared Walk route's id, _r = 0), no tail,
+            /// at most once per route. The route serves even when its configured walk has no member
+            /// (for example a protocol's initialization and empty catalogue). This changes only the
+            /// empty-walk mount decision; caller verification, grants and money remain the route's
+            /// own admission. Absent: the existing mount rule applies.
+            D_ROUTE_EMPTY_WALK = 0x01B9;
             /// 1.6 growth (D287), describe, additive: one metric word the plane owns on core's series.
             /// Nested, in order: ML_SLOT (TEXT: the slot core names, `busbar_contract::plane::metric_labels`:
             /// `member_set_label`, `member_label`, `producer_drive` or `help.<family>`, at most 128 bytes)

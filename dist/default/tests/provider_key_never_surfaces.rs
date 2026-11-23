@@ -107,7 +107,7 @@ fn stage_prometheus(dir: &Path) -> json::Value {
     );
     std::fs::write(plugins.join(format!("{name}.tar.gz")), archive)
         .expect("stage the signed archive");
-    common::plugins::trusted_config_document(&plugins)
+    common::plugins::trusted_config_document(&plugins).to_string()
 }
 
 fn write_configs(dir: &Path, ok: u16, refusing: u16, dead: u16, data: u16, admin: u16) {
@@ -130,6 +130,7 @@ fn write_configs(dir: &Path, ok: u16, refusing: u16, dead: u16, data: u16, admin
         dir.join("config.yaml"),
         format!(
             r#"config_version: 1
+log: debug
 listen: "127.0.0.1:{data}"
 admin_listen: "127.0.0.1:{admin}"
 listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}

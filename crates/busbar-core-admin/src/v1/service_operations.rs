@@ -2177,8 +2177,8 @@ fn price_metering_row(
                      classes: &std::collections::BTreeMap<String, Count>| {
         let metered = metered_row(cost, &lane, usage, classes);
         match match resolved {
-            Some((seq, rate_card)) => metered.exact_at_card_seq(seq, rate_card),
-            None => metered.exact_at_card(cost.card()),
+            Some((seq, rate_card)) => metered.exact_at_rate_card_seq(seq, rate_card),
+            None => metered.exact_at_rate_card(cost.card()),
         } {
             Ok(exact) => Ok(exact),
             Err(
@@ -2318,11 +2318,11 @@ fn price_selected_metering_row(
         } else {
             Err(usage_refusal(
                 "usage.price",
-                &MoneyError::NoCardInForce { at },
+                &MoneyError::NoRateCardInForce { at },
             ))
         };
     };
-    let mut tally = Tally::at_card_seq(key, rate_card);
+    let mut tally = Tally::at_rate_card_seq(key, rate_card);
     let result = match pricing {
         Pricing::SelectedUsage => tally.row(
             &lane,
@@ -2351,7 +2351,7 @@ fn price_selected_metering_row(
     }
     if matches!(pricing, Pricing::SelectedUsage) {
         for (class, count) in &classes {
-            let mut term = Tally::at_card_seq(key, rate_card);
+            let mut term = Tally::at_rate_card_seq(key, rate_card);
             term.row(
                 &lane,
                 0,
@@ -2435,7 +2435,7 @@ mod selected_meter_pricing_tests {
         history.append(PriceEntryDraft {
             effective_from: 0,
             effective_until: None,
-            card: RateCard::absent(7),
+            rate_card: RateCard::absent(7),
             appended_at: 0,
             author: Author::Config { policy_epoch: 0 },
         });

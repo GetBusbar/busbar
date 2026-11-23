@@ -552,6 +552,11 @@ async fn validate_read(
     // the judgement below opens its own over the resolved configuration.
     let base =
         crate::root::boot_app::store_bootstrap(&loaded.deploy).map_err(ValidateRefusal::Resolve)?;
+    // Boot requires an admitted Store image before opening its bootstrap instances. Apply the
+    // same admission here so an unknown module is reported even if later policy checks fail.
+    images
+        .store_identity(&base)
+        .map_err(ValidateRefusal::Load)?;
     let base_guard = crate::root::connector::dest_judge(&base).guard().clone();
     let resolving = crate::root::min3_boot::ValidateOpened::open(
         &process,
@@ -622,7 +627,7 @@ async fn validate_read(
         }
         Err(other) => return Err(ValidateRefusal::Check(other)),
     };
-    let mut refusals = opened.outbound_refusals(&cfg).await;
+    let mut refusals = opened.outbound_refusals(&cfg, &unset_env_vars).await;
     refusals.extend(opened.export_refusals(&cfg).await);
     // A stamped config's plane sections are judged by each plane's own check over the bag boot opens it with, so
     // `--validate` refuses what boot refuses. An unstamped (1.5.5) config's planes are converted by the upgrade

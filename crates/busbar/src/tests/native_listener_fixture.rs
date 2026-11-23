@@ -431,6 +431,7 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
             rules: &rules,
             boot_store: Arc::clone(&core),
             secret_resolver: serving.resolver(),
+            narrator: Some(&serving.narration()),
         })
         .await
         .expect("build the boot App over the application Store");

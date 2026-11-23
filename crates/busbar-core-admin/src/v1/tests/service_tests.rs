@@ -723,14 +723,14 @@ mod dated_rate_card_history {
         history.append(PriceEntryDraft {
             effective_from: monthly * 1_000,
             effective_until: None,
-            card: card(5.0),
+            rate_card: card(5.0),
             appended_at: monthly * 1_000,
             author: Author::Config { policy_epoch: 1 },
         });
         history.append(PriceEntryDraft {
             effective_from: prepaid * 1_000,
             effective_until: None,
-            card: card(1.0),
+            rate_card: card(1.0),
             appended_at: prepaid * 1_000,
             author: Author::Config { policy_epoch: 2 },
         });
@@ -772,7 +772,7 @@ mod dated_rate_card_history {
         history.append(PriceEntryDraft {
             effective_from: old * 1_000,
             effective_until: None,
-            card: card(10.0),
+            rate_card: card(10.0),
             appended_at: old * 1_000,
             author: Author::Config { policy_epoch: 1 },
         });
@@ -780,7 +780,7 @@ mod dated_rate_card_history {
         history.append(PriceEntryDraft {
             effective_from: activated * 1_000,
             effective_until: None,
-            card: card(1.0),
+            rate_card: card(1.0),
             appended_at: activated * 1_000,
             author: Author::Config { policy_epoch: 2 },
         });
@@ -813,7 +813,7 @@ mod dated_rate_card_history {
         history.append(PriceEntryDraft {
             effective_from: old * 1_000,
             effective_until: None,
-            card: card(10.0),
+            rate_card: card(10.0),
             appended_at: old * 1_000,
             author: Author::Config { policy_epoch: 1 },
         });
@@ -821,7 +821,7 @@ mod dated_rate_card_history {
         history.append(PriceEntryDraft {
             effective_from: activated * 1_000,
             effective_until: None,
-            card: card(1.0),
+            rate_card: card(1.0),
             appended_at: activated * 1_000,
             author: Author::Config { policy_epoch: 2 },
         });
@@ -829,7 +829,7 @@ mod dated_rate_card_history {
         history.append(PriceEntryDraft {
             effective_from: corrected_day * 1_000,
             effective_until: Some((corrected_day + DAY) * 1_000),
-            card: card(5.0),
+            rate_card: card(5.0),
             appended_at: busbar_kernel::store::now_ms(),
             author: Author::Amend {
                 reason_hash: [7; 32],
@@ -861,7 +861,7 @@ mod dated_rate_card_history {
         history.append(PriceEntryDraft {
             effective_from: activated * 1_000,
             effective_until: None,
-            card: card(1.0),
+            rate_card: card(1.0),
             appended_at: activated * 1_000,
             author: Author::Config { policy_epoch: 1 },
         });
@@ -950,7 +950,7 @@ mod dated_rate_card_history {
         history.append(PriceEntryDraft {
             effective_from: monthly * 1_000,
             effective_until: None,
-            card: card(5.0),
+            rate_card: card(5.0),
             appended_at: monthly * 1_000,
             author: Author::Config { policy_epoch: 0 },
         });
@@ -983,7 +983,7 @@ mod dated_rate_card_history {
         published.append(PriceEntryDraft {
             effective_from: now_ms,
             effective_until: None,
-            card: card(1.0),
+            rate_card: card(1.0),
             appended_at: now_ms,
             author: Author::Config { policy_epoch: 1 },
         });
@@ -1025,7 +1025,7 @@ mod dated_rate_card_history {
         corrected.append(PriceEntryDraft {
             effective_from: monthly * 1_000,
             effective_until: Some(prepaid * 1_000),
-            card: card(5.0),
+            rate_card: card(5.0),
             appended_at: busbar_kernel::store::now().saturating_mul(1_000),
             author: Author::Amend {
                 reason_hash: [7u8; 32],
@@ -1058,7 +1058,7 @@ mod dated_rate_card_history {
         history.append(PriceEntryDraft {
             effective_from: noon,
             effective_until: None,
-            card: card(1.0),
+            rate_card: card(1.0),
             appended_at: noon,
             author: Author::Config { policy_epoch: 1 },
         });
@@ -1103,7 +1103,7 @@ mod usage_as_of {
         history.append(PriceEntryDraft {
             effective_from: now_ms,
             effective_until: None,
-            card: card(1.0),
+            rate_card: card(1.0),
             appended_at: now_ms,
             author: Author::Config { policy_epoch: 1 },
         });
@@ -1137,7 +1137,7 @@ mod usage_as_of {
         history.append(PriceEntryDraft {
             effective_from: payg.saturating_mul(1_000),
             effective_until: Some(payg.saturating_add(86_400).saturating_mul(1_000)),
-            card: card(5.0),
+            rate_card: card(5.0),
             appended_at: busbar_kernel::store::now().saturating_mul(1_000),
             author: Author::Amend {
                 reason_hash: [7u8; 32],
@@ -1184,7 +1184,7 @@ mod usage_as_of {
                 PriceEntryDraft {
                     effective_from: at,
                     effective_until: None,
-                    card: card(10.0),
+                    rate_card: card(10.0),
                     appended_at: at,
                     author: Author::Config { policy_epoch: at },
                 },
@@ -1226,7 +1226,7 @@ mod usage_as_of {
         let draft = |at, rate| PriceEntryDraft {
             effective_from: at,
             effective_until: None,
-            card: card(rate),
+            rate_card: card(rate),
             appended_at: at,
             author: Author::Config { policy_epoch: at },
         };
@@ -1384,7 +1384,7 @@ fn fractional_metering_row_matches_canonical_tally_and_keeps_numeric_json() {
         usage_units: BTreeMap::new(),
     };
     let quantity = Count::parse("27.5").unwrap();
-    let mut tally = Tally::at_card(cost.card());
+    let mut tally = Tally::at_rate_card(cost.card());
     tally
         .row(
             "fractional-model",
@@ -1456,7 +1456,7 @@ fn submicro_metering_rows_project_once_per_final_usage_view() {
     for dated in [None, Some(history)] {
         for quantity in [31_250, 1_000_000] {
             let rows = vec![row("key".into(), quantity), row("key".into(), quantity)];
-            let mut tally = Tally::at_card(cost.card());
+            let mut tally = Tally::at_rate_card(cost.card());
             for r in &rows {
                 tally
                     .row(
@@ -1886,7 +1886,7 @@ fn class_parent_export_projects_counts_after_disjoint_pricing() {
     history.append(PriceEntryDraft {
         effective_from: 1000,
         effective_until: None,
-        card: newer.card().clone(),
+        rate_card: newer.card().clone(),
         appended_at: 1000,
         author: Author::Config { policy_epoch: 1 },
     });
@@ -2126,6 +2126,53 @@ fn a_stable_catalog_scans_once() {
     let (_, unproven) =
         consistent_scan(7, || Err(std::io::Error::other("unreadable")), || ()).unwrap();
     assert_eq!(unproven, None);
+}
+
+/// GATE-R44: an archive written just before a catalog read is fingerprinted by content (it is in
+/// the racy window); a scan that outlasts the window must not see that same, unchanged archive as
+/// a directory change (keyed by stat on the after-read). The read scans once, settles on its
+/// before-fingerprint (so it is cached), and never answers 409. A real rewrite during the read
+/// still changes the fingerprint.
+#[test]
+fn a_fresh_archive_aging_past_the_racy_window_mid_scan_is_one_directory_state() {
+    let dir = tmp_plugins_dir("fingerprint-racy-aging");
+    let archive = dir.join("plugin.tar.gz");
+    std::fs::write(&archive, b"archive").unwrap();
+    let is_tarball = |name: &str| name.ends_with(".tar.gz");
+    // The read judges the racy window at one clock reading, as the catalog read does.
+    let reference = busbar_kernel::store::now();
+    let fingerprint = || plugins_dir_fingerprint_at(&dir, &is_tarball, 1024, reference);
+    let before = fingerprint().unwrap();
+    let mut scans = 0;
+    let (_, settled) = consistent_scan(before, fingerprint, || {
+        scans += 1;
+        // The scan outlasts the window in which the just-written archive is hashed by content.
+        std::thread::sleep(FINGERPRINT_RACY_WINDOW + std::time::Duration::from_millis(500));
+    })
+    .expect("an unchanged plugins dir never answers 409");
+    assert_eq!(
+        scans, 1,
+        "an archive ageing past the racy window is not a directory change"
+    );
+    assert_eq!(
+        settled,
+        Some(before),
+        "the read settles on its before-fingerprint"
+    );
+    let modified = std::fs::metadata(&archive).unwrap().modified().unwrap();
+    std::fs::write(&archive, b"rewrite").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&archive)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+    assert_ne!(
+        fingerprint().unwrap(),
+        before,
+        "a same-size, same-mtime rewrite during the read is still a change"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// DES-NATIVE-HOOKS-PARITY r3 B.2(2), B.4(3-4): a hook write's refused candidate answers the edited

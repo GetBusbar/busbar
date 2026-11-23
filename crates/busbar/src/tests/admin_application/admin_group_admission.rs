@@ -213,7 +213,7 @@ async fn test_mint_auto_provisions_leaf_from_child_default() {
     );
     let mut document = json::json!({
         "providers": {},
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "auth": crate::distribution::rig::native_admin::operator_auth(operator, &signing_key),
         "store": { "module": module, "settings": settings },
         "advanced": {  },
         "identity-providers": {},

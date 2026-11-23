@@ -721,7 +721,7 @@ async fn screened(fed: &mut Fed, effects: &dyn Effects, ended: bool) -> Result<b
     if !end && fed.window.held(&fed.client) < effects.output_window() {
         return Ok(false);
     }
-    effects.screen_output(fed.window.cut(end)).await?;
+    fed.window.screen(effects, end).await?;
     Ok(true)
 }
 
@@ -1059,6 +1059,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             let Some(prepared) =
                 task.prepare_selected(&member, attempts, dialect, model, effects)?
             else {
+                tracing::warn!(member = %member.upstream, attempt = attempts, "the plane declined the selected member before sending");
                 members.declined(&member);
                 continue;
             };
@@ -1067,6 +1068,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             let opened = match crate::router::timed_upstream(send.open_selected(owned)).await {
                 Ok(opened) => opened,
                 Err(error) => {
+                    tracing::warn!(member = %member.upstream, attempt = attempts, ?error, "the selected upstream send was refused before commitment");
                     use super::port_egress::SelectedFailure;
                     match &error.0 {
                         SelectedFailure::NoSend | SelectedFailure::Policy(crate::governance::selected_policy::SelectedPolicyRefusal::StalePolicyTarget) => {
@@ -1121,6 +1123,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             effects.dialled();
             let Ok(reply) = crate::router::timed_upstream(send.open(&member, exchange)).await
             else {
+                tracing::warn!(member = %member.upstream, attempt = attempts, unsent = ?members.unsent(), "the upstream send ended before its first reply");
                 if let Some(url) = members.connect_required() {
                     if let Some(client) = connect_refused(task, &url, resolver, effects).await? {
                         return Ok(Attempted::Refused { client, attempts });

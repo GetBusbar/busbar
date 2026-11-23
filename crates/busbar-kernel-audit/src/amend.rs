@@ -158,7 +158,7 @@ pub struct Adjust {
     pub lane: String,
     /// THE CARD EPOCH: the instant, in milliseconds, whose card the counts price at. A
     /// correction changes a count, never the card it prices against, so this is carried unchanged.
-    pub card_epoch_ms: u64,
+    pub rate_card_epoch_ms: u64,
     /// The counts as recorded, per billable class.
     pub was: ClassCounts,
     /// The counts as corrected, per billable class. Never below zero.
@@ -299,7 +299,7 @@ impl AmendChain {
                 d.text(subject_tag(&a.subject));
                 d.text_fmt(format_args!("{}", SubjectValue(&a.subject)));
                 d.text(&a.lane);
-                d.num(a.card_epoch_ms);
+                d.num(a.rate_card_epoch_ms);
                 for side in [&a.was, &a.now] {
                     d.num(side.len() as u64);
                     for (class, count) in side {
