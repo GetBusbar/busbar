@@ -367,9 +367,10 @@ dependencies = [
 [[package]]
 name = "busbar-auth-sigv4"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-sigv4?rev=b5b12e34152fc75460f16227f2059d549ac74b11#b5b12e34152fc75460f16227f2059d549ac74b11"
+source = "git+https://github.com/GetBusbar/busbar-auth-sigv4?rev=2a712945b00266b05cf058e250e4e4c2e4f1bd7d#2a712945b00266b05cf058e250e4e4c2e4f1bd7d"
 dependencies = [
  "busbar-plugin-abi",
+ "crc32fast",
  "serde",
  "smallvec",
  "sonic-rs",
