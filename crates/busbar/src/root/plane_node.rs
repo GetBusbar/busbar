@@ -610,7 +610,9 @@ impl Node {
             terminal.context(),
             terminal.outcome(),
             terminal.facts(),
-            terminal.admission().is_some(),
+            terminal
+                .admission()
+                .map(busbar_kernel::plane_driver::request_admission::AdmittedRequest::member_set),
             open,
             report,
         )?;
@@ -618,19 +620,21 @@ impl Node {
         Ok(inputs)
     }
 
-    /// A native unit's terminal line: its terminal's context, outcome and facts (`admitted`: money
-    /// was opened for it, so its original report must be present) over what its open unit
-    /// gathered while it ran.
+    /// A native unit's terminal line: its terminal's context, outcome and facts over what its
+    /// open unit gathered while it ran. `admitted`: the walk the unit's admission resolved,
+    /// plane-qualified (`<instance><SEP><member set>`, `<instance><SEP>` for a unit its plane
+    /// answered alone), when money was opened for it, so its original report must be present;
+    /// `None` for a unit never admitted.
     fn native_inputs(
         &self,
         context: &UnitCtx,
         outcome: Outcome,
         facts: busbar_contract::caps::AuditFacts,
-        admitted: bool,
+        admitted: Option<&str>,
         open: &OpenUnit,
         report: Option<&Report>,
     ) -> Result<AuditInputs, &'static str> {
-        if admitted && report.is_none() {
+        if admitted.is_some() && report.is_none() {
             return Err("native terminal has no original monetary report");
         }
         let ran = &open.sealing.ran;
@@ -644,7 +648,7 @@ impl Node {
                 unit_key: context.key,
                 incarnation: 0,
                 op_class: RecordOpClass::new(facts.op_class.as_str()),
-                destination: ran.sealed_destination(served),
+                destination: ran.sealed_native_destination(served, admitted),
                 parent: match context.origin {
                     OriginKind::Nested { parent } => Some(parent),
                     _ => None,
@@ -1470,6 +1474,20 @@ impl Ran {
         }
     }
 
+    /// [`Ran::sealed_destination`] for a native unit, whose Route leg is never lent: where its
+    /// walk dialled nothing (its plane answered it alone, or refused it before any dial), the walk
+    /// its admission resolved (`admitted`, plane-qualified by core, never a name the plane wrote),
+    /// so the record still names the plane instance that served it and the target it was
+    /// admitted to. `None` only for a unit never admitted that dialled nothing.
+    fn sealed_native_destination(
+        &self,
+        served: Option<&str>,
+        admitted: Option<&str>,
+    ) -> Option<std::borrow::Cow<'static, str>> {
+        self.sealed_destination(served)
+            .or_else(|| admitted.map(|walk| std::borrow::Cow::Owned(walk.to_owned())))
+    }
+
     /// The served lane where it is one of the unit's verified lanes (read as that lane's own
     /// static words, so a record borrows them); else the unit's only verified lane.
     fn verified_destination(&self, served: Option<&str>) -> Option<&'static str> {
@@ -1511,6 +1529,45 @@ fn a_local_billing_lane_keeps_only_a_unique_verified_route_destination() {
     assert_eq!(ran.destination(Some(a.as_str())), Some(a.as_str()));
     ran.dialled = Some(Text::fixed(b.as_str()));
     assert_eq!(ran.destination(Some(a.as_str())), Some(b.as_str()));
+}
+
+/// AUDIT-MCP-NULL-TARGET: a native unit whose walk dialled nothing (an MCP `initialize` its plane
+/// answers alone, a `tools/call` refused before its dial) seals the walk its admission resolved,
+/// so its record names the plane instance and the target; a dial still wins over it, and a unit
+/// never admitted names nothing it was not routed to.
+#[cfg(test)]
+#[test]
+fn a_native_unit_that_dialled_nothing_seals_its_admitted_walk() {
+    let walk = "mcp\u{1f}probe";
+    let local = "mcp\u{1f}";
+    let mut ran = Ran::default();
+    assert_eq!(
+        ran.sealed_native_destination(None, Some(walk)).as_deref(),
+        Some(walk),
+        "an undialled admitted unit names the walk it was admitted to"
+    );
+    assert_eq!(
+        ran.sealed_native_destination(None, Some(local)).as_deref(),
+        Some(local),
+        "a unit its plane answered alone names its plane instance"
+    );
+    assert_eq!(
+        ran.sealed_native_destination(Some("mcp\u{1f}member:probe"), Some(walk))
+            .as_deref(),
+        Some(walk),
+        "a served lane no verified destination vouches for is not sealed over the admitted walk"
+    );
+    assert_eq!(
+        ran.sealed_native_destination(None, None),
+        None,
+        "a unit never admitted and never routed names nothing"
+    );
+    ran.dialled = Some(Text::fixed("mcp\u{1f}probe-b"));
+    assert_eq!(
+        ran.sealed_native_destination(None, Some(walk)).as_deref(),
+        Some("mcp\u{1f}probe-b"),
+        "the dialled lane wins over the admitted walk"
+    );
 }
 
 /// The selected identity a checkpoint captures is borrowed from the open unit; what it writes
