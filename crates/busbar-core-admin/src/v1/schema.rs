@@ -8,7 +8,8 @@ use crate::v1::contract::HookView;
 
 /// Virtual-key metadata: the `key_meta()` shape returned by `GET /keys/{id}`, `PATCH /keys/{id}`,
 /// and as each item of `GET /keys`. Never the secret or its hash. 1.5.0: keys are PURE AUTH, no
-/// inline limits; `allowed_pools` is a list = those pools, `["*"]` = every pool, `[]` = none. Deny
+/// inline limits; the grant field (`allowed_<root term>` of the declaring plane) is a list = those
+/// member sets, `["*"]` = every member set, `[]` = none. Deny
 /// by default: a key minted with no grant reaches nothing; `group` names the
 /// bound `groups:` entry (`null` = unlimited).
 #[derive(Serialize, JsonSchema)]
@@ -354,7 +355,7 @@ pub struct RevokeView {
 /// (no overlay); `note` names the affected fields instead. Everything else
 /// (`security`/`health`/`routing`) is LIVE on the swap;
 /// `limits` is live EXCEPT four boot-scoped fields (see `reload_to_apply_fields`):
-/// `upstream_request_timeout_secs`/`pool_max_idle_per_host`/`pool_idle_timeout_secs`, which the
+/// `upstream_request_timeout_secs` and the two upstream connection-reuse idle fields, which the
 /// reused `UpstreamClients` only reads once at boot, and `max_inbound_concurrent`, which is baked
 /// once into the data router's `GlobalConcurrencyLimitLayer` at process start (a config apply swaps
 /// only `Arc<App>`, never the router): two independent freezing mechanisms.
