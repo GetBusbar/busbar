@@ -194,7 +194,7 @@ pub struct SourcePage<O = Kernel> {
     pub next: Option<Secret<Vec<u8>, O>>,
     /// Exact native source/snapshot content identity.
     pub source_digest: Digest,
-    /// Streaming coverage commitment through this page.
+    /// Incremental coverage commitment through this page.
     pub coverage_digest: Digest,
 }
 /// Native routing for the inactive target; only the loader mints its backend capability.

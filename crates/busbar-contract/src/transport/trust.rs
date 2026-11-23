@@ -32,7 +32,7 @@ impl core::fmt::Debug for ClientIdentity {
 
 /// The trust a composition root decided for one OUTBOUND connection, as the seam carries it.
 ///
-/// Three optional decisions, each independent and each byte-inert when unset:
+/// Three optional choices, each independent and each byte-inert when unset:
 ///
 /// * `extra_anchors` — additional trust anchors (DER certificates) to trust ALONGSIDE the platform
 ///   roots. Empty means the platform roots alone, which is today's posture.

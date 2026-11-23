@@ -3,7 +3,7 @@
 
 //! The HOOK contract: the request view a hook reads and the answer shapes it writes
 
-/// A read-only, cheaply-constructed projection of the request for routing decisions. Built ONCE per
+/// A read-only, cheaply-constructed projection of the request for routing choices. Built ONCE per
 /// request from the NORMALIZED IR — the same representation the request that goes upstream is built
 /// from — BEFORE the failover loop, and ONLY for non-default pools. Borrows where possible; owns
 /// only small derived scalars. A policy never touches the mutable IR or engine state.
@@ -58,7 +58,7 @@ pub struct RoutingRequest<'a> {
 /// The prompt content projection (the hook's `prompt: ro|rw` grant), read from the normalized IR.
 ///
 /// Text only: every content block that carries screenable text is flattened, including reasoning
-/// text, tool-call arguments and tool-result content. Content busbar cannot read (provider-encrypted
+/// text, function-call arguments and function-result content. Content busbar cannot read (provider-encrypted
 /// reasoning, in any of the wire shapes that carry it) is replaced by a fixed non-content marker
 /// rather than shown or silently dropped — the correct read of that marker is *"there is content
 /// here I cannot screen"*, never *"this turn is empty"* and never *"this is genuine ciphertext"*.
@@ -215,7 +215,7 @@ pub enum RoutingDecision {
     /// broken policy never strands a healthy lane. Duplicates and unknown idxs are ignored.
     Prefer(Vec<usize>),
     /// Prefer this unordered set, then fall back to all other eligible candidates. The ordinary
-    /// ranking or weighted policy still selects within each group. Existing session affinity
+    /// an ordering hook or weighted policy still selects within each group. Existing session affinity
     /// keeps precedence, so this does not migrate a pinned session.
     Prioritize(Vec<usize>),
     /// "No preference" — fall back to the pool's default (weighted/SWRR). Identical to the policy not
@@ -256,7 +256,7 @@ impl RoutingDecision {
     }
 }
 
-/// A parsed, validated `rewrite` reply: the replacement message body and any injected tools. Both are
+/// A parsed, validated `rewrite` reply: the replacement message body and any injected function definitions. Both are
 /// opaque dialect-agnostic JSON arrays busbar re-renders per target protocol. FAIL-CLOSED —
 /// the engine's parser returns `None` for a malformed rewrite so the caller proceeds with the
 /// ORIGINAL body, never a corrupted one.
