@@ -783,11 +783,10 @@ async fn run(
             // here as well.
             let provider_planes = root::min3_provider_plan::descriptors(&conversion_images)
                 .unwrap_or_else(|error| die(error));
-            let converting = tracing::subscriber::with_default(
-                tracing::subscriber::NoSubscriber::default(),
-                || config::resolve_with_provider_planes(&deploy, &defs, &provider_planes),
+            let converting = config::resolve_quietly_with_provider_planes(
+                &deploy, &defs, &provider_planes,
             )
-            .unwrap_or_else(|errs| die_list("config errors", errs));
+            .unwrap_or_else(|errs| die_list("effective configuration errors", errs));
             boot_instances
                 .check(&converting.config)
                 .unwrap_or_else(|error| die(error));
@@ -1155,7 +1154,7 @@ async fn run(
     let provider_planes =
         root::min3_provider_plan::descriptors(&effective_images).unwrap_or_else(|error| die(error));
     let resolved = config::resolve_with_provider_planes(&deploy, &defs, &provider_planes)
-        .unwrap_or_else(|errs| die_list("config errors", errs));
+        .unwrap_or_else(|errs| die_list("effective configuration errors", errs));
     let mut cfg = resolved.config;
     // The effective configuration's `log:` is the console filter from here (unless `--log`).
     busbar_kernel::observability::apply_configured_log(cfg.log.as_deref());
