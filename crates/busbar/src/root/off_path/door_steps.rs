@@ -189,7 +189,22 @@ fn check_native_topology(
         .and_then(|value| value.downcast_ref::<DoorConfig>())
         .ok_or("native candidate has no root configuration projection")?;
     let needs = config.listeners.as_ref().map_err(Clone::clone)?;
-    if !needs.needs.is_empty() || needs.binds.as_slice() != plan.binds() {
+    // Root addresses and TLS inputs are restart-only configuration. The candidate still
+    // serves through the boot plan's physical listeners; compare their slot topology here,
+    // leaving those settings to the configured-vs-boot restart comparison.
+    let same_binds = needs.binds.len() == plan.binds().len()
+        && needs.binds.iter().zip(plan.binds()).all(|(next, boot)| {
+            if next.owner == crate::root::loader::boot::BindOwner::Root
+                && boot.owner == crate::root::loader::boot::BindOwner::Root
+            {
+                next.at == boot.at
+                    && next.transport == boot.transport
+                    && next.max_conns == boot.max_conns
+            } else {
+                next == boot
+            }
+        });
+    if !needs.needs.is_empty() || !same_binds {
         return Err(
             "native listener topology changed; write the configuration file and restart".into(),
         );
