@@ -292,7 +292,7 @@ plugins:
     service: none
     release_gate: optional
     gate: suite
-    description: "The OIDC auth module as a droppable busbar plugin: a cdylib exporting the auth C ABI. Drop it in the plugins folder and add oidc to auth.chain with its settings nested under it."
+    description: "The OIDC auth plugin verifies bearer tokens. Define a provider with module oidc and its verification settings under identity-providers, then add the provider's name to auth.chain."
     busbar_checkout: true
     macos_test: "cargo test --workspace --locked --lib --test conformance"
     declares: "auth-oidc/declares.json"
@@ -308,7 +308,7 @@ plugins:
     service: none
     release_gate: optional
     gate: suite
-    description: "The GitHub-OAuth login module as a droppable busbar plugin: a cdylib exporting the auth C ABI (login-capable). Drop it in the plugins folder and add github to auth.chain with a browser_login block (the core injects client_secret)."
+    description: "The GitHub OAuth login plugin implements the auth ABI's login capability. Busbar 1.6.0 has no native hosted sign-in flow for this plugin."
     ci_service: "wiremock"
     busbar_checkout: true
     macos_test: "cargo test --workspace --locked --lib --test conformance"
@@ -323,7 +323,7 @@ plugins:
     service: none
     release_gate: optional
     gate: suite
-    description: "The AD/LDAP auth module as a droppable busbar plugin: a cdylib exporting the auth C ABI. Drop it in the plugins folder, define it once under identity-providers.<name> (module: ldap, settings: url, bind_dn_template, base_dn, group_attr) and enable browser_login for that provider."
+    description: "The AD/LDAP auth plugin implements the auth ABI's credential-login capability. Busbar 1.6.0 has no native hosted credential form for this plugin."
     ci_service: "openldap"
     busbar_checkout: true
     # The macOS fixture starts an isolated OpenLDAP directory for its governed conformance scope.
