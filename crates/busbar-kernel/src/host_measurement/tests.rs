@@ -1,25 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
-use crate::governance::unit_checkpoint::UnitCheckpointSink;
-use busbar_contract::{abi::mechanism::KindCode, records::RecordStoreResult};
+use busbar_contract::abi::mechanism::KindCode;
 
-#[derive(Default)]
-struct MemoryCheckpoint(Mutex<Vec<UnitCheckpoint>>);
-#[async_trait::async_trait]
-impl UnitCheckpointSink for MemoryCheckpoint {
-    async fn persist(&self, snapshot: &UnitCheckpoint) -> RecordStoreResult<()> {
-        snapshot.validate()?;
-        *self.0.lock().unwrap() = vec![snapshot.clone()];
-        Ok(())
-    }
-    async fn remove(&self, _: &UnitCheckpoint) -> RecordStoreResult<()> {
-        self.0.lock().unwrap().clear();
-        Ok(())
-    }
-    async fn replay(&self) -> RecordStoreResult<Vec<UnitCheckpoint>> {
-        Ok(self.0.lock().unwrap().clone())
-    }
-}
 struct UnusedRecovery;
 #[async_trait::async_trait]
 impl crate::governance::recovery::RecoverySink for UnusedRecovery {
@@ -56,7 +38,7 @@ async fn host_measurement_bounded_revisions_are_atomic_and_cancellation_retains_
             .await
             .unwrap(),
     );
-    let sink = Arc::new(MemoryCheckpoint::default());
+    let sink = crate::governance::unit_checkpoint_store::fixture::sink().await;
     gov.attach_recovery_sink(Arc::new(UnusedRecovery))
         .await
         .unwrap();
@@ -126,9 +108,11 @@ async fn host_measurement_empty_terminal_frees_capacity_and_undeclared_origin_is
     gov.attach_recovery_sink(Arc::new(UnusedRecovery))
         .await
         .unwrap();
-    gov.attach_unit_checkpoint_sink(Arc::new(MemoryCheckpoint::default()))
-        .await
-        .unwrap();
+    gov.attach_unit_checkpoint_sink(
+        crate::governance::unit_checkpoint_store::fixture::sink().await,
+    )
+    .await
+    .unwrap();
     let op = runtime.reserve(&seal, binding(&seal), &context, 7).unwrap();
     op.released(true);
     assert_eq!(runtime.pending(), 0);

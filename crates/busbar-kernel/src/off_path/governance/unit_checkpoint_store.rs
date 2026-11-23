@@ -4,7 +4,7 @@
 //!
 //! Off the request path: only the usage flush tick, boot restore and the upgrade candidate drive
 //! this sink (`GovState::flush_unit_checkpoints`); a request only stages its snapshot in memory.
-use crate::governance::unit_checkpoint::{UnitCheckpoint, UnitCheckpointSink, UnitRemoval};
+use crate::governance::unit_checkpoint::{UnitCheckpoint, UnitRemoval};
 use crate::persistence::{
     commit::SubmitResult,
     facade::CoreStore,
@@ -1142,15 +1142,14 @@ fn outcome(result: WriteResult) -> Result<(), Failed> {
     }
 }
 
-#[async_trait]
-impl UnitCheckpointSink for StoreUnitCheckpoints {
-    async fn persist(&self, snapshot: &UnitCheckpoint) -> RecordStoreResult<()> {
+impl StoreUnitCheckpoints {
+    pub async fn persist(&self, snapshot: &UnitCheckpoint) -> RecordStoreResult<()> {
         self.persist_rows(std::slice::from_ref(snapshot))
             .await
             .pop()
             .unwrap_or_else(|| Err(refusal("unit checkpoint batch result missing")))
     }
-    async fn remove(&self, snapshot: &UnitCheckpoint) -> RecordStoreResult<()> {
+    pub async fn remove(&self, snapshot: &UnitCheckpoint) -> RecordStoreResult<()> {
         self.remove_rows(&[UnitRemoval {
             snapshot,
             audit: None,
@@ -1160,15 +1159,15 @@ impl UnitCheckpointSink for StoreUnitCheckpoints {
         .unwrap_or_else(|| Err(refusal("unit checkpoint batch result missing")))
     }
     /// One staged run, one append and one selection CAS for the whole batch (SHUTDOWN-HANG F3.1).
-    async fn persist_batch(&self, snapshots: &[UnitCheckpoint]) -> Vec<RecordStoreResult<()>> {
+    pub async fn persist_batch(&self, snapshots: &[UnitCheckpoint]) -> Vec<RecordStoreResult<()>> {
         self.persist_rows(snapshots).await
     }
     /// One delete CAS for the whole batch; each removal carries its unit's audit hint into the
     /// audit confirmation (SHUTDOWN-HANG F1a, F3.1).
-    async fn remove_batch(&self, items: &[UnitRemoval<'_>]) -> Vec<RecordStoreResult<()>> {
+    pub async fn remove_batch(&self, items: &[UnitRemoval<'_>]) -> Vec<RecordStoreResult<()>> {
         self.remove_rows(items).await
     }
-    async fn replay(&self) -> RecordStoreResult<Vec<UnitCheckpoint>> {
+    pub async fn replay(&self) -> RecordStoreResult<Vec<UnitCheckpoint>> {
         self.no_foreign_pending()?;
         let collection = self
             .evidence
@@ -1201,7 +1200,7 @@ impl UnitCheckpointSink for StoreUnitCheckpoints {
         self.no_foreign_pending()?;
         Ok(crate::off_path::governance::runtime::unit_checkpoint_store_replayed(out))
     }
-    async fn recover_audit(&self, snapshot: &UnitCheckpoint) -> RecordStoreResult<()> {
+    pub async fn recover_audit(&self, snapshot: &UnitCheckpoint) -> RecordStoreResult<()> {
         if snapshot.measurement.is_some() {
             snapshot.validate()
         } else {
@@ -1209,3 +1208,7 @@ impl UnitCheckpointSink for StoreUnitCheckpoints {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "unit_checkpoint_fixture.rs"]
+pub(crate) mod fixture;

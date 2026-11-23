@@ -13,9 +13,7 @@ use std::collections::BTreeMap;
 
 use crate::governance::recovery::{RecoveryEvent, RecoveryState};
 use crate::governance::unit_checkpoint::book::{Pending, PendingGuard};
-use crate::governance::unit_checkpoint::{
-    error, UnitCheckpoint, UnitCheckpointSink, UnitCustody, UnitRemoval,
-};
+use crate::governance::unit_checkpoint::{error, UnitCheckpoint, UnitCustody, UnitRemoval};
 use crate::governance::{
     era_bucket, rendered_error, BudgetCell, GovState, RecordStoreError, RecordStoreResult,
 };
@@ -27,7 +25,7 @@ impl GovState {
     /// at the sink's boot attach.
     pub(crate) async fn replay_unit_checkpoints(
         &self,
-        sink: &dyn UnitCheckpointSink,
+        sink: &super::unit_checkpoint_store::StoreUnitCheckpoints,
     ) -> RecordStoreResult<(Vec<UnitCheckpoint>, BTreeMap<[u8; 16], u64>)> {
         let mut recovered = sink.replay().await?;
         let persisted_versions: BTreeMap<_, _> = recovered
@@ -69,7 +67,7 @@ impl GovState {
     /// shutdown, boot attach and the upgrade candidate).
     pub(crate) async fn flush_unit_batch(
         &self,
-        sink: &dyn UnitCheckpointSink,
+        sink: &super::unit_checkpoint_store::StoreUnitCheckpoints,
         ids: &[[u8; 16]],
     ) -> Vec<([u8; 16], RecordStoreError)> {
         let mut failed = Vec::new();
