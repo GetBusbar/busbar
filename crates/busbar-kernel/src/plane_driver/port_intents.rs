@@ -192,6 +192,11 @@ pub enum Intent {
         flags: u32,
         dest: Span,
     },
+    Credential {
+        check: u32,
+        flags: u32,
+        argument: Span,
+    },
     /// POOL_HEALTH: the live health of `pool`, a pool of the instance's own block, for its admin views.
     PoolHealth {
         check: u32,
@@ -720,6 +725,7 @@ fn signal_admitted(
 /// Resolves intents against the same admitted request throughout the session.
 pub struct Resolver<'h> {
     host: &'h dyn IntentHost,
+    credential: Option<super::port_credential::BoundCredential<'h>>,
     subject: Option<[u8; 32]>,
     channels: Option<&'h dyn ChannelHost>,
     principal: Option<Principal<'h>>,
@@ -775,6 +781,7 @@ impl<'h> Resolver<'h> {
     pub fn new(host: &'h dyn IntentHost, subject: Option<[u8; 32]>) -> Self {
         Self {
             host,
+            credential: None,
             subject,
             channels: None,
             principal: None,
@@ -786,6 +793,15 @@ impl<'h> Resolver<'h> {
             anonymous: false,
             handle: std::sync::Mutex::new(Handle::Unset),
         }
+    }
+
+    pub(super) fn with_credential(
+        mut self,
+        data: Option<&'h crate::auth::native_data::NativeDataPending>,
+        port: &'h dyn busbar_ports::plane::PlanePort,
+    ) -> Self {
+        self.credential = data.map(|data| super::port_credential::BoundCredential { data, port });
+        self
     }
 
     /// The request's caller scope: SHA-256 of its ID_SUBJECT for a verified principal; for the anonymous
@@ -1058,6 +1074,7 @@ impl<'h> Resolver<'h> {
                 | Intent::Work { .. }
                 | Intent::Entitle { .. }
                 | Intent::Judge { .. }
+                | Intent::Credential { .. }
                 | Intent::PoolHealth { .. }
                 | Intent::Mint { .. }
                 | Intent::Issue { .. }
@@ -1077,6 +1094,10 @@ impl<'h> Resolver<'h> {
             records_piece(P_ENTITLE, self.entitles(intents, lent)),
             records_piece(P_JUDGED, self.judges(intents, lent).await),
             records_piece(P_POOL, self.pools(intents, lent)),
+            records_piece(
+                busbar_plugin_abi::plane::P_CREDENTIAL,
+                super::port_credential::answers(self.credential.as_ref(), intents, lent).await,
+            ),
             records_piece(
                 P_TRUST,
                 self.trusts(intents, lent, &mut reads.trust_items, &mut reads.named),

@@ -568,7 +568,7 @@ impl NeedRow {
             KindCode::Secret | KindCode::Export => Self::CONN | Self::FETCH | Self::SECRET,
             KindCode::Auth => Self::CONN | Self::FETCH | Self::SECRET | Self::RECORD,
             KindCode::Hook => Self::FETCH | Self::SECRET | Self::RECORD | Self::CHILD,
-            KindCode::Plane => Self::FETCH | Self::SECRET | Self::RECORD,
+            KindCode::Plane => Self::FETCH | Self::SECRET | Self::RECORD | (1 << op::CREDENTIAL),
             KindCode::Transport if open => Self::SECRET,
             KindCode::Transport => 0,
         })
@@ -829,6 +829,7 @@ async fn run_one<N: Needs>(
         Need::Secret { handle } => needs.secret(cx, handle, res).await,
         Need::Record(n) => needs.record(cx, n, res).await,
         Need::Directory(n) => needs.directory(cx, n, res).await,
+        Need::UnboundCredential => Err(NeedErr::Denied),
         Need::Child { payload } => needs.child(cx, payload, res).await,
     }
 }
@@ -860,6 +861,8 @@ pub enum Need<'a> {
     },
     Record(RecordNeed<'a>),
     Directory(DirNeed<'a>),
+    /// Plane chains (open and admin) have no request authority.
+    UnboundCredential,
     /// DESIGN-REFINE section 23: the payload of the one child request the calling instance's grant names.
     Child {
         payload: &'a [u8],
@@ -1051,6 +1054,18 @@ pub fn decode_need(body: &[u8]) -> Result<Need<'_>, NeedErr> {
         }
         op::RECORD => decode_record(&rec, [a0, a1, a2, a3]).map(Need::Record),
         op::DIRECTORY => decode_directory(&rec, [a0, a1, a2, a3]).map(Need::Directory),
+        op::CREDENTIAL => {
+            use crate::need::credential::{MINT, REVOKE};
+            ensure(
+                matches!(rec.flags, MINT | REVOKE)
+                    && rec.a == 0
+                    && rec.b == 0
+                    && rec.secret == 0
+                    && rec.trust == 0,
+            )?;
+            ensure(!a0.is_empty() && a1.is_empty() && a2.is_empty() && a3.is_empty())?;
+            Ok(Need::UnboundCredential)
+        }
         op::CHILD => {
             // The plugin names no plane, route, member, credential or URL: every field but the payload is 0.
             ensure(

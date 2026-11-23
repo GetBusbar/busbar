@@ -72,6 +72,11 @@ name = "delegate_squat_plane"
 path = "tests/fixtures/delegate_squat_plane.rs"
 crate-type = ["cdylib"]
 
+[[example]]
+name = "credential_plane"
+path = "tests/fixtures/credential_plane.rs"
+crate-type = ["cdylib"]
+
 [[test]]
 name = "canary_scan"
 path = "tests/canary_scan.rs"
