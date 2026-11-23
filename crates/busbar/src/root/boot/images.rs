@@ -292,6 +292,10 @@ impl FileImages {
                     })
                     .collect();
             let dialects: Vec<&str> = describe.dialects.iter().map(|word| &**word).collect();
+            // The metric words it states on core's series, as the loader kept them (D287).
+            let metric_labels: Vec<(&str, &str)> = (describe.metric_labels.iter())
+                .map(|(slot, word)| (&**slot, &**word))
+                .collect();
             let plane = DescribedPlane {
                 instance,
                 section,
@@ -301,6 +305,7 @@ impl FileImages {
                 required_sections: &required,
                 record_attributes: &record_attributes,
                 dialects: &dialects,
+                metric_labels: &metric_labels,
             };
             words.admit(&plane)?;
             decls.push(described_plane(&plane));

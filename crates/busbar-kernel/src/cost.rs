@@ -28,7 +28,7 @@ pub(crate) fn group_bucket_id(name: &str, window: &str, scope: Option<&ScopeRef>
     }
 }
 
-/// One model's per-token rates in integer NANO-units per token (config micro-units x 1000, rounded
+/// One member's per-token rates in integer NANO-units per token (config micro-units x 1000, rounded
 /// once at resolve). All hot-path math is integer over these.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RateNanos {
@@ -67,7 +67,7 @@ fn unit_counts(
 /// (requests / total tokens / derived spend).
 #[derive(Debug, Clone, Default)]
 pub struct GroupBucket {
-    /// The store/ledger bucket id: `group:<name>@<window>`, or `group:<name>@<window>#<pool>`
+    /// The store/ledger bucket id: `group:<name>@<window>`, or `group:<name>@<window>#<member set>`
     /// for a member set-scoped bucket.
     pub bucket_id: String,
     /// The window word (`minute` | `hour` | `day` | `month` | `total`) - the `budget_window`
@@ -83,7 +83,7 @@ pub struct GroupBucket {
     /// fee x requests).
     pub budget_cap: Option<i64>,
     /// `Some(scope)` = this bucket accounts ONLY traffic dispatched through that scope (limits
-    /// carrying `pool: <name>`, i.e. `kind: "pool"`); `None` = group-wide (every request through
+    /// scoped to one member set by name); `None` = group-wide (every request through
     /// the group).
     pub scope: Option<ScopeRef>,
     /// Where BUDGET-exhausted traffic goes instead of a rejection (`on_exhaust: downgrade,
@@ -92,7 +92,7 @@ pub struct GroupBucket {
     /// behavior governs - it is the one that actually blocks.
     pub downgrade_to: Option<ScopeRef>,
     /// `bucket_id`, `scope`'s value and `downgrade_to`'s value as shared text, made once when the
-    /// model is resolved: a charge, a refusal or a unit's target names the bucket by sharing
+    /// rates are resolved: a charge, a refusal or a unit's target names the bucket by sharing
     /// these, never by copying them.
     pub(crate) id_text: Text,
     pub(crate) scope_text: Option<Text>,
@@ -113,14 +113,14 @@ pub struct GroupRuntime {
     /// order of first use). Empty for a group with only a `concurrent` limit (or none).
     pub buckets: Vec<GroupBucket>,
     pub parent: Option<usize>,
-    /// `name` as shared text, made once when the model is resolved.
+    /// `name` as shared text, made once when the rates are resolved.
     pub(crate) name_text: Text,
 }
 
 /// One bucket of a resolved enforcement chain (borrowed views into the key / the `CostModel`).
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct ChainBucket<'a> {
-    /// The store/ledger bucket id (the key id, or `group:<name>@<window>[#<pool>]`).
+    /// The store/ledger bucket id (the key id, or `group:<name>@<window>[#<member set>]`).
     pub bucket_id: &'a str,
     /// The operator-facing group name for diagnostics; `None` for the key's own bucket.
     pub group_name: Option<&'a str>,
@@ -132,18 +132,18 @@ pub(crate) struct ChainBucket<'a> {
     pub tokens_cap: Option<u64>,
     pub budget_cap: Option<i64>,
     /// `Some(scope)` = the bucket is scope-qualified: it checks/charges/accrues ONLY when the
-    /// request was dispatched through that scope (today, always `kind: "pool"`). `None` = applies
+    /// request was dispatched through that scope (today, always a member set). `None` = applies
     /// to every request through the group.
     pub scope: Option<&'a ScopeRef>,
-    /// A group bucket's id as the model's shared text; `None` for the key's own bucket, whose id
+    /// A group bucket's id as the resolved rates' shared text; `None` for the key's own bucket, whose id
     /// is the key's.
     pub bucket_text: Option<&'a Text>,
-    /// `group_name` as the model's shared text.
+    /// `group_name` as the resolved rates' shared text.
     pub group_text: Option<&'a Text>,
-    /// `scope`'s value as the model's shared text.
+    /// `scope`'s value as the resolved rates' shared text.
     pub scope_text: Option<&'a Text>,
     /// The budget limit's `downgrade_to` member set, when it declared `on_exhaust: downgrade`, as the
-    /// model's shared text.
+    /// resolved rates' shared text.
     pub downgrade_text: Option<&'a Text>,
 }
 
