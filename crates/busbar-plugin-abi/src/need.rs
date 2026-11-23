@@ -332,7 +332,7 @@ pub mod api {
         pub max_body: u64,
         pub trust: TrustHandle,
         pub cert: Option<SecretHandle>,
-        /// Round 7: the stated egress class (`crate::need::egress::*`), e.g. OPEN_WEB for a login provider's discovery and
+        /// Round 7: the stated egress class (`crate::need::egress::*`), e.g. OPEN_WEB for a login plugin's discovery and
         /// key-set fetch, DEFAULT for the token call of the same instance.
         pub egress: u32,
     }
