@@ -1673,7 +1673,7 @@ async fn test_rate_headroom_reports_fraction_remaining() {
                     },
                     LimitCfg {
                         selected: None,
-                        metric: LimitMetric::Tokens,
+                        metric: LimitMetric::Unit("tokens"),
                         amount: 100_000,
                         per: Some(LimitWindow::Minute),
                         scope: None,

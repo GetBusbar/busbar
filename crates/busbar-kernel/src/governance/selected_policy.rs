@@ -231,7 +231,7 @@ impl SelectedPolicy {
                 }
                 let metric = match rule.metric {
                     LimitMetric::Requests => RateMetric::Requests,
-                    LimitMetric::Tokens => RateMetric::Unit(rule.metric.as_str()),
+                    LimitMetric::Unit(name) => RateMetric::Unit(name),
                     _ => return Err(InvalidBinding),
                 };
                 rows.push(ResolvedSelectedRule {

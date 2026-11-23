@@ -79,8 +79,8 @@ pub struct GroupBucket {
     /// land post-response, so the cap blocks the NEXT request once crossed.
     pub tokens_cap: Option<u64>,
     /// Every count cap this bucket enforces, keyed by the limit metric's own word (minimum per
-    /// name when several limits name it). Today it mirrors the one count total [`Self::tokens_cap`]
-    /// carries; nothing reads it yet.
+    /// name when several limits name it). The bridged sum's entry mirrors [`Self::tokens_cap`]; a
+    /// cap on any other unit is held here only.
     pub unit_caps: smallvec::SmallVec<[(&'static str, u64); 2]>,
     /// Spend cap per window (`{ budget: N, per: <window> }`) in abstract cents, if any. Derived at
     /// check time from the cell's token ledger x the current rate card (+ the flat per-request
@@ -117,6 +117,17 @@ fn unit_cap_in(caps: &[(&'static str, u64)], total: &str) -> Option<u64> {
     caps.iter()
         .find(|(name, _)| *name == total)
         .map(|&(_, cap)| cap)
+}
+
+/// The bridged sum's name: the first name `units::each_unit_name` gives (its documented order).
+/// Only a limit on it still fills the dedicated [`GroupBucket::tokens_cap`] slot, so a cap on any
+/// other unit never stands in for that slot's count; every unit's cap is in `unit_caps`.
+fn bridged_unit() -> &'static str {
+    let mut first: Option<&'static str> = None;
+    crate::governance::units::each_unit_name(|name| {
+        first.get_or_insert(name);
+    });
+    first.unwrap_or_default()
 }
 
 /// Fold one limit into `caps`: the first limit naming `name` sets its cap, each later one keeps the
@@ -309,7 +320,10 @@ impl CostModel {
             .iter()
             .flat_map(|g| g.buckets.iter())
             .filter(|b| {
-                b.requests_cap.is_some() || b.tokens_cap.is_some() || b.budget_cap.is_some()
+                b.requests_cap.is_some()
+                    || b.tokens_cap.is_some()
+                    || !b.unit_caps.is_empty()
+                    || b.budget_cap.is_some()
             })
             .map(|b| b.bucket_id.clone())
             .collect()
@@ -322,6 +336,7 @@ impl CostModel {
     fn project_groups(
         groups_cfg: &std::collections::BTreeMap<String, crate::config::GroupCfg>,
     ) -> (Vec<GroupRuntime>, HashMap<String, usize>) {
+        let bridged = bridged_unit();
         let mut group_names: Vec<&String> = groups_cfg.keys().collect();
         group_names.sort();
         let group_idx: HashMap<String, usize> = group_names
@@ -370,13 +385,11 @@ impl CostModel {
                                 LimitMetric::Requests => {
                                     bucket.requests_cap = min_u(bucket.requests_cap)
                                 }
-                                LimitMetric::Tokens => {
-                                    bucket.tokens_cap = min_u(bucket.tokens_cap);
-                                    min_unit_cap(
-                                        &mut bucket.unit_caps,
-                                        l.metric.as_str(),
-                                        l.amount,
-                                    );
+                                LimitMetric::Unit(name) => {
+                                    if name == bridged {
+                                        bucket.tokens_cap = min_u(bucket.tokens_cap);
+                                    }
+                                    min_unit_cap(&mut bucket.unit_caps, name, l.amount);
                                 }
                                 LimitMetric::Budget => {
                                     let amount = i64::try_from(l.amount).unwrap_or(i64::MAX);
@@ -584,10 +597,7 @@ impl CostModel {
                     budget_finish: b.budget_finish,
                 };
                 // The named caps mirror the dedicated slot until a reader moves over to them.
-                debug_assert_eq!(
-                    bucket.unit_cap(LimitMetric::Tokens.as_str()),
-                    bucket.tokens_cap
-                );
+                debug_assert_eq!(bucket.unit_cap(bridged_unit()), bucket.tokens_cap);
                 buckets.push(bucket);
             }
         }

@@ -206,7 +206,11 @@ async fn tokens_cap_blocks_after_ledger_crosses() {
         group_cfg(
             None,
             true,
-            vec![limit(LimitMetric::Tokens, 100, Some(LimitWindow::Minute))],
+            vec![limit(
+                LimitMetric::Unit("tokens"),
+                100,
+                Some(LimitWindow::Minute),
+            )],
         ),
     )]);
     let k = key("vk_tok", Some("g"));
@@ -1133,7 +1137,11 @@ async fn tokens_cap_counts_every_token_family_class_a_plane_declares() {
         group_cfg(
             None,
             true,
-            vec![limit(LimitMetric::Tokens, 100, Some(LimitWindow::Minute))],
+            vec![limit(
+                LimitMetric::Unit("tokens"),
+                100,
+                Some(LimitWindow::Minute),
+            )],
         ),
     )]);
     let k = key("vk_audio", Some("g"));
@@ -1984,7 +1992,11 @@ async fn fractional_token_cap_uses_real_quantity_and_checked_accumulation() {
         group_cfg(
             None,
             true,
-            vec![limit(LimitMetric::Tokens, 1, Some(LimitWindow::Day))],
+            vec![limit(
+                LimitMetric::Unit("tokens"),
+                1,
+                Some(LimitWindow::Day),
+            )],
         ),
     )]);
     let k = key("vk_fractional", Some("fractions"));
@@ -2024,7 +2036,11 @@ async fn exact_accrual_overflow_leaves_every_chain_bucket_and_meter_unchanged() 
         group_cfg(
             None,
             true,
-            vec![limit(LimitMetric::Tokens, u64::MAX, Some(LimitWindow::Day))],
+            vec![limit(
+                LimitMetric::Unit("tokens"),
+                u64::MAX,
+                Some(LimitWindow::Day),
+            )],
         ),
     )]);
     let k = key("vk_atomic_fraction", Some("full"));

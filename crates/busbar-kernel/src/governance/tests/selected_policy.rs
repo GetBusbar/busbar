@@ -190,7 +190,7 @@ fn current_rows_follow_current_ancestors_and_keep_per_rule_coverage() {
     assert_eq!(rows[0].group_id(), "child");
     assert_eq!(
         rows[0].metric(),
-        RateMetric::Unit(LimitMetric::Tokens.as_str())
+        RateMetric::Unit(LimitMetric::Unit("tokens").as_str())
     );
     assert_eq!(rows[1].group_id(), "parent");
     assert_eq!(rows[1].threshold(), 2);

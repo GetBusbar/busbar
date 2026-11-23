@@ -16,9 +16,10 @@
 //!   - { concurrent: 5 }              # instantaneous - no `per`
 //! ```
 //!
-//! metrics: `requests` | `tokens` | `budget` | `concurrent`. windows (nouns):
+//! metrics: `requests` | `<unit>` | `budget` | `concurrent`, where `<unit>` is any name of the one
+//! list of units (`governance::units`). windows (nouns):
 //! `minute` | `hour` | `day` | `month` | `total`. `concurrent` is an in-flight gauge and takes NO
-//! `per`; the three windowed metrics REQUIRE one (a windowless cap is ambiguous - fail loudly).
+//! `per`; the windowed metrics REQUIRE one (a windowless cap is ambiguous - fail loudly).
 //!
 //! A windowed limit may additionally carry `pool: <name>` - the limit then accounts and enforces
 //! per `(group, pool)` instead of group-wide, which is how a budget splits across named member sets
@@ -248,8 +249,9 @@ pub(crate) fn default_true() -> bool {
 pub enum LimitMetric {
     /// Request count per window.
     Requests,
-    /// Total tokens (all tiers) per window.
-    Tokens,
+    /// The count of one unit of the one list (`governance::units`) per window, under the unit's
+    /// own name as the declaration states it.
+    Unit(&'static str),
     /// Spend (cents, abstract minor units, derived from the ledger x rate_card) per window.
     Budget,
     /// In-flight request gauge - instantaneous, no window.
@@ -257,24 +259,30 @@ pub enum LimitMetric {
 }
 
 impl LimitMetric {
-    /// Every metric, in the order the refusals list them. The parser and every refusal read this
-    /// one table.
-    pub const ALL: [LimitMetric; 4] = [
+    /// Core's own metrics, the ones that are not a unit, in check order.
+    const CORE: [LimitMetric; 3] = [
         LimitMetric::Requests,
-        LimitMetric::Tokens,
         LimitMetric::Budget,
         LimitMetric::Concurrent,
     ];
 
-    /// The metric a limit key names, if it names one.
+    /// The metric a limit key names, if it names one: one of core's own words, else a name the
+    /// one list of units answers for (`units::unit_name`). A key of the limit map's other
+    /// settings (`is_setting_key`) is never a metric, whatever a plane declared.
     pub fn from_key(key: &str) -> Option<LimitMetric> {
-        Self::ALL.iter().copied().find(|m| m.as_str() == key)
+        if let Some(core) = Self::CORE.iter().copied().find(|m| m.as_str() == key) {
+            return Some(core);
+        }
+        if is_setting_key(key) {
+            return None;
+        }
+        crate::governance::units::unit_name(key).map(LimitMetric::Unit)
     }
 
     pub fn as_str(&self) -> &'static str {
         match self {
             LimitMetric::Requests => "requests",
-            LimitMetric::Tokens => "tokens",
+            LimitMetric::Unit(name) => name,
             LimitMetric::Budget => "budget",
             LimitMetric::Concurrent => "concurrent",
         }
@@ -319,7 +327,7 @@ impl LimitWindow {
 pub struct LimitCfg {
     pub metric: LimitMetric,
     pub amount: u64,
-    /// `Some` for `requests`/`tokens`/`budget` (required); ALWAYS `None` for `concurrent`.
+    /// `Some` for `requests`/a unit/`budget` (required); ALWAYS `None` for `concurrent`.
     pub per: Option<LimitWindow>,
     /// `Some(scope)` scopes the limit to traffic dispatched through that scope - accounting
     /// becomes per `(group, scope)`. `None` = group-wide (every request charges it). ALWAYS
@@ -392,7 +400,7 @@ impl SelectedLimitCfg {
 impl LimitCfg {
     pub(crate) fn valid_selected_shape(&self) -> bool {
         self.selected.is_some()
-            && matches!(self.metric, LimitMetric::Requests | LimitMetric::Tokens)
+            && matches!(self.metric, LimitMetric::Requests | LimitMetric::Unit(_))
             && self.per == Some(LimitWindow::Minute)
             && self.scope.is_none()
             && self.on_exhaust.is_none()
@@ -507,13 +515,10 @@ impl Serialize for OnExhaustion {
     }
 }
 
-/// The keys the unknown-key refusal lists, in 1.5.5's order. `on_exhaustion` (1.6.0) is accepted but not
-/// listed: BOOT-P29 keeps it out of the refusal (CHANGELOG [1.6.0]).
+/// The keys of a limit map's settings, the keys that are not its metric, as the unknown-key
+/// refusal lists them behind the metric names, in 1.5.5's order. `on_exhaustion` (1.6.0) is
+/// accepted but not listed: BOOT-P29 keeps it out of the refusal (CHANGELOG [1.6.0]).
 const LIMIT_KEYS: &[&str] = &[
-    "requests",
-    "tokens",
-    "budget",
-    "concurrent",
     "per",
     "pool",
     "on_exhaust",
@@ -524,15 +529,57 @@ const LIMIT_KEYS: &[&str] = &[
     "enforcement",
 ];
 
-/// Writes every metric name, 1.5.5's four first, joined by `sep`.
-fn write_metrics(f: &mut impl fmt::Write, sep: &str) -> fmt::Result {
-    for (i, m) in LimitMetric::ALL.iter().enumerate() {
-        if i > 0 {
-            f.write_str(sep)?;
-        }
-        f.write_str(m.as_str())?;
+/// Whether `key` is one of a limit map's settings: such a key keeps its meaning and is never read
+/// as a metric, whatever name a plane declared.
+fn is_setting_key(key: &str) -> bool {
+    key == "on_exhaustion" || LIMIT_KEYS.contains(&key)
+}
+
+/// Call `each` with every metric name, in the order the refusals list them: `requests`, every
+/// name of the one list of units (`units::each_unit_name`, read from the declarations), then
+/// `budget` and `concurrent`. With no unit declared beyond the bridged one this is 1.5.5's four.
+fn each_metric_word(mut each: impl FnMut(&'static str)) {
+    each(LimitMetric::Requests.as_str());
+    crate::governance::units::each_unit_name(&mut each);
+    each(LimitMetric::Budget.as_str());
+    each(LimitMetric::Concurrent.as_str());
+}
+
+/// Every key the unknown-key refusal lists: the metric names ([`each_metric_word`]) then
+/// [`LIMIT_KEYS`]. The list is kept for the process and built again only when the declared units
+/// change, so the refusal keeps the deserializer's own unknown-field wording (it takes a
+/// `'static` list) and the text kept is bounded by the declarations, not by the refusals.
+fn limit_keys() -> &'static [&'static str] {
+    static KEPT: std::sync::Mutex<&'static [&'static str]> = std::sync::Mutex::new(&[]);
+    let mut keys: Vec<&'static str> = Vec::with_capacity(LIMIT_KEYS.len() + 4);
+    each_metric_word(|word| keys.push(word));
+    keys.extend_from_slice(LIMIT_KEYS);
+    let mut kept = KEPT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if **kept != *keys {
+        *kept = keys.leak();
     }
-    Ok(())
+    *kept
+}
+
+/// Writes every metric name ([`each_metric_word`]) joined by `sep`.
+fn write_metrics(f: &mut impl fmt::Write, sep: &str) -> fmt::Result {
+    let mut written = Ok(());
+    let mut first = true;
+    each_metric_word(|word| {
+        if written.is_err() {
+            return;
+        }
+        if !first {
+            written = f.write_str(sep);
+        }
+        first = false;
+        if written.is_ok() {
+            written = f.write_str(word);
+        }
+    });
+    written
 }
 
 fn once<'de, A: MapAccess<'de>, T: Deserialize<'de>>(
@@ -606,7 +653,7 @@ impl<'de> Deserialize<'de> for LimitCfg {
                         "upstream_resource" => once(&mut map, &mut resource, "upstream_resource")?,
                         "per_key" => once(&mut map, &mut per_key, "per_key")?,
                         "enforcement" => once(&mut map, &mut enforcement, "enforcement")?,
-                        other => return Err(de::Error::unknown_field(other, LIMIT_KEYS)),
+                        other => return Err(de::Error::unknown_field(other, limit_keys())),
                     }
                 }
 
@@ -637,7 +684,7 @@ impl<'de> Deserialize<'de> for LimitCfg {
                         selected: Some(selected),
                     };
                     if !row.valid_selected_shape() {
-                        return Err(de::Error::custom("selected-resource limits require requests or tokens per minute and forbid pool, on_exhaust and downgrade_to"));
+                        return Err(de::Error::custom("selected-resource limits require requests or a unit per minute and forbid pool, on_exhaust and downgrade_to"));
                     }
                     return Ok(row);
                 }

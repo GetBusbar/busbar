@@ -5,6 +5,14 @@ use super::*;
 
 const FROZEN_METRIC_WORDS: [&str; 4] = ["requests", "tokens", "budget", "concurrent"];
 
+/// 1.5.5's four metrics, as the removed `LimitMetric::ALL` listed them.
+const ALL: [LimitMetric; 4] = [
+    LimitMetric::Requests,
+    LimitMetric::Unit("tokens"),
+    LimitMetric::Budget,
+    LimitMetric::Concurrent,
+];
+
 fn refusal(yaml: &str) -> String {
     match busbar_contract::yaml::from_str::<LimitCfg>(yaml) {
         Ok(ok) => panic!("expected a refusal, parsed {ok:?}"),
@@ -148,14 +156,14 @@ fn minimal_value(key: &str) -> &'static str {
 
 #[test]
 fn limit_tables_agree() {
-    for m in LimitMetric::ALL {
+    for m in ALL {
         assert!(
-            LIMIT_KEYS.contains(&m.as_str()),
+            limit_keys().contains(&m.as_str()),
             "metric `{}` is missing from LIMIT_KEYS",
             m.as_str()
         );
     }
-    for key in LIMIT_KEYS {
+    for key in limit_keys() {
         let yaml = format!("{{ {key}: {} }}", minimal_value(key));
         if let Err(e) = busbar_contract::yaml::from_str::<LimitCfg>(&yaml) {
             let e = e.to_string();
@@ -171,7 +179,7 @@ fn limit_tables_agree() {
         .and_then(|(_, rest)| rest.split(" at line ").next())
         .map(|list| list.split(", ").map(|key| key.trim_matches('`')).collect())
         .unwrap_or_default();
-    for key in LIMIT_KEYS {
+    for key in limit_keys() {
         assert!(listed.contains(key), "BOOT-P29 omits `{key}`: {got}");
     }
 }
@@ -182,14 +190,96 @@ fn every_metric_is_in_all() {
     fn idx(m: LimitMetric) -> usize {
         match m {
             LimitMetric::Requests => 0,
-            LimitMetric::Tokens => 1,
+            LimitMetric::Unit(_) => 1,
             LimitMetric::Budget => 2,
             LimitMetric::Concurrent => 3,
         }
     }
-    assert_eq!(LimitMetric::ALL.len(), 4);
-    for m in LimitMetric::ALL {
-        assert_eq!(LimitMetric::ALL[idx(m)], m);
+    assert_eq!(ALL.len(), 4);
+    for m in ALL {
+        assert_eq!(ALL[idx(m)], m);
         assert_eq!(LimitMetric::from_key(m.as_str()), Some(m));
     }
+}
+
+/// Install a made-up sum `name` over the fixture classes, under a plane no other test names.
+fn declare_sum(name: &str) {
+    use crate::governance::units::{install_unit_sums, UnitSum};
+    install_unit_sums(vec![UnitSum {
+        name: name.into(),
+        plane: "s5-limit-grammar".into(),
+        fallback: false,
+        classes: ["widgets", "gadgets"]
+            .iter()
+            .map(|class| Box::<str>::from(*class))
+            .collect(),
+    }])
+    .unwrap();
+}
+
+#[test]
+fn a_declared_sum_is_a_limit_metric_and_round_trips() {
+    declare_sum("gadget_points");
+    let parsed: LimitCfg =
+        busbar_contract::yaml::from_str("{ gadget_points: 50, per: minute }").unwrap();
+    assert_eq!(parsed.metric, LimitMetric::Unit("gadget_points"));
+    assert_eq!(parsed.metric.as_str(), "gadget_points");
+    assert_eq!(parsed.amount, 50);
+    assert_eq!(parsed.per, Some(LimitWindow::Minute));
+    let encoded = busbar_contract::yaml::to_string(&parsed).unwrap();
+    assert_eq!(encoded.trim(), "gadget_points: 50\nper: minute");
+    assert_eq!(
+        busbar_contract::yaml::from_str::<LimitCfg>(&encoded).unwrap(),
+        parsed
+    );
+    // The check order keeps a unit between requests and budget.
+    assert!(LimitMetric::Requests < parsed.metric && parsed.metric < LimitMetric::Budget);
+    // Two unit keys are two metric keys.
+    let got = refusal("{ gadget_points: 1, tokens: 2, per: day }");
+    assert!(got.contains("exactly ONE metric key"), "{got}");
+    // The unknown-key refusal lists the declared name among the metrics, behind 1.5.5's order.
+    let got = refusal("{ requests: 1, per: day, bogus: 1 }");
+    assert!(
+        got.contains(
+            "unknown field `bogus`, expected one of `requests`, `tokens`, `gadget_points`, \
+             `budget`, `concurrent`, `per`, `pool`"
+        ),
+        "{got}"
+    );
+}
+
+#[test]
+fn a_1_5_5_limit_writes_back_byte_identically() {
+    let parsed: LimitCfg =
+        busbar_contract::yaml::from_str("{ tokens: 20000000, per: day }").unwrap();
+    assert_eq!(parsed.metric, LimitMetric::Unit("tokens"));
+    let encoded = busbar_contract::yaml::to_string(&parsed).unwrap();
+    assert_eq!(encoded.trim(), "tokens: 20000000\nper: day");
+    assert_eq!(
+        busbar_contract::yaml::from_str::<LimitCfg>(&encoded).unwrap(),
+        parsed
+    );
+}
+
+#[test]
+fn an_undeclared_unit_name_is_refused_as_an_unknown_key() {
+    let got = refusal("{ gizmo_points: 5, per: hour }");
+    assert!(
+        got.contains(
+            "unknown field `gizmo_points`, expected one of `requests`, `tokens`, `budget`, \
+             `concurrent`, `per`, `pool`, `on_exhaust`, `downgrade_to`"
+        ),
+        "{got}"
+    );
+}
+
+#[test]
+fn a_sum_named_like_a_setting_key_never_takes_the_setting_key() {
+    // `pool` is a valid sum name to the declaration, but in a limit map it stays the scope key.
+    declare_sum("pool");
+    let parsed: LimitCfg =
+        busbar_contract::yaml::from_str("{ requests: 1, per: day, pool: p }").unwrap();
+    assert_eq!(parsed.metric, LimitMetric::Requests);
+    assert_eq!(parsed.scope.as_ref().map(|s| s.value.as_str()), Some("p"));
+    assert_eq!(LimitMetric::from_key("pool"), None);
 }
