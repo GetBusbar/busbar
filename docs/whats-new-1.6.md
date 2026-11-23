@@ -20,7 +20,7 @@ The dialect contract for every plane is a plane-owned intermediate representatio
 
 An application backend can issue a short-lived delegate for a browser, a partner or one agent run. The backend keeps the parent key, selects the exact scopes and can assign a dedicated root key to a budget group for the run. Revoking the parent invalidates its descendants. See [delegated credentials](delegated-credentials.md) for a worked example and the refusal returned for a token-level spend ceiling.
 
-The `busbar-auth-cors` responder lets a web application call a plane route across origins with a delegate from its backend. JavaScript can read the MCP session ID on success, the bearer challenge on a 401, and the retry delay on a 429. [Browser deployment](browser-deployment.md)
+For a browser UI, an installed CORS responder can allow the application's origin on a plane route while `keys` verifies its delegate. JavaScript can then read a 401 and prompt for sign-in, or read a 429 and back off. The integration distribution includes the responder interface only. Without an installed responder, proxy calls through a same-origin application backend. MCP also checks the origin on its own endpoint. [Browser origins and auth responders](configuration.md#browser-origins-and-auth-responders)
 
 A nested call is confined to routes claimed by the asking plane instance. Crossing to another instance requires a matching operator grant. For example, a routing hook may call a specific decisions classifier if its `child_dispatch` grants that route and binding. An ordinary nested call to another plane is refused before dispatch or reservation and recorded as `nest_refused` under the parent's principal.
 
