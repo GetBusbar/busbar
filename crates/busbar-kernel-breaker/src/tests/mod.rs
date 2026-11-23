@@ -438,6 +438,66 @@ fn the_default_mode_will_not_trip_below_its_minimum_request_count() {
 }
 
 #[test]
+fn a_failure_burst_can_reach_a_minimum_above_1024_requests() {
+    let cell = BreakerCell::new();
+    let cfg = BreakerCfg {
+        trip: TripConfig {
+            min_requests: 1025,
+            ..TripConfig::default()
+        },
+        bench_below_trip_threshold: false,
+        ..BreakerCfg::default()
+    };
+
+    for _ in 1..cfg.trip.min_requests {
+        assert_eq!(
+            cell.record_failure(NOW, &cfg, None, MAX_RETRY_AFTER),
+            FailureEffect::Nothing
+        );
+    }
+    assert_eq!(
+        cell.record_failure(NOW, &cfg, None, MAX_RETRY_AFTER),
+        FailureEffect::Tripped
+    );
+    assert_eq!(
+        cell.outcomes_in_window(NOW, cfg.trip.window_s),
+        (1025, 1025)
+    );
+}
+
+#[test]
+fn a_failure_burst_keeps_all_successes_in_the_error_rate_denominator() {
+    let cell = BreakerCell::new();
+    let cfg = BreakerCfg {
+        trip: TripConfig {
+            threshold: 1.0,
+            ..TripConfig::default()
+        },
+        bench_below_trip_threshold: false,
+        ..BreakerCfg::default()
+    };
+
+    for _ in 0..1024 {
+        assert!(!cell.record_success(NOW));
+    }
+    for _ in 0..1024 {
+        assert_eq!(
+            cell.record_failure(NOW, &cfg, None, MAX_RETRY_AFTER),
+            FailureEffect::Nothing
+        );
+    }
+    assert_eq!(cell.state(), BreakerState::Closed);
+    assert_eq!(
+        cell.outcomes_in_window(NOW + cfg.trip.window_s, cfg.trip.window_s),
+        (2048, 1024)
+    );
+    assert_eq!(
+        cell.outcomes_in_window(NOW + cfg.trip.window_s + 1, cfg.trip.window_s),
+        (0, 0)
+    );
+}
+
+#[test]
 fn the_default_mode_trips_at_the_threshold_and_not_below_it() {
     let cfg = BreakerCfg::default();
     assert!(
