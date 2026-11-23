@@ -60,7 +60,7 @@ impl Unavailable {
 
 /// What a successful admission hands over, what one attempt meant to the destination's breaker,
 pub use busbar_kernel_breaker::port::Classified;
-pub use busbar_kernel_breaker::{Admit, Outcome};
+pub use busbar_kernel_breaker::{Admit, AttemptOutcome, Outcome};
 
 /// What the upstream said, as the classifier reads it.
 ///
@@ -147,6 +147,25 @@ pub trait Breaker: Send + Sync {
     ) -> bool {
         let _ = reason;
         self.observe(pool, destination, outcome, now, token)
+    }
+
+    /// Record an organic attempt with its admission's probe epoch.
+    fn observe_attempt(
+        &self,
+        pool: &str,
+        destination: DestinationId,
+        attempt: AttemptOutcome<'_>,
+        now: u64,
+        token: &Pass<Route>,
+    ) -> bool {
+        self.observe_stated(
+            pool,
+            destination,
+            attempt.outcome,
+            attempt.reason,
+            now,
+            token,
+        )
     }
 
     /// A non-success answer judged and recorded: [`Self::classify`], then [`Self::observe`] of the

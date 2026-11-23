@@ -46,7 +46,7 @@ use busbar_kernel_breaker::cfg::BreakerCfg;
 use busbar_kernel_breaker::classify::Reading;
 use busbar_kernel_breaker::{Breaker as BreakerUnitTrait, BreakerUnit, DestinationId, LaneState};
 use busbar_kernel_egress::ports::{
-    Admit, Breaker, Classified, Outcome, Unavailable, UpstreamStatus,
+    Admit, AttemptOutcome, Breaker, Classified, Outcome, Unavailable, UpstreamStatus,
 };
 use foldhash::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -141,6 +141,30 @@ impl BreakerAdapter {
             .ok_or_else(|| crate::root::cold::budget_names_no_route(destination))?;
         self.unit.share_budget(at, budget);
         Ok(())
+    }
+
+    fn with_policy(
+        &self,
+        group: &str,
+        destination: DestinationId,
+        outcome: Outcome,
+        probe_epoch: Option<u64>,
+        record: impl FnOnce(&BreakerUnit, DestinationId, &BreakerCfg) -> bool,
+    ) -> bool {
+        let Some(at) = self.at(destination) else {
+            return false;
+        };
+        let Some(cfg) = self.policy.for_group(group) else {
+            // The group may have inherited a probe from the default cell. No policy grades it.
+            if let Some(epoch) = probe_epoch {
+                self.unit.release_probe(group, at, epoch);
+            }
+            if matches!(outcome, Outcome::Success) {
+                self.unit.count_ok(at);
+            }
+            return false;
+        };
+        record(self.recording(), at, cfg)
     }
 
     /// The unit, holding this generation's limits for the record about to be made.
@@ -516,18 +540,9 @@ impl Breaker for BreakerAdapter {
         now: u64,
         token: &Pass<Route>,
     ) -> bool {
-        let Some(at) = self.at(destination) else {
-            return false;
-        };
-        let Some(cfg) = self.policy.for_group(group) else {
-            // No policy for the group: nothing to trip, but a served answer still counts.
-            if matches!(outcome, Outcome::Success) {
-                self.unit.count_ok(at);
-            }
-            return false;
-        };
-        self.recording()
-            .observe(group, at, outcome, cfg, now, token)
+        self.with_policy(group, destination, outcome, None, |unit, at, cfg| {
+            unit.observe(group, at, outcome, cfg, now, token)
+        })
     }
 
     /// A hard-down the plane read keeps the reason its reading states on the unit's destination;
@@ -551,6 +566,23 @@ impl Breaker for BreakerAdapter {
             return false;
         };
         self.recording().hard_down_stated(at, reason, now)
+    }
+
+    fn observe_attempt(
+        &self,
+        group: &str,
+        destination: DestinationId,
+        attempt: AttemptOutcome<'_>,
+        now: u64,
+        token: &Pass<Route>,
+    ) -> bool {
+        self.with_policy(
+            group,
+            destination,
+            attempt.outcome,
+            attempt.probe_epoch,
+            |unit, at, cfg| unit.observe_attempt(group, at, attempt, cfg, now, token),
+        )
     }
 
     fn suppressed_since(&self, destination: DestinationId, now: u64) -> Option<u64> {

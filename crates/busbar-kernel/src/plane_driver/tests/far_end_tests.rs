@@ -18,8 +18,8 @@ use busbar_contract::transport::codes::{FAULT_HARD, FAULT_NONE, FAULT_TRANSIENT}
 use busbar_contract::transport::wire::{WireFault, WireStatusClass};
 use busbar_kernel_egress::{
     ports::{
-        Admit, Breaker, Classified, DestinationId, Dispatched, Disposition, DurabilityUnavailable,
-        Journal, MemberPermits, Outcome, Unavailable, UpstreamStatus,
+        Admit, AttemptOutcome, Breaker, Classified, DestinationId, Dispatched, Disposition,
+        DurabilityUnavailable, Journal, MemberPermits, Outcome, Unavailable, UpstreamStatus,
     },
     Failover, Member, OnExhausted, Pool,
 };
@@ -440,6 +440,8 @@ struct Book {
     /// window: the fixture's stand-in for the plane's context-length verdict.
     too_long: Mutex<Vec<DestinationId>>,
     observed: Mutex<Vec<(DestinationId, Outcome)>>,
+    next_probe: Mutex<Option<u64>>,
+    observed_probes: Mutex<Vec<Option<u64>>>,
     /// Every health probe's answer, as the far end told it; a success ends a cooldown.
     probed: Mutex<Vec<(DestinationId, Outcome)>>,
     cooldown: Mutex<HashMap<DestinationId, u64>>,
@@ -452,7 +454,9 @@ impl Breaker for Book {
     fn try_admit(&self, _: &str, d: DestinationId, _: u64) -> Result<Admit, Unavailable> {
         match self.cooldown.lock().unwrap().get(&d) {
             Some(until) => Err(Unavailable::BreakerOpen { until: *until }),
-            None => Ok(Admit { probe_epoch: None }),
+            None => Ok(Admit {
+                probe_epoch: self.next_probe.lock().unwrap().take(),
+            }),
         }
     }
     fn unavailable(
@@ -512,6 +516,20 @@ impl Breaker for Book {
     fn observe(&self, _: &str, d: DestinationId, o: Outcome, _: u64, _: &Pass<Route>) -> bool {
         self.observed.lock().unwrap().push((d, o));
         false
+    }
+    fn observe_attempt(
+        &self,
+        pool: &str,
+        destination: DestinationId,
+        attempt: AttemptOutcome<'_>,
+        now: u64,
+        token: &Pass<Route>,
+    ) -> bool {
+        self.observed_probes
+            .lock()
+            .unwrap()
+            .push(attempt.probe_epoch);
+        self.observe(pool, destination, attempt.outcome, now, token)
     }
     fn suppressed_since(&self, d: DestinationId, _: u64) -> Option<u64> {
         self.cooldown.lock().unwrap().contains_key(&d).then_some(0)
@@ -3515,6 +3533,58 @@ async fn an_answer_the_plane_never_reads_is_recorded_with_the_transports_reading
         vec![(DestinationId::new(1), Outcome::HardDown)],
         "the transport's reading, recorded as the attempt settled"
     );
+}
+
+#[tokio::test]
+async fn dispatch_carries_the_won_probe_through_each_organic_observation() {
+    let failure = Outcome::Transient { retry_after: None };
+    for (script, expected) in [
+        (
+            Script::Answer(200, None, vec![b"ok"]),
+            vec![(Outcome::Success, Some(7))],
+        ),
+        (
+            Script::Answer(503, None, vec![b"busy"]),
+            vec![(failure, Some(7))],
+        ),
+        (
+            Script::ReadFault(ConnCause {
+                stage: CAUSE_FRAMER,
+                text: "read failed".into(),
+                outbound: false,
+            }),
+            vec![(failure, Some(7))],
+        ),
+        (
+            Script::Broken(200, vec![b"partial"]),
+            vec![(Outcome::Success, Some(7)), (failure, None)],
+        ),
+    ] {
+        let r = rig(&[("a.test", script)], OnExhausted::Status503, None);
+        *r.book.next_probe.lock().unwrap() = Some(7);
+        let t = token();
+        let far = r.egress.unit(route());
+        assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+        assert!(far.send(&t, request()).await);
+        while let Some(piece) = far.next(&t).await {
+            far.judged(&t, FAULT_NONE);
+            if piece.last || piece.fail_over {
+                break;
+            }
+        }
+        drop(far);
+        assert_eq!(
+            *r.book.observed.lock().unwrap(),
+            expected
+                .iter()
+                .map(|(outcome, _)| (DestinationId::new(1), *outcome))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            *r.book.observed_probes.lock().unwrap(),
+            expected.iter().map(|(_, epoch)| *epoch).collect::<Vec<_>>()
+        );
+    }
 }
 
 #[tokio::test]

@@ -834,3 +834,19 @@ fn with_limits_drives_the_hard_down_cooldown() {
     assert_eq!(unit.cell("", dest).cooldown_until(), NOW + 600);
     assert_eq!(pooled.cooldown_until(), NOW + 600);
 }
+
+#[test]
+fn a_background_success_sample_preserves_a_probe_won_after_a_newer_cooldown() {
+    let cell = BreakerCell::new();
+    assert!(cell.hard_down(NOW, 1));
+    let observed = cell.cooldown_until();
+    assert!(!cell.hard_down(NOW, 2));
+    let now = NOW + 2;
+    assert!(matches!(cell.acquire(now), ProbeAdmit::ProbeWon(_)));
+
+    cell.record_background_success(now, Some(observed));
+    assert_eq!(cell.state(), BreakerState::HalfOpen);
+    assert!(cell.probe_in_flight());
+    assert_eq!(cell.outcomes_in_window(now, 1), (1, 0));
+    assert_eq!(cell.ok_count(), 0);
+}

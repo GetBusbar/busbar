@@ -66,8 +66,8 @@ use busbar_contract::transport::wire::{WireFault, WireStatus, WireStatusClass};
 use busbar_kernel_egress::{
     attempt::attempt_cap_ms,
     ports::{
-        disposition, net, Breaker, Classified, DestinationId, Dispatched, Disposition, Journal,
-        MemberPermits, Outcome, Permit, StatedLabels, UpstreamStatus,
+        disposition, net, AttemptOutcome, Breaker, Classified, DestinationId, Dispatched,
+        Disposition, Journal, MemberPermits, Outcome, Permit, StatedLabels, UpstreamStatus,
     },
     walk::budget_secs,
     Member, Pool, Shape, Shaped, Shed, Step, Taken, Walk, WalkPorts,
@@ -1453,11 +1453,14 @@ impl EgressFarEnd<'_> {
         let hard = matches!(classified.disposition, Disposition::HardDown);
         let callers_key = hard && read.passthrough;
         if !callers_key
-            && self.breaker().observe_stated(
+            && self.breaker().observe_attempt(
                 &read.member_set,
                 read.destination,
-                classified.outcome,
-                read.reason.as_deref(),
+                AttemptOutcome {
+                    outcome: classified.outcome,
+                    probe_epoch: read.probe,
+                    reason: read.reason.as_deref(),
+                },
                 now,
                 token,
             )
@@ -1748,10 +1751,17 @@ impl EgressFarEnd<'_> {
                 let outcome = Outcome::Transient { retry_after: None };
                 let member_set = Self::metric_member_set(&live.member_set, &live.member);
                 let destination = live.member.destination;
-                if self
-                    .breaker()
-                    .observe(&live.member_set, destination, outcome, now, token)
-                {
+                if self.breaker().observe_attempt(
+                    &live.member_set,
+                    destination,
+                    AttemptOutcome {
+                        outcome,
+                        probe_epoch: live.probe,
+                        reason: None,
+                    },
+                    now,
+                    token,
+                ) {
                     e.telemetry.breaker_trip(member_set, destination);
                 }
                 e.telemetry.upstream_failure_stated(
@@ -2971,14 +2981,19 @@ impl EgressFarEnd<'_> {
                         live.member_set.clone(),
                         Self::metric_member_set(&live.member_set, &live.member).clone(),
                         live.member.destination,
+                        live.probe,
                     )
                 })
         };
-        if let Some((attempt, member_set, metric_member_set, destination)) = target {
-            if self.breaker().observe(
+        if let Some((attempt, member_set, metric_member_set, destination, probe_epoch)) = target {
+            if self.breaker().observe_attempt(
                 &member_set,
                 destination,
-                Outcome::Transient { retry_after: None },
+                AttemptOutcome {
+                    outcome: Outcome::Transient { retry_after: None },
+                    probe_epoch,
+                    reason: None,
+                },
                 at.secs,
                 token,
             ) {
@@ -3127,8 +3142,17 @@ impl EgressFarEnd<'_> {
                 };
                 (Reading::take(self, live), live.degraded)
             };
-            self.breaker()
-                .observe(&reading.member_set, target.1, Outcome::Success, now, token);
+            self.breaker().observe_attempt(
+                &reading.member_set,
+                target.1,
+                AttemptOutcome {
+                    outcome: Outcome::Success,
+                    probe_epoch: reading.probe,
+                    reason: None,
+                },
+                now,
+                token,
+            );
             reading.probe = None;
             let spent = self.breaker().spend_budget(target.1);
             let committed = {
