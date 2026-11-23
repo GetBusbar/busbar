@@ -1,6 +1,9 @@
 name: llm-tools
 group: llm
 description: Tool declarations in, tool calls out (openai, anthropic, gemini ingress to openai; openai to anthropic and bedrock).
+env:
+  BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
+  HAMMER_BEDROCK_KEY: "AKIAHAMMERACCESSKEY:hammer-secret-access-key"
 config: |
   listen: "{LISTEN}"
   admin_listen: "{ADMIN}"
@@ -69,6 +72,6 @@ providers: |
   bedrock: { protocol: bedrock, base_url: "{MOCK}" }
 setup:
   - mint_key: { as: KEY, group: bench }
-llm_matrix:
-  - { ingress: [openai, anthropic, gemini], egress: [openai], tools: [true], key: "{KEY}", shape: { closed: 32 } }
-  - { ingress: [openai], egress: [anthropic, bedrock], tools: [true], key: "{KEY}", shape: { closed: 32 } }
+matrix:
+  - { ingress: [openai, anthropic, gemini], egress: [openai], function_call: [true], key: "{KEY}", shape: { closed: 32 } }
+  - { ingress: [openai], egress: [anthropic, bedrock], function_call: [true], key: "{KEY}", shape: { closed: 32 } }

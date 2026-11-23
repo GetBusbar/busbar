@@ -1,6 +1,9 @@
 name: production-mix
 group: mix
 description: "Everything the default build links, on at once: keys auth, prometheus + OTLP + request-log file exports, a ranking hook, LLM (four providers: openai, anthropic, gemini, bedrock; whole and streamed), MCP, A2A, decisions, streams mint, with admin ops in the background."
+env:
+  BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
+  HAMMER_BEDROCK_KEY: "AKIAHAMMERACCESSKEY:hammer-secret-access-key"
 config: |
   listen: "{LISTEN}"
   admin_listen: "{ADMIN}"

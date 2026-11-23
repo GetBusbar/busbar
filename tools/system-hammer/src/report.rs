@@ -15,7 +15,7 @@ pub struct Host {
     pub os: String,
     pub arch: String,
     pub cpus: usize,
-    pub cpu_model: String,
+    pub cpu_brand: String,
     pub load_avg_1m: f64,
 }
 
@@ -28,7 +28,7 @@ impl Host {
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                 .unwrap_or_default()
         };
-        let cpu_model = if cfg!(target_os = "macos") {
+        let cpu_brand = if cfg!(target_os = "macos") {
             sh("sysctl", &["-n", "machdep.cpu.brand_string"])
         } else {
             std::fs::read_to_string("/proc/cpuinfo")
@@ -56,7 +56,7 @@ impl Host {
             os: std::env::consts::OS.into(),
             arch: std::env::consts::ARCH.into(),
             cpus: std::thread::available_parallelism().map_or(1, |n| n.get()),
-            cpu_model,
+            cpu_brand,
             load_avg_1m: load_1m,
         }
     }
@@ -131,8 +131,8 @@ pub struct DriverCeiling {
 
 #[derive(Debug, Serialize)]
 pub struct RunReport {
-    pub tool: &'static str,
-    pub tool_version: &'static str,
+    pub program: &'static str,
+    pub program_version: &'static str,
     /// The hammer checkout's commit.
     pub hammer_git_sha: String,
     pub started_unix: u64,
@@ -189,7 +189,7 @@ pub fn table(r: &RunReport) -> String {
     let _ = writeln!(
         out,
         "busbar-system-hammer {} | {} | busbar {} sha {} pgo={} | host {} {} {}x {} (load {:.1}) | suite {}{}",
-        r.tool_version,
+        r.program_version,
         r.label,
         r.binary.version.trim_start_matches("busbar "),
         stem_part(&r.binary.git_sha, 12),
@@ -197,7 +197,7 @@ pub fn table(r: &RunReport) -> String {
         r.host.hostname,
         r.host.arch,
         r.host.cpus,
-        r.host.cpu_model,
+        r.host.cpu_brand,
         r.host.load_avg_1m,
         r.suite,
         if r.long { " (long)" } else { "" },
@@ -376,8 +376,8 @@ mod table_tests {
 
     fn report_with_sha(git_sha: &str) -> RunReport {
         RunReport {
-            tool: "busbar-system-hammer",
-            tool_version: "0",
+            program: "busbar-system-hammer",
+            program_version: "0",
             hammer_git_sha: String::new(),
             started_unix: 0,
             label: String::new(),
@@ -389,7 +389,7 @@ mod table_tests {
                 os: String::new(),
                 arch: String::new(),
                 cpus: 1,
-                cpu_model: String::new(),
+                cpu_brand: String::new(),
                 load_avg_1m: 0.0,
             },
             binary: BinaryInfo {

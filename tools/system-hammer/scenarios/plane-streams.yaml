@@ -1,6 +1,8 @@
 name: plane-streams
 group: planes
 description: The streams (realtime) plane session mint (POST /v1/realtime/client_secrets).
+env:
+  BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
 config: |
   listen: "{LISTEN}"
   admin_listen: "{ADMIN}"

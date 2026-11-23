@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 //! Booting the real busbar binary under test, and the small blocking HTTP client the setup steps
-//! (key minting, MCP/A2A connect, health) use.
+//! (key minting, plane connect, health) use.
 //!
 //! The shape is the upgrade harness's `Gateway::boot` (tests/upgrade): a work directory holding
 //! `config.yaml`, `providers.yaml` and `signing.key`, the binary spawned with `BUSBAR_CONFIG` /
-//! `BUSBAR_PROVIDERS` and an admin token in the environment, `/healthz` polled until it answers.
+//! `BUSBAR_PROVIDERS` and the admin bearer in the environment, `/healthz` polled until it answers.
 //! When that harness lands on dev, this module is the one to replace with it.
 
 use std::io::{Read, Write};

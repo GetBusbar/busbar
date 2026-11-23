@@ -2,6 +2,7 @@ name: auth
 group: auth
 description: "Inbound keys and admin tokens; outbound credential styles: header (api-key), OAuth client credentials and JWT bearer (RS256 service account) minted against the mock IdP."
 env:
+  BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
   HAMMER_OAUTH_CLIENT: "hammer-client:hammer-secret"
   HAMMER_SA: "{SA}"
 config: |
