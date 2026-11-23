@@ -12,7 +12,7 @@ use busbar_contract::records::VirtualKey;
 use busbar_plugin_abi::plane::{UsageRec, SRC_REPORTED};
 
 use super::{Admit, PortBilling};
-use crate::config::groups::{ExhaustionMode, GroupCfg};
+use crate::config::groups::GroupCfg;
 use crate::cost::CostModel;
 use crate::door::UnitKeyMint;
 use crate::governance::{GovState, LimitBlocked};
@@ -70,7 +70,6 @@ fn admit<'a>(r: &Rig, group: Option<&str>) -> Admit<'a> {
         classes: Arc::from(vec!["requests".to_string(), "tokens".to_string()]),
         key: key(group),
         cost: Arc::clone(&r.cost),
-        mode: ExhaustionMode::FinishUnit,
         arrived: NOW,
     }
 }
@@ -241,6 +240,7 @@ fn a_native_child_does_not_take_a_second_concurrency_hold() {
                 scope: None,
                 on_exhaust: None,
                 downgrade_to: None,
+                on_exhaustion: None,
             }],
             ..GroupCfg::default()
         },
@@ -355,6 +355,7 @@ fn parent_with_its_budget_spent() -> (Rig, Arc<GovState>, super::Unit) {
                 scope: None,
                 on_exhaust: None,
                 downgrade_to: None,
+                on_exhaustion: None,
             }],
             ..GroupCfg::default()
         },
@@ -491,6 +492,7 @@ mod routed {
             scope: pool.map(ScopeRef::pool),
             on_exhaust: None,
             downgrade_to: None,
+            on_exhaustion: None,
         }
     }
 
@@ -499,6 +501,7 @@ mod routed {
         LimitCfg {
             on_exhaust: Some(OnExhaust::Downgrade),
             downgrade_to: Some(ScopeRef::pool(to)),
+            on_exhaustion: None,
             ..limit(LimitMetric::Budget, cents, Some(pool))
         }
     }
@@ -626,7 +629,6 @@ mod routed {
             receipt.begin().unwrap(),
             Arc::from(Vec::<String>::new()),
             FeeRefund::PlaneFeeUnits(Arc::from(Vec::new())),
-            ExhaustionMode::FinishUnit,
         );
         Charged {
             walked: Ok(()),
@@ -1091,7 +1093,6 @@ mod routed {
                 classes: Arc::from(Vec::<String>::new()),
                 key: Arc::clone(&key),
                 cost: Arc::clone(&b.cost),
-                mode: ExhaustionMode::FinishUnit,
                 arrived: NOW,
             })
             .unwrap();
