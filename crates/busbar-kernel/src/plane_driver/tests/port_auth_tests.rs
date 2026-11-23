@@ -1141,6 +1141,7 @@ mod carriers {
                 .unwrap(),
             ),
             instance: "line-plane".into(),
+            lane: PortSeat::instance_lane("line-plane"),
             request_routes: Arc::new(
                 crate::plane_driver::request_admission::RequestRoutes::new(
                     "line-plane",
@@ -1233,6 +1234,7 @@ mod carriers {
                 .unwrap(),
             ),
             instance: "carrier-field".into(),
+            lane: PortSeat::instance_lane("carrier-field"),
             request_routes: Arc::new(
                 crate::plane_driver::request_admission::RequestRoutes::new(
                     "carrier-field",
