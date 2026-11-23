@@ -109,6 +109,11 @@ impl Fixture {
         let raw_era = busbar_kernel::rate_apply::era_at(epoch);
         let era = raw_era.effective_from;
         let day = busbar_kernel::governance::metering_bucket(now);
+        // The counted units have ONE source: the served posting below, whose pending metering lands
+        // on this very row (same key, lane, provider, era and entry). The hand-written row carries
+        // the request and the era only, so it exists even when nothing is counted. Seeding the
+        // units here as well counted them twice as soon as the background flusher (started by
+        // `serve`) landed the served copy, which a slow run did before the read.
         core.ledger()
             .add_metering(&MeteringDelta {
                 pricing: None,
@@ -117,7 +122,7 @@ impl Fixture {
                 bucket: day,
                 model: lane(),
                 provider: PROVIDER.into(),
-                tokens_input: i128::from(initial),
+                tokens_input: 0,
                 tokens_output: 0,
                 tokens_cache_read: 0,
                 tokens_cache_write: 0,
@@ -133,6 +138,7 @@ impl Fixture {
             })
             .await
             .expect("metering row");
+        let seeded = gov.metering_for_async(day).await.expect("seeded metering");
 
         let cost = zero_cost();
         let _admitted = gov
@@ -143,12 +149,30 @@ impl Fixture {
             &key,
             "",
             &lane(),
-            None,
+            Some(PROVIDER),
             &BTreeMap::from([(UNIT_INPUT.into(), initial)]),
             now,
             raw_era,
         );
         drop(_admitted);
+        // The served units reach the store before any correction or read: flush them here (or wait
+        // for the background flusher that may already be carrying them) until the row moves.
+        if initial != 0 {
+            let mut attempts = 0;
+            loop {
+                let _ = gov.flush_metering().await;
+                let rows = gov.metering_for_async(day).await.expect("served metering");
+                if rows != seeded {
+                    break;
+                }
+                attempts += 1;
+                assert!(
+                    attempts < 200,
+                    "the served units never reached the metering row"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        }
         Self {
             gov,
             key,
