@@ -758,8 +758,8 @@ A client that starts Busbar with `--stdio` supplies `BUSBAR_<INSTANCE>_STDIO_CRE
   your convenience. A `transport:` entry in an older configuration that names the module
   `tcp` or `stdio` is removed by the upgrade, with one line in its report. One difference you may notice: a line from a `transport: stdio` server may be
   at most 4 MiB. The stdio plugin's line limit was a setting
-  (`limits.request_body_max_bytes` on the `transport: stdio` entry, in pre-release 1.6 configurations); that
-  setting is not read and the 4 MiB cap is fixed. The upgrade adds one extra report line when it finds one.
+  (`limits.request_body_max_bytes` on a `transport: stdio` entry); 1.6.0 does not read that
+  setting and caps every line at 4 MiB. The upgrade adds one extra report line when it finds one.
 - **The four exporters 1.5.5 linked in are separately installed plugins.** `prometheus`,
   `otlp`, `request-log-webhook` and `request-log-file` are `busbar-export-prometheus`,
   `busbar-export-otlp`, `busbar-export-webhook` and `busbar-export-file`, not linked into the
