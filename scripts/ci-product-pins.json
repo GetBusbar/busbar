@@ -305,7 +305,7 @@
     {
       "repo": "busbar-plane-streaming",
       "url": "https://github.com/GetBusbar/busbar-plane-streaming",
-      "commit": "205deb11b820d0263b5dcba599075c302361f5ae",
+      "commit": "30531b5e79542286e335983a11fab384cfb46d4d",
       "package": "busbar-plane-streams-plugin",
       "kind": "plane",
       "alias": "streaming",
