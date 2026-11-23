@@ -41,6 +41,9 @@ pub struct App {
     pub fallback_runtime_key: &'static str,
     /// Native admin routes retained with this complete application generation.
     pub port_seats: Arc<[crate::plane_driver::port::PortSeat]>,
+    /// The served path's breakers as `/stats` reads them, registered by the root with the seats that
+    /// record into them ([`crate::breaker_readout`]); `None` = no seat walks a member.
+    pub breaker_readout: Option<Arc<dyn crate::breaker_readout::BreakerReadout>>,
     pub exports: Arc<crate::export::plugin::Exports>,
     /// The composition root's rules this generation was built under
     /// ([`crate::appbuild::RootRules`]): every build after it (an apply, a rebuild, a
@@ -723,6 +726,7 @@ impl App {
             tslots,
             fallback_runtime_key,
             port_seats,
+            breaker_readout: None,
             exports,
             root_rules,
             publication_generation: None,
