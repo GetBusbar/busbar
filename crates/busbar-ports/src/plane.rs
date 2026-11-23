@@ -75,6 +75,13 @@ pub enum PlaneOut<'o> {
         content_type: &'o str,
         bytes: &'o [u8],
     },
+    /// OUTPUT-GATE, OUTPUT (`piece` answer from upstream of a unit whose request carried RQ_OUTPUT): the plane's
+    /// output document, of the type it declared (D_OUTPUT_CONTENT_TYPE, `output_content_type`), stated once with
+    /// the to-client END of the answered attempt.
+    Output {
+        content_type: &'o str,
+        bytes: &'o [u8],
+    },
     /// Selected exchange-zero correlation; host authority is retained separately.
     SelectedResource(busbar_plugin_abi::fallback_usage::SelectedResource<'o>),
     PreparedEstimates(busbar_plugin_abi::fallback_usage::PreparedEstimates<'o>),
@@ -183,6 +190,12 @@ pub enum PlaneOut<'o> {
         check: u32,
         flags: u32,
         payload: &'o [u8],
+    },
+    /// POOL_HEALTH: the live health of `pool` (1..=128 bytes of UTF-8), a pool of this instance's own block, for
+    /// the plane's admin views. Answered by POOL_HEALTH_ANS in `piece(FROM_CORE, 0, P_POOL)`.
+    PoolHealth {
+        check: u32,
+        pool: &'o str,
     },
     Connect {
         check: u32,
@@ -374,6 +387,20 @@ pub struct WorkAnswer<'a> {
     pub target: &'a str,
 }
 
+/// One answer core encodes for P_POOL (`encode_pool_answers`), in intent order. `status` 0 = answered, else a
+/// generic REFUSED code (the encoder then writes every count as 0).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PoolAnswer {
+    pub check: u32,
+    pub status: u32,
+    /// Any member of the pool can take a call now.
+    pub usable: bool,
+    /// The calls now running on the pool's members (sum).
+    pub inflight: u64,
+    /// The pool's members' breaker trips (sum).
+    pub trip_count: u64,
+}
+
 pub trait PlanePort: Send + Sync + 'static {
     fn routes(&self) -> &[RouteInfo];
     /// The admission `route` states (plane 2.0's D_ROUTE_ADMISSION), if it states one: the scope, money
@@ -493,6 +520,12 @@ pub trait PlanePort: Send + Sync + 'static {
     /// renders none of them, and core writes its own envelope there.
     fn refusal_envelope(&self, _route: u32) -> bool {
         false
+    }
+    /// D_OUTPUT_CONTENT_TYPE (OUTPUT-GATE): the name of the output document the plane states as OUTPUT
+    /// under RQ_OUTPUT. `None`: it cannot state its output, and core refuses at load an output gate
+    /// attached where it serves. Additive: a port that predates the item states none.
+    fn output_content_type(&self) -> Option<&str> {
+        None
     }
     /// D_ADMIN_OPENAPI: the OpenAPI fragment of the plane's ROUTE_ADMIN routes (round 8), for the admin document.
     fn admin_openapi(&self) -> Option<&str>;

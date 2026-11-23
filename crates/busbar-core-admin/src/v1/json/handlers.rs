@@ -382,7 +382,7 @@ pub(crate) async fn reload_plugins(
 ) -> Response {
     let actor = principal.actor_id().to_string();
     let operation_key = super::generation::operation_key(&headers);
-    let card_origin = format!("plugins/reload by {actor}");
+    let rate_card_origin = format!("plugins/reload by {actor}");
 
     let out = busbar_kernel::config::transaction::config_reload_transaction(&handle, |txn| {
         let snapshot = txn.app().clone();
@@ -412,7 +412,7 @@ pub(crate) async fn reload_plugins(
                 installed.clone(),
                 async { Ok(()) },
                 limits,
-                card_origin,
+                rate_card_origin,
                 async move {
                     if let Some(rotate) = gov_rotate {
                         rotate.await;
@@ -529,7 +529,7 @@ pub(crate) async fn rollback_plugin(
     body: axum::body::Bytes,
 ) -> Response {
     let actor = principal.actor_id().to_string();
-    let card_origin = format!("plugins/rollback by {actor}");
+    let rate_card_origin = format!("plugins/rollback by {actor}");
     let expected = ok_or_respond!(if_match_version(&headers));
     let req: PluginRollbackReq = ok_or_respond!(boxed json_body(&body, "rollback"));
     let resource = format!("plugin:{}", req.file);
@@ -623,7 +623,7 @@ pub(crate) async fn rollback_plugin(
             Ok(Outcome::commit_rates_async_then(installed.clone(), async move {
                 pin_publication.release();
                 Ok(())
-            }, limits, card_origin, async move {
+            }, limits, rate_card_origin, async move {
                 if let Some(rotate) = gov_rotate {
                     rotate.await;
                 }
@@ -1593,7 +1593,7 @@ pub(crate) async fn reset_overlay_section(
 ) -> Response {
     use busbar_kernel::config::overlay::OverlaySection;
     let actor = principal.actor_id().to_string();
-    let card_origin = format!("overlay reset by {actor}");
+    let rate_card_origin = format!("overlay reset by {actor}");
 
     let served = |s: &OverlaySection| match s {
         OverlaySection::NamedMap(m) => super::named_map::plane_gate(&handle, *m).is_none(),
@@ -1797,7 +1797,7 @@ pub(crate) async fn reset_overlay_section(
                     )
                 },
                 limits,
-                card_origin,
+                rate_card_origin,
                 async move {
                     if let Some(rotate) = gov_rotate {
                         rotate.await;
@@ -2195,7 +2195,7 @@ pub(crate) async fn rollback_config(
     let req: RollbackReq = ok_or_respond!(boxed json_body(&body, "rollback"));
     let resource = format!("config:v{}", req.version);
     let want = req.version;
-    let card_origin = format!("config/rollback by {actor}");
+    let rate_card_origin = format!("config/rollback by {actor}");
     let out = config_transaction(&handle, move |txn| {
         let current = txn.app();
         if let Some(e) = stale_if_match(expected, current.config_version) {
@@ -2241,7 +2241,7 @@ pub(crate) async fn rollback_config(
                     })
                 },
                 limits,
-                card_origin,
+                rate_card_origin,
                 async move {
                     if let Some(rotate) = gov_rotate {
                         rotate.await;
@@ -2624,7 +2624,7 @@ pub(crate) async fn reload_config(
     axum::Extension(principal): axum::Extension<busbar_kernel::auth::AuthPrincipal>,
 ) -> Response {
     let actor = principal.actor_id().to_string();
-    let card_origin = format!("config/reload by {actor}");
+    let rate_card_origin = format!("config/reload by {actor}");
 
     let out = busbar_kernel::config::transaction::config_reload_transaction(&handle, |txn| {
         let snapshot = txn.app().clone();
@@ -2640,7 +2640,7 @@ pub(crate) async fn reload_config(
                 installed.clone(),
                 async { Ok(()) },
                 limits,
-                card_origin,
+                rate_card_origin,
                 async move {
                     if let Some(rotate) = gov_rotate {
                         rotate.await;
@@ -2848,7 +2848,7 @@ pub(crate) async fn apply_config(
     body: axum::body::Bytes,
 ) -> Response {
     let actor = principal.actor_id().to_string();
-    let card_origin = format!("config/apply by {actor}");
+    let rate_card_origin = format!("config/apply by {actor}");
     let expected = ok_or_respond!(if_match_version(&headers));
     // A body refused before the transaction is a refused apply like any other: audited.
     let req: ApplyConfigReq = match json_body(&body, "config") {
@@ -2952,7 +2952,7 @@ pub(crate) async fn apply_config(
                 installed.clone(),
                 async { Ok(()) },
                 limits,
-                card_origin,
+                rate_card_origin,
                 async move {
                     if let Some(rotate) = gov_rotate {
                         rotate.await;
@@ -3276,11 +3276,12 @@ pub(crate) async fn put_config_settings(
         return super::config_document::put(handle, principal, headers, body).await;
     }
     let actor = principal.actor_id().to_string();
-    let card_origin = format!("config/settings by {actor}");
+    let rate_card_origin = format!("config/settings by {actor}");
     let expected = ok_or_respond!(if_match_version(&headers));
     let raw: serde_json::Value = ok_or_respond!(boxed json_body(&body, "config settings"));
-    // ROOT-TERM-CUT: the card and the request fee are the llm plane's own. A stored overlay may
-    // still hold the 1.5.x root keys (read, and applied to that plane), but none is written again.
+    // ROOT-TERM-CUT: the rate card and the request fee are the fallback plane's own. A stored
+    // overlay may still hold the 1.5.x root keys (read, and applied to that plane), but none is
+    // written again.
     if let Some(key) = ["rate_card", "per_request_fee"]
         .into_iter()
         .find(|key| raw.get(key).is_some())
@@ -3447,7 +3448,7 @@ pub(crate) async fn put_config_settings(
                     })
                 },
                 limits,
-                card_origin,
+                rate_card_origin,
                 async move {
                     if let Some(rotate) = gov_rotate {
                         rotate.await;
@@ -5709,7 +5710,7 @@ fn live_stream_operations() -> Vec<(String, serde_json::Value)> {
     ]
 }
 
-/// The stream components: each stream's framing, and the `close` event's data.
+/// The stream components: the framing of each stream, and the `close` event's data.
 #[cfg(feature = "openapi-schema")]
 fn live_stream_components(schemas: &mut serde_json::Map<String, serde_json::Value>) {
     let stream = |event: &str, data: &str| {

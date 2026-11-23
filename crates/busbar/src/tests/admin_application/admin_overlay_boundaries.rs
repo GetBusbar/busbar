@@ -36,6 +36,7 @@ async fn test_admin_v1_overlay_reset_groups_reverts_to_base() {
     );
     let mut document = json::json!({
         "providers": {},
+        "outbound": { "block_private_addresses": false },
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
@@ -119,7 +120,7 @@ async fn test_admin_v1_overlay_reset_groups_reverts_to_base() {
         "the runtime group is in the overlay before the reset"
     );
     let ver_before = json::parse_value(
-        &admin(client.get(format!("http://{addr}/api/v1/admin/info")))
+        &admin(client.get(format!("http://{addr}/api/v1/admin/config")))
             .send()
             .await
             .unwrap()
@@ -128,7 +129,7 @@ async fn test_admin_v1_overlay_reset_groups_reverts_to_base() {
             .unwrap(),
     )
     .unwrap();
-    let v_before = ver_before["config_version"].as_u64().unwrap();
+    let v_before = ver_before["version"].as_u64().unwrap();
 
     let reset = client
         .delete(format!("http://{addr}/api/v1/admin/overlay/groups"))
