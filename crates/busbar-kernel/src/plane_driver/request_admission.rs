@@ -178,14 +178,14 @@ pub struct RequestRoutes {
     /// The section member sets, in `section_member_sets` order, each with its members' qualified names
     /// (index for index with the member set's `members`).
     pub(crate) section_lanes: Vec<WalkLanes>,
-    /// Every operator name a model listing can show, sorted and once each, with the judgement each
+    /// Every operator name a member listing can show, sorted and once each, with the judgement each
     /// is listed by ([`Self::listed_for`]); made with the lanes.
     pub(crate) listed: Vec<ListedName>,
     /// Whether any walk holds a member ([`Self::walks_any_member`]); made with the lanes.
     pub(crate) walks_member: bool,
 }
 
-/// An operator name of a seat a model listing can show, and how admission judges a key's call of
+/// An operator name of a seat a member listing can show, and how admission judges a key's call of
 /// it: `scoped` (a catalog walk, the registration walk or a registered member on its own) by the
 /// key's scope, `group` (a member group) by its members' grants. A member may share its name with a
 /// group; the name is then listed when either judgement approves it.
@@ -231,6 +231,13 @@ impl RequestRoutes {
         Ok(routes)
     }
 
+    /// The registration walk's own name, when the seat registers one.
+    fn registration_walk(&self) -> Option<&str> {
+        self.registration
+            .as_deref()
+            .map(|registration| registration.pool.as_str())
+    }
+
     /// Which walk holds the operator name `name`: the one lookup both admission and the
     /// current-key re-check resolve through. Names are tried in a fixed order: the provider
     /// catalog (until its planes register their members), the registration walk's own name, a
@@ -244,8 +251,7 @@ impl RequestRoutes {
                 return Some(Held::Catalog(set.0, set.1));
             }
         }
-        let registration = self.registration.as_ref();
-        if registration.is_some_and(|registration| registration.pool == name) {
+        if self.registration_walk() == Some(name) {
             return Some(Held::Registration);
         }
         if self.section_member_sets.contains_key(name) {
@@ -430,10 +436,10 @@ impl RequestRoutes {
                 }
             }
         }
-        if let (Some(registration), Some((set, lanes))) =
-            (&self.registration, &self.registration_lanes)
+        if let (Some(registered), Some((set, lanes))) =
+            (self.registration_walk(), &self.registration_lanes)
         {
-            if allowed(&registration.pool) {
+            if allowed(registered) {
                 let members = granted(lanes, |_, lane| selected(set.as_str(), lane.as_str()));
                 if !members.is_empty() {
                     grants.insert(set.clone(), members);
@@ -458,19 +464,17 @@ impl RequestRoutes {
                 ));
             }
             Held::Section => name,
-            Held::Registration | Held::Member(_) => self
-                .registration
-                .as_ref()
-                .map(|registration| registration.pool.as_str())
-                .ok_or(AdmissionError::Route)?,
+            Held::Registration | Held::Member(_) => {
+                self.registration_walk().ok_or(AdmissionError::Route)?
+            }
         };
         Ok((RequestDomain::Named(name.into()), walk.into()))
     }
 
     /// The walk a request naming no member resolves to: the configured registration default
     /// when it registers a member; else, on a seat whose provider catalog holds exactly one walk,
-    /// that sole walk, resolved as if the request had named it (a caller that omits `model` can
-    /// select the sole model; several require an explicit name). Nothing else is a default: a
+    /// that sole walk, resolved as if the request had named it (a caller that names no member
+    /// selects the sole member; several require an explicit name). Nothing else is a default: a
     /// seat with neither refuses the route.
     fn unnamed(&self) -> Result<(RequestDomain, String), AdmissionError> {
         let registered = self
@@ -481,16 +485,16 @@ impl RequestRoutes {
             .catalog
             .as_ref()
             .map(|catalog| catalog.member_sets())
-            .filter(|pools| pools.len() == 1)
-            .and_then(|pools| pools.iter().next());
-        match (registered, sole, self.registration.as_ref()) {
-            (false, Some((walk, pool)), _) => Ok((
-                RequestDomain::Named(catalog_name(&pool.kind).into()),
+            .filter(|sets| sets.len() == 1)
+            .and_then(|sets| sets.iter().next());
+        match (registered, sole, self.registration_walk()) {
+            (false, Some((walk, set)), _) => Ok((
+                RequestDomain::Named(catalog_name(&set.kind).into()),
                 walk.clone(),
             )),
-            (_, _, Some(registration)) => Ok((
-                RequestDomain::Named(registration.pool.clone()),
-                registration.pool.clone(),
+            (_, _, Some(registered)) => Ok((
+                RequestDomain::Named(registered.to_owned()),
+                registered.to_owned(),
             )),
             (_, _, None) => Err(AdmissionError::Route),
         }
