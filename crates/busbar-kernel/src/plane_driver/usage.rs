@@ -77,7 +77,7 @@ const SOURCES: [u32; 3] = [SRC_REPORTED, SRC_ESTIMATED, SRC_FLOOR];
 #[derive(Debug, Clone, Default)]
 pub struct SessionUsage {
     last: Vec<Reported>,
-    /// The usage classes the plane declared at describe (ARCH-DECISIONS 2), each with its place in
+    /// The usage classes the plane declared at describe (the architecture rulings, item 2), each with its place in
     /// the declared list, shared, never copied: the only classes this session keeps.
     declared: Arc<foldhash::HashMap<Box<str>, usize>>,
     /// Where the kept value of each (declared class, source) sits in `last`: one cell per declared
