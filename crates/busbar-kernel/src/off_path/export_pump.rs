@@ -17,7 +17,7 @@ use busbar_ports::export::{ExportPort, ScopeInfo};
 
 use crate::export::pump::{BoundDisk, DoorParts, PortDoor, DEFAULT_DELIVER_TIMEOUT};
 
-/// The streams of a D_STREAMS mask, ascending (`ExportStream::ALL` order).
+/// The flows of a D_STREAMS mask, ascending (`ExportStream::ALL` order).
 #[must_use]
 pub fn stream_ids(mask: u32) -> Vec<u8> {
     (0..x::STREAM_COUNT)
@@ -81,7 +81,7 @@ impl PortDoor {
         let parts = DoorParts {
             label: label.into(),
             timeout,
-            streams: stream_ids(port.streams()),
+            flows: stream_ids(port.streams()),
             routes: routes(port.scopes()),
             public_routes: public_routes(port.scopes()),
         };

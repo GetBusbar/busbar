@@ -61,14 +61,14 @@ fn unit_counts(
         .map(|(class, n)| (class.as_str(), busbar_kernel_ledger::cost::whole(*n)))
 }
 
-/// One (group, window, pool?) ENFORCEMENT BUCKET, resolved from the group's windowed limits:
-/// every limit of the group that shares this window AND pool scope enforces against this one
+/// One (group, window, member set?) ENFORCEMENT BUCKET, resolved from the group's windowed limits:
+/// every limit of the group that shares this window AND member set scope enforces against this one
 /// ledger cell. The three windowed metrics are independent caps on the same cell's counters
 /// (requests / total tokens / derived spend).
 #[derive(Debug, Clone, Default)]
 pub struct GroupBucket {
     /// The store/ledger bucket id: `group:<name>@<window>`, or `group:<name>@<window>#<pool>`
-    /// for a pool-scoped bucket.
+    /// for a member set-scoped bucket.
     pub bucket_id: String,
     /// The window word (`minute` | `hour` | `day` | `month` | `total`) - the `budget_window`
     /// period sentinel AND the metrics/error vocabulary.
@@ -87,7 +87,7 @@ pub struct GroupBucket {
     /// the group).
     pub scope: Option<ScopeRef>,
     /// Where BUDGET-exhausted traffic goes instead of a rejection (`on_exhaust: downgrade,
-    /// downgrade_to: <pool>` on the governing budget limit). `None` = block (the default). When
+    /// downgrade_to: <member set>` on the governing budget limit). `None` = block (the default). When
     /// several budget limits merge into this bucket, the MOST RESTRICTIVE (minimum) cap's
     /// behavior governs - it is the one that actually blocks.
     pub downgrade_to: Option<ScopeRef>,
@@ -142,7 +142,7 @@ pub(crate) struct ChainBucket<'a> {
     pub group_text: Option<&'a Text>,
     /// `scope`'s value as the model's shared text.
     pub scope_text: Option<&'a Text>,
-    /// The budget limit's `downgrade_to` pool, when it declared `on_exhaust: downgrade`, as the
+    /// The budget limit's `downgrade_to` member set, when it declared `on_exhaust: downgrade`, as the
     /// model's shared text.
     pub downgrade_text: Option<&'a Text>,
 }

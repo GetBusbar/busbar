@@ -226,7 +226,7 @@ impl Fixture {
                         &cost,
                         &Adjustment {
                             key_id: &correction.key,
-                            pool: &correction.pool,
+                            pool: &correction.member_group,
                             model: &correction.lane,
                             entry_era: era,
                             entry_id: None,
