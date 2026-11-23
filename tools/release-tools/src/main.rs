@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! `cargo-capture --directory DIR [--] build --locked ...`: see [`busbar_release_tools::cargo_capture`].
+//! `cargo-capture --directory DIR [--] build --locked ...`: see the `cargo_capture` module of this package's library.
 
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
