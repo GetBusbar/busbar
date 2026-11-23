@@ -138,6 +138,11 @@ that links after it, is set aside and named in the restart findings as
 newer release wrote, and upgrading the node clears it; when every node runs the same release,
 treat it as tampering.
 
+During a rolling upgrade, do not add a budget of a unit or a second named cap to a group until
+every node on the shared Store runs 1.6.0: an older node cannot read the fleet cap record of
+such a bucket and refuses its traffic until it is upgraded, and after a rollback such buckets
+are refused until their window rolls.
+
 ## Configuration and persistence
 
 ### The old overlay moves into the Store
