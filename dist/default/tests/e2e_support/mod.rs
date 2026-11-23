@@ -312,6 +312,7 @@ pub struct Deployment {
     dir: PathBuf,
     pub data: u16,
     pub admin: u16,
+    pub upstream_request_timeout_secs: Option<u64>,
     providers: Vec<(String, String, String)>,
     /// Providers that take no credential (`api_key: none`), by name.
     keyless: Vec<String>,
@@ -352,6 +353,7 @@ impl Deployment {
             dir,
             data: common::boot::free_port(),
             admin: common::boot::free_port(),
+            upstream_request_timeout_secs: None,
             providers: Vec::new(),
             keyless: Vec::new(),
             non_llm: Vec::new(),
@@ -676,7 +678,7 @@ store: {{module: memory}}
 public_url: "{public_url}"
 limits:
   request_body_max_bytes: {BODY_CAP}
-{plugins}identity-providers:
+{upstream_timeout}{plugins}identity-providers:
   admin-tokens:
     module: admin-tokens
     settings: {{ sha256: "{ADMIN_TOKEN_SHA256}" }}
@@ -687,6 +689,11 @@ limits:
 {role_bindings}{providers}{sections}"#,
                 data = self.data,
                 admin = self.admin,
+                upstream_timeout = self
+                    .upstream_request_timeout_secs
+                    .map_or_else(String::new, |secs| format!(
+                        "  upstream_request_timeout_secs: {secs}\n"
+                    )),
                 public_url = self.public_url(),
                 identities = self.identities,
                 signing = signing.display(),
