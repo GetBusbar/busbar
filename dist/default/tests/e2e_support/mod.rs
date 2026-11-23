@@ -778,7 +778,9 @@ impl Node {
         );
         self.child = self.command.spawn().expect("spawn busbar again");
         let deadline = Instant::now() + Duration::from_secs(60);
-        while !(common::boot::healthz_answers(self.data) && common::boot::healthz_answers(self.admin)) {
+        while !(common::boot::healthz_answers(self.data)
+            && common::boot::healthz_answers(self.admin))
+        {
             if let Some(status) = self.child.try_wait().expect("try_wait") {
                 panic!("busbar exited before serving again ({status:?})");
             }
@@ -1024,7 +1026,7 @@ pub fn realtime_section(extra: &str) -> String {
 /// reaches; the model `test-gemini` the Gemini door's sessions dial is the plane's own member,
 /// written in its section by [`gemini_section`].
 pub fn gemini_live(deployment: Deployment, base_url: &str) -> Deployment {
-    deployment.non_llm_provider("gm", "gemini", base_url)
+    deployment.non_llm_provider("gm", "gemini_live", base_url)
 }
 
 /// The streaming plane's section for the Gemini Live door: its one member, `test-gemini` on the
