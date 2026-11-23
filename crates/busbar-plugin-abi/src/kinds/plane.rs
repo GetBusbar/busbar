@@ -896,7 +896,7 @@ crate::kind! {
             PROJECT_FIELD = 0x015B;
             /// 1.6 growth, `request` answer under RQ_PROJECT: the content document (≤ 4 MiB) of D_CONTENT_TYPE.
             CONTENT = 0x015C;
-            /// OUTPUT-GATE, `piece` answer of a unit whose request carried RQ_OUTPUT: the output document
+            /// OUTPUT-GATE, request or `piece` answer of a unit whose request carried RQ_OUTPUT: the output document
             /// (≤ 4 MiB) of D_OUTPUT_CONTENT_TYPE, at most once per answer, stating the facts of the client
             /// records that answer carries (the delta since the plane's last OUTPUT of the attempt). A whole
             /// answer states it once, with the to-client END. A streamed answer states it with every answer
@@ -909,6 +909,13 @@ crate::kind! {
             /// window without any OUTPUT is refused (fail closed). OUTPUT in an answer with neither client
             /// records nor the END is a fault. A plane that declared no output type states none.
             OUTPUT = 0x0176;
+            /// OUTPUT-GATE, request or `piece` answer of a unit whose request carried RQ_OUTPUT (empty body, at most once per
+            /// answer, beside its client records): this answer hands the client content its OUTPUT does not state
+            /// (an image, audio, a block the plane does not model). A plane that cannot state what it hands out
+            /// says so here and never leaves it out of OUTPUT silently. Core refuses the window that holds it
+            /// (the output gates are not asked: they cannot read it). On a unit with no output gate it is never
+            /// stated.
+            OUTPUT_UNREAD = 0x0177;
             /// 1.6 growth, describe: a legacy name of one of this plane's classes, for migrate. Nested, in order:
             /// LG_FROM (TEXT ≤ 64: a 1.5.5 column, rate-card field or API member name) and LG_CLASS (TEXT: one of
             /// this plane's D_USAGE_CLASS names). At most 64. An unqualified 1.5.5 lane belongs to the one plane
