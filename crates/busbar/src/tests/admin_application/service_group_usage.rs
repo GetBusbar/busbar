@@ -58,7 +58,7 @@ fn usage_cost(
     groups: &std::collections::BTreeMap<String, GroupCfg>,
 ) -> busbar_kernel::cost::CostModel {
     let card = std::collections::BTreeMap::from([(
-        "m".to_string(),
+        super::admin_usage_history::llm_lane("m"),
         busbar_kernel::config::RateEntryCfg {
             input_utok: 10.0,
             output_utok: 10.0,
@@ -161,15 +161,16 @@ async fn get_group_usage_splits_window_pool_buckets_and_derives_remaining() {
         .clone()
         .expect("the actual root built governance");
     let k = usage_key("acme");
+    let lane = super::admin_usage_history::llm_lane("m");
     let now = busbar_kernel::store::now();
     gov.prepare_fleet_caps(&cost, &k, "", now).await;
     gov.try_admit(&cost, &k, "frontier", now)
         .expect("frontier request admits");
-    gov.record_usage(&cost, &k, "frontier", "m", &input_toks(100_000), now);
+    gov.record_usage(&cost, &k, "frontier", &lane, &input_toks(100_000), now);
     gov.prepare_fleet_caps(&cost, &k, "", now).await;
     gov.try_admit(&cost, &k, "value", now)
         .expect("value request admits");
-    gov.record_usage(&cost, &k, "value", "m", &input_toks(50_000), now);
+    gov.record_usage(&cost, &k, "value", &lane, &input_toks(50_000), now);
 
     let served = prepared.serve(app).await;
     served
