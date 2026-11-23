@@ -915,7 +915,7 @@ async fn native_admin_refusal_with_no_verdict_is_answered_not_dropped() {
     let mut oidc = common::credentials::settings(AUDIENCE);
     oidc.insert(
         "jwks_url".to_owned(),
-        serde_json::Value::String(format!("https://{closed}/keys")),
+        format!("https://{closed}/keys").into(),
     );
     let signing_key = directory.join("signing-key");
     let operator_token = directory.join("operator-token");

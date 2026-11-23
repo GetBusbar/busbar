@@ -372,7 +372,7 @@ pub fn bind_operator() -> &'static str {
 /// operator token ([`operator_sha256`]), which [`operator_client`] presents as
 /// `Authorization: Bearer`. An entry the document already states is kept. With no `auth.admin_auth`
 /// the document takes the closed default chain `[<operator>, keys]`. Nothing is relaxed.
-pub fn with_operator(document: serde_json::Value) -> serde_json::Value {
+pub fn with_operator<D: serde::Serialize + serde::de::DeserializeOwned>(document: D) -> D {
     state_operator(document, bind_operator())
 }
 
@@ -380,46 +380,62 @@ pub fn with_operator(document: serde_json::Value) -> serde_json::Value {
 /// `plugins:` block ([`bind_operator_with_plugins`]), as `main` runs it before any read, so a
 /// dropped-in auth image answers its module word in `auth.chain` and `identity-providers`. Once per
 /// process, as at boot: a later call (the same images, a rebuild) returns the bound operator.
-pub fn with_operator_of(
-    document: serde_json::Value,
+pub fn with_operator_of<D: serde::Serialize + serde::de::DeserializeOwned>(
+    document: D,
     plugins: &busbar_kernel::config::PluginsCfg,
-) -> serde_json::Value {
+) -> D {
     static BOUND: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
     let operator = *BOUND.get_or_init(|| bind_operator_with_plugins(plugins));
     state_operator(document, operator)
 }
 
-fn state_operator(mut document: serde_json::Value, operator: &'static str) -> serde_json::Value {
+/// The document is read as a JSON tree; when it states no entry for `operator` one is added and the
+/// tree is read back as the caller's document type. A number the caller's JSON library wrote as its
+/// lexeme-keeping token map reads back as that number (the token map is its own `Deserialize` door).
+fn state_operator<D: serde::Serialize + serde::de::DeserializeOwned>(
+    document: D,
+    operator: &'static str,
+) -> D {
+    use busbar_contract::json::JsonValueTrait as _;
     assert!(
         !operator.is_empty(),
         "the linked first-party operator credential binds in the test process"
     );
-    if document["identity-providers"][operator].is_null() {
-        document["identity-providers"][operator] = serde_json::json!({
-            "module": operator,
-            "settings": { "sha256": operator_sha256() },
-        });
+    let mut tree =
+        busbar_contract::json::to_value(&document).expect("the fixture document is a JSON value");
+    if !tree["identity-providers"][operator].is_null() {
+        return document;
     }
-    document
+    tree["identity-providers"][operator] = busbar_contract::json::json!({
+        "module": operator,
+        "settings": { "sha256": operator_sha256() },
+    });
+    busbar_contract::json::parse_foreign(
+        &busbar_contract::json::to_vec(&tree).expect("the fixture document re-encodes"),
+    )
+    .expect("the fixture document reads back as the caller's document")
 }
 
 /// The `auth` block of a deployment that serves no data chain but has the admin credential 1.6
 /// requires (BUSBAR-3115): `admin_auth` names the bound first-party operator credential. Pair it
 /// with [`operator_identity_providers`].
-pub fn operator_auth() -> serde_json::Value {
-    serde_json::json!({ "chain": [], "admin_auth": [bind_operator()] })
+pub fn operator_auth() -> busbar_contract::json::Value {
+    busbar_contract::json::json!({ "chain": [], "admin_auth": [bind_operator()] })
 }
 
 /// The `identity-providers` block that gives the bound operator credential its 1.6 settings, the
 /// SHA-256 of the test operator token.
-pub fn operator_identity_providers() -> serde_json::Value {
+pub fn operator_identity_providers() -> busbar_contract::json::Value {
     let operator = bind_operator();
-    serde_json::json!({
-        operator: {
+    let mut providers = busbar_contract::json::Map::new();
+    providers.insert(
+        operator,
+        busbar_contract::json::json!({
             "module": operator,
             "settings": { "sha256": busbar_kernel::test_hooks::operator::SETTINGS_SHA256 },
-        },
-    })
+        }),
+    );
+    providers.into_value()
 }
 
 /// The start stage over this process's `plugins:` block, as `boot::images::publish_start` runs it
