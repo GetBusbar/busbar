@@ -119,7 +119,11 @@ impl Entitlements for CoreGrants {
         let Some(subject) = subject_of(identity) else {
             return false;
         };
-        if admitted.id != subject {
+        // A delegate's subject names the root row. A live lookup can narrow the
+        // admitted key's grant, but cannot grant an item the caller never held.
+        if admitted.id != subject
+            || !busbar_kernel::plane_grants::grant::Grants::of(admitted).permits(kind, name)
+        {
             return false;
         }
         (self.standing)(admitted, (self.clock)())

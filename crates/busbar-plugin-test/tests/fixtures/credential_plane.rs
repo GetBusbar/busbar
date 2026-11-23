@@ -23,6 +23,7 @@ const MINT: u32 = 1;
 const REVOKE: u32 = 2;
 const READ: u32 = 3;
 const UNBOUND: u32 = 4;
+const WRITE: u32 = 5;
 
 impl Open for CredentialPlane {
     async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
@@ -39,6 +40,7 @@ impl Open for CredentialPlane {
             (MINT, "/proof/mint"),
             (REVOKE, "/proof/revoke"),
             (READ, "/proof/read"),
+            (WRITE, "/proof/write"),
             (UNBOUND, "/proof/unbound"),
         ] {
             let mut items = Reply::new();
@@ -102,7 +104,21 @@ impl Plane for CredentialPlane {
                 req.route,
                 std::str::from_utf8(body.get()).map_err(|_| Fail::refused(R_INVALID))?,
             )?,
-            READ => response(out, 200, &[b"admitted"])?,
+            READ | WRITE => {
+                let grant = if req.route == READ {
+                    "entry:read"
+                } else {
+                    "entry:write"
+                };
+                out.put_pod_tail(
+                    t::ENTITLE,
+                    &p::EntitleRec {
+                        check: req.route,
+                        _r: 0,
+                    },
+                    grant.as_bytes(),
+                )?;
+            }
             _ => return Err(Fail::refused(R_INVALID)),
         }
         Ok(req.route)
@@ -126,26 +142,46 @@ impl Plane for CredentialPlane {
         bytes: Bytes<'_>,
         out: &mut Out<'_>,
     ) -> Result<(), Fail> {
-        if (from, exchange, flags) != (p::FROM_CORE, 0, p::P_CREDENTIAL) {
+        if (from, exchange) != (p::FROM_CORE, 0) {
             return Err(Fail::refused(R_INVALID));
         }
         let invalid = || Fail::refused(R_INVALID);
         let mut records = Records::new(bytes.get());
         let rec = records.next().ok_or_else(invalid)??;
+        if records.next().is_some() {
+            return Err(invalid());
+        }
+        if matches!(*route, READ | WRITE) {
+            if flags != p::P_ENTITLE || rec.tag != t::ENTITLE_ANS {
+                return Err(invalid());
+            }
+            let answer = rec.pod::<p::EntitleAns>()?;
+            return match (answer.check == *route, answer.granted) {
+                (true, 1) => response(out, 200, &[b"admitted"]),
+                (true, 0) => response(out, 403, &[b"scope denied"]),
+                _ => Err(invalid()),
+            };
+        }
         let (answer, tail) = rec.pod_tail::<p::CredentialAns>()?;
-        if rec.tag != t::CREDENTIAL_ANS || answer.check != *route || records.next().is_some() {
+        if flags != p::P_CREDENTIAL || rec.tag != t::CREDENTIAL_ANS || answer.check != *route {
             return Err(invalid());
         }
         match (answer.status, *route) {
             (need_status::OK, MINT) => {
-                let rec = Records::new(tail).next().ok_or_else(invalid)??;
-                if rec.tag != tag::PAIR || answer.exp == 0 {
+                let mut pair = Records::new(tail);
+                let rec = pair.next().ok_or_else(invalid)??;
+                if rec.tag != tag::PAIR || answer.exp == 0 || pair.next().is_some() {
                     return Err(invalid());
                 }
                 let (id, token) = rec.pair()?;
                 response(out, 200, &[id.as_bytes(), b"\n", token])
             }
-            (need_status::OK, REVOKE) if tail.is_empty() => response(out, 204, &[]),
+            (need_status::OK, REVOKE) if tail.is_empty() && answer.exp == 0 => {
+                response(out, 204, &[])
+            }
+            (need_status::ABSENT, REVOKE) if tail.is_empty() && answer.exp == 0 => {
+                response(out, 404, &[])
+            }
             (need_status::DENIED, _) if tail.is_empty() && answer.exp == 0 => {
                 response(out, 403, &[b"credential denied"])
             }
