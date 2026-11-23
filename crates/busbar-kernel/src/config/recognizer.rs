@@ -50,14 +50,15 @@ pub fn section_key<'a>(root_term: Option<&'a str>, instance: &'a str) -> &'a str
 
 /// The admitted plane sections one read recognizes: each top-level key, with the instance it is
 /// the section of; each instance's declared registration pointers ([`Grammar::registration_paths_of`]);
-/// and the top-level sections the admitted planes require ([`Grammar::required_sections_of`]), each
-/// once, in instance order; and the one root section the linked crypto backend owns
+/// and the top-level sections the admitted planes require ([`Grammar::required_sections_of`]), as
+/// `(instance, section)` pairs, each once, in instance order; and the one root section the linked
+/// crypto backend owns
 /// ([`busbar_contract::crypto::CONFIG_SECTION`]), if it names one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct SectionNames(
     BTreeMap<&'static str, &'static str>,
     BTreeMap<&'static str, Vec<String>>,
-    Vec<&'static str>,
+    Vec<(&'static str, &'static str)>,
     Option<&'static str>,
 );
 
@@ -86,11 +87,16 @@ impl SectionNames {
                 .filter(|(_, paths)| !paths.is_empty())
                 .collect(),
             sections
-                .flat_map(|item| grammar.required_sections_of(&item.name))
-                .fold(Vec::new(), |mut required, section| {
-                    let section = intern(section);
-                    if !required.contains(&section) {
-                        required.push(section);
+                .flat_map(|item| {
+                    let instance = intern(&item.name);
+                    grammar
+                        .required_sections_of(&item.name)
+                        .iter()
+                        .map(move |section| (instance, intern(section)))
+                })
+                .fold(Vec::new(), |mut required, pair| {
+                    if !required.contains(&pair) {
+                        required.push(pair);
                     }
                     required
                 }),
@@ -112,9 +118,19 @@ impl SectionNames {
         self.3
     }
 
-    /// The top-level sections the admitted planes require a document to carry, each once.
-    pub(crate) fn required_sections(&self) -> &[&'static str] {
+    /// The top-level sections the admitted planes require, as `(instance, section)` pairs, each
+    /// once: a section is required of a document only when that document opens the instance
+    /// (writes its section; LAW 7, no section, no plane).
+    pub(crate) fn required_sections(&self) -> &[(&'static str, &'static str)] {
         &self.2
+    }
+
+    /// Whether `key` is a top-level section some admitted plane requires.
+    pub(crate) fn is_required_section(&self, key: &str) -> Option<&'static str> {
+        self.2
+            .iter()
+            .find(|(_, section)| *section == key)
+            .map(|(_, section)| *section)
     }
 
     /// The registration pointers plane instance `instance` declares; none when it declares none.
@@ -267,12 +283,12 @@ mod tests {
     fn the_issuer_resources_are_the_http_instances_route_audiences() {
         let audiences = super::super::min3::RouteAudiences::from([
             (("decisions".into(), 1), "https://dec.example".into()),
-            (("mcp".into(), 1), "https://tools.example".into()),
-            (("mcp".into(), 2), "https://tools.example".into()),
+            (("tools".into(), 1), "https://tools.example".into()),
+            (("tools".into(), 2), "https://tools.example".into()),
             (("quiet".into(), 1), "https://quiet.example".into()),
         ]);
         assert_eq!(
-            plane_audiences(&audiences, |instance| instance == "mcp"),
+            plane_audiences(&audiences, |instance| instance == "tools"),
             vec!["https://tools.example".to_owned()]
         );
         assert!(plane_audiences(&audiences, |_| false).is_empty());
@@ -282,8 +298,8 @@ mod tests {
     #[test]
     fn the_issuer_resources_include_each_route_audience_of_an_http_instance() {
         let routes = super::super::min3::RouteAudiences::from([
-            (("llm".into(), 2), "https://gw.example/llm".into()),
-            (("mcp".into(), 1), "https://tools.example".into()),
+            (("models".into(), 2), "https://gw.example/llm".into()),
+            (("tools".into(), 1), "https://tools.example".into()),
             (("quiet".into(), 1), "https://quiet.example".into()),
         ]);
         assert_eq!(
@@ -294,7 +310,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            plane_audiences(&routes, |instance| instance == "mcp"),
+            plane_audiences(&routes, |instance| instance == "tools"),
             vec!["https://tools.example".to_owned()]
         );
         assert!(plane_audiences(&routes, |_| false).is_empty());
@@ -309,18 +325,18 @@ mod tests {
 
     #[test]
     fn the_grammar_carries_which_instances_serve_http() {
-        let grammar = Grammar::empty().with_http_instances(["mcp".to_owned()]);
-        assert!(grammar.serves_http("mcp"));
+        let grammar = Grammar::empty().with_http_instances(["tools".to_owned()]);
+        assert!(grammar.serves_http("tools"));
         assert!(!grammar.serves_http("decisions"));
     }
 
     #[test]
     fn a_section_key_is_the_root_term_else_the_instance_name() {
-        assert_eq!(section_key(Some("tools"), "mcp"), "tools");
+        assert_eq!(section_key(Some("pools"), "models"), "pools");
         assert_eq!(section_key(None, "acme-plane"), "acme-plane");
         assert_eq!(
-            section_key(Some("listen"), "llm"),
-            "llm",
+            section_key(Some("listen"), "models"),
+            "models",
             "a term that is a core key is not taken"
         );
     }

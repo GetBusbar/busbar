@@ -29,7 +29,7 @@ use busbar_contract::crypto::testing::rcgen::{
 use busbar_contract::storage::{StorageAccount, StorageDenied, StorageSource};
 use busbar_contract::transport::trust::{key_pin, Anchors, EgressTrust};
 use busbar_core_connector::native_dial::NativeCarrier;
-use busbar_core_connector::pool::PoolPosture;
+use busbar_core_connector::reuse::ReusePosture;
 use busbar_core_connector::{Connector, Judged, Verdict};
 use busbar_plugin_abi::plane::CARRIER_HTTP;
 use busbar_plugin_test::fake_needs::FakeNeeds;
@@ -185,7 +185,7 @@ fn fixture(ca_der: Vec<u8>) -> Fixture {
         Arc::new(|_, _| {}),
     )
     .expect("the trust builds")
-    .pooling(PoolPosture {
+    .pooling(ReusePosture {
         max_idle_per_host: 8,
         idle_timeout: Duration::from_secs(60),
     });
