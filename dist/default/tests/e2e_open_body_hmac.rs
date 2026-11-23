@@ -220,6 +220,12 @@ impl Wire {
         assert!(self.body.stream.is_end_stream());
         Ok(())
     }
+
+    async fn expect_cancel(&mut self) {
+        let reset = self.end().await.expect_err("cut request sent END_STREAM");
+        assert!(reset.is_remote() && reset.is_reset(), "{reset:?}");
+        assert_eq!(reset.reason(), Some(h2::Reason::CANCEL), "{reset:?}");
+    }
 }
 
 fn node(tag: &str, tls: &Pki, members: &[&Member], head_budget: Option<Duration>) -> Node {
@@ -288,7 +294,7 @@ fn node(tag: &str, tls: &Pki, members: &[&Member], head_budget: Option<Duration>
 type Caller = JoinHandle<(Duration, Result<WsSession, u16>)>;
 
 fn caller(node: &Node) -> Caller {
-    let key = node.mint(&json::json!({"name": "frame-caller", "allowed_framings": ["session"]}));
+    let key = node.mint(&json::json!({"name": "frame-caller", "allowed_framing": ["session"]}));
     let port = node.data;
     tokio::spawn(async move {
         let started = Instant::now();
@@ -389,9 +395,7 @@ async fn cut(style: Style) {
     fragmented_text(&mut ws, b"before-", b"cut").await;
     wire.frame(b"before-cut", false).await;
     fragmented_text(&mut ws, b"c", b"ut").await;
-    let reset = wire.end().await.expect_err("UP_CUT sent END_STREAM");
-    assert!(reset.is_remote() && reset.is_reset(), "{reset:?}");
-    assert_eq!(reset.reason(), Some(h2::Reason::CANCEL));
+    wire.expect_cancel().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -404,11 +408,8 @@ async fn refused_member_replays_the_opening_from_the_next_members_seed() {
     let mut refused = first.opening().await;
     let _refusal = refused.answer(503, true);
     let mut replay = second.opening().await;
-    let reset = refused
-        .end()
-        .await
-        .expect_err("refused request ended cleanly");
-    assert!(reset.is_remote() && reset.is_reset(), "{reset:?}");
+    // The 503 ended the response. Only the open request body remains to cancel.
+    refused.expect_cancel().await;
     pending(&mut caller).await;
     let mut response = replay.answer(200, false);
     let mut ws = accepted(caller).await;
