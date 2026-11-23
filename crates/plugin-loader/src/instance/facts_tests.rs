@@ -158,12 +158,13 @@ fn an_auth_image_declaring_inbound_verify_is_a_chain_module() {
     assert!(!declares_chain_module(&other_kind));
 }
 
-/// PV-1-WIRE: a plane stating dialect words without a provider schema (a tool-server plane and an agent plane) walks its
+/// PV-1-WIRE: a plane stating provider-protocol words (D_PROVIDER_PROTOCOL) without a provider schema (a tool-server
+/// plane and an agent plane) walks its
 /// D_UPSTREAM_PATH as registrations, so each server reaches core's split and the providers library; only a plane
-/// stating both dialects and the provider schema the catalog judges its members by walks provider-backed members.
+/// stating both protocol words and the provider schema the catalog judges its members by walks provider-backed members.
 #[test]
-fn a_plane_stating_dialects_without_a_provider_schema_walks_registrations() {
-    use busbar_plugin_abi::plane::tag::{D_DIALECT, D_PROVIDER_SCHEMA, D_UPSTREAM_PATH};
+fn a_plane_stating_protocols_without_a_provider_schema_walks_registrations() {
+    use busbar_plugin_abi::plane::tag::{D_PROVIDER_PROTOCOL, D_PROVIDER_SCHEMA, D_UPSTREAM_PATH};
     let plane = |items: &[(u16, &str)]| Described {
         kind: KindCode::Plane,
         methods: 0,
@@ -175,7 +176,10 @@ fn a_plane_stating_dialects_without_a_provider_schema_walks_registrations() {
         schema: None,
         metrics: Vec::new(),
     };
-    let plane_a = plane(&[(D_UPSTREAM_PATH, "/servers/*"), (D_DIALECT, "mcp")]);
+    let plane_a = plane(&[
+        (D_UPSTREAM_PATH, "/servers/*"),
+        (D_PROVIDER_PROTOCOL, "mcp"),
+    ]);
     assert_eq!(
         plane_a.registration_paths().collect::<Vec<_>>(),
         ["/servers/*"]
@@ -183,7 +187,7 @@ fn a_plane_stating_dialects_without_a_provider_schema_walks_registrations() {
     assert_eq!(plane_a.member_paths().count(), 0);
     let plane_b = plane(&[
         (D_UPSTREAM_PATH, "/models/*"),
-        (D_DIALECT, "anthropic"),
+        (D_PROVIDER_PROTOCOL, "anthropic"),
         (D_PROVIDER_SCHEMA, "{}"),
     ]);
     assert_eq!(plane_b.registration_paths().count(), 0);

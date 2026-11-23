@@ -12,14 +12,23 @@ use busbar_plugin_abi::records::{Records, Reply, Writer};
 
 const BAD: DescribeInvalid = DescribeInvalid("describe.mount");
 
-/// One declared data route with its admission (scope walk, money unit, shared callers).
+/// One declared data route, caller class HOLDER, with its admission (scope walk, money unit,
+/// shared callers).
 fn route(r: &mut Reply) {
     let rec = p::RouteRec {
         route: 1,
         methods: 1 << 2,
         flags: 0,
-        auth: p::AUTH_PRINCIPAL,
+        auth: 0,
     };
+    r.put_pod(
+        t::D_ROUTE_CALLER,
+        &p::RouteCallerRec {
+            route: 1,
+            class: p::CALLER_HOLDER,
+        },
+    )
+    .unwrap();
     r.put_pod_tail(t::D_ROUTE, &rec, b"/plane-a/{*rest}")
         .unwrap();
     let mut admission = Vec::new();

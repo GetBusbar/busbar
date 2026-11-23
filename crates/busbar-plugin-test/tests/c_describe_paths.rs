@@ -106,16 +106,15 @@ mod plane_fixture {
 
         fn describe(d: &mut Describe<'_>) {
             use busbar_plugin_abi::plane::tag as pt;
-            use busbar_plugin_abi::records::tag as rt;
             d.schema(r#"{"type":"object"}"#)
                 .public_url_path("/public_url")
                 .caller_upstreams_path("/caller_upstreams")
-                .item_text(pt::D_DIALECT, "fixture-dialect")
-                .item_nested(pt::D_DIALECT_AUTH, |n| {
-                    n.put_text(rt::TEXT, "fixture-dialect")?;
-                    n.put_text(rt::TEXT, "header")?;
-                    n.put_text(pt::DA_KEY_HEADER, "x-fixture-key")
-                });
+                .item_text(pt::D_PROVIDER_PROTOCOL, "fixture-protocol")
+                .protocol_auth(
+                    "fixture-protocol",
+                    "api-key",
+                    r#"{"header":"x-fixture-key"}"#,
+                );
         }
 
         fn settled(&self, _: &mut Out<'_>) -> Result<(), Full> {
@@ -223,22 +222,33 @@ fn core_writes_its_values_only_at_the_declared_paths() {
 
 #[test]
 fn a_nested_describe_item_reaches_the_registry_typed() {
-    use busbar_ports::codec::plane::{DialectAuthOwned, PresentationOwned};
+    use busbar_plugin_abi::plane::tag as pt;
+    use busbar_plugin_abi::records::{tag as rt, Records};
     let h = plane_harness();
-    let rows = h.registry().dialect_auth();
+    let described = h
+        .registry()
+        .described("fixture-describe-plane")
+        .expect("the fixture plane is admitted");
+    let rows: Vec<&Vec<u8>> = described
+        .items
+        .iter()
+        .filter(|(tag, _)| *tag == pt::D_PROTOCOL_AUTH)
+        .map(|(_, body)| body)
+        .collect();
+    assert_eq!(rows.len(), 1, "one D_PROTOCOL_AUTH item for the one word");
+    let mut nested = Records::new(rows[0]);
+    let mut texts = Vec::new();
+    while let Some(rec) = nested.next() {
+        let rec = rec.expect("a well-formed nested record");
+        assert_eq!(rec.tag, rt::TEXT);
+        texts.push(rec.text().expect("utf-8 text").to_owned());
+    }
     assert_eq!(
-        rows,
-        vec![(
-            "fixture-describe-plane",
-            vec![DialectAuthOwned {
-                dialect: "fixture-dialect".into(),
-                present: PresentationOwned::Header {
-                    key_header: Some("x-fixture-key".into()),
-                    own_header: None,
-                    passthrough_header: None,
-                    families: vec![],
-                },
-            }]
-        )]
+        texts,
+        vec![
+            "fixture-protocol".to_owned(),
+            "api-key".to_owned(),
+            r#"{"header":"x-fixture-key"}"#.to_owned(),
+        ]
     );
 }

@@ -101,7 +101,6 @@ fn auth_item(name: &str) -> Option<u64> {
         "F_EXPIRES_AT_S" => word(a::F_EXPIRES_AT_S),
         "F_NEXT_REFRESH_S" => word(a::F_NEXT_REFRESH_S),
         "F_NOW_S" => word(a::F_NOW_S),
-        "D_CRED_HEADER" => tag(t::D_CRED_HEADER),
         "STRIP" => tag(t::STRIP),
         "REDIRECT" => tag(t::REDIRECT),
         "STATE" => tag(t::STATE),
@@ -122,9 +121,20 @@ fn auth_item(name: &str) -> Option<u64> {
         "L_CALLBACK_QUERY" => tag(t::L_CALLBACK_QUERY),
         "L_STATE" => tag(t::L_STATE),
         "L_CONNECT" => tag(t::L_CONNECT),
-        "L_CODE_CHALLENGE" => tag(t::L_CODE_CHALLENGE),
         "L_NONCE" => tag(t::L_NONCE),
-        "L_CODE_VERIFIER" => tag(t::L_CODE_VERIFIER),
+        _ => return None,
+    })
+}
+
+/// The auth items 1.6.0 retired (D_CRED_HEADER: an auth instance states D_CARRIER only; L_CODE_CHALLENGE and
+/// L_CODE_VERIFIER: the login plugin makes its own PKCE), by the number they had. A fleet row naming one is held
+/// to the refusal: the number is on the kind's retired list and declared by no live tag. The consumers move off
+/// them and their rows drop in the change that ships the image.
+fn retired_auth_item(name: &str) -> Option<u16> {
+    Some(match name {
+        "D_CRED_HEADER" => 0x0180,
+        "L_CODE_CHALLENGE" => 0x0129,
+        "L_CODE_VERIFIER" => 0x012B,
         _ => return None,
     })
 }
@@ -144,6 +154,19 @@ fn every_item_a_shipped_image_uses_is_in_the_contract_at_its_number() {
                 .iter()
                 .position(|name| *name == method)
                 .and_then(|slot| u64::try_from(slot).ok())
+        } else if let (true, Some(old)) = (row.kind == "auth", retired_auth_item(row.item)) {
+            // The item is refused: it must sit on the retired list at its old number and be declared by no
+            // live tag. Anything else is a broken row.
+            let refused = row.number == u64::from(old)
+                && abi::auth::RETIRED_TAGS.contains(&old)
+                && !abi::auth::tag::LIST.contains(&old);
+            if !refused {
+                broken.push(format!(
+                    "{} names retired auth::{} = {:#x}, which is not refused at that number",
+                    row.repo, row.item, row.number
+                ));
+            }
+            continue;
         } else if row.kind == "auth" {
             Some(auth_item(row.item).unwrap_or_else(|| {
                 panic!(

@@ -1080,7 +1080,7 @@ fn provider_location_reads_the_scheme_table_and_needs_the_carriers_supplier() {
 #[test]
 fn an_installed_carrier_supplies_a_destination_only_when_its_image_is_installed() {
     let installed = [crate::root::min3_framers::InstalledCarrier {
-        carrier: busbar_plugin_abi::plane::CARRIER_WEBSOCKET,
+        carrier: busbar_ports::plane::core_carrier::WEBSOCKET,
         identity: "busbar-transport-ws",
     }];
     let absent =

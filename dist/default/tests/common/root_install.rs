@@ -74,11 +74,11 @@ pub fn install() {
 
 /// The provider dialects the distribution's plane images declare, read as boot reads them: the start
 /// stage's prepare of the linked images (no `plugins:` block, as `main`'s `register_root` runs it), then
-/// each admitted plane image that states a provider schema contributes its `D_DIALECT` words
+/// each admitted plane image that states a provider schema contributes its `D_PROVIDER_PROTOCOL` words
 /// (`root::min3_provider_plan::descriptors`, the same list every configuration read binds). Each word
 /// once, in image order. The kernel's old-interface row list is not consulted: no plane registers there.
 /// The provider planes the distribution links, as boot describes them: each plane image's instance, its
-/// `D_DIALECT` words and its `D_PROVIDER_SCHEMA` text.
+/// `D_PROVIDER_PROTOCOL` words and its `D_PROVIDER_SCHEMA` text.
 pub fn provider_planes() -> &'static [busbar_kernel::plane_driver::provider_catalog::ProviderPlane]
 {
     static PLANES: std::sync::OnceLock<
@@ -102,7 +102,7 @@ pub fn provider_planes() -> &'static [busbar_kernel::plane_driver::provider_cata
     })
 }
 
-/// Every linked plane image's instance and the protocol words it declares (`D_DIALECT`), read from the
+/// Every linked plane image's instance and the protocol words it declares (`D_PROVIDER_PROTOCOL`), read from the
 /// start stage's prepare as [`provider_planes`] reads them, but including the planes that state no
 /// provider schema (a plane declaring a word owns the library entries speaking it whether or not it
 /// owns provider keys: such a plane takes none). Image order.
@@ -131,7 +131,7 @@ pub fn plane_words() -> &'static [(String, Vec<String>)] {
                 }
                 let instance = if alias.is_empty() { identity } else { alias };
                 let words: Vec<String> = described
-                    .paths(busbar_plugin_abi::plane::tag::D_DIALECT)
+                    .paths(busbar_plugin_abi::plane::tag::D_PROVIDER_PROTOCOL)
                     .map(str::to_owned)
                     .collect();
                 Some((instance.clone(), words))

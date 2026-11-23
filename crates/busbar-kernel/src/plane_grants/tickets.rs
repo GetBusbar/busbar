@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! [`SealedTickets`]: MINT, is_ticket and AUTH_TICKET admission over the plugin-records namespace (IF §12.11).
+//! [`SealedTickets`]: I_ISSUE_FOR_RESOURCE issuance, is_ticket and issued-credential admission over the
+//! plugin-records namespace (IF §12.11).
 //!
 //! Wire form: `<prefix>bbt1.<base64url(iv ‖ ciphertext ‖ tag)>`. The payload (id, expiry, once, plugin, name,
 //! audience, subject, scope) is encrypted with AES-256-CTR and authenticated encrypt-then-MAC with
 //! HMAC-SHA256, both keys derived (HKDF-SHA256) from one 32-byte host key, all through `busbar-crypto`.
-//! Rows (the MINT_ONCE marker and the MT_RECORD bytes) live in the core sub-namespace
+//! Rows (the ISSUE_ONCE marker and the IR_RECORD bytes) live in the core sub-namespace
 //! (who.plugin, who.name, "ticket"), keyed by the ticket's random id.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -25,14 +26,14 @@ use crate::plugin_records::{
 pub const TICKET_MARKER: &str = "bbt1.";
 /// The longest client-facing prefix.
 const MAX_PREFIX: usize = 16;
-/// MT_RECORD bound (IF §12.11, `MAX_TICKET_RECORD`).
+/// IR_RECORD bound (IF §12.11, `MAX_ISSUED_RECORD`).
 const MAX_RECORD: usize = 65_536;
 const TAG: &str = "ticket";
 const VERSION: u8 = 1;
 const IV: usize = 16;
 const MAC: usize = 32;
 const ID: usize = 16;
-/// Row value: one flag byte, then the MT_RECORD bytes.
+/// Row value: one flag byte, then the IR_RECORD bytes.
 const ROW_FLAG: u8 = 1;
 
 /// The ticket as opened from its seal.
@@ -249,7 +250,7 @@ impl<R: PluginRecords> Tickets for SealedTickets<R> {
                     .map_err(|_| TicketDenied::Unavailable)?;
                 let row = match (found, row) {
                     (true, Some(row)) => row,
-                    // A MINT_ONCE row already taken is a replay; a record row that is gone is not a ticket.
+                    // An ISSUE_ONCE row already taken is a replay; a record row that is gone is not a ticket.
                     _ if t.once => return Err(TicketDenied::Replayed),
                     _ => return Err(TicketDenied::Invalid),
                 };

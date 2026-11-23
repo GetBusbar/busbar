@@ -459,6 +459,7 @@ impl NativeChain {
             origin: Origin::Ticket {
                 key: Arc::clone(verified.key()),
                 record: busbar_contract::secure::SecureVec::from(verified.ticket_record()),
+                issued_for: verified.issued_for().map(Box::from),
             },
         })
     }
@@ -559,15 +560,16 @@ impl NativeChain {
             .and_then(|instance| instance.opened.port.challenge())
     }
 
-    /// Every D_CRED_HEADER its instances declare, in chain order (duplicates possible).
+    /// Every header field its instances read a credential from (their header D_CARRIERs), in chain order
+    /// (duplicates possible).
     pub fn carriers(&self) -> impl Iterator<Item = &str> {
         self.instances
             .iter()
             .flat_map(|instance| instance.opened.port.cred_headers().iter().map(|h| &**h))
     }
 
-    /// Whether every member of the chain states the header its credential arrives in (a
-    /// D_CRED_HEADER). Only then does a head carrying none of the chain's carriers prove that no
+    /// Whether every member of the chain states the header its credential arrives in (a header
+    /// D_CARRIER). Only then does a head carrying none of the chain's carriers prove that no
     /// member could verify it: a member that states no header may verify by something a head's
     /// fields do not show (a client certificate, the peer), and nothing is concluded for it.
     pub fn reads_only_declared_headers(&self) -> bool {
@@ -575,7 +577,7 @@ impl NativeChain {
     }
 
     /// Whether the chain reads a credential from header `name`: one its instances declare
-    /// (D_CRED_HEADER), or a field its `keys` member reads a key from (its configured carriers).
+    /// (header D_CARRIER), or a field its `keys` member reads a key from (its configured carriers).
     /// Every scan of a head's credentials (presented, audience, sender constraint, core's own
     /// keys) reads exactly these, so a credential is never admitted by moving it to a field one
     /// scan skips.
@@ -785,6 +787,10 @@ enum Origin {
         /// The record the plane stored at the mint (empty when it stored none), with nothing of
         /// the issuer binding: what `PlaneReq.ticket_record` is.
         record: busbar_contract::secure::SecureVec,
+        /// The resource (`<kind>:<value>`) the credential was issued for, where it was admitted as
+        /// a step of a holder route's chain (`TicketVerified::issued_for`): the session binds the
+        /// request's walk to its member. `None` for a ticket a ticket route admitted.
+        issued_for: Option<Box<str>>,
     },
 }
 
@@ -900,6 +906,14 @@ impl PreparedNativeIdentity {
     pub(crate) fn ticket_record(&self) -> Option<&[u8]> {
         match &self.origin {
             Origin::Ticket { record, .. } => Some(&record[..]),
+            Origin::Instance | Origin::Anonymous | Origin::Keys | Origin::Issued(_) => None,
+        }
+    }
+    /// The resource (`<kind>:<value>`) the credential that admitted this request was issued for,
+    /// where a holder route admitted it as a step of its chain; `None` for every other identity.
+    pub(crate) fn issued_for(&self) -> Option<&str> {
+        match &self.origin {
+            Origin::Ticket { issued_for, .. } => issued_for.as_deref(),
             Origin::Instance | Origin::Anonymous | Origin::Keys | Origin::Issued(_) => None,
         }
     }

@@ -493,7 +493,7 @@ impl ChildSpawn for ContainedSpawn {
     }
 }
 
-/// The held HTTP requests of one seat (CARRIER_HTTP channels) over the connection table, on the needs its members
+/// The held HTTP requests of one seat (held-request channels) over the connection table, on the needs its members
 /// declared: every dial judged by the guard and by `transport_verdict` under the instance's `accept`. A refused
 /// dial, a failed open or a non-2xx head is `Unavailable`.
 pub(crate) struct UpstreamHttp {

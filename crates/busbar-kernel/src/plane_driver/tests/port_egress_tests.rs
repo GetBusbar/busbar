@@ -17,9 +17,10 @@ use busbar_contract::transport::codes::{
 };
 use busbar_plugin_abi::host_side::caller::Accept;
 use busbar_plugin_abi::plane::{
-    ATT_HARD, ATT_RETRY, CARRIER_GRPC, CARRIER_HTTP, FC_BILLING, FC_CONTEXT_LENGTH, FC_MEMBER_DOWN,
-    FC_RATE_LIMIT, FC_RETRY_ELSEWHERE, FC_SERVER, OUTBOUND_NONE,
+    ATT_HARD, ATT_RETRY, FC_BILLING, FC_CONTEXT_LENGTH, FC_MEMBER_DOWN, FC_RATE_LIMIT,
+    FC_RETRY_ELSEWHERE, FC_SERVER, OUTBOUND_NONE,
 };
+use busbar_ports::plane::core_carrier;
 
 use super::{is_request_of, request_of, route_of, EgressWalk, MemberTarget, WalkMembers, WalkSend};
 use crate::plane_driver::far_end::{dial_admitted, UnitRoute};
@@ -564,7 +565,7 @@ fn is_request_of_agrees_with_building_the_request_and_comparing_it() {
         }
         // Carrier and missing parts: nothing is built, nothing matches.
         let grpc = UpExchange {
-            carrier: CARRIER_GRPC,
+            carrier: core_carrier::GRPC,
             ..rich.clone()
         };
         assert!(!is_request_of(&built, "lane:a", "pool", &grpc));
@@ -579,7 +580,7 @@ fn is_request_of_agrees_with_building_the_request_and_comparing_it() {
 #[test]
 fn an_exchange_this_carrier_does_not_send_is_not_a_request() {
     let grpc = UpExchange {
-        carrier: CARRIER_GRPC,
+        carrier: core_carrier::GRPC,
         ..exchange()
     };
     assert!(request_of(&"a".into(), &"p".into(), 1, grpc.clone()).is_none());
@@ -589,7 +590,7 @@ fn an_exchange_this_carrier_does_not_send_is_not_a_request() {
     };
     assert!(request_of(&"a".into(), &"p".into(), 1, no_path.clone()).is_none());
     let http = UpExchange {
-        carrier: CARRIER_HTTP,
+        carrier: core_carrier::HTTP,
         ..exchange()
     };
     assert!(request_of(&"a".into(), &"p".into(), 1, http).is_some());
@@ -2107,7 +2108,6 @@ fn a_sighting_fetch_stated_outside_an_operator_egress_reaches_no_member() {
 /// message-transport handshake, another carrier or a message on the exchange is never sent.
 #[test]
 fn a_sighting_fetch_sends_only_plain_http_exchanges() {
-    use busbar_plugin_abi::plane::CARRIER_WEBSOCKET;
     let fake = picking(Fake::default());
     {
         let mut pieces = fake.pieces.lock().unwrap();
@@ -2128,13 +2128,13 @@ fn a_sighting_fetch_sends_only_plain_http_exchanges() {
     let mut send = walk.sender();
     for refused in [
         UpExchange {
-            carrier: CARRIER_WEBSOCKET,
+            carrier: core_carrier::WEBSOCKET,
             method: Some("GET".into()),
             body: Vec::new(),
             ..exchange()
         },
         UpExchange {
-            carrier: CARRIER_GRPC,
+            carrier: core_carrier::GRPC,
             ..exchange()
         },
         UpExchange {

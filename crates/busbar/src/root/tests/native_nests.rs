@@ -6,7 +6,7 @@ use busbar_contract::route::{METHOD_GET, METHOD_HEAD, METHOD_POST, PATH_EXACT};
 use busbar_kernel::guest::{Line, LineAuth, Route};
 use busbar_kernel::plane_driver::port_routes::Mounted;
 use busbar_kernel::plane_driver::port_routes::PortRoutes;
-use busbar_plugin_abi::plane::AUTH_PRINCIPAL;
+use busbar_ports::plane::route_who::PRINCIPAL as AUTH_PRINCIPAL;
 
 fn routes(entries: &[(u32, &str, u32)]) -> PortRoutes {
     PortRoutes {
@@ -25,7 +25,6 @@ fn routes(entries: &[(u32, &str, u32)]) -> PortRoutes {
                 auth: AUTH_PRINCIPAL,
                 effective: AUTH_PRINCIPAL,
                 pattern: (*pattern).into(),
-                cred_header: None,
                 resource_kinds: Default::default(),
                 catalog: false,
             })
@@ -193,10 +192,10 @@ fn nest_of(parent: &UnitRecord, principal: Option<Arc<VirtualKey>>) -> Nest {
 /// exists for an ordinary child: the parent's key is only the money admission it spends.
 #[tokio::test]
 async fn nested_child_of_a_keyed_parent_is_refused_on_a_principal_route() {
-    use busbar_kernel::plane_driver::port_auth::{admit, NoTickets};
+    use busbar_kernel::plane_driver::port_auth::{admit, IssuedFor};
     use busbar_kernel::refusal::CoreRefusals;
     use busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED;
-    use busbar_plugin_abi::plane::{AUTH_OPTIONAL, AUTH_PUBLIC};
+    use busbar_ports::plane::route_who::{OPTIONAL as AUTH_OPTIONAL, PUBLIC as AUTH_PUBLIC};
     let key = parent_key();
     let parent = UnitRecord {
         principal: Some(Arc::clone(&key)),
@@ -211,14 +210,22 @@ async fn nested_child_of_a_keyed_parent_is_refused_on_a_principal_route() {
     );
     assert!(creds.bearer.is_none(), "no credential is copied to a child");
     let refusals = CoreRefusals::new();
-    let refused = admit(9, AUTH_PRINCIPAL, &creds, &NoTickets, &refusals, "", 1)
-        .await
-        .err()
-        .expect("a principal route refuses a nested child on its parent's key");
+    let refused = admit(
+        9,
+        AUTH_PRINCIPAL,
+        &creds,
+        IssuedFor::nothing(),
+        &refusals,
+        "",
+        1,
+    )
+    .await
+    .err()
+    .expect("a principal route refuses a nested child on its parent's key");
     assert_eq!(refused.status, 401);
     assert_eq!(refused.code, R_AUTH_REQUIRED);
     for open in [AUTH_OPTIONAL, AUTH_PUBLIC] {
-        let admitted = admit(9, open, &creds, &NoTickets, &refusals, "", 1)
+        let admitted = admit(9, open, &creds, IssuedFor::nothing(), &refusals, "", 1)
             .await
             .ok()
             .expect("an open route serves the child");
@@ -290,7 +297,7 @@ mod nest_custody {
     use busbar_kernel::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope};
     use busbar_plugin_abi::fail::FaultReason;
     use busbar_plugin_abi::host_side::caller::BoxFut;
-    use busbar_plugin_abi::plane::AUTH_PUBLIC;
+    use busbar_ports::plane::route_who::PUBLIC as AUTH_PUBLIC;
     use busbar_ports::plane::{
         PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
     };
@@ -1443,7 +1450,7 @@ mod nest_custody {
     /// child of the same parent is still refused there before its plane runs.
     #[tokio::test]
     async fn a_host_bound_child_is_served_as_its_parent_where_an_ordinary_child_is_refused() {
-        use busbar_kernel::plane_driver::port_auth::{admit, NoTickets};
+        use busbar_kernel::plane_driver::port_auth::{admit, IssuedFor};
         use busbar_kernel::refusal::CoreRefusals;
 
         let key = payer();
@@ -1467,7 +1474,7 @@ mod nest_custody {
             9,
             AUTH_PRINCIPAL,
             &creds,
-            &NoTickets,
+            IssuedFor::nothing(),
             &CoreRefusals::new(),
             "",
             1,
