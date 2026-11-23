@@ -636,7 +636,13 @@ fn bind_ungoverned_principals(root: &mut Pairs, report: &mut Vec<String>) {
         ));
         report.push(
             busbar_kernel::diagnostics::coded::migrate_ungoverned_binding_added(
-                &provider, role, who,
+                &provider,
+                role,
+                who,
+                GROUP_GRANT
+                    .strip_prefix("allowed_")
+                    .map_or(GROUP_GRANT, |term| term.strip_suffix('s').unwrap_or(term)),
+                GROUP_GRANT,
             )
             .into(),
         );
