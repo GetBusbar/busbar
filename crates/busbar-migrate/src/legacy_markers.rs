@@ -18,7 +18,6 @@
 //! 1.5.5 step converts a marker's input (the dead-pass rule): that is the work of a step from the
 //! 1.x shape, once one is registered (docs/design/migrate-chain.md).
 
-use busbar_contract::section::RESERVED_POOLS_KEY as GROUPS;
 use busbar_contract::yaml::{MappingExt, Pairs, Value, ValueExt};
 
 use crate::version::Shape;
@@ -281,8 +280,13 @@ fn markers(doc: &Value, roles: &ExporterRoles) -> Vec<String> {
             }
         }
     }
-    if let Some(groups) = get(root, GROUPS).and_then(|v| v.as_mapping().cloned()) {
-        for (name, p) in &groups {
+    // Member sets are read where the document holds them: any root block's named entry (1.x held
+    // them under one block, which the text names by its key as written).
+    for (block, sets) in root.iter() {
+        let (Some(block), Some(sets)) = (block.as_str(), sets.as_mapping()) else {
+            continue;
+        };
+        for (name, p) in sets {
             let members = p
                 .as_mapping()
                 .and_then(|m| get(m, "members"))
@@ -293,7 +297,7 @@ fn markers(doc: &Value, roles: &ExporterRoles) -> Vec<String> {
                 .any(|mem| mem.as_mapping().is_some_and(|m| m.contains_key("target")))
             {
                 markers.push(format!(
-                    "`{GROUPS}.{}.members[].target:` (renamed to model)",
+                    "`{block}.{}.members[].target:` (renamed to model)",
                     name.as_str().unwrap_or("?")
                 ));
             }
@@ -303,7 +307,7 @@ fn markers(doc: &Value, roles: &ExporterRoles) -> Vec<String> {
                 .is_some_and(|m| m.contains_key("action"))
             {
                 markers.push(format!(
-                    "`{GROUPS}.{}.on_exhausted.action:` (the action wrapper is gone; use a bare \
+                    "`{block}.{}.on_exhausted.action:` (the action wrapper is gone; use a bare \
                      `reject`/`least_bad` or `{{ fallback_pool: <pool> }}`)",
                     name.as_str().unwrap_or("?")
                 ));
