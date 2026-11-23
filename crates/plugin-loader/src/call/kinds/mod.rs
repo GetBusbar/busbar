@@ -148,9 +148,10 @@ mod layout_tests {
                 auth::OUTBOUND,
                 auth::REFRESH,
                 auth::SERVE,
-                auth::FRAME
+                auth::FRAME,
+                auth::VERIFY_IO
             ],
-            [0, 1, 2, 3, 4, 5]
+            [0, 1, 2, 3, 4, 5, 6]
         );
         assert_eq!([hook::ON, hook::ON_IO], [0, 1]);
         assert_eq!(
@@ -196,6 +197,7 @@ mod layout_tests {
         use busbar_plugin_abi::transport as t;
         assert_eq!(1u64 << auth::SERVE, a::M_SERVE);
         assert_eq!(1u64 << auth::FRAME, a::M_FRAME);
+        assert_eq!(1u64 << auth::VERIFY_IO, a::M_VERIFY_IO);
         assert_eq!(1u64 << plane::CHANNEL, p::M_CHANNEL);
         assert_eq!(1u64 << plane::DEMUX, p::M_DEMUX);
         assert_eq!(1u64 << transport::EMIT, t::M_EMIT);
@@ -282,7 +284,8 @@ mod against_the_contract {
                 u(auth::OUTBOUND),
                 u(auth::REFRESH),
                 u(auth::SERVE),
-                u(auth::FRAME)
+                u(auth::FRAME),
+                u(auth::VERIFY_IO)
             ],
             [
                 a::slot::verify,
@@ -290,7 +293,8 @@ mod against_the_contract {
                 a::slot::outbound,
                 a::slot::refresh,
                 a::slot::serve,
-                a::slot::frame
+                a::slot::frame,
+                a::slot::verify_io
             ]
         );
         assert_eq!([u(hook::ON), u(hook::ON_IO)], [h::slot::on, h::slot::on_io]);
@@ -346,7 +350,7 @@ mod against_the_contract {
                 t::slot::offer
             ]
         );
-        // And the loader's own table of the 35 methods names them as the contract does.
+        // And the loader's own table of the 36 methods names them as the contract does.
         for (kind, names) in [
             (busbar_plugin_abi::types::KindCode::Store, &st::METHODS[..]),
             (busbar_plugin_abi::types::KindCode::Secret, &s::METHODS[..]),
@@ -629,6 +633,10 @@ mod against_the_contract {
                 busbar_plugin_abi::auth::pack::login(at, 2, Bytes::new(bytes), |call| cross(call));
             },
         );
+        // D-AUTH-VERIFY-IO: verify_io is one blob, the Q_* request records, no head.
+        check(&Frame::new((), [], [bytes.as_slice()]), |at, cross| {
+            busbar_plugin_abi::auth::pack::verify_io(at, Bytes::new(bytes), |call| cross(call));
+        });
         check(&Frame::new((), [], [bytes.as_slice()]), |at, cross| {
             busbar_plugin_abi::secret::pack::resolve(at, Bytes::new(bytes), |call| cross(call));
         });
