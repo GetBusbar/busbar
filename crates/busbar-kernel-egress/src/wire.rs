@@ -37,7 +37,7 @@ pub const STATUS_INTERNAL_ERROR: u16 = 500;
 pub struct Shed {
     /// The status the client sees.
     pub status: u16,
-    /// The dialect-agnostic kind the plane maps into its own envelope.
+    /// The presentation-agnostic kind the plane maps into its own envelope.
     pub kind: &'static str,
     /// The words.
     pub detail: &'static str,
