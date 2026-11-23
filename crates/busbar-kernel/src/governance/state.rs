@@ -1041,12 +1041,17 @@ impl GovState {
         self.money_view.priced();
 
         let spend = cell.spend(cost, include_request_fee);
+        let (tokens, units) = native_runtime::sum_counts(
+            cell,
+            &crate::persistence::observations::BudgetTotal::default(),
+        )?;
         Ok(spend
             .and_then(Money::minor_i64)
             .map(|spend_cents| DerivedUsage {
                 spend_cents,
-                tokens: cell.total_tokens(),
+                tokens,
                 requests: cell.requests,
+                units,
             }))
     }
 
