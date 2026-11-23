@@ -2181,7 +2181,8 @@ impl EgressFarEnd<'_> {
                 .locate_head(e.caller, need, url, self.attempt_cap(now.millis))
             {
                 Ok(located) => located,
-                Err(_) => {
+                Err(error) => {
+                    tracing::warn!(?error, "the upstream connection head could not be located");
                     self.lock().unsent = Some(RefusalCode::UnsentOpenRefused);
                     self.settle_attempt(&record);
                     return false;

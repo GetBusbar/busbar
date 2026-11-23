@@ -999,6 +999,14 @@ async fn exhausted<K: Calls + ?Sized>(
         refusal,
         connect,
     } = end;
+    tracing::warn!(
+        route = req.route,
+        attempts = ran.attempts,
+        ?unsent,
+        ?refusal,
+        local_quota,
+        "the upstream walk exhausted without serving the request"
+    );
     let code = if local_quota {
         busbar_plugin_abi::fail::refused::R_RATE_LIMITED
     } else {
