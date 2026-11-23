@@ -150,6 +150,9 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_install_limits()
     let mut file_document = document.clone();
     file_document["listen_insecure_transport"] =
         json::json!({ "accept": ["plaintext"], "reason": "test fixture listener" });
+    // The fixture serves the empty data chain as the anonymous caller with no grant (the boot
+    // refuses an empty chain); the file a rebuild reads states that same posture.
+    file_document["auth"]["chain"] = json::json!(["anonymous"]);
     std::fs::write(&config_path, json::to_vec_pretty(&file_document).unwrap()).unwrap();
     let (served, outage) = serve_behind_outage(
         document,
@@ -180,11 +183,11 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_install_limits()
         .send()
         .await
         .unwrap();
+    let put_status = put.status().as_u16();
+    let refusal = put.text().await.unwrap_or_default();
     assert_eq!(
-        put.status().as_u16(),
-        400,
-        "the Store refusal must fail the persist step: {:?}",
-        put.text().await
+        put_status, 400,
+        "the Store refusal must fail the persist step: {refusal}"
     );
 
     let after = busbar_kernel::config::limits::installed();
@@ -205,7 +208,7 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_install_limits()
     let _ = std::fs::remove_dir_all(&dir);
     assert!(
         outage.failures.load(Ordering::SeqCst) > 0,
-        "the rejection must cross the planted real Store overlay write failure"
+        "the rejection must cross the planted real Store overlay write failure: {refusal}"
     );
     let _ = handle.await;
     println!("{WITNESS}");
@@ -268,6 +271,9 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_rotate_gov_crede
     let mut file_document = document.clone();
     file_document["listen_insecure_transport"] =
         json::json!({ "accept": ["plaintext"], "reason": "test fixture listener" });
+    // The fixture serves the empty data chain as the anonymous caller with no grant (the boot
+    // refuses an empty chain); the file a rebuild reads states that same posture.
+    file_document["auth"]["chain"] = json::json!(["anonymous"]);
     std::fs::write(&config_path, json::to_vec_pretty(&file_document).unwrap()).unwrap();
     let (served, outage) = serve_behind_outage(
         document,
@@ -306,11 +312,11 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_rotate_gov_crede
         .send()
         .await
         .unwrap();
+    let put_status = put.status().as_u16();
+    let refusal = put.text().await.unwrap_or_default();
     assert_eq!(
-        put.status().as_u16(),
-        400,
-        "the Store refusal must fail the persist step: {:?}",
-        put.text().await
+        put_status, 400,
+        "the Store refusal must fail the persist step: {refusal}"
     );
 
     assert_eq!(
@@ -334,7 +340,7 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_rotate_gov_crede
     let _ = std::fs::remove_dir_all(&dir);
     assert!(
         outage.failures.load(Ordering::SeqCst) > 0,
-        "the rejection must cross the planted real Store overlay write failure"
+        "the rejection must cross the planted real Store overlay write failure: {refusal}"
     );
     let _ = handle.await;
     println!("{WITNESS}");
