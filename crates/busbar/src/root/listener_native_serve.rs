@@ -18,11 +18,11 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use busbar_core_connector::framed_stream::session::{
-    self, Feed, Inbound, ReadHolders, RegisterResponse, Wiring,
+    self, Feed, FeedEnding, Inbound, ReadHolders, RegisterResponse, Wiring,
 };
 use busbar_core_connector::listen::{Admits, Admitted};
 use busbar_kernel::inbound::native::StreamOwner;
-use busbar_kernel::plane_driver::port_duplex::{ClientEvent, DrainNotice};
+use busbar_kernel::plane_driver::port_duplex::{ClientEvent, DrainNotice, SessionLimit};
 use busbar_plugin_abi::transport::{CR_DRAIN, CR_NORMAL, CR_REVOKED, CR_TIMEOUT};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
@@ -350,27 +350,11 @@ async fn accepted(
             };
             // Drop the active supervisor and driver before this wait. The physical owner and
             // response identity retain their original monotonic stream numbers.
-            let revocation = parked.ingress.connection.revocation();
-            let mut byte = [0_u8; 1];
             if !*stopped.borrow() {
-                tokio::select! {
-                    read = parked.session.first_byte(&mut byte) => {
-                        let read = read.map_err(InputError::Io)?;
-                        let now = std::time::Instant::now();
-                        let ingested = parked.session.conn.ingest(&byte[..read], now).map(|_| ());
-                        byte.fill(0);
-                        ingested.map_err(|_| InputError::Invalid)?;
-                    },
-                    _ = revocation.revoked() => {},
-                    _ = stopped.changed() => {},
-                    () = async {
-                        if parked.heads != 0 {
-                            std::future::pending::<()>().await;
-                        } else {
-                            tokio::time::sleep_until(parked.first_head_due.into()).await;
-                        }
-                    } => {},
-                }
+                // Boxed for the parked spell only: its waits (the read, the revocation cut's timer
+                // and notification, the listener's stop, the first head's timer) are otherwise laid
+                // out inline in this task, which every connection holds from its accept on.
+                Box::pin(parked_wait(&mut parked, &mut stopped)).await?;
             }
             let (conn, io, delivery) = parked.session.into_parts();
             let (delivery, progress) = delivery.into_parts();
@@ -390,6 +374,38 @@ async fn accepted(
         ended_with(&listener, stop);
     }
     ended
+}
+
+/// A parked connection's wait for its next active spell: its peer's next byte (read and ingested,
+/// never replayed), a revocation cut, the listener's stop, or, before any head, its first head
+/// falling due. Each of these ends the wait and the caller rebuilds the active supervisor, which
+/// answers the cut, the stop or the deadline as it does for an active connection.
+async fn parked_wait(
+    parked: &mut ParkedConnection,
+    stopped: &mut watch::Receiver<bool>,
+) -> Result<(), InputError> {
+    let revocation = parked.ingress.connection.revocation();
+    let (heads, first_head_due) = (parked.heads, parked.first_head_due);
+    let mut byte = [0_u8; 1];
+    tokio::select! {
+        read = parked.session.first_byte(&mut byte) => {
+            let read = read.map_err(InputError::Io)?;
+            let now = std::time::Instant::now();
+            let ingested = parked.session.conn.ingest(&byte[..read], now).map(|_| ());
+            byte.fill(0);
+            ingested.map_err(|_| InputError::Invalid)?;
+        },
+        _ = revocation.revoked() => {},
+        _ = stopped.changed() => {},
+        () = async {
+            if heads != 0 {
+                std::future::pending::<()>().await;
+            } else {
+                tokio::time::sleep_until(first_head_due.into()).await;
+            }
+        } => {},
+    }
+    Ok(())
 }
 
 /// A connection that ends with a failure used to end in silence: the listener loop joins its task
@@ -479,6 +495,26 @@ fn stop_connection(
     if let Some(close) = close.take() {
         let _ = close.send(reason);
     }
+}
+
+/// HOW AN ADOPTED SESSION'S STREAM ENDS when its feed ends without the answer's END: at its
+/// limit the connection is closed as timed out (CR_TIMEOUT: transport-ws 1013); when its plane
+/// refused the committed session, the stream is refused in core's words with that refusal's
+/// neutral status (transport-ws: a close frame, 4xx = 1008, the text as its reason); otherwise
+/// it is the cut feed's failure refusal (1011).
+fn adopted_feed_end(limit: Arc<SessionLimit>) -> session::FeedEnd {
+    Arc::new(move |stream| {
+        if stream != super::handover::ADOPTED_STREAM {
+            return None;
+        }
+        if limit.reached() {
+            return Some(FeedEnding::Close(CR_TIMEOUT));
+        }
+        limit.refused().map(|refusal| FeedEnding::Refuse {
+            status: refusal.status,
+            text: refusal.text,
+        })
+    })
 }
 
 /// AN UPGRADED SESSION AT ITS LIMIT (its plane's stated ceiling): the engine ends it as timed out
@@ -834,11 +870,7 @@ fn supervise(
                                 Ok(next) => {
                                     let (park, receiver) = oneshot::channel();
                                     parked_rx = receiver;
-                                    let limit = Arc::clone(&next.limit);
-                                    let feed_end: session::FeedEnd = Arc::new(move |stream| {
-                                        (stream == super::handover::ADOPTED_STREAM && limit.reached())
-                                            .then_some(CR_TIMEOUT)
-                                    });
+                                    let feed_end = adopted_feed_end(Arc::clone(&next.limit));
                                     driver.set(session::drive_parking_with_feed_end(next.conn, next.io, next.progress, next.wiring, Some(park), Some(feed_end)));
                                     close = Some(next.close);
                                     lanes = session::CoreLanes::made(session::CoreEnds {
@@ -1057,6 +1089,32 @@ pub(super) mod tests {
 
     /// A connection core ends because a deadline passed says so (CR_TIMEOUT, transport-ws 1013);
     /// every other failure keeps CR_NORMAL.
+    /// A COMMITTED SESSION ITS PLANE REFUSED (a Gemini caller's setup naming a model it may not
+    /// use) is ended refused, in core's words, with the refusal's neutral status: transport-ws
+    /// writes close 1008 with that reason, where a cut feed is the failure's close (1011). Its
+    /// limit still wins: a session past it is closed as timed out.
+    #[test]
+    fn an_adopted_session_its_plane_refused_ends_refused_not_as_a_failure() {
+        use busbar_kernel::plane_driver::port_duplex::{refused_session, ClientMessages, Ending};
+        use busbar_plugin_abi::fail::refused::R_DENIED;
+        const ADOPTED: u64 = super::super::handover::ADOPTED_STREAM;
+        let (_caller, events) = mpsc::channel::<ClientEvent>(1);
+        let caller = ClientMessages::new(events, None);
+        let end = adopted_feed_end(Arc::clone(caller.limit()));
+        assert_eq!(end(ADOPTED), None, "a cut feed is the failure's refusal");
+        caller.ending(Ending::Refused(refused_session(R_DENIED)));
+        assert_eq!(
+            end(ADOPTED),
+            Some(FeedEnding::Refuse {
+                status: 403,
+                text: "the plane refused this session: not permitted",
+            })
+        );
+        assert_eq!(end(ADOPTED + 1), None, "only the adopted stream");
+        caller.limit().reach();
+        assert_eq!(end(ADOPTED), Some(FeedEnding::Close(CR_TIMEOUT)));
+    }
+
     #[test]
     fn a_connection_ended_by_a_passed_deadline_reports_cr_timeout() {
         assert_eq!(

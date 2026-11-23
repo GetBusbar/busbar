@@ -72,6 +72,24 @@ fn line(plugin: &str, instance: &str) -> String {
     )
 }
 
+/// Whether a retired stdio entry carries `limits.request_body_max_bytes`: the line cap the retired plugin read.
+fn has_body_cap(entry: &Value) -> bool {
+    entry
+        .as_mapping()
+        .and_then(|settings| settings.get_key("limits"))
+        .and_then(|limits| limits.as_mapping())
+        .is_some_and(|limits| limits.get_key("request_body_max_bytes").is_some())
+}
+
+/// The one report line for a retired stdio entry that set `limits.request_body_max_bytes`: it is not read.
+fn cap_line(instance: &str) -> String {
+    format!(
+        "transport.{instance}: `limits.request_body_max_bytes` is not read: the retired \
+         `busbar-transport-stdio` plugin is gone and a line may be at most 4 MiB (the plugin's line limit \
+         setting is no longer read)."
+    )
+}
+
 /// 1d: remove every `transport:` entry that names a retired carrier, deciding on the interpolated document
 /// and editing the template tree (the patch writer keeps the order of what is left). One report line per
 /// carrier, naming the first instance that held it; the section is removed with its last entry.
@@ -79,6 +97,13 @@ pub(crate) fn drop_retired(root: &mut Pairs, resolved: &Value, report: &mut Vec<
     let Some(entries) = resolved.at(SECTION).as_mapping() else {
         return;
     };
+    let capped: Option<&str> = entries.iter().find_map(|(instance, entry)| {
+        if carrier(entry) == Some(PLUGINS[1]) && has_body_cap(entry) {
+            instance.as_str()
+        } else {
+            None
+        }
+    });
     let named: Vec<(&str, &'static str)> = entries
         .iter()
         .filter_map(|(instance, entry)| Some((instance.as_str()?, carrier(entry)?)))
@@ -95,6 +120,9 @@ pub(crate) fn drop_retired(root: &mut Pairs, resolved: &Value, report: &mut Vec<
             told.push(plugin);
             report.push(line(plugin, instance));
         }
+    }
+    if let Some(instance) = capped {
+        report.push(cap_line(instance));
     }
     let emptied = section.iter().next().is_none();
     if emptied {
