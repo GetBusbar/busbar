@@ -140,7 +140,7 @@ pub(crate) fn starts<'i, K: Kind>(
     .into()
 }
 
-/// The chain's request block lent as buffer 0 (no copy, given back to the pool when the token retires).
+/// The chain's request block lent as buffer 0 (no copy, given back when the token retires).
 #[inline(always)]
 pub(crate) fn staged(req: &mut PooledOut) -> (ChainBufs, usize) {
     busbar_plugin_abi::host_side::proxy::staged(req)

@@ -15,7 +15,7 @@
 //!   breach charges the instance (`Instance::charge`: quarantine, audit `plugin_fault`) and ends the session.
 //! * **The per-stream `held` bit** (round 16): STREAM_FULL holds the stream and arms its stall deadline
 //!   (`limits.stream_stall_ms`, [`super::StreamHolds`]); while held, core calls no `emit` for it and pulls
-//!   nothing from the feed behind it, while its siblings flow; STREAM_WRITABLE or the stream's end releases
+//!   nothing from the feed behind it, while its siblings flow; STREAM_WRITABLE or the stream end releases
 //!   it; at the deadline core calls `emit(stream, E_RESET, RESET_STALLED)`, ends the feed as for a peer reset
 //!   and counts `transport_stream_stalled_total`.
 //! * **Core's own refusals** (round 9): a stream core ends with no plane able to render it is
@@ -177,18 +177,18 @@ const FEED_GONE_TEXT: &str = "the exchange feeding this stream ended before the 
 /// session task acts on it only after the call returned. Socket bytes are copied into the session's one
 /// output buffer ([`Actions`]) and named by a [`Span`]; bytes for the plane keep their own [`Payload`].
 ///
-/// THE ONE OUTPUT MODEL (transport 2.0): the only record that carries connection bytes is
+/// THE ONE SET OF OUTPUT RULES (transport 2.0): the only record that carries connection bytes is
 /// [`Act::WirePart`]. There is no plain write, no abort or quiescent fact, no pause or resume: a
 /// failed stream is its [`Act::WireEnd`], and the engine stops reading the connection itself.
 #[derive(Debug)]
 pub enum Act {
-    /// SESSION: what `begin` states the session is (whether it carries several streams at once, and
+    /// SESSION: what `begin` states the session is (whether it carries several lanes at once, and
     /// the windows it then holds the engine's inbound body to).
     Session(records::Session),
     /// STREAM_BUSY: the head of an `emit(0, E_HEAD)` was not taken; nothing opened, nothing written.
     Busy,
-    /// NO_NEW_STREAMS: the far end is closing; open streams finish, none may open.
-    NoNewStreams,
+    /// NO_NEW_STREAMS: the far end is closing; open lanes finish, none may open.
+    NoNewLanes,
     /// WIRE_PART: bytes for the connection, in order, held in the session's charged output buffer.
     WirePart {
         /// The stream the bytes belong to; 0 is the connection itself.
@@ -218,12 +218,12 @@ pub enum Act {
     Wake(u64),
     /// UPGRADE + LEFTOVER: hand the connection to `protocol`'s transport with the bytes read past the head.
     Upgrade {
-        /// The protocol named (e.g. `websocket`).
+        /// The protocol named (an upgrade token).
         protocol: Name,
         /// The bytes the framer read past the head.
         leftover: Payload,
     },
-    /// STREAM_HEAD: a stream's head records.
+    /// STREAM_HEAD: a stream head records.
     Head {
         /// The stream.
         stream: u64,
@@ -275,7 +275,7 @@ impl Act {
             Self::Session(session) => (Out::Session(*session), None),
             Self::Opened(stream) => (Out::Opened(*stream), None),
             Self::Busy => (Out::Busy, None),
-            Self::NoNewStreams => (Out::NoNewStreams, None),
+            Self::NoNewLanes => (Out::NoNewLanes, None),
             Self::WirePart {
                 stream,
                 class,
@@ -287,7 +287,7 @@ impl Act {
                         class: *class,
                         _r: 0,
                     },
-                    // A part past the record's own bound is no part of this model: the driver reads
+                    // A part past the record's own bound is outside these rules: the driver reads
                     // the zero as L1.
                     len: u32::try_from(bytes.len()).unwrap_or(0),
                 },
@@ -350,7 +350,7 @@ pub(crate) enum Called {
     Idle,
 }
 
-/// The connector's side of the answer grammar and of the held streams, with no port in it: every
+/// The connector's side of the answer grammar and of the held lanes, with no port in it: every
 /// `TransportOut` of one call goes through [`Answers::take`], then [`Answers::finish`] judges the whole
 /// answer and returns what it asks of core.
 pub(crate) struct Answers {
@@ -364,8 +364,8 @@ pub(crate) struct Answers {
     stated: bool,
     /// This answer is STREAM_BUSY: the head was not taken.
     busy: bool,
-    /// STREAM_FULL streams of this answer, judged at its end (STREAM_OPENED may come later in it).
-    full: FullStreams,
+    /// STREAM_FULL lanes of this answer, judged at its end (STREAM_OPENED may come later in it).
+    full: FullLanes,
     opened: Option<u64>,
     /// An `emit(E_CLOSE)` answer already carried its CLOSE.
     closing: bool,
@@ -377,15 +377,15 @@ pub(crate) struct Answers {
     closed: bool,
 }
 
-/// The STREAM_FULL streams one answer named, as far as the answer's judgement needs them: whether there
+/// The STREAM_FULL lanes one answer named, as far as the answer's judgement needs them: whether there
 /// was one, the first, and whether any other differed from it (no list is kept).
 #[derive(Default)]
-struct FullStreams {
+struct FullLanes {
     first: Option<u64>,
     mixed: bool,
 }
 
-impl FullStreams {
+impl FullLanes {
     fn push(&mut self, stream: u64) {
         match self.first {
             None => self.first = Some(stream),
@@ -418,7 +418,7 @@ impl Answers {
             called: Called::Begin,
             now,
             acts: Actions::new(&source)?,
-            full: FullStreams::default(),
+            full: FullLanes::default(),
             source,
             capacity_failed: false,
             stated: false,
@@ -483,7 +483,7 @@ impl Answers {
             return Ok(());
         }
         if self.called == Called::Close {
-            // The E_CLOSE answer grammar: parts (and the end marks of the streams the close ends),
+            // The E_CLOSE answer grammar: parts (and the end marks of the lanes the close ends),
             // then at most one CLOSE, and nothing after it.
             match *out {
                 TransportOut::WirePart {
@@ -556,7 +556,7 @@ impl Answers {
                 }
                 _ => self.breach(),
             },
-            TransportOut::NoNewStreams => self.acts.push(Act::NoNewStreams)?,
+            TransportOut::NoNewStreams => self.acts.push(Act::NoNewLanes)?,
             TransportOut::Close { abort } => {
                 self.acts.push(Act::Close { abort })?;
                 self.closed = true;
@@ -646,7 +646,7 @@ impl Answers {
             return Err(reason);
         }
         // `begin` states the session, exactly once (both roles): the driver reads the windows and
-        // whether several streams are carried from it, never from a protocol name.
+        // whether several lanes are carried from it, never from a protocol name.
         if self.called == Called::Begin && !self.stated {
             self.acts.clear();
             self.full.clear();
@@ -675,7 +675,7 @@ impl Answers {
             // A set that carries E_END ends the stream as E_END alone does.
             let ends = piece & (wire::E_END | wire::E_RESET | wire::E_REFUSE) != 0;
             if ends {
-                // The stream's end releases it: nothing more is emitted on it.
+                // The stream end releases it: nothing more is emitted on it.
                 self.holds.release(stream);
             } else if let (Some(held), false) = (mine, self.full.is_empty()) {
                 self.holds.hold(held, self.now);
@@ -773,7 +773,7 @@ pub(crate) enum Call<'a> {
 
 impl TransportConn {
     /// The delivery driver refused the answer whole: nothing of it was written. A breach of the
-    /// output model charges the instance like every grammar breach and ends the session; the queue's
+    /// output rules charges the instance like every grammar breach and ends the session; the queue's
     /// own refusal (no memory for the run) charges nobody.
     fn reject_output(&mut self, fault: Fault) -> Ended {
         if !fault.charged() {
@@ -782,7 +782,7 @@ impl TransportConn {
         }
         tracing::error!(
             fault = ?fault,
-            "transport_fault: the session broke a rule of the output model; nothing of that answer is written"
+            "transport_fault: the session broke a rule of the output rules; nothing of that answer is written"
         );
         match self.backend.take() {
             Some(Backend::Port { handle, .. }) => {
@@ -802,7 +802,7 @@ impl TransportConn {
     }
 
     /// `begin` the framer's session on a connection (`conn`: role, flags, the negotiated ALPN, SNI, peer,
-    /// local, the peer certificate, leftover, head, `mono_ns`), holding streams under `stall_ms`
+    /// local, the peer certificate, leftover, head, `mono_ns`), holding lanes under `stall_ms`
     /// (`limits.stream_stall_ms`, `None` = the default). `storage` is the original trusted listener
     /// or dial account, required before any callback copy. Returns the session and its funded answer.
     pub fn begin(
@@ -831,7 +831,7 @@ impl TransportConn {
     }
 
     /// A scripted session has no `begin`: its first actions state what `begin` would have (a session
-    /// that carries several streams with the reference windows, or one that carries one stream).
+    /// that carries several lanes with the reference windows, or one that carries one stream).
     #[cfg(test)]
     pub(crate) fn scripted_as(
         script: tests::Script,
@@ -1116,7 +1116,7 @@ impl TransportConn {
     }
 
     /// Every held stream whose stall deadline has passed at `now` is reset with
-    /// `emit(stream, E_RESET, RESET_STALLED)`. Returns those streams, ascending (the caller ends each feed as for
+    /// `emit(stream, E_RESET, RESET_STALLED)`. Returns those lanes, ascending (the caller ends each feed as for
     /// a peer reset and counts `transport_stream_stalled_total`), and what the answers asked of core.
     pub fn stall(&mut self, now: Instant) -> Result<(&[u64], &mut Actions), Ended> {
         let count = self.answers.take_stalled(now).len();
@@ -1309,7 +1309,7 @@ fn parts_of(piece: u32, bytes: &[u8]) -> EmitParts<'_> {
 /// The session counters the connector keeps for the kernel's recorder.
 #[derive(Debug, Default)]
 pub struct SessionCounters {
-    /// `transport_stream_stalled_total`: streams reset with E_RESET(RESET_STALLED).
+    /// `transport_stream_stalled_total`: lanes reset with E_RESET(RESET_STALLED).
     pub stalled: AtomicU64,
     /// E_CLOSE calls not made because the session was already over (CLOSE answered, EOF, a lost socket,
     /// a quarantined instance).
@@ -1338,7 +1338,7 @@ pub struct Feed {
     pub stream: u64,
     /// The pieces.
     pub pieces: mpsc::Receiver<Piece>,
-    /// ROLE_CLIENT: told the opened stream's id.
+    /// ROLE_CLIENT: told the opened stream id.
     pub opened: Option<oneshot::Sender<u64>>,
 }
 
@@ -1427,7 +1427,7 @@ pub struct Wiring {
 pub struct CoreEnds {
     /// Dedicated bounded admission queue, independent of held or full body feeds.
     pub registrations: mpsc::Sender<RegisterResponse>,
-    /// Feeds core attaches as streams appear (and, ROLE_CLIENT, as it opens them).
+    /// Feeds core attaches as lanes appear (and, ROLE_CLIENT, as it opens them).
     pub feeds: mpsc::Sender<Feed>,
     /// The framer's stream items, in order.
     pub inputs: mpsc::Receiver<Inbound>,
@@ -1714,7 +1714,7 @@ impl<S> Outcome<S> {
 struct Slot {
     pieces: mpsc::Receiver<Piece>,
     /// A piece taken from `pieces` to see whether it joins a set ([`gather`]) that did not, and that
-    /// its turn then did not emit: it is this stream's next piece, before anything in `pieces`.
+    /// its turn then did not emit: it is this stream next piece, before anything in `pieces`.
     ahead: Option<Piece>,
     held: bool,
     head_sent: bool,
@@ -1813,7 +1813,7 @@ impl Task {
     }
 
     /// ONE ANSWER, APPLIED. The delivery driver takes it first, whole: checked against the output
-    /// model, then its parts placed for the connection as one run (a breach places nothing). The run
+    /// rules, then its parts placed for the connection as one run (a breach places nothing). The run
     /// goes to the connection from the session's own buffer and is flushed; only then are the
     /// answer's other acts taken in order
     /// (stream items queued for core, the timer, an end that closes, a CLOSE, an UPGRADE). However it
@@ -1924,11 +1924,11 @@ impl Task {
                 .iter()
                 .all(|act| matches!(act, Act::WirePart { .. }));
             let Some(slot) = self.slots.by_stream.get_mut(&stream) else {
-                // The stream's output ended: nothing more is emitted on it.
+                // The stream output ended: nothing more is emitted on it.
                 break;
             };
             if !bytes_only || !conn.is_live() || !io.ledger().takes_pieces(stream) || slot.held {
-                // A piece taken to see whether it joined stays the stream's next.
+                // A piece taken to see whether it joined stays the stream next.
                 slot.ahead = ahead.take();
                 break;
             }
@@ -1969,7 +1969,7 @@ impl Task {
                 // The driver's: checked, placed, written and recorded above.
                 Act::Session(_)
                 | Act::Busy
-                | Act::NoNewStreams
+                | Act::NoNewLanes
                 | Act::WirePart { .. }
                 | Act::WireSealed(_)
                 | Act::Opened(_) => {}
@@ -2240,7 +2240,7 @@ async fn close_by_core<S: AsyncWrite + Unpin>(
 
 /// THE SESSION TASK: drives `conn` (already begun; its actions hold the begin answer) over `io` until
 /// the framer closes, the peer closes with nothing left to carry, core closes it, the socket fails, a
-/// call fails, the transport breaks the output model, or the framer upgrades the connection.
+/// call fails, the transport breaks the output rules, or the framer upgrades the connection.
 ///
 /// ONE MECHANISM, BOTH ROLES: an accepted connection's output is driven by the delivery driver the dial
 /// uses (`wiring.delivery`, in the answering role). The session calls the transport and owns the
@@ -2329,7 +2329,7 @@ where
                 return over(&mut io, ended);
             }
         }
-        // The soonest of: the framer's timer, a held stream's stall, and a stream the engine reset
+        // The soonest of: the framer's timer, a held stream stall, and a stream the engine reset
         // whose end mark the transport still owes.
         let deadline = [
             task.wake_at,
@@ -2422,13 +2422,13 @@ where
                 .await;
             }
             // Core's reader took inbound body: on a session that multiplexes, the credit that reopens
-            // the stream's window is given when the driver says it is due.
+            // the stream window is given when the driver says it is due.
             Step::Took(stream, len) => match io.ledger().taken(stream, len) {
                 Some(count) if conn.is_live() => conn.consumed(stream, count, now).map(|_| ()),
                 _ => continue,
             },
             // The owner stops its answer: E_RESET, unless the transport already ended the stream. The
-            // verdict is still what the socket took; the transport owes the stream's end mark.
+            // verdict is still what the socket took; the transport owes the stream end mark.
             Step::Control(DeliveryControl::Cancel { stream, reason }) => {
                 task.slots.by_stream.remove(&stream);
                 if io.ledger().stop(stream, reason, now) && conn.is_live() {
@@ -2522,7 +2522,7 @@ where
                         flow => return finished(flow, conn, io),
                     }
                 } else {
-                    // The stream's output is over (its end mark, a reset), or the transport never
+                    // The stream output is over (its end mark, a reset), or the transport never
                     // announced it: nothing is emitted on it.
                     task.slots.by_stream.remove(&stream);
                     continue;
@@ -2950,7 +2950,7 @@ fn interim_head(head: &[u8]) -> bool {
 /// when it is small ([`SET_BODY_MAX`]) and, after a head, only when the head states no flag (the
 /// set's `arg` is then the body's); after a head that states one, only the end joins. Nothing joins
 /// an interim head ([`interim_head`]), a reset or a refusal, and the turn never waits for a piece.
-/// Returns a piece taken that did not join: it is the stream's next.
+/// Returns a piece taken that did not join: it is the stream next.
 fn gather(
     slots: &mut Slots,
     stream: u64,
