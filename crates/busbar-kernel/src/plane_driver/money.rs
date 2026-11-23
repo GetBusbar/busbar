@@ -597,6 +597,11 @@ struct Open {
     /// already counted against it: a crossing is audited once, and each checkpoint counts only
     /// what it adds.
     overshoot: Option<(busbar_contract::kept::Text, u64)>,
+
+    /// Per `on_exhaustion: finish` budget of a UNIT this live session ran past: the limit, the
+    /// unit, and the overshoot of that unit already recorded. A crossing is audited once per
+    /// (limit, unit), as [`Self::overshoot`] keeps it for money.
+    unit_overshoot: smallvec::SmallVec<[(busbar_contract::kept::Text, &'static str, Count); 1]>,
 }
 
 impl Open {
@@ -633,6 +638,7 @@ impl Open {
             dialled: false,
             unread: None,
             overshoot: None,
+            unit_overshoot: smallvec::SmallVec::new(),
         }
     }
 
@@ -1616,13 +1622,125 @@ impl PlaneMoney {
         let remaining = self
             .gov
             .session_budget_remaining(&m.cost, &m.key, m.arrived, pool);
-        if remaining.hard.is_none() && remaining.finish.is_none() {
+        let money = remaining.hard.is_some() || remaining.finish.is_some();
+        if !money && remaining.units.is_empty() {
             return false;
         }
-        let micros = named(&m.classes, usage_only(m, counts.iter().copied()))
-            .and_then(|units| m.cost.price_counts_nanos(&m.lane, &units))
-            .map(|nanos| nanos.div_ceil(NANOS_PER_MICRO));
-        self.session_dry(unit, &m.key.id, &remaining, micros)
+        let units = named(&m.classes, usage_only(m, counts.iter().copied()));
+        // Every hard budget is judged before any finish overshoot is recorded: a checkpoint that
+        // cuts the session records none.
+        if self.session_unit_hard_dry(&remaining, m.lane.as_str(), units.as_ref()) {
+            return true;
+        }
+        if money {
+            let micros = units
+                .as_ref()
+                .and_then(|units| m.cost.price_counts_nanos(&m.lane, units))
+                .map(|nanos| nanos.div_ceil(NANOS_PER_MICRO));
+            if self.session_dry(unit, &m.key.id, &remaining, micros) {
+                return true;
+            }
+        }
+        if let Some(units) = &units {
+            self.session_unit_finish(unit, &m.key.id, &remaining, m.lane.as_str(), units);
+        }
+        false
+    }
+
+    /// Whether a live session's usage (`units`, its checkpoint's counts by class name; `None` =
+    /// they could not be added up) dries a hard budget of a UNIT on its chain: the session has used
+    /// some of the unit and at least the count that budget had left. A session that uses none of a
+    /// unit cannot overspend it and runs on. Counts that cannot be added up, or a unit total that
+    /// leaves the count range, cut when a hard budget of a unit is held (fail closed, as an
+    /// unpriceable report cuts on a hard money budget).
+    fn session_unit_hard_dry(
+        &self,
+        remaining: &crate::governance::SessionRemaining,
+        lane: &str,
+        units: Option<&BTreeMap<String, Count>>,
+    ) -> bool {
+        remaining
+            .units
+            .iter()
+            .filter_map(|budget| budget.hard.map(|held| (budget.unit, held)))
+            .any(|(unit, held)| match units {
+                None => true,
+                Some(units) => !matches!(
+                    used_of(unit, lane, units),
+                    Ok(used) if used.is_zero() || used < held
+                ),
+            })
+    }
+
+    /// Record a live session's usage past each `on_exhaustion: finish` budget of a unit on its
+    /// chain: the session runs on, and the overshoot is recorded against the limit
+    /// ([`Self::unit_overshot`]). Only a session that uses some of the unit overshoots it.
+    fn session_unit_finish(
+        &self,
+        unit: UnitKey,
+        principal: &str,
+        remaining: &crate::governance::SessionRemaining,
+        lane: &str,
+        units: &BTreeMap<String, Count>,
+    ) {
+        for budget in &remaining.units {
+            let Some((held, limit)) = budget.finish.zip(budget.finish_limit.as_ref()) else {
+                continue;
+            };
+            let Ok(used) = used_of(budget.unit, lane, units) else {
+                continue;
+            };
+            if used.is_zero() || used < held {
+                continue;
+            }
+            if let Ok(over) = used.checked_sub(held) {
+                self.unit_overshot(unit, principal, limit, budget.unit, over);
+            }
+        }
+    }
+
+    /// A live session's usage of `of` is `over` past the `on_exhaustion: finish` budget of that
+    /// unit `limit`: the unit's first crossing of that (limit, unit) writes one audit row, and the
+    /// largest overshoot is kept so a later checkpoint never audits the same crossing again. The
+    /// money overshoot counter is money's only: it is not added to.
+    fn unit_overshot(
+        &self,
+        unit: UnitKey,
+        principal: &str,
+        limit: &busbar_contract::kept::Text,
+        of: &'static str,
+        over: Count,
+    ) {
+        let crossed = {
+            let mut all = self.shard(unit);
+            let Some(open) = all.get_mut(&unit) else {
+                return;
+            };
+            match open
+                .unit_overshoot
+                .iter_mut()
+                .find(|(held, name, _)| held == limit && *name == of)
+            {
+                Some((_, _, counted)) => {
+                    *counted = (*counted).max(over);
+                    false
+                }
+                None => {
+                    open.unit_overshoot.push((limit.clone(), of, over));
+                    true
+                }
+            }
+        };
+        if crossed {
+            let resource =
+                crate::cold::money::unit_budget_overshoot_resource(unit.get(), limit, of, over);
+            self.post.audit(
+                ACTION_BUDGET_OVERSHOOT,
+                &resource,
+                busbar_contract::vocab::OUTCOME_DEGRADED,
+                principal,
+            );
+        }
     }
 
     /// Whether a live session's priced usage (`micros`; `None` = it cannot be priced) dries a hard
@@ -1702,6 +1820,20 @@ impl PlaneMoney {
                 .increment(added);
         }
     }
+}
+
+/// The count of `unit` in a checkpoint's `units` (class name to count) on `lane`: the counts of
+/// the classes that count toward it there (`governance::units::total_of`).
+fn used_of(
+    unit: &str,
+    lane: &str,
+    units: &BTreeMap<String, Count>,
+) -> Result<Count, busbar_contract::CountError> {
+    crate::governance::units::total_of(
+        unit,
+        lane,
+        units.iter().map(|(class, count)| (class.as_str(), *count)),
+    )
 }
 
 fn adds_up(classes: &[String], units: &[UnitCount]) -> bool {
@@ -2101,3 +2233,7 @@ mod qualified_pool_tests;
 #[cfg(test)]
 #[path = "tests/checkpoint_change_tests.rs"]
 mod checkpoint_change_tests;
+
+#[cfg(test)]
+#[path = "tests/unit_budget_cut_tests.rs"]
+mod unit_budget_cut_tests;
