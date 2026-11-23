@@ -628,7 +628,7 @@ busbar-store-postgres = { git = "https://git.getbusbar.dev/GetBusbar/busbar-stor
 # Published MIN-3 LLM implementation, linked through its PLUGIN header. 8ca02fb (line/all) states its root term
 # `pools`, its legacy classes (D_LEGACY_CLASS), adopted roots and its member and group paths (NEEDS 780).
 # d158580 (card/T33-S1) states the section it requires, `providers` (D_REQUIRES_SECTION).
-busbar-plane-llm = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm", rev = "7632dece53692da8cf15eca2acbc135b6fcc6b33" }
+busbar-plane-llm = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm", rev = "d461226da98ad14a6ccffd551e093c906b2cdf50" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "ae496297e158b3b8314f1a76fe2de9abc7f8e7e1" }
 busbar-auth-admin-tokens-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "ae496297e158b3b8314f1a76fe2de9abc7f8e7e1" }
@@ -707,7 +707,7 @@ busbar-plane-mcp = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp
 busbar-plane-decisions = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions", rev = "2c8bb0839f676c9921c9a5ee802ac026e552b4ba" }
 # Published MIN-3 A2A implementation, linked through its PLUGIN header. 1cf5f98 (card/A2A-CONNECT-SIGHT on
 # the line pin 51d391a) states W_SIGHT on its connect FORWARD: the operator's sighting fetch of the agent's card.
-busbar-plane-a2a = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a", rev = "67411b91f04399d819a5cf72fceab1f4d2cb9a6c" }
+busbar-plane-a2a = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a", rev = "e1b5d833afe91646738952d0bbb07bb8430b5bb9" }
 # Published MIN-3 streaming implementation and its matching dropped-in artifact. 8f49dba declares only its
 # far-end words (openai_realtime, gemini_live: A3-STREAMS-OWN-WORDS) and refuses a session.model that is not a
 # streams.models member (PV-7).
