@@ -664,7 +664,24 @@ async fn supervise(
                             }
                             // Not adopted: nothing was written for the 101, the writer is retired,
                             // and the request ends cancelled (its unit settles as a cut answer).
-                            Err(error) => {
+                            // The committed request's unit is told first that its hand-over
+                            // failed, so its one line says so and not that its caller went.
+                            Err(super::handover::NotAdopted { error, committed }) => {
+                                let handle = committed.and_then(|committed| {
+                                    ingress
+                                        .slots
+                                        .iter()
+                                        .find(|slot| Arc::ptr_eq(&slot.owner, &committed))
+                                        .and_then(|slot| slot.node.as_ref())
+                                });
+                                if let Some(Err(elected)) =
+                                    handle.map(|handle| handle.handoff_mismatched())
+                                {
+                                    // The entry is gone or not this call's: it keeps what it
+                                    // has, and the connection's failure stays the adopt's.
+                                    tracing::warn!(listener = %native.slot, error = %elected,
+                                        "a failed hand-over's unit could not elect its end");
+                                }
                                 failure.get_or_insert(error);
                                 None
                             }
@@ -807,10 +824,21 @@ fn session_ended<S>(outcome: &session::Outcome<S>) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use busbar_contract::response_delivery::ResponseStop;
     use busbar_kernel::inbound::native::ArrivalRefusal;
+
+    /// Run the unchanged production supervisor over a prepared transport and its original owners.
+    pub(in crate::root::listener_native) async fn run(
+        opened: OpenedConnection,
+        native: Arc<NativeListener>,
+        node: Arc<Node>,
+    ) -> Result<(), InputError> {
+        let (_stop, stopped) = watch::channel(false);
+        let core = node.core_audit();
+        supervise(opened, native, node, core, stopped, Arc::default()).await
+    }
 
     /// A connection core ends because a deadline passed says so (CR_TIMEOUT, transport-ws 1013);
     /// every other failure keeps CR_NORMAL.

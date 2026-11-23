@@ -523,7 +523,7 @@ fn scale6_never_overflows_and_bounds_refuses_before_any_write() {
         "BOUNDS: R0 table 5",
         "bucket b1",
         "window 60",
-        "model gpt",
+        "lane gpt",
         "`tokens_input`",
     ] {
         assert!(text.contains(part), "{part} in {text}");

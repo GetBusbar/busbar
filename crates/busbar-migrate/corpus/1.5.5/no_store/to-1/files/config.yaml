@@ -3,6 +3,14 @@
 # `busbar --migrate-config` inserts `store: {module: memory}`. Driven by tests/store_required.rs.
 config_version: 1
 listen: "127.0.0.1:0"
+auth:
+  chain:
+  - anonymous
+  role_bindings:
+    anonymous:
+      "*":
+        allowed_pools:
+        - "*"
 providers:
   mock:
     api_key: { env: MOCK_KEY }
