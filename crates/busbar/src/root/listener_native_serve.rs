@@ -292,7 +292,10 @@ async fn accepted(
             // The handshake's future (TLS state included) is boxed and let go once the connection
             // is open: the task holds the largest state of this block for the connection's whole
             // life, and an idle connection must not hold the accept's.
-            Some(security) => Box::pin(native.accepted(stream, Some(security))).await?,
+            Some(security) => tokio::select! {
+                opened = Box::pin(native.accepted(stream, Some(security))) => opened?,
+                _ = stopped.wait_for(|stop| *stop) => return Ok(()),
+            },
         };
         Box::pin(supervise(opened, native, node, core, stopped, holders)?).await
     }
@@ -479,9 +482,6 @@ fn supervise(
         let mut request_due = None;
         let mut session_clock = std::pin::pin!(None::<Sleep>);
         let mut session_due = None;
-        // A connection that has not sent a complete request head is bounded by the request bound,
-        // read once at its start; the first head lifts it (that request has its own deadline).
-        let head_due = std::time::Instant::now().checked_add(native.limits.request_timeout);
         loop {
             if driver_done {
                 for slot in &mut ingress.slots {
@@ -527,11 +527,10 @@ fn supervise(
                     .slots
                     .iter()
                     .filter_map(super::InputSlot::next_deadline)
-                    .chain(head_due.filter(|_| heads == 0 && adopted.is_none()))
-                    .min()
                     // No head read yet: the connection is held to its first head's due time, so one
                     // that sends nothing (or never completes a head) is closed at the request bound.
-                    .or_else(|| (heads == 0).then_some(first_head_due))
+                    .chain((heads == 0 && adopted.is_none()).then_some(first_head_due))
+                    .min()
                     .map(tokio::time::Instant::from_std),
             );
             aim(
