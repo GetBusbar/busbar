@@ -51,7 +51,7 @@ pub(crate) struct Jkt {
 impl Bearer {
     #[must_use]
     pub fn read(token: &str) -> Bearer {
-        if token.starts_with(crate::governance::signing::TOKEN_PREFIX) {
+        if crate::governance::delegate_token::is_core_signed(token) {
             return Bearer::Busbar;
         }
 

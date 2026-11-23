@@ -1184,7 +1184,7 @@ fn scan_bound_carriers(
                 };
                 if crate::issuer::seam::bound(token)
                     || (refuse_core_signed
-                        && token.starts_with(crate::governance::signing::TOKEN_PREFIX))
+                        && crate::governance::delegate_token::is_core_signed(token))
                 {
                     return Err(DataRefused::Credential);
                 }
