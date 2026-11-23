@@ -7,7 +7,8 @@
 //!
 //! A plane's table (`<plane>-plugin/tests/vendor_spec/xdialect/`, read by
 //! `busbar_plugin_test::spec`) is taken from the plane checkout the engine is pinned to
-//! (`common::pinned_planes::resolve`): the binary is judged against the table of the very revision
+//! (`common::pinned_planes::resolve`), except A2A's explicitly pinned engine-owned test corpus:
+//! the binary is judged against the table of the recorded revision
 //! it links. ONE node is booted from the table's `deploy.yaml` with one far end per upstream
 //! dialect; then every row of `cells.tsv` runs under its own minted key and is held to six checks:
 //!
@@ -46,21 +47,31 @@
 //! last event's data; `{"name": "message_stop"}`, its name; `{"pointer": "/type", "value": v}`, its
 //! member; `{"close": true}`, the stream ends whole; `failed` also `{"cut": true}`, the stream is
 //! cut); `ws` has `session` (steps `{"send": event}` and `{"await": rule}`), `grpc` has `messages`
-//! (base64). `{upstream}` and `{caller}` in any string are the cell's dialects.
+//! (ProtoJSON objects or base64 wire messages, checked against the pinned protobuf shape).
+//! `{upstream}` and `{caller}` in any string are the cell's dialects.
+//! A caller spelling may list `before: [{case, capture: {name: pointer}}]`: ordered whole
+//! cases on this cell's dialect pair and key, each subject to the same six checks. Capture pointers
+//! enter the decoded answer envelope (`/body/...`); captured strings fill `{name}` in later
+//! prerequisites and this request. Prerequisite cases must not themselves declare `before`.
+//! Each operation's sealed records are checked separately, preserving exact per-operation billing.
 //!
 //! ## A case's upstream spelling (`upstream.<dialect>`)
 //!
-//! `transport`: `http` (default) or `ws`. Per mode: `route` (`"POST /v1/messages"`, a template),
+//! `transport`: `http` (default), `grpc` or `ws`. Per mode: `route` (`"POST /v1/messages"`, a template),
 //! `answer` (`{status, content_type, headers, body}`; a stream's `{status, content_type, framing,
 //! events: [{"name"?, "data": <json>} or {"raw": "<text>"}]}`), `content` (as the caller's), and for
-//! `ws`, `session`.
+//! `ws`, `session`. gRPC answers use ProtoJSON `body` and event `data` values, or base64 wire
+//! messages in `body` and event `raw`; every message is checked against its pinned protobuf shape.
 //!
 //! ## `deploy.yaml`
 //!
-//! `far_ends: {<dialect>: {transport: http|ws}}`; `stage: [ws-transport | webhook-signature |
+//! `far_ends: {<dialect>: {transport: http|grpc|ws}}`; `stage: [ws-transport | webhook-signature |
 //! webrequest-hook]`; `providers: {<name>: {protocol, far_end: <dialect>}}` (loopback providers
 //! take no credential); `config: |` the plane's section, `{far_end:<dialect>}` its far end's base
 //! URL (`{data_port}` and `{admin_port}` as `Deployment::section` fills them).
+//! `cards` keeps each agent's discovery card available beside its operation script; `trust.approve`
+//! names agents to connect and approve before running cells. `mint` names an audience path under
+//! the deployment's public URL and per-cell `agent:{upstream}` grants.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read as _, Write as _};
@@ -849,6 +860,50 @@ pub struct Received {
 }
 
 impl Received {
+    fn is_grpc(&self) -> bool {
+        self.headers.iter().any(|(name, value)| {
+            name == "content-type"
+                && value.split(';').next().is_some_and(|media| {
+                    let media = media.trim();
+                    media.eq_ignore_ascii_case("application/grpc")
+                        || media.to_ascii_lowercase().starts_with("application/grpc+")
+                })
+        })
+    }
+
+    fn proto_request(&self, shapes: &Shapes, cell: &Cell) -> Result<Value, String> {
+        let decoded = Framing::Grpc.decode(&self.body);
+        if let Some(why) = decoded.cut {
+            return Err(format!("the gRPC request framing is incomplete: {why}"));
+        }
+        if decoded.frames.len() != 1 {
+            return Err(format!(
+                "the gRPC request has {} messages; expected one",
+                decoded.frames.len()
+            ));
+        }
+        shapes.decode_proto(
+            &cell.upstream,
+            &cell.op,
+            MessageKind::Request,
+            &decoded.frames[0].data,
+        )
+    }
+
+    fn semantic_envelope(&self, template: &str, shapes: &Shapes, cell: &Cell) -> Option<Value> {
+        if !self.is_grpc() {
+            return Some(self.envelope(template));
+        }
+        let body = self.proto_request(shapes, cell).ok()?;
+        let (path, query) = self.target.split_once('?').unwrap_or((&self.target, ""));
+        Some(envelope(
+            route_params(template, path).unwrap_or_default(),
+            query_object(query),
+            Some(body),
+            None,
+        ))
+    }
+
     /// Every byte of it, to look for a credential in.
     fn all_bytes(&self) -> Vec<u8> {
         let mut out = format!("{} {}\n", self.method, self.target).into_bytes();
@@ -994,8 +1049,53 @@ fn parse_answer(raw: &[u8]) -> Result<Answered, String> {
     })
 }
 
+/// Whether the wire holds an entire self-delimited HTTP answer. An unframed answer
+/// still needs EOF; a framed answer does not borrow the peer's connection lifetime.
+fn http_answer_complete(raw: &[u8]) -> bool {
+    let Some(split) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return false;
+    };
+    let Ok(head) = std::str::from_utf8(&raw[..split]) else {
+        return false;
+    };
+    let field = |name: &str| {
+        head.lines()
+            .skip(1)
+            .filter_map(|line| line.split_once(':'))
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.trim())
+    };
+    let mut body = &raw[split + 4..];
+    if field("transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
+        loop {
+            let Some(end) = body.windows(2).position(|w| w == b"\r\n") else {
+                return false;
+            };
+            let size = body[..end].split(|b| *b == b';').next().unwrap_or(&[]);
+            let Some(size) = std::str::from_utf8(size)
+                .ok()
+                .and_then(|s| usize::from_str_radix(s.trim(), 16).ok())
+            else {
+                return false;
+            };
+            body = &body[end + 2..];
+            if size == 0 {
+                // The empty trailer section or all trailers and their final blank line.
+                return body.starts_with(b"\r\n") || body.windows(4).any(|w| w == b"\r\n\r\n");
+            }
+            let Some(rest) = body.get(size..).and_then(|r| r.strip_prefix(b"\r\n")) else {
+                return false;
+            };
+            body = rest;
+        }
+    }
+    field("content-length")
+        .and_then(|s| s.parse::<usize>().ok())
+        .is_some_and(|length| body.len() >= length)
+}
+
 /// One HTTP/1.1 request on its own connection, read to the end of the answer.
-fn http_call(
+pub fn http_call(
     port: u16,
     method: &str,
     target: &str,
@@ -1021,8 +1121,17 @@ fn http_call(
     let _ = stream.write_all(body);
     let _ = stream.flush();
     let mut raw = Vec::new();
-    // A read that times out keeps what it read: an answer that stopped is judged as it stands.
-    let _ = stream.read_to_end(&mut raw);
+    let mut chunk = [0; 8192];
+    // Keep partial bytes on EOF or timeout so a cut answer is still judged as it stands.
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => raw.extend_from_slice(&chunk[..n]),
+        }
+        if http_answer_complete(&raw) {
+            break;
+        }
+    }
     parse_answer(&raw)
 }
 
@@ -1079,6 +1188,7 @@ pub struct FarEnd {
     pub port: u16,
     ws: bool,
     script: Arc<Mutex<Script>>,
+    card: Arc<Mutex<Option<Vec<u8>>>>,
     received: Arc<Mutex<Vec<Received>>>,
 }
 
@@ -1161,17 +1271,37 @@ fn write_head(
     let _ = conn.write_all(head.as_bytes());
 }
 
-fn serve_http(mut conn: TcpStream, script: &Mutex<Script>, received: &Mutex<Vec<Received>>) {
+fn serve_http(
+    mut conn: TcpStream,
+    script: &Mutex<Script>,
+    card: &Mutex<Option<Vec<u8>>>,
+    received: &Mutex<Vec<Received>>,
+) {
     let _ = conn.set_read_timeout(Some(WAIT));
     let _ = conn.set_nodelay(true);
     let Some(request) = read_request(&mut conn) else {
         return;
     };
+    let discovery = request.method == "GET"
+        && (request.target.ends_with("/.well-known/agent-card.json")
+            || request.target.ends_with("/.well-known/agent.json"));
     received
         .lock()
         .expect("the far end's requests")
         .push(request);
-    let script = script.lock().expect("the far end's script").clone();
+    // Discovery remains available beside the operation script, including after approval.
+    // Record these requests too: an unexpected discovery during a cell remains visible.
+    let card = discovery
+        .then(|| card.lock().expect("the far end's card").clone())
+        .flatten();
+    let script = match card {
+        Some(body) => Script::Whole {
+            status: 200,
+            headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+            body,
+        },
+        None => script.lock().expect("the far end's script").clone(),
+    };
     match script {
         Script::Whole {
             status,
@@ -1313,9 +1443,122 @@ async fn serve_ws(
     received.lock().expect("the far end's requests")[slot].done = true;
 }
 
+async fn serve_grpc(
+    stream: tokio::net::TcpStream,
+    script: Arc<Mutex<Script>>,
+    received: Arc<Mutex<Vec<Received>>>,
+) {
+    let Ok(mut connection) = h2::server::handshake(stream).await else {
+        return;
+    };
+    while let Some(Ok((request, mut respond))) = connection.accept().await {
+        let script = script.lock().expect("the far end's script").clone();
+        let received = Arc::clone(&received);
+        tokio::spawn(async move {
+            let (head, mut body) = request.into_parts();
+            let slot = {
+                let mut requests = received.lock().expect("the far end's requests");
+                let slot = requests.len();
+                requests.push(Received {
+                    method: head.method.to_string(),
+                    target: head
+                        .uri
+                        .path_and_query()
+                        .map_or("/", |p| p.as_str())
+                        .to_owned(),
+                    headers: head
+                        .headers
+                        .iter()
+                        .map(|(name, value)| {
+                            (
+                                name.to_string(),
+                                String::from_utf8_lossy(value.as_bytes()).into_owned(),
+                            )
+                        })
+                        .collect(),
+                    ..Received::default()
+                });
+                slot
+            };
+            let operation = async {
+                while let Some(data) = body.data().await {
+                    let data = data.map_err(|e| e.to_string())?;
+                    received.lock().expect("the far end's requests")[slot]
+                        .body
+                        .extend_from_slice(&data);
+                    body.flow_control()
+                        .release_capacity(data.len())
+                        .map_err(|e| e.to_string())?;
+                }
+                body.trailers().await.map_err(|e| e.to_string())?;
+                let (status, headers, writes, complete) = match script {
+                    Script::Whole {
+                        status,
+                        headers,
+                        body,
+                    } => (status, headers, vec![body], true),
+                    Script::Stream {
+                        status,
+                        headers,
+                        writes,
+                        complete,
+                    } => (status, headers, writes, complete),
+                    Script::Unset | Script::Session(_) => {
+                        let response = http::Response::builder()
+                            .status(500)
+                            .body(())
+                            .map_err(|e| e.to_string())?;
+                        respond
+                            .send_response(response, true)
+                            .map_err(|e| e.to_string())?;
+                        return Ok::<(), String>(());
+                    }
+                };
+                let mut response = http::Response::builder().status(status);
+                for (name, value) in headers {
+                    response = response.header(name.as_str(), value.as_str());
+                }
+                let response = response.body(()).map_err(|e| e.to_string())?;
+                let mut send = respond
+                    .send_response(response, false)
+                    .map_err(|e| e.to_string())?;
+                for write in writes {
+                    let mut bytes = bytes::Bytes::from(write);
+                    while !bytes.is_empty() {
+                        send.reserve_capacity(bytes.len());
+                        let capacity = futures::future::poll_fn(|cx| send.poll_capacity(cx))
+                            .await
+                            .ok_or_else(|| "the gRPC response closed".to_owned())?
+                            .map_err(|e| e.to_string())?;
+                        let length = capacity.min(bytes.len());
+                        if length > 0 {
+                            send.send_data(bytes.split_to(length), false)
+                                .map_err(|e| e.to_string())?;
+                        }
+                    }
+                    // Let the connection transmit this cut before the next one (or a reset).
+                    tokio::task::yield_now().await;
+                }
+                if complete {
+                    let mut trailers = http::HeaderMap::new();
+                    trailers.insert("grpc-status", http::HeaderValue::from_static("0"));
+                    send.send_trailers(trailers).map_err(|e| e.to_string())?;
+                } else {
+                    send.send_reset(h2::Reason::INTERNAL_ERROR);
+                }
+                Ok(())
+            };
+            let _ = tokio::time::timeout(WAIT, operation).await;
+            received.lock().expect("the far end's requests")[slot].done = true;
+        });
+    }
+}
+
 impl FarEnd {
-    fn start(ws: bool, runtime: &tokio::runtime::Runtime) -> FarEnd {
+    fn start(transport: Transport, runtime: &tokio::runtime::Runtime) -> FarEnd {
+        let ws = transport == Transport::Ws;
         let script = Arc::new(Mutex::new(Script::Unset));
+        let card = Arc::new(Mutex::new(None));
         let received = Arc::new(Mutex::new(Vec::new()));
         let port = if ws {
             let listener = runtime
@@ -1333,10 +1576,38 @@ impl FarEnd {
             let listener = TcpListener::bind("127.0.0.1:0").expect("bind a far end");
             let port = listener.local_addr().expect("its address").port();
             let (script, received) = (Arc::clone(&script), Arc::clone(&received));
+            let card = Arc::clone(&card);
+            let handle = runtime.handle().clone();
             std::thread::spawn(move || {
                 for conn in listener.incoming().flatten() {
                     let (script, received) = (Arc::clone(&script), Arc::clone(&received));
-                    std::thread::spawn(move || serve_http(conn, &script, &received));
+                    let card = Arc::clone(&card);
+                    let handle = handle.clone();
+                    std::thread::spawn(move || {
+                        // Discovery stays HTTP/1.1 on the same agent URL as its gRPC service.
+                        let _ = conn.set_read_timeout(Some(WAIT));
+                        if transport == Transport::Grpc {
+                            let mut prefix = [0; 3];
+                            let deadline = Instant::now() + WAIT;
+                            loop {
+                                match conn.peek(&mut prefix) {
+                                    Ok(3) => break,
+                                    Ok(0) | Err(_) => return,
+                                    _ if Instant::now() >= deadline => return,
+                                    _ => std::thread::sleep(std::time::Duration::from_millis(1)),
+                                }
+                            }
+                            if &prefix == b"PRI" {
+                                let _ = conn.set_nonblocking(true);
+                                let _entered = handle.enter();
+                                if let Ok(stream) = tokio::net::TcpStream::from_std(conn) {
+                                    handle.spawn(serve_grpc(stream, script, received));
+                                }
+                                return;
+                            }
+                        }
+                        serve_http(conn, &script, &card, &received);
+                    });
                 }
             });
             port
@@ -1345,6 +1616,7 @@ impl FarEnd {
             port,
             ws,
             script,
+            card,
             received,
         }
     }
@@ -1461,7 +1733,18 @@ pub fn upstream_request_valid(
                 ),
             ));
         }
-        let messages: Vec<Value> = if !request.session {
+        let messages: Vec<Value> = if request.is_grpc() {
+            match request.proto_request(shapes, cell) {
+                Ok(message) => vec![message],
+                Err(why) => {
+                    faults.push(Fault::product(
+                        2,
+                        format!("request {at} to the far end is not documented protobuf: {why}"),
+                    ));
+                    Vec::new()
+                }
+            }
+        } else if !request.session {
             match json::parse_value(&request.body) {
                 Ok(body) => vec![body],
                 Err(_) if request.body.is_empty() && request.method == "GET" => Vec::new(),
@@ -2001,9 +2284,27 @@ pub fn stream_holds(
     whole_content: Option<&str>,
 ) -> Vec<Fault> {
     let decoded = expect.framing.decode(&read.body);
+    stream_decoded_holds(
+        failing,
+        expect,
+        read.complete,
+        &decoded,
+        upstream_content,
+        whole_content,
+    )
+}
+
+fn stream_decoded_holds(
+    failing: bool,
+    expect: &StreamExpect,
+    complete: bool,
+    decoded: &Decoded,
+    upstream_content: &str,
+    whole_content: Option<&str>,
+) -> Vec<Fault> {
     if failing {
-        let failed = ends_failed(&expect.failed, read.complete, &decoded);
-        let whole = ends_whole(&expect.end, read.complete, &decoded);
+        let failed = ends_failed(&expect.failed, complete, decoded);
+        let whole = ends_whole(&expect.end, complete, decoded);
         return if failed && !whole {
             Vec::new()
         } else if whole {
@@ -2028,7 +2329,7 @@ pub fn stream_holds(
             ),
         ));
     }
-    if !ends_whole(&expect.end, read.complete, &decoded) {
+    if !ends_whole(&expect.end, complete, decoded) {
         faults.push(Fault::product(
             5,
             "the caller's stream does not end as its document ends a stream",
@@ -2138,8 +2439,10 @@ fn transport(spelling: &Value, upstream: bool) -> Result<Transport, String> {
         ("http", _) => Ok(Transport::Http),
         ("ws", _) => Ok(Transport::Ws),
         ("sigv4", false) => Ok(Transport::SigV4),
-        ("grpc", false) => Ok(Transport::Grpc),
-        (other, true) => Err(format!("`{other}` is not an upstream transport (http, ws)")),
+        ("grpc", _) => Ok(Transport::Grpc),
+        (other, true) => Err(format!(
+            "`{other}` is not an upstream transport (http, ws, grpc)"
+        )),
         (other, false) => Err(format!(
             "`{other}` is not a caller transport (http, sigv4, ws, grpc)"
         )),
@@ -2171,7 +2474,12 @@ struct Outgoing {
     messages: Vec<Value>,
 }
 
-fn outgoing(side: &Value, transport: Transport) -> Result<Outgoing, String> {
+fn outgoing(
+    side: &Value,
+    transport: Transport,
+    shapes: &Shapes,
+    cell: &Cell,
+) -> Result<Outgoing, String> {
     let target = side["path"]
         .as_str()
         .filter(|p| p.starts_with('/'))
@@ -2220,22 +2528,32 @@ fn outgoing(side: &Value, transport: Transport) -> Result<Outgoing, String> {
         Transport::Grpc => {
             let messages = side["messages"]
                 .as_array()
-                .ok_or_else(|| "a gRPC caller spelling has `messages` (base64)".to_owned())?;
+                .ok_or_else(|| "a gRPC caller spelling has `messages`".to_owned())?;
+            if messages.len() != 1 {
+                return Err("a gRPC caller sends one request message".to_owned());
+            }
             let mut frames = Vec::new();
             for message in messages.iter() {
-                let bytes = message
-                    .as_str()
-                    .and_then(|text| base64::engine::general_purpose::STANDARD.decode(text).ok())
-                    .ok_or_else(|| "a gRPC message is base64".to_owned())?;
+                let bytes = if let Some(text) = message.as_str() {
+                    base64::engine::general_purpose::STANDARD
+                        .decode(text)
+                        .map_err(|_| "a gRPC wire message is base64".to_owned())?
+                } else {
+                    shapes.encode_proto(&cell.caller, &cell.op, MessageKind::Request, message)?
+                };
+                out.messages.push(shapes.decode_proto(
+                    &cell.caller,
+                    &cell.op,
+                    MessageKind::Request,
+                    &bytes,
+                )?);
                 frames.push(StreamEvent {
                     name: None,
                     data: bytes,
                 });
             }
             out.grpc = Framing::Grpc.encode(&frames);
-            let mut env = Map::new();
-            env.insert("messages", side["messages"].clone());
-            out.envelope = Value::from(env);
+            out.envelope = envelope(route, query, out.messages.first().cloned(), None);
         }
         Transport::Http | Transport::SigV4 => {
             if !side["body"].is_null() {
@@ -2296,12 +2614,33 @@ fn scripted_events(answer: &Value) -> Result<(Vec<StreamEvent>, Vec<Value>), Str
     Ok((frames, messages))
 }
 
+fn scripted_proto(
+    shapes: &Shapes,
+    cell: &Cell,
+    kind: MessageKind,
+    message: &Value,
+) -> Result<(StreamEvent, Value), String> {
+    let data = if let Some(raw) = message.as_str() {
+        base64::engine::general_purpose::STANDARD
+            .decode(raw)
+            .map_err(|e| format!("scripted protobuf is not base64: {e}"))?
+    } else {
+        shapes.encode_proto(&cell.upstream, &cell.op, kind, message)?
+    };
+    let message = shapes.decode_proto(&cell.upstream, &cell.op, kind, &data)?;
+    Ok((StreamEvent { name: None, data }, message))
+}
+
 // ---------------------------------------------------------------------------------------------
 // The run
 // ---------------------------------------------------------------------------------------------
 
-/// The table of `plane` at the revision the engine is pinned to.
+/// The plane's test corpus. A2A's product pin does not publish its XD-5 test artifacts;
+/// the engine owns a complete copy with its independent source revision recorded alongside it.
 fn table_dir(plane: &str) -> PathBuf {
+    if plane == "a2a" {
+        return Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/xdialect/a2a/xdialect");
+    }
     common::pinned_planes::resolve(
         Path::new(env!("CARGO_MANIFEST_DIR")),
         &format!("crates/busbar-plane-{plane}-plugin/tests/vendor_spec/xdialect"),
@@ -2310,10 +2649,13 @@ fn table_dir(plane: &str) -> PathBuf {
 
 /// `deploy.yaml`, read.
 struct Deploy {
-    far_ends: Vec<(String, bool)>,
+    far_ends: Vec<(String, Transport)>,
     stage: Vec<String>,
     providers: Vec<(String, String, String)>,
     config: String,
+    cards: BTreeMap<String, Value>,
+    approve: Vec<String>,
+    mint: Value,
 }
 
 fn deploy(text: &str) -> Result<Deploy, String> {
@@ -2325,16 +2667,9 @@ fn deploy(text: &str) -> Result<Deploy, String> {
         .ok_or_else(|| "deploy.yaml names its `far_ends`".to_owned())?
         .iter()
     {
-        let ws = match spec["transport"].as_str().unwrap_or("http") {
-            "http" => false,
-            "ws" => true,
-            other => {
-                return Err(format!(
-                    "deploy.yaml: far end {dialect}'s transport `{other}` is not http or ws"
-                ))
-            }
-        };
-        far_ends.push((dialect.to_owned(), ws));
+        let transport = transport(spec, true)
+            .map_err(|why| format!("deploy.yaml: far end {dialect}: {why}"))?;
+        far_ends.push((dialect.to_owned(), transport));
     }
     let stage = tree["stage"]
         .as_array()
@@ -2361,11 +2696,34 @@ fn deploy(text: &str) -> Result<Deploy, String> {
         .as_str()
         .ok_or_else(|| "deploy.yaml holds the plane's `config` as text".to_owned())?
         .to_owned();
+    let cards = match tree["cards"].as_object() {
+        Some(cards) => cards
+            .iter()
+            .map(|(name, card)| (name.to_owned(), card.clone()))
+            .collect(),
+        None if tree["cards"].is_null() => BTreeMap::new(),
+        None => return Err("deploy.yaml: `cards` is a map of agent names to cards".to_owned()),
+    };
+    let approve = match tree["trust"]["approve"].as_array() {
+        Some(names) => names
+            .iter()
+            .map(|name| {
+                name.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| "deploy.yaml: trust.approve lists agent names".to_owned())
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        None if tree["trust"].is_null() => Vec::new(),
+        None => return Err("deploy.yaml: trust.approve lists agent names".to_owned()),
+    };
     Ok(Deploy {
         far_ends,
         stage,
         providers,
         config,
+        cards,
+        approve,
+        mint: tree["mint"].clone(),
     })
 }
 
@@ -2381,6 +2739,53 @@ enum Run {
 /// A key's AWS credential: its access key id and secret access key.
 type SigV4Key = (String, String);
 
+/// One key shared by a cell's prerequisite operations and measured request.
+struct RunKey<'k> {
+    key: &'k Key,
+    signer: Option<&'k SigV4Key>,
+    run: Run,
+    sealed: BTreeSet<String>,
+    answer: Option<Value>,
+}
+
+/// Substitute captured identifiers without interpreting any protocol's fields.
+fn bind(value: &Value, bindings: &BTreeMap<String, String>) -> Value {
+    if let Some(text) = value.as_str() {
+        let mut text = text.to_owned();
+        for (name, replacement) in bindings {
+            text = text.replace(&format!("{{{name}}}"), replacement);
+        }
+        return Value::from(text.as_str());
+    }
+    if let Some(items) = value.as_array() {
+        return Value::from(
+            items
+                .iter()
+                .map(|item| bind(item, bindings))
+                .collect::<Vec<_>>(),
+        );
+    }
+    if let Some(object) = value.as_object() {
+        let mut result = Map::new();
+        for (key, member) in object.iter() {
+            result.insert(key, bind(member, bindings));
+        }
+        return Value::from(result);
+    }
+    value.clone()
+}
+
+/// Bind only the caller's declared fact values: the upstream keeps its own identifiers.
+fn bind_case(case: &Case, caller: &str, bindings: &BTreeMap<String, String>) -> Case {
+    let mut case = case.clone();
+    for fact in &mut case.facts {
+        if let Some(value) = fact.value.get_mut(caller) {
+            *value = bind(value, bindings);
+        }
+    }
+    case
+}
+
 /// A plane's booted node, its far ends and what the runs so far have taught the later ones.
 struct Matrix<'t> {
     plane: String,
@@ -2389,6 +2794,8 @@ struct Matrix<'t> {
     far_ends: BTreeMap<String, FarEnd>,
     node: Node,
     keys: AtomicU64,
+    mint: Value,
+    public_url: String,
     /// (case, caller, upstream) -> the content the whole row's caller read.
     whole_content: BTreeMap<(String, String, String), String>,
     /// case -> every served run's bill.
@@ -2406,7 +2813,7 @@ impl<'t> Matrix<'t> {
         let far_ends: BTreeMap<String, FarEnd> = plan
             .far_ends
             .iter()
-            .map(|(dialect, ws)| (dialect.clone(), FarEnd::start(*ws, &runtime)))
+            .map(|(dialect, transport)| (dialect.clone(), FarEnd::start(*transport, &runtime)))
             .collect();
         let base = |dialect: &str| {
             far_ends
@@ -2438,7 +2845,50 @@ impl<'t> Matrix<'t> {
         for dialect in far_ends.keys() {
             config = config.replace(&format!("{{far_end:{dialect}}}"), &base(dialect));
         }
+        for (dialect, card) in &plan.cards {
+            let far = far_ends
+                .get(dialect)
+                .unwrap_or_else(|| panic!("XDIALECT {plane}: card {dialect} names no far end"));
+            assert!(
+                !far.ws,
+                "XDIALECT {plane}: card {dialect} needs an HTTP far end"
+            );
+            let mut card = card.to_string();
+            for dialect in far_ends.keys() {
+                card = card.replace(&format!("{{far_end:{dialect}}}"), &base(dialect));
+            }
+            // Validate the expanded JSON before installing the persistent discovery answer.
+            let card = json::parse_value(card.as_bytes()).expect("the expanded agent card is JSON");
+            *far.card.lock().expect("the far end's card") =
+                Some(json::to_vec(&card).expect("serialize the agent card"));
+        }
+        let public_url = deployment.public_url();
         let node = deployment.section(&config).boot();
+        for agent in &plan.approve {
+            let path = format!("/api/v1/admin/agents/{agent}");
+            let report = node.operator("POST", &format!("{path}/connect"), None);
+            assert_eq!(
+                report.status,
+                200,
+                "XDIALECT {plane}: connect {agent}: {}",
+                report.text()
+            );
+            let report = report.json();
+            let fingerprint = report["fingerprint"].as_str().unwrap_or_else(|| {
+                panic!("XDIALECT {plane}: connect {agent} reports no fingerprint: {report}")
+            });
+            let approved = node.operator(
+                "POST",
+                &format!("{path}/approve"),
+                Some(&json!({ "fingerprint": fingerprint })),
+            );
+            assert_eq!(
+                approved.status,
+                200,
+                "XDIALECT {plane}: approve {agent}: {}",
+                approved.text()
+            );
+        }
         Matrix {
             plane: plane.to_owned(),
             table,
@@ -2446,6 +2896,8 @@ impl<'t> Matrix<'t> {
             far_ends,
             node,
             keys: AtomicU64::new(0),
+            mint: plan.mint,
+            public_url,
             whole_content: BTreeMap::new(),
             bills: BTreeMap::new(),
         }
@@ -2461,27 +2913,67 @@ impl<'t> Matrix<'t> {
         }
     }
 
-    fn mint(&self, sigv4: bool) -> Result<(Key, Option<SigV4Key>), String> {
+    fn mint(&self, cell: &Cell, sigv4: bool) -> Result<(Key, Option<SigV4Key>), String> {
         let n = self.keys.fetch_add(1, Ordering::Relaxed);
         let name = format!("xdialect-{}-{n}", self.plane);
         if sigv4 {
+            if !self.mint.is_null() {
+                return Err(
+                    "deploy.yaml: custom mint fields are not supported for SigV4 keys".to_owned(),
+                );
+            }
             let (key, akid, secret) =
                 super::mint_aws(&self.node, &name, (self.grant_field(), json!(["*"])))?;
             Ok((key, Some((akid, secret))))
         } else {
-            // Key access is deny by default: the key holds every item of the plane under test.
+            // Key access is deny by default: the key holds every item of the plane under test,
+            // unless the plane's deployment mints its own audience and exact agent grants.
             let mut spec = json!({ "name": name });
             spec[self.grant_field()] = json!(["*"]);
+            if !self.mint.is_null() {
+                let mint = expand(&self.mint, cell);
+                let audience = mint["audience"]
+                    .as_str()
+                    .ok_or_else(|| "deploy.yaml: mint names its audience path".to_owned())?;
+                if !audience.starts_with('/') {
+                    return Err("deploy.yaml: mint.audience is a path under public_url".to_owned());
+                }
+                spec["audience"] = json!(format!("{}{audience}", self.public_url));
+                let grants = mint["grants"].as_array().ok_or_else(|| {
+                    "deploy.yaml: mint.grants lists its resource grants".to_owned()
+                })?;
+                let agents = grants
+                    .iter()
+                    .map(|grant| {
+                        grant
+                            .as_str()
+                            .and_then(|grant| grant.strip_prefix("agent:"))
+                            .filter(|agent| !agent.is_empty())
+                            .map(str::to_owned)
+                            .ok_or_else(|| format!("deploy.yaml: unsupported mint grant {grant}"))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                spec["allowed_agents"] = json!(agents);
+            }
             Ok((self.node.mint(&spec), None))
         }
     }
 
     /// The key's sealed records once there is one (or [`WAIT`] has passed): never a panic, so a
     /// unit that never settles is a cell's fault and the run goes on.
-    fn records(&self, key: &Key) -> Vec<Value> {
+    fn records(&self, key: &Key, sealed: &BTreeSet<String>) -> Vec<Value> {
         let deadline = Instant::now() + WAIT;
         loop {
-            let records = self.node.records_of(key);
+            let records: Vec<Value> = self
+                .node
+                .records_of(key)
+                .into_iter()
+                .filter(|record| {
+                    record["unit"]
+                        .as_str()
+                        .is_none_or(|unit| !sealed.contains(unit))
+                })
+                .collect();
             if !records.is_empty() || Instant::now() >= deadline {
                 return records;
             }
@@ -2651,6 +3143,144 @@ impl<'t> Matrix<'t> {
         run: Run,
     ) -> Vec<Fault> {
         let table: &'t Table = self.table;
+        let caller_transport = match transport(caller, false) {
+            Ok(transport) => transport,
+            Err(why) => return vec![Fault::case(1, why)],
+        };
+        let (key, signer) = match self.mint(cell, caller_transport == Transport::SigV4) {
+            Ok(minted) => minted,
+            Err(why) => return vec![Fault::product(4, why)],
+        };
+        let mut context = RunKey {
+            key: &key,
+            signer: signer.as_ref(),
+            run: Run::Whole,
+            sealed: BTreeSet::new(),
+            answer: None,
+        };
+        let mut bindings = BTreeMap::new();
+        if run != Run::Refused && !caller["before"].is_null() {
+            let Some(prerequisites) = caller["before"].as_array() else {
+                return vec![Fault::case(1, "before is a list of prerequisite cases")];
+            };
+            for prerequisite in prerequisites.iter() {
+                let Some(id) = prerequisite["case"].as_str() else {
+                    return vec![Fault::case(1, "a prerequisite names its case")];
+                };
+                let Some(required) = table.cases.get(id) else {
+                    return vec![Fault::case(1, format!("unknown prerequisite case {id}"))];
+                };
+                let (Some(caller_spelling), Some(upstream_spelling)) = (
+                    required.caller.get(&cell.caller),
+                    required.upstream.get(&cell.upstream),
+                ) else {
+                    return vec![Fault::case(
+                        1,
+                        format!("prerequisite {id} misses this dialect pair"),
+                    )];
+                };
+                if !caller_spelling["before"].is_null() {
+                    return vec![Fault::case(1, "prerequisites cannot nest")];
+                }
+                if !caller_spelling["whole"].is_object() || !upstream_spelling["whole"].is_object()
+                {
+                    return vec![Fault::case(
+                        1,
+                        format!("prerequisite {id} must define a whole exchange"),
+                    )];
+                }
+                let mut setup_cell = cell.clone();
+                setup_cell.case = id.to_owned();
+                setup_cell.op.clone_from(&required.op);
+                setup_cell.mode = Mode::Whole;
+                setup_cell.expect = Expect::Served;
+                let setup_caller = bind(&expand(caller_spelling, &setup_cell), &bindings);
+                let setup_upstream = expand(upstream_spelling, &setup_cell);
+                let faults = if bindings.is_empty() {
+                    self.exchange(
+                        &setup_cell,
+                        required,
+                        &setup_caller,
+                        &setup_upstream,
+                        &mut context,
+                    )
+                } else {
+                    let setup_case = bind_case(required, &cell.caller, &bindings);
+                    self.exchange(
+                        &setup_cell,
+                        &setup_case,
+                        &setup_caller,
+                        &setup_upstream,
+                        &mut context,
+                    )
+                };
+                if !faults.is_empty() {
+                    return faults
+                        .into_iter()
+                        .map(|mut fault| {
+                            fault.why = format!("prerequisite {id}: {}", fault.why);
+                            fault
+                        })
+                        .collect();
+                }
+                let Some(captures) = prerequisite["capture"].as_object() else {
+                    return vec![Fault::case(1, "a prerequisite lists its capture pointers")];
+                };
+                for (name, pointer) in captures.iter() {
+                    if name.is_empty()
+                        || name.contains(['{', '}'])
+                        || matches!(name, "caller" | "upstream")
+                        || bindings.contains_key(name)
+                    {
+                        return vec![Fault::case(
+                            1,
+                            format!("invalid or repeated capture name {name}"),
+                        )];
+                    }
+                    let captured = pointer
+                        .as_str()
+                        .filter(|p| p.starts_with('/'))
+                        .and_then(|p| {
+                            context
+                                .answer
+                                .as_ref()
+                                .and_then(|answer| json::pointer(answer, p))
+                        })
+                        .and_then(|v| v.as_str())
+                        .filter(|v| !v.is_empty());
+                    let Some(captured) = captured else {
+                        return vec![Fault::product(
+                            4,
+                            format!("prerequisite {id} has no string at capture {name}"),
+                        )];
+                    };
+                    bindings.insert(name.to_owned(), captured.to_owned());
+                }
+            }
+        }
+        context.run = run;
+        if bindings.is_empty() {
+            self.exchange(cell, case, caller, upstream, &mut context)
+        } else {
+            let caller = bind(caller, &bindings);
+            let case = bind_case(case, &cell.caller, &bindings);
+            self.exchange(cell, &case, &caller, upstream, &mut context)
+        }
+    }
+
+    fn exchange(
+        &mut self,
+        cell: &Cell,
+        case: &Case,
+        caller: &Value,
+        upstream: &Value,
+        context: &mut RunKey<'_>,
+    ) -> Vec<Fault> {
+        context.answer = None;
+        let run = context.run;
+        let key = context.key;
+        let signer = context.signer;
+        let table: &'t Table = self.table;
         let shapes = &table.shapes;
         let mode = cell.mode.word();
         let (caller_transport, upstream_transport) =
@@ -2667,7 +3297,7 @@ impl<'t> Matrix<'t> {
             )];
         }
         let side = &caller[mode];
-        let out = match outgoing(side, caller_transport) {
+        let out = match outgoing(side, caller_transport, shapes, cell) {
             Ok(out) => out,
             Err(why) => return vec![Fault::case(1, why)],
         };
@@ -2713,6 +3343,13 @@ impl<'t> Matrix<'t> {
             if let Some(ct) = answer["content_type"].as_str() {
                 headers.push(("content-type".to_owned(), ct.to_owned()));
             }
+            if upstream_transport == Transport::Grpc
+                && !headers
+                    .iter()
+                    .any(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+            {
+                headers.push(("content-type".to_owned(), "application/grpc".to_owned()));
+            }
             match (upstream_transport, run) {
                 (Transport::Ws, _) => match steps(&up["session"]) {
                     Ok(plan) => {
@@ -2730,6 +3367,20 @@ impl<'t> Matrix<'t> {
                     }
                     Err(why) => return [faults, vec![Fault::case(3, why)]].concat(),
                 },
+                (Transport::Grpc, Run::Whole) => {
+                    let (frame, message) =
+                        match scripted_proto(shapes, cell, MessageKind::Answer, &answer["body"]) {
+                            Ok(encoded) => encoded,
+                            Err(why) => return [faults, vec![Fault::case(3, why)]].concat(),
+                        };
+                    scripted_env = json!({ "body": message.clone() });
+                    scripted_messages.push(message);
+                    far.set(Script::Whole {
+                        status,
+                        headers,
+                        body: Framing::Grpc.encode(&[frame]).concat(),
+                    });
+                }
                 (_, Run::Whole) => {
                     let body = json::to_vec(&answer["body"]).unwrap_or_default();
                     scripted_messages.push(answer["body"].clone());
@@ -2760,14 +3411,66 @@ impl<'t> Matrix<'t> {
                             .concat()
                         }
                     };
+                    if upstream_transport == Transport::Grpc && framing != Framing::Grpc {
+                        return [
+                            faults,
+                            vec![Fault::case(5, "a gRPC upstream stream uses grpc framing")],
+                        ]
+                        .concat();
+                    }
                     let (frames, messages) = match scripted_events(answer) {
                         Ok(read) => read,
                         Err(why) => return [faults, vec![Fault::case(5, why)]].concat(),
                     };
+                    let (frames, messages) = if upstream_transport == Transport::Grpc {
+                        let mut wire = Vec::new();
+                        let mut decoded = Vec::new();
+                        for event in answer["events"]
+                            .as_array()
+                            .expect("scripted_events checked the array")
+                            .iter()
+                        {
+                            let message = if event["raw"].is_null() {
+                                &event["data"]
+                            } else {
+                                &event["raw"]
+                            };
+                            match scripted_proto(shapes, cell, MessageKind::Event, message) {
+                                Ok((frame, message)) => {
+                                    wire.push(frame);
+                                    decoded.push(message);
+                                }
+                                Err(why) => return [faults, vec![Fault::case(3, why)]].concat(),
+                            }
+                        }
+                        (wire, decoded)
+                    } else {
+                        (frames, messages)
+                    };
                     scripted_kind = MessageKind::Event;
                     scripted_messages = messages;
+                    let content_frames: Option<Vec<StreamEvent>> =
+                        if upstream_transport == Transport::Grpc {
+                            Some(
+                                scripted_messages
+                                    .iter()
+                                    .map(|message| StreamEvent {
+                                        name: None,
+                                        data: json::to_vec(message)
+                                            .expect("serialize a decoded protobuf event"),
+                                    })
+                                    .collect(),
+                            )
+                        } else {
+                            None
+                        };
                     match up["content"].as_str() {
-                        Some(pointer) => upstream_content = Some(assemble(&frames, pointer)),
+                        Some(pointer) => {
+                            upstream_content = Some(assemble(
+                                content_frames.as_deref().unwrap_or(&frames),
+                                pointer,
+                            ))
+                        }
                         None => faults.push(Fault::case(
                             5,
                             format!(
@@ -2799,17 +3502,7 @@ impl<'t> Matrix<'t> {
 
         // Call, as a key of this run's own.
         let before = self.counts();
-        let (key, signer) = match self.mint(caller_transport == Transport::SigV4) {
-            Ok(minted) => minted,
-            Err(why) => return [faults, vec![Fault::product(4, why)]].concat(),
-        };
-        let answered = self.call(
-            caller_transport,
-            &out,
-            &key,
-            signer.as_ref(),
-            &caller["sigv4"],
-        );
+        let answered = self.call(caller_transport, &out, key, signer, &caller["sigv4"]);
         let mut credentials = vec![key.token.clone()];
         if let Some((akid, secret)) = &signer {
             credentials.push(akid.clone());
@@ -2827,7 +3520,14 @@ impl<'t> Matrix<'t> {
                 elsewhere.push(format!("{dialect} ({} request(s))", got.len()));
             }
         }
-        let records = self.records(&key);
+        let records = self.records(key, &context.sealed);
+        for record in &records {
+            if let Some(unit) = record["unit"].as_str() {
+                context.sealed.insert(unit.to_owned());
+            } else {
+                faults.push(Fault::product(6, "a sealed record has no unit identifier"));
+            }
+        }
         let unit = records
             .first()
             .and_then(|r| r["unit"].as_str())
@@ -2870,6 +3570,20 @@ impl<'t> Matrix<'t> {
         }
         let route = route.expect("a served run has its upstream route");
 
+        if upstream_transport == Transport::Grpc {
+            for request in &received_here {
+                if !request.is_grpc() {
+                    faults.push(Fault::product(
+                        2,
+                        "the gRPC upstream request has no application/grpc content type",
+                    ));
+                }
+                if !request.done {
+                    faults.push(Fault::product(2, "the gRPC upstream request did not end"));
+                }
+            }
+        }
+
         // Checks 2 and 3.
         faults.extend(upstream_request_valid(
             shapes,
@@ -2894,7 +3608,68 @@ impl<'t> Matrix<'t> {
         } else {
             Some(stream_expect(side))
         };
+        match (caller_transport, &stream) {
+            (Transport::Grpc, Some(Ok(expect_stream)))
+                if expect_stream.framing != Framing::Grpc =>
+            {
+                faults.push(Fault::case(5, "a gRPC caller stream uses grpc framing"));
+            }
+            _ => {}
+        }
+        // Keep framing failures while decoding each complete protobuf message into the same
+        // semantic JSON that the other transports lend to the six checks.
+        let grpc_decoded = if caller_transport == Transport::Grpc {
+            let mut decoded = Framing::Grpc.decode(&read.body);
+            let kind = if run == Run::Whole {
+                MessageKind::Answer
+            } else {
+                MessageKind::Event
+            };
+            for (at, frame) in decoded.frames.iter_mut().enumerate() {
+                match shapes.decode_proto(&cell.caller, &cell.op, kind, &frame.data) {
+                    Ok(message) => match json::to_vec(&message) {
+                        Ok(bytes) => frame.data = bytes,
+                        Err(why) => faults.push(Fault::product(3, why.to_string())),
+                    },
+                    Err(why) => faults.push(Fault::product(
+                        3,
+                        format!("gRPC message {at} is not the caller's documented protobuf: {why}"),
+                    )),
+                }
+            }
+            Some(decoded)
+        } else {
+            None
+        };
         let (read_messages, read_kind, answer_env) = match (caller_transport, &stream) {
+            (Transport::Grpc, _) => {
+                let decoded = grpc_decoded.as_ref().expect("gRPC was decoded above");
+                let messages: Vec<Value> = decoded
+                    .frames
+                    .iter()
+                    .filter_map(StreamEvent::json)
+                    .collect();
+                if run == Run::Whole {
+                    if let Some(why) = &decoded.cut {
+                        faults.push(Fault::product(
+                            3,
+                            format!("invalid unary gRPC framing: {why}"),
+                        ));
+                    }
+                    if messages.len() != 1 {
+                        faults.push(Fault::product(
+                            3,
+                            "a unary gRPC answer contains exactly one message",
+                        ));
+                    }
+                    let env = messages
+                        .first()
+                        .map(|message| json!({ "body": message.clone() }));
+                    (messages, MessageKind::Answer, env)
+                } else {
+                    (messages, MessageKind::Event, None)
+                }
+            }
             (Transport::Ws, _) => {
                 let frames: Vec<Value> = read
                     .frames
@@ -2972,7 +3747,9 @@ impl<'t> Matrix<'t> {
 
         // Check 4: the fact table.
         if run != Run::Failing {
-            let upstream_env = received_here.first().map(|r| r.envelope(&route.template));
+            let upstream_env = received_here
+                .first()
+                .and_then(|r| r.semantic_envelope(&route.template, shapes, cell));
             let declared = case
                 .dropped
                 .iter()
@@ -3011,13 +3788,20 @@ impl<'t> Matrix<'t> {
             (Some(Ok(expect_stream)), _) => {
                 // Without the upstream's content pointer the case is already reported bad.
                 if let Some(sent) = &upstream_content {
-                    faults.extend(stream_holds(
-                        run == Run::Failing,
-                        expect_stream,
-                        &read,
-                        sent,
-                        self.whole_content.get(&pair).map(String::as_str),
-                    ));
+                    let whole = self.whole_content.get(&pair).map(String::as_str);
+                    faults.extend(match &grpc_decoded {
+                        Some(decoded) => stream_decoded_holds(
+                            run == Run::Failing,
+                            expect_stream,
+                            read.complete,
+                            decoded,
+                            sent,
+                            whole,
+                        ),
+                        None => {
+                            stream_holds(run == Run::Failing, expect_stream, &read, sent, whole)
+                        }
+                    });
                 }
             }
             _ => {}
@@ -3038,6 +3822,7 @@ impl<'t> Matrix<'t> {
                 ));
             }
         }
+        context.answer = answer_env;
         faults
     }
 }

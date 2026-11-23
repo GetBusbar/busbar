@@ -363,6 +363,7 @@ impl<F: FarEnd> Shared<'_, F> {
     fn far(&self, wants: &Wants) -> Option<&F> {
         if self.request_walk.is_some() && !self.admitted.get().is_some_and(AdmittedRequest::is_live)
         {
+            tracing::warn!("the request's egress walk has no live admission; no member is picked");
             return None;
         }
         Some(self.far.get_or_init(|| (self.make)(wants, None)))
@@ -748,6 +749,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                     provider,
                 } => {
                     let Some(target) = (s.targets)(&pool, &name) else {
+                        tracing::warn!(pool = %pool, member = %name, "the picked member has no target in this seat; the walk passes it over");
                         continue;
                     };
                     // The plane's candidate states its pool and member as its own text, and whether
@@ -810,6 +812,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                     return Some(candidate);
                 }
                 Pick::Exhausted { retry_after, .. } => {
+                    tracing::warn!(picks = n, failure = ?far.failure(s.token), unsent = ?far.unsent(s.token), "the egress walk exhausted its members");
                     s.exhausted_wait.set(retry_after);
                     return None;
                 }

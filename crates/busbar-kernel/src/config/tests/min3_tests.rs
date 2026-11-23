@@ -1359,3 +1359,36 @@ tools:
         .contains_key(&(Box::from("tools"), Box::from("tools"))));
     assert_eq!(instance_acceptances(&cfg), Vec::new());
 }
+
+#[test]
+fn route_unread_output_permission_is_an_explicit_boolean() {
+    for permission in ["true", "false"] {
+        let mut cfg = deploy("providers: {}\n");
+        cfg.plane_routes.insert(
+            "streams".into(),
+            busbar_contract::yaml::from_str(&format!(
+                "{{\"5\": {{allow_unread_output: {permission}}}, \"6\": {{}}}}"
+            ))
+            .unwrap(),
+        );
+        assert!(
+            parse_min3(&cfg).is_ok(),
+            "explicit route permission {permission}"
+        );
+    }
+    for permission in ["null", "1", "[]", "\"true\""] {
+        let mut cfg = deploy("providers: {}\n");
+        cfg.plane_routes.insert(
+            "streams".into(),
+            busbar_contract::yaml::from_str(&format!(
+                "{{\"5\": {{allow_unread_output: {permission}}}}}"
+            ))
+            .unwrap(),
+        );
+        let why = parse_min3(&cfg).err().expect("a boolean is required");
+        assert!(
+            why.iter().any(|reason| reason.contains("streams.routes")),
+            "{why:?}"
+        );
+    }
+}

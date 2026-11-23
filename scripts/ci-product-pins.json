@@ -272,13 +272,13 @@
     {
       "repo": "busbar-plane-a2a",
       "url": "https://github.com/GetBusbar/busbar-plane-a2a",
-      "commit": "ca9ad123227cd0d95cb6603a29028e9ed8648a9c",
+      "commit": "0332e5bf3ecbee374a2d29bc0d682dbea3135733",
       "package": "busbar-plane-a2a-plugin",
       "kind": "plane",
       "alias": "a2a",
       "image": "libbusbar_plane_a2a_plugin.so",
       "declares": "plane-a2a/declares.json",
-      "lock_sha256": "4ba5d76fb56fe86f119414d6875aa358c4f33e545933f23fc55748a7d4963b83"
+      "lock_sha256": "6e3236751239e077b1c4c9e6be6427d7060820641594d242a7475e5368542036"
     },
     {
       "repo": "busbar-plane-decisions",
@@ -300,7 +300,7 @@
       "alias": "mcp",
       "image": "libbusbar_plane_mcp_plugin.so",
       "declares": "plane-mcp/declares.json",
-      "lock_sha256": "2a086fafe51ff9988d3e0ade2713338a228987e64261ebb4f3318d40487e6cb9"
+      "lock_sha256": "0c70a330ad3910c40d26842053f7131b0f5368415939b5748dc983dbff8b8583"
     },
     {
       "repo": "busbar-plane-streaming",

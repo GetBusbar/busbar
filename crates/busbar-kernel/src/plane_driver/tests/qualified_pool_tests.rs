@@ -42,6 +42,7 @@ fn rig() -> Rig {
         scope: pool.map(ScopeRef::pool),
         on_exhaust: None,
         downgrade_to: None,
+        on_exhaustion: None,
     };
     let groups = BTreeMap::from([
         (

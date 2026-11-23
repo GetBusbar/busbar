@@ -347,9 +347,12 @@ impl NativeDataRoute {
         // walk route is served only while its one walk holds a member (a plane whose block configures no
         // member has no active walk route). With none, the walk has nothing
         // to reach; the route is not mounted and a request to it is answered as one to no route.
+        // D168: a route may explicitly state that it serves an empty walk, such as protocol
+        // initialization with an empty catalogue. All the admission rules above still apply.
         if admission_of(record) == Admission::Walk
             && !seat.driver.port().dialects().is_empty()
             && !seat.request_routes.walks_any_member()
+            && !seat.driver.port().route_serves_empty_walk(mounted.route)
         {
             return Err(NO_CONFIGURED_MEMBER);
         }
@@ -2356,6 +2359,19 @@ pub async fn verify_core_key(
     binding: &Arc<RequestBinding>,
     cx: CallCx,
 ) -> Result<crate::inbound::native::CoreKeyAuthorization, DataRefused> {
+    verify_core_key_for(chain, binding, cx, &[]).await
+}
+
+/// [`verify_core_key`] for a core route that also admits a key bound to one of `audiences` (and no other): the
+/// route is a visit to an address a plane seat minted, so its caller holds that seat's audience. A key bound to
+/// none is judged first, exactly as on every core route; only a credential that one refuses is judged for each
+/// audience in turn. An audience not named stays the one 401.
+pub async fn verify_core_key_for(
+    chain: &Arc<NativeChain>,
+    binding: &Arc<RequestBinding>,
+    cx: CallCx,
+    audiences: &[Box<str>],
+) -> Result<crate::inbound::native::CoreKeyAuthorization, DataRefused> {
     let live_at = binding
         .check_live_now()
         .map_err(|_| DataRefused::Cancelled)?;
@@ -2378,9 +2394,46 @@ pub async fn verify_core_key(
         chain.admits_keys(),
     )
     .await?;
-    let prepared = match core_or_chain(app, chain, cx, snapshot, proven).await? {
-        NativePreparedAnswer::Identity(prepared) => prepared,
-        _ => return Err(DataRefused::Credential),
+    let judged = if audiences.is_empty() {
+        judge_by_core(app, chain, cx, snapshot, proven, None, None).await
+    } else {
+        let mut judged = judge_by_core(
+            app,
+            chain,
+            cx,
+            Arc::clone(&snapshot),
+            proven.clone(),
+            None,
+            None,
+        )
+        .await;
+        for audience in audiences {
+            if !matches!(judged, Err(DataRefused::Credential)) {
+                break;
+            }
+            judged = judge_by_core(
+                app,
+                chain,
+                cx,
+                Arc::clone(&snapshot),
+                proven.clone(),
+                None,
+                Some(&**audience),
+            )
+            .await;
+        }
+        judged
+    };
+    let prepared = match judged? {
+        CoreJudged::Admitted(prepared) => prepared,
+        CoreJudged::Chain(snapshot) => match chain
+            .prepare_snapshot(cx, snapshot)
+            .await
+            .map_err(|_| DataRefused::Unavailable)?
+        {
+            NativePreparedAnswer::Identity(prepared) => prepared,
+            _ => return Err(DataRefused::Credential),
+        },
     };
     binding.check_live().map_err(|_| DataRefused::Cancelled)?;
     let mut key = None;

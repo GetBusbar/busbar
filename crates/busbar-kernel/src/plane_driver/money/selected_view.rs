@@ -161,12 +161,7 @@ impl PlaneMoney {
             .gov
             .admitted_view(request)
             .map_err(|_| refused("selected budget admission is unavailable"))?;
-        let remaining = admitted
-            .budgets
-            .into_iter()
-            .filter_map(|bucket| bucket.remaining_micros)
-            .min();
-        let Some(remaining) = remaining else {
+        let Some(remaining) = admitted.session.hard else {
             return Ok(false);
         };
         let mut tally = busbar_kernel_ledger::cost::Tally::at_card(request.cost().card());

@@ -61,6 +61,8 @@ struct StagedRow {
     allocation: Allocation,
     definition: Arc<UpstreamDef>,
     target: MemberTarget,
+    /// The trust the route dials under (the entry's `tls:` and its private reach).
+    anchors: Anchors,
     provider: String,
     connection_required: bool,
     attempt_timeout_ms: Option<u64>,
@@ -120,12 +122,9 @@ impl StagedCatalog {
                     denied: Vec::new(),
                 },
                 rides: Vec::new(),
-                // Canonical configured-provider reach is anchored to this route's exact URL.
-                // It does not change metadata, own-listener, TLS, redirects or OPEN_WEB policy.
-                anchors: Anchors {
-                    private_reach: row.definition.allow_private,
-                    ..Anchors::default()
-                },
+                // Canonical configured-provider reach is anchored to this route's exact URL, with the entry's own
+                // TLS identity. It does not change metadata, own-listener, redirects or OPEN_WEB policy.
+                anchors: row.anchors,
                 ride_anchors: Vec::new(),
                 spelled: Vec::new(),
                 accept: row
@@ -208,6 +207,12 @@ pub(crate) fn prepare(
     let mut auth_rows = Vec::new();
     let mut member_capacity = BTreeMap::<String, Arc<Semaphore>>::new();
     let mut capacity = BTreeMap::new();
+    // The document's own shorthand grammar and the process's secret custody, read once for every entry.
+    let no_sugars = busbar_contract::secret_ref::Sugars::default();
+    let sugars = config
+        .grammar()
+        .map_or(&no_sugars, |grammar| &grammar.sugars);
+    let custody = busbar_kernel::config::secret::SecretResolver::builtins_only();
     for (pair, target) in plan.targets() {
         let allocation = allocations
             .get(pair)
@@ -281,28 +286,33 @@ pub(crate) fn prepare(
             (Selection::None, None)
         };
 
-        // Reuse the existing typed registration reader for URL/name validation. This is core's
-        // materialization of an existing provider, not a new plane/operator configuration bag.
+        // Reuse the existing typed registration reader for URL/name and TLS validation. This is core's
+        // materialization of an existing provider, not a new plane/operator configuration bag: the entry's
+        // destination and its TLS identity (`tls:`, core's upstream grammar, ARCH-PLAN D2), one reader for both.
         #[derive(Serialize)]
         struct Connection<'a> {
             url: &'a str,
             allow_private: bool,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            tls: Option<&'a serde_json::Value>,
         }
         let entry = json::to_value(&Connection {
             url: &provider.base_url,
             allow_private: true,
+            tls: provider.tls.as_ref(),
         })
         .map_err(|_| "configured provider destination cannot be represented")?;
+        let at = format!("providers.{}", target.provider);
         let mut definition = UpstreamDef::from_config_at(
             &allocation.upstream,
-            &format!("providers.{}", target.provider),
+            &at,
             &entry,
             &UpstreamCfg {
                 resource: target.resource.clone(),
                 ..UpstreamCfg::default()
             },
-            // A URL and nothing else: no secret reference to read, so no shorthand grammar.
-            &busbar_contract::secret_ref::Sugars::default(),
+            // `tls.client_identity` is a secret reference, read under the document's own shorthand grammar.
+            sugars,
             &busbar_kernel::plugin_config::upstream_anchor,
         )
         .map_err(|why| {
@@ -322,6 +332,8 @@ pub(crate) fn prepare(
                 Box::<str>::from(target.provider.as_str()),
             ))
             .cloned();
+        // The trust this route dials under: the entry's own `tls:`, read by the one reader registrations use.
+        let anchors = SeatPool::anchors(&at, &plan.instance, &definition, &custody)?;
         let definition = Arc::new(definition);
         let member_target = MemberTarget {
             definition: Some(TargetDefinition::new(Arc::clone(&definition))),
@@ -362,6 +374,7 @@ pub(crate) fn prepare(
                 allocation: allocation.clone(),
                 definition,
                 target: member_target,
+                anchors,
                 provider: target.provider.clone(),
                 connection_required: target.credential_mode
                     == busbar_contract::config::UpstreamCreds::Connection,

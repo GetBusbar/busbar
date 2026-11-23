@@ -45,6 +45,14 @@ const ROUTES: &str = include_str!("inbound_table/routes.tsv");
 const PLANE_SECTIONS: &str = include_str!("fixtures/law7_plane_sections.yaml");
 const ADMIN_TOKEN: &str = "inbound-table-admin";
 
+/// The planes that state D_REFUSAL_ENVELOPE on every route they serve (plane-decisions
+/// `src/plane.rs` describe, pinned in dist/default/Cargo.toml): core's unverified 401 is rendered
+/// in the route's dialect, so those rows answer one body per route, not core's (D311).
+const ENVELOPE_PLANES: [&str; 1] = ["decisions"];
+
+/// An unverified 401 as the caller read it: its body, challenge and content type.
+type Unverified = (Vec<u8>, Option<String>, Option<String>);
+
 /// The statuses admission answers: a cell that expects to be served must be none of them.
 const ADMISSION_STATUSES: [u16; 5] = [401, 403, 404, 405, 413];
 
@@ -968,6 +976,9 @@ fn inbound_table_every_route_answers_every_caller_as_the_table_says() {
     // set for a caller that presented no credential and one for a caller whose presented
     // credential was rejected (RFC 6750 §3.1: only the challenge's `error` tells them apart).
     let mut unverified: [Option<(Vec<u8>, Option<String>, Option<String>)>; 2] = [None, None];
+    // The unverified 401s of routes whose plane renders them (ENVELOPE_PLANES): row, caller,
+    // (body, challenge, content type).
+    let mut enveloped: Vec<(String, usize, Unverified)> = Vec::new();
     let rows = rows();
     assert!(rows.len() >= 40, "routes.tsv lost rows: {}", rows.len());
     for row in &rows {
@@ -1011,7 +1022,23 @@ fn inbound_table_every_route_answers_every_caller_as_the_table_says() {
                 ));
                 continue;
             }
-            if got.status == 401 && !expect.challenge {
+            if got.status == 401
+                && !expect.challenge
+                && ENVELOPE_PLANES.contains(&row.plane.as_str())
+            {
+                // D311: the route's plane renders core's 401 in its dialect (D_REFUSAL_ENVELOPE,
+                // spec/arch/E01-NAMES.md): judged after the loop against core's challenge, and the
+                // body byte-identical for both unverified callers of this route.
+                enveloped.push((
+                    row.id.clone(),
+                    caller,
+                    (
+                        got.body.clone(),
+                        got.challenge.clone(),
+                        got.content_type.clone(),
+                    ),
+                ));
+            } else if got.status == 401 && !expect.challenge {
                 let this = (
                     got.body.clone(),
                     got.challenge.clone(),
@@ -1036,6 +1063,32 @@ fn inbound_table_every_route_answers_every_caller_as_the_table_says() {
                     )),
                 }
             }
+        }
+    }
+    // D311: an enveloped route's 401 carries core's challenge and content type, and its body is
+    // the plane's one rendering of the route: the same bytes for no credential and a rejected one.
+    let core_challenge = ["Bearer", "Bearer error=\"invalid_token\""];
+    for (id, caller, (body, challenge, content_type)) in &enveloped {
+        let presented = usize::from(*caller != 0);
+        if content_type.as_deref() != Some("application/json")
+            || challenge.as_deref() != Some(core_challenge[presented])
+        {
+            failures.push(format!(
+                "{id} [{}]: its enveloped 401 is not core's challenge and content type: {challenge:?} {content_type:?}",
+                CALLERS[*caller]
+            ));
+        }
+        let same_route: Vec<&Vec<u8>> = enveloped
+            .iter()
+            .filter(|(other, _, _)| other == id)
+            .map(|(_, _, (other_body, _, _))| other_body)
+            .collect();
+        if same_route.len() != 2 || same_route.iter().any(|other| *other != body) {
+            failures.push(format!(
+                "{id} [{}]: its enveloped 401 is not the route's one unverified answer: {}",
+                CALLERS[*caller],
+                String::from_utf8_lossy(body)
+            ));
         }
     }
     let [Some(absent), Some(rejected)] = unverified else {
