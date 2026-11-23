@@ -18,7 +18,7 @@ use super::delegate_token::{DelegateClaims, DELEGATE_TOKEN_PREFIX};
 use super::revocation::RevocationSync;
 use super::signing::{AudienceRule, TokenClaims, VerifiedToken};
 use super::{GovState, VirtualKey};
-use crate::plane_grants::grant::{Grants, ALL_ITEMS};
+use crate::plane_grants::grant::Grants;
 use busbar_contract::records::ScopeRef;
 use std::sync::Arc;
 
@@ -96,7 +96,8 @@ impl VerifiedKeyAuthority {
         &self.original
     }
 
-    /// The presented delegate's claims, when the credential is a delegated token.
+    /// The presented delegate's claims, when the credential is a delegated `bbd_` token; `None`
+    /// for a stored key's `bbk_` token.
     pub(crate) fn delegate(&self) -> Option<&DelegateClaims> {
         match &self.proof {
             Proof::Key(_) => None,
@@ -223,16 +224,11 @@ fn root_standing_claims(claims: &DelegateClaims) -> TokenClaims {
     }
 }
 
-/// Whether the claims are admissible in this build, before any row is read: no `*` scope (a
-/// delegate names every item it reaches; "all" is never delegated), and no spend ceiling on the
-/// token or its chain until the ceiling is enforced at admission (A2-CEILING).
+/// Whether the claims are admissible in this build, before any row is read: no spend ceiling on
+/// the token or its chain until the ceiling is enforced at admission (A2-CEILING). A `*` scope
+/// item never gets here: the keyset verifier refuses it with the claim format.
 fn admissible_claims(claims: &DelegateClaims) -> bool {
-    let all = claims
-        .sc
-        .values()
-        .any(|items| items.iter().any(|item| item == ALL_ITEMS));
-    let ceiling = claims.c.is_some() || claims.ch.iter().any(|link| link.c.is_some());
-    !all && !ceiling
+    claims.c.is_none() && claims.ch.iter().all(|link| link.c.is_none())
 }
 
 /// The effective key of a delegate over the root's current `row`. Deny by default: a token
