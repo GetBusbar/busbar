@@ -187,14 +187,19 @@ fn logs_never_carry_deployment_or_node() {
 #[test]
 fn logs_default_grant_adds_only_correlation_id() {
     assert_eq!(
-        produced_fields(ExportStream::Logs),
-        &[
-            ExportField::CorrelationId,
-            ExportField::Ts,
-            ExportField::IngressProtocol,
-            ExportField::Pool,
-            ExportField::Outcome,
-            ExportField::LatencyMs,
+        produced_fields(ExportStream::Logs)
+            .iter()
+            .map(|field| field.as_token())
+            .collect::<Vec<_>>(),
+        [
+            "correlation_id",
+            "ts",
+            "ingress_protocol",
+            "pool",
+            "outcome",
+            "latency_ms",
+            "attributes",
+            "usage",
         ]
     );
 }
@@ -210,6 +215,7 @@ fn logs_default_line_carries_correlation_id() {
         outcome: "ok",
         latency_ms: 5,
         labels: &[],
+        sealed: None,
     };
     let line: json::Value =
         json::parse_value(&crate::export::build_request_log(all_logs, &facts).line).unwrap();
@@ -241,6 +247,7 @@ fn a_logs_record_carries_each_label_fact_as_an_attr_member() {
         outcome: "ok",
         latency_ms: 5,
         labels: &labels,
+        sealed: None,
     };
     let mut errors = Vec::new();
     let defaults = resolve_projection(
@@ -580,6 +587,9 @@ fn projection_union_is_the_compute_gate() {
 
 #[test]
 fn produced_logs_fields_match_the_request_log_producer() {
+    let attributes =
+        std::collections::BTreeMap::from([("model".to_string(), "member".to_string())]);
+    let classes = std::collections::BTreeMap::from([("input".to_string(), "7".to_string())]);
     let all_logs = Projection::for_test(&[ExportStream::Logs], ExportStream::Logs.default_fields());
     let facts = crate::export::RequestLogFacts {
         correlation_id: Some("node_1.n.1"),
@@ -589,6 +599,10 @@ fn produced_logs_fields_match_the_request_log_producer() {
         outcome: "ok",
         latency_ms: 5,
         labels: &[],
+        sealed: Some(crate::export::SealedLine {
+            attributes: &attributes,
+            classes: &classes,
+        }),
     };
     let payload: json::Value =
         json::parse_value(&crate::export::build_request_log(all_logs, &facts).line).unwrap();

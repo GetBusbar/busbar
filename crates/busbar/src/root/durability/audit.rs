@@ -89,6 +89,11 @@ impl FrozenNativeAudit {
             journal: held.journal.clone(),
         }
     }
+
+    /// The canonical line this entry seals, as frozen: read, never changed.
+    pub(crate) fn inputs(&self) -> &AuditInputs {
+        &self.inputs
+    }
 }
 
 /// Exact original installed in the Node's preallocated terminal slot before chain publication.

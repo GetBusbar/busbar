@@ -357,6 +357,7 @@ fn export_request_log(
             outcome,
             latency_ms,
             labels: &[],
+            sealed: None,
         },
     );
 }

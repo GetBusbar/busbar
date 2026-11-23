@@ -61,6 +61,8 @@ pub(crate) fn produced_fields(stream: ExportStream) -> &'static [ExportField] {
             F::Pool,
             F::Outcome,
             F::LatencyMs,
+            F::Attributes,
+            F::Usage,
         ],
 
         ExportStream::Traces => &[],
@@ -224,6 +226,10 @@ pub(crate) enum FieldValue<'a> {
     Str(&'a str),
     /// A 64-bit id, as its 16-digit lower-case hex text.
     Hex(u64),
+    /// The sealed line's attributes, rendered directly into the record buffer.
+    StringMap(&'a std::collections::BTreeMap<String, String>),
+    /// The sealed class counts inside the record's `usage.classes` object.
+    UsageClasses(&'a std::collections::BTreeMap<String, String>),
 }
 
 impl From<u64> for FieldValue<'_> {
@@ -396,6 +402,14 @@ impl JsonOut {
             FieldValue::F64(v) => self.f64(v),
             FieldValue::Str(s) => self.str(s),
             FieldValue::Hex(id) => self.hex(id),
+            FieldValue::StringMap(values) => {
+                let _ = busbar_contract::json::to_writer(&mut self.0, values);
+            }
+            FieldValue::UsageClasses(classes) => {
+                self.raw(b"{\"classes\":");
+                let _ = busbar_contract::json::to_writer(&mut self.0, classes);
+                self.byte(b'}');
+            }
         }
     }
 }
