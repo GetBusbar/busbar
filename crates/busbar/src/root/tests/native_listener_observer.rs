@@ -3,8 +3,9 @@
 
 //! Observation only: every call and declaration remains the admitted native port's. Recovered
 //! from transport-http's tests/root/native_listener_observer.rs (merge 33652d3) onto the current
-//! TransportPort (emit takes its pieces as EmitParts); it also writes down what the real port
-//! hands core from each ingest, and can refuse one ingest call to drive a transport failure.
+//! TransportPort (emit takes its pieces as EmitParts); it also writes down the stream items the
+//! real port hands core (from an ingest, or from the emit, timer or event that releases them),
+//! and can refuse one ingest call to drive a transport failure.
 
 use std::sync::{Arc, Mutex};
 
@@ -14,7 +15,7 @@ use busbar_ports::transport::{
 };
 use busbar_ports::PortError;
 
-/// One item the real port handed core from an ingest, as core received it.
+/// One stream item the real port handed core, as core received it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Input {
     Head {
@@ -118,9 +119,26 @@ impl ObservedNativeHttp {
             .count()
     }
 
-    /// Everything the real port handed core from its ingests so far, in order.
+    /// Everything the real port handed core so far, in order: from its ingests and from every
+    /// other call that hands core stream items (a pipelined request is opened from the call that
+    /// answers the one before it, and EOF ends or resets a stream from its event).
     pub(super) fn inputs(&self) -> Vec<Input> {
         self.inputs.lock().unwrap().clone()
+    }
+
+    /// Runs one call of the real port with `sink`, writing down the stream items it hands core.
+    fn observing<R>(
+        &self,
+        sink: &mut dyn FnMut(TransportOut<'_>),
+        call: impl FnOnce(&mut dyn FnMut(TransportOut<'_>)) -> R,
+    ) -> R {
+        let mut seen = Vec::new();
+        let result = call(&mut |out: TransportOut<'_>| {
+            seen.extend(Input::of(&out));
+            sink(out);
+        });
+        self.inputs.lock().unwrap().extend(seen);
+        result
     }
 
     pub(super) fn ingests(&self) -> usize {
@@ -211,15 +229,7 @@ impl TransportPort for ObservedNativeHttp {
                 None => {}
             }
         }
-        let mut seen = Vec::new();
-        let result = self
-            .inner
-            .ingest(session, bytes, &mut |out: TransportOut<'_>| {
-                seen.extend(Input::of(&out));
-                sink(out);
-            });
-        self.inputs.lock().unwrap().extend(seen);
-        result
+        self.observing(sink, |sink| self.inner.ingest(session, bytes, sink))
     }
     fn emit(
         &self,
@@ -244,15 +254,17 @@ impl TransportPort for ObservedNativeHttp {
                 }
             }
         }
-        self.inner
-            .emit(session, stream, pieces, arg, credit, parts, sink)
+        self.observing(sink, |sink| {
+            self.inner
+                .emit(session, stream, pieces, arg, credit, parts, sink)
+        })
     }
     fn timer(
         &self,
         session: &mut TransportSession,
         sink: &mut dyn FnMut(TransportOut<'_>),
     ) -> Result<(), PortError> {
-        self.inner.timer(session, sink)
+        self.observing(sink, |sink| self.inner.timer(session, sink))
     }
     fn datagram(
         &self,
@@ -262,7 +274,9 @@ impl TransportPort for ObservedNativeHttp {
         bytes: &[u8],
         sink: &mut dyn FnMut(TransportOut<'_>),
     ) -> Result<(), PortError> {
-        self.inner.datagram(session, path, secured, bytes, sink)
+        self.observing(sink, |sink| {
+            self.inner.datagram(session, path, secured, bytes, sink)
+        })
     }
     fn event(
         &self,
@@ -270,6 +284,6 @@ impl TransportPort for ObservedNativeHttp {
         event: TransportEvent<'_>,
         sink: &mut dyn FnMut(TransportOut<'_>),
     ) -> Result<(), PortError> {
-        self.inner.event(session, event, sink)
+        self.observing(sink, |sink| self.inner.event(session, event, sink))
     }
 }
