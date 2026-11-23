@@ -14,7 +14,7 @@ fn cfg() -> ProvisioningCfg {
         clients: vec!["scim-client".into()],
         link: Some(ProvisioningLink {
             index: "email".into(),
-            auth: vec!["oidc".into()],
+            auth: vec!["example-auth".into()],
             refresh_ms: 1000,
         }),
         guard: ProvisioningGuard {
@@ -39,7 +39,7 @@ fn held(of: &[&str]) -> Held {
 
 #[test]
 fn a_well_formed_block_is_accepted() {
-    assert!(check_provisioning("scim", &cfg(), OK, &|n| n == "oidc").is_ok());
+    assert!(check_provisioning("scim", &cfg(), OK, &|n| n == "example-auth").is_ok());
 }
 
 #[test]

@@ -42,6 +42,14 @@ impl ScopeRef {
             value: value.into(),
         }
     }
+
+    /// Build a scope of `kind`: a scope kind an admitted plane declares, never a literal of core's.
+    pub fn of(kind: impl Into<String>, value: impl Into<String>) -> Self {
+        ScopeRef {
+            kind: kind.into(),
+            value: value.into(),
+        }
+    }
 }
 
 /// THE SCOPE-KIND WIRE CONVENTION. A [`ScopeRef`] kind beyond the built-in `pool` (core's own
@@ -840,7 +848,7 @@ pub struct AuditRecord {
 pub type RecordStoreResult<T> = Result<T, RecordStoreError>;
 
 /// A durable-store failure, carried as a human-readable message. Deliberately backend-agnostic: a
-/// plugin converts its own driver error (rusqlite, a database driver, …) into this at the seam, so
+/// plugin converts its own driver error (a database driver's, say) into this at the seam, so
 /// this contract crate stays free of any storage dependency. The message must never carry a secret.
 ///
 /// The message is a fixed word of the program (`RecordStoreError::fixed`, or a string literal's

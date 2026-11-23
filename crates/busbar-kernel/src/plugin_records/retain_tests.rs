@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! PS-8 (DECISIONS-LOG 20 Nov 08:40, PLUGIN-NEEDS row busbar-plane-a2a): a plane's retained records (STORE
+//! PS-8 (DECISIONS-LOG 20 Nov 08:40, PLUGIN-NEEDS row for a plane): a plane's retained records (STORE
 //! LK_RETAIN) are bounded by the number the plane states (D_RETAIN_MAX) for its whole instance, across every
-//! caller scope, and the oldest-written goes first. plane-a2a states 4,096 finished tasks (docs/a2a.md, site
-//! a2a.mdx "at most 4,096 finished tasks are kept, oldest first"); its task records are caller-scoped, so only
+//! caller scope, and the oldest-written goes first. A plane states 4,096 finished tasks (the plane's docs:
+//! "at most 4,096 finished tasks are kept, oldest first"); its task records are caller-scoped, so only
 //! core sees them all.
 
 use super::*;
@@ -20,12 +20,12 @@ async fn present(r: &StoreRecords, who: &Caller<'_>, scope: Scope, key: &[u8]) -
 }
 
 /// The plane's own number: with 4,097 finished tasks of many callers the oldest is gone and the newest 4,096
-/// remain (plane-a2a native_stream_and_breaker::at_most_4096_finished_tasks_are_kept_and_the_oldest_goes_first).
+/// remain (the plane repo's own test of the same behaviour).
 #[tokio::test]
 async fn at_most_4096_finished_tasks_are_kept_and_the_oldest_goes_first() {
     const MAX: u64 = 4096;
     let r = records().await;
-    let who = caller("plane-a2a", "agents");
+    let who = caller("plane-a", "agents");
     let scope = |i: u32| subject(u8::try_from(i % 7).unwrap_or(0) + 1);
     for i in 0..=4096u32 {
         retained(&r, &who, scope(i), format!("task/{i}").as_bytes(), MAX).await;
@@ -45,7 +45,7 @@ async fn at_most_4096_finished_tasks_are_kept_and_the_oldest_goes_first() {
 #[tokio::test]
 async fn the_bound_spans_every_caller_scope_and_the_oldest_write_goes_first() {
     let r = records().await;
-    let who = caller("plane-a2a", "agents");
+    let who = caller("plane-a", "agents");
     retained(&r, &who, subject(1), b"task/a", 3).await;
     retained(&r, &who, subject(2), b"task/b", 3).await;
     retained(&r, &who, Scope::default(), b"task/c", 3).await;
@@ -62,7 +62,7 @@ async fn the_bound_spans_every_caller_scope_and_the_oldest_write_goes_first() {
 #[tokio::test]
 async fn a_plain_record_is_never_counted_nor_evicted() {
     let r = records().await;
-    let who = caller("plane-a2a", "agents");
+    let who = caller("plane-a", "agents");
     r.put(&who, subject(1), b"task/active", b"working", 0)
         .await
         .expect("put");
@@ -79,7 +79,7 @@ async fn a_plain_record_is_never_counted_nor_evicted() {
 #[tokio::test]
 async fn a_record_rewritten_since_is_not_evicted_by_its_old_place() {
     let r = records().await;
-    let who = caller("plane-a2a", "agents");
+    let who = caller("plane-a", "agents");
     retained(&r, &who, subject(1), b"task/1", 2).await;
     r.put(&who, subject(1), b"task/1", b"rewritten", 0)
         .await
@@ -98,7 +98,7 @@ async fn a_record_rewritten_since_is_not_evicted_by_its_old_place() {
 #[tokio::test]
 async fn a_retained_key_stored_again_is_the_newest() {
     let r = records().await;
-    let who = caller("plane-a2a", "agents");
+    let who = caller("plane-a", "agents");
     retained(&r, &who, subject(1), b"task/1", 2).await;
     retained(&r, &who, subject(1), b"task/2", 2).await;
     r.put_retained(&who, subject(1), b"task/1", b"again", 300, 2)
@@ -116,8 +116,8 @@ async fn a_retained_key_stored_again_is_the_newest() {
 #[tokio::test]
 async fn each_instance_keeps_its_own_bound() {
     let r = records().await;
-    let east = caller("plane-a2a", "east");
-    let west = caller("plane-a2a", "west");
+    let east = caller("plane-a", "east");
+    let west = caller("plane-a", "west");
     retained(&r, &east, subject(1), b"task/1", 1).await;
     retained(&r, &west, subject(1), b"task/1", 1).await;
     assert!(present(&r, &east, subject(1), b"task/1").await);

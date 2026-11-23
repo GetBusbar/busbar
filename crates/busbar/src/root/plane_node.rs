@@ -1531,15 +1531,15 @@ fn a_local_billing_lane_keeps_only_a_unique_verified_route_destination() {
     assert_eq!(ran.destination(Some(a.as_str())), Some(b.as_str()));
 }
 
-/// AUDIT-MCP-NULL-TARGET: a native unit whose walk dialled nothing (an MCP `initialize` its plane
-/// answers alone, a call request refused before its dial) seals the walk its admission resolved,
+/// A native unit whose walk dialled nothing (a session handshake its plane
+/// answers alone, a call refused before its dial) seals the walk its admission resolved,
 /// so its record names the plane instance and the target; a dial still wins over it, and a unit
 /// never admitted names nothing it was not routed to.
 #[cfg(test)]
 #[test]
 fn a_native_unit_that_dialled_nothing_seals_its_admitted_walk() {
-    let walk = "mcp\u{1f}probe";
-    let local = "mcp\u{1f}";
+    let walk = "plane-a\u{1f}probe";
+    let local = "plane-a\u{1f}";
     let mut ran = Ran::default();
     assert_eq!(
         ran.sealed_native_destination(None, Some(walk)).as_deref(),
@@ -1552,7 +1552,7 @@ fn a_native_unit_that_dialled_nothing_seals_its_admitted_walk() {
         "a unit its plane answered alone names its plane instance"
     );
     assert_eq!(
-        ran.sealed_native_destination(Some("mcp\u{1f}member:probe"), Some(walk))
+        ran.sealed_native_destination(Some("plane-a\u{1f}member:probe"), Some(walk))
             .as_deref(),
         Some(walk),
         "a served lane no verified destination vouches for is not sealed over the admitted walk"
@@ -1562,10 +1562,10 @@ fn a_native_unit_that_dialled_nothing_seals_its_admitted_walk() {
         None,
         "a unit never admitted and never routed names nothing"
     );
-    ran.dialled = Some(Text::fixed("mcp\u{1f}probe-b"));
+    ran.dialled = Some(Text::fixed("plane-a\u{1f}probe-b"));
     assert_eq!(
         ran.sealed_native_destination(None, Some(walk)).as_deref(),
-        Some("mcp\u{1f}probe-b"),
+        Some("plane-a\u{1f}probe-b"),
         "the dialled lane wins over the admitted walk"
     );
 }
@@ -1586,7 +1586,7 @@ fn the_captured_selected_identity_is_the_bytes_its_record_reads_back() {
         id: "dt_child".to_owned(),
         chain: vec!["dt_parent".to_owned()],
         exp: 1_700_000_900,
-        audience: Some("urn:test:mcp".to_owned()),
+        audience: Some("urn:test:example".to_owned()),
         ceiling: Some(5_000_000),
         scope_digest: [0x5c; 32],
     };

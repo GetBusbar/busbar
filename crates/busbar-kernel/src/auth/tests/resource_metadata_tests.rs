@@ -14,8 +14,8 @@ const PUBLIC_URL: &str = "https://gw.example";
 fn a_resource_under_the_public_url_is_published_below_the_well_known_string() {
     for public_url in [PUBLIC_URL, "https://gw.example/"] {
         assert_eq!(
-            path("https://gw.example/a2a", public_url).as_deref(),
-            Some("/.well-known/oauth-protected-resource/a2a"),
+            path("https://gw.example/plane-a", public_url).as_deref(),
+            Some("/.well-known/oauth-protected-resource/plane-a"),
             "{public_url}"
         );
         assert_eq!(
@@ -38,14 +38,14 @@ fn a_resource_under_the_public_url_is_published_below_the_well_known_string() {
 #[test]
 fn a_resource_core_does_not_answer_for_has_no_document() {
     for audience in [
-        "https://tools.example/mcp",
-        "https://gw.example.evil/a2a",
+        "https://tools.example/plane-b",
+        "https://gw.example.evil/plane-a",
         "https://gw.exampleX",
-        "http://gw.example/a2a",
-        "https://gw.example/a2a?tenant=a",
-        "https://gw.example/a2a#frag",
-        "https://gw.example/a\"2a",
-        "https://gw.example/a 2a",
+        "http://gw.example/plane-a",
+        "https://gw.example/plane-a?tenant=a",
+        "https://gw.example/plane-a#frag",
+        "https://gw.example/a\"plane-a",
+        "https://gw.example/a plane-a",
     ] {
         assert_eq!(path(audience, PUBLIC_URL), None, "{audience}");
         assert_eq!(
@@ -56,7 +56,7 @@ fn a_resource_core_does_not_answer_for_has_no_document() {
     }
     for public_url in ["", "gw.example", "https://", "ftp://gw.example"] {
         assert_eq!(
-            path("https://gw.example/a2a", public_url),
+            path("https://gw.example/plane-a", public_url),
             None,
             "{public_url:?}"
         );
@@ -69,11 +69,11 @@ fn a_resource_core_does_not_answer_for_has_no_document() {
 fn the_challenge_names_the_document_core_serves() {
     for public_url in [PUBLIC_URL, "https://gw.example/"] {
         assert_eq!(
-            challenge(Some(public_url), Some("https://gw.example/a2a")).as_deref(),
-            Some("Bearer resource_metadata=\"https://gw.example/.well-known/oauth-protected-resource/a2a\"")
+            challenge(Some(public_url), Some("https://gw.example/plane-a")).as_deref(),
+            Some("Bearer resource_metadata=\"https://gw.example/.well-known/oauth-protected-resource/plane-a\"")
         );
     }
-    assert_eq!(challenge(None, Some("https://gw.example/a2a")), None);
+    assert_eq!(challenge(None, Some("https://gw.example/plane-a")), None);
     assert_eq!(challenge(Some(PUBLIC_URL), None), None);
 }
 
@@ -82,15 +82,16 @@ fn the_challenge_names_the_document_core_serves() {
 #[test]
 fn the_document_states_the_resource_its_issuers_and_the_header_bearer_method() {
     assert_eq!(
-        document("https://gw.example/a2a", &[]).as_deref(),
+        document("https://gw.example/plane-a", &[]).as_deref(),
         Some(
-            &br#"{"resource":"https://gw.example/a2a","bearer_methods_supported":["header"]}"#[..]
+            &br#"{"resource":"https://gw.example/plane-a","bearer_methods_supported":["header"]}"#
+                [..]
         )
     );
     assert_eq!(
-        document("https://gw.example/a2a", &["https://gw.example"]).as_deref(),
+        document("https://gw.example/plane-a", &["https://gw.example"]).as_deref(),
         Some(
-            &br#"{"resource":"https://gw.example/a2a","authorization_servers":["https://gw.example"],"bearer_methods_supported":["header"]}"#[..]
+            &br#"{"resource":"https://gw.example/plane-a","authorization_servers":["https://gw.example"],"bearer_methods_supported":["header"]}"#[..]
         )
     );
 }

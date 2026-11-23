@@ -649,7 +649,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                 };
                 let bytes = busbar_contract::secure::SecureVec::from(bytes);
                 // `chain` recorded the answering call last; the plane's answer decides what that
-                // record says, never the hook's request alone (DES-a2a-rq C2).
+                // record says, never the hook's request alone.
                 match task.rewrite(&bytes, effects) {
                     Ok(answer) => {
                         if let Some(row) = records.last_mut() {
@@ -675,7 +675,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                     }
                     // IF 8.6: the rewrite does not fit this request and the plane kept the
                     // original. That is the rewriting hook's failure, so its `on_error` decides
-                    // (issue #460, DES-a2a-rq C1): `reject` refuses the request, so content the
+                    // (issue #460): `reject` refuses the request, so content the
                     // hook was granted to change never goes on unchanged; any other keeps the
                     // original.
                     Err(SessionError::Port(PortError::Refused {

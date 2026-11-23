@@ -94,7 +94,7 @@ fn a_reference_capable_url_resolves_a_reference_and_passes_a_literal() {
             .is_some_and(|s| s.starts_with("resolved:")),
         "{v}"
     );
-    let literal = settings(serde_json::json!({"url":"postgres://db:5432/busbar"}));
+    let literal = settings(serde_json::json!({"url":"example-store://db:5432/busbar"}));
     let out = resolve_settings(
         &crate::config::secret::test_settings(&literal),
         &["password".into()],
@@ -106,6 +106,6 @@ fn a_reference_capable_url_resolves_a_reference_and_passes_a_literal() {
     .expect("as written");
     assert_eq!(
         (&crate::config::secret::test_resolved_value(&out))["url"],
-        serde_json::json!("postgres://db:5432/busbar")
+        serde_json::json!("example-store://db:5432/busbar")
     );
 }

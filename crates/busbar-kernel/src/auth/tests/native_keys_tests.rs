@@ -12,8 +12,8 @@ use crate::governance::{GovState, NewKeySpec, VirtualKey};
 use crate::issuer::seam::Issued;
 use busbar_contract::records::ScopeRef;
 
-const PLANE_A: &str = "https://gw.example.com/mcp";
-const PLANE_B: &str = "https://gw.example.com/mcp-staging";
+const PLANE_A: &str = "https://gw.example.com/plane-a";
+const PLANE_B: &str = "https://gw.example.com/plane-a-staging";
 const SECRET: [u8; 32] = [7; 32];
 const KID: &str = "k1";
 const MINTED: u64 = 1_000;
@@ -35,7 +35,7 @@ fn spec() -> NewKeySpec {
     static MINTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let nth = MINTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     NewKeySpec {
-        name: format!("mcp-client-{nth}"),
+        name: format!("client-{nth}"),
         ..NewKeySpec::default()
     }
 }
@@ -392,25 +392,25 @@ fn record(scope: Scope) -> RouteRecord {
 
 #[test]
 fn a_key_must_hold_a_grant_of_a_kind_the_routes_record_names() {
-    let mcp = record(Scope::walk_and_selected("mcp_server", &["mcp_tool"]));
+    let tool_record = record(Scope::walk_and_selected("example_server", &["alpha_tool"]));
     assert!(
-        !holds_record_scope(&mcp, &key_with(None)),
+        !holds_record_scope(&tool_record, &key_with(None)),
         "a key that states no grant list reaches nothing (ARCH-DECISIONS 7, deny by default)"
     );
     assert!(holds_record_scope(
-        &mcp,
-        &key_with(Some(vec![("mcp_server", "acme")]))
+        &tool_record,
+        &key_with(Some(vec![("example_server", "acme")]))
     ));
     assert!(holds_record_scope(
-        &mcp,
-        &key_with(Some(vec![("pool", "chat"), ("mcp_tool", "acme_search")]))
+        &tool_record,
+        &key_with(Some(vec![("pool", "chat"), ("alpha_tool", "acme_search")]))
     ));
     assert!(
-        !holds_record_scope(&mcp, &key_with(Some(vec![("pool", "chat")]))),
+        !holds_record_scope(&tool_record, &key_with(Some(vec![("pool", "chat")]))),
         "a key restricted to another plane's kinds carries no scope here"
     );
     assert!(
-        !holds_record_scope(&mcp, &key_with(Some(Vec::new()))),
+        !holds_record_scope(&tool_record, &key_with(Some(Vec::new()))),
         "a key restricted to nothing"
     );
     assert!(

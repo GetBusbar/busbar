@@ -471,7 +471,7 @@ async fn test_admin_v1_config_effective_snapshot_no_secrets() {
     std::fs::write(&upstream_key, "unused-upstream-credential")
         .expect("write actual provider input");
     // An LLM-plane dialect: pool `p` is the llm plane's section, which serves only its own
-    // dialects (another plane's, such as gemini-decisions, is refused).
+    // dialects (another plane's dialect is refused).
     let protocol = crate::dist_root_install::llm_dialects()
         .into_iter()
         .find(|protocol| *protocol == "openai")

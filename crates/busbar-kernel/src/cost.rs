@@ -78,6 +78,10 @@ pub struct GroupBucket {
     /// Total-token cap per window (`{ tokens: N, per: <window> }`), if any. Best-effort: tokens
     /// land post-response, so the cap blocks the NEXT request once crossed.
     pub tokens_cap: Option<u64>,
+    /// Every count cap this bucket enforces, keyed by the limit metric's own word (minimum per
+    /// name when several limits name it). Today it mirrors the one count total [`Self::tokens_cap`]
+    /// carries; nothing reads it yet.
+    pub unit_caps: smallvec::SmallVec<[(&'static str, u64); 2]>,
     /// Spend cap per window (`{ budget: N, per: <window> }`) in abstract cents, if any. Derived at
     /// check time from the cell's token ledger x the current rate card (+ the flat per-request
     /// fee x requests).
@@ -100,6 +104,32 @@ pub struct GroupBucket {
     pub(crate) id_text: Text,
     pub(crate) scope_text: Option<Text>,
     pub(crate) downgrade_text: Option<Text>,
+}
+
+impl GroupBucket {
+    /// The count cap this bucket enforces on the unit named `total`, if any.
+    pub fn unit_cap(&self, total: &str) -> Option<u64> {
+        unit_cap_in(&self.unit_caps, total)
+    }
+}
+
+fn unit_cap_in(caps: &[(&'static str, u64)], total: &str) -> Option<u64> {
+    caps.iter()
+        .find(|(name, _)| *name == total)
+        .map(|&(_, cap)| cap)
+}
+
+/// Fold one limit into `caps`: the first limit naming `name` sets its cap, each later one keeps the
+/// minimum.
+fn min_unit_cap(
+    caps: &mut smallvec::SmallVec<[(&'static str, u64); 2]>,
+    name: &'static str,
+    amount: u64,
+) {
+    match caps.iter_mut().find(|(n, _)| *n == name) {
+        Some((_, cap)) => *cap = (*cap).min(amount),
+        None => caps.push((name, amount)),
+    }
 }
 
 /// One resolved group: its enabled flag, in-flight cap, per-window enforcement buckets, and parent
@@ -133,6 +163,8 @@ pub(crate) struct ChainBucket<'a> {
     pub window: &'static str,
     pub requests_cap: Option<u64>,
     pub tokens_cap: Option<u64>,
+    /// The group bucket's [`GroupBucket::unit_caps`], borrowed; empty for the key's own bucket.
+    pub unit_caps: &'a [(&'static str, u64)],
     pub budget_cap: Option<i64>,
     /// `Some(scope)` = the bucket is scope-qualified: it checks/charges/accrues ONLY when the
     /// request was dispatched through that scope (today, always a member set). `None` = applies
@@ -154,6 +186,11 @@ pub(crate) struct ChainBucket<'a> {
 }
 
 impl ChainBucket<'_> {
+    /// The count cap this bucket enforces on the unit named `total`, if any.
+    pub fn unit_cap(&self, total: &str) -> Option<u64> {
+        unit_cap_in(self.unit_caps, total)
+    }
+
     pub fn applies_to_pool(&self, pool: &str) -> bool {
         self.scope
             .is_none_or(|s| s.kind == "pool" && s.value == pool)
@@ -334,7 +371,14 @@ impl CostModel {
                                 LimitMetric::Requests => {
                                     bucket.requests_cap = min_u(bucket.requests_cap)
                                 }
-                                LimitMetric::Tokens => bucket.tokens_cap = min_u(bucket.tokens_cap),
+                                LimitMetric::Tokens => {
+                                    bucket.tokens_cap = min_u(bucket.tokens_cap);
+                                    min_unit_cap(
+                                        &mut bucket.unit_caps,
+                                        l.metric.as_str(),
+                                        l.amount,
+                                    );
+                                }
                                 LimitMetric::Budget => {
                                     let amount = i64::try_from(l.amount).unwrap_or(i64::MAX);
 
@@ -525,12 +569,13 @@ impl CostModel {
         for &i in &groups {
             let g = &self.groups[i];
             for b in &g.buckets {
-                buckets.push(ChainBucket {
+                let bucket = ChainBucket {
                     bucket_id: &b.bucket_id,
                     group_name: Some(&g.name),
                     window: b.window,
                     requests_cap: b.requests_cap,
                     tokens_cap: b.tokens_cap,
+                    unit_caps: &b.unit_caps,
                     budget_cap: b.budget_cap,
                     scope: b.scope.as_ref(),
                     bucket_text: Some(&b.id_text),
@@ -538,7 +583,13 @@ impl CostModel {
                     scope_text: b.scope_text.as_ref(),
                     downgrade_text: b.downgrade_text.as_ref(),
                     budget_finish: b.budget_finish,
-                });
+                };
+                // The named caps mirror the dedicated slot until a reader moves over to them.
+                debug_assert_eq!(
+                    bucket.unit_cap(LimitMetric::Tokens.as_str()),
+                    bucket.tokens_cap
+                );
+                buckets.push(bucket);
             }
         }
         Chain { buckets, groups }

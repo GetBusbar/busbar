@@ -97,7 +97,7 @@ async fn test_admin_v1_usage_meters_by_model_and_key() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
-    // ROOT-TERM-CUT: the card and the per-request fee are the LLM plane's own, in its `pools` block.
+    // ROOT-TERM-CUT: the card and the per-request fee belong to the metered plane, in its `pools` block.
     document["pools"]["rate_card"] =
         json::to_value(&rate_card).expect("serialize the original token rates");
     document["pools"]["fees"] = json::json!({"per_request": 1});
@@ -151,7 +151,7 @@ async fn test_admin_v1_usage_meters_by_model_and_key() {
         ..Default::default()
     };
 
-    // A priced llm unit is metered on the plane's qualified lane, and the usage read keys it there.
+    // A priced unit is metered on the plane's qualified lane, and the usage read keys it there.
     let model_1 = super::admin_usage_history::llm_lane("model-1");
     let model_2 = super::admin_usage_history::llm_lane("model-2");
     gov.record_metering(&minted.id, &model_1, "vendor-a", Some(&usage), now);

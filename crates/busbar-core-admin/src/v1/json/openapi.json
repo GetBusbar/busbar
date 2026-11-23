@@ -379,7 +379,7 @@
           },
           "plane": {
             "default": null,
-            "description": "The plane registry key (e.g. `llm`) whose own request fee (its block's `fees.per_request`)\n`per_request_fee` corrects; requires `per_request_fee`. Absent or null: the flat fee, which\nonly a card with a flat fee holds (1.5.5 history); a card whose request fees are its planes'\nrefuses a correction naming no plane, and a plane the card holds nothing for is refused.",
+            "description": "The plane registry key (e.g. `<plane>`) whose own request fee (its block's `fees.per_request`)\n`per_request_fee` corrects; requires `per_request_fee`. Absent or null: the flat fee, which\nonly a card with a flat fee holds (1.5.5 history); a card whose request fees are its planes'\nrefuses a correction naming no plane, and a plane the card holds nothing for is refused.",
             "type": [
               "string",
               "null"
@@ -4568,7 +4568,7 @@
         "type": "object"
       },
       "EffectiveConfigView": {
-        "description": "The EFFECTIVE config snapshot (`GET /api/v1/admin/config`): the running configuration as busbar\nresolved it, for drift detection (compare against your desired config) and one-shot inspection.\nComposed from the same REDACTED reads as the individual endpoints (auth chain names, provider\nlibrary, hook definitions, global-hook wiring, each plane's own section), so it carries NO\nsecret: no client tokens, no provider keys, no hook payloads. Core speaks the seven kinds only:\nwhat a plane configures (an LLM plane's pools and models, say) rides opaque under `planes`.\nAdditive-only; the source-layer annotation (base vs overlay) lands with the config overlay\nsubstrate.",
+        "description": "The EFFECTIVE config snapshot (`GET /api/v1/admin/config`): the running configuration as busbar\nresolved it, for drift detection (compare against your desired config) and one-shot inspection.\nComposed from the same REDACTED reads as the individual endpoints (auth chain names, provider\nlibrary, hook definitions, global-hook wiring, each plane's own section), so it carries NO\nsecret: no client tokens, no provider keys, no hook payloads. Core speaks the seven kinds only:\nwhat a plane configures (a plane's own pools and models, say) rides opaque under `planes`.\nAdditive-only; the source-layer annotation (base vs overlay) lands with the config overlay\nsubstrate.",
         "properties": {
           "auth": {
             "$ref": "#/components/schemas/AuthView"
@@ -31660,7 +31660,7 @@
                 }
               }
             },
-            "description": "`invalid_request`: malformed body / unknown field, an id or name exceeds its length cap, invalid mint-time `labels`: a reserved or non-Prometheus label name, or too many/too long, bad `expires_in` / `expires_at`, `parent` was given without `group`, invalid tree: dangling/cyclic parent or depth, malformed `Idempotency-Key` header (1..128 of `A-Z a-z 0-9 . _ : -`); nothing was done",
+            "description": "`invalid_request`: malformed body / unknown field, an id or name exceeds its length cap, invalid mint-time `labels`: a reserved or invalid metric label name, or too many/too long, bad `expires_in` / `expires_at`, `parent` was given without `group`, invalid tree: dangling/cyclic parent or depth, malformed `Idempotency-Key` header (1..128 of `A-Z a-z 0-9 . _ : -`); nothing was done",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -47861,7 +47861,7 @@
               },
               "text/plain": {
                 "schema": {
-                  "description": "Prometheus text exposition format 0.0.4",
+                  "description": "Text exposition format 0.0.4 (OpenMetrics/Prometheus-compatible)",
                   "type": "string"
                 }
               }
@@ -48162,7 +48162,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Every metric family of the registry: core's and the plugins', in the representation `Accept` selects: Prometheus text (absent, `*/*`, `text/plain` or nothing recognised), OpenMetrics text, or JSON",
+        "summary": "Every metric family of the registry: core's and the plugins', in the representation `Accept` selects: text exposition 0.0.4 (absent, `*/*`, `text/plain` or nothing recognised), OpenMetrics text, or JSON",
         "x-busbar-required-scope": "read-only",
         "x-busbar-verb": "get_metrics"
       }
@@ -48186,7 +48186,7 @@
               },
               "text/plain": {
                 "schema": {
-                  "description": "Prometheus text exposition format 0.0.4",
+                  "description": "Text exposition format 0.0.4 (OpenMetrics/Prometheus-compatible)",
                   "type": "string"
                 }
               }
@@ -48487,7 +48487,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "The metric families the hooks reported through their declared METRIC records, in the representation `Accept` selects: Prometheus text (absent, `*/*`, `text/plain` or nothing recognised), OpenMetrics text, or JSON",
+        "summary": "The metric families the hooks reported through their declared METRIC records, in the representation `Accept` selects: text exposition 0.0.4 (absent, `*/*`, `text/plain` or nothing recognised), OpenMetrics text, or JSON",
         "x-busbar-required-scope": "read-only",
         "x-busbar-verb": "get_metrics_hooks"
       }
