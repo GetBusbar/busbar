@@ -12,7 +12,7 @@
 
 use busbar_contract::json::SchemaCheck;
 use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _, Map, Value};
-use busbar_kernel::config::providers::{judge_catalog_file, LibraryPlane, CORE_PROVIDER_KEYS};
+use busbar_kernel::config::providers::{judge_catalog_file, CORE_PROVIDER_KEYS, LIBRARY_CORE_KEYS};
 
 const CATALOG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../providers.yaml");
 const V155: &str = concat!(
@@ -40,28 +40,18 @@ fn destination<'a>(entry: &'a Map) -> Option<&'a str> {
 #[test]
 fn every_shipped_entry_is_judged_by_the_one_linked_plane_declaring_its_word() {
     let catalog = read(CATALOG);
-    let planes = crate::dist_root_install::provider_planes();
+    // Every linked plane and the words it declares: the one plane declaring an entry's word owns it.
+    let owners_of = crate::dist_root_install::plane_words();
     // A plane's D_PROVIDER_SCHEMA is the JSON Schema of the provider keys it owns, read as boot
     // reads it (`busbar_kernel::off_path::plane_provider_catalog`): each entry's projection (its
-    // keys core does not own) must pass the schema of the one plane declaring its word.
-    let schemas: Vec<SchemaCheck> = planes
+    // keys core does not own) must pass the schema of the plane declaring its word. A plane that
+    // states no schema owns no provider keys, so an entry it owns states none.
+    let schemas: Vec<(&str, SchemaCheck)> = crate::dist_root_install::provider_planes()
         .iter()
         .map(|plane| {
-            SchemaCheck::new(plane.schema.as_bytes())
-                .unwrap_or_else(|e| panic!("{} states its provider schema: {e}", plane.instance))
-        })
-        .collect();
-    let words: Vec<Vec<&str>> = planes
-        .iter()
-        .map(|plane| plane.dialects.iter().map(String::as_str).collect())
-        .collect();
-    let admitted: Vec<LibraryPlane<'_>> = planes
-        .iter()
-        .zip(&words)
-        .map(|(plane, words)| LibraryPlane {
-            block: plane.instance.as_str(),
-            dialects: words.as_slice(),
-            schema: None,
+            let check = SchemaCheck::new(plane.schema.as_bytes())
+                .unwrap_or_else(|e| panic!("{} states its provider schema: {e}", plane.instance));
+            (plane.instance.as_str(), check)
         })
         .collect();
 
@@ -73,29 +63,38 @@ fn every_shipped_entry_is_judged_by_the_one_linked_plane_declaring_its_word() {
             .get(&"protocol")
             .and_then(|v| v.as_str())
             .unwrap_or_else(|| panic!("`{name}` states no protocol"));
-        let owners: Vec<usize> = admitted
+        let owners: Vec<&str> = owners_of
             .iter()
-            .enumerate()
-            .filter(|(_, plane)| plane.dialects.contains(&word))
-            .map(|(at, _)| at)
+            .filter(|(_, words)| words.iter().any(|w| w == word))
+            .map(|(instance, _)| instance.as_str())
             .collect();
         assert_eq!(
             owners.len(),
             1,
-            "`{name}`: protocol `{word}` must be declared by exactly one linked plane"
+            "`{name}`: protocol `{word}` must be declared by exactly one linked plane: {owners:?}"
         );
         let mut projection = Map::new();
         for (key, value) in entry.iter() {
-            if !CORE_PROVIDER_KEYS.contains(&key) {
+            if !CORE_PROVIDER_KEYS.contains(&key) && !LIBRARY_CORE_KEYS.contains(&key) {
                 projection.insert(key, value.clone());
             }
         }
-        let projection = Value::from(projection).to_string();
-        if let Err((pointer, keyword)) = schemas[owners[0]].validation_paths(projection.as_bytes())
-        {
-            panic!(
-                "`{name}`{pointer}: the schema of the plane declaring `{word}` refuses it ({keyword})"
-            );
+        match schemas.iter().find(|(instance, _)| *instance == owners[0]) {
+            Some((_, schema)) => {
+                let bytes = Value::from(projection).to_string();
+                if let Err((pointer, keyword)) = schema.validation_paths(bytes.as_bytes()) {
+                    panic!(
+                        "`{name}`{pointer}: the schema of the plane declaring `{word}` refuses it \
+                         ({keyword})"
+                    );
+                }
+            }
+            None => assert!(
+                projection.is_empty(),
+                "`{name}`: the plane declaring `{word}` states no provider keys, so the entry \
+                 states none: {}",
+                Value::from(projection.clone())
+            ),
         }
         if let Some(destination) = destination(entry) {
             assert!(
