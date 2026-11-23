@@ -1057,6 +1057,8 @@ pub struct KernelServices {
     credentials: Option<Arc<dyn CredentialRead>>,
 
     tickets: Option<Arc<dyn TicketPress>>,
+    /// POOL_HEALTH's reader, bound late to the serving handle ([`Self::plane_pools`]).
+    pools: Arc<crate::plane_driver::LivePools>,
 }
 
 /// All policy and I/O dependencies supplied by the S7 composition root.
@@ -1295,6 +1297,7 @@ impl KernelServices {
             outbound: crate::host_outbound::Custody::default(),
             credentials: Some(inputs.credentials),
             tickets: inputs.tickets,
+            pools: Arc::default(),
         }
     }
 
@@ -1338,6 +1341,7 @@ impl KernelServices {
             outbound: crate::host_outbound::Custody::default(),
             credentials: None,
             tickets: None,
+            pools: Arc::default(),
         }
     }
 
@@ -1744,6 +1748,21 @@ impl KernelServices {
     pub fn sharing_trust_book(mut self, serving: &KernelServices) -> Self {
         self.trust = Arc::clone(&serving.trust);
         self
+    }
+
+    /// This kernel with `serving`'s POOL_HEALTH reader: the one reader the root binds to the serving handle, so a
+    /// later generation's seats read the published App as the boot generation's do.
+    #[must_use]
+    pub fn sharing_plane_pools(mut self, serving: &KernelServices) -> Self {
+        self.pools = Arc::clone(&serving.pools);
+        self
+    }
+
+    /// POOL_HEALTH's reader for the native planes' seats ([`crate::plane_driver::LivePools`]): it answers once the
+    /// root binds it to the serving handle, and reads the App that handle publishes at each call.
+    #[must_use]
+    pub fn plane_pools(&self) -> Arc<crate::plane_driver::LivePools> {
+        Arc::clone(&self.pools)
     }
 
     /// Admit `label`'s declared facts. Runs when a plane instance is admitted (boot, reload),
