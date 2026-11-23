@@ -61,7 +61,7 @@ impl BoundCredential<'_> {
                     return Err(status::DENIED);
                 }
                 let via = format!("plugin:{instance}");
-                // Only core-signed bbk_/bbd_ bearers produce CoreKey. A proven DPoP
+                // Only core-signed bbk_/bbd_ bearers produce CoreKey. A proven sender-constraint
                 // presentation is an issuer identity and never reaches this point.
                 let caller = MintCaller {
                     authority: Some(authority),

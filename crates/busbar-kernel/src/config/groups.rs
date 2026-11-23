@@ -325,7 +325,7 @@ pub struct LimitCfg {
     /// becomes per `(group, scope)`. `None` = group-wide (every request charges it). ALWAYS
     /// `None` for `concurrent`. On the WIRE this is still the `pool: <name>` YAML key (under the
     /// generic-admission-topology generalization: a future scope kind gets its own YAML key,
-    /// e.g. `mcp_server: <name>`, never a generic `scope: {kind, value}` object) and always
+    /// e.g. `<plane>_server: <name>`, never a generic `scope: {kind, value}` object) and always
     /// decodes to `kind: "pool"`. The pool's existence is validated against the config's `pools:`
     /// at the door - generalized discipline: "validated against the config's registered universe
     /// for that scope's kind."
@@ -443,7 +443,7 @@ impl<'de> Deserialize<'de> for OnExhaust {
 }
 
 /// What a dry BUDGET limit does to a live SESSION or STREAM unit (a unit that opened a session:
-/// realtime voice, a WebSocket session, a held stream). Absent, the default: the unit is CUT at
+/// realtime voice, a framed session, a held stream). Absent, the default: the unit is CUT at
 /// the usage checkpoint that dries the limit. `finish` is the per-limit opt-in that lets it finish
 /// (still bounded by `session_max_secs`); the overshoot is recorded. A request unit always finishes
 /// (W2f), whatever its limits say.

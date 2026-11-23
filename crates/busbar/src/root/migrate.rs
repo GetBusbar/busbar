@@ -330,7 +330,7 @@ pub(crate) fn held(path: &Path) -> Option<SecureString> {
     held_in(PENDING.get(), path)
 }
 
-/// The held config.yaml with step 5's admin token digest applied ([`digest_held`]), once the
+/// The held config.yaml with step 5's admin credential digest applied ([`digest_held`]), once the
 /// secret instances are open: what step 5 writes, and so what the converting boot and
 /// `--validate` judge and open. Step 5 itself digests the plan again as it writes.
 static DIGESTED: OnceLock<String> = OnceLock::new();

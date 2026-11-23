@@ -931,7 +931,7 @@ pub(crate) fn governed_key(
     }
     // A caller whose credential core's issuer answered live (`keys` admitted it): its scopes are
     // the roles it asserts under the reserved provider name, granted exactly as a provider's roles
-    // are, through `role_bindings.oauth_as`. A scope nothing binds confers nothing: the caller is
+    // are, through `role_bindings.<issuer>`. A scope nothing binds confers nothing: the caller is
     // verified and holds no grant (403). It exists only on a chain naming `keys`.
     if let Some(issued) = prepared.issued() {
         if !chain.admits_keys() {
