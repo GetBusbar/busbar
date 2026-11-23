@@ -384,7 +384,8 @@ fn write_config(
         String::new()
     };
     // The streaming plane's own provider `rt` beside the llm plane's `mock`: its member is on a provider
-    // speaking its own word (a mint dials neither).
+    // speaking its own word. An anonymous caller's mint is refused before it dials it (PM
+    // plane-pin-streaming-anon-mint (a)), granted or not.
     let (realtime_entry, realtime_keyed) = realtime_entries(&upstream.url(""));
     std::fs::write(
         dir.join("providers.yaml"),
@@ -440,7 +441,10 @@ decisions:
   insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
 {streams}{extra}"#,
             // `voice-model`: `test-model` is the llm block's (on `mock`), and one model name is one lane.
-            streams = streams_section(&["voice-model"], ""),
+            streams = streams_section(
+                &["voice-model"],
+                "  insecure_transport: { accept: plaintext, reason: \"loopback test upstream\" }\n",
+            ),
         ),
     )
     .expect("write config.yaml");
@@ -719,17 +723,24 @@ fn anonymous_profile_every_plane_serves_within_the_binding_and_refuses_outside_i
     }
     // Streaming: a realtime client secret is a ticket held by a key, and a caller with no
     // credential has none, so the mint is refused whatever the binding grants (by design, PM
-    // D-ENGINE-OWNER-Q 4a).
-    for model in ["e2e", "other"] {
-        let body = json!({ "session": { "type": "realtime", "model": model } }).to_string();
-        let minted = post(node.data, "/v1/realtime/client_secrets", &[], &body);
-        if !secret_refused(&minted) {
-            failures.push(format!(
-                "streaming: an anonymous realtime client secret ({model}) is not refused: {} {}",
-                minted.status,
-                minted.text()
-            ));
-        }
+    // D-ENGINE-OWNER-Q 4a). The mint names the node's own streams member: the mint selects the
+    // session's model from its body (D9105), and a name the plane does not serve is no mint at all.
+    let body = json!({ "session": { "type": "realtime", "model": "voice-model" } }).to_string();
+    let minted = post(node.data, "/v1/realtime/client_secrets", &[], &body);
+    if !secret_refused(&minted) {
+        failures.push(format!(
+            "streaming: an anonymous realtime client secret is not refused: {} {}",
+            minted.status,
+            minted.text()
+        ));
+    }
+    // Refused before anything dials the provider (PM plane-pin-streaming-anon-mint (a)): no
+    // outbound mint, no provider-side session, no cost.
+    let dials = upstream.posts("/v1/realtime/client_secrets");
+    if dials != 0 {
+        failures.push(format!(
+            "streaming: an anonymous mint dialled the provider {dials} time(s), want none"
+        ));
     }
     // MCP: the session revision, within the grant (`probe`) and outside it (`other`).
     let session = mcp_open(node.data);
@@ -845,7 +856,8 @@ fn anonymous_matrix_every_plane_serves_the_granted_caller_and_refuses_the_ungran
         (
             "streaming",
             "/v1/realtime/client_secrets",
-            json!({ "session": { "type": "realtime", "model": "e2e" } }).to_string(),
+            // The node's own streams member: the mint selects the session's model from its body.
+            json!({ "session": { "type": "realtime", "model": "voice-model" } }).to_string(),
         ),
         ("a2a", "/a2a/agents/conformance-agent", a2a),
     ];
@@ -877,6 +889,14 @@ fn anonymous_matrix_every_plane_serves_the_granted_caller_and_refuses_the_ungran
                 denied.text()
             ));
         }
+    }
+    // Neither anonymous caller, granted or not, made the provider mint anything (PM
+    // plane-pin-streaming-anon-mint (a)): the refusal comes before any dial.
+    let dials = upstream.posts("/v1/realtime/client_secrets");
+    if dials != 0 {
+        failures.push(format!(
+            "streaming: an anonymous mint dialled the provider {dials} time(s), want none"
+        ));
     }
     // MCP: a session opens for either caller; the tool call is served under the grant and refused
     // without it, and only the served one reaches the upstream.

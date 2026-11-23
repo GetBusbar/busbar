@@ -104,6 +104,15 @@ fn steps(recording: &str) -> Vec<Step> {
         .collect()
 }
 
+/// The recorded Gemini Live turn as a caller of this deployment sends it: its `setup` selects
+/// the stream model the session is admitted to (`models/test-gemini`, the door's one member in
+/// [`gemini_section`]) where the capture names the vendor's model. The plane refuses a `setup`
+/// that selects a model the session was not admitted to before anything reaches the far end
+/// (docs/voice.md, plane-streams 1ce58fa).
+fn gemini_turn() -> Vec<Step> {
+    steps(&GEMINI_TURN.replace("\"models/gemini-2.0-flash-exp\"", "\"models/test-gemini\""))
+}
+
 /// The message a Gemini Live frame is: the name of its one top-level member.
 fn gemini_kind(event: &Value) -> Option<String> {
     event
@@ -330,7 +339,7 @@ async fn gemini_received(session: &mut WsSession, kind: &str) -> Message {
 
 #[test]
 fn e2e_live_dialects_gemini_live_session_carries_one_turn_through_the_binary() {
-    let steps = steps(GEMINI_TURN);
+    let steps = gemini_turn();
     let runtime = runtime();
     let mut far_end = runtime.block_on({
         let steps = steps.clone();
@@ -818,7 +827,7 @@ fn budget_session(door: BudgetDoor) {
     }));
     let url = format!("ws://127.0.0.1:{}", far.port);
     let rates = format!(
-        "  rate_card:\n    {}:\n      units: {{ text_tokens_in: 1000, text_tokens_out: 1000, audio_tokens_in: 0, audio_tokens_out: 0, audio_seconds_in: 0, image_tokens_in: 0, video_tokens_in: 0, tool_calls: 0, session: 0 }}\n",
+        "  rate_card:\n    {}:\n      units: {{ text_tokens_in: 1000, text_tokens_out: 1000, audio_tokens_in: 0, audio_tokens_out: 0, audio_seconds_in: 0, image_tokens_in: 0, video_tokens_in: 0, tool_calls: 0 }}\n",
         door.model()
     );
     let settings = format!("{PLAINTEXT}{rates}");
@@ -885,7 +894,7 @@ fn budget_session(door: BudgetDoor) {
         assert!(records().is_empty(), "the open session has not settled");
         let inputs = match door {
             BudgetDoor::Realtime => vec![json!({"type":"response.create"})],
-            BudgetDoor::Gemini => steps(GEMINI_TURN)
+            BudgetDoor::Gemini => gemini_turn()
                 .into_iter()
                 .filter(|step| step.side == Side::Client)
                 .take(2)
@@ -961,7 +970,7 @@ fn budget_session(door: BudgetDoor) {
     for (class, expected) in [
         ("text_tokens_in", "9"),
         ("text_tokens_out", "3"),
-        ("session", "1"),
+        ("per_session", "1"),
     ] {
         assert_eq!(
             classes.get(class).map(String::as_str),
