@@ -50,7 +50,9 @@ The source of truth is `crates/busbar-plugin-abi/src/kinds/*.rs`; this page is t
 | `RF_CONNECT_URL` | 0x015A | TEXT absolute URL ≤ 2048 | Follows a REFUSAL with code `R_CONNECT_REQUIRED` (P_ERROR / P_EXHAUSTED bytes): the opaque core URL where the caller consents to the upstream connection (D7). The plane only renders it. Replaces CONNECT/CONNECT_ANS. |
 | `PROJECT_FIELD` | 0x015B | pair shape: TEXT key (a D_PROJECT_KEY) → TEXT value ≤ 1024 | `request` answer under RQ_PROJECT: one projection field for hooks. |
 | `CONTENT` | 0x015C | BYTES ≤ 4 MiB | `request` answer under RQ_PROJECT: the content document of type D_CONTENT_TYPE (replaces CONVERSATION). `rewrite`'s argument is the same type. |
-| `UP_OPEN` | 0x0177 | empty | The open request body (A1). Allowed only in exchange 0's `upstream` answer of a message session whose far-end carrier has no messages (not a WebSocket far end); anywhere else FAULT BadRecords. Core opens that exchange's request body and does not end it: the head states no body length (no `content-length`), the answer's opening UP_BODY goes out first without an end, and each later UP_MSG is more of the body (HTTP/2 DATA). **Only UP_END ends cleanly**: it alone gives the body its end (END_STREAM). UP_CUT, FINISH without UP_END, the caller gone, an error and every budget, ceiling or drain cut reset the stream (RST_STREAM) and never end it, also after the far end finished its answer. It rides only a session that states S_MULTIPLEX; on any other (HTTP/1.1) the attempt fails UnsentOpenRefused before a request byte is sent. |
+| `UP_OPEN` | 0x0178 | empty | The open request body (A1). Allowed only in exchange 0's `upstream` answer of a message session whose far-end carrier has no messages (not a WebSocket far end); anywhere else FAULT BadRecords. Core opens that exchange's request body and does not end it: the head states no body length (no `content-length`), the answer's opening UP_BODY goes out first without an end, and each later UP_MSG is more of the body (HTTP/2 DATA). **Only UP_END ends cleanly**: it alone gives the body its end (END_STREAM). UP_CUT, FINISH without UP_END, the caller gone, an error and every budget, ceiling or drain cut reset the stream (RST_STREAM) and never end it, also after the far end finished its answer. It rides only a session that states S_MULTIPLEX; on any other (HTTP/1.1) the attempt fails UnsentOpenRefused before a request byte is sent. |
+| `CREDENTIAL` | 0x0179 | Pod `CredentialRec { check: u32, flags: u32 }` followed by the argument bytes | Request a credential operation under the session's admitted authority. Mint takes the JSON body of `POST /auth/delegate`. Revoke takes the UTF-8 delegate id. |
+| `CREDENTIAL_ANS` | 0x017A | Pod `CredentialAns { check: u32, status: u32, exp: u64 }` followed by one `PAIR` on successful mint | Core echoes each check in request order through `piece(FROM_CORE, 0, P_CREDENTIAL)`, with `P_CREDENTIAL = 0x4000_0000`. The pair holds the id and signed bearer. Revoke and refusal carry zero expiry and an empty tail. |
 
 ### Consts (new)
 - PlaneReq / routes: `CALLER_HOLDER: u32 = 1`, `CALLER_ANYONE: u32 = 2`, `CALLER_SIGNED: u32 = 3`.
@@ -214,6 +216,12 @@ TIMEOUT, UNAVAILABLE; a second CHILD in one parent unit answers the first result
 `need::child(payload)` / `HostExt::child(payload)`, a Need future resolving to `Result<ChildAnswer, NeedErr>`
 (`ChildAnswer { status: u16, body: SecureVec }`). Host side: `Need::Child { payload }`, `Needs::child` (a host
 that serves no grant answers DENIED). In the `mechanism!` block: moves CORE_FP like APPEND did.
+
+`need::op::CREDENTIAL` (12) is plane-only. The flags select `credential::MINT` (1) or
+`credential::REVOKE` (2). An async Need carries the argument in arg0 with all other fields
+zero and answers `DENIED` because the callback has no bound request. A serving plane issues
+the `CREDENTIAL` intent above. Core takes the verified authority and instance from the
+admitted unit and checks the instance against `delegated_mint.instances`.
 
 ## Loader acceptance (`crates/plugin-loader/src/adapters/plane.rs` `decode_describe`)
 Accepted and kept on `PlaneDescribe`: D_ROOT_TERM (`root_term`), D_ADOPTS_ROOT (`adopts_roots`), D_ROUTE_CALLER
