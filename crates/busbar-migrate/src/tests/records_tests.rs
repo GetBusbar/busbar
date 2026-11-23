@@ -40,7 +40,7 @@ fn address(n: &Native) -> String {
         Native::Deny { sub, .. } => format!("deny/{sub}"),
         Native::Usage(u) => format!("usage/{}/{}", u.bucket, u.window_start),
         Native::Metering(m) => {
-            format!("meter/{}/{}/{}/{}", m.bucket, m.key_id, m.provider, m.model)
+            format!("meter/{}/{}/{}/{}", m.bucket, m.key_id, m.provider, m.lane)
         }
         Native::Audit(a) => format!("audit/{}", a.seq),
     }
@@ -326,7 +326,7 @@ fn every_r0_table_converts_and_the_final_commit_consumes_summary() {
             panic!("the usage cell");
         };
         assert_eq!(cell.head.requests, 4, "request counts stay whole");
-        assert_eq!(cell.models[0].1.tokens_output, 20_000_000);
+        assert_eq!(cell.lanes[0].1.tokens_output, 20_000_000);
         let Some(Native::Metering(meter)) = natives.get("meter/2026-01/vk_1/openai/gpt") else {
             panic!("the metering row");
         };
@@ -412,7 +412,7 @@ fn a_multi_model_usage_cell_is_one_native_cell() {
     let Some(Native::Usage(cell)) = natives.get("usage/b1/60") else {
         panic!("one cell");
     };
-    assert_eq!(cell.models.len(), 2);
+    assert_eq!(cell.lanes.len(), 2);
     assert!(!cell.headless);
     assert_eq!(natives.len(), 1);
 }
@@ -542,7 +542,7 @@ fn scale6_never_overflows_and_bounds_refuses_before_any_write() {
     let Some(Native::Usage(cell)) = natives.get("usage/b1/60") else {
         panic!("converted");
     };
-    assert_eq!(cell.models[0].1.tokens_input, 18_446_744_073_709_000_000);
+    assert_eq!(cell.lanes[0].1.tokens_input, 18_446_744_073_709_000_000);
 
     // A bad cell in a later page: a resume's pre-check refuses before page k+1 is written.
     let mut rows: Vec<_> = (0..5000)

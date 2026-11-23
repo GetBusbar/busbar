@@ -7,7 +7,7 @@ use super::groups::GroupCfg;
 use super::PolicyOnError;
 
 /// One entry in the top-level `hooks:` NAMED-DEFINITION map (1.5.3). The map KEY is the hook
-/// INSTANCE id (the name a pool or the all-pools list references); this value says which plugin backs
+/// INSTANCE id (the name a member set or the all-member sets list references); this value says which plugin backs
 /// it and how it is scoped. The SAME `module` may back MULTIPLE named hooks (e.g. `pii-eng` and
 /// `pii-all`, same module, different `groups:`) — the name is the instance, the module is just the
 /// plugin. `groups:`/`phase:` are the SELECTION axes: a hook fires only for callers in its `groups:`
@@ -40,7 +40,7 @@ pub struct HookDefCfg {
     #[serde(default)]
     pub phase: Vec<HookStage>,
     /// The hook's MODE: `gate` (fire-and-wait) or `tap` (fire-and-forget). Default `gate` (a named
-    /// hook attached to a pool is a decision point by default).
+    /// hook attached to a member set is a decision point by default).
     #[serde(default)]
     pub kind: Option<HookKind>,
     /// Gate decision deadline in ms (default 1).
@@ -146,7 +146,7 @@ impl<'de> Deserialize<'de> for OnErrorCfg {
 
 /// A hook's MODE — the `kind:` key. A hook is one thing; `tap`/`gate` just say whether busbar waits
 /// for a reply. `tap` = fire-and-forget (watch). `gate` = fire-and-wait (decide: nothing / reject /
-/// restrict / order / rewrite). Only a gate can influence dispatch; a gate named in a pool's `hooks:`
+/// restrict / order / rewrite). Only a gate can influence dispatch; a gate named in a member set's `hooks:`
 /// list must be `kind: gate`.
 #[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -296,7 +296,7 @@ pub type HookRegistry = std::collections::HashMap<String, HookCfg>;
 /// A named entry in the top-level `hooks:` registry — a single hook (tap or gate) and the `kind: hook`
 /// PLUGIN that backs it. A hook is a plugin behind the plugin ABI: exactly ONE `plugin:`
 /// reference names the signed plugin (by manifest name/alias), loaded like a store/auth plugin. Shared runtime knobs carry over
-/// from the 1.2.1 policy block. A pool references a GATE by name via its `hook:` key; global taps/gates
+/// from the 1.2.1 policy block. A member set references a GATE by name via its `hook:` key; global taps/gates
 /// via `global_hooks:` (or inline `global: true`).
 #[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
@@ -341,7 +341,7 @@ pub struct HookCfg {
     pub user: UserAccess,
     /// Hook ordering key (default 0). Orders the rewrite transform chain and the phase-2 decision
     /// chain (which reject surfaces; which order is "last" — see design-hooks-v2). Ascending;
-    /// ties keep globals before pool gates, then config order.
+    /// ties keep globals before member set gates, then config order.
     #[serde(default)]
     pub priority: u16,
     /// GATE restrict empty-intersection behavior (default `reject`, fail-closed; `weighted` is the
@@ -369,12 +369,12 @@ pub struct HookCfg {
     /// Fire on EVERY request — inline sugar for adding this name to `global_hooks:`. Default false.
     #[serde(default)]
     pub global: bool,
-    /// Mark this hook as THE default — the base a pool inherits when it names no hook of its own.
+    /// Mark this hook as THE default — the base a member set inherits when it names no hook of its own.
     /// REPLACEMENT semantics (unlike `global:`, which is an overlay ON TOP of the base): a `default`
     /// hook becomes the base, so the compiled-in backstop (`weighted`) is not used. Exactly like
     /// `auth: [sso]` means the built-in `tokens` is not loaded. AT MOST ONE hook may set `default:
     /// true` (boot AND every admin apply → error naming both); 0 ⇒ the compiled-in backstop. Only an
-    /// ordering hook (one that returns `order`) is a meaningful default. Default false. The native bindings give this hook to every pool whose base is unnamed.
+    /// ordering hook (one that returns `order`) is a meaningful default. Default false. The native bindings give this hook to every member set whose base is unnamed.
     #[serde(default)]
     pub default: bool,
     /// 1.5.3 named-hook SCOPE: the caller groups this hook fires for. A hook fires only for a request
