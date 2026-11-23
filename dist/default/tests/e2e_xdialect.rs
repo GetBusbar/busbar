@@ -5,7 +5,8 @@
 //! card XD-1). OUR OWN TEST, never called conformance.
 //!
 //! One test per linked plane runs that plane's table (`<plane>-plugin/tests/vendor_spec/xdialect/`
-//! at the revision the engine is pinned to) through `e2e_support::xdialect`; each is gated on the
+//! at the revision the engine is pinned to; A2A uses the engine-owned corpus whose source revision
+//! is recorded in `fixtures/xdialect/a2a/SOURCE.md`) through `e2e_support::xdialect`; each is gated on the
 //! linked plane as `inbound_table.rs` is. A plane whose pinned checkout has no table fails with
 //! `no translation table at the pinned revision`: the red-first record, turned green by its plane
 //! card (XD-2 llm, XD-3 decisions, XD-4 streaming, XD-5 a2a, XD-6 mcp).
@@ -452,4 +453,43 @@ fn e2e_xdialect_selftest_framings_round_trip_and_see_a_cut() {
         !ends_whole(&Rule::Data("[DONE]".to_owned()), false, &done),
         "an unterminated answer"
     );
+}
+
+/// A complete HTTP message releases the caller's socket even if its peer keeps it open.
+#[test]
+fn e2e_xdialect_http_completion_does_not_wait_for_peer_eof() {
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+
+    for response in [
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n",
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind the HTTP peer");
+        let port = listener.local_addr().expect("the peer's address").port();
+        let peer = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().expect("accept the caller");
+            conn.set_read_timeout(Some(e2e_support::WAIT / 2))
+                .expect("bound the peer's wait for caller release");
+            let mut request = Vec::new();
+            let mut byte = [0];
+            while !request.ends_with(b"\r\n\r\n") {
+                conn.read_exact(&mut byte).expect("read the caller's head");
+                request.push(byte[0]);
+            }
+            conn.write_all(response.as_bytes())
+                .expect("send the complete answer");
+            // Keep the peer open. Completion must make the caller release its own socket.
+            matches!(conn.read(&mut byte), Ok(0))
+        });
+        let answer =
+            xdialect::http_call(port, "GET", "/", &[], &[]).expect("read the framed answer");
+        assert!(
+            peer.join().expect("the HTTP peer"),
+            "caller waited for peer EOF"
+        );
+        assert_eq!(answer.status, 200);
+        assert_eq!(answer.body, b"{}");
+        assert!(answer.complete);
+    }
 }
