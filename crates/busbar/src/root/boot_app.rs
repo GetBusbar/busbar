@@ -179,6 +179,10 @@ impl ProtectedRules {
 }
 
 impl RootRules for ProtectedRules {
+    fn restart_reader(&self) -> Option<&dyn RootRules> {
+        Some(&self.reader)
+    }
+
     fn prepare_read(
         &self,
         input: &config::grammar::PhaseOneIn<'_>,
@@ -749,8 +753,8 @@ fn check_owners(candidate: &ReadyCandidate) -> Result<(), ValidationError> {
             return Err(Permanent("candidate overlay owner does not match"));
         }
     }
-    let prices = crate::root::kernel::ROOT_CARD
-        .card_store()
+    let prices = crate::root::kernel::ROOT_RATE_CARD
+        .rate_card_store()
         .ok_or(Permanent("candidate prices were not hydrated"))?;
     if !prices.is_bound_to(&candidate.core) {
         return Err(Permanent("candidate price owner does not match"));
@@ -775,8 +779,8 @@ fn check_live(candidate: &ReadyCandidate) -> Result<(), ValidationError> {
         .governance
         .as_ref()
         .ok_or(Permanent("candidate governance is missing"))?;
-    let prices = crate::root::kernel::ROOT_CARD
-        .card_store()
+    let prices = crate::root::kernel::ROOT_RATE_CARD
+        .rate_card_store()
         .ok_or(Permanent("candidate prices were not hydrated"))?;
     if governance.has_unsettled_persistence() || prices.has_unconfirmed_operations() {
         return Err(Retryable("candidate semantic recovery remains pending"));
@@ -803,8 +807,8 @@ async fn validate(candidate: &mut ReadyCandidate) -> Result<Readiness, Validatio
     let _ = governance.settle_ticket_operations().await;
     let _ = governance.flush_budgets().await;
     let _ = governance.flush_metering().await;
-    let prices = crate::root::kernel::ROOT_CARD
-        .card_store()
+    let prices = crate::root::kernel::ROOT_RATE_CARD
+        .rate_card_store()
         .ok_or(Permanent("candidate prices were not hydrated"))?;
     prices
         .retry_pending()
