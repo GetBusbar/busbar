@@ -51,41 +51,6 @@ impl Served {
         .await
     }
 
-    /// A live feed (`GET /audit/stream`, `GET /records/stream`) never ends by design: read what it
-    /// serves for a bounded window, then drop the connection. Check every received byte, including
-    /// frames split across HTTP chunks. A broken response is a failure, not an empty clean body.
-    async fn get_stream(&self, path: &str) -> Read {
-        let mut response = self
-            .client
-            .get(self.url(path))
-            .header("authorization", format!("Bearer {}", ADMIN_TOKEN))
-            .send()
-            .await
-            .unwrap();
-        let status = response.status().as_u16();
-        assert_eq!(status, 200, "GET {path}: expected a live feed");
-        assert_eq!(
-            response.headers().get("content-type").unwrap(),
-            "text/event-stream",
-            "GET {path}: expected SSE framing"
-        );
-        let mut bytes = Vec::new();
-        let until = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
-        loop {
-            match tokio::time::timeout_at(until, response.chunk()).await {
-                Ok(Ok(Some(chunk))) => bytes.extend_from_slice(&chunk),
-                Ok(Ok(None)) | Err(_) => break,
-                Ok(Err(error)) => panic!("GET {path}: failed to read the live feed: {error}"),
-            }
-        }
-        Read {
-            status,
-            etag: None,
-            text: String::from_utf8_lossy(&bytes).into_owned(),
-            body: Value::default(),
-        }
-    }
-
     async fn send(&self, method: reqwest::Method, path: &str, body: &Value) -> Read {
         self.read(
             self.client
@@ -98,14 +63,47 @@ impl Served {
     }
 
     async fn read(&self, request: reqwest::RequestBuilder) -> Read {
-        let response = request.send().await.unwrap();
+        let mut response = request.send().await.unwrap();
         let status = response.status().as_u16();
         let etag = response
             .headers()
             .get("etag")
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
-        let bytes = response.bytes().await.unwrap();
+        let is_stream = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|media_type| media_type.trim() == "text/event-stream");
+        if response.url().path().ends_with("/stream") {
+            assert_eq!(
+                response.headers().get("content-type").unwrap(),
+                "text/event-stream",
+                "{}: expected SSE framing",
+                response.url()
+            );
+        }
+        let bytes = if is_stream {
+            // Live admin feeds never end by design. Inspect a bounded window rather than
+            // waiting for EOF at the server deadline. Retain chunks together so a canary
+            // split across chunks is still detected; transport failures remain failures.
+            assert_eq!(status, 200, "{}: expected a live feed", response.url());
+            let mut bytes = Vec::new();
+            let until = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+            loop {
+                match tokio::time::timeout_at(until, response.chunk()).await {
+                    Ok(Ok(Some(chunk))) => bytes.extend_from_slice(&chunk),
+                    Ok(Ok(None)) | Err(_) => break,
+                    Ok(Err(error)) => {
+                        panic!("{}: failed to read the live feed: {error}", response.url())
+                    }
+                }
+            }
+            bytes.into()
+        } else {
+            response.bytes().await.unwrap()
+        };
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let body = busbar_contract::json::parse_value(&bytes).unwrap_or_default();
         Read {
@@ -478,13 +476,10 @@ async fn no_secret_in_any_admin_body() {
     assert!(reads.len() >= 20, "too few admin reads: {reads:?}");
 
     for path in &reads {
-        let read = if path.ends_with("/stream") {
-            let read = s.get_stream(path).await;
+        let read = s.get(path).await;
+        if path.ends_with("/stream") {
             assert_eq!(read.status, 200, "{path}: {}", read.text);
-            read
-        } else {
-            s.get(path).await
-        };
+        }
         if path.starts_with("/config/tree") {
             assert_eq!(read.status, 200, "{path}: {}", read.text);
         }
