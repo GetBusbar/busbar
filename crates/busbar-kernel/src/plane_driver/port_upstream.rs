@@ -38,8 +38,8 @@ use busbar_ports::{FactVal, PortError};
 
 use super::port_intents::Resolver;
 use super::port_session::{
-    hand_out, within_budget, AttemptItem, Calls, ClientSink, Effects, SessionError, Task, ToClient,
-    UpExchange, Violation,
+    hand_out, within_budget, AttemptItem, Calls, ClientSink, Effects, OutputWindow, SessionError,
+    Task, ToClient, UpExchange, Violation,
 };
 use super::HeadFields;
 use crate::retry::{Retry, RetryPolicy, RetrySite};
@@ -693,84 +693,8 @@ fn take<K: Calls + ?Sized>(
     if let Some((content_type, bytes)) = answer.output {
         fed.window.state(content_type, bytes);
     }
-}
-
-/// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 3): what a unit whose selection holds an output gate holds
-/// back of its answered attempt, one window at a time. Allocated per attempt only when a plane states OUTPUT;
-/// a unit without an output gate never touches it.
-#[derive(Default)]
-struct OutputWindow {
-    /// The window's output document: the previous window's last OUTPUT (the overlap), then every OUTPUT the
-    /// plane stated with the held items, concatenated in order (busbar-plugin-abi `kinds/plane.rs` OUTPUT).
-    document: Option<(std::sync::Arc<str>, busbar_contract::secure::SecureVec)>,
-    /// The length of the last OUTPUT appended (the tail of `document`): the next window's overlap.
-    last: usize,
-    /// The plane stated an OUTPUT in this window; a window without one is screened as no document (refused).
-    stated: bool,
-    /// The client bytes (BODY, MSG) held in this window, over the held items up to `counted`.
-    held: u64,
-    counted: usize,
-    /// The END was screened, or a window was refused in-stream: what is left goes out as it comes.
-    ended: bool,
-    /// A screened window went to the client (its head is out): a later refusal can no longer be a fresh
-    /// response, so it ends the stream with the plane's in-dialect error event ([`screen`]).
-    released: bool,
-}
-
-impl OutputWindow {
-    /// One OUTPUT the plane stated with the client records of its answer.
-    fn state(
-        &mut self,
-        content_type: std::sync::Arc<str>,
-        bytes: busbar_contract::secure::SecureVec,
-    ) {
-        self.stated = true;
-        self.last = bytes.len();
-        match &mut self.document {
-            Some((_, document)) => document.extend_from_slice(bytes.as_slice()),
-            None => self.document = Some((content_type, bytes)),
-        }
-    }
-
-    /// The client bytes this window holds, counting only the items held since the last count.
-    fn held(&mut self, client: &[ToClient]) -> u64 {
-        for item in client.get(self.counted..).unwrap_or_default() {
-            let bytes = match item {
-                ToClient::Body(bytes) | ToClient::Msg { bytes, .. } => bytes.len(),
-                _ => 0,
-            };
-            self.held = self
-                .held
-                .saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX));
-        }
-        self.counted = client.len();
-        self.held
-    }
-
-    /// What is left of the client items once the released ones were handed on: counted already.
-    fn handed(&mut self, client: &[ToClient]) {
-        self.counted = client.len();
-    }
-
-    /// Close the window for its gates: its document (`None` when the plane stated no OUTPUT in it, which the
-    /// gates refuse), the last OUTPUT kept to lead the next window unless this one ends the attempt.
-    fn cut(
-        &mut self,
-        end: bool,
-    ) -> Option<(std::sync::Arc<str>, busbar_contract::secure::SecureVec)> {
-        self.held = 0;
-        self.ended = end;
-        let stated = std::mem::take(&mut self.stated);
-        let document = self.document.take();
-        if !end {
-            if let Some((content_type, document)) = &document {
-                let tail = &document.as_slice()[document.len().saturating_sub(self.last)..];
-                if !tail.is_empty() {
-                    self.document = Some((content_type.clone(), tail.into()));
-                }
-            }
-        }
-        document.filter(|_| stated)
+    if answer.unread {
+        fed.window.said_unread();
     }
 }
 
@@ -782,6 +706,15 @@ impl OutputWindow {
 /// unit without an output gate holds nothing.
 async fn screened(fed: &mut Fed, effects: &dyn Effects, ended: bool) -> Result<bool, SessionError> {
     if fed.window.ended || !effects.screens_output() {
+        return Ok(true);
+    }
+    // OUTPUT-GATE-SESSIONS: the plane switched an upgrade request's session to its message exchange. The
+    // commit (the 101, its headers) has no END to wait for: it goes on now, its content (if any) screened as
+    // one window, and the relay screens every later message as it is stated (port_duplex).
+    if fed.asked.switched && effects.client().and_then(|sink| sink.messages()).is_some() {
+        if fed.client.iter().any(super::port_session::content) {
+            effects.screen_output(fed.window.cut(false)).await?;
+        }
         return Ok(true);
     }
     let end = ended || matches!(fed.client.last(), Some(ToClient::End));
@@ -830,6 +763,7 @@ async fn screen<K: Calls + ?Sized>(
     };
     fed.client.clear();
     fed.window.ended = true;
+    fed.window.refused = true;
     if !fed.window.released {
         fed.blocked = Some(refusal);
         return Ok(Screen::Blocked);
@@ -1201,10 +1135,17 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             // The plane opened more exchanges while it read this reply (UP_NEW: the call a look cleared):
             // each goes out once the one in hand has ended, and its reply is fed on its own id.
             while let Some(next) = fed.follow.pop_front() {
-                if fed.broken || fed.gone || fed.blocked.is_some() || failing(fed.attempt.as_ref())
+                if fed.broken
+                    || fed.gone
+                    || fed.blocked.is_some()
+                    || fed.window.refused
+                    || failing(fed.attempt.as_ref())
                 {
                     break;
                 }
+                // OUTPUT-GATE: the reply to a follow exchange is content of the same answer: the END that
+                // closed the reply in hand closed its window, not the unit's screening, so it opens a new one.
+                fed.window.ended = false;
                 effects.dialled();
                 fed.on = next.id;
                 let Ok(reply) = send.follow(&member, next).await else {

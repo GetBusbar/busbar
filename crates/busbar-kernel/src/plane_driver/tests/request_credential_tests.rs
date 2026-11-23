@@ -93,7 +93,6 @@ fn admit(
             receipt.begin().unwrap(),
             Arc::from([]),
             super::super::money::FeeRefund::CallerStatus,
-            crate::config::groups::ExhaustionMode::FinishUnit,
         )
         .unwrap();
     (money, admitted)
@@ -193,7 +192,6 @@ async fn signed_receipt_refuses_a_different_governance_authority_domain() {
             receipt.begin().unwrap(),
             Arc::from([]),
             super::super::money::FeeRefund::CallerStatus,
-            crate::config::groups::ExhaustionMode::FinishUnit
         )
         .is_err());
     assert!(!ctx.effects_allowed());
