@@ -775,9 +775,12 @@ fn tool_digest(name: &str, description: &str, schema: &Value) -> String {
 
 /// The grant naming every target the cases use, by the kind each plane declares. A tool call needs
 /// both the server and the tool, so the one list names both (docs/configuration.md, the grant
-/// rule 6): `probe` and the tool the cases call on it, `probe_ping` (`{target}_{TOOL}`).
+/// rule 6): `probe` and the tool the cases call on it, `probe_ping` (`{target}_{TOOL}`). A pool is
+/// granted by its own name only and a model named directly by its own (the grant rule 1; 1.5.5
+/// S-R10), so the list names both `e2e` and `test-model`, the member the Route case requests
+/// directly.
 const FULL_BINDING: &str =
-    "{ allowed_pools: [e2e, good, renewed, moved, elsewhere], allowed_agents: [conformance-agent, good, renewed, moved, elsewhere, unapproved], allowed_tools: [probe, probe_ping, good, renewed, moved, elsewhere, unapproved], allowed_decisions: [\"*\"], allowed_streams: [\"*\"] }";
+    "{ allowed_pools: [e2e, test-model, good, renewed, moved, elsewhere], allowed_agents: [conformance-agent, good, renewed, moved, elsewhere, unapproved], allowed_tools: [probe, probe_ping, good, renewed, moved, elsewhere, unapproved], allowed_decisions: [\"*\"], allowed_streams: [\"*\"] }";
 
 /// The registration of a checked-kind plane the operator never approves (Verify case).
 const UNAPPROVED: &str = "unapproved";
