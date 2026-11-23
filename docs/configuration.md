@@ -139,13 +139,13 @@ telemetry:
   max_lane_series: 1024    # default 1024: lanes that get their own request-duration series before the rest fold into target="other"
 ```
 
-### Plane sections and `oauth_as`
+### Plane sections and `issuer`
 
 A plane owns its own top-level section (`pools:`, `tools:`, `agents:`, `streams:`, `decisions:`, and
 any other registered plane), parsed by that plane and documented in that plane's own documentation:
 [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md), [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md) and
 [voice.md](https://github.com/GetBusbar/busbar-plane-streaming/blob/main/docs/voice.md). Core reserves only the words listed under [Reserved names](#reserved-names) inside
-a plane section. `oauth_as:` is likewise an opaque section owned by the OAuth authorization-server
+a plane section. `issuer:` is likewise an opaque section owned by the OAuth authorization-server
 plane (the MCP protected-resource metadata and its authorization servers); see that plane's
 documentation. Both are judged by their owners, not by this reference.
 
@@ -1149,7 +1149,7 @@ internal`; no figure moves, only the status and code the caller sees change.
 
 ### `store`
 
-The store as a plugin instance: `{ module, settings }`. **Optional, and literal**: a config with no `store:` block has no store. No store image is admitted for it, no store instance opens (`busbar --list-plugins` shows none), and the engine still boots and serves; it says once at boot that nothing is kept past the process and that its deployment id changes at every restart. A feature that keeps records past the process is then refused by name at `--validate` and at boot (BUSBAR-3120), each refusal naming the feature's key and `store:` as the remedy: `keys` in `auth.chain` (keys minted by the admin API), self-minted keys (`auth.policy.self_mint` with a sign-in provider in the chain), a group's `limits` or `child_default`, priced usage (a plane's `rate_card` or `fees`), and the core OAuth issuer (`oauth_as:`). With no store the admin API still answers reads; a key mint answers 409 and a config mutation answers its locked-overlay refusal, each naming `store:`. A principal transition is refused at boot. The first 1.6.0 boot of a 1.5.5 config with no block inserts `store: {module: memory}`, which is what 1.5.5 did. There is no default store. `memory` is the one store compiled into the binary (keys, usage, and the audit log reset on restart); every durable backend is a `kind: store` plugin, a signed tarball released and documented on its own.
+The store as a plugin instance: `{ module, settings }`. **Optional, and literal**: a config with no `store:` block has no store. No store image is admitted for it, no store instance opens (`busbar --list-plugins` shows none), and the engine still boots and serves; it says once at boot that nothing is kept past the process and that its deployment id changes at every restart. A feature that keeps records past the process is then refused by name at `--validate` and at boot (BUSBAR-3120), each refusal naming the feature's key and `store:` as the remedy: `keys` in `auth.chain` (keys minted by the admin API), self-minted keys (`auth.policy.self_mint` with a sign-in provider in the chain), a group's `limits` or `child_default`, priced usage (a plane's `rate_card` or `fees`), and the core OAuth issuer (`issuer:`). With no store the admin API still answers reads; a key mint answers 409 and a config mutation answers its locked-overlay refusal, each naming `store:`. A principal transition is refused at boot. The first 1.6.0 boot of a 1.5.5 config with no block inserts `store: {module: memory}`, which is what 1.5.5 did. There is no default store. `memory` is the one store compiled into the binary (keys, usage, and the audit log reset on restart); every durable backend is a `kind: store` plugin, a signed tarball released and documented on its own.
 
 ```yaml
 store:

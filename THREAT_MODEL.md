@@ -130,7 +130,7 @@ named as `open_relay` in the `node.boot` audit event. The MCP plane refuses to b
 empty chain (`dist/default/tests/mcp_open_front_door.rs`).
 
 **Unauthenticated by design:** `/healthz` on both listeners; `/.well-known/oauth-protected-resource`;
-`/auth/token`, whose handler runs the auth chain itself; and, when `oauth_as:` is configured, the
+`/auth/token`, whose handler runs the auth chain itself; and, when `issuer:` is configured, the
 OAuth2 authorization server's metadata, JWKS, authorize, token, dynamic registration and PAR
 endpoints, which authenticate clients themselves (`crates/busbar-core-oauth2/src/routes.rs`).
 Dynamic client registration is always on while the authorization server is on.
