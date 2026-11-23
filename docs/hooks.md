@@ -1,4 +1,3 @@
-| `output_window_bytes`, when stated, is 1 to 4194304 and only on an output gate | a window must fit one output document; on any other hook it would do nothing |
 # Hooks: your logic on the request path
 
 Hooks let your policy inspect, steer, or rewrite a request before it reaches an upstream. A **gate** can affect execution; a **tap** observes without deciding. Busbar bounds hook execution and applies the configured `on_error` behavior when a gate fails. Use `on_error: reject` when a request must not continue without its required check. A `prompt: rw` hook that names no `on_error` gets `reject`: a rewrite that fails, or that the plane cannot apply to the request, refuses the request rather than letting the content the hook was meant to change go on unchanged.
@@ -194,6 +193,7 @@ An output gate **fails closed**, and the rules are enforced at startup and on ev
 | Rule | Why |
 |---|---|
 | `kind: gate`, and `output` is its only phase | it decides; a `response` tap already observes how a request ended |
+| `output_window_bytes`, when stated, is 1 to 4194304 and only on an output gate | a window must fit one output document; on any other hook it would do nothing |
 | `on_error` is `reject` (the default; any other terminal or a fallback chain is refused) | a failing, slow or broken screen blocks the response, never waves it through |
 | `timeout_ms` is stated (the 1 ms default is refused) | a missed deadline blocks, so the default would block every response |
 | no `prompt: rw` | output is screened, never rewritten |
@@ -210,8 +210,7 @@ held and nothing is projected.
 **Where it can be attached.** A plane screens its output only once it states that output to core
 (it declares the type of its output document). Attaching an output gate (to `pools.hooks:`, a
 section's `hooks:` or a pool, server or agent) where the serving plane states none is refused at
-startup, naming the hook: a configured output gate is never silently inert. Each plane lists support
-on its own page when it ships it. How a block lands then depends on the kind of answer:
+startup, naming the hook: a configured output gate is never silently inert. The five standard plane implementations in the current integration build do not declare the output document type. The engine refuses an attachment on those instances at load. The modes below describe the engine contract for a plane plugin that declares output projection. How a block lands then depends on the kind of answer:
 
 - **A request/response answer** is held until it is complete, screened, then released or refused.
   Every output gate the request selects runs at once and sees the stage `output` (`S_STAGE = 4`) with
@@ -409,7 +408,7 @@ A gate answers with exactly one of:
 | Hook is slow | Cut off at `timeout_ms` (default 1 ms; raise it when your hook hits a DB or the network), decision coerced to `on_error` |
 | Hook errors, returns garbage, or is saturated | Same: `on_error` |
 | A rewrite the plane cannot apply to the request | The plane keeps the original; the rewriting hook has failed, so its `on_error` applies (`reject` refuses the request; any other keeps the original) |
-| No `on_error` named | `reject` for a `prompt: rw` hook (a rewrite must not fail open); `nothing` for every other grant |
+| No `on_error` named | `reject` for a `prompt: rw` hook (a rewrite must not fail open); `reject` for an output gate; `nothing` for other read-only request gates |
 | `on_error: nothing` (default except `prompt: rw`) | **Does not participate**: the failing gate drops out of the decision entirely and can never displace another gate's verdict. The right posture for gates whose job is orthogonal to routing (a compressor, a logger-gate): their failure should never reshape traffic. |
 | `on_error: weighted` | Falls back to the weighted floor: a broken hook is indistinguishable from no hook. Behaviorally identical to `nothing` (in the concurrent reconcile both mean "didn't participate"); the two names exist so a config reads correctly: `weighted` for ordering gates, `nothing` for everything else. |
 | `on_error: first` | Config order, deterministic |

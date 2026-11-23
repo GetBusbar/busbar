@@ -4,7 +4,7 @@ When a lane fails, Busbar reroutes the request to another pool member before the
 
 Cross-references: [Circuit breaker](/docs/circuit-breaker/) (how lanes trip) · [Pools](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/pools.md) (structure) · [Configuration](/docs/configuration/) (field reference).
 
-This page is the **LLM plane's** failover. MCP and A2A failover pools live under their own plane section (`tools.pools.<name>`, `agents.pools.<name>`), not in the top-level `pools:` map, and those planes have their own answer when a target is tripped; see [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md#failover-pools-toolspools) and [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md#failover-pools-agentspools).
+This page is the **models plane's** failover. MCP and A2A failover pools live under their own plane section (`tools.pools.<name>`, `agents.pools.<name>`), not in the top-level `pools:` map, and those planes have their own answer when a target is tripped; see [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md#failover-pools-toolspools) and [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md#failover-pools-agentspools).
 
 ## The first-byte boundary
 
