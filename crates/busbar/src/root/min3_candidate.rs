@@ -365,6 +365,33 @@ impl Candidate {
     ) -> busbar_plugin_abi::host_side::caller::BoxFut<'a, Result<(), String>> {
         Box::pin(async move {
             let Self { owner, ready, dest } = self;
+            // Root sockets and their TLS policy belong to the process, not this generation.
+            // Keep desired settings in configured_view for readback and restart tracking, but
+            // seal the serving projection over the binds that will actually carry its routes.
+            // Plugin-owned binds and Need assignments remain subject to the topology check.
+            let mut config = app
+                .config_projection
+                .take()
+                .ok_or("native candidate has no root configuration projection")?
+                .downcast::<super::door_steps::DoorConfig>()
+                .map_err(|_| "native candidate has no root configuration projection")?;
+            let listeners = Arc::make_mut(&mut config)
+                .listeners
+                .as_mut()
+                .map_err(|why| why.clone())?;
+            listeners
+                .binds
+                .retain(|bind| bind.owner != super::loader::boot::BindOwner::Root);
+            listeners.binds.splice(
+                0..0,
+                owner
+                    .listeners
+                    .binds()
+                    .iter()
+                    .filter(|bind| bind.owner == super::loader::boot::BindOwner::Root)
+                    .cloned(),
+            );
+            app.config_projection = Some(config);
             busbar_kernel::config::readback::ConfiguredView::join_library(
                 app,
                 &ready.library_join(),
