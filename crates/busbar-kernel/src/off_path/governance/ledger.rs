@@ -69,8 +69,8 @@ impl crate::governance::GovState {
             cost,
             &crate::governance::Adjustment {
                 key_id: adj.key_id,
-                pool: adj.pool,
-                model: adj.model,
+                set: adj.set,
+                lane: adj.lane,
                 entry_era: adj.entry_era,
                 entry_id: adj.entry_id,
                 rate_card_epoch_ms: adj.rate_card_epoch_ms,

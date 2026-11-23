@@ -453,13 +453,13 @@ impl GovState {
         cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         pool: &str,
-        model: &str,
+        lane: &str,
         provider: Option<&str>,
         units: &std::collections::BTreeMap<String, Count>,
         now: u64,
         era: RawRateEra,
     ) -> Result<(), CountError> {
-        self.record_counts_served_on(cost, key, None, pool, model, provider, units, now, era)
+        self.record_counts_served_on(cost, key, None, pool, lane, provider, units, now, era)
     }
 
     /// [`Self::record_counts_served_in_era`] over the budget chain the unit's admission resolved
@@ -470,7 +470,7 @@ impl GovState {
         key: &VirtualKey,
         chain: Option<&crate::cost::ChainPlan>,
         pool: &str,
-        model: &str,
+        lane: &str,
         provider: Option<&str>,
         units: &std::collections::BTreeMap<String, Count>,
         now: u64,
@@ -505,8 +505,8 @@ impl GovState {
                 });
             }
         }
-        self.accrue_count_targets(&targets[..], model, era, units, now, false, || {
-            self.meter_classes(key, model, provider, units, era, now)
+        self.accrue_count_targets(&targets[..], lane, era, units, now, false, || {
+            self.meter_classes(key, lane, provider, units, era, now)
         })
     }
 
@@ -533,11 +533,11 @@ impl GovState {
         if usage_units.clone().next().is_none() {
             return Ok(());
         }
-        let (model, provider) = metering_columns(lane, plane, subject, provider);
+        let (meter_lane, provider) = metering_columns(lane, plane, subject, provider);
         let key = MeterKeyRef {
             key_id: &key.id,
             bucket: metering_bucket(now),
-            model,
+            lane: meter_lane,
             provider,
             priced_from_ms: era.effective_from,
             key_group_at_use: key.group.as_deref().unwrap_or(""),
@@ -597,11 +597,11 @@ impl GovState {
             }
             (plane, subject) => {
                 let add = MeterCounts::request(&std::collections::BTreeMap::new());
-                let (model, provider) = metering_columns(lane, plane, subject, provider);
+                let (meter_lane, provider) = metering_columns(lane, plane, subject, provider);
                 self.try_record_metered_request_in_era(
                     key_id,
                     key_group_at_use,
-                    model,
+                    meter_lane,
                     provider,
                     add,
                     now,
@@ -615,7 +615,7 @@ impl GovState {
     pub fn record_metering(
         &self,
         key_id: &str,
-        model: &str,
+        lane: &str,
         provider: &str,
         usage: Option<&busbar_contract::billing::TokenUsage>,
         now: u64,
@@ -644,14 +644,14 @@ impl GovState {
                 usage_units: std::collections::BTreeMap::new(),
             }
         };
-        self.record_metered_request(key_id, "", model, provider, add, now);
+        self.record_metered_request(key_id, "", lane, provider, add, now);
     }
 
     fn record_metered_request(
         &self,
         key_id: &str,
         key_group_at_use: &str,
-        model: &str,
+        lane: &str,
         provider: &str,
         add: MeterCounts,
         now: u64,
@@ -659,7 +659,7 @@ impl GovState {
         self.record_metered_request_dated(
             key_id,
             key_group_at_use,
-            model,
+            lane,
             provider,
             add,
             now,
@@ -672,7 +672,7 @@ impl GovState {
         &self,
         key_id: &str,
         key_group_at_use: &str,
-        model: &str,
+        lane: &str,
         provider: &str,
         add: MeterCounts,
         now: u64,
@@ -680,22 +680,14 @@ impl GovState {
         dater: &dyn Fn(u64) -> E,
     ) {
         let era = dater(clock_ms()).into();
-        self.record_metered_request_in_era(
-            key_id,
-            key_group_at_use,
-            model,
-            provider,
-            add,
-            now,
-            era,
-        );
+        self.record_metered_request_in_era(key_id, key_group_at_use, lane, provider, add, now, era);
     }
 
     pub(crate) fn record_metered_request_in_era(
         &self,
         key_id: &str,
         key_group_at_use: &str,
-        model: &str,
+        lane: &str,
         provider: &str,
         add: MeterCounts,
         now: u64,
@@ -704,7 +696,7 @@ impl GovState {
         self.try_record_metered_request_in_era(
             key_id,
             key_group_at_use,
-            model,
+            lane,
             provider,
             add,
             now,
@@ -717,7 +709,7 @@ impl GovState {
         &self,
         key_id: &str,
         key_group_at_use: &str,
-        model: &str,
+        lane: &str,
         provider: &str,
         add: MeterCounts,
         now: u64,
@@ -726,7 +718,7 @@ impl GovState {
         let key = MeterKeyRef {
             key_id,
             bucket: metering_bucket(now),
-            model,
+            lane,
             provider,
             priced_from_ms: era.effective_from,
             key_group_at_use,
@@ -914,7 +906,7 @@ impl GovState {
             let window = budget_window(period, now);
             let mut cell = self.stored_cell_async(&bucket_id, window).await?;
             self.observation_total_async(&bucket_id, window).await?;
-            if cell.requests == 0 && cell.models.is_empty() {
+            if cell.requests == 0 && cell.lanes.is_empty() {
                 continue;
             }
 
@@ -1986,9 +1978,9 @@ impl GovState {
                 continue;
             }
             cell.mutate(|cell| {
-                let held = (cell.models.iter_mut())
+                let held = (cell.lanes.iter_mut())
                     .filter(|m| {
-                        &*m.model == fee_lane
+                        &*m.lane == fee_lane
                             && era.is_none_or(|era| m.era == era)
                             && m.cur.get(fee_unit).is_some_and(|n| *n >= Count::ONE)
                     })
@@ -2040,9 +2032,9 @@ impl GovState {
         if let Some(cell) = map.get_mut(bucket_id) {
             cell.mutate(|cell| {
                 if cell.window_start >= window {
-                    let held = (cell.models.iter_mut())
+                    let held = (cell.lanes.iter_mut())
                         .filter(|m| {
-                            &*m.model == lane
+                            &*m.lane == lane
                                 && era.is_none_or(|era| m.era == era)
                                 && m.cur.get(unit).is_some_and(|n| *n >= Count::ONE)
                         })
@@ -2471,7 +2463,7 @@ fn refund_in_place(cell: &mut BudgetCell, lane: Option<(&str, &str)>, era: RawRa
             }
 
             Some((lane, unit)) => {
-                let charged = (cell.models.iter_mut()).find(|m| &*m.model == lane && m.era == era);
+                let charged = (cell.lanes.iter_mut()).find(|m| &*m.lane == lane && m.era == era);
                 if let Some(m) = charged {
                     take_one(&mut m.cur, unit);
                 }

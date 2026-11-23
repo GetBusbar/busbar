@@ -21,8 +21,8 @@ fn correction<'a>(
 ) -> super::super::Adjustment<'a> {
     super::super::Adjustment {
         key_id: &key.id,
-        pool: "",
-        model: MODEL,
+        set: "",
+        lane: MODEL,
         entry_era: era_now(),
         entry_id: None,
         rate_card_epoch_ms: u64::try_from(std::time::Duration::from_secs(now).as_millis()).unwrap(),
@@ -661,12 +661,12 @@ async fn correction_common_positives_keep_same_timestamp_fee_refunds_in_both_raw
             .accrue_raw(MODEL, old, &whole_counts(&toks(INITIAL_INPUT, 0)))
             .unwrap();
         let mut accepted = before.clone();
-        accepted.models[0].cur.insert(
+        accepted.lanes[0].cur.insert(
             busbar_contract::records::UNIT_INPUT.into(),
             whole_count(CORRECTED_INPUT),
         );
-        accepted.models[0].flushed = accepted.models[0].cur.clone();
-        accepted.models[0].flushed_era = accepted.models[0].cur.clone();
+        accepted.lanes[0].flushed = accepted.lanes[0].cur.clone();
+        accepted.lanes[0].flushed_era = accepted.lanes[0].cur.clone();
         accepted.flushed_requests = 1;
         accepted.flushed_billable_requests = 1;
         accepted.flushed_fee_eras = accepted.fee_eras.clone();
@@ -1376,8 +1376,8 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
             &cm,
             &super::super::Adjustment {
                 key_id: &key.id,
-                pool: "",
-                model: &lane,
+                set: "",
+                lane: &lane,
                 entry_era: 0,
                 entry_id: entry_b.entry_id,
                 rate_card_epoch_ms: now * 1_000,
@@ -1568,8 +1568,8 @@ async fn exact_scale_six_adjustment_survives_store_readback() {
     )]);
     let adj = super::super::Adjustment {
         key_id: &key.id,
-        pool: "",
-        model: MODEL,
+        set: "",
+        lane: MODEL,
         entry_era: 0,
         entry_id: era.entry_id,
         rate_card_epoch_ms: now * 1000,
