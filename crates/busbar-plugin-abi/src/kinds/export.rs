@@ -111,8 +111,8 @@ crate::kind! {
         /// `busbar_contract::export_stream::ExportStream` (moved out of the old abi tree by D1a, §8.5). METRICS is a
         /// snapshot; every other stream's batch is JSONL (Q7; TRACES = spans) with core's `fields:` projection
         /// already applied. EVENTS is the hash-chained engine lifecycle and audit chain; IDENTITY is the
-        /// pseudonymization switch (a sink without it gets the same records with no subject). Round 33: PROMPTS
-        /// and COMPLETIONS are reserved and never produced; CONTENT is the one content stream (core-built content
+        /// pseudonymization switch (a sink without it gets the same records with no subject). Round 33: ids 7
+        /// and 8 are reserved and never produced; CONTENT is the one content stream (core-built content
         /// events; content lines are `busbar.content.v2`). A subscription to a stream with no producer is refused at config load (dev's HAS NO
         /// PRODUCER rule), CONTENT included in 1.6.0. There is no AUDIT, SEALS or USAGE stream (audit = EVENTS,
         /// spend = COSTS).
