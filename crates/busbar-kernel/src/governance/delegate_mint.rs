@@ -110,7 +110,7 @@ pub struct MintCaller<'a> {
     /// The verified signed credential. `None`: a synthesized principal, which no key backs.
     pub authority: Option<&'a VerifiedKeyAuthority>,
     pub origin: CallerOrigin,
-    /// The credential was presented sender-constrained (DPoP): a bound token never yields a plain
+    /// The credential was presented sender-constrained (proof-of-possession): a bound token never yields a plain
     /// bearer delegate (the `/auth/token` exchange rule).
     pub sender_constrained: bool,
     /// `plugin:<instance>` when a plane mints through the Need op.

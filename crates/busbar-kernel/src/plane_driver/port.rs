@@ -1434,7 +1434,7 @@ pub struct HttpIn {
 
 /// The head fields core withholds whatever is admitted: the generic three (`authorization`, `proxy-authorization`,
 /// `cookie`), and, until each is declared by the reader that takes it ([`declare_carriers`]), the fields of core's
-/// `keys` reader (`x-api-key`, `x-goog-api-key`: its configured `issued::KeyCarriers`), the vendor key fields a
+/// `keys` reader (a vendor key header: its configured `issued::KeyCarriers`), the vendor key fields a
 /// client may present (`api-key`, `x-amz-security-token`), the 1.5 admin carrier an old client may still send its
 /// secret in (`x-admin-token`). Core names no proof of possession here: the field one travels in is the issuer
 /// owner's ([`crate::issuer::seam::proof_field`]), withheld beside these when a build links one

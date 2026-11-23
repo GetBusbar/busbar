@@ -46,7 +46,7 @@ capability_markers! {
     Sign => "sign";
     /// Key-handle: hands out an opaque handle to resolved key material. Was `TransportKeyToken`.
     KeyHandle => "key-handle";
-    /// Admin-verb: mints a one-shot secret placeholder for an administrative verb. Was `AdminToken`.
+    /// Admin-verb: mints a one-shot secret placeholder for an administrative verb. Renamed.
     AdminVerb => "admin-verb";
     /// Exit: takes the hold out of its cell and seals the unit's end. Was `ExitToken`.
     Exit => "exit";
