@@ -445,6 +445,30 @@ impl RawDocuments<'_> {
         read.attach(&mut loaded.deploy)?;
         Ok(loaded)
     }
+
+    /// The typed read a restart makes once the archives in `dir` are the ones installed in the
+    /// block's own directory (an upload staged before it lands): phase 1 scans `dir` in that
+    /// directory's place, under the document's own `plugins:` block, no pins, no fetch. The typed
+    /// document keeps its own block, so its `plugins.dir` is still the directory it names.
+    pub fn typed_in(self, dir: &std::path::Path) -> Result<LoadedConfig, String> {
+        let plugins = self.plugins_block()?;
+        let read = Arc::new(
+            config::grammar::prepare_read_for(
+                &config::grammar::PhaseOneIn {
+                    plugins: &plugins,
+                    dir,
+                    pins: &std::collections::BTreeMap::new(),
+                    fetch: config::grammar::Fetch::None,
+                },
+                self.inputs.rules,
+            )
+            .map_err(|refusal| format!("config.yaml: {refusal}"))?,
+        );
+        let mut loaded = self.typed(read.grammar())?;
+        read.attach(&mut loaded.deploy)?;
+        Ok(loaded)
+    }
+
     /// The read's effective `plugins:` block, typed without a grammar: it holds no secret
     /// reference (G18). An absent block is the default (`enabled: false`). A document that does not
     /// read as YAML at all has no block here; the typed parse reports it.
