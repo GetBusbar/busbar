@@ -793,11 +793,12 @@ fn rerun(plan: &Plan, settled: &[Settled], check: Check<'_>) -> Result<Rerun, Re
             )
         )));
     }
+    // Convert the operator reference before filing the instances' settled settings, as the
+    // converting boot does before opening the operator. Otherwise its settled digest would sit
+    // beside the old token and be refused as two competing credentials.
+    again.text = operator_token::digest_operator_tokens(&again.text, &plan.facts)?;
     let applied = apply_settled(&again.text, &plan.path, settled, false, plan.facts.env)?;
     applied.text().clone_into(&mut again.text);
-    // The 1.5.5 operator token resolves only now that the secret instances
-    // are open; the written document carries its digest, never the reference.
-    again.text = operator_token::digest_operator_tokens(&again.text, &plan.facts)?;
     judge(&again, &plan.facts, check)?;
     Ok(Rerun::Ready(Box::new(Ready {
         now,

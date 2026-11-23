@@ -775,6 +775,24 @@ async fn run(
             root::exit::arm(&admitted);
         }
         if bootstrap_ready.converting() {
+            // The bootstrap secret instances can now resolve the 1.5.5 operator token. Read
+            // its digest through the same protected reader before validation and the operator's
+            // converting open; the guarded writer still owns replacing config.yaml on disk.
+            let digested = root::migrate::digest_for_read()
+                .unwrap_or_else(|error| die(error))
+                .then(|| {
+                    busbar_kernel::load_config_from_disk_judged(
+                        &config_path,
+                        providers_override.as_deref(),
+                        ignore_overlay,
+                        config::EnvSubst::Strict,
+                        &config_rules,
+                    )
+                    .unwrap_or_else(|error| die(error))
+                });
+            let (deploy, defs) = digested.as_ref().map_or((&deploy, &defs), |loaded| {
+                (&loaded.deploy, &loaded.defs)
+            });
             // The converting boot opens the deployment's own instances under its full resolved
             // configuration and provider catalogs, so every authored and implicit (provider) auth
             // binding opens and settles its converting CONFIG (a 1.5.5 key file among them). No
@@ -785,7 +803,7 @@ async fn run(
                 .unwrap_or_else(|error| die(error));
             let converting = tracing::subscriber::with_default(
                 tracing::subscriber::NoSubscriber::default(),
-                || config::resolve_with_provider_planes(&deploy, &defs, &provider_planes),
+                || config::resolve_with_provider_planes(deploy, defs, &provider_planes),
             )
             .unwrap_or_else(|errs| die_list("config errors", errs));
             boot_instances
@@ -798,17 +816,21 @@ async fn run(
             let offline_rules = |c: &config::RootCfg| {
                 root::door_steps::offline_root_rules(c).map_err(|errors| errors.join("\n  - "))
             };
-            config_validate::check(
-                &converting.config,
-                config_validate::Check {
-                    plugins: &deploy.plugins,
-                    unset_env_vars: &[],
-                    root: &offline_rules,
-                    fetch: None,
-                    resolve_builtins: false,
-                    secret_axis: None,
-                },
-            )
+            // A successful conversion does not serve; its restarted boot narrates the
+            // configuration advisories. Preserve every validation refusal below.
+            tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {
+                config_validate::check(
+                    &converting.config,
+                    config_validate::Check {
+                        plugins: &deploy.plugins,
+                        unset_env_vars: &[],
+                        root: &offline_rules,
+                        fetch: None,
+                        resolve_builtins: false,
+                        secret_axis: None,
+                    },
+                )
+            })
             .map(drop)
             .unwrap_or_else(|refused| match refused {
                 config_validate::Refusal::Config(errors) => {
