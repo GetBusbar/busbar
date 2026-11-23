@@ -2243,15 +2243,15 @@ pub(crate) fn seat_audience(
 }
 
 // RFC 9728 §3.1: the well-known path segment a protected resource's metadata document is published
-// under, inserted between the resource identifier's authority and its path: the kernel's one definition.
-use busbar_kernel::auth::resource_metadata::WELL_KNOWN as PROTECTED_RESOURCE_METADATA;
+// under, inserted between the resource identifier's authority and its path: the name the issuer
+// crate declared (`resource_metadata::well_known`); core spells none.
 
 /// The `WWW-Authenticate` auth-param (RFC 9728 §5.1) naming a protected resource's metadata URL.
 const RESOURCE_METADATA_PARAM: &str = "resource_metadata=\"";
 
 /// The audience a plane instance declares for itself: the RFC 8707 resource its routes' 401
 /// challenge names. A route whose challenge points a caller at the protected-resource metadata
-/// `{public_url}<PROTECTED_RESOURCE_METADATA><path>` states that the route is the protected
+/// `{public_url}<declared well-known path><path>` states that the route is the protected
 /// resource `<public_url><path>` (RFC 9728 §3.1; §3.3: the document's `resource` is exactly the
 /// identifier its well-known URL was built from), so the route is bound to that audience: a plane
 /// that tells callers which resource to obtain a token for is never served admitting a token
@@ -2331,7 +2331,9 @@ fn challenge_resource(challenge: &str, public_url: Option<&str>) -> Result<Optio
     };
     if let Some(rest) = value.strip_prefix(CHALLENGE_PUBLIC_URL) {
         let path = rest
-            .strip_prefix(PROTECTED_RESOURCE_METADATA)
+            .strip_prefix(
+                busbar_kernel::auth::resource_metadata::well_known().ok_or_else(unreadable)?,
+            )
             .filter(|path| path.is_empty() || path.starts_with('/'))
             .ok_or_else(unreadable)?;
         return Ok(public_url.map(|url| format!("{}{path}", url.trim_end_matches('/'))));
@@ -2343,7 +2345,7 @@ fn challenge_resource(challenge: &str, public_url: Option<&str>) -> Result<Optio
     let (scheme, rest) = value.split_once("://").ok_or_else(unreadable)?;
     let authority_end = rest.find('/').ok_or_else(unreadable)?;
     let path = rest[authority_end..]
-        .strip_prefix(PROTECTED_RESOURCE_METADATA)
+        .strip_prefix(busbar_kernel::auth::resource_metadata::well_known().ok_or_else(unreadable)?)
         .filter(|path| path.is_empty() || path.starts_with('/'))
         .ok_or_else(unreadable)?;
     Ok(Some(format!("{scheme}://{}{path}", &rest[..authority_end])))

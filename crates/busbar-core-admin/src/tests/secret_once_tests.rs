@@ -8,7 +8,7 @@ use busbar_kernel::teller::Kernel;
 fn the_one_shot_secret_capability_never_prints_what_it_carries() {
     let kernel = Kernel::new();
     let once = busbar_contract::SecretOnce::mint(
-        &kernel.admin_token(),
+        &kernel.admin_verb_token(),
         0xdead_beef_dead_beef_dead_beef_dead_beef,
         UnitKey::new(1),
         "/body/secret",
@@ -28,7 +28,7 @@ fn the_one_shot_secret_capability_never_prints_what_it_carries() {
 fn a_one_shot_secret_is_bound_to_one_unit_and_one_target() {
     let kernel = Kernel::new();
     let once = busbar_contract::SecretOnce::mint(
-        &kernel.admin_token(),
+        &kernel.admin_verb_token(),
         42,
         UnitKey::new(6),
         "/body/token",
@@ -39,7 +39,7 @@ fn a_one_shot_secret_is_bound_to_one_unit_and_one_target() {
     assert!(!once.matches(43));
 
     let elsewhere = busbar_contract::SecretOnce::mint(
-        &kernel.admin_token(),
+        &kernel.admin_verb_token(),
         42,
         UnitKey::new(6),
         "/header/x-key",

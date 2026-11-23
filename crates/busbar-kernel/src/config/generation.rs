@@ -359,7 +359,7 @@ mod tests {
         use crate::governance::selected_policy::{SelectedTargetConfig, SelectedTargetKind};
         SelectedTargetConfig {
             instance: "p",
-            kind: SelectedTargetKind::Model,
+            kind: SelectedTargetKind::Member,
             walk: "pool",
             member: "p\u{1f}member",
             resource: Some("r"),

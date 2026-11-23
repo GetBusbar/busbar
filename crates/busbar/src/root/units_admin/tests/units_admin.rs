@@ -428,7 +428,7 @@ fn the_audit_doors_carry_no_credential_into_the_sealed_facts() {
 
 #[tokio::test]
 async fn the_formerly_irreducible_verbs_are_authorized_by_the_grant_alone() {
-    let admin = crate::root::kernel::new_kernel().admin_token();
+    let admin = crate::root::kernel::new_kernel().admin_verb_token();
 
     let under = async |path: &str, granted: VerbScope| -> Result<(), ReasonCode> {
         let binding = AdminBinding::new(Arc::new(AnsweringDispatch), operator_door());
@@ -775,7 +775,7 @@ async fn a_replayed_amendment_key_appends_nothing_and_answers_the_first_answer()
     let journal = Arc::new(a_journal_over(&book));
     let store = crate::root::real_store::admin_scoped().await;
     let replay_store: bound::ReplayStore = Arc::new(move || Some(Arc::clone(&store)));
-    let admin = crate::root::kernel::new_kernel().admin_token();
+    let admin = crate::root::kernel::new_kernel().admin_verb_token();
     let amend = |key: &str, body: Vec<u8>| {
         let mut request = a_request();
         request.edit_for_test(|draft| {
@@ -1519,7 +1519,7 @@ async fn each_recovery_verb_reaches_the_store_and_a_refusing_store_is_the_answer
         }
     }
 
-    let admin = crate::root::kernel::new_kernel().admin_token();
+    let admin = crate::root::kernel::new_kernel().admin_verb_token();
 
     for (path, body, reached) in [
         ("/api/v1/admin/chain-break", "{}", "chain_break"),
@@ -1620,7 +1620,7 @@ async fn a_recovery_verb_is_refused_when_current_authority_no_longer_admits_the_
         Box::pin(async { Err(busbar_kernel::config::transaction::TxnError::Forbidden) })
     }
 
-    let admin = crate::root::kernel::new_kernel().admin_token();
+    let admin = crate::root::kernel::new_kernel().admin_verb_token();
 
     for (path, body) in [
         ("/api/v1/admin/chain-break", "{}"),
@@ -2707,7 +2707,7 @@ async fn a_view_never_reaches_the_dispatch_and_answers_a_read_only_grant() {
     }
 
     let calls = Arc::new(AtomicUsize::new(0));
-    let admin = crate::root::kernel::new_kernel().admin_token();
+    let admin = crate::root::kernel::new_kernel().admin_verb_token();
 
     // The rate-history read answers from the stored card history, not from the ledger view this
     // test seeds; its own tests are `busbar-core-admin`'s `rate_history_tests`.
@@ -4627,7 +4627,7 @@ async fn a_keyed_commit_with_a_late_store_ack_seals_one_policy() {
         draft.body = json::to_vec(&json::json!({ "version": bound::RUNNING_RELEASE })).unwrap()
     });
     let cache = Arc::new(bound::ReplayCache::new());
-    let admin = crate::root::kernel::new_kernel().admin_token();
+    let admin = crate::root::kernel::new_kernel().admin_verb_token();
     let ask = async |cache: Arc<bound::ReplayCache>,
                      request: &AdminRequest,
                      journal: Option<Arc<AmendmentJournal>>| {
@@ -4781,7 +4781,7 @@ async fn a_keyed_commit_refused_before_sealing_accepts_corrected_input() {
 
 #[tokio::test]
 async fn route_refuses_a_unit_whose_grant_was_never_recorded() {
-    let admin = crate::root::kernel::new_kernel().admin_token();
+    let admin = crate::root::kernel::new_kernel().admin_verb_token();
     let binding = AdminBinding::new(Arc::new(AnsweringDispatch), operator_door());
     let mut request = a_request();
     request.edit_for_test(|draft| draft.method = "POST".to_string());

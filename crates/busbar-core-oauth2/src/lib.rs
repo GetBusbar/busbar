@@ -143,4 +143,11 @@ pub fn install<C: Connections>() {
         constraint_texts: sender::TEXTS,
         serves: issuer::seam_serves,
     });
+    // The RFC 9728 section 3.1 well-known name this issuer publishes protected-resource metadata
+    // under: its own protocol word, declared once to core, which spells none.
+    busbar_kernel::auth::resource_metadata::declare(
+        challenge::WELL_KNOWN
+            .strip_prefix("/.well-known/")
+            .unwrap_or_default(),
+    );
 }

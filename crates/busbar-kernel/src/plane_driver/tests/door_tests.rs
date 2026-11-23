@@ -234,7 +234,7 @@ fn a_door_registration_folds_into_a_row_every_word_of_which_is_the_doors() {
     assert_eq!(decl.billable_classes[0].family, "byte");
     assert_eq!(decl.fee_units, &["request"]);
     assert_eq!(decl.record_kinds, &["member_row"]);
-    assert_eq!(streaming_content_types(decl), ["text/event-stream"]);
+    assert_eq!(streamed_content_types(decl), ["text/event-stream"]);
     assert_eq!(decl.trust_keys.len(), 2);
     assert_eq!(
         decl.caller_credential_refusal,
