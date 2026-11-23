@@ -86,6 +86,32 @@ fn boot_node() -> u64 {
     panic!("the OS entropy source answered nothing usable; a store op_id cannot be minted")
 }
 
+/// The row owns its names; the caller hands them over, so building a row copies none of them.
+pub fn metering_row(
+    key_id: String,
+    member: String,
+    provider: String,
+    usage: Option<&busbar_contract::billing::TokenUsage>,
+) -> busbar_contract::records::MeteringRow {
+    busbar_contract::records::MeteringRow {
+        pricing: None,
+        scale: 0,
+        usage_units: Default::default(),
+        key_id,
+        model: member,
+        provider,
+        tokens_input: i128::from(usage.map(|u| u.input).unwrap_or(0)),
+        tokens_output: i128::from(usage.map(|u| u.output).unwrap_or(0)),
+        tokens_cache_read: i128::from(usage.and_then(|u| u.cache_read).unwrap_or(0)),
+        tokens_cache_write: i128::from(usage.and_then(|u| u.cache_creation).unwrap_or(0)),
+        requests: 1,
+        billable_requests: 1,
+        key_group_at_use: String::new(),
+        priced_from_ms: 0,
+        pricing_version: String::new(),
+    }
+}
+
 /// The closed refusal set of this step: two refusals, and there is no third.
 ///
 /// They are kept apart rather than collapsed because they are different answers to different
