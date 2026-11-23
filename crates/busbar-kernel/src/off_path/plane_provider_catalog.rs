@@ -340,6 +340,18 @@ pub fn resolve(
     providers: &ResolvedProviders,
     planes: &[ProviderPlane],
 ) -> Result<ProviderCatalogs, Vec<String>> {
+    let mut advisories = crate::config_validate::Advisories::default();
+    let result = resolve_advised(deploy, providers, planes, &mut advisories);
+    advisories.log();
+    result
+}
+
+pub(crate) fn resolve_advised(
+    deploy: &DeployCfg,
+    providers: &ResolvedProviders,
+    planes: &[ProviderPlane],
+    advisories: &mut crate::config_validate::Advisories,
+) -> Result<ProviderCatalogs, Vec<String>> {
     let mut errors = Vec::new();
     let mut schemas = Vec::new();
     let mut instances = BTreeSet::new();
@@ -570,10 +582,11 @@ pub fn resolve(
         if owners.is_empty() {
             // Inert: no admitted plane speaks it, and no member reaches it (a reference is refused above).
             if !referenced && !protocol.is_empty() {
-                tracing::warn!(
+                let line = format!(
                     "providers.{name} speaks protocol `{protocol}`, which no admitted plane declares; it is \
                      inert until a plane speaking it is installed"
                 );
+                advisories.raise(move || tracing::warn!("{line}"));
             }
             continue;
         }
@@ -634,6 +647,17 @@ pub fn resolve(
     }
     // Definitions have already passed core Catalog grammar. Unreached menu options are untouched.
     if !errors.is_empty() {
+        // A refusal has no CatalogPlan for the semantic pass to judge. Preserve each group's
+        // advisory from the same member/provider facts, including when another group is invalid.
+        for own in owned.values() {
+            for (name, group) in &own.groups {
+                let protocols = group
+                    .members
+                    .iter()
+                    .filter_map(|member| wire_format(own.entries.get(member.name())?, providers));
+                crate::config_validate::advise_heterogeneous(name, protocols, advisories);
+            }
+        }
         return Err(errors);
     }
     let inputs = Inputs {

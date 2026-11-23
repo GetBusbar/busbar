@@ -1909,13 +1909,42 @@ pub fn resolve_with_provider_planes(
     defs: &HashMap<String, ProviderDef>,
     planes: &[crate::plane_driver::provider_catalog::ProviderPlane],
 ) -> Result<ResolvedConfig, Vec<String>> {
+    let mut advisories = crate::config_validate::Advisories::default();
+    let resolved = resolve_advised(deploy, defs, planes, &mut advisories);
+    advisories.log();
+    resolved
+}
+
+/// Conversion defers successful resolution's narration to the restarted serving boot. A refusal
+/// has no restart, so it emits its advisories before the caller reports the errors.
+pub fn resolve_quietly_with_provider_planes(
+    deploy: &DeployCfg,
+    defs: &HashMap<String, ProviderDef>,
+    planes: &[crate::plane_driver::provider_catalog::ProviderPlane],
+) -> Result<ResolvedConfig, Vec<String>> {
+    let mut advisories = crate::config_validate::Advisories::default();
+    let resolved = resolve_advised(deploy, defs, planes, &mut advisories);
+    if resolved.is_err() {
+        advisories.log();
+    }
+    resolved
+}
+
+fn resolve_advised(
+    deploy: &DeployCfg,
+    defs: &HashMap<String, ProviderDef>,
+    planes: &[crate::plane_driver::provider_catalog::ProviderPlane],
+    advisories: &mut crate::config_validate::Advisories,
+) -> Result<ResolvedConfig, Vec<String>> {
     let mut errors = Vec::new();
     accept_backend_section(deploy.backend_section.as_ref(), &mut errors);
     // Boot and every configuration apply resolve here, so this is where a converted value is said.
     if let (_, Some(note)) =
         limits::effective_usage_flush_interval_ms(deploy.advanced.usage_flush_interval_ms)
     {
-        diag_warn!(crate::diagnostics::CONFIG_SETTING_OUT_OF_RANGE, "{note}");
+        advisories.raise(move || {
+            diag_warn!(crate::diagnostics::CONFIG_SETTING_OUT_OF_RANGE, "{note}");
+        });
     }
     // A settings patch and a document edit are spliced into `deploy` first, so this is one line
     // per removed key an old configuration still carries, at boot and on every apply.
@@ -1924,10 +1953,11 @@ pub fn resolve_with_provider_planes(
         .removed()
         .filter_map(sections::removed_advanced_line)
     {
-        tracing::warn!("{line}");
+        advisories.raise(move || tracing::warn!("{line}"));
     }
     for line in &deploy.carried {
-        tracing::warn!("{line}");
+        let line = line.clone();
+        advisories.raise(move || tracing::warn!("{line}"));
     }
     for name in deploy.plane_rate_cards.keys().chain(
         deploy
@@ -1947,7 +1977,8 @@ pub fn resolve_with_provider_planes(
         ExportRead(deploy.grammar.read_context()),
     );
     for line in &export.skipped {
-        tracing::warn!("{line}");
+        let line = line.clone();
+        advisories.raise(move || tracing::warn!("{line}"));
     }
 
     let mut resolved_providers = ResolvedProviders::default();
@@ -2352,14 +2383,18 @@ pub fn resolve_with_provider_planes(
             errors.push(coded::config_provider_protocol_unknown(refusal).into());
         }
     }
-    let catalogs =
-        match crate::plane_driver::provider_catalog::resolve(deploy, &resolved_providers, planes) {
-            Ok(catalogs) => catalogs,
-            Err(refused) => {
-                errors.extend(refused);
-                Default::default()
-            }
-        };
+    let catalogs = match crate::off_path::plane_provider_catalog::resolve_advised(
+        deploy,
+        &resolved_providers,
+        planes,
+        advisories,
+    ) {
+        Ok(catalogs) => catalogs,
+        Err(refused) => {
+            errors.extend(refused);
+            Default::default()
+        }
+    };
 
     if errors.is_empty() {
         let security = deploy.security.clone().unwrap_or_default();
