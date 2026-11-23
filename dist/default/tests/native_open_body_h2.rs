@@ -32,7 +32,7 @@ use busbar_contract::storage::{StorageAccount, StorageDenied, StorageSource};
 use busbar_contract::transport::trust::EgressTrust;
 use busbar_core_connector::native_dial::NativeCarrier;
 use busbar_core_connector::{Connector, Judged, Verdict};
-use busbar_kernel::plane_driver::port_egress::SeatPool;
+use busbar_kernel::plane_driver::port_egress::SeatMemberSet;
 use busbar_plugin_abi::plane::CARRIER_HTTP;
 use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
@@ -278,7 +278,7 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 struct Seat {
     owner: InstanceId,
     connector: Connector,
-    pool: SeatPool,
+    pool: SeatMemberSet,
     _harness: Harness,
 }
 
@@ -293,7 +293,7 @@ fn seat(owner: u64, addr: SocketAddr, pki: &Pki) -> Seat {
     )
     .map_err(|refused| refused.join("\n"))
     .expect("the registration splits");
-    let pool = SeatPool::of(INSTANCE, &split.definitions).expect("the seat composes");
+    let pool = SeatMemberSet::of(INSTANCE, &split.definitions).expect("the seat composes");
     let harness = Harness::admit_linked(&busbar_transport_http::PLUGIN, FakeNeeds::new())
         .expect("the linked http image admits");
     let port = harness
