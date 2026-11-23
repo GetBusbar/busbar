@@ -5,7 +5,7 @@
 //! items make. The plane itself is an ffi handle, so the session runs in the image suite (W2-SW-PLANE e2e).
 
 use busbar_contract::route::{METHOD_GET, METHOD_POST};
-use busbar_plugin_abi::plane::{CALLER_HOLDER, ROUTE_ADMIN};
+use busbar_plugin_abi::plane::ROUTE_ADMIN;
 use busbar_ports::plane::route_who;
 
 use crate::plane_driver::port_egress::OperatorEgress;
@@ -26,7 +26,6 @@ fn admin(route: u32, methods: u32, pattern: &str) -> Mounted {
         auth: route_who::OPERATOR,
         effective: route_who::OPERATOR,
         pattern: pattern.into(),
-        cred_header: None,
         resource_kinds: Default::default(),
         catalog: false,
     }
@@ -164,6 +163,7 @@ mod admitted {
     use busbar_plugin_abi::plane::{
         CALLERS_SHARED, CALLER_HOLDER, MONEY_NONE, ROUTE_ADMIN, SCOPE_NONE,
     };
+    use busbar_ports::plane::route_who;
     use busbar_ports::plane::{
         PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
     };
@@ -194,6 +194,10 @@ mod admitted {
     impl PlanePort for AdminPlane {
         fn route_admission(&self, _: u32) -> Option<(u32, u32, u32, &str)> {
             Some((SCOPE_NONE, MONEY_NONE, CALLERS_SHARED, ""))
+        }
+        // An admin route states CALLER_HOLDER: the one derivation makes it an operator's.
+        fn route_caller(&self, _: u32) -> Option<u32> {
+            Some(CALLER_HOLDER)
         }
         fn routes(&self) -> &[RouteInfo] {
             &self.routes
@@ -607,7 +611,7 @@ fn an_applied_answer_whose_head_cannot_render_is_still_audited() {
     let req = busbar_ports::plane::PlaneIn {
         route: 7,
         flags: ROUTE_ADMIN,
-        auth: CALLER_HOLDER,
+        auth: route_who::OPERATOR,
         method: "POST",
         path: "/admin/plane/things/thing-1/revoke",
         query: "",

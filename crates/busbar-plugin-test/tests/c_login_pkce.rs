@@ -113,6 +113,13 @@ fn core_mints_pkce_in_exactly_one_place() {
             "{caller} calls the one module: {callers:?}"
         );
     }
+    // E01 phase 2: the caller-connection login sends a plugin no PKCE value, so its store mints no challenge.
+    assert!(
+        !callers
+            .iter()
+            .any(|f| f.ends_with("busbar-kernel/src/connections/store.rs")),
+        "core mints no PKCE challenge for a login plugin: {callers:?}"
+    );
 }
 
 #[test]

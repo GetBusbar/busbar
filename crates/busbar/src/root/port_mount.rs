@@ -302,20 +302,14 @@ struct Listing<'s> {
     own_chain: Option<Vec<String>>,
 }
 
-/// The credential the request carries: the named header when one is given, else the `Authorization: Bearer` token.
-/// The data mount names none: a route has no credential header of its own (its carriers are its bound auth instances' D_CARRIER).
-pub(crate) fn bearer_of(headers: &HeaderMap, cred_header: Option<&str>) -> Option<String> {
-    let value = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
-    match cred_header {
-        Some(name) => value(name).map(str::to_owned),
-        None => {
-            let auth = value(header::AUTHORIZATION.as_str())?;
-            let (scheme, token) = auth.split_once(' ')?;
-            scheme
-                .eq_ignore_ascii_case("bearer")
-                .then(|| token.trim().to_owned())
-        }
-    }
+/// The credential the request carries: the `Authorization: Bearer` token. A route has no credential header of its
+/// own (its carriers are its bound auth instances' D_CARRIER).
+pub(crate) fn bearer_of(headers: &HeaderMap) -> Option<String> {
+    let auth = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let (scheme, token) = auth.split_once(' ')?;
+    scheme
+        .eq_ignore_ascii_case("bearer")
+        .then(|| token.trim().to_owned())
 }
 
 fn with_head(status: u16, fields: HeadFields, body: Body) -> PlaneResponse {
@@ -842,7 +836,7 @@ async fn answer(
     mut ctx: PlaneReqCtx,
 ) -> PlaneResponse {
     let now_s = busbar_kernel::store::now();
-    let bearer = bearer_of(&ctx.headers, None);
+    let bearer = bearer_of(&ctx.headers);
     // The principal, its admitted key and any signed authority are the native chain's, resolved
     // before billing (BA-F-9: the mount runs no chain of its own).
     let resolved = ctx.principal.take().and_then(|p| p.0);

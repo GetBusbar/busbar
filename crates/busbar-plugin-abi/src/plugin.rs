@@ -14,14 +14,14 @@
 //! `plugin!` adds the stamp, the table, the header and the image's open slab.
 
 use crate::bridge::{self, Inbox};
-use crate::fail::{failed, refused, Fail};
+use crate::fail::{Fail, failed, refused};
 use crate::host::Host;
 use crate::need::Destination;
-use crate::need::{need_flag, op, ChainBytes};
+use crate::need::{ChainBytes, need_flag, op};
 use crate::records::put_parts_iter;
 use crate::records::{
-    tag, BootLineRec, EndpointRec, FormatsRec, Full, InstanceRec, MaskRec, MetricDecl, Nested, Out,
-    PairRec, Records, Reply, U64Rec, Writer, BOOT_LINE_INFO, BOOT_LINE_STDERR,
+    BOOT_LINE_INFO, BOOT_LINE_STDERR, BootLineRec, EndpointRec, FormatsRec, Full, InstanceRec,
+    MaskRec, MetricDecl, Nested, Out, PairRec, Records, Reply, U64Rec, Writer, tag,
 };
 use crate::slots::{ChainBox, Slots};
 use crate::types::{Bytes, Status};
@@ -31,21 +31,21 @@ use zerocopy::IntoBytes;
 /// holds `unsafe extern "C"` entries and raw table pointers, and only `plugin()` builds one. Re-exported here
 /// under their frozen paths; their `mechanism!` block is busbar-ffi's, folded into `CORE_FP` after this crate's.
 pub use busbar_ffi::header::{
-    EntryFn, Plugin, ENTRIES_MAX, OPEN_DRY_RUN, OPEN_NARRATE, PLUGIN_CANCEL_AT, PLUGIN_CLOSE_AT,
+    ENTRIES_MAX, EntryFn, OPEN_DRY_RUN, OPEN_NARRATE, PLUGIN_CANCEL_AT, PLUGIN_CLOSE_AT,
     PLUGIN_DESCRIBE_AT, PLUGIN_ENTRIES_AT, PLUGIN_FORMER_NAMES_AT, PLUGIN_OPEN_AT,
-    PLUGIN_RESUME_AT, PLUGIN_SIZE_AT, PLUGIN_STAMP_AT, PLUGIN_TABLE_AT, SYMBOL,
+    PLUGIN_RESUME_AT, PLUGIN_SIZE_AT, PLUGIN_STAMP_AT, PLUGIN_TABLE_AT, Plugin, SYMBOL,
 };
 
 /// What the macros name, under one hidden path, so a plugin crate needs no busbar-ffi dependency of its own.
 #[doc(hidden)]
 pub mod __rt {
     pub use busbar_ffi::shim::{self, ChainFut};
+    pub use busbar_ffi::{
+        Args, Call, ChainArgs, ChainRef, Kind, LinkedPlugin, Out, Slots, StampBytes, Table, kind,
+        plugin,
+    };
     #[cfg(feature = "host")]
     pub use busbar_ffi::{host, image};
-    pub use busbar_ffi::{
-        kind, plugin, Args, Call, ChainArgs, ChainRef, Kind, LinkedPlugin, Out, Slots, StampBytes,
-        Table,
-    };
     pub use zerocopy;
 }
 

@@ -98,7 +98,7 @@ impl NativeUpgradeRoute {
             return Err(DataRefused::Binding);
         }
         // The carriers come from the chain's bound auth instances' D_CARRIER only.
-        let withheld = withheld_carriers(&chain, None);
+        let withheld = withheld_carriers(&chain);
         Ok(Arc::new(Self {
             caller: target.caller().clone(),
             binding,

@@ -28,7 +28,6 @@ use busbar_contract::route::{METHOD_POST, PATH_EXACT};
 use busbar_contract::secure::SecureVec;
 use busbar_plugin_abi::host_side::caller::Caller as AbiCaller;
 use busbar_plugin_abi::host_side::caller::{BoxFut, InstanceLimits};
-use busbar_plugin_abi::plane::CALLER_HOLDER;
 use busbar_plugin_abi::records::{tag, Records, Reply, U64Rec, Writer};
 use busbar_ports::auth::{
     decode_verify_ok, AuthIn, AuthPort, LoginAnswer, LoginIn, OutboundAnswer, ServeIn, ServeOut,
@@ -497,6 +496,7 @@ fn fixture_editing(
     let withheld = withheld_carriers(&chain);
     let route = Arc::new(NativeDataRoute {
         ticket: None,
+        root_term: None,
         withheld_names: crate::auth::native_chain::HeaderNames::of(
             withheld.iter().map(|carrier| &**carrier),
         ),
@@ -1278,7 +1278,7 @@ fn begin_task<'a>(
                 &busbar_ports::plane::PlaneIn {
                     route: data.route(),
                     flags: 0,
-                    auth: CALLER_HOLDER,
+                    auth: route_who::PRINCIPAL,
                     method: request.method,
                     path: request.path,
                     query: request.query,
@@ -1404,7 +1404,7 @@ async fn native_data_task_refuses_substituted_physical_request_id() {
                 &busbar_ports::plane::PlaneIn {
                     route: pending.route(),
                     flags: 0,
-                    auth: CALLER_HOLDER,
+                    auth: route_who::PRINCIPAL,
                     method: request.method,
                     path: request.path,
                     query: request.query,
@@ -2295,7 +2295,7 @@ async fn written_on_a_data_unit(write: Write, anonymous: bool, outcome: DataOutc
                 &busbar_ports::plane::PlaneIn {
                     route: pending.route(),
                     flags: 0,
-                    auth: CALLER_HOLDER,
+                    auth: route_who::PRINCIPAL,
                     method: request.method,
                     path: request.path,
                     query: request.query,
@@ -2498,7 +2498,7 @@ async fn native_data_further_exchange_is_driven_and_its_messages_stay_refused() 
                     &busbar_ports::plane::PlaneIn {
                         route: pending.route(),
                         flags: 0,
-                        auth: CALLER_HOLDER,
+                        auth: route_who::PRINCIPAL,
                         method: request.method,
                         path: request.path,
                         query: request.query,
@@ -2680,7 +2680,7 @@ async fn native_data_request_verifies_its_destination_before_admission() {
                 &busbar_ports::plane::PlaneIn {
                     route: pending.route(),
                     flags: 0,
-                    auth: CALLER_HOLDER,
+                    auth: route_who::PRINCIPAL,
                     method: request.method,
                     path: request.path,
                     query: request.query,

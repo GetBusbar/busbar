@@ -15,7 +15,7 @@ use busbar_ports::CallCx;
 use super::admission_table::{admission_of, Admission, NotMounted, Offered, Policy, Verified};
 use super::native_chain::{NativeChain, NativePreparedAnswer, PreparedNativeIdentity};
 use super::native_ticket::{
-    Presented as TicketPresented, Serving, TicketDesk, TicketJudged, TicketRefused,
+    holds_issued, Presented as TicketPresented, Serving, TicketDesk, TicketJudged, TicketRefused,
 };
 use super::route_record::{Money, RouteRecord, Who};
 use crate::host_services::{InvocationContext, ServingGeneration};
@@ -138,14 +138,17 @@ pub struct NativeDataRoute {
     /// enters its authorized principals in it, so a mint made while they are served is bound to
     /// their key ([`PendingData::complete`]).
     ticket: Option<Arc<TicketDesk>>,
+    /// The plane's root term (D_ROOT_TERM, `PortDriver::root_term`): the kind a credential core issued for this
+    /// route must name when its scope is none ([`super::native_ticket::issued_for_route`]).
+    root_term: Option<Arc<str>>,
 }
 
-/// The class a request is handed to its plane as (`PlaneReq.auth`, 1.6.0: the route's `CALLER_*`
-/// class): a data route that verifies its caller is a holder's, whether the caller presented a
-/// principal's credential or one core issued (`ticket`). The plane knows the latter by its
-/// non-empty `ticket_record`, never by the class.
+/// The class a request is handed to its plane as (`PlaneIn.auth`, core's `route_who` bits; the loader tells
+/// the plane the `CALLER_*` class, `PlaneReq.auth`): a data route that verifies its caller runs a principal,
+/// whether the caller presented a principal's credential or one core issued (`ticket`), so the plane is told
+/// `CALLER_HOLDER` either way. The plane knows the latter by its non-empty `ticket_record`, never by the class.
 const fn auth_class(_ticket: bool) -> u32 {
-    busbar_plugin_abi::plane::CALLER_HOLDER
+    busbar_ports::plane::route_who::PRINCIPAL
 }
 
 /// How the listener plan mounts one declared route ([`NativeDataRoute::planned`]).
@@ -540,7 +543,7 @@ impl NativeDataRoute {
         {
             return Err(DataRefused::Binding);
         }
-        let withheld = withheld_carriers(&owners.chain, None);
+        let withheld = withheld_carriers(&owners.chain);
         let admission = admission_of(&record);
         // The desk is the seat's own: the one its plane's I_ISSUE_FOR_RESOURCE is bound through. `admits` above
         // refused a ticket route on a seat with none.
@@ -553,6 +556,7 @@ impl NativeDataRoute {
         }
         Ok(Arc::new(Self {
             ticket,
+            root_term: seat.driver.root_term().map(Arc::from),
             caller: target.caller().clone(),
             binding,
             owners,
@@ -659,13 +663,22 @@ impl NativeDataRoute {
         // A ticket route: core's ticket verifier judges the head first. The chain below runs
         // only for a request that presents no ticket, on a route whose record also admits a
         // principal; a presented ticket that is refused never reaches it.
-        let preparation = if self.admission == Admission::Ticket {
-            match self.prepare_ticket(preparation, cx).await {
+        // A holder's data route (`CALLER_HOLDER`) with a desk: a credential core issued for THIS
+        // route's resource is the first step of its chain ([`super::native_ticket::NativeTicketVerifier::verify_issued`]);
+        // with no desk (no ticket store or signing key) the chain alone judges it, principal-only.
+        let step = if self.admission == Admission::Ticket {
+            Some(false)
+        } else if self.ticket.is_some() && holds_issued(&self.record) {
+            Some(true)
+        } else {
+            None
+        };
+        let preparation = match step {
+            Some(issued) => match self.prepare_ticket(preparation, cx, issued).await {
                 TicketStep::Chain(preparation) => preparation,
                 TicketStep::Judged(judged) => return judged,
-            }
-        } else {
-            preparation
+            },
+            None => preparation,
         };
         let binding = preparation.binding().clone();
         let result = async {
@@ -766,10 +779,16 @@ impl NativeDataRoute {
     ///   not answer: 503. Neither falls through to the chain.
     /// * No ticket: the chain judges the request where the record also admits a principal
     ///   ([`TicketStep::Chain`]); where it admits a ticket alone, nobody does (the one 401).
+    ///
+    /// `issued`: the route is a holder's data route and this is the issued-credential step of its
+    /// chain: the ticket must also be issued for a resource of THIS route (its scope kinds, or the
+    /// plane's root term on a scope-none route; [`super::native_ticket::NativeTicketVerifier::verify_issued`]), and no
+    /// ticket on the head leaves the request to the chain.
     async fn prepare_ticket(
         self: &Arc<Self>,
         preparation: DataPreparation,
         cx: CallCx,
+        issued: bool,
     ) -> TicketStep {
         let binding = preparation.binding().clone();
         let judged = async {
@@ -812,9 +831,20 @@ impl NativeDataRoute {
             }
             // The one place the ticket is spent. The verifier re-asks the issuer's standing and
             // answers the standing key.
-            let judged = verifier
-                .verify(&self.record, snapshot.headers(), snapshot.now_s())
-                .await;
+            let judged = if issued {
+                verifier
+                    .verify_issued(
+                        &self.record,
+                        self.root_term.as_deref(),
+                        snapshot.headers(),
+                        snapshot.now_s(),
+                    )
+                    .await
+            } else {
+                verifier
+                    .verify(&self.record, snapshot.headers(), snapshot.now_s())
+                    .await
+            };
             binding.check_live().map_err(|_| DataRefused::Cancelled)?;
             match judged {
                 TicketJudged::NoTicket => Ok(None),

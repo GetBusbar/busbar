@@ -16,14 +16,14 @@
 //! The adapter already refuses a describe that breaks these rules; the plan re-checks them, because a mount table
 //! is where a wrong flag becomes an exposed route. Each mounted route carries its effective class set (§12.11):
 //! the operator's `routes.<id>.auth` when it lies inside the route's caller set (`route_who`), else the lowest
-//! bit plus `route_who::TICKET` when the set holds both `route_who::PRINCIPAL` and `route_who::TICKET`.
+//! bit (no class adds `route_who::TICKET`: an issued credential is a step of the HOLDER chain).
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use busbar_plugin_abi::plane::{
-    ADMIN_HYDRATE, CALLER_HOLDER, ROUTE_ADMIN, ROUTE_CATALOG, ROUTE_LINE, ROUTE_RECOVERY,
-    ROUTE_UPGRADE, RQ_RECOVERY,
+    ADMIN_HYDRATE, ROUTE_ADMIN, ROUTE_CATALOG, ROUTE_LINE, ROUTE_RECOVERY, ROUTE_UPGRADE,
+    RQ_RECOVERY,
 };
 use busbar_ports::plane::{route_who, PlaneIn, PlanePort, RouteInfo};
 use busbar_ports::{CallCx, PortError};
@@ -587,8 +587,8 @@ pub fn kind_stated(kind: &str) -> bool {
 
 /// The request core originates to deliver a durable-work poll (§12.24 step 3): a GET on the recovery route the
 /// WORK_OPEN target matched, with that target's path and query, `RQ_RECOVERY`, `work` = the reference WORK_OPEN
-/// answered, identity = the principal restored from the work row, `auth` = `CALLER_HOLDER` (a recovery route
-/// admits a holder only, [`RouteRefused::RecoveryAuth`]: `PlaneReq.auth` carries the caller class). It has no client; the caller discards the client
+/// answered, identity = the principal restored from the work row, `auth` = `route_who::PRINCIPAL` (a recovery route
+/// admits a holder only, [`RouteRefused::RecoveryAuth`]; the loader tells the plane `CALLER_HOLDER`). It has no client; the caller discards the client
 /// side.
 #[must_use]
 pub fn recovery_request<'a>(
@@ -602,7 +602,7 @@ pub fn recovery_request<'a>(
     PlaneIn {
         route: route.route,
         flags: RQ_RECOVERY,
-        auth: CALLER_HOLDER,
+        auth: route_who::PRINCIPAL,
         method: "GET",
         path,
         query,

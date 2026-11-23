@@ -977,7 +977,7 @@ crate::kind! {
             /// `check` and `open`: a JSON object, one member per route a credential is presented on (its
             /// decimal D_ROUTE id), its value the route's chain in order, each `{"instance", "carriers":
             /// [{"place": "header"|"query"|"cookie", "field", "scheme"?, "proof"?}], "challenge"?}` (what the
-            /// member's image states: D_CARRIER, D_CRED_HEADER, D_CHALLENGE text unwritten; core's `keys`
+            /// member's image states: D_CARRIER, D_CHALLENGE text unwritten; core's `keys`
             /// member its key carriers). Field names and scheme words only, never a credential or a setting.
             /// At most once; the operator may not write that position.
             D_ROUTE_AUTH_PATH = 0x4004;

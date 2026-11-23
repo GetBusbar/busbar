@@ -266,7 +266,7 @@ impl NativeSignedRoute {
                 NotMounted::NoPublicUrlForItsChallenge,
             ));
         };
-        let withheld = withheld_carriers(&chain, None);
+        let withheld = withheld_carriers(&chain);
         let record = mounted.record.clone();
         // A chain that can admit a caller presenting nothing is refused here: on a signed route
         // no signature is never an identity.

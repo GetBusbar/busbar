@@ -7,8 +7,8 @@
 use busbar_plugin_abi::plane::{self as p, tag as t};
 use busbar_plugin_abi::records::{Records, Reply};
 use busbar_plugin_abi::vocab::route1::{
-    self, Has, RouteAdmissionRec, RouteFault, RouteRec, WriteFault, MONEY_NONE, MONEY_UNIT,
-    SCOPE_NONE, SCOPE_WALK,
+    self, Has, MONEY_NONE, MONEY_UNIT, RouteAdmissionRec, RouteFault, RouteRec, SCOPE_NONE,
+    SCOPE_WALK, WriteFault,
 };
 
 const POST: u32 = 1 << 2;

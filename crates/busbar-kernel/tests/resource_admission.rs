@@ -110,7 +110,6 @@ fn select(
         auth: route_who::PRINCIPAL,
         effective: route_who::PRINCIPAL,
         pattern: "/requests".into(),
-        cred_header: None,
         catalog: false,
         resource_kinds: vec![Box::<str>::from("pool")].into(),
     };
@@ -220,7 +219,6 @@ fn selection_is_bound_to_actual_mounted_route_kinds_and_frozen_body() {
         auth: 1,
         effective: 1,
         pattern: "/requests".into(),
-        cred_header: None,
         catalog: false,
         resource_kinds: vec![Box::<str>::from("agent")].into(),
     };

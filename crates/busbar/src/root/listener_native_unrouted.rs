@@ -44,7 +44,7 @@ pub(super) async fn prepare(
         let response = answer::responded(&binding, status)?;
         return Ok((response, request.refuse_unrouted()?));
     }
-    let carriers = withheld_carriers(&chain, None);
+    let carriers = withheld_carriers(&chain);
     let target = match allowed_methods(&slot, answer::path_of(&binding.head().target)) {
         Some(allow) => Target::WrongMethod { allow },
         None => Target::NoRoute,

@@ -542,20 +542,30 @@ mod tests {
         fill_config(
             &mut config,
             &vec![
-                ("audience", "generated".into()),
-                ("scope", "scope-a".into()),
+                ("audience".into(), r#""generated""#.into()),
+                ("scope".into(), r#""scope-a""#.into()),
+                ("families".into(), r#"[{"prefix":"sk-"}]"#.into()),
             ],
         )
         .unwrap();
         assert_eq!(config["settings"]["audience"], "authored");
         assert_eq!(config["settings"]["scope"], "scope-a");
+        // A fill is the JSON value its text spells, never a string of that text.
+        assert_eq!(
+            config["settings"]["families"],
+            json::json!([{"prefix":"sk-"}])
+        );
         assert_eq!(config["credential"], json::json!({"file":"key"}));
     }
 
     #[test]
     fn fills_refuse_non_object_settings_without_echoing_values() {
         let mut config = json::json!({"settings":"private-value"});
-        let error = fill_config(&mut config, &vec![("scope", "private-fill".into())]).unwrap_err();
+        let error = fill_config(
+            &mut config,
+            &vec![("scope".into(), r#""private-fill""#.into())],
+        )
+        .unwrap_err();
         assert!(!error.contains("private"));
     }
 

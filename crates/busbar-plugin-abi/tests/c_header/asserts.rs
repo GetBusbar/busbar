@@ -11,12 +11,12 @@ use std::fmt::Write as _;
 
 use busbar_plugin_abi as abi;
 
-use abi::fail::{failed, refused, FAIL_TEXT_WIRE_MAX};
-use abi::host::{level, CryptoReq, CryptoRet, DeploymentId};
+use abi::fail::{FAIL_TEXT_WIRE_MAX, failed, refused};
+use abi::host::{CryptoReq, CryptoRet, DeploymentId, level};
 use abi::plugin::{OPEN_DRY_RUN, OPEN_NARRATE};
 use abi::records::{
-    tag, BootLineRec, EndpointRec, FailRec, InstanceRec, MaskRec, RecHead, U32Rec, BOOT_LINE_INFO,
-    BOOT_LINE_STDERR,
+    BOOT_LINE_INFO, BOOT_LINE_STDERR, BootLineRec, EndpointRec, FailRec, InstanceRec, MaskRec,
+    RecHead, U32Rec, tag,
 };
 use abi::stamp::Stamp;
 use abi::types::{Bytes, KindCode, RawOut, Status, Str, Token};
@@ -198,7 +198,9 @@ pub fn generate() -> String {
             );)*
         };
     }
-    host_fns!(now, mono, random, crypto, log, log_level, grow, deployment, service);
+    host_fns!(
+        now, mono, random, crypto, log, log_level, grow, deployment, service
+    );
     eq("sizeof(bb_host)", size_of::<abi::host::Host>() as u64);
     eq("BB_SECRET_ENTRIES", abi::secret::ENTRIES as u64);
     eq("BB_RAW_OUT_MIN", busbar_ffi::RawOut::MIN as u64);

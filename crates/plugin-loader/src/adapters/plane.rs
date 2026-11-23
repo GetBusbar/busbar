@@ -2306,16 +2306,16 @@ impl<N: Needs> PlaneAdapter<N> {
 
 /// `PlaneReq.auth`: the caller class (`CALLER_*`) of the admitted request, from the admission class core ran it
 /// under (`PlaneIn.auth`, core's own set: principal 1, optional 2, public 4, ticket 8, signed sender 16,
-/// operator 32). A signed sender is `CALLER_SIGNED`; an optional or public caller `CALLER_ANYONE`; a principal, a
-/// core-issued credential (the plane reads its record in `ticket_record`) and an operator `CALLER_HOLDER`. 0 (a call
-/// that admits nobody, e.g. `select_resources`) stays 0.
+/// operator 32: `busbar_ports::plane::route_who`). A signed sender is `CALLER_SIGNED`; a public caller (the route
+/// reads no credential) `CALLER_PUBLIC`; an optional caller `CALLER_ANYONE`; a principal, a core-issued credential
+/// (the plane reads its record in `ticket_record`) and an operator `CALLER_HOLDER`. 0 (a call that admits nobody,
+/// e.g. `select_resources`) stays 0.
 fn caller_class(admitted: u32) -> u32 {
-    const ANYONE: u32 = 2 | 4;
-    const SIGNED: u32 = 16;
     match admitted {
         0 => 0,
-        a if a & SIGNED != 0 => p::CALLER_SIGNED,
-        a if a & ANYONE != 0 => p::CALLER_ANYONE,
+        a if a & route_who::SIGNED_INGRESS != 0 => p::CALLER_SIGNED,
+        a if a & route_who::PUBLIC != 0 => p::CALLER_PUBLIC,
+        a if a & route_who::OPTIONAL != 0 => p::CALLER_ANYONE,
         _ => p::CALLER_HOLDER,
     }
 }
@@ -4557,9 +4557,9 @@ mod caller_class_tests {
         for holder in [1, 8, 1 | 8, 32] {
             assert_eq!(caller_class(holder), p::CALLER_HOLDER, "{holder}");
         }
-        for anyone in [2, 4] {
-            assert_eq!(caller_class(anyone), p::CALLER_ANYONE, "{anyone}");
-        }
+        assert_eq!(caller_class(2), p::CALLER_ANYONE);
+        // A public route reads no credential: its plane is told PUBLIC, not ANYONE.
+        assert_eq!(caller_class(4), p::CALLER_PUBLIC);
         assert_eq!(caller_class(16), p::CALLER_SIGNED);
     }
 }
