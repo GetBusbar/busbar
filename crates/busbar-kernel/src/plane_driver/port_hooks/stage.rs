@@ -903,7 +903,8 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
 /// Lend the stage's calls the request's unit facts ([`super::lend_unit_facts`]): the unit of
 /// work's estimates from every EXPECT of `answers` (the request's own and the ones its rewrites
 /// restated), else each declared class's default, exactly as its admission reserves them
-/// (`port_serve`), the sums judged on `lane`.
+/// (`port_serve`), the sums judged on `lane`; and what is left of each unit's budgets on the
+/// selected chain.
 fn lend_units(stage: &mut Stage, classes: &Arc<[UsageClass]>, answers: &[Answer], lane: &str) {
     let estimates = super::super::usage::UnitEstimates::of(
         classes,
@@ -912,7 +913,12 @@ fn lend_units(stage: &mut Stage, classes: &Arc<[UsageClass]>, answers: &[Answer]
             .flat_map(|answer| answer.expects.iter())
             .map(|item| (&*item.class, item.amount, item.scale)),
     );
-    super::lend_unit_facts(&mut stage.projection, &estimates, lane);
+    super::lend_unit_facts(
+        &mut stage.projection,
+        &estimates,
+        lane,
+        &stage.selected.budget,
+    );
 }
 
 /// A restricting hook's own tags, as its restrict keeps them: moved out of the answer, each
