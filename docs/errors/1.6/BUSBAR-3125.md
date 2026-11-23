@@ -24,7 +24,7 @@ Fix the secret the message points at (its secret module source) or the provider'
 
 ```text
 providers:
-  vertex:
+  example-provider:
     auth: jwt-bearer
     api_key: { module: <secret module>, settings: { … } }   # not a service-account JSON
 ```
@@ -32,7 +32,7 @@ providers:
 Busbar reports:
 
 ```text
-BUSBAR-3125: provider 'vertex' jwt-bearer credential (from secret module '<secret module>') is invalid: service-account key is not JSON. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3125
+BUSBAR-3125: provider 'example-provider' jwt-bearer credential (from secret module '<secret module>') is invalid: service-account key is not JSON. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3125
 ```
 
 ---

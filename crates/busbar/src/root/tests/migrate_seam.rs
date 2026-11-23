@@ -76,7 +76,7 @@ fn the_recoverable_gate_answers_from_the_at_rest_key() {
     assert_eq!(no_key, text_add_key(2, dir));
     assert!(
         no_key.starts_with(
-            "CONFIG: this 1.5.5 store holds `2` recoverable credentials (SigV4 secret keys) stored \
+            "CONFIG: this 1.5.5 store holds `2` recoverable credentials (request-signing secret keys) stored \
              in the clear, and 1.6.0 stores them only sealed, under a key derived from \
              `auth.signing_key`. Nothing was written."
         ),
@@ -1020,7 +1020,7 @@ pools:
 store: {module: memory}
 ";
 
-    /// The plane's settled answer for that block (as the llm plane's migrate answers it): the 1.5.5
+    /// The plane's settled answer for that block (as a plane's migrate answers it): the 1.5.5
     /// pool `discovery` is renamed `discovery_pool`, every word kept, and `discovery` is now the
     /// plane's own setting.
     fn renaming_answer() -> busbar_migrate::Settled {

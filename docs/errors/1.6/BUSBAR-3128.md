@@ -24,13 +24,13 @@ Define the provider, fix the spelling, or point the reference at a provider of t
 
 ```text
 models:
-  gpt-4o: { provider: openai-eu }   # not in providers.yaml
+  fast: { provider: example-eu }   # not in providers.yaml
 ```
 
 Busbar reports:
 
 ```text
-BUSBAR-3128: provider 'openai-eu' referenced in config.yaml not found in providers.yaml. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3128
+BUSBAR-3128: provider 'example-eu' referenced in config.yaml not found in providers.yaml. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3128
 ```
 
 ---
