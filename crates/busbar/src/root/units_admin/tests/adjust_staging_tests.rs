@@ -140,6 +140,8 @@ struct Fixture {
 }
 impl Fixture {
     async fn new() -> Self {
+        // The correction names its set under `pool`: a scope kind a bound plane declares.
+        super::tests::bind_pool_kind();
         let backend = crate::root::real_store::native_backend().await;
         let faults = Arc::new(FaultStore {
             inner: backend,
