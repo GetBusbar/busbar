@@ -805,7 +805,7 @@ async fn run(
             // here as well.
             let provider_planes = root::min3_provider_plan::descriptors(&conversion_images)
                 .unwrap_or_else(|error| die(error));
-            let mut converting = config::resolve_quietly_with_provider_planes(
+            let converting = config::resolve_quietly_with_provider_planes(
                 &deploy, &defs, &provider_planes,
             )
             .unwrap_or_else(|errs| die_list("effective configuration errors", errs));
@@ -819,23 +819,21 @@ async fn run(
             let offline_rules = |c: &config::RootCfg| {
                 root::door_steps::offline_root_rules(c).map_err(|errors| errors.join("\n  - "))
             };
-            // A 1.5.5 operator `token:` is judged as the `settings: {sha256}` step 5 writes in its
-            // place (the reference itself stays for step 5 to resolve).
-            root::migrate::judged_with_operator_digest(&mut converting.config, |judged| {
-                config_validate::check(
-                    judged,
-                    config_validate::Check {
-                        plugins: &deploy.plugins,
-                        unset_env_vars: &[],
-                        root: &offline_rules,
-                        fetch: None,
-                        resolve_builtins: false,
-                        // Image preparation already admitted the secret sources. Check their
-                        // declarations here, before conversion opens the serving instances.
-                        secret_axis: Some(&root::native_secrets::NATIVE),
-                    },
-                )
-            })
+            // A 1.5.5 operator `token:` was already read as the `settings: {sha256}` step 5 writes
+            // in its place (`digest_held` above), so the document is judged as it is.
+            config_validate::check(
+                &converting.config,
+                config_validate::Check {
+                    plugins: &deploy.plugins,
+                    unset_env_vars: &[],
+                    root: &offline_rules,
+                    fetch: None,
+                    resolve_builtins: false,
+                    // Image preparation already admitted the secret sources. Check their
+                    // declarations here, before conversion opens the serving instances.
+                    secret_axis: Some(&root::native_secrets::NATIVE),
+                },
+            )
             .map(drop)
             .unwrap_or_else(|refused| match refused {
                 config_validate::Refusal::Config(errors) => {
