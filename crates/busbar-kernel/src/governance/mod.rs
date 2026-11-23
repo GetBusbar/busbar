@@ -829,6 +829,10 @@ pub struct GovState {
 
     pub(crate) deleting_budget_buckets: std::sync::Mutex<std::collections::BTreeSet<String>>,
 
+    /// Woken each time a native fee observer releases an obligation on a budget cell, so a
+    /// deletion waits for the live requests it just cut instead of polling for them.
+    pub(crate) fee_released: tokio::sync::Notify,
+
     pub(crate) pending_metering: PendingMetering,
 
     pub(crate) money_view: state::money_view::MoneyView,
