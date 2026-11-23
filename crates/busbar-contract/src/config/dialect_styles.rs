@@ -361,22 +361,26 @@ pub fn region_unread_text(host: &str, default: &str, labels: &[Box<str>]) -> Str
     )
 }
 
-/// The region of a `Sign` row for a provider host: the DNS label after the first label equal to one of
-/// `region_after`, else `region_default` (with core's unread text).
+/// The region of a `Sign` row is the DNS label following the first case-insensitive
+/// `region_after` match. Host-derived regions use lowercase in the signature scope.
+/// A missing region uses `region_default` and core's unread text.
 #[must_use]
 pub fn derive_region(
     host: &str,
     region_after: &[Box<str>],
     region_default: &str,
 ) -> (Box<str>, Option<Box<str>>) {
-    let labels: Vec<&str> = host.split('.').collect();
+    let mut labels = host.split('.');
     let found = labels
-        .iter()
-        .position(|l| region_after.iter().any(|a| a.as_ref() == *l))
-        .and_then(|i| labels.get(i + 1))
-        .filter(|l| !l.is_empty());
+        .find(|label| {
+            region_after
+                .iter()
+                .any(|marker| marker.eq_ignore_ascii_case(label))
+        })
+        .and_then(|_| labels.next())
+        .filter(|label| !label.is_empty());
     match found {
-        Some(region) => ((*region).into(), None),
+        Some(region) => (region.to_ascii_lowercase().into(), None),
         None => (
             region_default.into(),
             Some(region_unread_text(host, region_default, region_after).into()),
@@ -494,16 +498,17 @@ mod tests {
             region_after: &after,
             region_default: "us-east-1",
         };
-        let (style, settings) = dialect_binding(
-            &row,
-            "bedrock",
-            Some("https://bedrock-runtime.eu-west-1.amazonaws.com/model"),
-        );
-        assert_eq!(style, SIGV4);
-        assert_eq!(
-            settings.to_json(),
-            r#"{"service":"bedrock","region":"eu-west-1"}"#
-        );
+        for url in [
+            "https://bedrock-runtime.eu-west-1.amazonaws.com/model",
+            "https://BEDROCK-runtime.EU-West-1.amazonaws.com/model",
+        ] {
+            let (style, settings) = dialect_binding(&row, "bedrock", Some(url));
+            assert_eq!(style, SIGV4);
+            assert_eq!(
+                settings.to_json(),
+                r#"{"service":"bedrock","region":"eu-west-1"}"#
+            );
+        }
 
         let (_, settings) = dialect_binding(&row, "bedrock", Some("https://proxy.example.com"));
         let Settings::Sign {
