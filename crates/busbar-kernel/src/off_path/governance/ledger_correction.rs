@@ -1574,6 +1574,7 @@ impl GovState {
                 }
             };
         }
+        let lane = adj.model;
         loop {
             let Some(key) = prepare!(self.core_store()?.identity().get_key(adj.key_id).await)
             else {
@@ -1692,9 +1693,9 @@ impl GovState {
                         target
                             .models
                             .iter()
-                            .position(|m| &*m.model == adj.model && m.era == metered_era)
+                            .position(|cell| &*cell.model == lane && cell.era == metered_era)
                     } else {
-                        segment_at(&target.models, adj.model, adj.rate_card_epoch_ms)
+                        segment_at(&target.models, lane, adj.rate_card_epoch_ms)
                     };
                     if segment.is_none() {
                         // The first downward class, in class order, has nowhere to land.
@@ -1723,16 +1724,11 @@ impl GovState {
                                 delta: change,
                             }));
                         }
-                        prepare!(move_unit(
-                            &mut plain_after,
-                            adj.model,
-                            class,
-                            change.micros(),
-                        ));
+                        prepare!(move_unit(&mut plain_after, lane, class, change.micros(),));
                         if era != RawRateEra::legacy(0) {
                             prepare!(move_unit(
                                 &mut dated_after,
-                                &era_lane(era, adj.model),
+                                &era_lane(era, lane),
                                 class,
                                 change.micros(),
                             ));
@@ -1766,7 +1762,7 @@ impl GovState {
                     replacements.insert(dated_address, dated_after);
                     branches.push((bucket.clone(), *window, before, accepted));
                 }
-                let slot = adjustment_slot(adj.key_id, adj.model, metered_era);
+                let slot = adjustment_slot(adj.key_id, lane, metered_era);
                 for (class, change) in nonzero(adj.delta) {
                     let bucket = if change > Count::ZERO {
                         ADJUST_UP_BUCKET
@@ -1997,18 +1993,18 @@ fn capture_target(
             false,
         ))?;
         let plain_debt = ExactUsageDelta::of(&local, false);
-        for model in &plain_debt.models {
-            for (unit, change) in &model.usage_units {
-                exact(move_unit(&mut combined, &model.model, unit, *change))?;
+        for lane in &plain_debt.models {
+            for (unit, change) in &lane.usage_units {
+                exact(move_unit(&mut combined, &lane.model, unit, *change))?;
             }
         }
-        for model in &local.models {
-            if model.era != RawRateEra::legacy(0) {
+        for lane in &local.models {
+            if lane.era != RawRateEra::legacy(0) {
                 exact(add_units_difference(
                     &mut combined_dated,
-                    &era_lane(model.era, &model.model),
-                    &model.cur,
-                    &model.flushed_era,
+                    &era_lane(lane.era, &lane.model),
+                    &lane.cur,
+                    &lane.flushed_era,
                 ))?;
             }
         }
@@ -2028,23 +2024,23 @@ fn capture_target(
         before.flushed_requests = baseline.requests;
         before.flushed_billable_requests = baseline.billable_requests;
         before.flushed_fee_eras = baseline.fee_eras;
-        for model in &mut before.models {
+        for lane in &mut before.models {
             let base = baseline
                 .models
                 .iter()
-                .find(|base| base.model == model.model && base.era == model.era);
+                .find(|base| base.model == lane.model && base.era == lane.era);
             match base {
-                Some(base) => model.flushed.clone_from(&base.cur),
-                None => model.flushed.clear(),
+                Some(base) => lane.flushed.clone_from(&base.cur),
+                None => lane.flushed.clear(),
             }
-            model.flushed_era = model.flushed.clone();
+            lane.flushed_era = lane.flushed.clone();
         }
 
         for base in baseline.models {
             if !before
                 .models
                 .iter()
-                .any(|model| model.model == base.model && model.era == base.era)
+                .any(|lane| lane.model == base.model && lane.era == base.era)
             {
                 let (flushed, flushed_era) =
                     ledger_off_path::ledger_correction_baselines(&base.cur);
@@ -2136,14 +2132,14 @@ fn add_difference(
 }
 fn add_units_difference(
     row: &mut UsageLedger,
-    model: &str,
+    lane: &str,
     current: &BTreeMap<String, Count>,
     flushed: &BTreeMap<String, Count>,
 ) -> Result<(), &'static str> {
     for unit in crate::governance::sorted_union(current.keys(), flushed.keys()) {
         move_unit(
             row,
-            model,
+            lane,
             unit,
             current
                 .get(unit)
@@ -2158,7 +2154,7 @@ fn add_units_difference(
 }
 fn move_unit(
     row: &mut UsageLedger,
-    model: &str,
+    lane: &str,
     unit: &str,
     change: i128,
 ) -> Result<(), &'static str> {
@@ -2168,12 +2164,12 @@ fn move_unit(
     let position = row
         .models
         .iter()
-        .position(|candidate| candidate.model == model);
-    // Normalize the entire touched model once; every unit in a row shares its scale.
+        .position(|candidate| candidate.model == lane);
+    // Normalize the entire touched lane once; every unit in a row shares its scale.
     if let Some(position) = position {
-        let model = &mut row.models[position];
-        let scale = model.scale;
-        let normalized = model
+        let entry = &mut row.models[position];
+        let scale = entry.scale;
+        let normalized = entry
             .usage_units
             .iter()
             .map(|(k, n)| {
@@ -2185,8 +2181,8 @@ fn move_unit(
                 Ok((k.clone(), count.micros()))
             })
             .collect::<Result<BTreeMap<_, _>, _>>()?;
-        model.usage_units = normalized;
-        model.scale = COUNT_SCALE;
+        entry.usage_units = normalized;
+        entry.scale = COUNT_SCALE;
     }
     let count = position
         .and_then(|i| row.models[i].usage_units.get(unit))
@@ -2206,7 +2202,7 @@ fn move_unit(
         }
     } else if next != 0 {
         row.models.push(ModelTokens {
-            model: model.into(),
+            model: lane.into(),
             scale: COUNT_SCALE,
             usage_units: ledger_off_path::ledger_correction_unit_map(unit, next),
         });
@@ -2214,14 +2210,14 @@ fn move_unit(
     Ok(())
 }
 fn apply_delta(row: &mut UsageLedger, delta: &ExactUsageDelta) -> Result<(), &'static str> {
-    // An overflow in a later model must not leave earlier raw counts acknowledged.
+    // An overflow in a later lane must not leave earlier raw counts acknowledged.
     let mut candidate = row.clone();
     candidate.requests = checked_move(candidate.requests, delta.requests)?;
     candidate.billable_requests =
         checked_move(candidate.billable_requests, delta.billable_requests)?;
-    for model in &delta.models {
-        for (unit, count) in &model.usage_units {
-            move_unit(&mut candidate, &model.model, unit, *count)?;
+    for lane in &delta.models {
+        for (unit, count) in &lane.usage_units {
+            move_unit(&mut candidate, &lane.model, unit, *count)?;
         }
     }
     *row = candidate;
