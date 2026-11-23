@@ -117,7 +117,17 @@ you can name the tarball anything.
 
 `name` is the canonical identity (`[a-z0-9-]+`, e.g. `acme-store-example`); `alias` is the short
 config name (`example`). `store.module:` accepts either. `kind` is one of the seven plugin kinds:
-`store`, `secret`, `auth`, `hook`, `export`, `plane` or `transport`. `version` is strict semver.
+`store`, `secret`, `auth`, `hook`, `export`, `plane` or `transport`.
+
+Use SemVer 2.0 for published plugin versions, such as `1.6.0` or `1.6.0-rc.1`. For compatibility,
+the manifest version check requires exactly three dot-separated, nonempty components of ASCII
+digits before the first `-` or `+`, if present. It accepts leading zeros and leaves the suffix
+unchecked.
+
+For a native plugin, the manifest version must exactly match the version in the image's stamp.
+The stamp additionally limits the entire version, including any suffix, to 32 ASCII bytes from
+`[0-9A-Za-z.+-]`.
+
 `abi_version` declares which version of its kind's memory ABI the cdylib was built against. It is
 set **per kind**: store `3`, secret `2`, auth `3`, hook `2`, export `3`, plane `1`, transport `1`
 (`busbar_plugin_abi::versions` is authoritative), and must equal the kind version in the library's
@@ -375,26 +385,16 @@ plugin's own documentation. See [hooks.md](hooks.md) for how hooks are wired.
 
 ## Settings schema (`settings_schema`)
 
-A plugin's manifest may carry `settings_schema`: a JSON Schema (draft 2020-12) document describing
-the shape of its `settings:` block, embedded and signed alongside everything else. It powers `GET
-/plugins/{file}/schema`. A UI can render an install/config form for a plugin **without ever
-loading it**, because the schema comes from the signed manifest, not from running the plugin. When the
-manifest also carries the signed Statement (rendered from the plugin's `describe` at pack time),
-the Statement's schema takes precedence over `settings_schema`.
+Return a JSON Schema describing the plugin's `settings:` block from the native image's `describe`
+entry. Use draft 2020-12 for compatibility with busbar-ui's form renderer. During
+`busbar-plugin-pack pack`, the packer checks that a supplied schema is a UTF-8 JSON object or
+boolean at most 256 KiB and includes it in the manifest's Statement. `GET /plugins/{file}/schema`
+can serve that schema from the signed manifest without loading the plugin.
 
-Pass `--settings-schema-file <path.json>` to `busbar-plugin-pack pack`. The file is validated,
-never generated, at pack time:
-
-- `$schema` must be EXACTLY `"https://json-schema.org/draft/2020-12/schema"`. An older/missing draft
-  is a hard pack-time error (busbar-ui's form renderer understands 2020-12 only).
-- The document must otherwise be a syntactically valid JSON Schema.
-- `--schema-derived` asserts (self-attested, not verified by this tool) that the file was generated
-  by a build-time macro from the same Rust config struct `open()` parses, rather than hand-written.
-  The assertion is copied verbatim into the manifest's `schema_derived` field. Consumers must not treat
-  `schema_derived: true` alone as a verified guarantee: it is load-bearing only paired with a
-  `trusted` verdict AND `publisher == "busbar"` (a self-declared `publisher` string is never, on its
-  own, proof of anything). See `crates/plugin-loader/src/registry.rs`'s existing refusal to derive a
-  trust label from it.
+Native packing rejects the legacy `--settings-schema-file` and `--schema-derived` flags. Readers
+can still fall back to a stored manifest's `settings_schema` field when its Statement supplies
+no schema. A stored `schema_derived: true` records the original packer's self-attested claim
+that the schema came from the same Rust settings type used by `open()`.
 
 ### Integer tokens and the Busbar settings profile
 
@@ -416,10 +416,9 @@ opaque settings are unaffected. The profile does not replace lifecycle checks fo
 between fields or deployment-wide constraints.
 
 The tooling's canonical implementation is its `template/settings/integer_token.rs`, rendered
-byte-for-byte to `crates/plugin-loader/src/integer_token.rs`. Pack tooling compiles the declared
-profile both for `--settings-schema-file` and for the actual Statement schema. Tests pair the
-profile with the real lifecycle parser using original JSON bytes, before any normalization.
-The parser, numeric runtime and SDK ABI are unchanged.
+byte-for-byte to `crates/plugin-loader/src/integer_token.rs`. Its validator compiles the declared
+profile. Tests pair the profile with the real lifecycle parser using original JSON bytes, before
+any normalization.
 
 Editors must emit canonical integer tokens and preserve their exact values. JavaScript clients
 must use lossless integer parsing and serialization when values exceed `Number.MAX_SAFE_INTEGER`;
@@ -441,7 +440,7 @@ value: busbar-ui composes one of
 busbar core resolves the reference to a plain value BEFORE the plugin's `open()` ever sees it. A
 bare string in a marked field is a config-authoring error, not a valid value.
 
-Pack-time rules (hard errors, not warnings):
+Follow these rules when authoring the schema.
 
 - A marked field must be `type: string`, optionally with `contentEncoding: "base64"` for a binary
   secret (a private key, certificate, or keytab represented as base64/PEM text. The referenced
@@ -449,17 +448,15 @@ Pack-time rules (hard errors, not warnings):
   binary on the way through, it fails resolution on non-UTF-8 source bytes).
 - A marked field must be a DIRECT member of the schema's root `properties`, never nested, and never
   inside `items`/`prefixItems`/`oneOf`/`anyOf` (busbar's `resolve_settings()` only ever resolves
-  top-level fields; a nested marker would silently never resolve). `$ref`/`$defs`/`allOf` are
-  resolved before this check, so a struct-derived nested field can't evade it by hiding behind a
-  `$ref`. A legitimately nested secret-bearing struct field (e.g. `tls: { key: String }`) must be
-  flattened to a root property instead (`tls_key`, not `tls.key`). A variable-length list of secrets
+  top-level fields; a nested marker would silently never resolve). When composing a schema with
+  `$ref`, `$defs`, or `allOf`, keep marked fields at the root of the resulting schema. For example,
+  flatten `tls: { key: String }` to the root property `tls_key`. A variable-length list of secrets
   (`upstreams: [{api_key}, ...]`) has no supported shape in v1. Collapse it into one root secret
   reference whose resolved value is a blob the plugin parses itself, or (for a small/fixed count)
   model it as named root fields (`upstream_primary_api_key`, `upstream_backup_api_key`).
 - An UNMARKED field whose name matches
   `password|secret|token|credential|passphrase|private_key|apikey|api_key` (case-insensitive, at any
-  depth) is also a hard error. Mark it or rename it. This is the mitigation against a third-party
-  author silently shipping a plaintext-credential text box with no marker at all.
+  depth) also needs a marker or a different name so the UI can avoid a plaintext-credential input.
 
 ### `x-busbar-ref`: referencing an engine object
 
