@@ -55,17 +55,69 @@ impl QuarantineNote {
     }
 }
 
-/// The hole a quarantine body names, read after its fixed fields: whether a record was kept before
+/// Read the optional bridge after the fixed fields. Both presence flags use the values 0 and 1.
 fn read_bridge(r: &mut crate::journal::BodyReader<'_>) -> Option<Bridge> {
-    let has_before = r.num()?;
+    if r.num()? != 1 {
+        return None;
+    }
     let before = (r.num()?, r.num()?);
     let has_after = r.num()?;
     let after = (r.num()?, r.num()?);
-    (has_before == 1).then_some(Bridge {
-        before,
-        after: (has_after == 1).then_some(after),
-    })
+    let after = match has_after {
+        0 => None,
+        1 => Some(after),
+        _ => return None,
+    };
+    Some(Bridge { before, after })
 }
 
 /// The first field of a quarantine's `ChainBreak` body, which tells it apart from the break an
 pub const QUARANTINE_BODY_TAG: &str = "journal-quarantine";
+
+#[cfg(test)]
+mod tests {
+    use super::{read_bridge, Bridge};
+    use crate::journal::{BodyReader, BodyWriter};
+
+    #[test]
+    fn bridge_flags_use_only_the_defined_values() {
+        assert_eq!(read_bridge(&mut BodyReader::new(&[])), None);
+
+        for (has_before, has_after, expected) in [
+            (0, 1, None),
+            (2, 1, None),
+            (
+                1,
+                0,
+                Some(Bridge {
+                    before: (7, 4),
+                    after: None,
+                }),
+            ),
+            (
+                1,
+                1,
+                Some(Bridge {
+                    before: (7, 4),
+                    after: Some((7, 6)),
+                }),
+            ),
+            (1, 2, None),
+        ] {
+            let mut suffix = BodyWriter::new();
+            suffix
+                .num(has_before)
+                .num(7)
+                .num(4)
+                .num(has_after)
+                .num(7)
+                .num(6);
+            let suffix = suffix.finish();
+            assert_eq!(
+                read_bridge(&mut BodyReader::new(&suffix)),
+                expected,
+                "flags ({has_before}, {has_after})"
+            );
+        }
+    }
+}
