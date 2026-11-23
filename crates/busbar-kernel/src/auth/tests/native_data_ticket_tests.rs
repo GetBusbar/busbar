@@ -107,6 +107,8 @@ fn ticket_fixture(who: Who, desk: Option<Arc<TicketDesk>>, open: bool) -> Fixtur
         admission: crate::auth::admission_table::admission_of(&record),
         record,
         ticket: desk,
+        // The plane's root term: what a credential issued for a scope-none holder route names.
+        root_term: Some(Arc::from("realtime")),
     });
     f
 }
@@ -158,6 +160,22 @@ fn ask<'a>(subject: &'a str, audience: &'a str) -> TicketMint<'a> {
 impl Rig {
     /// A ticket minted for `subject` while its request is served as `key`; that request has
     /// ended by the time the ticket is used.
+    /// A credential issued for `resource` (I_ISSUE_FOR_RESOURCE's `<kind>:<value>`, sealed as its scope).
+    async fn issue_for(&self, subject: &str, key: &Arc<VirtualKey>, resource: &str) -> String {
+        let _serving = self.issuers.enter(INSTANCE, subject, key);
+        let who = plane(NAME);
+        let mint = TicketMint {
+            scope: resource,
+            ..ask(subject, TICKET_DOOR)
+        };
+        let (ticket, _) = self
+            .bound
+            .mint(&who.caller(), mint)
+            .await
+            .expect("a served principal mints");
+        ticket.into()
+    }
+
     async fn mint(&self, subject: &str, key: &Arc<VirtualKey>, audience: &str) -> String {
         let _serving = self.issuers.enter(INSTANCE, subject, key);
         let who = plane(NAME);
@@ -435,11 +453,82 @@ async fn a_ticket_route_with_no_desk_serves_nobody() {
 
 #[test]
 fn a_ticket_request_is_handed_to_its_plane_as_a_holder_known_by_its_record() {
-    // 1.6.0: PlaneReq.auth is the route's CALLER_* class. A ticket is admitted on a HOLDER route,
+    // 1.6.0: PlaneReq.auth is the route's CALLER_* class (the loader's one conversion of PlaneIn.auth:
+    // route_who::PRINCIPAL is CALLER_HOLDER). A ticket is admitted on a HOLDER route,
     // so its request is a holder's; the plane knows it presented a core-issued credential by its
     // non-empty ticket_record (asserted end to end in
     // `a_minted_ticket_admits_one_request_on_its_route_as_its_issuer`).
-    use busbar_plugin_abi::plane::CALLER_HOLDER;
-    assert_eq!(auth_class(true), CALLER_HOLDER);
-    assert_eq!(auth_class(false), CALLER_HOLDER);
+    use busbar_ports::plane::route_who::PRINCIPAL;
+    assert_eq!(auth_class(true), PRINCIPAL);
+    assert_eq!(auth_class(false), PRINCIPAL);
+}
+
+#[tokio::test]
+async fn a_holder_route_admits_a_credential_issued_for_its_resource_in_the_principals_place() {
+    // A CALLER_HOLDER data route (principal, no ticket bit) of scope none, with a desk: the
+    // issued-credential step of its chain runs before the chain.
+    let rig = rig_of(now, NAME, Who::PRINCIPAL, false).await;
+    let ticket = rig
+        .issue_for("alice", &issuer("vk_alice"), "realtime:room-1")
+        .await;
+    let (arrived, _request, _owner) = rig.arrive(1, bearer(&ticket)).await;
+    let authorization = arrived
+        .expect("a credential issued for the route's root term admits")
+        .complete()
+        .await
+        .expect("its issuer stands");
+    assert_eq!(authorization.key().id, "vk_alice");
+    assert_eq!(authorization.identity().subject(), "alice");
+    assert_eq!(authorization.ticket_record(), Some(&b"session-config"[..]));
+    assert_eq!(
+        rig.chain_calls(),
+        0,
+        "an issued credential is core's: no instance ran"
+    );
+    // Spent: a second request with it is the one 401, and never reaches the chain.
+    let (again, _request, _owner) = rig.arrive(3, bearer(&ticket)).await;
+    the_one_401(again);
+    assert_eq!(rig.chain_calls(), 0);
+}
+
+#[tokio::test]
+async fn a_holder_route_refuses_a_credential_issued_for_another_resource() {
+    let rig = rig_of(now, NAME, Who::PRINCIPAL, false).await;
+    let ticket = rig
+        .issue_for("alice", &issuer("vk_alice"), "storage:bucket-1")
+        .await;
+    let (arrived, _request, _owner) = rig.arrive(1, bearer(&ticket)).await;
+    the_one_401(arrived);
+    assert_eq!(
+        rig.chain_calls(),
+        0,
+        "a refused issued credential never falls through to the chain"
+    );
+    // A plain ticket (sealed for no `<kind>:<value>` resource) names no resource of the route.
+    let ticket = rig.mint("alice", &issuer("vk_alice"), TICKET_DOOR).await;
+    let (arrived, _request, _owner) = rig.arrive(3, bearer(&ticket)).await;
+    the_one_401(arrived);
+    assert_eq!(rig.chain_calls(), 0);
+}
+
+#[tokio::test]
+async fn a_holder_route_with_no_ticket_on_the_head_runs_its_chain() {
+    let rig = rig_of(now, NAME, Who::PRINCIPAL, false).await;
+    let (_arrived, _request, _owner) = rig.arrive(1, bearer("sk-not-an-issued-credential")).await;
+    assert_eq!(
+        rig.chain_calls(),
+        1,
+        "no issued credential: the chain judges the head"
+    );
+    // With no desk (no ticket store or signing key) the route is principal-only, never refused
+    // unheard as a ticket route with no desk is (`DataRefused::Unsupported`).
+    let ticket = rig
+        .issue_for("alice", &issuer("vk_alice"), "realtime:room-1")
+        .await;
+    let f = ticket_fixture(Who::PRINCIPAL, None, false);
+    let (mut request, _, cx, _owner) = arrival_with_fields(&f, 5, bearer(&ticket));
+    let preparation = request.begin_data_preparation().unwrap();
+    if let Err(failed) = f.route.prepare(preparation, cx).await {
+        assert_ne!(failed.reason(), DataRefused::Unsupported);
+    }
 }

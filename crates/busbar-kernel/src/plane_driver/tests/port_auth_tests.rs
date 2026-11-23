@@ -15,13 +15,17 @@ use busbar_ports::plane::route_who;
 
 use super::{
     admit, bearer, classify, effective_classes, plain_refusal, subject_identity, Credentials,
-    Presented, Principal, Subject, TicketDoor,
+    IssuedFor, NoTickets, Presented, Principal, Subject, TicketDoor,
 };
+use crate::auth::route_record::Scope;
 use crate::plane_driver::port_session::ToClient;
 use crate::plane_grants::{TicketAdmitted, TicketDenied};
 use crate::refusal::CoreRefusals;
 
 const TICKET: &str = "ek_bbt1.sealed";
+
+/// The resource every test ticket is sealed for (its `scope` claim): a `realtime` resource.
+const SEALED: &str = "realtime:room-1";
 
 struct Door {
     outcome: Result<(&'static str, Option<&'static [u8]>), TicketDenied>,
@@ -41,7 +45,7 @@ impl TicketDoor for Door {
         Box::pin(async move {
             match &self.outcome {
                 Ok((subject, record)) => Ok(TicketAdmitted {
-                    identity: Identity::from_ticket(subject, "realtime"),
+                    identity: Identity::from_ticket(subject, SEALED),
                     record: record.map(|r| {
                         let mut v = SecureVec::new();
                         v.extend_from_slice(r);
@@ -76,14 +80,39 @@ async fn run(
     creds: Credentials<'_>,
     door: &Door,
 ) -> Result<super::Admitted, crate::refusal::ClientRefusal> {
-    admit(7, effective, &creds, door, &CoreRefusals::new(), "aud", 100).await
+    run_for(effective, creds, door, &Scope::walk("realtime")).await
+}
+
+/// `run` on a route of `scope`: a ticket is good only when the resource sealed in it names one of its kinds.
+async fn run_for(
+    effective: u32,
+    creds: Credentials<'_>,
+    door: &Door,
+    scope: &Scope,
+) -> Result<super::Admitted, crate::refusal::ClientRefusal> {
+    let issued = IssuedFor::route(door, scope, None);
+    admit(
+        7,
+        effective,
+        &creds,
+        issued,
+        &CoreRefusals::new(),
+        "aud",
+        100,
+    )
+    .await
 }
 
 #[test]
-fn the_default_effective_set_is_the_lowest_bit_plus_ticket_beside_principal() {
+fn the_default_effective_set_is_the_lowest_bit_and_no_class_adds_ticket() {
+    assert_eq!(
+        effective_classes(route_who::PRINCIPAL, None),
+        Ok(route_who::PRINCIPAL)
+    );
+    // A credential core issued is a step of the HOLDER chain, never a class the route runs under.
     assert_eq!(
         effective_classes(route_who::PRINCIPAL | route_who::TICKET, None),
-        Ok(route_who::PRINCIPAL | route_who::TICKET)
+        Ok(route_who::PRINCIPAL)
     );
     assert_eq!(
         effective_classes(route_who::OPTIONAL | route_who::PUBLIC, None),
@@ -112,12 +141,22 @@ fn a_configured_set_must_lie_inside_the_mask() {
 }
 
 #[test]
-fn a_ticket_beside_principal_is_classified_per_request() {
-    let both = route_who::PRINCIPAL | route_who::TICKET;
+fn a_ticket_on_a_holder_route_is_classified_per_request() {
+    let holder = route_who::PRINCIPAL;
     let d = door(Err(TicketDenied::Invalid));
-    assert_eq!(classify(both, Some(TICKET), &d), route_who::TICKET);
-    assert_eq!(classify(both, Some("sk-key"), &d), route_who::PRINCIPAL);
-    assert_eq!(classify(both, None, &d), route_who::PRINCIPAL);
+    assert_eq!(classify(holder, Some(TICKET), &d), route_who::TICKET);
+    assert_eq!(classify(holder, Some("sk-key"), &d), route_who::PRINCIPAL);
+    assert_eq!(classify(holder, None, &d), route_who::PRINCIPAL);
+    // A door that knows no ticket (no ticket store or signing key): the route runs principal-only.
+    assert_eq!(
+        classify(holder, Some(TICKET), &NoTickets),
+        route_who::PRINCIPAL
+    );
+    // An admin route (OPERATOR alone) never runs the issued-credential step.
+    assert_eq!(
+        classify(route_who::OPERATOR, Some(TICKET), &d),
+        route_who::OPERATOR
+    );
     assert_eq!(
         classify(route_who::PUBLIC, Some(TICKET), &d),
         route_who::PUBLIC
@@ -190,13 +229,83 @@ async fn a_ticket_admits_with_its_subject_and_record() {
         bearer: Some(Presented::new(TICKET)),
         ..anonymous()
     };
-    let a = run(route_who::TICKET, creds, &d).await.unwrap();
+    let a = run(route_who::PRINCIPAL, creds, &d).await.unwrap();
     assert_eq!(a.auth, route_who::TICKET);
     assert_eq!(a.ticket_record(), b"state");
     let mut recs = Records::new(a.identity_records());
     let first = recs.next().unwrap().unwrap();
     assert_eq!(first.tag, g::ID_SUBJECT);
     assert_eq!(first.text().unwrap(), "sess-1");
+}
+
+#[tokio::test]
+async fn a_ticket_issued_for_another_routes_resource_is_a_bad_credential() {
+    let creds = || Credentials {
+        bearer: Some(Presented::new(TICKET)),
+        principal: ada(),
+        ..anonymous()
+    };
+    // Sealed for a `realtime` resource: no kind of a `storage` route, and not the member the request names.
+    let d = door(Ok(("sess-1", Some(b"state"))));
+    let r = run_for(route_who::PRINCIPAL, creds(), &d, &Scope::walk("storage"))
+        .await
+        .unwrap_err();
+    assert_eq!((r.code, r.status), (R_BAD_CREDENTIAL, 401));
+    let scope = Scope::walk("realtime");
+    let issued = IssuedFor::route(&d, &scope, None).member("room-2");
+    let r = admit(
+        7,
+        route_who::PRINCIPAL,
+        &creds(),
+        issued,
+        &CoreRefusals::new(),
+        "aud",
+        100,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(r.code, R_BAD_CREDENTIAL);
+    let issued = IssuedFor::route(&d, &scope, None).member("room-1");
+    let a = admit(
+        7,
+        route_who::PRINCIPAL,
+        &creds(),
+        issued,
+        &CoreRefusals::new(),
+        "aud",
+        100,
+    )
+    .await
+    .unwrap();
+    assert_eq!(a.auth, route_who::TICKET);
+    // A scope-none route takes a credential only for the plane's root term.
+    let none = Scope::none();
+    let issued = IssuedFor::route(&d, &none, Some("realtime"));
+    let a = admit(
+        7,
+        route_who::PRINCIPAL,
+        &creds(),
+        issued,
+        &CoreRefusals::new(),
+        "aud",
+        100,
+    )
+    .await
+    .unwrap();
+    assert_eq!(a.auth, route_who::TICKET);
+    let issued = IssuedFor::route(&d, &none, None);
+    let r = admit(
+        7,
+        route_who::PRINCIPAL,
+        &creds(),
+        issued,
+        &CoreRefusals::new(),
+        "aud",
+        100,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(r.code, R_BAD_CREDENTIAL);
 }
 
 #[tokio::test]
@@ -218,24 +327,20 @@ async fn a_ticket_denial_is_final_and_maps_to_the_generic_codes() {
             principal: ada(),
             ..anonymous()
         };
-        let r = run(route_who::PRINCIPAL | route_who::TICKET, creds, &d)
-            .await
-            .unwrap_err();
+        let r = run(route_who::PRINCIPAL, creds, &d).await.unwrap_err();
         assert_eq!((r.code, r.status), (code, status), "{denied:?}");
     }
 }
 
 #[tokio::test]
-async fn a_key_on_a_principal_and_ticket_route_runs_principal() {
+async fn a_key_on_a_holder_route_runs_principal() {
     let d = door(Err(TicketDenied::Invalid));
     let creds = Credentials {
         bearer: Some(Presented::new("sk-key")),
         principal: ada(),
         ..anonymous()
     };
-    let a = run(route_who::PRINCIPAL | route_who::TICKET, creds, &d)
-        .await
-        .unwrap();
+    let a = run(route_who::PRINCIPAL, creds, &d).await.unwrap();
     assert_eq!(a.auth, route_who::PRINCIPAL);
 }
 
@@ -533,8 +638,8 @@ mod carriers {
     use busbar_plugin_abi::fail::FaultReason;
     use busbar_plugin_abi::host_side::caller::BoxFut;
     use busbar_plugin_abi::plane::{
-        AUDIT_APPLIED, CALLERS_SHARED, CALLER_ANYONE, CALLER_HOLDER, CALLER_PUBLIC, MONEY_NONE,
-        RENDER_CATALOG, ROUTE_CATALOG, ROUTE_LINE, SCOPE_NONE, SCOPE_WALK,
+        AUDIT_APPLIED, CALLERS_SHARED, MONEY_NONE, RENDER_CATALOG, ROUTE_CATALOG, ROUTE_LINE,
+        SCOPE_NONE, SCOPE_WALK,
     };
     use busbar_plugin_abi::records::{tag as g, Records};
     use busbar_ports::plane::route_who;
@@ -551,7 +656,7 @@ mod carriers {
         CLIENT_CREDENTIAL_FIELDS,
     };
     use crate::plane_driver::port_auth::{
-        admit, subject_identity, Credentials, NoTickets, Presented, Principal, Subject,
+        admit, subject_identity, Credentials, IssuedFor, Presented, Principal, Subject,
     };
     use crate::plane_driver::port_intents::{IntentHost, Looked, Namespace, Resolver};
     use crate::plane_driver::port_money::PortMoney;
@@ -1049,7 +1154,7 @@ mod carriers {
                 .iter()
                 .find(|c| c.call == "request")
                 .unwrap_or_else(|| panic!("{case}: the plane's serve ran"));
-            assert_eq!(request.auth, CALLER_PUBLIC, "{case}");
+            assert_eq!(request.auth, route_who::PUBLIC, "{case}");
             assert!(request.identity.is_empty(), "{case}: no identity is handed");
             assert!(request.ticket_record.is_empty(), "{case}");
             assert_eq!(request.body, b"go", "{case}");
@@ -1352,7 +1457,7 @@ mod carriers {
                 .find(|c| c.call == "request")
                 .unwrap_or_else(|| panic!("{case}: the plane's request ran"))
                 .clone();
-            assert_eq!(request.auth, CALLER_HOLDER, "{case}");
+            assert_eq!(request.auth, route_who::PRINCIPAL, "{case}");
             exactly_the_subject(&request.identity, "key-alice", case);
             assert!(request.ticket_record.is_empty(), "{case}");
             assert_eq!(request.headers, permitted(), "{case}");
@@ -1386,7 +1491,7 @@ mod carriers {
                 .iter()
                 .find(|c| c.call == "request")
                 .unwrap_or_else(|| panic!("{case}: the plane's request ran"));
-            assert_eq!(request.auth, CALLER_ANYONE, "{case}");
+            assert_eq!(request.auth, route_who::OPTIONAL, "{case}");
             assert!(request.identity.is_empty(), "{case}: the caller is absent");
             assert!(request.ticket_record.is_empty(), "{case}");
             assert_eq!(request.headers, permitted(), "{case}");
@@ -1493,8 +1598,16 @@ mod carriers {
                 crate::auth::native_chain::ANONYMOUS,
             ),
         ] {
-            let admitted = finish(admit(7, class, &creds, &NoTickets, &refusals, "aud", 100))
-                .unwrap_or_else(|_| panic!("{case}: admitted"));
+            let admitted = finish(admit(
+                7,
+                class,
+                &creds,
+                IssuedFor::nothing(),
+                &refusals,
+                "aud",
+                100,
+            ))
+            .unwrap_or_else(|_| panic!("{case}: admitted"));
             // What `PortDriver::serve` hands the books: the verified subject, else none.
             let principal = match &creds.principal {
                 Principal::Verified(subject) => Some(subject.as_str()),

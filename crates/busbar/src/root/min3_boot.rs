@@ -1935,6 +1935,14 @@ impl Steps<'_> {
         );
         let driver =
             driver.with_tickets(Arc::new(TicketGate::new(Arc::clone(&tickets), who.clone())));
+        // The plane's root term (D_ROOT_TERM): the kind a credential core issued for a scope-none route of this
+        // instance must name to be admitted there.
+        let root_term = self
+            .registry
+            .described(spec.identity)
+            .and_then(|described| described.plane_describe())
+            .and_then(|describe| describe.root_term);
+        let driver = driver.with_root_term(root_term.as_deref());
         // The desk of the instance's ticket routes: the door every one of them redeems at (`TICKET_DOOR`, the
         // audience an issued credential that states none is made for) and the book its served principals are entered in.
         let driver = match door {

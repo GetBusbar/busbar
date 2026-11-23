@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! AUTH-KEYS-AWS-CHAIN, on the real binary: under `auth.chain: [keys, aws]` (`aws`: the linked
-//! `sigv4` verifier) the Bedrock routes, which state their caller's credential header
-//! (`authorization`, where SigV4 arrives), are judged by every chain member that reads that header:
+//! `sigv4` verifier) the Bedrock routes, which run `auth.chain` like every route (1.6.0: their credential
+//! header, `authorization`, where SigV4 arrives, chooses no verifier), are judged by every chain member:
 //! the `sigv4` instance AND the built-in `keys`, which reads a Busbar key from `authorization` as a
 //! Bearer. A Bearer key is admitted on `/model/{model}/converse` and `/converse-stream` and reaches
 //! the upstream, as in 1.5.5.

@@ -4,7 +4,7 @@
 //! Pure resource selection and immutable forwarding descriptor facts (#408).
 //! These records are claims to validate against the retained host inventory, never capabilities.
 
-use crate::plane::{tag as t, ResourceEchoRec};
+use crate::plane::{ResourceEchoRec, tag as t};
 use crate::records::{Full, Rec, Records, U32Rec, Writer};
 
 pub const MAX_SELECTION_BYTES: usize = 16 * 1024;
@@ -198,8 +198,15 @@ fn forward(bytes: &[u8]) -> Result<Forward<'_>, Invalid> {
             return Err(Invalid);
         }
     }
-    let [group, member, upstream, protocol, upstream_name, method, target] =
-        fields.map(|s| s.ok_or(Invalid));
+    let [
+        group,
+        member,
+        upstream,
+        protocol,
+        upstream_name,
+        method,
+        target,
+    ] = fields.map(|s| s.ok_or(Invalid));
     let f = Forward {
         descriptor: id.ok_or(Invalid)?,
         group: group?,

@@ -25,7 +25,7 @@ use crate::channels::line_carriers::{CarrierSink, LineCarriers};
 use crate::host_services::{KernelServices, RecoveryWork};
 
 use super::port_auth::{
-    admit, catalog, refuse, Admitted, Credentials, NoTickets, Principal, Subject, TicketDoor,
+    admit, catalog, refuse, Admitted, Credentials, IssuedFor, Principal, Subject, TicketDoor,
 };
 use super::port_carrier::PortCarrier;
 use super::port_channels::TickAnswer;
@@ -389,6 +389,9 @@ pub struct PortDriver {
     pub(crate) tickets: Arc<dyn TicketDoor>,
     /// The native ticket desk ([`PortDriver::ticket_desk`]).
     pub(crate) ticket_desk: Option<Arc<crate::auth::native_ticket::TicketDesk>>,
+    /// The plane's root term (D_ROOT_TERM, [`PortDriver::with_root_term`]): the kind a credential core issued for a
+    /// scope-none route of this instance must name. `None`: no scope-none route admits one.
+    pub(crate) root_term: Option<Arc<str>>,
     /// The declared usage classes (D_USAGE_CLASS) in the Statement's order: a unit count's class indexes them.
     pub(crate) usage: Arc<[String]>,
     /// The indices in `usage` of core's fee units ([`PortDriver::fee_units`]), found as it binds.
@@ -534,6 +537,20 @@ impl PortDriver {
     pub fn with_ticket_desk(mut self, desk: Arc<crate::auth::native_ticket::TicketDesk>) -> Self {
         self.ticket_desk = Some(desk);
         self
+    }
+
+    /// The plane's root term (its describe's D_ROOT_TERM): a credential core issued for a route whose scope is none
+    /// must name it as its kind ([`super::port_auth::IssuedFor`], `auth::native_ticket::issued_for_route`).
+    #[must_use]
+    pub fn with_root_term(mut self, root_term: Option<&str>) -> Self {
+        self.root_term = root_term.map(Arc::from);
+        self
+    }
+
+    /// The plane's root term ([`Self::with_root_term`]).
+    #[must_use]
+    pub fn root_term(&self) -> Option<&str> {
+        self.root_term.as_deref()
     }
 
     /// The instance's native ticket desk; `None`: core's ticket store is shut, so no route of this instance
@@ -732,7 +749,11 @@ impl PortDriver {
                     route.route,
                     route.effective,
                     &input.creds,
-                    &*self.tickets,
+                    IssuedFor::route(
+                        &*self.tickets,
+                        &route.record.scope,
+                        self.root_term.as_deref(),
+                    ),
                     &*self.refusals,
                     input.audience,
                     input.now_s,
@@ -1034,7 +1055,16 @@ pub(crate) async fn admit_line(
         operator: false,
         signed: None,
     };
-    admit(route, effective, &creds, &NoTickets, refusals, "", 0).await
+    admit(
+        route,
+        effective,
+        &creds,
+        IssuedFor::nothing(),
+        refusals,
+        "",
+        0,
+    )
+    .await
 }
 
 /// What a port error becomes for the client: core's generic refusal, never the plugin's words (§12.15).

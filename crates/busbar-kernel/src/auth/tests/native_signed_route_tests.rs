@@ -257,7 +257,6 @@ fn mounted_as(auth: u32) -> Mounted {
         auth,
         effective: auth,
         pattern: "/hooks/provider".into(),
-        cred_header: None,
         catalog: false,
         resource_kinds: Vec::<Box<str>>::new().into(),
     }
@@ -347,7 +346,7 @@ fn fixture_of(auth: u32, unbound: bool) -> Fixture {
     // Candidate configuration only: every request below is a real physical arrival judged by the
     // production chain, the production ingress and the production custody.
     let route = Arc::new(NativeSignedRoute {
-        withheld: withheld_carriers(&chain, None),
+        withheld: withheld_carriers(&chain),
         ingress: NativeSignedIngress::new(
             ChainSignature::bind(chain).expect("a chain of one verifier"),
             BOUND,

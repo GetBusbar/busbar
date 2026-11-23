@@ -253,8 +253,6 @@ fn fixture_with(bound: bool, twilio: bool, deploy: impl FnOnce(&mut App)) -> Fix
         auth: route_who::PRINCIPAL,
         effective: route_who::PRINCIPAL,
         pattern: PATH.into(),
-        // D_ROUTE_CRED_HEADER is retired: no route states a credential header of its own.
-        cred_header: None,
         catalog: false,
         resource_kinds: Arc::default(),
     };
@@ -342,7 +340,7 @@ fn fixture_with(bound: bool, twilio: bool, deploy: impl FnOnce(&mut App)) -> Fix
     // Candidate assembly only; every request proof below runs the public physical factory,
     // the concrete verifier, the live generation and the replay claim.
     let route = Arc::new(NativeUpgradeRoute {
-        withheld: withheld_carriers(&chain, None),
+        withheld: withheld_carriers(&chain),
         audience: None,
         public_url: None,
         binding,

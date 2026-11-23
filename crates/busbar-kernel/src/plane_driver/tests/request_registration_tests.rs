@@ -689,7 +689,6 @@ fn selected_rig_kind(
         auth: busbar_ports::plane::route_who::PRINCIPAL,
         effective: busbar_ports::plane::route_who::PRINCIPAL,
         pattern: "/requests".into(),
-        cred_header: None,
         catalog: false,
         resource_kinds: vec![Box::<str>::from("pool")].into(),
     };

@@ -237,7 +237,7 @@ mod route_chain_binding {
         // Named explicitly, it is the route's chain.
         let names =
             plan_route_names([("streaming", &twilio)], &readers, &explicit(&["twilio"])).unwrap();
-        assert_eq!(names["streaming"][&5], Some(vec!["twilio".to_owned()]));
+        assert_eq!(names["streaming"][&5], vec!["twilio".to_owned()]);
     }
 
     /// Plane and auth know nothing of each other: a signed-ingress webhook route names no header,
@@ -270,10 +270,7 @@ mod route_chain_binding {
             &explicit(&["openai-webhooks"]),
         )
         .unwrap();
-        assert_eq!(
-            bound["streaming"][&5],
-            Some(vec!["openai-webhooks".to_owned()])
-        );
+        assert_eq!(bound["streaming"][&5], vec!["openai-webhooks".to_owned()]);
     }
 
     #[test]
@@ -336,7 +333,7 @@ mod route_chain_binding {
         let names = plan_route_names([("llm", &bedrock)], &readers, &named).unwrap();
         assert_eq!(
             names["llm"][&7],
-            Some(vec!["admin-tokens".to_owned()]),
+            vec!["admin-tokens".to_owned()],
             "named by the route's auth_instances, it is the operator's explicit choice"
         );
     }

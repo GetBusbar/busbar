@@ -12,12 +12,11 @@ use crate::issued::KeyCarriers;
 use busbar_contract::json;
 use busbar_ports::auth::{CarrierPlace, DeclaredCarrier};
 
-fn route(id: u32) -> PlaneRoute<'static> {
+fn route(id: u32) -> PlaneRoute {
     PlaneRoute {
         id,
         admin: false,
         signed: false,
-        cred_header: None,
     }
 }
 
@@ -44,17 +43,9 @@ const CHALLENGE: &str =
 
 #[test]
 fn each_route_states_its_bound_members_carriers_and_challenge() {
-    let oidc_headers: Box<[Box<str>]> = Box::new([]);
-    let hooks_headers: Box<[Box<str>]> = Box::new(["x-signature".into()]);
     let configured = [
-        ConfiguredAuth {
-            name: "oidc",
-            cred_headers: &oidc_headers,
-        },
-        ConfiguredAuth {
-            name: "hooks",
-            cred_headers: &hooks_headers,
-        },
+        ConfiguredAuth { name: "oidc" },
+        ConfiguredAuth { name: "hooks" },
     ];
     let members = [
         MemberFacts {
@@ -64,7 +55,12 @@ fn each_route_states_its_bound_members_carriers_and_challenge() {
         },
         MemberFacts {
             name: "hooks",
-            carriers: with_cred_headers(Vec::new(), &hooks_headers),
+            carriers: vec![DeclaredCarrier {
+                place: CarrierPlace::Header,
+                field: "x-signature".into(),
+                scheme: None,
+                proof: false,
+            }],
             challenge: None,
         },
         keys_member(
@@ -89,16 +85,10 @@ fn each_route_states_its_bound_members_carriers_and_challenge() {
             signed: true,
             ..route(4)
         },
-        // 5: a credential header no configured instance reads chooses nothing (E01): the data chain.
-        PlaneRoute {
-            cred_header: Some("x-unread"),
-            ..route(5)
-        },
-        // 6: nor does a header an instance reads: unbound, the data chain.
-        PlaneRoute {
-            cred_header: Some("x-signature"),
-            ..route(6)
-        },
+        // 5, 6: unbound routes take the data chain (1.6.0: a route states no credential header, so
+        // nothing but `routes.<id>.auth_instances` chooses another chain).
+        route(5),
+        route(6),
     ];
     let facts = route_auth_facts(
         "agents",
