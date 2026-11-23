@@ -72,6 +72,15 @@ pub struct RouteAdmission {
     pub walk_kind: Box<str>,
 }
 
+/// One D_UNIT_SUM: a name the plane gives to the count of some of its own usage classes together.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnitSumInfo {
+    /// The declared name.
+    pub name: Box<str>,
+    /// The declared usage classes it adds, none twice.
+    pub classes: Arc<[Box<str>]>,
+}
+
 /// The plane-only items of one image's describe answer (§8.6), decoded once at `Registry::add`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlaneDescribe {
@@ -156,6 +165,10 @@ pub struct PlaneDescribe {
     /// (`busbar_contract::plane::metric_labels`): the words the plane owns on core's series. Empty: the
     /// plane states none (a describe written before the item).
     pub metric_labels: Vec<(Box<str>, Box<str>)>,
+    /// D_UNIT_SUM*: the sums the plane declares over its own usage classes, in describe order, each name
+    /// at most once (`unit_sum::read`). Empty: the plane declares none (a describe written before the
+    /// item).
+    pub unit_sums: Vec<UnitSumInfo>,
 }
 
 /// D_MOUNT's grammar: `/` then one or more `/`-separated segments of RFC 3986 unreserved characters
@@ -297,6 +310,8 @@ pub fn decode_describe(
     let mut resource_routes: Vec<(u32, Vec<Box<str>>)> = Vec::new();
     // D_ROUTE_CHARGES bodies, judged once the routes, their admissions and the classes are known.
     let mut charges: Vec<&[u8]> = Vec::new();
+    // D_UNIT_SUM bodies, judged once the classes are known.
+    let mut sums: Vec<&[u8]> = Vec::new();
     let (mut public_url_path, mut caller_upstreams_path) = (false, false);
     let mut route_auth_path = false;
     let mut registration_default = None;
@@ -640,6 +655,7 @@ pub fn decode_describe(
                 d.route_spans.push((h.route, name.into()));
             }
             t::D_ROUTE_CHARGES => charges.push(rec.body),
+            t::D_UNIT_SUM => sums.push(rec.body),
             t::D_MOUNT => {
                 let bad = DescribeInvalid("describe.mount");
                 let mount = rec.text().map_err(|_| bad)?;
@@ -848,6 +864,7 @@ pub fn decode_describe(
         return Err(DescribeInvalid("describe.legacy_class"));
     }
     route_charges(&mut d, &charges)?;
+    unit_sums(&mut d, &sums)?;
     d.attempt_classes = attempt_classes.into();
     Declaration::new(facts, &d.usage_classes, &d.attempt_classes)
         .map_err(|_| DescribeInvalid("describe.attempt_class"))?;
@@ -867,6 +884,40 @@ pub fn decode_describe(
         return Err(DescribeInvalid("describe.route_empty_walk"));
     }
     Ok(d)
+}
+
+/// GENERIC-UNITS: each D_UNIT_SUM item names itself once and adds only classes this describe declares
+/// (the contract's one function, `unit_sum::read`). Judged after the walk, so the items may stand in any
+/// order.
+fn unit_sums(d: &mut PlaneDescribe, bodies: &[&[u8]]) -> Result<(), DescribeInvalid> {
+    use busbar_plugin_abi::unit_sum;
+    let bad = DescribeInvalid("describe.unit_sum");
+    if bodies.len() > unit_sum::MAX_SUMS {
+        return Err(bad);
+    }
+    for body in bodies {
+        let declared = |class: &str| d.usage_classes.iter().any(|u| &*u.class == class);
+        let sum = unit_sum::read(body, &declared).map_err(|fault| {
+            tracing::error!(
+                ?fault,
+                "a plane's declared unit sum breaks a load rule: the image is refused"
+            );
+            bad
+        })?;
+        if d.unit_sums.iter().any(|have| &*have.name == sum.name) {
+            return Err(bad);
+        }
+        let classes = sum
+            .classes
+            .map(|class| class.map(Box::<str>::from))
+            .collect::<Result<Arc<[Box<str>]>, _>>()
+            .map_err(|_| bad)?;
+        d.unit_sums.push(UnitSumInfo {
+            name: sum.name.into(),
+            classes,
+        });
+    }
+    Ok(())
 }
 
 /// DESIGN-REFINE MONEY-DECLARED-UNITS: each D_ROUTE_CHARGES item names a declared route whose
