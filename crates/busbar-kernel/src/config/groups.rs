@@ -25,11 +25,13 @@
 //! (`{ budget: 10000, of: <unit>, per: month }`): a hard budget of that many of the unit, taking
 //! the money budget's `on_exhaust`, `downgrade_to` and `on_exhaustion` exactly as it does.
 //!
-//! A windowed limit may additionally carry `pool: <name>` - the limit then accounts and enforces
-//! per `(group, pool)` instead of group-wide, which is how a budget splits across named member sets
-//! (`{ budget: 5000, per: month, pool: tier-a }` + `{ budget: 5000, per: month, pool: tier-b }`).
+//! A windowed limit may additionally carry `<scope kind>: <name>`, the key being a scope kind an
+//! admitted plane declares (`D_CHECKED_KIND`) - the limit then accounts and enforces per
+//! `(group, member set)` instead of group-wide, which is how a budget splits across named member
+//! sets (`{ budget: 5000, per: month, <kind>: tier-a }` + `{ budget: 5000, per: month, <kind>: tier-b }`).
 //! The named member set must exist (validated at boot / `--validate` / the live config-apply path).
-//! `concurrent` takes no `pool` (the in-flight gauge is per group).
+//! `concurrent` takes no scope key (the in-flight gauge is per group). Every word the refusals say
+//! about the scope (its key, its member-set noun, its block) is the declaring plane's own.
 //!
 //! The SHAPES (the serde structs/enums, their `Default`s and their pure accessors) live in
 //! `busbar_kernel::config::groups` and are re-exported below at this historical path, so no
@@ -43,7 +45,7 @@ pub use busbar_contract::records::ScopeRef;
 
 pub fn validate_groups(
     groups: &std::collections::BTreeMap<String, GroupCfg>,
-    pool_exists: &dyn Fn(&str) -> bool,
+    member_set_exists: &dyn Fn(&str) -> bool,
     errors: &mut Vec<String>,
 ) {
     let mut identities: BTreeMap<String, (&str, &str, Option<&ScopeRef>)> = BTreeMap::new();
@@ -84,9 +86,14 @@ pub fn validate_groups(
             let id = crate::cost::group_bucket_id(components.0, components.1, components.2);
             if let Some(previous) = identities.get(&id) {
                 if previous != &components {
+                    let set = limit
+                        .scope
+                        .as_ref()
+                        .or(previous.2)
+                        .map_or_else(|| primary_scope().1, |scope| scope_words(&scope.kind).0);
                     errors.push(coded::config_group_invalid(format!(
                         "groups.{name}.limits has enforcement bucket identity `{id}` also used by \
-                         distinct limits of group `{}`; rename the group or its pool to keep usage separate",
+                         distinct limits of group `{}`; rename the group or its {set} to keep usage separate",
                         previous.0
                     )).into());
                 }
@@ -102,12 +109,13 @@ pub fn validate_groups(
             .flat_map(|cd| cd.limits.iter().map(|l| (l, "child_default.limits")));
         for (limit, field) in own.chain(tmpl) {
             if let Some(scope) = &limit.scope {
-                let pool = &scope.value;
-                if !pool_exists(pool) {
+                let (kind, value) = (&scope.kind, &scope.value);
+                if !member_set_exists(value) {
+                    let (set, section) = scope_words(kind);
                     errors.push(
                         coded::config_group_invalid(format!(
-                            "groups.{name}.{field} has `pool: {pool}`, but no such pool exists; \
-                         name a pool from the top-level `pools:` section or drop the qualifier \
+                            "groups.{name}.{field} has `{kind}: {value}`, but no such {set} exists; \
+                         name a {set} from the top-level `{section}:` section or drop the qualifier \
                          for a group-wide limit"
                         ))
                         .into(),
@@ -115,12 +123,13 @@ pub fn validate_groups(
                 }
             }
             if let Some(to) = &limit.downgrade_to {
+                let (set, _) = scope_words(&to.kind);
                 let to = &to.value;
-                if !pool_exists(to) {
+                if !member_set_exists(to) {
                     errors.push(
                         coded::config_group_invalid(format!(
-                            "groups.{name}.{field} has `downgrade_to: {to}`, but no such pool \
-                         exists; exhausted traffic needs a real pool to land on"
+                            "groups.{name}.{field} has `downgrade_to: {to}`, but no such {set} \
+                         exists; exhausted traffic needs a real {set} to land on"
                         ))
                         .into(),
                     );
@@ -186,6 +195,48 @@ pub fn provision_child(groups: &BTreeMap<String, GroupCfg>, parent: &str) -> Gro
         limits,
         ..Default::default()
     }
+}
+
+/// The scope kinds a limit may name its member set under: every kind an admitted plane declares
+/// (`D_CHECKED_KIND`), once each, in plane order then each plane's declared order. None is core's
+/// own word: a 1.5.5 limit's scope key loads because the plane that owns it declares that kind.
+fn scope_kinds() -> Vec<&'static str> {
+    let mut kinds: Vec<&'static str> = Vec::new();
+    for kind in crate::plane_driver::registry::declared_scope_kinds() {
+        if !kinds.contains(&kind) {
+            kinds.push(kind);
+        }
+    }
+    kinds
+}
+
+/// The words of the plane declaring scope kind `kind`, as its refusals say them: the noun of one
+/// of its member sets (`noun.member_set`) and the section its block is read under. A kind no
+/// admitted plane declares reads with core's own member-set noun and a placeholder section.
+fn scope_words(kind: &str) -> (&'static str, &'static str) {
+    let decls = crate::plane_driver::registry::plane_decls();
+    match decls
+        .iter()
+        .find(|decl| decl.scope_kinds.iter().any(|k| *k == kind))
+    {
+        Some(decl) => (decl.words.set, decl.config_section),
+        None => (
+            busbar_contract::member_set::MemberSetWords::CORE.set,
+            "<section>",
+        ),
+    }
+}
+
+/// The scope kind a refusal names when the limit itself names none, and that kind's member-set
+/// noun: the first declared kind ([`scope_kinds`]), else core's own placeholder words.
+fn primary_scope() -> (&'static str, &'static str) {
+    scope_kinds().first().copied().map_or(
+        (
+            "<scope>",
+            busbar_contract::member_set::MemberSetWords::CORE.set,
+        ),
+        |kind| (kind, scope_words(kind).0),
+    )
 }
 
 #[cfg(test)]
@@ -335,20 +386,18 @@ pub struct LimitCfg {
     pub per: Option<LimitWindow>,
     /// `Some(scope)` scopes the limit to traffic dispatched through that scope - accounting
     /// becomes per `(group, scope)`. `None` = group-wide (every request charges it). ALWAYS
-    /// `None` for `concurrent`. On the WIRE this is still the `pool: <name>` YAML key (under the
-    /// generic-admission-topology generalization: a future scope kind gets its own YAML key,
-    /// e.g. `<plane>_server: <name>`, never a generic `scope: {kind, value}` object) and always
-    /// decodes to `kind: "pool"`. The pool's existence is validated against the config's `pools:`
-    /// at the door - generalized discipline: "validated against the config's registered universe
-    /// for that scope's kind."
+    /// `None` for `concurrent`. On the WIRE the YAML key is the scope's kind itself,
+    /// `<kind>: <name>` for a kind an admitted plane declares (never a generic
+    /// `scope: {kind, value}` object), and decodes to that `kind`. The member set's existence is
+    /// validated against the config's registered universe for that scope's kind.
     pub scope: Option<ScopeRef>,
     /// What BUDGET exhaustion does: `block` (the default when absent -
     /// today's 429/quota rejection) or `downgrade` (the request re-admits and dispatches through
     /// `downgrade_to` instead of being refused - expensive calls get cheaper, not blocked).
-    /// `downgrade` requires `downgrade_to` + a `pool:` scope + the `budget` metric (validated).
+    /// `downgrade` requires `downgrade_to` + a scope key + the `budget` metric (validated).
     pub on_exhaust: Option<OnExhaust>,
     /// The scope a `downgrade` sends exhausted traffic to. Present iff `on_exhaust: downgrade`.
-    /// Same wire treatment as `scope`: the YAML key stays `downgrade_to: <pool-name>`.
+    /// Its kind is the limit's own scope kind; the YAML key stays `downgrade_to: <name>`.
     pub downgrade_to: Option<ScopeRef>,
     /// What this BUDGET limit running dry does to a live session or stream unit: absent = cut it
     /// at the checkpoint (the default), `finish` = let it finish ([`OnExhaustion`]).
@@ -524,12 +573,13 @@ impl Serialize for OnExhaustion {
     }
 }
 
-/// The keys of a limit map's settings, the keys that are not its metric, as the unknown-key
-/// refusal lists them behind the metric names, in 1.5.5's order. `on_exhaustion` (1.6.0) is
-/// accepted but not listed: BOOT-P29 keeps it out of the refusal (CHANGELOG [1.6.0]).
+/// The fixed keys of a limit map's settings, the keys that are not its metric, as the unknown-key
+/// refusal lists them behind the metric names, in 1.5.5's order: `per`, then (listed by
+/// [`limit_keys`], not here) every declared scope kind ([`scope_kinds`]), then the rest.
+/// `on_exhaustion` (1.6.0) is accepted but not listed: BOOT-P29 keeps it out of the refusal
+/// (CHANGELOG [1.6.0]).
 const LIMIT_KEYS: &[&str] = &[
-    "per",
-    "pool",
+    PER_KEY,
     "on_exhaust",
     "downgrade_to",
     "id",
@@ -541,8 +591,14 @@ const LIMIT_KEYS: &[&str] = &[
 /// Whether `key` is one of a limit map's settings: such a key keeps its meaning and is never read
 /// as a metric, whatever name a plane declared.
 fn is_setting_key(key: &str) -> bool {
-    key == "on_exhaustion" || key == OF_KEY || LIMIT_KEYS.contains(&key)
+    key == "on_exhaustion"
+        || key == OF_KEY
+        || LIMIT_KEYS.contains(&key)
+        || scope_kinds().contains(&key)
 }
+
+/// The window key, the first of [`LIMIT_KEYS`]: the declared scope kinds are listed right behind it.
+const PER_KEY: &str = "per";
 
 /// The key naming the unit a budget counts (`{ budget: N, of: <unit>, per: <window> }`). Like
 /// `on_exhaustion` it is accepted but not listed in the unknown-key refusal, so every earlier
@@ -577,14 +633,21 @@ fn each_metric_word(mut each: impl FnMut(&'static str)) {
 }
 
 /// Every key the unknown-key refusal lists: the metric names ([`each_metric_word`]) then
-/// [`LIMIT_KEYS`]. The list is kept for the process and built again only when the declared units
-/// change, so the refusal keeps the deserializer's own unknown-field wording (it takes a
-/// `'static` list) and the text kept is bounded by the declarations, not by the refusals.
+/// [`LIMIT_KEYS`], the declared scope kinds behind its `per`. The list is kept for the process and
+/// built again only when the declared units or scope kinds change, so the refusal keeps the
+/// deserializer's own unknown-field wording (it takes a `'static` list) and the text kept is
+/// bounded by the declarations, not by the refusals.
 fn limit_keys() -> &'static [&'static str] {
     static KEPT: std::sync::Mutex<&'static [&'static str]> = std::sync::Mutex::new(&[]);
-    let mut keys: Vec<&'static str> = Vec::with_capacity(LIMIT_KEYS.len() + 4);
+    let kinds = scope_kinds();
+    let mut keys: Vec<&'static str> = Vec::with_capacity(LIMIT_KEYS.len() + kinds.len() + 4);
     each_metric_word(|word| keys.push(word));
-    keys.extend_from_slice(LIMIT_KEYS);
+    for &key in LIMIT_KEYS {
+        keys.push(key);
+        if key == PER_KEY {
+            keys.extend_from_slice(&kinds);
+        }
+    }
     let mut kept = KEPT
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -636,14 +699,17 @@ impl<'de> Deserialize<'de> for LimitCfg {
             type Value = LimitCfg;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(
-                    "a limit map `{ <metric>: <amount>, per: <window>, pool: <name> }` where \
-                     <metric> is one of ",
+                let (kind, set) = primary_scope();
+                write!(
+                    f,
+                    "a limit map `{{ <metric>: <amount>, per: <window>, {kind}: <name> }}` where \
+                     <metric> is one of "
                 )?;
                 write_metrics(f, "|")?;
-                f.write_str(
+                write!(
+                    f,
                     " and <window> one of minute|hour|day|month|total (omit `per` for \
-                     concurrent; `pool` is optional and scopes the limit to one pool's traffic)",
+                     concurrent; `{kind}` is optional and scopes the limit to one {set}'s traffic)"
                 )
             }
 
@@ -653,7 +719,9 @@ impl<'de> Deserialize<'de> for LimitCfg {
             {
                 let mut metric: Option<(LimitMetric, u64)> = None;
                 let mut per: Option<LimitWindow> = None;
-                let mut pool: Option<String> = None;
+                // The scope key the limit names (a declared scope kind) and the member set it names.
+                let kinds = scope_kinds();
+                let mut scope: Option<(&'static str, String)> = None;
                 let mut on_exhaust: Option<OnExhaust> = None;
                 let mut downgrade_to: Option<String> = None;
                 let mut on_exhaustion: Option<OnExhaustion> = None;
@@ -676,8 +744,7 @@ impl<'de> Deserialize<'de> for LimitCfg {
                         continue;
                     }
                     match key.as_str() {
-                        "per" => once(&mut map, &mut per, "per")?,
-                        "pool" => once(&mut map, &mut pool, "pool")?,
+                        PER_KEY => once(&mut map, &mut per, PER_KEY)?,
                         "on_exhaust" => once(&mut map, &mut on_exhaust, "on_exhaust")?,
                         "downgrade_to" => once(&mut map, &mut downgrade_to, "downgrade_to")?,
                         "on_exhaustion" => once(&mut map, &mut on_exhaustion, "on_exhaustion")?,
@@ -686,9 +753,33 @@ impl<'de> Deserialize<'de> for LimitCfg {
                         "per_key" => once(&mut map, &mut per_key, "per_key")?,
                         "enforcement" => once(&mut map, &mut enforcement, "enforcement")?,
                         OF_KEY => once(&mut map, &mut of, OF_KEY)?,
-                        other => return Err(de::Error::unknown_field(other, limit_keys())),
+                        other => {
+                            let Some(kind) = kinds.iter().copied().find(|k| *k == other) else {
+                                return Err(de::Error::unknown_field(other, limit_keys()));
+                            };
+                            if let Some((named, _)) = &scope {
+                                return Err(if *named == kind {
+                                    de::Error::duplicate_field(kind)
+                                } else {
+                                    de::Error::custom(format!(
+                                        "a limit takes at most ONE scope key; found both '{named}' \
+                                         and '{kind}'"
+                                    ))
+                                });
+                            }
+                            scope = Some((kind, map.next_value()?));
+                        }
                     }
                 }
+
+                // The words the refusals below say for the scope: the limit's own scope kind and
+                // its plane's member-set noun, else the first declared kind's.
+                let (kind_word, set_word) = scope
+                    .as_ref()
+                    .map_or_else(primary_scope, |(kind, _)| (*kind, scope_words(kind).0));
+                let named_set = scope.as_ref().map(|(_, set)| set.clone());
+                let downgrade_to = downgrade_to.map(|to| ScopeRef::of(kind_word, to));
+                let scope = scope.map(|(kind, set)| ScopeRef::of(kind, set));
 
                 let Some((metric, amount)) = metric else {
                     let mut msg = String::from("a limit needs exactly one metric key (");
@@ -727,31 +818,31 @@ impl<'de> Deserialize<'de> for LimitCfg {
                         metric,
                         amount,
                         per,
-                        scope: pool.map(ScopeRef::pool),
+                        scope,
                         on_exhaust,
-                        downgrade_to: downgrade_to.map(ScopeRef::pool),
+                        downgrade_to,
                         on_exhaustion,
                         selected: Some(selected),
                         of,
                     };
                     if !row.valid_selected_shape() {
-                        return Err(de::Error::custom("selected-resource limits require requests or a unit per minute and forbid pool, on_exhaust and downgrade_to"));
+                        return Err(de::Error::custom(format!("selected-resource limits require requests or a unit per minute and forbid {kind_word}, on_exhaust and downgrade_to")));
                     }
                     return Ok(row);
                 }
 
-                if metric == LimitMetric::Concurrent && pool.is_some() {
-                    return Err(de::Error::custom(
-                        "`concurrent` is a per-group in-flight gauge and takes NO `pool:` \
-                         qualifier; remove `pool`",
-                    ));
+                if metric == LimitMetric::Concurrent && scope.is_some() {
+                    return Err(de::Error::custom(format!(
+                        "`concurrent` is a per-group in-flight gauge and takes NO `{kind_word}:` \
+                         qualifier; remove `{kind_word}`"
+                    )));
                 }
 
                 if on_exhaust == Some(OnExhaust::Downgrade) && downgrade_to.is_none() {
-                    return Err(de::Error::custom(
-                        "`on_exhaust: downgrade` requires `downgrade_to: <pool>` - where should \
-                         the exhausted traffic go?",
-                    ));
+                    return Err(de::Error::custom(format!(
+                        "`on_exhaust: downgrade` requires `downgrade_to: <{set_word}>` - where should \
+                         the exhausted traffic go?"
+                    )));
                 }
                 if downgrade_to.is_some() && on_exhaust != Some(OnExhaust::Downgrade) {
                     return Err(de::Error::custom(
@@ -772,17 +863,19 @@ impl<'de> Deserialize<'de> for LimitCfg {
                         metric.as_str()
                     )));
                 }
-                if on_exhaust == Some(OnExhaust::Downgrade) && pool.is_none() {
-                    return Err(de::Error::custom(
-                        "`on_exhaust: downgrade` requires a `pool:` scope on the limit - a \
-                         GROUP-WIDE budget charges every pool, so there is nowhere cheaper to \
-                         send the traffic",
-                    ));
+                if on_exhaust == Some(OnExhaust::Downgrade) && scope.is_none() {
+                    return Err(de::Error::custom(format!(
+                        "`on_exhaust: downgrade` requires a `{kind_word}:` scope on the limit - a \
+                         GROUP-WIDE budget charges every {set_word}, so there is nowhere cheaper to \
+                         send the traffic"
+                    )));
                 }
-                if on_exhaust == Some(OnExhaust::Downgrade) && downgrade_to == pool {
-                    return Err(de::Error::custom(
-                        "`downgrade_to` must name a DIFFERENT pool than the limit's own `pool:`",
-                    ));
+                if on_exhaust == Some(OnExhaust::Downgrade)
+                    && downgrade_to.as_ref().map(|to| &to.value) == named_set.as_ref()
+                {
+                    return Err(de::Error::custom(format!(
+                        "`downgrade_to` must name a DIFFERENT {set_word} than the limit's own `{kind_word}:`"
+                    )));
                 }
                 match (metric, per) {
                     (LimitMetric::Concurrent, Some(_)) => Err(de::Error::custom(
@@ -809,9 +902,9 @@ impl<'de> Deserialize<'de> for LimitCfg {
                         metric,
                         amount,
                         per: Some(window),
-                        scope: pool.map(ScopeRef::pool),
+                        scope,
                         on_exhaust,
-                        downgrade_to: downgrade_to.map(ScopeRef::pool),
+                        downgrade_to,
                         on_exhaustion,
                         selected: None,
                         of,
@@ -845,11 +938,11 @@ impl Serialize for LimitCfg {
             map.serialize_entry(OF_KEY, unit)?;
         }
         if let Some(window) = self.per {
-            map.serialize_entry("per", window.as_str())?;
+            map.serialize_entry(PER_KEY, window.as_str())?;
         }
 
         if let Some(scope) = &self.scope {
-            map.serialize_entry("pool", &scope.value)?;
+            map.serialize_entry(scope.kind.as_str(), &scope.value)?;
         }
         if let Some(on_exhaust) = self.on_exhaust {
             map.serialize_entry("on_exhaust", &on_exhaust)?;
