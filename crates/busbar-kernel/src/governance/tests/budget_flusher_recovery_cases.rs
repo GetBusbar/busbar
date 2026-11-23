@@ -175,7 +175,6 @@ async fn flusher_resumes_not_landed_with_current_cost(drain: bool) {
         limits: Default::default(),
         session_store: Arc::new(crate::session::SessionStore::new(1024, None)),
         incremental_scan: Default::default(),
-        plane_pools: Default::default(),
         auth: Arc::new(
             crate::auth::AuthMiddleware::new(
                 &crate::config::AuthCfg::default_none(),

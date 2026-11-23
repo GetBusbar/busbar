@@ -90,7 +90,6 @@ pub(crate) fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> 
     config::RootCfg {
         login_limits: Default::default(),
         plane_defs: Default::default(),
-        plane_pools: Default::default(),
         plane_sections: Default::default(),
         grammar: config::GrammarField::bound(grammar),
         min3: Default::default(),
