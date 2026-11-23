@@ -721,7 +721,7 @@ pub fn plugins_preflight(
     let registry_build = root_rows()
         .registry_build
         .ok_or("no composition root installed the plugin registry build")?;
-    let registry = registry_build(build, &mut |n| log_build(n, &plugins_cfg.dir))?;
+    let registry = registry_build(build, &mut |n| say_build(n, &plugins_cfg.dir))?;
     if !plugins_cfg.enabled {
         return Ok(registry);
     }
@@ -807,6 +807,50 @@ pub fn plugins_preflight(
         .map_err(|e| format!("plugin route registration conflict: {e}"))?;
 
     Ok(registry)
+}
+
+/// Whether this process already said that plugins are off ([`plugins_off_already_said`], or the
+/// first registry build that found them off).
+static PLUGINS_OFF_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// This process says nothing about plugins being off: a migrate-on-boot converting pass, whose
+/// re-executed serving boot says it in its place among the boot lines. Called by the composition
+/// root before any registry build.
+pub fn plugins_off_already_said() {
+    PLUGINS_OFF_SAID.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+thread_local! {
+    /// Inside [`without_off_note`] on this thread: a registry build says nothing about plugins being off.
+    static OFF_NOTE_QUIET: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Run `f`, whose registry builds judge a document (a validation, an admission) rather than build
+/// the serving App: they say nothing about plugins being off, and leave that line to the App's
+/// own build, in its place among the boot lines.
+pub fn without_off_note<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            OFF_NOTE_QUIET.with(|quiet| quiet.set(quiet.get().saturating_sub(1)));
+        }
+    }
+    OFF_NOTE_QUIET.with(|quiet| quiet.set(quiet.get() + 1));
+    let _restore = Restore;
+    f()
+}
+
+/// A registry build's note as the boot says it: `plugins: disabled` is a fact of the process's
+/// configuration, said once however many times the registry is built (the boot builds it for the
+/// scan, the bootstrap and each generation); every other note is said as it comes.
+fn say_build(n: BuildNote<'_>, dir: &str) {
+    if matches!(n, BuildNote::Off)
+        && (OFF_NOTE_QUIET.with(std::cell::Cell::get) > 0
+            || PLUGINS_OFF_SAID.swap(true, std::sync::atomic::Ordering::Relaxed))
+    {
+        return;
+    }
+    log_build(n, dir);
 }
 
 fn log_build(n: BuildNote<'_>, dir: &str) {
