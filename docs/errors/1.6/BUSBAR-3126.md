@@ -24,14 +24,14 @@ Use one of the protocols the message lists, or run a build that carries the plan
 
 ```text
 providers:
-  claude:
-    protocol: antropic
+  example-provider:
+    protocol: alpah
 ```
 
 Busbar reports:
 
 ```text
-BUSBAR-3126: provider 'claude' has unknown protocol 'antropic': must be one of: anthropic, bedrock, cohere, gemini, openai, responses. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3126
+BUSBAR-3126: provider 'example-provider' has unknown protocol 'alpah': must be one of: alpha, beta. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3126
 ```
 
 ---
