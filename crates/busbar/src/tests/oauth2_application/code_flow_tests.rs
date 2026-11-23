@@ -52,6 +52,11 @@ async fn register_client_with_scope(origin: &str, scope: &str) -> String {
 /// data path a token this deployment's issuer minted is admitted by core alone, at a route bound
 /// to the audience it names (`native_keys::admit_issued`; no chain instance is handed it), so the
 /// freshly minted token is presented there, as `fapi2_tests::resource` presents one.
+///
+/// A token that grants a scope is served (200). A token whose grant is empty is verified and
+/// holds no grant: its scopes bind no role under `role_bindings.oauth_as`, so the resource answers
+/// the verified caller's 403, never the unverified caller's 401 (`native_data::governed_key`,
+/// owner rule 42).
 pub(super) async fn verified_claims(issuer: &super::NativeIssuer, access: &str) -> json::Value {
     let response = super::client()
         .post(format!("{}/mcp", issuer.base))
@@ -62,15 +67,19 @@ pub(super) async fn verified_claims(issuer: &super::NativeIssuer, access: &str) 
         .expect("the protected resource answers");
     let status = response.status().as_u16();
     let body = response.text().await.expect("the resource answer reads");
-    assert_eq!(
-        status, 200,
-        "the protected resource admits the freshly minted token: {body}"
-    );
     let encoded = access.split('.').nth(1).expect("actual JWT claims");
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(encoded)
         .unwrap();
-    json::parse_value(&bytes).expect("verified claims JSON")
+    let claims = json::parse_value(&bytes).expect("verified claims JSON");
+    let grants_nothing = claims["scope"].as_str().unwrap_or("").trim().is_empty();
+    let expected = if grants_nothing { 403 } else { 200 };
+    assert_eq!(
+        status, expected,
+        "the protected resource admits the freshly minted token (a verified token granting \
+         no scope is the verified caller's 403): {body}"
+    );
+    claims
 }
 
 #[tokio::test]
