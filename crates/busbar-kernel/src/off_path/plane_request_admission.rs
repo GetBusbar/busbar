@@ -14,6 +14,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use busbar_contract::kept::Text;
+use busbar_contract::section::{
+    POOL_MEMBERS_KEY as MEMBERS_KEY, POOL_MEMBER_GRANTED_KEY as GRANTED_KEY,
+    POOL_MEMBER_NAME_KEY as NAME_KEY, POOL_MEMBER_TIER_KEY as TIER_KEY,
+    RESERVED_POOLS_KEY as RESERVED_SETS_KEY,
+};
 
 use crate::governance::PLANE_LANE_SEP;
 use crate::plane_driver::port_egress::SeatMemberSet;
@@ -30,6 +35,16 @@ pub(crate) struct RouteLanes {
     pub(crate) registration_lanes: Option<WalkLanes>,
     pub(crate) member_lanes: Vec<Arc<[Text]>>,
     pub(crate) member_at: BTreeMap<Text, usize>,
+}
+
+/// The name of the member set a seat registers its members in (its own set).
+fn own_set(seat: &SeatMemberSet) -> &str {
+    &seat.pool
+}
+
+/// Whether the seat holds its own set among its member sets.
+fn holds_own_set(seat: &SeatMemberSet) -> bool {
+    seat.pools.contains_key(own_set(seat))
 }
 
 /// A configured name as shared text: made once, as the routes are built.
@@ -57,13 +72,12 @@ pub(crate) fn route_lanes(
     if instance.is_empty()
         || instance.chars().any(char::is_control)
         || catalog.is_some_and(|p| p.instance != instance)
-        || registration
-            .is_some_and(|r| r.pool != instance || !r.pools.contains_key(r.pool.as_str()))
+        || registration.is_some_and(|r| own_set(r) != instance || !holds_own_set(r))
     {
         return Err(AdmissionError::Route);
     }
     if let (Some(catalog), Some(registration)) = (catalog, registration) {
-        if catalog.select(&registration.pool).is_some() {
+        if catalog.select(own_set(registration)).is_some() {
             return Err(AdmissionError::Route);
         }
     }
@@ -78,7 +92,7 @@ pub(crate) fn route_lanes(
     });
     let registration_lanes = registration.map(|seat| {
         let members = seat.members.iter().map(|member| &*member.upstream);
-        (shared(&seat.pool), lanes_of(instance, members))
+        (shared(own_set(seat)), lanes_of(instance, members))
     });
     let member_lanes = registration_lanes
         .as_ref()
@@ -104,18 +118,18 @@ pub(crate) fn route_lanes(
 
 /// THE SEAT'S NAME INDEX, made with its lanes ([`RequestRoutes::new`] and
 /// [`RequestRoutes::with_section_member_sets`]), so the request path reads answers and never sweeps the
-/// routes: every operator name a model listing can show, sorted and once each, with the judgement
+/// routes: every operator name a member listing can show, sorted and once each, with the judgement
 /// each is listed by (a catalog walk, the registration walk and a registered member by the key's
 /// scope, a member group by its members' grants), and whether any walk holds a member.
 pub(crate) fn index_names(routes: &mut RequestRoutes) {
     let mut names: BTreeMap<&str, (bool, bool)> = BTreeMap::new();
     if let Some(catalog) = routes.catalog.as_deref() {
-        for pool in catalog.member_sets().values() {
-            names.entry(catalog_name(&pool.kind)).or_default().0 = true;
+        for set in catalog.member_sets().values() {
+            names.entry(catalog_name(&set.kind)).or_default().0 = true;
         }
     }
     if let Some(registration) = routes.registration.as_deref() {
-        names.entry(registration.pool.as_str()).or_default().0 = true;
+        names.entry(own_set(registration)).or_default().0 = true;
         for member in &registration.members {
             names.entry(&*member.upstream).or_default().0 = true;
         }
@@ -177,7 +191,7 @@ fn section_lanes(
         if name.is_empty()
             || name.chars().any(char::is_control)
             || *name == instance
-            || registration.is_some_and(|registration| registration.pool == *name)
+            || registration.is_some_and(|registration| own_set(registration) == *name)
             || catalog.is_some_and(|catalog| catalog.select(name).is_some())
             || set.members.is_empty()
             || set.members.iter().any(|member| {
@@ -213,7 +227,8 @@ const FALLBACK_KEY: &str = "fallback_pool";
 /// THE ONE READER of a plane's member groups (ONE-PATH step 5, every plane alike; D_GROUP_PATH).
 /// `block` is the plane's whole root block, `group_paths` its D_GROUP_PATH pointers and
 /// `upstream_paths` its D_UPSTREAM_PATH pointers (RFC 6901, each ending in its only `*`). A plane
-/// that declares no group path keeps its groups under the block's reserved `pools:` word.
+/// that declares no group path keeps its groups under the block's reserved member-set word
+/// ([`RESERVED_SETS_KEY`]).
 ///
 /// At each path, an entry that writes `members` is a group; any other entry is the plane's own
 /// setting, as is the key leading to the plane's registrations and, at the block's top level, each
@@ -251,10 +266,10 @@ pub fn declared_groups_in(
 }
 
 /// THE ONE LOCATOR of a plane's member groups: every group entry at the plane's D_GROUP_PATH
-/// pointers (the block's reserved `pools:` when it states none), as `(name, where, entry)`, in
-/// written order. [`declared_groups`] reads each with the section walk's reader; a plane whose
-/// members the provider catalog resolves has each read with core's group grammar (ROOT-TERM-CUT
-/// G4). Which entries are groups is decided here once for both.
+/// pointers (the block's reserved member-set word, [`RESERVED_SETS_KEY`], when it states none),
+/// as `(name, where, entry)`, in written order. [`declared_groups`] reads each with the section
+/// walk's reader; a plane whose members the provider catalog resolves has each read with core's
+/// group grammar (ROOT-TERM-CUT G4). Which entries are groups is decided here once for both.
 ///
 /// # Errors
 /// A pointer that is not `*`-final, or a name two group paths both hold.
@@ -264,8 +279,7 @@ pub fn group_entries<'b>(
     upstream_paths: &[&str],
 ) -> Result<Vec<(String, String, &'b busbar_contract::yaml::Value)>, String> {
     use busbar_contract::section::{
-        PLANE_INSECURE_TRANSPORT_KEY, PLANE_ROUTES_KEY, POOL_MEMBERS_KEY, RESERVED_POOLS_KEY,
-        RESERVED_SECTION_KEYS,
+        PLANE_INSECURE_TRANSPORT_KEY, PLANE_ROUTES_KEY, RESERVED_SECTION_KEYS,
     };
     use busbar_contract::yaml::{MappingExt as _, Value, ValueExt as _};
     // The words core holds at a block's top level: its section words and the ones it lifts off the
@@ -277,7 +291,7 @@ pub fn group_entries<'b>(
             || [PLANE_ROUTES_KEY, PLANE_INSECURE_TRANSPORT_KEY].contains(&name)
     };
     let parents = if group_paths.is_empty() {
-        vec![vec![RESERVED_POOLS_KEY.to_owned()]]
+        vec![vec![RESERVED_SETS_KEY.to_owned()]]
     } else {
         group_paths
             .iter()
@@ -317,7 +331,7 @@ pub fn group_entries<'b>(
             };
             if (parent.is_empty() && core_word(name))
                 || leads_to_registrations(name)
-                || entry.get(POOL_MEMBERS_KEY).is_none()
+                || entry.get(MEMBERS_KEY).is_none()
             {
                 continue;
             }
@@ -383,21 +397,17 @@ pub fn member_entries<'b>(
     Ok(members)
 }
 
-/// One group's members (a name, or `{name, tier}`; a 1.5.5 entry's `{model, ..}` names its entry
-/// the same way), its fallback, whether it is member-granted and its members' tiers.
+/// One group's members (a name, `{name, tier}`, or a mapping keyed by the plane's own word for
+/// one member, `noun.member`), its fallback, whether it is member-granted and its members' tiers.
 fn declared_group(
     entry: &busbar_contract::yaml::Value,
     member_noun: Option<&str>,
 ) -> Result<DeclaredGroup, String> {
-    use busbar_contract::section::{
-        POOL_MEMBERS_KEY, POOL_MEMBER_GRANTED_KEY, POOL_MEMBER_MODEL_KEY, POOL_MEMBER_NAME_KEY,
-        POOL_MEMBER_TIER_KEY,
-    };
     use busbar_contract::yaml::{Value, ValueExt as _};
     let list = entry
-        .get(POOL_MEMBERS_KEY)
+        .get(MEMBERS_KEY)
         .and_then(Value::as_sequence)
-        .ok_or_else(|| format!("`{POOL_MEMBERS_KEY}:` is no list of member names"))?;
+        .ok_or_else(|| format!("`{MEMBERS_KEY}:` is no list of member names"))?;
     let mut members = Vec::with_capacity(list.len());
     let mut written = Vec::with_capacity(list.len());
     for (at, member) in list.iter().enumerate() {
@@ -407,14 +417,11 @@ fn declared_group(
             continue;
         }
         let name = member
-            .get(POOL_MEMBER_NAME_KEY)
+            .get(NAME_KEY)
             .or_else(|| member_noun.and_then(|noun| member.get(noun)))
-            .or_else(|| member.get(POOL_MEMBER_MODEL_KEY))
             .and_then(Value::as_str)
-            .ok_or_else(|| {
-                format!("member {at} names no entry (expected `{POOL_MEMBER_NAME_KEY}`)")
-            })?;
-        let tier = match member.get(POOL_MEMBER_TIER_KEY) {
+            .ok_or_else(|| format!("member {at} names no entry (expected `{NAME_KEY}`)"))?;
+        let tier = match member.get(TIER_KEY) {
             None => None,
             // A word is the member's label for hooks (docs/configuration.md, `tier`: the 1.5.5
             // meaning), never a rung of the walk and never a refusal (ROOT-TERM-CUT G5).
@@ -424,7 +431,7 @@ fn declared_group(
                     .and_then(|tier| u32::try_from(tier).ok())
                     .ok_or_else(|| {
                         format!(
-                            "member `{name}` has `{POOL_MEMBER_TIER_KEY}: {tier:?}`, which is no \
+                            "member `{name}` has `{TIER_KEY}: {tier:?}`, which is no \
                              unsigned integer that fits u32"
                         )
                     })?,
@@ -446,7 +453,7 @@ fn declared_group(
         .and_then(Value::as_str)
         .map(str::to_owned);
     let member_granted = entry
-        .get(POOL_MEMBER_GRANTED_KEY)
+        .get(GRANTED_KEY)
         .and_then(Value::as_bool)
         .unwrap_or(false);
     Ok(DeclaredGroup {
