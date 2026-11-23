@@ -128,6 +128,13 @@ async fn stats_states_the_hard_down_reason_of_a_lane_its_upstream_refused_withou
             lane["recovery_hint_ms"].as_u64().is_some_and(|ms| ms > 0),
             "a hard-down lane states when it may recover: {lane}"
         );
+        assert_eq!(
+            lane["recovery_hint_ms"].as_u64(),
+            lane["cooldown_remaining_s"]
+                .as_u64()
+                .map(|seconds| seconds.saturating_mul(1000)),
+            "the recovery hint follows the serving breaker's cooldown: {lane}"
+        );
 
         shutdown_tx.send(()).expect("signal the listener to stop");
         tokio::time::timeout(Duration::from_secs(2), serving)
