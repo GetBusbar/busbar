@@ -605,6 +605,16 @@ impl NativeDataRoute {
                 .any(|kind| crate::plane_grants::grant::holds_kind(key, kind))
     }
 
+    /// Approve's reach half (DESIGN-REFINE GS-1): on a walk route, whether `key` may call some
+    /// name the route's seat serves ([`RequestRoutes::reaches_any`]). A key whose grant of the
+    /// seat's kind lists only names the seat does not serve reaches nothing the walk could admit,
+    /// so it is refused 403 before the plane or the transport judges the request's shape. A
+    /// listing shows such a key its own list, and any other admission names no walk: neither is
+    /// judged by reach.
+    pub(crate) fn reaches(&self, key: &VirtualKey) -> bool {
+        self.admission != Admission::Walk || self.owners.routes.reaches_any(key)
+    }
+
     /// The `WWW-Authenticate` text of this route's 401: its record's challenge with the plane
     /// instance's public URL written in at bind, or `None` for core's generic one.
     pub fn challenge(&self) -> Option<&str> {
@@ -1290,7 +1300,14 @@ impl PendingData {
         // caller whose key holds no grant of any kind the route names is refused for that (403),
         // not told how its body, its trailers or its upgrade request fell short. The same
         // judgement [`Self::complete`] makes, at the generation the request was admitted by; it
-        // only ever turns one refusal into another.
+        // only ever turns one refusal into another. A refusal of the request's shape (its
+        // trailers, its upgrade) is preceded by the reach half too, as `complete` precedes the
+        // plane with it; a body over the cap is core's bound on what any verified caller may
+        // send, met as the bytes arrive, and stays 413 to a key that holds the route's kind.
+        let shape = matches!(
+            reason,
+            DataRefused::Trailers | DataRefused::NotAnUpgrade | DataRefused::NoUpgradeTransport
+        );
         let reason = if reason.after_verification()
             && governed_key(
                 self.preparation.binding().app(),
@@ -1298,7 +1315,7 @@ impl PendingData {
                 &self.route.owners.chain,
                 crate::store::now(),
             )
-            .is_ok_and(|key| !self.route.holds_scope(&key))
+            .is_ok_and(|key| !self.route.holds_scope(&key) || (shape && !self.route.reaches(&key)))
         {
             DataRefused::Scope
         } else {
@@ -1357,9 +1374,11 @@ impl PendingData {
                     // route whose record names a kind, a listing included, a key holding no grant
                     // of any of those kinds is refused here (403), before the plane is asked (or
                     // renders an empty list), whoever minted its credential and whatever audience
-                    // the route is bound to. The names it may use are still judged by the
-                    // selection and the walk.
-                    if !self.route.holds_scope(&resolved) {
+                    // the route is bound to. On a walk route, a key whose list names nothing the
+                    // seat serves is refused here as well (GS-1: the grant before the plane sees
+                    // the request). The name it may use is still judged by the selection and the
+                    // walk.
+                    if !self.route.holds_scope(&resolved) || !self.route.reaches(&resolved) {
                         refused = DataRefused::Scope;
                         return Err(DataRefused::Scope);
                     }
