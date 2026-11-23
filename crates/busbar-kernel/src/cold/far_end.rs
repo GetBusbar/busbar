@@ -79,3 +79,20 @@ pub(crate) fn passthrough_refusal_due(
     seen.insert(key, now_ns);
     true
 }
+
+/// The words `/stats` names a member by while its last dial was refused as not trusted
+/// (`untrusted (<trigger>): <the handshake's own words>`), spelled only on that refusal.
+#[cold]
+pub(crate) fn untrusted_reason(why: busbar_contract::conn::Untrusted, text: &str) -> String {
+    format!("untrusted ({}): {text}", why.word())
+}
+
+/// The words `/stats` names `destination` by while its last dial was refused as not trusted, copied out
+/// of `held` for an admin read (never the request path).
+#[cold]
+pub(crate) fn untrusted_held(
+    held: &foldhash::HashMap<busbar_kernel_egress::ports::DestinationId, String>,
+    destination: busbar_kernel_egress::ports::DestinationId,
+) -> Option<String> {
+    held.get(&destination).cloned()
+}

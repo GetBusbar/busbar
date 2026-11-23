@@ -182,6 +182,10 @@ pub struct LaneBreaker<'s> {
     /// While suppressed: the reason the member's last stated hard-down gave, in the plane's own
     /// words; `None` while not suppressed or when no hard-down stated one.
     pub reason: Option<String>,
+    /// The member's last dial was refused as not trusted (its far end's key moved from its pin, or its
+    /// certificate does not name the host), in words naming the trigger: `None` once a far end of it
+    /// answered again, or while none was refused. Never a suppression: the member stays usable.
+    pub untrusted: Option<String>,
 }
 
 /// The base URL may carry userinfo, so it is never printed.
@@ -196,6 +200,7 @@ impl std::fmt::Debug for LaneBreaker<'_> {
             .field("ready", &self.ready)
             .field("cooldown_remaining_s", &self.cooldown_remaining_s)
             .field("reason", &self.reason)
+            .field("untrusted", &self.untrusted)
             .finish()
     }
 }
@@ -993,6 +998,10 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         {
             return None;
         }
+        // Nor is a walk that met a far end not trusted: a retry meets the same far end.
+        if s.far.get().is_some_and(|far| far.untrusted(s.token)) {
+            return None;
+        }
         s.exhausted_wait.get()
     }
 
@@ -1010,6 +1019,12 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         let s = self.0;
         // No verified member remained: the unit is refused as not trusted, alike on every plane.
         if s.untrusted.get() && !s.verified.get() {
+            return Some(busbar_plugin_abi::fail::refused::R_NOT_TRUSTED);
+        }
+        // A member's far end was refused at its handshake as not the destination configured (its key moved
+        // from its pin, or its certificate does not name the host): a possible interception is refused as not
+        // trusted, never answered as an outage (OWNER RULING 6).
+        if s.far.get().is_some_and(|far| far.untrusted(s.token)) {
             return Some(busbar_plugin_abi::fail::refused::R_NOT_TRUSTED);
         }
         // The last member wanted the caller's own connection, which the caller does not hold.
@@ -1855,6 +1870,7 @@ impl PortUpstream for PortEgress {
                         ),
                         reason: suppressed_since
                             .and_then(|_| breaker.hard_down_reason(member.destination)),
+                        untrusted: self.egress.telemetry.untrusted_reason(member.destination),
                     },
                     reported,
                 );

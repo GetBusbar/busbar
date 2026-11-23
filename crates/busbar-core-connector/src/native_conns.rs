@@ -650,6 +650,7 @@ impl Exchange {
                         stage: stage::PROXY,
                         text: std::borrow::Cow::Borrowed(route::text::PROXY_UNREACHED),
                         outbound: false,
+                        untrusted: None,
                     });
                     self.evidence
                         .push(crate::outbound::redial::Recorded::AtProxy);
@@ -673,6 +674,7 @@ impl Exchange {
                     "the dial's bound passed before its destination was judged",
                 ),
                 outbound: false,
+                untrusted: None,
             },
         };
         self.refused = Some(crate::cold::conns::native_unreached(&failure));

@@ -196,6 +196,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         &[SET, "reason"],
         "Failover events, by {set} and reason",
     ),
+    row(
+        UPSTREAM_UNTRUSTED_TOTAL,
+        Counter,
+        &["pool", "lane", "trigger"],
+        None,
+        "Upstream dials refused as not trusted (a possible interception: the far end's key moved from its pin, or its certificate does not name the host), by pool, lane and trigger (pin_mismatch, name_mismatch); never counted as an outage",
+    ),
     carried(
         ROUTE_POLICY_SELECTIONS_TOTAL,
         &["policy", SET],
