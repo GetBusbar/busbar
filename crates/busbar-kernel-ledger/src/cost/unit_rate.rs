@@ -50,7 +50,7 @@ impl UnitRate {
     fn parse_micros(text: &str) -> Result<UnitRate, String> {
         let count = busbar_contract::count::read_count(text).map_err(|e| {
             refusal(format_args!(
-                "`{text}` is not an exact non-negative decimal rate ({e:?})"
+                "`{text}` micro-units per unit is not an exact non-negative decimal rate ({e:?})"
             ))
         })?;
 
