@@ -172,15 +172,6 @@ pub fn validate_plane_section(
             caller_credential_refusal,
         )?;
     }
-    let models = value
-        .get(busbar_contract::section::RESERVED_MODELS_KEY)
-        .and_then(Value::as_mapping);
-    for (name, entry) in models.into_iter().flatten() {
-        if let Some(name) = name.as_str() {
-            let models = busbar_contract::section::RESERVED_MODELS_KEY;
-            judge_entry_timeout(&format!("`{section}.{models}.{name}`"), entry)?;
-        }
-    }
     judge_upstream_credentials(section, value)?;
     refuse_forwarded_caller_credential(value, caller_credential_refusal)
 }
@@ -247,11 +238,7 @@ pub fn validate_plane_entry(
     let at = format!("`{section}.{name}`");
     crate::trust::section::judge_entry(&at, entry, trust_keys)?;
 
-    if name != busbar_contract::section::RESERVED_MODELS_KEY
-        && name != busbar_contract::section::RESERVED_POOLS_KEY
-    {
-        judge_entry_timeout(&at, entry)?;
-    }
+    judge_entry_timeouts(section, name, entry)?;
     judge_upstream_credentials(&format!("{section}.{name}"), entry)?;
     let hooks = entry
         .as_mapping()
@@ -260,6 +247,25 @@ pub fn validate_plane_entry(
     for hook in hooks.into_iter().flatten() {
         if let Some(hook) = hook.as_str() {
             refuse_cross_plane_reference(&at, hook, sections)?;
+        }
+    }
+    Ok(())
+}
+
+/// The per-entry `timeout:` of a registration, judged by shape alone (no plane's key named): a
+/// registration whose every value is a mapping is a CONTAINER of named entries (a plane's member
+/// map or member-set map), so each of its entries' `timeout:` is judged and the container's own
+/// never is (a `timeout` key there names an entry); any other registration is judged itself.
+fn judge_entry_timeouts(section: &str, name: &str, entry: &Value) -> Result<(), String> {
+    let children = entry
+        .as_mapping()
+        .filter(|m| !m.is_empty() && m.iter().all(|(_, v)| v.as_mapping().is_some()));
+    let Some(children) = children else {
+        return judge_entry_timeout(&format!("`{section}.{name}`"), entry);
+    };
+    for (child, inner) in children.iter() {
+        if let Some(child) = child.as_str() {
+            judge_entry_timeout(&format!("`{section}.{name}.{child}`"), inner)?;
         }
     }
     Ok(())
@@ -322,7 +328,7 @@ pub trait PlaneCfg: std::any::Any + Send + Sync + std::fmt::Debug {
         Vec::new()
     }
 
-    fn known_dialects(&self) -> Option<&'static [&'static str]> {
+    fn known_protocol_families(&self) -> Option<&'static [&'static str]> {
         None
     }
 
