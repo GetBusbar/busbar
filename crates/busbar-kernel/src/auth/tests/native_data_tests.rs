@@ -1106,6 +1106,8 @@ async fn native_data_final_physical_join_refuses_foreign_request() {
 
 #[tokio::test]
 async fn native_data_scans_later_duplicate_bound_carrier_before_verification() {
+    // The DPoP scheme and a key-bound bearer are the issuer owner's to name: link the test owner.
+    crate::issuer::issuer_seam_tests::owner();
     for token in [
         "DPoP opaque",
         "Bearer eyJhbGciOiJub25lIn0.eyJjbmYiOnsiamt0IjoieCJ9fQ.x",
