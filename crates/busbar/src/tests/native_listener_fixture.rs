@@ -1578,7 +1578,6 @@ async fn a_session_terminal_stage_refusal_fails_finish() {
                 .record
                 .next_seq()
         };
-        let chain = next_seq();
         let call = tokio::spawn(chat(addr, POOL));
         let HeldUpstream {
             arrived, release, ..
@@ -1598,6 +1597,11 @@ async fn a_session_terminal_stage_refusal_fails_finish() {
             .runtime_journal
             .stop_staging()
             .expect("the journal stops staging");
+        // The chain's position once nothing more can stage. Boot keeps linking lines of its own
+        // while the session is open (the notary's certificate of this boot's live key is a chain
+        // line, `Durability::stage_notary_key`, and enters no unit's sealed ring), so a position
+        // read before the stop is not the one the session's terminal stage was refused at.
+        let chain = next_seq();
         release.send(()).expect("release the held session");
         let (status, body) = call.await.expect("the call joins");
         assert_eq!(
