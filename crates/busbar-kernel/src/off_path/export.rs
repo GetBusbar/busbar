@@ -480,7 +480,7 @@ pub(crate) fn configured_instance(
     projection: Projection,
     problems: Option<Vec<String>>,
     scrape: bool,
-    linked_modules: impl FnOnce() -> Vec<String>,
+    installed_modules: impl FnOnce() -> Vec<String>,
     errors: &mut Vec<String>,
 ) -> Option<crate::config::PluginExportSettings> {
     match problems {
@@ -495,8 +495,8 @@ pub(crate) fn configured_instance(
         }
         None => {
             let word = def.module.trim();
-            let linked = linked_modules();
-            let detail = if linked.is_empty() {
+            let installed = installed_modules();
+            let detail = if installed.is_empty() {
                 format!(
                     "export.{name}.module: unknown exporter '{word}': no installed export plugin \
                      provides `{word}`; installed: none. Install the export plugin that answers to \
@@ -506,7 +506,7 @@ pub(crate) fn configured_instance(
                 format!(
                     "export.{name}.module: unknown exporter '{word}'; the built-in export modules \
                      are {}",
-                    linked.join(" | ")
+                    installed.join(" | ")
                 )
             };
             errors.push(coded::config_export_invalid(detail).into());
