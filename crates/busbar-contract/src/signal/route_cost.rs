@@ -18,7 +18,7 @@ const LEGACY_U64_PRICE_SCALE: f64 = 1_000.0;
 pub struct Term<'a> {
     /// The plane's opaque billable class name.
     pub class: &'a str,
-    /// Routing micro-units per unit; absent means the card does not price this class and lane.
+    /// Routing micro-units per unit; absent means the rate card does not price this class and lane.
     pub price_per_unit: Option<f64>,
     /// The plane's default expected units, finite and nonnegative.
     pub expected_units: f64,
