@@ -4,7 +4,9 @@
 //! The depth guard and the string skip answer exactly as the byte-at-a-time scans they replaced,
 //! over every short input built from the bytes that steer them.
 
-use busbar_json::{exceeds_max_depth, past_string_body};
+use busbar_json::{
+    exceeds_max_depth, parse_value_bounded, past_string_body, to_string, MAX_JSON_DEPTH,
+};
 
 /// The byte-at-a-time depth guard the string skip replaced.
 fn depth_by_bytes(bytes: &[u8], max: usize) -> bool {
@@ -109,4 +111,34 @@ fn long_strings_with_escapes_answer_as_the_byte_scan() {
     // The same document cut inside its string: the guard sees an unterminated string.
     let open = text.len() - 4;
     check(&text[..open], 97);
+}
+
+#[test]
+fn bounded_value_accepts_the_caller_limit_and_normalizes_the_tree() {
+    let bytes = br#"{"items":0,"items":[1.2300e+45]}"#;
+    let value = parse_value_bounded(bytes, 2).unwrap();
+    assert_eq!(to_string(&value).unwrap(), r#"{"items":[1.2300e+45]}"#);
+    assert_eq!(
+        parse_value_bounded(bytes, 1).unwrap_err().message(),
+        "JSON nesting exceeds 1"
+    );
+}
+
+#[test]
+fn bounded_value_reports_the_caller_limit_when_both_are_exceeded() {
+    let caller_limit = MAX_JSON_DEPTH + 1;
+    let mut bytes = vec![b'['; caller_limit];
+    assert_eq!(
+        parse_value_bounded(&bytes, caller_limit)
+            .unwrap_err()
+            .message(),
+        format!("JSON nesting exceeds {MAX_JSON_DEPTH}")
+    );
+    bytes.push(b'[');
+    assert_eq!(
+        parse_value_bounded(&bytes, caller_limit)
+            .unwrap_err()
+            .message(),
+        format!("JSON nesting exceeds {caller_limit}")
+    );
 }
