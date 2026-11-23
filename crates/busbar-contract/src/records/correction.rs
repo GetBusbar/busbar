@@ -238,14 +238,14 @@ mod op_id_wire {
 #[cfg(test)]
 mod exact_count_validation_tests {
     use super::*;
-    use crate::records::ModelTokens;
+    use crate::records::LaneTokens;
     use std::collections::BTreeMap;
 
     fn request(scale: u32, quantity: i128) -> Request {
         let ledger = UsageLedger {
             requests: u64::MAX,
             billable_requests: u64::MAX,
-            models: vec![ModelTokens {
+            models: vec![LaneTokens {
                 scale,
                 model: "model".into(),
                 usage_units: BTreeMap::from([("audio_seconds".into(), quantity)]),

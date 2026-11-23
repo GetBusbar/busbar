@@ -30,7 +30,7 @@ impl Fixture {
     }
     fn with_bound(bound: usize) -> Self {
         use crate::host_services::{InvocationContext, KernelServices, ServingGeneration};
-        let core = Arc::new(KernelServices::new().with_pool(Arc::new(
+        let core = Arc::new(KernelServices::new().with_workers(Arc::new(
             crate::host_services::OffloadWorkers::new(tokio::runtime::Handle::current(), bound),
         )));
         let caller = busbar_contract::services::Caller::for_test(
@@ -363,7 +363,7 @@ async fn a_hook_access_is_recorded_as_exactly_what_the_call_was_handed() {
 async fn a_hook_is_heard_once_the_walk_is_resolved_and_never_before() {
     use crate::host_services::{InvocationContext, KernelServices, ServingGeneration};
     use crate::plane_driver::request_admission::{RequestAllocation, RequestRoutes};
-    let core = Arc::new(KernelServices::new().with_pool(Arc::new(
+    let core = Arc::new(KernelServices::new().with_workers(Arc::new(
         crate::host_services::OffloadWorkers::new(tokio::runtime::Handle::current(), 16),
     )));
     let caller = busbar_contract::services::Caller::for_test(

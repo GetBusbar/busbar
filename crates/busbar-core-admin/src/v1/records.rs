@@ -300,7 +300,7 @@ pub struct BillingPartition {
     pub provider: Option<String>,
     /// Actual selected member set of the plane's declared root term (wire name pinned by the
     /// stored record contract).
-    #[serde(rename = "selected_pool")]
+    #[serde(rename = "selected_set")]
     pub selected_member_set: Option<String>,
     /// Canonical resource identity.
     pub resource: Option<String>,
@@ -338,7 +338,7 @@ pub struct UnitBilling {
     pub revision: String,
     /// Original request member set of the plane's declared root term (wire name pinned by the
     /// stored record contract).
-    #[serde(rename = "request_pool")]
+    #[serde(rename = "request_set")]
     pub request_member_set: String,
     /// Original routing generation as exact decimal text.
     pub routing_generation: String,

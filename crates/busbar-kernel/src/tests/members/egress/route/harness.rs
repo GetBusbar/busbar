@@ -293,7 +293,7 @@ impl Breaker for TestBreaker {
 
     fn ready(
         &self,
-        _pool: &str,
+        _set: &str,
         destination: DestinationId,
         _now: u64,
         _token: &busbar_contract::caps::Pass<busbar_contract::caps::Route>,
@@ -312,7 +312,7 @@ impl Breaker for TestBreaker {
 
     fn cooldown_remaining(
         &self,
-        _pool: &str,
+        _set: &str,
         destination: DestinationId,
         _now: u64,
         _token: &busbar_contract::caps::Pass<busbar_contract::caps::Route>,

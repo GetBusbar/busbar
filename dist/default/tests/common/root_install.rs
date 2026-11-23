@@ -146,7 +146,7 @@ fn plane_dialects() -> impl Iterator<Item = &'static std::collections::BTreeSet<
 
 /// The provider dialects the distribution's plane images declare, read as boot reads them (`provider_planes`).
 /// Each word once, in image order. The kernel's old-interface row list is not consulted: no plane registers there.
-pub fn provider_dialects() -> Vec<&'static str> {
+pub fn provider_protocols() -> Vec<&'static str> {
     let mut out: Vec<&'static str> = Vec::new();
     for dialect in plane_dialects().flatten() {
         if !out.contains(&dialect.as_str()) {

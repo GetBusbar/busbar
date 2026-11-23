@@ -104,7 +104,7 @@ fn exchange() -> UpExchange {
     }
 }
 
-fn targets(_pool: &str, _name: &str) -> Option<MemberTarget> {
+fn targets(_set: &str, _name: &str) -> Option<MemberTarget> {
     Some(MemberTarget::bare())
 }
 

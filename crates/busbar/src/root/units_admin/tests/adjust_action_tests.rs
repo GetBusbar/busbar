@@ -32,7 +32,7 @@ fn request(action: &str) -> super::super::super::AdminRequest {
         headers: vec![("idempotency-key".into(), action.into())],
         body: json::to_vec(&json::json!({
             "key": "key", "lane": "lane", "entry": busbar_kernel::cost::EntryKey::new(300, [7; 8], 1).hex(),
-            "card_epoch_ms": 350, "pool": "pool", "delta": {"input": "-0.000001"},
+            "rate_card_epoch_ms": 350, "pool": "pool", "delta": {"input": "-0.000001"},
             "reason": "private operator explanation"
         })).unwrap(), at: busbar_kernel::store::now(), unit: 1,
     })

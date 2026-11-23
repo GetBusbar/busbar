@@ -105,7 +105,7 @@ impl RequestRoutes {
             if at == selected_member_set {
                 return set.config.members.iter().any(|m| m.name() == member_name);
             }
-            let Some(OnExhaustedCfg::FallbackPool(next)) = &set.config.on_exhausted else {
+            let Some(OnExhaustedCfg::FallbackMemberSet(next)) = &set.config.on_exhausted else {
                 return false;
             };
             let Some(next) = catalog.select(next) else {

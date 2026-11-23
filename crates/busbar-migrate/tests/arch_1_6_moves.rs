@@ -160,7 +160,7 @@ fn arch_1_6_moves_a_1_5_5_config_to_the_plane_owned_shapes() {
         Some(4096)
     );
     assert_eq!(
-        at(&doc, &["limits", "pool_max_idle_per_host"]).and_then(ValueExt::as_u64),
+        at(&doc, &["limits", "idle_conns_per_host"]).and_then(ValueExt::as_u64),
         Some(8)
     );
     assert!(at(&doc, &["limits", "default_max_tokens"]).is_none());

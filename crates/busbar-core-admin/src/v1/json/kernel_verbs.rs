@@ -543,7 +543,7 @@ pub(crate) struct AdjustReq {
     /// The corrected unit's rate-card epoch: its arrival instant, unix milliseconds. The
     /// correction lands in the budget windows, the rate-card entry and the metering day holding it,
     /// never in those current when it is made, and `entry` must be the entry in force at it.
-    #[serde(rename = "card_epoch_ms")]
+    #[serde(rename = "rate_card_epoch_ms")]
     _rate_card_epoch_ms: u64,
     /// The signed delta per billable class: whole counts, never a money figure. At least one class.
     #[serde(rename = "delta")]
@@ -555,7 +555,7 @@ pub(crate) struct AdjustReq {
     /// member set this node has configured: a group budget scoped to that member set takes the
     /// correction as well as the group-wide budgets do.
     #[serde(rename = "pool")]
-    _pool: String,
+    _set: String,
 }
 
 /// `POST /adjust`'s answer: the correction as applied.
@@ -572,7 +572,7 @@ pub(crate) struct AdjustView {
     #[schemars(regex(pattern = r"^[0-9a-f]{40}$"))]
     entry: String,
     /// The corrected unit's rate-card epoch, unix milliseconds: where the correction landed.
-    #[serde(rename = "card_epoch_ms")]
+    #[serde(rename = "rate_card_epoch_ms")]
     rate_card_epoch_ms: u64,
     /// The member set the correction names.
     pool: String,

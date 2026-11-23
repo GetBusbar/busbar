@@ -297,7 +297,7 @@ impl AdminService {
         members: &[(usize, u32)],
         served: &busbar_kernel::served_lanes::ServedLanes<'_>,
         now: u64,
-    ) -> PoolDetailView {
+    ) -> MemberSetDetailView {
         let view = self.app.engine_tables_view();
         let members = members
             .iter()
@@ -315,7 +315,7 @@ impl AdminService {
                         snap.dead,
                     ),
                 };
-                PoolMemberStatusView {
+                MemberSetMemberStatusView {
                     model: lane
                         .as_ref()
                         .map(|l| l.member.to_string())
@@ -339,18 +339,20 @@ impl AdminService {
                 }
             })
             .collect();
-        PoolDetailView {
+        MemberSetDetailView {
             name: name.to_string(),
             members,
         }
     }
 
-    pub(crate) async fn list_routing_detailed(&self) -> Result<Page<PoolDetailView>, AdminError> {
+    pub(crate) async fn list_routing_detailed(
+        &self,
+    ) -> Result<Page<MemberSetDetailView>, AdminError> {
         let view = self.app.engine_tables_view();
         let now = busbar_kernel::store::now();
         // The breaker serving records into, folded once per listing by member-set cell.
         let served = busbar_kernel::served_lanes::ServedLanes::by_cell(&self.app, now);
-        let mut details: Vec<PoolDetailView> = view
+        let mut details: Vec<MemberSetDetailView> = view
             .member_sets()
             .iter()
             .map(|(name, _)| {
@@ -374,7 +376,7 @@ impl AdminService {
             .into_iter()
             .map(|(provider, lane_count)| ProviderView {
                 upstream: provider.to_string(),
-                model_count: lane_count,
+                member_count: lane_count,
             })
             .collect();
         Ok(Page::single(providers))

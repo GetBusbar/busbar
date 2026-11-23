@@ -961,13 +961,13 @@ fn a_selected_catalog_attempt_records_its_instance_qualified_pool() {
     let parts = snapshot.partitions.as_ref().unwrap();
     assert_eq!(parts.attempts.len(), 1);
     assert_eq!(parts.attempts[0].instance, "seat");
-    assert_eq!(parts.attempts[0].selected_pool, "seat\u{1f}p");
+    assert_eq!(parts.attempts[0].selected_set, "seat\u{1f}p");
     assert_eq!(parts.attempts[0].usage.lane, "seat\u{1f}m");
     assert!(ValidatedSelectedCheckpoint::try_from(&**snapshot).is_ok());
     // The partition rule is unchanged: a pool of another instance, or the bare walk key, is refused.
     for refused in ["other\u{1f}p".to_owned(), walk_key] {
         let mut changed = (**snapshot).clone();
-        changed.partitions.as_mut().unwrap().attempts[0].selected_pool = refused.as_str().into();
+        changed.partitions.as_mut().unwrap().attempts[0].selected_set = refused.as_str().into();
         assert!(
             ValidatedSelectedCheckpoint::try_from(&changed).is_err(),
             "selected_pool {refused:?} must be refused"

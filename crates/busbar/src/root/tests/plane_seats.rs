@@ -366,7 +366,7 @@ async fn catalog_allocated(collision: bool, rotated: bool) -> (CatalogSeat, Stri
             image: "linked".to_owned(),
             standing: Standing::Counts,
         }]);
-    const FAST: &str = "      members: [{model: m, weight: 7}]\n      breaker: {base_cooldown_secs: 37}\n      failover: {timeout_secs: 17, max_hops: 2, exclusions: [m]}\n      on_exhausted: {fallback_pool: slow}\n";
+    const FAST: &str = "      members: [{model: m, weight: 7}]\n      breaker: {base_cooldown_secs: 37}\n      failover: {timeout_secs: 17, max_hops: 2, exclusions: [m]}\n      on_exhausted: {fallback_set: slow}\n";
     // The collision: a group of the plane's own named after the plane, the very `fast` group again.
     let collided = if collision {
         format!("    mcp:\n{FAST}")
@@ -496,7 +496,7 @@ async fn catalog_seat_uses_sealed_routes_policies_targets_and_shared_capacity() 
     assert_eq!(fast_pool.failover().exclusions, ["mcp\u{1f}m"]);
     assert_eq!(
         fast_pool.on_exhausted,
-        busbar_kernel_egress::OnExhausted::FallbackPool(slow.clone())
+        busbar_kernel_egress::OnExhausted::FallbackMemberSet(slow.clone())
     );
     assert_eq!(
         pool.pools[slow.as_str()].on_exhausted,

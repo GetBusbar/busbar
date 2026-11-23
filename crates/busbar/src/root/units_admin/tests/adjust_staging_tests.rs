@@ -273,7 +273,7 @@ impl Fixture {
             body: json::to_vec(&json::json!({
                 "key": "exact-staging-key", "lane": "lane",
                 "entry": busbar_kernel::cost::EntryKey::new(self.era, [7; 8], 1).hex(),
-                "card_epoch_ms": self.now * 1000, "pool": "pool",
+                "rate_card_epoch_ms": self.now * 1000, "pool": "pool",
                 "delta": {"search_units": delta}, "reason": "exact range regression"
             }))
             .unwrap(),

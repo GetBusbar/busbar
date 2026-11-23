@@ -306,7 +306,7 @@ async fn exact_opening_and_same_timestamp_cards_survive_later_day_and_restart() 
 
 #[tokio::test]
 async fn malformed_versioned_budget_provenance_refuses_instead_of_repricing_as_legacy() {
-    use busbar_contract::records::{ModelTokens, UsageLedger};
+    use busbar_contract::records::{LaneTokens, UsageLedger};
     let (_holder, _serial) = holder_opening(raw_card(1.0, 0)).await;
     let store = real_store::core().await;
     let key = team_key(store.as_ref(), "vk_bad_raw_provenance").await;
@@ -316,7 +316,7 @@ async fn malformed_versioned_budget_provenance_refuses_instead_of_repricing_as_l
             &key.id,
             0,
             &UsageLedger {
-                models: vec![ModelTokens {
+                models: vec![LaneTokens {
                     scale: 0,
                     model: RAW_MODEL.into(),
                     usage_units: input(RAW_COUNT)
@@ -337,7 +337,7 @@ async fn malformed_versioned_budget_provenance_refuses_instead_of_repricing_as_l
             &dated_bucket,
             0,
             &UsageLedger {
-                models: vec![ModelTokens {
+                models: vec![LaneTokens {
                     scale: 0,
                     model: "busbar.raw-era.v1:0:invalid\u{1f}m".into(),
                     usage_units: input(RAW_COUNT)

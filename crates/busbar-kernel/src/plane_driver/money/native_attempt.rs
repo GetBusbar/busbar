@@ -202,7 +202,7 @@ impl NativeRequestMoney {
             // checkpoint's own: both shared. The walk's names are learned with this attempt: one
             // shared text each, made here, shared by every later copy of the checkpoint.
             instance: self.request.context().instance_name(),
-            selected_pool: partition_set(&self.request, &parts.request_pool, selected.member_set()),
+            selected_set: partition_set(&self.request, &parts.request_set, selected.member_set()),
             resource: selected.resource().map(shared_name),
             usage: UsagePartition {
                 lane: shared_name(selected.qualified_member()),

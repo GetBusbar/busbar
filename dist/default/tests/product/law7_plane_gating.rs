@@ -63,7 +63,7 @@ static PROBE: PlaneDecl = PlaneDecl {
         want_keys: &[],
     },
     wire_format_names: |_| &["law7probe"],
-    provider_dialects: |_| &[],
+    provider_protocols: |_| &[],
     claims: |_| Vec::new(),
     admission: |_| None,
     build: |_, _| {

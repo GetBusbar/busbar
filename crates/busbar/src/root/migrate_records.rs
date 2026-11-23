@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use busbar_contract::persistence::cells::{self, Cell, IMPORT_NS};
 use busbar_contract::persistence::{Address, NamespaceId};
-use busbar_contract::records::{AuditRecord, MeteringRow, ModelTokens, UsageLedger};
+use busbar_contract::records::{AuditRecord, LaneTokens, MeteringRow, UsageLedger};
 use busbar_contract::secure::SecureVec;
 use busbar_kernel::persistence::facade::CoreStore;
 use busbar_kernel::persistence::format_migration::MigrationOwner;
@@ -385,7 +385,7 @@ fn ledger_of(cell: &records::UsageCell) -> UsageLedger {
             .lanes
             .iter()
             .zip(cell.classes.iter().map(Some).chain(std::iter::repeat(None)))
-            .map(|((member, units), classes)| ModelTokens {
+            .map(|((member, units), classes)| LaneTokens {
                 scale: busbar_contract::COUNT_SCALE,
                 model: member.clone(),
                 usage_units: with_classes(tokens(units), classes.map(Vec::as_slice)),

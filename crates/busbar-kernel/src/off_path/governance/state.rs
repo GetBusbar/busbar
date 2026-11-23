@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use busbar_contract::count::Count;
 use busbar_contract::kept::Text;
-use busbar_contract::records::{ModelTokensDelta, ScopeRef};
+use busbar_contract::records::{LaneTokensDelta, ScopeRef};
 use busbar_kernel_ledger::cost::RawRateEra;
 
 use crate::governance::{
@@ -31,7 +31,7 @@ pub(crate) fn mod_dated_delta(delta: &UsageDelta, era: RawRateEra) -> UsageDelta
     let mut lanes: Vec<_> = delta
         .models
         .iter()
-        .map(|row| ModelTokensDelta {
+        .map(|row| LaneTokensDelta {
             model: crate::governance::era_lane(era, &row.model),
             scale: row.scale,
             usage_units: row.usage_units.clone(),
@@ -43,7 +43,7 @@ pub(crate) fn mod_dated_delta(delta: &UsageDelta, era: RawRateEra) -> UsageDelta
             crate::governance::era_text(crate::governance::ERA_FEE_UNIT),
             i128::from(delta.billable_requests),
         );
-        lanes.push(ModelTokensDelta {
+        lanes.push(LaneTokensDelta {
             model: crate::governance::era_tag(era),
             scale: 0,
             usage_units,
@@ -536,7 +536,7 @@ pub(crate) fn state_durable_cell(
 /// [`state_durable_cell`]).
 fn state_durable_segments(
     bucket_id: &str,
-    rows: Vec<busbar_contract::records::ModelTokens>,
+    rows: Vec<busbar_contract::records::LaneTokens>,
 ) -> RecordStoreResult<Vec<LaneCell>> {
     use crate::governance::rendered_error;
     let mut dropped = 0usize;

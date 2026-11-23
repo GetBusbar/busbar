@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use super::{MeteringDelta, MeteringRow, ModelTokens, ModelTokensDelta, UsageDelta, UsageLedger};
+use super::{LaneTokens, LaneTokensDelta, MeteringDelta, MeteringRow, UsageDelta, UsageLedger};
 use crate::count::{Count, CountError, COUNT_SCALE};
 
 fn signed(value: i128, scale: u32) -> Result<i128, CountError> {
@@ -16,7 +16,7 @@ fn nonnegative(value: i128, scale: u32) -> Result<i128, CountError> {
     Ok(value)
 }
 
-impl ModelTokens {
+impl LaneTokens {
     /// Convert a legacy row exactly once. Failure leaves the entire row unchanged.
     pub fn normalize_scale6(&mut self) -> Result<(), CountError> {
         let values = self
@@ -45,7 +45,7 @@ impl ModelTokens {
     }
 }
 
-impl ModelTokensDelta {
+impl LaneTokensDelta {
     /// Convert signed changes to micro-units, checking the complete row before mutation.
     pub fn normalize_scale6(&mut self) -> Result<(), CountError> {
         let values = self
@@ -76,7 +76,7 @@ impl UsageLedger {
             let lane = match position {
                 Some(position) => &mut row.models[position],
                 None => {
-                    row.models.push(ModelTokens {
+                    row.models.push(LaneTokens {
                         scale: COUNT_SCALE,
                         model: change.model,
                         usage_units: Default::default(),
@@ -225,7 +225,7 @@ mod tests {
         let once = ledger.clone();
         ledger.normalize_scale6().unwrap();
         assert_eq!(ledger, once);
-        ledger.models.push(ModelTokens {
+        ledger.models.push(LaneTokens {
             scale: 0,
             model: "overflow".into(),
             usage_units: BTreeMap::from([("input".into(), i128::MAX)]),
@@ -238,7 +238,7 @@ mod tests {
     #[test]
     fn fractional_delta_adds_to_legacy_quantity_without_reinterpreting_it() {
         let mut ledger = UsageLedger {
-            models: vec![ModelTokens {
+            models: vec![LaneTokens {
                 scale: 0,
                 model: "m".into(),
                 usage_units: BTreeMap::from([("input".into(), 27)]),
@@ -247,7 +247,7 @@ mod tests {
         };
         ledger
             .checked_apply_delta(&UsageDelta {
-                models: vec![ModelTokensDelta {
+                models: vec![LaneTokensDelta {
                     scale: 6,
                     model: "m".into(),
                     usage_units: BTreeMap::from([("input".into(), 500_000)]),
@@ -265,7 +265,7 @@ mod tests {
         let before = ledger.clone();
         assert!(ledger
             .checked_apply_delta(&UsageDelta {
-                models: vec![ModelTokensDelta {
+                models: vec![LaneTokensDelta {
                     scale: 6,
                     model: "m".into(),
                     usage_units: BTreeMap::from([("input".into(), i128::MAX)])

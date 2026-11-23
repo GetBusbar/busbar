@@ -708,7 +708,7 @@ fn test_probe_failure_honors_retry_after_floor() {
     store.record_probe_failure_all_cells(
         0,
         "health-probe",
-        &|_pool| cfg.clone(),
+        &|_set| cfg.clone(),
         Some(90),
         HealthState::now_secs(),
     );
@@ -725,7 +725,7 @@ fn test_probe_failure_honors_retry_after_floor() {
     store2.record_probe_failure_all_cells(
         0,
         "health-probe",
-        &|_pool| cfg.clone(),
+        &|_set| cfg.clone(),
         None,
         HealthState::now_secs(),
     );

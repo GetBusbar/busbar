@@ -57,7 +57,7 @@ impl GovState {
         let window = budget_window(budget_period, now);
         let cell = self.bucket_cell_async(bucket_id, window).await?;
         let observed = self.observation_total_async(bucket_id, window).await?;
-        model_lanes(&cell, &observed)
+        lanes(&cell, &observed)
     }
 
     /// Observation totals for many (bucket, window) pairs: one store open, one
@@ -82,7 +82,7 @@ pub struct KeyScrape {
 
 /// Per-member lane totals of one bucket: the cell's member counts plus the
 /// observed lanes. Shared by the per-key view and the scrape so they agree.
-pub(crate) fn model_lanes(
+pub(crate) fn lanes(
     cell: &BudgetCell,
     observed: &crate::persistence::observations::BudgetTotal,
 ) -> RecordStoreResult<Vec<(String, std::collections::BTreeMap<String, Count>)>> {

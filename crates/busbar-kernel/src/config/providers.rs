@@ -1681,7 +1681,7 @@ fn auth_settings_of(
 ///
 /// # Errors
 /// The refusal text for the first shared word in word order, its two blocks in block order.
-pub fn refuse_shared_dialect_words(planes: &[LibraryPlane<'_>]) -> Result<(), String> {
+pub fn refuse_shared_protocol_words(planes: &[LibraryPlane<'_>]) -> Result<(), String> {
     let mut declarer: std::collections::BTreeMap<&str, &str> = std::collections::BTreeMap::new();
     let mut shared: Option<(&str, &str, &str)> = None;
     for plane in planes {

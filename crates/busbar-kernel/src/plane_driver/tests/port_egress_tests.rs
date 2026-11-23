@@ -145,7 +145,7 @@ fn candidate() -> Candidate {
     }
 }
 
-fn target_for(_pool: &str, name: &str) -> Option<MemberTarget> {
+fn target_for(_set: &str, name: &str) -> Option<MemberTarget> {
     (name != "skip").then(|| MemberTarget {
         identity: crate::plane_driver::port_upstream::TargetIdentity::Registration,
         resource: None,
@@ -1240,7 +1240,7 @@ fn a_provider_model_is_billed_under_its_model_name_and_a_model_the_card_does_not
         super::money_lane(&priced),
         format!("models{}priced", crate::governance::PLANE_LANE_SEP)
     );
-    assert!(!cost.model_unpriced(super::money_lane(&priced)));
+    assert!(!cost.lane_unpriced(super::money_lane(&priced)));
     let mut tokens = std::collections::BTreeMap::new();
     tokens.insert("input".to_string(), busbar_contract::Count::from(7u64));
     tokens.insert("output".to_string(), busbar_contract::Count::from(3u64));
@@ -1256,7 +1256,7 @@ fn a_provider_model_is_billed_under_its_model_name_and_a_model_the_card_does_not
         format!("models{}unpriced", crate::governance::PLANE_LANE_SEP)
     );
     assert!(
-        cost.model_unpriced(super::money_lane(&unpriced)),
+        cost.lane_unpriced(super::money_lane(&unpriced)),
         "a model the present card does not name is refused before it is dialled"
     );
 

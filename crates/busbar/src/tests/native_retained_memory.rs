@@ -248,7 +248,7 @@ async fn a_served_priced_call_leaves_no_memory_behind() {
         let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
         let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
         let client = reqwest::Client::builder()
-            .pool_max_idle_per_host(CLIENTS)
+            .idle_conns_per_host(CLIENTS)
             .build()
             .expect("the client builds");
 

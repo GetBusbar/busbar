@@ -1347,8 +1347,8 @@ fn member_set_walk(
         None | Some(OnExhaustedCfg::Reject) => OnExhausted::Status503,
         Some(OnExhaustedCfg::LeastBad) => OnExhausted::LeastBad,
         Some(OnExhaustedCfg::Queue { max_ms }) => OnExhausted::Queue { max_ms: *max_ms },
-        Some(OnExhaustedCfg::FallbackPool(target)) => match fallback(target)? {
-            Some(actual) => OnExhausted::FallbackPool(actual),
+        Some(OnExhaustedCfg::FallbackMemberSet(target)) => match fallback(target)? {
+            Some(actual) => OnExhausted::FallbackMemberSet(actual),
             None => OnExhausted::Status503,
         },
     };

@@ -20,7 +20,7 @@ use oauth_as::server::{
 use crate::config::AsIdentity;
 use busbar_contract::secure::SecureString;
 use busbar_kernel::diagnostics::{
-    diag_debug, diag_warn, OAUTH_AS_EPHEMERAL_SIGNING_KEY, OAUTH_AS_SWEEP_FAILED,
+    diag_debug, diag_warn, ISSUER_EPHEMERAL_SIGNING_KEY, ISSUER_SWEEP_FAILED,
 };
 use busbar_kernel::issuer::seam::{IssuerBuild, IssuerHandle};
 
@@ -1061,7 +1061,7 @@ async fn serve_over<C: crate::Connections>(
     }
     if generated_key {
         diag_warn!(
-            OAUTH_AS_EPHEMERAL_SIGNING_KEY,
+            ISSUER_EPHEMERAL_SIGNING_KEY,
             "core issuer: no oauth_as.signing_key configured; signing with the key generated once \
              for the deployment and kept in the core store sealed under core's at-rest key. Set \
              `oauth_as.signing_key` (a secret reference) to hold it in your own secret store."
@@ -1185,13 +1185,13 @@ async fn sweep_once(server: &AsServer, now: std::time::SystemTime) {
         Err(e) => {
             if !SWEEP_FAILED_WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 diag_warn!(
-                    OAUTH_AS_SWEEP_FAILED,
+                    ISSUER_SWEEP_FAILED,
                     error = %e,
                     "core issuer: sweeping expired records failed; retrying on the next tick"
                 );
             } else {
                 diag_debug!(
-                    OAUTH_AS_SWEEP_FAILED,
+                    ISSUER_SWEEP_FAILED,
                     error = %e,
                     "core issuer: sweeping expired records failed; retrying on the next tick"
                 );

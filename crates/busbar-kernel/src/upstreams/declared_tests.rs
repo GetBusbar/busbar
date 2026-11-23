@@ -490,7 +490,7 @@ fn registrations_lend_the_backend_protocol_and_keep_its_authored_source() {
         let target = targets("agents", &qualified).expect("a registered target");
         assert_eq!(
             target.identity,
-            crate::plane_driver::port_upstream::TargetIdentity::RegistrationDialect(word.into())
+            crate::plane_driver::port_upstream::TargetIdentity::RegistrationProtocol(word.into())
         );
     }
     assert_eq!(split.reattach(&split.visible_bag).unwrap(), config);

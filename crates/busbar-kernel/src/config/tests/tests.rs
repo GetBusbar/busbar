@@ -1456,17 +1456,17 @@ fn test_on_exhausted_parses_keywords_and_fallback_pool() {
 
     let f: OnExhaustedCfg = busbar_contract::yaml::from_str("fallback_pool: drain")
         .expect("structured fallback parses");
-    assert_eq!(f, OnExhaustedCfg::FallbackPool("drain".to_string()));
+    assert_eq!(f, OnExhaustedCfg::FallbackMemberSet("drain".to_string()));
     assert_eq!(
         f.to_runtime(),
-        OnExhausted::FallbackPool("drain".to_string())
+        OnExhausted::FallbackMemberSet("drain".to_string())
     );
 
     let pool = crate::tests::read_pool("members: []\non_exhausted: { fallback_pool: cold }\n")
         .expect("pool with structured on_exhausted parses");
     assert_eq!(
         pool.on_exhausted,
-        Some(OnExhaustedCfg::FallbackPool("cold".to_string()))
+        Some(OnExhaustedCfg::FallbackMemberSet("cold".to_string()))
     );
 }
 
@@ -1478,7 +1478,7 @@ fn test_on_exhausted_rejects_unknown_and_legacy_string_form() {
     assert!(msg.contains("unknown on_exhausted keyword"), "{msg}");
     assert!(msg.contains("invalid_mode"), "{msg}");
     assert!(
-        msg.contains("fallback_pool"),
+        msg.contains("fallback_set"),
         "the error must teach the structured form: {msg}"
     );
 
@@ -1632,10 +1632,10 @@ pools:
         DEFAULT_UPSTREAM_REQUEST_TIMEOUT_SECS
     );
     assert_eq!(l.request_body_max_bytes, DEFAULT_REQUEST_BODY_MAX_BYTES);
-    assert_eq!(l.pool_max_idle_per_host, DEFAULT_POOL_MAX_IDLE_PER_HOST);
-    assert_eq!(l.pool_idle_timeout_secs, DEFAULT_POOL_IDLE_TIMEOUT_SECS);
+    assert_eq!(l.idle_conns_per_host, DEFAULT_IDLE_CONNS_PER_HOST);
+    assert_eq!(l.idle_conn_timeout_secs, DEFAULT_IDLE_CONN_TIMEOUT_SECS);
     assert_eq!(
-        l.pool_idle_timeout_secs, 300,
+        l.idle_conn_timeout_secs, 300,
         "default must be the explicit 5-minute warm-set retention (not reqwest's implicit 90s)"
     );
     assert_eq!(l.max_inbound_concurrent, DEFAULT_MAX_INBOUND_CONCURRENT);

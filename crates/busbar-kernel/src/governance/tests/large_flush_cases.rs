@@ -109,7 +109,7 @@ fn observed_delta(change: &busbar_contract::records::correction::UsageChange) ->
             .into_iter()
             .filter_map(|(model, mut units)| {
                 units.retain(|_, count| *count != 0);
-                (!units.is_empty()).then_some(busbar_contract::records::ModelTokensDelta {
+                (!units.is_empty()).then_some(busbar_contract::records::LaneTokensDelta {
                     model,
                     scale: COUNT_SCALE,
                     usage_units: units,

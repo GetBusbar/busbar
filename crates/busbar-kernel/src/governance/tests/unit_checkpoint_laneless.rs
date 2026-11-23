@@ -9,7 +9,7 @@
 use super::*;
 use crate::governance::recovery::{tests::Journal, RecoveryKind};
 use crate::governance::unit_checkpoint::{UnitCheckpoint, UnitTarget};
-use busbar_contract::records::{ModelTokens, UsageLedger};
+use busbar_contract::records::{LaneTokens, UsageLedger};
 
 const MODEL: &str = "m";
 
@@ -259,7 +259,7 @@ async fn a_store_poisoned_by_an_unnamed_lane_row_heals_on_load() {
                 &UsageLedger {
                     requests: 1,
                     billable_requests: 0,
-                    models: vec![ModelTokens {
+                    models: vec![LaneTokens {
                         scale: 0,
                         model: String::new(),
                         usage_units: BTreeMap::new(),

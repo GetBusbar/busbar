@@ -38,7 +38,7 @@ fn attempt(
         "dispatch": dispatch,
         "kind": "model",
         "instance": "plane",
-        "selected_pool": "plane\u{1f}pool",
+        "selected_set": "plane\u{1f}pool",
         "resource": model,
         "usage": {
             "lane": format!("plane\u{1f}{model}"),
@@ -58,7 +58,7 @@ fn selected_value() -> json::Value {
     value["ended"] = json::json!(true);
     value["partitions"] = json::json!({
         "version": 1,
-        "request_pool": "plane\u{1f}pool",
+        "request_set": "plane\u{1f}pool",
         "routing_generation": 0,
         "attempt_limit": 3,
         "declared_classes": ["work"],

@@ -87,7 +87,7 @@ pub(super) fn any_passthrough(cfg: &RootCfg) -> bool {
 /// The member set `set` falls back to, when its `on_exhausted` names one to fall back to.
 fn fallback_target(set: &MemberSetCfg) -> Option<&str> {
     match set.on_exhausted.as_ref()? {
-        crate::config::OnExhaustedCfg::FallbackPool(target) => Some(target),
+        crate::config::OnExhaustedCfg::FallbackMemberSet(target) => Some(target),
         _ => None,
     }
 }

@@ -474,7 +474,7 @@ fn a_registration_descriptor_must_match_the_configured_backend_protocol() {
     ));
     let targets: Targets = Arc::new(|_, _| {
         Some(MemberTarget {
-            identity: TargetIdentity::RegistrationDialect("ag-ui".into()),
+            identity: TargetIdentity::RegistrationProtocol("ag-ui".into()),
             registered_upstream: Some("shared".into()),
             ..MemberTarget::bare()
         })

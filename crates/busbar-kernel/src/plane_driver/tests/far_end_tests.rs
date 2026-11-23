@@ -3071,7 +3071,7 @@ async fn a_required_restrict_refuses_at_the_fallback_pool() {
     use crate::plane_driver::{Constraint, Restrict};
     let mut r = rig(
         &[("a.test", Script::Refused)],
-        OnExhausted::FallbackPool("fb".into()),
+        OnExhausted::FallbackMemberSet("fb".into()),
         None,
     );
     let mut fallback = MemberSet::new("fb", vec![Member::new(DestinationId::new(1), "m0", 1)]);
@@ -5516,7 +5516,7 @@ async fn native_missing_exact_row_and_passthrough_never_fall_back_to_shared_auth
             OnExhausted::Status503,
             None,
         );
-        let selected_pool = if passthrough { "p" } else { "another-pool" };
+        let selected_set = if passthrough { "p" } else { "another-pool" };
         rig.egress.member_sets.get_mut("p").unwrap().members[0].passthrough = passthrough;
         rig.egress
             .routes
@@ -5524,7 +5524,7 @@ async fn native_missing_exact_row_and_passthrough_never_fall_back_to_shared_auth
             .unwrap()
             .auth = Some(AuthBinding::Native(
             NativeRouteBindings::new([(
-                selected_pool.into(),
+                selected_set.into(),
                 "m0".into(),
                 DestinationId::new(1),
                 SelectedCredential::None,

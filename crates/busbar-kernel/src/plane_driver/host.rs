@@ -122,7 +122,7 @@ impl LiveMemberSets {
     /// Member-set health (IF §8.6 round 16): one member set's health as the serving generation's lane store holds it now,
     /// read at one clock reading. Errors are generic REFUSED codes: `R_NOT_FOUND` when the serving generation
     /// configures no such member set, `R_UNSUPPORTED` when no generation is serving yet.
-    pub fn pool_health(&self, set: &str) -> Result<super::port_intents::PoolHealth, u32> {
+    pub fn set_health(&self, set: &str) -> Result<super::port_intents::PoolHealth, u32> {
         let handle = self
             .handle
             .get()

@@ -121,7 +121,7 @@ fn fractional_counts_remain_exact_through_debt_and_mixed_scale_hydration() {
     let aggregate = busbar_contract::records::UsageLedger {
         requests: 3,
         billable_requests: 3,
-        models: vec![busbar_contract::records::ModelTokens {
+        models: vec![busbar_contract::records::LaneTokens {
             model: "model".into(),
             scale: 0,
             usage_units: BTreeMap::from([("input".into(), 3)]),
@@ -129,12 +129,12 @@ fn fractional_counts_remain_exact_through_debt_and_mixed_scale_hydration() {
     };
     let era_row = busbar_contract::records::UsageLedger {
         models: vec![
-            busbar_contract::records::ModelTokens {
+            busbar_contract::records::LaneTokens {
                 model: era_lane(era, "model"),
                 scale: COUNT_SCALE,
                 usage_units: BTreeMap::from([("input".into(), 2_000_002)]),
             },
-            busbar_contract::records::ModelTokens {
+            busbar_contract::records::LaneTokens {
                 model: era_tag(era),
                 scale: COUNT_SCALE,
                 usage_units: BTreeMap::from([(ERA_FEE_UNIT.into(), 3_000_000)]),
@@ -204,7 +204,7 @@ fn durable_usage_hydration_preserves_full_range_and_refuses_negative_totals() {
     use std::collections::BTreeMap;
     for raw in [i128::MAX, -1] {
         let row = busbar_contract::records::UsageLedger {
-            models: vec![busbar_contract::records::ModelTokens {
+            models: vec![busbar_contract::records::LaneTokens {
                 model: "wide".into(),
                 scale: COUNT_SCALE,
                 usage_units: BTreeMap::from([("input".into(), raw)]),
@@ -224,7 +224,7 @@ fn durable_usage_hydration_preserves_full_range_and_refuses_negative_totals() {
 fn durable_usage_hydration_refuses_negative_dated_totals() {
     use std::collections::BTreeMap;
     let era = busbar_contract::records::UsageLedger {
-        models: vec![busbar_contract::records::ModelTokens {
+        models: vec![busbar_contract::records::LaneTokens {
             model: era_lane(RawRateEra::legacy(1), "wide"),
             scale: COUNT_SCALE,
             usage_units: BTreeMap::from([("input".into(), -1)]),

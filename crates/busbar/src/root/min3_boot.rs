@@ -1275,10 +1275,10 @@ fn refuse_shared_protocol_words(planes: &[(&str, (String, Vec<String>))]) -> Res
             },
         )
         .collect();
-    busbar_kernel::config::providers::refuse_shared_dialect_words(&admitted).map_err(|refused| {
+    busbar_kernel::config::providers::refuse_shared_protocol_words(&admitted).map_err(|refused| {
         format!(
             "{}: {refused}",
-            busbar_kernel::diagnostics::CONFIG_DIALECT_WORD_SHARED.banner()
+            busbar_kernel::diagnostics::CONFIG_PROTOCOL_WORD_SHARED.banner()
         )
     })
 }
@@ -2046,7 +2046,7 @@ impl Steps<'_> {
             .services
             .as_ref()
             .and_then(|s| s.installed_dest_judge());
-        let pools = services.plane_pools();
+        let pools = services.plane_sets();
         let intents = KernelIntents::new(
             Arc::new(self.shared.records.clone()),
             self.shared.push.clone(),

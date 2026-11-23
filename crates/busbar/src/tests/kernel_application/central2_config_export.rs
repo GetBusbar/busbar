@@ -40,7 +40,7 @@ fn test_limits_set_value_overrides_default() {
                 "upstream_request_timeout_secs": 42,
                 "max_inbound_concurrent": 256,
                 "request_body_max_bytes": 1048576,
-                "pool_idle_timeout_secs": 77
+                "idle_conn_timeout_secs": 77
             },
             "export": { "metrics": { "module": PULL, "settings": { "buffer_seconds": 30, "key_gauge_limit": 9 } } },
             "advanced": { "rate_sweep_interval": 64, "usage_flush_interval_ms": 5 },
@@ -76,13 +76,13 @@ fn test_limits_set_value_overrides_default() {
     assert_eq!(l.upstream_request_timeout_secs, 42);
     assert_eq!(l.max_inbound_concurrent, 256);
     assert_eq!(l.request_body_max_bytes, 1_048_576);
-    assert_eq!(l.pool_idle_timeout_secs, 77);
+    assert_eq!(l.idle_conn_timeout_secs, 77);
     assert_eq!(l.key_gauge_limit, 9);
     assert_eq!(l.usage_flush_interval_ms, 5);
     assert_eq!(l.default_probe_interval_secs, 7);
     assert_eq!(l.default_policy_timeout_ms, 99);
 
-    assert_eq!(l.pool_max_idle_per_host, DEFAULT_POOL_MAX_IDLE_PER_HOST);
+    assert_eq!(l.idle_conns_per_host, DEFAULT_IDLE_CONNS_PER_HOST);
     assert_eq!(l.default_probe_timeout_secs, DEFAULT_PROBE_TIMEOUT_SECS);
     assert_eq!(l.hard_down_cooldown_secs, DEFAULT_HARD_DOWN_COOLDOWN_SECS);
     println!("{WITNESS}");

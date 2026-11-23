@@ -50,7 +50,7 @@ mod write_behind {
     }
 
     async fn services(store: Arc<CoreStore>, pool: Arc<dyn Offload>) -> KernelServices {
-        let mut s = KernelServices::new().with_pool(pool);
+        let mut s = KernelServices::new().with_workers(pool);
         s = s.with_persistence(store);
         s.admit(&INSTANCE.into(), facts()).await.unwrap();
         s

@@ -589,7 +589,7 @@ async fn config_digest_is_stable_across_same_config_reload_and_moves_on_a_sectio
     const SECRET_B: &str = "digest-witness-upstream-secret-b";
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, SECRET_A).expect("write actual provider input");
-    let protocol = crate::dist_root_install::provider_dialects()
+    let protocol = crate::dist_root_install::provider_protocols()
         .into_iter()
         .find(|protocol| *protocol == "openai")
         .expect("the actual linked OpenAI provider dialect");
@@ -749,7 +749,7 @@ async fn info_readiness_equals_readyz_with_the_upstream_down() {
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "readiness-witness-upstream-secret")
         .expect("write actual provider input");
-    let protocol = crate::dist_root_install::provider_dialects()
+    let protocol = crate::dist_root_install::provider_protocols()
         .into_iter()
         .find(|protocol| *protocol == "openai")
         .expect("the actual linked OpenAI provider dialect");

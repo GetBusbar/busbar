@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use busbar_contract::FinishClass;
 use busbar_contract::caps::{Admission, Admittance, Grant, Hold, PrincipalId, ReasonCode};
 use busbar_contract::caps::{AuditFacts, OpClassId};
+use busbar_contract::FinishClass;
 
 pub fn admitted_at_zero(admit_token: &Grant<Admittance>, principal: PrincipalId) -> Admission {
     Admission::Own(Hold::open(admit_token, principal))

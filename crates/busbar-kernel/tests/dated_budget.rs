@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use busbar_contract::records::{ModelTokens, VirtualKey};
+use busbar_contract::records::{LaneTokens, VirtualKey};
 use busbar_kernel::cost::CostBasis;
 use busbar_kernel::governance::{budget_window, GovState, LimitBlocked, WINDOW_TOTAL};
 use busbar_kernel::persistence;
@@ -298,7 +298,7 @@ fn row(tokens: u64) -> busbar_contract::records::UsageLedger {
     busbar_contract::records::UsageLedger {
         requests: 1,
         billable_requests: 1,
-        models: vec![ModelTokens {
+        models: vec![LaneTokens {
             scale: 0,
             model: "m".to_string(),
             usage_units: BTreeMap::from([("input".to_string(), i128::from(tokens))]),

@@ -331,7 +331,7 @@ async fn serve(tag: &str, shape: Shape) -> Served {
         // that connection, and a pooled client could send the next case on it as it closes.
         client: reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(20))
-            .pool_max_idle_per_host(0)
+            .idle_conns_per_host(0)
             .build()
             .expect("the bounded client builds"),
         _kept: kept,
@@ -1942,7 +1942,7 @@ pub(crate) static PROBE: PlaneDecl = PlaneDecl {
         want_keys: &[],
     },
     wire_format_names: |_| &["p09542probe"],
-    provider_dialects: |_| &[],
+    provider_protocols: |_| &[],
     claims: |_| Vec::new(),
     admission: |_| None,
     build: |_, _| Some(Arc::new(())),

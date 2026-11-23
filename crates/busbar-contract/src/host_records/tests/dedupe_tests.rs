@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use super::*;
 use crate::records::OpId;
 use crate::records::{
-    MeteringDelta, ModelTokensDelta, PlaneDisposition, PlaneRecordRef, UsageDelta,
+    LaneTokensDelta, MeteringDelta, PlaneDisposition, PlaneRecordRef, UsageDelta,
 };
 
 /// A store's dedupe log and what it applied: `op_id` -> the recorded body.
@@ -45,7 +45,7 @@ fn delta(requests: i64) -> UsageDelta {
     UsageDelta {
         requests,
         billable_requests: 1,
-        models: vec![ModelTokensDelta {
+        models: vec![LaneTokensDelta {
             scale: 0,
             model: "m".into(),
             usage_units: BTreeMap::from([("input".to_owned(), 7)]),
@@ -361,7 +361,7 @@ fn development_debug_receipts_cannot_prove_signed_or_terminal_operations() {
         UsageDelta {
             requests: i64::MIN,
             billable_requests: 0,
-            models: vec![ModelTokensDelta {
+            models: vec![LaneTokensDelta {
                 scale: 0,
                 model: "\tπ".into(),
                 usage_units: BTreeMap::from([("z".into(), -1), ("a".into(), 0)]),

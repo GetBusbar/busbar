@@ -99,10 +99,10 @@ pub(crate) struct LaneCell {
     pub(crate) flushed_era: std::collections::BTreeMap<String, Count>,
     /// Zero-sized and never read: only [`LaneCell::new`] can build one, so only it writes a
     /// `LaneCell` literal. The leading `_` marks it a marker field, like a `PhantomData`.
-    _seal: model_cell_seal::Seal,
+    _seal: lane_cell_seal::Seal,
 }
 
-mod model_cell_seal {
+mod lane_cell_seal {
     use super::Count;
     use std::collections::BTreeMap;
 
@@ -1044,7 +1044,7 @@ pub(crate) use state::identity_runtime::{
 };
 pub use state::identity_runtime::{IdentityClaimKey, IdentityMutationGuard};
 pub(crate) use state::key_row_expired;
-pub(crate) use state::native_runtime::{model_lanes, KeyScrape};
+pub(crate) use state::native_runtime::{lanes, KeyScrape};
 pub use state::{
     metering_lane, self_subject_id, AdjustRefused, Adjustment, KeyEdit, KeyMutationError,
     MintError, PricedBucket, UsageAdjustment, ADJUST_DOWN_BUCKET, ADJUST_UP_BUCKET,
