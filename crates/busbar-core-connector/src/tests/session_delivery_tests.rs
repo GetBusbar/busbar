@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! THE ACCEPTED SIDE'S DELIVERY RECORD, rule by rule. The transport's answers are written here as the
-//! session's own actions (what `Answers::capture` makes of a transport 2.0 answer) and applied through
+//! session's own actions (what `Answers::capture` makes of a transport 1.0 answer) and applied through
 //! the session task's own `apply`, over a real carrier with a real progress reader: the same driver
 //! and state machine the dial is proven with (`outbound::wire`), in the answering role.
 

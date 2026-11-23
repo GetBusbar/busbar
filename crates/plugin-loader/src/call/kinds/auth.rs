@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Auth: `verify` (plain, the request view by position), and four async methods. `verify_io` is not in
-//! auth 4.0 (no image implemented it): a verifier that must do I/O does it in `login` or `outbound`.
+//! auth 3.0 (no image implemented it): a verifier that must do I/O does it in `login` or `outbound`.
 
 use busbar_plugin_abi::auth::AuthReq;
 use busbar_plugin_abi::fail::CallError;

@@ -177,7 +177,7 @@ const FEED_GONE_TEXT: &str = "the exchange feeding this stream ended before the 
 /// session task acts on it only after the call returned. Socket bytes are copied into the session's one
 /// output buffer ([`Actions`]) and named by a [`Span`]; bytes for the plane keep their own [`Payload`].
 ///
-/// THE ONE SET OF OUTPUT RULES (transport 2.0): the only record that carries connection bytes is
+/// THE ONE SET OF OUTPUT RULES (transport 1.0): the only record that carries connection bytes is
 /// [`Act::WirePart`]. There is no plain write, no abort or quiescent fact, no pause or resume: a
 /// failed stream is its [`Act::WireEnd`], and the engine stops reading the connection itself.
 #[derive(Debug)]
@@ -988,7 +988,7 @@ impl TransportConn {
         answered
     }
 
-    /// ONE CROSSING FOR WHAT IS READY (transport 2.0: `emit`'s `pieces` is a set): `set` is pieces
+    /// ONE CROSSING FOR WHAT IS READY (transport 1.0: `emit`'s `pieces` is a set): `set` is pieces
     /// of `stream` in the contract's order, each of E_HEAD, E_BODY, E_TRAILERS and E_END at most
     /// once ([`gather`] built it), sent in ONE call with one entry per piece. `arg` is E_BODY's
     /// when a body is in the set, else E_HEAD's. A set of one is [`Self::emit`] exactly.
@@ -3162,7 +3162,7 @@ fn attach(slots: &mut Slots, feed: Feed) {
     }
 }
 
-/// The pieces an `emit` set may carry together (transport 2.0), in the contract's order.
+/// The pieces an `emit` set may carry together (transport 1.0), in the contract's order.
 const SET_PIECES: u32 = wire::E_HEAD | wire::E_BODY | wire::E_TRAILERS | wire::E_END;
 
 /// The most bytes a body piece may carry to cross in a set with other pieces. A small answer's body

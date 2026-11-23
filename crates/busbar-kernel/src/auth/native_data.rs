@@ -324,7 +324,7 @@ impl NativeDataRoute {
         // A route whose record selects kinds is admitted only through its plane's selection; one
         // that selects none is admitted through the plane's `request`. That the plane implements
         // `select_resources` for a selecting route is the loader's rule (the record could not be
-        // declared otherwise); plane 2.0 retired the fact bit that restated it.
+        // declared otherwise); plane 1.0 retired the fact bit that restated it.
         if seat.driver.has_hooks(mounted.route) {
             Self::hooks_run(record)?;
         }

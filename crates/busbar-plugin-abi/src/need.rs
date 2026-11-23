@@ -541,7 +541,7 @@ pub mod api {
     pub fn fetch<'a>(req: &'a Fetch<'a>) -> NeedFut<'a, Fetched> {
         NeedFut::new(Req::Fetch(req, false), fetched)
     }
-    /// FETCH, "status only, discard the body" (core 3.0, `vocab::net1::FETCH_STATUS_ONLY`): the engine reads
+    /// FETCH, "status only, discard the body" (core 2.0, `vocab::net1::FETCH_STATUS_ONLY`): the engine reads
     /// and discards the response body whatever its size and answers the status and headers with an empty
     /// body. State `max_body: 0`: no limit applies, and a status-only FETCH that states one is refused
     /// INVALID. For a sink that needs only "was it accepted": a receiver that
@@ -1966,7 +1966,7 @@ pub mod api {
             );
             assert_eq!(args[3], b"grant");
 
-            // Status only (core 3.0): the one extra bit, beside the same TLS mode and egress class.
+            // Status only (core 2.0): the one extra bit, beside the same TLS mode and egress class.
             let (rec, args) = written(&Req::Fetch(&fetch, true));
             assert_eq!(rec.op, op::FETCH);
             assert_eq!(

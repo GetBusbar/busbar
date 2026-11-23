@@ -151,7 +151,7 @@ struct Stated {
 }
 
 /// RED before the retired signal was dropped at load: `response_tokens_out` was accepted in a
-/// hook's `signals:` and did nothing (hook 3.0 sends it to no hook).
+/// hook's `signals:` and did nothing (hook 2.0 sends it to no hook).
 ///
 /// An old config that still names it loads: it is dropped, a warning names the setting and the
 /// signal, and the signals that still mean something are kept in their order.

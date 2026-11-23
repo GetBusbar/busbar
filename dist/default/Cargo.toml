@@ -642,8 +642,8 @@ busbar-auth-admin-tokens-plugin = { git = "https://git.getbusbar.dev/GetBusbar/b
 busbar-secret-env = { git = "https://git.getbusbar.dev/GetBusbar/busbar-secret-env", rev = "81c1e6ce9ae50870aec27923edd30775d68847e8" }
 busbar-secret-file = { git = "https://git.getbusbar.dev/GetBusbar/busbar-secret-file", rev = "7205b1da912177a023ac59dee06d6d7cea526d46" }
 # THE HTTP TRANSPORT (kind: transport), a MIN-3 image pulled at a pinned rev; the logic crate whose `PLUGIN` header
-# the root admits. The pin is the transport 2.0 image (its line/all head 7f70c4a933, on the cohort SDK with the helper in busbar-plugin-abi feature `memio`): one output model, every byte
-# either role writes a WIRE_PART naming its stream; an image before transport 2.0 is refused at load by its version.
+# the root admits. The pin is the transport 1.0 image (its line/all head 7f70c4a933, on the cohort SDK with the helper in busbar-plugin-abi feature `memio`): one output model, every byte
+# either role writes a WIRE_PART naming its stream; an image before transport 1.0 is refused at load by its version.
 # It states D_IDLE: an HTTP/1.1 server session between messages lets go of hyper's connection at the idle notice
 # (`MemIo::retire_tasks`, which this tree's busbar-plugin-abi carries through the [patch] below).
 # 7f70c4a933 (SPEED-INGRESS): a request makes no channel, no head buffer, no block per answer line and no
@@ -683,7 +683,7 @@ busbar-auth-sigv4 = { git = "https://github.com/GetBusbar/busbar-auth-sigv4", re
 busbar-hook-ranking = { git = "https://github.com/GetBusbar/busbar-hook-ranking", rev = "e2456140ec76ab702376cfdab44179d81086032c" }
 busbar-hook-complexity = { git = "https://github.com/GetBusbar/busbar-hook-complexity", rev = "02df003510b2601c4bab0104e5eea549f73dfc90" }
 # THE WEBRTC TRANSPORT (kind: transport), a MIN-3 image in the datagram role (ICE, SRTP, SCTP), pulled at a
-# pinned rev; the logic crate whose `PLUGIN` header the root admits. The pin is its transport 2.0 head cb80ce3490 (line/all;
+# pinned rev; the logic crate whose `PLUGIN` header the root admits. The pin is its transport 1.0 head cb80ce3490 (line/all;
 # the image declares its alias `webrtc` as a former name). Its dropped-in cdylib twin and its gates live in
 # that repo's plugin CI. Its media stack (str0m, aes) is pinned in that repo's own manifest.
 busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport-webrtc", rev = "a07bbb43b31df0801dd683072d1433938e31aaa8" }

@@ -5,7 +5,7 @@
 
 crate::kind! {
     /// A hook gives an opinion at a decision point. Core owns the decision and applies, clamps or ignores it.
-    pub trait Hook: kind = 4, abi = 3 {
+    pub trait Hook: kind = 4, abi = 2 {
         views {
         }
         pods {
@@ -117,7 +117,7 @@ crate::kind! {
             S_USER_SUBJECT: u32 = 0x108;
             S_ATTEMPT: u32 = 0x109;
             S_PREVIOUS_FAILURE: u32 = 0x10A;
-        /// 0x10B (S_RESPONSE_TOKENS_OUT) is retired with hook 3.0 (E.9: named by no image).
+        /// 0x10B (S_RESPONSE_TOKENS_OUT) is retired with hook 2.0 (E.9: named by no image).
         /// S_ROUTING_POLICY (FACT_TEXT, round 12): the strategy word the pool named, when core resolved the
         /// pool's strategy to this instance by D_WORD (§12.25); absent otherwise.
             S_OUTCOME: u32 = 0x10C;
@@ -169,7 +169,7 @@ crate::kind! {
         /// BudgetRec.flags.
             B_HAS_SPEND: u32 = 1;
             FB_WANTS_PROMPT: u64 = 1;
-        /// Fact bits 2 (FB_WANTS_BODY) and 4 (FB_WANTS_IDENTITY) are retired with hook 3.0.
+        /// Fact bits 2 (FB_WANTS_BODY) and 4 (FB_WANTS_IDENTITY) are retired with hook 2.0.
             FB_RETIRED: u64 = 2 | 4;
         /// The conversation vocabulary this version of the hook contract uses (in the hook fingerprint).
             USES_CONVERSATION: u64 = crate::vocab::conversation1::FP;

@@ -9,7 +9,7 @@
 //! - `Instance<K>` (built only from the INSTANCE record of an answer this crate made), `Session<K>`
 //!   (holds `Arc<Instance<K>>`), `Chain<'i, K>` (borrows its instance, or is owned by the image for `open`,
 //!   and keeps every argument and result buffer until its token retires).
-//! - Every kind method crosses through the one `invoke(inst, slot, &Call, out)` (core 3.0). A live token
+//! - Every kind method crosses through the one `invoke(inst, slot, &Call, out)` (core 2.0). A live token
 //!   reaches a call only through its `Session` (`&mut`, I6) or its `Chain`: a session method called
 //!   plainly carries token 0 and the shim answers FAULT.
 //!
@@ -500,7 +500,7 @@ static NO_GROW: Host = Host::new(
     },
 );
 
-/// The host side of a host service (core 3.0, `HostFns::service`): append `bytes` to the answer block
+/// The host side of a host service (core 2.0, `HostFns::service`): append `bytes` to the answer block
 /// the plugin handed. False, with nothing written, when the block has no room for all of `bytes`: a
 /// service answer is never grown, because the block is the plugin's own storage and not a buffer of
 /// this host's. No allocation, and `bytes` is copied exactly once, into the block.
@@ -1082,7 +1082,7 @@ impl crate::image::Opened {
 }
 
 /// The five kind shims through this module's safe API, over one fixture image whose table has one entry of
-/// each role (core 3.0). It replaces the per-arity slot cases: a session method reaches its session only
+/// each role (core 2.0). It replaces the per-arity slot cases: a session method reaches its session only
 /// through `Session`, a chain only through `Chain`, and the shape grows by prefix (the growth cases).
 #[cfg(all(test, not(loom)))]
 mod call_tests {

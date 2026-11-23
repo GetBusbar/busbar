@@ -425,7 +425,7 @@ A `tap`, being fire-and-forget, has no `on_error` to speak of: its reply is disc
 The transport is the **memory ABI**: the plugin exports one symbol, `busbar_plugin_door`, which
 answers a table of typed slots, one per operation: `decide`, `transform`, `notify`, `configure`,
 `status`, `describe`, `serve`. `abi_version` in the manifest is the hook kind's version
-(`abi::hook::ABI_VERSION`, 3); the host accepts exactly that version and refuses an older or newer
+(`abi::hook::ABI_VERSION`, 2); the host accepts exactly that version and refuses an older or newer
 plugin at boot. A hook plugin built against an earlier SDK no longer loads; see
 [Rebuilding a plugin against the 1.6.0 SDK](plugin-sdk-migration-1.6.md). Every slot is
 called off the request's own worker thread, so a hook that sleeps or spins loses only its own call.
