@@ -218,6 +218,7 @@ impl GovState {
             budget_flushes: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             budget_flush_runner: BudgetFlushRunner::default(),
             fee_debt: super::fee_debt::FeeDebtProducer::default(),
+            fee_obligations_released: tokio::sync::Notify::new(),
             storeless: false,
             deleting_budget_buckets: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             pending_metering: PendingMetering::new(),
@@ -1845,6 +1846,9 @@ impl GovState {
         }
         let obligations = cell.fee_obligations.saturating_sub(1);
         cell.mutate(|cell| cell.fee_obligations = obligations);
+        if obligations == 0 {
+            self.fee_obligations_released.notify_waiters();
+        }
     }
 
     /// This GovState with its trusted native fee-debt observer owner (the Node book), held

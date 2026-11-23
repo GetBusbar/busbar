@@ -382,8 +382,31 @@ impl GovState {
     pub async fn delete_key_outcome_claimed_async(
         &self,
         id: &str,
-        _claim: &IdentityMutationGuard<'_>,
+        claim: &IdentityMutationGuard<'_>,
     ) -> Result<(), KeyMutationError> {
+        // Close admission and cut the live requests before asking their normal release path
+        // to settle. Keep the delete reason on those cuts; durable revocation also refuses
+        // new uses on peers while the tombstone waits for the local money owners.
+        self.refresh_order.patch(|| {
+            self.denylist
+                .insert_cut(id, super::revocation::CutReason::Deleted)
+        });
+        self.revoke_claimed_async(id, "key deleted", claim).await?;
+        loop {
+            let released = self.fee_obligations_released.notified();
+            tokio::pin!(released);
+            // Register before reading the predicate, so a final release cannot be missed.
+            released.as_mut().enable();
+            if !self
+                .budget
+                .write(id)
+                .get(id)
+                .is_some_and(|cell| cell.fee_obligations != 0)
+            {
+                break;
+            }
+            released.await;
+        }
         let _correction = self.correction_claims.claim_async(id.into()).await;
         self.settle_correction_for_delete_async(id).await?;
         let _budget = self.hold_budget_flush_deletion(id);
