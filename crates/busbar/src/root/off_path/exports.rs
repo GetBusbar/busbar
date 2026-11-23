@@ -29,17 +29,8 @@ impl Exports {
 
     pub(crate) fn calls(
         &self,
-    ) -> std::collections::BTreeMap<String, Arc<dyn busbar_contract::export_calls::ExportCalls>>
-    {
-        self.doors
-            .iter()
-            .map(|(name, door)| {
-                (
-                    name.clone(),
-                    Arc::clone(door) as Arc<dyn busbar_contract::export_calls::ExportCalls>,
-                )
-            })
-            .collect()
+    ) -> std::collections::BTreeMap<String, Arc<busbar_kernel::export::pump::PortDoor>> {
+        self.doors.clone()
     }
 
     pub(crate) fn start(&self) -> Result<(), String> {

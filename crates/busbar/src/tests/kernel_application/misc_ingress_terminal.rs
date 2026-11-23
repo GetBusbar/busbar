@@ -8,7 +8,7 @@ use std::time::Instant;
 use axum::{http::StatusCode, response::IntoResponse};
 use busbar_contract::records::{PlaneRequestCtx, ScopeRef, VirtualKey};
 use busbar_kernel as kernel;
-use kernel::ingress::{destination_guard, finish_admitted, finish_rejected, pool_label};
+use kernel::ingress::{destination_guard, finish_admitted, finish_rejected, member_set_label};
 use kernel::state::App;
 
 use crate::root::test_plugins as plugins;
@@ -62,10 +62,10 @@ async fn deployment(pool: &str) -> Arc<App> {
         crate::root::real_store::build_boot_generation(config, plugin_config, &rules)
             .await
             .expect("the actual product builds the host deployment");
-    if !crate::root::kernel::ROOT_CARD.keeps_store() {
+    if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
         limits.stage_boot();
-        if !crate::root::kernel::ROOT_CARD.keeps_store() {
-            crate::root::kernel::ROOT_CARD
+        if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
+            crate::root::kernel::ROOT_RATE_CARD
                 .keep_in_store(
                     app.governance
                         .as_ref()
@@ -76,7 +76,7 @@ async fn deployment(pool: &str) -> Arc<App> {
                 )
                 .expect("the native rate-card Store binds");
         };
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .boot_in_store(None)
             .await
             .expect("the configured Store boots its initial rate history");
@@ -234,7 +234,7 @@ async fn the_refused_terminal_labels_a_configured_pool_with_its_name() {
     let pool = "ingress-terminal-label-pool";
     let app = deployment(pool).await;
     assert_eq!(
-        pool_label(&app, pool),
+        member_set_label(&app, pool),
         pool,
         "the fixture's pool is configured, so the live label is its name"
     );
@@ -261,7 +261,7 @@ async fn the_refused_terminal_labels_a_configured_pool_with_its_name() {
 
     let unknown = "ingress-terminal-no-such-pool";
     assert_eq!(
-        pool_label(&app, unknown),
+        member_set_label(&app, unknown),
         kernel::telemetry::POOL_LABEL_UNRESOLVED
     );
     let unresolved_proto = "ingress-terminal-label-unresolved-proto";

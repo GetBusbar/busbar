@@ -88,21 +88,25 @@ pub(crate) fn mod_token_series(
 
 /// `mod`: a key's grant list, built once per key mint or binding load (control plane).
 pub(crate) fn mod_grant_scopes(
-    pools: Option<Vec<String>>,
+    member_sets: Option<Vec<String>>,
     plane: Option<Vec<ScopeRef>>,
 ) -> Option<Vec<ScopeRef>> {
-    if pools.is_none() && plane.is_none() {
+    if member_sets.is_none() && plane.is_none() {
         return None;
     }
-    let mut list: Vec<ScopeRef> = pools.into_iter().flatten().map(ScopeRef::pool).collect();
+    let mut list: Vec<ScopeRef> = member_sets
+        .into_iter()
+        .flatten()
+        .map(ScopeRef::pool)
+        .collect();
     list.extend(plane.into_iter().flatten());
     Some(list)
 }
 
 /// `mod`: a self-serve key's member set grant, built once per self-serve mint or refresh (control
 /// plane: its only callers are in `crate::off_path::governance::self_serve`).
-pub(crate) fn pool_scopes(allowed_pools: Option<Vec<String>>) -> Option<Vec<ScopeRef>> {
-    let list = allowed_pools?;
+pub(crate) fn member_set_scopes(allowed_sets: Option<Vec<String>>) -> Option<Vec<ScopeRef>> {
+    let list = allowed_sets?;
     Some(list.into_iter().map(ScopeRef::pool).collect())
 }
 
