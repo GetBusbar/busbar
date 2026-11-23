@@ -313,8 +313,14 @@ struct AdoptedSide {
     /// The one event read from the adopted session and not yet taken by the plane session.
     held: Option<busbar_kernel::plane_driver::port_duplex::ClientEvent>,
     /// The upgraded session's limit, its plane's stated ceiling (D_SESSION_CEILING_S), handed to
-    /// this supervisor with the connection. `None`: the plane states none.
+    /// this supervisor with the connection. `None`: the plane states none, or it passed.
     until: Option<tokio::time::Instant>,
+    /// Where this supervisor says the limit passed, and learns the session has nothing more to
+    /// write (`SessionLimit::over`).
+    limit: Arc<busbar_kernel::plane_driver::port_duplex::SessionLimit>,
+    /// The limit passed: the session is being ended at it, its plane's last messages written,
+    /// and the connection is closed (CR_TIMEOUT) once it has nothing more to write.
+    ending: bool,
 }
 
 struct Waiting {
@@ -543,17 +549,24 @@ async fn supervise(
                 // a later close (an adopted session's) be waited on.
                 revoked.set(revocation.revoked());
             },
-            // The adopted session reached its plane's stated ceiling: the engine ends it, as timed
-            // out (CR_TIMEOUT), and its unit settles once as a cut answer.
+            // The adopted session reached its plane's stated ceiling: the engine cuts the caller's
+            // side at it, so the relay ends the plane session as at any limit (a D_ENDING plane is
+            // told why, P_ENDING END_DEADLINE, and its last messages are written). Nothing more of
+            // the caller is wanted.
             () = poll_fn(|cx| clock_passed(session_clock.as_mut(), cx)),
                 if close.is_some() && session_due.is_some() => {
                 tracing::info!(
                     listener = %native.slot,
                     admin = native.admin.is_some(),
-                    "an upgraded session reached its plane's stated ceiling (CR_TIMEOUT)"
+                    "an upgraded session reached its plane's stated ceiling"
                 );
-                input_open = false;
-                session_limit_reached(&ingress, &mut waiting, &mut close);
+                if let Some(side) = adopted.as_mut() {
+                    input_open = false;
+                    side.until = None;
+                    side.held = None;
+                    side.ending = true;
+                    side.limit.reach();
+                }
             },
             () = poll_fn(|cx| clock_passed(request_clock.as_mut(), cx)),
                 if close.is_some() && request_due.is_some() => {
@@ -575,8 +588,11 @@ async fn supervise(
             input = lanes.next_input(), if input_open && adopted.as_ref().is_none_or(|side| side.held.is_none()) => {
                 let Some(input) = input else { input_open = false; continue };
                 if let Some(side) = adopted.as_mut() {
-                    // After the hand-over: a message of the caller, its close, or its loss.
-                    side.held = Some(super::handover::event_of(input));
+                    // After the hand-over: a message of the caller, its close, or its loss. A
+                    // session cut at its limit takes nothing more of the caller.
+                    if !side.ending {
+                        side.held = Some(super::handover::event_of(input));
+                    }
                     continue;
                 }
                 if let Inbound::Head { stream, .. } = &input {
@@ -657,6 +673,8 @@ async fn supervise(
                                     to_plane: next.to_plane,
                                     held: None,
                                     until: next.until,
+                                    limit: next.limit,
+                                    ending: false,
                                 });
                                 // No further request arrives on an adopted connection.
                                 waiting.clear();
@@ -772,6 +790,20 @@ async fn supervise(
                     // The plane session is over: nothing more of the caller is wanted.
                     _ => {},
                 }
+            },
+            // The session cut at its limit has nothing more to write: the engine ends it, as timed
+            // out (CR_TIMEOUT), and its unit settles once as a cut answer. Last of all: the answer
+            // and the adopted session are driven first, so its plane's last messages are fed to
+            // the session before the close.
+            () = poll_fn(|cx| adopted.as_ref().expect("guarded").limit.poll_over(cx)),
+                if close.is_some() && adopted.as_ref().is_some_and(|side| side.ending) => {
+                tracing::info!(
+                    listener = %native.slot,
+                    admin = native.admin.is_some(),
+                    "an upgraded session ended at its plane's stated ceiling (CR_TIMEOUT)"
+                );
+                input_open = false;
+                session_limit_reached(&ingress, &mut waiting, &mut close);
             },
         }
     }
