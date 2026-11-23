@@ -717,11 +717,6 @@ async fn run(
             ),
         ))
     });
-    // Bootstrap opens the Store before the full converting configuration is resolved. Judge its
-    // authored references now: opening may settle away an unused setting, so neither the later
-    // conversion check nor the restarted boot can recover an undeclared reference it held.
-    config_validate::check_undeclared_references(&base_cfg, &deploy.plugins)
-        .unwrap_or_else(|error| die(error));
     let authoring_seal = busbar_kernel::seal::acquire();
     let base_store_settings = serde_json::to_value(
         base_cfg
@@ -749,6 +744,13 @@ async fn run(
         instances: Arc::clone(&boot_instances),
         booted: Default::default(),
     };
+    // Bootstrap opens the Store before the full converting configuration is resolved. Judge its
+    // authored references now: opening may settle away an unused setting, so neither the later
+    // conversion check nor the restarted boot can recover an undeclared reference it held. The
+    // image protection above runs first, so a Store archive the start scan did not admit is
+    // refused naming its file and the check that refused it.
+    config_validate::check_undeclared_references(&base_cfg, &deploy.plugins)
+        .unwrap_or_else(|error| die(error));
     // The power-on self-test's verdict before the serving path's first crypto use (#172): the trust
     // store, the Store's opening and every listener come after it.
     self_test_passed();
@@ -808,7 +810,7 @@ async fn run(
             let converting = config::resolve_quietly_with_provider_planes(
                 &deploy, &defs, &provider_planes,
             )
-            .unwrap_or_else(|errs| die_list("effective configuration errors", errs));
+            .unwrap_or_else(|errs| die_list("config errors", errs));
             boot_instances
                 .check(&converting.config)
                 .unwrap_or_else(|error| die(error));
@@ -820,8 +822,9 @@ async fn run(
                 root::door_steps::offline_root_rules(c).map_err(|errors| errors.join("\n  - "))
             };
             // A 1.5.5 operator `token:` was already read as the `settings: {sha256}` step 5 writes
-            // in its place (`digest_held` above), so the document is judged as it is.
-            config_validate::check(
+            // in its place (`digest_held` above), so the document is judged as it is. A passing
+            // judgement's advisories are said by the restarted serving boot, not here as well.
+            config_validate::check_deferring_advice(
                 &converting.config,
                 config_validate::Check {
                     plugins: &deploy.plugins,
@@ -1187,7 +1190,7 @@ async fn run(
     let provider_planes =
         root::min3_provider_plan::descriptors(&effective_images).unwrap_or_else(|error| die(error));
     let resolved = config::resolve_with_provider_planes(&deploy, &defs, &provider_planes)
-        .unwrap_or_else(|errs| die_list("effective configuration errors", errs));
+        .unwrap_or_else(|errs| die_list("config errors", errs));
     let mut cfg = resolved.config;
     // The effective configuration's `log:` is the console filter from here (unless `--log`).
     busbar_kernel::observability::apply_configured_log(cfg.log.as_deref());

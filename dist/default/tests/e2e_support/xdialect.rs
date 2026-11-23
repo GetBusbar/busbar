@@ -96,6 +96,11 @@ use tokio_tungstenite::tungstenite::Message;
 use super::{Deployment, Key, Node, WAIT};
 use crate::common;
 
+/// The A2A operator's out-of-band root and the cards it signs: an agent the table approves is pinned
+/// to it (`trust.approve`).
+#[path = "signed_card.rs"]
+pub mod signed_card;
+
 // ---------------------------------------------------------------------------------------------
 // Framings
 // ---------------------------------------------------------------------------------------------
@@ -2897,6 +2902,43 @@ impl<'t> Matrix<'t> {
         for dialect in far_ends.keys() {
             config = config.replace(&format!("{{far_end:{dialect}}}"), &base(dialect));
         }
+        // An agent `trust.approve` names is pinned `jws_issuer_key` to the operator's root: an
+        // `unpinned` agent is never sighted, so never approvable (docs/a2a.md "What Busbar
+        // verifies", plane-a2a connect.rs). The corpus registers its agents `pin: unpinned` and
+        // is kept byte for byte (fixtures/xdialect/a2a/SOURCE.md), so the runner pins each agent
+        // it approves here: its registration's `pin:` names the rooted mechanism, its card is
+        // served signed by that root, and the root is written as its `trust:` entry.
+        let signer = signed_card::key(1);
+        let pinned = plane == "a2a" && !plan.approve.is_empty();
+        if pinned {
+            let mut agent: Option<&str> = None;
+            let mut lines = Vec::new();
+            for line in config.lines() {
+                // An agent entry (`    <name>:`) under `agents.agents`; its members sit deeper.
+                if let Some(name) = line
+                    .strip_prefix("    ")
+                    .filter(|rest| !rest.starts_with(' '))
+                    .and_then(|rest| rest.strip_suffix(':'))
+                {
+                    agent = Some(name);
+                }
+                let approved = agent.is_some_and(|name| plan.approve.iter().any(|a| a == name));
+                if approved && line.trim() == "pin: unpinned" {
+                    lines.push(line.replace("pin: unpinned", "pin: jws_issuer_key"));
+                } else {
+                    lines.push(line.to_owned());
+                }
+            }
+            config = lines.join("\n");
+            config.push('\n');
+            let root = signed_card::root_of(&signer);
+            config.push_str("trust:\n  agents:\n");
+            for agent in &plan.approve {
+                config.push_str(&format!(
+                    "    {agent}:\n      root: {{ mechanism: jws_issuer_key, key: \"{root}\" }}\n"
+                ));
+            }
+        }
         for (dialect, card) in &plan.cards {
             let far = far_ends
                 .get(dialect)
@@ -2910,7 +2952,11 @@ impl<'t> Matrix<'t> {
                 card = card.replace(&format!("{{far_end:{dialect}}}"), &base(dialect));
             }
             // Validate the expanded JSON before installing the persistent discovery answer.
-            let card = json::parse_value(card.as_bytes()).expect("the expanded agent card is JSON");
+            let mut card: Value =
+                json::parse_value(card.as_bytes()).expect("the expanded agent card is JSON");
+            if pinned && plan.approve.contains(dialect) {
+                card = signed_card::sign_card(card, &signer);
+            }
             *far.card.lock().expect("the far end's card") =
                 Some(json::to_vec(&card).expect("serialize the agent card"));
         }
@@ -3191,7 +3237,12 @@ impl<'t> Matrix<'t> {
         let table: &'t Table = self.table;
         let case = &table.cases[&cell.case];
         let caller = expand(&case.caller[&cell.caller], cell);
-        let upstream = expand(&case.upstream[&cell.upstream], cell);
+        // A refused row's case may spell no side for its upstream (the table loader admits it):
+        // nothing is scripted there, as the plane refuses before any egress.
+        let upstream = case
+            .upstream
+            .get(&cell.upstream)
+            .map_or_else(Value::new, |spelling| expand(spelling, cell));
         let runs: Vec<Run> = match (&cell.expect, cell.mode) {
             (Expect::Refused(_), _) => vec![Run::Refused],
             (Expect::Served, Mode::Whole) => vec![Run::Whole],

@@ -520,7 +520,15 @@ fn boot_twilio(far_end: u16) -> Node {
         Deployment::new("live-twilio"),
         &format!("ws://127.0.0.1:{far_end}"),
     );
-    twilio_deployment(deployment, "{ allowed_streams: [\"*\"] }", "").boot()
+    // The telephony route bills each signed delivery, so its verifier's role names the group
+    // charged for it (a billed signed route with no grouped role is not served).
+    twilio_deployment(
+        deployment,
+        "{ group: telephony, allowed_streams: [\"*\"] }",
+        "",
+    )
+    .section("groups:\n  telephony: {}\n")
+    .boot()
 }
 
 /// Twilio's `X-Twilio-Signature` for a request to `url`: the base64 of the HMAC-SHA1, keyed by
