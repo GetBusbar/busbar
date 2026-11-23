@@ -197,7 +197,7 @@ pub struct BillingFacts {
 }
 /// Validated immutable V9 payload. Raw construction cannot bypass its bounds.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PartitionedBillingV1(Box<BillingFacts>);
+pub struct PartitionedBillingV1(Box<BillingFacts>, u64);
 /// A malformed or unrepresentable selected billing history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BillingError;
@@ -338,7 +338,12 @@ impl PartitionedBillingV1 {
         {
             return Err(BillingError);
         }
-        let result = Self(Box::new(facts));
+        let classes: u64 = facts
+            .partitions
+            .iter()
+            .map(|p| p.classes.len() as u64)
+            .sum();
+        let result = Self(Box::new(facts), classes);
         let mut size = Size(0);
         result.visit(&mut size);
         if size.0 > BILLING_BYTES {
@@ -423,7 +428,6 @@ impl PartitionedBillingV1 {
             u64::from(b.final_target.unwrap_or(0)),
         );
         f.num("billing_partitions_count", b.partitions.len() as u64);
-        let mut classes = 0u64;
         for p in &b.partitions {
             let (scope, preparation, dispatch) = match p.scope {
                 PartitionScope::Session => ("session", 0, None),
@@ -469,9 +473,8 @@ impl PartitionedBillingV1 {
             );
             f.text("billing_partitions[].finality", p.finality.as_str());
             f.num("billing_partitions[].classes_count", p.classes.len() as u64);
-            classes += p.classes.len() as u64;
         }
-        f.num("billing_classes_count", classes);
+        f.num("billing_classes_count", self.1);
         for (index, p) in b.partitions.iter().enumerate() {
             for (class, c) in &p.classes {
                 f.num("billing_classes[].partition", index as u64);
@@ -667,6 +670,52 @@ fn read_era(r: &mut Reader<'_>) -> Option<BillingEra> {
         entry_id,
     })
 }
+/// One partition's header as the payload states it, and how many class rows follow the headers for it.
+fn read_partition(r: &mut Reader<'_>) -> Option<(BillingPartition, usize)> {
+    let scope = text(r)?;
+    let preparation = u32::try_from(r.num()?).ok()?;
+    let dispatch = ordinal(r)?;
+    let scope = match (scope.as_str(), preparation, dispatch) {
+        ("session", 0, None) => PartitionScope::Session,
+        ("attempt", preparation, dispatch) if preparation != 0 => PartitionScope::Attempt {
+            preparation,
+            dispatch,
+        },
+        _ => return None,
+    };
+    let kind = TargetKind::read(&text(r)?)?;
+    let instance = text(r)?;
+    let lane = text(r)?;
+    let provider = read_opt_text(r)?;
+    let selected_pool = read_opt_text(r)?;
+    let resource = read_opt_text(r)?;
+    let transport = text(r)?;
+    let transport = if transport.is_empty() {
+        None
+    } else {
+        Some(Transport::read(&transport)?)
+    };
+    let finality = Finality::read(&text(r)?)?;
+    let classes = usize::try_from(r.num()?).ok()?;
+    if classes > CLASSES {
+        return None;
+    }
+    Some((
+        BillingPartition {
+            scope,
+            kind,
+            instance,
+            lane,
+            provider,
+            selected_pool,
+            resource,
+            transport,
+            finality,
+            classes: BTreeMap::new(),
+        },
+        classes,
+    ))
+}
 impl PartitionedBillingV1 {
     pub(crate) fn read(r: &mut Reader<'_>) -> Option<Self> {
         if r.num()? != 1 {
@@ -713,57 +762,14 @@ impl PartitionedBillingV1 {
         if number > ATTEMPTS + 1 {
             return None;
         }
-        let mut partitions = Vec::new();
-        let mut sizes = Vec::new();
-        partitions.try_reserve_exact(number).ok()?;
-        sizes.try_reserve_exact(number).ok()?;
-        for _ in 0..number {
-            let scope = text(r)?;
-            let preparation = u32::try_from(r.num()?).ok()?;
-            let dispatch = ordinal(r)?;
-            let scope = match (scope.as_str(), preparation, dispatch) {
-                ("session", 0, None) => PartitionScope::Session,
-                ("attempt", preparation, dispatch) if preparation != 0 => PartitionScope::Attempt {
-                    preparation,
-                    dispatch,
-                },
-                _ => return None,
-            };
-            let kind = TargetKind::read(&text(r)?)?;
-            let instance = text(r)?;
-            let lane = text(r)?;
-            let provider = read_opt_text(r)?;
-            let selected_pool = read_opt_text(r)?;
-            let resource = read_opt_text(r)?;
-            let transport = text(r)?;
-            let transport = if transport.is_empty() {
-                None
-            } else {
-                Some(Transport::read(&transport)?)
-            };
-            let finality = Finality::read(&text(r)?)?;
-            let classes = usize::try_from(r.num()?).ok()?;
-            if classes > CLASSES {
-                return None;
-            }
-            sizes.push(classes);
-            partitions.push(BillingPartition {
-                scope,
-                kind,
-                instance,
-                lane,
-                provider,
-                selected_pool,
-                resource,
-                transport,
-                finality,
-                classes: BTreeMap::new(),
-            });
-        }
+        let read = (0..number)
+            .map(|_| read_partition(r))
+            .collect::<Option<Vec<_>>>()?;
         let total = usize::try_from(r.num()?).ok()?;
-        if total != sizes.iter().sum::<usize>() {
+        if total != read.iter().map(|(_, size)| size).sum::<usize>() {
             return None;
         }
+        let (mut partitions, sizes): (Vec<BillingPartition>, Vec<usize>) = read.into_iter().unzip();
         for (index, (partition, size)) in partitions.iter_mut().zip(sizes).enumerate() {
             for _ in 0..size {
                 if r.num()? != index as u64 {

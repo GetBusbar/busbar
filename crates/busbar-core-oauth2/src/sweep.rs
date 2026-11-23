@@ -13,13 +13,48 @@ use oauth_as::store::StorageError;
 use serde::de::DeserializeOwned;
 
 use crate::shared::{
-    atomic_schema, authority_body, bucket_holds, decode, digest, digest_key, encode, failed, kind,
-    now_secs, secs_of, tombstone, Bucket, Cell, FamilyBar, IndexRow, Indexed, Predicate, Record,
-    Records, ReplayRow, SessionRow, Shared, StakeRow, SubjectIndex, Swap, INDEX_GRACE_SECS,
-    LOST_REPLAY, LOST_ROW, RETIRE_AFTER_SECS, SUBJECT_INDEX, SWAP_ATTEMPTS,
+    atomic_kind, atomic_schema, authority_body, bucket_holds, decode, digest, digest_key, encode,
+    failed, kind, now_secs, secs_of, tombstone, Bucket, Cell, FamilyBar, IndexRow, Indexed,
+    Predicate, Record, Records, ReplayRow, SessionRow, Shared, StakeRow, SubjectIndex, Swap,
+    INDEX_GRACE_SECS, LOST_REPLAY, LOST_ROW, RETIRE_AFTER_SECS, SUBJECT_INDEX, SWAP_ATTEMPTS,
 };
 
 impl Shared {
+    /// Every record of kind `name`, read page by page: the sweeps' off-path read of a whole kind.
+    pub(crate) async fn list<T: DeserializeOwned>(
+        &self,
+        name: &str,
+    ) -> Result<Vec<T>, StorageError> {
+        let schema = Self::schema(name);
+        self.settle(&schema, None).await?;
+        let mut after = None;
+        let mut rows = Vec::new();
+        loop {
+            let page = self
+                .store
+                .page(&schema, b"", after.as_ref())
+                .await
+                .map_err(|e| failed("scan records", e))?;
+            for (_, value) in page.rows {
+                let seal = busbar_kernel::seal::lend();
+                let bytes = value.expose(&seal);
+                let body = if atomic_kind(name) {
+                    authority_body(bytes)?
+                } else {
+                    Some(bytes.as_slice())
+                };
+                if let Some(body) = body {
+                    rows.push(decode(name, body)?);
+                }
+            }
+            after = page.next;
+            if after.is_none() {
+                break;
+            }
+        }
+        Ok(rows)
+    }
+
     async fn sweep_claims(&self) -> Result<(), StorageError> {
         for name in ["replay", "spent", "shown"] {
             self.store

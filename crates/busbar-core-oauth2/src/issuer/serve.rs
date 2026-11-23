@@ -322,10 +322,11 @@ impl Issuer {
         ) else {
             return IssuerVerdict::Dead;
         };
-        let mut scopes = Vec::with_capacity(issued.scope.len());
-        for scope in issued.scope.iter() {
-            scopes.push(String::from(scope.as_str()));
-        }
+        let scopes: Vec<String> = issued
+            .scope
+            .iter()
+            .map(|scope| String::from(scope.as_str()))
+            .collect();
         IssuerVerdict::Live(Issued {
             // A client-only grant keeps `None`: it acts for the client itself (`Issued::subject`).
             subject: issued.subject.clone(),
@@ -391,12 +392,7 @@ impl Issuer {
     /// proof's `iat` leaves the window.
     async fn claim(&self, proof: &oauth_as::dpop::VerifiedProof) -> ProofVerdict {
         use oauth_as::store::Storage as _;
-        let mut replay_id =
-            String::with_capacity(REPLAY_PREFIX.len() + proof.jkt.len() + 1 + proof.jti.len());
-        replay_id.push_str(REPLAY_PREFIX);
-        replay_id.push_str(&proof.jkt);
-        replay_id.push(':');
-        replay_id.push_str(&proof.jti);
+        let replay_id = [REPLAY_PREFIX, &proof.jkt, ":", &proof.jti].concat();
         match self
             .server
             .store()

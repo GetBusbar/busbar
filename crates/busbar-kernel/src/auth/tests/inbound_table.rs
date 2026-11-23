@@ -854,7 +854,7 @@ fn core_answers_carry_their_headers_and_escape_their_text() {
         br#"{"error":{"code":"rate_limited","message":"Rate limit \"x\"\n"}}"#
     );
     assert_eq!(
-        core_answer::body("a", "\u{1}\\"),
+        crate::cold::auth::answer::body("a", "\u{1}\\"),
         br#"{"error":{"code":"a","message":"\u0001\\"}}"#
     );
 }
