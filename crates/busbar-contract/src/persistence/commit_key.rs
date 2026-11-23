@@ -10,12 +10,12 @@
 //! [`SelfFenced::check`] proves from the candidate's shape before the key exists.
 
 use super::{control, Address, Candidate, ExpectedValue, Mutation, PreparedCandidate};
-use crate::abi::store::v4 as wire;
 
-/// Exclusive upper bound of a writer's queue slots.
-pub const MAX_SLOTS: u32 = wire::MAX_SLOTS;
-/// Slot value of a self-fenced key; its sequence is always zero.
-pub const SLOT_SELF_FENCED: u32 = wire::SLOT_SELF_FENCED;
+/// Exclusive upper bound of a writer's queue slots (the store wire's `MAX_SLOTS`; busbar-ports
+/// `codec/store_tests.rs` holds the two equal).
+pub const MAX_SLOTS: u32 = 65_536;
+/// Slot value of a self-fenced key; its sequence is always zero (the store wire's `SLOT_SELF_FENCED`).
+pub const SLOT_SELF_FENCED: u32 = u32::MAX;
 
 /// The dedupe key a commit travels with. The loader reads it; only the facade
 /// (slotted) or a proven self-fenced candidate (self-fenced) can make one.

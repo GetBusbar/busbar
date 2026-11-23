@@ -143,6 +143,35 @@ fn serve_split(
 }
 
 fn serve_boot_jwks(listener: std::net::TcpListener, app: Arc<App>) {
+    let _ = serve_boot_front(listener).set(busbar_kernel::build_router(app));
+}
+
+/// The issuer's public origin, over TLS, before its App is published: the deployment that is its
+/// own protected resource opens its verifier (which reads the issuer's discovery document and key
+/// set at this origin) before the issuer it serves exists. The returned slot takes the router that
+/// answers; until then every request is refused 503, and the verifier reads the origin again when
+/// it next needs a key.
+fn serve_boot_front(listener: std::net::TcpListener) -> Arc<std::sync::OnceLock<axum::Router>> {
+    let slot: Arc<std::sync::OnceLock<axum::Router>> = Arc::default();
+    let answering = Arc::clone(&slot);
+    let router = axum::Router::new().fallback(move |request: axum::extract::Request| {
+        let answering = Arc::clone(&answering);
+        async move {
+            match answering.get() {
+                Some(router) => tower::ServiceExt::oneshot(router.clone(), request)
+                    .await
+                    .unwrap_or_else(|never| match never {}),
+                None => axum::response::IntoResponse::into_response(
+                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                ),
+            }
+        }
+    });
+    serve_boot_router(listener, router);
+    slot
+}
+
+fn serve_boot_router(listener: std::net::TcpListener, router: axum::Router) {
     struct Server {
         stop: Option<tokio::sync::oneshot::Sender<()>>,
         thread: Option<std::thread::JoinHandle<()>>,
@@ -167,7 +196,7 @@ fn serve_boot_jwks(listener: std::net::TcpListener, app: Arc<App>) {
             let listener = tokio::net::TcpListener::from_std(listener)
                 .expect("the actual JWKS listener enters its runtime");
             tokio::select! {
-                _ = serve_tls(listener, busbar_kernel::build_router(app)) => {},
+                _ = serve_tls(listener, router) => {},
                 _ = stopped => {},
             }
         });
@@ -330,10 +359,23 @@ async fn try_build_application(
     if let Some(deployment) = oauth_as {
         document["public_url"] = serde_json::json!(deployment.public_url);
         // The protected resource the issuer issues for (its audience): the MCP plane instance
-        // (its section is `tools:`) at the issuer's origin. With no protected resource the
-        // issuer issues nothing and serves nothing.
+        // (its section is `tools:`) with its route bound to the issuer's origin. Core reads only
+        // the settled `routes.<id>.audience` (a plane's `canonical_uri` lands there for the NEXT
+        // boot), so the route states it. With no protected resource the issuer issues nothing and
+        // serves nothing.
         if document.get("tools").is_none() {
-            document["tools"] = serde_json::json!({ "canonical_uri": deployment.public_url });
+            document["tools"] = serde_json::json!({
+                "canonical_uri": deployment.public_url,
+                "routes": { "2": { "audience": deployment.public_url } },
+            });
+        }
+        // The deployment's signing input: core's at-rest key derives from it, and the issuer seals
+        // the signing key it generates under that key (it never keeps a private key in the clear).
+        if document["auth"]["signing_key"].is_null() {
+            let signing_key = directory.join("signing-key");
+            std::fs::write(&signing_key, hex::encode([0x46u8; 32]))
+                .expect("write the signing input");
+            document["auth"]["signing_key"] = serde_json::json!({ "file": signing_key });
         }
         document["oauth_as"] =
             serde_json::to_value(deployment.block.authoring(&busbar_kernel::seal::acquire()))
@@ -590,6 +632,10 @@ async fn try_build_application(
         (opened_store, None)
     };
     let carried = authorization_server.as_deref().or(prior);
+    // A plain build over the shared namespace carries the first application's Store and rules
+    // only: the planes a deployment mounts are fixed at its boot, so each configuration is a
+    // fresh boot over that one Store, never a reload that holds the new plane for restart.
+    let build_prior = if shared { None } else { carried };
     let opened_store = match opened_store {
         Some(opened) => opened,
         None => {
@@ -621,7 +667,7 @@ async fn try_build_application(
         HashSet::new(),
         HashSet::new(),
         (None, None),
-        carried,
+        build_prior,
         &rules,
         Some(opened_store),
         false,
@@ -634,16 +680,16 @@ async fn try_build_application(
         .expect("the OAuth deployment owns governance")
         .core_store_handle()
         .expect("the OAuth deployment retains its admitted Store");
-    if let Some(bound) = crate::root::kernel::ROOT_CARD.card_store() {
+    if let Some(bound) = crate::root::kernel::ROOT_RATE_CARD.rate_card_store() {
         assert!(
             bound.is_bound_to(&price_store),
             "OAuth reloads must retain the price authority's exact CoreStore"
         );
     } else {
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .keep_in_store(price_store, busbar_kernel::door::op_id().counter())
             .expect("the first OAuth deployment binds its native price Store");
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .boot_in_store(None)
             .await
             .expect("the first OAuth deployment boots its native price history");
@@ -651,6 +697,13 @@ async fn try_build_application(
     limits.keep().await.expect("the product limits commit");
     if let Some(rotate) = rotate {
         rotate.await;
+    }
+    // The boot settles the issuer once the planes have settled their audiences
+    // (`root::min3_boot`); this fixture stops at the application build, so it settles with the
+    // one protected resource it wrote. Until then only the metadata and JWKS paths answer.
+    if let Some(deployment) = oauth_as {
+        busbar_kernel::issuer::seam::settle(app.issuer(), vec![deployment.public_url.to_owned()])
+            .await?;
     }
     let app = Arc::new(app);
     if shared {

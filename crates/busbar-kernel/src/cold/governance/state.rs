@@ -18,20 +18,6 @@ pub(crate) fn mod_error_text(error: &dyn std::fmt::Display) -> String {
     format!("{error}")
 }
 
-/// `mod`: the per-bucket overflow sentinel a metering cell coalesces into once its shard is at cap.
-#[cold]
-pub(crate) fn mod_overflow_sentinel(key: &MeterKey) -> MeterKey {
-    (
-        crate::governance::METERING_OVERFLOW_KEY_ID.to_owned(),
-        key.1,
-        crate::governance::METERING_OVERFLOW_LABEL.to_owned(),
-        crate::governance::METERING_OVERFLOW_LABEL.to_owned(),
-        key.4,
-        String::new(),
-        key.6.clone(),
-    )
-}
-
 /// `mod`: a metering cell's owned identity, copied from the probe once, when the cell is created.
 #[cold]
 pub(crate) fn mod_meter_key_first(key: &MeterKey) -> MeterKey {
@@ -167,13 +153,6 @@ pub(crate) fn tickets_encoded_record(
     bytes.extend_from_slice(&expires_at.to_be_bytes());
     bytes.extend_from_slice(record);
     busbar_contract::Secret::new(bytes)
-}
-
-/// `tickets`: the consumer body a ticket's spend hands back to its caller, who owns it: copied
-/// once per redemption, off the record the spend kept.
-#[cold]
-pub(crate) fn tickets_record_body(body: &[u8]) -> Vec<u8> {
-    body.to_vec()
 }
 
 /// `tickets`: the audit resource of a ticket refused because its signing key rotated.
