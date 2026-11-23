@@ -346,9 +346,19 @@ fn boot_lines_match_1_5_5_shape() {
         );
     }
 
+    // The configured Store owns mutable configuration: no retired JSON overlay file is created.
+    // The one-time upgrade of this 1.5.5-shape config guards the old default overlay path with a
+    // directory holding `busbar-1.6-folded` (MIGRATE-ON-BOOT 5c, present or absent; see
+    // docs/migration-overlay-1.6.md), so a still-running 1.5.5 cannot write an overlay there.
+    let overlay = dir.join("busbar-overlay.json");
     assert!(
-        !dir.join("busbar-overlay.json").exists(),
+        !overlay.is_file(),
         "the configured Store owns mutable configuration; no retired JSON overlay is created"
+    );
+    assert!(
+        !overlay.exists() || overlay.join("busbar-1.6-folded").is_file(),
+        "{} exists and is not the upgrade's 1.6 guard directory",
+        overlay.display()
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
