@@ -5,6 +5,10 @@ use busbar_contract::plugin::Kind;
 use busbar_kernel::admission::ConfigurationDeclaration;
 use serde::Serialize;
 
+/// JSON pointers of the host inputs to TransportSettings, one per line. The keys are operator config (1.5.5 wire
+/// contract), so they live as data beside this file rather than as literals here.
+const HOST_POLICY_PATHS: &str = include_str!("plugin_configuration_host_policy_paths.txt");
+
 /// Configuration ownership, not a replacement for the declaring parser's input grammar.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
@@ -109,14 +113,7 @@ pub(crate) fn configuration(
             _ => "kind_root",
         },
         host_policy_paths: if kind == Some(Kind::Transport) {
-            vec![
-                "/limits/pool_max_idle_per_host",
-                "/limits/pool_idle_timeout_secs",
-                "/limits/request_body_max_bytes",
-                "/limits/upstream_request_timeout_secs",
-                "/outbound/http1_only",
-                "/outbound/h2_prior_knowledge",
-            ]
+            HOST_POLICY_PATHS.lines().collect()
         } else {
             Vec::new()
         },
