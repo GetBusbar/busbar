@@ -26,7 +26,8 @@ mod e2e_support;
 
 use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{
-    bearer, post_json, send, streams_section, Deployment, Node, Reply, Scripted, REALTIME_PROTOCOL,
+    bearer, post_json, realtime_mint_answer, send, streams_section, Deployment, Node, Reply,
+    Scripted, PROVIDER_SECRET, REALTIME_PROTOCOL,
 };
 
 const MINT: &str = "/v1/realtime/client_secrets";
@@ -46,7 +47,9 @@ a=setup:actpass\r\na=mid:1\r\na=sctp-port:5000\r\n";
 
 /// A node whose streaming sessions dial `test-model`; `other-model` is a second model on the same
 /// realtime provider, so a key can be granted a real model that is not the session's. The provider
-/// is a loopback plaintext upstream that takes no credential, as the conformance judge's is.
+/// is a loopback plaintext upstream that takes no credential, as the conformance judge's is; a
+/// granted mint dials it (D9105), so each test scripts it to answer a GA mint
+/// ([`realtime_mint_answer`]).
 fn boot(tag: &str, provider: &Scripted) -> Node {
     const LOOPBACK: &str =
         "insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n";
@@ -99,7 +102,7 @@ fn call(node: &Node, secret: &str) -> Reply {
 
 #[test]
 fn a_key_granted_the_sessions_model_is_minted_a_client_secret() {
-    let provider = Scripted::start(201, &json!({}));
+    let provider = Scripted::start(200, &realtime_mint_answer());
     let node = boot("secret-granted", &provider);
     let key = key_for(&node, "granted", "test-model");
 
@@ -113,13 +116,23 @@ fn a_key_granted_the_sessions_model_is_minted_a_client_secret() {
         "the caller's key is never echoed in the mint"
     );
     assert_ne!(secret, key, "the client secret is not the caller's key");
+    // D9105: the provider's own secret lives only in core's sealed ticket record.
+    assert_ne!(
+        secret, PROVIDER_SECRET,
+        "the client secret is core's ticket"
+    );
+    assert!(
+        !minted.text().contains(PROVIDER_SECRET),
+        "the provider's secret is never handed to the caller: {}",
+        minted.text()
+    );
 }
 
 /// `allowed_streams: ["*"]` grants every stream (the one spelling of "every item of a kind"):
 /// request admission admits it to `test-model`, so the mint's ENTITLE answers it the same.
 #[test]
 fn a_key_granted_every_stream_is_minted_a_client_secret() {
-    let provider = Scripted::start(201, &json!({}));
+    let provider = Scripted::start(200, &realtime_mint_answer());
     let node = boot("secret-every", &provider);
     let key = key_for(&node, "every", "*");
 
@@ -135,7 +148,7 @@ fn a_key_granted_every_stream_is_minted_a_client_secret() {
 
 #[test]
 fn a_key_granted_another_model_is_refused_not_granted() {
-    let provider = Scripted::start(201, &json!({}));
+    let provider = Scripted::start(200, &realtime_mint_answer());
     let node = boot("secret-other", &provider);
     let key = key_for(&node, "other", "other-model");
 
@@ -158,7 +171,7 @@ fn a_key_granted_another_model_is_refused_not_granted() {
 
 #[test]
 fn a_mint_with_no_credential_is_the_unverified_answer() {
-    let provider = Scripted::start(201, &json!({}));
+    let provider = Scripted::start(200, &realtime_mint_answer());
     let node = boot("secret-anon", &provider);
 
     let refused = send(
@@ -179,13 +192,15 @@ fn a_mint_with_no_credential_is_the_unverified_answer() {
 
 #[test]
 fn a_spent_client_secret_is_refused() {
-    let provider = Scripted::start(201, &json!({}));
+    let provider = Scripted::start(200, &realtime_mint_answer());
     let node = boot("secret-spent", &provider);
     let key = key_for(&node, "spender", "test-model");
     let minted = post_json(node.data, MINT, &key, BODY);
     assert_eq!(minted.status, 200, "the mint: {}", minted.text());
     let secret = secret_of(&minted)
         .unwrap_or_else(|| panic!("a mint states its client secret: {}", minted.text()));
+    // The mint done, the provider answers the placed call.
+    provider.set(201, &json!({}));
 
     let first = call(&node, &secret);
     assert!(
