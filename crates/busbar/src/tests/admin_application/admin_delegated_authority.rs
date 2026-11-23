@@ -323,7 +323,7 @@ async fn test_admin_v1_put_auth_accepts_a_renamed_operator_provider() {
         // The identity providers' key set is a loopback JWKS (docs/configuration.md
         // `outbound.block_private_addresses`).
         "outbound": { "block_private_addresses": false },
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "auth": crate::distribution::rig::native_admin::operator_auth(operator, &signing_key),
         "store": { "module": module, "settings": settings },
         "advanced": {  },
         "identity-providers": {},
