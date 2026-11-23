@@ -1212,11 +1212,30 @@ fn class_code(class: Option<WireStatusClass>) -> u32 {
 
 /// `base` joined with `target` into `out` (cleared first): `base` less its trailing `/`s, a web URL's `\`s
 /// read as `/`, then `target` as text (each invalid UTF-8 sequence one U+FFFD, as `from_utf8_lossy`).
+/// A `target` of `/` alone names the endpoint `base` is: `base` unchanged (its `\`s read as `/`), or `/`
+/// when it has no path.
 fn join_into(out: &mut String, base: &str, target: &[u8]) {
     out.clear();
     let web_backslashes = base
         .split_once("://")
         .is_some_and(|(scheme, _)| base.contains('\\') && web_scheme(scheme));
+    if target == b"/" {
+        // The target `/` is the configured endpoint itself (an MCP server's `url`): its path is
+        // left as written, never given a trailing `/` it does not have. A base with no path at all
+        // is the root, `/`.
+        if web_backslashes {
+            out.extend(base.chars().map(|c| if c == '\\' { '/' } else { c }));
+        } else {
+            out.push_str(base);
+        }
+        let has_path = out
+            .split_once("://")
+            .is_none_or(|(_, rest)| rest.contains('/'));
+        if !has_path {
+            out.push('/');
+        }
+        return;
+    }
     if web_backslashes {
         // The trailing `/`s are trimmed after the `\` became `/`.
         let kept = base.trim_end_matches(['/', '\\']).len();

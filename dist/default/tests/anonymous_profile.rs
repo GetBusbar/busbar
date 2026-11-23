@@ -48,7 +48,7 @@ const ADMIN_TOKEN_SHA256: &str = "d321b271cf1b9bdf54eb40c5011b7168a5e8ccb42cb18a
 /// the node also registers `other`, not granted). The two plane kinds are stated by the a2a and
 /// mcp images' routes (`agent`, `mcp_server`).
 const BINDING: &str =
-    "{ allowed_pools: [e2e], allowed_agents: [conformance-agent], allowed_tools: [probe, probe_ping], allowed_decisions: [\"*\"], allowed_streams: [\"*\"] }";
+    "{ allowed_pools: [e2e], allowed_agents: [conformance-agent], allowed_tools: [probe, probe_ping], allowed_decisions: [e2e], allowed_streams: [\"*\"] }";
 
 /// The MCP session revision the tests open, and the tool both registrations serve.
 const REVISION: &str = "2025-06-18";
@@ -574,6 +574,15 @@ fn boot_with(
     node
 }
 
+/// An anonymous realtime client-secret mint is refused: at admission (outside the grant), or by
+/// the host's ticket mint, which issues tickets only to a key (`mint_failed`, never a secret).
+fn secret_refused(reply: &Reply) -> bool {
+    refused(reply)
+        || (!(200..300).contains(&reply.status)
+            && reply.text().contains("mint_failed")
+            && !reply.text().contains("\"ek_"))
+}
+
 fn refused(reply: &Reply) -> bool {
     // A plane can answer an admitted request at an admission status too (for example,
     // A2A's TASK_NOT_FOUND and METHOD_NOT_FOUND are 404). Both JSON-RPC planes render
@@ -661,14 +670,12 @@ fn anonymous_profile_every_plane_serves_within_the_binding_and_refuses_outside_i
         json!({ "model": pool, "messages": [{ "role": "user", "content": "hi" }] }).to_string()
     };
     let decide = |pool: &str| json!({ "model": pool, "state": { "amount": 7 } }).to_string();
-    let realtime =
-        |pool: &str| json!({ "session": { "type": "realtime", "model": pool } }).to_string();
     let a2a = json!({ "jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {
         "message": { "role": "user", "parts": [{ "kind": "text", "text": "hi" }], "messageId": "m1" },
     } })
     .to_string();
     // (plane, path, within the grant, outside it): the same request, granted and not.
-    let planes: [(&str, String, String, String, String); 4] = [
+    let planes: [(&str, String, String, String, String); 3] = [
         (
             "llm",
             "/v1/chat/completions".into(),
@@ -682,13 +689,6 @@ fn anonymous_profile_every_plane_serves_within_the_binding_and_refuses_outside_i
             decide("e2e"),
             "/v1/systemone".into(),
             decide("other"),
-        ),
-        (
-            "streaming",
-            "/v1/realtime/client_secrets".into(),
-            realtime("e2e"),
-            "/v1/realtime/client_secrets".into(),
-            realtime("other"),
         ),
         (
             "a2a",
@@ -714,6 +714,20 @@ fn anonymous_profile_every_plane_serves_within_the_binding_and_refuses_outside_i
                 "{plane}: outside the grant served: {} {}",
                 other.status,
                 other.text()
+            ));
+        }
+    }
+    // Streaming: a realtime client secret is a ticket held by a key, and a caller with no
+    // credential has none, so the mint is refused whatever the binding grants (by design, PM
+    // D-ENGINE-OWNER-Q 4a).
+    for model in ["e2e", "other"] {
+        let body = json!({ "session": { "type": "realtime", "model": model } }).to_string();
+        let minted = post(node.data, "/v1/realtime/client_secrets", &[], &body);
+        if !secret_refused(&minted) {
+            failures.push(format!(
+                "streaming: an anonymous realtime client secret ({model}) is not refused: {} {}",
+                minted.status,
+                minted.text()
             ));
         }
     }
@@ -801,7 +815,8 @@ const UNGRANTED: &str = "{ allowed_pools: [other], allowed_tools: [other] }";
 /// ANON-MATRIX: one request per linked plane (llm, mcp, a2a, decisions, streaming) from a caller
 /// that presents no credential, on the node whose `role_bindings.anonymous` grants it and on the
 /// node whose binding grants nothing the request names. Every plane answers the granted caller
-/// exactly 200 (served by its own plane, not merely "not refused": a 5xx is a failure) and the
+/// exactly 200 (served by its own plane, not merely "not refused": a 5xx is a failure), except
+/// the streaming plane's client-secret mint, which no caller without a key is ever granted, and the
 /// ungranted caller exactly 403 (refusal row 10, one core path), and nothing the ungranted caller
 /// sent reaches an upstream. Every plane is judged before the test fails, so one run names every
 /// plane that departs.
@@ -837,7 +852,17 @@ fn anonymous_matrix_every_plane_serves_the_granted_caller_and_refuses_the_ungran
     let mut failures = Vec::new();
     for (plane, path, body) in &planes {
         let served = post(granted.data, path, &[], body);
-        if served.status != 200 {
+        if *plane == "streaming" {
+            // A realtime client secret is a ticket held by a key: even granted, a caller with
+            // no credential is refused it (by design, PM D-ENGINE-OWNER-Q 4a).
+            if !secret_refused(&served) {
+                failures.push(format!(
+                    "streaming: the granted anonymous caller is minted a client secret: {} {}",
+                    served.status,
+                    served.text()
+                ));
+            }
+        } else if served.status != 200 {
             failures.push(format!(
                 "{plane}: the granted anonymous caller is answered {} (want 200): {}",
                 served.status,

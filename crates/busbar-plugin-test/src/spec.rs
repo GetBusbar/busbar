@@ -36,8 +36,9 @@
 //! - `schema`: a JSON Schema document (the pointer enters it: `#/definitions/X`, `#/$defs/X`, or
 //!   empty for the whole document) or an OpenAPI document (the pointer names a schema in it:
 //!   `#/components/schemas/X`, or under `#/paths/...`). OpenAPI 3.0 is read under JSON Schema draft 4
-//!   with its `nullable` keyword spelled as a `null` type; 3.1 under 2020-12. Offline: a `$ref` that
-//!   leaves the document is refused when the shape is compiled.
+//!   with its `nullable` keyword spelled as a `null` type; 3.1 under 2020-12. In both, a `oneOf` with a
+//!   `discriminator` is read as `anyOf` (the discriminator, not exclusion, picks the member). Offline: a
+//!   `$ref` that leaves the document is refused when the shape is compiled.
 //! - `members`: a prose document's field tables and lists. The pointer is the heading of the
 //!   section that documents the message (`Start message`), then any number of `; <path>=<heading>`
 //!   (the members under `<path>` are those of another section) or `; <path>=*` (the document leaves
@@ -284,9 +285,13 @@ pub fn schema(name: &str, bytes: &[u8], pointer: &str) -> Result<SchemaShape, Sp
         }
         Some(version) if version.starts_with("3.0") => {
             nullable_as_type(&mut root);
+            discriminated_one_of_as_any_of(&mut root);
             Some(DRAFT_4)
         }
-        Some(_) => Some(DRAFT_2020_12),
+        Some(_) => {
+            discriminated_one_of_as_any_of(&mut root);
+            Some(DRAFT_2020_12)
+        }
         None => None,
     };
     if at != "#" || draft.is_some() {
@@ -313,6 +318,32 @@ pub fn schema(name: &str, bytes: &[u8], pointer: &str) -> Result<SchemaShape, Sp
         label: format!("{name}{at}"),
         check,
     })
+}
+
+/// OpenAPI's `oneOf` with a `discriminator`, said in JSON Schema: the discriminator names the member a
+/// payload is read as, so the members need not exclude one another, and a vendor document whose
+/// members overlap (OpenAI's `InputItem`: `EasyInputMessage` and `Item`'s `InputMessage` both admit a
+/// message with no `type`) still admits its own documented payload. JSON Schema has no discriminator:
+/// its `oneOf` refuses a payload two members admit. Read as `anyOf`: the payload is still one some
+/// member admits; a `oneOf` with no discriminator keeps its exclusive meaning.
+fn discriminated_one_of_as_any_of(value: &mut Value) {
+    if let Some(items) = value.as_array_mut() {
+        for item in items.as_mut_slice() {
+            discriminated_one_of_as_any_of(item);
+        }
+        return;
+    }
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    for (_, member) in object.iter_mut() {
+        discriminated_one_of_as_any_of(member);
+    }
+    if object.get(&"discriminator").is_some() && object.get(&"anyOf").is_none() {
+        if let Some(members) = object.remove(&"oneOf") {
+            object.insert("anyOf", members);
+        }
+    }
 }
 
 /// OpenAPI 3.0's `nullable: true`, said in JSON Schema: a `null` type beside the stated one (and
@@ -3093,6 +3124,31 @@ mod tests {
         assert!(a.check(&tree_of(r#"{"n":"x"}"#)).is_ok());
         assert!(a.check(&tree_of(r#"{"n":3}"#)).is_err());
         assert!(schema("o.json", OPENAPI_30.as_bytes(), "").is_err());
+    }
+
+    /// Two members that both admit a payload with no `type`: OpenAI's `InputItem` shape.
+    const OPENAPI_31_OVERLAP: &str = r##"{"openapi":"3.1.0","components":{"schemas":{
+        "M":{"type":"object","required":["role"],"properties":{"role":{"type":"string"},"type":{"type":"string","enum":["message"]}}},
+        "Picked":{"oneOf":[{"$ref":"#/components/schemas/M"},{"$ref":"#/components/schemas/M"}],"discriminator":{"propertyName":"type"}},
+        "Exclusive":{"oneOf":[{"$ref":"#/components/schemas/M"},{"$ref":"#/components/schemas/M"}]}}}}"##;
+
+    #[test]
+    fn schema_reader_reads_a_discriminated_one_of_as_any_of_and_keeps_a_plain_one_exclusive() {
+        let picked = schema(
+            "o.json",
+            OPENAPI_31_OVERLAP.as_bytes(),
+            "#/components/schemas/Picked",
+        )
+        .expect("Picked");
+        assert!(picked.check(&tree_of(r#"{"role":"user"}"#)).is_ok());
+        assert!(picked.check(&tree_of(r#"{"type":"message"}"#)).is_err());
+        let exclusive = schema(
+            "o.json",
+            OPENAPI_31_OVERLAP.as_bytes(),
+            "#/components/schemas/Exclusive",
+        )
+        .expect("Exclusive");
+        assert!(exclusive.check(&tree_of(r#"{"role":"user"}"#)).is_err());
     }
 
     #[test]

@@ -5713,5 +5713,29 @@ fn test_base_url_is_a_prefix_the_plane_appends_its_v1_path_to() {
     }
 }
 
+/// A target of `/` alone is the configured endpoint itself (the MCP plane dials its server's `url`
+/// with it): the endpoint's path is left as written, never given a trailing `/`, so a server at
+/// `http://h/mcp` is POSTed at `/mcp`, not `/mcp/`. A base with no path is the root.
+#[test]
+fn test_a_slash_target_leaves_the_configured_endpoint_path_unchanged() {
+    let url = |base: &str, target: &str| {
+        let mut out = String::new();
+        join_into(&mut out, base, target.as_bytes());
+        out
+    };
+    for (base, want) in [
+        ("http://h/mcp", "http://h/mcp"),
+        ("http://h/mcp/", "http://h/mcp/"),
+        ("https://h:8443/a/b", "https://h:8443/a/b"),
+        ("http://h", "http://h/"),
+        ("http://h/", "http://h/"),
+        ("http://h\\mcp", "http://h/mcp"),
+    ] {
+        assert_eq!(url(base, "/"), want, "{base} + /");
+    }
+    // Any other target still joins under the base, less its trailing `/`s.
+    assert_eq!(url("http://h/mcp/", "/x"), "http://h/mcp/x");
+}
+
 #[path = "frame_auth_tests.rs"]
 mod frame_auth_tests;
