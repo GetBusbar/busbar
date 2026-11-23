@@ -96,7 +96,7 @@ pub struct Checker {
     wire: Vec<u8>,
     /// Bytes written on stream 0.
     control_zero: u64,
-    /// Streams a dial opened (STREAM_OPENED) whose answer head (STREAM_HEAD) has not come yet. A dial's
+    /// Stream ids a dial opened (STREAM_OPENED) whose answer head (STREAM_HEAD) has not come yet. A dial's
     /// answer names the stream its request opened, once, whether or not the request's output has ended.
     awaiting_answer: HashSet<u64>,
 }
