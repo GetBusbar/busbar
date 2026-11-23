@@ -127,9 +127,9 @@ pub mod alg {
     pub const SHA256: u32 = 1;
     pub const SHA384: u32 = 2;
     pub const SHA512: u32 = 3;
-    /// Protocol use only (WebSocket accept, mysql_native_password, SRTP): facade `legacy::sha1`.
+    /// Protocol use only (a message-upgrade accept, a legacy database login, a media-transport key scheme): facade `legacy::sha1`.
     pub const SHA1: u32 = 4;
-    /// Protocol use only (Postgres AuthenticationMD5Password): facade `legacy::md5`.
+    /// Protocol use only (a legacy database password challenge): facade `legacy::md5`.
     pub const MD5: u32 = 5;
     // MACs: key = MAC key, data = message. Out = tag.
     pub const HMAC_SHA256: u32 = 16;
@@ -167,7 +167,7 @@ pub mod alg {
     /// AES-CTR keystream XOR (SRTP AES-CM): key = 16 or 32 bytes, aux = 16-byte initial counter block,
     /// data = in. Out = same length.
     pub const AES_CTR: u32 = 99;
-    /// RSA-OAEP with SHA-1 and MGF1-SHA1, encrypt only (MySQL caching_sha2_password full auth over plaintext
+    /// RSA-OAEP with SHA-1 and MGF1-SHA1, encrypt only (a database full password auth over plaintext
     /// TCP): key = SPKI_DER public key, data = plaintext. Out = ciphertext. Facade `legacy::rsa_oaep_sha1_encrypt`.
     pub const RSA_OAEP_SHA1_ENCRYPT: u32 = 112;
 }
@@ -208,7 +208,7 @@ pub mod core_service {
     /// room for the status.
     pub const HMAC_PARTS: u64 = 1;
     /// The most parts one HMAC_PARTS call carries. Eight covers every signed-message shape a shipped
-    /// plugin builds (Standard Webhooks: 5; the SigV4 string to sign: 7); a message of more pieces is
+    /// plugin builds (a signed-payload scheme: 5; a request-signing string to sign: 7); a message of more pieces is
     /// joined by its plugin.
     pub const HMAC_PARTS_MAX: usize = 8;
 }

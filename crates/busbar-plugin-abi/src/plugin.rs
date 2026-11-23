@@ -651,8 +651,8 @@ where
 /// busbar_plugin_abi::plugin!(Auth, MyAuth, engine_min: "1.6.2", engine_max: "1.6.4");
 /// busbar_plugin_abi::plugin!(Transport, Rtc, out_of_process);                   // sets STAMP_OUT_OF_PROCESS
 /// busbar_plugin_abi::plugin!(Secret, Fixture, name: "fixture-secret-a");        // fixtures only (r10 D66)
-/// busbar_plugin_abi::plugin!(Store, Sqlite, former_names: "sqlite,busbar-store-sqlite-plugin"); // round 11: alias + former name (§7.1, §12.10 item 2)
-/// busbar_plugin_abi::plugin!(Export, Prometheus, former_names: "prometheus");   // round 9: an alias is a former_names word
+/// busbar_plugin_abi::plugin!(Store, Alpha, former_names: "alpha,busbar-store-alpha-plugin"); // round 11: alias + former name (§7.1, §12.10 item 2)
+/// busbar_plugin_abi::plugin!(Export, Beta, former_names: "beta");                   // round 9: an alias is a former_names word
 /// // Arms may combine, in this order: engine_min, engine_max, out_of_process, former_names, name.
 /// // Round 28: there is no publisher-tier arm. A plugin that binds to this install reads the stable 16-byte install
 /// // identity with Host::deployment_id inside its own `check`, which `open` also calls. It is None during boot steps
