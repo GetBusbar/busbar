@@ -35,11 +35,12 @@ pub(crate) fn selected_policy_unavailable_target(group: &str, id: &str) -> Strin
     format!("groups.{group}: selected rule `{id}` names an unavailable instance/resource")
 }
 
-/// `selected_policy`: a selected token rule over a target without attempt accounting.
+/// `selected_policy`: a selected rule on a unit (`unit`, the limit's own word) over a target
+/// without attempt accounting.
 #[cold]
-pub(crate) fn selected_policy_token_accounting(group: &str, id: &str) -> String {
+pub(crate) fn selected_policy_unit_accounting(group: &str, unit: &str, id: &str) -> String {
     format!(
-        "groups.{group}: selected token rule `{id}` requires attempt accounting on every matching target"
+        "groups.{group}: selected `{unit}` rule `{id}` requires attempt accounting on every matching target"
     )
 }
 

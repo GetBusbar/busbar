@@ -79,8 +79,8 @@ pub struct GroupBucket {
     /// land post-response, so the cap blocks the NEXT request once crossed.
     pub tokens_cap: Option<u64>,
     /// Every count cap this bucket enforces, keyed by the limit metric's own word (minimum per
-    /// name when several limits name it). Today it mirrors the one count total [`Self::tokens_cap`]
-    /// carries; nothing reads it yet.
+    /// name when several limits name it). The bridged sum's entry mirrors [`Self::tokens_cap`]; a
+    /// cap on any other unit is held here only.
     pub unit_caps: smallvec::SmallVec<[(&'static str, u64); 2]>,
     /// Spend cap per window (`{ budget: N, per: <window> }`) in abstract cents, if any. Derived at
     /// check time from the cell's token ledger x the current rate card (+ the flat per-request
@@ -98,6 +98,11 @@ pub struct GroupBucket {
     /// `true` when the governing (minimum) budget limit of this bucket declared `on_exhaustion:
     /// finish`: a live session or stream unit it runs dry on finishes instead of being cut.
     pub budget_finish: bool,
+    /// Every budget this bucket enforces on a unit of the one list (`{ budget: N, of: <unit>,
+    /// per: <window> }`), one per unit name in the order first named: the minimum cap when several
+    /// limits name the unit, with that governing limit's `downgrade_to` and `on_exhaustion`, as
+    /// [`Self::budget_cap`] keeps them for money. Money is never here.
+    pub unit_budgets: smallvec::SmallVec<[UnitBudget; 1]>,
     /// `bucket_id`, `scope`'s value and `downgrade_to`'s value as shared text, made once when the
     /// rates are resolved: a charge, a refusal or a unit's target names the bucket by sharing
     /// these, never by copying them.
@@ -119,6 +124,17 @@ fn unit_cap_in(caps: &[(&'static str, u64)], total: &str) -> Option<u64> {
         .map(|&(_, cap)| cap)
 }
 
+/// The bridged sum's name: the first name `units::each_unit_name` gives (its documented order).
+/// Only a limit on it still fills the dedicated [`GroupBucket::tokens_cap`] slot, so a cap on any
+/// other unit never stands in for that slot's count; every unit's cap is in `unit_caps`.
+fn bridged_unit() -> &'static str {
+    let mut first: Option<&'static str> = None;
+    crate::governance::units::each_unit_name(|name| {
+        first.get_or_insert(name);
+    });
+    first.unwrap_or_default()
+}
+
 /// Fold one limit into `caps`: the first limit naming `name` sets its cap, each later one keeps the
 /// minimum.
 fn min_unit_cap(
@@ -129,6 +145,59 @@ fn min_unit_cap(
     match caps.iter_mut().find(|(n, _)| *n == name) {
         Some((_, cap)) => *cap = (*cap).min(amount),
         None => caps.push((name, amount)),
+    }
+}
+
+/// One budget a bucket enforces on a unit of the one list: the hard mode of a count cap
+/// (design c3). Admission refuses the next unit of work once the unit's settled count in the
+/// bucket's window reaches `cap`; the downgrade and finish facts are the governing limit's, as the
+/// money budget keeps them on its bucket.
+#[derive(Debug, Clone)]
+pub struct UnitBudget {
+    /// The unit's name, as the registry states it.
+    pub unit: &'static str,
+    /// The cap, in whole units of `unit`, per window.
+    pub cap: u64,
+    /// Where traffic goes instead of a refusal when this budget is dry (`on_exhaust: downgrade`);
+    /// `None` blocks.
+    pub downgrade_to: Option<ScopeRef>,
+    /// `true` when the governing limit declared `on_exhaustion: finish`: a live session unit this
+    /// budget runs dry on finishes instead of being cut.
+    pub finish: bool,
+    /// `downgrade_to`'s value as shared text, made once when the rates are resolved.
+    pub(crate) downgrade_text: Option<Text>,
+}
+
+/// Fold one `{ budget: amount, of: unit }` limit into `budgets`: the first limit naming the unit
+/// sets its budget, each later one keeps the minimum, and the limit holding the minimum governs
+/// the downgrade and finish facts (the money budget's rule).
+fn min_unit_budget(
+    budgets: &mut smallvec::SmallVec<[UnitBudget; 1]>,
+    unit: &'static str,
+    limit: &crate::config::groups::LimitCfg,
+) {
+    let governs = |budget: &mut UnitBudget| {
+        budget.cap = limit.amount;
+        budget.downgrade_to.clone_from(&limit.downgrade_to);
+        budget.finish = limit.on_exhaustion.is_some();
+    };
+    match budgets.iter_mut().find(|budget| budget.unit == unit) {
+        Some(budget) => {
+            if limit.amount < budget.cap {
+                governs(budget);
+            }
+        }
+        None => {
+            let mut budget = UnitBudget {
+                unit,
+                cap: limit.amount,
+                downgrade_to: None,
+                finish: false,
+                downgrade_text: None,
+            };
+            governs(&mut budget);
+            budgets.push(budget);
+        }
     }
 }
 
@@ -165,6 +234,8 @@ pub(crate) struct ChainBucket<'a> {
     pub tokens_cap: Option<u64>,
     /// The group bucket's [`GroupBucket::unit_caps`], borrowed; empty for the key's own bucket.
     pub unit_caps: &'a [(&'static str, u64)],
+    /// The group bucket's [`GroupBucket::unit_budgets`], borrowed; empty for the key's own bucket.
+    pub unit_budgets: &'a [UnitBudget],
     pub budget_cap: Option<i64>,
     /// `Some(scope)` = the bucket is scope-qualified: it checks/charges/accrues ONLY when the
     /// request was dispatched through that scope (today, always a member set). `None` = applies
@@ -310,7 +381,11 @@ impl CostModel {
             .iter()
             .flat_map(|g| g.buckets.iter())
             .filter(|b| {
-                b.requests_cap.is_some() || b.tokens_cap.is_some() || b.budget_cap.is_some()
+                b.requests_cap.is_some()
+                    || b.tokens_cap.is_some()
+                    || !b.unit_caps.is_empty()
+                    || !b.unit_budgets.is_empty()
+                    || b.budget_cap.is_some()
             })
             .map(|b| b.bucket_id.clone())
             .collect()
@@ -323,6 +398,7 @@ impl CostModel {
     fn project_groups(
         groups_cfg: &std::collections::BTreeMap<String, crate::config::GroupCfg>,
     ) -> (Vec<GroupRuntime>, HashMap<String, usize>) {
+        let bridged = bridged_unit();
         let mut group_names: Vec<&String> = groups_cfg.keys().collect();
         group_names.sort();
         let group_idx: HashMap<String, usize> = group_names
@@ -371,13 +447,17 @@ impl CostModel {
                                 LimitMetric::Requests => {
                                     bucket.requests_cap = min_u(bucket.requests_cap)
                                 }
-                                LimitMetric::Tokens => {
-                                    bucket.tokens_cap = min_u(bucket.tokens_cap);
-                                    min_unit_cap(
-                                        &mut bucket.unit_caps,
-                                        l.metric.as_str(),
-                                        l.amount,
-                                    );
+                                LimitMetric::Unit(name) => {
+                                    if name == bridged {
+                                        bucket.tokens_cap = min_u(bucket.tokens_cap);
+                                    }
+                                    min_unit_cap(&mut bucket.unit_caps, name, l.amount);
+                                }
+                                // A budget of a unit is a count, never money.
+                                LimitMetric::Budget if l.of.is_some() => {
+                                    if let Some(unit) = l.of {
+                                        min_unit_budget(&mut bucket.unit_budgets, unit, l);
+                                    }
                                 }
                                 LimitMetric::Budget => {
                                     let amount = i64::try_from(l.amount).unwrap_or(i64::MAX);
@@ -409,6 +489,10 @@ impl CostModel {
                     bucket.id_text = text(&bucket.bucket_id);
                     bucket.scope_text = bucket.scope.as_ref().map(|s| text(&s.value));
                     bucket.downgrade_text = bucket.downgrade_to.as_ref().map(|s| text(&s.value));
+                    for budget in &mut bucket.unit_budgets {
+                        budget.downgrade_text =
+                            budget.downgrade_to.as_ref().map(|s| text(&s.value));
+                    }
                 }
                 GroupRuntime {
                     name_text: text(name),
@@ -576,6 +660,7 @@ impl CostModel {
                     requests_cap: b.requests_cap,
                     tokens_cap: b.tokens_cap,
                     unit_caps: &b.unit_caps,
+                    unit_budgets: &b.unit_budgets,
                     budget_cap: b.budget_cap,
                     scope: b.scope.as_ref(),
                     bucket_text: Some(&b.id_text),
@@ -585,10 +670,7 @@ impl CostModel {
                     budget_finish: b.budget_finish,
                 };
                 // The named caps mirror the dedicated slot until a reader moves over to them.
-                debug_assert_eq!(
-                    bucket.unit_cap(LimitMetric::Tokens.as_str()),
-                    bucket.tokens_cap
-                );
+                debug_assert_eq!(bucket.unit_cap(bridged_unit()), bucket.tokens_cap);
                 buckets.push(bucket);
             }
         }

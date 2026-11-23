@@ -334,6 +334,7 @@ fn a_blocked_admission_is_answered_with_its_status_and_the_wait_it_names() {
         scope: None,
         downgrade_to: None,
         retry_after,
+        of: None,
     };
     let rate = blocked_response(&limit("concurrent", None));
     assert_eq!(rate.status(), StatusCode::TOO_MANY_REQUESTS);
@@ -364,6 +365,7 @@ fn a_blocked_admission_renders_as_the_budget_units_door_does() {
         scope: None,
         downgrade_to: None,
         retry_after,
+        of: None,
     };
 
     let (budget, wait) = blocked_client(&limit("budget", Some(30)));
@@ -1735,6 +1737,7 @@ async fn record_unit_is_request_id() {
         scope: None,
         downgrade_to: None,
         retry_after: Some(30),
+        of: None,
     });
     stamp_request_id(refused.headers_mut(), Some(id));
     assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);

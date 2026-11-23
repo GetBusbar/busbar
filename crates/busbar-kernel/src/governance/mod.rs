@@ -466,6 +466,19 @@ impl BudgetCell {
         token_total(self.models.iter().map(|m| &m.cur))
     }
 
+    /// The count of the unit named `total` held in this window: every lane row's counts of the
+    /// classes that count toward it on that row's lane ([`units::counts_toward`]). The generic
+    /// twin of the fixed reader above; a unit's name comes from the declarations, never from core.
+    pub(crate) fn unit_total(&self, total: &str) -> Count {
+        Count::total(self.models.iter().flat_map(|m| {
+            m.cur
+                .iter()
+                .filter(|(class, _)| units::counts_toward(total, &m.model, class))
+                .map(|(_, n)| *n)
+        }))
+        .expect("total raw counts exceed Count range")
+    }
+
     #[cfg(test)]
     fn total_tier(&self, unit: &str) -> Count {
         Count::total(
@@ -625,6 +638,17 @@ pub fn token_series(
     crate::off_path::governance::state::mod_token_series(lane, counts)
 }
 
+/// Per-class reporting views of the classes that count toward the unit named `total` on `lane`,
+/// each with its declared descendants. The generic twin of [`token_series`]: the views overlap, so
+/// a cap or a price reads the disjoint raw counts, never these.
+pub fn unit_series(
+    total: &str,
+    lane: &str,
+    counts: &std::collections::BTreeMap<String, Count>,
+) -> Vec<(String, Count)> {
+    crate::off_path::governance::state::mod_unit_series(total, lane, counts)
+}
+
 fn token_total<'a>(
     maps: impl Iterator<Item = &'a std::collections::BTreeMap<String, Count>>,
 ) -> Count {
@@ -667,6 +691,11 @@ pub enum LimitBlocked {
         /// should re-admit + dispatch through instead of refusing. `None` = block.
         downgrade_to: Option<Text>,
         retry_after: Option<u64>,
+        /// For a `budget` block, the unit the budget counts (`{ budget: N, of: <unit> }`), as the
+        /// registry states its name; `None` for money and for every other metric. A budget of a
+        /// unit is refused exactly as money is (same status, reason and wait); only the text
+        /// names the unit.
+        of: Option<&'static str>,
     },
     /// A group in the chain is FROZEN (`enabled: false`): every request charging through it is
     /// rejected while its history is kept.
@@ -1477,9 +1506,56 @@ pub struct MeterCounts {
 }
 
 impl MeterCounts {
+    /// The store row's four persisted count columns, by name, in the order the struct declares
+    /// its count members. These are the store schema's names, customer-visible in SQL; this is
+    /// the one place they are listed. The class whose count a column holds is never written here: it is the class a
+    /// plane declared the column's name as an earlier name of ([`Self::column_classes`]).
+    pub const COLUMNS: [&'static str; 4] = [
+        "tokens_input",
+        "tokens_output",
+        "tokens_cache_read",
+        "tokens_cache_write",
+    ];
+
+    /// The count each of [`Self::COLUMNS`] holds, at the same position.
+    #[must_use]
+    pub fn columns(&self) -> [Count; 4] {
+        [
+            self.tokens_input,
+            self.tokens_output,
+            self.tokens_cache_read,
+            self.tokens_cache_write,
+        ]
+    }
+
+    /// The count each of [`Self::COLUMNS`] holds, at the same position, to write.
+    pub fn columns_mut(&mut self) -> [&mut Count; 4] {
+        [
+            &mut self.tokens_input,
+            &mut self.tokens_output,
+            &mut self.tokens_cache_read,
+            &mut self.tokens_cache_write,
+        ]
+    }
+
+    /// The class whose count each of [`Self::COLUMNS`] holds, at the same position: the class a
+    /// plane declared the column's name for (`units::legacy_class`).
+    #[must_use]
+    pub fn column_classes() -> [&'static str; 4] {
+        std::array::from_fn(|at| {
+            // until row R-final: while no plane has declared the column's name, the column holds
+            // the class it held before, at the same position.
+            units::legacy_class(Self::COLUMNS[at])
+                .unwrap_or(busbar_contract::records::RESERVED_UNITS[at])
+        })
+    }
+
+    /// One admitted request's counts: each column holds the count of its class
+    /// ([`Self::column_classes`]); a class no column holds is not counted here (the unit path
+    /// files it under [`Self::usage_units`]).
     pub fn request(units: &std::collections::BTreeMap<String, Count>) -> Self {
-        let [input, output, cache_read, cache_write] = busbar_contract::records::RESERVED_UNITS
-            .map(|class| units.get(class).copied().unwrap_or_default());
+        let [input, output, cache_read, cache_write] =
+            Self::column_classes().map(|class| units.get(class).copied().unwrap_or_default());
         Self {
             pricing: None,
             requests: 1,
@@ -2339,6 +2415,14 @@ mod limits_tests;
 mod budget_cell_tests;
 
 #[cfg(test)]
+#[path = "tests/unit_budget_admission_tests.rs"]
+mod unit_budget_admission_tests;
+
+#[cfg(test)]
+#[path = "tests/unit_total_tests.rs"]
+mod unit_total_tests;
+
+#[cfg(test)]
 #[path = "tests/unit_checkpoint_race_tests.rs"]
 mod unit_checkpoint_race_tests;
 
@@ -2470,9 +2554,7 @@ impl TestLedgerCounts for busbar_contract::records::UsageLedger {
         Count::total(self.models.iter().flat_map(|row| {
             row.usage_units
                 .iter()
-                .filter(|(name, _)| {
-                    busbar_contract::records::RESERVED_UNITS.contains(&name.as_str())
-                })
+                .filter(|(name, _)| MeterCounts::column_classes().contains(&name.as_str()))
                 .map(|(_, n)| Count::from_stored(*n, row.scale).unwrap())
         }))
         .unwrap()

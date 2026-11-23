@@ -86,6 +86,38 @@ pub(crate) fn mod_token_series(
     series
 }
 
+/// `mod`: per-class reporting views of the classes that count toward the unit named `total` on
+/// one lane, for usage views: first each class the lane's plane declared, with its descendants,
+/// then every other held class that counts toward the unit, as held.
+pub(crate) fn mod_unit_series(
+    total: &str,
+    lane: &str,
+    counts: &BTreeMap<String, Count>,
+) -> Vec<(String, Count)> {
+    use crate::governance::units::counts_toward;
+    let owner = crate::governance::class_owner(lane);
+    let mut series: Vec<(String, Count)> = owner
+        .into_iter()
+        .flat_map(|d| {
+            (d.billable_classes.iter())
+                .filter(|c| !d.fee_units.contains(&c.class) && counts_toward(total, lane, c.class))
+                .map(|c| c.class)
+        })
+        .map(|class| {
+            (
+                class.to_string(),
+                crate::governance::class_total(lane, counts, class).expect("validated class total"),
+            )
+        })
+        .collect();
+    for (class, n) in counts {
+        if counts_toward(total, lane, class) && !series.iter().any(|(named, _)| named == class) {
+            series.push((class.clone(), *n));
+        }
+    }
+    series
+}
+
 /// `mod`: a key's grant list, built once per key mint or binding load (control plane).
 pub(crate) fn mod_grant_scopes(
     member_sets: Option<Vec<String>>,

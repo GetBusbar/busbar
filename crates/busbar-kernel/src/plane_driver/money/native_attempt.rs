@@ -300,7 +300,7 @@ mod live;
 #[path = "native_session.rs"]
 mod session;
 #[cfg(test)]
-use live::effective_tokens;
+use live::effective_counts;
 pub(crate) use live::{NativeAttempt, NativeCommitError};
 
 fn preparation_follows(limit: u32, attempts: &[AttemptPartition], preparation: u32) -> bool {

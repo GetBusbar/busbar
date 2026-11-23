@@ -73,6 +73,7 @@ async fn the_admission_check_reads_the_arrival_window_and_not_the_clock() {
             enabled: true,
             limits: vec![LimitCfg {
                 selected: None,
+                of: None,
                 metric: LimitMetric::Budget,
                 amount: FEE_CENTS.unsigned_abs(),
                 per: Some(LimitWindow::Day),
