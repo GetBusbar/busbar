@@ -326,11 +326,7 @@ fn member_matches(rows: &[Value], expect: &Expected) -> Result<(), String> {
         let cost = whole(&usage["cost"])
             .ok_or_else(|| format!("class `{class}` states no whole cost: {row}"))?;
         costed += cost;
-        match expect
-            .classes
-            .iter()
-            .find(|(name, _, _)| *name == class)
-        {
+        match expect.classes.iter().find(|(name, _, _)| *name == class) {
             Some((_, count, price)) => {
                 if whole(&usage["count"]) != Some(*count) || cost != *price {
                     return Err(format!(
@@ -796,7 +792,8 @@ trust:
 "#,
         url = server.url(),
         pin = server.pin,
-        ca_pem = busbar_contract::json::to_string(&server.ca_pem).expect("a YAML-compatible PEM string"),
+        ca_pem =
+            busbar_contract::json::to_string(&server.ca_pem).expect("a YAML-compatible PEM string"),
         digest = ping_digest(),
     )
 }
@@ -1257,13 +1254,12 @@ mod e2e_plane_facts_wire {
                  {record}"
             )
         });
-        let as_counts =
-            |classes: &busbar_contract::json::Map| -> BTreeMap<String, Option<u128>> {
-                classes
-                    .iter()
-                    .map(|(class, count)| (class.to_owned(), whole(count)))
-                    .collect()
-            };
+        let as_counts = |classes: &busbar_contract::json::Map| -> BTreeMap<String, Option<u128>> {
+            classes
+                .iter()
+                .map(|(class, count)| (class.to_owned(), whole(count)))
+                .collect()
+        };
         assert_eq!(
             as_counts(exported),
             as_counts(ledger_classes),

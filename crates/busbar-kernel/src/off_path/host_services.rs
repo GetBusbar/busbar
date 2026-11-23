@@ -18,7 +18,7 @@ use busbar_contract::Secret;
 use crate::host_services::{
     demotion_key, failed, submit_async, trust_decision_answer, trust_key, Decided, DecisionAttempt,
     Demotions, InstanceFacts, KernelServices, Offload, TrustRefused, TrustSightOwed,
-    DECISION_UNKEPT, NOT_ADMITTED, NO_WORKERS, NO_TRUST_DECISION_GRANT,
+    DECISION_UNKEPT, NOT_ADMITTED, NO_TRUST_DECISION_GRANT, NO_WORKERS,
 };
 use crate::host_work::{RecoveryBinding, Reference, Work};
 use crate::trust::book::{DecidedBy, Effect, KeyRow, Reviewed, Ruling};

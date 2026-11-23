@@ -93,7 +93,8 @@ fn records(node: &Node, key: &Key) -> Vec<Value> {
     node.settled(key, DIRECT + THROUGH_POOL)
         .iter()
         .map(|record| {
-            busbar_contract::json::parse_value(record.to_string().as_bytes()).expect("a record is JSON")
+            busbar_contract::json::parse_value(record.to_string().as_bytes())
+                .expect("a record is JSON")
         })
         .collect()
 }
