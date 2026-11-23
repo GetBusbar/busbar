@@ -266,7 +266,7 @@ fn fixture_tables(
 ) -> Result<WalkTables, String> {
     let walks = pool
         .map(|config| WalkBinding::Registration {
-            pool: "fixture-pool".into(),
+            member_set: "fixture-pool".into(),
             config: config.clone(),
         })
         .into_iter()
@@ -666,19 +666,19 @@ fn typed_walk_tables_keep_named_pools_direct_models_and_registration_distinct() 
         vec!["global".into()],
         Vec::new(),
         vec![
-            WalkBinding::NamedPool {
+            WalkBinding::NamedMemberSet {
                 name: "shared".into(),
                 config: pool("fast"),
             },
-            WalkBinding::NamedPool {
+            WalkBinding::NamedMemberSet {
                 name: "other".into(),
                 config: pool("slow"),
             },
-            WalkBinding::DirectModel {
+            WalkBinding::DirectMember {
                 name: "shared".into(),
             },
             WalkBinding::Registration {
-                pool: "shared".into(),
+                member_set: "shared".into(),
                 config: pool("registration"),
             },
         ],
@@ -711,7 +711,7 @@ fn direct_model_plan_never_inherits_default_pool_strategy_or_its_fallback_open()
     let plan = WalkPlan::new(
         Vec::new(),
         Vec::new(),
-        vec![WalkBinding::DirectModel {
+        vec![WalkBinding::DirectMember {
             name: "model".into(),
         }],
     )
@@ -738,7 +738,7 @@ fn pool_only_enforcement_and_ports_stay_in_their_instance_generation() {
     let plan = WalkPlan::new(
         Vec::new(),
         Vec::new(),
-        vec![WalkBinding::NamedPool {
+        vec![WalkBinding::NamedMemberSet {
             name: "pool".into(),
             config: crate::config::PoolCfg {
                 gates: vec!["guard".into()],
@@ -774,22 +774,22 @@ fn pool_only_enforcement_and_ports_stay_in_their_instance_generation() {
 #[test]
 fn typed_walk_plan_refuses_duplicate_or_empty_authority() {
     for walks in [
-        vec![WalkBinding::DirectModel {
+        vec![WalkBinding::DirectMember {
             name: String::new(),
         }],
-        vec![WalkBinding::NamedPool {
+        vec![WalkBinding::NamedMemberSet {
             name: String::new(),
             config: Default::default(),
         }],
         vec![WalkBinding::Registration {
-            pool: String::new(),
+            member_set: String::new(),
             config: Default::default(),
         }],
         vec![
-            WalkBinding::DirectModel {
+            WalkBinding::DirectMember {
                 name: "model".into(),
             },
-            WalkBinding::DirectModel {
+            WalkBinding::DirectMember {
                 name: "model".into(),
             },
         ],
@@ -805,7 +805,7 @@ fn one_frozen_plan_opens_and_selects_each_pools_own_strategy_port() {
         Vec::new(),
         ["fast", "slow"]
             .into_iter()
-            .map(|name| WalkBinding::NamedPool {
+            .map(|name| WalkBinding::NamedMemberSet {
                 name: name.into(),
                 config: crate::config::PoolCfg {
                     policy: crate::config::PoolPolicy::Named(name.into()),
@@ -882,14 +882,14 @@ fn captured_config() -> RootCfg {
 /// seat's registration walk takes its pool configuration from (ROOT-TERM-CUT: a plane's pools are
 /// its own).
 fn registration_catalog() -> crate::plane_driver::provider_catalog::CatalogPlan {
-    use crate::plane_driver::provider_catalog::{CatalogPlan, CatalogPool, RouteKind};
+    use crate::plane_driver::provider_catalog::{CatalogMemberSet, CatalogPlan, RouteKind};
     CatalogPlan {
         instance: "seat".into(),
         image: "plane-image".into(),
-        pools: BTreeMap::from([(
+        member_sets: BTreeMap::from([(
             "walk:pool:seat".to_owned(),
-            CatalogPool {
-                kind: RouteKind::NamedPool("seat".into()),
+            CatalogMemberSet {
+                kind: RouteKind::NamedMemberSet("seat".into()),
                 config: crate::config::PoolCfg {
                     gates: vec!["guard".into()],
                     ..Default::default()
@@ -913,7 +913,7 @@ async fn owned_capture_survives_consumed_config_and_binds_only_late_candidate_se
     );
     cfg.hooks.get_mut("guard").unwrap().on_error = Some("first".into());
     // The seat catalog's pool the registration walk read is consumed too: the capture keeps its copy.
-    for pool in catalog.pools.values_mut() {
+    for pool in catalog.member_sets.values_mut() {
         pool.config.gates.clear();
     }
     drop(catalog);
@@ -977,15 +977,15 @@ fn owned_capture_preserves_nonempty_seat_and_pool_refusal() {
 /// One seat's provider catalog: the pool `e2e` (its own gate `own`) and the direct model `model`,
 /// each under an internal walk key distinct from its operator name, as the egress walks them.
 fn seat_catalog(instance: &str) -> crate::plane_driver::provider_catalog::CatalogPlan {
-    use crate::plane_driver::provider_catalog::{CatalogPlan, CatalogPool, RouteKind};
+    use crate::plane_driver::provider_catalog::{CatalogMemberSet, CatalogPlan, RouteKind};
     CatalogPlan {
         instance: instance.into(),
         image: "plane-image".into(),
-        pools: BTreeMap::from([
+        member_sets: BTreeMap::from([
             (
                 "walk:pool:e2e".to_owned(),
-                CatalogPool {
-                    kind: RouteKind::NamedPool("e2e".into()),
+                CatalogMemberSet {
+                    kind: RouteKind::NamedMemberSet("e2e".into()),
                     config: crate::config::PoolCfg {
                         gates: vec!["own".into()],
                         ..Default::default()
@@ -994,8 +994,8 @@ fn seat_catalog(instance: &str) -> crate::plane_driver::provider_catalog::Catalo
             ),
             (
                 "walk:model:model".to_owned(),
-                CatalogPool {
-                    kind: RouteKind::DirectModel("model".into()),
+                CatalogMemberSet {
+                    kind: RouteKind::DirectMember("model".into()),
                     config: Default::default(),
                 },
             ),
@@ -1059,7 +1059,7 @@ async fn each_catalog_walk_selects_its_own_pool_gates_and_an_unwalked_pool_refus
     let select = |pool: &str| {
         bound.select(&Selection {
             route: 17,
-            pool,
+            member_set: pool,
             container: "",
             dialect: "openai",
             principal: None,
@@ -1082,7 +1082,7 @@ async fn each_catalog_walk_selects_its_own_pool_gates_and_an_unwalked_pool_refus
     }
     let counters = pooled.counters.unwrap();
     assert_eq!(
-        &*counters.pool, "e2e",
+        &*counters.member_set, "e2e",
         "a walk's counters carry its operator name"
     );
 }
@@ -1188,7 +1188,7 @@ fn an_output_gate_binds_where_the_plane_states_output_and_costs_nothing_elsewher
     let bind = |global: Vec<String>, pool: Option<&crate::config::PoolCfg>, output| {
         let walks = pool
             .map(|config| WalkBinding::Registration {
-                pool: "fixture-pool".into(),
+                member_set: "fixture-pool".into(),
                 config: config.clone(),
             })
             .into_iter()

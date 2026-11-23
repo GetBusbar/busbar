@@ -747,13 +747,13 @@ pub(crate) async fn validate_config_command() -> i32 {
         .provider_catalogs()
         .into_iter()
         .flat_map(|catalogs| catalogs.values())
-        .flat_map(|plan| plan.pools().values())
+        .flat_map(|plan| plan.member_sets().values())
         .fold((0usize, 0usize), |(members, groups), route| {
             match route.kind {
-                busbar_kernel::plane_driver::provider_catalog::RouteKind::DirectModel(_) => {
+                busbar_kernel::plane_driver::provider_catalog::RouteKind::DirectMember(_) => {
                     (members + 1, groups)
                 }
-                busbar_kernel::plane_driver::provider_catalog::RouteKind::NamedPool(_) => {
+                busbar_kernel::plane_driver::provider_catalog::RouteKind::NamedMemberSet(_) => {
                     (members, groups + 1)
                 }
             }
