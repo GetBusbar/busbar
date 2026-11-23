@@ -34,6 +34,10 @@ Auth: the `Auth` trait gained the optional `frame` method (`M_FRAME`, slot 5). I
 unsupported, so an auth image without a `STYLE_FRAME` style needs no code change; it only re-packs against
 the new auth fingerprint. A `STYLE_FRAME` style also states `STYLE_PER_REQUEST`, answers `CHAIN_SEED` from
 `outbound`, and implements `frame` (FR_OUT and FR_CHAIN_NEXT).
+The trait also keeps `verify_io` (`M_VERIFY_IO`, slot 6): the verify an image declares instead of `verify`
+when its check needs I/O. It receives the request as records (Q_METHOD, Q_PATH, Q_QUERY, Q_AUTHORITY, one
+PAIR per header, Q_PEER, Q_TLS_CERT, Q_BODY, Q_ISSUED after an ISSUED_WANTED lookup, then FACT(F_NOW_S)) and
+answers as `verify` does.
 
 ## One header, one symbol
 

@@ -137,13 +137,17 @@ fn outbound_styles_keep_describe_order_and_their_declared_flags() {
 /// (KEY_CARRIERS, `Keys::build`; ABI-MIN3 r34 l.12131, §12.8, §16.119).
 #[test]
 fn an_auth_image_declaring_inbound_verify_is_a_chain_module() {
-    use busbar_plugin_abi::auth::{M_OUTBOUND, M_VERIFY};
+    use busbar_plugin_abi::auth::{M_OUTBOUND, M_VERIFY, M_VERIFY_IO};
     let mut verify = described(None, &[]);
     verify.methods = M_VERIFY;
     assert!(declares_chain_module(&verify));
     let mut both = described(None, &[]);
     both.methods = M_VERIFY | M_OUTBOUND;
     assert!(declares_chain_module(&both));
+    // D-AUTH-VERIFY-IO: an image that verifies with I/O (auth-entra, auth-google-workspace) is one too.
+    let mut verify_io = described(None, &[]);
+    verify_io.methods = M_VERIFY_IO | M_OUTBOUND;
+    assert!(declares_chain_module(&verify_io));
 
     let mut outbound_only = described(None, &[]);
     outbound_only.methods = M_OUTBOUND;
