@@ -405,7 +405,7 @@ pub fn carrier_of_protocol(word: &str) -> u32 {
     table().carrier_of_protocol(word).unwrap_or(UNCARRIED)
 }
 
-/// The same destination spelled for the plane interface's message carrier (phase 1: `CARRIER_WEBSOCKET`, which
+/// The same destination spelled for the plane interface's message carrier (phase 1: the framed carrier, which
 /// a plane's `T_PROTOCOL` replaces in phase 2), by the process table ([`SchemeTable::spelled_for`]).
 #[must_use]
 pub fn websocket_spelling(url: &str) -> Option<String> {

@@ -10,11 +10,11 @@
 pub const BEARER: &str = "bearer";
 /// Style `api-key`: `<settings.header>: <credential>`.
 pub const API_KEY: &str = "api-key";
-/// Style `sigv4`: a request signature (`settings.service`, `settings.region`).
+/// The request-signing style: a request signature (`settings.service`, `settings.region`).
 pub const SIGV4: &str = "sigv4";
 /// Style `oauth-token-exchange`: RFC 8693 (`settings.token_url`, `resource`, `subject_token_type`).
 pub const TOKEN_EXCHANGE: &str = "oauth-token-exchange";
-/// Style `oauth-connection`: the verified caller's own grant (the seven `connection` keys).
+/// The connection-grant style: the verified caller's own grant (the seven `connection` keys).
 pub const CONNECTION: &str = "oauth-connection";
 
 /// The class of a D_DIALECT_AUTH row, the key of [`CORE_DIALECT_STYLES`].
@@ -147,7 +147,7 @@ pub enum Settings {
         /// The protocol word.
         protocol: Box<str>,
     },
-    /// `sigv4` from a `Sign` row: `service`, `region`, and core's `region_unread` text when the default was used.
+    /// The signing style from a `Sign` row: `service`, `region`, and core's `region_unread` text when the default was used.
     Sign {
         /// The signing service.
         service: Box<str>,
@@ -187,7 +187,7 @@ pub enum Settings {
         issuer: Box<str>,
         /// The protected resource.
         resource: Box<str>,
-        /// The OAuth client id.
+        /// The issuer-side client id.
         client_id: Box<str>,
         /// The redirect URI.
         redirect_uri: Box<str>,
@@ -350,7 +350,7 @@ impl Settings {
     }
 }
 
-/// Core's text when the signing region could not be derived from the provider host (auth-sigv4 logs it per
+/// Core's text when the signing region could not be derived from the provider host (the signing auth plugin logs it per
 /// signature; the wording is core's).
 #[must_use]
 pub fn region_unread_text(host: &str, default: &str, labels: &[Box<str>]) -> String {

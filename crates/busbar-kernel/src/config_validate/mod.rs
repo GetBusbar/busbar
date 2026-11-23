@@ -1348,7 +1348,7 @@ fn judge_plane_card(
 /// The features, read off what takes the application store: keys minted by the admin API (the
 /// data-plane chain's `keys` member), a group's limits and its auto-provisioned children's limits
 /// (usage and spend ledgers), priced usage (a plane's `rate_card` and `fees`: a ledger that is not
-/// kept is not a ledger), and the core OAuth issuer (`oauth_as:`: its clients, grants and tokens).
+/// kept is not a ledger), and the core issuer (its clients, grants and tokens).
 /// The admin config overlay and admin key minting are refused at their verbs, naming `store:`.
 pub fn storeless_refusals(cfg: &RootCfg) -> Vec<String> {
     const REMEDY: &str =

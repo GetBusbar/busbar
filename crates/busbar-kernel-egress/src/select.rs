@@ -125,7 +125,7 @@ impl RequestCtx {
 
 /// The weighted floor's own memory over one pool: one running credit per member.
 ///
-/// This is the smooth weighted round robin every deployment gets when it names no ranking of its
+/// This is the smooth weighted round robin every deployment gets when it names no ordering of its
 /// own. It is stateful by nature — the smoothness IS the memory — so it belongs to the unit and
 /// not to a request. Each pool carries its own ([`crate::pool::Pool::floor`]), because the same
 /// destination in two pools is two independent rotations: a turn locks only its own pool's
@@ -241,7 +241,7 @@ impl Drop for ProbeGuard<'_> {
     }
 }
 
-/// A ranking hook's preference over the members, by destination, best first.
+/// An ordering hook's preference over the members, by destination, best first.
 pub type Preference<'a> = Option<&'a [DestinationId]>;
 
 /// What one pick found.
@@ -277,7 +277,7 @@ pub struct PickInput<'a, 't> {
     pub members: &'a [Member],
     /// The session-affinity hash, where the request carries one.
     pub affinity: Option<u64>,
-    /// A ranking hook's preference, where one was resolved.
+    /// An ordering hook's preference, where one was resolved.
     pub preference: Preference<'a>,
     /// This second, read once for the whole pick.
     pub now: u64,
@@ -362,7 +362,7 @@ fn try_admit<'a>(
     }
 }
 
-/// The order: session affinity first, then a ranking hook's preference, then the weighted floor.
+/// The order: session affinity first, then an ordering hook's preference, then the weighted floor.
 struct Order<'a, 'b, 't, 's> {
     input: &'b PickInput<'a, 't>,
     /// The affinity position, when there is one and it is still in play.

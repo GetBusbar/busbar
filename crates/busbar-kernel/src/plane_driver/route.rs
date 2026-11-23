@@ -318,10 +318,10 @@ pub trait FarEnd: Sync {
         request: OutboundRequest,
     ) -> impl Future<Output = bool> + Send + 'a;
 
-    /// The engine closes its side of a held message session (a WebSocket far end that answered 101): the
+    /// The engine closes its side of a held message session (a framed far end that answered 101): the
     /// far end is written the close and no frame after it. `orderly` = the plane ended it (UP_END): only then
     /// is an open request body ended (E_END); any other close shuts it unended, and its stream is reset (a
-    /// WebSocket far end is written its close either way). `false` = nothing was written. A far end with no
+    /// framed far end is written its close either way). `false` = nothing was written. A far end with no
     /// messages and no open body (the default) closes nothing.
     fn close<'a>(
         &'a self,

@@ -434,7 +434,7 @@ async fn handle(st: &State, req: Request<Incoming>, tls: bool) -> Response<MockB
 #[cfg(test)]
 const IN_TOK_DEC: i64 = 4;
 
-/// The `ping` description in the `/mcp` `tools/list` result of `far-ends.yaml`; a test pins the
+/// The `ping` description in the plane endpoint's `tools/list` result of `far-ends.yaml`; a test pins the
 /// two together.
 #[cfg(test)]
 const MCP_PING_DESCRIPTION: &str = "Returns the label it was given.";

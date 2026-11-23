@@ -1385,7 +1385,7 @@ impl GovState {
             .map_err(super::fee_debt::ObservedAdmission::Blocked)?;
         // The observer may walk the applicable buckets more than once; `prepare` takes a
         // cloneable iterator, which the carried chain's own iterator is not.
-        // Each leg is named by the cost model's shared name for its bucket; the key's own bucket
+        // Each leg is named by the cost scheme's shared name for its bucket; the key's own bucket
         // by the key's id, made shared text once, here.
         let mut applicable: smallvec::SmallVec<[Text; 16]> = smallvec::SmallVec::new();
         for bucket in resolved.iter() {
@@ -1583,7 +1583,7 @@ impl GovState {
                     (name, cell)
                 }
                 None => {
-                    // A group bucket is keyed by the cost model's shared name for it; the key's
+                    // A group bucket is keyed by the cost scheme's shared name for it; the key's
                     // own bucket by the key's id, made shared text once, here.
                     let name = match bucket.bucket_text {
                         Some(name) => name.clone(),
@@ -2270,7 +2270,7 @@ impl GovState {
     }
 }
 
-/// The refusal naming the bucket that blocked, in its window: the cost model's shared names for
+/// The refusal naming the bucket that blocked, in its window: the cost scheme's shared names for
 /// its group, scope and downgrade pool. The key's own bucket has no group; it is named by the
 /// key's id, the one name here the model does not hold.
 fn bucket_refusal(
