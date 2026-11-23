@@ -224,14 +224,21 @@ async fn auto_provision_stops_at_the_group_ceiling() {
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32]))
         .expect("write the actual configured signing key");
+    // The plugins: block names the directory the staged images live in: a group change re-reads the
+    // files the root started from, and that read must find the booted Store image where it was.
+    let plugins_block = serde_json::to_value(plugins::config_document(&plugins::trusted_config(
+        &directory,
+    )))
+    .expect("the plugins block renders");
     let document = serde_json::json!({
+        "plugins": plugins_block,
         "providers": {},
         "outbound": { "block_private_addresses": false },
         "identity-providers": {
             "test-scope-module": { "module": oidc_module, "max_admin_scope": "full", "settings": common::credentials::settings("api://admin-group-ceiling") }
         },
         "auth": {
-            "chain": [], "admin_auth": ["test-scope-module"], "signing_key": { "file": signing },
+            "chain": ["keys"], "admin_auth": ["test-scope-module"], "signing_key": { "file": signing },
             "key_ttl": "1h",
             "role_bindings": { "test-scope-module": { "minters": { "admin_scope": "full" } } }
         },
