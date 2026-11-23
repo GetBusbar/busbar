@@ -1736,3 +1736,41 @@ fn every_unit_a_lane_prices_and_every_cell_over_the_lanes_is_registered() {
         );
     }
 }
+
+/// A signed correction kept in the store lands where the lane prices the unit: on a lane priced
+/// under `units`, the corrected cell is its `units` rate, so the stored card every node and every
+/// restart loads prices the corrected figure, as the in-memory draft did.
+#[test]
+fn a_correction_of_a_units_lane_lands_where_the_lane_prices_it() {
+    use busbar_contract::records::{UNIT_INPUT, UNIT_OUTPUT};
+    use busbar_kernel::config::card::CardFields;
+    use busbar_kernel_ledger::cost::UnitRate;
+    let lane = busbar_kernel::config::RateEntryCfg {
+        units: std::collections::BTreeMap::from([
+            (UNIT_INPUT.to_string(), UnitRate::from_nanos(1_000)),
+            (UNIT_OUTPUT.to_string(), UnitRate::from_nanos(4_000)),
+        ]),
+        ..Default::default()
+    };
+    let base = CardFields {
+        rate_card: Some(std::collections::BTreeMap::from([(
+            "gpt".to_string(),
+            lane,
+        )])),
+        ..CardFields::default()
+    };
+    let corrected = cells_onto(&base, &[("gpt".into(), UNIT_INPUT.into(), 2_500)], None);
+    let card = crate::root::rate_card_history::rate_card_of(&corrected);
+    let rates = card.lane_rates("gpt").expect("the lane is named");
+    assert!(rates.class_priced(UNIT_INPUT));
+    assert_eq!(
+        rates.nanos_per_unit(UNIT_INPUT),
+        2_500,
+        "the stored card prices the corrected figure"
+    );
+    assert_eq!(
+        rates.nanos_per_unit(UNIT_OUTPUT),
+        4_000,
+        "a unit the correction does not name keeps its rate"
+    );
+}
