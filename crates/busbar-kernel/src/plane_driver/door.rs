@@ -52,7 +52,7 @@ pub struct DoorSlot {
     pub facing: busbar_contract::plane_calls::DoorFacing,
     /// Whether this serving slot's facing answered. A refused candidate retains its prior
     /// successful slot; without one, this is `false` and `facing` is the empty default.
-    /// `/healthz` on a deployment with no model lanes reads it ([`opened`]).
+    /// `/healthz` on a deployment with no member lanes reads it ([`opened`]).
     pub opened: bool,
     /// Unix ms this slot's facing was judged refused (one reading, when the slot was built);
     /// 0 when `opened`. Readiness states it as the time its plane stopped serving

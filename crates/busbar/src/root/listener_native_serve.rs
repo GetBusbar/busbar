@@ -22,6 +22,7 @@ use busbar_core_connector::framed_stream::session::{
 };
 use busbar_core_connector::listen::{Admits, Admitted};
 use busbar_kernel::inbound::native::StreamOwner;
+use busbar_kernel::plane_driver::port_duplex::{ClientEvent, DrainNotice};
 use busbar_plugin_abi::transport::{CR_DRAIN, CR_NORMAL, CR_REVOKED, CR_TIMEOUT};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
@@ -416,8 +417,14 @@ struct AdoptedSide {
     /// The one event read from the adopted session and not yet taken by the plane session.
     held: Option<busbar_kernel::plane_driver::port_duplex::ClientEvent>,
     /// The upgraded session's limit, its plane's stated ceiling (D_SESSION_CEILING_S), handed to
-    /// this supervisor with the connection. `None`: the plane states none.
+    /// this supervisor with the connection. `None`: the plane states none, or it passed.
     until: Option<tokio::time::Instant>,
+    /// Where this supervisor says the limit passed, and learns the session has nothing more to
+    /// write (`SessionLimit::over`).
+    limit: Arc<busbar_kernel::plane_driver::port_duplex::SessionLimit>,
+    /// The limit passed: the session is being ended at it, its plane's last messages written,
+    /// and the connection is closed (CR_TIMEOUT) once it has nothing more to write.
+    ending: bool,
 }
 
 struct Waiting {
@@ -539,6 +546,15 @@ fn supervise(
         let mut driver_done = false;
         let mut parked_session = None;
         let mut input_open = true;
+        // THE GRACEFUL STOP (SESSION-DRAIN): set when the listener drains. A held session is closed at
+        // once, as a restart (CR_DRAIN); a request already on the connection is answered in full and
+        // the connection is closed CR_DRAIN at its first idle moment, all inside the drain window
+        // (`ShutdownDrain` joins this task under the request cut).
+        let mut draining = false;
+        // A held session's drain notice, once handed to its plane session: answered once the plane's last
+        // messages for the drain (P_ENDING, END_DRAINING) were handed out, or let go when that session was
+        // already over. The connection is closed CR_DRAIN then, so the restart's close follows them.
+        let mut drain_told: Option<oneshot::Receiver<()>> = None;
         // The request being prepared (one at a time) and the answer in flight, driven here in place;
         // an answer that starts while another is still in flight runs as its own task (`responses`).
         let mut preparing = std::pin::pin!(vacant(prepare_one));
@@ -623,6 +639,27 @@ fn supervise(
                     registrations,
                 )))));
             }
+            // Draining: a held session (one adopted after the drain began included) is handed the
+            // drain notice once, after any caller event it holds, and ends when that is answered (the
+            // branch below); a connection of requests ends once every request it was given has been
+            // answered.
+            if draining && close.is_some() {
+                if let Some(side) = adopted.as_mut() {
+                    if drain_told.is_none() && side.held.is_none() {
+                        let (notice, told) = DrainNotice::new();
+                        side.held = Some(ClientEvent::Draining(notice));
+                        drain_told = Some(told);
+                        input_open = false;
+                    }
+                } else if waiting.is_empty()
+                    && preparing.is_none()
+                    && answering.is_none()
+                    && responses.is_empty()
+                {
+                    input_open = false;
+                    stop_connection(&ingress, &mut waiting, &mut close, CR_DRAIN);
+                }
+            }
             if driver_done && preparing.is_none() && answering.is_none() && responses.is_empty() {
                 break;
             }
@@ -665,17 +702,24 @@ fn supervise(
                     // a later close (an adopted session's) be waited on.
                     revoked.set(revocation.revoked());
                 },
-                // The adopted session reached its plane's stated ceiling: the engine ends it, as timed
-                // out (CR_TIMEOUT), and its unit settles once as a cut answer.
+                // The adopted session reached its plane's stated ceiling: the engine cuts the caller's
+                // side at it, so the relay ends the plane session as at any limit (a D_ENDING plane is
+                // told why, P_ENDING END_DEADLINE, and its last messages are written). Nothing more of
+                // the caller is wanted.
                 () = poll_fn(|cx| clock_passed(session_clock.as_mut(), cx)),
                     if close.is_some() && session_due.is_some() => {
                     tracing::info!(
                         listener = %native.slot,
                         admin = native.admin.is_some(),
-                        "an upgraded session reached its plane's stated ceiling (CR_TIMEOUT)"
+                        "an upgraded session reached its plane's stated ceiling"
                     );
-                    input_open = false;
-                    session_limit_reached(&ingress, &mut waiting, &mut close);
+                    if let Some(side) = adopted.as_mut() {
+                        input_open = false;
+                        side.until = None;
+                        side.held = None;
+                        side.ending = true;
+                        side.limit.reach();
+                    }
                 },
                 () = poll_fn(|cx| clock_passed(request_clock.as_mut(), cx)),
                     if close.is_some() && request_due.is_some() => {
@@ -686,10 +730,17 @@ fn supervise(
                     input_open = false;
                     stop_connection(&ingress, &mut waiting, &mut close, reason);
                 },
-                changed = stopped.changed(), if close.is_some() => {
+                // The held session's plane handed out its last messages for the drain (or its session
+                // was already over): the caller's side is closed as a restart (CR_DRAIN, WebSocket 1012).
+                _ = async { drain_told.as_mut().expect("guarded").await }, if close.is_some() && drain_told.is_some() => {
+                    drain_told = None;
+                    input_open = false;
+                    stop_connection(&ingress, &mut waiting, &mut close, CR_DRAIN);
+                },
+                changed = stopped.changed(), if close.is_some() && !draining => {
                     if changed.is_err() || *stopped.borrow() {
-                        input_open = false;
-                        stop_connection(&ingress, &mut waiting, &mut close, CR_DRAIN);
+                        // Closed at the loop's head: a held session at once, requests once answered.
+                        draining = true;
                     }
                 },
                 // Queued stream items are taken before the session's end: a clean end of the peer's
@@ -697,8 +748,11 @@ fn supervise(
                 input = lanes.next_input(), if input_open && adopted.as_ref().is_none_or(|side| side.held.is_none()) => {
                     let Some(input) = input else { input_open = false; continue };
                     if let Some(side) = adopted.as_mut() {
-                        // After the hand-over: a message of the caller, its close, or its loss.
-                        side.held = Some(super::handover::event_of(input));
+                        // After the hand-over: a message of the caller, its close, or its loss. A
+                        // session cut at its limit takes nothing more of the caller.
+                        if !side.ending {
+                            side.held = Some(super::handover::event_of(input));
+                        }
                         continue;
                     }
                     if let Inbound::Head { stream, .. } = &input {
@@ -776,7 +830,12 @@ fn supervise(
                                 Ok(next) => {
                                     let (park, receiver) = oneshot::channel();
                                     parked_rx = receiver;
-                                    driver.set(session::drive_parking(next.conn, next.io, next.progress, next.wiring, Some(park)));
+                                    let limit = Arc::clone(&next.limit);
+                                    let feed_end: session::FeedEnd = Arc::new(move |stream| {
+                                        (stream == super::handover::ADOPTED_STREAM && limit.reached())
+                                            .then_some(CR_TIMEOUT)
+                                    });
+                                    driver.set(session::drive_parking_with_feed_end(next.conn, next.io, next.progress, next.wiring, Some(park), Some(feed_end)));
                                     close = Some(next.close);
                                     lanes = session::CoreLanes::made(session::CoreEnds {
                                         registrations: next.registrations,
@@ -787,6 +846,8 @@ fn supervise(
                                         to_plane: next.to_plane,
                                         held: None,
                                         until: next.until,
+                                        limit: next.limit,
+                                        ending: false,
                                     });
                                     // No further request arrives on an adopted connection.
                                     waiting.clear();

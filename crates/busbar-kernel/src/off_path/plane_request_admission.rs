@@ -16,10 +16,11 @@ use std::sync::Arc;
 use busbar_contract::kept::Text;
 
 use crate::governance::PLANE_LANE_SEP;
-use crate::plane_driver::port_egress::SeatPool;
+use crate::plane_driver::port_egress::SeatMemberSet;
 use crate::plane_driver::provider_catalog::CatalogPlan;
 use crate::plane_driver::request_admission::{
-    catalog_name, AdmissionError, DeclaredGroup, ListedName, RequestRoutes, SectionPool, WalkLanes,
+    catalog_name, AdmissionError, DeclaredGroup, ListedName, RequestRoutes, SectionMemberSet,
+    WalkLanes,
 };
 
 /// A seat's route lanes ([`route_lanes`]): the catalog's walks, the registration walk, each
@@ -44,14 +45,14 @@ fn lanes_of<'m>(instance: &str, members: impl Iterator<Item = &'m str>) -> Arc<[
 }
 
 /// THE SEAT'S ROUTE LANES, checked and made once per generation for `RequestRoutes::new`: the
-/// catalog's walks in `catalog.pools()` order, the registration walk, and each registered
+/// catalog's walks in `catalog.member_sets()` order, the registration walk, and each registered
 /// member's own one-lane walk, each with its members' qualified names. An empty or control-bearing
 /// instance, a catalog or registration of another instance, a registration member set its own member sets do
 /// not hold, or a registration member set the catalog also selects refuses.
 pub(crate) fn route_lanes(
     instance: &str,
     catalog: Option<&CatalogPlan>,
-    registration: Option<&SeatPool>,
+    registration: Option<&SeatMemberSet>,
 ) -> Result<RouteLanes, AdmissionError> {
     if instance.is_empty()
         || instance.chars().any(char::is_control)
@@ -67,7 +68,7 @@ pub(crate) fn route_lanes(
         }
     }
     let catalog_lanes = catalog.map_or_else(Vec::new, |plan| {
-        plan.pools()
+        plan.member_sets()
             .iter()
             .map(|(walk, set)| {
                 let members = set.config.members.iter().map(|member| member.name());
@@ -109,7 +110,7 @@ pub(crate) fn route_lanes(
 pub(crate) fn index_names(routes: &mut RequestRoutes) {
     let mut names: BTreeMap<&str, (bool, bool)> = BTreeMap::new();
     if let Some(catalog) = routes.catalog.as_deref() {
-        for pool in catalog.pools().values() {
+        for pool in catalog.member_sets().values() {
             names.entry(catalog_name(&pool.kind)).or_default().0 = true;
         }
     }
@@ -119,7 +120,7 @@ pub(crate) fn index_names(routes: &mut RequestRoutes) {
             names.entry(&*member.upstream).or_default().0 = true;
         }
     }
-    for name in routes.section_pools.keys() {
+    for name in routes.section_member_sets.keys() {
         names.entry(name.as_str()).or_default().1 = true;
     }
     let listed: Vec<ListedName> = names
@@ -145,7 +146,7 @@ impl RequestRoutes {
     /// ([`section_lanes`]).
     pub fn with_section_member_sets(
         mut self,
-        sets: BTreeMap<String, SectionPool>,
+        sets: BTreeMap<String, SectionMemberSet>,
     ) -> Result<Self, AdmissionError> {
         let section_lanes = section_lanes(
             &self.instance,
@@ -156,7 +157,7 @@ impl RequestRoutes {
         // A consuming builder cannot preserve a seal that was previously minted from this object.
         self.identity = Arc::new(());
         self.section_lanes = section_lanes;
-        self.section_pools = sets;
+        self.section_member_sets = sets;
         index_names(&mut self);
         Ok(self)
     }
@@ -168,9 +169,9 @@ impl RequestRoutes {
 /// of the seat's walked registrations, or a fallback outside the section refuses.
 fn section_lanes(
     instance: &str,
-    registration: Option<&SeatPool>,
+    registration: Option<&SeatMemberSet>,
     catalog: Option<&CatalogPlan>,
-    sets: &BTreeMap<String, SectionPool>,
+    sets: &BTreeMap<String, SectionMemberSet>,
 ) -> Result<Vec<WalkLanes>, AdmissionError> {
     for (name, set) in sets {
         if name.is_empty()
@@ -431,7 +432,7 @@ fn declared_group(entry: &busbar_contract::yaml::Value) -> Result<DeclaredGroup,
         .and_then(Value::as_bool)
         .unwrap_or(false);
     Ok(DeclaredGroup {
-        pool: SectionPool {
+        member_set: SectionMemberSet {
             members,
             fallback,
             member_granted,

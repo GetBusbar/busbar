@@ -50,9 +50,9 @@ use super::port_upstream::{
     target_flags, Candidate, Chunk, Failure, Members, ProbeOutcome, SendFailed, TargetIdentity,
     UpChunks, UpOpen, UpReply, UpSend, Wants, Whole,
 };
-use super::request_admission::{AdmittedRequest, RequestPoolReceipt, RequestWalk};
+use super::request_admission::{AdmittedRequest, RequestMemberSetReceipt, RequestWalk};
 pub(crate) use super::route::operator_name;
-use super::route::{FarEnd, FarPiece, OutboundRequest, Pick, RIDE_WEBSOCKET};
+use super::route::{FarEnd, FarPiece, OutboundRequest, Pick, RIDE_MESSAGES};
 use super::timing::{AttemptLog, AttemptOpen, AttemptTiming};
 use super::verify_step::SeatVerify;
 use crate::teller::Kernel;
@@ -101,7 +101,7 @@ pub struct MemberTarget {
     pub definition: Option<TargetDefinition>,
     /// Optional operator-configured rate resource from this exact target record.
     pub resource: Option<Box<str>>,
-    /// Exact admitted registration name. Provider models have no registration authority.
+    /// Exact admitted registration name. Provider catalog entries have no registration authority.
     pub registered_upstream: Option<Box<str>>,
     /// The plane-owned provider keys as one canonical JSON object.
     pub provider: Box<str>,
@@ -127,7 +127,7 @@ impl MemberTarget {
     }
 }
 
-/// The exact selected `(pool, qualified member)` as a [`MemberTarget`]. Lookup never
+/// The exact selected `(member set, qualified member)` as a [`MemberTarget`]. Lookup never
 /// falls back to an unqualified name; `None` makes the walk skip that member.
 pub type Targets = Arc<dyn Fn(&str, &str) -> Option<MemberTarget> + Send + Sync>;
 
@@ -187,7 +187,7 @@ pub struct LaneBreaker<'s> {
 /// forwarded session, none per pick, send or reply chunk.
 pub trait PortUpstream: Send + Sync {
     /// Read the immutable current target projection; this does not select or admit a dispatch.
-    fn target(&self, _pool: &str, _qualified_member: &str) -> Option<MemberTarget> {
+    fn target(&self, _member_set: &str, _qualified_member: &str) -> Option<MemberTarget> {
         None
     }
     /// THE SEAT'S LANE HEALTH at `now` (whole wall seconds, the breaker's scale), as the live
@@ -208,7 +208,7 @@ pub trait PortUpstream: Send + Sync {
         facts: SessionFacts,
         run: SessionRun<'a>,
     ) -> BoxFut<'a, Result<Ran, SessionError>>;
-    /// THE OPERATOR'S EGRESS (DECISIONS-LOG OPERATOR-EGRESS): the FORWARD of an admin route the
+    /// THE OPERATOR'S EGRESS (design log OPERATOR-EGRESS): the FORWARD of an admin route the
     /// operator chain admitted, walked for `operator` to the one member the plane names (its
     /// W_UPSTREAM) and to nothing else. No unit is opened and nothing is billed: the session's
     /// books are its audit rows. A walk that offers no operator egress refuses it, so the session
@@ -285,8 +285,8 @@ impl PortUpstream for OperatorUpstream {
 type InHand = (Candidate, u32, Box<str>, Option<TargetDefinition>);
 
 /// The lane a member's money is priced, ledgered and metered under: its plane-qualified name
-/// (`<instance><SEP><member>`), priced by its plane's own rate card. A provider model is a member of
-/// its plane like any other (ROOT-TERM-CUT: no flat root rate card prices a bare model name).
+/// (`<instance><SEP><member>`), priced by its plane's own rate card. A provider catalog entry is a member of
+/// its plane like any other (ROOT-TERM-CUT: no flat root rate card prices a bare wire name).
 fn money_lane(member: &Candidate) -> &str {
     &member.qualified_member
 }
@@ -294,7 +294,7 @@ fn money_lane(member: &Candidate) -> &str {
 /// One session's walk over a [`FarEnd`] built from the session's wants. What changes as the walk goes is kept in
 /// [`Owned`] cells: the walk's members and its carrier both read it, across the awaits of the session's task.
 struct Shared<'a, F: FarEnd> {
-    make: &'a (dyn Fn(&Wants, Option<&RequestPoolReceipt>) -> F + Sync),
+    make: &'a (dyn Fn(&Wants, Option<&RequestMemberSetReceipt>) -> F + Sync),
     far: OnceLock<F>,
     request_walk: Option<RequestWalk>,
     pending: Option<Arc<super::port_admission::Pending>>,
@@ -416,7 +416,7 @@ impl<F: FarEnd> Shared<'_, F> {
     fn request(&self, exchange: UpExchange) -> Option<OutboundRequest> {
         let picks = self.picks.get();
         self.names
-            .with(|(member, pool)| request_of(member, pool, picks, exchange))
+            .with(|(member, member_set)| request_of(member, member_set, picks, exchange))
     }
 }
 
@@ -435,8 +435,8 @@ impl SelectedWalkAttempt {
     pub(crate) fn target(&self) -> &Candidate {
         &self.target
     }
-    pub(crate) fn pool(&self) -> &str {
-        &self.target.pool
+    pub(crate) fn member_set(&self) -> &str {
+        &self.target.member_set
     }
     pub(crate) fn qualified_member(&self) -> &str {
         &self.target.qualified_member
@@ -529,7 +529,7 @@ impl<'a, F: FarEnd> EgressWalk<'a, F> {
     /// `make` builds the far end from the session's wants, at the first pick; `verify` judges every
     /// member it picks before it is dialled.
     pub fn new(
-        make: &'a (dyn Fn(&Wants, Option<&RequestPoolReceipt>) -> F + Sync),
+        make: &'a (dyn Fn(&Wants, Option<&RequestMemberSetReceipt>) -> F + Sync),
         token: &'a Pass<Route>,
         targets: &'a (dyn Fn(&str, &str) -> Option<MemberTarget> + Send + Sync),
         verify: &'a SeatVerify,
@@ -677,7 +677,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         self.0.request_walk.as_ref()
     }
 
-    fn select_request(&mut self, receipt: &RequestPoolReceipt, wants: &Wants) -> bool {
+    fn select_request(&mut self, receipt: &RequestMemberSetReceipt, wants: &Wants) -> bool {
         let Some(key) = receipt.walk_key() else {
             return false;
         };
@@ -688,7 +688,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         if far
             .scope(self.0.token)
             .as_ref()
-            .is_none_or(|scope| scope.pool != key)
+            .is_none_or(|scope| scope.member_set != key)
         {
             return false;
         }
@@ -706,7 +706,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
             || far
                 .scope(self.0.token)
                 .as_ref()
-                .is_none_or(|scope| Some(scope.pool.as_str()) != request.walk_key())
+                .is_none_or(|scope| Some(scope.member_set.as_str()) != request.walk_key())
         {
             return false;
         }
@@ -774,18 +774,18 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
             match picked {
                 Pick::Member {
                     name,
-                    pool,
+                    member_set,
                     passthrough,
                     provider,
                 } => {
-                    let Some(target) = (s.targets)(&pool, &name) else {
-                        tracing::warn!(pool = %pool, member = %name, "the picked member has no target in this seat; the walk passes it over");
+                    let Some(target) = (s.targets)(&member_set, &name) else {
+                        tracing::warn!(member_set = %member_set, member = %name, "the picked member has no target in this seat; the walk passes it over");
                         continue;
                     };
-                    // The plane's candidate states its pool and member as its own text, and whether
+                    // The plane's candidate states its member set and member as its own text, and whether
                     // this attempt presents the caller's own credential (TGT_CALLER_OWNED).
                     let candidate = Candidate {
-                        pool: pool.as_str().into(),
+                        member_set: member_set.as_str().into(),
                         upstream: String::from_utf8_lossy(operator_name(name.as_bytes())).into(),
                         qualified_member: name.as_str().into(),
                         identity: target.identity,
@@ -824,7 +824,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                         continue;
                     }
                     // The names in hand are the pick's own: moved in, nothing copied.
-                    s.names.set((name, pool));
+                    s.names.set((name, member_set));
                     s.member_sent.set(false);
                     let preparation = s.preparations.get().checked_add(1)?;
                     s.preparations.set(preparation);
@@ -936,19 +936,19 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
     }
 }
 
-/// The far end's request for `exchange` as `member` in `pool`, attempt `attempt`: the exchange moves
+/// The far end's request for `exchange` as `member` in `member_set`, attempt `attempt`: the exchange moves
 /// in, its header list, method, path, scope and body become the request's own with no copy, and its
 /// outbound mode is the request's `no_member_auth`. `None` = an exchange this carrier does not send
 /// (another carrier, no method or path).
 ///
 /// A `CARRIER_WEBSOCKET` exchange (owner decision 18) is the handshake request of a WebSocket far end: it
-/// rides the member's WebSocket transport ([`RIDE_WEBSOCKET`]), its verb is GET when the plane stated none,
+/// rides the member's WebSocket transport ([`RIDE_MESSAGES`]), its verb is GET when the plane stated none,
 /// and it has no body (a handshake has none: an exchange that states one is not sent). The member's
 /// credential leads its head exactly as an HTTP request's does; the handshake's own lines are the
 /// transport's and are never taken from the plane's head (the connector drops them).
 fn request_of(
     member: &Text,
-    pool: &Text,
+    member_set: &Text,
     attempt: u32,
     exchange: UpExchange,
 ) -> Option<OutboundRequest> {
@@ -976,13 +976,13 @@ fn request_of(
     };
     Some(OutboundRequest {
         member: member.clone(),
-        pool: pool.clone(),
+        member_set: member_set.clone(),
         attempt_no: attempt,
         verb,
         target: path?.into_boxed_bytes().into_vec(),
         fields,
         body,
-        need: if websocket { RIDE_WEBSOCKET } else { 0 },
+        need: if websocket { RIDE_MESSAGES } else { 0 },
         text: false,
         scope: scope.map(|scope| scope.into_boxed_bytes().into_vec()),
         no_member_auth: outbound == OUTBOUND_NONE,
@@ -1004,7 +1004,7 @@ fn sighting_fetch(exchange: &UpExchange) -> bool {
 pub(super) fn is_request_of(
     request: &OutboundRequest,
     member: &str,
-    pool: &str,
+    member_set: &str,
     exchange: &UpExchange,
 ) -> bool {
     if !matches!(exchange.carrier, CARRIER_DEFAULT | CARRIER_HTTP) {
@@ -1014,7 +1014,7 @@ pub(super) fn is_request_of(
         return false;
     };
     request.member == member
-        && request.pool == pool
+        && request.member_set == member_set
         && request.verb == method.as_bytes()
         && request.target == path.as_bytes()
         && request.fields == exchange.headers
@@ -1033,6 +1033,9 @@ pub struct Chunks<'a, F: FarEnd> {
     done: bool,
     /// The messages the `upstream` answer wrote beside a WebSocket handshake head: written after the 101.
     queued: Vec<(u32, Vec<u8>)>,
+    /// The attempt opened its request body (UP_OPEN): an orderly close ends only its request half, and the
+    /// answer is still read after it.
+    open_body: bool,
     /// The code the far end closed with, from the cut piece that ended the read (`FarPiece::close_code`).
     closed: Option<u32>,
     /// The walk's attempt in flight, which observes every piece read (none on a probe).
@@ -1154,11 +1157,14 @@ impl<F: FarEnd> UpChunks for Chunks<'_, F> {
             .await
     }
 
-    async fn close(&mut self) {
-        if !self.done {
-            self.done = true;
-            let _ = self.far.close(self.token).await;
+    async fn close(&mut self, orderly: bool) -> bool {
+        if self.done {
+            return false;
         }
+        let ended = self.far.close(self.token, orderly).await;
+        // An open body whose end went out: the far end's answer goes on. Any other close reads nothing more.
+        self.done = !(self.open_body && orderly && ended);
+        !self.done
     }
 
     fn take_queued(&mut self) -> Vec<(u32, Vec<u8>)> {
@@ -1186,18 +1192,47 @@ async fn whole_body<R: UpChunks>(rest: &mut R) -> Result<Vec<u8>, SendFailed> {
 }
 
 /// Sends `exchange` through `far` and reads the reply's head. `attempt`: the walk's attempt in flight, which
-/// observes the reply (`None` on a probe, which is no request's attempt).
+/// observes the reply (`None` on a probe, which is no request's attempt). `queued`: the messages the `upstream`
+/// answer wrote for the far end. On an open body (UP_OPEN) they are more of it, written in plane order right
+/// after the opening and before the head is read; every attempt writes its own answer's, so a failover sends
+/// them again. On a WebSocket handshake they wait for the 101 (the relay writes them first).
 async fn open_on<'a, F: FarEnd>(
     far: &'a F,
     token: &'a Pass<Route>,
     request: OutboundRequest,
+    queued: Vec<(u32, Vec<u8>)>,
     attempt: Option<&'a Owned<Option<AttemptTiming>>>,
 ) -> Result<UpOpen<Chunks<'a, F>>, SendFailed> {
+    let open_body = request.open_body;
     if !far.send(token, request).await {
         failed_over(far, token, attempt);
         return Err(SendFailed);
     }
-    read_open(far, token, attempt).await
+    let queued = if open_body {
+        write_opening(far, token, queued).await;
+        Vec::new()
+    } else {
+        queued
+    };
+    let mut opened = read_open(far, token, attempt).await?;
+    opened.rest.queued = queued;
+    opened.rest.open_body = open_body;
+    Ok(opened)
+}
+
+/// An open body's writes before its head, in plane order. A write the far end does not take (gone, refused,
+/// or past the request body limit) stops them: the head read that follows fails the attempt and names why.
+async fn write_opening<F: FarEnd>(far: &F, token: &Pass<Route>, queued: Vec<(u32, Vec<u8>)>) {
+    for (flags, bytes) in queued {
+        let request = OutboundRequest {
+            body: bytes,
+            text: flags & MSG_TEXT != 0,
+            ..OutboundRequest::default()
+        };
+        if !far.write(token, request).await {
+            break;
+        }
+    }
 }
 
 /// The far end refused the send, or its walk's own table failed it over: the attempt ends as a retry, for the
@@ -1257,6 +1292,7 @@ async fn read_open<'a, F: FarEnd>(
             pending,
             done: first.last,
             queued: Vec::new(),
+            open_body: false,
             closed: None,
             attempt,
         },
@@ -1299,22 +1335,35 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
         let mut handoff = SelectedHandoff::new(pending, prepared)?;
         let s = self.0;
         let far = s.far.get().ok_or_else(SelectedSendError::internal)?;
+        // The attempt's custody keeps its exchange for `commit` and `accepts_request`: the copy is written
+        // here, once, where it is made. Its messages ride beside the request, as [`open_on`] takes them.
+        let mut exchange = handoff
+            .exchange()
+            .ok_or_else(SelectedSendError::internal)?
+            .clone();
+        let queued = std::mem::take(&mut exchange.msgs);
         let request = s
-            .request(
-                // The attempt's custody keeps its exchange for `commit` and `accepts_request`: the copy is
-                // written here, once, where it is made.
-                handoff
-                    .exchange()
-                    .ok_or_else(SelectedSendError::internal)?
-                    .clone(),
-            )
+            .request(exchange)
             .ok_or_else(SelectedSendError::internal)?;
+        let open_body = request.open_body;
         s.open_attempt(far);
         let sent = far.send_selected(s.token, request, &mut handoff).await;
         let attempt = handoff.take_committed()?;
         Ok(SelectedOpen {
             opened: if sent {
-                read_open(far, s.token, Some(&s.attempt)).await
+                let queued = if open_body {
+                    write_opening(far, s.token, queued).await;
+                    Vec::new()
+                } else {
+                    queued
+                };
+                read_open(far, s.token, Some(&s.attempt))
+                    .await
+                    .map(|mut opened| {
+                        opened.rest.queued = queued;
+                        opened.rest.open_body = open_body;
+                        opened
+                    })
             } else {
                 s.attempt_failed(far);
                 Err(SendFailed)
@@ -1342,11 +1391,11 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
             return Err(SendFailed);
         }
         // Messages the plane wrote beside a WebSocket handshake head wait for the 101 (no message is sent
-        // before it): the relay writes them first. On every other carrier the list is empty.
+        // before it): the relay writes them first. On an open body they go out before the head ([`open_on`]).
         let mut exchange = exchange;
         let queued = std::mem::take(&mut exchange.msgs);
         let request = s.request(exchange).ok_or(SendFailed)?;
-        let mut opened = if s.member_sent.get() {
+        let opened = if s.member_sent.get() {
             // The plane requested this exchange only after the previous reply completed without
             // a failing verdict. Retire that response before rechecking the same member's
             // admission; sending on its ended attempt would read the previous completion.
@@ -1362,13 +1411,25 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
                 s.attempt_failed(far);
                 return Err(SendFailed);
             }
-            read_open(far, s.token, Some(&s.attempt)).await?
+            let mut opened = read_open(far, s.token, Some(&s.attempt)).await?;
+            opened.rest.queued = queued;
+            opened
         } else {
             s.member_sent.set(true);
             s.open_attempt(far);
-            open_on(far, s.token, request, Some(&s.attempt)).await?
+            // `open_on` hands the queued messages on: written before the head on an open body, held for
+            // the 101 otherwise.
+            open_on(far, s.token, request, queued, Some(&s.attempt))
+                .await
+                .inspect_err(|_| {
+                    tracing::warn!(
+                        failure = far.failure(s.token),
+                        unsent = ?far.unsent(s.token),
+                        credential_refused = far.credential_refused(s.token),
+                        "the first exchange's response did not open"
+                    );
+                })?
         };
-        opened.rest.queued = queued;
         Ok(opened)
     }
 
@@ -1388,7 +1449,14 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
         }
         let mut exchange = exchange;
         let queued = std::mem::take(&mut exchange.msgs);
-        let request = s.request(exchange).ok_or(SendFailed)?;
+        let id = exchange.id;
+        let request = s.request(exchange).ok_or_else(|| {
+            tracing::warn!(
+                exchange = id,
+                "a further exchange has no sendable HTTP request"
+            );
+            SendFailed
+        })?;
         // The exchange in hand was read to its end and the plane went on from it: it is judged answered, which
         // settles its dispatch and leaves its member the one a further exchange continues on.
         far.judged_stating(s.token, FAULT_NONE, None);
@@ -1403,7 +1471,16 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
             failed_over(far, s.token, Some(&s.attempt));
             return Err(SendFailed);
         }
-        let mut opened = read_open(far, s.token, Some(&s.attempt)).await?;
+        let mut opened = read_open(far, s.token, Some(&s.attempt))
+            .await
+            .inspect_err(|_| {
+                tracing::warn!(
+                    exchange = id,
+                    failure = far.failure(s.token),
+                    unsent = ?far.unsent(s.token),
+                    "a further exchange was sent but its response did not open"
+                );
+            })?;
         opened.rest.queued = queued;
         Ok(opened)
     }
@@ -1417,7 +1494,7 @@ fn affinity_of(key: &str) -> u64 {
 
 /// The route one session walks under, from what the plane wanted (§8.6).
 pub(crate) fn route_of(
-    pool: Text,
+    member_set: Text,
     unit: busbar_contract::UnitKey,
     accept: Accept,
     wants: &Wants,
@@ -1425,7 +1502,7 @@ pub(crate) fn route_of(
     UnitRoute {
         allowed_member: wants.upstream.as_deref().map(str::to_owned),
         unit,
-        pool,
+        member_set,
         affinity: wants.sticky.as_deref().map(affinity_of),
         wants_stream: wants.stream,
         accept,
@@ -1433,7 +1510,7 @@ pub(crate) fn route_of(
     }
 }
 
-/// One walked member of a [`SeatPool`]: the destination it is in the walk, the configured upstream it is, and the
+/// One walked member of a [`SeatMemberSet`]: the destination it is in the walk, the configured upstream it is, and the
 /// need its connections open on (the member's index, declared by the root on the connection table).
 #[derive(Clone, PartialEq, Eq)]
 pub struct SeatMember {
@@ -1458,7 +1535,7 @@ impl std::fmt::Debug for SeatMember {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProbeTarget {
     pub destination: DestinationId,
-    pub pool: String,
+    pub member_set: String,
     pub qualified_member: String,
 }
 
@@ -1476,7 +1553,7 @@ impl ProbeTarget {
 /// named after the instance. A route carries the upstream's operator CA as extra anchors and its one SPKI pin; what
 /// this path cannot enforce yet (two or more pins, a client identity) refuses the composition, so a configured
 /// check is never silently dropped.
-pub struct SeatPool {
+pub struct SeatMemberSet {
     /// The pool the instance's sessions walk.
     pub pool: String,
     pub pools: foldhash::HashMap<Text, busbar_kernel_egress::Pool>,
@@ -1525,7 +1602,7 @@ impl PortEgress {
         &self,
         facts: &SessionFacts,
         wants: &Wants,
-        receipt: Option<&RequestPoolReceipt>,
+        receipt: Option<&RequestMemberSetReceipt>,
     ) -> super::far_end::EgressFarEnd<'_> {
         self.far_end_bound(facts, None, wants, receipt)
     }
@@ -1538,13 +1615,18 @@ impl PortEgress {
         facts: &SessionFacts,
         bound: Option<&str>,
         wants: &Wants,
-        receipt: Option<&RequestPoolReceipt>,
+        receipt: Option<&RequestMemberSetReceipt>,
     ) -> super::far_end::EgressFarEnd<'_> {
         let pool = receipt
-            .and_then(RequestPoolReceipt::walk_key)
+            .and_then(RequestMemberSetReceipt::walk_key)
             .unwrap_or(&self.pool);
         // The unit routes under the pools' own shared name for its pool.
-        let mut route = route_of(self.egress.pool_name(pool), facts.unit, self.accept, wants);
+        let mut route = route_of(
+            self.egress.member_set_name(pool),
+            facts.unit,
+            self.accept,
+            wants,
+        );
         route.subject = facts.subject.clone();
         if let Some(receipt) = receipt {
             route.native_member_grants = Some(Arc::clone(receipt.shared_member_grants()));
@@ -1557,8 +1639,8 @@ impl PortEgress {
             // The bound member, named by the pool's own shared texts: no name is copied.
             let named = self
                 .egress
-                .pools
-                .get(route.pool.as_str())
+                .member_sets
+                .get(route.member_set.as_str())
                 .and_then(|pool| {
                     pool.admissible_members().iter().find(|m| {
                         super::route::operator_name(m.name.as_bytes()) == member.as_bytes()
@@ -1566,7 +1648,7 @@ impl PortEgress {
                 })
                 .map(|m| m.name.clone());
             route.bound = Some(super::far_end::Bound {
-                pool: route.pool.clone(),
+                member_set: route.member_set.clone(),
                 member: named,
             });
         }
@@ -1606,7 +1688,7 @@ impl PortUpstream for PortEgress {
         let mut down = None;
         for member in self
             .egress
-            .pools
+            .member_sets
             .values()
             .flat_map(|pool| pool.members.iter())
         {
@@ -1621,7 +1703,7 @@ impl PortUpstream for PortEgress {
     fn lane_breakers<'s>(&'s self, now: u64, visit: &mut dyn FnMut(LaneBreaker<'s>)) {
         let breaker = (self.egress.breaker)();
         let token = self.token();
-        for (pool, walked) in &self.egress.pools {
+        for (pool, walked) in &self.egress.member_sets {
             for member in &walked.members {
                 let Some(route) = self.egress.routes.get(&member.destination) else {
                     continue;
@@ -1655,7 +1737,7 @@ impl PortUpstream for PortEgress {
     ) -> BoxFut<'a, Result<Ran, SessionError>> {
         Box::pin(async move {
             let token = self.token();
-            let make = |wants: &Wants, receipt: Option<&RequestPoolReceipt>| {
+            let make = |wants: &Wants, receipt: Option<&RequestMemberSetReceipt>| {
                 self.far_end(&facts, wants, receipt)
             };
             let mut walk = EgressWalk::new(&make, &token, self.targets(), &self.verify)
@@ -1676,7 +1758,7 @@ impl PortUpstream for PortEgress {
         !member.is_empty()
             && self
                 .egress
-                .pools
+                .member_sets
                 .get(self.pool.as_str())
                 .is_some_and(|pool| {
                     pool.members
@@ -1696,7 +1778,7 @@ impl PortUpstream for PortEgress {
                 return Err(SessionError::NotDriven);
             }
             let token = self.token();
-            let make = |wants: &Wants, receipt: Option<&RequestPoolReceipt>| {
+            let make = |wants: &Wants, receipt: Option<&RequestMemberSetReceipt>| {
                 self.far_end_bound(&facts, Some(member), wants, receipt)
             };
             let mut walk = EgressWalk::new(&make, &token, self.targets(), &self.verify)
@@ -1727,7 +1809,7 @@ impl PortUpstream for PortEgress {
             let token = self.token();
             // The member the plane named (its W_UPSTREAM; empty = none), read once, at the first pick.
             let asked: OnceLock<Box<str>> = OnceLock::new();
-            let make = |wants: &Wants, _receipt: Option<&RequestPoolReceipt>| {
+            let make = |wants: &Wants, _receipt: Option<&RequestMemberSetReceipt>| {
                 let named =
                     asked.get_or_init(|| wants.upstream.as_deref().unwrap_or_default().into());
                 self.operator_far_end(named, wants)
@@ -1783,7 +1865,7 @@ impl ProbeSender {
         exchange: UpExchange,
     ) -> Result<UpReply, SendFailed> {
         self.read = None;
-        if member.pool.as_ref() != self.selected.pool
+        if member.member_set.as_ref() != self.selected.member_set
             || member.qualified_member.as_ref() != self.selected.qualified_member
         {
             return Err(SendFailed);
@@ -1791,7 +1873,7 @@ impl ProbeSender {
         let far = self
             .egress
             .probe_selected(
-                &self.selected.pool,
+                &self.selected.member_set,
                 &self.selected.qualified_member,
                 self.selected.destination,
                 self.timeout,
@@ -1799,11 +1881,14 @@ impl ProbeSender {
             .ok_or(SendFailed)?
             .accepting(self.accept);
         let token = Pass::<Route>::mint_bound(self.kernel.seal(), self.kernel.next_call());
-        let Pick::Member { name, pool, .. } = far.member(&token, 1).await else {
+        let Pick::Member {
+            name, member_set, ..
+        } = far.member(&token, 1).await
+        else {
             return Err(SendFailed);
         };
-        let request = request_of(&name, &pool, 1, exchange).ok_or(SendFailed)?;
-        let mut open = open_on(&far, &token, request, None).await?;
+        let request = request_of(&name, &member_set, 1, exchange).ok_or(SendFailed)?;
+        let mut open = open_on(&far, &token, request, Vec::new(), None).await?;
         let reply = UpReply {
             status: open.status,
             body: whole_body(&mut open.rest).await?,
@@ -1843,9 +1928,9 @@ impl ProbeFar for EgressProbes {
 
     fn candidate(&self, member: usize) -> Option<Candidate> {
         let selected = self.members.get(member)?;
-        let target = (self.targets)(&selected.pool, &selected.qualified_member)?;
+        let target = (self.targets)(&selected.member_set, &selected.qualified_member)?;
         Some(Candidate {
-            pool: selected.pool.clone().into(),
+            member_set: selected.member_set.clone().into(),
             qualified_member: selected.qualified_member.clone().into(),
             identity: target.identity,
             resource: target.resource,
@@ -1864,7 +1949,7 @@ impl ProbeFar for EgressProbes {
         let selected = self.members.get(member)?;
         // A member that relays the caller's own credential is never probed.
         self.egress.probe_selected(
-            &selected.pool,
+            &selected.member_set,
             &selected.qualified_member,
             selected.destination,
             timeout,

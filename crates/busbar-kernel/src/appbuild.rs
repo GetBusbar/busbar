@@ -17,7 +17,7 @@ use crate::state::App;
 use crate::store::{HealthState, LaneData};
 use crate::{admin, config, config_validate, governance, ratelimit, state, telemetry};
 use busbar_kernel::plane_driver::route_input::{
-    LaneInput, OnExhaustedInput, PoolInput, PoolMemberInput,
+    LaneInput, MemberSetInput, OnExhaustedInput, SetMemberInput,
 };
 
 pub const ENV_CONFIG: &str = "BUSBAR_CONFIG";
@@ -67,7 +67,9 @@ pub fn stateful_plane_ephemeral_store_warn(
 fn on_exhausted_input_of(o: &config::OnExhausted) -> OnExhaustedInput {
     match o {
         config::OnExhausted::Status503 => OnExhaustedInput::Status503,
-        config::OnExhausted::FallbackPool(name) => OnExhaustedInput::FallbackPool(name.clone()),
+        config::OnExhausted::FallbackPool(name) => {
+            OnExhaustedInput::FallbackMemberSet(name.clone())
+        }
         config::OnExhausted::LeastBad => OnExhaustedInput::LeastBad,
         config::OnExhausted::Queue { max_ms } => OnExhaustedInput::Queue { max_ms: *max_ms },
     }
@@ -84,7 +86,7 @@ fn catalog_lanes(
     let mut lanes = std::collections::BTreeMap::<&str, (&str, &ResolvedMember)>::new();
     for (instance, plan) in catalogs {
         for member in plan.targets().values() {
-            match lanes.entry(member.model.as_str()) {
+            match lanes.entry(member.member.as_str()) {
                 Entry::Vacant(slot) => {
                     slot.insert((instance.as_str(), member));
                 }
@@ -96,7 +98,7 @@ fn catalog_lanes(
                     {
                         return Err(format!(
                             "member '{}' is configured by planes '{other}' and '{instance}' with a different provider or limits; a member maps to one lane and must state one provider, max_concurrent and max_requests",
-                            member.model
+                            member.member
                         ));
                     }
                 }
@@ -118,8 +120,8 @@ fn catalog_member_sets(
 ) -> Result<Vec<(&str, &config::PoolCfg)>, String> {
     let mut sets = std::collections::BTreeMap::<&str, (&str, &config::PoolCfg)>::new();
     for (instance, plan) in catalogs {
-        for set in plan.pools().values() {
-            let RouteKind::NamedPool(name) = &set.kind else {
+        for set in plan.member_sets().values() {
+            let RouteKind::NamedMemberSet(name) = &set.kind else {
                 continue;
             };
             if let Some((other, _)) = sets.insert(name.as_str(), (instance.as_str(), &set.config)) {
@@ -151,9 +153,9 @@ fn catalog_upstream_credentials(
             plan.targets()
                 .iter()
                 .filter(|((walk, _), _)| {
-                    plan.pools()
+                    plan.member_sets()
                         .get(walk)
-                        .is_some_and(|set| matches!(set.kind, RouteKind::DirectModel(_)))
+                        .is_some_and(|set| matches!(set.kind, RouteKind::DirectMember(_)))
                 })
                 .map(|(_, member)| member.credential_mode)
         })
@@ -2240,16 +2242,16 @@ async fn build_app_native(
         )
         .into_owned();
         lane_inputs.push(LaneInput {
-            model: ld.member.clone(),
+            member: ld.member.clone(),
             provider: ld.route.clone(),
             base_url,
             max_concurrent: ld.max,
         });
     }
 
-    let mut set_inputs: Vec<PoolInput> = Vec::with_capacity(named_sets.len());
+    let mut set_inputs: Vec<MemberSetInput> = Vec::with_capacity(named_sets.len());
     for &(name, set) in &named_sets {
-        let mut members: Vec<PoolMemberInput> = Vec::with_capacity(set.members.len());
+        let mut members: Vec<SetMemberInput> = Vec::with_capacity(set.members.len());
         for m in set.members.iter() {
             let Some(&lane_idx) = by_member.get(&m.model) else {
                 return Err(format!(
@@ -2257,12 +2259,12 @@ async fn build_app_native(
                     m.model
                 ));
             };
-            members.push(PoolMemberInput {
+            members.push(SetMemberInput {
                 lane_idx,
                 weight: m.weight,
             });
         }
-        set_inputs.push(PoolInput {
+        set_inputs.push(MemberSetInput {
             name: name.to_owned(),
             members,
             on_exhausted: set
@@ -2283,7 +2285,7 @@ async fn build_app_native(
         let held: Vec<busbar_plugin_abi::plugin::Lane<'_>> = lane_inputs
             .iter()
             .map(|lane| busbar_plugin_abi::plugin::Lane {
-                name: &lane.model,
+                name: &lane.member,
                 base_url: &lane.base_url,
             })
             .collect();
@@ -2558,11 +2560,11 @@ async fn build_app_native(
     let mut tslots = telemetry::AppSlots::build(
         &ts_sets,
         &ts_by_member,
-        |idx| lane_inputs.get(idx).map(|lane| lane.model.as_str()),
+        |idx| lane_inputs.get(idx).map(|lane| lane.member.as_str()),
         crate::plane_driver::dispatch::fallback_key(),
     );
     tslots.attach_lane_durations(
-        |idx| lane_inputs.get(idx).map(|lane| lane.model.as_str()),
+        |idx| lane_inputs.get(idx).map(|lane| lane.member.as_str()),
         |idx| lane_inputs.get(idx).map(|lane| lane.provider.as_str()),
         crate::telemetry::max_lane_series(),
     );

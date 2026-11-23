@@ -136,14 +136,19 @@ impl SelectedHandoff {
             super::is_request_of(
                 request,
                 &self.target.qualified_member,
-                &self.target.pool,
+                &self.target.member_set,
                 exchange,
             )
         })
     }
 
-    pub(crate) fn accepts(&self, pool: &str, member: &str, unit: busbar_contract::UnitKey) -> bool {
-        self.target.pool.as_ref() == pool
+    pub(crate) fn accepts(
+        &self,
+        member_set: &str,
+        member: &str,
+        unit: busbar_contract::UnitKey,
+    ) -> bool {
+        self.target.member_set.as_ref() == member_set
             && self.target.qualified_member.as_ref() == member
             && self.pending.admitted().is_some_and(|admitted| {
                 admitted.request.unit() == unit && admitted.request.is_live()

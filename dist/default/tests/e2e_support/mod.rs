@@ -550,6 +550,7 @@ impl Deployment {
             data: self.data,
             admin: self.admin,
             log,
+            command,
         };
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
@@ -718,6 +719,8 @@ pub struct Node {
     pub data: u16,
     pub admin: u16,
     log: PathBuf,
+    /// How the process was started: [`Node::reboot`] starts it again the same way.
+    command: Command,
 }
 
 impl Drop for Node {
@@ -739,6 +742,49 @@ impl Node {
 
     pub fn log(&self) -> String {
         std::fs::read_to_string(&self.log).unwrap_or_default()
+    }
+
+    /// Send the process SIGTERM, as a supervisor's graceful stop does (the `kill` utility).
+    pub fn terminate(&self) {
+        let sent = Command::new("kill")
+            .args(["-TERM", &self.child.id().to_string()])
+            .status()
+            .expect("run kill");
+        assert!(sent.success(), "SIGTERM was delivered: {sent:?}");
+    }
+
+    /// The process's exit status once it has exited, waited for up to `within`; `None` when it
+    /// is still running then.
+    pub fn exited_within(&mut self, within: Duration) -> Option<std::process::ExitStatus> {
+        let deadline = Instant::now() + within;
+        loop {
+            if let Some(status) = self.child.try_wait().expect("try_wait") {
+                return Some(status);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Start the node again on the same directory, store and ports, once its process has exited (a
+    /// test reads after a restart what the stopped process left settled). Returns once both
+    /// listeners answer.
+    pub fn reboot(&mut self) {
+        assert!(
+            self.child.try_wait().expect("try_wait").is_some(),
+            "a node is rebooted only after its process exited"
+        );
+        self.child = self.command.spawn().expect("spawn busbar again");
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !(common::boot::healthz_answers(self.data) && common::boot::healthz_answers(self.admin)) {
+            if let Some(status) = self.child.try_wait().expect("try_wait") {
+                panic!("busbar exited before serving again ({status:?})");
+            }
+            assert!(Instant::now() < deadline, "busbar never served again");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     /// The `config.yaml` this node booted from: a test rewrites it before a `/config/reload`.
