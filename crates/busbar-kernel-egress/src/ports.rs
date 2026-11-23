@@ -60,7 +60,7 @@ impl Unavailable {
 
 /// What a successful admission hands over, what one attempt meant to the destination's breaker,
 pub use busbar_kernel_breaker::port::Classified;
-pub use busbar_kernel_breaker::{Admit, AttemptOutcome, Outcome};
+pub use busbar_kernel_breaker::{Admit, AttemptOutcome, Outcome, ReportedHardDown};
 
 /// What the upstream said, as the classifier reads it.
 ///
@@ -199,6 +199,16 @@ pub trait Breaker: Send + Sync {
     fn hard_down_reason(&self, destination: DestinationId) -> Option<String> {
         let _ = destination;
         None
+    }
+
+    /// Current reported hard-down causes for a pool and its destination. Older breaker
+    /// implementations can continue supplying their diagnostic through `hard_down_reason`.
+    fn reported_hard_down(&self, _pool: &str, destination: DestinationId) -> ReportedHardDown {
+        let reported = self.hard_down_reason(destination).is_some();
+        ReportedHardDown {
+            pool: reported,
+            destination: reported,
+        }
     }
 
     /// A health probe's answer, already classified, recorded on EVERY cell of `destination`: a

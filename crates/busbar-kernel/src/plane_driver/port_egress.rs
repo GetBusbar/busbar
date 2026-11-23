@@ -34,7 +34,7 @@ use busbar_contract::abi::transport::{
 use busbar_contract::caps::{Pass, Route};
 use busbar_contract::conn::NeedId;
 use busbar_contract::kept::Text;
-use busbar_kernel_egress::ports::{DestinationId, Outcome};
+use busbar_kernel_egress::ports::{DestinationId, Outcome, ReportedHardDown};
 use busbar_plugin_abi::host_side::caller::Accept;
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_abi::plane::{
@@ -203,6 +203,23 @@ pub trait PortUpstream: Send + Sync {
     /// generation's traffic and probes record into (the source of [`Self::usable`]). Reads only;
     /// admits nothing. Default: no member.
     fn lane_breakers<'s>(&'s self, _now: u64, _visit: &mut dyn FnMut(LaneBreaker<'s>)) {}
+    /// Visit the same members with the current reported cause for the pool and the destination.
+    fn lane_breakers_with_causes<'s>(
+        &'s self,
+        now: u64,
+        visit: &mut dyn FnMut(LaneBreaker<'s>, ReportedHardDown),
+    ) {
+        self.lane_breakers(now, &mut |lane| {
+            let reported = lane.reason.is_some();
+            visit(
+                lane,
+                ReportedHardDown {
+                    pool: reported,
+                    destination: reported,
+                },
+            );
+        });
+    }
     fn walk<'a>(
         &'a self,
         facts: SessionFacts,
@@ -1701,6 +1718,14 @@ impl PortUpstream for PortEgress {
     }
 
     fn lane_breakers<'s>(&'s self, now: u64, visit: &mut dyn FnMut(LaneBreaker<'s>)) {
+        self.lane_breakers_with_causes(now, &mut |lane, _| visit(lane));
+    }
+
+    fn lane_breakers_with_causes<'s>(
+        &'s self,
+        now: u64,
+        visit: &mut dyn FnMut(LaneBreaker<'s>, ReportedHardDown),
+    ) {
         let breaker = (self.egress.breaker)();
         let token = self.token();
         for (pool, walked) in &self.egress.member_sets {
@@ -1709,23 +1734,29 @@ impl PortUpstream for PortEgress {
                     continue;
                 };
                 let suppressed_since = breaker.suppressed_since(member.destination, now);
-                visit(LaneBreaker {
-                    pool: pool.as_str(),
-                    model: std::str::from_utf8(operator_name(member.name.as_str().as_bytes()))
-                        .expect("a qualified UTF-8 member has a UTF-8 operator name"),
-                    provider: route.provider.as_str(),
-                    base_url: &route.base_url,
-                    suppressed_since,
-                    ready: breaker.ready(pool.as_str(), member.destination, now, &token),
-                    cooldown_remaining_s: breaker.cooldown_remaining(
-                        pool.as_str(),
-                        member.destination,
-                        now,
-                        &token,
-                    ),
-                    reason: suppressed_since
-                        .and_then(|_| breaker.hard_down_reason(member.destination)),
+                let reported = suppressed_since.map_or_else(ReportedHardDown::default, |_| {
+                    breaker.reported_hard_down(pool.as_str(), member.destination)
                 });
+                visit(
+                    LaneBreaker {
+                        pool: pool.as_str(),
+                        model: std::str::from_utf8(operator_name(member.name.as_str().as_bytes()))
+                            .expect("a qualified UTF-8 member has a UTF-8 operator name"),
+                        provider: route.provider.as_str(),
+                        base_url: &route.base_url,
+                        suppressed_since,
+                        ready: breaker.ready(pool.as_str(), member.destination, now, &token),
+                        cooldown_remaining_s: breaker.cooldown_remaining(
+                            pool.as_str(),
+                            member.destination,
+                            now,
+                            &token,
+                        ),
+                        reason: suppressed_since
+                            .and_then(|_| breaker.hard_down_reason(member.destination)),
+                    },
+                    reported,
+                );
             }
         }
     }
