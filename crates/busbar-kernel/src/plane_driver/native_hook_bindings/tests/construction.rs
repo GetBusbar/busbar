@@ -1068,7 +1068,7 @@ async fn each_catalog_walk_selects_its_own_pool_gates_and_an_unwalked_pool_refus
             route: 17,
             member_set: pool,
             container: "",
-            dialect: "alpha",
+            protocol: "alpha",
             principal: None,
             key: None,
             request_id: 1,

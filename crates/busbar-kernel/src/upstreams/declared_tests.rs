@@ -340,7 +340,7 @@ fn a_registration_names_a_library_entry_through_the_one_resolver() {
     // The registering plane declares one dialect word, so an entry stating no `protocol` is its own.
     let plane = crate::config::providers::LibraryPlane {
         block: "p",
-        dialects: &["tool-wire"],
+        protocols: &["tool-wire"],
         schema: Some(&schema),
     };
     let admitted = [plane];
@@ -447,7 +447,7 @@ fn registrations_lend_the_backend_protocol_and_keep_its_authored_source() {
     };
     let plane = LibraryPlane {
         block: "agents",
-        dialects: &["ag-ui", "beta"],
+        protocols: &["ag-ui", "beta"],
         schema: None,
     };
     let admitted = [plane];
