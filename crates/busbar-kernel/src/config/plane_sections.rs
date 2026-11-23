@@ -328,7 +328,7 @@ pub trait PlaneCfg: std::any::Any + Send + Sync + std::fmt::Debug {
         Vec::new()
     }
 
-    fn known_protocol_families(&self) -> Option<&'static [&'static str]> {
+    fn known_protocols(&self) -> Option<&'static [&'static str]> {
         None
     }
 
