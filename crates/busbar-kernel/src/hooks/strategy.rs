@@ -24,22 +24,32 @@ pub enum StrategyRefused<'w> {
     Several(&'w str),
 }
 
-impl std::fmt::Display for StrategyRefused<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+/// The operator noun for a member set's ordering strategy in the refusal words. Frozen 1.5.5 customer text the
+/// shadow-oracle golden pins byte-for-byte; the one place it is spelled, pending its move to frozen-text data
+/// (PM R2).
+const FROZEN_STRATEGY_NOUN: &str = "ranking strategy";
+
+impl StrategyRefused<'_> {
+    /// The refusal words with `noun` naming the member set's ordering strategy.
+    pub fn words(&self, noun: &str) -> String {
         match self {
-            StrategyRefused::NotDeclared(word) => write!(
-                f,
-                "hook instance `{word}` does not declare the strategy word `{word}`"
-            ),
-            StrategyRefused::NoPlugin(word) => {
-                write!(f, "ranking strategy `{word}` has no admitted hook plugin")
+            StrategyRefused::NotDeclared(word) => {
+                format!("hook instance `{word}` does not declare the strategy word `{word}`")
             }
-            StrategyRefused::Several(word) => write!(
-                f,
-                "ranking strategy `{word}` is declared by several hook plugins; configure \
-                 `hooks.{word}` with a `module:`"
+            StrategyRefused::NoPlugin(word) => {
+                format!("{noun} `{word}` has no admitted hook plugin")
+            }
+            StrategyRefused::Several(word) => format!(
+                "{noun} `{word}` is declared by several hook plugins; configure `hooks.{word}` with a \
+                 `module:`"
             ),
         }
+    }
+}
+
+impl std::fmt::Display for StrategyRefused<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.words(FROZEN_STRATEGY_NOUN))
     }
 }
 
