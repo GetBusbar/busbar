@@ -4500,7 +4500,7 @@ impl ValidateOpened {
     /// `auth_bindings::bind_providers`) and closed at once: the refusal of each one its image refuses, worded
     /// "provider '<p>' <style> credential (from <reference>) is invalid: <why>". A credential served by a
     /// dropped-in secret plugin is not opened here (that plugin may reach the network): boot judges it.
-    pub(crate) async fn outbound_refusals(&self, cfg: &RootCfg) -> Vec<String> {
+    pub(crate) async fn outbound_refusals(&self, cfg: &RootCfg, unset: &[String]) -> Vec<String> {
         use busbar_contract::secret::SecretAxis as _;
         use busbar_kernel::auth_bindings::{
             self, CredentialFrom, MemberView, ProviderAuth, ProviderPlan, ProviderView,
@@ -4512,11 +4512,8 @@ impl ValidateOpened {
             .iter()
             .filter_map(|(name, provider)| {
                 let word = provider.auth.as_ref()?.as_str();
-                let module = provider.api_key.source_module()?;
-                (declared(word)
-                    && !cfg.identity_providers.contains_key(word)
-                    && super::native_secrets::NATIVE.linked(module))
-                .then_some((name.as_str(), word))
+                (declared(word) && !cfg.identity_providers.contains_key(word))
+                    .then_some((name.as_str(), word))
             })
             .collect();
         let views: Vec<ProviderView<'_>> = checked
@@ -4588,6 +4585,38 @@ impl ValidateOpened {
                 |grammar| shorthand_of(&grammar.sugars, &provider.api_key),
             );
             let refs = self.prefix.refs();
+            // Settings and endpoint declarations belong to the auth image even when the
+            // credential is unavailable offline. Its ordinary check binds secret handles,
+            // so it can judge those settings without resolving or inventing a credential.
+            if let Err(error) = self
+                .built
+                .registry
+                .check_endpoints_with_refs(&spec, &refs)
+                .await
+            {
+                refusals.push(format!(
+                    "provider '{name}' {} binding `auth.{}` was refused: {}",
+                    implicit.style,
+                    implicit.name,
+                    super::boot::walk::OpenText(&error)
+                ));
+                continue;
+            }
+            // A deferred credential remains deferred, but its owner's settings check above
+            // always runs. Dropped-in secret sources are resolved only at boot.
+            if !provider
+                .api_key
+                .source_module()
+                .is_some_and(|module| super::native_secrets::NATIVE.linked(module))
+                || unset.iter().any(|name| {
+                    !name.is_empty()
+                        && described
+                            .split_once(':')
+                            .is_some_and(|(_, value)| value == name)
+                })
+            {
+                continue;
+            }
             // 1.6 growth (D_JUDGE_CREDENTIAL): an image that states the judgement for this style judges the
             // resolved credential in its pure DRY_RUN check; its refusal is the provider's credential refusal.
             // An image that states none is not called, and its `open` below judges what it judges.
