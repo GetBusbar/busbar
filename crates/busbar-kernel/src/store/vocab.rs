@@ -434,7 +434,6 @@ pub trait LaneRuntime: Send + Sync + 'static {
 
     fn record_hard_down_all_cells(&self, lane: usize, reason: &str, now: u64) -> bool;
 
-
     fn recover_lane(&self, lane: usize, now: u64);
 
     fn record_probe_failure_all_cells(

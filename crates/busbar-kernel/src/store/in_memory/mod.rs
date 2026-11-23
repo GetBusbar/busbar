@@ -20,7 +20,6 @@ pub(crate) fn lane_destination(lane: usize) -> DestinationId {
     DestinationId::new(lane as u64)
 }
 
-
 pub(crate) type MemberSetCellMap = std::collections::HashMap<usize, Vec<(Box<str>, Arc<FsmCell>)>>;
 
 pub struct HealthState {
