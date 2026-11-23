@@ -213,12 +213,24 @@ fn history_of(entries: &[(u64, f64)]) -> crate::root::kernel::PinnedHistory {
         let card = crate::root::kernel::rate_card_from_config(
             [(
                 "lane",
-                busbar_contract::billing::RawTierRates {
-                    input: busbar_kernel_ledger::cost::representable_nano_rate(0.0),
-                    output: busbar_kernel_ledger::cost::representable_nano_rate(*output),
-                    cache_read: busbar_kernel_ledger::cost::representable_nano_rate(0.0),
-                    cache_write: busbar_kernel_ledger::cost::representable_nano_rate(0.0),
-                },
+                [
+                    (
+                        busbar_contract::records::UNIT_INPUT,
+                        busbar_kernel_ledger::cost::representable_nano_rate(0.0),
+                    ),
+                    (
+                        busbar_contract::records::UNIT_OUTPUT,
+                        busbar_kernel_ledger::cost::representable_nano_rate(*output),
+                    ),
+                    (
+                        busbar_contract::records::UNIT_CACHE_READ,
+                        busbar_kernel_ledger::cost::representable_nano_rate(0.0),
+                    ),
+                    (
+                        busbar_contract::records::UNIT_CACHE_WRITE,
+                        busbar_kernel_ledger::cost::representable_nano_rate(0.0),
+                    ),
+                ],
             )],
             0,
             true,
@@ -279,12 +291,24 @@ async fn a_snapshot_pinned_at_admission_cannot_see_an_entry_appended_behind_it()
         crate::root::kernel::rate_card_from_config(
             [(
                 "lane",
-                busbar_contract::billing::RawTierRates {
-                    input: busbar_kernel_ledger::cost::representable_nano_rate(0.0),
-                    output: busbar_kernel_ledger::cost::representable_nano_rate(1.0),
-                    cache_read: busbar_kernel_ledger::cost::representable_nano_rate(0.0),
-                    cache_write: busbar_kernel_ledger::cost::representable_nano_rate(0.0),
-                },
+                [
+                    (
+                        busbar_contract::records::UNIT_INPUT,
+                        busbar_kernel_ledger::cost::representable_nano_rate(0.0),
+                    ),
+                    (
+                        busbar_contract::records::UNIT_OUTPUT,
+                        busbar_kernel_ledger::cost::representable_nano_rate(1.0),
+                    ),
+                    (
+                        busbar_contract::records::UNIT_CACHE_READ,
+                        busbar_kernel_ledger::cost::representable_nano_rate(0.0),
+                    ),
+                    (
+                        busbar_contract::records::UNIT_CACHE_WRITE,
+                        busbar_kernel_ledger::cost::representable_nano_rate(0.0),
+                    ),
+                ],
             )],
             0,
             true,
@@ -299,12 +323,24 @@ async fn a_snapshot_pinned_at_admission_cannot_see_an_entry_appended_behind_it()
         crate::root::kernel::rate_card_from_config(
             [(
                 "lane",
-                busbar_contract::billing::RawTierRates {
-                    input: busbar_kernel_ledger::cost::representable_nano_rate(0.0),
-                    output: busbar_kernel_ledger::cost::representable_nano_rate(100.0),
-                    cache_read: busbar_kernel_ledger::cost::representable_nano_rate(0.0),
-                    cache_write: busbar_kernel_ledger::cost::representable_nano_rate(0.0),
-                },
+                [
+                    (
+                        busbar_contract::records::UNIT_INPUT,
+                        busbar_kernel_ledger::cost::representable_nano_rate(0.0),
+                    ),
+                    (
+                        busbar_contract::records::UNIT_OUTPUT,
+                        busbar_kernel_ledger::cost::representable_nano_rate(100.0),
+                    ),
+                    (
+                        busbar_contract::records::UNIT_CACHE_READ,
+                        busbar_kernel_ledger::cost::representable_nano_rate(0.0),
+                    ),
+                    (
+                        busbar_contract::records::UNIT_CACHE_WRITE,
+                        busbar_kernel_ledger::cost::representable_nano_rate(0.0),
+                    ),
+                ],
             )],
             0,
             true,
@@ -458,12 +494,24 @@ fn fee_history_of(
         let card = crate::root::kernel::rate_card_from_config(
             [(
                 "lane",
-                busbar_contract::billing::RawTierRates {
-                    input: busbar_kernel_ledger::cost::representable_nano_rate(*input),
-                    output: busbar_kernel_ledger::cost::representable_nano_rate(*output),
-                    cache_read: busbar_kernel_ledger::cost::representable_nano_rate(0.0),
-                    cache_write: busbar_kernel_ledger::cost::representable_nano_rate(0.0),
-                },
+                [
+                    (
+                        busbar_contract::records::UNIT_INPUT,
+                        busbar_kernel_ledger::cost::representable_nano_rate(*input),
+                    ),
+                    (
+                        busbar_contract::records::UNIT_OUTPUT,
+                        busbar_kernel_ledger::cost::representable_nano_rate(*output),
+                    ),
+                    (
+                        busbar_contract::records::UNIT_CACHE_READ,
+                        busbar_kernel_ledger::cost::representable_nano_rate(0.0),
+                    ),
+                    (
+                        busbar_contract::records::UNIT_CACHE_WRITE,
+                        busbar_kernel_ledger::cost::representable_nano_rate(0.0),
+                    ),
+                ],
             )],
             *fee,
             present,
