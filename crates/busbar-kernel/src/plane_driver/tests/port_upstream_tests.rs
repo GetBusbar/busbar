@@ -1253,6 +1253,16 @@ impl UpSend for Streamer {
             },
         })
     }
+
+    /// A further exchange (UP_NEW) continues on the same member (`UpSend::follow`, the walk's path
+    /// since 3357b3d823): its reply is the next one queued, as a fresh open's would be.
+    async fn follow<'a>(
+        &'a mut self,
+        member: &'a Candidate,
+        exchange: UpExchange,
+    ) -> Result<UpOpen<Reader>, SendFailed> {
+        self.open(member, exchange).await
+    }
 }
 
 fn streamer(replies: Vec<(u16, Vec<Result<Chunk, SendFailed>>)>) -> (Streamer, Arc<Tap>, Seen) {

@@ -73,6 +73,12 @@ impl FarEnd for Fake {
         !self.refuse_send
     }
 
+    /// A further exchange on the member whose response completed (`WalkSend::open` after the first,
+    /// T149): the real far end re-admits it and sends; this one sends it as it sends the first.
+    async fn followup(&self, token: &Pass<Route>, request: OutboundRequest) -> bool {
+        self.send(token, request).await
+    }
+
     async fn next(&self, _: &Pass<Route>) -> Option<FarPiece> {
         self.pieces.lock().unwrap().pop_front().flatten()
     }
