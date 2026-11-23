@@ -38,7 +38,7 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
             json!({"not":{},"x-busbar-supported":false,"description":"This build has no installed OAuth authorization-server input owner. Do not invent OAuth fields or send a configured block."})
         }
     };
-    defs.insert("OAuthAS".into(), issuer);
+    defs.insert("IssuerInput".into(), issuer);
 }
 
 fn annotate_integer_tokens(value: &mut Value) {

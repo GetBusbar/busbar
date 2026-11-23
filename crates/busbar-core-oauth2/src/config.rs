@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use busbar_contract::SecretRef;
 
-/// `oauth_as:` — the OPTIONAL settings of core's issuer of OAuth grants. Every field is optional
+/// `issuer:` — the OPTIONAL settings of core's issuer of OAuth grants. Every field is optional
 /// and has a safe default, so a deployment that writes no block at all gets the issuer with every
 /// default.
 ///
@@ -111,7 +111,7 @@ impl OauthAsCfg {
     }
 }
 
-/// One `oauth_as.clients:` entry.
+/// One `issuer.clients:` entry.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct StaticClientCfg {
@@ -163,8 +163,8 @@ pub struct StaticClientJwk {
     pub d: Option<String>,
 }
 
-/// Why the issuer's identity or its `oauth_as:` block was refused. Every arm names the field and
-/// what a correct value looks like, because an operator reading "invalid oauth_as config" cannot
+/// Why the issuer's identity or its `issuer:` block was refused. Every arm names the field and
+/// what a correct value looks like, because an operator reading "invalid issuer config" cannot
 /// act on it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AsCfgError {
@@ -172,11 +172,11 @@ pub enum AsCfgError {
     /// issuer path is fixed under that origin, and RFC 8414 section 2 compares the issuer for
     /// exact equality, so nothing is normalised away.
     PublicUrlNotAnOrigin(String),
-    /// The 1.6-dev `oauth_as.issuer` names another identity than `public_url`: `(issuer,
+    /// The 1.6-dev `issuer.issuer` names another identity than `public_url`: `(issuer,
     /// public_url)`. Serving under `public_url` would change an identity clients already
     /// discovered, so nothing is served until the two agree.
     IssuerDiffers(String, String),
-    /// `oauth_as.issuer` is written and `public_url` is not: the identity it names has no origin
+    /// `issuer.issuer` is written and `public_url` is not: the identity it names has no origin
     /// this deployment serves.
     IssuerWithoutPublicUrl(String),
     /// `default_grant` names a scope that is not a legal RFC 6749 §3.3 scope token.
@@ -187,7 +187,7 @@ pub enum AsCfgError {
         secs: u64,
         max: u64,
     },
-    /// An `oauth_as.clients:` entry is malformed; `why` says how.
+    /// An `issuer.clients:` entry is malformed; `why` says how.
     StaticClient {
         client_id: String,
         why: &'static str,
@@ -205,27 +205,27 @@ impl std::fmt::Display for AsCfgError {
             ),
             AsCfgError::IssuerDiffers(issuer, public_url) => write!(
                 f,
-                "oauth_as.issuer `{issuer}` differs from public_url `{public_url}`. The issuer's \
+                "issuer.issuer `{issuer}` differs from public_url `{public_url}`. The issuer's \
                  identity is public_url; serving under it would change the identity clients \
                  discovered and void every token issued under `{issuer}`, so nothing is issued. \
-                 Set public_url to `{issuer}`, or remove oauth_as.issuer to adopt public_url."
+                 Set public_url to `{issuer}`, or remove issuer.issuer to adopt public_url."
             ),
             AsCfgError::IssuerWithoutPublicUrl(issuer) => write!(
                 f,
-                "oauth_as.issuer `{issuer}` is written and public_url is not. The issuer's \
+                "issuer.issuer `{issuer}` is written and public_url is not. The issuer's \
                  identity is public_url, so nothing is issued: set `public_url: {issuer}`."
             ),
             AsCfgError::StaticClient { client_id, why } => {
-                write!(f, "oauth_as.clients entry `{client_id}`: {why}")
+                write!(f, "issuer.clients entry `{client_id}`: {why}")
             }
             AsCfgError::TtlOutOfRange { field, secs, max } => write!(
                 f,
-                "oauth_as.{field} `{secs}` is out of range: a lifetime is at least 1 second and \
+                "issuer.{field} `{secs}` is out of range: a lifetime is at least 1 second and \
                  at most {max} seconds"
             ),
             AsCfgError::ScopeNotAToken(v) => write!(
                 f,
-                "oauth_as.default_grant entry `{v}` is not a scope token. RFC 6749 section 3.3 \
+                "issuer.default_grant entry `{v}` is not a scope token. RFC 6749 section 3.3 \
                  allows printable ASCII except space, double quote and backslash."
             ),
         }
@@ -252,10 +252,10 @@ impl std::fmt::Display for AsCfgError {
 pub struct AsIdentity {
     /// The deployment's `public_url`: the RFC 8414 `issuer`, and the origin of every endpoint.
     pub issuer: String,
-    /// The FAPI 2.0 Security Profile posture, resolved from `oauth_as.fapi2`. See
+    /// The FAPI 2.0 Security Profile posture, resolved from `issuer.fapi2`. See
     /// [`OauthAsCfg::fapi2`] for everything it turns on.
     pub fapi2: bool,
-    /// The validated `oauth_as.clients:`. Public keys only: nothing here is a secret.
+    /// The validated `issuer.clients:`. Public keys only: nothing here is a secret.
     pub clients: Vec<StaticClientCfg>,
     pub default_grant: Vec<String>,
     pub access_token_ttl: std::time::Duration,
@@ -571,14 +571,14 @@ pub(crate) fn seam_check(
         .collect())
 }
 
-/// The settings an optional `oauth_as:` block states: every default when there is none.
+/// The settings an optional `issuer:` block states: every default when there is none.
 pub(crate) fn settings_of(
     block: Option<&busbar_contract::yaml::Value>,
 ) -> Result<OauthAsCfg, String> {
     match block {
         None => Ok(OauthAsCfg::default()),
         Some(block) => {
-            busbar_contract::yaml::from_value(block.clone()).map_err(|e| format!("oauth_as: {e}"))
+            busbar_contract::yaml::from_value(block.clone()).map_err(|e| format!("issuer: {e}"))
         }
     }
 }
@@ -601,12 +601,12 @@ pub(crate) fn secret_refs(cfg: &OauthAsCfg) -> Vec<(String, &SecretRef)> {
         .collect()
 }
 
-pub(crate) const SIGNING_KEY_PATH: &str = "oauth_as.signing_key";
+pub(crate) const SIGNING_KEY_PATH: &str = "issuer.signing_key";
 
 #[path = "config_schema.rs"]
 mod authoring_schema;
 
-/// The raw optional `oauth_as:` grammar, authored by the same owner that validates and resolves it.
+/// The raw optional `issuer:` grammar, authored by the same owner that validates and resolves it.
 pub fn input_schema() -> busbar_contract::json::Value {
     busbar_contract::json::to_value(&authoring_schema::schema())
         .expect("the authored schema is a JSON document")

@@ -15,7 +15,7 @@ pub(crate) fn base_deploy() -> DeployCfg {
         operator_overlay_names: Vec::new(),
         grammar: busbar_kernel::config::GrammarField::bound(busbar_kernel::config::Grammar::empty()),
 
-        oauth_as: None,
+        issuer: None,
         public_url: None,
         log: None,
         tls: None,

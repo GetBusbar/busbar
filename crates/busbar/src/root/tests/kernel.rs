@@ -33,7 +33,7 @@ fn measurement_card_history_keeps_exact_open_classes_and_legacy_absence() {
     let form = super::PriceTableForm::of(&raw, &card);
     assert_eq!(form.to_fields(), fields);
     assert_eq!(
-        form.card().lane_pricing(&lane).class_price("input"),
+        form.rate_card().lane_pricing(&lane).class_price("input"),
         busbar_kernel_ledger::cost::ClassPrice::Nanos(nanos),
     );
 }
@@ -1105,7 +1105,7 @@ fn an_applied_card_round_trips_the_journal_as_the_same_card_on_every_plane() {
     };
     let read = super::PriceTableApplied::from_body(&applied.body()).expect("the body reads back");
     assert_eq!(read, applied);
-    let rebuilt = read.form.card();
+    let rebuilt = read.form.rate_card();
     let fee_lane = busbar_kernel_ledger::cost::plane_fee_lane(PLANE);
     for lane in [
         FLAT_LANE,
@@ -1155,7 +1155,7 @@ fn an_applied_card_round_trips_the_journal_as_the_same_card_on_every_plane() {
         plane_fees: &fees,
     };
     let card = super::rate_card_from_raw(&absent);
-    let rebuilt = super::PriceTableForm::of(&absent, &card).card();
+    let rebuilt = super::PriceTableForm::of(&absent, &card).rate_card();
     assert!(!rebuilt.pricing_enabled());
     assert_eq!(rebuilt.fee(), 9);
     assert_eq!(

@@ -53,7 +53,7 @@ listen_insecure_transport: { accept: [plaintext], reason: "example config: TLS t
 # included (BUSBAR-3172). Remove it once `admin_tls` is set.
 admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback-only admin plane on this host" }
 
-# ── busbar AS an OAuth 2.1 authorization server (oauth_as:) ──────────────────────────────────────
+# ── busbar AS an OAuth 2.1 authorization server (issuer:) ──────────────────────────────────────
 # ABSENT BY DEFAULT, and absent means nothing is built: no server, no store, no signing key, no
 # background sweep and no route. Uncomment it only if agents must log in to busbar WITHOUT an
 # identity provider - which is the case Codex, ChatGPT and Claude.ai are in, because enterprise IdPs
@@ -62,7 +62,7 @@ admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback-only a
 # With an IdP, leave this out: busbar is the OAuth RESOURCE server, tokens come from Okta/Entra/
 # Auth0, and `mcp.authorization_servers` names them. The two modes are independent and both ship.
 #
-# oauth_as:
+# issuer:
 #   # RFC 8414 `issuer`: this authorization server's identity, and the base every endpoint is
 #   # derived from - `{issuer}/authorize`, `{issuer}/token`, `{issuer}/jwks`, and
 #   # `/.well-known/oauth-authorization-server` with the issuer's PATH appended AFTER it
@@ -72,7 +72,7 @@ admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback-only a
 #   # clients compare this value byte-for-byte.
 #   issuer: "https://gw.example.com"
 #   # The operator approval pages (`/oauth/device`, `/oauth/consent`) are NOT under the issuer:
-#   # they live on the admin listener, whose address busbar publishes, so `oauth_as:` requires a
+#   # they live on the admin listener, whose address busbar publishes, so `issuer:` requires a
 #   # loopback `admin_listen` (the default `127.0.0.1:8081`). Reach it with `ssh -L` or
 #   # `kubectl port-forward`.
 #
@@ -89,7 +89,7 @@ admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback-only a
 #   # quietly narrowed. This is a ceiling, and nothing at runtime moves it.
 #   default_grant: []
 #
-#   # There is NO registration toggle. With `oauth_as:` configured, all three ways a client
+#   # There is NO registration toggle. With `issuer:` configured, all three ways a client
 #   # obtains a client_id are ON: pre-registration, Client ID Metadata Documents, and RFC 7591
 #   # dynamic client registration at {issuer}/register. What keeps that safe is the ceiling
 #   # above: registration confers nothing beyond `default_grant`, which is empty until you

@@ -12,7 +12,7 @@ fn an_absent_block_is_every_default() {
     assert_eq!(
         crate::config::settings_of(None),
         Ok(crate::config::OauthAsCfg::default()),
-        "no `oauth_as:` is the issuer with every default, never an identity: that is \
+        "no `issuer:` is the issuer with every default, never an identity: that is \
          public_url's alone"
     );
     assert_eq!(

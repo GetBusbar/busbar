@@ -101,12 +101,12 @@ fn an_unknown_top_level_key_is_refused() {
 #[test]
 fn oauth_as_stays_a_core_section_beside_plane_sections() {
     let deploy = read(
-        &format!("oauth_as:\n  issuer: https://as.example\ntools:\n  a: 1\n{BASE}"),
+        &format!("issuer:\n  issuer: https://as.example\ntools:\n  a: 1\n{BASE}"),
         &["tools"],
     )
-    .expect("oauth_as is rule 1");
-    assert!(deploy.oauth_as.is_some());
-    assert!(!deploy.door_sections().contains_key("oauth_as"));
+    .expect("issuer is rule 1");
+    assert!(deploy.issuer.is_some());
+    assert!(!deploy.door_sections().contains_key("issuer"));
 }
 
 #[test]
