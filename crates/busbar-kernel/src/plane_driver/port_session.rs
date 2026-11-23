@@ -473,6 +473,10 @@ pub struct Answer {
     /// The plane's content document (CONTENT) with its declared type, kept in wiping custody like the
     /// conversation.
     pub content: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,
+    /// OUTPUT-GATE: the plane's output document (OUTPUT) of the answered attempt with its declared type
+    /// (D_OUTPUT_CONTENT_TYPE), stated with the to-client END under RQ_OUTPUT; kept in wiping custody until the
+    /// unit's output gates have read it.
+    pub output: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,
     pub finish: bool,
     /// An item a later slice drives (intents, accounting, upstream exchanges, records).
     pub later: bool,
@@ -570,6 +574,31 @@ pub trait Effects: Sync {
     /// returned when the session ends.
     fn client(&self) -> Option<&dyn ClientSink> {
         None
+    }
+
+    /// OUTPUT-GATE: whether this unit's frozen selection holds an output gate (`phase: [output]`): its
+    /// answered attempt's client items are then held until their END and handed out only once
+    /// [`Effects::screen_output`] allowed them. Default: none (nothing is held, today's path).
+    fn screens_output(&self) -> bool {
+        false
+    }
+
+    /// OUTPUT-GATE: the client bytes a screened unit holds back of a streamed answer before its output gates
+    /// screen them (the smallest `output_window_bytes` of its output gates). Read only when
+    /// [`Effects::screens_output`]; default: the most one output document carries.
+    fn output_window(&self) -> u64 {
+        crate::config::DEFAULT_OUTPUT_WINDOW_BYTES
+    }
+
+    /// OUTPUT-GATE: runs this unit's output gates on the output document its plane stated with the answered
+    /// attempt's END (`None`: it stated none, and a gate granted the content cannot decide, so it refuses).
+    /// `Err` = refused: the held items are discarded and the refusal is served in their place. Default: allowed.
+    fn screen_output<'s>(
+        &'s self,
+        _output: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), SessionError>> + Send + 's>>
+    {
+        Box::pin(std::future::ready(Ok(())))
     }
 }
 
@@ -958,6 +987,15 @@ impl Answer {
                 bytes,
             } => {
                 self.content = Some((
+                    content_type.into(),
+                    busbar_contract::secure::SecureVec::from(bytes),
+                ));
+            }
+            PlaneOut::Output {
+                content_type,
+                bytes,
+            } => {
+                self.output = Some((
                     content_type.into(),
                     busbar_contract::secure::SecureVec::from(bytes),
                 ));

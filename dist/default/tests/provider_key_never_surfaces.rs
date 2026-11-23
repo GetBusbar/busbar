@@ -107,7 +107,7 @@ fn stage_prometheus(dir: &Path) -> json::Value {
     );
     std::fs::write(plugins.join(format!("{name}.tar.gz")), archive)
         .expect("stage the signed archive");
-    common::plugins::trusted_config_document(&plugins).to_string()
+    common::plugins::trusted_config_document(&plugins)
 }
 
 fn write_configs(dir: &Path, ok: u16, refusing: u16, dead: u16, data: u16, admin: u16) {
