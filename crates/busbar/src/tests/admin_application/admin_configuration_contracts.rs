@@ -311,7 +311,7 @@ async fn test_admin_v1_config_validate_accepts_1_6_0_additive_top_level_keys() {
 
     let proposed = json::json!({
         "config": {
-            "oauth_as": null,
+            "issuer": null,
             "providers": {},
             "auth": auth,
             "identity-providers": identity_providers,
@@ -337,7 +337,7 @@ async fn test_admin_v1_config_validate_accepts_1_6_0_additive_top_level_keys() {
     );
     assert_eq!(
         body["ok"], true,
-        "an otherwise-empty config with a null oauth_as: should validate clean: {body}"
+        "an otherwise-empty config with a null issuer: should validate clean: {body}"
     );
 
     handle.abort();
@@ -405,7 +405,7 @@ async fn test_admin_v1_config_apply_accepts_the_boot_shape_and_refuses_an_unknow
     };
 
     let lifted = apply(json::json!({
-        "oauth_as": null,
+        "issuer": null,
         "listen_insecure_transport": {"accept": ["plaintext"], "reason": "test fixture data listener"},
         "providers": {},
         "listen_insecure_transport": {"accept": ["plaintext"], "reason": "test fixture data listener"},

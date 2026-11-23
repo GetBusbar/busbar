@@ -260,9 +260,9 @@ async fn ordinary_product_flush_quarantines_old_unknown_and_continues_fresh_posi
         let cell = cells.get_mut(key.id.as_str()).unwrap();
         cell.mutate(|cell| {
             let units = &mut cell
-                .models
+                .lanes
                 .iter_mut()
-                .find(|model| &*model.model == MODEL)
+                .find(|model| &*model.lane == MODEL)
                 .unwrap()
                 .cur;
             let n = units.get_mut("input").unwrap();

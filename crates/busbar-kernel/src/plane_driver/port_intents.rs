@@ -194,10 +194,10 @@ pub enum Intent {
         flags: u32,
         argument: Span,
     },
-    /// POOL_HEALTH: the live health of `pool`, a member set of the instance's own block, for its admin views.
+    /// POOL_HEALTH: the live health of `set`, a member set of the instance's own block, for its admin views.
     PoolHealth {
         check: u32,
-        pool: Span,
+        set: Span,
     },
     /// I_ISSUE_FOR_RESOURCE: issue a credential for the verified caller, good only for `resource`
     /// (`<kind>:<value>`); `flags` = ISSUE_ONCE?, `record` = IR_RECORD. Answered by I_ISSUED (P_ISSUED).
@@ -542,7 +542,7 @@ pub trait IntentHost: Send + Sync {
     fn judge<'a>(&'a self, _dest: &'a str, _class: u32, _flags: u32) -> BoxFut<'a, u32> {
         Box::pin(std::future::ready(DEST_INTERNAL))
     }
-    /// POOL_HEALTH: the live health of `pool` for the plane's admin view on `route`, or the generic REFUSED code
+    /// POOL_HEALTH: the live health of `set` for the plane's admin view on `route`, or the generic REFUSED code
     /// (`R_NOT_FOUND`: no such member set of this instance; `R_DENIED`: `route` is not an operator's admin route). The
     /// default is the fail-closed `R_UNSUPPORTED`: no member reported usable, no count.
     fn set_health(&self, _route: u32, _set: &str) -> Result<PoolHealth, u32> {
@@ -1272,10 +1272,10 @@ impl<'h> Resolver<'h> {
     fn set_health_answers(&self, intents: &[Intent], lent: &Lent) -> Option<Reply> {
         let mut reply: Option<Reply> = None;
         for intent in intents {
-            let Intent::PoolHealth { check, pool } = intent else {
+            let Intent::PoolHealth { check, set } = intent else {
                 continue;
             };
-            let answer = match self.host.set_health(self.route, lent.text(*pool)) {
+            let answer = match self.host.set_health(self.route, lent.text(*set)) {
                 Ok(h) => PoolAnswer {
                     check: *check,
                     status: 0,
@@ -2542,7 +2542,7 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
             return Err(R_DENIED);
         }
         self.services
-            .pools
+            .sets
             .as_ref()
             .ok_or(R_UNSUPPORTED)?
             .set_health(set)

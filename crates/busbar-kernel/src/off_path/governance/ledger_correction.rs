@@ -40,8 +40,8 @@ mod recovery;
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Intent {
-    pool: String,
-    model: String,
+    set: String,
+    lane: String,
     era: u64,
     entry_id: Option<[u8; 12]>,
     epoch: u64,
@@ -52,8 +52,8 @@ struct Intent {
 impl Intent {
     fn of(adj: &Adjustment<'_, Count>, action_id: Option<&str>) -> Self {
         Self {
-            pool: adj.pool.into(),
-            model: adj.model.into(),
+            set: adj.set.into(),
+            lane: adj.lane.into(),
             era: adj.entry_era,
             entry_id: adj.entry_id.map(|id| id.0),
             epoch: adj.rate_card_epoch_ms,
@@ -820,8 +820,8 @@ impl GovState {
             let intent = &pending.intent;
             let adj = Adjustment {
                 key_id: &pending.request.key_id,
-                pool: &intent.pool,
-                model: &intent.model,
+                set: &intent.set,
+                lane: &intent.lane,
                 entry_era: intent.era,
                 entry_id: intent.entry_id.map(EntryId),
                 rate_card_epoch_ms: intent.epoch,
@@ -1574,7 +1574,7 @@ impl GovState {
                 }
             };
         }
-        let lane = adj.model;
+        let lane = adj.lane;
         loop {
             let Some(key) = prepare!(self.core_store()?.identity().get_key(adj.key_id).await)
             else {
@@ -1589,7 +1589,7 @@ impl GovState {
                 Ok(chain) => ledger_off_path::ledger_correction_targets(
                     chain
                         .iter()
-                        .filter(|bucket| bucket.applies_to_set(adj.pool))
+                        .filter(|bucket| bucket.applies_to_set(adj.set))
                         .map(|bucket| {
                             (
                                 bucket.bucket_id,
@@ -1691,11 +1691,11 @@ impl GovState {
                     ));
                     let segment = if metered_era.entry_id.is_some() {
                         target
-                            .models
+                            .lanes
                             .iter()
-                            .position(|cell| &*cell.model == lane && cell.era == metered_era)
+                            .position(|cell| &*cell.lane == lane && cell.era == metered_era)
                     } else {
-                        segment_at(&target.models, lane, adj.rate_card_epoch_ms)
+                        segment_at(&target.lanes, lane, adj.rate_card_epoch_ms)
                     };
                     if segment.is_none() {
                         // The first downward class, in class order, has nowhere to land.
@@ -1707,10 +1707,10 @@ impl GovState {
                             )));
                         }
                     }
-                    let era = segment.map_or(metered_era, |index| target.models[index].era);
+                    let era = segment.map_or(metered_era, |index| target.lanes[index].era);
                     for (class, change) in nonzero(adj.delta) {
                         let held = segment.map_or(Count::ZERO, |index| {
-                            target.models[index]
+                            target.lanes[index]
                                 .cur
                                 .get(class)
                                 .copied()
@@ -1847,7 +1847,7 @@ fn unique_metered_era(
 ) -> RecordStoreResult<RawRateEra> {
     let mut captured = None;
     for row in rows.iter().filter(|row| {
-        row.priced_from_ms == adj.entry_era && on_lane(&row.model, &row.provider, adj.model)
+        row.priced_from_ms == adj.entry_era && on_lane(&row.model, &row.provider, adj.lane)
     }) {
         let id = match EntryId::parse_metering_version(&row.pricing_version) {
             Some(Some(id)) => Some(id),
@@ -1891,7 +1891,7 @@ fn check_metered(
     down: &UsageLedger,
     era: RawRateEra,
 ) -> Result<(), AdjustRefused> {
-    let in_lane = |row: &MeteringRow| on_lane(&row.model, &row.provider, adj.model);
+    let in_lane = |row: &MeteringRow| on_lane(&row.model, &row.provider, adj.lane);
     if let Some(in_force) = metering
         .iter()
         .filter(|row| in_lane(row))
@@ -1915,7 +1915,7 @@ fn check_metered(
     if !metering.iter().any(&dated) {
         return Err(AdjustRefused::NotMetered { day });
     }
-    let slot = adjustment_slot(adj.key_id, adj.model, era);
+    let slot = adjustment_slot(adj.key_id, adj.lane, era);
     for (class, change) in nonzero(adj.delta) {
         let adjusted = |ledger: &UsageLedger| -> Option<Count> {
             match ledger.models.iter().find(|row| row.model == slot) {
@@ -1993,16 +1993,16 @@ fn capture_target(
             false,
         ))?;
         let plain_debt = ExactUsageDelta::of(&local, false);
-        for lane in &plain_debt.models {
+        for lane in &plain_debt.lanes {
             for (unit, change) in &lane.usage_units {
-                exact(move_unit(&mut combined, &lane.model, unit, *change))?;
+                exact(move_unit(&mut combined, &lane.lane, unit, *change))?;
             }
         }
-        for lane in &local.models {
+        for lane in &local.lanes {
             if lane.era != RawRateEra::legacy(0) {
                 exact(add_units_difference(
                     &mut combined_dated,
-                    &era_lane(lane.era, &lane.model),
+                    &era_lane(lane.era, &lane.lane),
                     &lane.cur,
                     &lane.flushed_era,
                 ))?;
@@ -2024,11 +2024,11 @@ fn capture_target(
         before.flushed_requests = baseline.requests;
         before.flushed_billable_requests = baseline.billable_requests;
         before.flushed_fee_eras = baseline.fee_eras;
-        for lane in &mut before.models {
+        for lane in &mut before.lanes {
             let base = baseline
-                .models
+                .lanes
                 .iter()
-                .find(|base| base.model == lane.model && base.era == lane.era);
+                .find(|base| base.lane == lane.lane && base.era == lane.era);
             match base {
                 Some(base) => lane.flushed.clone_from(&base.cur),
                 None => lane.flushed.clear(),
@@ -2036,16 +2036,16 @@ fn capture_target(
             lane.flushed_era = lane.flushed.clone();
         }
 
-        for base in baseline.models {
+        for base in baseline.lanes {
             if !before
-                .models
+                .lanes
                 .iter()
-                .any(|lane| lane.model == base.model && lane.era == base.era)
+                .any(|lane| lane.lane == base.lane && lane.era == base.era)
             {
                 let (flushed, flushed_era) =
                     ledger_off_path::ledger_correction_baselines(&base.cur);
-                before.models.extend(LaneCell::new(
-                    base.model,
+                before.lanes.extend(LaneCell::new(
+                    base.lane,
                     base.era,
                     BTreeMap::new(),
                     flushed,
@@ -2215,9 +2215,9 @@ fn apply_delta(row: &mut UsageLedger, delta: &ExactUsageDelta) -> Result<(), &'s
     candidate.requests = checked_move(candidate.requests, delta.requests)?;
     candidate.billable_requests =
         checked_move(candidate.billable_requests, delta.billable_requests)?;
-    for lane in &delta.models {
+    for lane in &delta.lanes {
         for (unit, count) in &lane.usage_units {
-            move_unit(&mut candidate, &lane.model, unit, *count)?;
+            move_unit(&mut candidate, &lane.lane, unit, *count)?;
         }
     }
     *row = candidate;

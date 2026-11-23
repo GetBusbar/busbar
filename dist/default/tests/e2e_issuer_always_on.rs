@@ -3,7 +3,7 @@
 
 //! OAUTH-CORE S14 on the real binary: the issuer of core credentials is a core service, always
 //! present, with no enable switch. A deployment with `public_url`, a store and the chain `[keys]`
-//! is its own authorization server; the optional top-level `oauth_as:` block (DESIGN-REFINE R22)
+//! is its own authorization server; the optional top-level `issuer:` block (DESIGN-REFINE R22)
 //! only states its settings.
 //!
 //! The deployment protects two resources, one per plane instance: the llm plane's chat route bound
@@ -57,7 +57,7 @@ const INITIALIZE: &[u8] = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","par
 /// What one deployment writes beyond the fixed part.
 struct Shape {
     public_url: bool,
-    /// The top-level `oauth_as:` block as flow YAML, or none.
+    /// The top-level `issuer:` block as flow YAML, or none.
     block: Option<&'static str>,
 }
 
@@ -190,7 +190,7 @@ fn document(data: u16, admin: u16, signing: &std::path::Path, shape: &Shape) -> 
     };
     let block = shape
         .block
-        .map_or_else(String::new, |block| format!("oauth_as: {block}\n"));
+        .map_or_else(String::new, |block| format!("issuer: {block}\n"));
     format!(
         r#"config_version: 1
 listen: "127.0.0.1:{data}"

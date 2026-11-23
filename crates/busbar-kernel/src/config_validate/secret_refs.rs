@@ -472,7 +472,7 @@ pub(crate) const SECRET_BEARING_TYPES: &[(&str, SecretBearing)] = &[
     (
         "AsIdentity",
         SecretBearing::NotInResolvedConfig(
-            "the `oauth_as:` block is OPAQUE in `RootCfg`: the kernel hands it to its owner through \
+            "the `issuer:` block is OPAQUE in `RootCfg`: the kernel hands it to its owner through \
              the seam's `check`, and `busbar-core-oauth2` walks this type with an exhaustive \
              destructure (`config::secret_refs`), so a new secret field there is a compile error.",
         ),
@@ -480,7 +480,7 @@ pub(crate) const SECRET_BEARING_TYPES: &[(&str, SecretBearing)] = &[
     (
         "OauthAsCfg",
         SecretBearing::NotInResolvedConfig(
-            "the DESERIALIZE-side `oauth_as:` block. `busbar-core-oauth2` lowers it into \
+            "the DESERIALIZE-side `issuer:` block. `busbar-core-oauth2` lowers it into \
              `AsIdentity` and walks that, and `resolve` runs that owner check on every \
              `--validate`/boot, so the block is covered without the kernel naming this type.",
         ),

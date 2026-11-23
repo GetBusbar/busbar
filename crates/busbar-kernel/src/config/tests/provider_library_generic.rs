@@ -75,12 +75,12 @@ impl Planes {
         [
             LibraryPlane {
                 block: "pools",
-                dialects: &["anthropic", "openai"],
+                protocols: &["anthropic", "openai"],
                 schema: Some(&self.models),
             },
             LibraryPlane {
                 block: "tools",
-                dialects: &["mcp"],
+                protocols: &["mcp"],
                 schema: Some(&self.tools),
             },
         ]
@@ -270,7 +270,7 @@ fn an_entry_is_owned_by_the_plane_declaring_its_protocol() {
     // A plane that states no schema owns no key: core does not judge one in its place.
     let admitted = [LibraryPlane {
         block: "pools",
-        dialects: &["openai"],
+        protocols: &["openai"],
         schema: None,
     }];
     let lib = Library {
@@ -1067,10 +1067,10 @@ fn text_of(c: &Connection, key: &str) -> Option<String> {
     text(c, "core", key)
 }
 
-fn plane<'a>(block: &'a str, dialects: &'a [&'a str]) -> LibraryPlane<'a> {
+fn plane<'a>(block: &'a str, protocols: &'a [&'a str]) -> LibraryPlane<'a> {
     LibraryPlane {
         block,
-        dialects,
+        protocols,
         schema: None,
     }
 }

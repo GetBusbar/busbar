@@ -630,13 +630,13 @@ the acceptance for each listener 1.5.5 served to the network without TLS, with a
 audit row (see [Listeners without TLS](#listeners-without-tls)); 1.5.5's default loopback admin
 listener needs nothing.
 
-`oauth_as:` serves its operator approval pages (`/oauth/device` and `/oauth/consent`) on the admin
+`issuer:` serves its operator approval pages (`/oauth/device` and `/oauth/consent`) on the admin
 listener, never on `listen`, and publishes the admin listener's address for them. In 1.6.0 that
 address is derived only from a loopback `admin_listen` (`http(s)://127.0.0.1:8081`, `https` when
 `admin_tls` is set): reach it with `ssh -L 8081:127.0.0.1:8081` or `kubectl port-forward`. Any other
-`admin_listen` with `oauth_as:` refuses to start (BUSBAR-3129). An apply or reload that changes
-`admin_listen` or `admin_tls` while `oauth_as:` is written, or while the issuer serves, is refused,
-naming the address bound at boot: restart busbar to change it. A written `oauth_as:` block that
+`admin_listen` with `issuer:` refuses to start (BUSBAR-3129). An apply or reload that changes
+`admin_listen` or `admin_tls` while `issuer:` is written, or while the issuer serves, is refused,
+naming the address bound at boot: restart busbar to change it. A written `issuer:` block that
 cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an `issuer` other than
 `public_url`, or nothing to sign with) refuses boot and the apply, naming the key.
 

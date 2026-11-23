@@ -343,7 +343,7 @@ mod tests {
 
     #[test]
     fn core_keys_come_from_the_typed_parse() {
-        for key in ["listen", "providers", "hooks", "oauth_as", "groups"] {
+        for key in ["listen", "providers", "hooks", "issuer", "groups"] {
             assert!(is_core_key(key), "{key}");
         }
         // ROOT-TERM-CUT: the 1.5.5 root keys of a plane are no core section any more; each is

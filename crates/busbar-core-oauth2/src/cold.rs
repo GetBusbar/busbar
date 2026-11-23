@@ -106,7 +106,7 @@ pub(crate) fn signing_key_undecodable() -> String {
 #[inline(never)]
 pub(crate) fn signing_key_sealed_elsewhere() -> String {
     "oauth_as store: the kept signing key is sealed under an at-rest key core no longer holds \
-     (auth.signing_key was rotated). Set oauth_as.signing_key, or restore the previous \
+     (auth.signing_key was rotated). Set issuer.signing_key, or restore the previous \
      auth.signing_key."
         .to_string()
 }

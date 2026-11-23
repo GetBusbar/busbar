@@ -77,8 +77,8 @@ pub(crate) fn live_adjuster(app: Arc<busbar_kernel::state::AppHandle>) -> UsageA
             };
             let adjustment = busbar_kernel::governance::Adjustment {
                 key_id: &c.key,
-                pool: &c.member_group,
-                model: &c.lane,
+                set: &c.member_group,
+                lane: &c.lane,
                 entry_era: era,
                 entry_id: Some(c.entry.id()),
                 rate_card_epoch_ms: c.rate_card_epoch_ms,

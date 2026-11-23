@@ -190,7 +190,7 @@ pub(crate) fn exact_debt_lanes_zero(lanes: &[ExactLaneDelta]) -> bool {
 
 /// `exact_debt`: the row of a flush debt that names this lane (flusher and window roll).
 pub(crate) fn exact_debt_lane_index(lanes: &[ExactLaneDelta], lane: &str) -> Option<usize> {
-    lanes.iter().position(|row| row.model == lane)
+    lanes.iter().position(|row| row.lane == lane)
 }
 
 /// `exact_debt`: `ExactUsageDelta::unit` for the dated row of `lane` in `era`, whose name is
@@ -209,21 +209,21 @@ pub(crate) fn exact_debt_unit_in_era(
     if change == 0 {
         return;
     }
-    let position = debt.models.iter().position(|row| {
-        row.model
+    let position = debt.lanes.iter().position(|row| {
+        row.lane
             .strip_prefix(era)
             .and_then(|rest| rest.strip_prefix(separator))
             == Some(lane)
     });
     let row = match position {
-        Some(position) => &mut debt.models[position],
+        Some(position) => &mut debt.lanes[position],
         None => {
-            debt.models.push(ExactLaneDelta {
-                model: format!("{era}{separator}{lane}"),
+            debt.lanes.push(ExactLaneDelta {
+                lane: format!("{era}{separator}{lane}"),
                 scale: COUNT_SCALE,
                 usage_units: std::collections::BTreeMap::new(),
             });
-            debt.models.last_mut().expect("just inserted raw lane")
+            debt.lanes.last_mut().expect("just inserted raw lane")
         }
     };
     let slot = row.usage_units.entry(unit.into()).or_default();
@@ -245,12 +245,12 @@ impl ExactUsageDelta {
         Ok(ExactUsageDelta {
             requests: i128::from(delta.requests),
             billable_requests: i128::from(delta.billable_requests),
-            models: delta
+            lanes: delta
                 .models
                 .iter()
                 .map(|row| {
                     Ok(ExactLaneDelta {
-                        model: row.model.clone(),
+                        lane: row.model.clone(),
                         scale: COUNT_SCALE,
                         usage_units: row
                             .usage_units
@@ -274,12 +274,12 @@ impl ExactUsageDelta {
             requests: i64::try_from(self.requests).ok()?,
             billable_requests: i64::try_from(self.billable_requests).ok()?,
             models: self
-                .models
+                .lanes
                 .into_iter()
                 .map(|row| {
                     let scale = row.scale;
                     Some(busbar_contract::records::LaneTokensDelta {
-                        model: row.model,
+                        model: row.lane,
                         scale: COUNT_SCALE,
                         usage_units: row
                             .usage_units
@@ -312,9 +312,9 @@ impl SegmentedUsage {
                 UsageSegment::Unit {
                     lane: lane, unit, ..
                 } => plain
-                    .models
+                    .lanes
                     .iter()
-                    .find(|row| row.model == *lane)
+                    .find(|row| row.lane == *lane)
                     .and_then(|row| row.usage_units.get(unit))
                     .copied()
                     .unwrap_or(0),
@@ -1127,8 +1127,8 @@ impl crate::governance::money_view::Inputs {
                 requests: cell.requests,
                 billable_requests: cell.billable_requests,
                 fee_eras: cell.fee_eras.clone(),
-                lanes: (cell.models.iter())
-                    .map(|m| (m.model.clone(), m.era, m.cur.clone()))
+                lanes: (cell.lanes.iter())
+                    .map(|m| (m.lane.clone(), m.era, m.cur.clone()))
                     .collect(),
             },
             cost_generation: cost.generation(),
@@ -1217,10 +1217,7 @@ impl crate::governance::GovState {
             .map(|((&(id, period), cell), observed)| {
                 let lanes = crate::governance::lanes(&cell, &observed)?;
                 let usage = self.viewed_usage(cost, id, period, true, &cell, &observed, now_ms)?;
-                Ok::<_, RecordStoreError>(crate::governance::KeyScrape {
-                    usage,
-                    members: lanes,
-                })
+                Ok::<_, RecordStoreError>(crate::governance::KeyScrape { usage, lanes })
             })
             .collect()
     }
