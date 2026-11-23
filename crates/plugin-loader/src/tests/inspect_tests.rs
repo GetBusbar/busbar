@@ -31,6 +31,30 @@ fn image(lib: &str, name: &str, alias: &str) -> (Vec<u8>, SignedManifest) {
     (bytes, signed)
 }
 
+/// An image whose describe pack refuses (T107-S2: pack describes the image and signs its Statement rendering), as
+/// a signer that packs by other means delivers it: the manifest from its own stamp and header, no statement.
+fn unpackable_image(lib: &str, former_names: &[&str]) -> (Vec<u8>, SignedManifest) {
+    let bytes = crate::test_host::cdylib_bytes(lib);
+    let manifest =
+        crate::test_native::test_manifest(&bytes, former_names).expect("the stamp reads");
+    assert!(
+        crate::pack_native::complete(
+            &bytes,
+            crate::sign::Manifest {
+                name: manifest.name.clone(),
+                alias: manifest.alias.clone(),
+                kind: manifest.kind.clone(),
+                publisher: manifest.publisher.clone(),
+                ..crate::sign::Manifest::default()
+            },
+            None,
+        )
+        .is_err(),
+        "pack refuses {lib}'s describe"
+    );
+    (bytes, manifest)
+}
+
 fn inspect(
     bytes: &[u8],
     manifest: &SignedManifest,
@@ -54,7 +78,11 @@ fn inspect(
 #[test]
 fn an_image_is_opened_once_unloaded_and_then_answered_from_the_cache() {
     let _serial = serial();
-    let (bytes, manifest) = image("native_schema_bomb", "native-schema-bomb", "schema-bomb");
+    let (bytes, manifest) = unpackable_image("native_schema_bomb", &["schema-bomb"]);
+    assert_eq!(
+        (manifest.name.as_str(), manifest.alias.as_str()),
+        ("native-schema-bomb", "schema-bomb")
+    );
     let sha256 = busbar_contract::crypto::sha256(&bytes);
     let trust = crate::test_host::test_trust("native-schema-bomb");
 
