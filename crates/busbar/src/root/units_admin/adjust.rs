@@ -15,15 +15,15 @@ use busbar_kernel::governance::AdjustRefused;
 pub(crate) struct Correction {
     /// The key whose counts are corrected.
     pub key: String,
-    /// The lane (model) the counts were earned on.
+    /// The lane (member) the counts were earned on.
     pub lane: String,
-    /// The immutable key of the card entry the counts were priced with.
+    /// The immutable key of the rate card entry the counts were priced with.
     pub entry: busbar_kernel::cost::EntryKey,
-    /// THE CARD EPOCH: the corrected unit's arrival instant in milliseconds. The correction lands
-    /// in the window, card entry and metering day holding it.
-    pub card_epoch_ms: u64,
-    /// The pool the unit was dispatched through.
-    pub pool: String,
+    /// THE RATE CARD EPOCH: the corrected unit's arrival instant in milliseconds. The correction
+    /// lands in the window, rate card entry and metering day holding it.
+    pub rate_card_epoch_ms: u64,
+    /// The member group the unit was dispatched through.
+    pub member_group: String,
     /// The signed delta per class.
     pub delta: BTreeMap<String, busbar_contract::Count>,
     /// Public durable action identity, also retained by conditional correction recovery.
@@ -70,11 +70,11 @@ pub(crate) fn live_adjuster(app: Arc<busbar_kernel::state::AppHandle>) -> UsageA
             };
             let adjustment = busbar_kernel::governance::Adjustment {
                 key_id: &c.key,
-                pool: &c.pool,
+                pool: &c.member_group,
                 model: &c.lane,
                 entry_era: era,
                 entry_id: Some(c.entry.id()),
-                card_epoch_ms: c.card_epoch_ms,
+                card_epoch_ms: c.rate_card_epoch_ms,
                 delta: &c.delta,
                 now: busbar_kernel::store::now(),
             };
@@ -89,14 +89,14 @@ pub(crate) fn live_adjuster(app: Arc<busbar_kernel::state::AppHandle>) -> UsageA
 pub(crate) async fn adjust_effect(
     body: &[u8],
     scope: busbar_contract::authz::Scope,
-    pool_known: &(dyn Fn(&str) -> bool + Sync),
+    member_group_known: &(dyn Fn(&str) -> bool + Sync),
     adjuster: &UsageAdjuster,
 ) -> Result<AdminAnswer, GovernanceError> {
     if scope != busbar_contract::authz::Scope::Full {
         return Err(GovernanceError::Validation);
     }
     let doc: json::Value = json::parse_value(body).map_err(|_| GovernanceError::Validation)?;
-    let Some(pool) = doc
+    let Some(member_group) = doc
         .get("pool")
         .and_then(json::Value::as_str)
         .filter(|s| !s.trim().is_empty())
@@ -107,20 +107,20 @@ pub(crate) async fn adjust_effect(
             "`pool` is required: name the pool the corrected unit was dispatched through",
         ));
     };
-    if !pool_known(pool) {
+    if !member_group_known(member_group) {
         return Ok(super::error_answer_with_message(
             400,
             "invalid_request",
-            &format!("`pool` names `{pool}`, which is not a configured pool"),
+            &format!("`pool` names `{member_group}`, which is not a configured pool"),
         ));
     }
-    let correction = parse_correction(body, pool_known, false)?;
+    let correction = parse_correction(body, member_group_known, false)?;
     apply_correction(correction, adjuster).await
 }
 
 fn parse_correction(
     body: &[u8],
-    pool_known: &(dyn Fn(&str) -> bool + Sync),
+    member_group_known: &(dyn Fn(&str) -> bool + Sync),
     exact: bool,
 ) -> Result<Correction, GovernanceError> {
     let doc: json::Value = json::parse_value(body).map_err(|_| GovernanceError::Validation)?;
@@ -139,12 +139,12 @@ fn parse_correction(
     }
     let entry = busbar_kernel::cost::EntryKey::parse_hex(text("entry")?)
         .ok_or(GovernanceError::Validation)?;
-    let card_epoch_ms = obj
+    let rate_card_epoch_ms = obj
         .get(&"card_epoch_ms")
         .and_then(json::Value::as_u64)
         .ok_or(GovernanceError::Validation)?;
-    let pool = text("pool")?;
-    if !pool_known(pool) {
+    let member_group = text("pool")?;
+    if !member_group_known(member_group) {
         return Err(GovernanceError::Validation);
     }
     let mut delta = BTreeMap::new();
@@ -173,8 +173,8 @@ fn parse_correction(
         key: key.to_string(),
         lane: lane.to_string(),
         entry,
-        card_epoch_ms,
-        pool: pool.to_string(),
+        rate_card_epoch_ms,
+        member_group: member_group.to_string(),
         delta,
         action_id: None,
     })
@@ -209,8 +209,8 @@ async fn apply_correction(
             "key": correction.key,
             "lane": correction.lane,
             "entry": correction.entry.hex(),
-            "card_epoch_ms": correction.card_epoch_ms,
-            "pool": correction.pool,
+            "card_epoch_ms": correction.rate_card_epoch_ms,
+            "pool": correction.member_group,
             "delta": correction.delta,
         }))
         .map(super::json_answer)
