@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The hold table of a made-up total: reserve, settle, refund on failure, retry, and the races
+//! The hold table of a made-up unit: reserve, settle, refund on failure, retry, and the races
 //! between them. No name here is one core knows.
 
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
@@ -19,7 +19,7 @@ fn cell(bucket: &str, window: u64) -> CellKey {
     CellKey {
         bucket: bucket.into(),
         window,
-        total: "widget_points".into(),
+        unit: "widget_points".into(),
     }
 }
 
