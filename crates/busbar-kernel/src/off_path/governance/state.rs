@@ -664,14 +664,15 @@ pub(crate) async fn reload_native(
                 // The store's rows are in the cache and it is released: a live connection
                 // admitted on a row a peer disabled, rotated or deleted is cut.
                 denylist.cut_all_lapsed();
-                if lapsed_tokens {
-                    sweep_revoked_tokens(core).await;
-                }
-                return Ok(());
             }
             crate::governance::CacheTurn::Stale => return Ok(()),
             crate::governance::CacheTurn::Reload => continue,
         }
+        // Both the cache write guard and publication turn must leave scope before store I/O.
+        if lapsed_tokens {
+            sweep_revoked_tokens(core).await;
+        }
+        return Ok(());
     }
 }
 
