@@ -2144,15 +2144,11 @@ fn a_fresh_archive_aging_past_the_racy_window_mid_scan_is_one_directory_state() 
     let fingerprint = || plugins_dir_fingerprint_at(&dir, &is_tarball, 1024, reference);
     let before = fingerprint().unwrap();
     let mut scans = 0;
-    let (_, settled) = consistent_scan(
-        before,
-        fingerprint,
-        || {
-            scans += 1;
-            // The scan outlasts the window in which the just-written archive is hashed by content.
-            std::thread::sleep(FINGERPRINT_RACY_WINDOW + std::time::Duration::from_millis(500));
-        },
-    )
+    let (_, settled) = consistent_scan(before, fingerprint, || {
+        scans += 1;
+        // The scan outlasts the window in which the just-written archive is hashed by content.
+        std::thread::sleep(FINGERPRINT_RACY_WINDOW + std::time::Duration::from_millis(500));
+    })
     .expect("an unchanged plugins dir never answers 409");
     assert_eq!(
         scans, 1,
