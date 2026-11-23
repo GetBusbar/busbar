@@ -2946,7 +2946,7 @@ mod tests {
     }
 
     /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 2.4): the output document reaches core typed by the plane's
-    /// D_OUTPUT_CONTENT_TYPE, once per answer, only in the upstream reply's answers, with the client records or
+    /// D_OUTPUT_CONTENT_TYPE, once per answer, in request and piece answers, with the client records or
     /// the END it states the facts of. A plane that declared no output type, a second OUTPUT, one with neither or
     /// one in any other answer is a fault, delivered to nobody.
     #[test]
@@ -3009,15 +3009,88 @@ mod tests {
         let mut unhanded = Reply::new();
         unhanded.put(t::OUTPUT, b"{\"text\":\"hi\"}").unwrap();
         assert!(decode(declaration, up, &unhanded).is_err());
-        // Only in the upstream reply's answer.
-        assert!(decode(declaration, Call::Request, &answer(1, true)).is_err());
-        assert!(decode(declaration, Call::Piece(p::FROM_CORE), &answer(1, true)).is_err());
+        // Owner decision, spec/OUTPUT-GATE-COVERAGE-S2.md: all client-delivery paths can state output.
+        for call in [
+            Call::Request,
+            Call::Piece(p::FROM_CORE),
+            Call::Piece(p::FROM_CLIENT),
+        ] {
+            assert_eq!(
+                decode(declaration, call, &answer(1, true)).unwrap(),
+                ["other", "other", "output chat1.out 13", "end"]
+            );
+            assert!(decode(declaration, call, &answer(2, true)).is_err());
+            assert!(decode(declaration, call, &unhanded).is_err());
+            assert!(decode(bare, call, &answer(1, true)).is_err());
+        }
+        assert!(decode(declaration, Call::Upstream, &answer(1, true)).is_err());
+        assert!(decode(declaration, Call::End, &answer(1, true)).is_err());
 
         let mut long = Reply::new();
         respond(&mut long, 200);
         long.put(t::OUTPUT, &vec![b'o'; MAX_CONTENT + 1]).unwrap();
         long.put(t::END, b"").unwrap();
         assert!(decode(declaration, up, &long).is_err());
+    }
+
+    /// The unread marker has the same delivery placement as OUTPUT, including non-upstream answers.
+    #[test]
+    fn output_unread_covers_every_client_delivery_path() {
+        let bare = Declaration::new(0, &[], &[]).unwrap();
+        let declared = bare.with_output(Some("chat1.out"));
+        let decode = |declaration, call, out: &Reply| {
+            let mut unread = 0;
+            decode_answer(
+                call,
+                false,
+                declaration,
+                None,
+                None,
+                Records::new(out.as_bytes()),
+                &mut |item| {
+                    if matches!(item, PlaneOut::OutputUnread) {
+                        unread += 1;
+                    }
+                },
+            )
+            .map(|()| unread)
+        };
+        for call in [
+            Call::Request,
+            Call::Piece(p::FROM_CORE),
+            Call::Piece(p::FROM_CLIENT),
+            Call::Piece(p::FROM_UPSTREAM),
+        ] {
+            let mut answer = Reply::new();
+            answer.put(t::BODY, b"pixels").unwrap();
+            answer.put(t::OUTPUT_UNREAD, b"").unwrap();
+            assert_eq!(decode(declared, call, &answer).unwrap(), 1);
+            assert!(decode(bare, call, &answer).is_err());
+            answer.put(t::OUTPUT_UNREAD, b"").unwrap();
+            assert!(decode(declared, call, &answer).is_err());
+            let mut unhanded = Reply::new();
+            unhanded.put(t::OUTPUT_UNREAD, b"").unwrap();
+            assert!(decode(declared, call, &unhanded).is_err());
+            let mut nonempty = Reply::new();
+            nonempty.put(t::BODY, b"pixels").unwrap();
+            nonempty.put(t::OUTPUT_UNREAD, b"not empty").unwrap();
+            assert!(decode(declared, call, &nonempty).is_err());
+        }
+        for call in [
+            Call::Upstream,
+            Call::Channel,
+            Call::End,
+            Call::Rewrite,
+            Call::Render,
+            Call::Probe,
+            Call::Demux,
+            Call::Tick,
+        ] {
+            let mut answer = Reply::new();
+            answer.put(t::OUTPUT_UNREAD, b"").unwrap();
+            answer.put(t::END, b"").unwrap();
+            assert!(decode(declared, call, &answer).is_err());
+        }
     }
 
     /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 3, streamed text): a streamed answer states the output
