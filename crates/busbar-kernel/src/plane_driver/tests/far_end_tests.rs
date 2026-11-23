@@ -1705,7 +1705,7 @@ async fn an_answered_failure_of_an_at_most_once_operation_is_not_retried_elsewhe
 /// is kept as the plane's keep rule says, and the rule's other fields reach the plane either way.
 #[tokio::test]
 async fn a_failing_answers_location_never_reaches_the_plane() {
-    const HEAD: &[u8] = b"location: http://elsewhere.test/v1/chat\r\nx-request-id: r1\r\n";
+    const HEAD: &[u8] = b"location: http://elsewhere.test/v1/chat\r\nx-request-id: r1\r\nx-local: one\r\nConnection: keep-alive, X-Local\r\n";
     for (status, fault, location_kept) in
         [(302, Some(WireFault::Transient), false), (201, None, true)]
     {
@@ -1733,6 +1733,7 @@ async fn a_failing_answers_location_never_reaches_the_plane() {
         assert!(!head.fail_over, "{status}: {head:?}");
         assert_eq!(head.status.map(|s| s.0), Some(status));
         let names: Vec<&[u8]> = head.head.iter().map(|(n, _)| n.as_slice()).collect();
+        assert!(!names.contains(&b"x-local".as_slice()));
         assert!(
             names.contains(&b"x-request-id".as_slice()),
             "{status}: the plane's keep rule still holds: {names:?}"
