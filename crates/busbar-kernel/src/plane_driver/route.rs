@@ -311,6 +311,15 @@ pub trait FarEnd: Sync {
         false
     }
 
+    /// Whether an attempt of the walk was refused at its handshake because its far end is not the
+    /// destination configured (its key moved from its pin, or its certificate does not name the
+    /// host): an exhausted walk then ends not trusted (`R_NOT_TRUSTED`, 403), never "no upstream"
+    /// (OWNER RULING 6).
+    fn untrusted(&self, token: &Pass<Route>) -> bool {
+        let _ = token;
+        false
+    }
+
     /// Whether the walk's LAST attempt was refused for want of the caller's own connection to a
     /// caller-mode member's upstream (IF §12.12): the `RF_CONNECT_URL` core minted for the caller
     /// (empty = none could be). `None` = it was not.

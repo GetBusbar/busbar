@@ -122,6 +122,7 @@ busbar_unit_checkpoints_terminal_oldest_age_seconds gauge [] seconds -\n\
 busbar_unit_refusals_total counter [instance,reason] - -\n\
 busbar_upstream_attempts_total counter [lane,pool] - plane_carried\n\
 busbar_upstream_failures_total counter [disposition,lane,pool] - plane_carried\n\
+busbar_upstream_untrusted_total counter [lane,pool,trigger] - -\n\
 busbar_webhook_logs_dropped_total counter [] - plane_carried\n\
 ";
 

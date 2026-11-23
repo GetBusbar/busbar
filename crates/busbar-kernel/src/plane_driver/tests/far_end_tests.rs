@@ -49,6 +49,9 @@ enum Script {
     OpenFails(ConnError),
     /// The open succeeds; the first read returns `ConnError::Fault` with this cause.
     ReadFault(ConnCause),
+    /// The open succeeds, then the dial's handshake is refused because the far end is not the destination
+    /// configured: the read answers `ConnError::Fault` and the table names `CAUSE_SECURITY`, not trusted.
+    Untrusted(busbar_contract::conn::Untrusted),
     /// The open succeeds; the first read answers this error, before any answer.
     ReadFails(ConnError),
 }
@@ -208,6 +211,20 @@ impl Table {
             Script::ReadFault(cause) => {
                 self.failing.lock().unwrap().push(id);
                 self.causes.lock().unwrap().insert(id, cause);
+                (VecDeque::new(), VecDeque::new())
+            }
+            Script::Untrusted(why) => {
+                self.failing.lock().unwrap().push(id);
+                self.causes.lock().unwrap().insert(
+                    id,
+                    busbar_contract::conn::ConnCause {
+                        stage: busbar_contract::conn::codes::CAUSE_SECURITY,
+                        text: "the far end's key does not match the destination's pinned key"
+                            .into(),
+                        outbound: false,
+                        untrusted: Some(why),
+                    },
+                );
                 (VecDeque::new(), VecDeque::new())
             }
             Script::Trailed(status, chunks, trailers) => {
@@ -860,6 +877,7 @@ impl ProbeEgress {
             stage: CAUSE_PROXY,
             text: "proxy unavailable".into(),
             outbound: false,
+            untrusted: None,
         }))
     }
 
@@ -1718,6 +1736,7 @@ async fn a_proxy_fault_only_releases_a_registration_walk_with_proven_unsent_evid
         let proxy = Script::ReadFault(ConnCause {
             stage: CAUSE_PROXY,
             outbound: false,
+            untrusted: None,
             text: "proxy unavailable".into(),
         });
         let mut r = rig(
@@ -3765,6 +3784,7 @@ async fn dispatch_carries_the_won_probe_through_each_organic_observation() {
                 stage: CAUSE_FRAMER,
                 text: "read failed".into(),
                 outbound: false,
+                untrusted: None,
             }),
             vec![(failure, Some(7))],
         ),
@@ -5377,6 +5397,7 @@ async fn an_outbound_framer_fault_before_the_answer_is_refused_as_internal_and_n
                 stage: CAUSE_FRAMER,
                 text: "stream 1 already carries a request".into(),
                 outbound: true,
+                untrusted: None,
             }),
         )],
         OnExhausted::Status503,
@@ -5422,6 +5443,7 @@ async fn a_far_end_framer_fault_before_the_answer_still_fails_over_and_charges_t
                     stage: CAUSE_FRAMER,
                     text: "a malformed reply".into(),
                     outbound: false,
+                    untrusted: None,
                 }),
             ),
             ("b.test", Script::Answer(200, None, vec![b"ok"])),
@@ -5454,6 +5476,59 @@ async fn a_far_end_framer_fault_before_the_answer_still_fails_over_and_charges_t
     let p = far.next(&t).await.expect("a piece");
     assert!(!p.fail_over, "{p:?}");
     assert_eq!(p.status.map(|(code, _)| code), Some(200));
+}
+
+/// OWNER RULING 6, the not-trusted class at the walk: a member whose far end is refused at its handshake
+/// as not the destination configured (the table names `CAUSE_SECURITY`, not trusted) fails over, is
+/// NEVER charged to its breaker (a trip would hide a possible interception behind "no upstream"), and
+/// leaves the walk marked not trusted, so its exhausted answer is refused `R_NOT_TRUSTED` (403). The
+/// lane names the refusal for `/stats` until a far end of it answers again.
+#[tokio::test]
+async fn a_far_end_that_is_not_trusted_fails_over_uncharged_and_marks_the_walk_not_trusted() {
+    let r = rig(
+        &[(
+            "a.test",
+            Script::Untrusted(busbar_contract::conn::Untrusted::PinMismatch),
+        )],
+        OnExhausted::Status503,
+        None,
+    );
+    let t = token();
+    let far = r.egress.unit(route());
+    let Pick::Member { .. } = far.member(&t, 1).await else {
+        panic!("a member")
+    };
+    assert!(far.send(&t, request()).await);
+    assert!(
+        far.next(&t).await.expect("a piece").fail_over,
+        "the walk moves on"
+    );
+    assert!(
+        r.book.observed.lock().unwrap().is_empty(),
+        "a far end that is not trusted is never charged to the member's breaker"
+    );
+    assert!(far.untrusted(&t), "the walk is marked not trusted");
+    assert_eq!(
+        far.failure(&t),
+        Some(busbar_kernel_egress::ports::net::UNTRUSTED)
+    );
+    let reason = r
+        .egress
+        .telemetry
+        .untrusted_reason(DestinationId::new(1))
+        .expect("the lane names the refusal");
+    assert!(reason.starts_with("untrusted (pin_mismatch)"), "{reason}");
+    assert!(
+        matches!(far.member(&t, 2).await, Pick::Exhausted { .. }),
+        "no member is left"
+    );
+    assert!(far.untrusted(&t), "and the mark outlives the attempt");
+    r.egress.telemetry.answered(DestinationId::new(1));
+    assert_eq!(
+        r.egress.telemetry.untrusted_reason(DestinationId::new(1)),
+        None,
+        "a far end that answers again clears it"
+    );
 }
 
 // ---- A walk's last answer when its last member's credential could not be presented ----
@@ -6649,6 +6724,7 @@ fn pin_moved() -> Script {
         stage: busbar_contract::conn::codes::CAUSE_SECURITY,
         text: PIN_MOVED.into(),
         outbound: false,
+        untrusted: Some(busbar_contract::conn::Untrusted::PinMismatch),
     })
 }
 

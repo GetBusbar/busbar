@@ -20,6 +20,11 @@ pub struct WalkTelemetry {
     /// The plane instance this walk serves: its words name every series label key. Empty: the
     /// fallback plane.
     pub(crate) plane: Box<str>,
+    /// The members whose last dial was refused as not trusted, each with the words `/stats` names it
+    /// by (`untrusted_reason`); a member leaves it once a far end of it answers again.
+    untrusted: std::sync::Mutex<HashMap<DestinationId, String>>,
+    /// Some member is in `untrusted`: an answer reads this flag alone while none is.
+    noted: std::sync::atomic::AtomicBool,
 }
 
 /// THE WORDS A PLANE MAY STATE AS ITS ATTEMPTS' COUNTER LABELS (the plane ABI's stated set
@@ -81,6 +86,8 @@ impl WalkTelemetry {
             names: held,
             bound: LabelBound::default(),
             plane: Box::default(),
+            untrusted: std::sync::Mutex::default(),
+            noted: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -150,6 +157,59 @@ impl WalkTelemetry {
     /// One attempt failed over to the next candidate, with the reason label.
     pub fn failover(&self, set: &str, reason: &'static str) {
         crate::telemetry::failover_on(self.plane_key(), set, reason);
+    }
+
+    /// A member's dial was refused as not trusted (OWNER RULING 6): its far end's key moved from its
+    /// pin, or its certificate does not name the host (`why`; `text` the handshake's own words).
+    /// Counted on `busbar_upstream_untrusted_total` under the member's pool and lane and the
+    /// trigger, and held for `/stats` until a far end of the member answers again
+    /// ([`Self::answered`]).
+    pub fn untrusted(
+        &self,
+        pool: &str,
+        destination: DestinationId,
+        why: busbar_contract::conn::Untrusted,
+        text: &str,
+    ) {
+        crate::telemetry::upstream_untrusted_on(pool, self.lane(destination), why.word());
+        let reason = crate::cold::far_end::untrusted_reason(why, text);
+        self.untrusted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(destination, reason);
+        self.noted.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// A far end of the member answered: it passed its handshake, so the member is no longer named
+    /// not trusted. One atomic read while no member is.
+    pub fn answered(&self, destination: DestinationId) {
+        if !self.noted.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
+        let mut held = self
+            .untrusted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        held.remove(&destination);
+        if held.is_empty() {
+            self.noted
+                .store(false, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    /// Why the member's last dial was refused as not trusted, while it is ([`Self::untrusted`]).
+    #[must_use]
+    pub fn untrusted_reason(&self, destination: DestinationId) -> Option<String> {
+        if !self.noted.load(std::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
+        crate::cold::far_end::untrusted_held(
+            &self
+                .untrusted
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            destination,
+        )
     }
 
     /// A fresh Closed→Open trip: counted, and named once (BUSBAR-5038) so the operator learns

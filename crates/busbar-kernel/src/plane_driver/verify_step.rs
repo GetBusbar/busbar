@@ -14,7 +14,8 @@
 //!   entry or an inline registration) is operator-approved with origin config. Origin config
 //!   approves THE DESTINATION ONLY: its URL host and the TLS anchors or pins written with it
 //!   (`tls.trust`, `tls.pin_spki`), checked by the connector at dial before any request byte (a
-//!   mismatch is `R_NOT_TRUSTED`, audited `upstream_pin_mismatch`). The identity is always the
+//!   mismatch, a key off its pin or a certificate not naming the host, is `R_NOT_TRUSTED`, audited
+//!   `upstream_untrusted`: `far_end::AUDIT_UPSTREAM_UNTRUSTED`). The identity is always the
 //!   configured anchor or pin, never a leaf certificate observed at an earlier dial, so an
 //!   ordinary renewal under the same anchor keeps serving. It approves no item: on a plane that
 //!   declares a checked kind the subject is held by the book, which decides as above, and the

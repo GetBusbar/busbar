@@ -34,6 +34,39 @@ pub(crate) fn handshake_refusal(e: &rustls::Error) -> String {
     words
 }
 
+/// THE NOT-TRUSTED CLASS of a refused handshake: the far end's certificate does not name the host it
+/// was dialled at, or its key is not one the destination is pinned to ([`PIN_REFUSED`], the
+/// pinned-key verifier's refusal). `None` for every other refusal (an unknown issuer, an expired
+/// certificate, a protocol fault): those stay the destination's ordinary connection-security failure.
+///
+/// [`PIN_REFUSED`]: crate::tls::client::PIN_REFUSED
+#[cold]
+#[must_use]
+pub(crate) fn untrusted(e: &rustls::Error) -> Option<busbar_contract::conn::Untrusted> {
+    use busbar_contract::conn::Untrusted;
+    use rustls::{CertificateError, Error};
+    match e {
+        Error::InvalidCertificate(
+            CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
+        ) => Some(Untrusted::NameMismatch),
+        Error::General(text) if text == crate::tls::client::PIN_REFUSED => {
+            Some(Untrusted::PinMismatch)
+        }
+        _ => None,
+    }
+}
+
+/// A DIALLED handshake's refusal `e` as the connection's failure: stage SECURITY in
+/// [`handshake_refusal`]'s words, marked not trusted where [`untrusted`] classes it so.
+#[cold]
+pub(crate) fn handshake_failed(e: &rustls::Error) -> crate::native_dial::NativeFailure {
+    let text = handshake_refusal(e);
+    match untrusted(e) {
+        Some(why) => crate::native_dial::NativeFailure::untrusted(why, text),
+        None => crate::native_dial::NativeFailure::at(crate::native_dial::stage::SECURITY, text),
+    }
+}
+
 impl TrustStore {
     /// The entries matching `host`, as written (for a refusal's or a failure's record).
     #[must_use]
