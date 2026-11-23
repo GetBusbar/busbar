@@ -35,6 +35,7 @@ fn the_counters_label_a_member_by_name() {
 
 #[test]
 fn a_label_outside_the_bound_falls_back_and_counts_its_refusal() {
+    crate::test_hooks::bind_metric_words_plane();
     crate::snapshot::init_for_test(Duration::from_secs(60));
     let attempts = crate::telemetry::UPSTREAM_ATTEMPTS_TOTAL;
     let refused = crate::snapshot::PLUGIN_LABEL_REFUSED_TOTAL;
@@ -123,6 +124,7 @@ fn a_label_outside_the_bound_falls_back_and_counts_its_refusal() {
 /// of both, follows each one out, and returns to zero.
 #[test]
 fn queue_depth_counts_waiters_from_overlapping_egress_generations() {
+    crate::test_hooks::bind_metric_words_plane();
     use crate::plane_driver::route_tables::{ConfigTables, EngineTablesView};
     crate::snapshot::init_for_test(Duration::from_secs(60));
     let gauge = crate::snapshot::MEMBER_SET_QUEUED;

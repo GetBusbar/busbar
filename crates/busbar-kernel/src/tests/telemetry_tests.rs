@@ -1362,6 +1362,7 @@ fn lane_slots(
 
 #[test]
 fn lane_histogram_labels() {
+    crate::plane_driver::registry::publish_planes(&[&TELEMETRY_PLANE]);
     let slots = lane_slots(
         "lh-pool",
         &[(0, "lh-inst\u{1f}lh-model", "lh-target")],
@@ -1382,6 +1383,7 @@ fn lane_histogram_labels() {
 
 #[test]
 fn lane_labels_attached_at_render() {
+    crate::plane_driver::registry::publish_planes(&[&TELEMETRY_PLANE]);
     crate::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     let slots = lane_slots(
         "lr-pool",
@@ -1399,6 +1401,7 @@ fn lane_labels_attached_at_render() {
 
 #[test]
 fn lane_series_bounded() {
+    crate::plane_driver::registry::publish_planes(&[&TELEMETRY_PLANE]);
     let dropped = lane_series_dropped();
     let slots = lane_slots(
         "lb-pool",
