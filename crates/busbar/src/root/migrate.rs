@@ -335,7 +335,7 @@ pub(crate) fn held(path: &Path) -> Option<SecureString> {
 /// `--validate` judge and open. Step 5 itself digests the plan again as it writes.
 static DIGESTED: OnceLock<String> = OnceLock::new();
 
-/// Step 5's digest (ADMIN-TOKEN-MIGRATE), once the secret instances are open (the converting
+/// Step 5's digest (the operator-credential migration design), once the secret instances are open (the converting
 /// boot's 2a, `--validate`'s offline opens): a held plan whose operator definition carries a
 /// 1.5.5 `token:` is read as step 5 writes it, with `settings: {sha256}` in the token's place, so
 /// the operator credential is judged exactly as the stamped boot judges it rather than refused for
