@@ -191,7 +191,7 @@ pub struct ChainBreak {
     pub seq: u64,
     /// The scope the chain is scoped to (the principal id, the task id, …).
     pub scope: String,
-    /// The stream's own words, carried so the message names WHICH log an operator has to go and
+    /// The chain's own words, carried so the message names WHICH log an operator has to go and
     /// look at without this type being generic over the record.
     pub(crate) labels: &'static ChainLabels,
     pub kind: ChainBreakKind,
