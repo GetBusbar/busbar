@@ -56,13 +56,15 @@ impl GovState {
             // Keep the dedicated encoded measurement lane. It is not a model or
             // plane lane and must not merge with either in the metering rows.
             (snapshot.lane.as_str(), "")
-        } else if plane.is_empty() {
-            (
-                snapshot.lane.as_str(),
-                snapshot.provider.as_deref().unwrap_or(""),
-            )
         } else {
-            (subject, plane)
+            // Settlement uses the same columns as live accrual: a serving provider must
+            // survive alongside the whole plane-qualified lane, including after recovery.
+            super::state::metering_columns(
+                &snapshot.lane,
+                plane,
+                subject,
+                snapshot.provider.as_deref(),
+            )
         };
         let mut counts = if snapshot.measurement.is_none()
             && snapshot.metered
