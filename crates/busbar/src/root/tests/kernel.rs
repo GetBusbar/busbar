@@ -1738,3 +1738,60 @@ fn every_unit_a_lane_prices_and_every_cell_over_the_lanes_is_registered() {
         );
     }
 }
+
+/// A signed correction kept in the store lands where the lane prices the unit: every unit of a lane
+/// is priced under `units`, so the corrected cell is its `units` rate and the stored card every node
+/// and every restart loads prices the corrected figure, as the in-memory draft did (27be81592a fixed
+/// this for a lane that priced its token classes under `units` beside the 1.5.5 fields; those fields
+/// are retired, so every cell takes this path).
+#[test]
+fn a_correction_of_a_units_lane_lands_where_the_lane_prices_it() {
+    use busbar_contract::records::{UNIT_INPUT, UNIT_OUTPUT};
+    use busbar_kernel::config::card::CardFields;
+    const WIDGETS: &str = "widgets";
+    let lane = busbar_kernel::config::RateEntryCfg::of([
+        (UNIT_INPUT, 1_000),
+        (UNIT_OUTPUT, 4_000),
+        (WIDGETS, 7_000),
+    ]);
+    let base = CardFields {
+        rate_card: Some(std::collections::BTreeMap::from([(
+            "gpt".to_string(),
+            lane,
+        )])),
+        ..CardFields::default()
+    };
+    let corrected = cells_onto(
+        &base,
+        &[
+            ("gpt".into(), UNIT_INPUT.into(), 2_500),
+            ("gpt".into(), WIDGETS.into(), 9_000),
+        ],
+        None,
+    );
+    let card = crate::root::rate_card_history::rate_card_of(&corrected);
+    let rates = card.lane_rates("gpt").expect("the lane is named");
+    assert!(rates.class_priced(UNIT_INPUT));
+    assert_eq!(
+        rates.nanos_per_unit(UNIT_INPUT),
+        2_500,
+        "the stored card prices the corrected figure"
+    );
+    assert_eq!(
+        rates.nanos_per_unit(WIDGETS),
+        9_000,
+        "any unit the lane prices takes its correction the same way"
+    );
+    assert_eq!(
+        rates.nanos_per_unit(UNIT_OUTPUT),
+        4_000,
+        "a unit the correction does not name keeps its rate"
+    );
+    let composed = corrected.composed().expect("the card stays present");
+    let entry = &composed["gpt"];
+    assert_eq!(
+        entry.units.len(),
+        3,
+        "the correction writes no other key: {entry:?}"
+    );
+}
