@@ -775,6 +775,23 @@ async fn run(
             root::exit::arm(&admitted);
         }
         if bootstrap_ready.converting() {
+            // Secret instances are now open. Judge and open auth against the real operator
+            // digest that step 5 writes, rather than refusing the legacy reference first.
+            let digested = root::migrate::digest_operator_tokens()
+                .unwrap_or_else(|error| die(error))
+                .then(|| {
+                    busbar_kernel::load_config_from_disk_judged(
+                        &config_path,
+                        providers_override.as_deref(),
+                        ignore_overlay,
+                        config::EnvSubst::Strict,
+                        &config_rules,
+                    )
+                    .unwrap_or_else(|error| die(error))
+                });
+            let (deploy, defs) = digested
+                .as_ref()
+                .map_or((&deploy, &defs), |loaded| (&loaded.deploy, &loaded.defs));
             // The converting boot opens the deployment's own instances under its full resolved
             // configuration and provider catalogs, so every authored and implicit (provider) auth
             // binding opens and settles its converting CONFIG (a 1.5.5 key file among them). No
@@ -785,7 +802,7 @@ async fn run(
                 .unwrap_or_else(|error| die(error));
             let converting = tracing::subscriber::with_default(
                 tracing::subscriber::NoSubscriber::default(),
-                || config::resolve_with_provider_planes(&deploy, &defs, &provider_planes),
+                || config::resolve_with_provider_planes(deploy, defs, &provider_planes),
             )
             .unwrap_or_else(|errs| die_list("config errors", errs));
             boot_instances
@@ -806,7 +823,7 @@ async fn run(
                     root: &offline_rules,
                     fetch: None,
                     resolve_builtins: false,
-                    secret_axis: None,
+                    secret_axis: Some(&root::native_secrets::NATIVE),
                 },
             )
             .map(drop)
