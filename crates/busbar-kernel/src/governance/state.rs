@@ -233,6 +233,7 @@ impl GovState {
             signing: RwLock::new(signer.map(|s| Arc::new(SigningMaterial::new(s)))),
             at_rest: RwLock::new(at_rest),
             denylist,
+            delegate_rate: Default::default(),
             refresh_order,
             #[cfg(test)]
             identity_wait_observer: std::sync::Mutex::new(None),
