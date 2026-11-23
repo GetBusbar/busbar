@@ -983,9 +983,35 @@ pub struct Once {
     ended: bool,
     /// The session's translation was counted (`busbar_translations_total`, once per session, STREAMS-P3 s2.9).
     translated: bool,
+    /// A DATA unit's session accepted its one caller offer (RENDEZVOUS RV_ACCEPT, [`Once::data_rendezvous`]).
+    rendezvous_accepted: bool,
 }
 
 impl Once {
+    /// Whether a DATA unit drives the RENDEZVOUS intents of one answer (the realtime call's SDP door: the
+    /// caller's own offer accepted, then the far end's answer for the leg core dialled to mirror it). Taken:
+    /// at most one RV_ACCEPT in the whole session, and RV_REMOTE only once that accept was stated (the
+    /// resolver answers RV_FAILED for an exchange holding no bridge of this session). Refused: any other
+    /// flag word, a second RV_ACCEPT, an RV_REMOTE before any accept. An answer stating no RENDEZVOUS is
+    /// untouched. A rendezvous is an opaque write to the pending screen, so it runs only once the unit is
+    /// admitted (`HeldWrites::hold`).
+    fn data_rendezvous(&mut self, intents: &[Intent]) -> bool {
+        use busbar_plugin_abi::plane::{RV_ACCEPT, RV_REMOTE};
+        let mut accepted = self.rendezvous_accepted;
+        for intent in intents {
+            let Intent::Rendezvous { flags, .. } = intent else {
+                continue;
+            };
+            match *flags {
+                RV_ACCEPT if !accepted => accepted = true,
+                RV_REMOTE if accepted => {}
+                _ => return false,
+            }
+        }
+        self.rendezvous_accepted = accepted;
+        true
+    }
+
     fn forward(&mut self, origin: Origin, here: &Answer) -> Result<(), Violation> {
         if !matches!(origin, Origin::Request | Origin::Piece(FROM_CORE)) {
             return Err(Violation::ForwardOutOfPlace(origin));
@@ -2466,6 +2492,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 // An exchange beyond exchange 0 (UP_NEW) is driven by the attempt walk: it is sent once the
                 // reply in hand has ended (`port_upstream::run_attempts`).
                 Some("the answer writes messages to an exchange")
+            } else if !self.once.data_rendezvous(&answer.intents) {
+                Some("the answer states a rendezvous a DATA unit does not drive")
             // The reads (LOOKUP, ENTITLE, JUDGE, and the destination's verification: TRUST,
             // TRUST_VERIFY), the handle that scopes an anonymous caller (HANDLE), and record writes
             // (STORE, DELETE, COMMIT) whose own flags bind every record to the caller
@@ -2486,6 +2514,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                         | Intent::Handle { .. }
                         | Intent::Sight { .. }
                         | Intent::Credential { .. }
+                        // Already judged by `Once::data_rendezvous` above.
+                        | Intent::Rendezvous { .. }
                 ) && !super::port_intents::verifies_destination(intent)
                     && super::port_intents::caller_scoped_write(intent, &answer.lent) != Some(true)
             }) {
