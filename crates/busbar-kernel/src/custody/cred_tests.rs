@@ -80,6 +80,7 @@ impl Endpoint {
                 query: Vec::new(),
                 cache_s,
                 grant_update: None,
+                chain_seed: None,
             }),
             Reply::Down(retry_after_s) => Err(PortError::Failed {
                 code: F_UNAVAILABLE,
