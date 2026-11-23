@@ -123,7 +123,7 @@ pub struct IssuerSeam {
     /// written AND settled by the instances that serve HTTP routes, known only after the
     /// route owners opened. Until it is settled a generation fails closed: it issues nothing and admits
     /// nothing; it may publish its identity and key set (metadata, JWKS), which a token verifier
-    /// opened before the route owners reads. A second settlement naming other resources is refused; one naming the same is a
+    /// opened before the route owners read. A second settlement naming other resources is refused; one naming the same is a
     /// no-op. A refusal refuses boot or the apply.
     pub settle: IssuerSettleFn,
 
