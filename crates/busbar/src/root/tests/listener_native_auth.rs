@@ -421,7 +421,17 @@ struct Rig {
 impl Rig {
     async fn new() -> Self {
         busbar_core_admin::install();
-        let base = crate::root::min3_auth::tests::physical_app().await;
+        let mut base = crate::root::min3_auth::tests::physical_app().await;
+        // Unrouted heads use the configured listener chain, so it must name the same
+        // responder and verifier that assemble() mounts for routed heads.
+        let mut config = base
+            .config_projection
+            .as_ref()
+            .and_then(|value| value.downcast_ref::<crate::root::door_steps::DoorConfig>())
+            .expect("the fixture's root configuration projection")
+            .clone();
+        config.data_chain = vec![CORS_STUB.to_owned(), "keys".to_owned()];
+        Arc::make_mut(&mut base).config_projection = Some(Arc::new(config));
         let gov = base
             .governance
             .clone()
