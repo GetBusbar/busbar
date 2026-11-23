@@ -137,6 +137,8 @@ pub struct BreakerCell {
     /// Unix seconds this cell last began suppressing (see [`Self::suppressed_since`]); 0 when
     /// unknown: never suppressed here, or restored suppressed from a snapshot.
     suppressed_since: AtomicU64,
+    /// The current suppression includes a stated hard-down. Serialized with FSM transitions.
+    reported_hard_down: AtomicBool,
     probe_in_flight: AtomicBool,
     /// Monotonic single-flight probe generation, bumped each time a probe is WON (an Open→HalfOpen
     probe_epoch: AtomicU64,
@@ -165,6 +167,7 @@ impl BreakerCell {
             streak: AtomicU32::new(0),
             cooldown_until: AtomicU64::new(0),
             suppressed_since: AtomicU64::new(0),
+            reported_hard_down: AtomicBool::new(false),
             probe_in_flight: AtomicBool::new(false),
             probe_epoch: AtomicU64::new(0),
             err: AtomicU64::new(0),
@@ -241,20 +244,39 @@ impl BreakerCell {
 
     /// What survives a rebuild of this cell: its state and cooldown read as ONE pair under the
     pub fn snapshot(&self) -> CellSnapshot {
-        let (state, cooldown_until) = {
-            let _tx = lock_recover(&self.transition_lock);
-            (
-                self.breaker_state.load(Ordering::Acquire),
-                self.cooldown_until.load(Ordering::Acquire),
-            )
-        };
+        let _tx = lock_recover(&self.transition_lock);
+        self.snapshot_locked()
+    }
+
+    fn snapshot_locked(&self) -> CellSnapshot {
         CellSnapshot {
-            state,
-            cooldown_until,
+            state: self.breaker_state.load(Ordering::Acquire),
+            cooldown_until: self.cooldown_until.load(Ordering::Acquire),
             streak: self.streak.load(Ordering::Relaxed),
             err: self.err.load(Ordering::Relaxed),
             ok: self.ok.load(Ordering::Relaxed),
         }
+    }
+
+    pub(crate) fn reported_hard_down(&self) -> bool {
+        self.reported_hard_down.load(Ordering::Acquire)
+    }
+
+    /// Carry a live default cell's health into a new pool, keeping its active diagnostic with
+    /// the captured FSM state and leaving the new pool's lifetime counters at zero.
+    pub fn inherit_health(&self, default: &BreakerCell) {
+        let (snapshot, reported) = {
+            let _tx = lock_recover(&default.transition_lock);
+            (default.snapshot_locked(), default.reported_hard_down())
+        };
+        self.restore_with_cause(
+            CellSnapshot {
+                ok: 0,
+                err: 0,
+                ..snapshot
+            },
+            reported,
+        );
     }
 
     /// Hold the transition lock, for a test that must park a transition at it.
@@ -265,12 +287,17 @@ impl BreakerCell {
 
     /// Carry a [`Self::snapshot`] into this cell. A snapshot taken mid-probe restores as Open: the
     pub fn restore(&self, snap: CellSnapshot) {
+        self.restore_with_cause(snap, false);
+    }
+
+    fn restore_with_cause(&self, snap: CellSnapshot, reported: bool) {
         let _tx = lock_recover(&self.transition_lock);
         let state = if snap.state == ST_HALF_OPEN {
             ST_OPEN
         } else {
             snap.state
         };
+        self.reported_hard_down.store(reported, Ordering::Release);
         self.cooldown_until
             .store(snap.cooldown_until, Ordering::Release);
         self.suppressed_since.store(0, Ordering::Release);
@@ -542,6 +569,7 @@ impl BreakerCell {
             max_honored_retry_after_secs,
         );
 
+        self.reported_hard_down.store(false, Ordering::Release);
         self.suppress_locked(now_time);
         self.cooldown_until
             .fetch_max(now_time.saturating_add(duration), Ordering::Release);
@@ -568,6 +596,7 @@ impl BreakerCell {
     }
 
     fn recover_locked(&self, until: u64) {
+        self.reported_hard_down.store(false, Ordering::Release);
         self.streak.store(0, Ordering::Release);
 
         lock_recover(&self.outcome_window).clear();
@@ -761,7 +790,19 @@ impl BreakerCell {
 
     /// Trip this cell hard-down: a sticky cooldown of `hard_down_cooldown_secs`, unconditionally
     pub fn hard_down(&self, now_time: u64, hard_down_cooldown_secs: u64) -> bool {
+        self.hard_down_reported(now_time, hard_down_cooldown_secs, false)
+    }
+
+    pub(crate) fn hard_down_reported(
+        &self,
+        now_time: u64,
+        hard_down_cooldown_secs: u64,
+        reported: bool,
+    ) -> bool {
         let _tx = lock_recover(&self.transition_lock);
+        if reported {
+            self.reported_hard_down.store(true, Ordering::Release);
+        }
         let was_closed = self.breaker_state.load(Ordering::Acquire) == ST_CLOSED;
         self.suppress_locked(now_time);
         self.cooldown_until.fetch_max(
