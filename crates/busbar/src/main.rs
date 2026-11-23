@@ -2240,6 +2240,10 @@ mod dist_root_install;
 #[path = "tests/distribution.rs"]
 mod distribution;
 
+#[cfg(all(test, distribution_root))]
+#[path = "../../../dist/default/tests/product/shipped_catalog.rs"]
+mod shipped_catalog;
+
 /// The shared native-listener fixture (the application Store, its money book, the real listener).
 #[cfg(all(test, distribution_root, unix))]
 #[path = "tests/native_listener_fixture.rs"]
