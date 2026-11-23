@@ -240,12 +240,12 @@ async fn actual_retained_usage_resolution(compatibility_history: bool) {
         "module": operator,
         "settings": {"sha256": crate::root::test_plugins::sha256(ADMIN_TOKEN.as_bytes())},
     });
-    let config = busbar_kernel::config::deploy_from_deserializer(
+    let deploy = busbar_kernel::config::deploy_from_deserializer(
         &document,
         &crate::root::boot::axis_test_grammar(),
     )
     .unwrap();
-    let config = busbar_kernel::config::resolve(&config, &Default::default()).unwrap();
+    let config = busbar_kernel::config::resolve(&deploy, &Default::default()).unwrap();
     let rules: Arc<dyn busbar_kernel::appbuild::RootRules> =
         Arc::new(crate::root::door_steps::Rules::default());
     let fixture = crate::root::min3_boot::fixture::open(&config, &Default::default(), rules)
@@ -256,7 +256,9 @@ async fn actual_retained_usage_resolution(compatibility_history: bool) {
         inner.clone(),
     );
     let (mut app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config.clone()),
+        crate::root::test_plugins::plaintext_listeners(
+            busbar_kernel::config::resolve(&deploy, &Default::default()).unwrap(),
+        ),
         Default::default(),
         None,
         Default::default(),
