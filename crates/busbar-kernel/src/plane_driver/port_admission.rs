@@ -488,6 +488,11 @@ impl Books for Pending {
             books.dialled();
         }
     }
+    fn live(&self) {
+        if let Some(books) = self.ordinary_books() {
+            books.live();
+        }
+    }
     fn audit(&self, row: &super::port_money::AuditRow) {
         if let Some(books) = self.books() {
             books.audit(row);

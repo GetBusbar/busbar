@@ -292,6 +292,12 @@ impl PortMoney {
         self.seam.dialled(ctx);
     }
 
+    /// The unit committed a live message session: a running checkpoint that dries a hard budget
+    /// limit cuts it from here (SESSION-BUDGET-CUT).
+    pub fn session_live(&self, ctx: &UnitCtx) {
+        self.seam.session_live(ctx);
+    }
+
     /// The session's end: the cancel table decides what is posted (§12.4); rule 4, the budget refund, is the
     /// unit owner's own act and is never folded in here.
     pub fn ended(

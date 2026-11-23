@@ -83,6 +83,11 @@ pub trait Books: Sync {
 
     /// The session's far end is being dialled: the unit has run. Default: kept nowhere.
     fn dialled(&self) {}
+
+    /// The session committed a live message session (an upgrade the relay carries): from here a running
+    /// checkpoint that dries a hard budget limit of its unit cuts it (SESSION-BUDGET-CUT). Default: kept
+    /// nowhere.
+    fn live(&self) {}
 }
 
 /// The books of a billed unit: the end through the unit's money seam, audit rows under the verified principal.
@@ -136,6 +141,10 @@ impl Books for UnitBooks<'_> {
 
     fn dialled(&self) {
         self.money.dialled(self.ctx);
+    }
+
+    fn live(&self) {
+        self.money.session_live(self.ctx);
     }
 
     fn audit(&self, row: &AuditRow) {
@@ -1018,6 +1027,15 @@ impl Effects for Metered<'_> {
     }
     fn budget_cut(&self) -> bool {
         self.cut.load(std::sync::atomic::Ordering::Acquire)
+    }
+    fn session_live(&self) {
+        self.inner.session_live();
+        self.books.live();
+        // The usage already taken was judged as a request unit's: the next look asks the money again.
+        *self
+            .taken
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
     fn dialled(&self) {
         self.inner.dialled();
