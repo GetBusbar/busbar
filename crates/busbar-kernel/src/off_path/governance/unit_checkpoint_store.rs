@@ -235,6 +235,9 @@ struct Row {
     ordinal: Option<u64>,
     /// A persist's evidence for its staged original: carried once the append is confirmed.
     carried: Option<Carried>,
+    /// Successful terminal operations exclusively owned by this checkpoint. Their
+    /// head and ledger receipt disappear atomically with the checkpoint, never earlier.
+    retired: Arc<[busbar_contract::persistence::Predicate]>,
 }
 
 /// The one retained attempt (single-slot custody, SHUTDOWN-HANG F3.3): a persist or a removal of
@@ -565,7 +568,7 @@ impl StoreUnitCheckpoints {
         let operation = pending.operation;
         let mut changes = Vec::new();
         changes
-            .try_reserve_exact(pending.rows.len())
+            .try_reserve_exact(pending.rows.iter().map(|row| 1 + row.retired.len()).sum())
             .map_err(error)?;
         for row in pending.rows.iter() {
             changes.push(RowChange {
@@ -574,6 +577,14 @@ impl StoreUnitCheckpoints {
                 expected: duplicate_expected(&row.expected),
                 value: row.value.clone(),
             });
+            for receipt in row.retired.iter() {
+                changes.push(RowChange {
+                    records: std::slice::from_ref(&row.record),
+                    address: receipt.address.clone(),
+                    expected: duplicate_expected(&receipt.expected),
+                    value: None,
+                });
+            }
         }
         let (used, result) = self
             .evidence
@@ -926,6 +937,7 @@ impl StoreUnitCheckpoints {
                     ),
                     ordinal: None,
                     carried: carried.get(index).copied(),
+                    retired: Arc::from([]),
                 }),
                 Err(failed) => out[at] = Some(Err(error(failed))),
             }
@@ -1082,6 +1094,17 @@ impl StoreUnitCheckpoints {
         if selected != *snapshot {
             return Err(refusal("terminal running money custody changed"));
         }
+        let retired = if snapshot.partitions.is_none() {
+            super::persistence::recovery::terminal_receipts(
+                &self.evidence.store,
+                self.evidence.node,
+                snapshot.terminal.as_deref().unwrap_or_default(),
+            )
+            .await
+            .map_err(error)?
+        } else {
+            Vec::new()
+        };
         Ok(Some(Row {
             snapshot: snapshot.clone(),
             record,
@@ -1089,6 +1112,7 @@ impl StoreUnitCheckpoints {
             expected: Arc::new(ExpectedValue::Exact(raw)),
             ordinal,
             carried: None,
+            retired: retired.into(),
         }))
     }
 }
