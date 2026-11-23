@@ -29,7 +29,7 @@ const MALFORMED_IDEMPOTENCY_KEY: &str = "two words";
 /// A key id that names no key.
 const MISSING_KEY: &str = "vk_0000000000000000";
 /// A section key no core section and no other plane takes: the fixture plane's.
-const PROBE_SECTION: &str = "p095-probe";
+pub(crate) const PROBE_SECTION: &str = "p095-probe";
 /// Well-formed keyset cursors (`k1.<op>.<filter digest>.<hex last key>`, key `a`) issued for
 /// another list, or under other filters, than the one each case sends them to.
 const GROUPS_CURSOR: &str = "k1.groups..61";
@@ -1921,8 +1921,9 @@ async fn keys_error_surface_is_byte_stable() {
 use busbar_kernel::plane_driver::registry::{PlaneDecl, PlaneDeclaration};
 
 /// A plane of kind plane, as a test binary registers one: it declares a named-definition list
-/// (and nothing in it), so core serves the named-map routes under its section.
-static PROBE: PlaneDecl = PlaneDecl {
+/// (and nothing in it), so core serves the named-map routes under its section. The named-defs
+/// overlay tests (`service_named_defs`) serve their reads under this same section.
+pub(crate) static PROBE: PlaneDecl = PlaneDecl {
     declaration: PlaneDeclaration {
         key: "p09542probe",
         fallback: false,
@@ -2538,9 +2539,8 @@ async fn openapi_host_authoring_uses_installed_oauth_owner_and_loader_parser() {
     const CHILD: &str = "BUSBAR_P095_42_HOST_AUTHORING";
     const WITNESS: &str = "P095-42 host authoring forms completed";
     isolated!(CHILD, WITNESS);
+    // The root's registrations, its OAuth owner among them, as main makes them.
     crate::dist_root_install::install();
-    // The composition root's registration of its OAuth owner, as main makes it.
-    busbar_core_oauth2::install::<busbar_core_oauth2::NoConnections>();
     let doc = json::to_value(&busbar_core_admin::test_support::openapi_doc())
         .expect("the generated administrative document is JSON");
     let definitions = &doc["x-busbar-config-schemas"]["schema"]["$defs"];

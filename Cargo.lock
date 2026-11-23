@@ -492,6 +492,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "busbar-contract",
+ "busbar-core-connector",
  "busbar-kernel",
  "bytes",
  "form_urlencoded",
@@ -655,6 +656,7 @@ dependencies = [
  "busbar-plugin-abi",
  "foldhash",
  "tikv-jemallocator",
+ "tokio",
 ]
 
 [[package]]
