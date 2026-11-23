@@ -3486,7 +3486,7 @@ impl FarEnd for EgressFarEnd<'_> {
             each(
                 CandidateFacts {
                     idx,
-                    model: facts
+                    wire_name: facts
                         .filter(|f| !f.wire_name.is_empty())
                         .map_or_else(|| m.name.clone(), |f| f.wire_name.clone()),
                     provider: self

@@ -243,7 +243,7 @@ fn custody(
         client: None,
         carrier: None,
         intents: Arc::new(NoIntents),
-        models: Vec::new(),
+        members: Vec::new(),
         deadline: None,
     };
     (budget, port, driver, input)

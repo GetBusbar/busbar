@@ -51,7 +51,7 @@ pub(crate) fn challenge_scope_refusal(
 
 /// The refusal of a forwarded name no route of the seat serves (no catalog walk, section member set,
 /// member or registration holds it, or no name and no configured default): v1.5.5's 404 for an
-/// unknown model, reason `no_destination` (class NotFound). Decided before any money and before
+/// unknown member, reason `no_destination` (class NotFound). Decided before any money and before
 /// any upstream is dialled, so nothing is charged. `R_NOT_FOUND` lets the plane answer in its own
 /// wire format's not-found words; core's text names nothing.
 pub(crate) fn no_destination_refusal() -> ClientRefusal {

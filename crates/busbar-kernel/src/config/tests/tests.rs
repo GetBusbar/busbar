@@ -2244,7 +2244,7 @@ fn test_resolve_builds_registry_from_named_defs() {
     .expect("resolve");
     let cfg = &resolved.config;
     let plan = &resolved.catalogs[crate::tests::LLM];
-    let pool = |name: &str| &plan.pools()[plan.select(name).expect("the pool routes")].config;
+    let pool = |name: &str| &plan.member_sets()[plan.select(name).expect("the pool routes")].config;
 
     let mut names: Vec<&String> = cfg.hooks.keys().collect();
     names.sort();
