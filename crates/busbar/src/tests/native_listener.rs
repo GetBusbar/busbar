@@ -20,6 +20,21 @@ pub(super) async fn assert_real_http() {
     .expect("the actual declared supplier serves the fixture");
 }
 
+tokio::task_local! {
+    /// Where [`with_real_server`] puts its Store dataset instead of the runner fixture's shared one:
+    /// a node booting over a dataset nothing has ever started.
+    static FRESH_DATASET: std::path::PathBuf;
+}
+
+/// A node booting over a dataset no node has ever started serves (its own first start and its
+/// opening price entry included): the real HTTP fixture over a new, empty dataset answers
+/// `/livez`. Run 37970 refused this boot at its book ("price guard conflict ... phase BootPrices").
+pub(super) async fn assert_real_http_on_a_fresh_dataset() {
+    let dataset =
+        root::test_plugins::scratch("native-listener-fresh-dataset").join("application.sqlite");
+    FRESH_DATASET.scope(dataset, assert_real_http()).await;
+}
+
 /// One real admitted native listener, served on a fresh socket per `spawn`, all over the same
 /// App, Node and transport port.
 pub(crate) struct RealServer {
@@ -102,6 +117,15 @@ where
         .expect("the actual admitted images supply the fixture grammar");
     let document = std::fs::read_to_string(directory.join("config.yaml"))
         .expect("the runner supplies a supported native configuration");
+    let document = match FRESH_DATASET.try_with(Clone::clone) {
+        Ok(dataset) => {
+            let mut stated: serde_json::Value = busbar_contract::yaml::from_str(&document)
+                .expect("the runner's native configuration is a document");
+            stated["store"]["settings"]["db_path"] = serde_json::json!(dataset);
+            serde_json::to_string(&stated).expect("the native configuration re-encodes")
+        }
+        Err(_) => document,
+    };
     let deploy = config::deploy_from_yaml_str(&document, &grammar)
         .expect("the actual native fixture configuration parses");
     let cfg = config::resolve(&deploy, &Default::default())
