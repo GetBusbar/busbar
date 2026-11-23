@@ -4,6 +4,7 @@
 //! `governance` off-path code, one section per governance area: what runs once per boot,
 //! recovery, configuration or operator-issued control-plane operation, never per request.
 
+pub(crate) mod drain;
 pub(crate) mod ledger;
 pub(crate) mod ledger_correction;
 pub(crate) mod persistence;
