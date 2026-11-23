@@ -11,7 +11,7 @@ use busbar_contract::kept::Text;
 use foldhash::HashMap;
 
 use crate::exhaustion::{least_bad, retry_after_secs};
-use crate::pool::{Member, OnExhausted, Pool};
+use crate::member_set::{Member, MemberSet, OnExhausted};
 use crate::ports::{Breaker, DestinationId, MemberPermits, Permit, Unavailable};
 use crate::select::{pick_among, PickInput, RequestCtx};
 use crate::wire::Shed;
@@ -26,7 +26,7 @@ pub struct WalkPorts<'p> {
     pub clock: &'p HostClock,
     /// The member sets, by name. The key is shared text, made once when the member sets are built: a walk
     /// that names a member set (its phase, its visited set) shares the key and copies no name.
-    pub pools: &'p HashMap<Text, Pool>,
+    pub sets: &'p HashMap<Text, MemberSet>,
 }
 
 /// THE SHAPE A UNIT'S HOOKS PUT ON ITS PICKS (the design's route pump, "Hooks": the routing-stage policy
@@ -69,7 +69,7 @@ impl Shaped {
 
 /// The walk's whole budget over `set`, seconds: the member set's request timeout, `0` for a member set that is
 #[must_use]
-pub fn budget_secs(sets: &HashMap<Text, Pool>, set: &str) -> u64 {
+pub fn budget_secs(sets: &HashMap<Text, MemberSet>, set: &str) -> u64 {
     sets.get(set).map_or(0, |p| p.failover().timeout_secs)
 }
 
@@ -93,7 +93,7 @@ enum Phase {
 #[derive(Debug)]
 pub struct Taken {
     /// The member set it was taken from: the member set's own shared name.
-    pub pool: busbar_contract::kept::Text,
+    pub set: busbar_contract::kept::Text,
     /// The member.
     pub member: Member,
     /// Its concurrency slot.
@@ -112,7 +112,7 @@ pub struct Taken {
 /// The member set's bounded wait, answered by [`Walk::next`] for the caller to run outside its lock.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wait {
-    pool: Text,
+    set: Text,
     max_ms: u64,
     /// The member set's members as the unit's hooks kept them: the shed this wait may end on reads its
     /// wait off these and no others.
@@ -164,7 +164,7 @@ pub enum Step {
 pub struct Parked<'p> {
     /// The member set's name, as the walk keys it.
     name: Text,
-    pool: &'p Pool,
+    set: &'p MemberSet,
     /// The members the hooks kept ([`Wait`]'s), handed on to the shed.
     members: Kept,
     waiting: Vec<DestinationId>,
@@ -177,7 +177,7 @@ pub struct Parked<'p> {
 /// What a wait came back with: the member that freed a slot, its permit and the probe its breaker
 pub struct Waited<'p> {
     name: Text,
-    pool: &'p Pool,
+    set: &'p MemberSet,
     members: Kept,
     won: Option<(Member, Permit, Option<u64>)>,
     /// The reading of the wake that ended the wait: the wake's own, or the deadline's time when it ran out.
@@ -216,7 +216,7 @@ impl Walk {
     #[must_use]
     pub fn start(ports: &WalkPorts<'_>, set: &Text, at: Reading) -> Self {
         Self {
-            ctx: RequestCtx::new(budget_secs(ports.pools, set), secs(at), millis(at)),
+            ctx: RequestCtx::new(budget_secs(ports.sets, set), secs(at), millis(at)),
             phase: Phase::Primary(set.clone()),
             hops: 0,
             taken: 0,
@@ -256,7 +256,7 @@ impl Walk {
 
     /// How many of `set`'s admissible members, as the unit's hooks `shape` them, the walk has not
     /// excluded: `0` when the hooks leave none. A reading only: the walk's phase is left as it is.
-    pub fn untried(&mut self, set: &Pool, shape: &dyn Shape, primary: bool) -> usize {
+    pub fn untried(&mut self, set: &MemberSet, shape: &dyn Shape, primary: bool) -> usize {
         self.order.clear();
         self.kept.clear();
         let admissible = set.admissible_members();
@@ -309,7 +309,7 @@ impl Walk {
             match self.phase.clone() {
                 Phase::Shed(shed) => return Step::Shed(shed),
                 Phase::Primary(name) => {
-                    let Some(set) = ports.pools.get(&name) else {
+                    let Some(set) = ports.sets.get(&name) else {
                         return Step::Shed(Shed::empty_set());
                     };
                     if set.admissible_members().is_empty() {
@@ -338,7 +338,7 @@ impl Walk {
                     self.phase = Phase::Terminal(name, true);
                 }
                 Phase::Spill(name) => {
-                    let Some(set) = ports.pools.get(&name) else {
+                    let Some(set) = ports.sets.get(&name) else {
                         return Step::Shed(set_shed(ports, &name, &[], now, token));
                     };
                     match self.pick(
@@ -360,7 +360,7 @@ impl Walk {
                 }
                 Phase::Terminal(name, primary) => {
                     self.ctx.mark_set_visited(&name);
-                    let Some(set) = ports.pools.get(&name) else {
+                    let Some(set) = ports.sets.get(&name) else {
                         return Step::Shed(set_shed(ports, &name, &[], now, token));
                     };
 
@@ -376,10 +376,10 @@ impl Walk {
                                 Err(shed) => shed,
                             });
                         }
-                        OnExhausted::FallbackPool(target) => {
+                        OnExhausted::FallbackMemberSet(target) => {
                             // The spill is named by the member sets' own key for it: shared, not copied.
                             let spill = ports
-                                .pools
+                                .sets
                                 .get_key_value(target.as_str())
                                 .map(|(key, _)| key)
                                 .filter(|_| !self.ctx.is_set_visited(target));
@@ -410,7 +410,7 @@ impl Walk {
                                 // The wait keeps its members across the park: their run of the
                                 // member set, or the list the hooks made, moved in.
                                 Ok(shaped) => Step::Wait(Wait {
-                                    pool: name,
+                                    set: name,
                                     max_ms: *max_ms,
                                     members: Kept::of(shaped, admissible, &mut self.kept),
                                 }),
@@ -442,7 +442,7 @@ impl Walk {
         {
             return None;
         }
-        let set = ports.pools.get(set_name)?;
+        let set = ports.sets.get(set_name)?;
         let primary = matches!(&self.phase, Phase::Primary(name) if *name == set_name);
         let members = self
             .shaped(set, Some(shape), primary)
@@ -458,7 +458,7 @@ impl Walk {
                 breaker: ports.breaker,
                 capacity: ports.capacity,
                 floor: &set.floor,
-                pool: set_name,
+                set: set_name,
                 members: std::slice::from_ref(&member),
                 affinity: None,
                 preference: None,
@@ -475,7 +475,7 @@ impl Walk {
     fn pick(
         &mut self,
         ports: &WalkPorts<'_>,
-        set: &Pool,
+        set: &MemberSet,
         at: PickAt<'_>,
         token: &Pass<Route>,
     ) -> Result<Option<Taken>, Shed> {
@@ -495,7 +495,7 @@ impl Walk {
                 breaker: ports.breaker,
                 capacity: ports.capacity,
                 floor: &set.floor,
-                pool: &set.name,
+                set: &set.name,
                 members,
                 affinity,
                 preference: (!order.is_empty()).then_some(order.as_slice()),
@@ -525,7 +525,7 @@ impl Walk {
     /// The answer names the member set's own list or the walk's `kept` ([`Shaped::of`]).
     fn shaped(
         &mut self,
-        set: &Pool,
+        set: &MemberSet,
         shape: Option<&dyn Shape>,
         primary: bool,
     ) -> Result<Shaped, Shed> {
@@ -561,7 +561,7 @@ impl Walk {
         self.ctx.exclude(member.destination);
         self.taken = self.taken.saturating_add(1);
         Taken {
-            pool: set.clone(),
+            set: set.clone(),
             member,
             permit,
             probe,
@@ -579,8 +579,8 @@ impl Walk {
         at: Reading,
     ) -> Result<Parked<'p>, Shed> {
         let now = secs(at);
-        let Some(set) = ports.pools.get(&wait.pool) else {
-            return Err(set_shed(ports, &wait.pool, &[], now, token));
+        let Some(set) = ports.sets.get(&wait.set) else {
+            return Err(set_shed(ports, &wait.set, &[], now, token));
         };
         let mut seen: std::collections::BTreeSet<DestinationId> = std::collections::BTreeSet::new();
         let waiting: Vec<DestinationId> = self
@@ -595,7 +595,7 @@ impl Walk {
         if waiting.is_empty() {
             let shed = set_shed(
                 ports,
-                &wait.pool,
+                &wait.set,
                 wait.members.members(set.admissible_members()),
                 now,
                 token,
@@ -606,8 +606,8 @@ impl Walk {
         let until =
             Deadline::after(at, Duration::from_millis(wait.max_ms)).min(self.ctx.deadline());
         Ok(Parked {
-            name: wait.pool.clone(),
-            pool: set,
+            name: wait.set.clone(),
+            set,
             members: wait.members.clone(),
             waiting,
             until,
@@ -624,12 +624,12 @@ impl Walk {
         at: Reading,
     ) -> Result<Taken, Shed> {
         let taken = waited.won.map(|(member, permit, probe)| {
-            self.take(&waited.pool.name, member, permit, probe, true)
+            self.take(&waited.set.name, member, permit, probe, true)
         });
         let shed = set_shed(
             ports,
             &waited.name,
-            waited.members.members(waited.pool.admissible_members()),
+            waited.members.members(waited.set.admissible_members()),
             secs(at),
             token,
         );
@@ -641,15 +641,15 @@ impl Walk {
 impl<'p> Parked<'p> {
     /// The member set this wait parked in, as the walk names it.
     #[must_use]
-    pub fn pool(&self) -> &'p str {
-        let set: &'p Pool = self.pool;
+    pub fn set(&self) -> &'p str {
+        let set: &'p MemberSet = self.set;
         &set.name
     }
 
     /// THE BOUNDED WAIT for a slot on a member passed over AT CAPACITY, then the breaker re-asked
     /// The caller holds the waiter's place in the node's depth across it: the walk counts nothing.
     pub async fn wait(mut self, ports: &WalkPorts<'_>) -> Waited<'p> {
-        let set = self.pool;
+        let set = self.set;
         let members = set.admissible_members();
         let mut at = self.at;
         let won = loop {
@@ -692,7 +692,7 @@ impl<'p> Parked<'p> {
         };
         Waited {
             name: self.name,
-            pool: set,
+            set,
             members: self.members,
             won,
             at,
