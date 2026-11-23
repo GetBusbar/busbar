@@ -463,7 +463,7 @@ async fn the_default_profile_binds_public_codes_to_client_redirect_and_pkce() {
 async fn default_profile_code_reuse_revokes_the_previously_admitted_token() {
     use busbar_contract::json::JsonValueTrait as _;
 
-    let (origin, _issuer) = serve().await;
+    let (origin, issuer) = serve().await;
     let client_id = register_client(&origin).await;
     let code = public_client_code(&origin, &client_id).await;
     let form = [
@@ -485,16 +485,23 @@ async fn default_profile_code_reuse_revokes_the_previously_admitted_token() {
     assert_eq!(status, 200, "{body}");
     let token = busbar_contract::json::parse_value(body.as_bytes()).unwrap();
     let access = token["access_token"].as_str().expect("access token");
-    let resource = format!("{origin}/stats");
-    assert_eq!(
+    // The protected resource the token is issued for: POST /mcp on the data listener, the route
+    // bound to the token's audience. A token this deployment's issuer minted is admitted only
+    // there (`native_keys::admit_issued`): `/stats` is a core route bound to no audience, and the
+    // issuer's TLS front serves the App's bare router, which admits no data request the native
+    // chain did not (BA-F-9), so either answers 401 whatever the token.
+    let resource = format!("{}/mcp", issuer.base);
+    let present = || {
         client
-            .get(&resource)
+            .post(&resource)
+            .json(super::RESOURCE_REQUEST)
             .bearer_auth(access)
             .send()
-            .await
-            .unwrap()
-            .status(),
-        200
+    };
+    assert_eq!(
+        present().await.unwrap().status(),
+        200,
+        "the first redemption's token is admitted"
     );
     let replay = client
         .post(format!("{origin}/token"))
@@ -508,13 +515,8 @@ async fn default_profile_code_reuse_revokes_the_previously_admitted_token() {
     let error = busbar_contract::json::parse_value(body.as_bytes()).unwrap();
     assert_eq!(error["error"].as_str(), Some("invalid_grant"), "{body}");
     assert_eq!(
-        client
-            .get(&resource)
-            .bearer_auth(access)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        401
+        present().await.unwrap().status(),
+        401,
+        "the token the reused code minted is revoked at the resource"
     );
 }
