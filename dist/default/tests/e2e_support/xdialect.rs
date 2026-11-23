@@ -2677,9 +2677,11 @@ fn table_dir(plane: &str) -> PathBuf {
     if plane == "a2a" {
         return Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/xdialect/a2a/xdialect");
     }
+    // The llm plane's twin is named for its noun since PLANE-RENAME-NOUNS (busbar-plane-models).
+    let noun = if plane == "llm" { "models" } else { plane };
     common::pinned_planes::resolve(
         Path::new(env!("CARGO_MANIFEST_DIR")),
-        &format!("crates/busbar-plane-{plane}-plugin/tests/vendor_spec/xdialect"),
+        &format!("crates/busbar-plane-{noun}-plugin/tests/vendor_spec/xdialect"),
     )
 }
 
