@@ -43,6 +43,10 @@
 //!   (the members under `<path>` are those of another section) or `; <path>=*` (the document leaves
 //!   the members under `<path>` to the sender). A member is a name in backticks opening a table row
 //!   (`` | `start.streamSid` | ``) or a list item (`` * `model` ``); a dotted name is a path.
+//! - `proto`: a proto3 document; the pointer is a message's qualified name (or its name in the
+//!   document's package). Checks ProtoJSON field names, scalar ranges, enums, repeated fields,
+//!   maps, oneofs and `google.api.field_behavior = REQUIRED`. Imports are offline: unresolved
+//!   types fail closed; the standard JSON forms of Struct, Value, Empty and Timestamp are known.
 //!
 //! Several rows for one `(dialect, op, kind)` mean any of them (an event is valid when it is an
 //! instance of one of them).
@@ -537,11 +541,724 @@ impl MembersShape {
 // Shapes
 // ---------------------------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------------------------
+// The `proto` reader: independent of any plane's generated types or translation code.
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug)]
+struct ProtoField {
+    name: String,
+    json_name: String,
+    number: u32,
+    ty: String,
+    repeated: bool,
+    map_key: Option<String>,
+    required: bool,
+    oneof: Option<String>,
+}
+
+#[derive(Debug)]
+enum ProtoType {
+    Message {
+        fields: Vec<ProtoField>,
+        names: BTreeMap<String, usize>,
+    },
+    Enum(BTreeSet<String>),
+}
+
+/// A pinned proto3 message checked in its ProtoJSON representation.
+#[derive(Debug)]
+pub struct ProtoShape {
+    label: String,
+    root: String,
+    types: BTreeMap<String, ProtoType>,
+}
+
+struct ProtoReader<'a> {
+    tokens: Vec<&'a str>,
+    at: usize,
+    types: BTreeMap<String, ProtoType>,
+}
+
+fn proto_tokens(document: &str) -> Result<Vec<&str>, SpecError> {
+    let bytes = document.as_bytes();
+    let mut at = 0;
+    let mut tokens = Vec::new();
+    while at < bytes.len() {
+        let start = at;
+        match bytes[at] {
+            b if b.is_ascii_whitespace() => at += 1,
+            b'/' if bytes.get(at + 1) == Some(&b'/') => {
+                at += 2;
+                while at < bytes.len() && bytes[at] != b'\n' {
+                    at += 1;
+                }
+            }
+            b'/' if bytes.get(at + 1) == Some(&b'*') => {
+                let end = document[at + 2..]
+                    .find("*/")
+                    .ok_or_else(|| SpecError::new("proto: unclosed comment"))?;
+                at += end + 4;
+            }
+            quote @ (b'"' | b'\'') => {
+                at += 1;
+                while at < bytes.len() && bytes[at] != quote {
+                    at += if bytes[at] == b'\\' { 2 } else { 1 };
+                }
+                if at >= bytes.len() {
+                    return Err(SpecError::new("proto: unclosed string"));
+                }
+                at += 1;
+                tokens.push(&document[start..at]);
+            }
+            b if b.is_ascii_alphanumeric() || b"_.-".contains(&b) => {
+                at += 1;
+                while at < bytes.len()
+                    && (bytes[at].is_ascii_alphanumeric() || b"_.-".contains(&bytes[at]))
+                {
+                    at += 1;
+                }
+                tokens.push(&document[start..at]);
+            }
+            b if b"{}[]=;(),<>:".contains(&b) => {
+                at += 1;
+                tokens.push(&document[start..at]);
+            }
+            _ => return Err(SpecError::new(format!("proto: invalid token at byte {at}"))),
+        }
+    }
+    Ok(tokens)
+}
+
+impl<'a> ProtoReader<'a> {
+    fn take(&mut self) -> Result<&'a str, SpecError> {
+        let token = self
+            .tokens
+            .get(self.at)
+            .copied()
+            .ok_or_else(|| SpecError::new("proto: unexpected end of document"))?;
+        self.at += 1;
+        Ok(token)
+    }
+
+    fn want(&mut self, expected: &str) -> Result<(), SpecError> {
+        let got = self.take()?;
+        if got == expected {
+            Ok(())
+        } else {
+            Err(SpecError::new(format!(
+                "proto: expected {expected}, got {got}"
+            )))
+        }
+    }
+
+    fn peek(&self) -> Option<&'a str> {
+        self.tokens.get(self.at).copied()
+    }
+
+    fn identifier(&mut self) -> Result<String, SpecError> {
+        let token = self.take()?;
+        if token
+            .as_bytes()
+            .first()
+            .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+            && token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            Ok(token.to_owned())
+        } else {
+            Err(SpecError::new(format!("proto: invalid identifier {token}")))
+        }
+    }
+
+    fn group(&mut self, close: &str) -> Result<(), SpecError> {
+        loop {
+            match self.take()? {
+                token if token == close => return Ok(()),
+                "{" => self.group("}")?,
+                "[" => self.group("]")?,
+                "(" => self.group(")")?,
+                "}" | "]" | ")" => return Err(SpecError::new("proto: mismatched delimiter")),
+                _ => {}
+            }
+        }
+    }
+
+    // Options, reserved declarations and service bodies do not define JSON message members.
+    fn declaration(&mut self, block: bool) -> Result<(), SpecError> {
+        loop {
+            match self.take()? {
+                ";" => return Ok(()),
+                "{" => {
+                    self.group("}")?;
+                    if block {
+                        if self.peek() == Some(";") {
+                            self.at += 1;
+                        }
+                        return Ok(());
+                    }
+                }
+                "[" => self.group("]")?,
+                "(" => self.group(")")?,
+                "}" => return Err(SpecError::new("proto: missing semicolon")),
+                _ => {}
+            }
+        }
+    }
+
+    fn field(&mut self, oneof: Option<&str>) -> Result<ProtoField, SpecError> {
+        let first = self.take()?;
+        let repeated = first == "repeated";
+        let ty = if repeated || first == "optional" {
+            self.take()?
+        } else {
+            first
+        };
+        let (map_key, ty) = if ty == "map" {
+            self.want("<")?;
+            let key = self.take()?.to_owned();
+            self.want(",")?;
+            let ty = self.take()?.to_owned();
+            self.want(">")?;
+            (Some(key), ty)
+        } else {
+            (None, ty.to_owned())
+        };
+        if oneof.is_some() && (repeated || first == "optional" || map_key.is_some()) {
+            return Err(SpecError::new("proto: a oneof field is singular"));
+        }
+        let name = self.identifier()?;
+        self.want("=")?;
+        let number = self
+            .take()?
+            .parse::<u32>()
+            .map_err(|_| SpecError::new("proto: invalid field number"))?;
+        if number == 0 || number >= 1 << 29 || (19000..=19999).contains(&number) {
+            return Err(SpecError::new("proto: invalid field number"));
+        }
+        let options = self.at;
+        if self.peek() == Some("[") {
+            self.at += 1;
+            self.group("]")?;
+        }
+        let options = &self.tokens[options..self.at];
+        let required = options
+            .windows(5)
+            .any(|w| w == ["(", "google.api.field_behavior", ")", "=", "REQUIRED"]);
+        let mut json_name = String::new();
+        let mut upper = false;
+        for ch in name.chars() {
+            if ch == '_' {
+                upper = true;
+            } else {
+                json_name.push(if upper { ch.to_ascii_uppercase() } else { ch });
+                upper = false;
+            }
+        }
+        for option in options.windows(3) {
+            if option[0] == "json_name" && option[1] == "=" {
+                let parsed = json::parse_value(option[2].as_bytes())
+                    .map_err(|_| SpecError::new("proto: invalid json_name string"))?;
+                json_name = parsed
+                    .as_str()
+                    .ok_or_else(|| SpecError::new("proto: json_name is a string"))?
+                    .to_owned();
+            }
+        }
+        self.want(";")?;
+        Ok(ProtoField {
+            name,
+            json_name,
+            number,
+            ty,
+            repeated,
+            map_key,
+            required,
+            oneof: oneof.map(str::to_owned),
+        })
+    }
+
+    fn definition(&mut self, scope: &str, enumeration: bool) -> Result<(), SpecError> {
+        let name = self.identifier()?;
+        let full = if scope.is_empty() {
+            name
+        } else {
+            format!("{scope}.{name}")
+        };
+        self.want("{")?;
+        let mut fields = Vec::new();
+        let mut variants = BTreeSet::new();
+        let mut groups = BTreeSet::new();
+        while self.peek() != Some("}") {
+            match self.peek() {
+                Some("option" | "reserved") => {
+                    self.at += 1;
+                    self.declaration(false)?;
+                }
+                Some("message" | "enum") if !enumeration => {
+                    let enumeration = self.take()? == "enum";
+                    self.definition(&full, enumeration)?;
+                }
+                Some("oneof") if !enumeration => {
+                    self.at += 1;
+                    let group = self.identifier()?;
+                    if !groups.insert(group.clone()) {
+                        return Err(SpecError::new("proto: duplicate oneof"));
+                    }
+                    self.want("{")?;
+                    while self.peek() != Some("}") {
+                        if self.peek() == Some("option") {
+                            self.at += 1;
+                            self.declaration(false)?;
+                        } else {
+                            fields.push(self.field(Some(&group))?);
+                        }
+                    }
+                    self.want("}")?;
+                }
+                Some(";") => self.at += 1,
+                _ if enumeration => {
+                    let variant = self.identifier()?;
+                    if !variants.insert(variant) {
+                        return Err(SpecError::new("proto: duplicate enum name"));
+                    }
+                    self.want("=")?;
+                    self.take()?
+                        .parse::<i32>()
+                        .map_err(|_| SpecError::new("proto: invalid enum number"))?;
+                    if self.peek() == Some("[") {
+                        self.at += 1;
+                        self.group("]")?;
+                    }
+                    self.want(";")?;
+                }
+                _ => fields.push(self.field(None)?),
+            }
+        }
+        self.want("}")?;
+        let definition = if enumeration {
+            ProtoType::Enum(variants)
+        } else {
+            let mut names = BTreeMap::new();
+            let mut numbers = BTreeSet::new();
+            for (index, field) in fields.iter().enumerate() {
+                if !numbers.insert(field.number) {
+                    return Err(SpecError::new("proto: duplicate field number"));
+                }
+                for alias in [&field.name, &field.json_name] {
+                    if names
+                        .insert(alias.clone(), index)
+                        .is_some_and(|old| old != index)
+                    {
+                        return Err(SpecError::new("proto: ambiguous JSON field name"));
+                    }
+                }
+            }
+            ProtoType::Message { fields, names }
+        };
+        if self.types.insert(full, definition).is_some() {
+            return Err(SpecError::new("proto: duplicate type"));
+        }
+        Ok(())
+    }
+}
+
+fn proto_builtin(ty: &str) -> bool {
+    matches!(
+        ty,
+        "string"
+            | "bytes"
+            | "bool"
+            | "double"
+            | "float"
+            | "int32"
+            | "uint32"
+            | "sint32"
+            | "fixed32"
+            | "sfixed32"
+            | "int64"
+            | "uint64"
+            | "sint64"
+            | "fixed64"
+            | "sfixed64"
+            | "google.protobuf.Struct"
+            | "google.protobuf.Value"
+            | "google.protobuf.Empty"
+            | "google.protobuf.Timestamp"
+    )
+}
+
+fn proto_resolve(types: &BTreeMap<String, ProtoType>, scope: &str, ty: &str) -> Option<String> {
+    if ty.starts_with('.') || proto_builtin(ty) {
+        let absolute = ty.trim_start_matches('.');
+        return (proto_builtin(absolute) || types.contains_key(absolute))
+            .then(|| absolute.to_owned());
+    }
+    let mut scope = scope;
+    loop {
+        let name = if scope.is_empty() {
+            ty.to_owned()
+        } else {
+            format!("{scope}.{ty}")
+        };
+        if types.contains_key(&name) {
+            return Some(name);
+        }
+        if scope.is_empty() {
+            return None;
+        }
+        scope = scope.rsplit_once('.').map_or("", |(parent, _)| parent);
+    }
+}
+
+/// Read a message named by `pointer` from a pinned proto3 document.
+///
+/// # Errors
+/// Malformed declarations, unknown message names, or unresolved imported field types.
+pub fn proto(name: &str, bytes: &[u8], pointer: &str) -> Result<ProtoShape, SpecError> {
+    let mut reader = ProtoReader {
+        tokens: proto_tokens(text(name, bytes)?)?,
+        at: 0,
+        types: BTreeMap::new(),
+    };
+    reader.want("syntax")?;
+    reader.want("=")?;
+    if !matches!(reader.take()?, "\"proto3\"" | "'proto3'") {
+        return Err(SpecError::new(format!("{name}: expected proto3 syntax")));
+    }
+    reader.want(";")?;
+    let mut package = String::new();
+    while let Some(token) = reader.peek() {
+        reader.at += 1;
+        match token {
+            "package" => {
+                package = reader.take()?.to_owned();
+                reader.want(";")?;
+            }
+            "message" | "enum" => reader.definition(&package, token == "enum")?,
+            "import" | "option" => reader.declaration(false)?,
+            "service" => reader.declaration(true)?,
+            ";" => {}
+            other => {
+                return Err(SpecError::new(format!(
+                    "{name}: unsupported proto declaration {other}"
+                )))
+            }
+        }
+    }
+    let root = proto_resolve(&reader.types, &package, pointer)
+        .filter(|root| matches!(reader.types.get(root), Some(ProtoType::Message { .. })))
+        .ok_or_else(|| SpecError::new(format!("{name}: message `{pointer}` names nothing")))?;
+    let mut resolved = BTreeMap::new();
+    for (scope, definition) in &reader.types {
+        if let ProtoType::Message { fields, .. } = definition {
+            for (index, field) in fields.iter().enumerate() {
+                let ty = proto_resolve(&reader.types, scope, &field.ty).ok_or_else(|| {
+                    SpecError::new(format!("{name}: unresolved type {} in {scope}", field.ty))
+                })?;
+                if let Some(key) = &field.map_key {
+                    if !matches!(
+                        key.as_str(),
+                        "string"
+                            | "bool"
+                            | "int32"
+                            | "uint32"
+                            | "sint32"
+                            | "fixed32"
+                            | "sfixed32"
+                            | "int64"
+                            | "uint64"
+                            | "sint64"
+                            | "fixed64"
+                            | "sfixed64"
+                    ) {
+                        return Err(SpecError::new(format!(
+                            "{name}: invalid map key type {key}"
+                        )));
+                    }
+                }
+                resolved.insert((scope.clone(), index), ty);
+            }
+        }
+    }
+    for (scope, definition) in &mut reader.types {
+        if let ProtoType::Message { fields, .. } = definition {
+            for (index, field) in fields.iter_mut().enumerate() {
+                field.ty = resolved
+                    .remove(&(scope.clone(), index))
+                    .expect("resolved every field");
+            }
+        }
+    }
+    Ok(ProtoShape {
+        label: format!("{name}#{root}"),
+        root,
+        types: reader.types,
+    })
+}
+
+// Decimal/exponent integer spellings are accepted by ProtoJSON, including quoted 64-bit values.
+// Accumulate in i128 so the signed and unsigned 64-bit boundaries remain exact.
+fn proto_integer(value: &Value) -> Option<i128> {
+    let owned;
+    let text = if let Some(text) = value.as_str() {
+        text
+    } else {
+        if !value.is_number() {
+            return None;
+        }
+        owned = value.to_string();
+        &owned
+    };
+    let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
+    let exponent = exponent.parse::<i32>().ok()?;
+    let negative = mantissa.starts_with('-');
+    let mantissa = mantissa.strip_prefix(['-', '+']).unwrap_or(mantissa);
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    if whole.is_empty()
+        || (mantissa.contains('.') && fraction.is_empty())
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let mut digits = format!("{whole}{fraction}");
+    let mut shift = exponent.checked_sub(i32::try_from(fraction.len()).ok()?)?;
+    while digits.ends_with('0') {
+        digits.pop();
+        shift = shift.checked_add(1)?;
+    }
+    if digits.is_empty() {
+        return Some(0);
+    }
+    let shift = u32::try_from(shift).ok()?;
+    let integer = digits
+        .parse::<i128>()
+        .ok()?
+        .checked_mul(10i128.checked_pow(shift)?)?;
+    if negative {
+        integer.checked_neg()
+    } else {
+        Some(integer)
+    }
+}
+
+fn proto_timestamp(text: &str) -> bool {
+    let Some((date, time)) = text.split_once(['T', 't']) else {
+        return false;
+    };
+    let date: Vec<_> = date.split('-').collect();
+    if date.len() != 3 || date[0].len() != 4 || date[1].len() != 2 || date[2].len() != 2 {
+        return false;
+    }
+    let number = |s: &str| {
+        s.bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| s.parse::<u32>().ok())
+            .flatten()
+    };
+    let (Some(year), Some(month), Some(day)) = (number(date[0]), number(date[1]), number(date[2]))
+    else {
+        return false;
+    };
+    let days = match month {
+        4 | 6 | 9 | 11 => 30,
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        _ => return false,
+    };
+    if year == 0 || day == 0 || day > days {
+        return false;
+    }
+    let clock = if let Some(clock) = time.strip_suffix(['Z', 'z']) {
+        clock
+    } else {
+        let Some(at) = time.find(['+', '-']) else {
+            return false;
+        };
+        let offset = &time[at + 1..];
+        let Some((hours, minutes)) = offset.split_once(':') else {
+            return false;
+        };
+        if hours.len() != 2
+            || minutes.len() != 2
+            || !number(hours).is_some_and(|n| n < 24)
+            || !number(minutes).is_some_and(|n| n < 60)
+        {
+            return false;
+        }
+        &time[..at]
+    };
+    let (clock, fraction) = match clock.split_once('.') {
+        Some((clock, fraction)) if !fraction.is_empty() => (clock, fraction),
+        Some(_) => return false,
+        None => (clock, ""),
+    };
+    if fraction.len() > 9 || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let parts: Vec<_> = clock.split(':').collect();
+    parts.len() == 3
+        && parts.iter().all(|s| s.len() == 2)
+        && number(parts[0]).is_some_and(|n| n < 24)
+        && number(parts[1]).is_some_and(|n| n < 60)
+        && number(parts[2]).is_some_and(|n| n < 60)
+}
+
+impl ProtoShape {
+    /// The document and qualified message name.
+    #[must_use]
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// Check a ProtoJSON value against the pinned message definition.
+    ///
+    /// # Errors
+    /// The first invalid member, with its path and expected type.
+    pub fn check(&self, instance: &Value) -> Result<(), String> {
+        self.value(&self.root, instance, "")
+    }
+
+    fn value(&self, ty: &str, value: &Value, path: &str) -> Result<(), String> {
+        let invalid = || format!("{}: {path} is not {ty}", self.label);
+        if let Some(definition) = self.types.get(ty) {
+            match definition {
+                ProtoType::Enum(names) => {
+                    return if value.as_str().is_some_and(|v| names.contains(v))
+                        || (value.is_number()
+                            && proto_integer(value).is_some_and(|n| i32::try_from(n).is_ok()))
+                    {
+                        Ok(())
+                    } else {
+                        Err(invalid())
+                    };
+                }
+                ProtoType::Message { fields, names } => {
+                    let object = value.as_object().ok_or_else(invalid)?;
+                    let mut present = BTreeSet::new();
+                    let mut groups = BTreeSet::new();
+                    let mut spelled = BTreeSet::new();
+                    for (name, value) in object.iter() {
+                        let index = names.get(name).ok_or_else(|| {
+                            format!("{}: {path}/{name} is not a documented member", self.label)
+                        })?;
+                        let field = &fields[*index];
+                        if !spelled.insert(index) {
+                            return Err(format!("{path}: duplicate aliases of {}", field.name));
+                        }
+                        if value.is_null()
+                            && (field.ty != "google.protobuf.Value"
+                                || field.repeated
+                                || field.map_key.is_some())
+                        {
+                            continue;
+                        }
+                        present.insert(index);
+                        if let Some(group) = &field.oneof {
+                            if !groups.insert(group) {
+                                return Err(format!(
+                                    "{path}: more than one member of oneof {group}"
+                                ));
+                            }
+                        }
+                        let at = format!("{path}/{name}");
+                        if let Some(key) = &field.map_key {
+                            let map = value
+                                .as_object()
+                                .ok_or_else(|| format!("{at}: expected a map"))?;
+                            for (name, entry) in map.iter() {
+                                let map_key = if key == "bool" {
+                                    match name {
+                                        "true" => Value::from(true),
+                                        "false" => Value::from(false),
+                                        _ => return Err(format!("{at}: invalid boolean map key")),
+                                    }
+                                } else {
+                                    Value::from(name)
+                                };
+                                self.value(key, &map_key, &at)?;
+                                self.value(&field.ty, entry, &format!("{at}/{name}"))?;
+                            }
+                        } else if field.repeated {
+                            let array = value
+                                .as_array()
+                                .ok_or_else(|| format!("{at}: expected repeated values"))?;
+                            for (index, entry) in array.iter().enumerate() {
+                                self.value(&field.ty, entry, &format!("{at}/{index}"))?;
+                            }
+                        } else {
+                            self.value(&field.ty, value, &at)?;
+                        }
+                    }
+                    for (index, field) in fields.iter().enumerate() {
+                        if field.required && !present.contains(&index) {
+                            return Err(format!("{path}: missing required {}", field.json_name));
+                        }
+                    }
+                    return Ok(());
+                }
+            }
+        }
+        let valid = match ty {
+            "string" => value.is_string(),
+            "bool" => value.as_bool().is_some(),
+            "bytes" => value.as_str().is_some_and(|text| {
+                let bare = text.trim_end_matches('=');
+                let padding = text.len() - bare.len();
+                if padding > 2
+                    || bare.len() % 4 == 1
+                    || (padding != 0 && (text.len() % 4 != 0 || bare.len() % 4 == 0))
+                    || !bare
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"+/-_".contains(&b))
+                {
+                    return false;
+                }
+                let standard = bare.replace('-', "+").replace('_', "/");
+                busbar_contract::media::base64_decode(&standard).is_some()
+            }),
+            "int32" | "sint32" | "sfixed32" => {
+                proto_integer(value).is_some_and(|n| i32::try_from(n).is_ok())
+            }
+            "uint32" | "fixed32" => proto_integer(value).is_some_and(|n| u32::try_from(n).is_ok()),
+            "int64" | "sint64" | "sfixed64" => {
+                proto_integer(value).is_some_and(|n| i64::try_from(n).is_ok())
+            }
+            "uint64" | "fixed64" => proto_integer(value).is_some_and(|n| u64::try_from(n).is_ok()),
+            "double" | "float" => {
+                matches!(value.as_str(), Some("NaN" | "Infinity" | "-Infinity"))
+                    || value
+                        .as_f64()
+                        .or_else(|| value.as_str()?.parse().ok())
+                        .is_some_and(|n| {
+                            n.is_finite() && (ty == "double" || (n as f32).is_finite())
+                        })
+            }
+            "google.protobuf.Value" => true,
+            "google.protobuf.Struct" => value.is_object(),
+            "google.protobuf.Empty" => value.as_object().is_some_and(|o| o.is_empty()),
+            "google.protobuf.Timestamp" => value.as_str().is_some_and(proto_timestamp),
+            _ => false,
+        };
+        if valid {
+            Ok(())
+        } else {
+            Err(invalid())
+        }
+    }
+}
+
 /// A message shape read from a pinned document by one reader.
 #[derive(Debug)]
 pub enum Shape {
     Schema(SchemaShape),
     Members(MembersShape),
+    Proto(ProtoShape),
 }
 
 impl Shape {
@@ -551,6 +1268,7 @@ impl Shape {
         match self {
             Shape::Schema(shape) => shape.label(),
             Shape::Members(shape) => shape.label(),
+            Shape::Proto(shape) => shape.label(),
         }
     }
 
@@ -562,6 +1280,7 @@ impl Shape {
         match self {
             Shape::Schema(shape) => shape.check(instance),
             Shape::Members(shape) => shape.check(instance),
+            Shape::Proto(shape) => shape.check(instance),
         }
     }
 }
@@ -574,8 +1293,9 @@ fn read_shape(reader: &str, name: &str, bytes: &[u8], pointer: &str) -> Result<S
     match reader {
         "schema" => schema(name, bytes, pointer).map(Shape::Schema),
         "members" => members(name, bytes, pointer).map(Shape::Members),
+        "proto" => proto(name, bytes, pointer).map(Shape::Proto),
         other => Err(SpecError::new(format!(
-            "{name}: no reader `{other}` in this harness (it reads `schema` and `members`)"
+            "{name}: no reader `{other}` in this harness (it reads `schema`, `members` and `proto`)"
         ))),
     }
 }
