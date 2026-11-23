@@ -132,11 +132,23 @@ pub fn validate_bootstrap_security(cfg: &RootCfg) -> Result<(), Vec<String>> {
 /// itself; whoever consumes the pass's result logs them, once, so a configuration judged once warns
 /// once, even when it was judged before logging was up.
 #[derive(Default)]
-pub(crate) struct Advisories(Vec<Box<dyn FnOnce() + Send + Sync>>);
+pub(crate) struct Advisories(Vec<Box<dyn FnOnce() + Send + Sync>>, Vec<String>);
 
 impl Advisories {
     pub(crate) fn raise(&mut self, advisory: impl FnOnce() + Send + Sync + 'static) {
         self.0.push(Box::new(advisory));
+    }
+
+    /// A warning line `--validate` also prints: raised as a WARN log line like any advisory, and
+    /// kept as text, because validation runs before any log subscriber exists ([`Self::said`]).
+    pub(crate) fn warn_line(&mut self, line: String) {
+        self.1.push(line.clone());
+        self.raise(move || tracing::warn!("{line}"));
+    }
+
+    /// The [`Self::warn_line`] lines, in the order they were raised.
+    pub(crate) fn said(&self) -> &[String] {
+        &self.1
     }
 
     pub(crate) fn log(self) {
