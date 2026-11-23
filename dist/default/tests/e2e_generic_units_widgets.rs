@@ -11,21 +11,26 @@
 //!
 //! One test per claim, each booting what it needs: (1) priced, (2) rate limited, (3) a monthly hard budget that
 //! reserves, refuses before the far end, and gives a failed call's hold back, (5) metered by the unit's own name,
-//! (6) the rate card, a limit and a budget accept the units the node lists and refuse a made-up one. Every fact
-//! crossed a socket: the real binary, a scripted far end on loopback, the operator's own reads.
+//! (6) the rate card, a limit and a budget accept the units the node lists and refuse a made-up one, (7) no
+//! non-test core source names the fixture. Every fact of (1)-(6) crossed a socket: the real binary, a scripted far
+//! end on loopback TLS, the operator's own reads. The far end is configured as any plane's registered member is:
+//! anchored by `tls.trust` and approved by the operator item-wise in `trust.widgetry` (see [`widgetry`]).
 
 #![cfg(unix)]
 
 mod common;
 mod e2e_support;
+#[path = "fixtures/open_body_tls.rs"]
+mod open_body_tls;
 
+use std::io::Read;
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
-use e2e_support::{bearer, closed_port, send, Deployment, Key, Node, Reply, WAIT};
+use e2e_support::{bearer, send, Deployment, Key, Node, Reply, WAIT};
 
 /// The variable `scripts/test-libs.sh` names the widgets plane image by.
 const IMAGE: &str = "BUSBAR_TEST_PLANE_WIDGETS_CDYLIB";
@@ -53,18 +58,62 @@ const MINUTE_SECS: u64 = 60;
 /// The longest a calendar month runs, in seconds: the most a monthly window's wait can be.
 const MONTH_SECS_MAX: u64 = 31 * 86_400;
 
-/// A far end answering `POST /widgets` with the status in force, counting what reached it; while held, every answer
-/// waits until released.
+/// A far end answering `POST /widgets` over TLS (its certificate under a test CA the member's `tls.trust` names)
+/// with the status in force, counting what reached it; while held, every answer waits until released.
 struct FarEnd {
     port: u16,
+    /// The CA the far end's certificate chains to: the member's configured anchor.
+    ca_pem: String,
     posts: Arc<AtomicUsize>,
     status: Arc<Mutex<u16>>,
     /// `true` while answers are held; released answers go out at once.
     held: Arc<(Mutex<bool>, Condvar)>,
 }
 
+/// One HTTP/1.1 request head read whole from `conn`, its body read and dropped (by its length, or to its last chunk).
+fn read_head(conn: &mut impl Read) -> Option<String> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let end = loop {
+        if let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break at + 4;
+        }
+        let n = conn.read(&mut chunk).ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    };
+    let head = String::from_utf8_lossy(&buf[..end]).into_owned();
+    let field = |name: &str| {
+        head.lines().find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.trim()
+                .eq_ignore_ascii_case(name)
+                .then(|| value.trim().to_ascii_lowercase())
+        })
+    };
+    let mut body = buf[end..].to_vec();
+    let chunked = field("transfer-encoding").is_some_and(|value| value.contains("chunked"));
+    let length = field("content-length")
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(0);
+    while (chunked && !body.windows(5).any(|w| w == b"0\r\n\r\n"))
+        || (!chunked && body.len() < length)
+    {
+        let n = conn.read(&mut chunk).ok()?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+    Some(head)
+}
+
 impl FarEnd {
     fn start() -> FarEnd {
+        let tls = open_body_tls::pki();
+        let config = open_body_tls::server_config(&tls, &[]);
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind the far end");
         let port = listener.local_addr().expect("its address").port();
         let posts = Arc::new(AtomicUsize::new(0));
@@ -73,11 +122,27 @@ impl FarEnd {
         let (count, answer, gate) = (Arc::clone(&posts), Arc::clone(&status), Arc::clone(&held));
         std::thread::spawn(move || {
             for conn in listener.incoming().flatten() {
-                let (count, answer, gate) =
-                    (Arc::clone(&count), Arc::clone(&answer), Arc::clone(&gate));
+                let (count, answer, gate, config) = (
+                    Arc::clone(&count),
+                    Arc::clone(&answer),
+                    Arc::clone(&gate),
+                    Arc::clone(&config),
+                );
                 std::thread::spawn(move || {
                     let mut conn = conn;
-                    let Some((head, _)) = common::upstream::read_request(&mut conn) else {
+                    if conn.set_read_timeout(Some(WAIT)).is_err()
+                        || conn.set_write_timeout(Some(WAIT)).is_err()
+                    {
+                        return;
+                    }
+                    let Ok(mut session) = rustls::ServerConnection::new(config) else {
+                        return;
+                    };
+                    if session.complete_io(&mut conn).is_err() {
+                        return;
+                    }
+                    let mut socket = rustls::StreamOwned::new(session, conn);
+                    let Some(head) = read_head(&mut socket) else {
                         return;
                     };
                     let line = head.lines().next().unwrap_or("");
@@ -91,12 +156,13 @@ impl FarEnd {
                     }
                     drop(holding);
                     let status = *answer.lock().expect("the status");
-                    common::upstream::respond(&mut conn, status, &json!({ "ok": status < 300 }));
+                    common::upstream::respond(&mut socket, status, &json!({ "ok": status < 300 }));
                 });
             }
         });
         FarEnd {
             port,
+            ca_pem: tls.ca_pem,
             posts,
             status,
             held,
@@ -135,30 +201,49 @@ impl FarEnd {
     }
 }
 
-/// The operator's `widgetry:` block: the far end `far` on plaintext loopback, the group `assembly` over it, and the
-/// plane's own rate card pricing `far`'s every declared class (`widgets` at [`WIDGET_MICROS`], `gadgets` at an
-/// explicit 0: a present rate card prices every class the plane declares). `units` replaces its units when given.
-fn widgetry(port: u16, units: Option<&str>) -> String {
+/// The item the operator approves on the far end: the one exchange the plane opens on a member, named as the
+/// fixture's route, as `e2e_open_body_hmac` names its `stream`.
+const EXCHANGE: &str = "widgets";
+
+/// The approved digest of [`EXCHANGE`]: the request line the plane opens it with, under SHA-256, written exactly as
+/// `e2e_open_body_hmac` writes its own (`sha256:` and lower-case hex).
+fn exchange_digest() -> String {
+    let mut h = busbar_contract::crypto::Sha256::new();
+    h.update(format!("POST {PATH}").as_bytes());
+    format!("sha256:{}", hex::encode(h.finish()))
+}
+
+/// The operator's `widgetry:` block: the far end `far` over TLS anchored at its CA (`tls.trust`), the group
+/// `assembly` over it, and the plane's own rate card pricing `far`'s every declared class (`widgets` at
+/// [`WIDGET_MICROS`], `gadgets` at an explicit 0: a present rate card prices every class the plane declares;
+/// `units` replaces its units when given). Then the operator's approval of `far` in `trust.widgetry`: every
+/// configured member of a plane is a trust-book counterparty, approved item-wise ([`EXCHANGE`] at
+/// [`exchange_digest`]) on the root its `tls.trust` is, as `e2e_open_body_hmac` approves its members.
+fn widgetry(far: &FarEnd, units: Option<&str>) -> String {
     let units = units.map_or_else(
         || format!("{{ {WIDGETS}: {WIDGET_MICROS}, {GADGETS}: 0 }}"),
         str::to_owned,
     );
+    let ca = busbar_contract::json::to_string(&far.ca_pem).expect("quoted PEM");
     format!(
         "{ROOT_TERM}:\n  \
-         insecure_transport: {{ accept: plaintext, reason: \"loopback far end\" }}\n  \
-         members:\n    {MEMBER}:\n      url: \"http://127.0.0.1:{port}\"\n      allow_private: true\n  \
+         members:\n    {MEMBER}:\n      url: \"https://127.0.0.1:{port}\"\n      allow_private: true\n      \
+         tls: {{ trust: {ca} }}\n  \
          groups:\n    {ASSEMBLY}:\n      members: [{MEMBER}]\n  \
-         rate_card:\n    {MEMBER}: {{ units: {units} }}\n"
+         rate_card:\n    {MEMBER}: {{ units: {units} }}\n\
+         trust:\n  {ROOT_TERM}:\n    {MEMBER}:\n      items:\n        {EXCHANGE}: \"{digest}\"\n",
+        port = far.port,
+        digest = exchange_digest(),
     )
 }
 
-/// The deployment every test writes: the widgets plane dropped in, its block at `port`, and the group
+/// The deployment every test writes: the widgets plane dropped in, its block for the far end `far`, and the group
 /// [`CAPPED`] holding `limit` when one is given.
-fn deployment(tag: &str, port: u16, units: Option<&str>, limit: Option<&str>) -> Deployment {
+fn deployment(tag: &str, far: &FarEnd, units: Option<&str>, limit: Option<&str>) -> Deployment {
     std::env::var_os(IMAGE).unwrap_or_else(|| panic!("scripts/test-libs.sh must provide {IMAGE}"));
     let deployment = Deployment::new(tag)
         .staged_image("plane", IMAGE)
-        .section(&widgetry(port, units));
+        .section(&widgetry(far, units));
     match limit {
         Some(limit) => deployment.section(&format!(
             "groups:\n  {CAPPED}:\n    limits:\n      - {limit}\n"
@@ -293,7 +378,7 @@ fn assert_budget_refusal(refused: &Reply) {
 #[test]
 fn priced_a_keys_spend_is_its_widgets_times_the_rate_card_price() {
     let far = FarEnd::start();
-    let node = deployment("gu-priced", far.port, None, None).boot();
+    let node = deployment("gu-priced", &far, None, None).boot();
     let key = mint(&node, "gu-priced", false);
 
     let calls = [4_u64, 7];
@@ -332,7 +417,7 @@ fn rate_limited_the_call_after_the_minutes_widget_points_cross_fifty_is_refused_
     let far = FarEnd::start();
     let node = deployment(
         "gu-rate",
-        far.port,
+        &far,
         None,
         Some(format!("{{ {WIDGET_POINTS}: 50, per: minute }}").as_str()),
     )
@@ -400,7 +485,7 @@ fn monthly_hard_budget_reserves_refuses_before_the_far_end_and_gives_a_failed_ca
     let far = FarEnd::start();
     let node = deployment(
         "gu-budget",
-        far.port,
+        &far,
         None,
         Some(format!("{{ budget: 50, of: {WIDGET_POINTS}, per: month }}").as_str()),
     )
@@ -489,7 +574,7 @@ fn admitted(node: &Node, key: &Key, widgets: u64, far: &FarEnd, reached: usize) 
 #[test]
 fn metered_the_usage_view_shows_widgets_by_name_with_the_exact_count() {
     let far = FarEnd::start();
-    let node = deployment("gu-metered", far.port, None, None).boot();
+    let node = deployment("gu-metered", &far, None, None).boot();
     let key = mint(&node, "gu-metered", false);
 
     let calls = [5_u64, 1, 13];
@@ -578,7 +663,7 @@ fn listed_units(node: &Node) -> Vec<String> {
 
 /// `--validate` of the widgets deployment with the rate card's units `units` and the group limit `limit`.
 fn judged(tag: &str, units: &str, limit: Option<&str>) -> (bool, String) {
-    deployment(tag, closed_port(), Some(units), limit).validate()
+    deployment(tag, &FarEnd::start(), Some(units), limit).validate()
 }
 
 /// (6) THREE SURFACES, ONE NAME SET: every unit the node lists for the widgets plane (`/kinds`) is accepted by the
@@ -587,7 +672,7 @@ fn judged(tag: &str, units: &str, limit: Option<&str>) -> (bool, String) {
 #[test]
 fn three_surfaces_accept_every_listed_unit_and_refuse_a_made_up_one() {
     let far = FarEnd::start();
-    let node = deployment("gu-names", far.port, None, None).boot();
+    let node = deployment("gu-names", &far, None, None).boot();
     let listed = listed_units(&node);
     drop(node);
     println!(
@@ -679,4 +764,121 @@ fn three_surfaces_accept_every_listed_unit_and_refuse_a_made_up_one() {
             "the registry lists `{unit}`: {names:?}"
         );
     }
+}
+
+/// The core crates claim (7) reads, relative to this package's manifest.
+const CORE_CRATES: [&str; 5] = [
+    "busbar-kernel",
+    "busbar-contract",
+    "busbar-core-admin",
+    "busbar-ports",
+    "plugin-loader",
+];
+
+/// Whether `path` is test code by its path alone, as the boundary checker skips it: a file whose stem is `tests`,
+/// ends in `_tests` or starts with `test_`, or any file under a `tests/` or `test_support/` directory (`path` is
+/// taken below `crates/`).
+fn test_path(path: &std::path::Path) -> bool {
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("");
+    stem == "tests"
+        || stem.ends_with("_tests")
+        || stem.starts_with("test_")
+        || path.parent().is_some_and(|dir| {
+            dir.components()
+                .any(|part| matches!(part.as_os_str().to_str(), Some("tests" | "test_support")))
+        })
+}
+
+/// A Rust source cut at its first inline test module: the first line that starts a `#[cfg(test)]` attribute whose
+/// next item (past further attributes, doc comments and blank lines) is a `mod`.
+fn before_test_module(text: &str) -> &str {
+    let lines: Vec<(usize, &str)> = text
+        .split_inclusive('\n')
+        .scan(0, |at, line| {
+            let start = *at;
+            *at += line.len();
+            Some((start, line))
+        })
+        .collect();
+    for (nth, (start, line)) in lines.iter().enumerate() {
+        if !line.trim_start().starts_with("#[cfg(test)]") {
+            continue;
+        }
+        let item = lines[nth + 1..]
+            .iter()
+            .map(|(_, line)| line.trim())
+            .find(|line| !line.is_empty() && !line.starts_with("#[") && !line.starts_with("//"));
+        let is_mod = item.is_some_and(|item| {
+            let item = item
+                .strip_prefix("pub(crate) ")
+                .or_else(|| item.strip_prefix("pub(super) "))
+                .or_else(|| item.strip_prefix("pub "))
+                .unwrap_or(item);
+            item.starts_with("mod ")
+        });
+        if is_mod {
+            return &text[..*start];
+        }
+    }
+    text
+}
+
+/// Every file under `dir`, depth first.
+fn files_under(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    let entries = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{} reads: {e}", dir.display()));
+    for entry in entries {
+        let path = entry.expect("a directory entry").path();
+        if path.is_dir() {
+            files_under(&path, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+/// (7) SOURCE: no NON-TEST source of core names `widget` (any case): core holds no word of the fixture, so
+/// everything it did above it did from the image and the document. Every file under crates/busbar-kernel,
+/// busbar-contract, busbar-core-admin, busbar-ports and plugin-loader is read at test time. Test code is skipped as
+/// the boundary checker skips it, approximated simply: by path (a file whose stem is `tests`, `*_tests` or
+/// `test_*`, and everything under a `tests/` or `test_support/` directory), and in a Rust source by cutting the
+/// file at the first line that starts a `#[cfg(test)]` attribute followed by a `mod` item (everything after it is
+/// treated as test code, so a non-test item placed after an inline test module is not read). Nothing else is
+/// skipped. Core's own tests name the fixture's words by design (the test-fixture naming rule), so they are not
+/// read.
+#[test]
+fn source_no_non_test_core_file_names_widget() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates");
+    let mut read = 0usize;
+    let mut naming = Vec::new();
+    for name in CORE_CRATES {
+        let mut files = Vec::new();
+        files_under(&root.join(name), &mut files);
+        assert!(!files.is_empty(), "crates/{name} has files");
+        for path in files {
+            if test_path(path.strip_prefix(&root).unwrap_or(&path)) {
+                continue;
+            }
+            let bytes =
+                std::fs::read(&path).unwrap_or_else(|e| panic!("{} reads: {e}", path.display()));
+            let text = String::from_utf8_lossy(&bytes);
+            let source = if path.extension().is_some_and(|ext| ext == "rs") {
+                before_test_module(&text)
+            } else {
+                &*text
+            };
+            read += 1;
+            if source.to_ascii_lowercase().contains("widget") {
+                naming.push(path.display().to_string());
+            }
+        }
+    }
+    println!("non-test core files read: {read}");
+    assert!(read > 0, "core's sources were read");
+    assert!(
+        naming.is_empty(),
+        "non-test core source names `widget`: {naming:#?}"
+    );
 }
