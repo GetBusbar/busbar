@@ -50,14 +50,21 @@ pub(crate) struct RevocationSync {
     next_watch: AtomicU64,
 
     /// The revoked delegated-token ids (`dt_...`) not yet past their expiry: the revoked-token
-    /// hook the delegate verify path consults ([`Self::delegate_revoked`]). Card A2-CASCADE fills
-    /// it from the identity snapshot refresh and sets [`REVOKED_TOKENS_SOURCED`].
-    revoked_tokens: RwLock<HashSet<String>>,
+    /// hook the delegate verify path consults ([`Self::delegate_revoked`]). Filled by this node's
+    /// own revoke and by the identity snapshot refresh (`RevocationSync::insert_token`); an id
+    /// leaves it once the expiry it states has passed (`RevocationSync::forget_expired_tokens`).
+    pub(crate) revoked_tokens: RwLock<HashSet<String>>,
 }
 
-/// Whether the snapshot refresh fills [`RevocationSync`]'s revoked-token set (A2-CASCADE). While it
-/// is `false` no route that mints a delegated token may be mounted: a test fails if one is.
-pub const REVOKED_TOKENS_SOURCED: bool = false;
+/// Whether the snapshot refresh fills [`RevocationSync`]'s revoked-token set. While it is `false` no
+/// route that mints a delegated token may be mounted: a test fails if one is.
+pub const REVOKED_TOKENS_SOURCED: bool = true;
+
+/// How long past the expiry a revoked-token id states its store entry is kept before the sweep
+/// deletes it: one revocation refresh window. The delegate verifier allows no clock skew
+/// (`DelegateKeyset::verify` refuses `exp <= now`), so a node whose clock runs behind the sweeping
+/// node's by up to one window still reads the entry while it would admit the token.
+pub(crate) const REVOKED_TOKEN_SWEEP_GRACE_SECS: u64 = REVOCATION_SYNC_TTL_SECS;
 
 /// One live request on a subject's list (keyed by its watch id): its connection's cut, the stored
 /// key row it was admitted on (`None` for a subject that is no stored row: only its revocation
@@ -239,6 +246,9 @@ pub struct RevocationWatch {
     cut: Weak<RevocationCut>,
     subject: Box<str>,
     id: u64,
+    /// A delegated request's watches on its own token id and each ancestor id: subjects that are
+    /// no stored row, cut only by their revocation. Empty (no allocation) for any other request.
+    chained: Vec<RevocationWatch>,
 }
 
 impl Drop for RevocationWatch {
@@ -381,6 +391,31 @@ impl RevocationSync {
             .contains(sub)
     }
 
+    /// Whether `id` is in the revoked-token set.
+    fn token_listed(&self, id: &str) -> bool {
+        self.revoked_tokens
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(id)
+    }
+
+    /// Add to `watch` (a delegated request's watch on its root key) one watch on the request's own
+    /// token id and one on each ancestor id in its chain, as subjects that are no stored row:
+    /// revoking any of those ids (`RevocationSync::insert_token`) cuts the connection, here at once
+    /// and on a peer at its next refresh.
+    pub(crate) fn watch_delegate(
+        &self,
+        mut watch: RevocationWatch,
+        claims: &super::delegate_token::DelegateClaims,
+        cut: &Arc<RevocationCut>,
+    ) -> RevocationWatch {
+        watch.chained = std::iter::once(claims.j.as_str())
+            .chain(claims.ch.iter().map(|link| link.j.as_str()))
+            .map(|id| self.watch(id, None, None, cut))
+            .collect();
+        watch
+    }
+
     /// Whether a delegated token is revoked: its own id or any ancestor id in its chain is in the
     /// revoked-token set (at most 1 + [`super::delegate_token::MAX_DELEGATE_CHAIN`] lookups).
     pub(crate) fn delegate_revoked(&self, claims: &super::delegate_token::DelegateClaims) -> bool {
@@ -457,7 +492,7 @@ impl RevocationSync {
                 .entry(sub.into())
                 .or_default()
                 .insert(id, (Arc::downgrade(cut), admitted.cloned(), None));
-            if self.contains(sub) {
+            if self.contains(sub) || self.token_listed(sub) {
                 cut.fire(sub, CutReason::Revoked);
             }
         }
@@ -478,6 +513,7 @@ impl RevocationSync {
             cut: Arc::downgrade(cut),
             subject: sub.into(),
             id,
+            chained: Vec::new(),
         }
     }
 

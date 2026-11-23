@@ -128,6 +128,11 @@ pub trait Calls {
         &[]
     }
 
+    /// D_ENDING: the plane answers core's end-with-reason (`P_ENDING`) on its live sessions.
+    fn ending(&self) -> bool {
+        false
+    }
+
     fn request(
         &self,
         req: &PlaneIn<'_>,
@@ -218,6 +223,10 @@ impl<'p> Calls for dyn PlanePort + 'p {
 
     fn dialects(&self) -> &[Box<str>] {
         PlanePort::dialects(self)
+    }
+
+    fn ending(&self) -> bool {
+        PlanePort::ending(self)
     }
 
     fn request(
@@ -897,6 +906,30 @@ pub(super) async fn screen_out(
         return Ok(());
     }
     window.screen(effects, false).await
+}
+
+/// OUTPUT-GATE-SESSIONS (pm/OUTPUT-GATE-DESIGN.md section 3, sessions; section 2.5): a live session (a message
+/// session, a held carrier session) whose output gate refused what it stated ends here, policy blocked. The
+/// refused items were dropped by the caller. A plane that states D_ENDING is told why (`P_ENDING`,
+/// END_POLICY_BLOCKED) once; its last to-client items pass the same gates as one more window and are
+/// returned to be written only when they are allowed (a refusal, a failed or timed-out gate drops them:
+/// fail closed). Empty: nothing more is written before the end.
+pub(super) async fn policy_end<K: Calls + ?Sized>(
+    task: &mut Task<'_, K>,
+    window: &mut OutputWindow,
+    effects: &dyn Effects,
+) -> Vec<ToClient> {
+    let Some(mut last) = task.ending(busbar_plugin_abi::plane::END_POLICY_BLOCKED, effects) else {
+        return Vec::new();
+    };
+    // The refused window never reached the client. Its overlap must not become part of the
+    // plane's final message: that message is a new output unit screened on its own facts.
+    *window = OutputWindow::default();
+    window.take(&mut last);
+    match screen_out(effects, window, &last.client).await {
+        Ok(()) => last.client,
+        Err(_) => Vec::new(),
+    }
 }
 
 /// What a deferred FORWARD may carry from the answer's intents (IF plane.rs `piece`, round 18): the writes core
@@ -1695,6 +1728,8 @@ pub struct Task<'k, K: Calls + ?Sized> {
     /// UP_MSG on exchange 0 and WAKE_AT are driven by the relay ([`super::port_duplex`]). Set once, by the
     /// attempt feed, before the far end's handshake answer is handed to the plane.
     messages: bool,
+    /// Core told the plane why it ends the session (`P_ENDING`): it is told once ([`Task::ending`]).
+    told_ending: bool,
     /// The channels this session holds, by exchange; dropping the task detaches them.
     pub(super) held: Channels,
     /// The answers a resolve stage still has to resolve, reused stage to stage (`Task::resolve`).
@@ -1868,6 +1903,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             once,
             usage,
             messages: false,
+            told_ending: false,
             held: Channels::default(),
             queue: std::collections::VecDeque::new(),
             reads: super::port_intents::Reads::default(),
@@ -1923,6 +1959,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             once,
             usage,
             messages: false,
+            told_ending: false,
             held: Channels::default(),
             queue: std::collections::VecDeque::new(),
             reads: super::port_intents::Reads::default(),
@@ -2076,6 +2113,42 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         pending.accept_admission()?;
         self.admitted = Some((admitted.request.clone(), pending.routes()));
         Ok(())
+    }
+
+    /// Whether this session's plane stated D_ENDING: core tells it why it ends a held unit (`P_ENDING`),
+    /// and then calls nothing else on the session but its end.
+    #[must_use]
+    pub fn told_why_it_ends(&self) -> bool {
+        self.calls.ending()
+    }
+
+    /// Core ends this live session itself, for `reason` (END_*): a plane that stated D_ENDING is handed
+    /// `piece(FROM_CORE, 0, P_ENDING, EndingRec)` once, and its answer (its last to-client records, in the
+    /// client's dialect) is returned for the driver to write before the end. `None`: the plane states no
+    /// D_ENDING, refused or failed the piece, or answered a record a last answer may not carry (an upstream
+    /// record, an intent, a FORWARD), or was told already (the piece is sent at most once per session): the
+    /// unit ends the same way, with no last message.
+    pub fn ending(&mut self, reason: u32, effects: &dyn Effects) -> Option<Answer> {
+        if !self.calls.ending() || std::mem::replace(&mut self.told_ending, true) {
+            return None;
+        }
+        // EndingRec, `#[repr(C)]` little-endian: reason, then the reserved word (0).
+        let mut rec = [0u8; std::mem::size_of::<busbar_plugin_abi::plane::EndingRec>()];
+        rec[..4].copy_from_slice(&reason.to_le_bytes());
+        let answer = self
+            .piece(
+                FROM_CORE,
+                0,
+                busbar_plugin_abi::plane::P_ENDING,
+                &rec,
+                effects,
+            )
+            .ok()?;
+        let last_only = answer.forward.is_none()
+            && answer.exchanges.is_empty()
+            && answer.ex_msgs.is_empty()
+            && answer.intents.is_empty();
+        last_only.then_some(answer)
     }
 
     /// One `piece`.

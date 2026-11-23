@@ -13,7 +13,7 @@ use busbar_contract::records::VirtualKey;
 use busbar_contract::{Count, UnitKey};
 
 use super::cancel::{CancelBill, Checkpoint, MoneySeam};
-use crate::config::groups::ExhaustionMode;
+use super::AuditSink as _;
 use crate::cost::CostModel;
 use crate::governance::unit_checkpoint::AuditFacts;
 use crate::governance::{AdmitGrant, GovState};
@@ -35,6 +35,10 @@ pub use observations::{ObservationPolicy, ObservationRuntimeError};
 
 const NANOS_PER_MICRO: u128 = 1_000;
 
+/// The audit action of a live session or stream unit whose priced usage crossed an `on_exhaustion:
+/// finish` budget limit it was let run past (SESSION-BUDGET-CUT): one row per unit and limit.
+pub const ACTION_BUDGET_OVERSHOOT: &str = "budget_overshoot";
+
 /// The unit's captured audit facts, written by `post` straight into the buffer that keeps them.
 fn captured_facts(post: &dyn EndPost, key: UnitKey) -> Option<AuditFacts> {
     let mut facts = Vec::new();
@@ -50,6 +54,10 @@ pub trait EndPost: Send + Sync {
         false
     }
     fn checkpoint_decoded(&self, _key: UnitKey, _class: busbar_contract::caps::OpClassId) {}
+    /// One audit row about a unit: the kernel's own audit chain unless the root names another.
+    fn audit(&self, action: &str, resource: &str, outcome: &'static str, principal: &str) {
+        super::CoreAudit.record(action, resource, outcome, principal);
+    }
 }
 
 /// HOW A UNIT'S ANSWER ENDED, as the composition root hands it to [`PlaneMoney::settle_end_as`].
@@ -87,8 +95,6 @@ pub struct UnitMoney {
     pub classes: Arc<[String]>,
     /// The unit's arrival epoch, seconds: the window every figure of the unit files under.
     pub arrived: u64,
-    /// The unit's in-flight exhaustion mode: the root always supplies `FinishUnit` (no config key selects `CutStream`).
-    pub mode: ExhaustionMode,
     /// Who decides the unit's flat-fee refund, chosen by the root for the unit's plane.
     pub fee: FeeRefund,
     /// What the unit's admission charged ([`AdmitGrant::charge`](crate::governance::AdmitGrant::charge)):
@@ -178,7 +184,6 @@ impl ParentMoney {
             && self.money.pool == money.pool
             && self.money.arrived == money.arrived
             && self.money.charge == money.charge
-            && self.money.mode == money.mode
     }
 }
 
@@ -482,6 +487,11 @@ struct Open {
     /// Why the provider's final stated usage was not accepted (`BUSBAR-5046`): the unit's terminal
     /// checkpoint record carries it, and the unit bills only [`Self::last`], the usage accepted.
     unread: Option<ReasonCode>,
+
+    /// The `on_exhaustion: finish` limit this live session last ran past, and the overshoot in micros
+    /// already counted against it: a crossing is audited once, and each checkpoint counts only
+    /// what it adds.
+    overshoot: Option<(busbar_contract::kept::Text, u64)>,
 }
 
 impl Open {
@@ -517,6 +527,7 @@ impl Open {
             laned: false,
             dialled: false,
             unread: None,
+            overshoot: None,
         }
     }
 
@@ -1491,24 +1502,95 @@ impl PlaneMoney {
         }
     }
 
-    fn dry(&self, m: &UnitMoney, counts: &[(u32, Count)]) -> bool {
+    fn dry(&self, unit: UnitKey, m: &UnitMoney, counts: &[(u32, Count)]) -> bool {
         let (_, pool) = busbar_kernel_ledger::cost::split_plane_lane(&m.pool);
         let remaining = self
             .gov
-            .session_budget_remaining(&m.cost, &m.key, m.arrived, pool)
-            .hard;
-        let Some(remaining) = remaining else {
+            .session_budget_remaining(&m.cost, &m.key, m.arrived, pool);
+        if remaining.hard.is_none() && remaining.finish.is_none() {
             return false;
+        }
+        let micros = named(&m.classes, usage_only(m, counts.iter().copied()))
+            .and_then(|units| m.cost.price_counts_nanos(&m.lane, &units))
+            .map(|nanos| nanos.div_ceil(NANOS_PER_MICRO));
+        self.session_dry(unit, &m.key.id, &remaining, micros)
+    }
+
+    /// Whether a live session's priced usage (`micros`; `None` = it cannot be priced) dries a hard
+    /// budget limit of its unit: the checkpoint then cuts it. A dry `on_exhaustion: finish` limit
+    /// lets it run on and records the overshoot ([`Self::overshot`]).
+    fn session_dry(
+        &self,
+        unit: UnitKey,
+        principal: &str,
+        remaining: &crate::governance::SessionRemaining,
+        micros: Option<u128>,
+    ) -> bool {
+        let floor = |held: i64| u128::try_from(held.max(0)).unwrap_or(0);
+        let Some(micros) = micros else {
+            return remaining.hard.is_some();
         };
-        let Some(usage_units) = named(&m.classes, usage_only(m, counts.iter().copied())) else {
+        if remaining.hard.is_some_and(|held| micros >= floor(held)) {
             return true;
-        };
-        match m.cost.price_counts_nanos(&m.lane, &usage_units) {
-            Some(nanos) => {
-                let micros = nanos.div_ceil(NANOS_PER_MICRO);
-                micros >= u128::try_from(remaining.max(0)).unwrap_or(0)
+        }
+        if let Some((held, limit)) = remaining
+            .finish
+            .zip(remaining.finish_limit.as_ref())
+            .filter(|(held, _)| micros >= floor(*held))
+        {
+            self.overshot(unit, principal, limit, micros - floor(held));
+        }
+        false
+    }
+
+    /// A live session's priced usage is `over` micros past the `on_exhaustion: finish` limit `limit`:
+    /// the unit's first crossing of that limit writes one audit row, and each checkpoint adds what
+    /// it overshoots beyond the last to `busbar_budget_overshoot_micros_total`, labelled by the limit.
+    fn overshot(
+        &self,
+        unit: UnitKey,
+        principal: &str,
+        limit: &busbar_contract::kept::Text,
+        over: u128,
+    ) {
+        let over = u64::try_from(over).unwrap_or(u64::MAX);
+        let (crossed, added) = {
+            let mut all = self.shard(unit);
+            let Some(open) = all.get_mut(&unit) else {
+                return;
+            };
+            let crossed = open
+                .overshoot
+                .as_ref()
+                .is_none_or(|(held, _)| held != limit);
+            let counted = match &open.overshoot {
+                Some((_, counted)) if !crossed => *counted,
+                _ => 0,
+            };
+            let added = over.saturating_sub(counted);
+            if crossed || added != 0 {
+                open.overshoot = Some((limit.clone(), counted.max(over)));
             }
-            None => true,
+            (crossed, added)
+        };
+        if crossed {
+            let resource = crate::cold::money::budget_overshoot_resource(unit.get(), limit, over);
+            self.post.audit(
+                ACTION_BUDGET_OVERSHOOT,
+                &resource,
+                busbar_contract::vocab::OUTCOME_DEGRADED,
+                principal,
+            );
+        }
+        if added != 0 {
+            let label = match limit {
+                busbar_contract::kept::Text::Fixed(word) => metrics::SharedString::const_str(*word),
+                busbar_contract::kept::Text::Shared(shared) => {
+                    metrics::SharedString::from(Arc::clone(shared))
+                }
+            };
+            metrics::counter!(crate::snapshot::BUDGET_OVERSHOOT_MICROS_TOTAL, "limit" => label)
+                .increment(added);
         }
     }
 }
@@ -1691,7 +1773,7 @@ impl MoneySeam for PlaneMoney {
         }
         let money = Arc::clone(&open.money);
         drop(all);
-        if self.dry(&money, &reported(units)) {
+        if self.dry(ctx.key, &money, &reported(units)) {
             Checkpoint::Cut
         } else {
             Checkpoint::Continue
