@@ -671,7 +671,7 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
             Phase::Requests,
             async {
                 let mut failed = Vec::new();
-                if let Some(cards) = crate::root::kernel::ROOT_CARD.card_store() {
+                if let Some(cards) = crate::root::kernel::ROOT_RATE_CARD.rate_card_store() {
                     if let Err(error) = cards.stop_background().await {
                         failed.push(format!("price publisher did not stop: {error}"));
                     }
