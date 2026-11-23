@@ -1903,6 +1903,37 @@ mod walked_breaker {
         }
     }
 
+    #[tokio::test]
+    async fn a_proxy_fault_releases_the_walks_probe_without_a_verdict() {
+        let t = super::token();
+        let (clock, manual, walk_secs) = walk_clock();
+        let breaker = Walked::new();
+        let proxy = ProbeEgress::proxy_fault();
+        let egress = walked(&proxy, fixed(&breaker), clock);
+        assert!(breaker.observe(POOL, DEST, Outcome::HardDown, walk_secs, &t));
+        let advance = breaker.unit.hard_down_cooldown_secs() + 1;
+        manual.advance(std::time::Duration::from_secs(advance));
+
+        let far = egress.unit(route());
+        assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+        let cell = breaker.unit.cell(POOL, DEST);
+        assert!(cell.probe_in_flight());
+        assert!(far.send(&t, request()).await);
+        assert!(far.next(&t).await.expect("proxy failure piece").fail_over);
+        assert_eq!(
+            far.failure(&t),
+            Some(busbar_kernel_egress::ports::net::PROXY)
+        );
+        assert_eq!(breaker.nows("observe"), vec![walk_secs]);
+        assert!(breaker.nows("probed").is_empty());
+        assert_eq!(breaker.nows("release_probe"), vec![walk_secs + advance]);
+        assert!(!cell.probe_in_flight());
+
+        let next = egress.unit(route());
+        assert!(matches!(next.member(&t, 1).await, Pick::Member { .. }));
+        assert!(cell.probe_in_flight());
+    }
+
     /// v1.5.5 `budget_refunds_and_probe_releases_keep_their_originating_unit` (cut-root/TESTS.tsv:484): a
     /// unit's walk keeps the breaker of the generation it started under. A request-count budget unit
     /// spent under the first generation and refunded after an apply returns to the first generation; a
