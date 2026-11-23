@@ -610,15 +610,12 @@ impl GovState {
         now: u64,
     ) -> Result<(), CountError> {
         let (plane, subject) = busbar_kernel_ledger::cost::split_plane_lane(lane);
-        // The classes this call meters, lent from the caller's counts: the pending cell adds them
-        // in place and copies a class name only the first time it counts that class.
+        // Every class this call ledgered is metered here, on every plane, and nowhere else: the
+        // metered request adds only its request count. Lent from the caller's counts: the pending
+        // cell adds them in place and copies a class name only the first time it counts that class.
         let usage_units = units
             .iter()
-            .filter(|(class, n)| {
-                !n.is_zero()
-                    && !(plane.is_empty()
-                        && busbar_contract::records::RESERVED_UNITS.contains(&class.as_str()))
-            })
+            .filter(|(_, n)| !n.is_zero())
             .map(|(class, n)| (class, *n));
         if usage_units.clone().next().is_none() {
             return Ok(());
@@ -653,27 +650,27 @@ impl GovState {
             key.group.as_deref().unwrap_or(""),
             lane,
             provider,
-            units,
             now,
             era,
         )?;
         Ok(())
     }
 
+    /// One metered request on `lane`: its request count only. The request's class counts are
+    /// metered by the unit accrual that ledgered them (`Self::meter_classes`), on every plane.
     pub(crate) fn record_lane_metering_attributed(
         &self,
         key_id: &str,
         key_group_at_use: &str,
         lane: &str,
         provider: Option<&str>,
-        units: &std::collections::BTreeMap<String, Count>,
         now: u64,
         era: RawRateEra,
     ) -> Result<(), CountError> {
         match split_plane_lane(lane) {
             ("", _) => {
                 if let Some(provider) = provider {
-                    let add = MeterCounts::request(units);
+                    let add = MeterCounts::request();
                     self.try_record_metered_request_in_era(
                         key_id,
                         key_group_at_use,
@@ -686,7 +683,7 @@ impl GovState {
                 }
             }
             (plane, subject) => {
-                let add = MeterCounts::request(&std::collections::BTreeMap::new());
+                let add = MeterCounts::request();
                 let (model, provider) = metering_columns(lane, plane, subject, provider);
                 self.try_record_metered_request_in_era(
                     key_id,
@@ -717,23 +714,25 @@ impl GovState {
             );
             return;
         }
-        let add = if let Some(exact) = usage.and_then(|u| u.exact_counts.as_ref()) {
+        // The request and every class count it reports, each under its class: the exact map when the
+        // reader supplied one, else the legacy integer fields under the classes they project.
+        let mut add = MeterCounts::request();
+        let counted = if let Some(exact) = usage.and_then(|u| u.exact_counts.as_ref()) {
             if exact.values().any(|n| n.is_negative()) {
                 tracing::warn!(key = key_id, "metering refused: negative exact count");
                 return;
             }
-            MeterCounts::request(exact)
+            add.try_merge_units(exact.iter().map(|(class, n)| (class, *n)))
+        } else if let Some(usage) = usage {
+            let legacy = crate::off_path::governance::runtime::legacy_usage_counts(usage);
+            add.try_merge_units(legacy.iter().map(|(class, n)| (class, *n)))
         } else {
-            MeterCounts {
-                pricing: None,
-                requests: 1,
-                tokens_input: whole_count(usage.map(|u| u.input).unwrap_or(0)),
-                tokens_output: whole_count(usage.map(|u| u.output).unwrap_or(0)),
-                tokens_cache_read: whole_count(usage.and_then(|u| u.cache_read).unwrap_or(0)),
-                tokens_cache_write: whole_count(usage.and_then(|u| u.cache_creation).unwrap_or(0)),
-                usage_units: std::collections::BTreeMap::new(),
-            }
+            Ok(())
         };
+        if counted.is_err() {
+            tracing::warn!(key = key_id, "metering refused: counts out of range");
+            return;
+        }
         self.record_metered_request(key_id, "", model, provider, add, now);
     }
 

@@ -33,17 +33,21 @@ fn row(model: &str, era: u64, count: i128) -> MeteringRow {
         key_id: KEY.into(),
         model: model.into(),
         provider: PROVIDER.into(),
-        tokens_input: count,
-        tokens_output: 0,
-        tokens_cache_read: 0,
-        tokens_cache_write: 0,
         requests: 1,
         billable_requests: 1,
         key_group_at_use: String::new(),
         pricing_version: String::new(),
         priced_from_ms: era,
-        usage_units: BTreeMap::new(),
+        usage_units: [(UNIT_INPUT.to_string(), count)]
+            .into_iter()
+            .filter(|(_, n)| *n != 0)
+            .collect(),
     }
+}
+
+/// The row's stored input count (the row carries every count by class; absent reads 0).
+fn input(row: &MeteringRow) -> i128 {
+    row.usage_units.get(UNIT_INPUT).copied().unwrap_or(0)
 }
 
 fn adjustment(lane: &str, delta: i128) -> UsageAdjustment {
@@ -72,12 +76,12 @@ fn adjustments_at_one_timestamp_only_change_rows_of_their_recorded_entry() {
     exact.entry_id = Some(first_id);
     fold_adjustments(&mut rows, &[exact]).unwrap();
     assert_eq!(
-        rows.iter().map(|row| row.tokens_input).collect::<Vec<_>>(),
+        rows.iter().map(input).collect::<Vec<_>>(),
         [9_000_000, 11_000_000, 5_000_000]
     );
     fold_adjustments(&mut rows, &[adjustment(LANE, 3)]).unwrap();
     assert_eq!(
-        rows.iter().map(|row| row.tokens_input).collect::<Vec<_>>(),
+        rows.iter().map(input).collect::<Vec<_>>(),
         [9_000_000, 14_000_000, 5_000_000]
     );
 }
@@ -87,7 +91,7 @@ fn negative_fold_spans_rows_and_keeps_other_eras_unchanged() {
     let mut rows = vec![row(LANE, 0, 7), row(LANE, 0, 9), row(LANE, OTHER_ERA, 1)];
     fold_adjustments(&mut rows, &[adjustment(LANE, -16)]).expect("distributed subtraction");
     assert_eq!(
-        rows.iter().map(|row| row.tokens_input).collect::<Vec<_>>(),
+        rows.iter().map(input).collect::<Vec<_>>(),
         vec![0, 0, 1_000_000]
     );
 }
@@ -97,7 +101,7 @@ fn empty_model_fold_keeps_scaled_counts_and_rejects_out_of_range_magnitudes() {
     let mut rows = vec![row("", 0, 0)];
     let maximum_whole = i128::MAX / 1_000_000;
     fold_adjustments(&mut rows, &[adjustment("", maximum_whole)]).expect("empty model lane");
-    assert_eq!(rows[0].tokens_input, maximum_whole * 1_000_000);
+    assert_eq!(input(&rows[0]), maximum_whole * 1_000_000);
     let unchanged = rows.clone();
     for invalid in [maximum_whole + 1, -(maximum_whole + 1), i128::MIN] {
         assert!(fold_adjustments(&mut rows, &[adjustment("", invalid)]).is_err());
@@ -119,7 +123,7 @@ fn whole_adjustment_preserves_fractional_remainder_and_rejection_is_atomic() {
     measured.scale = 6;
     let mut rows = vec![measured];
     fold_adjustments(&mut rows, &[adjustment(LANE, -2)]).unwrap();
-    assert_eq!(rows[0].tokens_input, 25_500_000);
+    assert_eq!(input(&rows[0]), 25_500_000);
     let before = rows.clone();
     assert!(fold_adjustments(&mut rows, &[adjustment(LANE, -26)]).is_err());
     assert_eq!(rows, before);
@@ -140,7 +144,7 @@ fn fractional_adjustments_project_without_whole_unit_rounding() {
     };
     super::super::fold_adjustments_exact(&mut rows, &[exact]).unwrap();
     assert_eq!(rows[0].scale, 6);
-    assert_eq!(rows[0].tokens_input, 999_999);
+    assert_eq!(input(&rows[0]), 999_999);
 }
 
 #[test]
@@ -156,10 +160,10 @@ fn exact_full_range_adjustments_preserve_wide_fractional_columns() {
         delta: BTreeMap::from([(UNIT_INPUT.into(), delta), ("seconds".into(), delta)]),
     };
     super::super::fold_adjustments_exact(&mut rows, &[adjustment(quantity)]).unwrap();
-    assert_eq!(rows[0].tokens_input, quantity.micros());
+    assert_eq!(input(&rows[0]), quantity.micros());
     assert_eq!(rows[0].usage_units["seconds"], quantity.micros());
     super::super::fold_adjustments_exact(&mut rows, &[adjustment(Count::from_micros(-1))]).unwrap();
-    assert_eq!(rows[0].tokens_input, quantity.micros() - 1);
+    assert_eq!(input(&rows[0]), quantity.micros() - 1);
     assert_eq!(rows[0].usage_units["seconds"], quantity.micros() - 1);
 }
 
@@ -179,10 +183,7 @@ fn minimum_signed_adjustment_spans_rows_without_magnitude_narrowing() {
         delta: BTreeMap::from([(UNIT_INPUT.into(), Count::from_micros(i128::MIN))]),
     };
     super::super::fold_adjustments_exact(&mut rows, &[adjustment]).unwrap();
-    assert_eq!(
-        rows.iter().map(|row| row.tokens_input).collect::<Vec<_>>(),
-        [0, 0]
-    );
+    assert_eq!(rows.iter().map(input).collect::<Vec<_>>(), [0, 0]);
 }
 
 #[test]

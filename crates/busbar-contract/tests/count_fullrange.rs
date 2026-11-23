@@ -38,16 +38,18 @@ fn metering(amount: i128) -> MeteringRow {
         key_id: "key".into(),
         model: "m".into(),
         provider: "provider".into(),
-        tokens_input: amount,
-        tokens_output: amount,
-        tokens_cache_read: amount,
-        tokens_cache_write: amount,
         requests: u64::MAX,
         billable_requests: u64::MAX,
         key_group_at_use: String::new(),
         pricing_version: String::new(),
         priced_from_ms: 0,
-        usage_units: BTreeMap::from([("audio_seconds".into(), amount)]),
+        usage_units: BTreeMap::from([
+            ("audio_seconds".into(), amount),
+            ("widgets".into(), amount),
+            ("gadgets".into(), amount),
+            ("widget_points".into(), amount),
+            ("widget_parts".into(), amount),
+        ]),
     }
 }
 

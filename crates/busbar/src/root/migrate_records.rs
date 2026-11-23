@@ -42,6 +42,9 @@ pub(crate) const AUDIT_NS: NamespaceId = NamespaceId(*b"busbar.migrate.a");
 pub(crate) struct Store {
     access: Access,
     runtime: tokio::runtime::Handle,
+    /// The admitted plane's map from the 1.5.5 count columns to its declared classes
+    /// (`D_LEGACY_CLASS`), read once, when the first usage or metering record is encoded.
+    legacy: std::sync::OnceLock<Option<crate::root::migrate::LegacyMap>>,
 }
 
 impl Store {
@@ -51,7 +54,26 @@ impl Store {
 
     /// Over `access`: the admitted store's, or a record-format migration owner's.
     fn over(access: Access, runtime: tokio::runtime::Handle) -> Self {
-        Self { access, runtime }
+        Self {
+            access,
+            runtime,
+            legacy: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// The `(1.5.5 column, declared class)` pairs the records step converts the fixed count columns
+    /// by: the same linked plane map [`run_blocking_renamed`] hands the step, read once.
+    fn legacy_columns(&self) -> Result<Vec<(&str, &str)>, StoreFail> {
+        if self.legacy.get().is_none() {
+            let map = crate::root::migrate::linked_legacy_map().map_err(StoreFail)?;
+            let _ = self.legacy.set(map);
+        }
+        Ok(self
+            .legacy
+            .get()
+            .and_then(Option::as_ref)
+            .map(crate::root::migrate::LegacyMap::columns)
+            .unwrap_or_default())
     }
 
     /// `c` as one native commit, `None` when it cannot hold (two records land at one address, or a
@@ -87,8 +109,13 @@ impl Store {
             commit.delete.push(at(ns, key));
         }
         let mut shared: Vec<(Address, SecureVec)> = Vec::new();
+        let legacy = if c.records.iter().any(is_shared) {
+            self.legacy_columns()?
+        } else {
+            Vec::new()
+        };
         for native in &c.records {
-            let rows = rows_of(native)?;
+            let rows = rows_of(native, &legacy)?;
             for (index, (address, value)) in rows.into_iter().enumerate() {
                 if index > 0 && is_shared(native) {
                     match shared.iter().find(|(held, _)| *held == address) {
@@ -321,8 +348,12 @@ fn secure_rows(
         .collect()
 }
 
-/// The native rows of one converted record, the kernel's own encoders' bytes.
-fn rows_of(native: &Native) -> Result<Vec<(Address, SecureVec)>, StoreFail> {
+/// The native rows of one converted record, the kernel's own encoders' bytes. `legacy`: the plane's
+/// `(1.5.5 column, declared class)` map the fixed count columns convert by.
+fn rows_of(
+    native: &Native,
+    legacy: &[(&str, &str)],
+) -> Result<Vec<(Address, SecureVec)>, StoreFail> {
     let rows = match native {
         Native::Key(key) => encode::identity::migration_key(key).map_err(|e| fail("key", e))?,
         Native::Credential(credential) => {
@@ -347,7 +378,7 @@ fn rows_of(native: &Native) -> Result<Vec<(Address, SecureVec)>, StoreFail> {
         Native::Usage(cell) => {
             let window = u64::try_from(cell.window_start)
                 .map_err(|_| fail("usage cell", "a negative window start"))?;
-            encode::ledger::migration_usage(&cell.bucket, window, &ledger_of(cell))
+            encode::ledger::migration_usage(&cell.bucket, window, &ledger_of(cell, legacy))
                 .map_err(|e| fail("usage cell", e))?
         }
         Native::Metering(row) => {
@@ -355,7 +386,7 @@ fn rows_of(native: &Native) -> Result<Vec<(Address, SecureVec)>, StoreFail> {
                 .bucket
                 .parse()
                 .map_err(|_| fail("metering row", "a bucket that is not a whole number"))?;
-            encode::ledger::migration_metering(bucket, &metering_of(row))
+            encode::ledger::migration_metering(bucket, &metering_of(row, legacy))
                 .map_err(|e| fail("metering row", e))?
         }
         Native::Audit(row) => {
@@ -377,7 +408,7 @@ fn rows_of(native: &Native) -> Result<Vec<(Address, SecureVec)>, StoreFail> {
 }
 
 /// One converted usage cell as the native ledger holds it.
-fn ledger_of(cell: &records::UsageCell) -> UsageLedger {
+fn ledger_of(cell: &records::UsageCell, legacy: &[(&str, &str)]) -> UsageLedger {
     UsageLedger {
         requests: cell.head.requests,
         billable_requests: cell.head.billable_requests,
@@ -388,45 +419,29 @@ fn ledger_of(cell: &records::UsageCell) -> UsageLedger {
             .map(|((member, units), classes)| ModelTokens {
                 scale: busbar_contract::COUNT_SCALE,
                 model: member.clone(),
-                usage_units: with_classes(tokens(units), classes.map(Vec::as_slice)),
+                usage_units: with_classes(tokens(units, legacy), classes.map(Vec::as_slice)),
             })
             .collect(),
     }
 }
 
-/// One converted metering row as the native ledger holds it. A legacy row read by name carries its
-/// counts by the plane's declared classes: each lands whole, a class the row's fixed token fields hold
-/// in its field (the kernel reads those classes there), every other one in `usage_units`.
-fn metering_of(row: &records::Metering) -> MeteringRow {
-    let mut counts = with_classes(tokens(&row.units), Some(&row.classes));
-    let mut field = |unit: &str| counts.remove(unit).unwrap_or(0);
-    let (tokens_input, tokens_output, tokens_cache_read, tokens_cache_write) = {
-        use busbar_contract::records::{
-            UNIT_CACHE_READ, UNIT_CACHE_WRITE, UNIT_INPUT, UNIT_OUTPUT,
-        };
-        (
-            field(UNIT_INPUT),
-            field(UNIT_OUTPUT),
-            field(UNIT_CACHE_READ),
-            field(UNIT_CACHE_WRITE),
-        )
-    };
+/// One converted metering row as the native ledger holds it: every count by class, in `usage_units`.
+/// THE ONE-TIME CONVERSION of a 1.5.5 row's fixed count columns: each lands, exactly, under the class
+/// the plane declared for its column ([`tokens`]); a legacy row read by name already carries its
+/// counts by declared class, and each is added exactly. No count stays in a fixed member.
+fn metering_of(row: &records::Metering, legacy: &[(&str, &str)]) -> MeteringRow {
     MeteringRow {
         pricing: None,
         scale: busbar_contract::COUNT_SCALE,
         key_id: row.key_id.clone(),
         model: row.lane.clone(),
         provider: row.provider.clone(),
-        tokens_input,
-        tokens_output,
-        tokens_cache_read,
-        tokens_cache_write,
         requests: row.units.requests,
         billable_requests: row.units.billable_requests,
         key_group_at_use: row.key_group_at_use.clone(),
         pricing_version: row.pricing_version.clone(),
         priced_from_ms: 0,
-        usage_units: counts,
+        usage_units: with_classes(tokens(&row.units, legacy), Some(&row.classes)),
     }
 }
 
@@ -444,19 +459,27 @@ fn with_classes(
     counts
 }
 
-/// The four token classes of one converted entry, already in scale 6; a zero class is not kept.
-fn tokens(units: &records::Units) -> std::collections::BTreeMap<String, i128> {
-    use busbar_contract::records::{UNIT_CACHE_READ, UNIT_CACHE_WRITE, UNIT_INPUT, UNIT_OUTPUT};
-    [
-        (UNIT_INPUT, units.tokens_input),
-        (UNIT_OUTPUT, units.tokens_output),
-        (UNIT_CACHE_READ, units.tokens_cache_read),
-        (UNIT_CACHE_WRITE, units.tokens_cache_write),
-    ]
-    .into_iter()
-    .filter(|(_, v)| *v != 0)
-    .map(|(unit, v)| (unit.to_owned(), i128::from(v)))
-    .collect()
+/// The four 1.5.5 fixed count columns of one converted entry, already in scale 6, each under the class
+/// the plane declared for the column (`legacy`, `D_LEGACY_CLASS`); two columns one class names add
+/// exactly. A zero count is not kept.
+fn tokens(
+    units: &records::Units,
+    legacy: &[(&str, &str)],
+) -> std::collections::BTreeMap<String, i128> {
+    let mut counts = std::collections::BTreeMap::new();
+    for (at, (column, count)) in records::units::columns(units).into_iter().enumerate() {
+        if count == 0 {
+            continue;
+        }
+        let class = legacy
+            .iter()
+            .find(|(declared, _)| *declared == column)
+            .map(|(_, class)| *class)
+            // until row R-final: with no plane declaring the column, the class it held before.
+            .unwrap_or(busbar_contract::records::RESERVED_UNITS[at]);
+        *counts.entry(class.to_owned()).or_insert(0i128) += i128::from(count);
+    }
+    counts
 }
 
 /// An audit record's word and its one line (no secret: counts, digests and nonces only).
