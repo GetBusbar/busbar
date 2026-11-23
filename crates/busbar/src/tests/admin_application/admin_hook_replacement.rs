@@ -124,9 +124,12 @@ async fn test_admin_v1_put_hook_replaces_live_with_guards() {
     // The start stage the operator binds through reads this same block.
     let plugin_config = crate::root::test_plugins::trusted_config(&directory);
     let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
+    // Persist the loopback listener and explicit data caller as well: hook candidates read
+    // this document afresh, before the serving fixture can supply either boot default.
     let mut document = json::json!({
+        "listen": "127.0.0.1:0",
         "providers": {},
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
         "identity-providers": {},
