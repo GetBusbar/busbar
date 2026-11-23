@@ -77,6 +77,8 @@ pub struct RouteAdmission {
 pub struct PlaneDescribe {
     pub routes: Vec<RouteInfo>,
     pub dialects: Vec<Box<str>>,
+    /// D_PROVIDER_SCHEMA as declared by the image that opened this port.
+    pub provider_schema: Option<Box<str>>,
     /// The declared usage classes and attempt classes: shared lists, made once when the describe
     /// is decoded, so a session that freezes its declaration shares them and copies none.
     pub usage_classes: Arc<[UsageClass]>,
@@ -840,7 +842,9 @@ pub fn decode_describe(
     {
         return Err(DescribeInvalid("describe.attempt_upstream"));
     }
-    decode_provider_schema(describe).map_err(|_| DescribeInvalid("describe.provider_schema"))?;
+    d.provider_schema = decode_provider_schema(describe)
+        .map_err(|_| DescribeInvalid("describe.provider_schema"))?
+        .map(Box::from);
     route_admission_rules(&d, methods)?;
     if !d.empty_walk_routes.iter().all(|route| {
         d.route_admissions
@@ -2428,6 +2432,10 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
 
     fn dialects(&self) -> &[Box<str>] {
         &self.describe.dialects
+    }
+
+    fn provider_schema(&self) -> Option<&str> {
+        self.describe.provider_schema.as_deref()
     }
 
     fn usage_classes(&self) -> &[UsageClass] {

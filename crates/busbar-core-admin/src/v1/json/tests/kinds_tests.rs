@@ -339,7 +339,7 @@ fn describe_documents_the_provider_schema_as_an_optional_object() {
     let schema = <doc::Describe as schemars::JsonSchema>::json_schema(
         &mut schemars::SchemaGenerator::default(),
     );
-    let schema = serde_json::to_value(schema).expect("describe schema");
+    let schema = schema.as_value();
     assert_eq!(schema["properties"]["provider_schema"]["type"], "object");
     assert!(!schema["required"]
         .as_array()

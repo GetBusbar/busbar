@@ -1029,7 +1029,9 @@ fn doc_for(
                 instance's own answer; core writes nothing into them), `runtime` (what core \
                 holds about a plugin instance; null for a core instance), `health`, `links`, \
                 `views` and `actions`. A plane instance also carries `provider_protocols`: the \
-                words a provider entry's `protocol` names that plane by, as its image states them."
+                words a provider entry's `protocol` names that plane by, as its image states them. \
+                When that image declares a schema for its keys in a provider entry, the instance \
+                serves it in `provider_schema`."
                 .to_string(),
             success: Success::Json(
                 schema_of(gen.subschema_for::<super::kinds::doc::Describe>()),
