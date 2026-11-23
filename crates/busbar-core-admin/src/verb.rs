@@ -33,7 +33,7 @@ impl VerbScope {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Class {
     /// One of the 1.5.5 `openapi.json` operations 1.6.0 keeps: the 66, less the 14 per-kind
-    /// operations (`/models`, `/providers`, `/pools`, `/export`, `/identity-providers`) removed in
+    /// operations (the per-kind collection routes and `/export`) removed in
     /// favour of `/kinds` (ADMIN-API-1.6 §0.2, CON-6).
     Legacy,
     /// One of the new 1.6.0 verbs.
