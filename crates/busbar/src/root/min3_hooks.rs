@@ -52,8 +52,8 @@ impl Plan {
         // A member group attachment cannot disappear because no native seat walks that group: every
         // member group of a plane's provider catalog is the plane's own, so that plane's seat must run its hooks.
         for (instance, plan) in catalogs.into_iter().flat_map(|catalogs| catalogs.iter()) {
-            for group in plan.pools().values() {
-                let busbar_kernel::plane_driver::provider_catalog::RouteKind::NamedPool(name) =
+            for group in plan.member_sets().values() {
+                let busbar_kernel::plane_driver::provider_catalog::RouteKind::NamedMemberSet(name) =
                     &group.kind
                 else {
                     continue;

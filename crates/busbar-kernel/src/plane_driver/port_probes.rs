@@ -35,8 +35,8 @@ pub trait ProbeFar: Send + Sync + 'static {
 pub struct PortProbes<K: Calls + ?Sized + Send + Sync + 'static, F: ProbeFar> {
     calls: Arc<K>,
     far: Arc<F>,
-    dialect: String,
-    model: String,
+    wire_format: String,
+    wire_name: String,
     effects: Arc<dyn Effects + Send + Sync>,
     /// The port a once rule the plane broke in a probe is charged to (PLANE-BILLING: a probe is a session like
     /// any other); `None` = nothing is charged.
@@ -44,20 +44,20 @@ pub struct PortProbes<K: Calls + ?Sized + Send + Sync + 'static, F: ProbeFar> {
 }
 
 impl<K: Calls + ?Sized + Send + Sync + 'static, F: ProbeFar> PortProbes<K, F> {
-    /// `dialect` and `model` are what the plane's `probe` is asked in.
+    /// `wire_format` and `wire_name` are what the plane's `probe` is asked in.
     #[must_use]
     pub fn new(
         calls: Arc<K>,
         far: Arc<F>,
-        dialect: String,
-        model: String,
+        wire_format: String,
+        wire_name: String,
         effects: Arc<dyn Effects + Send + Sync>,
     ) -> Self {
         Self {
             calls,
             far,
-            dialect,
-            model,
+            wire_format,
+            wire_name,
             effects,
             charge: None,
         }
@@ -88,8 +88,8 @@ impl<K: Calls + ?Sized + Send + Sync + 'static, F: ProbeFar> PortProbes<K, F> {
         let ran = probe_member(
             &*self.calls,
             &candidate,
-            &self.dialect,
-            &self.model,
+            &self.wire_format,
+            &self.wire_name,
             &mut send,
             &*self.effects,
         )

@@ -13,8 +13,8 @@ use crate::snapshot::ROUTE_POLICY_SELECTIONS_TOTAL;
 impl RouteCounters {
     /// Resolve `busbar_route_policy_selections_total` for every name that can decide the walk:
     /// each call of `calls` and their fallbacks, by [`Call::decider`].
-    pub fn bind<'c>(pool: &str, calls: impl IntoIterator<Item = &'c Arc<Call>>) -> Self {
-        let pool: Arc<str> = Arc::from(pool);
+    pub fn bind<'c>(member_set: &str, calls: impl IntoIterator<Item = &'c Arc<Call>>) -> Self {
+        let member_set: Arc<str> = Arc::from(member_set);
         let mut deciders = BTreeMap::new();
         let mut pending: Vec<&Arc<Call>> = calls.into_iter().collect();
         while let Some(call) = pending.pop() {
@@ -25,11 +25,14 @@ impl RouteCounters {
                     selections: metrics::counter!(
                         ROUTE_POLICY_SELECTIONS_TOTAL,
                         "policy" => Arc::clone(policy),
-                        "pool" => Arc::clone(&pool),
+                        "pool" => Arc::clone(&member_set),
                     ),
                     rejections: Box::new(std::array::from_fn(|_| OnceLock::new())),
                 });
         }
-        Self { pool, deciders }
+        Self {
+            member_set,
+            deciders,
+        }
     }
 }

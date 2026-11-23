@@ -75,7 +75,7 @@ use busbar_kernel_egress::{
 
 use super::hooks::{CandidateFacts, Constraint};
 use super::port_upstream::Needs;
-use super::route::{FarEnd, FarMessage, FarPiece, OutboundRequest, Pick, RIDE_WEBSOCKET};
+use super::route::{FarEnd, FarMessage, FarPiece, OutboundRequest, Pick, RIDE_MESSAGES};
 use super::walk_telemetry::WalkTelemetry;
 
 use busbar_contract::conn::CONTENT_LENGTH;
@@ -84,7 +84,7 @@ const READ_BYTES: usize = 16 * 1024;
 
 const WRITE_PAUSE_MAX_MS: u64 = 64;
 
-/// How often the engine's close of a WebSocket far end is offered to a connection that is not ready for it
+/// How often the engine's close of a message transport far end is offered to a connection that is not ready for it
 /// (about two seconds of pauses) before the attempt's end closes the connection without it.
 const CLOSE_TRIES: u32 = 40;
 
@@ -126,10 +126,10 @@ pub struct MemberRoute {
     /// The base URL a bound need dials, where its transport spells the member's `base_url` in its
     /// own scheme (a framer composed over the base URL's carrier: the same authority and path, read
     /// by that framer); a need not listed dials [`Self::base_url`]. Composed where the route is built
-    /// ([`Self::ride_websocket`]), from core's scheme table. Keyed by the need.
+    /// ([`Self::ride_messages`]), from core's scheme table. Keyed by the need.
     pub spelled: BTreeMap<NeedId, String>,
-    /// The need [`Self::ride_websocket`] bound as the member's WebSocket ride, kept as it binds it:
-    /// what [`Self::websocket_ride`] answers before the member's own `base_url`. `None` = none bound.
+    /// The need [`Self::ride_messages`] bound as the member's WebSocket ride, kept as it binds it:
+    /// what [`Self::message_ride`] answers before the member's own `base_url`. `None` = none bound.
     pub websocket: Option<NeedId>,
     /// The member's connection's own `insecure_transport.accept` (`UpstreamDef::insecure_transport`): what
     /// every dial to this member is judged by in place of the unit's ([`UnitRoute::accept`], its plane
@@ -153,14 +153,14 @@ impl MemberRoute {
         self.ride_anchors.get(&need).unwrap_or(&self.anchors)
     }
 
-    /// Binds `need` as the member's WebSocket ride when its base URL has a WebSocket spelling
+    /// Binds `need` as the member's message transport ride when its base URL has a message transport spelling
     /// ([`crate::config_validate::schemes::websocket_spelling`]: `https` -> `wss`, `http` -> `ws`, the
-    /// same authority and path), so a `CARRIER_WEBSOCKET` request ([`Self::websocket_ride`]) is dialled
+    /// same authority and path), so a message-carrier request ([`Self::message_ride`]) is dialled
     /// there. The ride keeps the member's response-head rule, its auth binding and its anchors (it is
     /// the member's own origin: no [`Self::ride_anchors`] entry). The caller declares `need` and seals
     /// its anchors on the connection table as it does the member's own. Answers whether it bound one:
     /// a base URL already in a WebSocket scheme is its own ride, and a need already bound is refused.
-    pub fn ride_websocket(&mut self, need: NeedId) -> bool {
+    pub fn ride_messages(&mut self, need: NeedId) -> bool {
         if need == self.need || self.rides.contains_key(&need) {
             return false;
         }
@@ -175,24 +175,24 @@ impl MemberRoute {
         true
     }
 
-    /// The need a `CARRIER_WEBSOCKET` request rides, as a far request names it (its index plus one; `0` =
+    /// The need a message-carrier request rides, as a far request names it (its index plus one; `0` =
     /// the member's own): the bound need whose transport spells the member's base URL in a scheme the
     /// message carrier declares (`D_SCHEME`, core's scheme table), or the member's own when the operator
-    /// spelled the provider's `base_url` that way. `None` = the member has no WebSocket ride: such a
+    /// spelled the provider's `base_url` that way. `None` = the member has no message transport ride: such a
     /// request is not sent to it.
     #[must_use]
-    pub fn websocket_ride(&self) -> Option<u32> {
-        fn websocket(url: &str) -> bool {
+    pub fn message_ride(&self) -> Option<u32> {
+        fn message_transport(url: &str) -> bool {
             crate::config_validate::schemes::dial_scheme_of_url(url).is_ok_and(|scheme| {
                 scheme.carrier(busbar_plugin_abi::plane::CARRIER_DEFAULT)
                     == Ok(busbar_plugin_abi::plane::CARRIER_WEBSOCKET)
             })
         }
-        // [`Self::ride_websocket`] keeps the need it bound with a WebSocket spelling.
+        // [`Self::ride_messages`] keeps the need it bound with a WebSocket spelling.
         if let Some(need) = self.websocket {
             return need.0.checked_add(1);
         }
-        websocket(&self.base_url).then_some(0)
+        message_transport(&self.base_url).then_some(0)
     }
 
     #[must_use]
@@ -304,7 +304,7 @@ pub struct Egress {
 
     /// The member sets, keyed by their names as shared text (made once, when the generation is built):
     /// a unit's route, its walk and its attempts share the key and copy no member set name.
-    pub pools: foldhash::HashMap<Text, Pool>,
+    pub member_sets: foldhash::HashMap<Text, Pool>,
 
     pub routes: foldhash::HashMap<DestinationId, MemberRoute>,
 
@@ -313,6 +313,10 @@ pub struct Egress {
     pub stated_ceiling_secs: u64,
 
     pub error_body_max: usize,
+
+    /// The request body limit (`limits.request_body_max_bytes`): it bounds what an open-body attempt writes
+    /// before its head (the opening and the `upstream` answer's queued messages).
+    pub request_body_max: usize,
 }
 
 /// What one unit's walk is told at its start.
@@ -337,8 +341,8 @@ pub struct UnitRoute {
     /// The unit the walk serves; every dispatch
     /// record it writes names this unit.
     pub unit: busbar_contract::UnitKey,
-    /// The member set the unit routes over: the member sets' own shared name for it ([`Egress::pool_name`]).
-    pub pool: Text,
+    /// The member set the unit routes over: the member sets' own shared name for it ([`Egress::member_set_name`]).
+    pub member_set: Text,
     /// The sticky-routing key, if any.
     pub affinity: Option<u64>,
     /// The caller asked for a streamed answer.
@@ -357,7 +361,7 @@ pub struct UnitRoute {
     /// A walk still moves on before anything was answered.
     pub once: bool,
     /// The core-held `insecure_transport.accept` of the registration that owns this unit's exchanges
-    /// (TRANSPORT-SECURITY-POLICY §3; #297 model A). Every dial this unit makes is judged by
+    /// (TRANSPORT-SECURITY-POLICY §3; #297 option A). Every dial this unit makes is judged by
     /// `transport_verdict` before the connector sees it: a plaintext target is refused unless the set
     /// holds PLAINTEXT, and an admitted plaintext dial carries that acceptance to the connector
     /// ([`OpenDesc::plaintext_accepted`]). A unit with no owning registration holds the empty set:
@@ -366,20 +370,20 @@ pub struct UnitRoute {
 }
 
 /// The binding of a host-bound child to one member of one member set ([`UnitRoute::bound`]), named by the
-/// member set's own shared texts: a member of `pool` is taken when its operator name is `member`'s; no
+/// member set's own shared texts: a member of `member_set` is taken when its operator name is `member`'s; no
 /// member of any other member set is. `member` is `None` when the member set holds no such member (nothing is
 /// taken).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bound {
-    pub pool: Text,
+    pub member_set: Text,
     pub member: Option<Text>,
 }
 
 impl Bound {
-    /// Whether `member` of `pool` may be taken.
+    /// Whether `member` of `member_set` may be taken.
     #[must_use]
-    pub fn allows(&self, pool: &str, member: &Member) -> bool {
-        self.pool == pool
+    pub fn allows(&self, member_set: &str, member: &Member) -> bool {
+        self.member_set == member_set
             && self.member.as_ref().is_some_and(|bound| {
                 super::route::operator_name(bound.as_bytes())
                     == super::route::operator_name(member.name.as_bytes())
@@ -467,7 +471,7 @@ impl Default for UnitRoute {
             connection_required: false,
             authorization: None,
             unit: busbar_contract::UnitKey::new(0),
-            pool: Text::EMPTY,
+            member_set: Text::EMPTY,
             affinity: None,
             wants_stream: false,
             leg: 0,
@@ -481,18 +485,18 @@ impl Default for UnitRoute {
 
 impl Egress {
     #[must_use]
-    pub fn budget_secs(&self, pool: &str) -> u64 {
-        budget_secs(&self.pools, pool)
+    pub fn budget_secs(&self, member_set: &str) -> u64 {
+        budget_secs(&self.member_sets, member_set)
     }
 
-    /// `pool` by the shared name this generation holds it under: the member sets' own key, so a unit
+    /// `member_set` by the shared name this generation holds it under: the member sets' own key, so a unit
     /// that routes over it copies no name. A member set the generation does not hold is named by no text
     /// (`Text::EMPTY`): its walk ends at once, on its refusal, and nothing it records or shows
     /// reads the name (no member set, member, candidate or scope is found under it).
     #[must_use]
-    pub fn pool_name(&self, pool: &str) -> Text {
-        self.pools
-            .get_key_value(pool)
+    pub fn member_set_name(&self, member_set: &str) -> Text {
+        self.member_sets
+            .get_key_value(member_set)
             .map_or(Text::EMPTY, |(name, _)| name.clone())
     }
 
@@ -501,7 +505,7 @@ impl Egress {
             breaker,
             capacity: self.capacity.as_ref(),
             clock: &self.clock,
-            pools: &self.pools,
+            pools: &self.member_sets,
         }
     }
 
@@ -524,7 +528,11 @@ impl Egress {
     #[must_use]
     pub fn unit(&self, route: UnitRoute) -> EgressFarEnd<'_> {
         let breaker = (self.breaker)();
-        let walk = Walk::start(&self.ports(breaker.as_ref()), &route.pool, self.clock.now());
+        let walk = Walk::start(
+            &self.ports(breaker.as_ref()),
+            &route.member_set,
+            self.clock.now(),
+        );
         EgressFarEnd {
             egress: self,
             breaker,
@@ -562,7 +570,7 @@ impl Egress {
     /// says nothing about a lane that never authenticates (docs/configuration.md, health).
     pub fn probe_selected(
         &self,
-        pool: &str,
+        member_set: &str,
         qualified_member: &str,
         destination: DestinationId,
         timeout: Duration,
@@ -571,7 +579,9 @@ impl Egress {
         match route.auth.as_ref() {
             Some(AuthBinding::Native(bindings)) => {
                 if matches!(
-                    bindings.select(pool, qualified_member, destination).ok()?,
+                    bindings
+                        .select(member_set, qualified_member, destination)
+                        .ok()?,
                     crate::auth_bindings::native::SelectedCredential::None
                 ) {
                     return None;
@@ -581,7 +591,7 @@ impl Egress {
             Some(AuthBinding::Caller(_)) => return None,
             _ => {}
         }
-        let (name, found) = self.pools.get_key_value(pool)?;
+        let (name, found) = self.member_sets.get_key_value(member_set)?;
         let member = found
             .members
             .iter()
@@ -596,7 +606,7 @@ impl Egress {
 
     pub(crate) fn probe_member(
         &self,
-        pool: Text,
+        member_set: Text,
         member: Member,
         timeout: Duration,
     ) -> EgressFarEnd<'_> {
@@ -607,7 +617,7 @@ impl Egress {
             egress: self,
             breaker,
             route: UnitRoute {
-                pool,
+                member_set,
                 ..UnitRoute::default()
             },
             state: Mutex::new(State {
@@ -640,7 +650,7 @@ impl Egress {
 }
 
 struct Live {
-    pool: Text,
+    member_set: Text,
     member: Member,
     permit: Option<Permit>,
 
@@ -668,9 +678,21 @@ struct Live {
     /// by borrow when the head arrives. `None` until the attempt's open succeeds (keeps nothing).
     need: Option<u32>,
 
-    /// The attempt rides the member's WebSocket transport: after its 101 the body pieces are message
+    /// The attempt rides the member's message transport: after its 101 the body pieces are message
     /// pieces ([`FarPiece::message`]) and the engine's close is a frame ([`FarEnd::close`]).
     messages: bool,
+
+    /// The attempt opened its request body (`OutboundRequest::open_body`): a write before its head is more
+    /// of that body, and only an orderly close ends it ([`FarEnd::close`]).
+    open_body: bool,
+
+    /// No more of the open body is written: its end was handed over, or the far end answered a failing head.
+    /// A body that was never ended is reset when the attempt retires (no end of it is ever sent).
+    body_shut: bool,
+
+    /// What the request body limit (`Egress::request_body_max`) leaves for the writes before the head, the
+    /// opening counted: a write past it is refused, and the attempt fails on its head read.
+    open_left: usize,
 
     unjudged: Option<Unjudged>,
 
@@ -797,7 +819,7 @@ impl Retirement<'_, '_> {
         }
         if let Some(epoch) = self.live.probe.take() {
             self.owner.breaker().release_probe(
-                &self.live.pool,
+                &self.live.member_set,
                 self.live.member.destination,
                 epoch,
                 secs_of(e.clock.now()),
@@ -824,8 +846,8 @@ impl Drop for Retirement<'_, '_> {
 }
 
 struct Reading {
-    pool: Text,
-    metric_pool: Text,
+    member_set: Text,
+    metric_member_set: Text,
     destination: DestinationId,
     passthrough: bool,
     probe: Option<u64>,
@@ -839,8 +861,9 @@ struct Reading {
 impl Reading {
     fn take(owner: &EgressFarEnd<'_>, live: &mut Live) -> Self {
         Reading {
-            pool: live.pool.clone(),
-            metric_pool: EgressFarEnd::metric_pool(&live.pool, &live.member).clone(),
+            member_set: live.member_set.clone(),
+            metric_member_set: EgressFarEnd::metric_member_set(&live.member_set, &live.member)
+                .clone(),
             destination: live.member.destination,
             passthrough: live.passthrough,
             stated: live.stated.clone(),
@@ -857,7 +880,7 @@ impl Drop for Reading {
     fn drop(&mut self) {
         if let Some(epoch) = self.probe.take() {
             self.breaker.release_probe(
-                &self.pool,
+                &self.member_set,
                 self.destination,
                 epoch,
                 secs_of(self.clock.now()),
@@ -916,14 +939,14 @@ pub struct MemberStanding {
 }
 
 pub trait MemberSignals: Send + Sync {
-    fn standing(&self, pool: &str, destination: DestinationId) -> MemberStanding;
+    fn standing(&self, member_set: &str, destination: DestinationId) -> MemberStanding;
 }
 
 /// What the operator states of one member for the hooks: its tags, its tier and its cost.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MemberFacts {
-    /// The member's model, as the hooks name it (empty = the member's name).
-    pub model: Text,
+    /// The member's wire name, as the hooks name it (empty = the member's name).
+    pub wire_name: Text,
     /// The operator's tags, shared with every candidate list that shows them.
     pub tags: Arc<[String]>,
     /// The operator's tier.
@@ -985,9 +1008,9 @@ impl EgressFarEnd<'_> {
             || self.route.bound.is_some()
     }
 
-    /// Whether `m` survives the unit's grants and binding on `pool` (every one present admits it)
+    /// Whether `m` survives the unit's grants and binding on `member_set` (every one present admits it)
     /// and its capacity meets every one of the request's `needs`.
-    fn grants_member(&self, pool: &str, m: &Member, needs: &Needs) -> bool {
+    fn grants_member(&self, member_set: &str, m: &Member, needs: &Needs) -> bool {
         meets(needs, m)
             && self
                 .route
@@ -995,11 +1018,11 @@ impl EgressFarEnd<'_> {
                 .as_ref()
                 .is_none_or(|grants| {
                     grants
-                        .get(pool)
+                        .get(member_set)
                         .is_some_and(|allowed| allowed.contains(&m.name))
                 })
             && self.route.member_grants.as_ref().is_none_or(|grants| {
-                grants.get(pool).is_some_and(|allowed| {
+                grants.get(member_set).is_some_and(|allowed| {
                     allowed.iter().any(|name| {
                         super::route::operator_name(m.name.as_bytes()) == name.as_bytes()
                     })
@@ -1012,7 +1035,7 @@ impl EgressFarEnd<'_> {
                 .route
                 .bound
                 .as_ref()
-                .is_none_or(|bound| bound.allows(pool, m))
+                .is_none_or(|bound| bound.allows(member_set, m))
     }
 
     /// The members are lent: with no constraint, grant or binding, or one that leaves them as they
@@ -1021,7 +1044,7 @@ impl EgressFarEnd<'_> {
     /// once, only when kept). `order` takes the hooks' order of them, naming only kept members.
     fn constrained(
         &self,
-        pool: &str,
+        member_set: &str,
         members: &[Member],
         primary: bool,
         order: &mut Vec<DestinationId>,
@@ -1042,7 +1065,7 @@ impl EgressFarEnd<'_> {
             kept.extend(
                 members
                     .iter()
-                    .filter(|m| self.grants_member(pool, m, &needs))
+                    .filter(|m| self.grants_member(member_set, m, &needs))
                     .cloned(),
             );
             return Ok(Shaped::Kept);
@@ -1078,7 +1101,7 @@ impl EgressFarEnd<'_> {
                         .iter()
                         .enumerate()
                         .filter(|(i, _)| keeps(*i))
-                        .filter(|(_, m)| self.grants_member(pool, m, &needs))
+                        .filter(|(_, m)| self.grants_member(member_set, m, &needs))
                         .map(|(i, m)| {
                             let mut member = m.clone();
                             if let Some(preferred) = &c.prioritize {
@@ -1117,7 +1140,7 @@ impl EgressFarEnd<'_> {
             members
                 .iter()
                 .filter(|m| {
-                    narrowing.admits(self.tags_of(m)) && self.grants_member(pool, m, &needs)
+                    narrowing.admits(self.tags_of(m)) && self.grants_member(member_set, m, &needs)
                 })
                 .cloned(),
         );
@@ -1128,13 +1151,14 @@ impl EgressFarEnd<'_> {
 impl Shape for EgressFarEnd<'_> {
     fn shape(
         &self,
-        pool: &str,
+        member_set: &str,
         members: &[Member],
         primary: bool,
         order: &mut Vec<DestinationId>,
         kept: &mut Vec<Member>,
     ) -> Option<Shaped> {
-        self.constrained(pool, members, primary, order, kept).ok()
+        self.constrained(member_set, members, primary, order, kept)
+            .ok()
     }
 }
 
@@ -1430,7 +1454,7 @@ impl EgressFarEnd<'_> {
         let callers_key = hard && read.passthrough;
         if !callers_key
             && self.breaker().observe_stated(
-                &read.pool,
+                &read.member_set,
                 read.destination,
                 classified.outcome,
                 read.reason.as_deref(),
@@ -1442,11 +1466,11 @@ impl EgressFarEnd<'_> {
             if hard {
                 self.egress
                     .telemetry
-                    .breaker_hard_down(&read.metric_pool, read.destination);
+                    .breaker_hard_down(&read.metric_member_set, read.destination);
             } else {
                 self.egress
                     .telemetry
-                    .breaker_trip(&read.metric_pool, read.destination);
+                    .breaker_trip(&read.metric_member_set, read.destination);
             }
         }
         if !callers_key && !matches!(classified.outcome, Outcome::RecordNothing) {
@@ -1510,7 +1534,7 @@ impl EgressFarEnd<'_> {
         let client_fault = matches!(classified.disposition, Disposition::ClientFault);
         if !inside_success && !client_fault && !(hard && read.passthrough) {
             self.egress.telemetry.upstream_failure_stated(
-                &read.metric_pool,
+                &read.metric_member_set,
                 read.destination,
                 classified.label,
                 read.stated.as_ref(),
@@ -1527,29 +1551,36 @@ impl EgressFarEnd<'_> {
         live.probe = read.probe.take();
     }
 
-    fn metric_pool<'m>(pool: &'m Text, member: &'m Member) -> &'m Text {
-        if pool.is_empty() {
+    fn metric_member_set<'m>(member_set: &'m Text, member: &'m Member) -> &'m Text {
+        if member_set.is_empty() {
             &member.name
         } else {
-            pool
+            member_set
         }
     }
 
     fn admit_taken(&self, taken: Taken, call: CallId) -> Pick {
         let Taken {
-            pool,
+            pool: member_set,
             member,
             permit,
             probe,
             degraded,
             attempt,
         } = taken;
-        self.claim_member(pool, member, Some(permit), probe, degraded, (attempt, call))
+        self.claim_member(
+            member_set,
+            member,
+            Some(permit),
+            probe,
+            degraded,
+            (attempt, call),
+        )
     }
 
     fn claim_member(
         &self,
-        pool: Text,
+        member_set: Text,
         member: Member,
         permit: Option<Permit>,
         probe: Option<u64>,
@@ -1559,7 +1590,7 @@ impl EgressFarEnd<'_> {
         let record = Dispatched {
             leg: self.route.leg,
             attempt,
-            pool: pool.clone(),
+            pool: member_set.clone(),
             destination: member.destination,
             // The member's name is its lane key (`plane<SEP>member`, as the seat built the
             // pool): the dial names the lane it went to, shared, never copied.
@@ -1569,7 +1600,7 @@ impl EgressFarEnd<'_> {
         // The pick, the dispatch record and the live attempt share the member's, the member set's and
         // the provider's own names: none is copied.
         let name = member.name.clone();
-        let picked_pool = pool.clone();
+        let picked_member_set = member_set.clone();
         let route = self.egress.routes.get(&member.destination);
 
         let passthrough = member.passthrough
@@ -1578,7 +1609,7 @@ impl EgressFarEnd<'_> {
                 .is_some_and(|a| a.passthrough());
         let provider = route.map(|r| r.provider.clone()).unwrap_or_default();
         let live = Live {
-            pool,
+            member_set,
             member,
             permit,
             probe,
@@ -1594,6 +1625,9 @@ impl EgressFarEnd<'_> {
             error_left: None,
             need: None,
             messages: false,
+            open_body: false,
+            body_shut: false,
+            open_left: 0,
             unjudged: None,
             failing: None,
             stated: None,
@@ -1612,7 +1646,7 @@ impl EgressFarEnd<'_> {
         self.retire(old);
         Pick::Member {
             name,
-            pool: picked_pool,
+            member_set: picked_member_set,
             passthrough,
             provider,
         }
@@ -1649,7 +1683,7 @@ impl EgressFarEnd<'_> {
         };
         if let Some(member) = probe {
             return self.claim_member(
-                self.route.pool.clone(),
+                self.route.member_set.clone(),
                 member,
                 None,
                 None,
@@ -1693,8 +1727,8 @@ impl EgressFarEnd<'_> {
             if matches!(cause, NoAnswer::Proxy) {
                 // The member was never reached: no breaker charge (and no probe verdict), no upstream
                 // failure stated against it. The failover is counted under its own reason.
-                let pool = Self::metric_pool(&live.pool, &live.member);
-                e.telemetry.failover(pool, net::PROXY);
+                let member_set = Self::metric_member_set(&live.member_set, &live.member);
+                e.telemetry.failover(member_set, net::PROXY);
                 live.probe = None;
                 self.lock().failed = Some(net::PROXY);
                 retirement.finish();
@@ -1713,21 +1747,21 @@ impl EgressFarEnd<'_> {
             // probe unhealthy): no second finding from here.
             if self.probe_of.is_none() {
                 let outcome = Outcome::Transient { retry_after: None };
-                let pool = Self::metric_pool(&live.pool, &live.member);
+                let member_set = Self::metric_member_set(&live.member_set, &live.member);
                 let destination = live.member.destination;
                 if self
                     .breaker()
-                    .observe(&live.pool, destination, outcome, now, token)
+                    .observe(&live.member_set, destination, outcome, now, token)
                 {
-                    e.telemetry.breaker_trip(pool, destination);
+                    e.telemetry.breaker_trip(member_set, destination);
                 }
                 e.telemetry.upstream_failure_stated(
-                    pool,
+                    member_set,
                     destination,
                     failure,
                     live.stated.as_ref(),
                 );
-                e.telemetry.failover(pool, failover);
+                e.telemetry.failover(member_set, failover);
             }
             live.probe = None;
             self.lock().failed = Some(failover);
@@ -1745,15 +1779,15 @@ impl EgressFarEnd<'_> {
         {
             // One lock: the diagnostic names the live attempt by borrow, then the refusal is set.
             let mut w = self.lock();
-            let (pool, member) = w.live.as_ref().map_or(("", ""), |live| {
+            let (member_set, member) = w.live.as_ref().map_or(("", ""), |live| {
                 (
-                    Self::metric_pool(&live.pool, &live.member),
+                    Self::metric_member_set(&live.member_set, &live.member),
                     live.member.name.as_str(),
                 )
             });
             tracing::error!(
                 diag = %crate::diagnostics::EGRESS_LOCAL_FRAMER_FAILED.banner(),
-                pool = %pool,
+                member_set = %member_set,
                 member = %member,
                 error = %cause.text,
                 "the host's own framer could not render the request for the upstream; refused as an \
@@ -1818,6 +1852,19 @@ impl EgressFarEnd<'_> {
             text: "native outbound input is invalid".into(),
             error: None,
         };
+        // An open body is not known when the head is signed: a style that signs over the body is refused (core
+        // never signs over part of a body), and no other style is handed a body hash.
+        if request.open_body && binding.needs_body_hash() {
+            tracing::warn!(
+                "the member's outbound auth style signs the request body, which is open; the attempt is not sent"
+            );
+            return Err(busbar_ports::PortError::Refused {
+                code: busbar_plugin_abi::fail::refused::R_POLICY,
+                text: "an outbound style that signs the body cannot sign an open request body"
+                    .into(),
+                error: None,
+            });
+        }
         let method = std::str::from_utf8(&request.verb).map_err(|_| invalid())?;
         let scope = if binding.scoped() {
             scope
@@ -1890,7 +1937,9 @@ impl EgressFarEnd<'_> {
             method,
             url,
             headers: &headers,
-            body_sha256: Some(busbar_contract::crypto::sha256(&request.body)),
+            // An open body is not known when the head is signed: no body hash is handed over for it.
+            body_sha256: (!request.open_body)
+                .then(|| busbar_contract::crypto::sha256(&request.body)),
             caller_cred: &[],
             scope,
             caller_grant: None,
@@ -2029,20 +2078,20 @@ impl EgressFarEnd<'_> {
             w.live.as_ref().map(|live| {
                 (
                     live.member.destination,
-                    live.pool.clone(),
+                    live.member_set.clone(),
                     live.member.name.clone(),
                     live.record.clone(),
                 )
             })
         };
-        let Some((destination, selected_pool, qualified_member, record)) = live else {
+        let Some((destination, selected_member_set, qualified_member, record)) = live else {
             self.lock().unsent = Some(RefusalCode::UnsentNoAttempt);
             return false;
         };
         // The member's own name within its lane: read off the shared qualified name, not copied.
         let member = busbar_kernel_ledger::cost::split_plane_lane(&qualified_member).1;
         if selected.as_ref().is_some_and(|handoff| {
-            !handoff.accepts(&selected_pool, &qualified_member, self.route.unit)
+            !handoff.accepts(&selected_member_set, &qualified_member, self.route.unit)
                 || request.attempt_no != record.attempt
         }) {
             self.settle_attempt(&record);
@@ -2053,12 +2102,12 @@ impl EgressFarEnd<'_> {
             return false;
         };
 
-        // A request that rides the member's WebSocket transport names no need of its own: it is the member's
+        // A request that rides the member's message transport names no need of its own: it is the member's
         // need whose transport spells the base URL `ws://` or `wss://`. A member with none bound is not sent
         // to (the walk moves on; the caller of an upgrade is answered before any 101).
-        let websocket = request.need == RIDE_WEBSOCKET;
-        let ride_named = if websocket {
-            route.websocket_ride()
+        let rides_messages = request.need == RIDE_MESSAGES;
+        let ride_named = if rides_messages {
+            route.message_ride()
         } else {
             Some(request.need)
         };
@@ -2124,7 +2173,7 @@ impl EgressFarEnd<'_> {
             // for a Need (`dest:<host>:<instance>`; the walk's member set is the plane instance's).
             crate::audit_ring::AUDIT.record_by(
                 INSECURE_TRANSPORT_REFUSED,
-                &crate::cold::far_end::insecure_dial_resource(destination, &self.route.pool),
+                &crate::cold::far_end::insecure_dial_resource(destination, &self.route.member_set),
                 crate::audit_ring::OUTCOME_REJECTED,
                 "system",
             );
@@ -2257,7 +2306,8 @@ impl EgressFarEnd<'_> {
                 self.settle_attempt(&record);
                 return false;
             }
-            let result = match bindings.select(&selected_pool, &qualified_member, destination) {
+            let result = match bindings.select(&selected_member_set, &qualified_member, destination)
+            {
                 Ok(crate::auth_bindings::native::SelectedCredential::None) => Ok(None),
                 Ok(crate::auth_bindings::native::SelectedCredential::Required(binding)) => self
                     .native_credential(binding, &request, url, scope.as_deref(), &defaults, now)
@@ -2440,11 +2490,11 @@ impl EgressFarEnd<'_> {
         // The send step resumes here, after the auth calls: one fresh reading for its cap and its anchors.
         let at = clocked(&e.clock);
         let cap_ms = self.attempt_cap(at.micros / 1000);
-        let (pool, stated, degraded) = {
+        let (member_set, stated, degraded) = {
             let w = self.lock();
             w.live.as_ref().map_or_else(Default::default, |l| {
                 (
-                    Self::metric_pool(&l.pool, &l.member).clone(),
+                    Self::metric_member_set(&l.member_set, &l.member).clone(),
                     l.stated.clone(),
                     l.degraded,
                 )
@@ -2453,9 +2503,21 @@ impl EgressFarEnd<'_> {
 
         if self.probe_of.is_none() && !degraded {
             e.telemetry
-                .upstream_attempt_stated(&pool, destination, stated.as_ref());
+                .upstream_attempt_stated(&member_set, destination, stated.as_ref());
         }
         if !self.owns_attempt(record.attempt, destination) {
+            return false;
+        }
+
+        // An open body's writes before its head (the opening, then the `upstream` answer's queued messages)
+        // are bounded by the request body limit: an opening past it is not sent.
+        let open_left = e.request_body_max.checked_sub(request.body.len());
+        if request.open_body && open_left.is_none() {
+            tracing::warn!(
+                "an open request body's opening is larger than the request body limit; the attempt is not sent"
+            );
+            self.lock().unsent = Some(RefusalCode::UnsentOpenRefused);
+            self.settle_attempt(&record);
             return false;
         }
 
@@ -2491,6 +2553,7 @@ impl EgressFarEnd<'_> {
 
                 unit: self.route.unit.get(),
                 plaintext_accepted: !url_is_tls(url),
+                open_body: request.open_body,
             },
             head,
             require_secure,
@@ -2512,7 +2575,10 @@ impl EgressFarEnd<'_> {
                     w.sent = true;
                     if let Some(live) = w.live.as_mut() {
                         live.need = Some(ride_named.unwrap_or(request.need));
-                        live.messages = websocket;
+                        live.messages = rides_messages;
+                        live.open_body = request.open_body;
+                        live.body_shut = false;
+                        live.open_left = open_left.unwrap_or(0);
                         live.conn = Some(conn);
                         live.anchor_ms = now_ms;
                     }
@@ -2548,8 +2614,25 @@ impl EgressFarEnd<'_> {
 
     async fn write_frame(&self, body: Vec<u8>, text: bool) -> bool {
         let conn = {
-            let w = self.lock();
-            match w.live.as_ref() {
+            let mut w = self.lock();
+            match w.live.as_mut() {
+                // An open body: more of it, until it is shut. Before the head (the `upstream` answer's queued
+                // messages) the writes are bounded by what the request body limit leaves.
+                Some(live) if live.open_body && !live.ended => {
+                    if live.body_shut || body.is_empty() {
+                        None
+                    } else if live.answered {
+                        live.conn
+                    } else if let Some(left) = live.open_left.checked_sub(body.len()) {
+                        live.open_left = left;
+                        live.conn
+                    } else {
+                        tracing::warn!(
+                            "an open request body's writes before its head passed the request body limit"
+                        );
+                        None
+                    }
+                }
                 Some(live) if live.answered && !live.ended => live.conn,
                 _ => None,
             }
@@ -2560,13 +2643,25 @@ impl EgressFarEnd<'_> {
         self.write_to(conn, &body, text).await
     }
 
-    /// The engine's close of a held WebSocket far end: the connection table's empty write that ends (after
+    /// The engine's close of a held message transport far end: the connection table's empty write that ends (after
     /// a finished message it is the close frame, `Conns::write`), offered until the connection takes it. The
     /// reads go on to the far end's own close; the attempt is settled by them as any answer's end is.
-    async fn close_messages(&self) -> bool {
+    ///
+    /// An open request body is ended only by an orderly close (the plane's UP_END): the same empty ending
+    /// write is its end (E_END). A close that is not orderly writes nothing: the body is shut and its stream
+    /// is reset when the attempt retires. Either way no more of it is written.
+    async fn close_messages(&self, orderly: bool) -> bool {
         let conn = {
-            let w = self.lock();
-            match w.live.as_ref() {
+            let mut w = self.lock();
+            match w.live.as_mut() {
+                Some(live) if live.open_body && !live.ended => {
+                    let open = !std::mem::replace(&mut live.body_shut, true);
+                    if open && orderly {
+                        live.conn
+                    } else {
+                        None
+                    }
+                }
                 Some(live) if live.messages && live.answered && !live.ended => live.conn,
                 _ => None,
             }
@@ -2615,7 +2710,7 @@ impl EgressFarEnd<'_> {
     async fn next_piece(&self, token: &Pass<Route>) -> Option<FarPiece> {
         let e = self.egress;
         let now = millis_of(e.clock.now());
-        let (conn, answered, wait_ms, target) = {
+        let (conn, answered, open_body, wait_ms, target) = {
             let w = self.lock();
             let live = w.live.as_ref()?;
             if live.ended {
@@ -2630,7 +2725,8 @@ impl EgressFarEnd<'_> {
                 ceiling.saturating_sub(spent)
             };
             let wait = match (live.answered, live.member.attempt_timeout_ms) {
-                (true, _) if self.route.wants_stream => stream_left(),
+                // An open body: its head was the bounded part; what follows is a stream.
+                (true, _) if self.route.wants_stream || live.open_body => stream_left(),
                 (true, _) => remaining.max(1),
 
                 (false, Some(ms)) => attempt_cap_ms(ms, remaining),
@@ -2641,6 +2737,7 @@ impl EgressFarEnd<'_> {
             (
                 conn,
                 live.answered,
+                live.open_body,
                 wait,
                 (live.record.attempt, live.member.destination),
             )
@@ -2658,7 +2755,22 @@ impl EgressFarEnd<'_> {
         let at = clocked(&e.clock);
         let piece = match read {
             Err(_elapsed) if !answered => {
+                if open_body {
+                    tracing::warn!(
+                        "no response head arrived within its budget while the request body was open; the attempt fails"
+                    );
+                }
                 return Some(self.no_answer(token, NoAnswer::Timeout, at));
+            }
+            // The connector refused an open body before a byte of it was sent (its session does not
+            // multiplex): the member is not charged, the walk moves on.
+            Ok(Err(ConnError::Refused)) if !answered && open_body => {
+                tracing::warn!(
+                    "an open request body was refused: the member's session does not multiplex; the walk moves on"
+                );
+                self.lock().unsent = Some(RefusalCode::UnsentOpenRefused);
+                self.settle();
+                return Some(fail_over());
             }
 
             Ok(Err(err)) if !answered && err.is_auth() => {
@@ -2709,7 +2821,7 @@ impl EgressFarEnd<'_> {
                 self.trailers(&piece, buf[..piece.len].to_vec())
             }
             PieceKind::Body if answered => {
-                // A WebSocket far end that answered 101: the piece is of a message, and says so (its end
+                // A message transport far end that answered 101: the piece is of a message, and says so (its end
                 // from the transport's own mark; its kind from the connection table, where it states one).
                 let messages = self.lock().live.as_ref().is_some_and(|l| l.messages);
                 self.capped(FarPiece {
@@ -2765,6 +2877,13 @@ impl EgressFarEnd<'_> {
         // this one (a redirect's target): it never reaches the plane, whatever the walk does with the
         // answer (docs/security.md, "Redirects are refused, never followed").
         let failing = !matches!(piece.status, Some(WireStatusClass::Success) | None);
+        // A failing head while the request body is open: the body is shut, never ended (its stream is reset
+        // when the attempt retires), and the walk or the plane decides as for a whole body.
+        if failing {
+            if let Some(live) = self.lock().live.as_mut().filter(|live| live.open_body) {
+                live.body_shut = true;
+            }
+        }
         let mut answer = self.first_piece(token, piece, Vec::new(), at);
         // The head is read only for an answer that keeps it.
         if !answer.fail_over {
@@ -2873,21 +2992,21 @@ impl EgressFarEnd<'_> {
                 .map(|live| {
                     (
                         live.record.attempt,
-                        live.pool.clone(),
-                        Self::metric_pool(&live.pool, &live.member).clone(),
+                        live.member_set.clone(),
+                        Self::metric_member_set(&live.member_set, &live.member).clone(),
                         live.member.destination,
                     )
                 })
         };
-        if let Some((attempt, pool, metric_pool, destination)) = target {
+        if let Some((attempt, member_set, metric_member_set, destination)) = target {
             if self.breaker().observe(
-                &pool,
+                &member_set,
                 destination,
                 Outcome::Transient { retry_after: None },
                 at.secs,
                 token,
             ) {
-                e.telemetry.breaker_trip(&metric_pool, destination);
+                e.telemetry.breaker_trip(&metric_member_set, destination);
             }
             if !self.owns_attempt(attempt, destination) {
                 return FarPiece {
@@ -3033,7 +3152,7 @@ impl EgressFarEnd<'_> {
                 (Reading::take(self, live), live.degraded)
             };
             self.breaker()
-                .observe(&reading.pool, target.1, Outcome::Success, now, token);
+                .observe(&reading.member_set, target.1, Outcome::Success, now, token);
             reading.probe = None;
             let spent = self.breaker().spend_budget(target.1);
             let committed = {
@@ -3170,20 +3289,23 @@ impl EgressFarEnd<'_> {
             let mut retirement = Retirement { owner: self, live };
             let live = &mut retirement.live;
             if let Some(classified) = live.failing.take() {
-                let pool = Self::metric_pool(&live.pool, &live.member).clone();
+                let member_set = Self::metric_member_set(&live.member_set, &live.member).clone();
                 let destination = live.member.destination;
                 self.record(live, token, classified, secs_of(e.clock.now()));
                 e.telemetry.upstream_failure_stated(
-                    &pool,
+                    &member_set,
                     destination,
                     classified.label,
                     live.stated.as_ref(),
                 );
-                e.telemetry.failover(&pool, classified.label);
+                e.telemetry.failover(&member_set, classified.label);
                 let mut w = self.lock();
                 if matches!(classified.disposition, Disposition::ContextLength) {
-                    w.walk
-                        .refused_for_size(&e.ports(self.breaker()), &live.pool, &live.member);
+                    w.walk.refused_for_size(
+                        &e.ports(self.breaker()),
+                        &live.member_set,
+                        &live.member,
+                    );
                 }
                 w.failed = Some(classified.label);
             }
@@ -3207,13 +3329,13 @@ impl Drop for EgressFarEnd<'_> {
 
 impl FarEnd for EgressFarEnd<'_> {
     fn member_wait(&self, token: &Pass<Route>, member: &str) -> Option<u32> {
-        let pool = self.egress.pools.get(&self.route.pool)?;
-        let at = pool
+        let member_set = self.egress.member_sets.get(&self.route.member_set)?;
+        let at = member_set
             .members
             .iter()
             .find(|m| super::route::operator_name(m.name.as_bytes()) == member.as_bytes())?;
         let left = self.breaker().cooldown_remaining(
-            &pool.name,
+            &member_set.name,
             at.destination,
             secs_of(self.egress.clock.now()),
             token,
@@ -3305,7 +3427,8 @@ impl FarEnd for EgressFarEnd<'_> {
                 }
                 if ended {
                     if fault == FAULT_NONE && !live.delivered {
-                        w.completed = Some((live.pool.clone(), live.member.clone(), live.call));
+                        w.completed =
+                            Some((live.member_set.clone(), live.member.clone(), live.call));
                     }
                     w.live.take()
                 } else {
@@ -3376,32 +3499,66 @@ impl FarEnd for EgressFarEnd<'_> {
         let taken = {
             let mut w = self.lock();
             if w.live.is_some() || w.walking || w.retiring != 0 || self.probe_of.is_some() {
+                tracing::warn!(
+                    live = w.live.is_some(),
+                    ended = w.live.as_ref().is_some_and(|live| live.ended),
+                    walking = w.walking,
+                    retiring = w.retiring,
+                    probe = self.probe_of.is_some(),
+                    "a further exchange was refused before continuation"
+                );
                 return false;
             }
-            let Some((pool, member, call)) = w.completed.take() else {
+            let Some((member_set, member, call)) = w.completed.take() else {
+                tracing::warn!("a further exchange has no completed response to continue");
                 return false;
             };
-            if call != token.call() || pool != request.pool || member.name != request.member {
+            if call != token.call()
+                || member_set != request.member_set
+                || member.name != request.member
+            {
+                tracing::warn!(
+                    same_call = call == token.call(),
+                    same_member_set = member_set == request.member_set,
+                    same_member = member.name == request.member,
+                    "a further exchange does not name its completed response"
+                );
                 return false;
             }
             // Shape consults this far end's locks, so call it outside the state lock.
             w.walking = true;
-            (pool, member.destination, w.walk.clone())
+            (member_set, member.destination, w.walk.clone())
         };
-        let (pool, destination, walk) = taken;
+        let (member_set, destination, walk) = taken;
         let mut walking = Walking { owner: self, walk };
         let ports = self.egress.ports(self.breaker());
         let at = self.egress.clock.now(); // time: threaded by step 7
-        let Some(taken) = walking
-            .walk
-            .continue_member(&ports, &pool, destination, self, token, at)
+        let Some(taken) =
+            walking
+                .walk
+                .continue_member(&ports, &member_set, destination, self, token, at)
         else {
+            tracing::warn!(
+                expired = walking.walk.ctx().expired(secs_of(at)),
+                previously_taken = walking.walk.ctx().is_excluded(destination),
+                "a further exchange was refused by member admission"
+            );
             return false;
         };
         request.attempt_no = taken.attempt;
         self.admit_taken(taken, token.call());
         drop(walking);
-        self.send_attempt(token, request, None).await
+        let sent = self.send_attempt(token, request, None).await;
+        if !sent {
+            let w = self.lock();
+            tracing::warn!(
+                unsent = ?w.unsent,
+                refused = ?w.refused,
+                credential_refused = w.credential_refused,
+                "a further exchange was admitted but its send was refused"
+            );
+        }
+        sent
     }
 
     fn candidates(
@@ -3409,28 +3566,28 @@ impl FarEnd for EgressFarEnd<'_> {
         _token: &Pass<Route>,
         each: &mut dyn FnMut(CandidateFacts, &Text),
     ) -> bool {
-        let Some(pool) = self.egress.pools.get(&self.route.pool) else {
+        let Some(member_set) = self.egress.member_sets.get(&self.route.member_set) else {
             return false;
         };
         let needs = self.held_needs();
         // Indexes are stable positions in this exact admissible member set, including filtered gaps.
-        for (idx, m) in pool.admissible_members().iter().enumerate() {
-            if !self.grants_member(pool.name.as_str(), m, &needs) {
+        for (idx, m) in member_set.admissible_members().iter().enumerate() {
+            if !self.grants_member(member_set.name.as_str(), m, &needs) {
                 continue;
             }
             let facts = self.facts_of(m);
             let standing = self
                 .signals
                 .as_ref()
-                .map(|s| s.standing(&pool.name, m.destination))
+                .map(|s| s.standing(&member_set.name, m.destination))
                 .unwrap_or_default();
             // Every text is shared: the operator's facts, the member's name, its route's provider.
             each(
                 CandidateFacts {
                     idx,
-                    model: facts
-                        .filter(|f| !f.model.is_empty())
-                        .map_or_else(|| m.name.clone(), |f| f.model.clone()),
+                    wire_name: facts
+                        .filter(|f| !f.wire_name.is_empty())
+                        .map_or_else(|| m.name.clone(), |f| f.wire_name.clone()),
                     provider: self
                         .egress
                         .routes
@@ -3457,9 +3614,9 @@ impl FarEnd for EgressFarEnd<'_> {
     }
 
     fn scope(&self, _token: &Pass<Route>) -> Option<super::RoutedScope> {
-        let pool = self.egress.pools.get(&self.route.pool)?;
+        let member_set = self.egress.member_sets.get(&self.route.member_set)?;
         Some(super::RoutedScope {
-            pool: pool.name.clone(),
+            member_set: member_set.name.clone(),
             container: Text::EMPTY,
         })
     }
@@ -3469,8 +3626,8 @@ impl FarEnd for EgressFarEnd<'_> {
         let Some((name, primary)) = w.walk.walking() else {
             return Some(0);
         };
-        let pool = self.egress.pools.get(name)?;
-        Some(w.walk.untried(pool, self, primary))
+        let member_set = self.egress.member_sets.get(name)?;
+        Some(w.walk.untried(member_set, self, primary))
     }
 
     fn failure(&self, _token: &Pass<Route>) -> Option<&'static str> {
@@ -3512,8 +3669,12 @@ impl FarEnd for EgressFarEnd<'_> {
         self.write_frame(request.body, request.text)
     }
 
-    fn close<'a>(&'a self, _token: &'a Pass<Route>) -> impl Future<Output = bool> + Send + 'a {
-        self.close_messages()
+    fn close<'a>(
+        &'a self,
+        _token: &'a Pass<Route>,
+        orderly: bool,
+    ) -> impl Future<Output = bool> + Send + 'a {
+        self.close_messages(orderly)
     }
 }
 

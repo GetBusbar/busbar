@@ -164,8 +164,22 @@ impl ResponsePieces {
             if self.eof {
                 return Ok(None);
             }
-            let Some(frame) =
-                std::future::poll_fn(|cx| Pin::new(&mut self.body).poll_frame(cx)).await
+            let Some(frame) = std::future::poll_fn(|cx| {
+                // Drain every accepted frame before observing the relay's completion. The
+                // remaining parts of a large message were drained above, too.
+                if let std::task::Poll::Ready(frame) = Pin::new(&mut self.body).poll_frame(cx) {
+                    return std::task::Poll::Ready(Ok(frame));
+                }
+                if let Some(kinds) = &self.kinds {
+                    if kinds.limit().poll_over(cx).is_ready() && kinds.limit().reached() {
+                        return std::task::Poll::Ready(Err(InputError::Delivery(
+                            busbar_contract::response_delivery::ResponseStop::Deadline,
+                        )));
+                    }
+                }
+                std::task::Poll::Pending
+            })
+            .await?
             else {
                 self.eof = true;
                 return Ok(None);

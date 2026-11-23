@@ -47,7 +47,7 @@ pub struct Admit {
     pub classes: Arc<[String]>,
     /// The resolved caller key (the balance and the budget chain).
     pub key: Arc<VirtualKey>,
-    /// The generation's cost model the request was admitted under.
+    /// The generation's cost table the request was admitted under.
     pub cost: Arc<CostModel>,
     /// The arrival epoch, seconds.
     pub arrived: u64,
@@ -236,8 +236,8 @@ impl PortBilling {
             arrived,
         } = admit;
         // The seat's instance lane is the unit's member set and its first lane: the lane shares it.
-        let pool = String::from(lane.as_str());
-        let grant = self.gov.try_admit(&cost, &key, &pool, arrived)?;
+        let member_set = String::from(lane.as_str());
+        let grant = self.gov.try_admit(&cost, &key, &member_set, arrived)?;
         let unit = self.keys.mint();
         let charge = grant.charge().clone();
         self.money.open_admitted(
@@ -246,7 +246,7 @@ impl PortBilling {
                 key,
                 cost,
                 lane: super::money::Lane::shared(lane),
-                pool,
+                member_set,
                 classes: Arc::clone(&classes),
                 arrived,
                 fee: FeeRefund::PlaneFeeUnits(Arc::default()),

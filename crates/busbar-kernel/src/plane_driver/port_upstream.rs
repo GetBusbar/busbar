@@ -48,8 +48,8 @@ use crate::retry::{Retry, RetryPolicy, RetrySite};
 const STICKY_MAX: usize = 256;
 
 /// What a FORWARD asked core to choose candidates by (§8.6 wants). A key stated with the wrong shape, and any
-/// key core does not read, is ignored. Core reads names only: what a member is to the plane (a model, a
-/// server, an agent) it never learns.
+/// key core does not read, is ignored. Core reads names only: what a member is to the plane (a wire name, a
+/// server, a peer) it never learns.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Wants {
     /// W_MEMBER: the member, or member group, of the route's walk the request names (the selector the one
@@ -231,10 +231,13 @@ impl Need {
 /// One member the walk picked, as the plane's `Target` states it (operator vocabulary, never a plugin).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TargetIdentity {
-    /// A declared registration uses the requesting plane's wire format and request model.
+    /// A declared registration uses the requesting plane's wire format and the request's own wire name.
     Registration,
-    /// A provider model always uses the values resolved in this generation's catalog.
-    Model { dialect: Box<str>, model: Box<str> },
+    /// A catalogued upstream always uses the wire format and wire name resolved in this generation's catalog.
+    Catalog {
+        wire_format: Box<str>,
+        wire_name: Box<str>,
+    },
 }
 
 /// The TGT_* flags of the `Target` core hands a plane for one pick: the target record's own, with
@@ -253,7 +256,7 @@ pub fn target_flags(stated: u32, caller_owned: bool) -> u32 {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
     /// Exact member set and member returned by the admitted walk, before display-name conversion.
-    pub pool: Box<str>,
+    pub member_set: Box<str>,
     pub qualified_member: Box<str>,
     pub identity: TargetIdentity,
     /// Frozen configured rate-resource label; descriptive data, never admission authority.
@@ -277,7 +280,7 @@ impl Candidate {
     /// re-resolution of the same target is asked for beside [`Self::qualified_member`].
     #[must_use]
     pub fn walked(&self) -> &str {
-        &self.pool
+        &self.member_set
     }
 
     /// Runs `f` over the [`TargetIn`] of attempt `attempt` (from 1) to this member.
@@ -285,23 +288,26 @@ impl Candidate {
         &self,
         attempt: u32,
         dialect: &str,
-        model: &str,
+        wire_name: &str,
         f: impl FnOnce(&TargetIn<'_>) -> R,
     ) -> R {
-        self.with_admission_target(attempt, dialect, model, &[], f)
+        self.with_admission_target(attempt, dialect, wire_name, &[], f)
     }
 
     pub(crate) fn with_admission_target<R>(
         &self,
         attempt: u32,
         dialect: &str,
-        model: &str,
+        wire_name: &str,
         admission: &[u8],
         f: impl FnOnce(&TargetIn<'_>) -> R,
     ) -> R {
-        let (dialect, model) = match &self.identity {
-            TargetIdentity::Registration => (dialect, model),
-            TargetIdentity::Model { dialect, model } => (dialect.as_ref(), model.as_ref()),
+        let (dialect, wire_name) = match &self.identity {
+            TargetIdentity::Registration => (dialect, wire_name),
+            TargetIdentity::Catalog {
+                wire_format,
+                wire_name,
+            } => (wire_format.as_ref(), wire_name.as_ref()),
         };
         // The params are lent in this call's frame; a member with more than `PARAMS_INLINE` spills to the heap.
         let mut params = smallvec::SmallVec::<[Pair<'_>; PARAMS_INLINE]>::new();
@@ -313,7 +319,7 @@ impl Candidate {
             attempt,
             flags: self.flags,
             dialect,
-            model,
+            model: wire_name,
             base_path: &self.base_path,
             upstream: &self.upstream,
             provider: &self.provider,
@@ -341,7 +347,7 @@ pub trait Members: Send {
     }
     fn select_request(
         &mut self,
-        _receipt: &super::request_admission::RequestPoolReceipt,
+        _receipt: &super::request_admission::RequestMemberSetReceipt,
         _wants: &Wants,
     ) -> bool {
         false
@@ -469,10 +475,14 @@ pub trait UpChunks: Send {
         std::future::ready(false)
     }
 
-    /// The engine closes the far end's side of a message session (its close frame goes out). Nothing is read
-    /// or written after it.
-    fn close(&mut self) -> impl Future<Output = ()> + Send {
-        std::future::ready(())
+    /// The engine closes the far end's side of a message session (its close frame goes out). `orderly` = the
+    /// plane ended it (UP_END): only then is an open request body ended; every other close (UP_CUT, FINISH,
+    /// the caller gone, an error, a budget or ceiling cut) shuts it unended. Nothing is written after it.
+    /// `true` = the far end's answer is still read (an open body whose end went out: only the request half
+    /// is closed); `false` = nothing is read after it either (the default).
+    fn close(&mut self, orderly: bool) -> impl Future<Output = bool> + Send {
+        let _ = orderly;
+        std::future::ready(false)
     }
 
     /// The code the far end closed its side of a message session with, as its transport stated it
@@ -1034,7 +1044,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
     task: &mut Task<'_, K>,
     wants: &Wants,
     dialect: &str,
-    model: &str,
+    wire_name: &str,
     members: &mut M,
     send: &mut S,
     resolver: &Resolver<'_>,
@@ -1076,7 +1086,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
         };
         let mut fed = if task.selected_attempts() {
             let Some(prepared) =
-                task.prepare_selected(&member, attempts, dialect, model, effects)?
+                task.prepare_selected(&member, attempts, dialect, wire_name, effects)?
             else {
                 tracing::warn!(member = %member.upstream, attempt = attempts, "the plane declined the selected member before sending");
                 members.declined(&member);
@@ -1129,7 +1139,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             }
         } else {
             let answer =
-                member.with_target(attempts, dialect, model, |t| task.upstream(t, effects))?;
+                member.with_target(attempts, dialect, wire_name, |t| task.upstream(t, effects))?;
             if answer
                 .attempt
                 .as_ref()
@@ -1256,12 +1266,12 @@ pub async fn probe_member<K: Calls + ?Sized, S: UpSend>(
     calls: &K,
     member: &Candidate,
     dialect: &str,
-    model: &str,
+    wire_name: &str,
     send: &mut S,
     effects: &dyn Effects,
 ) -> Result<ProbeOutcome, SessionError> {
     let (mut task, answer) =
-        member.with_target(1, dialect, model, |t| Task::probe(calls, t, effects))?;
+        member.with_target(1, dialect, wire_name, |t| Task::probe(calls, t, effects))?;
     if answer
         .attempt
         .as_ref()

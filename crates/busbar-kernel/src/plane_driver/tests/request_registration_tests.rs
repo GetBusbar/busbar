@@ -43,7 +43,7 @@ fn command_scope_cannot_alias_a_catalog_or_an_unrelated_default_registration() {
             .is_err());
     }
     let registrations = table(&[definition("seat", true), definition("http", false)]);
-    let default = Arc::new(SeatPool::of("seat", &registrations).unwrap());
+    let default = Arc::new(SeatMemberSet::of("seat", &registrations).unwrap());
     assert!(RequestRoutes::new("seat", None, None, Some(default))
         .unwrap()
         .with_registrations(registrations)
@@ -97,7 +97,7 @@ async fn command_uses_original_pool_chain_and_one_request_count() {
         .unwrap()
         .registration(&routes, None, "command")
         .unwrap();
-    assert_eq!(receipt.pool(), "seat\u{1f}command");
+    assert_eq!(receipt.member_set(), "seat\u{1f}command");
     assert!(!ctx.effects_allowed());
     let gov = Arc::new(
         GovState::new_with_core(crate::real_store::core().await, None, None)
@@ -113,7 +113,7 @@ async fn command_uses_original_pool_chain_and_one_request_count() {
         )
         .unwrap();
     assert_eq!(admitted.charge().chain(), Some(&plan));
-    assert_eq!(admitted.pool(), "seat\u{1f}command");
+    assert_eq!(admitted.member_set(), "seat\u{1f}command");
     assert!(Arc::ptr_eq(
         admitted.registered_command().unwrap(),
         &command
@@ -648,7 +648,7 @@ fn selected_rig_kind(
         definition("b", false),
         definition("command", true),
     ]);
-    let registration = Arc::new(SeatPool::of("seat", &upstreams).unwrap());
+    let registration = Arc::new(SeatMemberSet::of("seat", &upstreams).unwrap());
     let routes = RequestRoutes::new("seat", scope_kind, None, Some(registration))
         .unwrap()
         .with_registrations(Arc::clone(&upstreams))
@@ -844,8 +844,8 @@ fn a_key_narrowed_after_admission_loses_the_selected_walk() {
 /// Section pools over registrations `m1`, `m2`: `p` is `member_granted`, `q` is ordinary.
 fn section_routes(scope_kind: &str) -> RequestRoutes {
     let upstreams = table(&[definition("m1", false), definition("m2", false)]);
-    let registration = Arc::new(SeatPool::of("seat", &upstreams).unwrap());
-    let pool = |member_granted: bool| SectionPool {
+    let registration = Arc::new(SeatMemberSet::of("seat", &upstreams).unwrap());
+    let pool = |member_granted: bool| SectionMemberSet {
         members: vec!["m1".into(), "m2".into()],
         fallback: None,
         member_granted,
@@ -991,7 +991,11 @@ fn a_scope_local_unit_resolves_the_one_entry_the_grant_reaches_and_routes_nowher
         let (ctx, _lease) = context_with_key(unit + 1, pool_scoped("reach", grant));
         let local = allocation(ctx).local(&routes).unwrap();
         assert_eq!(local.domain(), &RequestDomain::Local, "{grant:?}");
-        assert_eq!(local.pool(), format!("seat{PLANE_LANE_SEP}"), "{grant:?}");
+        assert_eq!(
+            local.member_set(),
+            format!("seat{PLANE_LANE_SEP}"),
+            "{grant:?}"
+        );
         assert!(
             local.member_grants().is_empty(),
             "{grant:?}: a local unit is granted no member"

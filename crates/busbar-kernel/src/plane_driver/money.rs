@@ -83,10 +83,10 @@ pub struct UnitEnd {
 pub struct UnitMoney {
     /// The caller's key (the balance and the budget chain).
     pub key: Arc<VirtualKey>,
-    /// The generation's cost model (the rate card and the budget chain).
+    /// The generation's cost table (the rate card and the budget chain).
     pub cost: Arc<CostModel>,
     /// The member set the unit routes over (a member set-scoped budget applies only to it).
-    pub pool: String,
+    pub member_set: String,
     /// The lane the unit's counts are priced, ledgered and metered under: the serving member's
     /// name, or the ledger lane the plane named ([`MoneySeam::laned`]). An opaque key to the
     /// kernel; the rate card and the metering row are keyed by it.
@@ -273,7 +273,7 @@ impl ParentMoney {
         gov.budget_spent(
             &self.money.cost,
             &self.money.key,
-            &self.money.pool,
+            &self.money.member_set,
             self.money.arrived,
         )
     }
@@ -286,7 +286,7 @@ impl ParentMoney {
         Arc::ptr_eq(&self.money.key, &money.key)
             && Arc::ptr_eq(&self.money.cost, &money.cost)
             && Arc::ptr_eq(&self.grant, grant)
-            && self.money.pool == money.pool
+            && self.money.member_set == money.member_set
             && self.money.arrived == money.arrived
             && self.money.charge == money.charge
     }
@@ -523,7 +523,7 @@ impl Drop for FeeParticipation {
                     match observer {
                         // Observed: refund exactly the legs the original charge reached.
                         Some(observer) => self.account.gov.refund_fee_unit_observed(
-                            &m.pool,
+                            &m.member_set,
                             unit,
                             Some(m.charge.raw_era()),
                             observer,
@@ -531,7 +531,7 @@ impl Drop for FeeParticipation {
                         None => self.account.gov.refund_fee_unit_in_era(
                             &m.cost,
                             &m.key,
-                            &m.pool,
+                            &m.member_set,
                             m.arrived,
                             unit,
                             Some(m.charge.raw_era()),
@@ -855,14 +855,14 @@ impl PlaneMoney {
             return Err(Refusal::Unavailable);
         }
         let money = &open.money;
-        let (_, pool) = busbar_kernel_ledger::cost::split_plane_lane(&money.pool);
+        let (_, member_set) = busbar_kernel_ledger::cost::split_plane_lane(&money.member_set);
         let chain = money
             .cost
             .chain_carried(&money.key, money.charge.chain())
             .map_err(|_| Refusal::Unavailable)?;
         let targets = chain
             .iter()
-            .filter(|bucket| bucket.applies_to_pool(pool))
+            .filter(|bucket| bucket.applies_to_pool(member_set))
             .map(|bucket| crate::governance::unit_checkpoint::UnitTarget {
                 bucket: bucket.bucket_id.to_string(),
                 window: crate::governance::budget_window(bucket.window, money.arrived),
@@ -1431,10 +1431,10 @@ impl PlaneMoney {
                 return None;
             }
             let m = &open.money;
-            let (_, pool) = busbar_kernel_ledger::cost::split_plane_lane(&m.pool);
+            let (_, member_set) = busbar_kernel_ledger::cost::split_plane_lane(&m.member_set);
             let attribution = busbar_kernel_audit::attribution(
                 m.key.group.as_deref().unwrap_or_default(),
-                pool,
+                member_set,
                 open.provider.as_deref().unwrap_or_default(),
             );
             Some((
@@ -1494,11 +1494,11 @@ impl PlaneMoney {
             let previous = units.entry(name.clone()).or_default();
             *previous = previous.checked_add(*count).ok()?;
         }
-        let (_, pool) = busbar_kernel_ledger::cost::split_plane_lane(&m.pool);
+        let (_, member_set) = busbar_kernel_ledger::cost::split_plane_lane(&m.member_set);
         let targets = match m.cost.chain_carried(&m.key, m.charge.chain()) {
             Ok(chain) => chain
                 .iter()
-                .filter(|bucket| bucket.applies_to_pool(pool))
+                .filter(|bucket| bucket.applies_to_pool(member_set))
                 .map(|bucket| UnitTarget {
                     bucket: bucket.bucket_id.to_string(),
                     window: crate::governance::budget_window(bucket.window, m.arrived),
@@ -1587,7 +1587,7 @@ impl PlaneMoney {
             &m.cost,
             &m.key,
             m.charge.chain(),
-            &m.pool,
+            &m.member_set,
             m.lane.as_str(),
             provider,
             &units,
@@ -1612,7 +1612,7 @@ impl PlaneMoney {
     }
 
     fn dry(&self, unit: UnitKey, m: &UnitMoney, counts: &[(u32, Count)]) -> bool {
-        let (_, pool) = busbar_kernel_ledger::cost::split_plane_lane(&m.pool);
+        let (_, pool) = busbar_kernel_ledger::cost::split_plane_lane(&m.member_set);
         let remaining = self
             .gov
             .session_budget_remaining(&m.cost, &m.key, m.arrived, pool);
