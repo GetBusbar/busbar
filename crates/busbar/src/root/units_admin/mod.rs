@@ -2245,6 +2245,12 @@ fn record_forbidden(binding: &AdminBinding, walk: &AdminWalk) {
     let Some(actor) = walk.principal.as_ref().map(|p| p.as_str()) else {
         return;
     };
+    // A verb that seals its own row ([`seal_root_only`]) records this refusal there, naming its
+    // principal: one refusal, one row (TRUST-ADMIN-PRODUCER-DESIGN r3 §5.1). The generic
+    // `admin.forbidden` row is for a refusal nothing else records.
+    if walk.verb.as_ref().is_some_and(seals_its_own_row) {
+        return;
+    }
     let path = walk.request.path().split('?').next().unwrap_or("");
     if let busbar_kernel::ratelimit::RateCheck::Denied {
         first_in_window: true,
@@ -2756,6 +2762,17 @@ pub(crate) fn audit(walk: &AdminWalk, ended: &Outcome) -> busbar_contract::Audit
         op_class: resolved.op_class(),
         finish: finish_of(ended),
     }
+}
+
+/// Whether a refusal of `resolved` before the kernel ran is recorded by the verb's own row
+/// ([`seal_root_only`]): a root-only mutating verb that declares an audit action.
+fn seals_its_own_row(resolved: &ResolvedVerb) -> bool {
+    !resolved.read_only
+        && kernel_verb(resolved).is_some_and(|v| NEW_VERBS.contains(&v))
+        && kernel_verb(resolved)
+            .and_then(busbar_core_admin::verb::row_of)
+            .and_then(|row| row.audit_action)
+            .is_some()
 }
 
 fn seal_root_only(walk: &AdminWalk, resolved: &ResolvedVerb, applied: bool) {
