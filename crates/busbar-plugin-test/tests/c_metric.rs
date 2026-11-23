@@ -9,11 +9,13 @@
 
 use std::sync::Arc;
 
-use busbar_kernel::recorder::{MetricDeclIn, Observed, Recorder, Scope, Value, MAX_LABEL_SETS};
+use busbar_kernel::recorder::{
+    audit_refusal, MetricDecl, Observed, Recorder, Scope, Value, MAX_LABEL_SETS,
+};
 use busbar_plugin_abi::records::metric::{MX_ADD, MX_COUNTER};
 use busbar_plugin_abi::types::KindCode;
 
-const HITS: MetricDeclIn<'static> = MetricDeclIn {
+const HITS: MetricDecl<'static> = MetricDecl {
     id: 1,
     kind: MX_COUNTER,
     name: "hits_total",
@@ -22,7 +24,7 @@ const HITS: MetricDeclIn<'static> = MetricDeclIn {
 
 #[test]
 fn declared_metrics_survive_reconfigure() {
-    let recorder = Recorder::new();
+    let recorder = Recorder::new(audit_refusal);
     let m = recorder
         .declare(KindCode::Store, "main", &[HITS])
         .expect("declare");

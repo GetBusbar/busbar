@@ -4,11 +4,11 @@
 //! FU2 (B32): `/metrics/hooks` across reload, IF §12.17. Counters keyed by instance name survive a reload that
 //! still names the instance; a removed instance's series are dropped at that reload.
 
-use busbar_kernel::recorder::{MetricDeclIn, Recorder, Scope, Value};
+use busbar_kernel::recorder::{audit_refusal, MetricDecl, Recorder, Scope, Value};
 use busbar_plugin_abi::records::metric::{MX_ADD, MX_COUNTER};
 use busbar_plugin_abi::types::KindCode;
 
-const CALLS: MetricDeclIn<'static> = MetricDeclIn {
+const CALLS: MetricDecl<'static> = MetricDecl {
     id: 1,
     kind: MX_COUNTER,
     name: "calls_total",
@@ -38,7 +38,7 @@ fn total(r: &Recorder, scope: Scope, instance: &str) -> Option<f64> {
 
 #[test]
 fn counters_survive_reload_of_same_name_and_removed_instance_is_dropped() {
-    let r = Recorder::new();
+    let r = Recorder::new(audit_refusal);
     open(&r, KindCode::Hook, "headroom", 1.0);
     open(&r, KindCode::Hook, "headroom", 2.0);
     open(&r, KindCode::Hook, "ranking", 5.0);
@@ -66,7 +66,7 @@ fn counters_survive_reload_of_same_name_and_removed_instance_is_dropped() {
 
 #[test]
 fn reload_does_not_touch_other_kinds_series_of_a_kept_name() {
-    let r = Recorder::new();
+    let r = Recorder::new(audit_refusal);
     open(&r, KindCode::Hook, "x", 1.0);
     open(&r, KindCode::Export, "x", 1.0);
     r.reconfigure(&[(KindCode::Hook, "x")]);
