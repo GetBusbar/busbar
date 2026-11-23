@@ -15,6 +15,10 @@
 //!
 //! Nothing here is gated: the image is linked into the test, so a missing image fails the build, never skips.
 
+#[path = "fixtures/open_body_tls.rs"]
+mod open_body_tls;
+use open_body_tls::{pki, server_config, Pki};
+
 use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -24,8 +28,6 @@ use busbar_contract::abi::mechanism::rendering::{ReadBlob, ReadNeed};
 use busbar_contract::conn::{
     ConnError, ConnId, Conns, DeclaredConns, InstanceId, OpenDesc, PieceKind, PollConns,
 };
-#[path = "fixtures/open_body_tls.rs"]
-mod open_body_tls;
 use busbar_contract::json::json;
 use busbar_contract::storage::{StorageAccount, StorageDenied, StorageSource};
 use busbar_contract::transport::trust::EgressTrust;
@@ -36,7 +38,6 @@ use busbar_plugin_abi::plane::CARRIER_HTTP;
 use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
 use bytes::Bytes;
-use open_body_tls::{pki, server_config, Pki};
 use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc;
 
