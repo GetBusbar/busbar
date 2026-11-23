@@ -347,9 +347,12 @@ impl NativeDataRoute {
         // walk route is served only while its one walk holds a member (a plane whose block configures no
         // member has no active walk route). With none, the walk has nothing
         // to reach; the route is not mounted and a request to it is answered as one to no route.
+        // D168: a route may explicitly state that it serves an empty walk, such as protocol
+        // initialization with an empty catalogue. All the admission rules above still apply.
         if admission_of(record) == Admission::Walk
             && !seat.driver.port().dialects().is_empty()
             && !seat.request_routes.walks_any_member()
+            && !seat.driver.port().route_serves_empty_walk(mounted.route)
         {
             return Err(NO_CONFIGURED_MEMBER);
         }
