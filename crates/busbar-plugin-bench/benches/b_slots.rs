@@ -16,10 +16,10 @@
 //! Run on the EC2 bench shape; the output is published with the MR.
 
 use std::hint::black_box;
-use std::sync::Barrier;
 use std::time::Instant;
 
 use busbar_plugin_abi::slots::Slots;
+use busbar_plugin_bench::workers::run_workers;
 use sharded_slab::Slab;
 
 const BATCH: usize = 1_000;
@@ -86,55 +86,35 @@ fn batched(ops: usize, mut op: impl FnMut(usize)) -> Vec<u64> {
     samples
 }
 
-/// Keep sorting out of every worker's measured interval, even if a worker unwinds.
-struct FinishMeasurement<'a>(&'a Barrier);
-
-impl Drop for FinishMeasurement<'_> {
-    fn drop(&mut self) {
-        self.0.wait();
-    }
-}
-
 /// `THREADS` threads each run `pairs` timed pairs against the same table.
 fn contended(name: &str, pairs: usize, pair: impl Fn(u64) + Sync) {
-    let measurement_barrier = Barrier::new(THREADS);
-    let (begun, ended, median, p99) = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..THREADS)
-            .map(|thread| {
-                let (pair, measurement_barrier) = (&pair, &measurement_barrier);
-                scope.spawn(move || {
-                    let mut samples = Vec::with_capacity(pairs);
-                    let mut value = (thread as u64) << 40;
-                    measurement_barrier.wait();
-                    let (begun, ended) = {
-                        let _finish = FinishMeasurement(measurement_barrier);
-                        let begun = Instant::now();
-                        record_calls(&mut samples, pairs, || {
-                            pair(value);
-                            value += 1;
-                        });
-                        (begun, Instant::now())
-                    };
-                    let (median, p99) = percentiles(samples);
-                    (begun, ended, median, p99)
-                })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .map(|worker| worker.join().expect("worker"))
-            .reduce(
-                |(earliest, latest, worst_median, worst_p99), (begun, ended, median, p99)| {
-                    (
-                        earliest.min(begun),
-                        latest.max(ended),
-                        worst_median.max(median),
-                        worst_p99.max(p99),
-                    )
-                },
+    let (begun, ended, median, p99) = run_workers(THREADS, |thread, phases| {
+        let mut samples = Vec::with_capacity(pairs);
+        let mut value = (thread as u64) << 40;
+        phases.wait()?;
+        let begun = Instant::now();
+        record_calls(&mut samples, pairs, || {
+            pair(value);
+            value += 1;
+        });
+        let ended = Instant::now();
+        // Wait until all workers finish timing before any thread starts sorting its samples.
+        phases.wait()?;
+        let (median, p99) = percentiles(samples);
+        Some((begun, ended, median, p99))
+    })
+    .into_iter()
+    .reduce(
+        |(earliest, latest, worst_median, worst_p99), (begun, ended, median, p99)| {
+            (
+                earliest.min(begun),
+                latest.max(ended),
+                worst_median.max(median),
+                worst_p99.max(p99),
             )
-            .expect("at least one worker")
-    });
+        },
+    )
+    .expect("at least one worker");
     let seconds = (ended - begun).as_secs_f64();
     let total = THREADS as u128 * pairs as u128;
     println!(
