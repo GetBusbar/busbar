@@ -2027,7 +2027,7 @@ fn a_draining_engine_hands_a_held_sessions_plane_the_reason_and_answers_after_it
     session.plane.ending = true;
     let ran = session.run();
     assert!(ran.result.is_ok(), "{:?}", ran.result);
-    let mut reason = vec![0u8; 8];
+    let mut reason = vec![0u8; std::mem::size_of::<busbar_plugin_abi::plane::EndingRec>()];
     reason[..4].copy_from_slice(&busbar_plugin_abi::plane::END_DRAINING.to_le_bytes());
     let handed = ran.plane.handed();
     assert_eq!(
