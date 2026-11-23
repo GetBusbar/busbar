@@ -45,6 +45,20 @@ fn overlaps(a: &[String], b: &[String]) -> bool {
     a.iter().zip(b).all(|(a, b)| a == b || a == "*" || b == "*")
 }
 
+/// The tags `kind` declares (its `tags {}` block).
+fn kind_tags(kind: KindCode) -> &'static [u16] {
+    use busbar_plugin_abi as a;
+    match kind {
+        KindCode::Store => a::store::tag::LIST,
+        KindCode::Secret => a::secret::tag::LIST,
+        KindCode::Auth => a::auth::tag::LIST,
+        KindCode::Hook => a::hook::tag::LIST,
+        KindCode::Export => a::export::tag::LIST,
+        KindCode::Plane => a::plane::tag::LIST,
+        KindCode::Transport => a::transport::tag::LIST,
+    }
+}
+
 pub(crate) fn validate(kind: KindCode, items: &[(u16, Vec<u8>)]) -> Result<(), Refusal> {
     // Core 3.0 retired the generic path numbers (0x004D was the generic D_UPSTREAM_PATH): a retired number
     // is a fault for ever, so a describe carrying one is refused, never kept unjudged in `items`.
@@ -56,11 +70,13 @@ pub(crate) fn validate(kind: KindCode, items: &[(u16, Vec<u8>)]) -> Result<(), R
             "the kind's own describe item (plane D_UPSTREAM_PATH 0x4002)",
         ));
     }
+    // Describe numbers 0x4000..=0x4FFF are each kind's own (kind.rs): 0x4002 is the plane's D_UPSTREAM_PATH but
+    // the export kind's D_ONE_INSTANCE. Only a kind that does not declare the number itself is judged as stating
+    // a registration map (and refused below, a non-plane may not).
+    let up = busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH;
+    let own_number = kind != KindCode::Plane && kind_tags(kind).contains(&up);
     let mut upstreams: Vec<Vec<String>> = Vec::new();
-    for (_, body) in items
-        .iter()
-        .filter(|(t, _)| *t == busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH)
-    {
+    for (_, body) in items.iter().filter(|(t, _)| *t == up && !own_number) {
         let text = core::str::from_utf8(body).map_err(|_| bad())?;
         let path = tokens(text).ok_or_else(bad)?;
         if kind != KindCode::Plane
@@ -155,6 +171,7 @@ mod tests {
                 &MaskRec {
                     mask: match kind {
                         KindCode::Plane => busbar_plugin_abi::kinds::plane::plane::REQUIRED,
+                        KindCode::Export => busbar_plugin_abi::kinds::export::export::REQUIRED,
                         _ => busbar_plugin_abi::kinds::store::store::REQUIRED,
                     },
                 },
@@ -180,6 +197,8 @@ mod tests {
             assert!(decode(KindCode::Plane, &[(UP, path)]).is_err(), "{path}");
         }
         assert!(decode(KindCode::Store, &[(UP, "/*")]).is_err());
+        // 0x4002 is the export kind's own D_ONE_INSTANCE, never a registration map stated by an export.
+        assert!(decode(KindCode::Export, &[(UP, "one instance only")]).is_ok());
         assert!(decode(
             KindCode::Plane,
             &[
