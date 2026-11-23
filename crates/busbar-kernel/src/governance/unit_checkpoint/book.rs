@@ -464,12 +464,12 @@ impl PendingGuard<'_> {
     /// A running entry whose revision is persisted needs no store call and is skipped.
     pub(super) fn flush_order(&self) -> Vec<Id> {
         crate::off_path::governance::runtime::unit_checkpoint_book_flush_order(
-            self.inner
-                .entries
-                .iter()
-                .filter(|(_, entry)| !entry.memory_selected),
-            |e: &Pending| e.snapshot.ended,
-            |e: &Pending| !e.snapshot.ended && e.persisted != Some(e.snapshot.revision),
+            self.inner.entries.iter(),
+            // A memory-selected entry is never flushed: it falls in neither group.
+            |e: &Pending| !e.memory_selected && e.snapshot.ended,
+            |e: &Pending| {
+                !e.memory_selected && !e.snapshot.ended && e.persisted != Some(e.snapshot.revision)
+            },
         )
     }
 
