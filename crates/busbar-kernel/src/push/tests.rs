@@ -225,12 +225,17 @@ async fn the_policy_giving_up_drops_the_row() {
 
 #[tokio::test]
 async fn a_push_past_its_ttl_is_dropped_undelivered() {
-    let q = queue(8).await;
+    use crate::persistence::test_backend::{attach, Backend};
+
+    let backend = Arc::new(Backend::default());
+    backend.now.store(START, Ordering::SeqCst);
+    let store = Arc::new(attach(Arc::clone(&backend)).await);
+    let q = StorePushQueue::new(store, Arc::new(Every10s { stop_at: 8 }));
     let who = caller("p", "c", 1);
     q.enqueue(&who, 30, &push("https://callback.test/x"))
         .await
         .unwrap();
-    advance(31);
+    backend.now.store(START + 30, Ordering::SeqCst);
     let fetch = Arc::new(Script::default());
     let sink = sink(&fetch);
     let round = q.deliver_due(&who, &sink).await.unwrap();
