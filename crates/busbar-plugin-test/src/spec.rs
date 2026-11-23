@@ -44,6 +44,10 @@
 //!   (the members under `<path>` are those of another section) or `; <path>=*` (the document leaves
 //!   the members under `<path>` to the sender). A member is a name in backticks opening a table row
 //!   (`` | `start.streamSid` | ``) or a list item (`` * `model` ``); a dotted name is a path.
+//!   A link `; <member>=<root heading>` from a top-level member the root section does not document
+//!   names the member that WRAPS the message (a union whose wrapper the document names nowhere: Live's
+//!   client message is `{"setup": {...}}`, its members the `BidiGenerateContentSetup` section's): the
+//!   message is then that one member and nothing else, and paths under it start with its name.
 //! - `discovery`: Google's discovery schemas, entered at `#/schemas/<Name>`. A pointer
 //!   `<member>=#/schemas/<Name>` wraps the message in an AIP-193 HTTP error envelope.
 //! - `smithy`: botocore rest-json models, entered at `#/shapes/<Name>`. Only body members
@@ -404,6 +408,8 @@ pub struct MembersShape {
     sections: BTreeMap<String, BTreeSet<String>>,
     /// Instance path (dotted, arrays transparent) -> the heading defining its members, or `*`.
     links: BTreeMap<String, String>,
+    /// The member that wraps the message (`; <member>=<root heading>`), if the row names one.
+    wrapper: Option<String>,
 }
 
 /// A heading line's level and text (`{% ... %}` attributes and closing `#`s dropped).
@@ -497,6 +503,25 @@ pub fn members(name: &str, bytes: &[u8], pointer: &str) -> Result<MembersShape, 
         }
         links.insert(path.to_owned(), target.to_owned());
     }
+    // A top-level member the root section does not document, linked to the root itself, wraps the
+    // message the root documents.
+    let mut wrappers = links
+        .iter()
+        .filter(|(path, target)| {
+            !path.contains('.')
+                && target.as_str() == root
+                && !all
+                    .get(root)
+                    .is_some_and(|names| names.contains(path.as_str()))
+        })
+        .map(|(path, _)| path.clone());
+    let wrapper = wrappers.next();
+    if let Some(second) = wrappers.next() {
+        return Err(SpecError::new(format!(
+            "{name}: `{pointer}` wraps the message in two members (`{}` and `{second}`)",
+            wrapper.unwrap_or_default()
+        )));
+    }
     let sections = all
         .into_iter()
         .filter(|(title, _)| used.contains(title))
@@ -506,6 +531,7 @@ pub fn members(name: &str, bytes: &[u8], pointer: &str) -> Result<MembersShape, 
         root: root.to_owned(),
         sections,
         links,
+        wrapper,
     })
 }
 
@@ -532,7 +558,27 @@ impl MembersShape {
             return Err(format!("{}: a message is a JSON object", self.label));
         }
         let mut out = Vec::new();
-        self.walk(instance, "", &self.root, "", &mut out);
+        match &self.wrapper {
+            None => self.walk(instance, "", &self.root, "", &mut out),
+            Some(wrapper) => match instance.as_object() {
+                Some(object) if object.get(&wrapper.as_str()).is_some() => {
+                    for (key, member) in object.iter() {
+                        if key == wrapper.as_str() {
+                            self.walk(member, wrapper, &self.root, "", &mut out);
+                        } else {
+                            out.push(format!(
+                                "`{key}` is not `{wrapper}`, the one member that wraps `{}`",
+                                self.root
+                            ));
+                        }
+                    }
+                }
+                _ => out.push(format!(
+                    "the message is not wrapped in `{wrapper}`, the member that wraps `{}`",
+                    self.root
+                )),
+            },
+        }
         if out.is_empty() {
             Ok(())
         } else {
@@ -3172,6 +3218,40 @@ mod tests {
         let refused = members("t.md", PROSE.as_bytes(), "Stop message").expect_err("no section");
         assert!(refused.why().contains("no section"), "{refused}");
         assert!(members("t.md", PROSE.as_bytes(), "Start message; nolink").is_err());
+    }
+
+    /// A row may name the member that wraps the message (Live's client messages): the message is
+    /// that one member, holding what the root section documents, and nothing else.
+    #[test]
+    fn members_reader_holds_a_named_wrapper_and_only_it() {
+        let media = members("t.md", PROSE.as_bytes(), "Media; media=Media").expect("the wrapper");
+        assert!(media
+            .check(&tree_of(r#"{"media":{"payload":"x"}}"#))
+            .is_ok());
+        let unwrapped = media
+            .check(&tree_of(r#"{"payload":"x"}"#))
+            .expect_err("the root's own member, unwrapped");
+        assert!(unwrapped.contains("not wrapped in `media`"), "{unwrapped}");
+        let beside = media
+            .check(&tree_of(r#"{"media":{"payload":"x"},"start":{}}"#))
+            .expect_err("a member beside the wrapper");
+        assert!(beside.contains("`start` is not `media`"), "{beside}");
+        let inside = media
+            .check(&tree_of(r#"{"media":{"track":"inbound"}}"#))
+            .expect_err("a member the root does not document");
+        assert!(inside.contains("media.track"), "{inside}");
+        // A link to the root from a member the root documents is a link, not a wrapper.
+        let start = members(
+            "t.md",
+            PROSE.as_bytes(),
+            "Start message; event=Start message",
+        )
+        .expect("a documented member");
+        assert!(start.check(&tree_of(r#"{"event":{}}"#)).is_ok());
+        assert!(
+            members("t.md", PROSE.as_bytes(), "Media; a=Media; b=Media").is_err(),
+            "two wrappers"
+        );
     }
 
     #[test]

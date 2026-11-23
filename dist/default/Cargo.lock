@@ -562,7 +562,7 @@ dependencies = [
  "busbar-plane-agents",
  "busbar-plane-decisions",
  "busbar-plane-models",
- "busbar-plane-streaming",
+ "busbar-plane-streams",
  "busbar-plane-tools",
  "busbar-plugin-abi",
  "busbar-plugin-loader",
@@ -823,10 +823,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "busbar-plane-streaming"
+name = "busbar-plane-streams"
 version = "1.6.0"
 source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming?rev=4d54d3c9205d3d60eda4913af14bd0e9d8b45c8f#4d54d3c9205d3d60eda4913af14bd0e9d8b45c8f"
 dependencies = [
+ "base64 0.22.1",
  "bumpalo",
  "busbar-contract",
  "busbar-plugin-abi",

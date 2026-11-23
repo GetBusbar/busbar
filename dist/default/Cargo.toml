@@ -88,9 +88,9 @@ busbar-kernel-wal = { path = "../../crates/busbar-kernel-wal" }
 busbar-kernel-audit = { path = "../../crates/busbar-kernel-audit" }
 # The pure planes reach the boot seal through their host's linked entry (`PLANE` + `CLAIMS` on the
 # `claims` axis), so the root names none of them. The streaming plane's edge is the crate the
-# `plane-streaming` switch's `plane-door` row names: its memory-ABI door, served through the loader's
+# `plane-streams` switch's `plane-door` row names: its memory-ABI door, served through the loader's
 # one load like every dropped-in plane door (FLIP-STREAMING).
-busbar-plane-streaming = { workspace = true }
+busbar-plane-streams = { workspace = true }
 # THE DECISIONS PLANE (jev), #48's fifth: the edge the `plane-decisions` switch's `plane-door` row
 # names. The plane is served through its memory-ABI door (`busbar_plane_decisions::door`),
 # loaded through the loader's one load like every dropped-in plane door (FLIP-DECISIONS), so its
@@ -222,7 +222,7 @@ secret-env = "busbar-secret-env"
 secret-file = "busbar-secret-file"
 plane-tools-door = "busbar-plane-tools"
 plane-agents-door = "busbar-plane-agents"
-plane-streaming = "busbar-plane-streaming"
+plane-streams = "busbar-plane-streams"
 plane-decisions = "busbar-plane-decisions"
 auth-admin-tokens = "busbar-auth-admin-tokens"
 auth-header = "busbar-auth-header"
@@ -273,7 +273,7 @@ transport-webrtc = "busbar-transport-webrtc"
 plane-decisions = "busbar-plane-decisions"
 plane-models-door = "busbar-plane-models"
 plane-tools-door = "busbar-plane-tools"
-plane-streaming = "busbar-plane-streaming"
+plane-streams = "busbar-plane-streams"
 plane-agents-door = "busbar-plane-agents"
 # THE RANKING STRATEGIES (`cheapest`, `fastest`, `least_busy`, `usage`): the ranking hook, a MIN-3 image (its logic
 # crate's `PLUGIN` header) linked in every build on `min3-images`, the same image a dropped-in hook-ranking admits.
@@ -303,7 +303,7 @@ plane-decisions = "min3-images"
 # MIN-3 planes register their PLUGIN header; open describes their dialects and routes.
 plane-models-door = "min3-images"
 plane-tools-door = "min3-images"
-plane-streaming = "min3-images"
+plane-streams = "min3-images"
 plane-agents-door = "min3-images"
 # MIN-3 secret sources register their PLUGIN header; describe declares their source shorthand.
 secret-env = "min3-images"
@@ -322,7 +322,7 @@ plane-decisions = "busbar_plane_decisions"
 plane-models-door = "busbar_plane_models"
 plane-tools-door = "busbar_plane_tools"
 plane-agents-door = "busbar_plane_agents"
-plane-streaming = "busbar_plane_streaming"
+plane-streams = "busbar_plane_streams"
 
 # Each linked plane's DECLARING section (the one its Statement flags `SECTION_DECLARING`): the
 # build sets `linked_section_<section>` when the row's feature is on, so a test that needs "the plane
@@ -333,7 +333,7 @@ plane-models-door = "pools"
 plane-tools-door = "tools"
 plane-agents-door = "agents"
 plane-decisions = "decisions"
-plane-streaming = "streams"
+plane-streams = "streams"
 
 # The key an `auths` row answers on the auth axis — the name its signed tarball's manifest states.
 # A `hooks` row's is the name the admin surface prints for it (`build.hook_plugins`, the hooks
@@ -343,7 +343,7 @@ plane-models-door = "llm"
 plane-tools-door = "mcp"
 plane-agents-door = "a2a"
 plane-decisions = "decisions"
-plane-streaming = "streaming"
+plane-streams = "streaming"
 store-memory = "memory"
 auth-admin-tokens = "admin-tokens"
 auth-header = "busbar-auth-header"
@@ -743,13 +743,13 @@ busbar-plane-agents = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-
 # Published MIN-3 streaming implementation and its matching dropped-in artifact. 632c0a4 adds the
 # xdialect deploy correction (upstream_model) to 8f49dba: its far-end words (openai_realtime, gemini_live:
 # A3-STREAMS-OWN-WORDS) and session.model membership refusal (PV-7) are unchanged.
-busbar-plane-streaming = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "4d54d3c9205d3d60eda4913af14bd0e9d8b45c8f" }
+busbar-plane-streams = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "4d54d3c9205d3d60eda4913af14bd0e9d8b45c8f" }
 # Its cdylib twin, at the SAME rev: the voice conformance harness builds it in THIS workspace
-# (`cargo build -p busbar-plane-streaming-plugin`), so the dropped door is compiled against the host's
+# (`cargo build -p busbar-plane-streams-plugin`), so the dropped door is compiled against the host's
 # busbar-contract through the [patch] below, exactly as the linked row is. Built from the plane's own
 # lock it carried the plane repo's busbar pin, whose plane ops table is not the host's, and every
 # leg's dropped half was refused at load (TableSlots { door: 16, host: 17 }).
-busbar-plane-streaming-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "4d54d3c9205d3d60eda4913af14bd0e9d8b45c8f" }
+busbar-plane-streams-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "4d54d3c9205d3d60eda4913af14bd0e9d8b45c8f" }
 arc-swap = "1"
 foldhash = "0.2"
 async-trait = "0.1"

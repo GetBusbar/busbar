@@ -2661,6 +2661,9 @@ const TWILIO_ORIGIN: &str = "wss://edge.example.com";
 const TWILIO_TOKEN: &str = "xdialect-twilio-account-auth-token";
 const TWILIO_TOKEN_ENV: &str = "XDIALECT_TWILIO_AUTH_TOKEN";
 
+/// The group the verified Twilio sender's units are charged to (its role binding names it).
+const TWILIO_GROUP: &str = "telephony";
+
 /// Twilio's `X-Twilio-Signature` for a request to `target` at [`TWILIO_ORIGIN`]: the base64 of the
 /// HMAC-SHA1, keyed by the account auth token, of the full URL followed by each POST parameter
 /// sorted by name (a WebSocket upgrade is a GET and has none).
@@ -2920,6 +2923,9 @@ struct Matrix<'t> {
     current: String,
     /// The nodes the earlier cells needed, by their config, with their `public_url`.
     parked: BTreeMap<String, (Node, String)>,
+    /// Every unit a run has read the records of: a signed sender's run reads the node's records,
+    /// and a unit an earlier run read is never its.
+    seen: BTreeSet<String>,
 }
 
 impl<'t> Matrix<'t> {
@@ -2962,6 +2968,7 @@ impl<'t> Matrix<'t> {
             plan,
             current,
             parked: BTreeMap::new(),
+            seen: BTreeSet::new(),
         }
     }
 
@@ -3029,6 +3036,9 @@ impl<'t> Matrix<'t> {
             // The Twilio door's sender is verified by the auth instance its route names
             // (`twilio`): the staged webhook-signature image's Twilio variant, keyed by the account
             // auth token. The verified sender is granted the plane's streams (deny by default).
+            // The telephony route bills each signed delivery, so the role names the group its units
+            // are charged to: a billed signed route whose verifier binds no grouped role is not
+            // served (`min3_listener_plan::signed_billed_ungrouped`).
             deployment = deployment
                 .identity(
                     "twilio",
@@ -3038,7 +3048,11 @@ impl<'t> Matrix<'t> {
                     ),
                 )
                 .env(TWILIO_TOKEN_ENV, TWILIO_TOKEN)
-                .role_binding("twilio", "{ allowed_streams: [\"*\"] }");
+                .role_binding(
+                    "twilio",
+                    &format!("{{ group: {TWILIO_GROUP}, allowed_streams: [\"*\"] }}"),
+                )
+                .section(&format!("groups:\n  {TWILIO_GROUP}: {{}}\n"));
         }
         let mut config = config.to_owned();
         for dialect in far_ends.keys() {
@@ -3155,7 +3169,7 @@ impl<'t> Matrix<'t> {
             "llm" => "allowed_pools",
             "decisions" => "allowed_decisions",
             "a2a" => "allowed_agents",
-            "streaming" => "allowed_streams",
+            "streams" => "allowed_streams",
             other => panic!("XDIALECT {other}: this harness knows no grant field for the plane"),
         }
     }
@@ -3244,18 +3258,23 @@ impl<'t> Matrix<'t> {
     }
 
     /// The key's sealed records once there is one (or [`WAIT`] has passed): never a panic, so a
-    /// unit that never settles is a cell's fault and the run goes on.
-    fn records(&self, key: &Key, sealed: &BTreeSet<String>) -> Vec<Value> {
+    /// unit that never settles is a cell's fault and the run goes on. A signed sender's request
+    /// (the Twilio door) is no key's: its unit is the verified sender's, charged to its role's
+    /// group, so its records are the node's records no earlier run has read.
+    fn records(&self, key: &Key, sealed: &BTreeSet<String>, signed: bool) -> Vec<Value> {
         let deadline = Instant::now() + WAIT;
         loop {
-            let records: Vec<Value> = self
-                .node
-                .records_of(key)
+            let read = if signed {
+                self.node_records()
+            } else {
+                self.node.records_of(key)
+            };
+            let records: Vec<Value> = read
                 .into_iter()
                 .filter(|record| {
                     record["unit"]
                         .as_str()
-                        .is_none_or(|unit| !sealed.contains(unit))
+                        .is_none_or(|unit| !sealed.contains(unit) && !self.seen.contains(unit))
                 })
                 .collect();
             if !records.is_empty() || Instant::now() >= deadline {
@@ -3263,6 +3282,17 @@ impl<'t> Matrix<'t> {
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
+    }
+
+    /// Every sealed record on the current node, whoever's unit it is.
+    fn node_records(&self) -> Vec<Value> {
+        let reply = self
+            .node
+            .operator("GET", "/api/v1/admin/records?limit=1000", None);
+        json::parse_value(&reply.body)
+            .ok()
+            .and_then(|page| page["items"].as_array().map(|items| items.to_vec()))
+            .unwrap_or_default()
     }
 
     /// The audit rows of these actions (waited for until one names `unit`, or [`WAIT`]).
@@ -3828,10 +3858,16 @@ impl<'t> Matrix<'t> {
                 elsewhere.push(format!("{dialect} ({} request(s))", got.len()));
             }
         }
-        let records = self.records(key, &context.sealed);
+        // A caller that signs as Twilio presents no key: its unit is the verified sender's.
+        let signed = out
+            .headers
+            .iter()
+            .any(|(_, value)| value.contains("{twilio_signature}"));
+        let records = self.records(key, &context.sealed, signed);
         for record in &records {
             if let Some(unit) = record["unit"].as_str() {
                 context.sealed.insert(unit.to_owned());
+                self.seen.insert(unit.to_owned());
             } else {
                 faults.push(Fault::product(6, "a sealed record has no unit identifier"));
             }

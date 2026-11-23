@@ -595,6 +595,10 @@ pub trait Effects: Sync {
     fn budget_cut(&self) -> bool {
         false
     }
+    /// The session committed a live message session (an upgrade the relay carries): its unit is a
+    /// live session's from here, so a running checkpoint that dries a hard budget limit answers `Cut`
+    /// ([`Self::budget_cut`]), where a request unit finishes. Default: nothing.
+    fn session_live(&self) {}
     /// A member's far end is about to be dialled for this session (the unit has run from here on).
     fn dialled(&self) {}
 
