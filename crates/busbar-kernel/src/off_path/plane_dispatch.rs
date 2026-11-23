@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! `plane_driver::dispatch`'s off-path code: the provider dialect list, read when a configuration
+//! `plane_driver::dispatch`'s off-path code: the provider wire format list, read when a configuration
 //! is built or validated; and the plane dispatch table's mounts, built once per generation. A
 //! request resolves through the built table.
 
