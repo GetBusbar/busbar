@@ -232,10 +232,13 @@ impl PlaneMoney {
             parts.fee = fee;
             snapshot.ended = true;
             snapshot.metered = false;
-            let terminal = match self.gov.finish_selected_checkpoint_with_fee(
+            // The admission's hold on capped windows (design d) passes to the checkpoint entry
+            // with the owned transfer: its counts may post after this Open's fee resolves.
+            let terminal = match self.gov.finish_selected_checkpoint_held(
                 snapshot,
                 Some(expected),
                 completion,
+                open.grant.as_deref(),
             ) {
                 SelectedTransfer::Applied(snapshot) => NativeTerminal::Ready(snapshot),
                 SelectedTransfer::RetainedPending(accepted) => NativeTerminal::Pending {

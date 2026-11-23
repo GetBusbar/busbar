@@ -550,8 +550,10 @@ impl Drop for FeeParticipation {
                 // counts ([`Open::settling_grant`]). A hold still held here (the last to end posted
                 // nothing: a reservation, a refused post, or a child that posted while the owner
                 // still ran) is given back now, under the budget shard guards: every participant
-                // posted its counts before it ended. Only an ordinary admission holds one: a
-                // selected unit's counts may post later, so it reserves nothing.
+                // posted its counts before it ended. A selected unit's hold is no longer here once
+                // its terminal transfer was owned: its pending checkpoint entry took it, and the
+                // apply that posts its counts (possibly after this) gives it back. A selected Open
+                // that ends with no transfer posts nothing more here, so its hold goes now.
                 let m = &self.account.money;
                 self.account
                     .gov
