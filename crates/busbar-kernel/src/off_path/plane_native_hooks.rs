@@ -21,8 +21,8 @@ use crate::cost::CostModel;
 use crate::governance::GovState;
 use crate::hooks::RequestedSignals;
 use crate::plane_driver::native_hook_bindings::{
-    Attached, Bindings, Bound, Calls, Chosen, Frozen, Inputs, MemberSetTable, OpenedHook, SeatPlane,
-    SeatScope, Selections, WalkBinding, WalkPlan, WalkTables,
+    Attached, Bindings, Bound, Calls, Chosen, Frozen, Inputs, MemberSetTable, OpenedHook,
+    SeatPlane, SeatScope, Selections, WalkBinding, WalkPlan, WalkTables,
 };
 use crate::plane_driver::port_hooks::{Call, RouteCounters, Taps};
 
