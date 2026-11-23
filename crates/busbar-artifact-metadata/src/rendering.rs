@@ -203,6 +203,139 @@ impl In<'_> {
     }
 }
 
+/// Why a [`Read`] does not write: the field whose length or count is above `u32::MAX`, or the
+/// measurement classes are more than 64, not distinct or not valid names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unwritable {
+    /// The field.
+    pub what: &'static str,
+}
+
+struct Out(Vec<u8>);
+
+impl Out {
+    fn u32(&mut self, v: u32) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn u64(&mut self, v: u64) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn count(&mut self, n: usize, what: &'static str) -> Result<(), Unwritable> {
+        self.u32(u32::try_from(n).map_err(|_| Unwritable { what })?);
+        Ok(())
+    }
+    fn bytes(&mut self, b: &[u8], what: &'static str) -> Result<(), Unwritable> {
+        self.count(b.len(), what)?;
+        self.0.extend_from_slice(b);
+        Ok(())
+    }
+    fn str(&mut self, s: &str, what: &'static str) -> Result<(), Unwritable> {
+        self.bytes(s.as_bytes(), what)
+    }
+    fn blob(&mut self, b: &ReadBlob, what: &'static str) -> Result<(), Unwritable> {
+        self.u32(b.fmt);
+        self.u32(b.flags);
+        self.bytes(&b.bytes, what)
+    }
+    fn strs(&mut self, l: &[String], what: &'static str) -> Result<(), Unwritable> {
+        self.count(l.len(), what)?;
+        for s in l {
+            self.str(s, what)?;
+        }
+        Ok(())
+    }
+}
+
+/// THE RENDERING WRITTEN FROM OWNED FACTS: the exact inverse of [`read`] (`read(&write(r)?) == r`
+/// for every `r` that writes), for a producer that holds a Statement's facts as values rather than
+/// a door's `'static` Statement (a native image's stamp and describe). The same format, field for
+/// field, as the contract's door rendering; the magic is always [`RENDERING_MAGIC`] and the
+/// mechanism version is `r.mechanism_version`, as stated.
+///
+/// # Errors
+///
+/// [`Unwritable`], naming the field whose length or count does not fit a `u32`, or
+/// `measurement_classes` when they are more than 64, not distinct or not valid names (what
+/// [`read`] refuses).
+pub fn write(r: &Read) -> Result<Vec<u8>, Unwritable> {
+    let mut o = Out(Vec::with_capacity(256));
+    o.0.extend_from_slice(RENDERING_MAGIC);
+    o.u32(r.mechanism_version);
+    o.u32(r.kind);
+    o.u32(r.kind_abi);
+    o.u32(r.max_inflight);
+    o.str(&r.name, "name")?;
+    o.str(&r.version, "version")?;
+    o.count(r.families.len(), "families")?;
+    for f in &r.families {
+        o.str(&f.name, "family.name")?;
+        o.str(&f.help, "family.help")?;
+        o.str(&f.unit, "family.unit")?;
+        o.strs(&f.label_keys, "family.label_keys")?;
+        o.0.push(f.kind);
+    }
+    o.strs(&r.diag_ids, "diag_ids")?;
+    o.u32(r.kind_tail_size);
+    o.bytes(&r.kind_tail, "kind_tail_facts")?;
+    o.blob(&r.extensions, "extensions")?;
+    o.strs(&r.secret_refs, "secret_refs")?;
+    o.blob(&r.settings_schema, "settings_schema")?;
+    o.u64(r.marks);
+    o.count(r.mark_words.len(), "mark_words")?;
+    for (class, word) in &r.mark_words {
+        o.u32(*class);
+        o.str(word, "mark_word.word")?;
+    }
+    o.count(r.rewrites.len(), "rewrites")?;
+    for (class, from, to) in &r.rewrites {
+        o.u32(*class);
+        o.str(from, "rewrite.from")?;
+        o.str(to, "rewrite.to")?;
+    }
+    o.count(r.sections.len(), "sections")?;
+    for (name, flags) in &r.sections {
+        o.str(name, "section.name")?;
+        o.u32(*flags);
+    }
+    o.count(r.needs.len(), "needs")?;
+    for n in &r.needs {
+        o.u32(n.direction);
+        o.u32(n.egress_class);
+        o.str(&n.transport, "need.transport")?;
+        o.str(&n.auth, "need.auth")?;
+        o.str(&n.target_from, "need.target_from")?;
+        o.str(&n.trust_from, "need.trust_from")?;
+        o.blob(&n.details, "need.details")?;
+        o.strs(&n.keep_response_headers, "need.keep_response_headers")?;
+        o.u64(n.timeout_ms);
+        o.u32(n.keep_mode);
+        o.strs(&n.deny_response_headers, "need.deny_response_headers")?;
+    }
+    o.str(&r.target_from, "target_from")?;
+    o.str(&r.trust_from, "trust_from")?;
+    o.strs(&r.answers, "answers")?;
+    o.strs(&r.claims, "claims")?;
+    let classes = &r.measurement_classes;
+    let refused = Unwritable {
+        what: "measurement_classes",
+    };
+    if classes.len() > crate::measurement::MAX_MEASUREMENT_CLASSES {
+        return Err(refused);
+    }
+    o.count(classes.len(), "measurement_classes")?;
+    for (at, c) in classes.iter().enumerate() {
+        if !crate::measurement::valid_name(c.class.as_bytes())
+            || !crate::measurement::valid_name(c.family.as_bytes())
+            || classes[..at].iter().any(|prior| prior.class == c.class)
+        {
+            return Err(refused);
+        }
+        o.str(&c.class, "measurement_class.class")?;
+        o.str(&c.family, "measurement_class.family")?;
+    }
+    Ok(o.0)
+}
+
 /// THE RENDERING READ BACK: the inverse of the contract's rendering writer, for a reader that must not open the plugin.
 pub fn read(bytes: &[u8]) -> Result<Read, Unreadable> {
     let mut i = In { b: bytes, at: 0 };
