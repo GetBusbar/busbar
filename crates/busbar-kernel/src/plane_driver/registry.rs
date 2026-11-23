@@ -110,6 +110,9 @@ pub struct DescribedPlane<'a> {
     /// The upstream dialect words it declares (`D_DIALECT`), in declared order: the words a
     /// provider entry's `protocol` names this plane by ([`DialectWords`]).
     pub dialects: &'a [&'a str],
+    /// The metric words it states on core's series (`D_METRIC_LABEL`): `(slot, word)`, in declared
+    /// order, each slot once (`busbar_contract::plane::metric_labels`): its row's `metric_labels`.
+    pub metric_labels: &'a [(&'a str, &'a str)],
 }
 
 /// THE DIALECT WORDS THE ADMITTED PLANE IMAGES DECLARE (`D_DIALECT`), each with the one image that

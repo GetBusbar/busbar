@@ -10,10 +10,11 @@ pub(crate) fn undeclared_secret_refs(
     registry: &dyn PluginRows,
     cfg: &RootCfg,
 ) -> Result<(), String> {
+    // A linked image has no registry row: its declared paths are its admitted describe's.
     check_declared_paths(
         cfg,
-        |module| registry.secret_slots(module),
-        |module| registry.reference_slots(module),
+        |module| crate::preflight::declared_slots(registry, module).secret,
+        |module| crate::preflight::declared_slots(registry, module).reference,
     )
 }
 

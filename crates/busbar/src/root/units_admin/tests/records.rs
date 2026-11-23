@@ -59,6 +59,7 @@ fn fallback(key: &str) -> Option<PlaneDeclaration> {
         served_op_classes: &[],
         record_attributes: ATTRIBUTES,
         caller_credential_refusal: None,
+        metric_labels: &[],
     })
 }
 

@@ -75,3 +75,88 @@ pub fn merged_boot_plane_decls(
 ) -> Vec<&'static crate::plane_driver::registry::PlaneDecl> {
     crate::off_path::plane_registry::merged_boot_plane_decls(installed, &[], builtins)
 }
+
+/// THE FALLBACK PLANE'S METRIC WORDS (D298): exactly the `D_METRIC_LABEL` words busbar-plane-llm
+/// states on core's series. Core spells none, so every test whose fallback plane names a member set,
+/// a member or the producer drive states them here, in one place, and its expected exposition stays
+/// the release's byte for byte.
+pub mod metric_words {
+    use busbar_contract::plane::metric_labels::{MEMBER_LABEL, MEMBER_SET_LABEL, PRODUCER_DRIVE};
+
+    /// The `(slot, word)` pairs a test fallback plane declares (`PlaneDeclaration::metric_labels`).
+    pub const FALLBACK: &[(&str, &str)] = &[
+        (MEMBER_SET_LABEL, "pool"),
+        (MEMBER_LABEL, "model"),
+        (PRODUCER_DRIVE, "LlmProducerDrive"),
+    ];
+
+    /// The word [`FALLBACK`] states for `slot`.
+    ///
+    /// # Panics
+    /// When [`FALLBACK`] states no word for `slot`: a test asking for one names a slot it declares.
+    #[must_use]
+    pub fn stated(slot: &str) -> &'static str {
+        FALLBACK
+            .iter()
+            .find(|(stated, _)| *stated == slot)
+            .map(|(_, word)| *word)
+            .expect("the test fallback plane states a word for every slot a test reads")
+    }
+}
+
+/// A fallback plane that states [`metric_words::FALLBACK`] and nothing else (D298), for a test that
+/// reads core's series with no plane of its own bound.
+pub static METRIC_WORDS_PLANE: crate::plane_driver::registry::PlaneDecl =
+    crate::plane_driver::registry::PlaneDecl {
+        declaration: crate::plane_driver::registry::PlaneDeclaration {
+            key: "metric-words",
+            fallback: true,
+            config_section: "metric-words",
+            scope_kinds: &[],
+            subject_noun: "member",
+            admin_noun: "member",
+            audit_kind: "member",
+            signing_domain: None,
+            signing_kid_prefix: None,
+            owned_config_sections: &[],
+            billable_classes: &[],
+            class_parents: &[],
+            fee_units: &[],
+            metric_families: &[],
+            record_kinds: &[],
+            required_config_sections: &[],
+            trust_keys: &[],
+            served_op_classes: &[],
+            record_attributes: &[],
+            caller_credential_refusal: None,
+            metric_labels: metric_words::FALLBACK,
+        },
+        wire_format_names: |_| &[],
+        provider_dialects: |_| &[],
+        claims: |_| Vec::new(),
+        admission: |_| None,
+        build: |_, _| None,
+        routes: None,
+        openapi: None,
+        hydrate: None,
+        start: None,
+        config_validate: None,
+        named_def_list: None,
+        named_def_get: None,
+        registry_contains: None,
+        openapi_schemas: None,
+        on_swap: None,
+        parse_section: None,
+        parse_endpoint: None,
+        lower_endpoint: None,
+        build_runtime: None,
+        viewer: None,
+        retain_verify_gates: None,
+        default_section: None,
+        door: None,
+    };
+
+/// Bind [`METRIC_WORDS_PLANE`] as the process's only registered plane.
+pub fn bind_metric_words_plane() {
+    crate::plane_driver::registry::publish_planes(&[&METRIC_WORDS_PLANE]);
+}

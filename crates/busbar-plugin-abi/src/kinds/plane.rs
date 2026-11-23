@@ -995,12 +995,22 @@ crate::kind! {
             /// dialect bytes. Absent: the plane cannot state its output, and an output gate attached to a
             /// scope it serves is refused at load. A describe written without it still loads.
             D_OUTPUT_CONTENT_TYPE = 0x01B5;
+            /// 1.6 growth (D287), describe, additive: one metric word the plane owns on core's series.
+            /// Nested, in order: ML_SLOT (TEXT: the slot core names, `busbar_contract::plane::metric_labels`:
+            /// `member_set_label`, `member_label`, `producer_drive` or `help.<family>`, at most 128 bytes)
+            /// and ML_WORD (TEXT, 1..=1024 bytes, no control character; a Prometheus label name for the
+            /// three named slots). Each slot at most once. Core reads the words of the fallback plane and
+            /// spells none of them itself. Absent: the plane states no metric word. A describe written
+            /// without it still loads.
+            D_METRIC_LABEL = 0x01B6;
+            ML_SLOT = 0x01B7;
+            ML_WORD = 0x01B8;
             /// 1.6 growth (SESSION-BUDGET-CUT, SESSION-DRAIN), describe, additive, at most once, empty body:
             /// this image answers core's end-with-reason (`piece(FROM_CORE, 0, P_ENDING, EndingRec)`) and
             /// low-balance notice (`piece(FROM_CORE, 0, P_LOW_BALANCE, LowBalanceRec)`) on its live sessions.
             /// Absent: core sends neither and ends a held unit exactly as before (no last message from the
             /// plane). A describe written without it still loads.
-            D_ENDING = 0x01B6;
+            D_ENDING = 0x01B9;
             /// 1.6 growth, describe: RFC 6901 pointer (same grammar and rules as D_UPSTREAM_PATH) to this plane's
             /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
             /// and names no group key of its own. At most four.
