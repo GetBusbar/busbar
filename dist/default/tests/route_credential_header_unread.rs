@@ -66,14 +66,18 @@ fn boot_with(operator: &str) -> Node {
     let (data, admin) = (boot::free_port(), boot::free_port());
     // LAW 7: a plane whose section is absent opens no instance, so the routes under test (streaming/5,
     // llm/7) exist only when the document states those planes: the streaming sections from the shared
-    // fixture and an llm `pools:` section over one keyless mock provider.
+    // fixture and an llm `pools:` section over one keyless mock provider. The shared fixture's
+    // streams member has its own realtime provider; its unused agent still needs a valid URL.
+    let agent_port = boot::free_port();
     let planes = PLANE_SECTIONS
         .replace("{data_port}", &data.to_string())
-        .replace("{admin_port}", &admin.to_string());
+        .replace("{admin_port}", &admin.to_string())
+        .replace("{agent_port}", &agent_port.to_string());
     std::fs::write(
         dir.join("providers.yaml"),
         "mock:\n  protocol: openai\n  base_url: \"http://127.0.0.1:9\"\n  error_map: {}\n\
-         decide:\n  protocol: jev\n  base_url: \"http://127.0.0.1:9\"\n",
+         decide:\n  protocol: jev\n  base_url: \"http://127.0.0.1:9\"\n\
+         rt:\n  protocol: openai_realtime\n  base_url: \"http://127.0.0.1:9\"\n",
     )
     .expect("providers.yaml");
     std::fs::write(
@@ -96,6 +100,9 @@ pools: {{}}
   mock:
     api_key: none
   decide:
+    api_key: none
+    auth: bearer
+  rt:
     api_key: none
     auth: bearer
 pools:
