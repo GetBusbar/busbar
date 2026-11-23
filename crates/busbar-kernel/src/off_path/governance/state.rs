@@ -623,7 +623,7 @@ pub(crate) async fn reload_native(
     order: &crate::governance::CacheOrder,
     denylist: &crate::governance::revocation::RevocationSync,
 ) -> RecordStoreResult<()> {
-    loop {
+    let lapsed_tokens = loop {
         let ticket = order.ticket();
         let mut snapshot = core.identity().snapshot_for_refresh().await?;
         let denied = std::mem::take(&mut snapshot.denied);
@@ -664,15 +664,17 @@ pub(crate) async fn reload_native(
                 // The store's rows are in the cache and it is released: a live connection
                 // admitted on a row a peer disabled, rotated or deleted is cut.
                 denylist.cut_all_lapsed();
-                if lapsed_tokens {
-                    sweep_revoked_tokens(core).await;
-                }
-                return Ok(());
+                break lapsed_tokens;
             }
             crate::governance::CacheTurn::Stale => return Ok(()),
             crate::governance::CacheTurn::Reload => continue,
         }
+    };
+    // Release both the cache write guard and the cache-order turn before awaiting store I/O.
+    if lapsed_tokens {
+        sweep_revoked_tokens(core).await;
     }
+    Ok(())
 }
 
 /// `revocation`: delete from the store the revoked-token entries past their stated expiry plus
