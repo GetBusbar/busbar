@@ -247,7 +247,14 @@ pub fn destination_guard(
             proto,
             StatusCode::BAD_REQUEST,
             busbar_contract::protocol::KIND_INVALID_REQUEST,
-            &crate::door::VerifyRefusal::NoRate { name: member_set }.message(),
+            &crate::door::VerifyRefusal::NoRate {
+                name: member_set,
+                noun: crate::plane_driver::registry::words_of(
+                    crate::plane_driver::dispatch::fallback_key(),
+                )
+                .member,
+            }
+            .message(),
         );
         return Err(Box::new(finish_rejected(
             app, gov, proto, label, started, charged_at, resp,

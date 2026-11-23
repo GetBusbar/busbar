@@ -1590,8 +1590,8 @@ impl ProbeTarget {
 /// check is never silently dropped.
 pub struct SeatMemberSet {
     /// The member set the instance's sessions walk.
-    pub pool: String,
-    pub pools: foldhash::HashMap<Text, busbar_kernel_egress::MemberSet>,
+    pub member_set: String,
+    pub member_sets: foldhash::HashMap<Text, busbar_kernel_egress::MemberSet>,
     pub routes: foldhash::HashMap<DestinationId, super::far_end::MemberRoute>,
     pub members: Vec<SeatMember>,
 }
@@ -1602,7 +1602,7 @@ pub use crate::off_path::plane_port_egress::upstream_targets;
 pub struct PortEgress {
     pub(crate) egress: Arc<Egress>,
     kernel: Arc<Kernel>,
-    pub(crate) pool: String,
+    pub(crate) member_set: String,
     pub(crate) accept: Accept,
     targets: Targets,
     verify: SeatVerify,
@@ -1624,7 +1624,7 @@ impl PortEgress {
         Self {
             egress,
             kernel,
-            pool: member_set,
+            member_set,
             accept,
             targets,
             verify,
@@ -1654,7 +1654,7 @@ impl PortEgress {
     ) -> super::far_end::EgressFarEnd<'_> {
         let set = receipt
             .and_then(RequestMemberSetReceipt::walk_key)
-            .unwrap_or(&self.pool);
+            .unwrap_or(&self.member_set);
         // The unit routes under the member sets' own shared name for its set.
         let mut route = route_of(
             self.egress.member_set_name(set),
@@ -1794,7 +1794,7 @@ impl PortUpstream for PortEgress {
             && self
                 .egress
                 .member_sets
-                .get(self.pool.as_str())
+                .get(self.member_set.as_str())
                 .is_some_and(|set| {
                     set.members
                         .iter()

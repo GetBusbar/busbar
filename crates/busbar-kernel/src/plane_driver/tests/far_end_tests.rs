@@ -710,7 +710,7 @@ fn rig(
                     keep: super::ResponseKeep::default(),
                     rides: std::collections::BTreeMap::new(),
                     spelled: std::collections::BTreeMap::new(),
-                    websocket: None,
+                    framed_ride: None,
                     accept: None,
                     anchors: Default::default(),
                     auth: Some(AuthBinding::Configured(

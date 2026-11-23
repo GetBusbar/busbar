@@ -235,7 +235,7 @@ impl RequestRoutes {
     fn registration_walk(&self) -> Option<&str> {
         self.registration
             .as_deref()
-            .map(|registration| registration.pool.as_str())
+            .map(|registration| registration.member_set.as_str())
     }
 
     /// Which walk holds the operator name `name`: the one lookup both admission and the

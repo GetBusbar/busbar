@@ -226,7 +226,7 @@ impl Node {
                             anchors: Default::default(),
                             rides: std::collections::BTreeMap::new(),
                             spelled: std::collections::BTreeMap::new(),
-                            websocket: None,
+                            framed_ride: None,
                             accept: None,
                             need: NeedId(0),
                             base_url: format!("https://{lane}.test/"),

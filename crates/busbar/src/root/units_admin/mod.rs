@@ -2305,9 +2305,14 @@ pub(crate) async fn decide(
         Err(ended) => Err(ended),
     };
     let ran = match ran {
-        Ok(()) => route(&units.admin, units.store.clone(), &units.admin_token, walk)
-            .await
-            .map_err(|reason| Outcome::Failed(StepName::Route, reason)),
+        Ok(()) => route(
+            &units.admin,
+            units.store.clone(),
+            &units.admin_verb_token,
+            walk,
+        )
+        .await
+        .map_err(|reason| Outcome::Failed(StepName::Route, reason)),
         Err(ended) => Err(ended),
     };
     match ran {

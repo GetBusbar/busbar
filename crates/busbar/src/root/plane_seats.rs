@@ -1120,7 +1120,7 @@ fn extend_sections(
         })
         .collect();
     for (name, routed) in &walked {
-        if seat.pools.contains_key(name.as_str()) {
+        if seat.member_sets.contains_key(name.as_str()) {
             return Err(format!(
                 "section member group `{name}` collides with a group this plane already walks"
             ));
@@ -1158,7 +1158,7 @@ fn extend_sections(
             Ok(walked.contains_key(fallback).then(|| fallback.to_owned()))
         })?;
         // Keyed by the set's own name: one shared text for both.
-        seat.pools.insert(walk.name.clone(), walk);
+        seat.member_sets.insert(walk.name.clone(), walk);
     }
     // A fallback that is not itself walked is dropped from the routing record as from egress.
     Ok(walked
@@ -1256,7 +1256,7 @@ fn extend_catalog(
         return Err("catalog belongs to another plane instance".into());
     }
     for (name, configured) in &catalog.groups {
-        if seat.pools.contains_key(name.as_str()) {
+        if seat.member_sets.contains_key(name.as_str()) {
             return Err("catalog member group collides with the registration group".into());
         }
         let cfg = &configured.config;
@@ -1301,7 +1301,7 @@ fn extend_catalog(
             Ok(Some(actual.clone()))
         })?;
         // Keyed by the set's own name: one shared text for both.
-        seat.pools.insert(walk.name.clone(), walk);
+        seat.member_sets.insert(walk.name.clone(), walk);
     }
     for (destination, route) in &catalog.sealed.routes {
         if seat.routes.insert(*destination, route.clone()).is_some() {
@@ -1422,7 +1422,7 @@ fn section_member(
 /// Every probe retains the selected group/member pair, including repeated members across groups.
 fn probe_targets(seat: &SeatMemberSet) -> Vec<ProbeTarget> {
     let mut targets: Vec<_> = seat
-        .pools
+        .member_sets
         .values()
         .flat_map(|walked| {
             walked.members.iter().map(|member| ProbeTarget {
@@ -1456,7 +1456,7 @@ fn breaker_policy(
         }
         cfg
     };
-    seat.pools.keys().fold(
+    seat.member_sets.keys().fold(
         super::adapters::BreakerPolicy::new().with_default_cell(cell(None)),
         |policy, name| {
             let configured = catalog
@@ -1620,7 +1620,7 @@ fn egress_of(
         }
     }
     let names: Vec<(busbar_kernel_egress::ports::DestinationId, String)> = seat
-        .pools
+        .member_sets
         .values()
         .flat_map(|walked| walked.members.iter())
         .map(|member| (member.destination, member.name.as_str().to_owned()))
@@ -1671,7 +1671,7 @@ fn egress_of(
         clock: busbar_contract::clock::HostClock::system(super::egress_ports::tokio_sleep),
         journal: Arc::clone(journal) as Arc<dyn Journal>,
         telemetry: Arc::new(busbar_kernel::plane_driver::walk_telemetry::WalkTelemetry::new(names)),
-        member_sets: seat.pools.clone(),
+        member_sets: seat.member_sets.clone(),
         routes: seat.routes.clone(),
         stream_ceiling_secs: limits.as_ref().map_or(
             busbar_kernel::config::limits::DEFAULT_UPSTREAM_REQUEST_TIMEOUT_SECS,
@@ -1887,8 +1887,8 @@ pub(crate) fn compose(
         .collect();
     let catalog = shared.catalogs.get(instance);
     let mut seat = SeatMemberSet {
-        pool: registration.pool.clone(),
-        pools: registration.pools.clone(),
+        member_set: registration.member_set.clone(),
+        member_sets: registration.member_sets.clone(),
         routes: registration.routes.clone(),
         members: registration.members.clone(),
     };
@@ -1991,7 +1991,7 @@ pub(crate) fn compose(
             let walk = PortEgress::new(
                 Arc::new(egress),
                 Arc::clone(&shared.kernel),
-                seat.pool.clone(),
+                seat.member_set.clone(),
                 accept,
                 targets,
                 busbar_kernel::plane_driver::verify_step::SeatVerify::new(

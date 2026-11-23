@@ -1509,7 +1509,7 @@ pub(crate) struct ProductionUnits {
 
     pub store: VerbStoreHandle,
 
-    pub admin_token: busbar_contract::caps::Grant<busbar_contract::caps::AdminVerb>,
+    pub admin_verb_token: busbar_contract::caps::Grant<busbar_contract::caps::AdminVerb>,
 }
 
 impl ProductionUnits {
@@ -1539,7 +1539,7 @@ impl ProductionUnits {
             admin,
             store,
 
-            admin_token: kernel.admin_verb_token(),
+            admin_verb_token: kernel.admin_verb_token(),
         }
     }
 
