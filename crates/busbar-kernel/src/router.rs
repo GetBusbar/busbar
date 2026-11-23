@@ -684,7 +684,7 @@ fn apply_common_layers_for_mounts(
 /// `catch_unwind`; when the unwind reaches it, the one request is answered with a `500` in the
 /// kernel's standard error body for its path ([`fallback_error_response`]: the native-API root's
 /// frozen `{error:{code:"internal"}}`, a mounted plane's JSON-RPC refusal, otherwise the path's
-/// dialect-native envelope with the agnostic `api_error` kind), and the panic is logged ONCE, at
+/// protocol-native envelope with the agnostic `api_error` kind), and the panic is logged ONCE, at
 /// `error`, with its source location — see `install_request_panic_hook` for how the location
 /// is captured without the default hook printing the same panic a second time.
 ///
