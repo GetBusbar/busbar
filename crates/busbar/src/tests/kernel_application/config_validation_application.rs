@@ -515,7 +515,6 @@ impl Doc {
             &config::grammar::PhaseOneIn::of(&plugins),
         )
         .map_err(|refusal| vec![refusal.0])?;
-        let aliases = images.aliases.clone();
         let guard = crate::root::connector::dest_judge(&cfg).guard().clone();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
@@ -523,11 +522,15 @@ impl Doc {
             .build()
             .expect("the validation runtime builds");
         runtime.block_on(async {
-            let opened =
-                crate::root::min3_boot::ValidateOpened::open(&process, images.images, &cfg, guard)
-                    .await
-                    .map_err(|refused| vec![refused])?;
-            let refusals = opened.plane_refusals(&cfg, &aliases).await;
+            let opened = crate::root::min3_boot::ValidateOpened::open(
+                &process,
+                images.images.clone(),
+                &cfg,
+                guard,
+            )
+            .await
+            .map_err(|refused| vec![refused])?;
+            let refusals = opened.plane_refusals(&cfg, &images).await;
             if refusals.is_empty() {
                 Ok(())
             } else {
@@ -557,6 +560,9 @@ impl Doc {
         .collect()
     }
 }
+
+#[path = "validate_caller_upstreams.rs"]
+mod validate_caller_upstreams;
 
 /// The llm plane's group pointers (plane-llm describe, D_GROUP_PATH; NEEDS 780).
 pub(crate) const LLM_GROUP_PATHS: [&str; 1] = ["/*"];

@@ -36,11 +36,11 @@ impl ServingFixture {
         let configured =
             super::super::transports::configured(cfg, &built.registry, &[identity.to_owned()])?;
         // No plane opens here with route auth facts written.
-        let no_route_auth = std::collections::BTreeMap::new();
+        let no_plane_facts = Default::default();
         let specs = specifications(
             &configured,
             cfg.public_url.as_deref(),
-            &no_route_auth,
+            &no_plane_facts,
             false,
         );
         let (_, spec) = specs
