@@ -484,7 +484,9 @@ fn named_walk_member<'r>(
     billing: Option<&'r signed::PartitionedBillingV1>,
     pool: Option<&'r str>,
 ) -> Option<&'r str> {
-    billing.map_or(pool, |billing| Some(billing.facts().request_member_group.as_str()))
+    billing.map_or(pool, |billing| {
+        Some(billing.facts().request_member_group.as_str())
+    })
 }
 
 /// The plane whose declaration names the record's attributes: the lane's own, else (for an
