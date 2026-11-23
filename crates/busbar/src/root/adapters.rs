@@ -101,8 +101,8 @@ pub struct BreakerAdapter {
     /// Each retained destination to the OTHER retained destinations of this generation that dial
     /// the same member of the same upstream endpoint from another walk group (a member sitting in
     /// several walk groups): a definitive hard-down is a fact about the shared upstream, so it trips
-    /// them
-    /// all (docs/circuit-breaker.md "Breaker cell"). Empty for an adapter of its own destinations.
+    /// them all (docs/circuit-breaker.md "Breaker cell"). Empty for an adapter of its own
+    /// destinations.
     siblings: foldhash::HashMap<DestinationId, Vec<DestinationId>>,
     /// `Some` for a generation over a retained unit: its `limits.hard_down_cooldown_secs` and
     /// `limits.max_honored_retry_after_secs`, held on the unit for every record this generation
