@@ -3608,6 +3608,15 @@ pub(super) async fn finish_with_store(
                 settled.push(settlement::provider_credential(index, &provider, answer)?);
                 continue;
             }
+            if instance.kind == KindCode::Auth
+                && busbar_kernel::config::names_operator(instance.identity.trim())
+            {
+                // The operator definition is core's own: its credential is the 1.5.5 `token:` that
+                // step 5 resolves and writes as `settings: {sha256}` once the instances opened.
+                // The instance opened on the document as judged (the digest of no token), so its
+                // settled bag is that placeholder, never an answer to file beside the `token:`.
+                continue;
+            }
             settled.push(settlement::answer(index, instance, &described, answer)?);
         }
         // Temporary planes are never composed into seats or published. Keep bootstrap owners
