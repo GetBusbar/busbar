@@ -22,6 +22,7 @@
       "crates/busbar-kernel-audit/src/record.rs": ["Audit"],
       "crates/busbar-kernel-identity/src/lib.rs": ["RevocationView"],
       "crates/busbar-kernel/src/admission.rs": ["PluginAdmission"],
+      "crates/busbar-kernel/src/appbuild.rs": ["BootNarrator"],
       "crates/busbar-kernel/src/audit/mod.rs": ["ChainedRecord"],
       "crates/busbar-kernel/src/auth/login_limits/mod.rs": ["CredentialDoor"],
       "crates/busbar-kernel/src/auth/self_keys.rs": ["SelfGroupProvisioner", "SelfServeKeys"],
@@ -55,6 +56,7 @@
       "crates/busbar-kernel/src/plane_driver/port_services.rs": ["UsageObservations"],
       "crates/busbar-kernel/src/plane_driver/port_session.rs": ["Calls"],
       "crates/busbar-kernel/src/plane_driver/registry.rs": ["PlaneBootCtx"],
+      "crates/busbar-kernel/src/plane_driver/route.rs": ["FarEnd"],
       "crates/busbar-kernel/src/plane_driver/route_tables.rs": ["EngineTablesView"],
       "crates/busbar-kernel/src/plane_grants/mod.rs": ["HostSigner", "ReplayGuard"],
       "crates/busbar-kernel/src/plugin_routes.rs": ["StatusResponseExt"],
@@ -105,6 +107,7 @@
     }
   },
   "admitted": {
-    "crates/busbar-kernel/src/breaker_readout.rs BreakerReadout": "Owner ruling D5008 (21 Nov, T64 split): the App-side breaker read handle is a kernel trait that root registers on App when it builds plane seats; its one impl (root SeatBreakers over the plane seats) sits above busbar-kernel, which cannot name it."
+    "crates/busbar-kernel/src/appbuild.rs BootNarrator": "Owner ruling D-ENGINE-OWNER-Q (23 Nov, PM): a dependency-inversion seam, the shape of D5008: the D295 boot narration is a kernel trait whose one impl (root PlaneNarration over the serving plane registry) sits above busbar-kernel, which cannot name it.",
+    "crates/busbar-kernel/src/plane_driver/route.rs FarEnd": "Owner ruling D-ENGINE-OWNER-Q (23 Nov, PM): a real seam for 1.6.0: egress boundary; test rigs substitute it. Making port_egress concrete over EgressFarEnd is a pt2 card."
   }
 }

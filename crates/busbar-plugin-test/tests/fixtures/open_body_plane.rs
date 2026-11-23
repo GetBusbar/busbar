@@ -160,6 +160,7 @@ impl Plane for OpenBodyPlane {
                 if flags & p::P_FIN != 0 {
                     let whole = std::mem::take(pending);
                     if whole.as_slice() == b"cut" {
+                        // Leave the caller connected so only UP_CUT can cause the observed reset.
                         out.put(t::UP_CUT, &[])?;
                     } else {
                         let kind = if flags & p::P_TEXT != 0 {
