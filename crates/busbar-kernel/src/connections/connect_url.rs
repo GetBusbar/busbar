@@ -186,6 +186,10 @@ pub struct ConnectSeats<R> {
     seats: BTreeMap<Box<str>, Seat<R>>,
     /// Every configured upstream's `connect_callback` path, once each: the paths core mounts the callback on.
     callbacks: BTreeSet<Box<str>>,
+    /// The audiences the seats that hold connections are bound to: a visitor of [`CONNECT_PATH`] is admitted on a
+    /// key bound to none (as on any core route) or to exactly one of these, the audience of a seat that mints the
+    /// address the visitor was sent.
+    audiences: BTreeSet<Box<str>>,
 }
 
 /// One plane instance's seat: the plugin that owns it and its connections.
@@ -196,6 +200,7 @@ impl<R> Default for ConnectSeats<R> {
         Self {
             seats: BTreeMap::new(),
             callbacks: BTreeSet::new(),
+            audiences: BTreeSet::new(),
         }
     }
 }
@@ -205,6 +210,19 @@ impl<R: PluginRecords> ConnectSeats<R> {
     pub fn insert(&mut self, plugin: &str, instance: &str, connections: Arc<StoreConnections<R>>) {
         self.seats
             .insert(instance.into(), (plugin.into(), connections));
+    }
+
+    /// Plane instance `instance` is bound to `audience`: a key minted for it may visit [`CONNECT_PATH`]. Ignored
+    /// for an instance that holds no connections.
+    pub fn bind_audience(&mut self, instance: &str, audience: &str) {
+        if self.seats.contains_key(instance) {
+            self.audiences.insert(audience.into());
+        }
+    }
+
+    /// The audiences of the seats that hold connections, each once.
+    pub fn audiences(&self) -> impl Iterator<Item = &str> {
+        self.audiences.iter().map(|audience| &**audience)
     }
 
     /// A configured upstream's `connect_callback` path.
