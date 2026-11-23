@@ -758,7 +758,7 @@ async fn the_money_driver_lets_the_runtime_progress_and_waits_for_each_store_wri
         seen.metered()
             .await
             .iter()
-            .map(|row| row.tokens_input)
+            .map(|row| row.usage_units.get(UNIT_INPUT).copied().unwrap_or(0))
             .sum::<i128>(),
         i128::from(INPUT_USED) * 1_000_000
     );
@@ -824,7 +824,7 @@ async fn a_panicking_money_driver_is_reported_and_metering_and_journal_still_dra
         seen.metered()
             .await
             .iter()
-            .map(|row| row.tokens_input)
+            .map(|row| row.usage_units.get(UNIT_INPUT).copied().unwrap_or(0))
             .sum::<i128>(),
         i128::from(INPUT_USED) * 1_000_000,
         "the fallback's final metering flush ran"

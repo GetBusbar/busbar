@@ -756,6 +756,8 @@ pub(crate) fn publish_start() -> Result<(), String> {
     prepared.publish_hooks();
     prepared.publish_scope_kinds();
     prepared.publish_planes()?;
+    // The startup upgrade reads the planes' declarations from these same admitted images.
+    crate::root::migrate::remember_admitted(crate::root::migrate::declared_of(&prepared));
     prepared.publish_operator();
     prepared.publish_native_auth()?;
     let _ = START_IMAGES_GRAMMAR.set(prepared.grammar.clone());
