@@ -902,6 +902,17 @@ fn run_part(
 }
 
 #[test]
+fn the_published_try_installer_keeps_stage_and_release_binding() {
+    // The marketing gate binds only these publication slots, then compares every byte of the
+    // complete fixture with the page. A concrete host here would silently pin one stage forever.
+    let published = the_try();
+    assert_eq!(
+        text(&published["install"], "install"),
+        "curl -fsSL {{downloadOrigin}}/install.sh | {{releaseEnvironment}}sh"
+    );
+}
+
+#[test]
 fn the_published_try_part_1_serves_a_first_request_as_the_page_shows() {
     let mut first = None;
     let (second, _, provider) = run_part("part1", &mut first);
