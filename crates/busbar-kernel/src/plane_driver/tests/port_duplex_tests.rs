@@ -23,7 +23,8 @@ use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::PortError;
 
 use super::{
-    caller_close_code, piece_flags, ClientEvent, ClientMessages, DrainNotice, Ending, UpMessage,
+    caller_close_code, piece_flags, refused_session, ClientEvent, ClientMessages, DrainNotice,
+    Ending, SessionRefusal, UpMessage,
 };
 use crate::plane_driver::port_intents::Resolver;
 use crate::plane_driver::port_session::{
@@ -2155,4 +2156,60 @@ fn ending_record_carries_an_additive_drain_window_tail() {
         plane.handed(),
         vec![(FROM_CORE, 0, busbar_plugin_abi::plane::P_ENDING, expected)]
     );
+}
+
+/// A PLANE THAT REFUSES ITS COMMITTED SESSION (a Gemini caller's setup naming a model it may not use)
+/// ends the caller's side refused, in core's words, with the code's neutral status: the connection
+/// writes that refusal (transport-ws: close 1008 with the reason), never the failure's close (1011).
+#[test]
+fn a_plane_that_refuses_its_committed_session_ends_the_caller_refused() {
+    let mut session = Session::new(vec![says(TEXT, b"setup")], vec![commit()]);
+    // The head is call 0; the caller's first message, call 1, is refused (R_UNSUPPORTED).
+    session.plane.fails_at = Some(1);
+    let ran = session.run();
+    assert!(
+        matches!(
+            ran.result,
+            Err(SessionError::Port(PortError::Refused { .. }))
+        ),
+        "{:?}",
+        ran.result
+    );
+    assert_eq!(
+        ran.endings,
+        [Ending::Refused(SessionRefusal {
+            status: 400,
+            text: "the plane refused this session: the request is invalid",
+        })]
+    );
+    assert!(
+        !ran.side_items.contains(&ToClient::End),
+        "a refused session is not the plane's orderly end"
+    );
+    assert_eq!(ran.wire.closed.load(Ordering::SeqCst), 1);
+}
+
+/// Each refusal code maps to the neutral status the caller's close carries, and its text fits a
+/// WebSocket close frame's reason (123 bytes, RFC 6455 section 5.5).
+#[test]
+fn a_refused_session_carries_its_codes_status_in_words_that_fit_a_close_frame() {
+    use busbar_plugin_abi::fail::refused as r;
+    for (code, status) in [
+        (r::R_INVALID, 400),
+        (r::R_UNSUPPORTED, 400),
+        (r::R_AUTH_REQUIRED, 401),
+        (r::R_DENIED, 403),
+        (r::R_POLICY, 403),
+        (r::R_NOT_FOUND, 404),
+        (r::R_RATE_LIMITED, 429),
+        (r::R_BUDGET, 429),
+        (r::R_NO_ROUTE, 503),
+        (r::R_CONFLICT, 400),
+        (0x100, 400),
+    ] {
+        let refusal = refused_session(code);
+        assert_eq!(refusal.status, status, "code {code}");
+        assert!(refusal.text.len() <= 123, "{}", refusal.text);
+        assert!(refusal.text.starts_with("the plane refused this session"));
+    }
 }
