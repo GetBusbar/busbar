@@ -927,6 +927,22 @@ async fn finish_unit_never_cuts() {
 }
 
 #[tokio::test]
+async fn a_committed_live_session_cuts_at_the_dry_budget_where_a_request_unit_finishes() {
+    let r = rig(Some(1), 0).await;
+    assert_eq!(
+        r.money.checkpoint(&ctx(1), &reported(10_000)),
+        Checkpoint::Continue,
+        "a request unit finishes"
+    );
+    r.money.session_live(&ctx(1));
+    assert_eq!(
+        r.money.checkpoint(&ctx(1), &reported(10_000)),
+        Checkpoint::Cut,
+        "the port driver's committed live session is cut at the dry budget"
+    );
+}
+
+#[tokio::test]
 async fn cut_stream_cuts_at_the_tightest_budget() {
     let r = rig(Some(1), 0).await;
     assert_eq!(r.money.session_opened(&ctx(1)), Ok(()));

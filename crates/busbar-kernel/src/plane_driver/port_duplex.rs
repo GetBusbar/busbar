@@ -759,6 +759,9 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
         if asked.breach {
             return Err(SessionError::Violation(Violation::BadRecords));
         }
+        // The upgrade is committed: its unit is a live session's from here, cut at the checkpoint
+        // that dries a hard budget limit (SESSION-BUDGET-CUT), where a request unit would finish.
+        effects.session_live();
         if asked.client_end {
             // The plane ended the caller's side in the very answer that committed it.
             relay.client_open = false;
