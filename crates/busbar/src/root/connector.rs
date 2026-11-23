@@ -36,7 +36,8 @@ impl busbar_core_oauth2::Connections for AuthServerConns {
 /// THE EGRESS WALK'S CONNECTION CALLS over `table` (the kernel's
 /// [`busbar_kernel::plane_driver::EgressConns`]): each closure is `table`'s call of that name. In
 /// production `table` is the one connector (`ConnTable::installed`).
-/// Built once per composed walk, never on the request path.
+/// Built once, when the table is installed; the seats' walks and held requests share it, never
+/// building it on the request path.
 pub(crate) fn egress_conns<C>(table: &Arc<C>) -> Arc<busbar_kernel::plane_driver::EgressConns>
 where
     C: busbar_contract::conn::PollConns + ?Sized + 'static,
