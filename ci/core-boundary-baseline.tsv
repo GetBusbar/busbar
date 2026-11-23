@@ -25,7 +25,7 @@ S2:concept-words	crates/busbar-contract/src/abi/auth/mod.rs	1
 S2:concept-words	crates/busbar-contract/src/abi/export/mod.rs	34
 S2:concept-words	crates/busbar-contract/src/abi/export/validate.rs	3
 S2:concept-words	crates/busbar-contract/src/abi/hook/mod.rs	25
-S2:concept-words	crates/busbar-contract/src/abi/host/conn/connector.rs	4
+S2:concept-words	crates/busbar-contract/src/abi/host/conn/connector.rs	3
 S2:concept-words	crates/busbar-contract/src/abi/mechanism/door.rs	1
 S2:concept-words	crates/busbar-contract/src/abi/mechanism/observe.rs	2
 S2:concept-words	crates/busbar-contract/src/abi/mechanism/rendering/mod.rs	1
@@ -82,7 +82,7 @@ S2:concept-words	crates/busbar-core-admin/src/v1/json/config_forms/core.rs	4
 S2:concept-words	crates/busbar-core-admin/src/v1/json/config_forms/host.rs	2
 S2:concept-words	crates/busbar-core-admin/src/v1/json/config_forms/mod.rs	13
 S2:concept-words	crates/busbar-core-admin/src/v1/json/config_forms/tables.rs	32
-S2:concept-words	crates/busbar-core-admin/src/v1/json/contract_metadata.rs	5
+S2:concept-words	crates/busbar-core-admin/src/v1/json/contract_metadata.rs	4
 S2:concept-words	crates/busbar-core-admin/src/v1/json/evolution.rs	1
 S2:concept-words	crates/busbar-core-admin/src/v1/json/handlers.rs	16
 S2:concept-words	crates/busbar-core-admin/src/v1/json/hook_attachments.rs	19
@@ -157,7 +157,7 @@ S2:concept-words	crates/busbar-kernel/src/config/groups.rs	42
 S2:concept-words	crates/busbar-kernel/src/config/hooks.rs	1
 S2:concept-words	crates/busbar-kernel/src/config/library_view.rs	3
 S2:concept-words	crates/busbar-kernel/src/config/limits.rs	18
-S2:concept-words	crates/busbar-kernel/src/config/mod.rs	74
+S2:concept-words	crates/busbar-kernel/src/config/mod.rs	73
 S2:concept-words	crates/busbar-kernel/src/config/named_map.rs	6
 S2:concept-words	crates/busbar-kernel/src/config/overlay.rs	14
 S2:concept-words	crates/busbar-kernel/src/config/patch.rs	2
@@ -265,10 +265,10 @@ S2:concept-words	crates/busbar-kernel/src/plane_driver/port_intents.rs	34
 S2:concept-words	crates/busbar-kernel/src/plane_driver/port_prepared.rs	14
 S2:concept-words	crates/busbar-kernel/src/plane_driver/port_serve.rs	13
 S2:concept-words	crates/busbar-kernel/src/plane_driver/port_services.rs	3
-S2:concept-words	crates/busbar-kernel/src/plane_driver/port_session.rs	20
+S2:concept-words	crates/busbar-kernel/src/plane_driver/port_session.rs	19
 S2:concept-words	crates/busbar-kernel/src/plane_driver/port_upstream.rs	23
 S2:concept-words	crates/busbar-kernel/src/plane_driver/provider_catalog.rs	5
-S2:concept-words	crates/busbar-kernel/src/plane_driver/registry.rs	25
+S2:concept-words	crates/busbar-kernel/src/plane_driver/registry.rs	24
 S2:concept-words	crates/busbar-kernel/src/plane_driver/request_admission.rs	19
 S2:concept-words	crates/busbar-kernel/src/plane_driver/request_current.rs	2
 S2:concept-words	crates/busbar-kernel/src/plane_driver/request_member_sets.rs	7
