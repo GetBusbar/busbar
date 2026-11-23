@@ -17,7 +17,7 @@ use busbar_contract::transport::codes::{
 };
 use busbar_plugin_abi::host_side::caller::Accept;
 use busbar_plugin_abi::plane::{
-    ATT_HARD, ATT_RETRY, FC_BILLING, FC_CONTEXT_LENGTH, FC_MEMBER_DOWN, FC_RATE_LIMIT,
+    ATT_HARD, ATT_RETRY, CARRIER_GRPC, FC_BILLING, FC_CONTEXT_LENGTH, FC_MEMBER_DOWN, FC_RATE_LIMIT,
     FC_RETRY_ELSEWHERE, FC_SERVER, OUTBOUND_NONE,
 };
 use busbar_ports::plane::core_carrier;
@@ -2177,3 +2177,85 @@ fn a_sighting_fetch_sends_only_plain_http_exchanges() {
 /// model owns `upstream_model` (its far-end name), `default_max_tokens`, `reasoning` and
 /// `prompt_caching`; a pool member owns `reasoning`.
 const LLM_SETTINGS_SCHEMA: &str = r##"{"$defs":{"set":{"properties":{"members":{"items":{"properties":{"reasoning":{}}}}}}},"properties":{"models":{"additionalProperties":{"properties":{"upstream_model":{"x-busbar-role":"upstream-name"},"default_max_tokens":{},"reasoning":{},"prompt_caching":{}}}},"pools":{"additionalProperties":{"$ref":"#/$defs/set"}}},"additionalProperties":{"$ref":"#/$defs/set"}}"##;
+
+/// Every exchange of a sighting fetch is one plain request and reply (W_SIGHT), the further ones the
+/// plane opens on the member too: the next page of its listing, or the session handshake a tool server
+/// needs before it lists (`initialize`), is sent as the first was. A further exchange that is a
+/// stream, another carrier or a message is never sent.
+#[test]
+fn a_sighting_fetch_sends_a_further_plain_exchange_and_nothing_else() {
+    use busbar_plugin_abi::plane::CARRIER_WEBSOCKET;
+    let fake = picking(Fake::default());
+    {
+        let mut pieces = fake.pieces.lock().unwrap();
+        for _ in 0..2 {
+            pieces.push_back(Some(head_piece(200)));
+            pieces.push_back(Some(body_piece(b"{}", true)));
+        }
+    }
+    let tok = token();
+    let cell = Mutex::new(Some(fake));
+    let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
+        cell.lock().unwrap().take().unwrap()
+    };
+    let verify = holding_unsighted("a");
+    let walk = EgressWalk::new(&make, &tok, &target_for, &verify).operator_sighting();
+    let mut members = walk.members();
+    let member = finish(members.next(&operator_wants(true))).expect("the member is sighted");
+    let mut send = walk.sender();
+    {
+        let mut first = finish(send.open(&member, exchange())).expect("the listing is sent");
+        assert_eq!(first.status, 200);
+        assert_eq!(
+            finish(first.rest.next()).unwrap(),
+            Some(Chunk::Body(b"{}".to_vec()))
+        );
+        assert_eq!(finish(first.rest.next()).unwrap(), None);
+    }
+    for refused in [
+        UpExchange {
+            id: 1,
+            carrier: CARRIER_WEBSOCKET,
+            method: Some("GET".into()),
+            body: Vec::new(),
+            ..exchange()
+        },
+        UpExchange {
+            id: 1,
+            carrier: CARRIER_GRPC,
+            ..exchange()
+        },
+        UpExchange {
+            id: 1,
+            msgs: vec![(0, b"m".to_vec())],
+            ..exchange()
+        },
+    ] {
+        assert!(
+            matches!(finish(send.follow(&member, refused)), Err(SendFailed)),
+            "a further exchange of a sighting fetch is a plain request and reply or nothing"
+        );
+    }
+    assert_eq!(
+        walk.far().unwrap().sent.lock().unwrap().len(),
+        1,
+        "no refused further exchange is dialled"
+    );
+    let further = UpExchange {
+        id: 1,
+        body: br#"{"method":"initialize"}"#.to_vec(),
+        ..exchange()
+    };
+    {
+        let mut next =
+            finish(send.follow(&member, further)).expect("a plain further exchange is sent");
+        assert_eq!(next.status, 200);
+        assert_eq!(
+            finish(next.rest.next()).unwrap(),
+            Some(Chunk::Body(b"{}".to_vec()))
+        );
+    }
+    let sent = walk.far().unwrap().sent.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1].verb, b"POST".to_vec());
+}
