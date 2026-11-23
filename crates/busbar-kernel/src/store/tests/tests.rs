@@ -2316,23 +2316,13 @@ fn test_unbounded_lane_skips_the_semaphore_bounded_still_enforces() {
     let unbounded = HealthState::new(vec![make_lane_data(0, tokio::sync::Semaphore::MAX_PERMITS)]);
     let before = unbounded.available_permits(0);
     let p = unbounded.try_acquire(0).expect("unbounded always admits");
-    assert!(matches!(p, Permit::Unbounded(_)), "no slot was taken");
+    assert!(matches!(p, Permit::Unbounded), "no slot was counted");
     assert_eq!(
         unbounded.available_permits(0),
         before,
         "the semaphore was never touched"
     );
-    assert_eq!(
-        unbounded.snapshot(0, 0).inflight,
-        1,
-        "a live call on an unbounded lane is counted in flight"
-    );
     drop(p);
-    assert_eq!(
-        unbounded.snapshot(0, 0).inflight,
-        0,
-        "its permit dropped, the call is no longer in flight"
-    );
 
     let bounded = HealthState::new(vec![make_lane_data(0, 1)]);
     let held = bounded.try_acquire(0).expect("first slot admits");
