@@ -300,7 +300,22 @@ async fn accepted(
             // The handshake's future (TLS state included) is boxed and let go once the connection
             // is open: the task holds the largest state of this block for the connection's whole
             // life, and an idle connection must not hold the accept's.
-            Some(security) => Box::pin(native.accepted(stream, Some(security))).await?,
+            Some(security) => {
+                let mut accepting = Box::pin(native.accepted(stream, Some(security)));
+                loop {
+                    if *stopped.borrow() {
+                        return Ok(());
+                    }
+                    tokio::select! {
+                        opened = &mut accepting => break opened?,
+                        changed = stopped.changed() => {
+                            if changed.is_err() {
+                                return Ok(());
+                            }
+                        },
+                    }
+                }
+            }
         };
         let connection = Arc::new(
             node.response_intents()
@@ -548,9 +563,6 @@ fn supervise(
         let mut request_due = None;
         let mut session_clock = std::pin::pin!(None::<Sleep>);
         let mut session_due = None;
-        // A connection that has not sent a complete request head is bounded by the request bound,
-        // read once at its start; the first head lifts it (that request has its own deadline).
-        let head_due = Some(first_head_due);
         if *stopped.borrow() {
             input_open = false;
             stop_connection(&ingress, &mut waiting, &mut close, CR_DRAIN);
@@ -617,11 +629,8 @@ fn supervise(
                     .slots
                     .iter()
                     .filter_map(super::InputSlot::next_deadline)
-                    .chain(head_due.filter(|_| heads == 0 && adopted.is_none()))
+                    .chain((heads == 0 && adopted.is_none()).then_some(first_head_due))
                     .min()
-                    // No head read yet: the connection is held to its first head's due time, so one
-                    // that sends nothing (or never completes a head) is closed at the request bound.
-                    .or_else(|| (heads == 0).then_some(first_head_due))
                     .map(tokio::time::Instant::from_std),
             );
             aim(

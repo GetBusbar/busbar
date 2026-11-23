@@ -168,6 +168,14 @@ pub type Carrier<S> = IoCompat<RawCarrier<S>>;
 /// An accepted TCP connection's carrier, as the native listener hands it to its security wrapper.
 pub type TcpCarrier = Carrier<tokio::net::TcpStream>;
 
+impl RawCarrier<tokio::net::TcpStream> {
+    /// Wait for input without consuming it. A peek clears stale handshake readiness before
+    /// waiting again, so a completed handshake alone does not count as the next record.
+    pub(crate) async fn readable(&self) -> io::Result<()> {
+        self.inner.peek(&mut [0u8; 1]).await.map(|_| ())
+    }
+}
+
 /// The secured stream as a connection's session drives it.
 pub type SessionIo = IoCompat<SecuredIo<Secured<TcpCarrier>>>;
 
