@@ -525,6 +525,19 @@ pub(crate) fn unit_checkpoint_counts_events<T>(
     Ok(events)
 }
 
+/// `unit_checkpoint_counts`: a selected terminal unit's recovery vector, collected from the
+/// children `fill` feeds, once per sealed or measured terminal.
+pub(crate) fn unit_checkpoint_selected_events<T>(
+    fill: impl FnOnce(&mut dyn FnMut(T) -> RecordStoreResult<()>) -> RecordStoreResult<()>,
+) -> RecordStoreResult<Vec<T>> {
+    let mut events = Vec::new();
+    fill(&mut |event: T| {
+        events.push(event);
+        Ok(())
+    })?;
+    Ok(events)
+}
+
 /// `unit_checkpoint_counts`: the raw units a terminal unit meters, once per terminal unit.
 pub(crate) fn unit_checkpoint_counts_usage_units(
     units: &std::collections::BTreeMap<String, Count>,
