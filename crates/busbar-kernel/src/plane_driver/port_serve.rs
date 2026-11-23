@@ -550,7 +550,7 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
             drive.books.end_user(user);
         }
         if let Some(stage) = stage {
-            let observed = Observed::new(drive.effects, stage);
+            let observed = Observed::new(drive.effects, stage, req.route, drive.refusals);
             buffered.release();
             let mut resolved = None;
             for answer in answers {
@@ -641,7 +641,7 @@ async fn run_hook_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         let held_unshown = unbilled
             && hooks.binder.enforcing(req.route)
             && answers.iter().all(|answer| answer.forward.is_none());
-        let observed = Observed::new(drive.effects, stage);
+        let observed = Observed::new(drive.effects, stage, req.route, drive.refusals);
         buffered.release();
         let mut resolved = None;
         for answer in answers {
@@ -947,6 +947,16 @@ impl Effects for Metered<'_> {
     }
     fn client(&self) -> Option<&dyn ClientSink> {
         self.inner.client()
+    }
+    fn screens_output(&self) -> bool {
+        self.inner.screens_output()
+    }
+    fn screen_output<'s>(
+        &'s self,
+        output: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), SessionError>> + Send + 's>>
+    {
+        self.inner.screen_output(output)
     }
 }
 
