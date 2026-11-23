@@ -81,6 +81,11 @@ pub struct OpenDesc<'a> {
     /// secured from its first byte only so, or by an exact `advanced.tls.destinations` plaintext
     /// entry; no loopback address or name is exempt.
     pub plaintext_accepted: bool,
+    /// The request body is opened, not whole (a plane's UP_OPEN): the head states no body length, `body` is
+    /// sent as the body's opening without its end, each later write is more of the body, and only an empty
+    /// ending write ends it. Any other exit resets the stream. Only a session that multiplexes carries it; on
+    /// any other the open is refused before a byte is sent.
+    pub open_body: bool,
 }
 
 impl std::fmt::Debug for OpenDesc<'_> {
@@ -96,6 +101,7 @@ impl std::fmt::Debug for OpenDesc<'_> {
             .field("member", &self.member)
             .field("unit", &self.unit)
             .field("plaintext_accepted", &self.plaintext_accepted)
+            .field("open_body", &self.open_body)
             .finish()
     }
 }

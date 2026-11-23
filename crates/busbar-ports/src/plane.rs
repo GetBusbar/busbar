@@ -52,6 +52,8 @@ pub enum PlaneOut<'o> {
     },
     UpEnd,
     UpCut,
+    /// UP_OPEN: exchange 0's request body is opened and stays open until UP_END (A1 design 4.3).
+    UpOpen,
     /// Starts exchange n (≥ 1); the UpMethod/UpPath/UpScope/Header/UpBody/UpEnd that follow belong to it.
     UpNew {
         exchange: u32,
