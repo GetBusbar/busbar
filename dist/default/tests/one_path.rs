@@ -33,6 +33,8 @@
 
 mod common;
 mod e2e_support;
+#[path = "e2e_support/signed_card.rs"]
+mod signed_card;
 
 use std::collections::BTreeSet;
 use std::io::{Read as _, Write as _};
@@ -271,8 +273,9 @@ fn write_config(dir: &Path, data: u16, admin: u16, base: &Scripted, shape: &Shap
             ));
         }
     }
+    let mut trust = String::new();
     if !approvals.is_empty() {
-        tools.push_str(&format!("trust:\n  tools:\n{approvals}"));
+        trust.push_str(&format!("  tools:\n{approvals}"));
     }
     let tools = if tools.is_empty() {
         String::new()
@@ -282,14 +285,24 @@ fn write_config(dir: &Path, data: u16, admin: u16, base: &Scripted, shape: &Shap
         )
     };
     let mut agents = String::new();
+    let mut roots = String::new();
     for d in shape.agents {
         agents.push_str(&registration("    ", d, "/a2a"));
-        // The A2A plane's own word for how the far end is known (`pin:`, required); the key itself is core's
-        // `tls.pin_spki` above.
+        // The A2A plane's own word for how the far end is known (`pin:`, required). A pinned far end
+        // is `cert_spki`, the key itself core's `tls.pin_spki` above. One anchored by the operator's
+        // CA alone has no key pin, and an `unpinned` agent is never sighted, so never approvable
+        // (docs/a2a.md "What Busbar verifies"): its card is verified against the operator's
+        // out-of-band root instead (`jws_issuer_key`, the card every far end serves is signed by
+        // it), the TLS identity staying the configured anchor and host.
         let mechanism = if d.pin.is_some() {
             "cert_spki"
         } else {
-            "unpinned"
+            roots.push_str(&format!(
+                "    {name}:\n      root: {{ mechanism: jws_issuer_key, key: \"{root}\" }}\n",
+                name = d.name,
+                root = signed_card::root_of(&signed_card::key(1)),
+            ));
+            "jws_issuer_key"
         };
         agents.push_str(&format!(
             "      allow_private: true\n      pin: {mechanism}\n"
@@ -299,6 +312,14 @@ fn write_config(dir: &Path, data: u16, admin: u16, base: &Scripted, shape: &Shap
         String::new()
     } else {
         format!("agents:\n  format: 2\n  agents:\n{agents}")
+    };
+    if !roots.is_empty() {
+        trust.push_str(&format!("  agents:\n{roots}"));
+    }
+    let trust = if trust.is_empty() {
+        String::new()
+    } else {
+        format!("trust:\n{trust}")
     };
 
     let path = dir.join("config.yaml");
@@ -324,7 +345,7 @@ auth:
 pools:
   models:
 {models}{pools}  insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
-{streams}{decisions}{tools}{agents}"#,
+{streams}{decisions}{tools}{agents}{trust}"#,
             chain = shape.chain,
             bindings = if shape.binding.is_empty() {
                 String::new()
@@ -671,7 +692,10 @@ fn answer(
     let id = req.get("id").cloned().unwrap_or_default();
     let answer = if line.starts_with("GET ") && line.contains("/.well-known/agent-card.json") {
         let address = conn.sock.local_addr().expect("the agent's address");
-        json!({
+        // Signed by the operator's out-of-band root, which an agent anchored by the CA alone is pinned
+        // to (`jws_issuer_key`, `write_config`); a key-pinned agent's card is held to its key pin.
+        signed_card::sign_card(
+            json!({
             "name": "one path agent",
             "description": "answers the governed action",
             "version": "1",
@@ -685,7 +709,9 @@ fn answer(
                 "protocolBinding": "JSONRPC",
                 "protocolVersion": "1.0",
             }],
-        })
+            }),
+            &signed_card::key(1),
+        )
     } else {
         match req.get("method").and_then(Value::as_str) {
             Some("tools/list") => json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": [{

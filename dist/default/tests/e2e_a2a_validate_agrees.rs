@@ -189,7 +189,9 @@ const ITEM_DIGEST: &str = "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b82
 
 /// `trust.agents.billing` approving one item, with `root` written before it when given.
 fn trust_items(root: &str) -> String {
-    format!("trust:\n  agents:\n    billing:\n{root}      items:\n        lookup: \"{ITEM_DIGEST}\"\n")
+    format!(
+        "trust:\n  agents:\n    billing:\n{root}      items:\n        lookup: \"{ITEM_DIGEST}\"\n"
+    )
 }
 
 /// An unpinned registration has no authenticity root, so it approves nothing (docs/admin-api.md: "registrable,
@@ -202,7 +204,10 @@ fn trust_items_for_an_unpinned_agent_are_refused_by_validate_and_by_boot() {
         &format!("{}{}", agents("unpinned"), trust_items("")),
     );
     let booted = boot(&node).expect_err("an unpinned registration's item approvals never serve");
-    assert!(booted.contains("trust.agents.billing.items"), "boot: {booted}");
+    assert!(
+        booted.contains("trust.agents.billing.items"),
+        "boot: {booted}"
+    );
     let (valid, said) = validate(&node);
     assert!(!valid, "--validate accepts what boot refuses: {said}");
     assert!(
