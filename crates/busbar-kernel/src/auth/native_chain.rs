@@ -232,7 +232,7 @@ pub const TICKET: &str = "ticket";
 /// are the roles it asserts under this name, granted exactly as a provider's roles are, through
 /// `auth.role_bindings.<issuer>.<scope>`. It is not a chain member and no identity provider may
 /// answer to it: only the built-in member `keys` admits such a credential.
-pub const ISSUED: &str = "oauth_as";
+pub const ISSUED: &str = "issuer";
 
 /// The load refusal of an explicitly empty chain. An empty list is what a templating slip
 /// produces, and everywhere else an empty list means none: here it would mean everyone.

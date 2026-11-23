@@ -241,7 +241,7 @@ fn nothing_written_for_oauth_as(doc: &Value, report: &[String]) {
     assert!(at(doc, &["auth", "issuance"]).is_none(), "no auth.issuance");
     assert!(
         at(doc, &["identity-providers", "oauth-as"]).is_none()
-            && at(doc, &["identity-providers", "oauth_as"]).is_none(),
+            && at(doc, &["identity-providers", "issuer"]).is_none(),
         "no auth instance for the authorization server"
     );
     assert_eq!(
