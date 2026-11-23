@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use axum::response::Response;
+use busbar_contract::records::RESERVED_UNITS;
 use busbar_kernel::config::card::CardFields;
 use busbar_kernel::config::RateEntryCfg;
 use busbar_kernel::cost::{measurement_lane, EntryKey, HistoryView, RateCard, PLANE_LANE_SEP};
@@ -192,8 +193,8 @@ pub struct RateHistoryLane {
     /// The lane as the whole card keys it: the lane for the flat card, `<plane>` U+001F `<lane>`
     /// for another plane's (the spelling the amend verb takes).
     pub card_lane: String,
-    /// Every class the lane prices. A lane with no `cache_write` row prices cache writes at its
-    /// `input` rate.
+    /// Each lane's rates, including any inherited legacy cache-write rate. An omitted class is
+    /// unpriced.
     pub rates: Vec<RateHistoryRate>,
 }
 
@@ -203,8 +204,8 @@ pub struct RateHistoryLane {
 pub struct RateHistoryRate {
     /// The billable class.
     pub class: String,
-    /// The rate as stored, in micro-units of the cost unit per unit of the class, as exact
-    /// decimal text: it reads back to the stored figure exactly.
+    /// The stored or inherited rate, in micro-units of the cost unit per unit of the class, as
+    /// exact decimal text.
     pub micro_per_unit: String,
     /// The rate the card prices with, in nano-units of the cost unit per unit of the class, as
     /// decimal text. Null: the stored figure is finer than one nano-unit, so the card cannot hold
@@ -426,25 +427,34 @@ fn rate_card(fields: &CardFields) -> RateHistoryCard {
     }
 }
 
-/// A lane's rates: the four token classes as the configuration stores them (`cache_write` only
-/// when configured) and every open class, each with the figure the rate card prices it at.
+/// Read each class once, retaining the source figure of an unpriced legacy tier.
 fn lane_rates(lane: &str, rate_card_lane: String, rates: &RateEntryCfg) -> RateHistoryLane {
-    let priced = rates.raw_tier_rates();
-    let tiers = [
-        ("input", Some(rates.input_utok), priced.input),
-        ("output", Some(rates.output_utok), priced.output),
-        ("cache_read", Some(rates.cache_read_utok), priced.cache_read),
-        ("cache_write", rates.cache_write_utok, priced.cache_write),
+    let token_units = rates.prices_tokens_by_units();
+    let micro_rates = [
+        rates.input_utok,
+        rates.output_utok,
+        rates.cache_read_utok,
+        rates.cache_write_rate(),
     ];
-    let mut out: Vec<RateHistoryRate> = tiers
+    let mut out: Vec<_> = rates
+        .legacy_raw_tier_rates()
+        .units()
         .into_iter()
-        .filter_map(|(class, stored, nanos)| {
-            stored.map(|micro| RateHistoryRate {
+        .zip(micro_rates)
+        .filter_map(|((class, legacy_nanos), micro)| {
+            if let Some(rate) = rates.units.get(class) {
+                return Some(exact_rate(class, rate.nanos_per_unit()));
+            }
+            // The base's unrepresentable legacy figure remains visible after an amendment
+            // moves its other tiers to exact units. Unspecified modern classes have no row.
+            if token_units && legacy_nanos.is_some() {
+                return None;
+            }
+            Some(RateHistoryRate {
                 class: class.to_string(),
-                // Rust spells a double as its shortest decimal that reads back to the same bits,
-                // and never with an exponent: exact text for the stored figure.
+                // The shortest decimal that reads back to the same stored double.
                 micro_per_unit: micro.to_string(),
-                nanos_per_unit: nanos.map(|nanos| nanos.to_string()),
+                nanos_per_unit: legacy_nanos.map(|nanos| nanos.to_string()),
             })
         })
         .collect();
@@ -452,6 +462,7 @@ fn lane_rates(lane: &str, rate_card_lane: String, rates: &RateEntryCfg) -> RateH
         rates
             .units
             .iter()
+            .filter(|(class, _)| !RESERVED_UNITS.contains(&class.as_str()))
             .map(|(class, rate)| exact_rate(class, rate.nanos_per_unit())),
     );
     RateHistoryLane {
