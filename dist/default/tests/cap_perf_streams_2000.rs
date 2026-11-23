@@ -448,6 +448,7 @@ auth:
       "*": {{ allowed_pools: ["*"] }}
 limits:
   max_inbound_concurrent: {cap}
+  request_body_read_timeout_secs: 300
 providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
