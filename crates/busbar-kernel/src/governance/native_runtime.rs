@@ -77,7 +77,7 @@ impl GovState {
 /// folded from the same cell and observation total.
 pub struct KeyScrape {
     pub usage: DerivedUsage,
-    pub models: Vec<(String, std::collections::BTreeMap<String, Count>)>,
+    pub members: Vec<(String, std::collections::BTreeMap<String, Count>)>,
 }
 
 /// Per-member lane totals of one bucket: the cell's member counts plus the
