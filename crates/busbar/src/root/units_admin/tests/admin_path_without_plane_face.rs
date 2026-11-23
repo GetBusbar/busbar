@@ -107,8 +107,38 @@ fn a_recording_surface(log: Arc<SurfaceLog>) -> axum::Router {
     ))
 }
 
-struct ANodeWhoseChainThisCellReads {
+struct AdminSurface {
     router: axum::Router,
+    native: Option<Arc<busbar_kernel::state::AppHandle>>,
+    _auth: Option<Arc<crate::root::min3_boot::fixture::auth::AuthFixture>>,
+    bare: bool,
+    _book: Option<Arc<crate::root::durability::NodeBook>>,
+}
+
+impl AdminSurface {
+    fn recording(router: axum::Router) -> Self {
+        Self {
+            router,
+            native: None,
+            _auth: None,
+            bare: false,
+            _book: None,
+        }
+    }
+
+    fn served(
+        mut self,
+        handle: Arc<busbar_kernel::state::AppHandle>,
+        auth: Arc<crate::root::min3_boot::fixture::auth::AuthFixture>,
+    ) -> Self {
+        self.native = Some(handle);
+        self._auth = Some(auth);
+        self
+    }
+}
+
+struct ANodeWhoseChainThisCellReads {
+    router: AdminSurface,
     surface: Arc<SurfaceLog>,
 }
 
@@ -117,11 +147,11 @@ async fn mounted_over(
     request_body_max_bytes: usize,
     door: crate::root::units_admin::AdminDoorFn,
     tweak: impl FnOnce(&mut crate::root::kernel::ProductionUnits),
-) -> axum::Router {
+) -> AdminSurface {
     let fixture = crate::root::durability::tests::NativeFixture::new(7).await;
     let durability = fixture.book().await;
     let held = Arc::new(std::sync::Mutex::new(durability));
-    mount(
+    AdminSurface::recording(mount(
         inner,
         crate::root::kernel::new_kernel(),
         request_body_max_bytes,
@@ -136,7 +166,35 @@ async fn mounted_over(
             tweak(&mut units);
             units
         },
-    )
+    ))
+}
+
+fn mounted_native_over(
+    inner: axum::Router,
+    handle: Arc<busbar_kernel::state::AppHandle>,
+    book: Arc<crate::root::durability::NodeBook>,
+    tweak: impl FnOnce(&mut crate::root::kernel::ProductionUnits),
+) -> AdminSurface {
+    let mut surface = AdminSurface::recording(mount(
+        inner,
+        crate::root::kernel::new_kernel(),
+        1 << 20,
+        Arc::new(busbar_core_admin::keys::KeyReplayCache::new()),
+        |dispatch| {
+            let mut units = crate::root::kernel::ProductionUnits::admin_over_book(
+                dispatch,
+                live_admin_door(handle),
+                &book,
+            )
+            .with_auth_bindings(crate::root::auth_bindings::AuthBindings::new(Arc::new(
+                ADirectoryThatMintedIt,
+            )));
+            tweak(&mut units);
+            units
+        },
+    ));
+    surface._book = Some(book);
+    surface
 }
 
 async fn a_node() -> ANodeWhoseChainThisCellReads {
@@ -153,7 +211,7 @@ async fn a_node() -> ANodeWhoseChainThisCellReads {
     ANodeWhoseChainThisCellReads { router, surface }
 }
 
-async fn the_real_surface_bare_and_mounted() -> (axum::Router, axum::Router) {
+async fn the_real_surface_bare_and_mounted() -> (AdminSurface, AdminSurface) {
     crate::dist_root_install::install();
     busbar_core_admin::install();
 
@@ -201,15 +259,24 @@ async fn the_real_surface_bare_and_mounted() -> (axum::Router, axum::Router) {
         .expect("the real admin deployment resolves");
     let rules = std::sync::Arc::new(crate::root::door_steps::Rules::default())
         as std::sync::Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (mut built, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        crate::root::test_plugins::trusted_config(&directory),
+    let config = crate::root::test_plugins::plaintext_listeners(config);
+    let plugins = crate::root::test_plugins::trusted_config(&directory);
+    let (opened, serving) = crate::root::min3_boot::fixture::open(&config, &plugins, rules)
+        .await
+        .expect("the admin fixture opens its native images")
+        .admit_serving()
+        .await;
+    let (mut built, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
+        config.clone(),
+        plugins,
         None,
         Default::default(),
         Default::default(),
         (None, None),
         None,
-        &rules,
+        &opened.rules,
+        Some(opened.core),
+        false,
     )
     .await
     .expect("the product builds the actual admin application");
@@ -249,18 +316,25 @@ async fn the_real_surface_bare_and_mounted() -> (axum::Router, axum::Router) {
             .await
             .unwrap(),
     ));
+    let book = Arc::new(
+        crate::root::boot::book_over_kept_prices(&built, "test-store")
+            .await
+            .expect("the native application book opens"),
+    );
+    let auth = Arc::new(
+        serving
+            .install_admin(&config, &mut built, &[])
+            .await
+            .expect("the configured native admin chain installs"),
+    );
     let app = std::sync::Arc::new(built);
     busbar_kernel::audit::auditlog::register_test_audit_stream(&app).await;
     let (_data, bare, _handle) =
         busbar_kernel::build_split_routers_with_limits(app, 1 << 20, 0, false);
-    let mounted = mounted_over(
-        bare.clone(),
-        1 << 20,
-        a_door_that_identifies_the_operator(),
-        |_| {},
-    )
-    .await;
-    (bare, mounted)
+    let mounted = mounted_native_over(bare.clone(), _handle.clone(), book, |_| {});
+    let mut reference = AdminSurface::recording(bare).served(_handle.clone(), auth.clone());
+    reference.bare = true;
+    (reference, mounted.served(_handle, auth))
 }
 
 async fn over_the_listener(
@@ -273,7 +347,7 @@ async fn over_the_listener(
 }
 
 async fn over(
-    router: &axum::Router,
+    router: &AdminSurface,
     method: &str,
     path: &str,
     body: Vec<u8>,
@@ -290,7 +364,7 @@ async fn over(
 }
 
 async fn send(
-    router: &axum::Router,
+    router: &AdminSurface,
     method: &str,
     path: &str,
     body: Vec<u8>,
@@ -313,9 +387,17 @@ async fn send(
         .header(axum::http::header::CONTENT_TYPE, "application/json")
         .body(axum::body::Body::from(body))
         .expect("the request builds");
+    let (request, _physical_owners) = match &router.native {
+        Some(handle) => {
+            let (request, owners) = native_request(handle, request, router.bare).await;
+            (request, Some(owners))
+        }
+        None => (charged_http_for_test(request).await, None),
+    };
     let response = router
+        .router
         .clone()
-        .oneshot(charged_http_for_test(request).await)
+        .oneshot(request)
         .await
         .expect("the mounted router answers");
     let status = response.status().as_u16();
@@ -324,6 +406,152 @@ async fn send(
         .await
         .expect("the answer's body is readable");
     (status, bytes.to_vec(), headers)
+}
+
+type PhysicalOwners = (
+    busbar_kernel::inbound::native::StreamOwner,
+    busbar_kernel::inbound::native::PhysicalConnection,
+    Arc<busbar_kernel::limits::process_admission::ProcessAdmission>,
+);
+
+/// The listener's single admission, original snapshot and completion right remain alive until
+/// the response has been read. The mount receives the same funded projection as serving does.
+async fn native_request(
+    handle: &Arc<busbar_kernel::state::AppHandle>,
+    http: axum::http::Request<axum::body::Body>,
+    bare: bool,
+) -> (axum::http::Request<axum::body::Body>, PhysicalOwners) {
+    use busbar_contract::route::{method_bit, RouteAuth, PATH_EXACT};
+    use busbar_kernel::guest::{Claimant, GuestList, Line, LineAuth, Route};
+    use busbar_kernel::inbound::native::{
+        AcceptedConnection, PhysicalListener, PhysicalPlan, RouteBinding,
+    };
+    use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
+
+    let (parts, body) = http.into_parts();
+    let app = handle.load();
+    let transport = crate::root::min3_boot::transports::tests::framer(&["http"]);
+    let line = Line {
+        route: Route {
+            methods: method_bit(parts.method.as_str()),
+            path_form: PATH_EXACT,
+            path: parts.uri.path().into(),
+            fields: Vec::new(),
+            rung: 0,
+        },
+        claimant: Claimant::Clean("core".into()),
+        dialect: 0,
+        auth: LineAuth::None,
+        upgrade: None,
+        offered: busbar_contract::route::AuthPoints::EMPTY,
+    };
+    let plan = PhysicalPlan::new(
+        "operator".into(),
+        transport.clone(),
+        GuestList::seal(vec![line.clone()]).expect("the operator route seals"),
+        vec![RouteBinding::core(line, RouteAuth::Admin).expect("the operator route binds")],
+    )
+    .expect("the operator listener plan");
+    let prepared = Arc::new(
+        busbar_kernel::router::PreparedListener::new(
+            &app,
+            &busbar_kernel::plugin_routes::PluginRouteTable::empty(),
+            Vec::new(),
+            Vec::new(),
+            None,
+            false,
+        )
+        .expect("the operator listener prepares")
+        .with_physical(plan)
+        .expect("the physical plan installs"),
+    );
+    let listener = PhysicalListener::new(
+        handle.clone(),
+        "operator".into(),
+        transport,
+        AdmissionClass::Operator,
+        Arc::new(move |_, slot| (slot == "operator").then(|| prepared.clone())),
+    )
+    .expect("the operator listener");
+    let budget = ProcessAdmission::new(1);
+    let connection = listener.connect(
+        AcceptedConnection::capture(
+            &budget.connection_storage(AdmissionClass::Operator),
+            "192.0.2.1",
+            "192.0.2.2",
+            "http/1.1",
+            &[],
+        )
+        .expect("the accepted operator connection"),
+    );
+    let (request, stream) = connection
+        .head(
+            1,
+            busbar_kernel::inbound::Head {
+                method: parts.method.as_str().into(),
+                target: parts.uri.path().into(),
+                query: parts.uri.query().map(Into::into),
+                fields: parts
+                    .headers
+                    .iter()
+                    .map(|(name, value)| (name.as_str().into(), value.as_bytes().to_vec()))
+                    .collect(),
+                authority: String::new(),
+            },
+            budget
+                .try_enter(AdmissionClass::Operator)
+                .expect("the operator admission"),
+            None,
+        )
+        .expect("the operator request head");
+    let body = axum::body::to_bytes(body, 1 << 24)
+        .await
+        .expect("the operator body");
+    let credit = request
+        .binding()
+        .request()
+        .try_reserve(body.len())
+        .expect("the original request funds its input");
+    let body = busbar_contract::secure::SecureVec::from(body.to_vec());
+    let pending = request
+        .finish_input(body, credit)
+        .expect("the operator input completes")
+        .begin_completion()
+        .expect("the operator's physical owner");
+    let snapshot = pending.binding().snapshot().expect("the original snapshot");
+    let mut http =
+        busbar_kernel::inbound::http_projection::HttpProjection::from_snapshot(snapshot.clone())
+            .expect("the original funded projection")
+            .into_request(axum::body::Body::from(snapshot.body_bytes()));
+    if bare {
+        // The reference read enters the surface with the listener's native authority, without
+        // the root unit wrapper. It holds the same physical execution the mounted read earns.
+        let request = AdminRequest::from_binding(pending.binding().clone(), None)
+            .expect("the bound reference request");
+        let verdict = (live_admin_door(handle.clone()))(&request).await;
+        let execution = Arc::new(
+            verdict
+                .claim
+                .expect("the native operator claim")
+                .complete_admin()
+                .await
+                .expect("the operator execution"),
+        );
+        let physical = Arc::new(
+            pending
+                .complete_admin(execution.clone())
+                .expect("the reference read joins its physical owner"),
+        );
+        if let Some((lease, _)) = execution.native() {
+            http.extensions_mut().insert(Arc::clone(lease.generation()));
+        }
+        http.extensions_mut().insert(execution);
+        http.extensions_mut().insert(physical);
+    } else {
+        http.extensions_mut()
+            .insert(pending.into_admin().expect("the operator carrier"));
+    }
+    (http, (stream, connection, budget))
 }
 
 #[tokio::test]
@@ -468,6 +696,7 @@ async fn the_mounted_live_admin_door_keeps_no_verdict_apart_from_bad_credentials
             Arc::new(busbar_core_admin::keys::KeyReplayCache::new()),
         )
         .expect("native admin bindings");
+        let router = AdminSurface::recording(router);
         let (status, body, headers) = send(
             &router,
             "POST",
@@ -520,7 +749,7 @@ async fn a_real_verb_still_answers_end_to_end_over_the_admin_listener() {
     );
 }
 
-async fn audit_rows_for(router: &axum::Router, resource: &str) -> (u16, Vec<u8>) {
+async fn audit_rows_for(router: &AdminSurface, resource: &str) -> (u16, Vec<u8>) {
     let (status, body, _headers) = over(
         router,
         "GET",
@@ -546,7 +775,7 @@ fn actions_and_outcomes(body: &[u8]) -> Vec<(String, String)> {
         .collect()
 }
 
-async fn a_key_minted_over(router: &axum::Router, name: &str) -> String {
+async fn a_key_minted_over(router: &AdminSurface, name: &str) -> String {
     let (status, body, _headers) = over(
         router,
         "POST",
@@ -652,7 +881,7 @@ impl busbar_kernel::persistence::recovery_api::Store for AnApplyingStore {
     }
 }
 
-async fn the_operators_rows_for(router: &axum::Router, resource: &str) -> Vec<(String, String)> {
+async fn the_operators_rows_for(router: &AdminSurface, resource: &str) -> Vec<(String, String)> {
     let (status, body) = audit_rows_for(router, resource).await;
     assert_eq!(
         status,
@@ -719,15 +948,24 @@ async fn every_root_only_mutating_verb_seals_one_durable_row_and_a_read_seals_no
         .expect("the real admin deployment resolves");
     let rules = std::sync::Arc::new(crate::root::door_steps::Rules::default())
         as std::sync::Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (built, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        crate::root::test_plugins::trusted_config(&directory),
+    let config = crate::root::test_plugins::plaintext_listeners(config);
+    let plugins = crate::root::test_plugins::trusted_config(&directory);
+    let (opened, serving) = crate::root::min3_boot::fixture::open(&config, &plugins, rules)
+        .await
+        .expect("the admin fixture opens its native images")
+        .admit_serving()
+        .await;
+    let (mut built, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
+        config.clone(),
+        plugins,
         None,
         Default::default(),
         Default::default(),
         (None, None),
         None,
-        &rules,
+        &opened.rules,
+        Some(opened.core),
+        false,
     )
     .await
     .expect("the product builds the actual admin application");
@@ -756,17 +994,26 @@ async fn every_root_only_mutating_verb_seals_one_durable_row_and_a_read_seals_no
     if let Some(rotate) = rotate {
         rotate.await;
     }
+    let book = Arc::new(
+        crate::root::boot::book_over_kept_prices(&built, "test-store")
+            .await
+            .expect("the native application book opens"),
+    );
+    let auth = Arc::new(
+        serving
+            .install_admin(&config, &mut built, &[])
+            .await
+            .expect("the configured native admin chain installs"),
+    );
     let app = std::sync::Arc::new(built);
     busbar_kernel::audit::auditlog::register_test_audit_stream(&app).await;
     let (_data, bare, _handle) =
         busbar_kernel::build_split_routers_with_limits(app, 1 << 20, 0, false);
-    let mounted = mounted_over(
-        bare,
-        1 << 20,
-        a_door_that_identifies_the_operator(),
-        |units| units.store = Some(Arc::new(AnApplyingStore)),
-    )
-    .await;
+    let mounted = mounted_native_over(bare, _handle.clone(), book, |units| {
+        units.store = Some(Arc::new(AnApplyingStore))
+    });
+
+    let mounted = mounted.served(_handle, auth);
 
     let applied = [
         ("/api/v1/admin/chain-break", "{}", "chain_break"),
@@ -861,20 +1108,35 @@ async fn a_booted_nodes_recovery_verbs_reach_its_configured_store_through_the_bo
         .expect("the real admin deployment resolves");
     let rules = std::sync::Arc::new(crate::root::door_steps::Rules::default())
         as std::sync::Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (built, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        crate::root::test_plugins::trusted_config(&directory),
+    let config = crate::root::test_plugins::plaintext_listeners(config);
+    let plugins = crate::root::test_plugins::trusted_config(&directory);
+    let (opened, serving) = crate::root::min3_boot::fixture::open(&config, &plugins, rules)
+        .await
+        .expect("the admin fixture opens its native images")
+        .admit_serving()
+        .await;
+    let (mut built, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
+        config.clone(),
+        plugins,
         None,
         Default::default(),
         Default::default(),
         (None, None),
         None,
-        &rules,
+        &opened.rules,
+        Some(opened.core),
+        false,
     )
     .await
     .expect("the product builds the actual admin application");
     limits.stage_boot();
 
+    let auth = Arc::new(
+        serving
+            .install_admin(&config, &mut built, &[])
+            .await
+            .expect("the configured native admin chain installs"),
+    );
     let booted = std::sync::Arc::new(built);
     let book = crate::root::boot::book(&booted, "test-store")
         .await
@@ -895,27 +1157,28 @@ async fn a_booted_nodes_recovery_verbs_reach_its_configured_store_through_the_bo
     busbar_kernel::audit::auditlog::register_test_audit_stream(&app).await;
     let (_data, bare, _handle) =
         busbar_kernel::build_split_routers_with_limits(app, 1 << 20, 0, false);
+    let live_handle = _handle.clone();
+    let retained_book = Arc::new(book);
+    let book = retained_book.clone();
     let mounted = mount(
         bare,
         crate::root::kernel::new_kernel(),
         1 << 20,
         std::sync::Arc::new(busbar_core_admin::keys::KeyReplayCache::new()),
         move |dispatch| {
-            let door: crate::root::units_admin::AdminDoorFn =
-                Arc::new(|_: &crate::root::units_admin::AdminRequest| {
-                    Box::pin(std::future::ready(busbar_kernel::auth::AdminVerdict::from(
-                        busbar_kernel::auth::AdminDoor::Identified(
-                            busbar_contract::auth::Principal::from_id("row-113-recovery-operator"),
-                            busbar_contract::authz::Grants::of(busbar_contract::authz::Scope::Full),
-                        ),
-                    )))
-                });
-            crate::root::kernel::ProductionUnits::admin_over_book(dispatch, door, &book)
-                .with_auth_bindings(crate::root::auth_bindings::AuthBindings::new(Arc::new(
-                    ADirectoryThatMintedIt,
-                )))
+            crate::root::kernel::ProductionUnits::admin_over_book(
+                dispatch,
+                live_admin_door(live_handle),
+                &book,
+            )
+            .with_auth_bindings(crate::root::auth_bindings::AuthBindings::new(
+                Arc::new(ADirectoryThatMintedIt),
+            ))
         },
     );
+
+    let mut mounted = AdminSurface::recording(mounted).served(_handle, auth);
+    mounted._book = Some(retained_book);
 
     for (path, body, verb, answered) in [
         ("/api/v1/admin/chain-break", "{}", "chain_break", 204),
@@ -991,15 +1254,24 @@ async fn an_unbound_verb_is_not_served_it_answers_the_unmounted_404_and_seals_no
         .expect("the real admin deployment resolves");
     let rules = std::sync::Arc::new(crate::root::door_steps::Rules::default())
         as std::sync::Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (built, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        crate::root::test_plugins::trusted_config(&directory),
+    let config = crate::root::test_plugins::plaintext_listeners(config);
+    let plugins = crate::root::test_plugins::trusted_config(&directory);
+    let (opened, serving) = crate::root::min3_boot::fixture::open(&config, &plugins, rules)
+        .await
+        .expect("the admin fixture opens its native images")
+        .admit_serving()
+        .await;
+    let (mut built, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
+        config.clone(),
+        plugins,
         None,
         Default::default(),
         Default::default(),
         (None, None),
         None,
-        &rules,
+        &opened.rules,
+        Some(opened.core),
+        false,
     )
     .await
     .expect("the product builds the actual admin application");
@@ -1028,11 +1300,23 @@ async fn an_unbound_verb_is_not_served_it_answers_the_unmounted_404_and_seals_no
     if let Some(rotate) = rotate {
         rotate.await;
     }
+    let book = Arc::new(
+        crate::root::boot::book_over_kept_prices(&built, "test-store")
+            .await
+            .expect("the native application book opens"),
+    );
+    let auth = Arc::new(
+        serving
+            .install_admin(&config, &mut built, &[])
+            .await
+            .expect("the configured native admin chain installs"),
+    );
     let app = std::sync::Arc::new(built);
     busbar_kernel::audit::auditlog::register_test_audit_stream(&app).await;
     let (_data, bare, _handle) =
         busbar_kernel::build_split_routers_with_limits(app, 1 << 20, 0, false);
-    let mounted = mounted_over(bare, 1 << 20, a_door_that_identifies_the_operator(), |_| {}).await;
+    let mounted = mounted_native_over(bare, _handle.clone(), book, |_| {});
+    let mounted = mounted.served(_handle, auth);
     let (unmounted_status, unmounted, _) = over(
         &mounted,
         "POST",
@@ -1157,7 +1441,7 @@ const A_SERVED_PLANE: busbar_contract::plane::PlaneDeclaration =
 async fn a_q71_node(
     door: crate::root::units_admin::AdminDoorFn,
 ) -> (
-    axum::Router,
+    AdminSurface,
     Arc<std::sync::Mutex<Vec<busbar_contract::records::PlaneRecord>>>,
 ) {
     a_q71_node_trusting(door, None).await
@@ -1167,7 +1451,7 @@ async fn a_q71_node_trusting(
     door: crate::root::units_admin::AdminDoorFn,
     trust: Option<Arc<busbar_kernel::host_services::KernelServices>>,
 ) -> (
-    axum::Router,
+    AdminSurface,
     Arc<std::sync::Mutex<Vec<busbar_contract::records::PlaneRecord>>>,
 ) {
     a_q71_node_replaying(door, trust, None).await
@@ -1180,7 +1464,7 @@ async fn a_q71_node_replaying(
     trust: Option<Arc<busbar_kernel::host_services::KernelServices>>,
     replay: Option<crate::root::units_admin::bound::ReplayStore>,
 ) -> (
-    axum::Router,
+    AdminSurface,
     Arc<std::sync::Mutex<Vec<busbar_contract::records::PlaneRecord>>>,
 ) {
     crate::dist_root_install::install();
@@ -1623,7 +1907,7 @@ async fn a_new_verb_past_the_nodes_mutation_budget_is_refused() {
 }
 
 async fn over_as(
-    router: &axum::Router,
+    router: &AdminSurface,
     method: &str,
     path: &str,
     body: &str,
@@ -1639,7 +1923,7 @@ async fn over_as(
 // These operation tests compare complete JSON values; the recording-surface tests above
 // separately prove that the admin wrapper returns the surface's exact bytes.
 async fn over_as_json(
-    router: &axum::Router,
+    router: &AdminSurface,
     method: &str,
     path: &str,
     body: &str,
@@ -1865,7 +2149,7 @@ async fn the_four_q71_verbs_refuse_an_unauthorized_caller_by_text() {
     }
 }
 
-async fn over_with_key(router: &axum::Router, path: &str, body: &str, key: &str) -> (u16, String) {
+async fn over_with_key(router: &AdminSurface, path: &str, body: &str, key: &str) -> (u16, String) {
     let (status, bytes, _) = send(
         router,
         "POST",
@@ -2002,7 +2286,7 @@ fn json_of(bytes: &[u8]) -> busbar_contract::json::Value {
 }
 
 /// The audit rows of `resource` written for `principal`, read by the operator.
-async fn rows_of(router: &axum::Router, resource: &str, principal: &str) -> Vec<(String, String)> {
+async fn rows_of(router: &AdminSurface, resource: &str, principal: &str) -> Vec<(String, String)> {
     use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
     let (status, body) = audit_rows_for(router, resource).await;
     assert_eq!(
