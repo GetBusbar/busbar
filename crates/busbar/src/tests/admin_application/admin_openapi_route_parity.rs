@@ -171,13 +171,14 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
     let provider_token = directory.join("provider-token");
     std::fs::write(&provider_token, "unused-openapi-census-upstream-credential")
         .expect("write the census upstream credential");
-    for provider in ["decide", "rt"] {
+    for provider in ["decide", "nano", "rt"] {
         document["providers"][provider] = serde_json::json!({
             "api_key": { "file": provider_token }, "auth": "bearer"
         });
     }
     let providers = busbar_kernel::config::providers::catalog_from_str(
         "decide:\n  protocol: jev\n  base_url: http://127.0.0.1:1\n\
+         nano:\n  protocol: nanojev\n  base_url: http://127.0.0.1:1\n\
          rt:\n  protocol: openai_realtime\n  base_url: http://127.0.0.1:1\n",
         &crate::root::boot::axis_test_grammar(),
     )
