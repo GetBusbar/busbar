@@ -46,7 +46,8 @@
 //! last event's data; `{"name": "message_stop"}`, its name; `{"pointer": "/type", "value": v}`, its
 //! member; `{"close": true}`, the stream ends whole; `failed` also `{"cut": true}`, the stream is
 //! cut); `ws` has `session` (steps `{"send": event}` and `{"await": rule}`), `grpc` has `messages`
-//! (base64). `{upstream}` and `{caller}` in any string are the cell's dialects.
+//! (ProtoJSON objects or base64 wire messages, checked against the pinned protobuf shape).
+//! `{upstream}` and `{caller}` in any string are the cell's dialects.
 //!
 //! ## A case's upstream spelling (`upstream.<dialect>`)
 //!
@@ -2029,9 +2030,27 @@ pub fn stream_holds(
     whole_content: Option<&str>,
 ) -> Vec<Fault> {
     let decoded = expect.framing.decode(&read.body);
+    stream_decoded_holds(
+        failing,
+        expect,
+        read.complete,
+        &decoded,
+        upstream_content,
+        whole_content,
+    )
+}
+
+fn stream_decoded_holds(
+    failing: bool,
+    expect: &StreamExpect,
+    complete: bool,
+    decoded: &Decoded,
+    upstream_content: &str,
+    whole_content: Option<&str>,
+) -> Vec<Fault> {
     if failing {
-        let failed = ends_failed(&expect.failed, read.complete, &decoded);
-        let whole = ends_whole(&expect.end, read.complete, &decoded);
+        let failed = ends_failed(&expect.failed, complete, decoded);
+        let whole = ends_whole(&expect.end, complete, decoded);
         return if failed && !whole {
             Vec::new()
         } else if whole {
@@ -2056,7 +2075,7 @@ pub fn stream_holds(
             ),
         ));
     }
-    if !ends_whole(&expect.end, read.complete, &decoded) {
+    if !ends_whole(&expect.end, complete, decoded) {
         faults.push(Fault::product(
             5,
             "the caller's stream does not end as its document ends a stream",
@@ -2199,7 +2218,12 @@ struct Outgoing {
     messages: Vec<Value>,
 }
 
-fn outgoing(side: &Value, transport: Transport) -> Result<Outgoing, String> {
+fn outgoing(
+    side: &Value,
+    transport: Transport,
+    shapes: &Shapes,
+    cell: &Cell,
+) -> Result<Outgoing, String> {
     let target = side["path"]
         .as_str()
         .filter(|p| p.starts_with('/'))
@@ -2248,22 +2272,32 @@ fn outgoing(side: &Value, transport: Transport) -> Result<Outgoing, String> {
         Transport::Grpc => {
             let messages = side["messages"]
                 .as_array()
-                .ok_or_else(|| "a gRPC caller spelling has `messages` (base64)".to_owned())?;
+                .ok_or_else(|| "a gRPC caller spelling has `messages`".to_owned())?;
+            if messages.len() != 1 {
+                return Err("a gRPC caller sends one request message".to_owned());
+            }
             let mut frames = Vec::new();
             for message in messages.iter() {
-                let bytes = message
-                    .as_str()
-                    .and_then(|text| base64::engine::general_purpose::STANDARD.decode(text).ok())
-                    .ok_or_else(|| "a gRPC message is base64".to_owned())?;
+                let bytes = if let Some(text) = message.as_str() {
+                    base64::engine::general_purpose::STANDARD
+                        .decode(text)
+                        .map_err(|_| "a gRPC wire message is base64".to_owned())?
+                } else {
+                    shapes.encode_proto(&cell.caller, &cell.op, MessageKind::Request, message)?
+                };
+                out.messages.push(shapes.decode_proto(
+                    &cell.caller,
+                    &cell.op,
+                    MessageKind::Request,
+                    &bytes,
+                )?);
                 frames.push(StreamEvent {
                     name: None,
                     data: bytes,
                 });
             }
             out.grpc = Framing::Grpc.encode(&frames);
-            let mut env = Map::new();
-            env.insert("messages", side["messages"].clone());
-            out.envelope = Value::from(env);
+            out.envelope = envelope(route, query, out.messages.first().cloned(), None);
         }
         Transport::Http | Transport::SigV4 => {
             if !side["body"].is_null() {
@@ -2799,7 +2833,7 @@ impl<'t> Matrix<'t> {
             )];
         }
         let side = &caller[mode];
-        let out = match outgoing(side, caller_transport) {
+        let out = match outgoing(side, caller_transport, shapes, cell) {
             Ok(out) => out,
             Err(why) => return vec![Fault::case(1, why)],
         };
@@ -3026,7 +3060,66 @@ impl<'t> Matrix<'t> {
         } else {
             Some(stream_expect(side))
         };
+        match (caller_transport, &stream) {
+            (Transport::Grpc, Some(Ok(expect_stream))) if expect_stream.framing != Framing::Grpc => {
+                faults.push(Fault::case(5, "a gRPC caller stream uses grpc framing"));
+            }
+            _ => {}
+        }
+        // Keep framing failures while decoding each complete protobuf message into the same
+        // semantic JSON that the other transports lend to the six checks.
+        let grpc_decoded = if caller_transport == Transport::Grpc {
+            let mut decoded = Framing::Grpc.decode(&read.body);
+            let kind = if run == Run::Whole {
+                MessageKind::Answer
+            } else {
+                MessageKind::Event
+            };
+            for (at, frame) in decoded.frames.iter_mut().enumerate() {
+                match shapes.decode_proto(&cell.caller, &cell.op, kind, &frame.data) {
+                    Ok(message) => match json::to_vec(&message) {
+                        Ok(bytes) => frame.data = bytes,
+                        Err(why) => faults.push(Fault::product(3, why.to_string())),
+                    },
+                    Err(why) => faults.push(Fault::product(
+                        3,
+                        format!("gRPC message {at} is not the caller's documented protobuf: {why}"),
+                    )),
+                }
+            }
+            Some(decoded)
+        } else {
+            None
+        };
         let (read_messages, read_kind, answer_env) = match (caller_transport, &stream) {
+            (Transport::Grpc, _) => {
+                let decoded = grpc_decoded.as_ref().expect("gRPC was decoded above");
+                let messages: Vec<Value> = decoded
+                    .frames
+                    .iter()
+                    .filter_map(StreamEvent::json)
+                    .collect();
+                if run == Run::Whole {
+                    if let Some(why) = &decoded.cut {
+                        faults.push(Fault::product(
+                            3,
+                            format!("invalid unary gRPC framing: {why}"),
+                        ));
+                    }
+                    if messages.len() != 1 {
+                        faults.push(Fault::product(
+                            3,
+                            "a unary gRPC answer contains exactly one message",
+                        ));
+                    }
+                    let env = messages
+                        .first()
+                        .map(|message| json!({ "body": message.clone() }));
+                    (messages, MessageKind::Answer, env)
+                } else {
+                    (messages, MessageKind::Event, None)
+                }
+            }
             (Transport::Ws, _) => {
                 let frames: Vec<Value> = read
                     .frames
@@ -3143,13 +3236,20 @@ impl<'t> Matrix<'t> {
             (Some(Ok(expect_stream)), _) => {
                 // Without the upstream's content pointer the case is already reported bad.
                 if let Some(sent) = &upstream_content {
-                    faults.extend(stream_holds(
-                        run == Run::Failing,
-                        expect_stream,
-                        &read,
-                        sent,
-                        self.whole_content.get(&pair).map(String::as_str),
-                    ));
+                    let whole = self.whole_content.get(&pair).map(String::as_str);
+                    faults.extend(match &grpc_decoded {
+                        Some(decoded) => stream_decoded_holds(
+                            run == Run::Failing,
+                            expect_stream,
+                            read.complete,
+                            decoded,
+                            sent,
+                            whole,
+                        ),
+                        None => {
+                            stream_holds(run == Run::Failing, expect_stream, &read, sent, whole)
+                        }
+                    });
                 }
             }
             _ => {}
