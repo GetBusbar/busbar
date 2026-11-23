@@ -54,7 +54,7 @@ impl HealthState {
                 _ => b,
             }
         }
-        let cells = read_recover(&self.pool_cells);
+        let cells = read_recover(&self.member_set_cells);
         match cells.get(&lane) {
             Some(per_lane) if !per_lane.is_empty() => per_lane
                 .iter()
@@ -395,7 +395,7 @@ impl LaneRuntime for HealthState {
         let ls = self.get_lane(lane);
         record(&ls.cell, resolve_cfg(""));
 
-        let cells = read_recover(&self.pool_cells);
+        let cells = read_recover(&self.member_set_cells);
         for (pool_name, cell) in cells.get(&lane).into_iter().flatten() {
             record(cell, resolve_cfg(pool_name));
         }
@@ -407,7 +407,7 @@ impl LaneRuntime for HealthState {
         if suppressed(&self.get_lane(lane).cell) {
             return true;
         }
-        let cells = read_recover(&self.pool_cells);
+        let cells = read_recover(&self.member_set_cells);
         cells
             .get(&lane)
             .into_iter()
@@ -496,14 +496,17 @@ impl LaneRuntime for HealthState {
                     trips: ls.trips.load(Ordering::Relaxed),
                     last_trip_at: ls.last_trip_at.load(Ordering::Relaxed),
                     cells: {
-                        let map = self.pool_cells.read().unwrap_or_else(|e| e.into_inner());
+                        let map = self
+                            .member_set_cells
+                            .read()
+                            .unwrap_or_else(|e| e.into_inner());
                         map.get(&idx)
                             .map(|cells| {
                                 cells
                                     .iter()
                                     .map(|(pool, cell)| {
                                         let c = cell.snapshot();
-                                        PoolCellHealthSnapshot {
+                                        MemberSetCellHealthSnapshot {
                                             pool: pool.to_string(),
                                             breaker_state: c.state,
                                             cooldown_until: c.cooldown_until,

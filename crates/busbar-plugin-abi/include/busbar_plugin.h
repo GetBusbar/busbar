@@ -18,7 +18,7 @@
 #define BB_SECRET_ABI 3u
 #define BB_SECRET_MINOR 0u
 #define BB_KIND_SECRET 2u
-#define BB_CORE_FP   0x0a554f6d52795f16ull /* versions::CORE_CONTRACT.wire; C-HEADER asserts == CORE_FP */
+#define BB_CORE_FP   0x5cac68832d92579full /* versions::CORE_CONTRACT.wire; C-HEADER asserts == CORE_FP */
 #define BB_SECRET_FP 0x35486c566edc8f6eull /* C-HEADER asserts == secret::FP */
 
 /* §2 */
@@ -122,6 +122,7 @@ enum {
     BB_TAG_ERROR = 0x000D, /* round 34 */
     BB_TAG_D_METHODS = 0x0040, BB_TAG_D_SCHEMA = 0x0042, BB_TAG_D_ERRORS = 0x004C, /* round 34 */
     BB_TAG_ENDPOINT = 0x0075, /* round 32: `check`'s answer, bb_endpoint_rec + dest (TRANSPORT-SECURITY-POLICY §2) */
+    BB_TAG_BOOT_LINE = 0x0076, /* D295: `narrate`'s answer, bb_boot_line_rec + UTF-8 line */
     BB_TAG_SECRET_VALUE = 0x0100, BB_TAG_SECRET_D_REF_SCHEMA = 0x0181
 };
 typedef struct { uint32_t status, code; } bb_fail_rec;       /* + UTF-8 detail <= BB_FAIL_TEXT_WIRE_MAX bytes */
@@ -130,6 +131,9 @@ typedef struct { uint64_t inst; } bb_instance_rec;
 typedef struct { uint64_t mask; } bb_mask_rec;
 typedef struct { uint32_t value, _r; } bb_u32_rec;      /* round 34: the ERROR body (U32Rec) */
 typedef struct { uint32_t op, flags; } bb_endpoint_rec; /* round 32: + dest tail; op OPEN | FETCH, flags = NeedRec.flags */
+typedef struct { uint32_t kind, _r; } bb_boot_line_rec; /* D295: + line tail; kind BB_BOOT_LINE_STDERR | BB_BOOT_LINE_INFO */
+#define BB_BOOT_LINE_STDERR 1u
+#define BB_BOOT_LINE_INFO 2u
 enum { BB_R_UNSUPPORTED = 1, BB_R_INVALID = 2, BB_R_NOT_FOUND = 3, BB_R_DENIED = 4, BB_R_CONFIG = 5,
        BB_R_VERSION = 17 };
 #define BB_F_INTERNAL 4u /* = failed::F_INTERNAL (§4.1); C-HEADER asserts every value in this file */
@@ -164,6 +168,7 @@ typedef struct {
     bb_str former_names;                       /* "secret-c" for busbar-secret-c (§12.10 item 2) */
 } bb_plugin;
 #define BB_OPEN_DRY_RUN 1u
+#define BB_OPEN_NARRATE 2u
 /* The one exported symbol: const bb_plugin *busbar_plugin(void); */
 
 /* Record writer. Appends one record; grows through h->grow (never realloc: the host zeroes the old block).

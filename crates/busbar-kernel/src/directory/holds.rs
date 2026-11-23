@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The CA-5 hold snapshot (IF §12.29 "The hold", frozen consistency model). `held_ns` in the store is the truth;
+//! The CA-5 hold snapshot (IF §12.29 "The hold", frozen consistency rules). `held_ns` in the store is the truth;
 //! each replica's [`HoldSet`] is a snapshot of it: (a) loaded by a full scan before a generation serves, (b)
 //! refreshed by one task per set every `link.refresh_ms` when the store's generation moved, (c) swapped locally by
 //! the writing replica before its DIRECTORY Need answers.

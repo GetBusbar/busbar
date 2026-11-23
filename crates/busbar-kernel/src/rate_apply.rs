@@ -21,7 +21,7 @@ pub type RateFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = 
 pub trait RateApply: Send + Sync {
     fn prepare<'a>(
         &'a self,
-        _card: &'a CardFields,
+        _rate_card: &'a CardFields,
         _rates: &'a RawRates<'_>,
         _origin: &'a str,
     ) -> RateFuture<'a, Result<Box<dyn PreparedRates>, String>> {
@@ -32,15 +32,15 @@ pub trait RateApply: Send + Sync {
 
     fn prepare_recovery<'a>(
         &'a self,
-        card: &'a CardFields,
+        rate_card: &'a CardFields,
         rates: &'a RawRates<'_>,
         origin: &'a str,
     ) -> RateFuture<'a, Result<Box<dyn PreparedRates>, String>> {
-        self.prepare(card, rates, origin)
+        self.prepare(rate_card, rates, origin)
     }
 
     fn rates_applied(&self, rates: &RawRates<'_>);
-    fn card_applied(&self, _card: &CardFields, _origin: &str) {}
+    fn card_applied(&self, _rate_card: &CardFields, _origin: &str) {}
 }
 
 pub trait RateCommit: Send {
@@ -66,29 +66,29 @@ impl PreparedRates for NoRates {
 /// Capture ambient provenance synchronously, before returning a future. Async
 /// callers with an explicit origin should call prepare_with_origin directly.
 pub fn prepare<'a>(
-    card: &'a CardFields,
+    rate_card: &'a CardFields,
     rates: &'a RawRates<'_>,
 ) -> RateFuture<'a, Result<Box<dyn PreparedRates>, String>> {
     let origin = crate::config::card::origin::current();
-    Box::pin(async move { prepare_with_origin(card, rates, &origin).await })
+    Box::pin(async move { prepare_with_origin(rate_card, rates, &origin).await })
 }
 pub async fn prepare_with_origin(
-    card: &CardFields,
+    rate_card: &CardFields,
     rates: &RawRates<'_>,
     origin: &str,
 ) -> Result<Box<dyn PreparedRates>, String> {
     match holder() {
-        Some(holder) => holder.prepare(card, rates, origin).await,
+        Some(holder) => holder.prepare(rate_card, rates, origin).await,
         None => Ok(Box::new(NoRates)),
     }
 }
 pub async fn prepare_recovery_with_origin(
-    card: &CardFields,
+    rate_card: &CardFields,
     rates: &RawRates<'_>,
     origin: &str,
 ) -> Result<Box<dyn PreparedRates>, String> {
     match holder() {
-        Some(holder) => holder.prepare_recovery(card, rates, origin).await,
+        Some(holder) => holder.prepare_recovery(rate_card, rates, origin).await,
         None => Ok(Box::new(NoRates)),
     }
 }
@@ -131,11 +131,11 @@ pub fn dated_history() -> Option<std::sync::Arc<busbar_kernel_ledger::cost::Hist
     dater().and_then(|holder| holder.history())
 }
 
-pub fn card_applied(card: &CardFields) {
+pub fn card_applied(rate_card: &CardFields) {
     let origin = crate::config::card::origin::current();
     holder()
         .into_iter()
-        .for_each(|h| h.card_applied(card, &origin));
+        .for_each(|h| h.card_applied(rate_card, &origin));
 }
 
 pub fn rates_applied(rates: &RawRates<'_>) {
