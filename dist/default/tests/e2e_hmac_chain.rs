@@ -26,7 +26,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{timeout, Instant};
 use tokio_tungstenite::tungstenite::Message;
 
-const OPENING: [&[u8]; 3] = [b"opening", b"queued one", b"queued two"];
+const OPENING: [&[u8]; 3] = [b"opening", b"queued-one", b"queued-two"];
 const LATER: [&[u8]; 2] = [b"after the head", b"second caller message"];
 
 #[derive(Clone, Copy)]
@@ -64,7 +64,7 @@ async fn member(name: &'static str, style: Style, seen: mpsc::UnboundedSender<Pe
                     .expect("peer h2 handshake");
                 while let Some(Ok((request, respond))) = connection.accept().await {
                     assert_eq!(request.method(), http::Method::POST);
-                    assert_eq!(request.uri().path(), "/session");
+                    assert_eq!(request.uri().path(), "/stream");
                     assert!(!request.headers().contains_key(http::header::CONTENT_LENGTH));
                     let (head, body) = request.into_parts();
                     let chain = match style {
@@ -249,7 +249,7 @@ fn boot(members: &[Member], head_secs: u64) -> Node {
     let reference_auth = members.iter().any(|m| matches!(m.style, Style::Hmac(_)));
     for (kind, variable) in [
         ("transport", WS_TRANSPORT_IMAGE),
-        ("plane", "BUSBAR_TEST_CHAIN_PLANE_CDYLIB"),
+        ("plane", "BUSBAR_TEST_OPEN_BODY_PLANE_CDYLIB"),
     ]
     .into_iter()
     .chain(reference_auth.then_some(("auth", "BUSBAR_TEST_REF_AUTH_CDYLIB")))
@@ -262,11 +262,13 @@ fn boot(members: &[Member], head_secs: u64) -> Node {
         );
         deployment = deployment.staged_image(kind, variable);
     }
-    let mut section = String::from("chainproof:\n  members:\n");
+    let names: Vec<_> = members.iter().map(|member| member.name).collect();
+    let group = json!({"members": names});
+    let mut section = format!("framing:\n  groups:\n    session: {group}\n  members:\n");
     for member in members {
         let name = member.name;
         let auth = match member.style {
-            Style::Hmac(key) => json!({"module":"reference-auth", "settings":{
+            Style::Hmac(key) => json!({"module":"ref-auth", "settings":{
                 "style":"hmac-chain", "key":key, "subject":name
             }}),
             Style::SigV4 => {
@@ -292,12 +294,12 @@ fn boot(members: &[Member], head_secs: u64) -> Node {
 type Upgrade = JoinHandle<Result<WsSession, u16>>;
 
 fn caller(node: &Node) -> Upgrade {
-    let key = node.mint(&json!({"name":"chain-caller","allowed_chainproof":["*"]}));
+    let key = node.mint(&json!({"name":"chain-caller","allowed_framings":["session"]}));
     let port = node.data;
     tokio::spawn(async move {
         ws_open(
             port,
-            "/chainproof",
+            "/framing",
             &[("Authorization".into(), bearer(&key.token))],
         )
         .await
