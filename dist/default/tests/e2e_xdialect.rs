@@ -22,12 +22,13 @@ mod e2e_support;
 
 use std::collections::BTreeMap;
 
-use busbar_contract::json::{self, Value};
+use busbar_contract::json::{self, JsonValueTrait as _, Value};
 use busbar_plugin_test::spec::{self, Cell, Expect, MessageKind, Mode, Shapes};
 use e2e_support::xdialect::{
-    self, answer_valid, bill_holds, billing_identity, caller_request_valid, cell_line, crc32,
-    ends_failed, ends_whole, semantics, stream_holds, AnswerExpect, Answered, Cut, Exchange, Fault,
-    Framing, Messages, Rule, StreamEvent, StreamExpect,
+    self, answer_valid, bill_holds, billing_identity, bind_call_id, caller_request_valid,
+    cell_line, crc32, door_entries, ends_failed, ends_whole, semantics, stream_holds, tool_call_id,
+    AnswerExpect, Answered, Cut, Entries, Exchange, Fault, Framing, Messages, Rule, StreamEvent,
+    StreamExpect,
 };
 
 #[cfg(linked_section_pools)]
@@ -492,4 +493,88 @@ fn e2e_xdialect_http_completion_does_not_wait_for_peer_eof() {
         assert_eq!(answer.body, b"{}");
         assert!(answer.complete);
     }
+}
+
+/// A door's entry follows the cell: the Gemini Live door admits the cell's upstream member for a
+/// Live caller, keeps its default for every other caller, and a config with no placeholder is
+/// the one config of every cell (the table's existing cells are unchanged).
+#[test]
+fn e2e_xdialect_door_entry_follows_the_cells_caller() {
+    let config = "streams:\n  doors: {realtime: openai_realtime, gemini: {entry:gemini}}\n";
+    let mut rules = Entries::new();
+    rules.insert(
+        "gemini".to_owned(),
+        [
+            ("default".to_owned(), "gemini_live".to_owned()),
+            ("gemini_live".to_owned(), "{upstream}".to_owned()),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    let cell = |caller: &str, upstream: &str| {
+        let mut cell = selftest_cell(caller);
+        cell.upstream = upstream.to_owned();
+        cell
+    };
+
+    // The Live caller reaching the OpenAI Realtime member: the door admits that member.
+    assert_eq!(
+        door_entries(config, &rules, &cell("gemini_live", "openai_realtime")).as_deref(),
+        Ok("streams:\n  doors: {realtime: openai_realtime, gemini: openai_realtime}\n")
+    );
+    // The Live caller on its own member: the default entry, as before.
+    assert_eq!(
+        door_entries(config, &rules, &cell("gemini_live", "gemini_live")).as_deref(),
+        Ok("streams:\n  doors: {realtime: openai_realtime, gemini: gemini_live}\n")
+    );
+    // Another caller keeps the default whatever its upstream.
+    assert_eq!(
+        door_entries(config, &rules, &cell("openai_realtime", "gemini_live")).as_deref(),
+        Ok("streams:\n  doors: {realtime: openai_realtime, gemini: gemini_live}\n")
+    );
+    // A config that writes its doors out has no placeholder and is every cell's config.
+    let fixed = "streams:\n  doors: {gemini: gemini_live}\n";
+    assert_eq!(
+        door_entries(
+            fixed,
+            &Entries::new(),
+            &cell("gemini_live", "openai_realtime")
+        )
+        .as_deref(),
+        Ok(fixed)
+    );
+    // A placeholder no rule answers is refused, never booted as written.
+    let refused = door_entries(config, &Entries::new(), &cell("gemini_live", "gemini_live"))
+        .expect_err("a placeholder with no rule");
+    assert!(refused.contains("{entry:gemini}"), "{refused}");
+}
+
+/// The caller answers a tool call with the id the member sent: a Live `toolCall` frame's, or an
+/// OpenAI Realtime function call's, not one written into the script for the Gemini member.
+#[test]
+fn e2e_xdialect_tool_call_id_comes_from_the_members_frame() {
+    let live = br#"{"toolCall":{"functionCalls":[{"id":"function-call-1","name":"get_weather","args":{}}]}}"#;
+    let realtime = br#"{"type":"response.function_call_arguments.done","call_id":"call_weather_abc","name":"get_weather"}"#;
+    assert_eq!(tool_call_id(live).as_deref(), Some("function-call-1"));
+    assert_eq!(tool_call_id(realtime).as_deref(), Some("call_weather_abc"));
+    assert_eq!(
+        tool_call_id(br#"{"serverContent":{"interrupted":true}}"#),
+        None
+    );
+    assert_eq!(tool_call_id(b"not json"), None);
+
+    let response = tree(
+        r#"{"toolResponse":{"functionResponses":[{"id":"{call_id}","name":"get_weather","response":{"temp_c":18}}]}}"#,
+    );
+    let bound = bind_call_id(&response, "call_weather_abc");
+    assert_eq!(
+        bound["toolResponse"]["functionResponses"][0]["id"].as_str(),
+        Some("call_weather_abc")
+    );
+    // A script that names the id outright is unchanged by binding.
+    let named = tree(r#"{"id":"function-call-14582213604383"}"#);
+    assert_eq!(
+        bind_call_id(&named, "call_weather_abc").to_string(),
+        named.to_string()
+    );
 }
