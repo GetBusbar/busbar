@@ -1182,8 +1182,9 @@ pub struct BeginIn {
     /// [`SIDE_DIAL`]: the dial's OPENING head fields, the request's own lines from the plane and
     /// nothing else, for a framer whose wire carries them on its connection's opening (an upgrade
     /// request) rather than on a message; a framer that renders them per message takes them in
-    /// `encode` too and ignores these. The binding's auth
-    /// fields are never here: the framer adds its own lines, then calls the auth with
+    /// `encode` too and ignores these. On a plane far-end dial the engine resolves the binding's
+    /// auth before the dial and its fields ARE among these; off that path they are not here: the
+    /// framer adds its own lines, then calls the auth with
     /// [`auth`](Self::auth) at [`points`](Self::points)
     /// ([`op::AUTH_CALL`](crate::abi::host::service::op::AUTH_CALL)), then appends what the auth
     /// answers, replacing any line of the same name, and adds nothing after. A tail addition.
