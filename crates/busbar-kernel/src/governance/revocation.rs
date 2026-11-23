@@ -9,6 +9,7 @@
 //! ([`crate::refresh`]), so a node that serves no request still re-reads a peer's revokes.
 
 use crate::diagnostics::{diag_warn, REVOCATION_RESYNC_FAILED, REVOCATION_RESYNC_OUTSTANDING};
+use crate::plane_driver::request_admission::AdmittedScope;
 use busbar_contract::records::VirtualKey;
 use foldhash::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -49,10 +50,15 @@ pub(crate) struct RevocationSync {
     next_watch: AtomicU64,
 }
 
-/// One live request on a subject's list (keyed by its watch id): its connection's cut, and the
-/// stored key row it was admitted on (`None` for a subject that is no stored row: only its
-/// revocation cuts).
-type Watcher = (Weak<RevocationCut>, Option<Arc<VirtualKey>>);
+/// One live request on a subject's list (keyed by its watch id): its connection's cut, the stored
+/// key row it was admitted on (`None` for a subject that is no stored row: only its revocation
+/// cuts), and the scope it was admitted on once its plane resolved it
+/// ([`RevocationWatch::hold_scope`]; `None` before that, and for a request routed on no walk).
+type Watcher = (
+    Weak<RevocationCut>,
+    Option<Arc<VirtualKey>>,
+    Option<AdmittedScope>,
+);
 
 /// Why a connection was cut: the key a live request was admitted on was revoked, or its row, as
 /// published, no longer stands for the row the request was admitted on, or its admitted standing
@@ -67,6 +73,12 @@ pub enum CutReason {
     Rotated,
     /// The key row was deleted.
     Deleted,
+    /// The key row was published bound to another group (or to none): the request was admitted,
+    /// and charges, on a group chain the key no longer stands on.
+    Regrouped,
+    /// The key row was published without the grant of the scope (the walk) the request was
+    /// admitted on: a new admission of the same request would refuse it.
+    Narrowed,
     /// The admitted key's expiry (its row's `expires_at`, or the expiry of the core-signed token
     /// that admitted it) passed.
     Expired,
@@ -80,6 +92,8 @@ impl CutReason {
             Self::Disabled => "disabled",
             Self::Rotated => "rotated",
             Self::Deleted => "deleted",
+            Self::Regrouped => "regrouped",
+            Self::Narrowed => "narrowed",
             Self::Expired => "expired",
         }
     }
@@ -236,15 +250,67 @@ impl Drop for RevocationWatch {
     }
 }
 
+impl RevocationWatch {
+    /// Hold the scope this request was admitted on, once its plane resolved it (after the watch
+    /// was made at admission): from here a publication of the key row that no longer grants that
+    /// scope cuts the connection as narrowed. The scope is listed before the row is read, as
+    /// [`RevocationSync::watch`] lists a watch, so a narrowing published between the watch and
+    /// this call is never missed: one already made cuts at once. A watch already off its list (a
+    /// lapse cut it) holds nothing more.
+    pub(crate) fn hold_scope(&self, scope: AdmittedScope) {
+        let Some(sync) = self.sync.upgrade() else {
+            return;
+        };
+        let admitted = {
+            let mut watchers = sync.watchers.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(watcher) = watchers
+                .get_mut(&self.subject)
+                .and_then(|listed| listed.get_mut(&self.id))
+            else {
+                return;
+            };
+            let Some(admitted) = watcher.1.clone() else {
+                // No stored row admitted it: no publication of a row can narrow it.
+                return;
+            };
+            watcher.2 = Some(scope);
+            admitted
+        };
+        let (stored, published) = sync.published_row(&self.subject);
+        if !stored {
+            return;
+        }
+        let why = {
+            let watchers = sync.watchers.lock().unwrap_or_else(|e| e.into_inner());
+            let scope = watchers
+                .get(&self.subject)
+                .and_then(|listed| listed.get(&self.id))
+                .and_then(|watcher| watcher.2.as_ref());
+            lapse(published.as_deref(), &admitted, scope)
+        };
+        if let (Some(why), Some(cut)) = (why, self.cut.upgrade()) {
+            cut.fire(&self.subject, why);
+        }
+    }
+}
+
 /// Whether the key row `published` (the cache's row for the subject now; `None` once deleted)
-/// still stands for the row `admitted` a live request was admitted on: present, enabled, and of
-/// the same token generation. A request a new admission would refuse does not go on.
-fn lapse(published: Option<&VirtualKey>, admitted: &VirtualKey) -> Option<CutReason> {
+/// still stands for the row `admitted` a live request was admitted on: present, enabled, of the
+/// same token generation, bound to the same group and, once the request's `scope` is known,
+/// still granting it. A request a new admission would refuse, or one charging a group chain the
+/// key no longer stands on, does not go on.
+fn lapse(
+    published: Option<&VirtualKey>,
+    admitted: &VirtualKey,
+    scope: Option<&AdmittedScope>,
+) -> Option<CutReason> {
     match published {
         None => Some(CutReason::Deleted),
         Some(row) if row.deleted_at.is_some() => Some(CutReason::Deleted),
         Some(row) if !row.enabled => Some(CutReason::Disabled),
         Some(row) if row.generation_hash != admitted.generation_hash => Some(CutReason::Rotated),
+        Some(row) if row.group != admitted.group => Some(CutReason::Regrouped),
+        Some(row) if scope.is_some_and(|scope| !scope.holds(row)) => Some(CutReason::Narrowed),
         Some(_) => None,
     }
 }
@@ -335,10 +401,10 @@ impl RevocationSync {
         // and a cut fires once): the list is read, never swept. When every watch lapsed the
         // subject's list goes whole, by its key.
         let mut standing = false;
-        for (cut, admitted) in listed.values() {
+        for (cut, admitted, scope) in listed.values() {
             let Some(why) = admitted
                 .as_deref()
-                .and_then(|admitted| lapse(published.as_deref(), admitted))
+                .and_then(|admitted| lapse(published.as_deref(), admitted, scope.as_ref()))
             else {
                 standing = true;
                 continue;
@@ -370,7 +436,7 @@ impl RevocationSync {
             watchers
                 .entry(sub.into())
                 .or_default()
-                .insert(id, (Arc::downgrade(cut), admitted.cloned()));
+                .insert(id, (Arc::downgrade(cut), admitted.cloned(), None));
             if self.contains(sub) {
                 cut.fire(sub, CutReason::Revoked);
             }
@@ -378,7 +444,7 @@ impl RevocationSync {
         if let Some(admitted) = admitted {
             let (stored, published) = self.published_row(sub);
             if let Some(why) = stored
-                .then(|| lapse(published.as_deref(), admitted))
+                .then(|| lapse(published.as_deref(), admitted, None))
                 .flatten()
             {
                 cut.fire(sub, why);
