@@ -12,11 +12,13 @@ use busbar_plugin_abi::host::Host;
 use busbar_plugin_abi::need::{need_status, ChainBytes};
 use busbar_plugin_abi::plane::{self as p, tag as t, PlaneReq, Target};
 use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{tag, Out, Records, Reply, Writer};
+use busbar_plugin_abi::records::{Out, Records, Reply, Writer};
 use busbar_plugin_abi::types::Bytes;
 use busbar_plugin_abi::vocab::route1::{self, Has};
 use busbar_plugin_abi::Plane;
-use busbar_ports::codec::plane::{credential_mint, credential_revoke};
+use busbar_ports::codec::plane::{
+    credential_mint, credential_revoke, decode_credential_answer, CredentialResult,
+};
 
 pub struct CredentialPlane;
 const MINT: u32 = 1;
@@ -162,27 +164,20 @@ impl Plane for CredentialPlane {
                 _ => Err(invalid()),
             };
         }
-        let (answer, tail) = rec.pod_tail::<p::CredentialAns>()?;
-        if flags != p::P_CREDENTIAL || rec.tag != t::CREDENTIAL_ANS || answer.check != *route {
+        if flags != p::P_CREDENTIAL {
             return Err(invalid());
         }
-        match (answer.status, *route) {
-            (need_status::OK, MINT) => {
-                let mut pair = Records::new(tail);
-                let rec = pair.next().ok_or_else(invalid)??;
-                if rec.tag != tag::PAIR || answer.exp == 0 || pair.next().is_some() {
-                    return Err(invalid());
-                }
-                let (id, token) = rec.pair()?;
-                response(out, 200, &[id.as_bytes(), b"\n", token])
+        let (check, result) = decode_credential_answer(rec)?;
+        if check != *route {
+            return Err(invalid());
+        }
+        match (result, *route) {
+            (CredentialResult::Minted { id, token, .. }, MINT) => {
+                response(out, 200, &[id.as_bytes(), b"\n", token.as_bytes()])
             }
-            (need_status::OK, REVOKE) if tail.is_empty() && answer.exp == 0 => {
-                response(out, 204, &[])
-            }
-            (need_status::ABSENT, REVOKE) if tail.is_empty() && answer.exp == 0 => {
-                response(out, 404, &[])
-            }
-            (need_status::DENIED, _) if tail.is_empty() && answer.exp == 0 => {
+            (CredentialResult::Revoked, REVOKE) => response(out, 204, &[]),
+            (CredentialResult::Refused(need_status::ABSENT), REVOKE) => response(out, 404, &[]),
+            (CredentialResult::Refused(need_status::DENIED), _) => {
                 response(out, 403, &[b"credential denied"])
             }
             _ => Err(invalid()),
