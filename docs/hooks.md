@@ -145,8 +145,10 @@ with a magic flag.
 | `routing` | every dispatch attempt | `attempt_number`, `model` (the dispatched member), `remaining_candidates`, `previous_failure` |
 | `response` | the outcome | `outcome` + `status`, including the **synthetic rejected completion**, so an audit tap sees denials, not just served traffic |
 
-A stage word outside these four (for example an older `route`, `attempt` or `completion`) is
-rejected at boot; the error lists the accepted words.
+A stage word outside these four and `output` (for example an older `route`, `attempt` or
+`completion`) is rejected at boot; the error lists the accepted words. `output` is not an
+observation stage: it makes a gate an [output gate](#output-gates), and an omitted `phase:` never
+includes it.
 
 Stage payloads ride a top-level `stage` object on the (shape-only) per-request projection, with
 only the stage's own fields present:
@@ -165,6 +167,54 @@ The completion `outcome` vocabulary is `ok | failed | rejected_by_gate | rejecte
 **append-only**: treat unknown outcomes as "not ok", never crash on one. The `user:` grant
 projects identity on **gate decision payloads only**; tap and transform payloads omit identity
 (adding it later is an append-only change; key your parser on field presence).
+
+## Output gates
+
+A request-stage gate decides before anything is sent upstream. An **output gate** screens what the
+upstream answered (a model's reply, a tool's result, an agent's artifact) and can block it before
+the caller receives it: the place for DLP, PII and content policy on responses. It is a gate whose
+only phase is `output`:
+
+```yaml
+hooks:
+  dlp-out:
+    module: <dlp-hook-plugin>
+    kind: gate
+    phase: [output]          # the only phase: an output gate decides at this one stage
+    prompt: ro               # without it the gate sees shapes only, never the output text
+    user: ro                 # optional: the caller and the request's end user
+    timeout_ms: 300          # REQUIRED: a missed deadline blocks the response
+    # on_error: reject       # the default and the only accepted value
+```
+
+An output gate **fails closed**, and the rules are enforced at startup and on every admin hook write:
+
+| Rule | Why |
+|---|---|
+| `kind: gate`, and `output` is its only phase | it decides; a `response` tap already observes how a request ended |
+| `on_error` is `reject` (the default; any other terminal or a fallback chain is refused) | a failing, slow or broken screen blocks the response, never waves it through |
+| `timeout_ms` is stated (the 1 ms default is refused) | a missed deadline blocks, so the default would block every response |
+| no `prompt: rw` | output is screened, never rewritten |
+| it is never another gate's `on_error` fallback | a fallback runs at the request stage |
+
+The gate reads the output from the serving plane's own model of the answer (its results, artifacts
+and events), never from the bytes of a wire dialect, so one gate works across every protocol a plane
+speaks. Only **reject** applies; a refusal is answered in the caller's dialect at the gate's status,
+as a request-stage reject is. An output gate costs nothing where none is attached: no response is
+held and nothing is projected.
+
+**Where it can be attached.** A plane screens its output only once it states that output to core.
+In this build no plane does yet, so attaching an output gate (to `pools.hooks:`, a section's
+`hooks:` or a pool, server or agent) is refused at startup, naming the hook: a configured output
+gate is never silently inert. Each plane lists support on its own page when it ships it. How a
+block lands then depends on the kind of answer:
+
+- **A request/response answer** is held until it is complete, screened, then released or refused.
+- **A streamed answer** is released in bounded windows, each screened before it is sent; a block
+  ends the stream with the dialect's error event. What was released before the block stays released.
+- **A realtime voice session** is screened on its text: text deltas, transcripts and tool calls (a
+  tool call is held until screened, so it never runs unscreened). A block ends the session with a
+  reason. **Audio itself is not screened before playback**: it plays before its transcript exists.
 
 ## The other two planes: MCP tool calls and A2A submissions (1.6.0)
 
