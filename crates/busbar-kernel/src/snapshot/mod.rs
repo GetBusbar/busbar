@@ -84,7 +84,7 @@ pub async fn refresh_scrape_gauges(app: &App) -> Result<(), &'static str> {
 
     let view = app.engine_tables_view();
     for (pool_name, member_idxs) in view.pools() {
-        metrics::gauge!(POOL_QUEUED, "pool" => pool_name.to_string())
+        metrics::gauge!(MEMBER_SET_QUEUED, "pool" => pool_name.to_string())
             .set(view.queued_depth(pool_name) as f64);
         for lane_idx in member_idxs {
             let snap = snap_cache
@@ -100,7 +100,7 @@ pub async fn refresh_scrape_gauges(app: &App) -> Result<(), &'static str> {
             let lane_label = view
                 .lane_view(lane_idx)
                 .expect("pool member lane index is in range")
-                .model
+                .member
                 .to_string();
             metrics::gauge!(
                 LANE_STATE,
@@ -126,7 +126,7 @@ pub async fn refresh_scrape_gauges(app: &App) -> Result<(), &'static str> {
         let lane_model = view
             .lane_view(lane_idx)
             .expect("the routed lane index is in range")
-            .model
+            .member
             .to_string();
         metrics::gauge!(
             LANE_STATE,
@@ -422,7 +422,7 @@ pub const LANE_INFLIGHT: &str = "busbar_lane_inflight";
 
 pub const LANE_AVAILABLE_PERMITS: &str = "busbar_lane_available_permits";
 
-pub const POOL_QUEUED: &str = "busbar_pool_queued";
+pub const MEMBER_SET_QUEUED: &str = "busbar_pool_queued";
 
 pub fn init_with(buffer: Duration) {
     let bucket = buffer
