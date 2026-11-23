@@ -278,7 +278,7 @@
       "alias": "a2a",
       "image": "libbusbar_plane_a2a_plugin.so",
       "declares": "plane-a2a/declares.json",
-      "lock_sha256": "4ba5d76fb56fe86f119414d6875aa358c4f33e545933f23fc55748a7d4963b83"
+      "lock_sha256": "6e3236751239e077b1c4c9e6be6427d7060820641594d242a7475e5368542036"
     },
     {
       "repo": "busbar-plane-decisions",
