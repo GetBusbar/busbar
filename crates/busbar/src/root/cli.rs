@@ -514,7 +514,7 @@ pub(crate) async fn validate_judged(
 }
 
 /// One read and judgement of [`validate_judged`]. `None` when the held 1.5.5 upgrade had its admin
-/// token digest applied once the secret instances opened ([`crate::root::migrate::digest_for_validate`]):
+/// token digest applied once the secret instances opened ([`crate::root::migrate::digest_operator_tokens`]):
 /// what was read is not the document boot writes, so the caller reads again.
 async fn validate_read(
     config_path: &std::path::Path,
@@ -563,7 +563,7 @@ async fn validate_read(
     .map_err(ValidateRefusal::Load)?;
     // ADMIN-TOKEN-MIGRATE: boot's step 5 resolves a 1.5.5 operator `token:` through these instances
     // and writes its digest before the stamped document is judged; `--validate` judges that document.
-    if crate::root::migrate::digest_for_validate().map_err(ValidateRefusal::Load)? {
+    if crate::root::migrate::digest_operator_tokens().map_err(ValidateRefusal::Load)? {
         drop(resolving);
         return Ok(None);
     }
