@@ -98,7 +98,7 @@ impl std::fmt::Display for EntryKey {
 pub const ENTRY_ID_LEN: usize = 12;
 
 /// **THE ID A COUNT SEGMENT CARRIES**: the first 12 bytes of SHA-256 of the entry's [`EntryKey`]
-/// (MONEY-DESIGN section 3b). Spelled as 24 lowercase hex characters; the pseudo-model prefix of a
+/// (MONEY-DESIGN section 3b). Spelled as 24 lowercase hex characters; the pseudo-member (lane) prefix of a
 /// sibling era row is that spelling followed by `U+001F`.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct EntryId(pub [u8; ENTRY_ID_LEN]);
