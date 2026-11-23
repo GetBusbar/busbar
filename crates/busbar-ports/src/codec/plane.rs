@@ -29,6 +29,13 @@ pub fn decode_provider_schema<'o>(describe: Records<'o>) -> Result<Option<&'o st
     Ok(schema)
 }
 
+/// §8.6 RefusalRec: the status core chose is clamped into 400..=599, and its text is at most 300 bytes.
+const REFUSAL_STATUS_MIN: u16 = 400;
+const REFUSAL_STATUS_MAX: u16 = 599;
+const REFUSAL_TEXT_MAX: usize = 300;
+/// §8.6 TrustAns: the algorithm or critical member a TRUST_VERIFY verdict names, core-cut to 128 bytes.
+const TRUST_NAMED_MAX: usize = 128;
+
 /// `text` cut to at most `max` bytes, at a char boundary.
 fn cut(text: &str, max: usize) -> &str {
     let mut end = text.len().min(max);
