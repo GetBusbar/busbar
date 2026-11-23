@@ -434,17 +434,16 @@ impl fmt::Debug for Conn {
     }
 }
 
-/// A duplex byte stream, as one transport layer hands it to the layer above.
-pub trait RawIo: futures::io::AsyncRead + futures::io::AsyncWrite + Send + Unpin {}
-impl<T: futures::io::AsyncRead + futures::io::AsyncWrite + Send + Unpin> RawIo for T {}
-
 /// A raw stream paired with read-only progress from its actual carrier boundary.
+///
+/// `S` is the carrier's own duplex byte stream type, named by the layer that accepted or dialled
+/// it: no erasure, so reads and writes reach the carrier directly.
 ///
 /// Host assembly supplies the genuine pair. Arbitrary byte-stream implementations or publicly
 /// constructed observations do not establish physical writes.
-pub struct ConnectionIo {
+pub struct ConnectionIo<S> {
     /// The stream at the supported raw carrier boundary.
-    pub io: Box<dyn RawIo>,
+    pub io: S,
     /// Observations maintained by that same carrier's private write producer.
     pub progress: Arc<dyn CarrierProgressReader>,
     /// The trusted listener/origin's actual shared storage account; holding it reserves no bytes.
@@ -452,20 +451,23 @@ pub struct ConnectionIo {
     pub storage: StorageSource,
 }
 
-impl fmt::Debug for ConnectionIo {
+impl<S> fmt::Debug for ConnectionIo<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ConnectionIo").finish_non_exhaustive()
     }
 }
 
 /// The core↔transport connection-security seam (DECISIONS #40): an opaque wrap a binding's
-pub trait ConnectionSecurity: Send + Sync {
+///
+/// `C` is the raw carrier stream it is handed; `S` the secured stream it hands back.
+pub trait ConnectionSecurity<C, S>: Send + Sync {
     /// Apply this binding's connection security to a freshly accepted/dialled raw stream, handing
-    fn wrap<'a>(&'a self, io: ConnectionIo) -> SecuredIoFut<'a>;
+    fn wrap<'a>(&'a self, io: ConnectionIo<C>) -> SecuredIoFut<'a, S>;
 }
 
 /// The one boxed future [`ConnectionSecurity::wrap`] returns — named for the same reason
-pub type SecuredIoFut<'a> = Pin<Box<dyn Future<Output = std::io::Result<SecuredIo>> + Send + 'a>>;
+pub type SecuredIoFut<'a, S> =
+    Pin<Box<dyn Future<Output = std::io::Result<SecuredIo<S>>> + Send + 'a>>;
 
 /// Actual TLS handshake metadata copied before the provider's connection is erased.
 /// Bytes reserve their original connection account before allocation and retain that credit.
@@ -597,9 +599,9 @@ impl fmt::Debug for PeerCertificate {
 }
 
 /// A secured stream and the peer leaf certificate verified by its handshake.
-pub struct SecuredIo {
+pub struct SecuredIo<S> {
     /// The stream returned by the completed security handshake.
-    pub io: Box<dyn RawIo>,
+    pub io: S,
     /// Verified peer leaf certificate, charged to [`Self::storage`]; empty when none is supplied.
     /// The accepting layer takes it by move for the connection's facts.
     pub peer_certificate: PeerCertificate,
@@ -615,7 +617,7 @@ pub struct SecuredIo {
     pub storage: StorageSource,
 }
 
-impl fmt::Debug for SecuredIo {
+impl<S> fmt::Debug for SecuredIo<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SecuredIo")
             .field("peer_certificate_bytes", &self.peer_certificate.len())
@@ -623,9 +625,9 @@ impl fmt::Debug for SecuredIo {
     }
 }
 
-impl SecuredIo {
+impl<S> SecuredIo<S> {
     /// Wrap a secured stream whose handshake supplies no peer certificate to the caller.
-    pub fn anonymous(io: ConnectionIo) -> Self {
+    pub fn anonymous(io: ConnectionIo<S>) -> Self {
         Self {
             io: io.io,
             peer_certificate: PeerCertificate::default(),
@@ -636,7 +638,7 @@ impl SecuredIo {
     }
 }
 
-impl futures::io::AsyncRead for SecuredIo {
+impl<S: futures::io::AsyncRead + Unpin> futures::io::AsyncRead for SecuredIo<S> {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
@@ -646,7 +648,7 @@ impl futures::io::AsyncRead for SecuredIo {
     }
 }
 
-impl futures::io::AsyncWrite for SecuredIo {
+impl<S: futures::io::AsyncWrite + Unpin> futures::io::AsyncWrite for SecuredIo<S> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
@@ -678,16 +680,16 @@ impl futures::io::AsyncWrite for SecuredIo {
 }
 
 /// The byte stream under a connection, detached from the layer that owned it.
-pub struct RawStream {
-    io: Box<dyn RawIo>,
+pub struct RawStream<S> {
+    io: S,
     from: &'static str,
     peer: String,
 }
 
-impl RawStream {
+impl<S> RawStream<S> {
     /// Detach a stream from the layer that owned it, naming that layer.
     #[must_use]
-    pub fn new(from: &'static str, peer: String, io: Box<dyn RawIo>) -> Self {
+    pub fn new(from: &'static str, peer: String, io: S) -> Self {
         Self { io, from, peer }
     }
 
@@ -705,12 +707,12 @@ impl RawStream {
 
     /// Take the stream itself. Consuming, because there is exactly one owner after a handoff.
     #[must_use]
-    pub fn into_io(self) -> Box<dyn RawIo> {
+    pub fn into_io(self) -> S {
         self.io
     }
 }
 
-impl fmt::Debug for RawStream {
+impl<S> fmt::Debug for RawStream<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RawStream")
             .field("from", &self.from)

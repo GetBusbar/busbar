@@ -256,7 +256,7 @@ impl PlaneMoney {
                 return Err(ObservationRuntimeError::Unpriced);
             }
             let pricing = money.cost.card().lane_pricing(lane);
-            // An absent card cannot silently make an expensive leaf free.
+            // An absent rate card cannot silently make an expensive leaf free.
             if !pricing.card.pricing_enabled() {
                 return Err(ObservationRuntimeError::Unpriced);
             }
@@ -445,7 +445,7 @@ impl PlaneMoney {
     pub async fn submit_observation(
         &self,
         unit: UnitKey,
-        observation: &Observation,
+        observation: &Observation<'_>,
         observed_at: u64,
     ) -> Result<Receipt, ObservationRuntimeError> {
         let bound = self

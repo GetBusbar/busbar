@@ -60,10 +60,10 @@ pub struct RootSettings {
     pub admin_tls: Option<TlsCfg>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin_require_mtls: Option<bool>,
-    /// A STORED overlay's 1.5.5 root card (rate history of the root key): read so every stored
-    /// overlay still decodes, and applied to the card of the plane declaring the 1.5.5 classes
+    /// A STORED overlay's 1.5.5 root rate card (rate history of the root key): read so every stored
+    /// overlay still decodes, and applied to the rate card of the plane declaring the 1.5.5 classes
     /// ([`RootSettings::apply_card_to_deploy`]). A new admin write refuses it (ROOT-TERM-CUT: the
-    /// card is that plane's `rate_card`).
+    /// rate card is that plane's `rate_card`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_card: Option<BTreeMap<String, RateEntryCfg>>,
     /// A STORED overlay's 1.5.5 root per-request fee: applied to the fees of the plane declaring
@@ -97,17 +97,25 @@ pub struct RootSettings {
 /// whatever the live secret axis holds.
 impl<'de> Deserialize<'de> for RootSettings {
     fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        Self::deserialize_under(de, &busbar_contract::secret_ref::Sugars::default())
+    }
+}
+impl RootSettings {
+    /// Decode root settings reading the secret positions (`tls`, `admin_tls`) against `sugars`: the
+    /// shorthand the running generation admits. An admin write is judged against its own
+    /// generation, so `{file: …}` is accepted exactly when a secret module declares `file`.
+    pub fn deserialize_under<'de, D: serde::Deserializer<'de>>(
+        de: D,
+        sugars: &busbar_contract::secret_ref::Sugars,
+    ) -> Result<Self, D::Error> {
         struct Written(RootSettings);
         impl<'de> Deserialize<'de> for Written {
             fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
                 RootSettings::deserialize(de).map(Written)
             }
         }
-        busbar_contract::secret_ref::context::deserialize::<Written, _>(
-            de,
-            &busbar_contract::secret_ref::Sugars::default(),
-        )
-        .map(|written| written.0)
+        busbar_contract::secret_ref::context::deserialize::<Written, _>(de, sugars)
+            .map(|written| written.0)
     }
 }
 impl RootSettings {
@@ -167,9 +175,9 @@ impl RootSettings {
 }
 
 impl RootSettings {
-    /// The plane a stored root card and fee belong to: the one plane declaring the 1.5.5 classes
+    /// The plane a stored root rate card and fee belong to: the one plane declaring the 1.5.5 classes
     /// (`D_LEGACY_CLASS`, the registry's fallback plane), `None` when this root stores neither.
-    /// A stored fee below 0, or a card or fee with no such plane, is refused naming the setting.
+    /// A stored fee below 0, or a rate card or fee with no such plane, is refused naming the setting.
     fn legacy_card_plane(&self) -> Result<Option<&'static str>, String> {
         if self.rate_card.is_none() && self.per_request_fee.is_none() {
             return Ok(None);
@@ -193,9 +201,9 @@ impl RootSettings {
     }
 }
 
-/// A stored root card in the card's 1.6.0 form: each 1.5.5 lane's four `*_utok` tiers as `units`
-/// at the exact nano-unit rate the card holds them by (a lane already pricing its token classes by
-/// `units` is kept). A rate the card cannot hold is refused naming its lane and tier, never
+/// A stored root rate card in the rate card's 1.6.0 form: each 1.5.5 lane's four `*_utok` tiers as `units`
+/// at the exact nano-unit rate the rate card holds them by (a lane already pricing its token classes by
+/// `units` is kept). A rate the rate card cannot hold is refused naming its lane and tier, never
 /// rounded.
 fn units_card(
     card: &BTreeMap<String, RateEntryCfg>,
@@ -312,7 +320,7 @@ impl RootSettings {
         if let Some(v) = admin_require_mtls {
             deploy.admin_require_mtls = *v;
         }
-        // The stored 1.5.5 card and fee land on the plane declaring the 1.5.5 classes; with no such
+        // The stored 1.5.5 rate card and fee land on the plane declaring the 1.5.5 classes; with no such
         // plane they stay unapplied here and [`apply_root_to_deploy`] refuses them.
         if let Ok(Some(plane)) = self.legacy_card_plane() {
             if let Some(card) = rate_card {
@@ -661,14 +669,14 @@ fn record_bag(deploy: &mut DeployCfg, settings: &busbar_contract::plugin_setting
 }
 
 pub fn apply_plugin_versions_to_deploy(deploy: &mut DeployCfg, doc: &OverlayDoc) {
-    for (name, pinned) in &doc.plugin_versions {
-        deploy
-            .plugins
-            .min_versions
-            .insert(name.clone(), pinned.clone());
+    apply_plugin_versions(&mut deploy.plugins, &doc.plugin_versions);
+}
 
-        deploy
-            .plugins
+/// Hold a `plugins:` block to the Store's version pins (the floors a rollback moved).
+pub fn apply_plugin_versions(plugins: &mut super::PluginsCfg, pins: &BTreeMap<String, String>) {
+    for (name, pinned) in pins {
+        plugins.min_versions.insert(name.clone(), pinned.clone());
+        plugins
             .first_party_floors
             .insert(name.clone(), pinned.clone());
     }

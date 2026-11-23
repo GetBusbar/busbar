@@ -53,7 +53,7 @@ async fn answer(
     method: &str,
     path: &str,
 ) -> (http::StatusCode, http::HeaderMap, String) {
-    let issuer = crate::issuer::serving(handle);
+    let issuer = crate::issuer::answering(handle, path);
     let request = request(method, path);
     let response = if path.starts_with(AUTHORIZE_PATH) {
         crate::routes::authorize_on(issuer, request).await
@@ -575,5 +575,71 @@ async fn no_store_is_dormant() {
     assert_eq!(
         judged(&handle, "a.b.c", RESOURCE).await,
         IssuerVerdict::NotMine
+    );
+}
+
+/// A built generation that is not yet settled with its protected resources fails closed: it issues
+/// nothing and admits no credential (the store's answer, never `NotMine`). It publishes only its
+/// metadata and key set, a verifier opened before the planes reads them, and the key is the one the
+/// settled generation signs with. It is settled exactly once: the same resources again are a no-op,
+/// other resources are refused.
+#[tokio::test]
+async fn an_unsettled_generation_fails_closed_and_settles_once() {
+    let build = IssuerBuild {
+        custody: Some(Arc::new(crate::testkit::custody())),
+        ..awake(None, Vec::new(), None, memory_store().await)
+    };
+    let handle = crate::issuer::seam_build::<crate::NoConnections>(build)
+        .await
+        .expect("a generation with nothing written builds");
+    assert!(
+        crate::issuer::serving(&handle).is_none(),
+        "unsettled serves nothing"
+    );
+    for (method, path) in PUBLIC_PATHS {
+        let (status, _, body) = answer(&handle, method, path).await;
+        if path == METADATA_PATH || path == JWKS_PATH {
+            assert_eq!(status, http::StatusCode::OK, "{method} {path} is published");
+        } else {
+            assert_eq!(status, http::StatusCode::NOT_FOUND, "{method} {path}");
+            assert_eq!(body, NO_ROUTE, "{method} {path}");
+        }
+    }
+    let (_, _, published_keys) = answer(&handle, "GET", JWKS_PATH).await;
+    let presented = Presentation {
+        method: "GET",
+        url: RESOURCE,
+        fields: &[("authorization", "Bearer not-yet")],
+    };
+    assert_eq!(
+        crate::issuer::seam_judge(&handle, presented).await,
+        IssuerVerdict::Unavailable,
+        "an unsettled generation admits nothing and never says NotMine"
+    );
+
+    let resources = vec![RESOURCE.to_string()];
+    crate::issuer::seam_settle::<crate::NoConnections>(&handle, resources.clone())
+        .await
+        .expect("the first settlement builds the generation");
+    assert!(
+        crate::issuer::serving(&handle).is_some(),
+        "settled over a resource, it serves"
+    );
+    let (_, _, settled_keys) = answer(&handle, "GET", JWKS_PATH).await;
+    assert_eq!(
+        published_keys, settled_keys,
+        "it signs with the key it published"
+    );
+    crate::issuer::seam_settle::<crate::NoConnections>(&handle, resources)
+        .await
+        .expect("settling again with the same resources is a no-op");
+    let refused = crate::issuer::seam_settle::<crate::NoConnections>(
+        &handle,
+        vec!["https://other.example/api".to_string()],
+    )
+    .await;
+    assert!(
+        refused.is_err(),
+        "a second settlement naming other resources is refused"
     );
 }

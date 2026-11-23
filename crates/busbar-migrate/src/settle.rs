@@ -89,6 +89,22 @@ pub struct SecretFile {
 }
 
 impl SecretFile {
+    /// The file a step lifts `bytes` to: the slot `pointer` of `instance`, beside `config` (the
+    /// directory [`apply_settled`] lifts into, named as it names a lift).
+    ///
+    /// # Errors
+    /// CONFIG when that path is not UTF-8 (it could not be referenced).
+    pub(crate) fn lifted(
+        config: &Path,
+        instance: &[String],
+        pointer: &str,
+        bytes: Vec<u8>,
+    ) -> Result<Self, Refusal> {
+        let dir = lift_dir(config);
+        let path = secret_path(&dir, instance, pointer)?;
+        Ok(Self { path, bytes })
+    }
+
     /// Where the file is written.
     #[must_use]
     pub fn path(&self) -> &Path {
@@ -124,7 +140,7 @@ pub struct Applied {
     text: String,
     report: Vec<String>,
     secrets: Vec<SecretFile>,
-    renamed: Vec<crate::renamed_pools::Renamed>,
+    renamed: Vec<crate::renamed_groups::Renamed>,
 }
 
 impl Applied {
@@ -216,7 +232,17 @@ fn pointer_mut<'v>(root: &'v mut Value, pointer: &str) -> Option<&'v mut Value> 
     Some(at)
 }
 
-/// The directory beside config.yaml that lifted secrets are written in.
+/// The directory beside `config` (config.yaml) that lifted secrets are written in, absolute.
+fn lift_dir(config: &Path) -> PathBuf {
+    match config.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => {
+            std::path::absolute(parent).unwrap_or_else(|_| parent.to_path_buf())
+        }
+        _ => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+    }
+}
+
+/// The file, in `dir`, a lifted secret is written to.
 fn secret_path(dir: &Path, instance: &[String], pointer: &str) -> Result<PathBuf, Refusal> {
     let digest = busbar_contract::crypto::sha256(pointer.as_bytes());
     let tag: String = digest[..6]
@@ -263,14 +289,14 @@ fn settle_block(
                 "a whole-block CONFIG must be an object",
             ));
         };
-        // Core's own words in a plane section (its card, fees, transport acceptance and routes)
+        // Core's own words in a plane section (its rate lanes, fees, transport acceptance and routes)
         // are lifted off the section before the plane reads it, so the plane's bag never carries
         // them: they stay as the operator wrote them. A bag that states one otherwise is a plane
         // writing core's configuration: refused, nothing written. The one exception is a route
         // audience the plane's migrate adds ([`settle_routes`]). The reserved section keys core
         // consumes (the all-section `hooks:` attach list, `upstream_credentials`,
         // `usage_observations`) are core's the same way: a plane's bag that leaves one out never
-        // drops the operator's (an all-pools gate would otherwise vanish on the upgrade).
+        // drops the operator's (an every-group gate would otherwise vanish on the upgrade).
         let mut settled = bag.clone();
         for key in busbar_kernel::config::prepass::PLANE_CORE_KEYS
             .into_iter()
@@ -699,7 +725,7 @@ pub fn apply_settled(
 ) -> Result<Applied, Refusal> {
     let mut report = Vec::new();
     let mut secrets = Vec::new();
-    let mut renamed: Vec<crate::renamed_pools::Renamed> = Vec::new();
+    let mut renamed: Vec<crate::renamed_groups::Renamed> = Vec::new();
     if settled.is_empty() {
         return Ok(Applied {
             text: text.to_owned(),
@@ -710,12 +736,7 @@ pub fn apply_settled(
     }
     let template = Template::read(text, env, "config.yaml")?;
     let mut after = template.tree().clone();
-    let dir = match config.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => {
-            std::path::absolute(parent).unwrap_or_else(|_| parent.to_path_buf())
-        }
-        _ => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-    };
+    let dir = lift_dir(config);
     let Value::Map(root) = &mut after else {
         return Ok(Applied {
             text: text.to_owned(),
@@ -755,7 +776,7 @@ pub fn apply_settled(
         let handed = (answer.placement == BagPlacement::Block).then(|| block.clone());
         settle_block(block, answer, &dir, &mut report, &mut secrets)?;
         if let Some(handed) = handed {
-            renamed.extend(crate::renamed_pools::renamed(&handed, block));
+            renamed.extend(crate::renamed_groups::renamed(&handed, block));
         }
         if let Some(before) = before {
             // On a stamped document an approval stands only beside the conversion it came from:
@@ -799,7 +820,7 @@ pub fn apply_settled(
         .map(|(old, _)| old.clone())
         .collect();
     renamed.retain(|(old, _)| !twice.contains(old));
-    crate::renamed_pools::rewrite_bindings(root, &renamed, &mut report);
+    crate::renamed_groups::rewrite_bindings(root, &renamed, &mut report);
     let patched = rewrite(text, template.tree(), &after, "config.yaml")?;
     if patched != text {
         template.parity(&patched, &after, env, "config.yaml")?;

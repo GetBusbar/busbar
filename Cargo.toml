@@ -35,6 +35,8 @@ members = [
     "tools/ci-checks",
     # The additive-only gate for the admin OpenAPI document (#309), one CI job line.
     "tools/openapi-diff",
+    # The release scripts' evidence tools, ported from scripts/release/*.py (NOPY-RELEASE-SCRIPTS).
+    "tools/release-tools",
     # ci/hop: no thread hop around a plugin entry (IF §15 rule 10), one CI job line.
     "ci/hop",
 ]

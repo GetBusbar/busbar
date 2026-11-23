@@ -121,6 +121,7 @@ impl Demuxer for Script {
         &self,
         _key: &str,
         message: &[u8],
+        tail: &mut Vec<u8>,
     ) -> Result<Option<Demuxed>, busbar_ports::PortError> {
         if message == b"native-fault" {
             return Err(busbar_ports::PortError::Call(
@@ -129,12 +130,13 @@ impl Demuxer for Script {
                 ),
             ));
         }
-        Ok(Self::route(message))
+        tail.clear();
+        Ok(Self::route(message, tail))
     }
 }
 
 impl Script {
-    fn route(message: &[u8]) -> Option<Demuxed> {
+    fn route(message: &[u8], out: &mut Vec<u8>) -> Option<Demuxed> {
         let text = std::str::from_utf8(message).ok()?;
         let (head, tail) = text.split_once('|')?;
         let slot = |n: &str| n.parse::<u64>().unwrap();
@@ -143,27 +145,24 @@ impl Script {
             "r" => Some(Demuxed {
                 slot: slot(rest),
                 flags: 0,
-                tail: Vec::new(),
             }),
             "f" => Some(Demuxed {
                 slot: slot(rest),
                 flags: DX_FINAL,
-                tail: Vec::new(),
             }),
             "o" => Some(Demuxed {
                 slot: 0,
                 flags: DX_OUTSTANDING,
-                tail: tail.as_bytes().to_vec(),
-            }),
+            })
+            .inspect(|_| out.extend_from_slice(tail.as_bytes())),
             "b" => Some(Demuxed {
                 slot: 0,
                 flags: DX_BROADCAST,
-                tail: tail.as_bytes().to_vec(),
-            }),
+            })
+            .inspect(|_| out.extend_from_slice(tail.as_bytes())),
             "s" => Some(Demuxed {
                 slot: slot(rest),
                 flags: DX_RESIGHT,
-                tail: Vec::new(),
             }),
             _ => None,
         }

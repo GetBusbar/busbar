@@ -12,7 +12,7 @@ use super::{
     NativeAdmissionError, PlaneMoney,
 };
 use crate::governance::unit_checkpoint::{
-    AuditFacts, SelectedTerminalCompletion, SelectedTransfer, UnitCheckpoint,
+    SelectedTerminalCompletion, SelectedTransfer, UnitCheckpoint,
 };
 use crate::governance::GovState;
 use crate::plane_driver::request_admission::AdmittedRequest;
@@ -200,11 +200,10 @@ impl PlaneMoney {
                 return Err(NativeAttemptError::Binding);
             }
             let mut snapshot = native.checkpoint().as_ref().clone();
-            snapshot.audit = Some(AuditFacts::from(
-                self.post
-                    .checkpoint_facts(request.unit())
+            snapshot.audit = Some(
+                super::captured_facts(self.post.as_ref(), request.unit())
                     .ok_or(NativeAttemptError::Custody)?,
-            ));
+            );
             let expected = native.accepted_revision();
             let parts = snapshot
                 .partitions

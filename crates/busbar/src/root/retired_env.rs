@@ -90,6 +90,14 @@ pub(crate) fn check_launch_env(env: impl Fn(&str) -> Option<OsString>) -> Vec<St
         .collect()
 }
 
+/// The name of the retired variable that selects the providers catalog, for the migration's facts.
+pub(crate) fn providers_env_name() -> Option<&'static str> {
+    RETIRED_LAUNCH_ENV
+        .iter()
+        .find(|r| r.carry == Carry::ProvidersPath)
+        .map(|r| r.name)
+}
+
 /// The providers catalog path a launcher's retired variable names, as 1.5.5 read it.
 pub(crate) fn providers_path(env: impl Fn(&str) -> Option<OsString>) -> Option<String> {
     RETIRED_LAUNCH_ENV
@@ -97,6 +105,15 @@ pub(crate) fn providers_path(env: impl Fn(&str) -> Option<OsString>) -> Option<S
         .find(|r| r.carry == Carry::ProvidersPath)
         .and_then(|r| set(r, &env))
         .map(|v| v.to_string_lossy().into_owned())
+}
+
+/// The names of the retired variables that carry an upstream protocol flag, in table order. The
+/// admin config tree reports them as process inputs.
+pub(crate) fn upstream_flag_names() -> impl Iterator<Item = &'static str> {
+    RETIRED_LAUNCH_ENV
+        .iter()
+        .filter(|r| r.carry == Carry::UpstreamFlag)
+        .map(|r| r.name)
 }
 
 /// The upstream protocol flags with a launcher's retired variables applied over the configured
@@ -126,6 +143,18 @@ mod tests {
                 .find(|(key, _)| *key == name)
                 .map(|(_, value)| OsString::from(value))
         }
+    }
+
+    /// The worker variables are ignored: the data-plane count is `data_workers()` with both set.
+    #[test]
+    fn the_worker_variables_do_not_change_the_data_worker_count() {
+        let before = busbar_kernel::config::sections::data_workers();
+        let lines = check_launch_env(env_of(&[
+            ("BUSBAR_WORKER_THREADS", "4"),
+            ("TOKIO_WORKER_THREADS", "3"),
+        ]));
+        assert_eq!(lines.len(), 2, "{lines:#?}");
+        assert_eq!(busbar_kernel::config::sections::data_workers(), before);
     }
 
     /// The owner's rule: an old launcher is converted, never refused. Every retired variable set

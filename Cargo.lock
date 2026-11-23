@@ -655,6 +655,7 @@ dependencies = [
  "busbar-plugin-abi",
  "foldhash",
  "tikv-jemallocator",
+ "tokio",
 ]
 
 [[package]]
@@ -806,6 +807,13 @@ dependencies = [
  "busbar-contract",
  "busbar-plugin-abi",
  "zeroize",
+]
+
+[[package]]
+name = "busbar-release-tools"
+version = "1.6.0"
+dependencies = [
+ "busbar-json",
 ]
 
 [[package]]

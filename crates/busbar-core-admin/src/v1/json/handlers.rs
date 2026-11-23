@@ -318,7 +318,10 @@ pub(crate) async fn inspect_plugin(
 pub(super) async fn inspect_candidate(
     inspect: impl FnOnce() -> Result<serde_json::Value, AdminError> + Send + 'static,
 ) -> Response {
-    match tokio::task::spawn_blocking(inspect).await {
+    // The inspection's `plugin.inspect` row is the request's one row: it is written inside the
+    // request's scope (its id and key), so the write is not audited a second time.
+    let scope = busbar_kernel::audit::auditlog::RowScope::current();
+    match tokio::task::spawn_blocking(move || scope.enter(inspect)).await {
         Ok(view) => respond(StatusCode::OK, view),
         Err(join_err) => {
             diag_error!(
@@ -3297,15 +3300,19 @@ pub(crate) async fn put_config_settings(
                 .into(),
         ));
     }
-    let req: busbar_kernel::config::overlay::RootSettings = match serde_json::from_value(raw) {
-        Ok(r) => r,
-        Err(e) => {
-            return err_json(&AdminError::Validation(format!(
-                "malformed config settings body: {}",
-                describe_body_error(&e)
-            )))
-        }
-    };
+    let req: busbar_kernel::config::overlay::RootSettings =
+        match busbar_kernel::config::overlay::RootSettings::deserialize_under(
+            raw,
+            &settings_sugars(&handle.load()),
+        ) {
+            Ok(r) => r,
+            Err(e) => {
+                return err_json(&AdminError::Validation(format!(
+                    "malformed config settings body: {}",
+                    describe_body_error(&e)
+                )))
+            }
+        };
     let reload_to_apply = reload_to_apply_fields(&req);
     let want = req.clone();
     let pending = reload_to_apply.clone();
@@ -4638,6 +4645,11 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
                     if let Some(verb) = crate::admin_codec::verbs::name_at(m.as_str(), path) {
                         op.insert("x-busbar-verb".to_string(), json!(verb));
                     }
+                    if let Some(action) =
+                        crate::admin_codec::verbs::audit_action_at(m.as_str(), path)
+                    {
+                        op.insert("x-busbar-audit-action".to_string(), json!(action));
+                    }
 
                     op.insert("security".to_string(), json!([{"bearerAuth": []}]));
 
@@ -5748,8 +5760,7 @@ fn live_stream_components(schemas: &mut serde_json::Map<String, serde_json::Valu
                            "description": described.join("; ")},
                 "message": {"type": "string",
                             "description": "Core-written English; never parsed."}
-            },
-            "additionalProperties": false
+            }
         }),
     );
 }

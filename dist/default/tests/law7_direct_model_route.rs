@@ -183,7 +183,7 @@ fn direct_route_answer(tag: &str, upstream: u16, pools: &str) -> (u16, String) {
         &format!("127.0.0.1:{admin}"),
         "POST",
         "/api/v1/admin/keys",
-        Some(r#"{"name":"law7-direct"}"#),
+        Some(r#"{"name":"law7-direct","allowed_pools":["test-model"]}"#),
         Some(ADMIN_TOKEN),
     );
     let token = minted

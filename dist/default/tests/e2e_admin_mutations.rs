@@ -70,7 +70,11 @@ fn an_operator_creates_and_deletes_groups_on_an_llm_deployment() {
         created.status,
         created.text()
     );
-    let key = node.mint(&json!({ "name": "group-mutation", "group": "team-a" }));
+    let key = node.mint(&json!({
+        "name": "group-mutation",
+        "group": "team-a",
+        "allowed_pools": [MODEL]
+    }));
     served(&node, &key.token, "under the created group");
 
     let other = node.operator(
@@ -112,7 +116,7 @@ fn an_operator_creates_and_deletes_groups_on_an_llm_deployment() {
 fn an_operator_reloads_an_unchanged_config_with_public_url_set() {
     let upstream = Scripted::start(200, &chat_answer(7, 3));
     let node = llm_node("reload-unchanged", &upstream);
-    let key = node.mint(&json!({ "name": "reload-unchanged" }));
+    let key = node.mint(&json!({ "name": "reload-unchanged", "allowed_pools": [MODEL] }));
     for reload in 0..2 {
         let reply = node.operator("POST", "/api/v1/admin/config/reload", None);
         assert!(

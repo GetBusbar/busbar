@@ -1125,6 +1125,25 @@ pub(crate) fn axis_test_grammar() -> busbar_kernel::config::Grammar {
     .expect("the actual linked images describe the fixture grammar")
 }
 
+/// The prepared read a fixture deployment is typed and resolved under: the linked images and the
+/// staged plugins admitted by `plugins`, with the admitted planes' provider descriptions the
+/// provider catalogs (and so the lane tables) are built from. A document parsed under a bare
+/// grammar resolves no plane catalog, so it serves no model lane.
+#[cfg(test)]
+pub(crate) fn axis_test_read(
+    plugins: &PluginsCfg,
+) -> Arc<busbar_kernel::config::grammar::PreparedConfigRead> {
+    let process =
+        crate::root::min3_boot::fixture::resources().expect("the test process's resources");
+    let images = images::fixture(process, plugins)
+        .expect("the fixture's admitted images supply its grammar");
+    Arc::new(
+        images
+            .prepared_read(&busbar_kernel::config::grammar::PhaseOneIn::of(plugins))
+            .expect("the admitted images' prepared read"),
+    )
+}
+
 /// The grammar of a read that loads no plugin: the linked secret rows' words alone.
 pub(crate) fn linked_grammar() -> busbar_kernel::config::Grammar {
     let sugars = crate::root::native_secrets::NATIVE.sugars();
@@ -1487,7 +1506,7 @@ pub(crate) async fn compose_book(
         &super::durability::DurabilityConfig::default(),
         node,
         journal,
-        Some(&crate::root::kernel::ROOT_CARD),
+        Some(&crate::root::kernel::ROOT_RATE_CARD),
         journal_history_budget(),
     )
     .await
@@ -1540,8 +1559,9 @@ pub(crate) struct BookPreparation {
     lease_watch: Option<LeaseWatch>,
     node_lease_task: Option<NodeLeaseTask>,
     node_lease: Option<Arc<busbar_kernel::persistence::boot_identity::NodeLease>>,
-    /// Whether this book binds and boots the rate-card history (`ROOT_CARD`) itself: always, but for
-    /// a test that bound that history over its own Store calls first ([`book_over_kept_prices`]).
+    /// Whether this book binds and boots the rate-card history (`ROOT_RATE_CARD`) itself: always,
+    /// but for a test that bound that history over its own Store calls first
+    /// ([`book_over_kept_prices`]).
     binds_prices: bool,
 }
 struct LeaseWatch {
@@ -1752,7 +1772,7 @@ impl BookPreparation {
         );
         self.phase = BookPhase::BindPrices;
         if self.binds_prices {
-            super::kernel::ROOT_CARD.keep_in_store(self.core.clone(), node)?;
+            super::kernel::ROOT_RATE_CARD.keep_in_store(self.core.clone(), node)?;
         }
         self.phase = BookPhase::BuildDurability;
         self.durability = Some(
@@ -1768,7 +1788,7 @@ impl BookPreparation {
         );
         self.phase = BookPhase::BootPrices;
         if self.binds_prices {
-            super::kernel::ROOT_CARD.boot_bound_store().await?;
+            super::kernel::ROOT_RATE_CARD.boot_bound_store().await?;
         }
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1968,16 +1988,16 @@ pub async fn book(
     .map(|(book, _)| book)
 }
 
-/// The boot book over a rate-card history the caller already bound and booted (`ROOT_CARD`, over
-/// its own Store calls, as a test that injects price-history faults does): every other phase is the
-/// production book's, so the node it serves has its journal, response-intent signer and audit. A
-/// history that is not bound yet is refused: a book never serves without one.
+/// The boot book over a rate-card history the caller already bound and booted (`ROOT_RATE_CARD`,
+/// over its own Store calls, as a test that injects price-history faults does): every other phase
+/// is the production book's, so the node it serves has its journal, response-intent signer and
+/// audit. A history that is not bound yet is refused: a book never serves without one.
 #[cfg(test)]
 pub(crate) async fn book_over_kept_prices(
     app: &busbar_kernel::state::App,
     store: &str,
 ) -> Result<super::durability::NodeBook, BookFailure> {
-    if !super::kernel::ROOT_CARD.keeps_store() {
+    if !super::kernel::ROOT_RATE_CARD.keeps_store() {
         return Err(BookFailure::unstarted(
             "the caller has not bound the rate-card history".into(),
         ));

@@ -44,6 +44,9 @@ async fn test_admin_v1_config_settings_round_trip_survives_reload() {
     );
     let mut document = json::json!({
         "providers": {},
+        // The identity provider's key set is a loopback JWKS (docs/configuration.md
+        // `outbound.block_private_addresses`).
+        "outbound": { "block_private_addresses": false },
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
@@ -811,6 +814,13 @@ async fn test_admin_v1_config_settings_restart_only_refused_on_ephemeral_store()
         "/advanced/response_headers/server_timing",
         &json::json!(true),
     )]);
+    // The config ETag is `"<deployment_id>.<generation>"`: read the live tag the way a client does.
+    let live_etag = || async {
+        client.get(&endpoint).send().await.unwrap().headers()["etag"]
+            .to_str()
+            .unwrap()
+            .to_string()
+    };
     for (form, body, named) in [
         (
             "typed",
@@ -826,7 +836,7 @@ async fn test_admin_v1_config_settings_restart_only_refused_on_ephemeral_store()
         let before = fixture.handle.load();
         let response = client
             .put(&endpoint)
-            .header("If-Match", format!("\"{}\"", before.config_version))
+            .header("If-Match", live_etag().await)
             .json(&body)
             .send()
             .await
@@ -859,7 +869,7 @@ async fn test_admin_v1_config_settings_restart_only_refused_on_ephemeral_store()
     let before = fixture.handle.load();
     let response = client
         .put(&endpoint)
-        .header("If-Match", format!("\"{}\"", before.config_version))
+        .header("If-Match", live_etag().await)
         .json(&json::json!({"routing": {"default_policy_timeout_ms": 3}}))
         .send()
         .await
