@@ -50,7 +50,10 @@ fn the_shipped_docker_config_validates_and_boots_and_healthz_answers() {
     let dir = workdir();
     let (data, admin) = (boot::free_port(), boot::free_port());
     let listen = "listen: \"0.0.0.0:8080\"";
-    assert!(SHIPPED.contains(listen), "the docker config's listen line moved");
+    assert!(
+        SHIPPED.contains(listen),
+        "the docker config's listen line moved"
+    );
     let config = SHIPPED.replacen(
         listen,
         &format!("listen: \"127.0.0.1:{data}\"\nadmin_listen: \"127.0.0.1:{admin}\""),

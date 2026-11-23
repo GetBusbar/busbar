@@ -2974,13 +2974,18 @@ impl Table {
                 ("caller", &cell.caller, &case.caller),
                 ("upstream", &cell.upstream, &case.upstream),
             ] {
+                // A refused row never reaches its upstream: the plane refuses it before any egress,
+                // so its case need not spell that upstream at all (as it need not spell its mode).
+                let refused_upstream =
+                    side == "upstream" && matches!(cell.expect, Expect::Refused(_));
                 match spellings.get(dialect) {
+                    None if refused_upstream => {}
                     None => problems.push(format!(
                         "{at}: case `{}` has no {side} spelling for {dialect}",
                         case.id
                     )),
                     Some(spelling) if spelling[cell.mode.word()].is_null() => {
-                        if !(side == "upstream" && matches!(cell.expect, Expect::Refused(_))) {
+                        if !refused_upstream {
                             problems.push(format!(
                                 "{at}: case `{}` spells no {} {side} side for {dialect}",
                                 case.id,

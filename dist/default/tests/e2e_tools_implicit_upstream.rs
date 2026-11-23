@@ -109,7 +109,10 @@ fn a_tools_server_naming_the_operators_mcp_entry_validates() {
 #[test]
 fn a_tools_server_naming_another_planes_entry_is_refused() {
     let (valid, said) = validate(&written("cross", "anthropic"));
-    assert!(!valid, "--validate accepted a cross-plane reference: {said}");
+    assert!(
+        !valid,
+        "--validate accepted a cross-plane reference: {said}"
+    );
     assert!(
         said.contains("speaks protocol `anthropic`"),
         "--validate names the entry's protocol: {said}"
