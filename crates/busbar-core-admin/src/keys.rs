@@ -419,7 +419,9 @@ fn etag_basis(k: &VirtualKey) -> Value {
     for (field, values) in by_kind {
         meta[field] = json!(values);
     }
-    let stored: [(&str, Option<Value>); 7] = [
+    let stored: [(&str, Option<Value>); 8] = [
+        // The audience a key is bound to; omitted (never `null`) on a plain key.
+        ("aud", k.aud.as_ref().map(|v| json!(v))),
         ("expires_at", k.expires_at.map(|v| json!(v))),
         ("deleted_at", k.deleted_at.map(|v| json!(v))),
         ("minted_by", k.minted_by.as_ref().map(|v| json!(v))),

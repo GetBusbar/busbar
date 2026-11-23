@@ -3832,6 +3832,13 @@
               "null"
             ]
           },
+          "aud": {
+            "description": "The audience (one protected resource) every token of this key is bound to; omitted on a key minted without one. Set at mint, never changed by `PATCH`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "binding_mode": {
             "type": [
               "string",
@@ -6080,6 +6087,13 @@
             },
             "type": [
               "array",
+              "null"
+            ]
+          },
+          "aud": {
+            "description": "The audience (one protected resource) every token of this key is bound to; omitted on a key minted without one. Set at mint, never changed by `PATCH`.",
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -8923,6 +8937,13 @@
             },
             "type": [
               "array",
+              "null"
+            ]
+          },
+          "aud": {
+            "description": "The audience (one protected resource) every token of this key is bound to; omitted on a key minted without one. Set at mint, never changed by `PATCH`.",
+            "type": [
+              "string",
               "null"
             ]
           },
