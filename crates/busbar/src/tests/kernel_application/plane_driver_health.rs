@@ -71,10 +71,10 @@ async fn lane_less_app(decisions: Option<serde_json::Value>) -> Arc<kernel::stat
     )
     .await
     .expect("the actual product builds the readiness deployment");
-    if !crate::root::kernel::ROOT_CARD.keeps_store() {
+    if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
         limits.stage_boot();
-        if !crate::root::kernel::ROOT_CARD.keeps_store() {
-            crate::root::kernel::ROOT_CARD
+        if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
+            crate::root::kernel::ROOT_RATE_CARD
                 .keep_in_store(
                     app.governance
                         .as_ref()
@@ -85,7 +85,7 @@ async fn lane_less_app(decisions: Option<serde_json::Value>) -> Arc<kernel::stat
                 )
                 .expect("the native rate-card Store binds");
         };
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .boot_in_store(None)
             .await
             .expect("the configured Store boots its initial rate history");
