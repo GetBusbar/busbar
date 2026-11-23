@@ -1328,7 +1328,10 @@ impl GovState {
                             .max(0)
                     }),
                 ),
-                Err(_) => (i64::MAX, Some(0)),
+                // Spend that cannot be priced leaves a money cap nothing (fail closed); a bucket
+                // with no money cap has no money remaining to report, priced or not (an unpriced
+                // unit costs nothing and is limited and budgeted by count alone).
+                Err(_) => (i64::MAX, bucket.budget_cap.map(|_| 0)),
             };
             out.push(busbar_contract::hooks::BudgetBucketState {
                 bucket_id: bucket.bucket_id.to_string(),
