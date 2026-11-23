@@ -28,13 +28,13 @@ pub(crate) fn mod_dated_delta(delta: &UsageDelta, era: RawRateEra) -> UsageDelta
     if era == RawRateEra::legacy(0) {
         return UsageDelta::default();
     }
-    let mut models: Vec<_> = delta
+    let mut lanes: Vec<_> = delta
         .models
         .iter()
-        .map(|model| ModelTokensDelta {
-            model: crate::governance::era_lane(era, &model.model),
-            scale: model.scale,
-            usage_units: model.usage_units.clone(),
+        .map(|row| ModelTokensDelta {
+            model: crate::governance::era_lane(era, &row.model),
+            scale: row.scale,
+            usage_units: row.usage_units.clone(),
         })
         .collect();
     if delta.billable_requests != 0 {
@@ -43,14 +43,14 @@ pub(crate) fn mod_dated_delta(delta: &UsageDelta, era: RawRateEra) -> UsageDelta
             crate::governance::era_text(crate::governance::ERA_FEE_UNIT),
             i128::from(delta.billable_requests),
         );
-        models.push(ModelTokensDelta {
+        lanes.push(ModelTokensDelta {
             model: crate::governance::era_tag(era),
             scale: 0,
             usage_units,
         });
     }
     UsageDelta {
-        models,
+        models: lanes,
         ..UsageDelta::default()
     }
 }
@@ -166,7 +166,7 @@ pub(crate) fn mod_issue_credential(
     Ok((id, mod_draw(&shape.secret_alphabet, shape.secret_len)?))
 }
 
-/// `mod`: a cell's dead model rows (no count, no baseline) dropped, in the periodic shard sweep.
+/// `mod`: a cell's dead lane rows (no count, no baseline) dropped, in the periodic shard sweep.
 pub(crate) fn mod_prune_dead_lanes(cell: &mut BudgetCell) {
     if cell.correction.is_some() {
         return;
@@ -310,7 +310,7 @@ pub(crate) fn state_hydration_buckets(
 }
 
 /// `state`: the budget shard sweep (the usage writer's tick, `GovState::sweep_budgets`): drops
-/// aged clean cells, then prunes dead model rows from the cells it keeps. The age is the longest
+/// aged clean cells, then prunes dead lane rows from the cells it keeps. The age is the longest
 /// window a bucket has, a calendar month of at most 31 days.
 pub(crate) fn state_sweep_budget_shard(
     map: &mut foldhash::HashMap<Text, BudgetCell>,
@@ -463,8 +463,8 @@ pub(crate) fn state_durable_cell(
                 return Err(RecordStoreError("negative durable era usage total".into()));
             }
         }
-        let (era, model) = match e.model.split_once(ERA_LANE_SEP) {
-            Some((era, model)) => (era, Some(model)),
+        let (era, lane) = match e.model.split_once(ERA_LANE_SEP) {
+            Some((era, lane)) => (era, Some(lane)),
             None => (e.model.as_str(), None),
         };
         let Some(era) = parse_era_tag(era)? else {
@@ -473,7 +473,7 @@ pub(crate) fn state_durable_cell(
         if era == RawRateEra::legacy(0) {
             continue;
         }
-        let Some(model) = model else {
+        let Some(lane) = lane else {
             let count = Count::from_stored(
                 e.usage_units.get(ERA_FEE_UNIT).copied().unwrap_or(0),
                 e.scale,
@@ -490,7 +490,7 @@ pub(crate) fn state_durable_cell(
             continue;
         };
         let rest =
-            (cell.models.iter_mut()).find(|m| m.era == RawRateEra::legacy(0) && *m.model == *model);
+            (cell.models.iter_mut()).find(|m| m.era == RawRateEra::legacy(0) && *m.model == *lane);
         let Some(rest) = rest else {
             continue;
         };
@@ -514,9 +514,9 @@ pub(crate) fn state_durable_cell(
             }
             cur.insert(unit, n);
         }
-        let model = rest.model.clone();
+        let held_lane = rest.model.clone();
         cell.models.extend(LaneCell::new(
-            model,
+            held_lane,
             era,
             cur,
             BTreeMap::new(),
@@ -532,7 +532,7 @@ pub(crate) fn state_durable_cell(
     Ok(cell)
 }
 
-/// `state`: a durable row's model segments, each validated and rebuilt (see
+/// `state`: a durable row's lane segments, each validated and rebuilt (see
 /// [`state_durable_cell`]).
 fn state_durable_segments(
     bucket_id: &str,
@@ -849,14 +849,17 @@ pub(crate) fn tickets_any_unsettled<K, T>(
 }
 
 /// The scope kinds a plane grant field grants: `allowed_<root term>` of a loaded plane grants every
-/// kind that plane declares ([`crate::plane_grants::grant::grant_kinds`]). `allowed_pools` is the
-/// named member set grant, never a plane grant here; any other spelling grants nothing (`None`). Off the
+/// kind that plane declares ([`crate::plane_grants::grant::grant_kinds`]). The carried member set
+/// grant ([`crate::plane_grants::grant::carried_grant_field`]) and the kinds it grants are never a
+/// plane grant here; any other spelling grants nothing (`None`). Off the
 /// request path: read by configuration parse and validation (`crate::config::auth`,
 /// `crate::config_validate`) and the admin key mint.
 pub fn plane_grant_kinds(field: &str) -> Option<Vec<String>> {
-    let kinds: Vec<String> = crate::plane_grants::grant::grant_kinds(field)?
+    use crate::plane_grants::grant::{carried_grant_field, grant_kinds};
+    let carried = grant_kinds(&carried_grant_field()).unwrap_or_default();
+    let kinds: Vec<String> = grant_kinds(field)?
         .iter()
-        .filter(|kind| **kind != "pool")
+        .filter(|kind| !carried.contains(kind))
         .map(|kind| (*kind).to_string())
         .collect();
     (!kinds.is_empty()).then_some(kinds)
