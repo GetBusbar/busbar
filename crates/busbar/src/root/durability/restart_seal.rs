@@ -12,7 +12,7 @@
 //! staged and confirmed before the notary starts. The notary starts after the tail either way,
 //! so a live page never vouches for a line this phase did not seal.
 
-use busbar_kernel_audit::linked_record::{linked_record_from_journal_body, AuditLinkedRecord};
+use busbar_kernel_audit::linked_record::{chain_record_from_journal_body, AuditChainRecord};
 use busbar_kernel_audit::{
     break_body, stamp_body, stamp_from_journal_body, walk_tail, AuditVerifyingKey, BreakAt,
     BreakNotice, Fingerprint, Stamp, StampKind, TailItem, WalkContext, WalkOutcome,
@@ -37,15 +37,15 @@ pub(crate) fn tail_items(records: &[JournalRecord]) -> Result<Vec<TailItem>, Rec
         if record.class != RecordClass::Transaction {
             continue;
         }
-        match linked_record_from_journal_body(
+        match chain_record_from_journal_body(
             &record.body,
             &busbar_kernel::Registration::meter_class,
         ) {
-            Ok(Some(AuditLinkedRecord::Unit(line))) => items.push(TailItem::Line {
+            Ok(Some(AuditChainRecord::Unit(line))) => items.push(TailItem::Line {
                 record: line,
                 node_seq: record.node_seq,
             }),
-            Ok(Some(AuditLinkedRecord::NotaryKey(line))) => items.push(TailItem::Certificate {
+            Ok(Some(AuditChainRecord::NotaryKey(line))) => items.push(TailItem::Certificate {
                 record: *line,
                 node_seq: record.node_seq,
             }),

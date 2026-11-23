@@ -190,9 +190,9 @@ pub(crate) fn create_like_at(like: &Path, target: &Path, bytes: &[u8]) -> Result
 /// A backup already present was checked equal by 5R and is kept.
 pub(crate) fn keep_backup(config: &Path, backup: &Path, bytes: &[u8]) -> Result<(), Refusal> {
     let copy = create_like_at(config, backup, bytes)?;
-    let linked = fs::hard_link(&copy, backup);
+    let backup_link = fs::hard_link(&copy, backup);
     let _ = fs::remove_file(&copy);
-    match linked {
+    match backup_link {
         Ok(()) => {}
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
         Err(error) => return Err(io_refusal(backup, "cannot keep the backup", &error)),
