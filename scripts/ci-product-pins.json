@@ -283,13 +283,13 @@
     {
       "repo": "busbar-plane-decisions",
       "url": "https://github.com/GetBusbar/busbar-plane-decisions",
-      "commit": "6ff67db7813d9edcd0d38a2740b654c4b853ce89",
+      "commit": "742a2ee63a0b6ebec680a877817e2a9c7cacb01d",
       "package": "busbar-plane-decisions-plugin",
       "kind": "plane",
       "alias": "decisions",
       "image": "libbusbar_plane_decisions_plugin.so",
       "declares": "plane-decisions/declares.json",
-      "lock_sha256": "714cd57be322c64d2dff296a970672a032bf00b2a45dd99e3aae209bf724830a"
+      "lock_sha256": "529896a5143da0551d25116bd2e21499845ba4eb316de6f294311f284c358f6d"
     },
     {
       "repo": "busbar-plane-mcp",

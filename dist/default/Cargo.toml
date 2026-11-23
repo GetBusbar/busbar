@@ -706,7 +706,8 @@ busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory"
 busbar-plane-mcp = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev = "4aa70948a304cfe951d4eba015e7eca8f7d9e9f9" }
 # Published MIN-3 decisions implementation, linked through its PLUGIN header. 096aaef states its members
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
-busbar-plane-decisions = { git = "https://github.com/GetBusbar/busbar-plane-decisions", rev = "3a7a14867504b16c999e4eca7c757bb06ebe0059" }
+# 742a2ee (RC1 integration head, 207/207) carries the conformance product-subject boot (companion packs, signing key).
+busbar-plane-decisions = { git = "https://github.com/GetBusbar/busbar-plane-decisions", rev = "8e07956e35f02f96579495c33288030be2bcea04" }
 # Published MIN-3 A2A implementation, linked through its PLUGIN header. 0332e5b combines ca9ad12's
 # D_DIALECT a2a and W_SIGHT connect FORWARD with 2b4edad's authored provider-reference schema: an agent
 # may name its providers: entry without a url, and core judges its trust against that entry's TLS policy.
