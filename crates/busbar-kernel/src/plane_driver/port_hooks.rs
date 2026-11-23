@@ -99,8 +99,9 @@ impl std::fmt::Debug for HookRecords {
 #[derive(Clone, Default)]
 struct Projection {
     facts: Vec<(u32, FactVal)>,
-    /// The fields the plane stated by its declared names (PROJECT_FIELD), name → value, each name
-    /// once (a later statement replaces an earlier one).
+    /// The fields the plane stated by its declared names (PROJECT_FIELD), and the unit facts core
+    /// lends beside them ([`lend_unit_facts`]), name → value, each name once (a later statement
+    /// replaces an earlier one).
     fields: Vec<(Box<str>, Box<str>)>,
     /// The content document (the plane's CONTENT, or its 1.5.5 CONVERSATION), one wiping buffer
     /// shared by every holder (the stage, a granted call's worker, a request tap): wiped when its
@@ -337,6 +338,64 @@ fn quantities(
         (quantity.is_finite() && quantity >= 0.0).then(|| (class.class.clone(), quantity))
     }));
     Ok(())
+}
+
+/// The head of the field a hook call is shown the unit of work's estimate of a unit under:
+/// `expected.<unit>`, the unit named as its plane declared it.
+const EXPECTED_FIELD: &str = "expected.";
+
+/// Lend the unit of work's estimates to its hook calls as ordinary projection fields, each value
+/// the count's decimal text: `expected.<class>` for every class `estimates` holds, and
+/// `expected.<sum>` for every sum of the request's plane (`lane`, plane-qualified, as the
+/// admission judges the same estimates) that adds at least one estimated class, its count
+/// `units::total_of` over them. A field is lent to a call as any field the plane stated is
+/// ([`view::lends_field`]). Core's statement replaces a field of the same name the plane stated.
+pub(super) fn lend_unit_facts(
+    projection: &mut Projection,
+    estimates: &super::usage::UnitEstimates,
+    lane: &str,
+) {
+    let mut text = String::new();
+    for (class, count) in estimates.each() {
+        lend_count(projection, &mut text, (EXPECTED_FIELD, class, ""), count);
+    }
+    for sum in crate::governance::units::declared_sums() {
+        if !sum.owns(lane) || !estimates.each().any(|(class, _)| sum.adds(class)) {
+            continue;
+        }
+        // A total past the count range states no estimate.
+        if let Ok(total) = crate::governance::units::total_of(&sum.name, lane, estimates.each()) {
+            lend_count(
+                projection,
+                &mut text,
+                (EXPECTED_FIELD, &*sum.name, ""),
+                total,
+            );
+        }
+    }
+}
+
+/// One unit fact as a projection field: the name `head unit tail` and the count's decimal text,
+/// both written into the caller's `text` and replacing any field of that name.
+fn lend_count(
+    projection: &mut Projection,
+    text: &mut String,
+    (head, unit, tail): (&str, &str, &str),
+    count: busbar_contract::Count,
+) {
+    use std::fmt::Write as _;
+    text.clear();
+    text.push_str(head);
+    text.push_str(unit);
+    text.push_str(tail);
+    let named = text.len();
+    // Writing into a String cannot fail.
+    let _ = write!(text, "{count}");
+    let (name, value) = text.split_at(named);
+    wipe_field(take_one(&mut projection.fields, |(held, _)| {
+        **held == *name
+    }));
+    projection.fields.push((Box::from(name), Box::from(value)));
 }
 
 /// One configured call, including its finite, boot-validated fallback chain.
