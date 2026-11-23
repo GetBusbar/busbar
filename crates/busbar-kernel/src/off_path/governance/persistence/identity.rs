@@ -32,6 +32,11 @@ pub struct IdentitySnapshot {
     /// The denied subjects, read straight into the set the revocation list keeps: each subject
     /// is read once and never gathered a second time.
     pub denied: foldhash::HashSet<String>,
+    /// The revoked delegated-token ids (`dt_...`) not yet past the expiry each states, read
+    /// straight into the revoked-token set the revocation list keeps ([`RevokedToken`]).
+    pub revoked_tokens: foldhash::HashSet<String>,
+    /// Whether the read skipped a revoked-token entry past its expiry: a sweep has work.
+    pub revoked_tokens_lapsed: bool,
 }
 
 /// Exact rows prepared by one confirmed canonical identity transaction.
@@ -43,6 +48,8 @@ pub struct IdentityCommit {
     pub keys: Vec<VirtualKey>,
     pub credentials: Vec<CredentialSecret>,
     pub denied: Vec<String>,
+    /// The delegated-token ids this commit revoked.
+    pub revoked_tokens: Vec<String>,
 }
 
 pub struct Identity<'a> {
@@ -171,6 +178,14 @@ struct Denied {
     reason: String,
     created_at: u64,
     revision: u64,
+}
+/// A revoked delegated token (tag `T`): only its id, which states its own expiry
+/// ([`crate::governance::delegate_token::token_id_exp`]). Unlike [`Denied`] it expires: an entry is
+/// skipped on read once that expiry has passed and deleted by [`Identity::sweep_revoked_tokens`].
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RevokedToken {
+    id: String,
 }
 fn encode<T: Serialize>(record: &T) -> Result<Vec<u8>> {
     busbar_contract::json::to_vec(&Record { version: 1, record }).map_err(|_| corrupt())
@@ -540,6 +555,7 @@ impl<'a> Tx<'a> {
             keys: self.observed_keys.values().cloned().collect(),
             credentials: self.superseded.values().cloned().collect(),
             denied: Vec::new(),
+            revoked_tokens: Vec::new(),
         };
         for (address, value) in &self.changes {
             let Some(value) = value else {
@@ -567,6 +583,9 @@ impl<'a> Tx<'a> {
                 Some(b'D') => result
                     .denied
                     .push(decode::<Denied>(value, None, false)?.subject),
+                Some(b'T') => result
+                    .revoked_tokens
+                    .push(decode::<RevokedToken>(value, None, false)?.id),
                 _ => {}
             }
         }
@@ -626,6 +645,8 @@ enum Change<'a> {
     Rewrap(&'a CredentialSecret, &'a str),
     Revoke(&'a str, &'a str),
     Deny(&'a str, &'a str),
+    RevokeToken(&'a str),
+    SweepTokens(u64),
 }
 impl Identity<'_> {
     /// Retry only inactive original attempts retained by this identity owner.
@@ -810,6 +831,46 @@ impl Identity<'_> {
                     );
                 }
             }
+            Change::RevokeToken(id) => {
+                let at = row(b'T', id)?;
+                if let Some(current) = tx.one(at.clone()).await? {
+                    // Revoked is terminal and the entry carries nothing but the id: a second
+                    // revoke of the same id writes nothing.
+                    if decode::<RevokedToken>(&current, None, false)?.id != *id {
+                        return Err(corrupt());
+                    }
+                    return Ok(false);
+                }
+                tx.bump()?;
+                tx.put(at, encode(&RevokedToken { id: (*id).into() })?);
+            }
+            Change::SweepTokens(grace) => {
+                // At most one scan page of deletions per pass (the store's own `scan_items`
+                // bound), so a pass is one bounded commit; the next pass takes the rest.
+                let limit = self.store.limits().scan_items;
+                let mut expired = Vec::new();
+                for (at, value) in tx.scan(vec![b'T']).await? {
+                    if expired.len() >= limit {
+                        break;
+                    }
+                    let entry: RevokedToken = decode(&value, None, false)?;
+                    if row(b'T', &entry.id)? != at {
+                        return Err(corrupt());
+                    }
+                    let exp = crate::governance::delegate_token::token_id_exp(&entry.id)
+                        .ok_or_else(corrupt)?;
+                    if exp.saturating_add(*grace) <= tx.now {
+                        expired.push(at);
+                    }
+                }
+                if expired.is_empty() {
+                    return Ok(false);
+                }
+                tx.bump()?;
+                for at in expired {
+                    tx.remove(at);
+                }
+            }
         }
         Ok(true)
     }
@@ -900,6 +961,17 @@ impl Identity<'_> {
         reason: &str,
     ) -> RecordStoreResult<IdentityCommit> {
         self.change(Change::Deny(subject, reason)).await
+    }
+    /// Revoke the delegated token `id` (already checked as minted for the caller's root): one
+    /// entry of its own record kind, carrying only the id. `changed` is `false` when the id was
+    /// already revoked: a second revoke writes nothing.
+    pub async fn revoke_token(&self, id: &str) -> RecordStoreResult<IdentityCommit> {
+        self.change(Change::RevokeToken(id)).await
+    }
+    /// Delete the revoked-token entries whose stated expiry plus `grace` seconds has passed by the
+    /// store's time, at most one scan page per call. Off the request path.
+    pub async fn sweep_revoked_tokens(&self, grace: u64) -> RecordStoreResult<IdentityCommit> {
+        self.change(Change::SweepTokens(grace)).await
     }
     pub async fn get_key(&self, id: &str) -> RecordStoreResult<Option<VirtualKey>> {
         self.query(Query::Key(id)).await.map(|v| match v {
@@ -1062,6 +1134,10 @@ impl Identity<'_> {
                     None,
                 ),
             Change::Revoke(id, _) => self.guard_targets(Targets::Ids(&[]), Some(id), None),
+            // A token id names no key row and no credential.
+            Change::RevokeToken(_) | Change::SweepTokens(_) => {
+                self.guard_targets(Targets::Ids(&[]), None, None)
+            }
         }
     }
     fn guard_commit(&self, commit: &IdentityCommit) -> RecordStoreResult<()> {
@@ -1135,11 +1211,31 @@ impl Identity<'_> {
                     }
                     denied.insert(entry.subject);
                 }
+                // Only the revoked ids still unexpired by this read's own time: an entry past its
+                // expiry denies nothing (the verifier refuses the token itself) and waits for the
+                // sweep.
+                let mut revoked_tokens = foldhash::HashSet::default();
+                let mut revoked_tokens_lapsed = false;
+                for (at, value) in tx.scan(vec![b'T']).await? {
+                    let entry: RevokedToken = decode(&value, None, false)?;
+                    if row(b'T', &entry.id)? != at {
+                        return Err(corrupt());
+                    }
+                    let exp = crate::governance::delegate_token::token_id_exp(&entry.id)
+                        .ok_or_else(corrupt)?;
+                    if exp > tx.now {
+                        revoked_tokens.insert(entry.id);
+                    } else {
+                        revoked_tokens_lapsed = true;
+                    }
+                }
                 Output::Snapshot(IdentitySnapshot {
                     revision: tx.revision,
                     keys,
                     credentials,
                     denied,
+                    revoked_tokens,
+                    revoked_tokens_lapsed,
                 })
             }
             Query::Denied(subject) => {
@@ -1456,7 +1552,7 @@ pub(crate) fn migration_authorizes(at: &Address) -> bool {
         return false;
     }
     match tag {
-        b'K' | b'C' | b'D' => parts.len() == 1,
+        b'K' | b'C' | b'D' | b'T' => parts.len() == 1,
         b'S' => parts.len() == 3 && parts[2].len() == 1 && parts[2][0] <= 1,
         b'P' => parts.len() == 2,
         b'R' => parts.len() == 3 && matches!(parts[0], [b'K'] | [b'C']) && parts[1].len() == 8,

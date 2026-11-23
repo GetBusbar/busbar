@@ -390,9 +390,14 @@ impl GovState {
         &self,
         key: &Arc<VirtualKey>,
         until: Option<u64>,
+        delegate: Option<&super::delegate_token::DelegateClaims>,
         cut: &Arc<super::revocation::RevocationCut>,
     ) -> super::revocation::RevocationWatch {
-        self.denylist.watch(&key.id, Some(key), until, cut)
+        let watch = self.denylist.watch(&key.id, Some(key), until, cut);
+        match delegate {
+            Some(claims) => self.denylist.watch_delegate(watch, claims, cut),
+            None => watch,
+        }
     }
 
     #[must_use]
