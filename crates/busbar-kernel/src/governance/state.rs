@@ -1291,7 +1291,7 @@ impl GovState {
     ///   BEST-EFFORT (the old TPM posture) - tokens land post-response, so the cap
     ///   blocks the NEXT request once the ledgered total has crossed it; in-flight requests'
     ///   tokens are invisible to admissions racing them.
-    /// - `budget`: derived at check time from the cell's token ledger, each era at the card in
+    /// - `budget`: derived at check time from the cell's token ledger, each era at the rate card in
     ///   force when it was earned, PLUS the flat per-request fee x its request count per
     ///   admission era; the prospective post-charge spend
     ///   (one more fee) must stay within the cap, and a bucket already at/over cap blocks. The
