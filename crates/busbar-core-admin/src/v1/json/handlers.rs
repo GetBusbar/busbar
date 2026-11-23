@@ -2329,7 +2329,7 @@ pub(crate) async fn put_auth(
         if let Some(e) = stale_if_match(Some(judged), current.config_version) {
             return Err(e);
         }
-        // ADMIN-API-1.6-ONE-MODEL §8.1: an empty chain is the removed open admin posture. It is
+        // The admin-API 1.6 single-schema design §8.1: an empty chain is the removed open admin posture. It is
         // the lock-out guard's terminal 409 whatever else the deployment allows, and changes
         // nothing.
         if req.admin_auth.is_empty() {
@@ -3118,40 +3118,29 @@ fn reload_to_apply_fields(req: &busbar_kernel::config::overlay::RootSettings) ->
     push(store.is_some(), "store");
 
     if let Some(limits) = limits.as_ref() {
-        let busbar_kernel::config::patch::LimitsPatch {
-            upstream_request_timeout_secs,
-            pool_max_idle_per_host,
-            pool_idle_timeout_secs,
-            max_inbound_concurrent,
-
-            request_body_max_bytes: _,
-
-            max_keys_per_principal: _,
-
-            max_auto_provisioned_groups: _,
-
-            hard_down_cooldown_secs: _,
-            upstream_error_body_max_bytes: _,
-            tls_handshake_timeout_secs: _,
-            request_body_read_timeout_secs: _,
-            max_honored_retry_after_secs: _,
-        } = limits;
-        push(
-            upstream_request_timeout_secs.is_some(),
-            "limits.upstream_request_timeout_secs",
-        );
-        push(
-            pool_max_idle_per_host.is_some(),
-            "limits.pool_max_idle_per_host",
-        );
-        push(
-            pool_idle_timeout_secs.is_some(),
-            "limits.pool_idle_timeout_secs",
-        );
-        push(
-            max_inbound_concurrent.is_some(),
-            "limits.max_inbound_concurrent",
-        );
+        // A limit the running listener and router re-read on a PUT; every other limit a patch sets
+        // (the upstream timeout, the connector's idle-connection reuse, the inbound concurrency
+        // gate) is fixed when the listener and connector are built and applies at restart. A limit
+        // added to the patch later is reported restart-to-apply until it is named live here. The
+        // reported names are the patch's own serialized keys.
+        const LIVE_LIMITS: &[&str] = &[
+            "request_body_max_bytes",
+            "max_keys_per_principal",
+            "max_auto_provisioned_groups",
+            "hard_down_cooldown_secs",
+            "upstream_error_body_max_bytes",
+            "tls_handshake_timeout_secs",
+            "request_body_read_timeout_secs",
+            "max_honored_retry_after_secs",
+        ];
+        if let Ok(serde_json::Value::Object(set)) = serde_json::to_value(limits) {
+            for key in set
+                .keys()
+                .filter(|key| !LIVE_LIMITS.contains(&key.as_str()))
+            {
+                push(true, &format!("limits.{key}"));
+            }
+        }
     }
 
     if let Some(advanced) = advanced.as_ref() {
@@ -4255,7 +4244,7 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
         ap("/groups/{name}/usage"),
         json!({
             "get": {
-                "summary": "The group's derived current-window usage per (window, pool) enforcement bucket vs its caps: the self-service dashboard read (spend derives from the token ledger x the CURRENT rate card at read time)",
+                "summary": "The group's derived current-window usage per (window, member set) enforcement bucket vs its caps: the self-service dashboard read (spend derives from the token ledger x the CURRENT rate card at read time)",
                 "security": [{"bearerAuth": []}],
                 "parameters": [{
                     "name": "name", "in": "path", "required": true,
@@ -5635,8 +5624,7 @@ fn live_stream_operations() -> Vec<(String, serde_json::Value)> {
         ),
     ];
     for name in [
-        "kind", "instance", "key", "group", "model", "provider", "target", "outcome", "reason",
-        "unit",
+        "kind", "instance", "key", "group", "provider", "target", "outcome", "reason", "unit",
     ] {
         records.push(text(
             name,
@@ -5947,10 +5935,10 @@ pub(super) fn openapi_document_response(body: String) -> Response {
 ///
 /// The config is carried raw, NOT as a plain-derived `DeployCfg`: the 1.6.0 pre-pass
 /// (`busbar_kernel::config::deploy_from_deserializer`) has to run on the config first to lift the
-/// 1.6.0-additive top-level keys (the planes' own sections, `oauth_as`, plus `auth.policy`) out
-/// BEFORE the frozen `deny_unknown_fields` `DeployCfg` parses the remainder — deriving
+/// 1.6.0-additive top-level keys (the planes' own sections, the core issuer's section, plus
+/// `auth.policy`) out BEFORE the frozen `deny_unknown_fields` `DeployCfg` parses the remainder — deriving
 /// `Deserialize` straight onto `DeployCfg` here would refuse any of those keys as unknown, even
-/// though the exact same document loads clean from disk at boot (DECISIONS #52: admin API and the
+/// though the exact same document loads clean from disk at boot (design ruling #52: admin API and the
 /// config file are ONE schema). The config is read under the grammar the body's own `plugins:`
 /// block admits (SECRET-SHORTHAND-BOOT §3.12), inside the validate unit; the catalog holds no
 /// secret reference position and reads the same under every grammar.
