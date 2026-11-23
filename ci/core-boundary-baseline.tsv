@@ -189,7 +189,7 @@ S2:concept-words	crates/busbar-kernel/src/governance/unit_checkpoint_counts.rs	1
 S2:concept-words	crates/busbar-kernel/src/guest.rs	1
 S2:concept-words	crates/busbar-kernel/src/hooks/strategy.rs	2
 S2:concept-words	crates/busbar-kernel/src/host_observations.rs	5
-S2:concept-words	crates/busbar-kernel/src/host_services.rs	105
+S2:concept-words	crates/busbar-kernel/src/host_services.rs	101
 S2:concept-words	crates/busbar-kernel/src/inbound/native.rs	1
 S2:concept-words	crates/busbar-kernel/src/ingress/mod.rs	5
 S2:concept-words	crates/busbar-kernel/src/invocation.rs	1
@@ -210,7 +210,7 @@ S2:concept-words	crates/busbar-kernel/src/off_path/governance/runtime.rs	56
 S2:concept-words	crates/busbar-kernel/src/off_path/governance/selected_policy.rs	7
 S2:concept-words	crates/busbar-kernel/src/off_path/governance/state.rs	44
 S2:concept-words	crates/busbar-kernel/src/off_path/governance/unit_checkpoint.rs	3
-S2:concept-words	crates/busbar-kernel/src/off_path/host_services.rs	4
+S2:concept-words	crates/busbar-kernel/src/off_path/host_services.rs	3
 S2:concept-words	crates/busbar-kernel/src/off_path/plane_dispatch.rs	2
 S2:concept-words	crates/busbar-kernel/src/off_path/plane_door.rs	22
 S2:concept-words	crates/busbar-kernel/src/off_path/plane_native_hooks.rs	10
