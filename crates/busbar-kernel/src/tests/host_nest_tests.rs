@@ -136,6 +136,7 @@ fn a_nested_unit_runs_under_its_parents_principal_one_level_deeper() {
         UnitRecord {
             principal: Some(alice()),
             depth: 1,
+            delegate: None,
         },
     );
     let got = run(|l| s.unit_nest(&s.caller, Some(7), ask(b"hello"), l)).expect("answered");
@@ -186,6 +187,7 @@ fn a_nest_with_no_unit_in_flight_or_past_the_cap_is_refused_before_the_root_sees
         UnitRecord {
             principal: None,
             depth: NEST_DEPTH_MAX,
+            delegate: None,
         },
     );
     refused(
@@ -205,6 +207,7 @@ fn a_nest_with_no_unit_in_flight_or_past_the_cap_is_refused_before_the_root_sees
         UnitRecord {
             principal: None,
             depth: NEST_DEPTH_MAX - 1,
+            delegate: None,
         },
     );
     let ok = run(|l| s.unit_nest(&s.caller, Some(10), ask(b""), l)).expect("answered");
