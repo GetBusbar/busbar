@@ -65,10 +65,8 @@ pub const INVALID_REQUEST: i64 = -32600;
 /// does not name a caller-correlatable request is not a request, so it never becomes one of these.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Envelope {
-    /// A REQUEST. `id` is a JSON string or number — never `null`, never absent, never a bool, array
-    /// or object. That is a type-level guarantee: the only constructor is [`read`], and every other
-    /// shape leaves through [`Invalid`]. A handler that holds one of these may echo `id` into its
-    /// response without checking anything.
+    /// A request parsed by [`read`] carries a string or number `id`, ready to echo in its
+    /// response. Callers constructing this public variant must supply the same kind of identifier.
     Request {
         /// The request's `id`, a JSON string or number, echoed verbatim on its response.
         id: Value,
@@ -163,9 +161,8 @@ fn is_legible_id(id: &Value) -> bool {
 /// sent. Section 5: *"Either the `result` member or `error` member MUST be included, but both members
 /// MUST NOT be included."*
 ///
-/// There is deliberately no `Uncorrelated` variant: a message that does not name the request that was
-/// sent is not that request's answer, so it never becomes one of these. Holding one of these IS the
-/// proof that correlation succeeded.
+/// [`read_response`] returns a reply only after correlating it to the sent request. A caller
+/// constructing this public enum directly is responsible for that check.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reply {
     /// The `result` member, verbatim. Present-but-`null` is a legal result and stays one; it is the
@@ -177,7 +174,8 @@ pub enum Reply {
     Error {
         /// The error's `code` member, verbatim, when present.
         code: Option<Value>,
-        /// The error's `message` member, or empty when absent or not a string.
+        /// The error's string `message`, or up to 512 characters of the rendered error value
+        /// when that member is absent or has another type.
         message: String,
     },
 }
@@ -192,8 +190,7 @@ pub enum Reply {
 /// module already made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotAnAnswerKind {
-    /// The body is not a JSON-RPC 2.0 response at all, or carries both / neither of `result` and
-    /// `error`.
+    /// The body is malformed, or does not carry exactly one of `result` and a non-null `error`.
     NotAResponse,
     /// The body IS a JSON-RPC response and it does not name the request that was sent: a mismatched
     /// `id`, `"id": null`, or no `id` member.
@@ -217,7 +214,9 @@ impl std::fmt::Display for NotAnAnswer {
     }
 }
 
-/// Read a parsed JSON body as the JSON-RPC 2.0 RESPONSE to a request whose id was `sent_id`.
+/// Read a response to a request whose id was `sent_id`. For compatibility with peers that
+/// send `"error": null` beside a result, a null error counts as absent. A present null result
+/// is a valid result.
 pub fn read_response(value: &Value, sent_id: &Value) -> Result<Reply, NotAnAnswer> {
     let refuse = |reason: String| {
         Err(NotAnAnswer {
