@@ -9,10 +9,10 @@ use crate::plane_driver::dispatch::is_fallback;
 use crate::plane_driver::dispatch::{Claim, Mount, PlaneDispatch};
 use crate::plane_driver::registry;
 
-pub fn provider_dialects() -> Vec<&'static str> {
+pub fn provider_protocols() -> Vec<&'static str> {
     let mut out: Vec<&'static str> = Vec::new();
     for d in registry::plane_decls() {
-        for name in (d.provider_dialects)(d) {
+        for name in (d.provider_protocols)(d) {
             if !out.contains(name) {
                 out.push(name);
             }
