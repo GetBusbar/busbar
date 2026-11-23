@@ -652,7 +652,7 @@ fn supervise(
                 outcome = &mut driver, if !driver_done => {
                     // §12.27 step 3: the HTTP transport answered UPGRADE to a committed upgrade's 101.
                     // The connection, its counters, its progress reader and the upgraded answer go to
-                    // the websocket transport; this supervisor goes on with them.
+                    // the upgrade transport; this supervisor goes on with them.
                     let outcome = match outcome {
                         session::Outcome::Upgraded(upgrade) => {
                             let owners: Vec<Arc<StreamOwner>> =
