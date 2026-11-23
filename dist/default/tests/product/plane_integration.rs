@@ -62,11 +62,12 @@ fn resolved(sections: &str) -> RootCfg {
         .iter_mut()
         .find(|entry| busbar_kernel::config::names_operator(&entry.module))
         .expect("the actual operator module");
-    operator.token = Some(crate::root::test_plugins::source_reference(
-        crate::root::native_secrets::linked_for_tests(),
-        busbar_contract::plugin_settings::sugar_words::SUGAR_ROLE_PATH,
-        operator_token.to_string_lossy().into_owned(),
-    ));
+    operator.settings = busbar_contract::json::from_value(&busbar_contract::json::json!({
+        "sha256": plugins::sha256(
+            &std::fs::read(&operator_token).expect("read the actual operator input"),
+        ),
+    }))
+    .expect("the operator settings object");
     cfg.auth = Some(auth);
     cfg
 }
@@ -142,14 +143,10 @@ async fn plane_slot_is_none_when_the_plane_is_not_configured() {
     let plugin_config = plugins::trusted_config(&directory);
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (app, rotate, limits) = crate::root::real_store::build_app(
+    // This is the first generation: boot opens its secrets before building the App.
+    let (app, rotate, limits) = crate::root::real_store::build_boot_generation(
         crate::root::test_plugins::plaintext_listeners(cfg),
         plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
         &rules,
     )
     .await
