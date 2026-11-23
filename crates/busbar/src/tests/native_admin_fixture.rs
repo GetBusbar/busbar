@@ -55,6 +55,20 @@ type WrapRules = Box<
     ) -> Arc<dyn busbar_kernel::appbuild::RootRules>,
 >;
 
+/// Author the auth section before a deployment is cloned into boot input, base files or an
+/// apply body. The data listener requires core-issued credentials; admin admission retains
+/// the bound operator instance. No implicit open relay is introduced by the serving fixture.
+pub(crate) fn operator_auth(
+    operator: &str,
+    signing_key: &std::path::Path,
+) -> busbar_contract::json::Value {
+    busbar_contract::json::json!({
+        "chain": ["keys"],
+        "admin_auth": [operator],
+        "signing_key": {"file": signing_key},
+    })
+}
+
 /// What a test serves: its whole configuration document and plugin policy, and the boot inputs
 /// the production boot derives from the files it was started from.
 pub(crate) struct AdminServing {
@@ -678,25 +692,6 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
         .is_some_and(|chain| chain.is_empty())
     {
         document["auth"]["chain"] = busbar_contract::json::json!(["anonymous"]);
-    }
-    // An apply builds its generation over the file the App was started from, so that file states
-    // the same posture as the document: an empty chain there is refused just as at boot.
-    if let Some(path) = config_paths.0.as_ref() {
-        let on_disk = std::fs::read(path)
-            .ok()
-            .and_then(|bytes| busbar_contract::json::parse_value(&bytes).ok());
-        if let Some(mut on_disk) = on_disk.filter(|file| {
-            file["auth"]["chain"]
-                .as_array()
-                .is_some_and(|chain| chain.is_empty())
-        }) {
-            on_disk["auth"]["chain"] = busbar_contract::json::json!(["anonymous"]);
-            std::fs::write(
-                path,
-                busbar_contract::json::to_vec_pretty(&on_disk).expect("serialize the file"),
-            )
-            .expect("write the configuration file");
-        }
     }
     crate::dist_root_install::install();
     busbar_core_admin::install();

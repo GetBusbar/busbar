@@ -184,7 +184,7 @@ async fn serve(
     let mut document = json::json!({
         "providers": {},
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture listener" },
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "auth": crate::distribution::rig::native_admin::operator_auth(operator, &signing_key),
         "store": { "module": module, "settings": settings },
         "plugins": plugin_document,
         "advanced": {  },
