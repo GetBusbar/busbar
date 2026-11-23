@@ -129,14 +129,14 @@ impl<'s> ServedLanes<'s> {
 
     /// The lane (`model`, `provider`) as serving holds it, taken out of the read: `None` where
     /// no seat walks it.
-    pub fn take(&mut self, model: &str, provider: &str) -> Option<ServedLane> {
+    pub fn take(&mut self, model: &'s str, provider: &'s str) -> Option<ServedLane> {
         self.lanes.remove(&(model, provider))
     }
 
     /// The breaker reading of `pool`'s cell of the lane (`model`, `provider`): the lane's own
     /// where no seat walks it in `pool`, `None` where no seat walks it at all.
     #[must_use]
-    pub fn cell(&self, pool: &str, model: &str, provider: &str) -> Option<ServedBreaker> {
+    pub fn cell(&self, pool: &'s str, model: &'s str, provider: &'s str) -> Option<ServedBreaker> {
         self.cells
             .get(&(pool, model, provider))
             .copied()
@@ -146,7 +146,7 @@ impl<'s> ServedLanes<'s> {
     /// The breaker reading of the lane (`model`, `provider`) over every pool: `None` where no
     /// seat walks it.
     #[must_use]
-    pub fn lane(&self, model: &str, provider: &str) -> Option<ServedBreaker> {
+    pub fn lane(&self, model: &'s str, provider: &'s str) -> Option<ServedBreaker> {
         self.lanes.get(&(model, provider)).map(|lane| lane.breaker)
     }
 }
