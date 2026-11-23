@@ -34,6 +34,11 @@ fn fixture_dir() -> PathBuf {
 
 fn write_configs(dir: &Path, data_port: u16, admin_port: u16) {
     std::fs::write(
+        dir.join("providers.yaml"),
+        "mock:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:9\"\n",
+    )
+    .unwrap();
+    std::fs::write(
         dir.join("config.yaml"),
         format!(
             r#"config_version: 1
@@ -49,8 +54,6 @@ auth:
       "*": {{ allowed_pools: ["*"] }}
 providers:
   mock:
-    protocol: anthropic
-    base_url: "http://127.0.0.1:9"
     api_key: {{ env: MOCK_KEY }}
 pools:
   models:
