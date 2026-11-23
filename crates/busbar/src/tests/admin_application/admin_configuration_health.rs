@@ -476,7 +476,7 @@ async fn config_digest_is_stable_across_same_config_reload_and_moves_on_a_sectio
     let mut document = json::json!({
         "listen": "127.0.0.1:0",
         "providers": {},
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "plugins": plugin_document,
         "advanced": {  },

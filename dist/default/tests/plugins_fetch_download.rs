@@ -27,13 +27,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, OnceLock};
 use std::time::Duration;
 
-use busbar_contract::conn::{DeclaredConns, InstanceId, NeedId, PollConns};
+use busbar_contract::conn::{InstanceId, NeedId};
 use busbar_contract::services::codes::{DEST_INTERNAL, DEST_UNRESOLVABLE};
 use busbar_contract::storage::{StorageAccount, StorageDenied, StorageSource};
 use busbar_contract::transport::trust::EgressTrust;
 use busbar_core_connector::fetch::{download, Table};
 use busbar_core_connector::native_dial::NativeCarrier;
-use busbar_core_connector::pool::PoolPosture;
+use busbar_core_connector::reuse::ReusePosture;
 use busbar_core_connector::{Connector, DialJudge, Judged, Verdict};
 use busbar_plugin_abi::plane::CARRIER_HTTP;
 use busbar_plugin_test::fake_needs::FakeNeeds;
@@ -112,7 +112,7 @@ fn registry(judge: Arc<dyn DialJudge>) -> Registry {
     let connector = Arc::new(
         Connector::serving_with_trust(judge, trust, Arc::new(|_, _| {}))
             .expect("the private anchor builds the download's TLS configuration")
-            .pooling(PoolPosture {
+            .pooling(ReusePosture {
                 max_idle_per_host: 4,
                 idle_timeout: Duration::from_secs(60),
             }),
@@ -134,8 +134,7 @@ fn registry(judge: Arc<dyn DialJudge>) -> Registry {
         table: Table {
             owner: InstanceId(9),
             secured_need: NeedId(1),
-            declared: Arc::clone(&connector) as Arc<dyn DeclaredConns>,
-            conns: connector as Arc<dyn PollConns>,
+            connector,
         },
         _harness: harness,
     }

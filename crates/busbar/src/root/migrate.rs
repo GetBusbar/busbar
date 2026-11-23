@@ -570,7 +570,10 @@ fn facts() -> Result<busbar_migrate::Facts, String> {
     if let Some(declared) = busbar_kernel::plane_driver::door::provider_keys(planes) {
         catalog_keys.extend(declared.catalog.keys.iter().map(|key| key.name.clone()));
     }
-    let mut facts = busbar_migrate::Facts::of_process(open_units, catalog_keys);
+    let providers_env = super::retired_env::providers_env_name().ok_or_else(|| {
+        "the retired launch variable table names no providers variable".to_owned()
+    })?;
+    let mut facts = busbar_migrate::Facts::of_process(open_units, catalog_keys, providers_env);
     facts.moves = moves_of(&files)?;
     facts.moves.installed_exporters = installed_exporters(crate::INSTALLED_EXPORTERS);
     Ok(facts)
