@@ -2530,20 +2530,29 @@ pub fn metering_bucket(now: u64) -> u64 {
 /// the token ledger, each era at the rate card in force when it was earned, at the moment of the
 /// read - never stored.
 ///
-/// A pure three-field figure with no engine dependency at all, so it lives HERE (the neutral
+/// A pure figure with no engine dependency at all, so it lives HERE (the neutral
 /// governance vocabulary) rather than in the engine: a plane's tests read it back off the neutral
 /// registry seam (`testkit::engine_kit::GovKit::usage_for`), and the engine re-exports this very
 /// type as `busbar_kernel::governance::DerivedUsage` — the same type, one home.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DerivedUsage {
     /// The spend derived from the token ledger at the rate card in force per era, truncated to whole
     /// cents.
     pub spend_cents: i64,
-    /// The token count the ledger holds for the bucket.
+    /// The count of the FIRST name [`units::each_unit_name`] yields, read from [`Self::units`]:
+    /// the list yields the bridged sum first, so this is the figure the report has always carried
+    /// under this member. Zero when the first name is not a sum.
     pub tokens: Count,
     /// The admission count the ledger holds for the bucket.
     pub requests: u64,
+    /// The bucket's count of every sum in the one list ([`units::each_unit_name`] filtered by
+    /// [`units::is_sum`]), in the list's order, under the name the declaration gives it.
+    pub units: UnitCounts,
 }
+
+/// One count per sum of the list, in the list's order (see [`DerivedUsage::units`]). A bucket
+/// sees a handful of sums: they stay inline.
+pub type UnitCounts = smallvec::SmallVec<[(&'static str, Count); 2]>;
 
 pub const SECS_PER_DAY: u64 = 86_400;
 
