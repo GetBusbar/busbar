@@ -15,7 +15,7 @@
     {
       "repo": "busbar-auth-header",
       "url": "https://github.com/GetBusbar/busbar-auth-header",
-      "commit": "213714da7a6aedcf172e4267901e819b9e0a934e",
+      "commit": "e247f75879f428ca4ba5d69cfab9db50cdfd116c",
       "package": "busbar-auth-header-plugin",
       "kind": "auth",
       "alias": "header",
@@ -222,13 +222,13 @@
     {
       "repo": "busbar-auth-oidc",
       "url": "https://github.com/GetBusbar/busbar-auth-oidc",
-      "commit": "b8262d61503086355aa25169906c9c279cbe77d5",
+      "commit": "f769ed543bf934cc6bf603adb6af222bcc099775",
       "package": "busbar-auth-oidc-plugin",
       "kind": "auth",
       "alias": "oidc",
       "image": "libbusbar_auth_oidc_plugin.so",
       "declares": "auth-oidc/declares.json",
-      "lock_sha256": "99edb25340c4d6ecc56576fd3f19b62878b0e79ea62c5b3ed93f931ec04a6d72",
+      "lock_sha256": "7dfbcf7247656e3e2350fa024effadee9cc32fbd379232982844cc5489fd4e81",
       "former_names": [
         "busbar-auth-oidc-plugin"
       ]
@@ -272,7 +272,7 @@
     {
       "repo": "busbar-plane-a2a",
       "url": "https://github.com/GetBusbar/busbar-plane-a2a",
-      "commit": "6e0f1f5efb8083d0bf78fd710ba57416ba4fe7fe",
+      "commit": "ca9ad123227cd0d95cb6603a29028e9ed8648a9c",
       "package": "busbar-plane-a2a-plugin",
       "kind": "plane",
       "alias": "a2a",
@@ -305,7 +305,7 @@
     {
       "repo": "busbar-plane-streaming",
       "url": "https://github.com/GetBusbar/busbar-plane-streaming",
-      "commit": "7c29c51c7245a78e54f7d3fcfb5a769a4da5134e",
+      "commit": "8f49dbaec21e391a0deb772cda59d46dc4f1114c",
       "package": "busbar-plane-streaming-plugin",
       "kind": "plane",
       "alias": "streaming",

@@ -448,6 +448,7 @@ pub(crate) fn assemble_slot(
         refusals,
         refuse_by_path,
         chains,
+        core_mounts,
     } = mounts;
     let plugins = data_export_table(app)?;
     let prepared = PreparedListener::new(
@@ -492,6 +493,14 @@ pub(crate) fn assemble_slot(
             },
             issuer.as_deref(),
         )
+    });
+    // The routes served beside core's own, mounted as its own are: their lines are sealed above.
+    let prepared = prepared.with_core_routes(|routes| {
+        core_mounts
+            .into_iter()
+            .fold(routes, |routes, (path, method, auth, handler)| {
+                routes.route(path, method, auth, handler)
+            })
     });
     let mut actual_core: Vec<_> = prepared
         .core_lines()
@@ -734,7 +743,7 @@ pub(crate) fn assemble_admin_slot(
         return Err("native plugin admin Need routes have no complete physical producer".into());
     }
     let prepared = PreparedListener::new_admin(app)?
-        .with_dispatch_layer(super::listener::deferred_dispatch_layer);
+        .with_dispatch_layer(super::units_admin::live::admin_dispatch_layer);
     let core: Vec<_> = prepared
         .core_lines()
         .map(|(path, method, auth)| (path.to_owned(), method, auth, "core/admin".to_owned()))
