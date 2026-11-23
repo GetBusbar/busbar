@@ -1772,7 +1772,7 @@ fn a_dialect_word_two_plane_images_declare_is_refused_at_the_library_join() {
             ("streams".to_owned(), words(&["openai", "openai_realtime"])),
         ),
     ];
-    let refused = refuse_shared_dialect_words(&planes).expect_err("a shared word is refused");
+    let refused = refuse_shared_protocol_words(&planes).expect_err("a shared word is refused");
     assert!(refused.starts_with("BUSBAR-3412: "), "{refused}");
     assert!(refused.contains("`openai`"), "{refused}");
     assert!(
@@ -1797,5 +1797,5 @@ fn one_plane_image_run_twice_does_not_share_its_words() {
             ("streams".to_owned(), vec!["openai_realtime".to_owned()]),
         ),
     ];
-    refuse_shared_dialect_words(&planes).expect("one image's words are its own");
+    refuse_shared_protocol_words(&planes).expect("one image's words are its own");
 }
