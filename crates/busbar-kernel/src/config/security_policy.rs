@@ -344,7 +344,10 @@ fn fetch_digest(fetch: &[super::PluginFetch]) -> Vec<serde_json::Value> {
         .iter()
         .map(|entry| match entry {
             super::PluginFetch::Release(g) => {
-                json!({"release": g.release.as_ref().or(g.github.as_ref()), "sha256": g.sha256})
+                // The ref under either spelling of the key, canonical first (`spec` falls
+                // back to the 1.5.5 alias spelling when `release` is absent).
+                let source = g.release.as_deref().or_else(|| g.spec().ok());
+                json!({"release": source, "sha256": g.sha256})
             }
             super::PluginFetch::Url(u) => json!({"url": u.url, "sha256": u.sha256}),
             super::PluginFetch::Env(e) => json!({"env": e.env}),
