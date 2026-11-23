@@ -2904,11 +2904,33 @@ impl<'t> Matrix<'t> {
         }
         // An agent `trust.approve` names is pinned `jws_issuer_key` to the operator's root: an
         // `unpinned` agent is never sighted, so never approvable (docs/a2a.md "What Busbar
-        // verifies", plane-a2a connect.rs). Its card is served signed by that root, and the root
-        // is written as its `trust:` entry.
+        // verifies", plane-a2a connect.rs). The corpus registers its agents `pin: unpinned` and
+        // is kept byte for byte (fixtures/xdialect/a2a/SOURCE.md), so the runner pins each agent
+        // it approves here: its registration's `pin:` names the rooted mechanism, its card is
+        // served signed by that root, and the root is written as its `trust:` entry.
         let signer = signed_card::key(1);
         let pinned = plane == "a2a" && !plan.approve.is_empty();
         if pinned {
+            let mut agent: Option<&str> = None;
+            let mut lines = Vec::new();
+            for line in config.lines() {
+                // An agent entry (`    <name>:`) under `agents.agents`; its members sit deeper.
+                if let Some(name) = line
+                    .strip_prefix("    ")
+                    .filter(|rest| !rest.starts_with(' '))
+                    .and_then(|rest| rest.strip_suffix(':'))
+                {
+                    agent = Some(name);
+                }
+                let approved = agent.is_some_and(|name| plan.approve.iter().any(|a| a == name));
+                if approved && line.trim() == "pin: unpinned" {
+                    lines.push(line.replace("pin: unpinned", "pin: jws_issuer_key"));
+                } else {
+                    lines.push(line.to_owned());
+                }
+            }
+            config = lines.join("\n");
+            config.push('\n');
             let root = signed_card::root_of(&signer);
             config.push_str("trust:\n  agents:\n");
             for agent in &plan.approve {
