@@ -116,8 +116,8 @@ pub(super) fn stamp_head(response: &mut Response, stamp: &Stamp) {
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(','))
-        .map(|token| token.trim().to_ascii_lowercase())
-        .filter(|token| !token.is_empty())
+        .map(|listed| listed.trim().to_ascii_lowercase())
+        .filter(|listed| !listed.is_empty())
         .collect();
     let stated = vary.len();
     for (name, value) in stamp.fields() {
@@ -125,10 +125,10 @@ pub(super) fn stamp_head(response: &mut Response, stamp: &Stamp) {
             let Ok(value) = std::str::from_utf8(value) else {
                 continue;
             };
-            for token in value.split(',').map(str::trim).filter(|t| !t.is_empty()) {
-                let token = token.to_ascii_lowercase();
-                if !vary.contains(&token) {
-                    vary.push(token);
+            for listed in value.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+                let listed = listed.to_ascii_lowercase();
+                if !vary.contains(&listed) {
+                    vary.push(listed);
                 }
             }
             continue;
