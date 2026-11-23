@@ -1506,9 +1506,35 @@ pub struct MeterCounts {
 }
 
 impl MeterCounts {
+    /// The store row's four persisted count columns, by name, in the order the struct declares
+    /// its count members. These are the store schema's names, customer-visible in SQL; this is
+    /// the one place they are listed. The class whose count a column holds is never written here: it is the class a
+    /// plane declared the column's name as an earlier name of ([`Self::column_classes`]).
+    pub const COLUMNS: [&'static str; 4] = [
+        "tokens_input",
+        "tokens_output",
+        "tokens_cache_read",
+        "tokens_cache_write",
+    ];
+
+    /// The class whose count each of [`Self::COLUMNS`] holds, at the same position: the class a
+    /// plane declared the column's name for (`units::legacy_class`).
+    #[must_use]
+    pub fn column_classes() -> [&'static str; 4] {
+        std::array::from_fn(|at| {
+            // until row R-final: while no plane has declared the column's name, the column holds
+            // the class it held before, at the same position.
+            units::legacy_class(Self::COLUMNS[at])
+                .unwrap_or(busbar_contract::records::RESERVED_UNITS[at])
+        })
+    }
+
+    /// One admitted request's counts: each column holds the count of its class
+    /// ([`Self::column_classes`]); a class no column holds is not counted here (the unit path
+    /// files it under [`Self::usage_units`]).
     pub fn request(units: &std::collections::BTreeMap<String, Count>) -> Self {
-        let [input, output, cache_read, cache_write] = busbar_contract::records::RESERVED_UNITS
-            .map(|class| units.get(class).copied().unwrap_or_default());
+        let [input, output, cache_read, cache_write] =
+            Self::column_classes().map(|class| units.get(class).copied().unwrap_or_default());
         Self {
             pricing: None,
             requests: 1,
@@ -2507,9 +2533,7 @@ impl TestLedgerCounts for busbar_contract::records::UsageLedger {
         Count::total(self.models.iter().flat_map(|row| {
             row.usage_units
                 .iter()
-                .filter(|(name, _)| {
-                    busbar_contract::records::RESERVED_UNITS.contains(&name.as_str())
-                })
+                .filter(|(name, _)| MeterCounts::column_classes().contains(&name.as_str()))
                 .map(|(_, n)| Count::from_stored(*n, row.scale).unwrap())
         }))
         .unwrap()
