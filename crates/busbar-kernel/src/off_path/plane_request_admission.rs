@@ -14,11 +14,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use busbar_contract::kept::Text;
-use busbar_contract::section::{
-    POOL_MEMBERS_KEY as MEMBERS_KEY, POOL_MEMBER_GRANTED_KEY as GRANTED_KEY,
-    POOL_MEMBER_NAME_KEY as NAME_KEY, POOL_MEMBER_TIER_KEY as TIER_KEY,
-    RESERVED_POOLS_KEY as RESERVED_SETS_KEY,
+use busbar_contract::member_set::{
+    MEMBER_NAME_KEY as NAME_KEY, MEMBER_TIER_KEY as TIER_KEY, SET_MEMBERS_KEY as MEMBERS_KEY,
+    SET_MEMBER_GRANTED_KEY as GRANTED_KEY,
 };
+use busbar_contract::section::RESERVED_POOLS_KEY as RESERVED_SETS_KEY;
 
 use crate::governance::PLANE_LANE_SEP;
 use crate::plane_driver::port_egress::SeatMemberSet;
