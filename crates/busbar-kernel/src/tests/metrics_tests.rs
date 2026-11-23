@@ -167,10 +167,14 @@ async fn test_scrape_gauges_key_spend_and_remaining() {
     assert!(
         out.iter()
             .flat_map(|family| &family.samples)
-            .any(|sample| sample.name == KEY_TOKENS_TOTAL
-                && sample.labels == [("key".to_string(), key.id.clone())]
+            .any(|sample| sample.name == KEY_UNITS_TOTAL
+                && sample.labels
+                    == [
+                        ("key".to_string(), key.id.clone()),
+                        ("unit".to_string(), "tokens".to_string())
+                    ]
                 && sample.value == "5000"),
-        "the seeded key's tokens gauge must carry its actual value; got:\n{out:?}"
+        "the seeded key's unit gauge must carry its actual value; got:\n{out:?}"
     );
 
     assert!(
@@ -302,7 +306,7 @@ async fn test_scrape_gauges_bucket_model_tier_and_key_labels() {
         .iter()
         .flat_map(|family| &family.samples)
         .find(|sample| {
-            sample.name == BUCKET_TOKENS
+            sample.name == BUCKET_UNITS
                 && sample
                     .labels
                     .iter()
@@ -314,9 +318,9 @@ async fn test_scrape_gauges_bucket_model_tier_and_key_labels() {
                 && sample
                     .labels
                     .iter()
-                    .any(|(label, value)| label == "tier" && value == "input")
+                    .any(|(label, value)| label == "unit" && value == "tokens")
         })
-        .unwrap_or_else(|| panic!("key-bucket input-tier series missing: {out:?}"));
+        .unwrap_or_else(|| panic!("key-bucket unit series missing: {out:?}"));
     assert!(
         key_line
             .labels
@@ -324,11 +328,11 @@ async fn test_scrape_gauges_bucket_model_tier_and_key_labels() {
             .any(|(label, value)| label == "team" && value == "growth"),
         "mint labels echo onto metric series: {key_line:?}"
     );
-    assert!(key_line.value == "100", "input tier value: {key_line:?}");
+    assert!(key_line.value == "150", "the sum's value: {key_line:?}");
     assert!(
         out.iter()
             .flat_map(|family| &family.samples)
-            .any(|sample| sample.name == BUCKET_TOKENS
+            .any(|sample| sample.name == BUCKET_UNITS
                 && sample
                     .labels
                     .iter()
@@ -344,8 +348,8 @@ async fn test_scrape_gauges_bucket_model_tier_and_key_labels() {
                 && sample
                     .labels
                     .iter()
-                    .any(|(label, value)| label == "tier" && value == "output")),
-        "group-bucket token series missing: {out:?}"
+                    .any(|(label, value)| label == "unit" && value == "tokens")),
+        "group-bucket unit series missing: {out:?}"
     );
     assert!(
         out.iter()
@@ -802,7 +806,7 @@ fn money_gauge_bytes_are_the_1_5_5_bytes() {
         }
     }
     for (i, &v) in counts.iter().enumerate() {
-        for family in [KEY_TOKENS_TOTAL, BUCKET_TOKENS] {
+        for family in [KEY_UNITS_TOTAL, BUCKET_UNITS] {
             let old = format!("vk_pin24_old_t{i}");
             let new = format!("vk_pin24_new_t{i}");
             metrics::gauge!(family, "key" => old.clone()).set(v as f64);
@@ -1058,10 +1062,10 @@ gauge_plane!(
     "gauge-fallback",
     true,
     &[
-        gauge_class("input", crate::plane_driver::registry::TOKEN_FAMILY),
-        gauge_class("output", crate::plane_driver::registry::TOKEN_FAMILY),
-        gauge_class("cache_read", crate::plane_driver::registry::TOKEN_FAMILY),
-        gauge_class("cache_write", crate::plane_driver::registry::TOKEN_FAMILY),
+        gauge_class("input", "token"),
+        gauge_class("output", "token"),
+        gauge_class("cache_read", "token"),
+        gauge_class("cache_write", "token"),
         gauge_class("search_units", "units"),
     ]
 );
@@ -1071,14 +1075,8 @@ gauge_plane!(
     "gauge-audio",
     false,
     &[
-        gauge_class(
-            "audio_tokens_in",
-            crate::plane_driver::registry::TOKEN_FAMILY
-        ),
-        gauge_class(
-            "audio_tokens_out",
-            crate::plane_driver::registry::TOKEN_FAMILY
-        ),
+        gauge_class("audio_tokens_in", "token"),
+        gauge_class("audio_tokens_out", "token"),
         gauge_class("audio_seconds_in", "duration"),
     ]
 );
@@ -1155,47 +1153,27 @@ async fn bucket_token_and_spend_gauges_are_the_1_5_5_lines() {
         .unwrap();
     let out = snapshot().expect("the actual recorder is installed");
     let needle = "vk_gauge_bytes";
-    assert_eq!(
-        samples_of(&out, BUCKET_TOKENS, needle),
-        [
-            busbar_contract::export_calls::Sample {
-                name: "busbar_bucket_tokens".to_string(),
-                labels: vec![
-                    ("bucket".to_string(), "vk_gauge_bytes".to_string()),
-                    ("model".to_string(), "m".to_string()),
-                    ("tier".to_string(), "cache_read".to_string())
-                ],
-                value: "0".to_string()
-            },
-            busbar_contract::export_calls::Sample {
-                name: "busbar_bucket_tokens".to_string(),
-                labels: vec![
-                    ("bucket".to_string(), "vk_gauge_bytes".to_string()),
-                    ("model".to_string(), "m".to_string()),
-                    ("tier".to_string(), "cache_write".to_string())
-                ],
-                value: "0".to_string()
-            },
-            busbar_contract::export_calls::Sample {
-                name: "busbar_bucket_tokens".to_string(),
-                labels: vec![
-                    ("bucket".to_string(), "vk_gauge_bytes".to_string()),
-                    ("model".to_string(), "m".to_string()),
-                    ("tier".to_string(), "input".to_string())
-                ],
-                value: "10000".to_string()
-            },
-            busbar_contract::export_calls::Sample {
-                name: "busbar_bucket_tokens".to_string(),
-                labels: vec![
-                    ("bucket".to_string(), "vk_gauge_bytes".to_string()),
-                    ("model".to_string(), "m".to_string()),
-                    ("tier".to_string(), "output".to_string())
-                ],
-                value: "7".to_string()
-            },
+    // The 1.5.5 per-class `tier` family is retired (BREAKING-RELEASE): the generic family has one
+    // series per unit of the one list the lane holds a count of, the plane's sum and its classes
+    // alike, each under the name its plane declares.
+    let bucket_line = |unit: &str, value: &str| busbar_contract::export_calls::Sample {
+        name: "busbar_bucket_units".to_string(),
+        labels: vec![
+            ("bucket".to_string(), "vk_gauge_bytes".to_string()),
+            ("model".to_string(), "m".to_string()),
+            ("unit".to_string(), unit.to_string()),
         ],
-        "the fallback plane's token series are 1.5.5's, line for line; got:\n{out:?}"
+        value: value.to_string(),
+    };
+    assert_eq!(
+        samples_of(&out, BUCKET_UNITS, needle),
+        [
+            bucket_line("input", "10000"),
+            bucket_line("output", "7"),
+            bucket_line("search_units", "3"),
+            bucket_line("tokens", "10007"),
+        ],
+        "every unit the fallback lane holds a count of, line for line; got:\n{out:?}"
     );
     assert_eq!(
         samples_of(&out, KEY_SPEND_CENTS, needle),
@@ -1206,14 +1184,23 @@ async fn bucket_token_and_spend_gauges_are_the_1_5_5_lines() {
         }],
         "10,000 input tokens at 100 micro-units each is 100 cents; got:\n{out:?}"
     );
+    let key_line = |unit: &str, value: &str| busbar_contract::export_calls::Sample {
+        name: "busbar_key_units_total".to_string(),
+        labels: vec![
+            ("key".to_string(), "vk_gauge_bytes".to_string()),
+            ("unit".to_string(), unit.to_string()),
+        ],
+        value: value.to_string(),
+    };
     assert_eq!(
-        samples_of(&out, KEY_TOKENS_TOTAL, needle),
-        [busbar_contract::export_calls::Sample {
-            name: "busbar_key_tokens_total".to_string(),
-            labels: vec![("key".to_string(), "vk_gauge_bytes".to_string())],
-            value: "10007".to_string()
-        }],
-        "the key's token total counts the token family only; got:\n{out:?}"
+        samples_of(&out, KEY_UNITS_TOTAL, needle),
+        [
+            key_line("input", "10000"),
+            key_line("output", "7"),
+            key_line("search_units", "3"),
+            key_line("tokens", "10007"),
+        ],
+        "the key's sum counts only the sum's member classes; got:\n{out:?}"
     );
 }
 
@@ -1260,28 +1247,30 @@ async fn bucket_token_gauges_follow_the_lane_planes_declared_token_classes() {
         .await
         .unwrap();
     let out = snapshot().expect("the actual recorder is installed");
-    let tiers: Vec<(String, String)> = samples_of(&out, BUCKET_TOKENS, "vk_gauge_audio")
+    let units: Vec<(String, String)> = samples_of(&out, BUCKET_UNITS, "vk_gauge_audio")
         .iter()
         .map(|sample| {
             (
                 sample
                     .labels
                     .iter()
-                    .find(|(label, _)| label == "tier")
-                    .expect("a tier label")
+                    .find(|(label, _)| label == "unit")
+                    .expect("a unit label")
                     .1
                     .clone(),
                 sample.value.clone(),
             )
         })
         .collect();
+    // The fixed token classification is retired: every unit the lane's plane ledgers is a unit by
+    // its own name, and the fallback plane's sum adds nothing on another plane's lane.
     assert_eq!(
-        tiers,
+        units,
         [
+            ("audio_seconds_in".to_string(), "4".to_string()),
             ("audio_tokens_in".to_string(), "9".to_string()),
-            ("audio_tokens_out".to_string(), "0".to_string()),
         ],
-        "the lane's plane's token classes, and only those; got:\n{out:?}"
+        "the units the lane holds, and only those; got:\n{out:?}"
     );
 }
 

@@ -2595,7 +2595,7 @@ pub(crate) async fn key_usage(
                     "as_of": now,
                     "group": key.as_ref().and_then(|k| k.group.clone()),
                     "spend_cents": u.spend_cents,
-                    "tokens": u.tokens,
+                    "units": crate::v1::contract::UnitCountView::list(&u.units),
                     "requests": u.requests,
                     "rate_headroom": headroom,
                 }),

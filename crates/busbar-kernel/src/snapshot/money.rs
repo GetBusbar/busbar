@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::{
-    BUCKET_BUDGET_REMAINING_CENTS, BUCKET_SPEND_CENTS, BUCKET_TOKENS, GOVERNED_ADMISSIONS_LIVE,
-    KEY_SPEND_CENTS, KEY_TOKENS_TOTAL, UNIT_CHECKPOINTS_TERMINAL,
+    BUCKET_BUDGET_REMAINING_CENTS, BUCKET_SPEND_CENTS, BUCKET_UNITS, GOVERNED_ADMISSIONS_LIVE,
+    KEY_SPEND_CENTS, KEY_UNITS_TOTAL, UNIT_CHECKPOINTS_TERMINAL,
 };
 use crate::diagnostics::{
     diag_debug, diag_warn, METRICS_KEY_GAUGE_LIMIT_EXCEEDED,
@@ -20,6 +20,55 @@ pub(super) fn set_gauge(gauge: metrics::Gauge, value: impl Into<i128>) {
 fn set_count_gauge(gauge: metrics::Gauge, value: busbar_contract::count::Count) {
     // Floating point belongs only at the metrics display boundary.
     gauge.set(value.micros() as f64 / 1_000_000.0);
+}
+
+/// One lane's count of every unit of the one list that lane holds a count toward, in the list's
+/// order: a unit the lane holds no class of has no sample. Every name is the declaration's own.
+fn lane_units(
+    lane: &str,
+    counts: &std::collections::BTreeMap<String, busbar_contract::count::Count>,
+) -> Vec<(&'static str, busbar_contract::count::Count)> {
+    use crate::governance::units;
+    let mut held = Vec::new();
+    units::each_unit_name(|unit| {
+        if !counts
+            .keys()
+            .any(|class| units::counts_toward(unit, lane, class))
+        {
+            return;
+        }
+        let pairs = counts.iter().map(|(class, n)| (class.as_str(), *n));
+        if let Ok(total) = units::total_of(unit, lane, pairs) {
+            held.push((unit, total));
+        }
+    });
+    held
+}
+
+/// Every lane's [`lane_units`] added up per unit, in the list's order.
+fn units_over(
+    lanes: &[(
+        String,
+        std::collections::BTreeMap<String, busbar_contract::count::Count>,
+    )],
+) -> Vec<(&'static str, busbar_contract::count::Count)> {
+    let mut totals: Vec<(&'static str, busbar_contract::count::Count)> = Vec::new();
+    for (lane, counts) in lanes {
+        for (unit, n) in lane_units(lane, counts) {
+            match totals.iter_mut().find(|(have, _)| *have == unit) {
+                Some((_, total)) => *total = total.checked_add(n).unwrap_or(*total),
+                None => totals.push((unit, n)),
+            }
+        }
+    }
+    // The list's order, whatever lane named a unit first.
+    let mut ordered = Vec::with_capacity(totals.len());
+    crate::governance::units::each_unit_name(|unit| {
+        if let Some(&found) = totals.iter().find(|(have, _)| *have == unit) {
+            ordered.push(found);
+        }
+    });
+    ordered
 }
 
 fn metric_labels(
@@ -104,18 +153,24 @@ pub(super) async fn refresh_governance_gauges(
             metrics::gauge!(KEY_SPEND_CENTS, base.clone()),
             view.usage.spend_cents,
         );
-        set_count_gauge(metrics::gauge!(KEY_TOKENS_TOTAL, base), view.usage.tokens);
+        for (unit, n) in units_over(&view.models) {
+            let mut series = Vec::with_capacity(base.len() + 1);
+            series.push(base[0].clone());
+            series.push(metrics::Label::new("unit", unit));
+            series.extend(base[1..].iter().cloned());
+            set_count_gauge(metrics::gauge!(KEY_UNITS_TOTAL, series), n);
+        }
 
-        for (member, tokens) in view.models {
-            for (tier, v) in crate::governance::token_series(&member, &tokens) {
+        for (member, counts) in &view.models {
+            for (unit, v) in lane_units(member, counts) {
                 let mut series = Vec::with_capacity(labels.len() + 3);
                 series.push(metrics::Label::new("bucket", key.id.clone()));
                 series.extend(labels.iter().cloned());
                 if let Some(word) = member_label {
                     series.push(metrics::Label::new(word, member.clone()));
                 }
-                series.push(metrics::Label::new("tier", tier));
-                set_count_gauge(metrics::gauge!(BUCKET_TOKENS, series), v);
+                series.push(metrics::Label::new("unit", unit));
+                set_count_gauge(metrics::gauge!(BUCKET_UNITS, series), v);
             }
         }
     }
@@ -163,12 +218,12 @@ pub(super) async fn refresh_governance_gauges(
                 remaining,
             );
         }
-        for (member, tokens) in view.models {
-            for (tier, v) in crate::governance::token_series(&member, &tokens) {
+        for (member, counts) in &view.models {
+            for (unit, v) in lane_units(member, counts) {
                 set_count_gauge(
                     metrics::gauge!(
-                        BUCKET_TOKENS,
-                        dims(&[(member_label, member.clone()), (Some("tier"), tier)])
+                        BUCKET_UNITS,
+                        dims(&[(member_label, member.clone()), (Some("unit"), unit.into())])
                     ),
                     v,
                 );
