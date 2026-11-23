@@ -1563,6 +1563,10 @@ fn egress_of(
             .map_or(busbar_kernel::plane_driver::DEFAULT_ERROR_BODY_MAX, |l| {
                 l.upstream_error_body_max_bytes
             }),
+        request_body_max: limits.as_ref().map_or(
+            busbar_kernel::config::limits::default_request_body_max_bytes(),
+            |l| l.request_body_max_bytes,
+        ),
     })
 }
 
