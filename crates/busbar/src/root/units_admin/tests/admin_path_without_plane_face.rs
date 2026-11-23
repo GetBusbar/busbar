@@ -1566,7 +1566,10 @@ async fn a_q71_node_replaying(
         .admit_serving()
         .await;
     let (mut built, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        config.clone(),
+        crate::root::test_plugins::plaintext_listeners(
+            busbar_kernel::config::resolve(&deploy, &Default::default())
+                .expect("the real admin deployment resolves"),
+        ),
         plugins,
         None,
         Default::default(),
