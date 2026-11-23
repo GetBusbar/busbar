@@ -202,6 +202,7 @@ fn v0(text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
     };
     migrate_1_6::run(root, template.resolved(), work.facts, work.report)?;
     crate::moves::run(root, &work.facts.moves, work.report)?;
+    catalog::carry_empty_library(root, &work.facts.moves, work.report);
     crate::body_cap::copy_body_cap(root, work.facts.moves.legacy.as_ref(), work.report)?;
     crate::signed_routes::bind_signed_route(
         root,

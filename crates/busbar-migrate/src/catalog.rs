@@ -50,6 +50,32 @@ enum Selected {
     Default,
 }
 
+/// Carry an omitted deployment library as empty when the upgraded legacy plane is open. The
+/// catalog contains endpoint facts only; naming a model never grants it a deployment credential.
+/// An authored library (including null or malformed input) is left for the strict reader to judge.
+pub(crate) fn carry_empty_library(
+    root: &mut Pairs,
+    moves: &crate::Moves,
+    report: &mut Vec<String>,
+) {
+    let Some(legacy) = &moves.legacy else {
+        return;
+    };
+    if root.contains_key("providers")
+        || !root
+            .get_key(legacy.term.as_str())
+            .is_some_and(|block| !block.is_null())
+    {
+        return;
+    }
+    schema_insert(root, "providers", Value::Map(Pairs::new()));
+    report.push(
+        "providers: {} written: the omitted 1.5.5 deployment library was empty; catalog endpoints \
+         grant no credentials, and unresolved registrations are still refused"
+            .to_owned(),
+    );
+}
+
 /// The catalog source 1.5.5 selected, and which input selected it.
 fn source(dir: &Path, resolved: &Value, facts: &Facts) -> (PathBuf, Selected) {
     let from_env = (facts.env)(facts.providers_env).filter(|value| !value.is_empty());
