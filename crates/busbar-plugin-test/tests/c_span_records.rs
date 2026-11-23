@@ -7,8 +7,26 @@
 //! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
 //! the arm's body and un-ignores it in its own MR (red first, then green).
 
+use std::sync::Arc;
+
+use busbar_contract::export_calls::ExportCalls;
+use busbar_plugin_abi::kinds::export::export as x;
+
+use crate::export_door::{next, open, send, Disk, Double};
+
+/// Core adds the span-record member only for an instance that declared FB_SPAN_RECORDS, and such an instance
+/// declares STREAM_TRACES (the describe rule is C-EXPORT-STREAMS); its traces reach the port.
 #[test]
-#[ignore = "owner: W1-K8C; re-checked 2026-11-16: the kernel has the delivery ids, custody counting and per-instance breaker cell (busbar-kernel export/delivery.rs, unit-tested in export/tests/delivery_tests.rs) but no export pump and no DiskSink (no DiskSink or ExportPump type in busbar-kernel or busbar; plugin-loader ports/export.rs:68 only names it), so the booted arm waits on open MR !2645 (W1-K8C + W2-SW-EXPORT, OUTSTANDING rows 4 and 9); there is no kernel span-record consumer to drive (OUTSTANDING A4)"]
 fn span_records_core_arms() {
-    todo!("owner: W1-K8C (C-SPAN-RECORDS)")
+    let (plain, _rx) = Double::new(&[x::STREAM_TRACES], false, None);
+    let door = open("c-span-plain", plain, Arc::new(Disk::default()));
+    assert!(!door.takes_span_records());
+
+    let (spans, rx) = Double::new(&[x::STREAM_TRACES], true, None);
+    let door = open("c-span", spans, Arc::new(Disk::default()));
+    assert!(door.takes_span_records());
+    send(&door, x::STREAM_TRACES, "{\"span\":1}");
+    let call = next(&rx);
+    assert_eq!(call.stream, x::STREAM_TRACES);
+    assert_eq!(call.lines, vec![b"{\"span\":1}".to_vec()]);
 }
