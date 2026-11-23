@@ -31,7 +31,7 @@ pub const RESULT: &str = "busbar.store.usage-correction.result";
 pub const ADJUST_UP_BUCKET: &str = "adjust:usage+";
 /// Raw rows accumulating negative correction magnitudes.
 pub const ADJUST_DOWN_BUCKET: &str = "adjust:usage-";
-/// Separator between key, lane and historical era in adjustment model identities.
+/// Separator between key, lane and historical era in adjustment lane identities.
 pub const SLOT_SEP: char = '\u{1e}';
 
 /// One raw usage row's address.
@@ -69,7 +69,7 @@ pub struct Request {
     pub day_start: u64,
     /// Complete key/day selection, preserving C4 and historical pricing fields.
     pub metering: Vec<MeteringRow>,
-    /// Distinct addresses in ascending order; canonical model identities within each row.
+    /// Distinct addresses in ascending order; canonical lane identities within each row.
     pub usage: Vec<UsageChange>,
 }
 
@@ -152,7 +152,7 @@ impl Request {
     }
 }
 
-/// Canonicalize one complete raw ledger, rejecting duplicate model identities.
+/// Canonicalize one complete raw ledger, rejecting duplicate lane identities.
 pub fn canonical_ledger(row: &mut UsageLedger) -> Result<(), &'static str> {
     row.normalize_scale6()
         .map_err(|_| "usage correction count scale or range is invalid")?;
@@ -162,12 +162,12 @@ pub fn canonical_ledger(row: &mut UsageLedger) -> Result<(), &'static str> {
         .windows(2)
         .any(|pair| pair[0].model == pair[1].model)
     {
-        return Err("duplicate usage correction model identity");
+        return Err("duplicate usage correction lane identity");
     }
-    for model in &mut row.models {
-        model.usage_units.retain(|_, count| *count != 0);
+    for lane in &mut row.models {
+        lane.usage_units.retain(|_, count| *count != 0);
     }
-    row.models.retain(|model| !model.usage_units.is_empty());
+    row.models.retain(|lane| !lane.usage_units.is_empty());
     validate_ledger(row)
 }
 
@@ -176,17 +176,17 @@ fn validate_ledger(row: &UsageLedger) -> Result<(), &'static str> {
     checked
         .normalize_scale6()
         .map_err(|_| "usage correction count scale or range is invalid")?;
-    if row.models.iter().any(|model| {
-        model.usage_units.is_empty() || model.usage_units.values().any(|count| *count == 0)
+    if row.models.iter().any(|lane| {
+        lane.usage_units.is_empty() || lane.usage_units.values().any(|count| *count == 0)
     }) {
-        return Err("usage correction models must contain nonzero counters");
+        return Err("usage correction lanes must contain nonzero counters");
     }
     if row
         .models
         .windows(2)
         .any(|pair| pair[0].model >= pair[1].model)
     {
-        return Err("usage correction models must be distinct and ordered");
+        return Err("usage correction lanes must be distinct and ordered");
     }
     Ok(())
 }
