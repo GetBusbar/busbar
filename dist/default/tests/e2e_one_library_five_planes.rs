@@ -776,7 +776,7 @@ impl Node {
 }
 
 /// One POST of `body` (of `content_type`) to the data listener with the caller's `key` and `headers`: the
-/// status, the head (names as sent) and the body.
+/// status, the head (names as sent) and the body, decoded when the node sent it `chunked` (RFC 9112 §7.1).
 fn exchange(
     port: u16,
     path: &str,
@@ -802,15 +802,26 @@ fn exchange(
     .expect("send the request");
     let mut raw = Vec::new();
     let _ = stream.read_to_end(&mut raw);
-    let text = String::from_utf8_lossy(&raw).into_owned();
-    let (head, rest) = text.split_once("\r\n\r\n").unwrap_or((text.as_str(), ""));
+    let (head, rest) = match raw.windows(4).position(|w| w == b"\r\n\r\n") {
+        Some(end) => (&raw[..end], &raw[end + 4..]),
+        None => (&raw[..], &[][..]),
+    };
+    let head = String::from_utf8_lossy(head).into_owned();
     let status = head
         .lines()
         .next()
         .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|code| code.parse().ok())
         .unwrap_or(0);
-    (status, head.to_owned(), rest.to_owned())
+    let chunked = header(&head, "transfer-encoding")
+        .is_some_and(|coding| coding.to_ascii_lowercase().contains("chunked"));
+    // A chunked body cut short is shown as it arrived, for the caller's assertion to name.
+    let body = if chunked {
+        upstream::dechunk(rest).unwrap_or_else(|| rest.to_vec())
+    } else {
+        rest.to_vec()
+    };
+    (status, head, String::from_utf8_lossy(&body).into_owned())
 }
 
 /// The value of the header `name` in `head`.
