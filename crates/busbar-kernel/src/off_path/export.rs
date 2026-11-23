@@ -621,9 +621,9 @@ pub(crate) fn declared_flows(bytes: &[u8]) -> Vec<ExportStream> {
         .collect()
 }
 
-pub(crate) fn linked_modules(read: Option<&(dyn std::any::Any + Send + Sync)>) -> Vec<String> {
+pub(crate) fn installed_modules(read: Option<&(dyn std::any::Any + Send + Sync)>) -> Vec<String> {
     axis()
-        .map(|axis| axis.linked_modules(read))
+        .map(|axis| axis.installed_modules(read))
         .unwrap_or_default()
 }
 

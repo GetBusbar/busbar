@@ -1812,7 +1812,7 @@ pub fn resolve_export_in(
                 (false, None)
             }
         };
-        let installed_modules = || crate::export::plugin::linked_modules(out.read.get());
+        let installed_modules = || crate::export::plugin::installed_modules(out.read.get());
         if let Some(instance) = crate::export::plugin::configured_instance(
             name,
             def,
