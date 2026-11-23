@@ -384,6 +384,12 @@ pub trait Members: Send {
     /// The plane will not send to this member; it was never dialled.
     fn declined(&mut self, member: &Candidate);
     fn failed(&mut self, member: &Candidate, failure: &Failure);
+    /// [`Self::failed`] for an attempt whose plane stated why, in its own words (the ATTEMPT's `reason`): the
+    /// walk hands it to the breaker with the verdict, so a hard-down names its cause. Default: as `failed`.
+    fn failed_stating(&mut self, member: &Candidate, failure: &Failure, reason: &str) {
+        let _ = reason;
+        self.failed(member, failure);
+    }
     fn served(&mut self, member: &Candidate);
     /// Once `next` answered `None`: how long the walk says the client should wait before asking again (the
     /// exhaustion's Retry-After, IF §12.3), in whole seconds. `None` = it states none (the default).
@@ -725,7 +731,7 @@ async fn screened(fed: &mut Fed, effects: &dyn Effects, ended: bool) -> Result<b
     if !end && fed.window.held(&fed.client) < effects.output_window() {
         return Ok(false);
     }
-    effects.screen_output(fed.window.cut(end)).await?;
+    fed.window.screen(effects, end).await?;
     Ok(true)
 }
 
@@ -1063,6 +1069,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             let Some(prepared) =
                 task.prepare_selected(&member, attempts, dialect, wire_name, effects)?
             else {
+                tracing::warn!(member = %member.upstream, attempt = attempts, "the plane declined the selected member before sending");
                 members.declined(&member);
                 continue;
             };
@@ -1071,6 +1078,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             let opened = match crate::router::timed_upstream(send.open_selected(owned)).await {
                 Ok(opened) => opened,
                 Err(error) => {
+                    tracing::warn!(member = %member.upstream, attempt = attempts, ?error, "the selected upstream send was refused before commitment");
                     use super::port_egress::SelectedFailure;
                     match &error.0 {
                         SelectedFailure::NoSend | SelectedFailure::Policy(crate::governance::selected_policy::SelectedPolicyRefusal::StalePolicyTarget) => {
@@ -1125,6 +1133,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             effects.dialled();
             let Ok(reply) = crate::router::timed_upstream(send.open(&member, exchange)).await
             else {
+                tracing::warn!(member = %member.upstream, attempt = attempts, unsent = ?members.unsent(), "the upstream send ended before its first reply");
                 if let Some(url) = members.connect_required() {
                     if let Some(client) = connect_refused(task, &url, resolver, effects).await? {
                         return Ok(Attempted::Refused { client, attempts });
@@ -1173,13 +1182,14 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
         {
             routed(effects, None);
             task.finish_attempt()?;
-            members.failed(
+            members.failed_stating(
                 &member,
                 &Failure {
                     verdict: a.verdict,
                     class: a.class,
                     retry_after_s: a.retry_after_s,
                 },
+                &a.reason,
             );
             // This member cannot serve the request and another may: the need it stated is the one the
             // later members must meet. A need beside any other failure raises nothing.

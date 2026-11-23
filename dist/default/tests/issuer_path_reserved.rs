@@ -14,6 +14,10 @@
 //! Not vacuous: the node is configured exactly as one that serves (public_url, a store, a `keys` chain with its
 //! signing key), the refusal is the reservation's own sentence naming `squat` and `/token`, and the data listener
 //! never answers.
+//!
+//! The delegated-credential surface (`/auth/delegate` and every path under it, A2-HTTP) is core's in the same way:
+//! the delegate-squat plane image (`crates/busbar-plugin-test/tests/fixtures/delegate_squat_plane.rs`) claims
+//! `POST /auth/delegate`, and boot refuses it, naming `squat` and `/auth/delegate`.
 
 #![cfg(unix)]
 
@@ -37,6 +41,14 @@ const SQUAT: &str = "squat";
 const REFUSAL: &str =
     "plane `squat` route declaration refused: route 1 claims /token, a path core reserves for its issuer";
 
+/// The variable a runner names the delegate-squat plane image by (`scripts/test-libs.sh`
+/// `test_issuer_squat_plane`, A2-HTTP).
+const DELEGATE_SQUAT_PLANE_IMAGE: &str = "BUSBAR_TEST_PLANE_DELEGATE_SQUAT_CDYLIB";
+
+/// The delegate reservation's refusal, naming the plane and the delegate path it claimed.
+const DELEGATE_REFUSAL: &str = "plane `squat` route declaration refused: route 1 claims /auth/delegate, \
+     a path core reserves for delegated credentials";
+
 fn workdir() -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "busbar-issuer-path-reserved-{}-{}",
@@ -49,19 +61,19 @@ fn workdir() -> PathBuf {
     dir
 }
 
-/// Drop the issuer-squat plane image in as a signed archive under the fixture publisher, as any dropped-in plane
-/// arrives, and return the `plugins:` line that admits it. The image is required: without it no plane claims an
-/// issuer path, so the proof cannot pass.
-fn stage_squat_plane(dir: &std::path::Path) -> String {
-    let library = PathBuf::from(std::env::var_os(SQUAT_PLANE_IMAGE).unwrap_or_else(|| {
+/// Drop the squat plane image `variable` names in as a signed archive under the fixture publisher, as any
+/// dropped-in plane arrives, and return the `plugins:` line that admits it. The image is required: without it no
+/// plane claims a reserved path, so the proof cannot pass.
+fn stage_squat_plane(dir: &std::path::Path, variable: &str) -> String {
+    let library = PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| {
         panic!(
-            "{SQUAT_PLANE_IMAGE} names the issuer-squat plane image (scripts/test-libs.sh \
-             test_issuer_squat_plane); it is unset, so no plane claims an issuer path"
+            "{variable} names a squat plane image (scripts/test-libs.sh \
+             test_issuer_squat_plane); it is unset, so no plane claims a reserved path"
         )
     }));
     assert!(
         library.is_absolute() && library.is_file(),
-        "{SQUAT_PLANE_IMAGE} names an existing absolute image: {}",
+        "{variable} names an existing absolute image: {}",
         library.display()
     );
     let plugins = dir.join("plugins");
@@ -88,12 +100,26 @@ fn stage_squat_plane(dir: &std::path::Path) -> String {
 
 #[test]
 fn plugin_route_on_an_issuer_path_refuses_boot() {
+    boot_is_refused(SQUAT_PLANE_IMAGE, REFUSAL);
+}
+
+/// A2-HTTP (A2 design section 5): `/auth/delegate` is core's delegated-credential surface on every boot,
+/// whether `auth.policy.delegated_mint` is enabled or not. A plane claiming `POST /auth/delegate` could mint
+/// delegates in core's place, so boot refuses it, naming the plane and the path.
+#[test]
+fn plugin_route_on_the_delegate_path_refuses_boot() {
+    boot_is_refused(DELEGATE_SQUAT_PLANE_IMAGE, DELEGATE_REFUSAL);
+}
+
+/// Boot a node configured exactly as one that serves, with the squat plane image `variable` names dropped in,
+/// and show boot refusing it with `refusal` while the data listener never answers.
+fn boot_is_refused(variable: &str, refusal: &str) {
     let dir = workdir();
     let log = dir.join("node.log");
     let _dump = common::boot::DumpOnPanic(&log);
     let (data, admin) = (common::boot::free_port(), common::boot::free_port());
     let signing = common::chat_spend::signing_key(&dir);
-    let plugins = stage_squat_plane(&dir);
+    let plugins = stage_squat_plane(&dir, variable);
     let config = dir.join("config.yaml");
     std::fs::write(
         &config,
@@ -148,19 +174,19 @@ providers: {{}}
         }
         assert!(
             !common::boot::healthz_answers(data),
-            "the data listener never serves a deployment whose plane claims an issuer path"
+            "the data listener never serves a deployment whose plane claims a reserved path"
         );
         assert!(
             Instant::now() < deadline,
-            "boot refuses a plane that claims an issuer path; the node is still running"
+            "boot refuses a plane that claims a reserved path; the node is still running"
         );
         std::thread::sleep(Duration::from_millis(50));
     };
     assert!(!status.success(), "the refusal exits non-zero: {status:?}");
     let printed = std::fs::read_to_string(&log).unwrap_or_default();
     assert!(
-        printed.contains(REFUSAL),
-        "the refusal names the plane and the issuer path it claimed (`{REFUSAL}`): {printed}"
+        printed.contains(refusal),
+        "the refusal names the plane and the reserved path it claimed (`{refusal}`): {printed}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

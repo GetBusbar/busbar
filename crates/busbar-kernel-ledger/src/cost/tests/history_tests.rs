@@ -6,25 +6,25 @@
 use super::*;
 use crate::cost::{Author, EntryKey, History, LaneClass, PriceEntry, PriceEntryDraft, RateCard};
 
-/// A card pricing one class on one lane at a named rate.
-fn card_at(micro: f64) -> RateCard {
+/// A rate card pricing one class on one lane at a named rate.
+fn rate_card_at(micro: f64) -> RateCard {
     RateCard::from_micro_rates([(LaneClass::new("m", INPUT), micro)], 0)
 }
 
 /// A history with three entries: the opening one, an ordinary edit, and a back-dated amendment that
 fn overlapping_history() -> History {
-    let mut history = History::opening(card_at(1.0), 0);
+    let mut history = History::opening(rate_card_at(1.0), 0);
     history.append(PriceEntryDraft {
         effective_from: 100,
         effective_until: None,
-        card: card_at(2.0),
+        rate_card: rate_card_at(2.0),
         appended_at: 100,
         author: Author::Config { policy_epoch: 1 },
     });
     history.append(PriceEntryDraft {
         effective_from: 50,
         effective_until: Some(150),
-        card: card_at(3.0),
+        rate_card: rate_card_at(3.0),
         appended_at: 900,
         author: Author::Amend {
             reason_hash: [7u8; 32],
@@ -40,39 +40,39 @@ fn card_at_resolves_overlap_by_the_highest_covering_seq() {
     let view = history.current();
 
     assert_eq!(
-        view.card_at(10).expect("covered").0,
+        view.rate_card_at(10).expect("covered").0,
         history.entries()[0].key()
     );
 
     assert_eq!(
-        view.card_at(60).expect("covered").0,
+        view.rate_card_at(60).expect("covered").0,
         history.entries()[2].key()
     );
 
     assert_eq!(
-        view.card_at(120).expect("covered").0,
+        view.rate_card_at(120).expect("covered").0,
         history.entries()[2].key()
     );
 
     assert_eq!(
-        view.card_at(150).expect("covered").0,
+        view.rate_card_at(150).expect("covered").0,
         history.entries()[1].key()
     );
     assert_eq!(
-        view.card_at(1_000_000).expect("covered").0,
+        view.rate_card_at(1_000_000).expect("covered").0,
         history.entries()[1].key()
     );
 
     assert_eq!(
-        view.card_at(49).expect("covered").0,
+        view.rate_card_at(49).expect("covered").0,
         history.entries()[0].key()
     );
     assert_eq!(
-        view.card_at(50).expect("covered").0,
+        view.rate_card_at(50).expect("covered").0,
         history.entries()[2].key()
     );
     assert_eq!(
-        view.card_at(149).expect("covered").0,
+        view.rate_card_at(149).expect("covered").0,
         history.entries()[2].key()
     );
 }
@@ -80,11 +80,13 @@ fn card_at_resolves_overlap_by_the_highest_covering_seq() {
 /// The opening entry is effective from instant ZERO, which is what makes a hole impossible for a
 #[test]
 fn the_opening_entry_covers_every_instant_including_zero() {
-    let history = History::opening(card_at(1.0), 1_700_000_000_000);
+    let history = History::opening(rate_card_at(1.0), 1_700_000_000_000);
     let view = history.current();
     for t in [0u64, 1, 1_700_000_000_000, u64::MAX] {
         assert_eq!(
-            view.card_at(t).expect("the opening entry is open-ended").0,
+            view.rate_card_at(t)
+                .expect("the opening entry is open-ended")
+                .0,
             history.entries()[0].key(),
             "instant {t} is covered"
         );
@@ -121,7 +123,7 @@ fn a_snapshot_above_the_head_sees_the_whole_history() {
     let above = history.snapshot(EntryKey::new(u64::MAX, [u8::MAX; 8], u32::MAX));
     assert_eq!(above.entries().len(), 3);
     assert_eq!(
-        above.card_at(120).expect("covered").0,
+        above.rate_card_at(120).expect("covered").0,
         history.entries()[2].key()
     );
 }
@@ -133,7 +135,7 @@ fn the_current_view_of_an_empty_history_names_no_snapshot() {
     assert_eq!(empty.current().seq(), None);
     assert!(empty.current().is_empty());
 
-    let opened = History::opening(card_at(1.0), 0);
+    let opened = History::opening(rate_card_at(1.0), 0);
     assert_eq!(opened.current().seq(), Some(opened.entries()[0].key()));
     let history = overlapping_history();
     assert_eq!(
@@ -148,21 +150,21 @@ fn the_current_view_of_an_empty_history_names_no_snapshot() {
     );
 }
 
-/// **THE ONE CARD A CORRECTION'S WINDOW RESOLVES TO** (#79): the entry pricing every
+/// **THE ONE RATE CARD A CORRECTION'S WINDOW RESOLVES TO** (#79): the entry pricing every
 #[test]
 fn sole_entry_over_names_the_one_entry_pricing_a_whole_window() {
-    let mut history = History::opening(card_at(2.0), 0);
+    let mut history = History::opening(rate_card_at(2.0), 0);
     history.append(PriceEntryDraft {
         effective_from: 6_000,
         effective_until: None,
-        card: card_at(3.0),
+        rate_card: rate_card_at(3.0),
         appended_at: 6_000,
         author: Author::Config { policy_epoch: 1 },
     });
     history.append(PriceEntryDraft {
         effective_from: 10_000,
         effective_until: Some(12_000),
-        card: card_at(4.0),
+        rate_card: rate_card_at(4.0),
         appended_at: 20_000,
         author: Author::Amend {
             reason_hash: [0; 32],
@@ -201,18 +203,18 @@ fn sole_entry_over_names_the_one_entry_pricing_a_whole_window() {
 /// Correction cut names a boundary inside a row.
 #[test]
 fn correction_cut_names_a_boundary_inside_a_row() {
-    let mut history = History::opening(card_at(2.0), 0);
+    let mut history = History::opening(rate_card_at(2.0), 0);
     history.append(PriceEntryDraft {
         effective_from: 2_500,
         effective_until: None,
-        card: card_at(3.0),
+        rate_card: rate_card_at(3.0),
         appended_at: 2_500,
         author: Author::Config { policy_epoch: 1 },
     });
     history.append(PriceEntryDraft {
         effective_from: 3_200,
         effective_until: Some(3_600),
-        card: card_at(4.0),
+        rate_card: rate_card_at(4.0),
         appended_at: 4_000,
         author: Author::Amend {
             reason_hash: [0; 32],
@@ -261,14 +263,17 @@ fn entries_are_named_by_the_id_of_their_key() {
         keys.windows(2).all(|w| w[0] < w[1]),
         "key order is append order"
     );
-    let (at_120, card) = history.entry_at(120).expect("covered");
+    let (at_120, rate_card) = history.entry_at(120).expect("covered");
     assert_eq!(at_120, history.entries()[2].id());
-    assert_eq!(card, &card_at(3.0));
+    assert_eq!(rate_card, &rate_card_at(3.0));
     assert_eq!(
-        history.card_of(&history.entries()[0].id()),
-        Some(&card_at(1.0))
+        history.rate_card_of(&history.entries()[0].id()),
+        Some(&rate_card_at(1.0))
     );
-    assert_eq!(history.card_of(&EntryKey::new(1, [0; 8], 0).id()), None);
+    assert_eq!(
+        history.rate_card_of(&EntryKey::new(1, [0; 8], 0).id()),
+        None
+    );
 }
 
 #[test]
@@ -280,7 +285,10 @@ fn serving_entry_survives_later_config_but_accepts_a_wall_scoped_amendment() {
     let config = history.entries()[1].id();
     let amendment = history.entries()[2].key();
     let view = history.current();
-    let seq = |id, wall_at| view.card_for_entry_era(id, wall_at).map(|(seq, _)| seq);
+    let seq = |id, wall_at| {
+        view.rate_card_for_entry_era(id, wall_at)
+            .map(|(seq, _)| seq)
+    };
 
     assert_eq!(seq(opening, 150), Some(history.entries()[0].key()));
     assert_eq!(seq(config, 150), Some(history.entries()[1].key()));
@@ -290,37 +298,37 @@ fn serving_entry_survives_later_config_but_accepts_a_wall_scoped_amendment() {
     assert_eq!(seq(config, 120), Some(history.entries()[2].key()));
 
     assert_eq!(
-        view.card_for_raw_era(RawRateEra::legacy(0), 150)
+        view.rate_card_for_raw_era(RawRateEra::legacy(0), 150)
             .map(|(seq, _)| seq),
         Some(history.entries()[1].key()),
         "an undated legacy zero proves no opening identity"
     );
     assert_eq!(
-        view.card_for_raw_era(RawRateEra::entry(0, opening), 150)
+        view.rate_card_for_raw_era(RawRateEra::entry(0, opening), 150)
             .map(|(seq, _)| seq),
         Some(history.entries()[0].key())
     );
     assert!(view
-        .card_for_raw_era(RawRateEra::entry(100, opening), 150)
+        .rate_card_for_raw_era(RawRateEra::entry(100, opening), 150)
         .is_none());
     assert_eq!(
         history
             .snapshot(history.entries()[1].key())
-            .card_for_entry_era(opening, 120)
+            .rate_card_for_entry_era(opening, 120)
             .map(|(seq, _)| seq),
         Some(history.entries()[0].key()),
         "a prior snapshot cannot see the later amendment"
     );
     assert!(history
         .snapshot(history.entries()[0].key())
-        .card_for_entry_era(config, 150)
+        .rate_card_for_entry_era(config, 150)
         .is_none());
 
     history.void(&amendment);
     assert_eq!(
         history
             .current()
-            .card_for_entry_era(opening, 120)
+            .rate_card_for_entry_era(opening, 120)
             .map(|(seq, _)| seq),
         Some(history.entries()[0].key()),
         "a voided amendment no longer corrects counts"
@@ -330,10 +338,10 @@ fn serving_entry_survives_later_config_but_accepts_a_wall_scoped_amendment() {
     assert_eq!(
         history
             .current()
-            .card_for_entry_era(config, 150)
+            .rate_card_for_entry_era(config, 150)
             .map(|(seq, _)| seq),
         Some(history.entries()[1].key()),
-        "voiding a configuration keeps the card already-served counts name"
+        "voiding a configuration keeps the rate card already-served counts name"
     );
 }
 
@@ -343,33 +351,37 @@ fn timestamp_eras_refuse_missing_or_ambiguous_original_entries() {
 
     let mut history = overlapping_history();
     let original = history.entries()[1].id();
-    assert!(history.current().card_for_config_era(99, 1_000).is_none());
     assert!(history
         .current()
-        .card_for_entry_era(EntryKey::new(42, [1; 8], 0).id(), 1_000)
+        .rate_card_for_config_era(99, 1_000)
+        .is_none());
+    assert!(history
+        .current()
+        .rate_card_for_entry_era(EntryKey::new(42, [1; 8], 0).id(), 1_000)
         .is_none());
     history.append(PriceEntryDraft {
         effective_from: 100,
         effective_until: None,
-        card: card_at(4.0),
+        rate_card: rate_card_at(4.0),
         appended_at: 1_000,
         author: Author::Config { policy_epoch: 2 },
     });
     let view = history.current();
-    assert!(view.card_for_config_era(100, 1_000).is_none());
+    assert!(view.rate_card_for_config_era(100, 1_000).is_none());
     assert_eq!(
-        view.card_for_entry_era(original, 120).map(|(seq, _)| seq),
+        view.rate_card_for_entry_era(original, 120)
+            .map(|(seq, _)| seq),
         Some(history.entries()[2].key()),
         "a later configuration does not erase an amendment of old-entry counts"
     );
     let later = history.entries()[3].id();
     assert_eq!(
-        view.card_for_entry_era(later, 120).map(|(seq, _)| seq),
+        view.rate_card_for_entry_era(later, 120).map(|(seq, _)| seq),
         Some(history.entries()[3].key()),
         "an earlier amendment does not replace a later serving configuration"
     );
     assert_eq!(
-        view.card_for_raw_era(RawRateEra::entry(100, original), 1_000)
+        view.rate_card_for_raw_era(RawRateEra::entry(100, original), 1_000)
             .map(|(seq, _)| seq),
         Some(history.entries()[1].key()),
         "the recorded identity disambiguates equal configuration timestamps"
@@ -385,7 +397,7 @@ fn metering_identity_codec_preserves_legacy_names_and_refuses_malformed_new_name
         EntryId::parse_metering_version(&id.metering_version()),
         Some(Some(id))
     );
-    for legacy in ["", "v1", "historical-card", "historical-version"] {
+    for legacy in ["", "v1", "historical-rate card", "historical-version"] {
         assert_eq!(EntryId::parse_metering_version(legacy), None);
     }
     assert_eq!(
@@ -404,7 +416,7 @@ fn a_late_peer_entry_does_not_change_a_saved_history_snapshot_identity() {
     let draft = |at, rate| PriceEntryDraft {
         effective_from: at,
         effective_until: None,
-        card: card_at(rate),
+        rate_card: rate_card_at(rate),
         appended_at: at,
         author: Author::Config { policy_epoch: at },
     };
@@ -417,7 +429,7 @@ fn a_late_peer_entry_does_not_change_a_saved_history_snapshot_identity() {
     assert_eq!(saved_key, key(300));
     assert!(history
         .snapshot(saved_as_of)
-        .card_for_entry_era(saved_id, 350)
+        .rate_card_for_entry_era(saved_id, 350)
         .is_some());
 
     history.insert(key(200), draft(200, 2.0));
@@ -429,13 +441,13 @@ fn a_late_peer_entry_does_not_change_a_saved_history_snapshot_identity() {
     );
     assert!(history
         .snapshot(saved_as_of)
-        .card_for_entry_era(saved_id, 350)
+        .rate_card_for_entry_era(saved_id, 350)
         .is_some());
 }
 
 #[test]
 fn a_tally_names_its_attached_entry_key_and_leaves_an_unattached_card_unbound() {
-    let card = card_at(1.0);
+    let rate_card = rate_card_at(1.0);
     let key = EntryKey::new(300, [3; 8], 1);
     let refused = |mut tally: crate::cost::Tally<'_>| {
         tally
@@ -449,16 +461,16 @@ fn a_tally_names_its_attached_entry_key_and_leaves_an_unattached_card_unbound() 
             .unwrap_err()
     };
     assert_eq!(
-        refused(crate::cost::Tally::at_card_seq(key, &card)),
+        refused(crate::cost::Tally::at_rate_card_seq(key, &rate_card)),
         crate::cost::MoneyError::LaneUnpriced {
-            card_seq: Some(key),
+            rate_card_seq: Some(key),
             lane: "missing".to_owned()
         }
     );
     assert_eq!(
-        refused(crate::cost::Tally::at_card(&card)),
+        refused(crate::cost::Tally::at_rate_card(&rate_card)),
         crate::cost::MoneyError::LaneUnpriced {
-            card_seq: None,
+            rate_card_seq: None,
             lane: "missing".to_owned()
         }
     );
@@ -508,7 +520,7 @@ fn random_history(rng: &mut Rng) -> (History, Vec<EntryKey>) {
         let draft = PriceEntryDraft {
             effective_from,
             effective_until,
-            card: card_at(rng.below(9) as f64 + 1.0),
+            rate_card: rate_card_at(rng.below(9) as f64 + 1.0),
             appended_at: rng.below(1_000),
             author,
         };
@@ -592,9 +604,9 @@ fn every_instant_of_random_histories_resolves_as_the_walk_does() {
             for (view, seen) in &views {
                 let want = walk_at(seen, &voided, t);
                 assert_eq!(
-                    view.card_at(t).map(|(key, _)| key),
+                    view.rate_card_at(t).map(|(key, _)| key),
                     want.map(PriceEntry::key),
-                    "card_at({t}) of {view:?}"
+                    "rate_card_at({t}) of {view:?}"
                 );
                 assert_eq!(
                     view.entry_at(t).map(PriceEntry::key),
@@ -608,10 +620,10 @@ fn every_instant_of_random_histories_resolves_as_the_walk_does() {
                         .expect("the entry itself");
                     let want = walk_after(seen, &voided, first, t);
                     assert_eq!(
-                        view.card_for_entry_era(original.id(), t)
+                        view.rate_card_for_entry_era(original.id(), t)
                             .map(|(key, _)| key),
                         Some(want.key()),
-                        "card_for_entry_era({}, {t}) of {view:?}",
+                        "rate_card_for_entry_era({}, {t}) of {view:?}",
                         original.id()
                     );
                 }

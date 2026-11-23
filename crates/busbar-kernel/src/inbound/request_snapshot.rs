@@ -378,10 +378,8 @@ impl ChargedRequestSnapshot {
             .try_reserve_unreported(extent)
             .map_err(SnapshotError::Capacity)?;
         // Local destruction is reversed: the Pair allocation retires before its credit on every exit.
-        let mut headers = Vec::new();
-        headers
-            .try_reserve_exact(self.header_count)
-            .map_err(|_| SnapshotError::Allocation)?;
+        let mut headers =
+            crate::fallible::vec_exact(self.header_count).map_err(|_| SnapshotError::Allocation)?;
         for (name, value) in self.headers() {
             headers.push(Pair {
                 name: Str::new(name),

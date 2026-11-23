@@ -157,7 +157,7 @@ impl CardFields {
     #[must_use]
     pub fn composed(&self) -> Option<BTreeMap<String, RateEntryCfg>> {
         super::measurement_rates::compose(
-            busbar_kernel_ledger::cost::compose_plane_cards(
+            busbar_kernel_ledger::cost::compose_plane_rate_cards(
                 self.rate_card.as_ref(),
                 &self.plane_rate_cards,
             )
@@ -242,7 +242,7 @@ impl CardFields {
 
     #[must_use]
     pub fn rates(&self) -> CardRates {
-        let composed = busbar_kernel_ledger::cost::compose_plane_cards(
+        let composed = busbar_kernel_ledger::cost::compose_plane_rate_cards(
             self.rate_card.as_ref(),
             &self.plane_rate_cards,
         );

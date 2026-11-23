@@ -136,7 +136,7 @@ async fn a_card_edit_mid_window_prices_every_budget_read_and_the_gate_at_the_car
         next.append(PriceEntryDraft {
             effective_from: edit_ms,
             effective_until: None,
-            card: history_card(10.0),
+            rate_card: history_card(10.0),
             appended_at: edit_ms,
             author: Author::Config { policy_epoch: 1 },
         });
@@ -231,7 +231,7 @@ fn edit_card(holder: &Holder, card: RateCard) {
     next.append(PriceEntryDraft {
         effective_from: at,
         effective_until: None,
-        card,
+        rate_card: card,
         appended_at: at,
         author: Author::Config { policy_epoch: 1 },
     });
@@ -342,7 +342,7 @@ async fn a_durable_row_prices_as_the_cell_hydrated_from_it_after_a_card_edit() {
         next.append(PriceEntryDraft {
             effective_from: edit_ms,
             effective_until: None,
-            card: history_card(10.0),
+            rate_card: history_card(10.0),
             appended_at: edit_ms,
             author: Author::Config { policy_epoch: 1 },
         });
@@ -436,7 +436,7 @@ async fn a_fee_refund_returns_the_fee_of_the_era_its_request_was_charged_in() {
         next.append(PriceEntryDraft {
             effective_from: edit_ms,
             effective_until: None,
-            card: fee_card(10),
+            rate_card: fee_card(10),
             appended_at: edit_ms,
             author: Author::Config { policy_epoch: 1 },
         });
@@ -525,7 +525,7 @@ async fn a_plane_fee_edit_prices_each_admission_at_the_plane_fee_in_force() {
         next.append(PriceEntryDraft {
             effective_from: edit_ms,
             effective_until: None,
-            card: card(7),
+            rate_card: card(7),
             appended_at: edit_ms,
             author: Author::Config { policy_epoch: 1 },
         });
@@ -611,7 +611,7 @@ async fn a_correction_lands_in_its_units_own_window_and_card_entry() {
         next.append(PriceEntryDraft {
             effective_from: edit_ms,
             effective_until: None,
-            card: history_card(10.0),
+            rate_card: history_card(10.0),
             appended_at: edit_ms,
             author: Author::Config { policy_epoch: 1 },
         });
@@ -629,7 +629,7 @@ async fn a_correction_lands_in_its_units_own_window_and_card_entry() {
         model: "m",
         entry_era: 0,
         entry_id: None,
-        card_epoch_ms: yesterday * 1_000,
+        rate_card_epoch_ms: yesterday * 1_000,
         delta: &delta,
         now: today,
     };
@@ -737,7 +737,7 @@ async fn a_correction_whose_window_no_longer_holds_its_segment_is_refused_and_mo
         model: "m",
         entry_era: 0,
         entry_id: None,
-        card_epoch_ms: yesterday * 1_000,
+        rate_card_epoch_ms: yesterday * 1_000,
         delta: &delta,
         now: today,
     };

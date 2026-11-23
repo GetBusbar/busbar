@@ -75,37 +75,8 @@ fn on_exhausted_input_of(o: &config::OnExhausted) -> OnExhaustedInput {
     }
 }
 
-pub fn resolve_model_context_max<'p, K>(
-    pools: impl IntoIterator<Item = (K, &'p config::PoolCfg)>,
-) -> Result<HashMap<String, Option<usize>>, String> {
-    let mut resolved: HashMap<String, Option<usize>> = HashMap::new();
-    for (_, pool) in pools {
-        for m in &pool.members {
-            match resolved.get(&m.model) {
-                None => {
-                    resolved.insert(m.model.clone(), m.context_max);
-                }
-                Some(None) => {
-                    resolved.insert(m.model.clone(), m.context_max);
-                }
-                Some(Some(existing)) => match m.context_max {
-                    None => {}
-                    Some(c) if c == *existing => {}
-                    Some(c) => {
-                        return Err(format!(
-                            "model '{}' has conflicting context_max across pools ({} vs {}); a model maps to one lane and must declare a single context_max",
-                            m.model, existing, c
-                        ));
-                    }
-                },
-            }
-        }
-    }
-    Ok(resolved)
-}
-
-/// One lane per member model across every plane's provider catalog (ROOT-TERM-CUT: each plane
-/// configures its own members in its own block), in model order. A model two planes configure
+/// One lane per member across every plane's provider catalog (ROOT-TERM-CUT: each plane
+/// configures its own members in its own block), in member order. A member two planes configure
 /// with a different provider or different limits cannot share one lane, so it is refused rather
 /// than either plane's facts silently winning.
 fn catalog_lanes(
@@ -126,7 +97,7 @@ fn catalog_lanes(
                         || first.max_requests != member.max_requests
                     {
                         return Err(format!(
-                            "model '{}' is configured by planes '{other}' and '{instance}' with a different provider or limits; a model maps to one lane and must state one provider, max_concurrent and max_requests",
+                            "member '{}' is configured by planes '{other}' and '{instance}' with a different provider or limits; a member maps to one lane and must state one provider, max_concurrent and max_requests",
                             member.member
                         ));
                     }
@@ -136,38 +107,39 @@ fn catalog_lanes(
     }
     Ok(lanes
         .into_iter()
-        .map(|(model, (_, member))| (model, member))
+        .map(|(name, (_, member))| (name, member))
         .collect())
 }
 
 /// Every named member set of every plane's provider catalog, by its configured name, in name order. The
-/// lane tables (and every reader of them: the money path's unpriced-model refusal, group budget
+/// lane tables (and every reader of them: the money path's unpriced-member refusal, group budget
 /// references, `/stats`, `/metrics`) know a member set by that name alone, so two planes configuring one
 /// name are refused rather than merged.
-fn catalog_pools(catalogs: &ProviderCatalogs) -> Result<Vec<(&str, &config::PoolCfg)>, String> {
-    let mut pools = std::collections::BTreeMap::<&str, (&str, &config::PoolCfg)>::new();
+fn catalog_member_sets(
+    catalogs: &ProviderCatalogs,
+) -> Result<Vec<(&str, &config::PoolCfg)>, String> {
+    let mut sets = std::collections::BTreeMap::<&str, (&str, &config::PoolCfg)>::new();
     for (instance, plan) in catalogs {
-        for pool in plan.member_sets().values() {
-            let RouteKind::NamedMemberSet(name) = &pool.kind else {
+        for set in plan.member_sets().values() {
+            let RouteKind::NamedMemberSet(name) = &set.kind else {
                 continue;
             };
-            if let Some((other, _)) = pools.insert(name.as_str(), (instance.as_str(), &pool.config))
-            {
+            if let Some((other, _)) = sets.insert(name.as_str(), (instance.as_str(), &set.config)) {
                 return Err(format!(
-                    "pool '{name}' is configured by planes '{other}' and '{instance}'; a pool name must be unique across planes"
+                    "member set '{name}' is configured by planes '{other}' and '{instance}'; a member set name must be unique across planes"
                 ));
             }
         }
     }
-    Ok(pools
+    Ok(sets
         .into_iter()
-        .map(|(name, (_, pool))| (name, pool))
+        .map(|(name, (_, set))| (name, set))
         .collect())
 }
 
 /// The all-member sets upstream-credential default the lane tables report (`App::upstream_creds`: the
 /// keys-versus-passthrough boot warning and the admin auth view). It is each plane's block default,
-/// which that plane's direct-model walks carry (a direct model has no member set of its own to override
+/// which that plane's direct-member walks carry (a direct member has no member set of its own to override
 /// it). Planes stating different defaults report the one that forwards or binds caller
 /// credentials, so neither reader hides it: passthrough if any plane states it, else connection if
 /// any does, else own.
@@ -183,7 +155,7 @@ fn catalog_upstream_credentials(
                 .filter(|((walk, _), _)| {
                     plan.member_sets()
                         .get(walk)
-                        .is_some_and(|pool| matches!(pool.kind, RouteKind::DirectMember(_)))
+                        .is_some_and(|set| matches!(set.kind, RouteKind::DirectMember(_)))
                 })
                 .map(|(_, member)| member.credential_mode)
         })
@@ -608,12 +580,12 @@ pub fn read_config_documents<'a>(
         // Startup unfolds a literal 1.5.5 `cache_write_utok: 0` before this reader; one that still
         // arrives (a runtime edit, or an env-interpolated value) is refused rather than made free.
         // Admin-API zeros live in the overlay patch, applied below, and are not touched.
-        if let Some(model) = doc
+        if let Some(member) = doc
             .as_mapping()
             .and_then(|root| config::zero_cache_write_models(root).into_iter().next())
         {
             return Err(format!(
-                "config.yaml: rate_card.{model}.cache_write_utok: 0 is refused. In a root \
+                "config.yaml: rate_card.{member}.cache_write_utok: 0 is refused. In a root \
                  rate_card it is the 1.5.5 spelling of 'no separate write tariff' and would make \
                  cache writes free. Remove the key (writes price at input_utok) or set free writes \
                  through the admin API."
@@ -1066,7 +1038,7 @@ pub struct InstalledLimits {
     limits: config::LimitsResolved,
     rates: config::card::CardRates,
 
-    configured_card: config::card::CardFields,
+    configured_rate_card: config::card::CardFields,
 
     destinations: config::Destinations,
 
@@ -1075,11 +1047,12 @@ pub struct InstalledLimits {
 
 impl InstalledLimits {
     pub fn stage_boot(&self) {
-        crate::rate_apply::card_applied(&self.configured_card);
+        crate::rate_apply::card_applied(&self.configured_rate_card);
     }
 
     pub async fn prepare_rates(self) -> Result<PreparedLimits, String> {
-        let rates = crate::rate_apply::prepare(&self.configured_card, &self.rates.raw()).await?;
+        let rates =
+            crate::rate_apply::prepare(&self.configured_rate_card, &self.rates.raw()).await?;
         Ok(PreparedLimits {
             installed: self,
             rates,
@@ -1088,7 +1061,7 @@ impl InstalledLimits {
 
     pub async fn prepare_rates_with_origin(self, origin: &str) -> Result<PreparedLimits, String> {
         let rates = crate::rate_apply::prepare_with_origin(
-            &self.configured_card,
+            &self.configured_rate_card,
             &self.rates.raw(),
             origin,
         )
@@ -1104,7 +1077,7 @@ impl InstalledLimits {
         origin: &str,
     ) -> Result<PreparedLimits, String> {
         let rates = crate::rate_apply::prepare_recovery_with_origin(
-            &self.configured_card,
+            &self.configured_rate_card,
             &self.rates.raw(),
             origin,
         )
@@ -1157,7 +1130,7 @@ impl ConfirmedLimits {
         let InstalledLimits {
             limits,
             rates: _,
-            configured_card: _,
+            configured_rate_card: _,
             destinations,
             rules,
         } = installed;
@@ -1201,11 +1174,31 @@ pub type CandidateFinish = Box<
         + Send,
 >;
 
+/// D295: one boot line a configured plane narrated, shown where it says.
+#[derive(Debug, PartialEq, Eq)]
+pub enum BootLine {
+    /// A line core writes to stderr.
+    Stderr(Box<str>),
+    /// An info event core logs.
+    Info(Box<str>),
+}
+
+/// D295: the root's sessionless `narrate` over one candidate's configured planes. The build hands it the lanes
+/// it holds (each member's name and its provider's base URL) and shows the answered lines at its summary point,
+/// in answer order. The boot lines of the `pools:` block are the plane's: core spells none of them.
+pub trait BootNarrator: Send + Sync {
+    fn narrate<'a>(
+        &'a self,
+        lanes: &'a [busbar_plugin_abi::plugin::Lane<'a>],
+    ) -> busbar_plugin_abi::host_side::caller::BoxFut<'a, Result<Vec<BootLine>, String>>;
+}
+
 /// Root-owned early resolver and late completion of one unpublished candidate.
 /// The containing transaction owns this object across awaits; response detachment does not abort it.
 pub struct CandidatePreparation {
     secret_resolver: Arc<config::secret::SecretResolver>,
     finish: CandidateFinish,
+    narrator: Option<Box<dyn BootNarrator>>,
 }
 
 impl CandidatePreparation {
@@ -1216,11 +1209,23 @@ impl CandidatePreparation {
         Self {
             secret_resolver,
             finish,
+            narrator: None,
         }
+    }
+
+    /// D295: this candidate's planes narrate its boot lines.
+    #[must_use]
+    pub fn narrated_by(mut self, narrator: Box<dyn BootNarrator>) -> Self {
+        self.narrator = Some(narrator);
+        self
     }
 
     pub fn secret_resolver(&self) -> Arc<config::secret::SecretResolver> {
         Arc::clone(&self.secret_resolver)
+    }
+
+    pub fn narrator(&self) -> Option<&dyn BootNarrator> {
+        self.narrator.as_deref()
     }
 
     pub fn finish<'a>(
@@ -1354,7 +1359,7 @@ pub trait RootRules: Send + Sync {
 
     /// The native fee-debt observer owner (the composition root's Node book), given to the
     /// GovState while it is built ([`governance::GovState::with_fee_debt_owner`]). A build with
-    /// no root (a tool, a fixture) has none: its captures are offered to no owner.
+    /// no root (a utility, a fixture) has none: its captures are offered to no owner.
     fn fee_debt_owner(
         &self,
     ) -> Option<std::sync::Weak<dyn governance::fee_debt::FeeDebtAssociate>> {
@@ -1362,7 +1367,7 @@ pub trait RootRules: Send + Sync {
     }
 }
 
-/// The rules of a build with no composition root's rules to judge by (a tool, a test fixture): it
+/// The rules of a build with no composition root's rules to judge by (a utility, a test fixture): it
 /// accepts every configuration.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AcceptAll;
@@ -1558,7 +1563,7 @@ pub fn bootstrap_dependency_names(
     })
 }
 
-/// The `module` each of core's own secret references names (IF §11.2 `boot_plan`: the admin token, the signing
+/// The `module` each of core's own secret references names (IF §11.2 `boot_plan`: the admin credential, the signing
 /// key), in that order, each once. This is what `Registry::boot_plan_with_core` is fed so the
 /// secret instances core itself resolves from open in 2a, before the store.
 pub fn core_secret_modules(cfg: &config::RootCfg) -> Vec<String> {
@@ -1769,7 +1774,7 @@ fn fetch_plugins(
 /// Every provider credential the configuration deploys resolves before anything serves, fail-closed
 /// (docs/configuration.md `api_key`, BUSBAR-8020). The set is the one `--validate` judges (its secret
 /// walk names each as `providers.<name>.api_key`): every deployed provider, whichever block uses it,
-/// a root model or a plane block. Keyed on the providers, never on which block names them, so a
+/// a root member or a plane block. Keyed on the providers, never on which block names them, so a
 /// provider only a plane block uses is refused here exactly as `--validate` refuses it. Names are
 /// visited in order, so the first refusal is the same on every run.
 ///
@@ -1803,7 +1808,7 @@ pub fn provider_credentials_resolve(
                     format!(
                         "provider '{name}' api_key ({}) did not resolve: {e}. A provider \
                          credential that cannot resolve refuses boot; if this upstream takes \
-                         NO credential (a local ollama / vLLM), declare it: `api_key: none`",
+                         NO credential (a local server), declare it: `api_key: none`",
                         api_key.describe()
                     ),
                 )
@@ -1812,8 +1817,8 @@ pub fn provider_credentials_resolve(
     Ok(())
 }
 
-/// The issuer of core credentials for one generation, built on EVERY boot and reload (OAUTH-CORE
-/// section 2: always present, no enable switch), with the accepted `oauth_as:` settings block when
+/// The issuer of core credentials for one generation, built on EVERY boot and reload (core issuer
+/// design section 2: always present, no enable switch), with the accepted issuer settings block when
 /// the operator wrote one and with none otherwise. The build never fails for a missing
 /// precondition: the owner answers with a handle that serves nothing until public_url, a core store
 /// and a protected resource are all there. What the owner refuses (a written block it cannot build,
@@ -1928,6 +1933,7 @@ pub async fn build_app_from_config_with_store(
             recover_usage_before_hydration,
             None,
             None,
+            None,
         )),
     )
     .await
@@ -1949,6 +1955,8 @@ pub struct BootBuild<'a> {
     pub boot_store: Arc<crate::persistence::facade::CoreStore>,
     /// The fully opened S5 secret view; application construction never reopens it.
     pub secret_resolver: Arc<config::secret::SecretResolver>,
+    /// D295: the boot's planes narrate its boot lines (`None`: no plane narrates).
+    pub narrator: Option<&'a dyn BootNarrator>,
 }
 
 pub async fn build_boot_app(
@@ -1970,6 +1978,7 @@ pub async fn build_boot_app(
             true,
             boot.judged,
             Some(boot.secret_resolver),
+            boot.narrator,
         )),
     )
     .await
@@ -2000,6 +2009,7 @@ async fn build_app_native(
     recover_usage_before_hydration: bool,
     judged: Option<config_validate::Judged>,
     opened_secrets: Option<Arc<config::secret::SecretResolver>>,
+    boot_narrator: Option<&dyn BootNarrator>,
 ) -> Result<(state::App, Option<GovCredentialRotation>, InstalledLimits), String> {
     if let Some(read) = cfg.grammar.prepared() {
         read.check_plugins(&plugins_cfg)?;
@@ -2020,7 +2030,7 @@ async fn build_app_native(
         .clone()
         .or_else(|| prior.map(|p| Arc::clone(&p.operator_file_defs)))
         .unwrap_or_default();
-    let configured_card = config::card::CardFields::of_root(&cfg);
+    let configured_rate_card = config::card::CardFields::of_root(&cfg);
     let grammar = cfg.grammar.clone();
     let restart_candidate = config::restart::Root::capture(&cfg, &plugins_cfg);
     let configured_view = Arc::new(config::readback::ConfiguredView::from_root(
@@ -2149,7 +2159,7 @@ async fn build_app_native(
     let mut lanes_data = Vec::new();
 
     let mut lane_provider_cfgs: Vec<&config::ResolvedProvider> = Vec::new();
-    let mut by_model = HashMap::new();
+    let mut by_member = HashMap::new();
 
     // Core charges no flat fee of its own (ROOT-TERM-CUT): a plane's per-request fee is that
     // plane's (`plane_fees`, applied below), so the root rate card's flat figure is the absent fee, 0.
@@ -2185,10 +2195,10 @@ async fn build_app_native(
     // The lane tables are read from the provider catalogs this configuration resolved (each
     // plane's own members and member sets, ROOT-TERM-CUT G4), the same plan the seat egress walks.
     let catalogs = cfg.grammar.provider_catalogs().cloned().unwrap_or_default();
-    for (model, member) in catalog_lanes(&catalogs)? {
+    for (name, member) in catalog_lanes(&catalogs)? {
         let Some(provider_cfg) = cfg.providers.get(&member.provider) else {
             return Err(format!(
-                "model '{model}' references unknown provider '{}'",
+                "member '{name}' names provider '{}', which the root `providers:` map does not hold",
                 member.provider
             ));
         };
@@ -2198,10 +2208,10 @@ async fn build_app_native(
         let max_concurrent = member
             .max_concurrent
             .unwrap_or(tokio::sync::Semaphore::MAX_PERMITS);
-        by_model.insert(model.to_owned(), lanes_data.len());
+        by_member.insert(name.to_owned(), lanes_data.len());
         lane_provider_cfgs.push(provider_cfg);
         lanes_data.push(LaneData {
-            member: model.to_owned(),
+            member: name.to_owned(),
             route: member.provider.clone(),
             max: max_concurrent,
             sem: std::sync::Arc::new(tokio::sync::Semaphore::new(max_concurrent)),
@@ -2215,31 +2225,11 @@ async fn build_app_native(
             err: 0,
             client_fault: 0,
         });
-
-        eprintln!(
-            "  model {} via {} ({}) max {}{}",
-            model,
-            member.provider,
-            busbar_kernel_egress::trust::net::strip_userinfo(
-                provider_cfg.base_url.trim_end_matches('/')
-            ),
-            // Show the operator-facing form: an omitted cap reads "unbounded", not 2^60.
-            match member.max_concurrent {
-                Some(n) => n.to_string(),
-                None => "unbounded".to_string(),
-            },
-            // Surface the alias→wire-id indirection at boot so an operator can see this lane sends a
-            // different model string upstream than the config key it's filed under.
-            if member.wire_name == model {
-                String::new()
-            } else {
-                format!(" → upstream {}", member.wire_name)
-            }
-        );
     }
 
-    let named_pools = catalog_pools(&catalogs)?;
-    resolve_model_context_max(named_pools.iter().copied())?;
+    // A member's window across its sets is the owning plane's judgment of its own block, made
+    // when the configuration was validated; the lane tables carry no window.
+    let named_sets = catalog_member_sets(&catalogs)?;
 
     // Each lane's provider protocol was judged against the admitted planes when the
     // configuration was resolved (`config::resolve_with_provider_planes`).
@@ -2259,13 +2249,13 @@ async fn build_app_native(
         });
     }
 
-    let mut pool_inputs: Vec<MemberSetInput> = Vec::with_capacity(named_pools.len());
-    for &(name, pool) in &named_pools {
-        let mut members: Vec<SetMemberInput> = Vec::with_capacity(pool.members.len());
-        for m in pool.members.iter() {
-            let Some(&lane_idx) = by_model.get(&m.model) else {
+    let mut set_inputs: Vec<MemberSetInput> = Vec::with_capacity(named_sets.len());
+    for &(name, set) in &named_sets {
+        let mut members: Vec<SetMemberInput> = Vec::with_capacity(set.members.len());
+        for m in set.members.iter() {
+            let Some(&lane_idx) = by_member.get(&m.model) else {
                 return Err(format!(
-                    "pool '{name}' references unknown model '{}'",
+                    "member set '{name}' names member '{}', which no lane holds",
                     m.model
                 ));
             };
@@ -2274,15 +2264,10 @@ async fn build_app_native(
                 weight: m.weight,
             });
         }
-        if let Some(ref on_exc) = pool.on_exhausted {
-            let mode = on_exc.to_runtime();
-            tracing::info!(pool = %name, on_exhausted = ?mode, "pool exhaustion policy");
-        }
-
-        pool_inputs.push(MemberSetInput {
+        set_inputs.push(MemberSetInput {
             name: name.to_owned(),
             members,
-            on_exhausted: pool
+            on_exhausted: set
                 .on_exhausted
                 .as_ref()
                 .map(|o| on_exhausted_input_of(&o.to_runtime()))
@@ -2290,27 +2275,26 @@ async fn build_app_native(
         });
     }
 
-    eprintln!(
-        "busbar: {} models, {} pools",
-        lane_inputs.len(),
-        pool_inputs.len()
-    );
-    for p in &pool_inputs {
-        let agg: u128 = p
-            .members
+    // D295: the boot lines of the lanes and member sets are the planes' (their `pools:` block): each
+    // configured plane narrates them over the lanes core holds, shown here in answer order.
+    let narrator = preparation
+        .as_ref()
+        .and_then(CandidatePreparation::narrator)
+        .or(boot_narrator);
+    if let Some(narrator) = narrator {
+        let held: Vec<busbar_plugin_abi::plugin::Lane<'_>> = lane_inputs
             .iter()
-            .map(|m| lane_inputs[m.lane_idx].max_concurrent as u128)
-            .sum();
-        eprintln!(
-            "  pool /{} = [{}] aggregate {}",
-            p.name,
-            p.members
-                .iter()
-                .map(|m| lane_inputs[m.lane_idx].member.clone())
-                .collect::<Vec<_>>()
-                .join(", "),
-            agg
-        );
+            .map(|lane| busbar_plugin_abi::plugin::Lane {
+                name: &lane.member,
+                base_url: &lane.base_url,
+            })
+            .collect();
+        for line in narrator.narrate(&held).await? {
+            match line {
+                BootLine::Stderr(text) => eprintln!("{text}"),
+                BootLine::Info(text) => tracing::info!("{text}"),
+            }
+        }
     }
 
     if let Some(banner) = open_relay_banner(auth_cfg.chain.is_empty()) {
@@ -2568,7 +2552,7 @@ async fn build_app_native(
             .collect()
     };
 
-    let ts_pools: Vec<(&str, Vec<usize>)> = pool_inputs
+    let ts_sets: Vec<(&str, Vec<usize>)> = set_inputs
         .iter()
         .map(|p| {
             (
@@ -2577,13 +2561,13 @@ async fn build_app_native(
             )
         })
         .collect();
-    let ts_by_model: Vec<(&str, usize)> = by_model
+    let ts_by_member: Vec<(&str, usize)> = by_member
         .iter()
-        .map(|(model, &idx)| (model.as_str(), idx))
+        .map(|(member, &idx)| (member.as_str(), idx))
         .collect();
     let mut tslots = telemetry::AppSlots::build(
-        &ts_pools,
-        &ts_by_model,
+        &ts_sets,
+        &ts_by_member,
         |idx| lane_inputs.get(idx).map(|lane| lane.member.as_str()),
         crate::plane_driver::dispatch::fallback_key(),
     );
@@ -2596,8 +2580,8 @@ async fn build_app_native(
 
     let config_tables = Arc::new(busbar_kernel::plane_driver::route_tables::ConfigTables::of(
         &lane_inputs,
-        &pool_inputs,
-        &by_model,
+        &set_inputs,
+        &by_member,
         catalog_upstream_credentials(&catalogs),
     ));
 
@@ -2653,12 +2637,12 @@ async fn build_app_native(
     let incremental_scan =
         std::env::var_os("BUSBAR_INCREMENTAL_SCAN").is_some_and(|v| !v.is_empty() && v != "0");
 
-    let plane_pools = cfg
+    let plane_member_sets = cfg
         .plane_pools
         .iter()
-        .filter_map(|(section, pools)| {
+        .filter_map(|(section, sets)| {
             crate::plane_driver::registry::plane_decl_for_config_section(section)
-                .map(|decl| (decl.key, pools.clone()))
+                .map(|decl| (decl.key, sets.clone()))
         })
         .collect();
     let auth = auth_mw.clone();
@@ -2782,7 +2766,7 @@ async fn build_app_native(
             store,
             session_store,
             incremental_scan,
-            plane_pools,
+            plane_pools: plane_member_sets,
             auth,
             plugin_registry,
             hook_registry,
@@ -2911,7 +2895,7 @@ async fn build_app_native(
         InstalledLimits {
             limits: limits_resolved,
             rates: resolved_rates,
-            configured_card,
+            configured_rate_card,
             destinations,
             rules: std::sync::Arc::clone(rules),
         },

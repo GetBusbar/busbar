@@ -2422,7 +2422,10 @@ impl KernelServices {
                 }
             });
         }
-        let mut chains = Vec::<crate::host_chains::ConditionalChain>::new();
+        let mut chains = crate::fallible::vec_exact::<crate::host_chains::ConditionalChain>(
+            candidate.chains.len(),
+        )
+        .map_err(|_| QUEUE_FULL)?;
         let mut chain_scopes = foldhash::HashMap::default();
         for chain in &candidate.chains {
             use crate::host_chains::ConditionalChainAction;
@@ -3133,7 +3136,9 @@ impl KernelServices {
                 let scope = crate::host_records::record_scope_len(&instance);
                 let prefix = record_key(&instance, &list.prefix);
                 return submit_async(pool, later, async move {
-                    let mut rows = Vec::new();
+                    let Ok(mut rows) = crate::fallible::vec_exact(limit) else {
+                        return failed(STORE_FAILED);
+                    };
                     let mut cursor = None;
                     loop {
                         let page = match records

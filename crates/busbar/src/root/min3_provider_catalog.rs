@@ -4,8 +4,8 @@
 //! Materialize the candidate's provider destinations without choosing a request route.
 //!
 //! Root supplies allocations from the same namespace as its actual registrations. This helper
-//! never allocates IDs, infers a registered name from a provider/model string, opens credentials,
-//! installs a table, or supplies a default pool. The model table is deliberately separate from
+//! never allocates IDs, infers a registered name from a provider/member string, opens credentials,
+//! installs a table, or supplies a default member group. The member table is deliberately separate from
 //! CHANNEL's registration table. Root retains both it and the exact target association with the
 //! candidate image lease, and publishes only after connector/money/hook preparation succeeds.
 
@@ -38,13 +38,13 @@ use super::min3_outbound_auth::{AdmittedStyle, Prepared, SelectedRow, Selection}
 pub(crate) struct Allocation {
     pub(crate) destination: DestinationId,
     pub(crate) need: NeedId,
-    /// The need the route's WebSocket spelling rides (`MemberRoute::ride_messages`); held even when
+    /// The need the route's upgraded spelling rides (the kernel route's upgrade ride); held even when
     /// the base URL has no such spelling, so it is never another route's.
-    pub(crate) websocket: NeedId,
+    pub(crate) upgrade_need: NeedId,
     pub(crate) upstream: Box<str>,
 }
 
-/// Key is (actual walk pool, fully qualified logical member), never wire model/request alias.
+/// Key is (actual walk member group, fully qualified logical member), never wire member/request alias.
 pub(crate) type Allocations = BTreeMap<(String, String), Allocation>;
 
 /// The same association feeds resource inventory, actual egress and selected probes.
@@ -61,6 +61,8 @@ struct StagedRow {
     allocation: Allocation,
     definition: Arc<UpstreamDef>,
     target: MemberTarget,
+    /// The trust the route dials under (the entry's `tls:` and its private reach).
+    anchors: Anchors,
     provider: String,
     connection_required: bool,
     attempt_timeout_ms: Option<u64>,
@@ -76,7 +78,7 @@ pub(crate) struct StagedCatalog {
     capacity: BTreeMap<DestinationId, Arc<Semaphore>>,
 }
 
-/// Fully associated routes, still unpublished. Root supplies the exact configured pool policies,
+/// Fully associated routes, still unpublished. Root supplies the exact configured member group policies,
 /// actual price/admission receipts, connector declarations and image lease before activation.
 pub(crate) struct SealedCatalog {
     pub(crate) instance: String,
@@ -84,7 +86,7 @@ pub(crate) struct SealedCatalog {
     pub(crate) targets: Targets,
     pub(crate) routes: BTreeMap<DestinationId, MemberRoute>,
     pub(crate) members: Vec<SeatMember>,
-    /// One semaphore per logical model, shared by that model's destinations across its pools.
+    /// One semaphore per logical member, shared by that member's destinations across its member groups.
     pub(crate) capacity: BTreeMap<DestinationId, Arc<Semaphore>>,
 }
 
@@ -95,7 +97,7 @@ impl StagedCatalog {
     }
 
     /// An exact auth association is required even for an explicitly keyless provider. A table
-    /// missing this pool/member/destination fails before any connector declaration or publication.
+    /// missing this member group/member/destination fails before any connector declaration or publication.
     pub(crate) fn seal(self, auth: &Prepared) -> Result<SealedCatalog, String> {
         let mut routes = BTreeMap::new();
         let mut members = Vec::new();
@@ -120,12 +122,9 @@ impl StagedCatalog {
                     denied: Vec::new(),
                 },
                 rides: Vec::new(),
-                // Canonical configured-provider reach is anchored to this route's exact URL.
-                // It does not change metadata, own-listener, TLS, redirects or OPEN_WEB policy.
-                anchors: Anchors {
-                    private_reach: row.definition.allow_private,
-                    ..Anchors::default()
-                },
+                // Canonical configured-provider reach is anchored to this route's exact URL, with the entry's own
+                // TLS identity. It does not change metadata, own-listener, redirects or OPEN_WEB policy.
+                anchors: row.anchors,
                 ride_anchors: Vec::new(),
                 spelled: Vec::new(),
                 accept: row
@@ -134,9 +133,9 @@ impl StagedCatalog {
                     .as_ref()
                     .map(|own| own.accept),
             };
-            // A WebSocket request to the model dials its provider's base URL in the WebSocket scheme
-            // (docs/voice.md: realtime sessions dial the model's provider), on the need allocated for it.
-            route.ride_messages(row.allocation.websocket);
+            // An upgraded request to the member dials its provider's base URL in the upgraded scheme
+            // (an upgraded session dials the member's provider), on the need allocated for it.
+            route.ride_messages(row.allocation.upgrade_need);
             routes.insert(row.allocation.destination, route);
             members.push(SeatMember {
                 destination: row.allocation.destination,
@@ -157,9 +156,9 @@ impl StagedCatalog {
             // cannot alter the actual entry from which this target was constructed.
             targets.insert(pair, (row.definition, row.target));
         }
-        let targets: Targets = Arc::new(move |pool, member| {
+        let targets: Targets = Arc::new(move |group, member| {
             targets
-                .get(&(pool.to_owned(), member.to_owned()))
+                .get(&(group.to_owned(), member.to_owned()))
                 .map(|(_, target)| target.clone())
         });
         Ok(SealedCatalog {
@@ -173,7 +172,7 @@ impl StagedCatalog {
     }
 }
 
-/// Build actual configured model entries once for this candidate. `registered` and its table
+/// Build actual configured member entries once for this candidate. `registered` and its table
 /// are the root's already allocated registration domain, not an operator-supplied list of IDs.
 /// Provider auth selections were resolved from this same candidate's admitted image descriptions.
 /// No selected request authority is created by this operation.
@@ -206,8 +205,14 @@ pub(crate) fn prepare(
     let mut names: BTreeSet<Box<str>> = registered_definitions.names().map(Box::from).collect();
     let mut rows = BTreeMap::new();
     let mut auth_rows = Vec::new();
-    let mut model_capacity = BTreeMap::<String, Arc<Semaphore>>::new();
+    let mut member_capacity = BTreeMap::<String, Arc<Semaphore>>::new();
     let mut capacity = BTreeMap::new();
+    // The document's own shorthand grammar and the process's secret custody, read once for every entry.
+    let no_sugars = busbar_contract::secret_ref::Sugars::default();
+    let sugars = config
+        .grammar()
+        .map_or(&no_sugars, |grammar| &grammar.sugars);
+    let custody = busbar_kernel::config::secret::SecretResolver::builtins_only();
     for (pair, target) in plan.targets() {
         let allocation = allocations
             .get(pair)
@@ -215,7 +220,7 @@ pub(crate) fn prepare(
         if !destinations.insert(allocation.destination) {
             return Err("catalog destination collision with another selected route".into());
         }
-        if !needs.insert(allocation.need) || !needs.insert(allocation.websocket) {
+        if !needs.insert(allocation.need) || !needs.insert(allocation.upgrade_need) {
             return Err("catalog need collision with another selected route".into());
         }
         if !names.insert(allocation.upstream.clone()) {
@@ -281,28 +286,33 @@ pub(crate) fn prepare(
             (Selection::None, None)
         };
 
-        // Reuse the existing typed registration reader for URL/name validation. This is core's
-        // materialization of an existing provider, not a new plane/operator configuration bag.
+        // Reuse the existing typed registration reader for URL/name and TLS validation. This is core's
+        // materialization of an existing provider, not a new plane/operator configuration bag: the entry's
+        // destination and its TLS identity (`tls:`, core's upstream grammar, ARCH-PLAN D2), one reader for both.
         #[derive(Serialize)]
         struct Connection<'a> {
             url: &'a str,
             allow_private: bool,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            tls: Option<&'a serde_json::Value>,
         }
         let entry = json::to_value(&Connection {
             url: &provider.base_url,
             allow_private: true,
+            tls: provider.tls.as_ref(),
         })
         .map_err(|_| "configured provider destination cannot be represented")?;
+        let at = format!("providers.{}", target.provider);
         let mut definition = UpstreamDef::from_config_at(
             &allocation.upstream,
-            &format!("providers.{}", target.provider),
+            &at,
             &entry,
             &UpstreamCfg {
                 resource: target.resource.clone(),
                 ..UpstreamCfg::default()
             },
-            // A URL and nothing else: no secret reference to read, so no shorthand grammar.
-            &busbar_contract::secret_ref::Sugars::default(),
+            // `tls.client_identity` is a secret reference, read under the document's own shorthand grammar.
+            sugars,
             &busbar_kernel::plugin_config::upstream_anchor,
         )
         .map_err(|why| {
@@ -322,6 +332,8 @@ pub(crate) fn prepare(
                 Box::<str>::from(target.provider.as_str()),
             ))
             .cloned();
+        // The trust this route dials under: the entry's own `tls:`, read by the one reader registrations use.
+        let anchors = SeatMemberSet::anchors(&at, &plan.instance, &definition, &custody)?;
         let definition = Arc::new(definition);
         let member_target = MemberTarget {
             definition: Some(TargetDefinition::new(Arc::clone(&definition))),
@@ -342,7 +354,7 @@ pub(crate) fn prepare(
                     "catalog concurrency limit is outside the runtime capacity range".into(),
                 );
             }
-            let slots = model_capacity
+            let slots = member_capacity
                 .entry(target.member.clone())
                 .or_insert_with(|| Arc::new(Semaphore::new(limit)));
             capacity.insert(allocation.destination, Arc::clone(slots));
@@ -362,6 +374,7 @@ pub(crate) fn prepare(
                 allocation: allocation.clone(),
                 definition,
                 target: member_target,
+                anchors,
                 provider: target.provider.clone(),
                 connection_required: target.credential_mode
                     == busbar_contract::config::UpstreamCreds::Connection,

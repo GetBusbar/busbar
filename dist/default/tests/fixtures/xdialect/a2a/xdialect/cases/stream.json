@@ -1,0 +1,157 @@
+{
+  "id": "stream",
+  "op": "SendStreamingMessage",
+  "about": "The send case's message on the streaming operation; the agent streams working, one artifact `hi back`, completed. A2A 1.0 sections 3.1.2, 4.2, 9.4.2, 10.7, 11.7; A2A 0.3.0 sections 7.2 and 3.2. A far end failing mid-stream: the plane ends the caller's stream with one error event in the binding's shape (docs/a2a.md, PS-8 ruling); on gRPC with error trailers.",
+  "caller": {
+    "jsonrpc-v03": {
+      "error": {"kind": "/error/data/0/reason", "words": "/error/message"},
+      "stream": {
+        "path": "/a2a/agents/{upstream}",
+        "body": {"jsonrpc": "2.0", "id": 1, "method": "message/stream", "params": {"message": {"kind": "message", "messageId": "m-1", "contextId": "ctx-1", "role": "user", "parts": [{"kind": "text", "text": "hello"}]}}},
+        "content_type": "text/event-stream",
+        "framing": "sse",
+        "content": "/result/artifact/parts/0/text",
+        "end": {"pointer": "/result/final", "value": true},
+        "failed": {"pointer": "/error/data/0/domain", "value": "a2a-protocol.org"}
+      }
+    },
+    "jsonrpc-v10": {
+      "error": {"kind": "/error/data/0/reason", "words": "/error/message"},
+      "stream": {
+        "path": "/a2a/agents/{upstream}",
+        "headers": {"A2A-Version": "1.0"},
+        "body": {"jsonrpc": "2.0", "id": 1, "method": "SendStreamingMessage", "params": {"message": {"messageId": "m-1", "contextId": "ctx-1", "role": "ROLE_USER", "parts": [{"text": "hello"}]}}},
+        "content_type": "text/event-stream",
+        "framing": "sse",
+        "content": "/result/artifactUpdate/artifact/parts/0/text",
+        "end": {"pointer": "/result/statusUpdate/status/state", "value": "TASK_STATE_COMPLETED"},
+        "failed": {"pointer": "/error/data/0/domain", "value": "a2a-protocol.org"}
+      }
+    },
+    "http_json-v03": {
+      "error": {"kind": "/error/details/0/reason", "words": "/error/message"},
+      "stream": {
+        "path": "/a2a/agents/{upstream}/v1/message:stream",
+        "body": {"message": {"kind": "message", "messageId": "m-1", "contextId": "ctx-1", "role": "user", "parts": [{"kind": "text", "text": "hello"}]}},
+        "content_type": "text/event-stream",
+        "framing": "sse",
+        "content": "/artifact/parts/0/text",
+        "end": {"pointer": "/final", "value": true},
+        "failed": {"pointer": "/error/details/0/domain", "value": "a2a-protocol.org"}
+      }
+    },
+    "http_json-v10": {
+      "error": {"kind": "/error/details/0/reason", "words": "/error/message"},
+      "stream": {
+        "path": "/a2a/agents/{upstream}/message:stream",
+        "headers": {"A2A-Version": "1.0"},
+        "body": {"message": {"messageId": "m-1", "contextId": "ctx-1", "role": "ROLE_USER", "parts": [{"text": "hello"}]}},
+        "content_type": "text/event-stream",
+        "framing": "sse",
+        "content": "/artifactUpdate/artifact/parts/0/text",
+        "end": {"pointer": "/statusUpdate/status/state", "value": "TASK_STATE_COMPLETED"},
+        "failed": {"pointer": "/error/details/0/domain", "value": "a2a-protocol.org"}
+      }
+    },
+    "grpc-v10": {
+      "transport": "grpc",
+      "stream": {
+        "path": "/lf.a2a.v1.A2AService/SendStreamingMessage",
+        "headers": {"a2a-version": "1.0"},
+        "messages": ["EhcKA20tMRIFY3R4LTEgASoHCgVoZWxsbw=="],
+        "content_type": "application/grpc",
+        "framing": "grpc",
+        "content": "/artifactUpdate/artifact/parts/0/text",
+        "end": {"pointer": "/statusUpdate/status/state", "value": "TASK_STATE_COMPLETED"},
+        "failed": {"cut": true}
+      }
+    },
+    "grpc-v03": {
+      "transport": "grpc",
+      "error": {"kind": "/details/0/reason", "words": "/message"},
+      "stream": {
+        "path": "/lf.a2a.v1.A2AService/SendStreamingMessage",
+        "headers": {"a2a-version": "0.3"},
+        "messages": ["EhcKA20tMRIFY3R4LTEgASoHCgVoZWxsbw=="]
+      }
+    }
+  },
+  "upstream": {
+    "jsonrpc-v03": {
+      "stream": {
+        "route": "POST /agent",
+        "answer": {"status": 200, "content_type": "text/event-stream", "framing": "sse", "events": [
+          {"data": {"jsonrpc": "2.0", "id": 1, "result": {"kind": "status-update", "taskId": "far-task-1", "contextId": "ctx-1", "status": {"state": "working"}, "final": false}}},
+          {"data": {"jsonrpc": "2.0", "id": 1, "result": {"kind": "artifact-update", "taskId": "far-task-1", "contextId": "ctx-1", "artifact": {"artifactId": "a-1", "parts": [{"kind": "text", "text": "hi back"}]}}}},
+          {"data": {"jsonrpc": "2.0", "id": 1, "result": {"kind": "status-update", "taskId": "far-task-1", "contextId": "ctx-1", "status": {"state": "completed"}, "final": true}}}]},
+        "content": "/result/artifact/parts/0/text"
+      }
+    },
+    "jsonrpc-v10": {
+      "stream": {
+        "route": "POST /agent",
+        "answer": {"status": 200, "content_type": "text/event-stream", "framing": "sse", "events": [
+          {"data": {"jsonrpc": "2.0", "id": 1, "result": {"statusUpdate": {"taskId": "far-task-1", "contextId": "ctx-1", "status": {"state": "TASK_STATE_WORKING"}}}}},
+          {"data": {"jsonrpc": "2.0", "id": 1, "result": {"artifactUpdate": {"taskId": "far-task-1", "contextId": "ctx-1", "artifact": {"artifactId": "a-1", "parts": [{"text": "hi back"}]}}}}},
+          {"data": {"jsonrpc": "2.0", "id": 1, "result": {"statusUpdate": {"taskId": "far-task-1", "contextId": "ctx-1", "status": {"state": "TASK_STATE_COMPLETED"}}}}}]},
+        "content": "/result/artifactUpdate/artifact/parts/0/text"
+      }
+    },
+    "http_json-v03": {
+      "stream": {
+        "route": "POST /agent/v1/message:stream",
+        "answer": {"status": 200, "content_type": "text/event-stream", "framing": "sse", "events": [
+          {"data": {"kind": "status-update", "taskId": "far-task-1", "contextId": "ctx-1", "status": {"state": "working"}, "final": false}},
+          {"data": {"kind": "artifact-update", "taskId": "far-task-1", "contextId": "ctx-1", "artifact": {"artifactId": "a-1", "parts": [{"kind": "text", "text": "hi back"}]}}},
+          {"data": {"kind": "status-update", "taskId": "far-task-1", "contextId": "ctx-1", "status": {"state": "completed"}, "final": true}}]},
+        "content": "/artifact/parts/0/text"
+      }
+    },
+    "http_json-v10": {
+      "stream": {
+        "route": "POST /agent/message:stream",
+        "answer": {"status": 200, "content_type": "text/event-stream", "framing": "sse", "events": [
+          {"data": {"statusUpdate": {"taskId": "far-task-1", "contextId": "ctx-1", "status": {"state": "TASK_STATE_WORKING"}}}},
+          {"data": {"artifactUpdate": {"taskId": "far-task-1", "contextId": "ctx-1", "artifact": {"artifactId": "a-1", "parts": [{"text": "hi back"}]}}}},
+          {"data": {"statusUpdate": {"taskId": "far-task-1", "contextId": "ctx-1", "status": {"state": "TASK_STATE_COMPLETED"}}}}]},
+        "content": "/artifactUpdate/artifact/parts/0/text"
+      }
+    },
+    "grpc-v10": {
+      "transport": "grpc",
+      "stream": {
+        "route": "POST /lf.a2a.v1.A2AService/SendStreamingMessage",
+        "answer": {"status": 200, "content_type": "application/grpc", "framing": "grpc", "events": [
+          {"data": {"statusUpdate": {"taskId": "far-task-1", "contextId": "ctx-1", "status": {"state": "TASK_STATE_WORKING"}}}},
+          {"data": {"artifactUpdate": {"taskId": "far-task-1", "contextId": "ctx-1", "artifact": {"artifactId": "a-1", "parts": [{"text": "hi back"}]}}}},
+          {"data": {"statusUpdate": {"taskId": "far-task-1", "contextId": "ctx-1", "status": {"state": "TASK_STATE_COMPLETED"}}}}]},
+        "content": "/artifactUpdate/artifact/parts/0/text"
+      }
+    }
+  },
+  "facts": [
+    {"id": "envelope", "on": "request",
+     "at": {"jsonrpc-v03": "/body/jsonrpc", "jsonrpc-v10": "/body/jsonrpc", "http_json-v03": "@route", "http_json-v10": "@route", "grpc-v10": "@route"},
+     "value": {"jsonrpc-v03": "2.0", "jsonrpc-v10": "2.0", "http_json-v03": "2.0", "http_json-v10": "2.0", "grpc-v10": "2.0"}},
+    {"id": "rpc_id", "on": "request",
+     "at": {"jsonrpc-v03": "/body/id", "jsonrpc-v10": "/body/id", "http_json-v03": "@route", "http_json-v10": "@route", "grpc-v10": "@route"},
+     "value": {"jsonrpc-v03": 1, "jsonrpc-v10": 1, "http_json-v03": 1, "http_json-v10": 1, "grpc-v10": 1}},
+    {"id": "operation", "on": "request",
+     "at": {"jsonrpc-v03": "/body/method", "jsonrpc-v10": "/body/method", "http_json-v03": "@route", "http_json-v10": "@route", "grpc-v10": "@route"},
+     "value": {"jsonrpc-v03": "message/stream", "jsonrpc-v10": "SendStreamingMessage", "http_json-v03": "POST /v1/message:stream", "http_json-v10": "POST /message:stream", "grpc-v10": "/lf.a2a.v1.A2AService/SendStreamingMessage"}},
+    {"id": "message", "on": "request",
+     "at": {"grpc-v10": "/messages/0", "jsonrpc-v03": "/body/params", "jsonrpc-v10": "/body/params", "http_json-v03": "/body/message", "http_json-v10": "/body/message"},
+     "value": {"grpc-v10": "EhcKA20tMRIFY3R4LTEgASoHCgVoZWxsbw==",
+               "jsonrpc-v03": {"message": {"kind": "message", "messageId": "m-1", "contextId": "ctx-1", "role": "user", "parts": [{"kind": "text", "text": "hello"}]}},
+               "jsonrpc-v10": {"message": {"messageId": "m-1", "contextId": "ctx-1", "role": "ROLE_USER", "parts": [{"text": "hello"}]}},
+               "http_json-v03": {"kind": "message", "messageId": "m-1", "contextId": "ctx-1", "role": "user", "parts": [{"kind": "text", "text": "hello"}]},
+               "http_json-v10": {"messageId": "m-1", "contextId": "ctx-1", "role": "ROLE_USER", "parts": [{"text": "hello"}]}}}
+  ],
+  "units": {"per_request": 1},
+  "units_by_upstream": {
+    "jsonrpc-v03": {"a2a.request_bytes": 183, "a2a.response_bytes": 488},
+    "jsonrpc-v10": {"a2a.request_bytes": 163, "a2a.response_bytes": 451},
+    "http_json-v03": {"a2a.request_bytes": 123, "a2a.response_bytes": 386},
+    "http_json-v10": {"a2a.request_bytes": 97, "a2a.response_bytes": 349}
+  }
+}
