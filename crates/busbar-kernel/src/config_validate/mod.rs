@@ -806,8 +806,9 @@ fn judge_with_plugins(
 
 /// An output gate (`phase: [output]`, docs/hooks.md "Output gates") fails closed and only screens:
 /// it is a gate, `output` is its only stage, its failure posture is `reject`, it holds no rewrite
-/// grant, and it states its own deadline, because a missed deadline refuses the response and the
-/// 1 ms default would refuse every one. Judged on the deploy path and on an admin hook write alike;
+/// grant, it states its own deadline, because a missed deadline refuses the response and the
+/// 1 ms default would refuse every one, and it holds `prompt: ro`, without which it would screen
+/// shapes only and never the output. Judged on the deploy path and on an admin hook write alike;
 /// a hook that names no `output` stage is not judged here.
 pub fn validate_output_gate(name: &str, hook: &crate::config::HookCfg) -> Result<(), String> {
     if !hook.is_output_gate() {
@@ -843,6 +844,9 @@ pub fn validate_output_gate(name: &str, hook: &crate::config::HookCfg) -> Result
     } else if hook.timeout_ms == crate::config::DEFAULT_POLICY_TIMEOUT_MS {
         "it must state its own timeout_ms: a missed deadline refuses the response, and the 1 ms \
          default would refuse every one"
+    } else if !hook.prompt.sends_prompt() {
+        "it must hold `prompt: ro`: without it the gate is shown shapes only, never the output \
+         it screens"
     } else {
         return Ok(());
     };
