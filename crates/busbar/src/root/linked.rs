@@ -92,6 +92,7 @@ pub fn register_stores() {
         in_process_auth: None,
         native_auth: Some(crate::root::native_operator::answers_auth),
         native_issued: Some(crate::root::native_operator::issued_shapes),
+        native_slots: Some(crate::root::native_slots::slots),
         config_projection: Some(crate::root::door_steps::door_config),
         admitted_grammar: Some(crate::root::boot::admitted_grammar),
     });

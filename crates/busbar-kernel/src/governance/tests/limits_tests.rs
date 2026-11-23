@@ -2112,7 +2112,7 @@ static CLASS_PARENT_PLANE: crate::plane_driver::registry::PlaneDecl =
             served_op_classes: &[],
             record_attributes: &[],
             caller_credential_refusal: None,
-            metric_labels: &[],
+            metric_labels: crate::test_hooks::metric_words::FALLBACK,
         },
         wire_format_names: |_| &[],
         provider_dialects: |_| &[],
