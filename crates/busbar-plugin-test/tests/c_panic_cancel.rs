@@ -453,7 +453,7 @@ fn nested_output_entries(depth: usize, call: impl FnOnce()) {
         call();
         return;
     }
-    let mut output = busbar_plugin_abi::host_side::pool::Pool::global().acquire(4096);
+    let mut output = busbar_plugin_abi::host_side::out_bufs::BufQueues::global().acquire(4096);
     busbar_plugin_abi::host_side::entry::guard(0x00FF_FFFE, 7, &mut output, |_| {
         nested_output_entries(depth - 1, call);
     })

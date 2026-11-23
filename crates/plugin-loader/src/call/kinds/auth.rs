@@ -9,7 +9,7 @@ use busbar_plugin_abi::fail::CallError;
 use busbar_plugin_abi::host_side::answer::{Answer, OwnedAnswer};
 use busbar_plugin_abi::host_side::driver::Driver;
 use busbar_plugin_abi::host_side::needs::Needs;
-use busbar_plugin_abi::host_side::pool::PooledOut;
+use busbar_plugin_abi::host_side::out_bufs::HostOut;
 use zerocopy::{Immutable, IntoBytes};
 
 use crate::call::frame::pairs;
@@ -64,7 +64,7 @@ impl Proxy {
     /// issued. Every field is lent from where the request already lies.
     pub fn verify<'o>(
         &self,
-        buf: &'o mut PooledOut,
+        buf: &'o mut HostOut,
         at: Mono,
         req: &AuthReq<'_>,
     ) -> Result<Answer<'o>, CallError> {
@@ -78,7 +78,7 @@ impl Proxy {
         &'a self,
         drv: &'a mut Driver<'a, N>,
         at: Mono,
-        input: PooledOut,
+        input: HostOut,
         step: u32,
     ) -> impl std::future::Future<Output = Result<OwnedAnswer, CallError>> + Send + 'a {
         call::chain(&self.to, drv, LOGIN, at, LoginHead { step }, input, true)
@@ -89,7 +89,7 @@ impl Proxy {
         &'a self,
         drv: &'a mut Driver<'a, N>,
         at: Mono,
-        req: PooledOut,
+        req: HostOut,
     ) -> impl std::future::Future<Output = Result<OwnedAnswer, CallError>> + Send + 'a {
         call::chain(&self.to, drv, OUTBOUND, at, (), req, true)
     }
@@ -99,7 +99,7 @@ impl Proxy {
         &'a self,
         drv: &'a mut Driver<'a, N>,
         at: Mono,
-        work: PooledOut,
+        work: HostOut,
     ) -> impl std::future::Future<Output = Result<OwnedAnswer, CallError>> + Send + 'a {
         call::chain(&self.to, drv, REFRESH, at, (), work, false)
     }
@@ -109,7 +109,7 @@ impl Proxy {
         &'a self,
         drv: &'a mut Driver<'a, N>,
         at: Mono,
-        req: PooledOut,
+        req: HostOut,
     ) -> impl std::future::Future<Output = Result<OwnedAnswer, CallError>> + Send + 'a {
         call::chain(&self.to, drv, SERVE, at, (), req, true)
     }

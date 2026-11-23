@@ -127,7 +127,7 @@ impl Needs for DeniedNeeds {
     fn release(&self, _cx: &Caller<'_>) {}
 }
 
-use busbar_plugin_abi::host_side::pool::Pool;
+use busbar_plugin_abi::host_side::out_bufs::BufQueues;
 use busbar_plugin_abi::host_side::scrub::Scrub;
 use busbar_plugin_abi::host_side::watch::ENTRY_OPEN;
 use busbar_plugin_abi::records::{
@@ -1165,7 +1165,7 @@ impl Registry {
             flags,
             p.bound.as_slice(),
         );
-        let req = Pool::global()
+        let req = BufQueues::global()
             .acquire_with(max_out, p.bound.as_slice())
             .map_err(|_| {
                 plan_error(format!(

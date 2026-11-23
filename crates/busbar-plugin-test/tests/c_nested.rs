@@ -9,7 +9,7 @@
 use std::cell::RefCell;
 
 use busbar_plugin_abi::host_side::entry;
-use busbar_plugin_abi::host_side::pool::Pool;
+use busbar_plugin_abi::host_side::out_bufs::BufQueues;
 use busbar_plugin_abi::host_side::watch::{self, ENTRY_CANCEL, ENTRY_RESUME};
 
 use crate::arena_rig as rig;
@@ -57,7 +57,7 @@ fn a_nested_entry_restores_active_and_the_watchdog_word() {
 
 fn nested_arm() {
     watch::init();
-    let mut outer_out = Pool::global().acquire(4096);
+    let mut outer_out = BufQueues::global().acquire(4096);
     entry::guard(OUTER, ENTRY_RESUME, &mut outer_out, |outer| {
         assert_eq!(watch::current_slot(), Some(OUTER));
         let room = rig::entries_that_fit(INNER, ENTRY_CANCEL);
@@ -67,7 +67,7 @@ fn nested_arm() {
         let (seen, reports) = tick();
         assert_eq!(seen, [(OUTER, ENTRY_RESUME)]);
         assert!(reports.is_empty());
-        let mut inner_out = Pool::global().acquire(4096);
+        let mut inner_out = BufQueues::global().acquire(4096);
         let ran = entry::guard(INNER, ENTRY_CANCEL, &mut inner_out, |inner| {
             assert_eq!(watch::current_slot(), Some(INNER), "the nested owner");
             assert!(inner.is_empty());

@@ -17,7 +17,7 @@
 //! [`fixture`] is shared with C-TOKEN-PAD's opener arm.
 
 use busbar_plugin_abi::fail::{failed, refused};
-use busbar_plugin_abi::host_side::pool::Pool;
+use busbar_plugin_abi::host_side::out_bufs::BufQueues;
 use busbar_plugin_abi::records::{tag, Records, TokenRec};
 use busbar_plugin_abi::types::Status;
 use busbar_plugin_abi::{plane, transport};
@@ -60,7 +60,7 @@ fn refusing_openers_return_no_session_and_no_cancel() {
         plane::ALL,
     ))
     .expect("a plane instance");
-    let mut buf = Pool::global().acquire(MAX_OUT);
+    let mut buf = BufQueues::global().acquire(MAX_OUT);
     let (session, answer) = control
         .request(&mut buf, &plane_req(ACCEPT), b"")
         .expect("an accepted request");
@@ -73,7 +73,7 @@ fn refusing_openers_return_no_session_and_no_cancel() {
     let inst = hosted::<plane::Marker>(&fixture::plane_fx::PLUGIN, plane::ALL);
     let proxy = plane::Proxy::bind(std::sync::Arc::clone(&inst)).expect("a plane instance");
     for (variant, status, code) in REFUSALS {
-        let mut buf = Pool::global().acquire(MAX_OUT);
+        let mut buf = BufQueues::global().acquire(MAX_OUT);
         let (session, answer) = proxy
             .request(&mut buf, &plane_req(variant), b"a body")
             .expect("a refusal is an answer, not a call error");
@@ -87,7 +87,7 @@ fn refusing_openers_return_no_session_and_no_cancel() {
             "no TOKEN, and the record written before the refusal is gone"
         );
 
-        let mut buf = Pool::global().acquire(MAX_OUT);
+        let mut buf = BufQueues::global().acquire(MAX_OUT);
         let (session, answer) = proxy
             .probe(&mut buf, &target(variant))
             .expect("a refusal is an answer, not a call error");
@@ -104,7 +104,7 @@ fn refusing_openers_return_no_session_and_no_cancel() {
     assert!(inst.is_live(), "a refusal is not a fault");
 
     // The next session is the first one this instance's table holds: no refusal was counted in it.
-    let mut buf = Pool::global().acquire(MAX_OUT);
+    let mut buf = BufQueues::global().acquire(MAX_OUT);
     let (session, answer) = proxy
         .request(&mut buf, &plane_req(ACCEPT), b"")
         .expect("an accepted request");
@@ -126,7 +126,7 @@ fn refusing_openers_return_no_session_and_no_cancel() {
         transport::ALL,
     ))
     .expect("a transport instance");
-    let mut buf = Pool::global().acquire(MAX_OUT);
+    let mut buf = BufQueues::global().acquire(MAX_OUT);
     let (session, answer) = control
         .begin(&mut buf, &conn(ACCEPT))
         .expect("an accepted begin");
@@ -139,7 +139,7 @@ fn refusing_openers_return_no_session_and_no_cancel() {
     let inst = hosted::<transport::Marker>(&fixture::transport_fx::PLUGIN, transport::ALL);
     let proxy = transport::Proxy::bind(std::sync::Arc::clone(&inst)).expect("a transport instance");
     for (variant, status, code) in REFUSALS {
-        let mut buf = Pool::global().acquire(MAX_OUT);
+        let mut buf = BufQueues::global().acquire(MAX_OUT);
         let (session, answer) = proxy
             .begin(&mut buf, &conn(variant))
             .expect("a refusal is an answer, not a call error");
@@ -156,7 +156,7 @@ fn refusing_openers_return_no_session_and_no_cancel() {
     assert_eq!(counts(), (0, 0), "no session was made and none cancelled");
     assert!(inst.is_live(), "a refusal is not a fault");
 
-    let mut buf = Pool::global().acquire(MAX_OUT);
+    let mut buf = BufQueues::global().acquire(MAX_OUT);
     let (session, answer) = proxy
         .begin(&mut buf, &conn(ACCEPT))
         .expect("an accepted begin");
@@ -549,7 +549,7 @@ pub(crate) mod fixture {
 /// Drives the real linked SDK image through PlaneAdapter and its fixed borrowed output path.
 mod fixed_piece {
     use super::fixture;
-    use busbar_plugin_abi::host_side::pool::Pool;
+    use busbar_plugin_abi::host_side::out_bufs::BufQueues;
     use busbar_plugin_abi::plane;
     use busbar_plugin_abi::records::Records;
     use busbar_plugin_loader::adapters::plane::{PlaneAdapter, PlaneDescribe};
@@ -577,7 +577,7 @@ mod fixed_piece {
                 facts,
             );
             let proxy = Proxy::bind(inst).unwrap();
-            let mut initial = Pool::global().acquire(fixture::MAX_OUT);
+            let mut initial = BufQueues::global().acquire(fixture::MAX_OUT);
             let (session, answer) = proxy
                 .request(
                     &mut initial,
@@ -629,7 +629,7 @@ mod fixed_piece {
             for (route, ok) in [(fixture::ACCEPT_BARE, true), (fixture::ASK_HOST, false)] {
                 let inst = fixture::hosted::<plane::Marker>(&fixture::plane_fx::PLUGIN, plane::ALL);
                 let proxy = Proxy::bind(Arc::clone(&inst)).unwrap();
-                let mut buf = Pool::global().acquire(fixture::MAX_OUT);
+                let mut buf = BufQueues::global().acquire(fixture::MAX_OUT);
                 fixture::selects();
                 let answer = proxy.select_resources(
                     &mut buf,
@@ -791,7 +791,7 @@ mod fixed_piece {
             max_out,
         );
         let proxy = Proxy::bind(inst).unwrap();
-        let mut initial = Pool::global().acquire(fixture::MAX_OUT);
+        let mut initial = BufQueues::global().acquire(fixture::MAX_OUT);
         let (session, answer) = proxy
             .request(
                 &mut initial,

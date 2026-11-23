@@ -10,7 +10,7 @@
 
 use busbar_plugin_abi::fail::CallError;
 use busbar_plugin_abi::host_side::answer::Answer;
-use busbar_plugin_abi::host_side::pool::PooledOut;
+use busbar_plugin_abi::host_side::out_bufs::HostOut;
 use busbar_plugin_abi::transport::ConnInfo;
 use zerocopy::{Immutable, IntoBytes};
 
@@ -138,7 +138,7 @@ impl Proxy {
     /// tls_peer_cert, leftover, head.
     pub fn begin<'o>(
         &self,
-        buf: &'o mut PooledOut,
+        buf: &'o mut HostOut,
         conn: &ConnInfo<'_>,
     ) -> Result<(Option<SessionHandle>, Answer<'o>), CallError> {
         let frame = begin_frame(conn);
@@ -154,7 +154,7 @@ impl Proxy {
 
     pub fn offer<'o>(
         &self,
-        buf: &'o mut PooledOut,
+        buf: &'o mut HostOut,
         at: Mono,
         role: u32,
     ) -> Result<Answer<'o>, CallError> {
@@ -174,7 +174,7 @@ impl Proxy {
 
 pub fn ingest<'o>(
     session: &mut SessionHandle,
-    buf: &'o mut PooledOut,
+    buf: &'o mut HostOut,
     at: Mono,
     bytes: &[u8],
 ) -> Result<Answer<'o>, CallError> {
@@ -193,7 +193,7 @@ pub fn ingest<'o>(
 #[allow(clippy::too_many_arguments)]
 pub fn emit<'o>(
     session: &mut SessionHandle,
-    buf: &'o mut PooledOut,
+    buf: &'o mut HostOut,
     at: Mono,
     stream: u64,
     pieces: u32,
@@ -207,7 +207,7 @@ pub fn emit<'o>(
 
 pub fn timer<'o>(
     session: &mut SessionHandle,
-    buf: &'o mut PooledOut,
+    buf: &'o mut HostOut,
     at: Mono,
 ) -> Result<Answer<'o>, CallError> {
     call::on(&mut session.s, TIMER, at, &Frame::new((), [], []), &[], buf)
@@ -216,7 +216,7 @@ pub fn timer<'o>(
 /// `blobs[0]` = `bytes`.
 pub fn datagram<'o>(
     session: &mut SessionHandle,
-    buf: &'o mut PooledOut,
+    buf: &'o mut HostOut,
     at: Mono,
     path: u32,
     flags: u32,
@@ -235,7 +235,7 @@ pub fn datagram<'o>(
 /// `blobs[0]` = `arg`.
 pub fn event<'o>(
     session: &mut SessionHandle,
-    buf: &'o mut PooledOut,
+    buf: &'o mut HostOut,
     at: Mono,
     ev: u32,
     arg: &[u8],

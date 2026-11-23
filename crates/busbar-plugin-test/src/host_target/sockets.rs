@@ -93,7 +93,7 @@ pub enum SocketOutcome {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct PoolKey {
+struct ConnKey {
     instance: u64,
     generation: u64,
     addr: SocketAddr,
@@ -141,7 +141,7 @@ enum Wire {
 }
 struct Connection {
     wire: Wire,
-    key: PoolKey,
+    key: ConnKey,
     pooled: u64,
     alpn: Vec<u8>,
     flags: u64,
@@ -355,7 +355,7 @@ impl SocketTargets {
         &self,
         cx: &Caller<'_>,
         n: &OpenNeed<'_>,
-    ) -> Result<(PoolKey, Option<Arc<rustls::ClientConfig>>), NeedErr> {
+    ) -> Result<(ConnKey, Option<Arc<rustls::ClientConfig>>), NeedErr> {
         let addr = n.dest.parse::<SocketAddr>().map_err(|_| NeedErr::Denied)?;
         let security = self
             .targets
@@ -368,7 +368,7 @@ impl SocketTargets {
         }
         let binding = s.bindings.get(&cx.instance);
         let generation = binding.map_or(0, |b| b.generation);
-        let key = PoolKey {
+        let key = ConnKey {
             instance: cx.instance,
             generation,
             addr,
@@ -753,7 +753,7 @@ async fn handshake(
     entry: &Entry,
     deadline: Instant,
     stream: TcpStream,
-    key: &PoolKey,
+    key: &ConnKey,
     config: Arc<rustls::ClientConfig>,
 ) -> Result<(Wire, Vec<u8>, u64), NeedErr> {
     let name = ServerName::try_from(key.sni.clone()).map_err(|_| NeedErr::Tls)?;
@@ -779,7 +779,7 @@ async fn handshake(
 
 pub(crate) struct Opening<'a> {
     lease: Lease<'a>,
-    key: PoolKey,
+    key: ConnKey,
     config: Option<Arc<rustls::ClientConfig>>,
     deadline: Instant,
     reused: bool,

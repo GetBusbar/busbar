@@ -10,7 +10,7 @@
 //! on one thread, with two plugins, three sessions and an answer larger than the first block, this checks byte for
 //! byte the block the next entry is lent, its size, and that a later empty answer brings back no earlier record.
 
-use busbar_plugin_abi::host_side::pool::sync_bufs;
+use busbar_plugin_abi::host_side::out_bufs::sync_bufs;
 use busbar_plugin_abi::records::{tag as head_tag, Reply, Writer};
 use busbar_plugin_abi::transport as tp;
 use busbar_ports::auth::{AuthIn, Verify};

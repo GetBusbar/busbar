@@ -13,7 +13,7 @@
 //! from this thread's `busbar_ffi::host::Arena` (append-only, valid until the outermost entry returns).
 //! Outside an entry (`entry::owner()` is none) there is no arena span that could be reclaimed, so both
 //! answer `CryptoRet::empty(ctx, RNG)`; a full arena answers `empty(ctx, LIMIT)`. `grow` is
-//! `busbar_ffi::host::grow` on the entry's own `&mut RawOut` (W1-H1's pool feeds the `OutLease` it matches).
+//! `busbar_ffi::host::grow` on the entry's own `&mut RawOut` (W1-H1's buffer queues feed the `OutLease` it matches).
 //! The outermost entry guard (W1-H1) calls [`reset_arena`] once at its exit, never while a `Host::scoped`
 //! call is live: it zeroes everything lent in that entry (I11). `migrate_admit` is K9's seam, valid only in
 //! a store's open chain, whose operation-owned admission is scoped by the entry guard.

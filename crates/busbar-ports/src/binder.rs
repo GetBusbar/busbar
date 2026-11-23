@@ -23,7 +23,7 @@ pub struct DestDef {
     pub rotate_mb: u64,
     pub keep: u32,
 }
-/// Parsed PEM certificates (one or more), plus their SHA-256 for pool keys and audit.
+/// Parsed PEM certificates (one or more), plus their SHA-256 for connection reuse keys and audit.
 pub struct TrustAnchor {
     pub der: Vec<Vec<u8>>,
     pub sha256: [u8; 32],
@@ -77,7 +77,7 @@ pub trait ConfigBinder: Send + Sync + 'static {
     ) -> Result<(), BindError> {
         Err(BindError::BadNetwork)
     }
-    /// Exact instance/operation/transport admission, before any credential, pool or network use.
+    /// Exact instance/operation/transport admission, before any credential, connection reuse or network use.
     fn admit_network(&self, _instance: u64, _endpoint: &NetworkEndpoint) -> Option<NetworkPermit> {
         None
     }

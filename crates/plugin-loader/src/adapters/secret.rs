@@ -15,7 +15,7 @@ use busbar_plugin_abi::host_side::answer::Answer;
 use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
 use busbar_plugin_abi::host_side::driver::Driver;
 use busbar_plugin_abi::host_side::needs::Needs;
-use busbar_plugin_abi::host_side::pool::Pool;
+use busbar_plugin_abi::host_side::out_bufs::BufQueues;
 use busbar_plugin_abi::host_side::scrub::{fail_text, Scrub};
 use busbar_plugin_abi::kinds::secret::secret::{tag, F_LEASE_S};
 use busbar_plugin_abi::records::{FactRec, RecErr, Records};
@@ -59,7 +59,7 @@ impl<N: Needs> SecretPort for SecretAdapter<N> {
     ) -> BoxFut<'a, Result<SecretAnswer, PortError>> {
         Box::pin(async move {
             let inst = self.proxy.instance();
-            let mut req = Pool::global().acquire(inst.max_out);
+            let mut req = BufQueues::global().acquire(inst.max_out);
             if encode_reference(&mut req, reference).is_err() {
                 return Err(port_failure(
                     &inst.scrub,

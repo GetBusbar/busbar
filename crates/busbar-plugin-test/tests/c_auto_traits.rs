@@ -81,7 +81,7 @@ fn a_spawned_task_can_own_a_plane_session() {
 fn chain_guard_is_send_for_a_needs_fake() {
     use std::time::{Duration, Instant};
 
-    use busbar_plugin_abi::host::{CallStack, Caller, Driver, First, InstanceLimits, Pool};
+    use busbar_plugin_abi::host::{BufQueues, CallStack, Caller, Driver, First, InstanceLimits};
     use busbar_plugin_abi::types::KindCode;
 
     use crate::bridge_fixture as fx;
@@ -105,7 +105,7 @@ fn chain_guard_is_send_for_a_needs_fake() {
         limits: InstanceLimits::default(),
     };
     let mut drv = Driver::new(&needs, caller);
-    let req = Pool::global().acquire(1 << 20);
+    let req = BufQueues::global().acquire(1 << 20);
     let fut = drv.run(0, 1 << 20, req, |_, lease| {
         first(fx::start(&instance, b"secret", lease))
     });

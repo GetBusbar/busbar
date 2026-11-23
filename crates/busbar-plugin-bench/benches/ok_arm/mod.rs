@@ -26,7 +26,7 @@ use std::time::Instant;
 use busbar_plugin_abi::host::{Host, HostFns};
 use busbar_plugin_abi::host_side::answer::Answer;
 use busbar_plugin_abi::host_side::entry::guard;
-use busbar_plugin_abi::host_side::pool::{Pool, PooledOut, sync_out};
+use busbar_plugin_abi::host_side::out_bufs::{BufQueues, HostOut, sync_out};
 use busbar_plugin_abi::host_side::watch;
 use busbar_plugin_abi::plugin::__rt::host::{Instance, OpenAnswer, OutLease, Session};
 use busbar_plugin_abi::plugin::__rt::image::Admitted;
@@ -196,7 +196,7 @@ impl Port {
 /// The kept protections of one sync crossing, each timed alone: (name, median, p90).
 pub fn protections() -> Vec<(&'static str, f64, f64)> {
     watch::init();
-    let mut empty = PooledOut::default();
+    let mut empty = HostOut::default();
     let (g, gp) = time(|| {
         black_box(guard(3, 2, &mut empty, |_lease: &mut OutLease| ()));
     });
@@ -210,7 +210,7 @@ pub fn protections() -> Vec<(&'static str, f64, f64)> {
     });
     // The hand-over of the pooled answer block (the lease that can grow): the guard with a held block, less the
     // guard alone, less the fixed lease the floor already pays.
-    let mut held = Pool::global().acquire(1 << 20);
+    let mut held = BufQueues::global().acquire(1 << 20);
     let (gh, ghp) = time(|| {
         black_box(guard(3, 2, &mut held, |lease: &mut OutLease| lease.len()));
     });

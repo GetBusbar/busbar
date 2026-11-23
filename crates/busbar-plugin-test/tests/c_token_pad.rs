@@ -43,7 +43,7 @@ fn plane_request_probe_and_transport_begin_answers_parse_with_no_unknown_tag_zer
     };
     use busbar_plugin_abi::fail::CallError;
     use busbar_plugin_abi::host_side::answer::Answer;
-    use busbar_plugin_abi::host_side::pool::{Pool, PooledOut};
+    use busbar_plugin_abi::host_side::out_bufs::{BufQueues, HostOut};
     use busbar_plugin_abi::{plane, transport};
 
     /// The answer's records as (tag, body), TOKEN excluded.
@@ -58,7 +58,7 @@ fn plane_request_probe_and_transport_begin_answers_parse_with_no_unknown_tag_zer
     }
 
     /// The host buffer of an OK opener answer: one TOKEN at offset 0, then `next` (a tag) at offset 16 or the end.
-    fn padded(buf: &PooledOut, next: Option<u16>) {
+    fn padded(buf: &HostOut, next: Option<u16>) {
         let bytes = buf.bytes();
         assert_eq!(bytes[0..2], tag::TOKEN.to_ne_bytes(), "TOKEN first");
         assert_eq!(bytes[4..8], 8u32.to_ne_bytes(), "a TokenRec body");
@@ -105,25 +105,25 @@ fn plane_request_probe_and_transport_begin_answers_parse_with_no_unknown_tag_zer
         plane::ALL,
     ))
     .expect("a plane instance");
-    let mut buf = Pool::global().acquire(MAX_OUT);
+    let mut buf = BufQueues::global().acquire(MAX_OUT);
     let s = opened(
         planes.request(&mut buf, &plane_req(ACCEPT), b"{}"),
         &[(plane::tag::END, Vec::new())],
     );
     padded(&buf, Some(plane::tag::END));
     drop(s);
-    let mut buf = Pool::global().acquire(MAX_OUT);
+    let mut buf = BufQueues::global().acquire(MAX_OUT);
     let s = opened(
         planes.probe(&mut buf, &target(ACCEPT)),
         &[(plane::tag::BODY, b"GET /v1/models".to_vec())],
     );
     padded(&buf, Some(plane::tag::BODY));
     drop(s);
-    let mut buf = Pool::global().acquire(MAX_OUT);
+    let mut buf = BufQueues::global().acquire(MAX_OUT);
     let s = opened(planes.request(&mut buf, &plane_req(ACCEPT_BARE), b""), &[]);
     padded(&buf, None);
     drop(s);
-    let mut buf = Pool::global().acquire(MAX_OUT);
+    let mut buf = BufQueues::global().acquire(MAX_OUT);
     let s = opened(planes.probe(&mut buf, &target(ACCEPT_BARE)), &[]);
     padded(&buf, None);
     drop(s);
@@ -133,14 +133,14 @@ fn plane_request_probe_and_transport_begin_answers_parse_with_no_unknown_tag_zer
         transport::ALL,
     ))
     .expect("a transport instance");
-    let mut buf = Pool::global().acquire(MAX_OUT);
+    let mut buf = BufQueues::global().acquire(MAX_OUT);
     let s = opened(
         conns.begin(&mut buf, &conn(ACCEPT)),
         &[(transport::tag::RENDEZVOUS, b"hello".to_vec())],
     );
     padded(&buf, Some(transport::tag::RENDEZVOUS));
     drop(s);
-    let mut buf = Pool::global().acquire(MAX_OUT);
+    let mut buf = BufQueues::global().acquire(MAX_OUT);
     let s = opened(conns.begin(&mut buf, &conn(ACCEPT_BARE)), &[]);
     padded(&buf, None);
     drop(s);

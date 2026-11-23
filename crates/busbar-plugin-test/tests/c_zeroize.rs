@@ -16,7 +16,9 @@ use core::pin::{pin, Pin};
 use core::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
-use busbar_plugin_abi::host::{CallStack, Caller, Driver, First, InstanceLimits, Pool, PooledOut};
+use busbar_plugin_abi::host::{
+    BufQueues, CallStack, Caller, Driver, First, HostOut, InstanceLimits,
+};
 use busbar_plugin_abi::records::tag;
 use busbar_plugin_abi::types::KindCode;
 use busbar_plugin_test::FakeNeeds;
@@ -55,7 +57,7 @@ fn chain_buffers_read_back_zero() {
     needs.secret("/store/password", SECRET);
     {
         let mut drv = Driver::new(&needs, caller());
-        let req = Pool::global().acquire(1 << 20);
+        let req = BufQueues::global().acquire(1 << 20);
         let mut fut = pin!(drv.run(0, 1 << 20, req, |_, lease| first(fx::start(
             &instance, b"secret", lease
         ))));
@@ -79,7 +81,9 @@ fn chain_buffers_read_back_zero() {
         1,
         "the chain made a NEED: released exactly once"
     );
-    let drawn: Vec<PooledOut> = (0..64).map(|_| Pool::global().acquire(1 << 20)).collect();
+    let drawn: Vec<HostOut> = (0..64)
+        .map(|_| BufQueues::global().acquire(1 << 20))
+        .collect();
     for buf in &drawn {
         assert!(buf.bytes().is_empty());
         assert!(
