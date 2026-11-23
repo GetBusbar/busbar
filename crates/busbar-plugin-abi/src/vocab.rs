@@ -362,7 +362,7 @@ pub mod route1 {
         caller_class: u32,
         has: Has,
     ) -> Result<(), WriteFault> {
-        use crate::plane::{tag, RouteCallerRec, CALLER_HOLDER, CALLER_PUBLIC};
+        use crate::plane::{CALLER_HOLDER, CALLER_PUBLIC, RouteCallerRec, tag};
         if !(CALLER_HOLDER..=CALLER_PUBLIC).contains(&caller_class) {
             return Err(WriteFault::Caller);
         }

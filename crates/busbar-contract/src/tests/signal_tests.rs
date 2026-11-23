@@ -55,7 +55,7 @@ fn populated_bag_serializes_flat_scalars() {
 fn populated_bag_is_not_empty() {
     let mut bag = SignalBag::new();
     assert!(bag.is_empty());
-    bag.push(Signal::RequestedModel, SignalValue::Bool(true));
+    bag.push(Signal::RequestedMember, SignalValue::Bool(true));
     assert!(!bag.is_empty());
 }
 
@@ -64,7 +64,7 @@ fn populated_bag_is_not_empty() {
 fn get_finds_by_signal_key_and_none_when_absent() {
     let mut bag = SignalBag::new();
     bag.push(
-        Signal::RequestedModel,
+        Signal::RequestedMember,
         SignalValue::Str(Cow::Borrowed("gpt")),
     );
     bag.push(Signal::RequestTotalChars, SignalValue::U64(42));
@@ -74,7 +74,7 @@ fn get_finds_by_signal_key_and_none_when_absent() {
         Some(&SignalValue::U64(42))
     );
     assert_eq!(
-        bag.get(Signal::RequestedModel),
+        bag.get(Signal::RequestedMember),
         Some(&SignalValue::Str(Cow::Borrowed("gpt")))
     );
     assert_eq!(bag.get(Signal::CandidateErrorRate), None);
@@ -84,14 +84,14 @@ fn get_finds_by_signal_key_and_none_when_absent() {
 #[test]
 fn iter_yields_every_pushed_entry_in_order() {
     let mut bag = SignalBag::new();
-    bag.push(Signal::RequestedModel, SignalValue::I64(1));
+    bag.push(Signal::RequestedMember, SignalValue::I64(1));
     bag.push(Signal::RequestTotalChars, SignalValue::I64(2));
     bag.push(Signal::RequestMessageCount, SignalValue::I64(3));
     let collected: Vec<_> = bag.iter().map(|(s, v)| (*s, v.clone())).collect();
     assert_eq!(
         collected,
         vec![
-            (Signal::RequestedModel, SignalValue::I64(1)),
+            (Signal::RequestedMember, SignalValue::I64(1)),
             (Signal::RequestTotalChars, SignalValue::I64(2)),
             (Signal::RequestMessageCount, SignalValue::I64(3)),
         ]
@@ -104,10 +104,10 @@ fn spilled_reflects_heap_overflow_of_the_inline_capacity() {
     let mut bag = SignalBag::new();
     assert!(!bag.spilled(), "empty bag must not report spilled");
     for _ in 0..4 {
-        bag.push(Signal::RequestedModel, SignalValue::Bool(true));
+        bag.push(Signal::RequestedMember, SignalValue::Bool(true));
     }
     assert!(!bag.spilled(), "within inline capacity (4) must not spill");
-    bag.push(Signal::RequestedModel, SignalValue::Bool(true));
+    bag.push(Signal::RequestedMember, SignalValue::Bool(true));
     assert!(
         bag.spilled(),
         "past inline capacity (4) must spill to the heap"
@@ -118,7 +118,7 @@ fn spilled_reflects_heap_overflow_of_the_inline_capacity() {
 #[test]
 fn a_repeated_signal_serializes_as_one_array_in_push_order() {
     let mut bag = SignalBag::new();
-    bag.push(Signal::RequestedModel, SignalValue::Bool(true));
+    bag.push(Signal::RequestedMember, SignalValue::Bool(true));
     super::route_cost::append(
         &mut bag,
         [
@@ -243,7 +243,7 @@ fn a_bag_of_up_to_four_signals_never_spills_onto_the_heap() {
         ),
         (Signal::CandidateErrorRate, SignalValue::F64(0.0)),
         (Signal::CandidateLatencyP95Ms, SignalValue::U64(1)),
-        (Signal::RequestedModel, SignalValue::Bool(true)),
+        (Signal::RequestedMember, SignalValue::Bool(true)),
     ] {
         bag.push(signal, value);
         assert!(!bag.spilled(), "{} entries stay inline", bag.len());
