@@ -157,7 +157,7 @@ pub(crate) fn app() -> Arc<App> {
         max_auto_provisioned_groups: 0,
         governance: None,
         secret_resolver: resolver,
-        cost: Arc::new(crate::cost::CostModel::flat(1)),
+        cost: Arc::new(crate::cost::CostBasis::flat(1)),
         plugins_dir: Default::default(),
         plugins_cfg: Default::default(),
         plugin_admission: None,

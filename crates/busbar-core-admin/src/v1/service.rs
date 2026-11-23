@@ -73,7 +73,7 @@ pub(crate) fn redact_settings_bags_with(
 use super::named_def_views::{export_def_view, identity_provider_view, unparseable_def_view};
 
 pub fn derive_spend_micros_row(
-    cost: &busbar_kernel::cost::CostModel,
+    cost: &busbar_kernel::cost::CostBasis,
     model: &str,
     b: &UsageBreakdown,
 ) -> Result<i64, busbar_kernel::cost::MoneyError> {
@@ -87,7 +87,7 @@ pub fn derive_spend_micros_row(
 }
 
 pub fn derive_spend_micros_row_classes<C: Copy + Into<Count>>(
-    cost: &busbar_kernel::cost::CostModel,
+    cost: &busbar_kernel::cost::CostBasis,
     model: &str,
     b: &UsageBreakdown,
     classes: &std::collections::BTreeMap<String, C>,
@@ -96,13 +96,13 @@ pub fn derive_spend_micros_row_classes<C: Copy + Into<Count>>(
 }
 
 fn metered_row<'a, C: Copy + Into<Count>>(
-    cost: &'a busbar_kernel::cost::CostModel,
+    cost: &'a busbar_kernel::cost::CostBasis,
     model: &'a str,
     b: &UsageBreakdown,
     classes: &std::collections::BTreeMap<String, C>,
 ) -> busbar_kernel::cost::MeteredRow<'a> {
     busbar_kernel::cost::MeteredRow::exact(
-        cost.resolve_model_alias(model),
+        cost.resolve_lane_alias(model),
         row_counts(b)
             .map(|(class, quantity)| (class.to_string(), quantity))
             .collect(),
@@ -308,7 +308,7 @@ pub fn derive_spend_micros_row_at_rate_card(
     view: &busbar_kernel::cost::HistoryView<'_>,
     arrived_ms: u64,
     _rate_card: &busbar_kernel::cost::RateCard,
-    cost: &busbar_kernel::cost::CostModel,
+    cost: &busbar_kernel::cost::CostBasis,
     model: &str,
     b: &UsageBreakdown,
 ) -> Result<i64, busbar_kernel::cost::MoneyError> {
@@ -325,7 +325,7 @@ pub fn derive_spend_micros_row_classes_at_rate_card<C: Copy + Into<Count>>(
     view: &busbar_kernel::cost::HistoryView<'_>,
     arrived_ms: u64,
     _rate_card: &busbar_kernel::cost::RateCard,
-    cost: &busbar_kernel::cost::CostModel,
+    cost: &busbar_kernel::cost::CostBasis,
     model: &str,
     b: &UsageBreakdown,
     classes: &std::collections::BTreeMap<String, C>,

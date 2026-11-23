@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use busbar_kernel_ledger::cost::PLANE_LANE_SEP;
 
 use crate::config::groups::{GroupCfg, LimitCfg};
-use crate::cost::CostModel;
+use crate::cost::CostBasis;
 use crate::governance::units::{install_unit_sums, UnitSum};
 use crate::governance::{GovState, LimitBlocked, VirtualKey};
 
@@ -50,7 +50,7 @@ fn limit(yaml: &str) -> LimitCfg {
 }
 
 /// Group `g` with `limits` (one limit map each), resolved as the rates are.
-fn rates(limits: &[String]) -> CostModel {
+fn rates(limits: &[String]) -> CostBasis {
     let mut groups = BTreeMap::new();
     groups.insert(
         "g".to_string(),
@@ -61,10 +61,10 @@ fn rates(limits: &[String]) -> CostModel {
             ..Default::default()
         },
     );
-    CostModel::resolve_parts(None, 0, &groups)
+    CostBasis::resolve_parts(None, 0, &groups)
 }
 
-fn monthly_budget(cap: u64) -> CostModel {
+fn monthly_budget(cap: u64) -> CostBasis {
     rates(&[format!("{{ budget: {cap}, of: {SUM}, per: month }}")])
 }
 

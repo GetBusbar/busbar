@@ -934,7 +934,7 @@ async fn a_direct_routes_fault_is_recorded_on_the_lanes_default_cell() {
     let policy = breaker_policy(&pool, Some(&catalog), &BTreeMap::new(), 0);
     assert_eq!(
         policy.for_group(&direct),
-        Some(&busbar_kernel::store::pool_breaker_cfg(None)),
+        Some(&busbar_kernel::store::set_breaker_cfg(None)),
         "the direct route's cell takes the default ladder"
     );
     assert_ne!(
@@ -1316,7 +1316,7 @@ impl CommandAdmission {
             .unwrap();
         let receipt = RequestAllocation::new(
             context,
-            Arc::new(busbar_kernel::cost::CostModel::resolve_parts(
+            Arc::new(busbar_kernel::cost::CostBasis::resolve_parts(
                 None,
                 0,
                 &Default::default(),
@@ -1790,9 +1790,9 @@ fn a_planes_pool_breaker_block_is_held_to_the_same_rule_and_carried() {
     let mut seat = SeatMemberSet::of("mcp", &upstreams()).expect("the seat's pool");
     extend_sections("mcp", &mut seat, &carried["mcp"]).expect("the pool walks");
     let policy = breaker_policy(&seat, None, &carried["mcp"], 0);
-    let configured = busbar_kernel::store::pool_breaker_cfg(Some(&block));
+    let configured = busbar_kernel::store::set_breaker_cfg(Some(&block));
     assert_eq!(policy.for_group("search"), Some(&configured));
-    assert_ne!(configured, busbar_kernel::store::pool_breaker_cfg(None));
+    assert_ne!(configured, busbar_kernel::store::set_breaker_cfg(None));
 }
 
 #[tokio::test]
@@ -2163,12 +2163,12 @@ fn a_planes_pool_breaker_block_reaches_its_egress_and_never_the_plane() {
     };
     assert_eq!(
         policy.for_group("tuned"),
-        Some(&busbar_kernel::store::pool_breaker_cfg(Some(&block))),
+        Some(&busbar_kernel::store::set_breaker_cfg(Some(&block))),
         "the pool's own block, as stated, reaches its walk"
     );
     assert_eq!(
         policy.for_group("plain"),
-        Some(&busbar_kernel::store::pool_breaker_cfg(None)),
+        Some(&busbar_kernel::store::set_breaker_cfg(None)),
         "no block: the defaults"
     );
     let handed = handed_to_plane("mcp", section);

@@ -240,7 +240,7 @@ fn billable_request_count(cell: &BudgetCell) -> Result<u64, busbar_contract::cou
 impl GovState {
     pub async fn priced_bucket_async(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         bucket_id: &str,
         budget_period: &str,
         now: u64,
@@ -258,7 +258,7 @@ impl GovState {
 
     pub async fn adjust_usage_exact_async(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         adj: &Adjustment<'_, Count>,
     ) -> RecordStoreResult<Result<(), AdjustRefused>> {
         self.adjust_usage_exact_action_async(cost, adj, None).await
@@ -268,7 +268,7 @@ impl GovState {
     /// to the raw conditional operation without changing the Store request ABI.
     pub async fn adjust_usage_exact_action_async(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         adj: &Adjustment<'_, Count>,
         action_id: Option<&str>,
     ) -> RecordStoreResult<Result<(), AdjustRefused>> {
@@ -357,7 +357,7 @@ pub(crate) fn check_epoch(at: u64, now: u64) -> Result<(), AdjustRefused> {
 #[path = "tests/ledger_adjust_epoch_tests.rs"]
 mod epoch_tests;
 
-pub(crate) fn segment_at(models: &[ModelCell], lane: &str, at_ms: u64) -> Option<usize> {
+pub(crate) fn segment_at(models: &[LaneCell], lane: &str, at_ms: u64) -> Option<usize> {
     (models.iter().enumerate())
         .filter(|(_, m)| {
             *m.model == *lane && m.era.entry_id.is_none() && m.era.effective_from <= at_ms

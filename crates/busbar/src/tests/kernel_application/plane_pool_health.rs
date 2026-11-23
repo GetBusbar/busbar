@@ -75,7 +75,7 @@ async fn pool_health_reads_the_serving_generations_live_lanes() {
     );
 
     // A reload's kernel shares the one reader, and every read follows the generation the handle serves now.
-    let reload = KernelServices::default().sharing_plane_pools(&serving);
+    let reload = KernelServices::default().sharing_plane_member_sets(&serving);
     let next_pool = "pool-health-next";
     handle.swap(deployment(next_pool).await).await;
     for reader in [serving.plane_pools(), reload.plane_pools()] {

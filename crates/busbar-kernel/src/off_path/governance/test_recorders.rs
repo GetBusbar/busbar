@@ -26,7 +26,7 @@ pub(crate) fn whole_counts(
 impl GovState {
     pub fn record_usage(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         pool: &str,
         model: &str,
@@ -38,7 +38,7 @@ impl GovState {
 
     pub fn record_usage_served(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         pool: &str,
         model: &str,
@@ -52,7 +52,7 @@ impl GovState {
 
     pub fn record_usage_served_in_era(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         pool: &str,
         model: &str,

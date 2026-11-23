@@ -254,7 +254,7 @@ fn mixed_bound(
         max_auto_provisioned_groups: Default::default(),
         governance: None,
         secret_resolver,
-        cost: Arc::new(crate::cost::CostModel::flat(1)),
+        cost: Arc::new(crate::cost::CostBasis::flat(1)),
         plugins_dir: Default::default(),
         plugins_cfg: Default::default(),
         plugin_admission: Default::default(),

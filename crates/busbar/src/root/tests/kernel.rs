@@ -902,7 +902,7 @@ fn usage_row_micros(holder: &RootHistory, priced_from_ms: u64, input: u64) -> i6
         .rate_card_at(u64::MAX)
         .map(|(_, card)| card.clone())
         .expect("a head card");
-    let cost = busbar_kernel::cost::CostModel::resolve_parts(
+    let cost = busbar_kernel::cost::CostBasis::resolve_parts(
         Some(&std::collections::BTreeMap::from([(
             FLAT_LANE.to_string(),
             busbar_kernel::config::RateEntryCfg {

@@ -583,7 +583,7 @@ pub fn read_config_documents<'a>(
         // Admin-API zeros live in the overlay patch, applied below, and are not touched.
         if let Some(member) = doc
             .as_mapping()
-            .and_then(|root| config::zero_cache_write_models(root).into_iter().next())
+            .and_then(|root| config::zero_cache_write_lanes(root).into_iter().next())
         {
             return Err(format!(
                 "config.yaml: rate_card.{member}.cache_write_utok: 0 is refused. In a root \
@@ -2164,7 +2164,7 @@ async fn build_app_native(
 
     // Core charges no flat fee of its own (ROOT-TERM-CUT): a plane's per-request fee is that
     // plane's (`plane_fees`, applied below), so the root rate card's flat figure is the absent fee, 0.
-    let cost = crate::cost::CostModel::resolve_parts(cfg.rate_card.as_ref(), 0, &cfg.groups);
+    let cost = crate::cost::CostBasis::resolve_parts(cfg.rate_card.as_ref(), 0, &cfg.groups);
     let cost = Arc::new(cost.with_plane_fees(&cfg.plane_fees));
 
     let (mut lanes, mut units) = (Vec::new(), Vec::new());

@@ -41,7 +41,7 @@ fn enforcement_groups() -> BTreeMap<String, busbar_kernel::config::GroupCfg> {
     .expect("the actual day enforcement group parses")
 }
 
-fn current_cost() -> busbar_kernel::cost::CostModel {
+fn current_cost() -> busbar_kernel::cost::CostBasis {
     // ROOT-TERM-CUT: the lane is the plane's own, keyed as the served path keys it.
     let rates = std::collections::BTreeMap::from([(
         super::admin_usage_history::llm_lane(LANE),
@@ -53,7 +53,7 @@ fn current_cost() -> busbar_kernel::cost::CostModel {
             ..Default::default()
         },
     )]);
-    busbar_kernel::cost::CostModel::resolve_parts(Some(&rates), 0, &enforcement_groups())
+    busbar_kernel::cost::CostBasis::resolve_parts(Some(&rates), 0, &enforcement_groups())
 }
 
 fn history(edit_ms: u64) -> History {

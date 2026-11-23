@@ -103,17 +103,17 @@ pub fn live_standing(handle: Arc<crate::state::AppHandle>) -> crate::host_servic
     })
 }
 
-/// The member-set health reader over the SERVING generation ([`LivePools::pool_health`]). Plane seats are
+/// The member-set health reader over the SERVING generation ([`LiveMemberSets::pool_health`]). Plane seats are
 /// built before the first App is published and outlive the generations an in-place edit derives, so the reader
 /// is bound late, once, to the process's [`AppHandle`](crate::state::AppHandle) and asks it for the current App on
 /// every read: never a generation it was built beside. It holds the handle weakly (the handle's App holds the
 /// seats that hold this reader). Unbound, or once the handle is gone, every read is `R_UNSUPPORTED`.
 #[derive(Default)]
-pub struct LivePools {
+pub struct LiveMemberSets {
     handle: std::sync::OnceLock<std::sync::Weak<crate::state::AppHandle>>,
 }
 
-impl LivePools {
+impl LiveMemberSets {
     /// Bind the reader to the process's handle. A second bind keeps the first handle.
     pub fn bind(&self, handle: &Arc<crate::state::AppHandle>) {
         let _ = self.handle.set(Arc::downgrade(handle));

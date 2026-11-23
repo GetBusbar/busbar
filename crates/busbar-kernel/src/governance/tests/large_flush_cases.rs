@@ -259,7 +259,7 @@ async fn setup(id: &str) -> (Arc<ChunkStore>, GovState, VirtualKey, u64) {
 }
 
 async fn dated_input(store: &CoreStore, bucket: &str, window: u64) -> u64 {
-    let dated_model = format!("{HISTORICAL_ERA}{}{}", super::super::ERA_MODEL_SEP, MODEL);
+    let dated_model = format!("{HISTORICAL_ERA}{}{}", super::super::ERA_LANE_SEP, MODEL);
     let row = store
         .ledger()
         .get_usage(&super::super::era_bucket(bucket), window)
@@ -366,7 +366,7 @@ async fn raw_entry_identity_survives_unknown_budget_flush_and_later_same_timesta
             .await
             .unwrap();
         for (era, expected) in [(old, CONCURRENT_INPUT), (new, NEXT_INPUT)] {
-            let name = super::super::era_model(era, MODEL);
+            let name = super::super::era_lane(era, MODEL);
             let segment = dated.models.iter().find(|row| row.model == name).unwrap();
             assert_eq!(
                 Count::from_stored(
@@ -391,7 +391,7 @@ async fn raw_entry_identity_survives_unknown_budget_flush_and_later_same_timesta
             .1
             .iter()
             .flat_map(|(_, _, delta)| &delta.models)
-            .all(|row| row.model != super::super::era_model(new, MODEL)));
+            .all(|row| row.model != super::super::era_lane(new, MODEL)));
     }
 }
 
@@ -519,7 +519,7 @@ async fn ordinary_large_positive_debt_flushes_all_chunks_with_historical_counts(
         .get_usage(&super::super::era_bucket(&key.id), 0)
         .await
         .unwrap();
-    let dated_model = format!("{HISTORICAL_ERA}{}{}", super::super::ERA_MODEL_SEP, MODEL);
+    let dated_model = format!("{HISTORICAL_ERA}{}{}", super::super::ERA_LANE_SEP, MODEL);
     assert_eq!(
         era.models
             .iter()

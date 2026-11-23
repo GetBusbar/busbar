@@ -221,8 +221,8 @@ fn sample_key(id: &str, hash: &str) -> VirtualKey {
     }
 }
 
-fn flat_cost(fee: i64) -> crate::cost::CostModel {
-    crate::cost::CostModel::flat(fee)
+fn flat_cost(fee: i64) -> crate::cost::CostBasis {
+    crate::cost::CostBasis::flat(fee)
 }
 
 fn one_entry_card(
@@ -268,36 +268,36 @@ fn budget_group_cfg(cap: i64, period: &str, parent: Option<&str>) -> crate::conf
     }
 }
 
-fn card_cost(model: &str, input_utok: f64) -> crate::cost::CostModel {
-    crate::cost::CostModel::resolve_parts(
+fn card_cost(model: &str, input_utok: f64) -> crate::cost::CostBasis {
+    crate::cost::CostBasis::resolve_parts(
         Some(&one_entry_card(model, input_utok)),
         0,
         &std::collections::BTreeMap::new(),
     )
 }
 
-fn group_cost(fee: i64, groups: &[(&str, i64, &str, Option<&str>)]) -> crate::cost::CostModel {
+fn group_cost(fee: i64, groups: &[(&str, i64, &str, Option<&str>)]) -> crate::cost::CostBasis {
     let groups_cfg: std::collections::BTreeMap<String, crate::config::GroupCfg> = groups
         .iter()
         .map(|(name, cap, period, parent)| {
             (name.to_string(), budget_group_cfg(*cap, period, *parent))
         })
         .collect();
-    crate::cost::CostModel::resolve_parts(None, fee, &groups_cfg)
+    crate::cost::CostBasis::resolve_parts(None, fee, &groups_cfg)
 }
 
 fn card_and_group_cost(
     model: &str,
     input_utok: f64,
     groups: &[(&str, i64, &str, Option<&str>)],
-) -> crate::cost::CostModel {
+) -> crate::cost::CostBasis {
     let groups_cfg: std::collections::BTreeMap<String, crate::config::GroupCfg> = groups
         .iter()
         .map(|(name, cap, period, parent)| {
             (name.to_string(), budget_group_cfg(*cap, period, *parent))
         })
         .collect();
-    crate::cost::CostModel::resolve_parts(Some(&one_entry_card(model, input_utok)), 0, &groups_cfg)
+    crate::cost::CostBasis::resolve_parts(Some(&one_entry_card(model, input_utok)), 0, &groups_cfg)
 }
 
 fn tt(n: u64) -> std::collections::BTreeMap<String, u64> {
@@ -943,8 +943,8 @@ async fn test_govstate_lookup_pool_allowed_refresh() {
     assert!(gov.lookup_by_sub("no-such-id").is_none());
 
     let resolved = gov.lookup_by_sub("k1").unwrap();
-    assert!(pool_allowed(&resolved, "prod"));
-    assert!(!pool_allowed(&resolved, "other"));
+    assert!(set_allowed(&resolved, "prod"));
+    assert!(!set_allowed(&resolved, "other"));
 
     let mut k2 = sample_key("k2", "binding:k2:gen1");
     k2.allowed_scopes = None;
@@ -958,14 +958,14 @@ async fn test_govstate_lookup_pool_allowed_refresh() {
     gov.refresh_async().await.unwrap();
     let r2 = gov.lookup_by_sub("k2").unwrap();
     assert!(
-        !pool_allowed(&r2, "anything"),
+        !set_allowed(&r2, "anything"),
         "no allowed_pools at all = NO pools (deny by default)"
     );
 
     let mut k3 = sample_key("k3", "h3");
     k3.allowed_scopes = Some(vec![]);
     assert!(
-        !pool_allowed(&k3, "prod"),
+        !set_allowed(&k3, "prod"),
         "explicit [] = NO pools, never all"
     );
 }
@@ -1625,7 +1625,7 @@ async fn test_rate_headroom_reports_fraction_remaining() {
     let now = 1_700_000_040;
 
     let unl = sample_key("ku", "hu");
-    let no_groups = crate::cost::CostModel::flat(0);
+    let no_groups = crate::cost::CostBasis::flat(0);
     assert_eq!(gov.rate_headroom(&no_groups, &unl, None, now), None);
 
     let zero_cfg: std::collections::BTreeMap<String, crate::config::GroupCfg> =
@@ -1648,7 +1648,7 @@ async fn test_rate_headroom_reports_fraction_remaining() {
                 ..Default::default()
             },
         )]);
-    let zero = crate::cost::CostModel::resolve_parts(None, 0, &zero_cfg);
+    let zero = crate::cost::CostBasis::resolve_parts(None, 0, &zero_cfg);
     let mut kz = sample_key("kz", "hz");
     kz.group = Some("z".to_string());
     assert_eq!(
@@ -1690,7 +1690,7 @@ async fn test_rate_headroom_reports_fraction_remaining() {
                 ..Default::default()
             },
         )]);
-    let cost = crate::cost::CostModel::resolve_parts(None, 0, &cfg);
+    let cost = crate::cost::CostBasis::resolve_parts(None, 0, &cfg);
     let mut k = sample_key("k1", "h1");
     k.group = Some("g".to_string());
     assert_eq!(gov.rate_headroom(&cost, &k, None, now), Some(1.0));
@@ -1993,7 +1993,7 @@ async fn test_negative_fee_and_rate_clamp_to_zero() {
                 "team".to_string(),
                 budget_group_cfg(100, "total", None),
             )]);
-        crate::cost::CostModel::resolve_parts(None, -50, &groups)
+        crate::cost::CostBasis::resolve_parts(None, -50, &groups)
     };
 
     for _ in 0..5 {
@@ -2017,7 +2017,7 @@ async fn test_negative_fee_and_rate_clamp_to_zero() {
         "a negative token rate is an unpriced class, and the read refuses: {refused:?}"
     );
     let tokens: u64 = gov
-        .bucket_model_tokens_async("k1", crate::governance::WINDOW_TOTAL, 1_700_000_000)
+        .bucket_lane_tokens_async("k1", crate::governance::WINDOW_TOTAL, 1_700_000_000)
         .await
         .unwrap()
         .iter()
@@ -2674,7 +2674,7 @@ async fn test_hydrate_budgets_propagates_store_error() {
         .unwrap();
     store.usage_read_down.store(true, Ordering::SeqCst);
     let err = gov
-        .hydrate_budgets_async(&crate::cost::CostModel::flat(1), 0)
+        .hydrate_budgets_async(&crate::cost::CostBasis::flat(1), 0)
         .await
         .expect_err(
             "a store get_usage error must PROPAGATE (fail boot), not reset budgets to zero",
@@ -3425,7 +3425,7 @@ async fn test_budget_sweep_evicts_idle_attribution_cells_but_never_group_caps() 
         map.insert("vk_unflushed".into(), all_time(9, true, now - idle_for));
     }
 
-    let cost = crate::cost::CostModel::resolve_parts(
+    let cost = crate::cost::CostBasis::resolve_parts(
         None,
         1,
         &std::collections::BTreeMap::from([(
@@ -4570,7 +4570,7 @@ async fn test_budget_sweep_only_exempts_group_cells_that_still_enforce_a_cap() {
             ("capped".to_string(), budget_group_cfg(5000, "total", None)),
             ("uncapped".to_string(), crate::config::GroupCfg::default()),
         ]);
-    let cost = crate::cost::CostModel::resolve_parts(None, 1, &groups);
+    let cost = crate::cost::CostBasis::resolve_parts(None, 1, &groups);
 
     let idle = || BudgetCell {
         flushing_windows: Default::default(),
@@ -4733,7 +4733,7 @@ async fn test_reclaim_group_cells_drops_the_per_group_concurrent_gauge() {
     let groups: std::collections::BTreeMap<String, crate::config::GroupCfg> = (0..N)
         .map(|i| (format!("churny-{i}"), concurrent_group()))
         .collect();
-    let cost = crate::cost::CostModel::resolve_parts(None, 0, &groups);
+    let cost = crate::cost::CostBasis::resolve_parts(None, 0, &groups);
 
     for i in 0..N {
         let mut key = sample_key(&format!("k-{i}"), &format!("h-{i}"));
@@ -4800,7 +4800,7 @@ async fn test_sweep_exemption_survives_a_group_name_containing_the_id_delimiters
             ),
             ("user:alice".to_string(), crate::config::GroupCfg::default()),
         ]);
-    let cost = crate::cost::CostModel::resolve_parts(None, 1, &groups);
+    let cost = crate::cost::CostBasis::resolve_parts(None, 1, &groups);
 
     let idle = || BudgetCell {
         flushing_windows: Default::default(),
@@ -5732,7 +5732,7 @@ async fn the_metering_accrual_reads_the_millisecond_clock_not_the_lifted_second(
     );
 }
 
-fn plane_fee_cost(cap: i64) -> crate::cost::CostModel {
+fn plane_fee_cost(cap: i64) -> crate::cost::CostBasis {
     use busbar_kernel_ledger::cost::PlaneFees;
     let fees = crate::config::PlaneFeesMap::from([
         (
@@ -5774,7 +5774,7 @@ async fn team_gov() -> (
 
 const AT: u64 = 1_700_000_000;
 
-async fn spend(gov: &GovState, cost: &crate::cost::CostModel) -> i64 {
+async fn spend(gov: &GovState, cost: &crate::cost::CostBasis) -> i64 {
     gov.usage_for_async(cost, "k1", AT)
         .await
         .unwrap()

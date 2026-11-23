@@ -230,7 +230,7 @@ impl Walk {
     pub fn pinned(budget_secs: u64, at: Reading) -> Self {
         Self {
             ctx: RequestCtx::new(budget_secs, secs(at), millis(at)),
-            phase: Phase::Shed(Shed::empty_pool()),
+            phase: Phase::Shed(Shed::empty_set()),
             hops: 0,
             taken: 0,
             order: Vec::new(),
@@ -310,10 +310,10 @@ impl Walk {
                 Phase::Shed(shed) => return Step::Shed(shed),
                 Phase::Primary(name) => {
                     let Some(set) = ports.pools.get(&name) else {
-                        return Step::Shed(Shed::empty_pool());
+                        return Step::Shed(Shed::empty_set());
                     };
                     if set.admissible_members().is_empty() {
-                        return Step::Shed(Shed::empty_pool());
+                        return Step::Shed(Shed::empty_set());
                     }
                     if self.hops <= set.failover().max_hops {
                         match self.pick(
@@ -359,7 +359,7 @@ impl Walk {
                     self.phase = Phase::Terminal(name, false);
                 }
                 Phase::Terminal(name, primary) => {
-                    self.ctx.mark_pool_visited(&name);
+                    self.ctx.mark_set_visited(&name);
                     let Some(set) = ports.pools.get(&name) else {
                         return Step::Shed(set_shed(ports, &name, &[], now, token));
                     };
@@ -382,12 +382,12 @@ impl Walk {
                                 .pools
                                 .get_key_value(target.as_str())
                                 .map(|(key, _)| key)
-                                .filter(|_| !self.ctx.is_pool_visited(target));
+                                .filter(|_| !self.ctx.is_set_visited(target));
                             let Some(spill) = spill else {
                                 let secs = retry_after_secs(ports.breaker, &[], target, now, token);
                                 return Step::Shed(Shed::overloaded(secs));
                             };
-                            self.ctx.mark_pool_visited(spill);
+                            self.ctx.mark_set_visited(spill);
                             self.phase = Phase::Spill(spill.clone());
                         }
                         OnExhausted::LeastBad => {

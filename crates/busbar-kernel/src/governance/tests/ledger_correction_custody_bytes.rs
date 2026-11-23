@@ -57,8 +57,8 @@ fn model(
     era: RawRateEra,
     cur: &[(&str, i128)],
     flushed: &[(&str, i128)],
-) -> Option<ModelCell> {
-    ModelCell::new(name.into(), era, units(cur), units(flushed), units(flushed))
+) -> Option<LaneCell> {
+    LaneCell::new(name.into(), era, units(cur), units(flushed), units(flushed))
 }
 
 /// The accepted branch: eras first charged 900, 300, 300 under an exact entry, then 600 (charged
@@ -143,7 +143,7 @@ fn rolled_cell() -> BudgetCell {
         ],
         rolled_eras: vec![(
             WINDOW - 60,
-            debt(0, &era_model(dated(900), "m"), "input", 4_500_000),
+            debt(0, &era_lane(dated(900), "m"), "input", 4_500_000),
         )],
         ..accepted()
     }

@@ -63,7 +63,7 @@ fn concurrent_unit_ends_land_their_money_while_the_book_is_held() {
             ..Default::default()
         },
     )]);
-    let cost = Arc::new(busbar_kernel::cost::CostModel::resolve_parts(
+    let cost = Arc::new(busbar_kernel::cost::CostBasis::resolve_parts(
         Some(&rates),
         0,
         &std::collections::BTreeMap::new(),

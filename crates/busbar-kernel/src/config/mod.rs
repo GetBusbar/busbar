@@ -1649,7 +1649,7 @@ pub use busbar_kernel::config::sections::{
 };
 
 pub use busbar_kernel::config::sections::{
-    rate_entry_per_mtok, zero_cache_write_models, ConfigMgmtCfg, ExportDefCfg, ExportDefs,
+    rate_entry_per_mtok, zero_cache_write_lanes, ConfigMgmtCfg, ExportDefCfg, ExportDefs,
     RateEntryCfg,
 };
 
@@ -2226,7 +2226,7 @@ fn resolve_advised(
 
     let declared = deploy.declared.0.values().map(AsRef::as_ref);
     for section in declared {
-        for (path, provider_name) in section.model_provider_refs() {
+        for (path, provider_name) in section.member_provider_refs() {
             match resolved_providers.get(&provider_name) {
                 None => {
                     let mut names: Vec<&str> =

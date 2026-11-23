@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::config::groups::{valid_selected_identifier, LimitMetric};
-use crate::cost::CostModel;
+use crate::cost::CostBasis;
 use crate::plane_driver::port_upstream::TargetIdentity;
 use crate::plane_driver::PreparedRateAttempt;
 use crate::state::App;
@@ -65,14 +65,14 @@ pub(crate) type Availability = BTreeMap<Box<str>, BTreeMap<Box<str>, bool>>;
 /// rate cells.
 pub struct PendingSelectedPolicy {
     pub(crate) groups: BTreeMap<String, Vec<CompiledRule>>,
-    pub(crate) cost: Arc<CostModel>,
+    pub(crate) cost: Arc<CostBasis>,
     pub(crate) available: Arc<Availability>,
     pub(crate) previous: Option<Arc<()>>,
 }
 
 pub struct SelectedPolicy {
     pub(crate) groups: BTreeMap<String, Vec<CompiledRule>>,
-    cost: Arc<CostModel>,
+    cost: Arc<CostBasis>,
     pub(crate) available: Arc<Availability>,
     revision: u64,
     pub(crate) activated_minute: u64,
@@ -103,7 +103,7 @@ struct CurrentRequest<'a> {
 }
 
 impl SelectedPolicy {
-    pub(crate) fn matches_cost(&self, cost: &Arc<CostModel>) -> bool {
+    pub(crate) fn matches_cost(&self, cost: &Arc<CostBasis>) -> bool {
         Arc::ptr_eq(&self.cost, cost)
     }
 
@@ -359,7 +359,7 @@ fn compatible_definition(
 impl PendingSelectedPolicy {
     pub(crate) fn matches_candidate(
         &self,
-        cost: &Arc<CostModel>,
+        cost: &Arc<CostBasis>,
         previous: Option<&SelectedPolicy>,
     ) -> bool {
         Arc::ptr_eq(&self.cost, cost)

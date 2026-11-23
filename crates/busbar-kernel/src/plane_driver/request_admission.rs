@@ -13,7 +13,7 @@ use busbar_contract::UnitKey;
 use super::money::UnitMoney;
 use super::port_egress::SeatMemberSet;
 use super::provider_catalog::{CatalogPlan, RouteKind};
-use crate::cost::CostModel;
+use crate::cost::CostBasis;
 use crate::governance::{AdmitGrant, GovState, PLANE_LANE_SEP};
 use crate::host_services::InvocationContext;
 use crate::plane_grants::grant::approves;
@@ -524,7 +524,7 @@ impl RequestWalk {
 pub struct RequestAllocation {
     context: InvocationContext,
     key: Arc<VirtualKey>,
-    cost: Arc<CostModel>,
+    cost: Arc<CostBasis>,
     arrived: u64,
     selection: Option<Arc<SelectedResources>>,
     /// The governance book whose `on_exhaust: downgrade` budgets re-route a forwarded walk
@@ -539,7 +539,7 @@ pub struct RequestAllocation {
 impl RequestAllocation {
     pub fn new(
         context: InvocationContext,
-        cost: Arc<CostModel>,
+        cost: Arc<CostBasis>,
         arrived: u64,
     ) -> Result<Self, AdmissionError> {
         if !context.is_live() {
@@ -742,7 +742,7 @@ pub struct RequestMemberSetReceipt {
     key: Arc<VirtualKey>,
     routes: Arc<()>,
     grants: Arc<MemberGrants>,
-    cost: Arc<CostModel>,
+    cost: Arc<CostBasis>,
     arrived: u64,
     member_set: String,
     domain: RequestDomain,
@@ -811,7 +811,7 @@ impl CommittingRequest {
     pub fn key(&self) -> &Arc<VirtualKey> {
         &self.route.key
     }
-    pub fn cost(&self) -> &Arc<CostModel> {
+    pub fn cost(&self) -> &Arc<CostBasis> {
         &self.route.cost
     }
     pub fn member_set(&self) -> &str {
@@ -978,7 +978,7 @@ impl AdmittedRequest {
     pub fn key(&self) -> &Arc<VirtualKey> {
         &self.money.key
     }
-    pub fn cost(&self) -> &Arc<CostModel> {
+    pub fn cost(&self) -> &Arc<CostBasis> {
         &self.money.cost
     }
     pub fn member_set(&self) -> &str {

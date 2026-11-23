@@ -18,7 +18,7 @@ use busbar_ports::CallCx;
 
 use crate::auth::ChainVerdict;
 use crate::config::groups::GroupCfg;
-use crate::cost::CostModel;
+use crate::cost::CostBasis;
 use crate::governance::current_credential::CurrentCredentialRefusal;
 use crate::governance::selected_policy::{
     SelectedPolicy, SelectedPolicyRefusal, SelectedTargetConfig, SelectedTargetKind,
@@ -324,7 +324,7 @@ fn app_for(
     )).unwrap();
     let mut app = crate::inbound::native::tests::app();
     let next = Arc::get_mut(&mut app).unwrap();
-    next.cost = Arc::new(CostModel::resolve_parts(None, 0, &groups));
+    next.cost = Arc::new(CostBasis::resolve_parts(None, 0, &groups));
     next.governance = Some(gov.clone());
     next.port_seats = Arc::from([seat]);
     let pending = SelectedPolicy::compile(&groups, next.cost.clone(), &[target], previous).unwrap();

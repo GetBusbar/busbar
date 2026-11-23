@@ -10,18 +10,18 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::config::groups::{valid_selected_identifier, GroupCfg, LimitCfg, LimitMetric};
-use crate::cost::CostModel;
+use crate::cost::CostBasis;
 use crate::governance::selected_policy::{
     Availability, CompiledRule, PendingSelectedPolicy, SelectedPolicy, SelectedTargetConfig,
     MAX_APPLICABLE,
 };
 
 impl SelectedPolicy {
-    /// Run against the same validated groups, CostModel and actual target set that the
+    /// Run against the same validated groups, CostBasis and actual target set that the
     /// candidate App will publish. Ordinary group and member validation remains with its owner.
     pub fn compile(
         groups: &BTreeMap<String, GroupCfg>,
-        cost: Arc<CostModel>,
+        cost: Arc<CostBasis>,
         targets: &[SelectedTargetConfig<'_>],
         previous: Option<&Self>,
     ) -> Result<PendingSelectedPolicy, Vec<String>> {
@@ -58,13 +58,13 @@ impl SelectedPolicy {
         Self::compile_groups(groups, cost, Arc::new(available), previous, errors)
     }
 
-    /// A group-only change: the candidate's groups and its CostModel, against the same actual
+    /// A group-only change: the candidate's groups and its CostBasis, against the same actual
     /// targets this policy was compiled for (their availability is unchanged by a group change).
     /// Activation keeps each unchanged rule's activation minute, as a reload does.
     pub fn regroup(
         &self,
         groups: &BTreeMap<String, GroupCfg>,
-        cost: Arc<CostModel>,
+        cost: Arc<CostBasis>,
     ) -> Result<PendingSelectedPolicy, Vec<String>> {
         Self::compile_groups(
             groups,
@@ -79,7 +79,7 @@ impl SelectedPolicy {
     /// are reported after the group checks, as one compile always reported them.
     fn compile_groups(
         groups: &BTreeMap<String, GroupCfg>,
-        cost: Arc<CostModel>,
+        cost: Arc<CostBasis>,
         available: Arc<Availability>,
         previous: Option<&Self>,
         target_errors: Vec<String>,

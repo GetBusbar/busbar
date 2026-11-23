@@ -12,7 +12,7 @@ impl GovState {
 
     pub async fn usage_for_async(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         id: &str,
         now: u64,
     ) -> RecordStoreResult<Option<DerivedUsage>> {
@@ -26,7 +26,7 @@ impl GovState {
 
     pub async fn viewed_bucket_usage_async(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         bucket_id: &str,
         budget_period: &str,
         include_request_fee: bool,
@@ -48,7 +48,7 @@ impl GovState {
         )
     }
 
-    pub async fn bucket_model_tokens_async(
+    pub async fn bucket_lane_tokens_async(
         &self,
         bucket_id: &str,
         budget_period: &str,
@@ -86,7 +86,7 @@ pub(crate) fn model_lanes(
     cell: &BudgetCell,
     observed: &crate::persistence::observations::BudgetTotal,
 ) -> RecordStoreResult<Vec<(String, std::collections::BTreeMap<String, Count>)>> {
-    crate::off_path::governance::runtime::native_runtime_model_lanes(
+    crate::off_path::governance::runtime::native_runtime_lanes(
         cell.models.iter().map(|model| (&*model.model, &model.cur)),
         observed,
     )
@@ -95,7 +95,7 @@ pub(crate) fn model_lanes(
 impl GovState {
     pub async fn derived_bucket_usage_async(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         bucket_id: &str,
         budget_period: &str,
         include_request_fee: bool,
@@ -114,7 +114,7 @@ impl GovState {
 
     pub async fn derived_bucket_usage_priced_async(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         bucket_id: &str,
         budget_period: &str,
         include_request_fee: bool,
@@ -149,7 +149,7 @@ impl GovState {
 
     pub(crate) fn price_observed_cell(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         include_request_fee: bool,
         cell: &BudgetCell,
         observed: &crate::persistence::observations::BudgetTotal,

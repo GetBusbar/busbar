@@ -113,7 +113,7 @@ fn a_custody_fee_split_reads_back_in_its_stored_order() {
 #[test]
 fn a_custody_cell_naming_one_model_era_twice_is_refused() {
     let counted = |era: RawRateEra| {
-        ModelCell::new(
+        LaneCell::new(
             "m".into(),
             era,
             BTreeMap::from([("input".to_owned(), Count::from_integer(1).unwrap())]),

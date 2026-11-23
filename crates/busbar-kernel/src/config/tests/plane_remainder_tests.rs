@@ -151,7 +151,7 @@ fn a_plane_sections_fees_are_lifted_off_before_the_plane_sees_them() {
 /// E:131 (MONEY). An admin config apply's body is read by the apply's own reader
 /// (`deploy_from_deserializer` over the JSON `config`, under the read's grammar admitting two plane
 /// instances), resolved, and priced as the applied generation's App prices it
-/// (`CostModel::resolve_parts(..).with_plane_fees(..)`). A body moving one plane's `fees:` moves that
+/// (`CostBasis::resolve_parts(..).with_plane_fees(..)`). A body moving one plane's `fees:` moves that
 /// plane's fee and nothing else: the other plane's fees and the flat fee stay, the card's changed
 /// fields name that plane alone, and the plane's own section never carries its fees. ROOT-TERM-CUT:
 /// the 1.5.5 flat fee belongs to the plane under `pools:` (`pools.fees.per_request`), one plane fee among them.
@@ -191,7 +191,7 @@ fn config_apply_accepts_a_plane_section_and_moves_that_planes_own_fee() {
             .unwrap_or_else(|e| panic!("the apply body carrying plane sections parses: {e}"));
         let cfg = resolve(&deploy, &HashMap::new()).expect("the applied document resolves");
         // No flat fee is left to hand the card: every fee is a plane's.
-        let cost = crate::cost::CostModel::resolve_parts(cfg.rate_card.as_ref(), 0, &cfg.groups)
+        let cost = crate::cost::CostBasis::resolve_parts(cfg.rate_card.as_ref(), 0, &cfg.groups)
             .with_plane_fees(&cfg.plane_fees);
         (deploy, cfg, cost)
     };

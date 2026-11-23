@@ -595,7 +595,7 @@ mod dated_rate_card_history {
         )
     }
 
-    fn newest_cost() -> busbar_kernel::cost::CostModel {
+    fn newest_cost() -> busbar_kernel::cost::CostBasis {
         let rates = std::collections::BTreeMap::from([(
             LANE.to_string(),
             busbar_kernel::config::RateEntryCfg {
@@ -606,7 +606,7 @@ mod dated_rate_card_history {
                 ..Default::default()
             },
         )]);
-        busbar_kernel::cost::CostModel::resolve_parts(
+        busbar_kernel::cost::CostBasis::resolve_parts(
             Some(&rates),
             0,
             &std::collections::BTreeMap::new(),
@@ -1353,9 +1353,9 @@ fn an_admin_view_shows_only_declared_public_setting_values() {
 fn fractional_metering_row_matches_canonical_tally_and_keeps_numeric_json() {
     use busbar_contract::count::Count;
     use busbar_contract::records::{MeteringRow, UNIT_INPUT};
-    use busbar_kernel::cost::{CostModel, Tally, STANDARD_TIER_BP};
+    use busbar_kernel::cost::{CostBasis, Tally, STANDARD_TIER_BP};
     use std::collections::BTreeMap;
-    let cost = CostModel::resolve_parts(
+    let cost = CostBasis::resolve_parts(
         Some(&BTreeMap::from([(
             "fractional-model".into(),
             busbar_kernel::config::RateEntryCfg {
@@ -1422,9 +1422,9 @@ fn fractional_metering_row_matches_canonical_tally_and_keeps_numeric_json() {
 fn submicro_metering_rows_project_once_per_final_usage_view() {
     use busbar_contract::count::Count;
     use busbar_contract::records::{MeteringRow, UNIT_INPUT};
-    use busbar_kernel::cost::{CostModel, History, Tally, STANDARD_TIER_BP};
+    use busbar_kernel::cost::{CostBasis, History, Tally, STANDARD_TIER_BP};
     use std::collections::BTreeMap;
-    let cost = Arc::new(CostModel::resolve_parts(
+    let cost = Arc::new(CostBasis::resolve_parts(
         Some(&BTreeMap::from([(
             "fractional-model".into(),
             busbar_kernel::config::RateEntryCfg {
@@ -1583,11 +1583,11 @@ fn plugin_configuration_corrupt_and_unknown_inventory_have_no_store_ownership() 
 #[test]
 fn full_range_free_usage_projects_all_classes_and_exact_inverse() {
     use busbar_contract::{records::MeteringRow, Count};
-    use busbar_kernel::cost::CostModel;
+    use busbar_kernel::cost::CostBasis;
     use busbar_kernel::governance::UsageAdjustment;
     use std::collections::BTreeMap;
 
-    let cost = Arc::new(CostModel::resolve_parts(
+    let cost = Arc::new(CostBasis::resolve_parts(
         Some(&BTreeMap::from([(
             "wide-model".into(),
             busbar_kernel::config::RateEntryCfg {
@@ -1800,7 +1800,7 @@ fn class_parent_export_projects_counts_after_disjoint_pricing() {
     busbar_kernel::plane_driver::registry::publish_planes(&[&CLASS_PARENT_PLANE]);
     use busbar_contract::{count::Count, records::MeteringRow};
     use std::collections::BTreeMap;
-    let cost = busbar_kernel::cost::CostModel::resolve_parts(
+    let cost = busbar_kernel::cost::CostBasis::resolve_parts(
         Some(&BTreeMap::from([(
             "subject".into(),
             busbar_kernel::config::RateEntryCfg {
@@ -1866,7 +1866,7 @@ fn class_parent_export_projects_counts_after_disjoint_pricing() {
     let mut history = History::opening(cost.card().clone(), 0);
     let mut first = row.clone();
     first.pricing_version = history.entries()[0].id().metering_version();
-    let newer = busbar_kernel::cost::CostModel::resolve_parts(
+    let newer = busbar_kernel::cost::CostBasis::resolve_parts(
         Some(&BTreeMap::from([(
             "subject".into(),
             busbar_kernel::config::RateEntryCfg {
@@ -1916,10 +1916,10 @@ fn class_parent_export_projects_counts_after_disjoint_pricing() {
 #[test]
 fn observation_export_merges_once_and_preserves_original_accounting() {
     use busbar_contract::{count::Count, records::MeteringRow};
-    use busbar_kernel::{cost::CostModel, persistence::observations::DatedRecord};
+    use busbar_kernel::{cost::CostBasis, persistence::observations::DatedRecord};
     use std::collections::BTreeMap;
     let cost = |rate| {
-        Arc::new(CostModel::resolve_parts(
+        Arc::new(CostBasis::resolve_parts(
             Some(&BTreeMap::from([(
                 "ordinary".into(),
                 busbar_kernel::config::RateEntryCfg {
@@ -2021,7 +2021,7 @@ fn observation_export_merges_once_and_preserves_original_accounting() {
 #[test]
 fn observation_export_detail_preserves_decimal_strings_above_js_integer_range() {
     use busbar_contract::count::Count;
-    use busbar_kernel::{cost::CostModel, persistence::observations::DatedRecord};
+    use busbar_kernel::{cost::CostBasis, persistence::observations::DatedRecord};
     use std::collections::BTreeMap;
     let exact = "9007199254740993.000001";
     let record = DatedRecord {
@@ -2039,7 +2039,7 @@ fn observation_export_detail_preserves_decimal_strings_above_js_integer_range() 
         spent_nanos: 0,
     };
     let view = super::operations::project_usage_rows_with_observations(
-        Arc::new(CostModel::resolve_parts(None, 0, &BTreeMap::new())),
+        Arc::new(CostBasis::resolve_parts(None, 0, &BTreeMap::new())),
         None,
         None,
         UsageWindow {

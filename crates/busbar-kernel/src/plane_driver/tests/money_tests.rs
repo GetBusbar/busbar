@@ -36,11 +36,11 @@ fn ctx(key: u64) -> UnitCtx {
     }
 }
 
-fn cost(budget_cents: Option<u64>, fee: i64) -> Arc<CostModel> {
+fn cost(budget_cents: Option<u64>, fee: i64) -> Arc<CostBasis> {
     Arc::new(cost_model(budget_cents, fee))
 }
 
-fn cost_model(budget_cents: Option<u64>, fee: i64) -> CostModel {
+fn cost_model(budget_cents: Option<u64>, fee: i64) -> CostBasis {
     let limits = budget_cents
         .map(|amount| {
             vec![LimitCfg {
@@ -71,7 +71,7 @@ fn cost_model(budget_cents: Option<u64>, fee: i64) -> CostModel {
     };
 
     let card = BTreeMap::from([("m".to_string(), rate()), ("m2".to_string(), rate())]);
-    CostModel::resolve_parts(Some(&card), fee, &groups)
+    CostBasis::resolve_parts(Some(&card), fee, &groups)
 }
 
 fn key() -> Arc<VirtualKey> {
@@ -103,7 +103,7 @@ struct Rig {
     gov: Arc<GovState>,
     money: PlaneMoney,
     posted: Arc<Posted>,
-    cost: Arc<CostModel>,
+    cost: Arc<CostBasis>,
     key: Arc<VirtualKey>,
 
     unit: UnitMoney,
@@ -616,7 +616,7 @@ async fn a_failed_over_unit_ledgers_and_meters_under_the_serving_member() {
     );
     let models: Vec<String> = r
         .gov
-        .bucket_model_tokens_async(&r.key.id, WINDOW_TOTAL, NOW)
+        .bucket_lane_tokens_async(&r.key.id, WINDOW_TOTAL, NOW)
         .await
         .unwrap()
         .into_iter()
@@ -683,7 +683,7 @@ async fn a_plane_named_lane_is_the_units_ledger_lane_not_its_route_entry() {
     );
     let models: Vec<String> = r
         .gov
-        .bucket_model_tokens_async(&r.key.id, WINDOW_TOTAL, NOW)
+        .bucket_lane_tokens_async(&r.key.id, WINDOW_TOTAL, NOW)
         .await
         .unwrap()
         .into_iter()
@@ -801,8 +801,8 @@ async fn billing_off_serves_free_writes_its_metering_row_reading_zero_yet_still_
     )]);
     let mut counts = Vec::new();
     for (billed, cost) in [
-        (false, CostModel::resolve_parts(None, 0, &groups)),
-        (true, CostModel::resolve_parts(Some(&card), 0, &groups)),
+        (false, CostBasis::resolve_parts(None, 0, &groups)),
+        (true, CostBasis::resolve_parts(Some(&card), 0, &groups)),
     ] {
         let mut r = rig(None, 0).await;
         assert_eq!(cost.pricing_enabled(), billed);
@@ -1898,7 +1898,7 @@ async fn the_real_governor_concurrency_grant_lives_through_every_unit_and_frees_
             ..Default::default()
         },
     )]);
-    r.cost = Arc::new(CostModel::resolve_parts(None, 5, &groups));
+    r.cost = Arc::new(CostBasis::resolve_parts(None, 5, &groups));
     r.unit.cost = r.cost.clone();
     let parent = admit_parent(&r);
     assert_eq!(parent.grant.held(), 1, "an actual concurrent hold exists");
@@ -2259,7 +2259,7 @@ async fn the_actual_reservation_grant_holds_concurrency_across_settled_mint_and_
                 ..Default::default()
             },
         )]);
-        r.cost = Arc::new(CostModel::resolve_parts(None, 5, &groups));
+        r.cost = Arc::new(CostBasis::resolve_parts(None, 5, &groups));
         r.unit.cost = r.cost.clone();
         let reservation = reserve_parent(&r);
         assert_eq!(
@@ -2485,7 +2485,7 @@ async fn exact_decimal_checkpoints_survive_settlement_flush_and_governor_reopen(
             ..Default::default()
         },
     )]);
-    r.cost = Arc::new(CostModel::resolve_parts(Some(&rates), 0, &BTreeMap::new()));
+    r.cost = Arc::new(CostBasis::resolve_parts(Some(&rates), 0, &BTreeMap::new()));
     r.unit.cost = Arc::clone(&r.cost);
     let mut total = Count::ZERO;
     let mut tally = Tally::at_rate_card(r.cost.card());
@@ -2558,7 +2558,7 @@ async fn exact_decimal_checkpoints_survive_settlement_flush_and_governor_reopen(
     );
     assert_eq!(
         reopened
-            .bucket_model_tokens_async(&key_id, WINDOW_TOTAL, NOW)
+            .bucket_lane_tokens_async(&key_id, WINDOW_TOTAL, NOW)
             .await
             .unwrap(),
         vec![("m".into(), BTreeMap::from([("input".into(), total)]))]
@@ -3304,7 +3304,7 @@ async fn the_child_budget_read_refuses_only_a_spent_budget_and_changes_nothing()
 }
 
 /// The rig's cost model with its one budget limit set to `on_exhaustion: finish`.
-fn finish_cost(budget_cents: u64) -> Arc<CostModel> {
+fn finish_cost(budget_cents: u64) -> Arc<CostBasis> {
     let groups = BTreeMap::from([(
         "g".to_string(),
         GroupCfg {
@@ -3329,7 +3329,7 @@ fn finish_cost(budget_cents: u64) -> Arc<CostModel> {
         ..Default::default()
     };
     let card = BTreeMap::from([("m".to_string(), rate())]);
-    Arc::new(CostModel::resolve_parts(Some(&card), 0, &groups))
+    Arc::new(CostBasis::resolve_parts(Some(&card), 0, &groups))
 }
 
 /// SESSION-BUDGET-CUT: a live session unit (the unit's session fact) on a dry budget is cut at the
@@ -3554,7 +3554,7 @@ async fn a_request_unit_on_a_finish_limit_records_no_overshoot() {
 /// credit top-up, then the admission.
 async fn fleet_session(
     store: &Arc<crate::persistence::facade::CoreStore>,
-    cost: &Arc<CostModel>,
+    cost: &Arc<CostBasis>,
     key: &Arc<VirtualKey>,
 ) -> PlaneMoney {
     let gov = Arc::new(

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use busbar_kernel::config::groups::GroupCfg;
 use busbar_kernel::config::RootCfg;
-use busbar_kernel::cost::CostModel;
+use busbar_kernel::cost::CostBasis;
 use busbar_kernel::governance::selected_policy::{
     PendingSelectedPolicy, SelectedPolicy, SelectedTargetConfig, SelectedTargetKind,
 };
@@ -41,7 +41,7 @@ pub(crate) struct CapturedSelectedPolicy {
 impl CapturedSelectedPolicy {
     pub(crate) fn compile(
         self,
-        cost: Arc<CostModel>,
+        cost: Arc<CostBasis>,
         previous: Option<&SelectedPolicy>,
     ) -> Result<PendingSelectedPolicy, Vec<String>> {
         let targets: Vec<_> = self

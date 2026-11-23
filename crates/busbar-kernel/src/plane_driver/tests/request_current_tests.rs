@@ -53,7 +53,7 @@ async fn current_route_preserves_original_domain_and_authorized_fallback_reach()
     let walk = RequestWalk::new(&ctx).unwrap();
     let receipt = RequestAllocation::new(
         ctx,
-        Arc::new(CostModel::resolve_parts(None, 0, &Default::default())),
+        Arc::new(CostBasis::resolve_parts(None, 0, &Default::default())),
         1000,
     )
     .unwrap()

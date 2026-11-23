@@ -205,7 +205,7 @@ fn positive_current(
             if lane.era != RawRateEra::legacy(0) {
                 change_unit(
                     &mut dated,
-                    &era_model(lane.era, &lane.model),
+                    &era_lane(lane.era, &lane.model),
                     unit,
                     amount.micros(),
                 );
@@ -402,7 +402,7 @@ impl RawCell {
         let mut lanes = Vec::new();
         let mut dropped = 0usize;
         for lane in self.models {
-            match ModelCell::new(
+            match LaneCell::new(
                 lane.model.into(),
                 lane.era.into(),
                 lane.current,
@@ -1201,7 +1201,7 @@ pub(super) fn apply_selected_cut(
             {
                 let (flushed, flushed_era) =
                     ledger_off_path::ledger_correction_baselines(&base.cur);
-                live.models.extend(ModelCell::new(
+                live.models.extend(LaneCell::new(
                     base.model.clone(),
                     base.era,
                     BTreeMap::new(),

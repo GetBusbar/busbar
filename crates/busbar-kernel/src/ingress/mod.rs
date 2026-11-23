@@ -14,7 +14,7 @@ pub fn member_set_authorized(
     proto: &str,
 ) -> Option<Response> {
     if let Some(key) = &gov.key {
-        if !crate::governance::pool_allowed(key, member_set) {
+        if !crate::governance::set_allowed(key, member_set) {
             tracing::info!(key_id = %key.id, member_set = %member_set, "governance: key not authorized for member set");
             return Some(ingress_error(
                 proto,

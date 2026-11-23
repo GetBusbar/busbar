@@ -73,7 +73,7 @@ impl CommandAdmissionFixture {
                 .unwrap();
         let receipt = RequestAllocation::new(
             context,
-            Arc::new(CostModel::resolve_parts(None, 0, &Default::default())),
+            Arc::new(CostBasis::resolve_parts(None, 0, &Default::default())),
             100,
         )
         .unwrap()

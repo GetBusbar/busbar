@@ -456,7 +456,7 @@ async fn observed_admission() -> (Arc<super::super::GovState>, Arc<FeeDebtObserv
             ..Default::default()
         },
     )]);
-    let cost = crate::cost::CostModel::resolve_parts(None, 5, &groups);
+    let cost = crate::cost::CostBasis::resolve_parts(None, 5, &groups);
     let key = busbar_contract::records::VirtualKey {
         id: "fee-debt-observed".into(),
         enabled: true,

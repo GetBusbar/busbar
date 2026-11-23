@@ -69,7 +69,7 @@ fn enabled() -> FleetCaps {
 #[test]
 fn a_made_up_unit_cap_is_refused_at_the_fleet_cap_under_its_own_name() {
     install_fixture();
-    let cost = crate::cost::CostModel::flat(0);
+    let cost = crate::cost::CostBasis::flat(0);
     let unit_caps = [(FIXTURE_SUM, CAP)];
     let bucket = bucket(&unit_caps);
     let cap_micros = u128::try_from(whole_count(CAP).micros()).unwrap();

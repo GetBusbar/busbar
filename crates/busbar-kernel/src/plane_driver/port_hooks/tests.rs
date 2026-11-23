@@ -31,7 +31,7 @@ impl Fixture {
     fn with_bound(bound: usize) -> Self {
         use crate::host_services::{InvocationContext, KernelServices, ServingGeneration};
         let core = Arc::new(KernelServices::new().with_pool(Arc::new(
-            crate::host_services::BlockingPool::new(tokio::runtime::Handle::current(), bound),
+            crate::host_services::OffloadWorkers::new(tokio::runtime::Handle::current(), bound),
         )));
         let caller = busbar_contract::services::Caller::for_test(
             Arc::from("native-test"),
@@ -52,7 +52,7 @@ impl Fixture {
                 key: None,
                 budget: Vec::new(),
                 rate_headroom: None,
-                cost: Arc::new(CostModel::resolve_parts(None, 0, &Default::default())),
+                cost: Arc::new(CostBasis::resolve_parts(None, 0, &Default::default())),
                 reads: Arc::new(|_, _, _, _| Box::pin(async { Ok(()) })),
                 counters: None,
                 output: Arc::default(),
@@ -364,7 +364,7 @@ async fn a_hook_is_heard_once_the_walk_is_resolved_and_never_before() {
     use crate::host_services::{InvocationContext, KernelServices, ServingGeneration};
     use crate::plane_driver::request_admission::{RequestAllocation, RequestRoutes};
     let core = Arc::new(KernelServices::new().with_pool(Arc::new(
-        crate::host_services::BlockingPool::new(tokio::runtime::Handle::current(), 16),
+        crate::host_services::OffloadWorkers::new(tokio::runtime::Handle::current(), 16),
     )));
     let caller = busbar_contract::services::Caller::for_test(
         Arc::from("seat"),
@@ -408,7 +408,7 @@ async fn a_hook_is_heard_once_the_walk_is_resolved_and_never_before() {
     ));
     let allocation = RequestAllocation::new(
         context.clone(),
-        Arc::new(CostModel::resolve_parts(None, 0, &Default::default())),
+        Arc::new(CostBasis::resolve_parts(None, 0, &Default::default())),
         100,
     )
     .unwrap();
@@ -632,7 +632,7 @@ fn candidates_narrow_in_place_and_copy_only_for_a_live_holder() {
 async fn native_cost_terms_price_exact_lanes_and_keep_unpriced_expectations() {
     let mut fixture = Fixture::new();
     let card=serde_json::from_value(serde_json::json!({"plane/lane-a":{"units":{"units":"0.5"}},"plane/lane-b":{"units":{"units":2}}})).unwrap();
-    fixture.selected.cost = Arc::new(CostModel::resolve_parts(
+    fixture.selected.cost = Arc::new(CostBasis::resolve_parts(
         Some(&card),
         0,
         &Default::default(),

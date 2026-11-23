@@ -13,7 +13,7 @@
 use super::*;
 use crate::config::{PolicyOnError, PromptAccess, UserAccess};
 use crate::host_services::{
-    BlockingPool, InvocationContext, KernelServices, NativeInvocationAdmission, Nest, NestDone,
+    OffloadWorkers, InvocationContext, KernelServices, NativeInvocationAdmission, Nest, NestDone,
     NestRoute, ServingGeneration,
 };
 use crate::plane_driver::native_hook_bindings::Bindings;
@@ -62,7 +62,7 @@ fn request(order: &Order) -> Request {
 
 /// [`request`], whose monetary callback refuses with `refusal`.
 fn request_refused(order: &Order, refusal: fn() -> ClientRefusal) -> Request {
-    let core = Arc::new(KernelServices::new().with_pool(Arc::new(BlockingPool::new(
+    let core = Arc::new(KernelServices::new().with_pool(Arc::new(OffloadWorkers::new(
         tokio::runtime::Handle::current(),
         16,
     ))));
@@ -92,7 +92,7 @@ fn request_refused(order: &Order, refusal: fn() -> ClientRefusal) -> Request {
     .unwrap();
     let allocation = RequestAllocation::new(
         context,
-        Arc::new(crate::cost::CostModel::resolve_parts(
+        Arc::new(crate::cost::CostBasis::resolve_parts(
             None,
             0,
             &Default::default(),
@@ -228,7 +228,7 @@ fn selecting(
         key: None,
         budget: Vec::new(),
         rate_headroom: None,
-        cost: Arc::new(crate::cost::CostModel::resolve_parts(
+        cost: Arc::new(crate::cost::CostBasis::resolve_parts(
             None,
             0,
             &Default::default(),
@@ -872,7 +872,7 @@ struct Unbilled {
 }
 
 fn unbilled_request(unit: u64) -> Unbilled {
-    let core = Arc::new(KernelServices::new().with_pool(Arc::new(BlockingPool::new(
+    let core = Arc::new(KernelServices::new().with_pool(Arc::new(OffloadWorkers::new(
         tokio::runtime::Handle::current(),
         16,
     ))));
@@ -1093,7 +1093,7 @@ async fn a_request_that_opens_no_unit_can_never_be_charged() {
     assert!(
         RequestAllocation::new(
             request.context.clone(),
-            Arc::new(crate::cost::CostModel::resolve_parts(
+            Arc::new(crate::cost::CostBasis::resolve_parts(
                 None,
                 0,
                 &Default::default(),

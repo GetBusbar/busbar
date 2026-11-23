@@ -352,7 +352,7 @@ async fn cold_principal_transition_preserves_raw_budget_and_self_key_identity() 
     );
     let mut groups = f.groups.clone();
     groups.insert(group(NEW), groups[&group(OLD)].clone());
-    let cost = crate::cost::CostModel::resolve_parts(None, 0, &groups);
+    let cost = crate::cost::CostBasis::resolve_parts(None, 0, &groups);
     gov.hydrate_budgets_async(&cost, NOW).await.unwrap();
     assert!(
         gov.try_admit(&cost, &retained, "", NOW).is_err(),

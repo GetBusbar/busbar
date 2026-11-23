@@ -12,7 +12,7 @@ use busbar_contract::persistence::{
     PersistenceBackend, PreparedCandidate, Read, ReadResult, Scan,
 };
 use busbar_contract::records::{VirtualKey, UNIT_INPUT};
-use busbar_kernel::cost::CostModel;
+use busbar_kernel::cost::CostBasis;
 use busbar_kernel::persistence::{
     boot_identity::BootIdentity,
     facade::{CoreStore, Limits},
@@ -438,7 +438,7 @@ impl Fixture {
     }
     pub(super) fn accrue(&self) {
         let seen = &self.seen;
-        let cost = CostModel::resolve_parts(None, 0, &std::collections::BTreeMap::new());
+        let cost = CostBasis::resolve_parts(None, 0, &std::collections::BTreeMap::new());
         let now = busbar_kernel::store::now();
         let units = [(UNIT_INPUT.to_owned(), INPUT_USED)].into_iter().collect();
         drop(seen.gov.try_admit(&cost, &seen.key, "", now).unwrap());

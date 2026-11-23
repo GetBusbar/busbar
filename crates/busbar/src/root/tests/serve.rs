@@ -56,8 +56,8 @@ async fn bound_custody() -> Arc<busbar_kernel::trust::DemotionRecord> {
     record
 }
 
-fn blocking_pool() -> Arc<BlockingPool> {
-    Arc::new(BlockingPool::new(
+fn blocking_pool() -> Arc<OffloadWorkers> {
+    Arc::new(OffloadWorkers::new(
         tokio::runtime::Handle::current(),
         QUEUE_CAP,
     ))
@@ -155,7 +155,7 @@ async fn approve_peer(
 async fn constructed_services_sign_and_write_trust_changes_down() {
     use busbar_contract::abi::host::service as svc;
     use busbar_contract::abi::mechanism::call::Outcome;
-    use busbar_kernel::host_services::{TrustRefused, NO_KEY, NO_POOL};
+    use busbar_kernel::host_services::{TrustRefused, NO_KEY, NO_WORKERS};
 
     // No custody: nothing can be decided, so nothing can drift, and a sighting writes nothing.
     let bare = Services::serving(Arc::new(KernelServices::new()));
@@ -181,7 +181,7 @@ async fn constructed_services_sign_and_write_trust_changes_down() {
     let (refused, written) = sighted(&unpooled, "h1").await;
     assert_eq!(
         (refused.outcome, refused.error, written),
-        (Outcome::Refused, NO_POOL, false)
+        (Outcome::Refused, NO_WORKERS, false)
     );
 
     // The original services: durable custody and a pool, but no signing key.

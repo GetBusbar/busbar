@@ -1493,7 +1493,7 @@ mod native_route_plan {
             max_auto_provisioned_groups: 0,
             governance: None,
             secret_resolver: resolver,
-            cost: Arc::new(busbar_kernel::cost::CostModel::flat(1)),
+            cost: Arc::new(busbar_kernel::cost::CostBasis::flat(1)),
             plugins_dir: Default::default(),
             plugins_cfg: Default::default(),
             plugin_admission: None,

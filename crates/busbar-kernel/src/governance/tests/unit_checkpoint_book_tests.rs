@@ -91,7 +91,7 @@ fn key(group: &str) -> VirtualKey {
     }
 }
 
-fn cost(groups: &[&str]) -> crate::cost::CostModel {
+fn cost(groups: &[&str]) -> crate::cost::CostBasis {
     use crate::config::groups::{LimitCfg, LimitMetric, LimitWindow};
     let groups = groups
         .iter()
@@ -116,7 +116,7 @@ fn cost(groups: &[&str]) -> crate::cost::CostModel {
             )
         })
         .collect();
-    crate::cost::CostModel::resolve_parts(None, 0, &groups)
+    crate::cost::CostBasis::resolve_parts(None, 0, &groups)
 }
 
 fn budget_refusal(group: &str) -> LimitBlocked {
@@ -164,7 +164,7 @@ type Admit = Result<(), LimitBlocked>;
 /// lock cannot answer until the hold ends, so it fails here instead of hanging.
 fn admit_while_book_held(
     gov: &GovState,
-    cost: &crate::cost::CostModel,
+    cost: &crate::cost::CostBasis,
     keys: &[&VirtualKey],
 ) -> Vec<Admit> {
     let held = gov.hold_unit_checkpoint_book();
@@ -434,7 +434,7 @@ async fn book_mutations_keep_derived_indexes_exact() {
 }
 
 /// `A` and `B` each sit under the same seven ancestors: eight budget buckets per admission.
-fn chain_cost() -> crate::cost::CostModel {
+fn chain_cost() -> crate::cost::CostBasis {
     use crate::config::groups::{LimitCfg, LimitMetric, LimitWindow};
     let group = |parent: Option<&str>| crate::config::GroupCfg {
         parent: parent.map(String::from),
@@ -459,7 +459,7 @@ fn chain_cost() -> crate::cost::CostModel {
     }
     groups.insert("A".to_string(), group(Some("P7")));
     groups.insert("B".to_string(), group(Some("P7")));
-    crate::cost::CostModel::resolve_parts(None, 0, &groups)
+    crate::cost::CostBasis::resolve_parts(None, 0, &groups)
 }
 
 /// Book visits of one admission of `B` (and of `A`, refused, when a recovered unit blocks it).

@@ -1450,7 +1450,7 @@ fn breaker_policy(
 ) -> super::adapters::BreakerPolicy {
     let trip_only = facts & busbar_plugin_abi::plane::FB_TRIP_ONLY != 0;
     let cell = |configured: Option<&busbar_kernel::config::BreakerCfg>| {
-        let mut cfg = busbar_kernel::store::pool_breaker_cfg(configured);
+        let mut cfg = busbar_kernel::store::set_breaker_cfg(configured);
         if trip_only {
             cfg.bench_below_trip_threshold = false;
         }

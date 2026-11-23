@@ -318,7 +318,7 @@ pub trait PlaneCfg: std::any::Any + Send + Sync + std::fmt::Debug {
         Vec::new()
     }
 
-    fn model_provider_refs(&self) -> Vec<(String, String)> {
+    fn member_provider_refs(&self) -> Vec<(String, String)> {
         Vec::new()
     }
 

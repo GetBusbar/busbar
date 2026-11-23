@@ -302,14 +302,14 @@ async fn an_unknown_plane_write_keeps_its_exact_record_and_never_repeats_the_ups
 /// A kernel with native trust custody: its decision record bound to a real Store and a pool for
 /// the durable trust effects (TRUST-ADMIN-PRODUCER-DESIGN r3 §6, condition A-C1).
 pub(crate) async fn bound_kernel() -> busbar_kernel::host_services::KernelServices {
-    use busbar_kernel::host_services::{BlockingPool, KernelServices};
+    use busbar_kernel::host_services::{OffloadWorkers, KernelServices};
     let record = Arc::new(busbar_kernel::trust::DemotionRecord::default());
     record
         .set_store(crate::root::real_store::core().await)
         .expect("the native Store keeps trust decisions");
     KernelServices::new()
         .with_demotions(record, "")
-        .with_pool(Arc::new(BlockingPool::new(
+        .with_pool(Arc::new(OffloadWorkers::new(
             tokio::runtime::Handle::current(),
             busbar_kernel::host_records::QUEUE_CAP,
         )))
@@ -1002,7 +1002,7 @@ async fn backend_kernel(
     backend: &Arc<busbar_kernel::persistence::test_backend::Backend>,
 ) -> Arc<busbar_kernel::host_services::KernelServices> {
     use busbar_contract::services::Caller;
-    use busbar_kernel::host_services::{BlockingPool, InstanceFacts, KernelServices};
+    use busbar_kernel::host_services::{OffloadWorkers, InstanceFacts, KernelServices};
     use busbar_kernel::trust::reverify::Policy;
     use busbar_kernel::trust::section::TrustEntry;
     let record = Arc::new(busbar_kernel::trust::DemotionRecord::default());
@@ -1014,7 +1014,7 @@ async fn backend_kernel(
     let kernel = Arc::new(
         KernelServices::new()
             .with_demotions(record, "")
-            .with_pool(Arc::new(BlockingPool::new(
+            .with_pool(Arc::new(OffloadWorkers::new(
                 tokio::runtime::Handle::current(),
                 busbar_kernel::host_records::QUEUE_CAP,
             ))),

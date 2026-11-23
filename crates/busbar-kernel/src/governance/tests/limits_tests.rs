@@ -4,7 +4,7 @@
 use super::native_ledger_fixture;
 use super::*;
 use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
-use crate::cost::CostModel;
+use crate::cost::CostBasis;
 use crate::persistence::facade::CoreStore;
 use native_ledger_fixture::*;
 use std::collections::BTreeMap;
@@ -38,15 +38,15 @@ fn group_cfg(parent: Option<&str>, enabled: bool, limits: Vec<LimitCfg>) -> Grou
     }
 }
 
-fn model(groups: &[(&str, GroupCfg)]) -> CostModel {
+fn model(groups: &[(&str, GroupCfg)]) -> CostBasis {
     let map: BTreeMap<String, GroupCfg> = groups
         .iter()
         .map(|(n, g)| (n.to_string(), g.clone()))
         .collect();
-    CostModel::resolve_parts(None, 0, &map)
+    CostBasis::resolve_parts(None, 0, &map)
 }
 
-fn model_with_card(groups: &[(&str, GroupCfg)], fee: i64, card: &[(&str, f64, f64)]) -> CostModel {
+fn model_with_card(groups: &[(&str, GroupCfg)], fee: i64, card: &[(&str, f64, f64)]) -> CostBasis {
     let map: BTreeMap<String, GroupCfg> = groups
         .iter()
         .map(|(n, g)| (n.to_string(), g.clone()))
@@ -66,7 +66,7 @@ fn model_with_card(groups: &[(&str, GroupCfg)], fee: i64, card: &[(&str, f64, f6
             )
         })
         .collect();
-    CostModel::resolve_parts((!card.is_empty()).then_some(&card), fee, &map)
+    CostBasis::resolve_parts((!card.is_empty()).then_some(&card), fee, &map)
 }
 
 fn key(id: &str, group: Option<&str>) -> VirtualKey {
@@ -957,7 +957,7 @@ async fn an_open_class_priced_in_config_is_charged_and_capped_end_to_end() {
         ),
     )]
     .into();
-    let cm = CostModel::resolve_parts(Some(&card), 0, &groups);
+    let cm = CostBasis::resolve_parts(Some(&card), 0, &groups);
     let g = gov().await;
     let k = key("vk_rerank", Some("g"));
     let now = 1_700_000_000;
@@ -1012,7 +1012,7 @@ async fn an_open_class_the_present_card_does_not_price_refuses_and_absent_reads_
 
     let silent: BTreeMap<String, crate::config::RateEntryCfg> =
         busbar_contract::yaml::from_str("rerank: { input_utok: 1 }\n").expect("parses");
-    let cm = CostModel::resolve_parts(Some(&silent), 0, &groups);
+    let cm = CostBasis::resolve_parts(Some(&silent), 0, &groups);
     let usage = busbar_contract::billing::Usage {
         usage_units: units.clone(),
     };
@@ -1040,7 +1040,7 @@ async fn an_open_class_the_present_card_does_not_price_refuses_and_absent_reads_
         true,
     );
 
-    let absent = CostModel::resolve_parts(None, 0, &groups);
+    let absent = CostBasis::resolve_parts(None, 0, &groups);
     assert_eq!(
         absent.price_usage_nanos("rerank", &usage),
         Some(0),
@@ -1251,7 +1251,7 @@ async fn an_adjust_moves_the_key_group_and_metrics_reads_of_the_budget_book() {
             .await)
             .unwrap();
         let gauge = g
-            .bucket_model_tokens_async(&k.id, super::WINDOW_TOTAL, now)
+            .bucket_lane_tokens_async(&k.id, super::WINDOW_TOTAL, now)
             .await
             .unwrap();
         (
@@ -1447,7 +1447,7 @@ async fn a_downward_adjust_under_the_cap_admits_at_admission() {
 async fn q64_two_pools(
     id: &'static str,
     group: &'static str,
-) -> (GovState, CostModel, VirtualKey, u64) {
+) -> (GovState, CostBasis, VirtualKey, u64) {
     let g = gov().await;
     let limits = vec![
         limit(LimitMetric::Budget, 100_000, Some(LimitWindow::Day)),
@@ -1473,7 +1473,7 @@ async fn q64_two_pools(
     (g, cm, k, now)
 }
 
-async fn q64_adjust(g: &GovState, cm: &CostModel, id: &str, now: u64, pool: Option<&str>) {
+async fn q64_adjust(g: &GovState, cm: &CostBasis, id: &str, now: u64, pool: Option<&str>) {
     use busbar_contract::records::UNIT_INPUT;
     let delta = BTreeMap::from([(UNIT_INPUT.to_string(), -200_000i64)]);
     let adjustment = super::Adjustment {
@@ -1494,7 +1494,7 @@ async fn q64_adjust(g: &GovState, cm: &CostModel, id: &str, now: u64, pool: Opti
 
 async fn q64_read(
     g: &GovState,
-    cm: &CostModel,
+    cm: &CostBasis,
     k: &VirtualKey,
     group: &str,
     now: u64,
@@ -1507,7 +1507,7 @@ async fn q64_read(
             .await)
             .unwrap()
             .spend_cents;
-        let gauge = g.bucket_model_tokens_async(&id, "day", now).await.unwrap();
+        let gauge = g.bucket_lane_tokens_async(&id, "day", now).await.unwrap();
         (
             spend,
             gauge[0].1[busbar_contract::records::UNIT_INPUT].whole_for_test(),
@@ -1575,7 +1575,7 @@ mod large_flush_cases;
 #[path = "unit_checkpoint_laneless.rs"]
 mod unit_checkpoint_laneless;
 
-fn minute_fee_model() -> CostModel {
+fn minute_fee_model() -> CostBasis {
     model_with_card(
         &[(
             "g",

@@ -251,7 +251,7 @@ async fn reload_refuses_a_root_yaml_zero_cache_write() {
             ..Default::default()
         },
     )]);
-    app.cost = Arc::new(busbar_kernel::cost::CostModel::resolve_parts(
+    app.cost = Arc::new(busbar_kernel::cost::CostBasis::resolve_parts(
         Some(&running),
         0,
         &Default::default(),

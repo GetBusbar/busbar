@@ -66,7 +66,7 @@ fn write_row(store: &Arc<CoreStore>, reference: &[u8], value: Vec<u8>) {
 }
 
 use crate::host_services::tests::caller;
-use crate::host_services::{InstanceFacts, KernelServices, Offload, NOT_A_KIND, POOL_REFUSED};
+use crate::host_services::{InstanceFacts, KernelServices, Offload, NOT_A_KIND, WORKERS_REFUSED};
 use crate::host_units::UnitRecord;
 
 struct Inline;
@@ -579,7 +579,7 @@ fn a_settle_the_pool_refuses_leaves_the_handle_live_in_the_book_and_the_store() 
     let refused = settle(&r, "inst", Some(1), handle, b"done");
     assert_eq!(
         (refused.outcome, refused.error),
-        (Outcome::Failed, POOL_REFUSED)
+        (Outcome::Failed, WORKERS_REFUSED)
     );
     let booked = r.s.work().get("inst", handle).expect("still held");
     assert!(
@@ -1442,7 +1442,7 @@ fn dropping_a_queued_settlement_retires_ownership_before_its_callback_retries() 
             Box::new(move |value| {
                 assert_eq!(
                     (value.outcome, value.error),
-                    (Outcome::Failed, POOL_REFUSED)
+                    (Outcome::Failed, WORKERS_REFUSED)
                 );
                 let retried = run(|later| {
                     retry.work_settle(&caller("inst"), Some(1), handle, b"retry", later)

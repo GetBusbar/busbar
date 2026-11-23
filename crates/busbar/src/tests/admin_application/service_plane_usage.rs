@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use busbar_contract::json::{self, JsonValueTrait};
 use busbar_contract::records::VirtualKey;
-use busbar_kernel::cost::{CostModel, PlaneFees};
+use busbar_kernel::cost::{CostBasis, PlaneFees};
 use busbar_kernel::governance::PLANE_LANE_SEP;
 
 use crate::root::test_plugins as plugins;
@@ -249,7 +249,7 @@ fn staged() -> (
 
 /// The deployment with no rate-card history booted: the test binds it itself ([`read`]).
 async fn app_unbooked(
-    cost: CostModel,
+    cost: CostBasis,
 ) -> (
     busbar_kernel::state::App,
     crate::distribution::rig::native_admin::Prepared,
@@ -438,7 +438,7 @@ async fn with_no_history_source_the_read_is_the_previous_release_to_the_byte() {
         },
     )]);
     let (app, prepared) =
-        app_unbooked(CostModel::resolve_parts(Some(&rates), 3, &BTreeMap::new())).await;
+        app_unbooked(CostBasis::resolve_parts(Some(&rates), 3, &BTreeMap::new())).await;
     assert!(crate::root::kernel::ROOT_RATE_CARD.history().is_none());
     let gov = app.governance.as_ref().unwrap();
     let now = busbar_kernel::store::now();
@@ -634,7 +634,7 @@ fn carded_cost(
     per_request: i64,
     per_session: i64,
 ) -> (
-    busbar_kernel::cost::CostModel,
+    busbar_kernel::cost::CostBasis,
     busbar_kernel::config::card::RateCardFields,
 ) {
     let fee_plane = planes().fee;
@@ -674,7 +674,7 @@ fn carded_cost(
             })
             .per_session = per_session;
     }
-    let cost = busbar_kernel::cost::CostModel::resolve_parts(
+    let cost = busbar_kernel::cost::CostBasis::resolve_parts(
         Some(&card),
         5,
         &std::collections::BTreeMap::new(),
@@ -1064,7 +1064,7 @@ mod dated_pricing {
     use super::{PlaneFees, MICROS_PER_MINOR, PLANE_LANE_SEP, POOLS_MODEL};
     const FEE_PLANE: &str = "tp";
     const FREE_PLANE: &str = "np";
-    fn cost() -> busbar_kernel::cost::CostModel {
+    fn cost() -> busbar_kernel::cost::CostBasis {
         let fees = busbar_kernel::config::PlaneFeesMap::from([(
             FEE_PLANE.to_string(),
             PlaneFees {
@@ -1072,14 +1072,14 @@ mod dated_pricing {
                 per_session: 0,
             },
         )]);
-        busbar_kernel::cost::CostModel::resolve_parts(None, 5, &std::collections::BTreeMap::new())
+        busbar_kernel::cost::CostBasis::resolve_parts(None, 5, &std::collections::BTreeMap::new())
             .with_plane_fees(&fees)
     }
     fn carded_cost(
         per_call_micros: u64,
         per_request: i64,
         per_session: i64,
-    ) -> busbar_kernel::cost::CostModel {
+    ) -> busbar_kernel::cost::CostBasis {
         let entry = |units: &[(&str, u64)]| -> busbar_kernel::config::RateEntryCfg {
             let units: serde_json::Map<String, serde_json::Value> = units
                 .iter()
@@ -1106,7 +1106,7 @@ mod dated_pricing {
                 per_session,
             },
         )]);
-        busbar_kernel::cost::CostModel::resolve_parts(
+        busbar_kernel::cost::CostBasis::resolve_parts(
             Some(&card),
             5,
             &std::collections::BTreeMap::new(),

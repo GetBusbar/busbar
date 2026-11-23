@@ -9,7 +9,7 @@ use busbar_contract::UnitKey;
 
 use super::{PendingAdmission, *};
 use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric};
-use crate::cost::CostModel;
+use crate::cost::CostBasis;
 use crate::governance::{GovState, WINDOW_TOTAL};
 
 const NOW: u64 = 1_700_000_000;
@@ -43,7 +43,7 @@ async fn fixture() -> (Arc<GovState>, PlaneMoney, UnitMoney) {
             ..Default::default()
         },
     )]);
-    let cost = Arc::new(CostModel::resolve_parts(None, 5, &groups));
+    let cost = Arc::new(CostBasis::resolve_parts(None, 5, &groups));
     let key = Arc::new(VirtualKey {
         id: "native-pending".into(),
         enabled: true,

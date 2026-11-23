@@ -156,7 +156,7 @@ async fn unflushed_metering_or_a_dirty_cell_at_the_deadline_exits_70() {
     for budget_cell in [false, true] {
         let fixture = Fixture::new(16).await;
         let seen = &fixture.seen;
-        let cost = busbar_kernel::cost::CostModel::resolve_parts(
+        let cost = busbar_kernel::cost::CostBasis::resolve_parts(
             None,
             0,
             &std::collections::BTreeMap::new(),

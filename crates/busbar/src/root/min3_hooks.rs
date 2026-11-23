@@ -156,7 +156,7 @@ impl Plan {
 pub(crate) struct Environment {
     plan: Plan,
     governance: Arc<busbar_kernel::governance::GovState>,
-    cost: Arc<busbar_kernel::cost::CostModel>,
+    cost: Arc<busbar_kernel::cost::CostBasis>,
     amendments: Arc<busbar_kernel::audit::amend::NodeAmendments>,
     call_budget: Duration,
 }

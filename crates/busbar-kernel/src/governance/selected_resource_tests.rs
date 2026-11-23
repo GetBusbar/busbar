@@ -652,7 +652,7 @@ async fn publication_clock_failure_keeps_original_app_policy_epoch_and_governor(
     let mut app = crate::inbound::native::tests::app();
     let owned = Arc::get_mut(&mut app).unwrap();
     let initial = groups(2);
-    owned.cost = Arc::new(crate::cost::CostModel::resolve_parts(None, 0, &initial));
+    owned.cost = Arc::new(crate::cost::CostBasis::resolve_parts(None, 0, &initial));
     owned.governance = Some(Arc::new(
         crate::governance::GovState::new_with_core(crate::real_store::core().await, None, None)
             .await
@@ -681,7 +681,7 @@ async fn publication_clock_failure_keeps_original_app_policy_epoch_and_governor(
                 .map_err(TxnError::Validation)?;
             next.selected_predecessor = prior.selected_policy.clone();
             let changed = groups(7);
-            next.cost = Arc::new(crate::cost::CostModel::resolve_parts(None, 0, &changed));
+            next.cost = Arc::new(crate::cost::CostBasis::resolve_parts(None, 0, &changed));
             let pending = SelectedPolicy::compile(
                 &changed,
                 next.cost.clone(),

@@ -30,7 +30,7 @@ use busbar_ports::{FactRef, PortError};
 
 use super::{Drive, Ran, UnitBooks};
 use crate::config::groups::GroupCfg;
-use crate::cost::CostModel;
+use crate::cost::CostBasis;
 use crate::governance::{GovState, WINDOW_TOTAL};
 use crate::plane_driver::port_billing::end_of;
 use crate::plane_driver::port_intents::{IntentHost, Looked, Resolver, WorkOutcome};
@@ -509,7 +509,7 @@ struct Rig {
     money: Arc<PlaneMoney>,
     seam: Arc<Witness>,
     rows: Arc<Rows>,
-    cost: Arc<CostModel>,
+    cost: Arc<CostBasis>,
     key: Arc<VirtualKey>,
 }
 
@@ -534,7 +534,7 @@ async fn rig() -> Rig {
             ..Default::default()
         },
     )]);
-    let cost = Arc::new(CostModel::resolve_parts(Some(&card), 0, &groups));
+    let cost = Arc::new(CostBasis::resolve_parts(Some(&card), 0, &groups));
     let key = Arc::new(VirtualKey {
         id: "k".into(),
         generation_hash: "h:k".into(),

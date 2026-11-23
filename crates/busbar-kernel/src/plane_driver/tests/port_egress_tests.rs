@@ -1233,7 +1233,7 @@ fn a_provider_model_is_billed_under_its_model_name_and_a_model_the_card_does_not
         None,
         &std::collections::BTreeMap::from([("models".to_string(), plane_card)]),
     );
-    let cost = crate::cost::CostModel::resolve_parts(card.as_ref(), 0, &Default::default());
+    let cost = crate::cost::CostBasis::resolve_parts(card.as_ref(), 0, &Default::default());
 
     let priced = model("priced");
     assert_eq!(
@@ -1467,7 +1467,7 @@ mod walked_breaker {
     const DEST: DestinationId = DestinationId::new(1);
 
     /// The production breaker unit, bound as `root::adapters::BreakerAdapter` binds it (every pool cell and
-    /// the default cell on the default ladder, `store::pool_breaker_cfg(None)`), recording every clock
+    /// the default cell on the default ladder, `store::set_breaker_cfg(None)`), recording every clock
     /// reading it is handed and what for.
     struct Walked {
         unit: BreakerUnit,
@@ -1479,7 +1479,7 @@ mod walked_breaker {
         fn new() -> Arc<Self> {
             Arc::new(Self {
                 unit: BreakerUnit::new(),
-                cfg: crate::store::pool_breaker_cfg(None),
+                cfg: crate::store::set_breaker_cfg(None),
                 told: Mutex::default(),
             })
         }

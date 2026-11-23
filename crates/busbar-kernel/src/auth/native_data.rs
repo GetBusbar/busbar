@@ -119,7 +119,7 @@ pub struct NativeDataRoute {
     binding: Arc<RouteBinding>,
     caller: Caller,
     owners: DataRouteOwners,
-    cost: Arc<crate::cost::CostModel>,
+    cost: Arc<crate::cost::CostBasis>,
     /// The carriers every request on this route withholds from the plane ([`withheld_carriers`]).
     withheld: Arc<[Box<str>]>,
     /// The same carriers, to ask by name in any case.

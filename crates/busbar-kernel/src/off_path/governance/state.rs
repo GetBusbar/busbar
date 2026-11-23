@@ -14,7 +14,7 @@ use busbar_contract::records::{ModelTokensDelta, ScopeRef};
 use busbar_kernel_ledger::cost::RawRateEra;
 
 use crate::governance::{
-    BudgetCell, MeterCounts, ModelCell, RecordStoreError, RecordStoreResult, UsageDelta, VirtualKey,
+    BudgetCell, MeterCounts, LaneCell, RecordStoreError, RecordStoreResult, UsageDelta, VirtualKey,
 };
 
 /// `mod`: a ledger row's stored name, rendered once per durable row write, read or correction.
@@ -32,7 +32,7 @@ pub(crate) fn mod_dated_delta(delta: &UsageDelta, era: RawRateEra) -> UsageDelta
         .models
         .iter()
         .map(|model| ModelTokensDelta {
-            model: crate::governance::era_model(era, &model.model),
+            model: crate::governance::era_lane(era, &model.model),
             scale: model.scale,
             usage_units: model.usage_units.clone(),
         })
@@ -167,7 +167,7 @@ pub(crate) fn mod_issue_credential(
 }
 
 /// `mod`: a cell's dead model rows (no count, no baseline) dropped, in the periodic shard sweep.
-pub(crate) fn mod_prune_dead_models(cell: &mut BudgetCell) {
+pub(crate) fn mod_prune_dead_lanes(cell: &mut BudgetCell) {
     if cell.correction.is_some() {
         return;
     }
@@ -291,7 +291,7 @@ where
 /// `state`: boot hydration's bucket list: every key's own bucket, then every group bucket.
 pub(crate) fn state_hydration_buckets(
     keys: &[VirtualKey],
-    cost: &crate::cost::CostModel,
+    cost: &crate::cost::CostBasis,
 ) -> Vec<(String, &'static str, Option<String>)> {
     let mut buckets = Vec::new();
     for key in keys {
@@ -314,7 +314,7 @@ pub(crate) fn state_hydration_buckets(
 /// window a bucket has, a calendar month of at most 31 days.
 pub(crate) fn state_sweep_budget_shard(
     map: &mut foldhash::HashMap<Text, BudgetCell>,
-    cost: &crate::cost::CostModel,
+    cost: &crate::cost::CostBasis,
     now: u64,
 ) {
     let max_window = 31 * crate::governance::SECS_PER_DAY;
@@ -336,7 +336,7 @@ pub(crate) fn state_sweep_budget_shard(
     });
 
     for c in map.values_mut() {
-        mod_prune_dead_models(c);
+        mod_prune_dead_lanes(c);
     }
 }
 
@@ -447,7 +447,7 @@ pub(crate) fn state_durable_cell(
     eras: busbar_contract::records::UsageLedger,
     window: u64,
 ) -> RecordStoreResult<BudgetCell> {
-    use crate::governance::{parse_era_tag, rendered_error, ERA_FEE_UNIT, ERA_MODEL_SEP};
+    use crate::governance::{parse_era_tag, rendered_error, ERA_FEE_UNIT, ERA_LANE_SEP};
     let mut cell = BudgetCell::fresh(window);
     cell.requests = row.requests;
     cell.billable_requests = row.billable_requests;
@@ -463,7 +463,7 @@ pub(crate) fn state_durable_cell(
                 return Err(RecordStoreError("negative durable era usage total".into()));
             }
         }
-        let (era, model) = match e.model.split_once(ERA_MODEL_SEP) {
+        let (era, model) = match e.model.split_once(ERA_LANE_SEP) {
             Some((era, model)) => (era, Some(model)),
             None => (e.model.as_str(), None),
         };
@@ -515,7 +515,7 @@ pub(crate) fn state_durable_cell(
             cur.insert(unit, n);
         }
         let model = rest.model.clone();
-        cell.models.extend(ModelCell::new(
+        cell.models.extend(LaneCell::new(
             model,
             era,
             cur,
@@ -537,12 +537,12 @@ pub(crate) fn state_durable_cell(
 fn state_durable_segments(
     bucket_id: &str,
     rows: Vec<busbar_contract::records::ModelTokens>,
-) -> RecordStoreResult<Vec<ModelCell>> {
+) -> RecordStoreResult<Vec<LaneCell>> {
     use crate::governance::rendered_error;
     let mut dropped = 0usize;
     let cells = rows
         .into_iter()
-        .map(|m| -> RecordStoreResult<Option<ModelCell>> {
+        .map(|m| -> RecordStoreResult<Option<LaneCell>> {
             let cur = m
                 .usage_units
                 .into_iter()
@@ -555,7 +555,7 @@ fn state_durable_segments(
                     Ok((unit, count))
                 })
                 .collect::<RecordStoreResult<_>>()?;
-            Ok(ModelCell::new(
+            Ok(LaneCell::new(
                 m.model.into(),
                 RawRateEra::legacy(0),
                 cur,
