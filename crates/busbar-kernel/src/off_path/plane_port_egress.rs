@@ -57,7 +57,7 @@ impl SeatMemberSet {
             let Some(url) = def.url.as_deref() else {
                 continue;
             };
-            let anchors = Self::anchors(&format!("upstreams.{name}"), instance, def, custody)?;
+            let anchors = Self::anchors(&format!("upstreams.{name}"), instance, &def, custody)?;
             let index =
                 u32::try_from(members.len()).map_err(|_| "too many upstreams".to_owned())?;
             let destination = DestinationId::new(u64::from(index));
