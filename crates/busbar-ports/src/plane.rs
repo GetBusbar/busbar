@@ -425,6 +425,12 @@ pub trait PlanePort: Send + Sync + 'static {
         let _ = route;
         None
     }
+    /// D_ROUTE_EMPTY_WALK: this Walk route serves even without a configured member. This affects
+    /// mounting alone; the route's caller verification and admission still apply in full.
+    fn route_serves_empty_walk(&self, route: u32) -> bool {
+        let _ = route;
+        false
+    }
     /// The `WWW-Authenticate` text `route` states for its refusal (D_ROUTE_CHALLENGE), if any.
     fn route_challenge(&self, route: u32) -> Option<&str> {
         let _ = route;

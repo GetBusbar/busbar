@@ -975,6 +975,12 @@ crate::kind! {
             /// dialect bytes. Absent: the plane cannot state its output, and an output gate attached to a
             /// scope it serves is refused at load. A describe written without it still loads.
             D_OUTPUT_CONTENT_TYPE = 0x01B5;
+            /// D168, additive describe fact: U32Rec (value = a declared Walk route's id, _r = 0), no tail,
+            /// at most once per route. The route serves even when its configured walk has no member
+            /// (for example a protocol's initialization and empty catalogue). This changes only the
+            /// empty-walk mount decision; caller verification, grants and money remain the route's
+            /// own admission. Absent: the existing mount rule applies.
+            D_ROUTE_EMPTY_WALK = 0x01B6;
             /// 1.6 growth, describe: RFC 6901 pointer (same grammar and rules as D_UPSTREAM_PATH) to this plane's
             /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
             /// and names no group key of its own. At most four.
