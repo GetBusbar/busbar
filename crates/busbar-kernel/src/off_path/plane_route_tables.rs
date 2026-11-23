@@ -11,7 +11,7 @@ impl ConfigTables {
     #[must_use]
     pub fn of<'m>(
         lanes: &[crate::plane_driver::route_input::LaneInput],
-        sets: &[crate::plane_driver::route_input::PoolInput],
+        sets: &[crate::plane_driver::route_input::MemberSetInput],
         by_member: impl IntoIterator<Item = (&'m String, &'m usize)>,
         upstream_credentials: busbar_contract::config::UpstreamCreds,
     ) -> Self {

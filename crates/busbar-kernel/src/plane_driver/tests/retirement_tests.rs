@@ -515,7 +515,7 @@ async fn queued_selection_parking_waiting_and_recheck_leave_state_unlocked() {
     let counters = WatchingCounters::default();
     let _recording = metrics::set_default_local_recorder(&counters);
     let (mut rig, probe) = all_watching(Script::Answer(200, None, vec![b"body"]), &counters);
-    rig.egress.pools.get_mut(POOL).unwrap().on_exhausted = OnExhausted::Queue { max_ms: 100 };
+    rig.egress.member_sets.get_mut(POOL).unwrap().on_exhausted = OnExhausted::Queue { max_ms: 100 };
     let held = Arc::clone(&probe.slots)
         .try_acquire_owned()
         .expect("the watched member's one slot is free before the request");

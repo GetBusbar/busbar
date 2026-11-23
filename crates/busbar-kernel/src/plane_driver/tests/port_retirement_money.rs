@@ -494,7 +494,7 @@ impl IntentHost for Store {
 
 fn member() -> Candidate {
     Candidate {
-        pool: "pool".into(),
+        member_set: "pool".into(),
         qualified_member: "fixture-member".into(),
         identity: TargetIdentity::Registration,
         resource: None,

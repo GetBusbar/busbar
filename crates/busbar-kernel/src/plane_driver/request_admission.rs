@@ -11,7 +11,7 @@ use busbar_contract::records::VirtualKey;
 use busbar_contract::UnitKey;
 
 use super::money::UnitMoney;
-use super::port_egress::SeatPool;
+use super::port_egress::SeatMemberSet;
 use super::provider_catalog::{CatalogPlan, RouteKind};
 use crate::cost::CostModel;
 use crate::governance::{AdmitGrant, GovState, PLANE_LANE_SEP};
@@ -22,12 +22,12 @@ use crate::resource_admission::SelectedResources;
 #[path = "request_registration.rs"]
 mod registration;
 use registration::SelectedCommand;
-#[path = "request_section_pools.rs"]
+#[path = "request_member_sets.rs"]
 mod sections;
 pub use crate::off_path::plane_request_admission::{
     declared_groups, group_entries, member_entries,
 };
-pub use sections::{DeclaredGroup, SectionPool};
+pub use sections::{DeclaredGroup, SectionMemberSet};
 #[path = "request_current.rs"]
 mod current;
 pub(crate) use current::AdmittedScope;
@@ -147,7 +147,7 @@ fn catalog_name(kind: &RouteKind) -> &str {
 #[derive(Clone, Copy)]
 enum Held<'r> {
     /// A provider-catalog walk: its key and its member set.
-    Catalog(&'r str, &'r super::provider_catalog::CatalogPool),
+    Catalog(&'r str, &'r super::provider_catalog::CatalogMemberSet),
     /// The seat's whole registration walk.
     Registration,
     /// A member group of the plane's own section.
@@ -162,9 +162,9 @@ pub struct RequestRoutes {
     pub(crate) instance: String,
     scope_kind: Option<Arc<str>>,
     pub(crate) catalog: Option<Arc<CatalogPlan>>,
-    pub(crate) registration: Option<Arc<SeatPool>>,
+    pub(crate) registration: Option<Arc<SeatMemberSet>>,
     registrations: Option<Arc<crate::upstreams::ConfiguredUpstreams>>,
-    pub(crate) section_pools: BTreeMap<String, SectionPool>,
+    pub(crate) section_pools: BTreeMap<String, SectionMemberSet>,
     /// The catalog's walks, in `catalog.pools()` order, each with its members' qualified names.
     catalog_lanes: Vec<WalkLanes>,
     /// The registration member set with its members' qualified names.
@@ -181,7 +181,7 @@ impl RequestRoutes {
         instance: &str,
         scope_kind: Option<Arc<str>>,
         catalog: Option<Arc<CatalogPlan>>,
-        registration: Option<Arc<SeatPool>>,
+        registration: Option<Arc<SeatMemberSet>>,
     ) -> Result<Self, AdmissionError> {
         let (catalog_lanes, registration_lanes, member_lanes) =
             crate::off_path::plane_request_admission::route_lanes(
@@ -314,7 +314,7 @@ impl RequestRoutes {
         names.extend(
             self.section_pools
                 .keys()
-                .filter(|name| self.section_pool_admits(key, None, name))
+                .filter(|name| self.section_member_set_admits(key, None, name))
                 .cloned(),
         );
         names.sort();
@@ -589,14 +589,14 @@ impl RequestAllocation {
         routes: &RequestRoutes,
         walk: &RequestWalk,
         selector: Option<&str>,
-    ) -> Result<RequestPoolReceipt, AdmissionError> {
+    ) -> Result<RequestMemberSetReceipt, AdmissionError> {
         if !walk.accepts(&self.context) {
             return Err(AdmissionError::Stale);
         }
         let (domain, key) = routes.resolve(selector)?;
         self.resolve(routes, domain, Some((walk.clone(), key)))
     }
-    pub fn local(self, routes: &RequestRoutes) -> Result<RequestPoolReceipt, AdmissionError> {
+    pub fn local(self, routes: &RequestRoutes) -> Result<RequestMemberSetReceipt, AdmissionError> {
         self.resolve(routes, RequestDomain::Local, None)
     }
     fn resolve(
@@ -604,7 +604,7 @@ impl RequestAllocation {
         routes: &RequestRoutes,
         domain: RequestDomain,
         walk: Option<(RequestWalk, String)>,
-    ) -> Result<RequestPoolReceipt, AdmissionError> {
+    ) -> Result<RequestMemberSetReceipt, AdmissionError> {
         if !self.context.is_live() || self.context.instance() != routes.instance {
             return Err(AdmissionError::Stale);
         }
@@ -634,7 +634,7 @@ impl RequestAllocation {
         let pool = format!("{}{PLANE_LANE_SEP}{}", routes.instance, domain.name());
         self.context.admission_phase().change(RESOLVING, READY)?;
         self.armed = false;
-        Ok(RequestPoolReceipt {
+        Ok(RequestMemberSetReceipt {
             context: self.context.clone(),
             key: self.key.clone(),
             routes: routes.identity.clone(),
@@ -715,7 +715,7 @@ impl Drop for RequestAllocation {
 }
 
 /// Route resolution on the live allocation, consumed before acquiring any monetary grant.
-pub struct RequestPoolReceipt {
+pub struct RequestMemberSetReceipt {
     context: InvocationContext,
     key: Arc<VirtualKey>,
     routes: Arc<()>,
@@ -735,7 +735,7 @@ pub struct RequestPoolReceipt {
     _fleet_admission: Option<tokio::sync::OwnedMutexGuard<()>>,
     armed: bool,
 }
-impl RequestPoolReceipt {
+impl RequestMemberSetReceipt {
     pub fn pool(&self) -> &str {
         &self.pool
     }
@@ -769,7 +769,7 @@ impl RequestPoolReceipt {
         })
     }
 }
-impl Drop for RequestPoolReceipt {
+impl Drop for RequestMemberSetReceipt {
     fn drop(&mut self) {
         if self.armed {
             self.context.admission_phase().end();
@@ -779,7 +779,7 @@ impl Drop for RequestPoolReceipt {
 
 /// The sole winner may acquire and install a grant. Drop keeps host effects closed.
 pub struct CommittingRequest {
-    route: RequestPoolReceipt,
+    route: RequestMemberSetReceipt,
     armed: bool,
 }
 impl CommittingRequest {

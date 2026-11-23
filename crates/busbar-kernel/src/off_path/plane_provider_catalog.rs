@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::config::providers::CORE_PROVIDER_KEYS;
 use crate::config::{DeployCfg, ModelCfg, PoolCfg, PoolMember, ResolvedProviders};
 use crate::plane_driver::provider_catalog::{
-    CatalogPlan, CatalogPool, ProviderAuthSelection, ProviderCatalogs, ProviderPlane,
+    CatalogMemberSet, CatalogPlan, ProviderAuthSelection, ProviderCatalogs, ProviderPlane,
     ResolvedMember, RouteKind,
 };
 
@@ -829,7 +829,7 @@ fn add_member_set(
     plan.selectors.insert(name.to_owned(), key.clone());
     plan.pools.insert(
         key,
-        CatalogPool {
+        CatalogMemberSet {
             kind,
             config: group,
         },

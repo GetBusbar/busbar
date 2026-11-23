@@ -7,7 +7,7 @@
 //! One upstream table per boot ([`ConfiguredUpstreams`]) is shared by every seat's egress walk and its carrier.
 //! For each seat:
 //!
-//! * **Egress** ([`PortEgress`]): the seat's [`SeatPool`] (one member per `url` upstream) over the connector's
+//! * **Egress** ([`PortEgress`]): the seat's [`SeatMemberSet`] (one member per `url` upstream) over the connector's
 //!   connection table, under a seat owner of its own ([`seat_owner`]); each member's need is declared on the table
 //!   with no pinned target, so the guard judges every dial, and its anchors (operator CA, SPKI pin) are sealed
 //!   there before the first dial. Every dial is also judged by `transport_verdict` under the instance's core-held
@@ -54,14 +54,14 @@ use busbar_kernel::channels::SessionSignals;
 use busbar_kernel::plane_driver::port_carrier::PortCarrier;
 use busbar_kernel::plane_driver::port_channels::PortDemuxer;
 use busbar_kernel::plane_driver::port_egress::{
-    upstream_targets, EgressProbes, PortEgress, PortUpstream, ProbeTarget, SeatPool, Targets,
+    upstream_targets, EgressProbes, PortEgress, PortUpstream, ProbeTarget, SeatMemberSet, Targets,
 };
 use busbar_kernel::plane_driver::port_intents::Namespace;
 use busbar_kernel::plane_driver::port_probes::PortProbes;
 use busbar_kernel::plane_driver::port_routes::PortRoutes;
 use busbar_kernel::plane_driver::port_session::Effects;
-use busbar_kernel::plane_driver::provider_catalog::{CatalogPlan, CatalogPool, RouteKind};
-use busbar_kernel::plane_driver::request_admission::{RequestRoutes, SectionPool};
+use busbar_kernel::plane_driver::provider_catalog::{CatalogMemberSet, CatalogPlan, RouteKind};
+use busbar_kernel::plane_driver::request_admission::{RequestRoutes, SectionMemberSet};
 use busbar_kernel::plane_driver::route_input::HealthModeInput;
 use busbar_kernel::plane_driver::EgressConns;
 use busbar_kernel::plugin_records::RecordsDenied;
@@ -153,7 +153,7 @@ impl ConnTable {
 pub(crate) struct CatalogSeat {
     pub(crate) plan: Arc<CatalogPlan>,
     pub(crate) sealed: super::min3_provider_catalog::SealedCatalog,
-    pub(crate) groups: BTreeMap<String, CatalogPool>,
+    pub(crate) groups: BTreeMap<String, CatalogMemberSet>,
 }
 
 /// What every seat of one boot composes over.
@@ -200,11 +200,11 @@ pub(crate) type RegistrationAuth =
 /// (`Declared::resolve_bindings` already ran): one per group that walks the registration, its own
 /// group and every section group naming it, each selecting the auth instance the binding names. A
 /// per-caller binding (`upstream_credentials: connection`) has no row: it presents the caller's
-/// own grant ([`SeatPool::presenting`] marks its route `connection_required`), never a shared one.
+/// own grant ([`SeatMemberSet::presenting`] marks its route `connection_required`), never a shared one.
 pub(crate) fn registration_rows(
     instance: &str,
     declared: &busbar_kernel::upstreams::Declared,
-    seat: &SeatPool,
+    seat: &SeatMemberSet,
     sections: Option<&BTreeMap<String, ConfiguredSectionGroup>>,
 ) -> Vec<super::min3_outbound_auth::SelectedRow> {
     use super::min3_outbound_auth::{SelectedRow, Selection};
@@ -342,7 +342,7 @@ pub(crate) fn accept_words(accept: Accept) -> Vec<&'static str> {
 
 /// A seat that runs with an acceptance: the BUSBAR-3162 line and the `config.insecure_transport_accepted` row.
 /// Answers whether it wrote them (an empty acceptance writes nothing).
-pub(crate) fn audit_acceptance(instance: &str, accept: Accept, upstreams: &SeatPool) -> bool {
+pub(crate) fn audit_acceptance(instance: &str, accept: Accept, upstreams: &SeatMemberSet) -> bool {
     let words = accept_words(accept);
     if words.is_empty() {
         return false;
@@ -810,7 +810,7 @@ pub(crate) type SectionGroupsByInstance =
 /// `breaker:` block, which goes to its walk (never to the plane).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ConfiguredSectionGroup {
-    pub(crate) group: SectionPool,
+    pub(crate) group: SectionMemberSet,
     /// Each member's core-owned tier, in `group.members`' order (`declared_groups`): the walk offers
     /// the lowest tier first, so a group that writes no tier is walked in its declared order.
     pub(crate) tiers: Vec<u32>,
@@ -1058,10 +1058,10 @@ pub(crate) fn plane_section(
 /// A section group name collides with a group this seat already walks.
 fn extend_sections(
     instance: &str,
-    seat: &mut SeatPool,
+    seat: &mut SeatMemberSet,
     sections: &BTreeMap<String, ConfiguredSectionGroup>,
-) -> Result<BTreeMap<String, SectionPool>, String> {
-    let walked: BTreeMap<String, SectionPool> = sections
+) -> Result<BTreeMap<String, SectionMemberSet>, String> {
+    let walked: BTreeMap<String, SectionMemberSet> = sections
         .iter()
         .map(|(name, configured)| (name, &configured.group))
         .filter_map(|(name, group)| {
@@ -1072,7 +1072,7 @@ fn extend_sections(
                 .cloned()
                 .collect();
             (!members.is_empty()).then(|| {
-                let group = SectionPool {
+                let group = SectionMemberSet {
                     members,
                     ..group.clone()
                 };
@@ -1128,7 +1128,7 @@ fn extend_sections(
     Ok(walked
         .iter()
         .map(|(name, group)| {
-            let group = SectionPool {
+            let group = SectionMemberSet {
                 fallback: group
                     .fallback
                     .clone()
@@ -1193,7 +1193,7 @@ fn judge_section_groups(
 fn section_targets(
     instance: &str,
     registrations: Targets,
-    sections: Arc<BTreeMap<String, SectionPool>>,
+    sections: Arc<BTreeMap<String, SectionMemberSet>>,
 ) -> Targets {
     let instance = instance.to_owned();
     let prefix = format!("{instance}{}", busbar_kernel::governance::PLANE_LANE_SEP);
@@ -1213,7 +1213,7 @@ fn section_targets(
 
 fn extend_catalog(
     instance: &str,
-    seat: &mut SeatPool,
+    seat: &mut SeatMemberSet,
     catalog: &CatalogSeat,
 ) -> Result<(), String> {
     if catalog.sealed.instance != instance || catalog.plan.instance != instance {
@@ -1300,26 +1300,28 @@ fn extend_catalog(
 }
 
 /// Every probe retains the selected group/member pair, including repeated members across groups.
-fn probe_targets(seat: &SeatPool) -> Vec<ProbeTarget> {
+fn probe_targets(seat: &SeatMemberSet) -> Vec<ProbeTarget> {
     let mut targets: Vec<_> = seat
         .pools
         .values()
         .flat_map(|walked| {
             walked.members.iter().map(|member| ProbeTarget {
                 destination: member.destination,
-                pool: walked.name.as_str().to_owned(),
+                member_set: walked.name.as_str().to_owned(),
                 qualified_member: member.name.as_str().to_owned(),
             })
         })
         .collect();
-    targets.sort_by(|a, b| (&a.pool, &a.qualified_member).cmp(&(&b.pool, &b.qualified_member)));
+    targets.sort_by(|a, b| {
+        (&a.member_set, &a.qualified_member).cmp(&(&b.member_set, &b.qualified_member))
+    });
     targets
 }
 
 /// The breaker cell of each group the seat walks: a catalog group's configured block, a section group's
 /// configured block, else the default cell.
 fn breaker_policy(
-    seat: &SeatPool,
+    seat: &SeatMemberSet,
     catalog: Option<&CatalogSeat>,
     sections: &BTreeMap<String, ConfiguredSectionGroup>,
 ) -> super::adapters::BreakerPolicy {
@@ -1385,7 +1387,7 @@ fn lifetime_budgets(
 /// applies: a catalog member's route by its walk group and qualified member (its catalog association), a
 /// registration by its upstream's name, each with the endpoint it dials.
 fn breaker_routes(
-    seat: &SeatPool,
+    seat: &SeatMemberSet,
     catalog: Option<&CatalogSeat>,
 ) -> Vec<(
     busbar_kernel_egress::ports::DestinationId,
@@ -1431,7 +1433,7 @@ fn egress_of(
     instance: &str,
     owner: InstanceId,
     table: &ConnTable,
-    seat: &SeatPool,
+    seat: &SeatMemberSet,
     catalog: Option<&CatalogSeat>,
     sections: &BTreeMap<String, ConfiguredSectionGroup>,
     retained: &super::adapters::RetainedBreaker,
@@ -1540,7 +1542,7 @@ fn egress_of(
         clock: busbar_contract::clock::HostClock::system(super::egress_ports::tokio_sleep),
         journal: Arc::clone(journal) as Arc<dyn Journal>,
         telemetry: Arc::new(busbar_kernel::plane_driver::walk_telemetry::WalkTelemetry::new(names)),
-        pools: seat.pools.clone(),
+        member_sets: seat.pools.clone(),
         routes: seat.routes.clone(),
         stream_ceiling_secs: limits.as_ref().map_or(
             busbar_kernel::config::limits::DEFAULT_UPSTREAM_REQUEST_TIMEOUT_SECS,
@@ -1563,7 +1565,7 @@ fn egress_of(
 fn probes_of(
     port: &Arc<dyn PlanePort>,
     egress: &PortEgress,
-    seat: &SeatPool,
+    seat: &SeatMemberSet,
     catalog: Option<&CatalogSeat>,
 ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> {
     use busbar_kernel::config::providers::HealthMode;
@@ -1583,9 +1585,11 @@ fn probes_of(
         .iter()
         .enumerate()
         .map(|(index, member)| {
-            let cfg = match catalog
-                .and_then(|catalog| catalog.plan.target(&member.pool, &member.qualified_member))
-            {
+            let cfg = match catalog.and_then(|catalog| {
+                catalog
+                    .plan
+                    .target(&member.member_set, &member.qualified_member)
+            }) {
                 Some(target) => {
                     let health = target.health.as_ref();
                     let mode = match health.map(|health| health.mode) {
@@ -1684,7 +1688,7 @@ pub(crate) fn compose(
     let upstreams = shared.upstreams.get(instance).ok_or_else(|| {
         format!("plane {instance}: no declared registration table was built for this generation")
     })?;
-    let mut registration = SeatPool::of(instance, upstreams)?;
+    let mut registration = SeatMemberSet::of(instance, upstreams)?;
     // Each registration's shared auth binding, opened in this generation's auth set, rides its
     // route: the walk asks the bound instance for the credential per attempt, so neither the
     // route nor the plane ever holds its bytes. A registration whose `auth:` binds a shared
@@ -1749,7 +1753,7 @@ pub(crate) fn compose(
         })
         .collect();
     let catalog = shared.catalogs.get(instance);
-    let mut seat = SeatPool {
+    let mut seat = SeatMemberSet {
         pool: registration.pool.clone(),
         pools: registration.pools.clone(),
         routes: registration.routes.clone(),

@@ -30,7 +30,7 @@ fn definitions() -> ConfiguredUpstreams {
 #[test]
 fn registration_capture_uses_actual_walk_members_and_optional_labels() {
     let definitions = definitions();
-    let pool = SeatPool::of("seat", &definitions).unwrap();
+    let pool = SeatMemberSet::of("seat", &definitions).unwrap();
     let targets = registration_targets("seat", &pool, &definitions, false).unwrap();
     assert_eq!(targets.len(), 2);
     assert_eq!(targets[0].pool, "seat");
@@ -56,7 +56,7 @@ fn captured_targets_compile_with_the_late_cost_generation_and_actual_capability(
     )
     .unwrap();
     let definitions = definitions();
-    let pool = SeatPool::of("seat", &definitions).unwrap();
+    let pool = SeatMemberSet::of("seat", &definitions).unwrap();
     let cost = Arc::new(CostModel::resolve_parts(None, 0, &groups));
     let captured = |attempt_accounting| CapturedSelectedPolicy {
         groups: groups.clone(),

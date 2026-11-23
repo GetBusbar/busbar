@@ -377,11 +377,11 @@ fn owned_selected_preparation_retains_complete_actual_estimates() {
         ..Script::default()
     };
     let candidate = crate::plane_driver::port_upstream::Candidate {
-        pool: "actual-pool".into(),
+        member_set: "actual-pool".into(),
         qualified_member: "seat\u{1f}actual-model".into(),
-        identity: crate::plane_driver::port_upstream::TargetIdentity::Model {
-            dialect: "actual-dialect".into(),
-            model: "actual-wire-model".into(),
+        identity: crate::plane_driver::port_upstream::TargetIdentity::Catalog {
+            wire_format: "actual-dialect".into(),
+            wire_name: "actual-wire-model".into(),
         },
         resource: Some("configured".into()),
         upstream: "actual-model".into(),
@@ -429,7 +429,7 @@ fn selected_sender_has_no_borrowed_legacy_fallback() {
     let effects = Emitted::default();
     let (mut task, _) = Task::begin(&script, &req(), b"", &effects).unwrap();
     let candidate = Candidate {
-        pool: "pool".into(),
+        member_set: "pool".into(),
         qualified_member: "seat\u{1f}member".into(),
         identity: TargetIdentity::Registration,
         resource: None,
