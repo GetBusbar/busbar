@@ -716,18 +716,18 @@ busbar-plane-decisions = { git = "https://git.getbusbar.dev/GetBusbar/busbar-pla
 # D_DIALECT a2a and W_SIGHT connect FORWARD with 2b4edad's authored provider-reference schema: an agent
 # may name its providers: entry without a url, and core judges its trust against that entry's TLS policy.
 busbar-plane-a2a = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a", rev = "0332e5bf3ecbee374a2d29bc0d682dbea3135733" }
-# Published MIN-3 streaming implementation and its matching dropped-in artifact. 30531b5 is the plane's
-# integration head over 632c0a4 (34e3c4c + per_session fee unit, unit-opening D9105 mint door that refuses
+# Published MIN-3 streaming implementation and its matching dropped-in artifact. 4d54d3c is the plane's
+# E01 phase-2 head over 30531b5 (D_PROVIDER_PROTOCOL, D_PROTOCOL_AUTH, SDP door by holder class) over 632c0a4 (34e3c4c + per_session fee unit, unit-opening D9105 mint door that refuses
 # the anonymous principal before any dial, Gemini usage as it arrives, the GA xdialect table): the logic crate is renamed busbar-plane-streams (PLANE-RENAME-NOUNS, root
 # term `streams`) and keeps `streaming` and `busbar-plane-streaming` as former_names, so the served alias
 # (linked-name, plugins.yaml) stays `streaming` until the engine side of the noun rename lands.
-busbar-plane-streams = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "30531b5e79542286e335983a11fab384cfb46d4d" }
+busbar-plane-streams = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "4d54d3c9205d3d60eda4913af14bd0e9d8b45c8f" }
 # Its cdylib twin, at the SAME rev: the voice conformance harness builds it in THIS workspace
 # (`cargo build -p busbar-plane-streams-plugin`), so the dropped door is compiled against the host's
 # busbar-contract through the [patch] below, exactly as the linked row is. Built from the plane's own
 # lock it carried the plane repo's busbar pin, whose plane ops table is not the host's, and every
 # leg's dropped half was refused at load (TableSlots { door: 16, host: 17 }).
-busbar-plane-streams-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "30531b5e79542286e335983a11fab384cfb46d4d" }
+busbar-plane-streams-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "4d54d3c9205d3d60eda4913af14bd0e9d8b45c8f" }
 arc-swap = "1"
 foldhash = "0.2"
 async-trait = "0.1"
