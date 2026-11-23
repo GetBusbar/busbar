@@ -565,8 +565,9 @@ enum ProtoType {
     Message {
         fields: Vec<ProtoField>,
         names: BTreeMap<String, usize>,
+        numbers: BTreeMap<u32, usize>,
     },
-    Enum(BTreeSet<String>),
+    Enum(BTreeMap<String, i32>),
 }
 
 /// A pinned proto3 message checked in its ProtoJSON representation.
@@ -832,7 +833,7 @@ impl<'a> ProtoReader<'a> {
         };
         self.want("{")?;
         let mut fields = Vec::new();
-        let mut variants = BTreeSet::new();
+        let mut variants = BTreeMap::new();
         let mut groups = BTreeSet::new();
         while self.peek() != Some("}") {
             match self.peek() {
@@ -864,13 +865,15 @@ impl<'a> ProtoReader<'a> {
                 Some(";") => self.at += 1,
                 _ if enumeration => {
                     let variant = self.identifier()?;
-                    if !variants.insert(variant) {
+                    if variants.contains_key(&variant) {
                         return Err(SpecError::new("proto: duplicate enum name"));
                     }
                     self.want("=")?;
-                    self.take()?
+                    let number = self
+                        .take()?
                         .parse::<i32>()
                         .map_err(|_| SpecError::new("proto: invalid enum number"))?;
+                    variants.insert(variant, number);
                     if self.peek() == Some("[") {
                         self.at += 1;
                         self.group("]")?;
@@ -885,9 +888,9 @@ impl<'a> ProtoReader<'a> {
             ProtoType::Enum(variants)
         } else {
             let mut names = BTreeMap::new();
-            let mut numbers = BTreeSet::new();
+            let mut numbers = BTreeMap::new();
             for (index, field) in fields.iter().enumerate() {
-                if !numbers.insert(field.number) {
+                if numbers.insert(field.number, index).is_some() {
                     return Err(SpecError::new("proto: duplicate field number"));
                 }
                 for alias in [&field.name, &field.json_name] {
@@ -899,7 +902,11 @@ impl<'a> ProtoReader<'a> {
                     }
                 }
             }
-            ProtoType::Message { fields, names }
+            ProtoType::Message {
+                fields,
+                names,
+                numbers,
+            }
         };
         if self.types.insert(full, definition).is_some() {
             return Err(SpecError::new("proto: duplicate type"));
@@ -1191,7 +1198,7 @@ impl ProtoShape {
         if let Some(definition) = self.types.get(ty) {
             match definition {
                 ProtoType::Enum(names) => {
-                    return if value.as_str().is_some_and(|v| names.contains(v))
+                    return if value.as_str().is_some_and(|v| names.contains_key(v))
                         || (value.is_number()
                             && proto_integer(value).is_some_and(|n| i32::try_from(n).is_ok()))
                     {
@@ -1200,7 +1207,7 @@ impl ProtoShape {
                         Err(invalid())
                     };
                 }
-                ProtoType::Message { fields, names } => {
+                ProtoType::Message { fields, names, .. } => {
                     let object = value.as_object().ok_or_else(invalid)?;
                     let mut present = BTreeSet::new();
                     let mut groups = BTreeSet::new();
@@ -1312,6 +1319,473 @@ impl ProtoShape {
         } else {
             Err(invalid())
         }
+    }
+}
+
+// The wire reader is independent of plane-generated bindings. Unknown fields are refused:
+// otherwise check 4 could silently discard an invented upstream member before comparing facts.
+fn proto_varint(mut n: u64, out: &mut Vec<u8>) {
+    while n >= 128 {
+        out.push((n as u8 & 127) | 128);
+        n >>= 7;
+    }
+    out.push(n as u8);
+}
+
+fn proto_take_varint(input: &mut &[u8]) -> Result<u64, String> {
+    let mut n = 0_u64;
+    for shift in (0..70).step_by(7) {
+        let (&byte, rest) = input.split_first().ok_or("truncated protobuf varint")?;
+        *input = rest;
+        if shift == 63 && byte > 1 {
+            return Err("protobuf varint overflow".into());
+        }
+        n |= u64::from(byte & 127) << shift;
+        if byte < 128 {
+            return Ok(n);
+        }
+    }
+    Err("protobuf varint overflow".into())
+}
+
+fn proto_take<'a>(input: &mut &'a [u8], count: usize) -> Result<&'a [u8], String> {
+    let (value, rest) = input
+        .split_at_checked(count)
+        .ok_or("truncated protobuf field")?;
+    *input = rest;
+    Ok(value)
+}
+
+impl ProtoShape {
+    /// Encode a checked ProtoJSON message using this document's field and enum numbers.
+    /// JSON-RPC envelope shapes must first be read as plain message shapes for gRPC.
+    ///
+    /// # Errors
+    /// Invalid ProtoJSON, a JSON-RPC shape, or an imported well-known wire type.
+    pub fn encode(&self, value: &Value) -> Result<Vec<u8>, String> {
+        if self.envelope.is_some() {
+            return Err("protobuf wire encoding requires a plain message shape".into());
+        }
+        self.check(value)?;
+        let mut out = Vec::new();
+        self.encode_message(&self.root, value, &mut out)?;
+        Ok(out)
+    }
+
+    /// Decode wire fields into ProtoJSON, refusing undocumented fields before checking the shape.
+    ///
+    /// # Errors
+    /// Malformed wire data, undocumented fields, unsupported imported wire types or invalid messages.
+    pub fn decode(&self, bytes: &[u8]) -> Result<Value, String> {
+        if self.envelope.is_some() {
+            return Err("protobuf wire decoding requires a plain message shape".into());
+        }
+        let mut value = self.decode_message(&self.root, bytes)?;
+        self.wire_defaults(&self.root, &mut value)?;
+        self.check(&value)?;
+        Ok(value)
+    }
+
+    fn wire_kind(&self, ty: &str) -> u64 {
+        match ty {
+            "double" | "fixed64" | "sfixed64" => 1,
+            "float" | "fixed32" | "sfixed32" => 5,
+            "string" | "bytes" => 2,
+            _ if matches!(self.types.get(ty), Some(ProtoType::Enum(_))) => 0,
+            _ if self.types.contains_key(ty) || ty.starts_with("google.protobuf.") => 2,
+            _ => 0,
+        }
+    }
+
+    fn encode_field(
+        &self,
+        number: u32,
+        ty: &str,
+        value: &Value,
+        out: &mut Vec<u8>,
+    ) -> Result<(), String> {
+        let kind = self.wire_kind(ty);
+        proto_varint(u64::from(number) << 3 | kind, out);
+        match kind {
+            2 => {
+                let mut nested = Vec::new();
+                let bytes = match ty {
+                    "string" => value.as_str().ok_or("expected string")?.as_bytes(),
+                    "bytes" => {
+                        let text = value
+                            .as_str()
+                            .ok_or("expected bytes")?
+                            .trim_end_matches('=')
+                            .replace('-', "+")
+                            .replace('_', "/");
+                        nested.extend_from_slice(
+                            &busbar_contract::media::base64_decode(&text)
+                                .ok_or("invalid base64")?,
+                        );
+                        &nested
+                    }
+                    _ => {
+                        self.encode_message(ty, value, &mut nested)?;
+                        &nested
+                    }
+                };
+                proto_varint(bytes.len() as u64, out);
+                out.extend_from_slice(bytes);
+            }
+            1 | 5 => {
+                let bits = match ty {
+                    "double" | "float" => {
+                        let n = value
+                            .as_f64()
+                            .or_else(|| match value.as_str()? {
+                                "NaN" => Some(f64::NAN),
+                                "Infinity" => Some(f64::INFINITY),
+                                "-Infinity" => Some(f64::NEG_INFINITY),
+                                text => text.parse().ok(),
+                            })
+                            .ok_or("expected float")?;
+                        if ty == "float" {
+                            u64::from((n as f32).to_bits())
+                        } else {
+                            n.to_bits()
+                        }
+                    }
+                    _ => proto_integer(value).ok_or("expected fixed integer")? as u64,
+                };
+                out.extend_from_slice(&bits.to_le_bytes()[..if kind == 1 { 8 } else { 4 }]);
+            }
+            _ => {
+                let n = match self.types.get(ty) {
+                    Some(ProtoType::Enum(names)) if value.is_string() => i128::from(
+                        *names
+                            .get(value.as_str().ok_or("expected enum")?)
+                            .ok_or("unknown enum")?,
+                    ),
+                    _ if ty == "bool" => i128::from(value.as_bool().ok_or("expected bool")?),
+                    _ => proto_integer(value).ok_or("expected integer")?,
+                };
+                let n = if matches!(ty, "sint32" | "sint64") {
+                    let signed = n as i64;
+                    ((signed as u64) << 1) ^ ((signed >> 63) as u64)
+                } else {
+                    n as u64
+                };
+                proto_varint(n, out);
+            }
+        }
+        Ok(())
+    }
+
+    fn encode_message(&self, ty: &str, value: &Value, out: &mut Vec<u8>) -> Result<(), String> {
+        let Some(ProtoType::Message { fields, .. }) = self.types.get(ty) else {
+            return Err(format!("no document-defined wire message for {ty}"));
+        };
+        let object = value.as_object().ok_or("expected message")?;
+        for field in fields {
+            let Some(value) = object
+                .get(&field.json_name)
+                .or_else(|| object.get(&field.name))
+            else {
+                continue;
+            };
+            if value.is_null() && field.ty != "google.protobuf.Value" {
+                continue;
+            }
+            if let Some(key_ty) = &field.map_key {
+                for (key, entry) in value.as_object_mut().ok_or("expected map")?.iter_mut() {
+                    let key = if key_ty == "bool" {
+                        Value::from(key == "true")
+                    } else {
+                        Value::from(key)
+                    };
+                    let mut wire = Vec::new();
+                    self.encode_field(1, key_ty, &key, &mut wire)?;
+                    self.encode_field(2, &field.ty, entry, &mut wire)?;
+                    proto_varint(u64::from(field.number) << 3 | 2, out);
+                    proto_varint(wire.len() as u64, out);
+                    out.extend_from_slice(&wire);
+                }
+            } else if field.repeated {
+                for entry in value
+                    .as_array_mut()
+                    .ok_or("expected repeated values")?
+                    .iter_mut()
+                {
+                    self.encode_field(field.number, &field.ty, entry, out)?;
+                }
+            } else {
+                self.encode_field(field.number, &field.ty, value, out)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn decode_field(&self, ty: &str, kind: u64, input: &mut &[u8]) -> Result<Value, String> {
+        if self.wire_kind(ty) != kind {
+            return Err(format!("wrong wire type for {ty}"));
+        }
+        Ok(match kind {
+            2 => {
+                let count = usize::try_from(proto_take_varint(input)?)
+                    .map_err(|_| "protobuf length overflow")?;
+                let bytes = proto_take(input, count)?;
+                match ty {
+                    "string" => Value::from(
+                        std::str::from_utf8(bytes).map_err(|_| "protobuf string is not UTF-8")?,
+                    ),
+                    "bytes" => Value::from(busbar_contract::media::base64_encode(bytes).as_str()),
+                    _ => self.decode_message(ty, bytes)?,
+                }
+            }
+            1 | 5 => {
+                let mut bits = [0_u8; 8];
+                let width = if kind == 1 { 8 } else { 4 };
+                bits[..width].copy_from_slice(proto_take(input, width)?);
+                let n = u64::from_le_bytes(bits);
+                match ty {
+                    "double" | "float" => {
+                        let n = if ty == "float" {
+                            f64::from(f32::from_bits(n as u32))
+                        } else {
+                            f64::from_bits(n)
+                        };
+                        if n.is_nan() {
+                            Value::from("NaN")
+                        } else if n == f64::INFINITY {
+                            Value::from("Infinity")
+                        } else if n == f64::NEG_INFINITY {
+                            Value::from("-Infinity")
+                        } else {
+                            Value::from(n)
+                        }
+                    }
+                    "sfixed32" => Value::from(n as i32),
+                    "sfixed64" => Value::from((n as i64).to_string().as_str()),
+                    "fixed64" => Value::from(n.to_string().as_str()),
+                    _ => Value::from(n as u32),
+                }
+            }
+            _ => {
+                let n = proto_take_varint(input)?;
+                match self.types.get(ty) {
+                    Some(ProtoType::Enum(names)) => {
+                        let number = n as i32;
+                        names
+                            .iter()
+                            .find(|(_, value)| **value == number)
+                            .map_or_else(
+                                || Value::from(number),
+                                |(name, _)| Value::from(name.as_str()),
+                            )
+                    }
+                    _ => match ty {
+                        "bool" => Value::from(n != 0),
+                        "int32" => Value::from(n as i32),
+                        "uint32" => Value::from(n as u32),
+                        "sint32" => Value::from(((n >> 1) as i32) ^ -((n & 1) as i32)),
+                        "sint64" => Value::from(
+                            (((n >> 1) as i64) ^ -((n & 1) as i64)).to_string().as_str(),
+                        ),
+                        "int64" => Value::from((n as i64).to_string().as_str()),
+                        "uint64" => Value::from(n.to_string().as_str()),
+                        _ => return Err(format!("no wire scalar for {ty}")),
+                    },
+                }
+            }
+        })
+    }
+
+    fn decode_message(&self, ty: &str, mut input: &[u8]) -> Result<Value, String> {
+        let Some(ProtoType::Message {
+            fields, numbers, ..
+        }) = self.types.get(ty)
+        else {
+            return Err(format!("no document-defined wire message for {ty}"));
+        };
+        let mut object = Map::new();
+        while !input.is_empty() {
+            let tag = proto_take_varint(&mut input)?;
+            let number = u32::try_from(tag >> 3).map_err(|_| "protobuf field number overflow")?;
+            let kind = tag & 7;
+            let field = numbers
+                .get(&number)
+                .map(|index| &fields[*index])
+                .ok_or_else(|| format!("{ty}: undocumented wire field {number}"))?;
+            if let Some(key_ty) = &field.map_key {
+                if kind != 2 {
+                    return Err("map entry is not length-delimited".into());
+                }
+                let count = usize::try_from(proto_take_varint(&mut input)?)
+                    .map_err(|_| "protobuf length overflow")?;
+                let mut entry = proto_take(&mut input, count)?;
+                let mut key = None;
+                let mut value = None;
+                while !entry.is_empty() {
+                    let tag = proto_take_varint(&mut entry)?;
+                    match tag >> 3 {
+                        1 => key = Some(self.decode_field(key_ty, tag & 7, &mut entry)?),
+                        2 => value = Some(self.decode_field(&field.ty, tag & 7, &mut entry)?),
+                        _ => return Err("undocumented protobuf map entry field".into()),
+                    }
+                }
+                let key = match key {
+                    Some(key) => key,
+                    None => self.wire_default(key_ty)?,
+                };
+                let key = if let Some(text) = key.as_str() {
+                    text.to_owned()
+                } else {
+                    json::to_string(&key).map_err(|e| e.to_string())?
+                };
+                let mut map = object
+                    .remove(&field.json_name)
+                    .unwrap_or_else(|| Value::from(Map::new()));
+                map.as_object_mut().ok_or("expected map")?.insert(
+                    key,
+                    match value {
+                        Some(value) => value,
+                        None => self.wire_default(&field.ty)?,
+                    },
+                );
+                object.insert(field.json_name.clone(), map);
+            } else {
+                if field.repeated {
+                    let mut entries = object
+                        .remove(&field.json_name)
+                        .unwrap_or_else(|| Value::from(Vec::<Value>::new()));
+                    let array = entries.as_array_mut().ok_or("expected repeated values")?;
+                    if kind == 2 && self.wire_kind(&field.ty) != 2 {
+                        let count = usize::try_from(proto_take_varint(&mut input)?)
+                            .map_err(|_| "protobuf length overflow")?;
+                        let mut packed = proto_take(&mut input, count)?;
+                        while !packed.is_empty() {
+                            array.push(self.decode_field(
+                                &field.ty,
+                                self.wire_kind(&field.ty),
+                                &mut packed,
+                            )?);
+                        }
+                    } else {
+                        array.push(self.decode_field(&field.ty, kind, &mut input)?);
+                    }
+                    object.insert(field.json_name.clone(), entries);
+                } else {
+                    if let Some(group) = &field.oneof {
+                        for other in fields.iter().filter(|other| {
+                            other.oneof.as_ref() == Some(group) && other.number != field.number
+                        }) {
+                            object.remove(&other.json_name);
+                        }
+                    }
+                    let value = self.decode_field(&field.ty, kind, &mut input)?;
+                    let value = if let Some(old) = object.remove(&field.json_name) {
+                        self.merge_wire(&field.ty, old, value)?
+                    } else {
+                        value
+                    };
+                    object.insert(field.json_name.clone(), value);
+                }
+            }
+        }
+        Ok(Value::from(object))
+    }
+
+    fn merge_wire(&self, ty: &str, old: Value, new: Value) -> Result<Value, String> {
+        let Some(ProtoType::Message { fields, names, .. }) = self.types.get(ty) else {
+            return Ok(new);
+        };
+        let mut old = old.into_object().ok_or("expected message")?;
+        let mut new = new.into_object().ok_or("expected message")?;
+        for (name, value) in new.iter_mut() {
+            let field = &fields[*names.get(name).ok_or("undocumented member")?];
+            if let Some(group) = &field.oneof {
+                for other in fields.iter().filter(|other| {
+                    other.oneof.as_ref() == Some(group) && other.number != field.number
+                }) {
+                    old.remove(&other.json_name);
+                }
+            }
+            let value = match old.remove(name) {
+                None => value.take(),
+                Some(mut prior) if field.repeated => {
+                    for entry in value.as_array().ok_or("expected repeated values")?.iter() {
+                        prior
+                            .as_array_mut()
+                            .ok_or("expected repeated values")?
+                            .push(entry.take());
+                    }
+                    prior
+                }
+                Some(mut prior) if field.map_key.is_some() => {
+                    for (key, entry) in value.as_object().ok_or("expected map")?.iter() {
+                        prior
+                            .as_object_mut()
+                            .ok_or("expected map")?
+                            .insert(key.to_owned(), entry.take());
+                    }
+                    prior
+                }
+                Some(prior) => self.merge_wire(&field.ty, prior, value.take())?,
+            };
+            old.insert(name.to_owned(), value);
+        }
+        Ok(Value::from(old))
+    }
+
+    fn wire_defaults(&self, ty: &str, value: &mut Value) -> Result<(), String> {
+        let Some(ProtoType::Message { fields, .. }) = self.types.get(ty) else {
+            return Ok(());
+        };
+        let object = value.as_object_mut().ok_or("expected message")?;
+        for field in fields {
+            if let Some(value) = object.get_mut(&field.json_name) {
+                if field.repeated {
+                    for entry in value
+                        .as_array_mut()
+                        .ok_or("expected repeated values")?
+                        .iter_mut()
+                    {
+                        self.wire_defaults(&field.ty, entry)?;
+                    }
+                } else if field.map_key.is_some() {
+                    for (_, entry) in value.as_object_mut().ok_or("expected map")?.iter_mut() {
+                        self.wire_defaults(&field.ty, entry)?;
+                    }
+                } else {
+                    self.wire_defaults(&field.ty, value)?;
+                }
+            } else if field.required {
+                let default = if field.repeated {
+                    Value::from(Vec::<Value>::new())
+                } else if field.map_key.is_some() {
+                    Value::from(Map::new())
+                } else if matches!(self.types.get(&field.ty), Some(ProtoType::Message { .. })) {
+                    continue;
+                } else {
+                    self.wire_default(&field.ty)?
+                };
+                object.insert(field.json_name.clone(), default);
+            }
+        }
+        Ok(())
+    }
+
+    fn wire_default(&self, ty: &str) -> Result<Value, String> {
+        Ok(match self.types.get(ty) {
+            Some(ProtoType::Message { .. }) => Value::from(Map::new()),
+            Some(ProtoType::Enum(names)) => names
+                .iter()
+                .find(|(_, number)| **number == 0)
+                .map_or_else(|| Value::from(0), |(name, _)| Value::from(name.as_str())),
+            None => match ty {
+                "string" | "bytes" => Value::from(""),
+                "bool" => Value::from(false),
+                "int64" | "uint64" | "sint64" | "fixed64" | "sfixed64" => Value::from("0"),
+                "double" | "float" => Value::from(0.0),
+                "int32" | "uint32" | "sint32" | "fixed32" | "sfixed32" => Value::from(0),
+                _ => return Err(format!("no wire default for {ty}")),
+            },
+        })
     }
 }
 
