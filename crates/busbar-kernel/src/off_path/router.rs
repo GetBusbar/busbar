@@ -58,6 +58,18 @@ pub(crate) fn base_data_router_scoped(
                 RouteAuth::None,
                 crate::auth::exchange::exchange,
             )
+            .route(
+                crate::auth::delegate::AUTH_DELEGATE_PATH,
+                RouteMethod::Post,
+                RouteAuth::None,
+                crate::auth::delegate::mint,
+            )
+            .route(
+                crate::auth::delegate::AUTH_DELEGATE_ITEM_PATH,
+                RouteMethod::Delete,
+                RouteAuth::None,
+                crate::auth::delegate::revoke,
+            )
     } else {
         crate::core_routes::CoreRouter::new()
     };

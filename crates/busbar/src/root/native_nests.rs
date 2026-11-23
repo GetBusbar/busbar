@@ -233,7 +233,7 @@ impl NativeNests {
         let unit = match billing.child(
             UnitKey::new(nest.parent),
             key,
-            &seat.instance,
+            &seat.lane,
             seat.driver.usage_classes(),
         ) {
             Ok(unit) => unit,
@@ -267,6 +267,7 @@ impl NativeNests {
             UnitRecord {
                 principal: Some(Arc::clone(key)),
                 depth: nest.depth,
+                delegate: parent.delegate.clone(),
             },
         );
         core.units()

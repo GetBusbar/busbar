@@ -206,6 +206,9 @@ pub(crate) struct BudgetCell {
     pub(crate) fee_captured: u64,
     /// Live native fee observer targets on this cell; eviction keeps the cell while nonzero.
     pub(crate) fee_obligations: usize,
+    /// Per window, the capture whose deferred residual is parked in `rolled` here: the next
+    /// original capture that unparks that window consumes its witness ([`fee_debt::FeeCapture`]).
+    pub(crate) fee_deferred: std::collections::BTreeMap<u64, std::sync::Weak<fee_debt::FeeCapture>>,
 }
 
 #[derive(Clone)]
@@ -244,6 +247,7 @@ impl BudgetCell {
             let owners = std::mem::take(&mut cell.group_owners);
             let flushing = cell.flushing;
             let flushing_windows = std::mem::take(&mut cell.flushing_windows);
+            let fee_deferred = std::mem::take(&mut cell.fee_deferred);
             let fee = (
                 cell.fee_incarnation,
                 cell.fee_sequence,
@@ -260,6 +264,7 @@ impl BudgetCell {
                 cell.fee_obligations,
             ) = fee;
             cell.flushing_windows = flushing_windows;
+            cell.fee_deferred = fee_deferred;
             cell.rolled = rolled;
             cell.rolled_eras = rolled_eras;
             park_window(&mut cell.rolled, old, unacked);
@@ -831,10 +836,6 @@ pub struct GovState {
     storeless: bool,
 
     pub(crate) deleting_budget_buckets: std::sync::Mutex<std::collections::BTreeSet<String>>,
-
-    /// Woken each time a native fee observer releases an obligation on a budget cell, so a
-    /// deletion waits for the live requests it just cut instead of polling for them.
-    pub(crate) fee_released: tokio::sync::Notify,
 
     pub(crate) pending_metering: PendingMetering,
 

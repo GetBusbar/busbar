@@ -190,8 +190,23 @@ async fn delegate_with_a_star_scope_or_a_ceiling_is_refused() {
         gov.verify_token_authority(&plain, START, None).is_some(),
         "the same root admits a plain delegate"
     );
-    // No `*` token exists to present: the fleet refuses to mint one, and the keyset verifier
-    // refuses a signed one with the claim format (delegate_token_tests).
+    // The keyset refuses to mint a `*` item, so the token is signed by hand: a forged-format
+    // `*` delegate under the fleet key is still refused at use.
+    let star_keyset = DelegateKeyset::new(&SECRET, &[]).expect("keyset");
+    let star = crate::cold::governance::state::signing_token(
+        &super::delegate_token::delegate_signing_key(&SECRET),
+        super::delegate_token::DELEGATE_TOKEN_PREFIX,
+        &busbar_contract::json::json!({
+            "v": 1u64,
+            "sub": root.id,
+            "j": star_keyset.new_token_id(&root.id, None, END).expect("id"),
+            "sc": { "pool": ["*"] },
+            "iat": START,
+            "exp": END,
+            "kid": star_keyset.current_kid(),
+        }),
+    );
+    assert!(gov.verify_token_authority(&star, START, None).is_none());
     assert_eq!(
         Delegate::of(&[("pool", &["*"])])
             .try_mint(&root)

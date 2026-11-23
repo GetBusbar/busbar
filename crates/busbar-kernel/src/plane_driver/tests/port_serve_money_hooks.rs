@@ -81,6 +81,7 @@ fn request_refused(order: &Order, refusal: fn() -> ClientRefusal) -> Request {
                 ..Default::default()
             })),
             depth: 0,
+            delegate: None,
         }
     ));
     let context = InvocationContext::new(
@@ -892,6 +893,7 @@ fn unbilled_request(unit: u64) -> Unbilled {
                         ..Default::default()
                     })),
                     depth: 0,
+                    delegate: None,
                 },
                 None,
             )
