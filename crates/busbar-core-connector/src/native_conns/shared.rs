@@ -325,11 +325,21 @@ impl Riding<'_> {
         }
     }
 
-    /// `NativeConnection::multiplexes`.
-    pub(super) fn multiplexes(&self) -> bool {
+    /// Drive the handshake and session before reading its multiplexing statement. A fresh dial has no
+    /// statement yet; it must not be mistaken for a session that refuses multiplexing.
+    pub(super) fn poll_multiplexes(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<bool, NativeFailure>> {
         match self {
-            Self::Alone(conn) => conn.multiplexes(),
-            Self::Shared(shared) => shared.with(|conn| conn.multiplexes()),
+            Self::Alone(conn) => {
+                std::task::ready!(conn.poll_session(cx))?;
+                Poll::Ready(Ok(conn.multiplexes()))
+            }
+            Self::Shared(shared) => shared.with(|conn| {
+                std::task::ready!(conn.poll_session(cx))?;
+                Poll::Ready(Ok(conn.multiplexes()))
+            }),
         }
     }
 

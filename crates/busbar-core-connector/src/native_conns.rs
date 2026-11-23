@@ -716,11 +716,17 @@ impl Exchange {
                 }
                 // An open body rides only a session that multiplexes: its stream stays open while the answer is
                 // read. On any other the open is refused before a byte of it is sent.
-                if self.open_body && !conn.multiplexes() {
-                    tracing::warn!(
-                        "an open request body was refused: the far end's session does not multiplex"
-                    );
-                    return Poll::Ready(Err(ConnError::Refused));
+                if self.open_body {
+                    match std::task::ready!(conn.poll_multiplexes(cx)) {
+                        Err(failure) => return self.attempt_ended(&failure),
+                        Ok(false) => {
+                            tracing::warn!(
+                                "an open request body was refused: the far end's session does not multiplex"
+                            );
+                            return Poll::Ready(Err(ConnError::Refused));
+                        }
+                        Ok(true) => {}
+                    }
                 }
                 let follows = self.open_body || !sending.body.is_empty();
                 match conn.poll_send_head(cx, &mut sending.head, follows) {

@@ -855,15 +855,9 @@ impl NativeConnection {
     // ---------------------------------------------------------------------------------------------------------
     // The exchange.
 
-    /// Open one exchange: on the first, `begin(ROLE_CLIENT)` once the handshake agreed its protocol; then
-    /// `emit(0, E_HEAD)` with `head`'s records, and E_END at once unless `body_follows`. `head` is taken (and
-    /// wiped) once its records are encoded. Ready with the stream the framer opened.
-    pub fn poll_send_head(
-        &mut self,
-        cx: &mut Context<'_>,
-        head: &mut Option<NativeHead>,
-        body_follows: bool,
-    ) -> Poll<Result<u64, NativeFailure>> {
+    /// Finish the handshake and begin the transport session before inspecting its capabilities or sending
+    /// a request. Readiness here emits no request head or body.
+    pub(crate) fn poll_session(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), NativeFailure>> {
         self.drive();
         if let Err(failure) = self.progress(cx) {
             return Poll::Ready(Err(failure));
@@ -880,6 +874,19 @@ impl NativeConnection {
         if let Err(failure) = self.begin_session() {
             return Poll::Ready(Err(self.fail(failure)));
         }
+        Poll::Ready(Ok(()))
+    }
+
+    /// Open one exchange: on the first, `begin(ROLE_CLIENT)` once the handshake agreed its protocol; then
+    /// `emit(0, E_HEAD)` with `head`'s records, and E_END at once unless `body_follows`. `head` is taken (and
+    /// wiped) once its records are encoded. Ready with the stream the framer opened.
+    pub fn poll_send_head(
+        &mut self,
+        cx: &mut Context<'_>,
+        head: &mut Option<NativeHead>,
+        body_follows: bool,
+    ) -> Poll<Result<u64, NativeFailure>> {
+        std::task::ready!(self.poll_session(cx))?;
         // The head is lent, not taken: its owner keeps it while the request may still be sent again
         // (`outbound::redial::keeps_head`) and wipes it by dropping it. Its sealed values leave its fields
         // here, into slots the engine alone holds; on a head sent again they are offered back
