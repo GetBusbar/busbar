@@ -67,8 +67,8 @@ enum Fixture {
 }
 
 impl Fixture {
-    fn body(self) -> serde_json::Value {
-        serde_json::json!({
+    fn body(self) -> busbar_contract::json::Value {
+        busbar_contract::json::json!({
             // A request names the fixture's pool, as callers address the gateway.
             "model": SERVING_POOL,
             "stream": self == Fixture::StreamedOk,
@@ -81,7 +81,7 @@ impl Fixture {
         let (content_type, body) = match self {
             Fixture::BufferedOk => (
                 "application/json",
-                serde_json::json!({
+                busbar_contract::json::json!({
                     "id": "chatcmpl-budget", "object": "chat.completion", "created": 0,
                     "model": MODEL,
                     "choices": [{"index": 0, "finish_reason": "stop",
@@ -94,12 +94,12 @@ impl Fixture {
             Fixture::StreamedOk => (
                 "text/event-stream",
                 [
-                    serde_json::json!({"id": "chatcmpl-budget", "object": "chat.completion.chunk",
+                    busbar_contract::json::json!({"id": "chatcmpl-budget", "object": "chat.completion.chunk",
                                        "created": 0, "model": MODEL,
                                        "choices": [{"index": 0, "delta": {"role": "assistant",
                                                                           "content": "hello"}}]})
                     .to_string(),
-                    serde_json::json!({"id": "chatcmpl-budget", "object": "chat.completion.chunk",
+                    busbar_contract::json::json!({"id": "chatcmpl-budget", "object": "chat.completion.chunk",
                                        "created": 0, "model": MODEL,
                                        "choices": [{"index": 0, "delta": {},
                                                     "finish_reason": "stop"}],

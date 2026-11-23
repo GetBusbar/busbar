@@ -352,7 +352,7 @@ fn describe_documents_the_provider_schema_as_an_optional_object() {
 #[test]
 fn provider_deployment_schema_publishes_operator_consent_grammar() {
     let mut schema = super::super::config_forms::schema_document();
-    schema["$ref"] = serde_json::json!("#/$defs/ProviderDeployment");
+    schema["$ref"] = "#/$defs/ProviderDeployment".into();
     let properties = &schema["$defs"]["ProviderDeployment"]["properties"];
     assert_eq!(properties["allow_private"]["type"], "boolean");
     assert_eq!(
@@ -361,22 +361,25 @@ fn provider_deployment_schema_publishes_operator_consent_grammar() {
     );
     let validator = super::super::config_forms::validator(&schema);
     for case in [
-        serde_json::json!({"api_key":"none","allow_private":true}),
-        serde_json::json!({"api_key":"none","allow_private":false}),
-        serde_json::json!({"api_key":"none","insecure_transport":null}),
-        serde_json::json!({"api_key":"none","insecure_transport":{"accept":"plaintext","reason":"local service"}}),
-        serde_json::json!({"api_key":"none","insecure_transport":{"accept":["plaintext","unverified_tls"],"reason":"test lab"}}),
+        r#"{"api_key":"none","allow_private":true}"#,
+        r#"{"api_key":"none","allow_private":false}"#,
+        r#"{"api_key":"none","insecure_transport":null}"#,
+        r#"{"api_key":"none","insecure_transport":{"accept":"plaintext","reason":"local service"}}"#,
+        r#"{"api_key":"none","insecure_transport":{"accept":["plaintext","unverified_tls"],"reason":"test lab"}}"#,
     ] {
+        // Read as the validator reads a document (the type is the validator's own).
+        let case = busbar_contract::json::parse_foreign(case.as_bytes()).expect("a JSON case");
         assert!(validator.is_valid(&case), "valid operator consent: {case}");
     }
     for case in [
-        serde_json::json!({"api_key":"none","allow_private":"yes"}),
-        serde_json::json!({"api_key":"none","allow_private":null}),
-        serde_json::json!({"api_key":"none","insecure_transport":true}),
-        serde_json::json!({"api_key":"none","insecure_transport":{"accept":"anything"}}),
-        serde_json::json!({"api_key":"none","insecure_transport":{"reason":"missing acceptance"}}),
-        serde_json::json!({"api_key":"none","insecure_transport":{"accept":"plaintext","reason":42}}),
+        r#"{"api_key":"none","allow_private":"yes"}"#,
+        r#"{"api_key":"none","allow_private":null}"#,
+        r#"{"api_key":"none","insecure_transport":true}"#,
+        r#"{"api_key":"none","insecure_transport":{"accept":"anything"}}"#,
+        r#"{"api_key":"none","insecure_transport":{"reason":"missing acceptance"}}"#,
+        r#"{"api_key":"none","insecure_transport":{"accept":"plaintext","reason":42}}"#,
     ] {
+        let case = busbar_contract::json::parse_foreign(case.as_bytes()).expect("a JSON case");
         assert!(
             !validator.is_valid(&case),
             "invalid operator consent: {case}"

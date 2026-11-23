@@ -153,7 +153,7 @@ async fn serve(
             for _ in 0..share {
                 let response = client
                     .post(format!("http://{addr}/v1/chat/completions"))
-                    .json(&serde_json::json!({
+                    .json(&busbar_contract::json::json!({
                         "model": model,
                         "messages": [{"role": "user", "content": "hi"}],
                     }))
