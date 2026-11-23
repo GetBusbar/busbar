@@ -139,6 +139,33 @@ A line without it has no minted-via tail.
 | 64 | `minted_via_issuer` | text | minted-via tail |
 | 65 | `minted_via_client` | text | minted-via tail |
 
+### The delegate tail
+
+Positions 66 to 75 follow the line's other content, after any minted-via tail, ONLY when
+the unit was admitted on a delegated `bbd_` token (A2 v2 section 9). A line without it has no
+delegate tail and keeps its digest byte for byte; a verifier frames the tail exactly when the
+published line carries `delegate`, whose value is always the text `delegate`. The subject stays
+the root key id; the tail names the token with no key row to resolve: `delegate_id` is the
+token id, `delegate_chain` its ancestor token ids outermost first (at most 2), `delegate_exp`
+its expiry in Unix seconds, `delegate_audience` its audience (empty, with
+`delegate_audience_present` `0`, when unbound), `delegate_ceiling` its own spend ceiling in
+micros (`0`, with `delegate_ceiling_present` `0`, when it has none) and
+`delegate_scope_digest` the SHA-256, as 64 lowercase hex characters, of the token's canonical
+scopes: the same digest the token's `credential.delegate` mint row carries as `sc_digest`.
+
+| Position | Field | Kind | Present |
+| --- | --- | --- | --- |
+| 66 | `delegate` | text | delegate tail |
+| 67 | `delegate_id` | text | delegate tail |
+| 68 | `delegate_chain_count` | number | delegate tail |
+| 69 | `delegate_chain[]` | text | delegate tail |
+| 70 | `delegate_exp` | number | delegate tail |
+| 71 | `delegate_audience_present` | number | delegate tail |
+| 72 | `delegate_audience` | text | delegate tail |
+| 73 | `delegate_ceiling_present` | number | delegate tail |
+| 74 | `delegate_ceiling` | number | delegate tail |
+| 75 | `delegate_scope_digest` | text | delegate tail |
+
 ### The link
 
 The content comes first so it can be hashed before the chain is read; these three fields are
@@ -146,9 +173,9 @@ absorbed last, in chain order:
 
 | Position | Field | Kind |
 | --- | --- | --- |
-| 66 | `linked_ms` | number |
-| 67 | `seq` | number |
-| 68 | `prev_hash` | bytes32 |
+| 76 | `linked_ms` | number |
+| 77 | `seq` | number |
+| 78 | `prev_hash` | bytes32 |
 
 `prev_hash` is the predecessor's fingerprint (32 zero bytes, published as the empty text, for a
 chain's first line). `seq` counts from one and is contiguous. A verifier recomputes every line's
