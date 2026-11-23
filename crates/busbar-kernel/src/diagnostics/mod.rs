@@ -35,6 +35,7 @@
 //! [`Severity::Actionable`] is a `warn!`/`error!` at human cadence (latched if it can recur).
 //! [`Severity::Fatal`] is a boot refusal / exit.
 
+mod coded_member_sets;
 mod emit;
 pub use emit::emit;
 
@@ -128,6 +129,7 @@ macro_rules! diagnostics {
         /// Typed constructors for the templated codes: `coded::<const name in lower case>(..)`
         /// builds the code's operator message from its catalog template.
         pub mod coded {
+            pub use super::coded_member_sets::*;
             $($($(
                 #[doc = concat!(
                     "Builds the operator message of [`super::",
