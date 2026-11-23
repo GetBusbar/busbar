@@ -242,7 +242,7 @@ impl BreakerUnit {
         let err = d
             .default
             .iter()
-            .chain(d.pools.values())
+            .chain(d.member_sets.values())
             .map(|cell| cell.snapshot().err)
             .sum();
         Some((d.ok.load(Ordering::Relaxed), err))
