@@ -128,7 +128,7 @@ pub struct UnitRecord {
     /// The unit's spend in micro-units (1e-6 of the cost unit), priced at read by the rule
     /// `/usage` uses, as exact decimal text (at most three fractional places): the exact sum of
     /// the unit's lines and fee, truncated once to whole nano-units. Null when unpriced (a class
-    /// the card holds unpriced, or no card entry found).
+    /// the rate card holds unpriced, or no rate card entry found).
     pub spend_micros: Option<String>,
     /// The sealed rate-card entry key (hex), or a legacy recipe's ordinal.
     pub rate_card_version: Option<String>,
@@ -178,7 +178,7 @@ pub struct UnitDelivery {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 pub struct UnitMintedVia {
-    /// The issuing provider: `oauth_as` for core's own issuer.
+    /// The issuing provider, as the credential record names it (core's own issuer included).
     pub issuer: String,
     /// The client the credential was issued to, as the issuer names it.
     pub client: String,
@@ -290,7 +290,7 @@ pub struct BillingPartition {
     pub preparation: Option<u32>,
     /// Actual committed dispatch ordinal, if any.
     pub dispatch: Option<u32>,
-    /// `session`, `model` or `registration`.
+    /// The captured target kind: the host session, the selected lane target, or a registration.
     pub kind: &'static str,
     /// Original configured instance.
     pub instance: String,
@@ -298,8 +298,10 @@ pub struct BillingPartition {
     pub lane: String,
     /// Actual configured provider.
     pub provider: Option<String>,
-    /// Actual selected pool.
-    pub selected_pool: Option<String>,
+    /// Actual selected member set of the plane's declared root term (wire name pinned by the
+    /// stored record contract).
+    #[serde(rename = "selected_pool")]
+    pub selected_member_set: Option<String>,
     /// Canonical resource identity.
     pub resource: Option<String>,
     /// `prepared`, `committed`, `no_send`, or null for session.
@@ -334,8 +336,10 @@ pub struct UnitBilling {
     pub version: u32,
     /// Accepted revision as exact decimal text.
     pub revision: String,
-    /// Original request pool.
-    pub request_pool: String,
+    /// Original request member set of the plane's declared root term (wire name pinned by the
+    /// stored record contract).
+    #[serde(rename = "request_pool")]
+    pub request_member_set: String,
     /// Original routing generation as exact decimal text.
     pub routing_generation: String,
     /// Original usage era.
