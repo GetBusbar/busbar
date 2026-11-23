@@ -7,7 +7,7 @@ use busbar_contract::caps::ReasonCode;
 
 pub use busbar_contract::{Direction, StreamId};
 
-/// The bounded pool nested units run in, and the depth bound on nesting.
+/// The bounded worker set nested units run in, and the depth bound on nesting.
 ///
 /// A parent's route blocks on its child's end, so a node with more parents than child permits is a
 /// node that has stopped. The permit count is what keeps that from happening: parents wait for a
@@ -21,7 +21,7 @@ pub struct NestedPool {
     max_depth: usize,
 }
 
-/// A nested child's place in the pool. Give it back when the child ends.
+/// A nested child's place in the member set. Give it back when the child ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use = "a permit that is never given back shrinks the pool for good"]
 pub struct NestedPermit {

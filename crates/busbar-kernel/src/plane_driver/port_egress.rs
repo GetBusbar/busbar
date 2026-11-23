@@ -5,7 +5,7 @@
 //! old `far_end.rs` walk ([`EgressFarEnd`], async and token-bound) ported onto the port driver's seams.
 //!
 //! [`WalkMembers`] is [`Members`] and [`WalkSend`] is [`UpSend`] over any [`FarEnd`]: `next` is the walk's own
-//! pick (breaker, permit, pool terminals, W_UPSTREAM through `allowed_member`, W_AFFINITY and the stream want
+//! pick (breaker, permit, member set terminals, W_UPSTREAM through `allowed_member`, W_AFFINITY and the stream want
 //! through the route), `open` is the far end's own `send` and `next` (the durable dispatch record, the member's
 //! auth fields, the connector's open) with the reply read piece by piece, and the plane's verdicts are the
 //! breaker's inputs (`failed` and `served` are `judged_stating`). Every step is awaited on the session's own task:
@@ -20,7 +20,7 @@
 //! refused unless the instance's `insecure_transport.accept` holds `plaintext`. The plane never states or
 //! chooses any of it.
 //!
-//! [`PortEgress`] is the production [`PortUpstream`] (an [`Egress`], a kernel, the pool the instance walks, how a
+//! [`PortEgress`] is the production [`PortUpstream`] (an [`Egress`], a kernel, the member set the instance walks, how a
 //! member reads as a plane `Target`); [`EgressProbes`] is its [`ProbeFar`], the probe service's side of the same
 //! walk (`PortProbes`).
 
@@ -173,6 +173,11 @@ pub trait PortUpstream: Send + Sync {
     fn usable(&self, _now: u64) -> Option<LaneHealth> {
         None
     }
+    /// THE LIFETIME `(ok, err)` of the member the operator names `model` on this walk, as its breaker
+    /// counts them: `None` = no such member, or a breaker that keeps no count. Reads only.
+    fn lifetime(&self, _model: &str) -> Option<(u64, u64)> {
+        None
+    }
     fn walk<'a>(
         &'a self,
         facts: SessionFacts,
@@ -194,15 +199,15 @@ pub trait PortUpstream: Send + Sync {
         Box::pin(async { Err(SessionError::NotDriven) })
     }
     /// A HOST-BOUND CHILD'S TARGET (LEDGER S-R11): whether `member` (an operator member name) is a
-    /// member of the pool this walk walks: the one member a hook's child grant binds its child to,
+    /// member of the member set this walk walks: the one member a hook's child grant binds its child to,
     /// judged before the child opens anything. Default: no member, so a walk that cannot say
     /// serves no bound child (fail closed).
     fn reaches_member(&self, _member: &str) -> bool {
         false
     }
     /// THE WALK OF A HOST-BOUND CHILD (LEDGER S-R11): this walk confined to the one member `member`
-    /// of the pool it walks, on every pick, retry and spill. The plane's own wants (W_UPSTREAM,
-    /// affinity) and a hook's ranking only narrow it further; nothing widens it. Default: refused,
+    /// of the member set it walks, on every pick, retry and spill. The plane's own wants (W_UPSTREAM,
+    /// affinity) and a hook's ordering only narrow it further; nothing widens it. Default: refused,
     /// so the session is not driven and nothing is dialled (fail closed).
     fn bound_walk<'a>(
         &'a self,
@@ -255,8 +260,8 @@ impl PortUpstream for OperatorUpstream {
 type InHand = (Candidate, u32, Box<str>, Option<TargetDefinition>);
 
 /// The lane a member's money is priced, ledgered and metered under: its plane-qualified name
-/// (`<instance><SEP><member>`), priced by its plane's own card. A provider model is a member of
-/// its plane like any other (ROOT-TERM-CUT: no flat root card prices a bare model name).
+/// (`<instance><SEP><member>`), priced by its plane's own rate card. A provider model is a member of
+/// its plane like any other (ROOT-TERM-CUT: no flat root rate card prices a bare model name).
 fn money_lane(member: &Candidate) -> &str {
     &member.qualified_member
 }
@@ -288,7 +293,7 @@ struct Shared<'a, F: FarEnd> {
     /// Picks made so far (the walk's attempt number).
     picks: Owned<u32>,
     preparations: Owned<u32>,
-    /// The member (as the walk names it) and the pool in hand: the pick's own shared names.
+    /// The member (as the walk names it) and the member set in hand: the pick's own shared names.
     names: Owned<(Text, Text)>,
     /// The Retry-After the walk stated when it found no member left.
     exhausted_wait: Owned<Option<u32>>,
@@ -1295,44 +1300,33 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
             );
             return Err(SendFailed);
         }
+        let further = exchange.id != 0;
+        // Further exchanges continue the completed reply's member. They cannot carry a relay or
+        // extend a sighting fetch, which is exactly one plain request and reply.
+        if further && (s.sight.get() || !exchange.msgs.is_empty()) {
+            return Err(SendFailed);
+        }
         // Messages the plane wrote beside a WebSocket handshake head wait for the 101 (no message is sent
         // before it): the relay writes them first. On every other carrier the list is empty.
         let mut exchange = exchange;
         let queued = std::mem::take(&mut exchange.msgs);
         let request = s.request(exchange).ok_or(SendFailed)?;
+        if further {
+            // The attempt driver has read the preceding reply to END and accepted the plane's
+            // verdict. Settle it before continuing: send() alone would reuse its ended live state.
+            // followup rechecks the same member's admission and derives its credentials again.
+            far.judged_stating(s.token, FAULT_NONE, None);
+            s.open_attempt(far);
+            if !far.followup(s.token, request).await {
+                failed_over(far, s.token, Some(&s.attempt));
+                return Err(SendFailed);
+            }
+            return read_open(far, s.token, Some(&s.attempt)).await;
+        }
         s.open_attempt(far);
         let mut opened = open_on(far, s.token, request, Some(&s.attempt)).await?;
         opened.rest.queued = queued;
         Ok(opened)
-    }
-
-    async fn follow<'a>(
-        &'a mut self,
-        _member: &'a Candidate,
-        exchange: UpExchange,
-    ) -> Result<UpOpen<Chunks<'a, F>>, SendFailed> {
-        let s = self.0;
-        if s.request_walk.is_some() && !s.admitted.get().is_some_and(AdmittedRequest::is_live) {
-            return Err(SendFailed);
-        }
-        // A sighting fetch is one plain request and reply; a further exchange carries no messages (a
-        // relay is exchange 0's alone).
-        if s.sight.get() || !exchange.msgs.is_empty() {
-            tracing::warn!(
-                "a further exchange is a sighting's or carries messages; it is not sent"
-            );
-            return Err(SendFailed);
-        }
-        let far = s.far.get().ok_or(SendFailed)?;
-        // The far end continues on the member whose response completed, or refuses: it re-checks the
-        // member, its breaker and the admission, and derives the credential again (`FarEnd::followup`).
-        let request = s.request(exchange).ok_or(SendFailed)?;
-        s.open_attempt(far);
-        if !far.followup(s.token, request).await {
-            failed_over(far, s.token, Some(&s.attempt));
-            return Err(SendFailed);
-        }
-        read_open(far, s.token, Some(&s.attempt)).await
     }
 }
 
@@ -1543,6 +1537,17 @@ impl PortUpstream for PortEgress {
             }
         }
         down.map(LaneHealth::DownSince)
+    }
+
+    fn lifetime(&self, model: &str) -> Option<(u64, u64)> {
+        let sep = crate::governance::PLANE_LANE_SEP;
+        let member = self
+            .egress
+            .pools
+            .values()
+            .flat_map(|pool| pool.members.iter())
+            .find(|member| member.name.as_str().rsplit(sep).next() == Some(model))?;
+        (self.egress.breaker)().lifetime(member.destination)
     }
 
     fn walk<'a>(

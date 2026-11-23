@@ -77,10 +77,26 @@ fn planes() -> &'static PlaneKeys {
             .find(|row| row.fallback)
             .expect("an actual fallback plane")
             .key;
-        let mut nonfallback = rows.iter().filter(|row| !row.fallback);
-        let fee = nonfallback.next().expect("an actual nonfallback plane").key;
-        let free = nonfallback
-            .next()
+        // The fee plane is the one whose declaration counts `per_request` and ledgers `tool_calls`:
+        // its `fees:` and `rate_card:` are judged against that declaration (BUSBAR-3118), so it is
+        // chosen by what it declares, never by its place in key order.
+        let fee = rows
+            .iter()
+            .find(|row| {
+                !row.fallback
+                    && row
+                        .fee_units
+                        .contains(&busbar_kernel::plane_driver::registry::PER_REQUEST)
+                    && row
+                        .billable_classes
+                        .iter()
+                        .any(|class| class.class == "tool_calls")
+            })
+            .expect("an actual nonfallback plane that counts per_request and ledgers tool_calls")
+            .key;
+        let free = rows
+            .iter()
+            .find(|row| !row.fallback && row.key != fee)
             .expect("a second actual nonfallback plane")
             .key;
         busbar_kernel::plane_driver::registry::publish_planes(&rows);
@@ -284,8 +300,8 @@ async fn read(
 ) -> UsageRead {
     // A booted deployment ([`app`]) already keeps its rate-card history in the Store; an unbooked
     // one ([`app_unbooked`]) has the Store bound for it here, with nothing booted into it.
-    if !crate::root::kernel::ROOT_CARD.keeps_store() {
-        crate::root::kernel::ROOT_CARD
+    if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
+        crate::root::kernel::ROOT_RATE_CARD
             .keep_in_store(prepared.core(), busbar_kernel::door::op_id().counter())
             .expect("the actual Store binds the rate-card history");
     }
@@ -385,7 +401,7 @@ async fn with_no_history_source_the_read_is_the_previous_release_to_the_byte() {
     )]);
     let (app, prepared) =
         app_unbooked(CostModel::resolve_parts(Some(&rates), 3, &BTreeMap::new())).await;
-    assert!(crate::root::kernel::ROOT_CARD.history().is_none());
+    assert!(crate::root::kernel::ROOT_RATE_CARD.history().is_none());
     let gov = app.governance.as_ref().unwrap();
     let now = busbar_kernel::store::now();
     let usage = busbar_contract::billing::TokenUsage {
@@ -424,13 +440,13 @@ async fn an_old_served_entry_prices_both_the_row_and_its_itemized_classes() {
     let old_cost = carded_cost(OLD_CALL_MICROS, OLD_REQUEST_MINOR, 0);
     let new_cost = carded_cost(NEW_CALL_MICROS, NEW_REQUEST_MINOR, 0);
     let (app, prepared) = app_unbooked(new_cost).await;
-    assert!(crate::root::kernel::ROOT_CARD.history().is_none());
-    crate::root::kernel::ROOT_CARD.apply(app.cost.card().clone(), 0);
-    crate::root::kernel::ROOT_CARD.apply(old_cost.card().clone(), old_era);
-    let history = crate::root::kernel::ROOT_CARD.history().unwrap();
+    assert!(crate::root::kernel::ROOT_RATE_CARD.history().is_none());
+    crate::root::kernel::ROOT_RATE_CARD.apply(app.cost.card().clone(), 0);
+    crate::root::kernel::ROOT_RATE_CARD.apply(old_cost.card().clone(), old_era);
+    let history = crate::root::kernel::ROOT_RATE_CARD.history().unwrap();
     let old_seq = history.head_key().expect("the appended entry has a key");
     let old_version = history.entries()[1].id().metering_version();
-    crate::root::kernel::ROOT_CARD.apply(app.cost.card().clone(), activated);
+    crate::root::kernel::ROOT_RATE_CARD.apply(app.cost.card().clone(), activated);
     app.governance
         .as_ref()
         .unwrap()
@@ -486,7 +502,7 @@ async fn serve(pool_calls: usize, plane: &str, calls: usize) -> (i64, i64) {
             gov.try_admit(&app.cost, &key(), &pools_lane, now).is_ok(),
             "a pools call"
         );
-        gov.record_metering(KEY, POOLS_MODEL, planes().pools, None, now);
+        gov.record_metering(KEY, &pools_lane, POOLS_PROVIDER, None, now);
     }
     for _ in 0..calls {
         let pool = format!("{plane}{PLANE_LANE_SEP}srv.read");
@@ -598,7 +614,7 @@ async fn serve_calls_view(prices: fn() -> Prices, calls: &[Call]) -> (i64, Usage
                     &units(&[("input", *input), ("output", *output)]),
                     now,
                 );
-                gov.record_metering(KEY, POOLS_MODEL, planes().pools, None, now);
+                gov.record_metering(KEY, &pools_lane, POOLS_PROVIDER, None, now);
             }
             Call::Rerank { search_units } => {
                 assert!(gov.try_admit(&cost, &key, &pools_lane, now).is_ok());
@@ -611,7 +627,7 @@ async fn serve_calls_view(prices: fn() -> Prices, calls: &[Call]) -> (i64, Usage
                     &units(&[("search_units", *search_units)]),
                     now,
                 );
-                gov.record_metering(KEY, POOLS_MODEL, planes().pools, None, now);
+                gov.record_metering(KEY, &pools_lane, POOLS_PROVIDER, None, now);
             }
             Call::Session => {
                 gov.record_usage(

@@ -31,12 +31,12 @@ pub(crate) struct InUse {
     multiplexes: bool,
     /// The last head offered was answered `STREAM_BUSY` and no stream has ended since.
     busy: bool,
-    /// `NO_NEW_STREAMS` or `CLOSE`: open streams finish, none may open.
+    /// `NO_NEW_STREAMS` or `CLOSE`: open lanes finish, none may open.
     draining: bool,
     /// The connection failed or closed.
     gone: bool,
-    /// Streams open on it.
-    streams: u32,
+    /// Lanes open on it.
+    lanes: u32,
 }
 
 impl InUse {
@@ -47,13 +47,13 @@ impl InUse {
             busy: false,
             draining: false,
             gone: false,
-            streams: 0,
+            lanes: 0,
         }
     }
 
     /// A stream opened on it (`STREAM_OPENED`).
     pub(crate) fn opened(&mut self) {
-        self.streams += 1;
+        self.lanes += 1;
         self.busy = false;
     }
 
@@ -64,7 +64,7 @@ impl InUse {
 
     /// A stream ended, was reset or was forgotten: the far end's limit has room again.
     pub(crate) fn stream_over(&mut self) {
-        self.streams = self.streams.saturating_sub(1);
+        self.lanes = self.lanes.saturating_sub(1);
         self.busy = false;
     }
 
@@ -76,12 +76,12 @@ impl InUse {
     /// The connection failed or closed.
     pub(crate) fn gone(&mut self) {
         self.gone = true;
-        self.streams = 0;
+        self.lanes = 0;
     }
 
     /// A new stream may open on it now.
     pub(crate) const fn takes_a_stream(&self) -> bool {
-        !self.gone && !self.draining && !self.busy && (self.multiplexes || self.streams == 0)
+        !self.gone && !self.draining && !self.busy && (self.multiplexes || self.lanes == 0)
     }
 
     /// Another exchange may share it while one is open.
@@ -92,17 +92,17 @@ impl InUse {
     /// No stream is left and it can carry another exchange: it becomes idle, and its idle time
     /// starts now.
     pub(crate) const fn idle(&self) -> bool {
-        self.streams == 0 && !self.gone && !self.draining
+        self.lanes == 0 && !self.gone && !self.draining
     }
 
     /// No stream is left and it can carry nothing more: it is closed.
     pub(crate) const fn finished(&self) -> bool {
-        self.streams == 0 && (self.gone || self.draining)
+        self.lanes == 0 && (self.gone || self.draining)
     }
 
-    /// Streams open on it.
-    pub(crate) const fn streams(&self) -> u32 {
-        self.streams
+    /// Lanes open on it.
+    pub(crate) const fn lanes(&self) -> u32 {
+        self.lanes
     }
 }
 
@@ -236,7 +236,7 @@ mod tests {
             assert_eq!(choose(Some(&entry), [conn], false, false), Lend::Stream(0));
             conn.opened();
         }
-        assert_eq!(conn.streams(), 101);
+        assert_eq!(conn.lanes(), 101);
     }
 
     #[test]
