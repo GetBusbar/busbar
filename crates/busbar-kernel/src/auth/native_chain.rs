@@ -907,6 +907,15 @@ impl PreparedNativeIdentity {
     pub(crate) fn core_key(&self) -> Option<&super::native_keys::CoreKey> {
         self.core.as_ref()
     }
+    /// Only the built-in keys verifier can supply a bearer for a credential intent.
+    pub(crate) fn credential_key(&self) -> Option<&super::native_keys::CoreKey> {
+        match self.origin {
+            Origin::Keys => self.core_key(),
+            Origin::Anonymous | Origin::Ticket { .. } | Origin::Instance | Origin::Issued(_) => {
+                None
+            }
+        }
+    }
     /// The claims of the delegated token that admitted this identity, when one did.
     pub(crate) fn delegate(&self) -> Option<&crate::governance::delegate_token::DelegateClaims> {
         self.core
