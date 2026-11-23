@@ -167,16 +167,16 @@ pub struct RequestRoutes {
     pub(crate) section_pools: BTreeMap<String, SectionPool>,
     /// The catalog's walks, in `catalog.pools()` order, each with its members' qualified names.
     pub(crate) catalog_lanes: Vec<WalkLanes>,
-    /// The registration pool with its members' qualified names.
+    /// The registration member set with its members' qualified names.
     pub(crate) registration_lanes: Option<WalkLanes>,
-    /// Each registered member's own one-lane walk, index for index with the registration pool's
+    /// Each registered member's own one-lane walk, index for index with the registration member set's
     /// `members`: what a selector naming that member alone walks.
     member_lanes: Vec<Arc<[Text]>>,
-    /// Each registered member's index in the registration pool's `members`, by its operator name
+    /// Each registered member's index in the registration member set's `members`, by its operator name
     /// (the first member holding a name), made with the lanes: [`Self::held`] looks a member up.
     member_at: BTreeMap<Text, usize>,
-    /// The section pools, in `section_pools` order, each with its members' qualified names
-    /// (index for index with the pool's `members`).
+    /// The section member sets, in `section_pools` order, each with its members' qualified names
+    /// (index for index with the member set's `members`).
     pub(crate) section_lanes: Vec<WalkLanes>,
     /// Every operator name a model listing can show, sorted and once each, with the judgement each
     /// is listed by ([`Self::listed_for`]); made with the lanes.
