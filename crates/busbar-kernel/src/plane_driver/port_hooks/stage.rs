@@ -580,7 +580,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
         route: req.route,
         member_set: &scope.member_set,
         container: &scope.container,
-        dialect: drive.protocol,
+        protocol: drive.protocol,
         principal: invocation
             .principal
             .as_ref()
