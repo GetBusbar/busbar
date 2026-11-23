@@ -16,7 +16,6 @@
 
 use busbar_contract::yaml::{MappingExt, Pairs, Value, ValueExt};
 
-use crate::moves::Moves;
 use crate::Refusal;
 
 /// The core-reserved bag word for a slot carrying its 1.5.5 value (IF r35 M-1).
@@ -24,6 +23,10 @@ pub const MIGRATED: &str = "$migrated";
 
 /// The 1.5.5 style word this pass binds.
 const JWT_BEARER: &str = "jwt-bearer";
+
+/// The 1.5.5 root section of routed entries, each naming the `provider` it reaches (a 1.5.5 config
+/// key, read as written).
+pub(crate) const ROUTED_ENTRIES: &str = "models";
 
 /// One slot in the plan's side table: the auth instance and the pointer, relative to its config bag,
 /// whose value is 1.5.5's.
@@ -61,8 +64,7 @@ pub(crate) fn refuse_marker(resolved: &Value) -> Result<(), Refusal> {
 
 /// Bind every reached 1.5.5 jwt-bearer provider of `root` explicitly, recording its slot in
 /// `marks`. `resolved` is the 1.5.5 document as interpolated; `catalog` is the resolved providers
-/// catalog 1.5.5 read (`Value::Null` when there is none); `moves` names the 1.5.5 routed-entry
-/// sections ([`routed_entries`]).
+/// catalog 1.5.5 read (`Value::Null` when there is none).
 ///
 /// # Errors
 /// CONFIG when the binding's instance name is already taken.
@@ -70,7 +72,6 @@ pub(crate) fn bind_jwt_bearer(
     root: &mut Pairs,
     resolved: &Value,
     catalog: &Value,
-    moves: &Moves,
     report: &mut Vec<String>,
     marks: &mut Vec<Mark>,
 ) -> Result<(), Refusal> {
@@ -97,7 +98,7 @@ pub(crate) fn bind_jwt_bearer(
         else {
             continue;
         };
-        if !reached(resolved, moves, &name) {
+        if !reached(resolved, &name) {
             entry.remove_key("auth");
             entry.remove_key("api_key");
             report.push(format!(
@@ -136,35 +137,13 @@ pub(crate) fn bind_jwt_bearer(
 }
 
 /// Whether some 1.5.5 routed entry names `provider` (1.5.5 resolved provider keys only for those entries).
-fn reached(resolved: &Value, moves: &Moves, provider: &str) -> bool {
-    routed_entries(resolved, moves).into_iter().any(|section| {
-        let Value::Map(entries) = section else {
-            return false;
-        };
-        entries
-            .iter()
-            .any(|(_, entry)| entry.get("provider").and_then(Value::as_str) == Some(provider))
-    })
-}
-
-/// The 1.5.5 sections of routed entries in `resolved`, each entry naming the `provider` it reaches:
-/// the legacy root paths adopted (`D_ADOPTS_ROOT`) by the plane an unqualified 1.5.5 lane belongs to
-/// (`D_LEGACY_CLASS`), as that plane declares them; core names no section. Empty when no installed
-/// plane declares legacy names.
-pub(crate) fn routed_entries<'a>(resolved: &'a Value, moves: &Moves) -> Vec<&'a Value> {
-    let Some(legacy) = &moves.legacy else {
-        return Vec::new();
+fn reached(resolved: &Value, provider: &str) -> bool {
+    let Some(Value::Map(entries)) = resolved.get(ROUTED_ENTRIES) else {
+        return false;
     };
-    moves
-        .adopted
+    entries
         .iter()
-        .filter(|row| row.term == legacy.term && !row.from.is_empty())
-        .filter_map(|row| {
-            row.from
-                .iter()
-                .try_fold(resolved, |value, key| value.get(key.as_str()))
-        })
-        .collect()
+        .any(|(_, entry)| entry.get("provider").and_then(Value::as_str) == Some(provider))
 }
 
 #[cfg(test)]
