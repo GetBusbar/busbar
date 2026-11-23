@@ -1032,6 +1032,11 @@ crate::kind! {
             /// empty-walk mount decision; caller verification, grants and money remain the route's
             /// own admission. Absent: the existing mount rule applies.
             D_ROUTE_EMPTY_WALK = 0x01BA;
+            /// Optional TEXT, once: a D_DIALECT word to use for an inline registration with no protocol.
+            /// Opts the image into receiving the resolved `protocol` in each registration's lifecycle
+            /// settings. A named registration takes its provider's protocol. Target.dialect (including
+            /// probes) carries the same word. Core writes only authored protocol fields back to configuration.
+            D_REGISTRATION_DEFAULT_DIALECT = 0x01BB;
             /// 1.6 growth (D287), describe, additive: one metric word the plane owns on core's series.
             /// Nested, in order: ML_SLOT (TEXT: the slot core names, `busbar_contract::plane::metric_labels`:
             /// `member_set_label`, `member_label`, `producer_drive` or `help.<family>`, at most 128 bytes)

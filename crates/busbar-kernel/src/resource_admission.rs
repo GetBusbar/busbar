@@ -259,8 +259,12 @@ impl ResourceInventory {
                 // actual configured destination association; no name/URL inference.
                 let projected =
                     targets(&forward.member_set, &forward.member).ok_or(ResourceError::Upstream)?;
-                if projected.identity != TargetIdentity::Registration {
-                    return Err(ResourceError::Unsupported);
+                match &projected.identity {
+                    TargetIdentity::Catalog { .. } => return Err(ResourceError::Unsupported),
+                    TargetIdentity::RegistrationDialect(word) if word != &forward.wire_format => {
+                        return Err(ResourceError::Upstream);
+                    }
+                    TargetIdentity::Registration | TargetIdentity::RegistrationDialect(_) => {}
                 }
                 for value in [&*forward.wire_format, &*forward.wire_name] {
                     if value.len() > MAX_VALUE || value.chars().any(char::is_control) {

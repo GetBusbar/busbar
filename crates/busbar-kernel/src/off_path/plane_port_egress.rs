@@ -249,8 +249,14 @@ pub fn upstream_targets(
             return None;
         }
         let name = member.strip_prefix(&prefix)?;
-        let upstream = upstreams.get(name)?;
+        let (upstream, dialect) = upstreams.registration(name)?;
         let mut target = MemberTarget::bare();
+        if let Some(word) = dialect {
+            target.identity =
+                crate::plane_driver::port_upstream::TargetIdentity::RegistrationDialect(
+                    word.into(),
+                );
+        }
         target.registered_upstream = Some(name.into());
         target.resource.clone_from(&upstream.resource);
         target.definition = Some(TargetDefinition::new(upstream));
