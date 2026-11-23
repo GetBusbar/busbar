@@ -13,6 +13,11 @@
 #
 # (`BUSBAR_INSTALL_DIR=... curl ... | sh` sets the variable for curl, not for sh: a silent no-op.)
 # A specific release: BUSBAR_VERSION=1.6.0 (default: the newest final release, from latest.json).
+# QA requires an explicit launch RC pin and never reads latest.json or the production host:
+#   curl -fsSL https://getbusbar.qa/install.sh | BUSBAR_STAGE=qa BUSBAR_VERSION=1.6.0-rc.1 sh
+# BUSBAR_STAGE defaults to main (final releases only); qa accepts only 1.6.0-rc.N, N >= 1.
+# QA also requires a nonempty catalog covered by the signed archive, or a versioned
+# providers.yaml listed in the signed SHA256SUMS. No site-wide catalog fallback is used.
 #
 # WHAT IT VERIFIES, before anything is installed (any failure refuses; nothing is replaced):
 #   1. the release's SHA256SUMS carries a valid signature by the Busbar release key below (the
@@ -39,6 +44,13 @@ H+Sv3IqC0fBOXLCu7i0wBua2q5xuO9LLqusKyIlRRVQkacDVGgvHtHx/hg==
 
 say() { printf '\033[1;36mbusbar\033[0m %s\n' "$1"; }
 err() { printf '\033[1;31mbusbar: %s\033[0m\n' "$1" >&2; exit 1; }
+
+stage="${BUSBAR_STAGE-main}"
+case "$stage" in
+  main) ;;
+  qa) DOWNLOAD="https://getbusbar.qa/download/busbar" ;;
+  *) err "BUSBAR_STAGE must be main or qa; refusing unknown stage '$stage'" ;;
+esac
 
 # --- detect platform → Rust target triple --------------------------------------------
 os="$(uname -s)"
@@ -120,14 +132,24 @@ valid_tag() {
 
 tmp="$(mktemp -d)"
 staged=""
-trap 'rm -rf "$tmp"; [ -z "$staged" ] || rm -f "$staged"' EXIT
+trap 'find "$tmp" -depth -delete; [ -z "$staged" ] || rm -f "$staged"' EXIT
 # EXIT alone does not fire on a signal under dash; exiting from these traps runs the EXIT cleanup.
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-fetch() { curl -fsSL "$1" -o "$2"; }
+fetch() {
+  if [ "$stage" = "qa" ]; then
+    # A redirect must not turn an RC request into a public-host download.
+    curl -fsSL --max-redirs 0 "$1" -o "$2"
+  else
+    curl -fsSL "$1" -o "$2"
+  fi
+}
 
 # --- which release ---------------------------------------------------------------------
+if [ "$stage" = "qa" ]; then
+  [ -n "${BUSBAR_VERSION:-}" ] || err "QA requires an explicit BUSBAR_VERSION=1.6.0-rc.N; refusing latest"
+fi
 if [ -n "${BUSBAR_VERSION:-}" ]; then
   tag="v${BUSBAR_VERSION#v}"
 else
@@ -137,6 +159,13 @@ else
   tag="$(sed -n 's/.*"tag"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$tmp/latest.json" | head -1)"
 fi
 valid_tag "$tag" || err "'$tag' is not a release tag (vX.Y.Z); refusing to download"
+if [ "$stage" = "qa" ]; then
+  printf '%s' "$tag" | grep -Eq '^v1\.6\.0-rc\.[1-9][0-9]*$' \
+    || err "QA requires a 1.6.0-rc.N pin (N >= 1); refusing '$tag'"
+else
+  printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+    || err "production accepts final releases only; refusing '$tag'"
+fi
 base="$DOWNLOAD/$tag"
 say "release $tag for $target"
 
@@ -189,6 +218,23 @@ tar -xzf "$tmp/busbar.tar.gz" -C "$tmp/x"
 bin="$(find "$tmp/x" -type f -name busbar | head -1)"
 [ -n "$bin" ] || err "binary not found in archive"
 
+# Resolve the QA catalog before touching either installed file. Its bytes must be
+# authenticated by this candidate's sums, either inside the archive or as a sidecar.
+cat_in_archive="$(find "$tmp/x" -type f -name providers.yaml | head -1)"
+qa_catalog="$cat_in_archive"
+if [ "$stage" = "qa" ]; then
+  if [ -z "$qa_catalog" ]; then
+    want_catalog="$(listed providers.yaml)"
+    printf '%s' "$want_catalog" | grep -Eq '^[0-9a-f]{64}$' \
+      || err "providers.yaml is absent from the archive and signed SHA256SUMS of $tag. Refusing to install."
+    qa_catalog="$tmp/providers.yaml"
+    fetch "$base/providers.yaml" "$qa_catalog" || err "could not fetch $base/providers.yaml"
+    [ "$(sum_of "$qa_catalog")" = "$want_catalog" ] \
+      || err "checksum mismatch for providers.yaml of $tag. Refusing to install."
+  fi
+  [ -s "$qa_catalog" ] || err "providers.yaml of $tag is empty. Refusing to install."
+fi
+
 mkdir -p "$INSTALL_DIR"
 staged="$(mktemp "$INSTALL_DIR/.busbar-install.XXXXXX")"
 install -m 0755 "$bin" "$staged" 2>/dev/null || { cp "$bin" "$staged"; chmod 0755 "$staged"; }
@@ -217,9 +263,13 @@ staged=""
 
 # --- the provider catalog (needed at runtime) ------------------------------------------
 # The archive's own copy (covered by the checksum above) when it carries one, else the site's.
+# QA has already authenticated its catalog above and never uses the site's copy.
 staged="$(mktemp "$INSTALL_DIR/.providers-install.XXXXXX")"
-cat_in_archive="$(find "$tmp/x" -type f -name providers.yaml | head -1)"
-if [ -n "$cat_in_archive" ] && cp "$cat_in_archive" "$staged"; then
+if [ "$stage" = "qa" ]; then
+  cp "$qa_catalog" "$staged"
+  chmod 0644 "$staged"
+  mv -f "$staged" "$INSTALL_DIR/providers.yaml"
+elif [ -n "$cat_in_archive" ] && cp "$cat_in_archive" "$staged"; then
   chmod 0644 "$staged"
   mv -f "$staged" "$INSTALL_DIR/providers.yaml"
 else
