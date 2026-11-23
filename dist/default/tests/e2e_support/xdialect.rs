@@ -76,6 +76,11 @@
 //! configures the auth instance `twilio` (the staged image's Twilio variant) the Twilio door's route
 //! names, and a caller header `{twilio_signature}` is the signature Twilio sends for its request
 //! (that caller presents no key).
+//! `entry: {<door>: {default: <member>, <caller dialect>: <member>}}`: a door the config writes
+//! `{entry:<door>}` admits, per cell, the member its caller dialect names (`{upstream}` is the
+//! cell's upstream dialect) else the default; one node is booted per distinct result, so a Live
+//! caller reaches the member of the cell's upstream. A caller's `{call_id}` in a sent event is the
+//! id of the tool call the member made (a Live `toolCall` or a Realtime function call).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read as _, Write as _};
@@ -960,6 +965,9 @@ pub struct Answered {
     /// A session's text frames, in order.
     pub frames: Vec<Vec<u8>>,
     pub grpc_status: Option<String>,
+    /// A session's tool call id: the one the member's own call frame carried, which the caller's
+    /// `{call_id}` was answered with.
+    pub call_id: Option<String>,
 }
 
 impl Answered {
@@ -1055,6 +1063,7 @@ fn parse_answer(raw: &[u8]) -> Result<Answered, String> {
         complete,
         frames: Vec::new(),
         grpc_status: None,
+        call_id: None,
     })
 }
 
@@ -2674,6 +2683,66 @@ fn table_dir(plane: &str) -> PathBuf {
     )
 }
 
+/// The doors' entries by cell: door key -> (`default`, or a caller dialect) -> member template.
+pub type Entries = BTreeMap<String, BTreeMap<String, String>>;
+
+/// `deploy.yaml`'s `entry`: for each door the config writes as `{entry:<door>}`, the member it
+/// admits by default and, per caller dialect, the member that dialect's cells need it to admit
+/// (`{upstream}` and `{caller}` are the cell's dialects). A door whose entry is fixed for every
+/// cell stays written in the config and is no rule here.
+fn entries(value: &Value) -> Result<Entries, String> {
+    let mut out = Entries::new();
+    if value.is_null() {
+        return Ok(out);
+    }
+    let doors = value
+        .as_object()
+        .ok_or_else(|| "deploy.yaml: `entry` maps door keys to their members".to_owned())?;
+    for (door, rules) in doors.iter() {
+        let rules = rules.as_object().ok_or_else(|| {
+            format!("deploy.yaml: entry.{door} maps `default` and caller dialects to members")
+        })?;
+        let mut members = BTreeMap::new();
+        for (who, member) in rules.iter() {
+            let member = member
+                .as_str()
+                .ok_or_else(|| format!("deploy.yaml: entry.{door}.{who} names a member"))?;
+            members.insert(who.to_owned(), member.to_owned());
+        }
+        if !members.contains_key("default") {
+            return Err(format!(
+                "deploy.yaml: entry.{door} names its `default` member"
+            ));
+        }
+        out.insert(door.to_owned(), members);
+    }
+    Ok(out)
+}
+
+/// The config with each `{entry:<door>}` written as the member this cell's caller needs that door
+/// to admit: the caller dialect's own rule, else the door's `default`. A cell whose caller has no
+/// rule gets the default, so the table's existing cells keep the entry they always had.
+///
+/// # Errors
+/// A placeholder naming a door with no `entry` rule.
+pub fn door_entries(config: &str, entry: &Entries, cell: &Cell) -> Result<String, String> {
+    let mut out = config.to_owned();
+    for (door, members) in entry {
+        let template = members
+            .get(&cell.caller)
+            .or_else(|| members.get("default"))
+            .ok_or_else(|| format!("deploy.yaml: entry.{door} names its `default` member"))?;
+        out = out.replace(&format!("{{entry:{door}}}"), &fill(template, cell));
+    }
+    if let Some(at) = out.find("{entry:") {
+        let name: String = out[at..].chars().take_while(|c| *c != '}').collect();
+        return Err(format!(
+            "deploy.yaml: the config names `{name}}}`, which has no `entry` rule"
+        ));
+    }
+    Ok(out)
+}
+
 /// `deploy.yaml`, read.
 struct Deploy {
     far_ends: Vec<(String, Transport)>,
@@ -2685,6 +2754,9 @@ struct Deploy {
     mint: Value,
     /// `twilio.auth_token_from`: the staged auth image the Twilio door's sender is verified by.
     twilio: Option<String>,
+    /// `entry`: door key -> (`default` or a caller dialect -> member template). A door the config
+    /// writes as `{entry:<door>}` admits, per cell, the member this names.
+    entry: Entries,
 }
 
 fn deploy(text: &str) -> Result<Deploy, String> {
@@ -2753,6 +2825,7 @@ fn deploy(text: &str) -> Result<Deploy, String> {
         cards,
         approve,
         mint: tree["mint"].clone(),
+        entry: entries(&tree["entry"])?,
         twilio: match tree["twilio"]["auth_token_from"].as_str() {
             Some(image) => Some(image.to_owned()),
             None if tree["twilio"].is_null() => None,
@@ -2837,6 +2910,14 @@ struct Matrix<'t> {
     whole_content: BTreeMap<(String, String, String), String>,
     /// case -> every served run's bill.
     bills: BTreeMap<String, Vec<Bill>>,
+    plan: Deploy,
+    /// `deploy.yaml`'s `entry` rules and config template.
+    entry: Entries,
+    config: String,
+    /// The config the current node booted with (its doors' entries written).
+    current: String,
+    /// The nodes the earlier cells needed, by their config, with their `public_url`.
+    parked: BTreeMap<String, (Node, String)>,
 }
 
 impl<'t> Matrix<'t> {
@@ -2852,6 +2933,64 @@ impl<'t> Matrix<'t> {
             .iter()
             .map(|(dialect, transport)| (dialect.clone(), FarEnd::start(*transport, &runtime)))
             .collect();
+        // The first node is the first cell's: each cell runs on the node whose doors admit the
+        // member that cell's caller needs (`deploy.yaml` `entry`); a table with no `entry` rule
+        // boots exactly one node.
+        let first = table
+            .cells
+            .first()
+            .unwrap_or_else(|| panic!("XDIALECT {plane}: the table has no cells"));
+        let current = door_entries(&plan.config, &plan.entry, first)
+            .unwrap_or_else(|why| panic!("XDIALECT {plane}: {why}"));
+        let (node, public_url) = Self::boot_node(plane, &plan, &far_ends, &current);
+        Matrix {
+            plane: plane.to_owned(),
+            table,
+            runtime,
+            far_ends,
+            node,
+            keys: AtomicU64::new(0),
+            mint: plan.mint.clone(),
+            twilio_token: plan.twilio.as_ref().map(|_| TWILIO_TOKEN),
+            public_url,
+            whole_content: BTreeMap::new(),
+            bills: BTreeMap::new(),
+            entry: plan.entry.clone(),
+            config: plan.config.clone(),
+            plan,
+            current,
+            parked: BTreeMap::new(),
+        }
+    }
+
+    /// Make the node whose doors admit what this cell's caller needs the current one, booting it
+    /// the first time a cell needs it; the node it leaves stays up, parked, for its later cells.
+    fn select(&mut self, cell: &Cell) {
+        let wanted = door_entries(&self.config, &self.entry, cell)
+            .unwrap_or_else(|why| panic!("XDIALECT {}: {why}", self.plane));
+        if wanted == self.current {
+            return;
+        }
+        let (node, public_url) = match self.parked.remove(&wanted) {
+            Some(parked) => parked,
+            None => Self::boot_node(&self.plane, &self.plan, &self.far_ends, &wanted),
+        };
+        let left = std::mem::replace(&mut self.node, node);
+        let left_url = std::mem::replace(&mut self.public_url, public_url);
+        self.parked.insert(
+            std::mem::replace(&mut self.current, wanted),
+            (left, left_url),
+        );
+    }
+
+    /// One node of the deployment, its config (`config`: the plane's section with each door's
+    /// entry written) as the cell needs it; the node and its `public_url`.
+    fn boot_node(
+        plane: &str,
+        plan: &Deploy,
+        far_ends: &BTreeMap<String, FarEnd>,
+        config: &str,
+    ) -> (Node, String) {
         let base = |dialect: &str| {
             far_ends
                 .get(dialect)
@@ -2898,7 +3037,7 @@ impl<'t> Matrix<'t> {
                 .env(TWILIO_TOKEN_ENV, TWILIO_TOKEN)
                 .role_binding("twilio", "{ allowed_streams: [\"*\"] }");
         }
-        let mut config = plan.config.clone();
+        let mut config = config.to_owned();
         for dialect in far_ends.keys() {
             config = config.replace(&format!("{{far_end:{dialect}}}"), &base(dialect));
         }
@@ -3014,19 +3153,7 @@ impl<'t> Matrix<'t> {
                 approved.text()
             );
         }
-        Matrix {
-            plane: plane.to_owned(),
-            table,
-            runtime,
-            far_ends,
-            node,
-            keys: AtomicU64::new(0),
-            mint: plan.mint,
-            twilio_token: plan.twilio.as_ref().map(|_| TWILIO_TOKEN),
-            public_url,
-            whole_content: BTreeMap::new(),
-            bills: BTreeMap::new(),
-        }
+        (node, public_url)
     }
 
     /// The key field that grants this plane's resources (`allowed_<root term>`).
@@ -3274,6 +3401,7 @@ impl<'t> Matrix<'t> {
                     complete: answer.trailers,
                     frames: Vec::new(),
                     grpc_status: answer.grpc_status,
+                    call_id: None,
                 }),
             Transport::Ws => self.runtime.block_on(ws_session(
                 self.node.data,
@@ -3286,6 +3414,7 @@ impl<'t> Matrix<'t> {
 
     /// Run one cell; its faults, deduplicated.
     fn cell(&mut self, cell: &Cell) -> Vec<Fault> {
+        self.select(cell);
         let table: &'t Table = self.table;
         let case = &table.cases[&cell.case];
         let caller = expand(&case.caller[&cell.caller], cell);
@@ -3684,6 +3813,11 @@ impl<'t> Matrix<'t> {
         // Call, as a key of this run's own.
         let before = self.counts();
         let answered = self.call(caller_transport, &out, key, signer, &caller["sigv4"]);
+        // The envelope the caller sent: its `{call_id}` is the member's own call id.
+        let caller_env = match answered.as_ref().ok().and_then(|a| a.call_id.as_deref()) {
+            Some(id) => bind_call_id(&out.envelope, id),
+            None => out.envelope.clone(),
+        };
         let mut credentials = vec![key.token.clone()];
         if let Some((akid, secret)) = &signer {
             credentials.push(akid.clone());
@@ -3940,7 +4074,7 @@ impl<'t> Matrix<'t> {
                 cell,
                 case,
                 &Exchange {
-                    caller_env: &out.envelope,
+                    caller_env: &caller_env,
                     upstream_env: upstream_env.as_ref(),
                     scripted_env: &scripted_env,
                     answer_env: answer_env.as_ref(),
@@ -4008,6 +4142,29 @@ impl<'t> Matrix<'t> {
     }
 }
 
+/// The id of the tool call a member's frame makes: a Gemini Live `toolCall` (its first function
+/// call's `id`) or an OpenAI Realtime function call (`call_id` of `response.function_call_arguments.done`
+/// and of `response.output_item.added`). The caller answers the call with the id the member sent,
+/// whichever member the door's entry reached.
+pub fn tool_call_id(frame: &[u8]) -> Option<String> {
+    let tree = json::parse_value(frame).ok()?;
+    let id = |pointer: &str| {
+        json::pointer(&tree, pointer)
+            .and_then(|value| value.as_str())
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+    };
+    id("/toolCall/functionCalls/0/id").or_else(|| id("/call_id"))
+}
+
+/// A caller's event with `{call_id}` written as the member's call id.
+pub fn bind_call_id(event: &Value, id: &str) -> Value {
+    bind(
+        event,
+        &BTreeMap::from([("call_id".to_owned(), id.to_owned())]),
+    )
+}
+
 /// A caller's WebSocket session: open, then each step; the frames it read.
 async fn ws_session(
     port: u16,
@@ -4033,6 +4190,20 @@ async fn ws_session(
     for step in plan {
         match step {
             Step::Send(event) => {
+                // A `{call_id}` in the caller's script is the id of the call the member made.
+                let event = if event.to_string().contains("{call_id}") {
+                    let Some(id) = &read.call_id else {
+                        let _ = session.close(None).await;
+                        return Err(
+                            "the caller's script answers a tool call (`{call_id}`) before the \
+                             member made one"
+                                .to_owned(),
+                        );
+                    };
+                    bind_call_id(event, id)
+                } else {
+                    event.clone()
+                };
                 if session
                     .send(Message::text(event.to_string()))
                     .await
@@ -4050,6 +4221,9 @@ async fn ws_session(
                             data: text.as_str().as_bytes().to_vec(),
                         };
                         let hit = frame_matches(rule, &frame);
+                        if let Some(id) = tool_call_id(&frame.data) {
+                            read.call_id = Some(id);
+                        }
                         read.frames.push(frame.data);
                         if hit {
                             break;
