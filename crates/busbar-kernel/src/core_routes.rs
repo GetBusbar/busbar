@@ -46,6 +46,12 @@ pub(crate) struct CoreRouteTable {
     /// names a core route. A `HashMap<String, _>` is queried by `&str` through `Borrow`, so the
     /// lookup allocates nothing.
     by_path: std::collections::HashMap<String, Vec<(RouteMethod, RouteAuth)>>,
+    /// The routes declared `RouteAuth::None` at a path PATTERN (`/auth/delegate/{id}`), which the
+    /// exact index above never names: a request to one of their concrete paths takes the declared
+    /// bypass as an exact path's does, so its handler (which judges its caller itself) answers it.
+    /// Grown in the same act as `by_path` ([`CoreRouter::route`]); read only when the exact
+    /// lookup misses and only while it holds a row, so the hot path pays nothing for it.
+    open_patterns: Vec<(String, RouteMethod)>,
     /// THE DOOR ROUTES' UNIT-LESS REFUSALS (spec Part 3 section 12): each door route's plane
     /// rendering, at the route's own path and method. Empty on every router that serves no door.
     door_refusals: Vec<busbar_kernel::plane_routes::PlaneRefusalSpec>,
@@ -54,11 +60,14 @@ pub(crate) struct CoreRouteTable {
 impl CoreRouteTable {
     pub(crate) fn declared_auth(&self, path: &str, method: &Method) -> Option<RouteAuth> {
         let rm = route_method_of(method)?;
-        self.by_path
-            .get(path)?
-            .iter()
-            .find(|(m, _)| *m == rm)
-            .map(|(_, a)| *a)
+        match self.by_path.get(path) {
+            Some(rows) => rows.iter().find(|(m, _)| *m == rm).map(|(_, a)| *a),
+            None => self
+                .open_patterns
+                .iter()
+                .any(|(pattern, m)| *m == rm && route_matches(pattern, path))
+                .then_some(RouteAuth::None),
+        }
     }
 
     #[must_use]
@@ -167,6 +176,9 @@ impl CoreRouter {
             .entry(path.clone())
             .or_default()
             .push((method, auth));
+        if auth == RouteAuth::None && path.contains('{') {
+            self.table.open_patterns.push((path.clone(), method));
+        }
         self.table.routes.push(CoreRoute { path, method, auth });
         self
     }

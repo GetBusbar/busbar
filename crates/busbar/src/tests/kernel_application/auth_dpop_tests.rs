@@ -89,6 +89,9 @@ async fn deployment(
     std::fs::write(&operator_secret, "admintok").expect("write the actual operator secret");
     let mut document = busbar_contract::json::json!({
         "providers": {},
+        // The file a generation is rebuilt from states the plaintext test listener's acceptance,
+        // as the fixtures whose configuration is written to disk do (`admin_kinds`).
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         // The battery's identity provider is a loopback JWKS (docs/configuration.md
         // `outbound.block_private_addresses`).
         "outbound": { "block_private_addresses": false },
@@ -128,6 +131,19 @@ async fn deployment(
             },
         });
     }
+    // The deployment is booted from its configuration file, as `main` boots it: a self-serve
+    // exchange provisions the caller's personal group by building a fresh generation over that
+    // file (8df037790e, T193), so a deployment with no file can provision nothing. The file states
+    // the very document served, its plugin policy included.
+    document["plugins"] = crate::root::test_plugins::trusted_config_document(&directory);
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(
+        &config_path,
+        busbar_contract::json::to_string(&document).expect("the document serializes"),
+    )
+    .expect("write the configuration file");
+    std::fs::write(&providers_path, b"{}").expect("write the providers file");
     // The deployment booted in the production order (`native_admin`): its Store opened once, the
     // OIDC instance opened by `finish`, and the data chain installed as `App::native_data` by the
     // native admin authority (BA-F-9). A line session is judged by it.
@@ -135,7 +151,8 @@ async fn deployment(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
-        ),
+        )
+        .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
     let app = served.current();
