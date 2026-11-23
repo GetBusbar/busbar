@@ -265,7 +265,7 @@ pub fn row_priced_at_ms(bucket_start_secs: u64, priced_from_ms: u64) -> u64 {
     bucket_start_secs.saturating_mul(1_000).max(priced_from_ms)
 }
 
-fn row_card<'a>(
+fn row_rate_card<'a>(
     view: &'a busbar_kernel::cost::HistoryView<'_>,
     row: &busbar_contract::records::MeteringRow,
     wall_at: u64,
@@ -307,7 +307,7 @@ fn row_counts(b: &UsageBreakdown) -> impl Iterator<Item = (&'static str, Count)>
 pub fn derive_spend_micros_row_at_card(
     view: &busbar_kernel::cost::HistoryView<'_>,
     arrived_ms: u64,
-    _card: &busbar_kernel::cost::RateCard,
+    _rate_card: &busbar_kernel::cost::RateCard,
     cost: &busbar_kernel::cost::CostModel,
     model: &str,
     b: &UsageBreakdown,
@@ -324,7 +324,7 @@ pub fn derive_spend_micros_row_at_card(
 pub fn derive_spend_micros_row_classes_at_card<C: Copy + Into<Count>>(
     view: &busbar_kernel::cost::HistoryView<'_>,
     arrived_ms: u64,
-    _card: &busbar_kernel::cost::RateCard,
+    _rate_card: &busbar_kernel::cost::RateCard,
     cost: &busbar_kernel::cost::CostModel,
     model: &str,
     b: &UsageBreakdown,
