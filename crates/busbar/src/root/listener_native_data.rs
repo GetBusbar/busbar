@@ -362,16 +362,16 @@ impl DataSettlement {
             work_failed,
         )?;
         self.record_request(Some(admitted.request.member_set()), ended_ns);
-        let pool = Some(admitted.request.member_set());
+        let set = Some(admitted.request.member_set());
         // This first cohort uses the adopted ordinary DATA callback. Selected activation
         // requires its finite route ceiling and actual Node audit admission producer.
         if admitted.selected.is_some() {
-            self.export_log(answered, pool, None);
+            self.export_log(answered, set, None);
             return Err(InputError::Invalid);
         }
         // The record is delivered as the unit's line seals, carrying what that line states.
         let line = self.ordinary_terminal(original, end)?;
-        self.export_log(answered, pool, line.as_ref());
+        self.export_log(answered, set, line.as_ref());
         if work_failed {
             Err(InputError::Invalid)
         } else {

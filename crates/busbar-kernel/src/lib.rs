@@ -226,9 +226,6 @@ pub mod endpoints;
 )]
 pub mod export;
 
-pub mod failover {
-    pub use crate::config::pools::CandidatePoolCfg;
-}
 // busbar:request-path
 #[cfg_attr(
     not(test),

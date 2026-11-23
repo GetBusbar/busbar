@@ -1092,6 +1092,7 @@ fn documented_statuses(doc: &json::Value, method: &str, template: &str) -> BTree
 }
 
 fn served_document() -> json::Value {
+    crate::install_admin_openapi();
     json::parse_value(busbar_core_admin::v1::json::openapi_document().as_bytes())
         .expect("the served administrative document parses")
 }
@@ -2782,6 +2783,7 @@ async fn served_openapi_lists_only_the_configured_planes() {
     let s = serve("served-openapi-planes", LLM_PLANE).await;
     let served = s.call("GET", "/openapi.json", None, None).await;
     assert_eq!(served.status, 200, "GET /openapi.json: {}", served.text);
+    crate::install_admin_openapi();
     let core = json::parse_value(busbar_core_admin::test_support::openapi_json().as_bytes())
         .expect("the core document is JSON");
     for (path, item) in core["paths"].as_object().expect("core paths") {

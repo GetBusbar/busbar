@@ -1623,7 +1623,7 @@ impl EgressFarEnd<'_> {
             pool: member_set.clone(),
             destination: member.destination,
             // The member's name is its lane key (`plane<SEP>member`, as the seat built the
-            // pool): the dial names the lane it went to, shared, never copied.
+            // member set): the dial names the lane it went to, shared, never copied.
             lane: Some(member.name.clone()),
             unit: self.route.unit,
         };
@@ -3518,15 +3518,10 @@ impl EgressFarEnd<'_> {
                     live.stated.as_ref(),
                 );
                 e.telemetry.failover(&member_set, classified.label);
-                let mut w = self.lock();
-                if matches!(classified.disposition, Disposition::ContextLength) {
-                    w.walk.refused_for_size(
-                        &e.ports(self.breaker()),
-                        &live.member_set,
-                        &live.member,
-                    );
-                }
-                w.failed = Some(classified.label);
+                // A size refusal (ContextLength) is not the member's fault: it records nothing, never
+                // benches, and the walk continues. Core reads no size from it; a plane that knows what the
+                // next member needs raises it (W_NEEDS) and the walk meets it by capacity.
+                self.lock().failed = Some(classified.label);
             }
             retirement.finish();
         }
@@ -3814,7 +3809,8 @@ impl FarEnd for EgressFarEnd<'_> {
                         .map(|r| r.provider.clone())
                         .unwrap_or_default(),
                     weight: m.weight,
-                    context_max: m.context_max.and_then(|c| usize::try_from(c).ok()),
+                    // Core keeps no window of a member: its capacities are opaque (`capacity`).
+                    context_max: None,
                     tier: facts.and_then(|f| f.tier.clone()),
                     cost_per_mtok: facts.and_then(|f| f.cost_per_mtok),
                     route_cost: busbar_contract::SignalBag::new(),

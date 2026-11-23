@@ -472,16 +472,13 @@ fn an_answer_with_no_fault_reading_records_nothing_and_is_relayed() {
 }
 
 #[test]
-fn a_request_too_large_excludes_every_member_with_the_same_or_a_smaller_window() {
+fn a_request_too_large_records_nothing_and_the_walk_tries_the_next_members() {
     let mut node = Node::with_lanes(&["a", "b", "c"]);
-    let mut members = vec![
+    let members = vec![
         member(DestinationId::new(0), "a"),
         member(DestinationId::new(1), "b"),
         member(DestinationId::new(2), "c"),
     ];
-    members[0].context_max = Some(8_000);
-    members[1].context_max = Some(8_000);
-    members[2].context_max = Some(200_000);
     node.pool("primary", members);
 
     node.breaker.set_verdict(
@@ -501,12 +498,17 @@ fn a_request_too_large_excludes_every_member_with_the_same_or_a_smaller_window()
     let outcome = node.route("primary");
     assert!(
         matches!(&outcome, Routed::Delivered(d) if d.destination == DestinationId::new(2)),
-        "the sibling that shares the window that just refused it is excluded too: {outcome:?}"
+        "a size refusal is not the member's fault: the walk continues to the member that serves: {outcome:?}"
     );
     assert_eq!(
         node.telemetry.attempts.lock().unwrap().len(),
-        2,
-        "the equal-window sibling is never attempted"
+        3,
+        "core reads no size from the refusal, so no untried member is excluded by it"
+    );
+    assert_eq!(
+        node.breaker.outcomes("primary", DestinationId::new(0)),
+        vec![Outcome::RecordNothing],
+        "and nothing is held against the member that refused"
     );
 }
 

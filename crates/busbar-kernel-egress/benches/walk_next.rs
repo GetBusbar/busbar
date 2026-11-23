@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! WALK-NEXT (GROUP-time section 6, step 3): one `Walk::start` and one `next` over a four-member
-//! pool, one million rounds, the median nanoseconds per round over 21 samples. Every port is a
+//! member set, one million rounds, the median nanoseconds per round over 21 samples. Every port is a
 //! fixed fake (all admitted, all free), so the figure is the walk's own work and its clock reads.
 
 use std::hint::black_box;
@@ -67,15 +67,15 @@ fn main() {
     let members = (0..4)
         .map(|i| Member::new(DestinationId::new(i), format!("m{i}"), 1))
         .collect();
-    let mut pools = foldhash::HashMap::default();
+    let mut sets = foldhash::HashMap::default();
     let name = busbar_contract::kept::Text::fixed("p");
-    pools.insert(name.clone(), Pool::new("p", members));
+    sets.insert(name.clone(), Pool::new("p", members));
     let clock = HostClock::system(no_sleep);
     let ports = WalkPorts {
         breaker: &Open,
         capacity: &MemberPermits::default(),
         clock: &clock,
-        pools: &pools,
+        pools: &sets,
     };
     let token = Pass::<Route>::mint(&KernelSeal::acquire_for_kernel());
     let mut samples = Vec::with_capacity(SAMPLES);
@@ -93,7 +93,7 @@ fn main() {
     }
     samples.sort_by(f64::total_cmp);
     println!(
-        "WALK-NEXT: Walk::start + next over a four-member pool: median {:.1} ns/round ({} rounds)",
+        "WALK-NEXT: Walk::start + next over a four-member set: median {:.1} ns/round ({} rounds)",
         samples[SAMPLES / 2],
         ROUNDS
     );

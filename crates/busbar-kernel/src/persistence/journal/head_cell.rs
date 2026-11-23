@@ -16,7 +16,7 @@
 //! permit covers a wake issued before the reader awaits).
 //!
 //! Under `--features loom-model` in tests the atomics are loom's, and `tests/head_cell_loom.rs`
-//! model-checks both the torn-read freedom and the handshake (§9 test 17).
+//! exhaustively checks every interleaving of both the torn-read freedom and the handshake (§9 test 17).
 
 #[cfg(all(test, feature = "loom-model"))]
 use loom::sync::atomic::{fence, AtomicBool, AtomicU64, Ordering};

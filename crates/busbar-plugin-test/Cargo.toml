@@ -43,6 +43,14 @@ name = "open_body_plane"
 path = "tests/fixtures/open_body_plane.rs"
 crate-type = ["cdylib"]
 
+# The witness plane (GENERIC-MEMBERS section 5) as a dropped-in cdylib: a non-LLM plane that states its own member,
+# member-set, scope and capacity words. `scripts/test-libs.sh` builds it for dist/default's witness_member_sets
+# test (BUSBAR_TEST_WITNESS_PLANE_CDYLIB). Never a row of dist/default; never in a release build.
+[[example]]
+name = "witness_plane"
+path = "tests/fixtures/witness_plane.rs"
+crate-type = ["cdylib"]
+
 [[example]]
 name = "ref_auth_image"
 path = "tests/fixtures/ref_auth_image.rs"

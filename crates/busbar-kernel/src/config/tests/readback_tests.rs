@@ -168,7 +168,7 @@ fn public_role_readback_preserves_grant_tristate_without_raw_json() {
 
 #[test]
 fn public_pool_readback_exposes_typed_routing_without_opaque_tags() {
-    let pool: super::super::PoolCfg = serde_json::from_value(json!({
+    let pool = crate::tests::read_pool(&json!({
         "members":[{"model":"m", "weight":3,"context_max":4096,"attempt_timeout_ms":50,"reasoning":true,"tags":["TAG_SECRET_CANARY"]}],
         "weights":{"m":7}, "tier":"small", "attempt_timeout_ms":100,
         "hooks":[{"strategy":"fastest"},"guard"],
@@ -177,8 +177,8 @@ fn public_pool_readback_exposes_typed_routing_without_opaque_tags() {
         "failover":{"timeout_secs":2,"max_hops":1,"exclusions":["spare"]},
         "on_exhausted":{"queue":{"max_ms":100}},
         "affinity":{"mode":"session","header_name":"x-session-id"}
-    })).unwrap();
-    let view = pool_view(&pool);
+    }).to_string()).unwrap();
+    let view = pool_view(&pool, crate::tests::LLM_SETS.words);
     assert_eq!(view["members"][0]["weight"], 3);
     assert_eq!(
         view["members"][0]["tags"],

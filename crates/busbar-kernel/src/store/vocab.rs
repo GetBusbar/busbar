@@ -332,7 +332,7 @@ pub trait LaneRuntime: Send + Sync + 'static {
         self.usable_in("", lane, now)
     }
 
-    fn usable_in(&self, pool: &str, lane: usize, now: u64) -> bool;
+    fn usable_in(&self, set: &str, lane: usize, now: u64) -> bool;
 
     #[cfg(any(test, feature = "test-support"))]
     fn is_ready(&self, lane: usize, now: u64) -> bool {
@@ -341,11 +341,11 @@ pub trait LaneRuntime: Send + Sync + 'static {
 
     fn is_ready_any_cell(&self, lane: usize, now: u64) -> bool;
 
-    fn ready_in(&self, pool: &str, lane: usize, now: u64) -> bool;
+    fn ready_in(&self, set: &str, lane: usize, now: u64) -> bool;
 
-    fn breaker_state_snapshot_in(&self, pool: &str, lane: usize) -> BreakerState;
+    fn breaker_state_snapshot_in(&self, set: &str, lane: usize) -> BreakerState;
 
-    fn error_rate_in(&self, pool: &str, lane: usize, now: u64) -> Option<f64>;
+    fn error_rate_in(&self, set: &str, lane: usize, now: u64) -> Option<f64>;
 
     fn available_permits(&self, lane: usize) -> usize;
 
@@ -355,28 +355,28 @@ pub trait LaneRuntime: Send + Sync + 'static {
 
     fn lane_latency_ms(&self, lane: usize) -> Option<f64>;
 
-    fn record_latency_in(&self, pool: &str, lane: usize, latency_ms: f64);
+    fn record_latency_in(&self, set: &str, lane: usize, latency_ms: f64);
 
-    fn acquire_for_dispatch_in(&self, pool: &str, lane: usize, now: u64) -> bool;
+    fn acquire_for_dispatch_in(&self, set: &str, lane: usize, now: u64) -> bool;
 
-    fn classify(&self, pool: &str, lane: usize, now: u64) -> Result<(), Unavailable>;
+    fn classify(&self, set: &str, lane: usize, now: u64) -> Result<(), Unavailable>;
 
-    fn try_admit(&self, pool: &str, lane: usize, now: u64) -> Result<Admit, Unavailable>;
+    fn try_admit(&self, set: &str, lane: usize, now: u64) -> Result<Admit, Unavailable>;
 
     fn lane_semaphore(&self, lane: usize) -> Option<std::sync::Arc<tokio::sync::Semaphore>>;
 
     fn try_admit_breaker(
         &self,
-        pool: &str,
+        set: &str,
         lane: usize,
         now: u64,
     ) -> Result<Option<u64>, Unavailable>;
 
-    fn release_probe_in(&self, pool: &str, lane: usize);
+    fn release_probe_in(&self, set: &str, lane: usize);
 
-    fn probe_epoch_in(&self, pool: &str, lane: usize) -> u64;
+    fn probe_epoch_in(&self, set: &str, lane: usize) -> u64;
 
-    fn release_probe_owned_in(&self, pool: &str, lane: usize, owned_epoch: u64);
+    fn release_probe_owned_in(&self, set: &str, lane: usize, owned_epoch: u64);
 
     #[cfg(any(test, feature = "test-support"))]
     fn breaker_state(&self, lane: usize) -> BreakerState {
@@ -384,16 +384,16 @@ pub trait LaneRuntime: Send + Sync + 'static {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    fn breaker_state_in(&self, pool: &str, lane: usize) -> BreakerState;
+    fn breaker_state_in(&self, set: &str, lane: usize) -> BreakerState;
 
     #[cfg(any(test, feature = "test-support"))]
-    fn force_open_in(&self, pool: &str, lane: usize, cooldown_until: u64);
+    fn force_open_in(&self, set: &str, lane: usize, cooldown_until: u64);
 
     #[cfg(any(test, feature = "test-support"))]
     fn cooldown_remaining(&self, lane: usize, now: u64) -> u64 {
         self.cooldown_remaining_in("", lane, now)
     }
-    fn cooldown_remaining_in(&self, pool: &str, lane: usize, now: u64) -> u64;
+    fn cooldown_remaining_in(&self, set: &str, lane: usize, now: u64) -> u64;
 
     fn lane_needs_probe(&self, lane: usize, now: u64) -> bool;
 
@@ -402,7 +402,7 @@ pub trait LaneRuntime: Send + Sync + 'static {
         self.record_success_in("", lane, super::HealthState::now_secs());
     }
 
-    fn record_success_in(&self, pool: &str, lane: usize, now: u64);
+    fn record_success_in(&self, set: &str, lane: usize, now: u64);
 
     fn record_probe_success_all_cells(&self, lane: usize, now: u64);
     fn record_client_fault(&self, lane: usize);
@@ -419,7 +419,7 @@ pub trait LaneRuntime: Send + Sync + 'static {
     }
     fn record_transient_in(
         &self,
-        pool: &str,
+        set: &str,
         lane: usize,
         what: &str,
         cfg: &BreakerCfg,
@@ -428,7 +428,7 @@ pub trait LaneRuntime: Send + Sync + 'static {
 
     fn record_transient_in_at(
         &self,
-        pool: &str,
+        set: &str,
         lane: usize,
         now: u64,
         cfg: &BreakerCfg,
@@ -446,7 +446,7 @@ pub trait LaneRuntime: Send + Sync + 'static {
     }
     fn record_rate_limit_in(
         &self,
-        pool: &str,
+        set: &str,
         lane: usize,
         now: u64,
         cfg: &BreakerCfg,

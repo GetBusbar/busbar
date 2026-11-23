@@ -380,7 +380,7 @@ pub(crate) static UNBANKED_TRANSLATIONS: Handles<LabelMap<metrics::Counter>> =
 /// `busbar_unit_refusals_total`: instance -> reason -> handle.
 pub(crate) static UNBANKED_UNIT_REFUSALS: Handles<LabelMap<metrics::Counter>> =
     std::sync::LazyLock::new(RwLock::default);
-/// `busbar_pool_queued`: member set -> handle.
+/// The member-set queue-depth gauge (`crate::snapshot::MEMBER_SET_QUEUED`): member set -> handle.
 pub(crate) static UNBANKED_MEMBER_SET_QUEUED: Handles<metrics::Gauge> =
     std::sync::LazyLock::new(RwLock::default);
 

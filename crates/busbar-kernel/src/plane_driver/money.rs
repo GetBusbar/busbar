@@ -1421,7 +1421,7 @@ impl PlaneMoney {
     }
 
     /// [`PlaneMoney::usage`] with the unit's sealed attribution (ADMIN-API-1.6 §3.2): its key's
-    /// `group`, its `pool` and its serving `provider`, the fields the settlement meters
+    /// `group`, its member set and its serving `provider`, the fields the settlement meters
     /// with, joined into one text — one allocation per unit.
     #[must_use]
     pub fn attributed_usage(&self, key: UnitKey) -> Option<(String, String, Arc<UsageFold>)> {
@@ -1612,10 +1612,10 @@ impl PlaneMoney {
     }
 
     fn dry(&self, unit: UnitKey, m: &UnitMoney, counts: &[(u32, Count)]) -> bool {
-        let (_, pool) = busbar_kernel_ledger::cost::split_plane_lane(&m.member_set);
+        let (_, member_set) = busbar_kernel_ledger::cost::split_plane_lane(&m.member_set);
         let remaining = self
             .gov
-            .session_budget_remaining(&m.cost, &m.key, m.arrived, pool);
+            .session_budget_remaining(&m.cost, &m.key, m.arrived, member_set);
         if remaining.hard.is_none() && remaining.finish.is_none() {
             return false;
         }

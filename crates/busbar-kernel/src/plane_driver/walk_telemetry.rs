@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! THE WALK'S COUNTERS, on the node's metric families: every attempt, classified failure and fresh
-//! trip under its pool and its member's configured name (the lane label), every failover under its
-//! pool, and each pool's live wait-terminal depth. The far end reports into them; the walk itself
+//! trip under its member set and its member's configured name (the lane label), every failover under its
+//! set, and each set's live wait-terminal depth. The far end reports into them; the walk itself
 //! counts nothing.
 
 use std::collections::BTreeSet;
@@ -20,8 +20,8 @@ pub struct WalkTelemetry {
 }
 
 /// THE WORDS A PLANE MAY STATE AS ITS ATTEMPTS' COUNTER LABELS (`OnPieceOut::metric_pool` /
-/// `metric_lane`), bounded so no plane can mint a series per distinct string: per walk pool, the
-/// `pool` words (the configured pool labels and the entry names the walk over it can reach) and
+/// `metric_lane`), bounded so no plane can mint a series per distinct string: per walk member set, the
+/// set words (the configured set labels and the entry names the walk over it can reach) and
 /// the `lane` words (those entry names), and the plane's declared lane vocabulary beside them
 /// (`PlaneTail::metric_lanes`). Empty: nothing stated is taken.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -52,9 +52,9 @@ impl LabelBound {
                 }
                 None => own,
             };
-        let pool = take(
+        let set_word = take(
             &stated.pool,
-            &|w| reach.is_some_and(|(pools, _)| pools.contains(w)),
+            &|w| reach.is_some_and(|(sets, _)| sets.contains(w)),
             own.0,
         );
         let lane = take(
@@ -64,7 +64,7 @@ impl LabelBound {
             },
             own.1,
         );
-        (pool, lane, refused)
+        (set_word, lane, refused)
     }
 }
 
@@ -81,17 +81,17 @@ impl WalkTelemetry {
     #[must_use]
     pub fn labels<'a>(
         &'a self,
-        pool: &'a str,
+        set: &'a str,
         destination: DestinationId,
         stated: Option<&'a StatedLabels>,
     ) -> (&'a str, &'a str) {
-        let (pool, lane, refused) = self
+        let (set, lane, refused) = self
             .bound
-            .labels(pool, (pool, self.lane(destination)), stated);
+            .labels(set, (set, self.lane(destination)), stated);
         if refused {
             crate::telemetry::plugin_label_refused();
         }
-        (pool, lane)
+        (set, lane)
     }
 
     #[must_use]
@@ -103,34 +103,34 @@ impl WalkTelemetry {
     /// where they are within the bound.
     pub fn upstream_attempt_stated(
         &self,
-        pool: &str,
+        set: &str,
         destination: DestinationId,
         stated: Option<&StatedLabels>,
     ) {
-        let (pool, lane) = self.labels(pool, destination, stated);
-        crate::telemetry::upstream_attempt_on(pool, lane);
+        let (set, lane) = self.labels(set, destination, stated);
+        crate::telemetry::upstream_attempt_on(set, lane);
     }
 
     /// One attempt failed, with the disposition label the previous release used, under the labels
     /// its plane stated where they are within the bound.
     pub fn upstream_failure_stated(
         &self,
-        pool: &str,
+        set: &str,
         destination: DestinationId,
         disposition: &'static str,
         stated: Option<&StatedLabels>,
     ) {
-        let (pool, lane) = self.labels(pool, destination, stated);
-        crate::telemetry::upstream_failure_on(pool, lane, disposition);
+        let (set, lane) = self.labels(set, destination, stated);
+        crate::telemetry::upstream_failure_on(set, lane, disposition);
     }
 
     /// One attempt failed over to the next candidate, with the reason label.
-    pub fn failover(&self, pool: &str, reason: &'static str) {
-        crate::telemetry::failover_on(pool, reason);
+    pub fn failover(&self, set: &str, reason: &'static str) {
+        crate::telemetry::failover_on(set, reason);
     }
 
     /// A fresh Closed→Open trip: counted, and named once (BUSBAR-5038) so the operator learns
-    /// which target of which pool is down.
+    /// which target of which member set is down.
     pub fn breaker_trip(&self, pool: &str, destination: DestinationId) {
         let target = self.lane(destination);
         crate::telemetry::breaker_trip_on(pool, target);
@@ -158,20 +158,20 @@ impl WalkTelemetry {
     /// A request parked in the wait terminal (`1`) or left it (`-1`). The node's depth (what
     /// `/stats`, the scrape and the gauge read) counts every egress generation's waiters, so the
     /// change is fed into it, and the gauge is set to the node's depth after it.
-    pub fn queued(&self, pool: &str, delta: i64) {
-        let node = crate::plane_driver::route_tables::change_member_set_queued_depth(pool, delta);
-        crate::telemetry::member_set_queued_on(pool, i64::try_from(node).unwrap_or(i64::MAX));
+    pub fn queued(&self, set: &str, delta: i64) {
+        let node = crate::plane_driver::route_tables::change_member_set_queued_depth(set, delta);
+        crate::telemetry::member_set_queued_on(set, i64::try_from(node).unwrap_or(i64::MAX));
     }
 
     /// One waiter's place in the depth, for as long as the wait it is held across: counted in
     /// here, counted back out on drop, so every exit of the wait (a won slot, the deadline, a
     /// dropped wait) leaves the depth as it found it.
     #[must_use]
-    pub fn parked<'a>(&'a self, pool: &'a str) -> Parked<'a> {
-        self.queued(pool, 1);
+    pub fn parked<'a>(&'a self, set: &'a str) -> Parked<'a> {
+        self.queued(set, 1);
         Parked {
             telemetry: self,
-            pool,
+            set,
         }
     }
 }
@@ -180,12 +180,12 @@ impl WalkTelemetry {
 #[must_use]
 pub struct Parked<'a> {
     telemetry: &'a WalkTelemetry,
-    pool: &'a str,
+    set: &'a str,
 }
 
 impl Drop for Parked<'_> {
     fn drop(&mut self) {
-        self.telemetry.queued(self.pool, -1);
+        self.telemetry.queued(self.set, -1);
     }
 }
 

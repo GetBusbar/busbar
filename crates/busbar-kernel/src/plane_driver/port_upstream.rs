@@ -26,9 +26,9 @@ use busbar_contract::transport::fields::lines;
 use busbar_kernel_egress::ports::Outcome;
 use busbar_plugin_abi::fail::refused::{R_CONNECT_REQUIRED, R_NO_ROUTE};
 use busbar_plugin_abi::plane::{
-    ATT_DECLINE, ATT_HARD, ATT_RETRY, FC_RETRY_ELSEWHERE, FC_SERVER, FROM_UPSTREAM, F_PROBE_OK,
-    P_BODY, P_END, P_ERROR, P_HEAD, P_TRAILERS, TGT_CALLER_OWNED, W_AFFINITY, W_CAPABILITY,
-    W_MAX_TOKENS, W_MEMBER, W_MODEL, W_NEEDS, W_SIGHT, W_STICKY, W_STREAM, W_UPSTREAM,
+    ATT_DECLINE, ATT_HARD, ATT_RETRY, FC_SERVER, FROM_UPSTREAM, F_PROBE_OK, P_BODY, P_END, P_ERROR,
+    P_HEAD, P_TRAILERS, TGT_CALLER_OWNED, W_AFFINITY, W_CAPABILITY, W_MAX_TOKENS, W_MEMBER,
+    W_MODEL, W_NEEDS, W_SIGHT, W_STICKY, W_STREAM, W_UPSTREAM,
 };
 use busbar_plugin_abi::records::{self, Reply, Writer};
 use busbar_plugin_abi::types::{Bytes, Pair, Str};
@@ -654,7 +654,7 @@ struct Fed {
     /// What the answers asked of a message exchange (an upgrade session's; empty for every other).
     asked: super::port_duplex::Asked,
     /// The needs the answers stated beside their verdict (W_NEEDS): raised for the later members when the
-    /// attempt failed FC_RETRY_ELSEWHERE.
+    /// attempt failed in a way that continues the walk (ATT_RETRY or ATT_HARD, whatever its class).
     needs: Vec<Need>,
     /// The exchange the replies being fed answer (0 for the attempt's first).
     on: u32,
@@ -1090,7 +1090,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
     }
     let mut attempts = 0_u32;
     let mut local_quota = false;
-    // The wants the later members are walked under, once an FC_RETRY_ELSEWHERE failure raised a need.
+    // The wants the later members are walked under, once a walk-continuing failure raised a need.
     let mut raised: Option<Wants> = None;
     routed(effects, None);
     loop {
@@ -1257,9 +1257,12 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 },
                 &a.reason,
             );
-            // This member cannot serve the request and another may: the need it stated is the one the
-            // later members must meet. A need beside any other failure raises nothing.
-            if a.class == FC_RETRY_ELSEWHERE && !fed.needs.is_empty() {
+            // An attempt answer that continues the walk may raise needs: this member failed the request and
+            // the walk goes on, so the need its answer stated is the one the later members must meet, whatever
+            // the failure class. Core reads no class for it; the need is still an upstream reply's answer's
+            // alone (port_session) and still names a declared want key (the loader). A served answer raises
+            // nothing.
+            if !fed.needs.is_empty() {
                 let later = raised.get_or_insert_with(|| wants.clone());
                 for need in std::mem::take(&mut fed.needs) {
                     later.raise(need);

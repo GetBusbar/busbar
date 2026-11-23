@@ -144,7 +144,8 @@ fn main() {
         println!("cargo::rustc-check-cfg=cfg(feature, values(\"{key}\"))");
         println!("cargo::rustc-cfg=feature=\"{key}\"");
     }
-    let (source, _) = linked_source(&manifest, &enabled);
+    let (mut source, _) = linked_source(&manifest, &enabled);
+    source.push_str(&admin_openapi_source(&manifest));
     let out = std::path::PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR")).join("linked.rs");
     std::fs::write(out, source).expect("write linked.rs");
 
@@ -219,6 +220,49 @@ fn main() {
     let out = std::path::PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"))
         .join("test_operator_auth.rs");
     std::fs::write(out, test_operator_auth_source(&manifest)).expect("write test_operator_auth.rs");
+}
+
+/// THE ADMIN API DOCUMENT. `[package.metadata.busbar.admin-openapi] document = "<path>"` (relative
+/// to the manifest) names the OpenAPI document this build's admin listener serves at
+/// `GET /api/v1/admin/openapi.json`. It is gzipped (flate2's default header: no mtime, no file
+/// name, so the output is a pure function of the document) into `$OUT_DIR/admin_openapi.json.gz`,
+/// and `linked.rs` carries it as `ADMIN_OPENAPI_GZ`, which `main` installs into the admin service
+/// before the admin listener serves (`install_admin_openapi`). A manifest that declares none
+/// carries `ADMIN_OPENAPI_GZ = None`: nothing is installed and the admin service answers its own.
+fn admin_openapi_source(manifest: &str) -> String {
+    let mut out = String::from(
+        "\n/// The admin API document this build embeds, gzip-compressed; `None` when it embeds none.\n",
+    );
+    let Some(document) = metadata_value(
+        manifest,
+        "package.metadata.busbar.admin-openapi",
+        "document",
+    ) else {
+        out.push_str("pub(crate) static ADMIN_OPENAPI_GZ: Option<&[u8]> = None;\n");
+        return out;
+    };
+    let here = std::path::PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("manifest dir"));
+    let path = here.join(&document);
+    println!("cargo:rerun-if-changed={}", path.display());
+    let json = std::fs::read(&path).unwrap_or_else(|e| {
+        panic!(
+            "Cargo.toml: the admin-openapi document {}: {e}",
+            path.display()
+        )
+    });
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    std::io::Write::write_all(&mut gz, &json).expect("gzip the admin API document");
+    let gz = gz
+        .finish()
+        .expect("finish the gzip of the admin API document");
+    let at = std::path::PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"))
+        .join("admin_openapi.json.gz");
+    std::fs::write(&at, gz).expect("write admin_openapi.json.gz into OUT_DIR");
+    let at = at.to_str().expect("an OUT_DIR path is UTF-8");
+    out.push_str(&format!(
+        "pub(crate) static ADMIN_OPENAPI_GZ: Option<&[u8]> = Some(include_bytes!({at:?}));\n"
+    ));
+    out
 }
 
 fn core_dir(manifest: &str) -> std::path::PathBuf {

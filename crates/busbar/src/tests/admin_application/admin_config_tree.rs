@@ -448,6 +448,7 @@ async fn no_secret_in_any_admin_body() {
         ("minted key token", forms(token.as_bytes())),
     ];
 
+    crate::install_admin_openapi();
     let document = busbar_contract::json::parse_value(
         busbar_core_admin::v1::json::openapi_document().as_bytes(),
     )

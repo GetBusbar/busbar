@@ -52,7 +52,6 @@ pub(crate) type Allocations = BTreeMap<(String, String), Allocation>;
 pub(crate) struct Association {
     pub(crate) destination: DestinationId,
     pub(crate) attempt_timeout_ms: Option<u64>,
-    pub(crate) context_max: Option<usize>,
     pub(crate) credential_mode: busbar_contract::config::UpstreamCreds,
 }
 
@@ -66,7 +65,6 @@ struct StagedRow {
     provider: String,
     connection_required: bool,
     attempt_timeout_ms: Option<u64>,
-    context_max: Option<usize>,
     credential_mode: busbar_contract::config::UpstreamCreds,
 }
 
@@ -149,7 +147,6 @@ impl StagedCatalog {
                 Association {
                     destination: row.allocation.destination,
                     attempt_timeout_ms: row.attempt_timeout_ms,
-                    context_max: row.context_max,
                     credential_mode: row.credential_mode,
                 },
             );
@@ -375,7 +372,6 @@ pub(crate) fn prepare(
                 connection_required: target.credential_mode
                     == busbar_contract::config::UpstreamCreds::Connection,
                 attempt_timeout_ms: target.attempt_timeout_ms,
-                context_max: target.context_max,
                 credential_mode: target.credential_mode,
             },
         );

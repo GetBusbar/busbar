@@ -11,9 +11,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use busbar_plugin_abi::plane::{
-    ATT_DECLINE, ATT_HARD, ATT_OK, ATT_RETRY, FC_RATE_LIMIT, FC_RETRY_ELSEWHERE, FC_SERVER,
-    FROM_CLIENT, FROM_UPSTREAM, F_PROBE_OK, P_BODY, P_END, P_HEAD, W_AFFINITY, W_CAPABILITY,
-    W_MAX_TOKENS, W_MEMBER, W_MODEL, W_NEEDS, W_STICKY, W_STREAM, W_UPSTREAM,
+    ATT_DECLINE, ATT_HARD, ATT_OK, ATT_RETRY, FC_CONTEXT_LENGTH, FC_MEMBER_DOWN, FC_RATE_LIMIT,
+    FC_RETRY_ELSEWHERE, FC_SERVER, FROM_CLIENT, FROM_UPSTREAM, F_PROBE_OK, P_BODY, P_END, P_HEAD,
+    W_AFFINITY, W_CAPABILITY, W_MAX_TOKENS, W_MEMBER, W_MODEL, W_NEEDS, W_STICKY, W_STREAM,
+    W_UPSTREAM,
 };
 use busbar_plugin_abi::records::{tag as g, Records};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
@@ -781,8 +782,8 @@ fn needs_are_read_as_a_name_and_a_least_and_one_name_holds_its_stricter_need() {
 }
 
 /// 1.6 growth (plane.rs FC_RETRY_ELSEWHERE): a member that cannot serve this request fails over, and a need
-/// the same answer states raises the one the later members are walked under; a need beside any other failure
-/// raises nothing.
+/// the same answer states raises the one the later members are walked under; a later failure that states no
+/// need raises nothing further.
 #[test]
 fn a_retry_elsewhere_raises_the_need_the_later_members_are_walked_under() {
     let plane = Plane {
@@ -834,6 +835,69 @@ fn a_retry_elsewhere_raises_the_need_the_later_members_are_walked_under() {
         members.needed,
         vec![wants.needs.clone(), raised.clone(), raised]
     );
+}
+
+/// An attempt answer that continues the walk may raise needs: whatever the failure's class or verdict, the
+/// need the failing answer states is the one the later members are walked under. Core reads no class for it.
+#[test]
+fn any_walk_continuing_failure_raises_the_need_its_answer_states() {
+    for (verdict, class) in [
+        (ATT_RETRY, FC_CONTEXT_LENGTH),
+        (ATT_RETRY, FC_SERVER),
+        (ATT_HARD, FC_SERVER),
+        (ATT_HARD, FC_MEMBER_DOWN),
+    ] {
+        let plane = Plane {
+            request: vec![It::Forward],
+            ..Plane::default()
+        };
+        queue(&plane, vec![head("one"), head("two")]);
+        pieces(
+            &plane,
+            vec![
+                vec![It::Attempt(verdict, class, 0), It::Need("axles=6")],
+                vec![],
+                vec![],
+                vec![It::Respond(200), It::End],
+            ],
+        );
+        let mut members = walk(&["a", "b"]);
+        let mut far = far(vec![reply(400, b"x"), reply(200, b"z")]);
+        let mut task = begin(&plane);
+        let wants = Wants {
+            needs: [need("axles", 4), need("depth", 2)].into(),
+            ..Wants::default()
+        };
+        let out = run_attempts(
+            &mut task,
+            &wants,
+            "chat",
+            "m",
+            &mut members,
+            &mut far,
+            &Quiet,
+        )
+        .unwrap();
+        let case = format!("verdict {verdict} class {class}");
+        assert_eq!(
+            members.failed,
+            vec![("a".to_string(), verdict, class, 0)],
+            "{case}"
+        );
+        assert_eq!(members.served, vec!["b"], "{case}");
+        assert!(
+            matches!(out, Attempted::Served { attempts: 2, .. }),
+            "{case}"
+        );
+        assert_eq!(
+            members.needed,
+            vec![
+                wants.needs.clone(),
+                Needs::from([need("axles", 6), need("depth", 2)])
+            ],
+            "{case}"
+        );
+    }
 }
 
 #[test]

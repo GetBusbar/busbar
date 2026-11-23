@@ -229,7 +229,10 @@ fn section_hooks(cfg: &busbar_kernel::config::RootCfg) -> Vec<Vec<String>> {
 }
 
 /// The pool `name` of a provider plane's block as the provider catalog holds it (core's group grammar).
-fn catalog_pool(resolved: &busbar_kernel::config::ResolvedConfig, name: &str) -> PoolCfg {
+fn catalog_pool(
+    resolved: &busbar_kernel::config::ResolvedConfig,
+    name: &str,
+) -> busbar_kernel::config::member_sets::MemberSetCfg {
     resolved
         .catalogs
         .values()

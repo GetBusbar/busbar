@@ -25,7 +25,7 @@ use registration::SelectedCommand;
 #[path = "request_member_sets.rs"]
 mod sections;
 pub use crate::off_path::plane_request_admission::{
-    declared_groups, group_entries, member_entries,
+    declared_groups, declared_groups_in, group_entries, member_entries,
 };
 pub use sections::{DeclaredGroup, SectionMemberSet};
 #[path = "request_current.rs"]

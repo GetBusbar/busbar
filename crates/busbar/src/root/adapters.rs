@@ -206,7 +206,7 @@ struct RetainedRoutes {
 pub(crate) struct RetainedBreaker {
     unit: Arc<BreakerUnit>,
     routes: Mutex<RetainedRoutes>,
-    /// The live generation's lanes: each walked member's model to its retained destinations, what
+    /// The live generation's lanes: each walked member's registration to its retained destinations, what
     /// `/stats` reads by ([`SeatBreakers`]). Replaced whole by each generation's [`Self::name_lanes`].
     lanes: Mutex<foldhash::HashMap<Box<str>, Vec<DestinationId>>>,
     /// Each capped member's lifetime request budget, by member name, carried across applies: an
@@ -227,7 +227,7 @@ impl RetainedBreaker {
         }
     }
 
-    /// Name the live generation's lanes: each walked member's model with the retained destination
+    /// Name the live generation's lanes: each walked member's registration with the retained destination
     /// `breaker` (that generation's adapter) records it under. The previous generation's naming is
     /// dropped whole: a lane an apply removes is read by no later `/stats`.
     pub(crate) fn name_lanes<'a>(
@@ -240,12 +240,12 @@ impl RetainedBreaker {
             let Some(at) = breaker.at(destination) else {
                 continue;
             };
-            // A member is `<instance> SEP <registration>`; the lane is read by the model it names.
-            let model = name
+            // A member is `<instance> SEP <registration>`; the lane is read by the registration it names.
+            let registration = name
                 .rsplit(busbar_kernel::governance::PLANE_LANE_SEP)
                 .next()
                 .unwrap_or(name);
-            let held = lanes.entry(model.into()).or_default();
+            let held = lanes.entry(registration.into()).or_default();
             if !held.contains(&at) {
                 held.push(at);
             }
@@ -253,11 +253,11 @@ impl RetainedBreaker {
         *self.lanes.lock().unwrap_or_else(PoisonError::into_inner) = lanes;
     }
 
-    /// The lane whose model is `model` as this instance's unit holds it: counts summed and the
+    /// The lane keyed `key` as this instance's unit holds it: counts summed and the
     /// worst state over the lane's destinations. `None` = no walk of this instance serves it.
-    fn read_lane(&self, model: &str) -> Option<(u64, u64, CellState)> {
+    fn read_lane(&self, key: &str) -> Option<(u64, u64, CellState)> {
         let lanes = self.lanes.lock().unwrap_or_else(PoisonError::into_inner);
-        let destinations = lanes.get(model)?;
+        let destinations = lanes.get(key)?;
         Some(
             destinations
                 .iter()
@@ -279,11 +279,11 @@ impl RetainedBreaker {
 pub(crate) struct SeatBreakers(pub(crate) std::collections::BTreeMap<String, Arc<RetainedBreaker>>);
 
 impl busbar_kernel::breaker_readout::BreakerReadout for SeatBreakers {
-    fn lane(&self, model: &str) -> Option<busbar_kernel::breaker_readout::LaneReading> {
+    fn lane(&self, key: &str) -> Option<busbar_kernel::breaker_readout::LaneReading> {
         let (ok, err, state) = self
             .0
             .values()
-            .filter_map(|retained| retained.read_lane(model))
+            .filter_map(|retained| retained.read_lane(key))
             .reduce(|(ok, err, state), (o, e, s)| {
                 (ok.saturating_add(o), err.saturating_add(e), state.worse(s))
             })?;

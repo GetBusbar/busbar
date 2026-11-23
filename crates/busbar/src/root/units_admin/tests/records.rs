@@ -352,6 +352,24 @@ async fn records_wait_wakes() {
 
 #[test]
 fn pre_v7_records_never_resolve_from_config() {
+    // An unqualified (1.5.5) lane is served under the admitted fallback plane's root term, read off
+    // its declaration: the llm plane's image declares `pools` (test code may spell it).
+    busbar_kernel::test_hooks::member_sets::bind(&[
+        busbar_kernel::test_hooks::member_sets::Described {
+            key: "records-fallback",
+            fallback: true,
+            root_term: "pools",
+            words: busbar_contract::member_set::MemberSetWords {
+                set: "pool",
+                sets: "pools",
+                member: "model",
+                members: "models",
+            },
+            scope_kinds: &["pool"],
+            member_paths: &["/models/*"],
+            member_set_paths: &["/*"],
+        },
+    ]);
     let view = Memory::sealed([1_700_000_000_250]);
     let v7 = view.0.lock().unwrap().1[0].clone();
     let known = |key: &str| {

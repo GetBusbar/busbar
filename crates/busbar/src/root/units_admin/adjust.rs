@@ -24,6 +24,9 @@ pub(crate) struct Correction {
     pub rate_card_epoch_ms: u64,
     /// The member group the unit was dispatched through.
     pub member_group: String,
+    /// The declared scope kind the request named [`Self::member_group`] under: the field the reply
+    /// names it back under. Read off an admitted plane's declaration, never spelled by core.
+    pub set_kind: &'static str,
     /// The signed delta per class.
     pub delta: BTreeMap<String, busbar_contract::Count>,
     /// Public durable action identity, also retained by conditional correction recovery.
@@ -92,36 +95,128 @@ pub(crate) async fn adjust_effect(
     member_group_known: &(dyn Fn(&str) -> bool + Sync),
     adjuster: &UsageAdjuster,
 ) -> Result<AdminAnswer, GovernanceError> {
+    adjust_effect_by(body, scope, member_group_known, adjuster, &set_kinds()).await
+}
+
+/// [`adjust_effect`] over `kinds`, the scope kinds a correction may name its member set under.
+async fn adjust_effect_by(
+    body: &[u8],
+    scope: busbar_contract::authz::Scope,
+    member_group_known: &(dyn Fn(&str) -> bool + Sync),
+    adjuster: &UsageAdjuster,
+    kinds: &[&'static str],
+) -> Result<AdminAnswer, GovernanceError> {
     if scope != busbar_contract::authz::Scope::Full {
         return Err(GovernanceError::Validation);
     }
     let doc: json::Value = json::parse_value(body).map_err(|_| GovernanceError::Validation)?;
-    let Some(member_group) = doc
-        .get("pool")
-        .and_then(json::Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-    else {
-        return Ok(super::error_answer_with_message(
-            400,
-            "invalid_request",
-            "`pool` is required: name the pool the corrected unit was dispatched through",
-        ));
+    let named = match doc.as_object() {
+        Some(obj) => named_set(obj, kinds),
+        None => Err(set_required(kinds)),
+    };
+    let (kind, member_group) = match named {
+        Ok(named) => named,
+        Err(message) => {
+            return Ok(super::error_answer_with_message(
+                400,
+                "invalid_request",
+                &message,
+            ));
+        }
     };
     if !member_group_known(member_group) {
         return Ok(super::error_answer_with_message(
             400,
             "invalid_request",
-            &format!("`pool` names `{member_group}`, which is not a configured pool"),
+            &format!("`{kind}` names `{member_group}`, which is not a configured {kind}"),
         ));
     }
-    let correction = parse_correction(body, member_group_known, false)?;
+    let correction = parse_correction_by(body, member_group_known, false, kinds)?;
     apply_correction(correction, adjuster).await
+}
+
+/// The scope kinds a correction may name its member set under: every kind an admitted plane
+/// declares, once each, in plane order then each plane's declared order.
+fn set_kinds() -> Vec<&'static str> {
+    let mut kinds: Vec<&'static str> = Vec::new();
+    for kind in busbar_kernel::plane_driver::registry::declared_scope_kinds() {
+        if !kinds.contains(&kind) {
+            kinds.push(kind);
+        }
+    }
+    kinds
+}
+
+/// The member set a correction names and the declared scope kind it names it under: exactly one
+/// declared kind is the body's scope key (the rule a group limit's scope key follows), its value a
+/// non-blank name. `Err` is the refusal, naming the declared kinds the registry holds.
+fn named_set<'b>(
+    obj: &'b json::Map,
+    kinds: &[&'static str],
+) -> Result<(&'static str, &'b str), String> {
+    let named: Vec<&'static str> = kinds
+        .iter()
+        .copied()
+        .filter(|kind| obj.get(kind).is_some())
+        .collect();
+    match named.as_slice() {
+        [] => Err(set_required(kinds)),
+        [kind] => obj
+            .get(kind)
+            .and_then(json::Value::as_str)
+            .filter(|set| !set.trim().is_empty())
+            .map(|set| (*kind, set))
+            .ok_or_else(|| set_required(kinds)),
+        several => Err(format!(
+            "{} each name a member set: name the one the corrected unit was dispatched through \
+             under exactly one of the declared scope kinds {}",
+            quoted(several),
+            quoted(kinds)
+        )),
+    }
+}
+
+/// `kinds`, each in backticks, comma-separated.
+fn quoted(kinds: &[&str]) -> String {
+    kinds
+        .iter()
+        .map(|kind| format!("`{kind}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The refusal of a correction that names no member set under a declared scope kind. With one
+/// declared kind it reads as that kind's own requirement.
+fn set_required(kinds: &[&str]) -> String {
+    match kinds {
+        [] => "no admitted plane declares a scope kind to name the member set the corrected unit \
+               was dispatched through"
+            .to_owned(),
+        [kind] => format!(
+            "`{kind}` is required: name the {kind} the corrected unit was dispatched through"
+        ),
+        several => format!(
+            "a scope kind is required: name the member set the corrected unit was dispatched \
+             through under exactly one of the declared scope kinds {}",
+            quoted(several)
+        ),
+    }
 }
 
 fn parse_correction(
     body: &[u8],
     member_group_known: &(dyn Fn(&str) -> bool + Sync),
     exact: bool,
+) -> Result<Correction, GovernanceError> {
+    parse_correction_by(body, member_group_known, exact, &set_kinds())
+}
+
+/// [`parse_correction`] over `kinds`, the scope kinds a correction may name its member set under.
+fn parse_correction_by(
+    body: &[u8],
+    member_group_known: &(dyn Fn(&str) -> bool + Sync),
+    exact: bool,
+    kinds: &[&'static str],
 ) -> Result<Correction, GovernanceError> {
     let doc: json::Value = json::parse_value(body).map_err(|_| GovernanceError::Validation)?;
     let obj = doc.as_object().ok_or(GovernanceError::Validation)?;
@@ -143,7 +238,8 @@ fn parse_correction(
         .get(&"card_epoch_ms")
         .and_then(json::Value::as_u64)
         .ok_or(GovernanceError::Validation)?;
-    let member_group = text("pool")?;
+    let (set_kind, member_group) =
+        named_set(obj, kinds).map_err(|_| GovernanceError::Validation)?;
     if !member_group_known(member_group) {
         return Err(GovernanceError::Validation);
     }
@@ -175,6 +271,7 @@ fn parse_correction(
         entry,
         rate_card_epoch_ms,
         member_group: member_group.to_string(),
+        set_kind,
         delta,
         action_id: None,
     })
@@ -185,6 +282,7 @@ async fn apply_correction(
     adjuster: &UsageAdjuster,
 ) -> Result<AdminAnswer, GovernanceError> {
     let entry = correction.entry;
+    let set_kind: &'static str = correction.set_kind;
     match adjuster(&correction).await {
         Err(why) => {
             tracing::error!(why = %why, "an adjustment could not reach the ledger");
@@ -210,7 +308,7 @@ async fn apply_correction(
             "lane": correction.lane,
             "entry": correction.entry.hex(),
             "card_epoch_ms": correction.rate_card_epoch_ms,
-            "pool": correction.member_group,
+            (set_kind): correction.member_group,
             "delta": correction.delta,
         }))
         .map(super::json_answer)
@@ -236,6 +334,10 @@ mod key_tests {
     use super::*;
     use std::sync::Mutex;
 
+    /// A fixture plane's declared scope kind: the tests name no plane's word and read no process
+    /// plane list.
+    const KIND: &str = "convoy";
+
     #[tokio::test]
     async fn an_adjustment_keeps_the_exact_entry_key_in_the_request_and_response() {
         let entry = busbar_kernel::cost::EntryKey::new(300, [7; 8], 1);
@@ -250,14 +352,15 @@ mod key_tests {
         });
         let body = json::to_vec(&json::json!({
             "key": "key", "lane": "lane", "entry": entry.hex(), "card_epoch_ms": 350,
-            "pool": "pool", "delta": {"input": 1}, "reason": "correct a count"
+            (KIND): "lead", "delta": {"input": 1}, "reason": "correct a count"
         }))
         .unwrap();
-        let answer = adjust_effect(
+        let answer = adjust_effect_by(
             &body,
             busbar_contract::authz::Scope::Full,
-            &|pool| pool == "pool",
+            &|set| set == "lead",
             &adjuster,
+            &[KIND],
         )
         .await
         .unwrap();
@@ -265,6 +368,7 @@ mod key_tests {
         assert_eq!(*seen.lock().unwrap(), vec![entry]);
         let reply: json::Value = json::parse_value(&answer.body).unwrap();
         assert_eq!(reply["entry"], entry.hex());
+        assert_eq!(reply[KIND], "lead");
     }
 
     #[tokio::test]
@@ -278,19 +382,93 @@ mod key_tests {
         ] {
             let body = json::to_vec(&json::json!({
                 "key": "key", "lane": "lane", "entry": entry, "card_epoch_ms": 350,
-                "pool": "pool", "delta": {"input": 1}, "reason": "correct a count"
+                (KIND): "lead", "delta": {"input": 1}, "reason": "correct a count"
             }))
             .unwrap();
             assert!(matches!(
-                adjust_effect(
+                adjust_effect_by(
                     &body,
                     busbar_contract::authz::Scope::Full,
                     &|_| true,
-                    &adjuster
+                    &adjuster,
+                    &[KIND],
                 )
                 .await,
                 Err(GovernanceError::Validation)
             ));
         }
+    }
+
+    /// R2: the scope key is exactly one declared scope kind. With one declared kind a missing key
+    /// reads as that kind's own requirement; with several the body must name one, and the refusal
+    /// names the declared kinds.
+    #[tokio::test]
+    async fn the_scope_key_is_exactly_one_declared_scope_kind() {
+        const OTHER: &str = "dock";
+        let adjuster: UsageAdjuster = Arc::new(|_| Box::pin(async { Ok(Ok(())) }));
+        let entry = busbar_kernel::cost::EntryKey::new(300, [7; 8], 1).hex();
+        let ask = async |body: json::Value, kinds: &[&'static str]| {
+            let answer = adjust_effect_by(
+                &json::to_vec(&body).unwrap(),
+                busbar_contract::authz::Scope::Full,
+                &|set| set == "lead",
+                &adjuster,
+                kinds,
+            )
+            .await
+            .unwrap();
+            let reply: json::Value = json::parse_value(&answer.body).unwrap();
+            (answer.status, reply)
+        };
+        let message = |reply: &json::Value| reply["error"]["message"].as_str().unwrap().to_owned();
+
+        let named = json::json!({
+            "key": "key", "lane": "lane", "entry": entry, "card_epoch_ms": 350,
+            (KIND): "lead", "delta": {"input": 1}, "reason": "correct a count"
+        });
+        let (status, reply) = ask(named, &[KIND, OTHER]).await;
+        assert_eq!(status, 200, "one declared kind named: {reply}");
+        assert_eq!(reply[KIND], "lead");
+
+        let unnamed = json::json!({
+            "key": "key", "lane": "lane", "entry": entry, "card_epoch_ms": 350,
+            "delta": {"input": 1}, "reason": "correct a count"
+        });
+        let (status, reply) = ask(unnamed.clone(), &[KIND]).await;
+        assert_eq!(status, 400);
+        assert_eq!(
+            message(&reply),
+            "`convoy` is required: name the convoy the corrected unit was dispatched through"
+        );
+        let (status, reply) = ask(unnamed, &[KIND, OTHER]).await;
+        assert_eq!(status, 400);
+        assert_eq!(
+            message(&reply),
+            "a scope kind is required: name the member set the corrected unit was dispatched \
+             through under exactly one of the declared scope kinds `convoy`, `dock`"
+        );
+
+        let both = json::json!({
+            "key": "key", "lane": "lane", "entry": entry, "card_epoch_ms": 350,
+            (KIND): "lead", (OTHER): "lead", "delta": {"input": 1}, "reason": "correct a count"
+        });
+        let (status, reply) = ask(both, &[KIND, OTHER]).await;
+        assert_eq!(status, 400);
+        assert_eq!(
+            message(&reply),
+            "`convoy`, `dock` each name a member set: name the one the corrected unit was \
+             dispatched through under exactly one of the declared scope kinds `convoy`, `dock`"
+        );
+
+        let unknown = json::json!({
+            "key": "key", "lane": "lane", "entry": entry, "card_epoch_ms": 350,
+            (KIND): "nowhere", "delta": {"input": 1}, "reason": "correct a count"
+        });
+        let (status, reply) = ask(unknown, &[KIND, OTHER]).await;
+        assert_eq!(status, 400);
+        assert_eq!(
+            message(&reply),
+            "`convoy` names `nowhere`, which is not a configured convoy"
+        );
     }
 }
