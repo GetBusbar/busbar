@@ -128,7 +128,7 @@ pub struct App {
     /// /api/v1/admin/groups`). This is the source-of-truth `GroupCfg` map — distinct from the LOSSY
     /// projection in `cost.groups()` (which buckets limits per window and drops `child_default`).
     /// A group mutation swaps a new `App` snapshot (clone → mutate this map → re-validate → rebuild
-    /// `cost` via `CostModel::with_groups`), never mutating in place. Empty when none configured.
+    /// `cost` via `CostBasis::with_groups`), never mutating in place. Empty when none configured.
     pub groups_registry: std::collections::BTreeMap<String, crate::config::GroupCfg>,
     /// Group names defined in the BASE config file (pre-overlay). A `PUT`/`DELETE` on a base group is
     /// a 409 (edit config.yaml — the API cannot silently shadow or subtract operator file config, and
@@ -281,9 +281,9 @@ pub struct App {
     /// The resolved COST RULES (rate card + budget groups + flat fee), rebuilt with the config on
     /// every apply/reload while `governance` (the token ledger) survives the swap - which is what
     /// makes a rate-card correction reprice every past and future derived figure on the next read.
-    pub cost: std::sync::Arc<crate::cost::CostModel>,
+    pub cost: std::sync::Arc<crate::cost::CostBasis>,
     /// Current immutable selected-resource rules. Native candidate publication installs this
-    /// alongside its CostModel; absence never authorizes a selected attempt.
+    /// alongside its CostBasis; absence never authorizes a selected attempt.
     pub selected_policy: Option<Arc<crate::governance::selected_policy::SelectedPolicy>>,
     pub(crate) selected_predecessor:
         Option<Arc<crate::governance::selected_policy::SelectedPolicy>>,
@@ -444,7 +444,7 @@ pub struct AppParts {
 
     pub secret_resolver: std::sync::Arc<crate::config::secret::SecretResolver>,
 
-    pub cost: std::sync::Arc<crate::cost::CostModel>,
+    pub cost: std::sync::Arc<crate::cost::CostBasis>,
 
     pub plugins_dir: std::path::PathBuf,
 
@@ -547,8 +547,8 @@ impl App {
     }
 
     /// A group-only change on this unpublished copy of the current App (admin group create,
-    /// replace, delete; mint auto-provisioning): the groups and the CostModel are replaced
-    /// together, and a current selected policy is re-prepared for the new CostModel against its
+    /// replace, delete; mint auto-provisioning): the groups and the CostBasis are replaced
+    /// together, and a current selected policy is re-prepared for the new CostBasis against its
     /// unchanged actual targets. AppHandle's publication gate activates it as it activates a
     /// reload's, so no App is ever published with a policy compiled for other cost rules.
     pub fn replace_groups(

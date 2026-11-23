@@ -401,7 +401,7 @@ fn carry_worker_threads(root: &mut Pairs, resolved: &Value, report: &mut Vec<Str
 fn unfold_zero_cache_write(root: &mut Pairs, resolved: &Value, report: &mut Vec<String>) {
     let lanes = resolved
         .as_mapping()
-        .map(busbar_kernel::config::zero_cache_write_models)
+        .map(busbar_kernel::config::zero_cache_write_lanes)
         .unwrap_or_default();
     let Some(table) = mapping_mut(root, "rate_card") else {
         return;

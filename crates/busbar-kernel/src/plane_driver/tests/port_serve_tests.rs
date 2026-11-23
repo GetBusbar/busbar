@@ -545,7 +545,7 @@ fn pending_money_refusal(usage_facts: u64) {
     .unwrap();
     let allocation = RequestAllocation::new(
         context,
-        Arc::new(crate::cost::CostModel::resolve_parts(
+        Arc::new(crate::cost::CostBasis::resolve_parts(
             None,
             0,
             &Default::default(),
@@ -1754,7 +1754,7 @@ fn a_native_hook_cannot_run_without_its_admitted_invocation() {
         key: None,
         budget: Vec::new(),
         rate_headroom: None,
-        cost: Arc::new(crate::cost::CostModel::resolve_parts(
+        cost: Arc::new(crate::cost::CostBasis::resolve_parts(
             None,
             0,
             &Default::default(),
@@ -2328,7 +2328,7 @@ fn an_upgrade_whose_money_is_refused_is_answered_before_any_dial_and_any_101() {
     };
     let allocation = RequestAllocation::new(
         context,
-        Arc::new(crate::cost::CostModel::resolve_parts(
+        Arc::new(crate::cost::CostBasis::resolve_parts(
             None,
             0,
             &Default::default(),

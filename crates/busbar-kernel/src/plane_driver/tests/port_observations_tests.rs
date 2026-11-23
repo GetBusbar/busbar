@@ -16,7 +16,7 @@ use busbar_plugin_abi::plane::{
 
 use super::*;
 use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
-use crate::cost::CostModel;
+use crate::cost::CostBasis;
 use crate::governance::GovState;
 use crate::persistence::host_records::tests::{attach, Backend};
 use crate::plane_driver::port_auth::subject_identity;
@@ -28,7 +28,7 @@ impl EndPost for Post {
     fn post(&self, _: &crate::teller::UnitCtx, _: crate::teller::Ended) {}
 }
 
-fn cost(rate: u64) -> Arc<CostModel> {
+fn cost(rate: u64) -> Arc<CostBasis> {
     let rates = BTreeMap::from([(
         "serving".to_owned(),
         crate::config::RateEntryCfg {
@@ -63,7 +63,7 @@ fn cost(rate: u64) -> Arc<CostModel> {
             ..Default::default()
         },
     )]);
-    Arc::new(CostModel::resolve_parts(Some(&rates), 0, &groups))
+    Arc::new(CostBasis::resolve_parts(Some(&rates), 0, &groups))
 }
 
 fn who() -> Namespace {

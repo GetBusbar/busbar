@@ -9,7 +9,7 @@ use busbar_contract::persistence::{
 };
 use busbar_contract::records::{MeteringDelta, VirtualKey};
 use busbar_contract::Count;
-use busbar_kernel::cost::{CostModel, RawRateEra};
+use busbar_kernel::cost::{CostBasis, RawRateEra};
 use busbar_kernel::governance::recovery::{RecoveryError, RecoveryEvent, RecoverySink};
 use busbar_kernel::governance::{Adjustment, GovState};
 use busbar_kernel::persistence::facade::CoreStore;
@@ -131,7 +131,7 @@ struct Fixture {
     faults: Arc<FaultStore>,
     active: Arc<RwLock<Arc<GovState>>>,
     journal: Arc<Journal>,
-    cost: Arc<CostModel>,
+    cost: Arc<CostBasis>,
     adjuster: UsageAdjuster,
     replay: Replay,
     calls: Arc<AtomicUsize>,
@@ -173,7 +173,7 @@ impl Fixture {
                 ..Default::default()
             },
         )]);
-        let cost = Arc::new(CostModel::resolve_parts(Some(&rates), 0, &BTreeMap::new()));
+        let cost = Arc::new(CostBasis::resolve_parts(Some(&rates), 0, &BTreeMap::new()));
         let now = busbar_kernel::store::now();
         let era = busbar_kernel::rate_apply::effective_from_at(now * 1000);
         gov.record_usage_served_in_era(

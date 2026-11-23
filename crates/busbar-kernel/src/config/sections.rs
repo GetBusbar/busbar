@@ -740,7 +740,7 @@ impl TryFrom<RecordsDoc> for RecordsCfg {
 /// the floor every provider bills a write at, so an unpriced write never silently bills 0. An
 /// explicit `0` is a configured free class; it reaches this type only through the admin API or a
 /// version-2 overlay, because a root `rate_card:` YAML `0` is the 1.5.5 spelling of "no separate
-/// tariff" and is removed before parse ([`zero_cache_write_models`]). Any other tier omitted in YAML
+/// tariff" and is removed before parse ([`zero_cache_write_lanes`]). Any other tier omitted in YAML
 /// prices at 0 for that tier (e.g. a model with no cache-read pricing simply omits that rate).
 /// Values must be finite and >= 0 (validated at boot). Floats exist ONLY here at the config
 /// boundary: [`RateEntryCfg::raw_tier_rates`] converts them ONCE, exactly, to integer nano-units per
@@ -946,7 +946,7 @@ impl RateEntryCfg {
 /// one predicate both the startup/migration unfold and the reload refusal use, so they cover the
 /// same keys: root entries only (plane `rate_card:` blocks are not 1.5.5 shapes), and only a
 /// number (a non-number is refused downstream as written).
-pub fn zero_cache_write_models(root: &busbar_contract::yaml::Pairs) -> Vec<String> {
+pub fn zero_cache_write_lanes(root: &busbar_contract::yaml::Pairs) -> Vec<String> {
     use busbar_contract::yaml::{MappingExt as _, Value, ValueExt as _};
     let Some(rate_card) = root.get_key("rate_card").and_then(Value::as_mapping) else {
         return Vec::new();

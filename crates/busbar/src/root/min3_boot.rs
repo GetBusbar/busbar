@@ -224,7 +224,7 @@ fn plane_services(
     judge: Option<Arc<dyn DestJudge>>,
     trust: Option<Arc<CoreTrustBook>>,
     connections: Option<Arc<StoreConnections<Records>>>,
-    pools: Option<Arc<busbar_kernel::plane_driver::LivePools>>,
+    pools: Option<Arc<busbar_kernel::plane_driver::LiveMemberSets>>,
 ) -> Services {
     Services {
         judge: Some(judge.map_or_else(PlaneJudge::unavailable, PlaneJudge::new)),

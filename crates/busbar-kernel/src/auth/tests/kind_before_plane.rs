@@ -91,7 +91,7 @@ fn kinded_record(grant: RoleBindingCfg, record: RouteRecord, audience: Option<&s
         "provider-42".into(),
         BTreeMap::from([("reader".into(), grant)]),
     )]);
-    app.cost = Arc::new(crate::cost::CostModel::resolve_parts(
+    app.cost = Arc::new(crate::cost::CostBasis::resolve_parts(
         None,
         1,
         &BTreeMap::from([(

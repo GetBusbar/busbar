@@ -60,7 +60,7 @@ impl GovState {
     /// session on one node stops once the fleet's budget is dry, not only its node's share.
     pub(crate) fn session_remaining<'a>(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         states: &[busbar_contract::hooks::BudgetBucketState],
         buckets: impl Iterator<Item = crate::cost::ChainBucket<'a>>,
     ) -> SessionRemaining {
@@ -98,7 +98,7 @@ impl GovState {
             chain
                 .iter()
                 .copied()
-                .filter(|bucket| bucket.applies_to_pool(member_set))
+                .filter(|bucket| bucket.applies_to_set(member_set))
         };
         let mut budgets =
             self.ordinary_budget_state_buckets(request.cost(), buckets(), request.arrived());

@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::config::groups::GroupCfg;
-use crate::cost::CostModel;
+use crate::cost::CostBasis;
 use std::collections::BTreeMap;
 
 #[tokio::test]
@@ -16,7 +16,7 @@ async fn a_1_5_5_shaped_group_limit_parses_and_enforces() {
          - { budget: 1000, per: month }\n    - { concurrent: 3 }\n",
     )
     .expect("a 1.5.5-shaped groups block parses");
-    let cm = CostModel::resolve_parts(None, 0, &groups);
+    let cm = CostBasis::resolve_parts(None, 0, &groups);
     let key = VirtualKey {
         id: "vk_w2f".to_string(),
         generation_hash: "h:vk_w2f".to_string(),

@@ -1631,7 +1631,7 @@ async fn fetch_usage_day(
 
 #[cfg(test)]
 pub(super) fn project_usage_rows(
-    cost: Arc<busbar_kernel::cost::CostModel>,
+    cost: Arc<busbar_kernel::cost::CostBasis>,
     history: Option<Arc<busbar_kernel::cost::History>>,
     snapshot: Option<busbar_kernel::cost::EntryKey>,
     window: UsageWindow,
@@ -1652,7 +1652,7 @@ pub(super) fn project_usage_rows(
 
 #[cfg(test)]
 pub(super) fn project_usage_rows_exact(
-    cost: Arc<busbar_kernel::cost::CostModel>,
+    cost: Arc<busbar_kernel::cost::CostBasis>,
     history: Option<Arc<busbar_kernel::cost::History>>,
     snapshot: Option<busbar_kernel::cost::EntryKey>,
     window: UsageWindow,
@@ -1663,7 +1663,7 @@ pub(super) fn project_usage_rows_exact(
 }
 
 pub(super) fn project_usage_rows_with_observations(
-    cost: Arc<busbar_kernel::cost::CostModel>,
+    cost: Arc<busbar_kernel::cost::CostBasis>,
     history: Option<Arc<busbar_kernel::cost::History>>,
     snapshot: Option<busbar_kernel::cost::EntryKey>,
     window: UsageWindow,
@@ -1989,7 +1989,7 @@ type UsageDay = (u64, (FetchedUsage<Count>, Vec<ObservationRecord>));
 /// requested dimension tuple. An unpriced lane or class makes its cell `priced: false` with a null
 /// spend; it never refuses the read.
 pub(super) fn project_usage_series(
-    cost: Arc<busbar_kernel::cost::CostModel>,
+    cost: Arc<busbar_kernel::cost::CostBasis>,
     history: Option<Arc<busbar_kernel::cost::History>>,
     snapshot: Option<busbar_kernel::cost::EntryKey>,
     now: u64,
@@ -2125,7 +2125,7 @@ struct PricedRow {
 }
 
 fn price_metering_row(
-    cost: &busbar_kernel::cost::CostModel,
+    cost: &busbar_kernel::cost::CostBasis,
     view: Option<&busbar_kernel::cost::HistoryView<'_>>,
     window_start: u64,
     r: &busbar_kernel::governance::MeteringRow,

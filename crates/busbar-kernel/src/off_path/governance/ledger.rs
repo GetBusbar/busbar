@@ -52,7 +52,7 @@ impl crate::governance::GovState {
     /// request path: an operator-issued control-plane correction.
     pub async fn adjust_usage_async(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         adj: &crate::governance::Adjustment<'_>,
     ) -> RecordStoreResult<Result<(), crate::governance::AdjustRefused>> {
         let delta: BTreeMap<String, Count> = adj

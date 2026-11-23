@@ -2,13 +2,13 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use crate::config::groups::GroupCfg;
-use crate::cost::CostModel;
+use crate::cost::CostBasis;
 use busbar_contract::records::VirtualKey;
 use std::collections::BTreeMap;
 
 #[test]
 fn admitted_chain_refuses_a_plan_for_another_key_chain() {
-    let cost = CostModel::resolve_parts(
+    let cost = CostBasis::resolve_parts(
         None,
         0,
         &BTreeMap::from([
@@ -36,12 +36,12 @@ fn admitted_chain_refuses_a_plan_for_another_key_chain() {
 
 #[test]
 fn admitted_chain_does_not_reinterpret_indices_after_reload() {
-    let old = CostModel::resolve_parts(
+    let old = CostBasis::resolve_parts(
         None,
         0,
         &BTreeMap::from([("a".into(), GroupCfg::default())]),
     );
-    let new = CostModel::resolve_parts(
+    let new = CostBasis::resolve_parts(
         None,
         0,
         &BTreeMap::from([("other".into(), GroupCfg::default())]),

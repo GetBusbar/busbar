@@ -330,7 +330,7 @@ fn fixture_editing(
             },
         )]),
     );
-    app.cost = Arc::new(crate::cost::CostModel::resolve_parts(
+    app.cost = Arc::new(crate::cost::CostBasis::resolve_parts(
         None,
         1,
         &BTreeMap::from([(

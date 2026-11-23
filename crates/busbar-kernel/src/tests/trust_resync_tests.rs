@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::trust_ordering_tests::native::*;
-use crate::host_services::BlockingPool;
+use crate::host_services::OffloadWorkers;
 use crate::trust::book::{Distrust, Ruling};
 use std::sync::{atomic::Ordering, Arc};
 
@@ -10,7 +10,7 @@ use std::sync::{atomic::Ordering, Arc};
 async fn a_bounded_pool_refusal_releases_the_resync_for_the_next_window() {
     let r = Rig::new().await;
     let (node, _) = r
-        .follower(Arc::new(BlockingPool::new(
+        .follower(Arc::new(OffloadWorkers::new(
             tokio::runtime::Handle::current(),
             0,
         )))

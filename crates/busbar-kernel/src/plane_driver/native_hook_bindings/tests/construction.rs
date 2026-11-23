@@ -925,7 +925,7 @@ async fn owned_capture_survives_consumed_config_and_binds_only_late_candidate_se
             .await
             .unwrap(),
     );
-    let cost = Arc::new(CostModel::resolve_parts(None, 0, &BTreeMap::new()));
+    let cost = Arc::new(CostBasis::resolve_parts(None, 0, &BTreeMap::new()));
     let amendments = Arc::new(NodeAmendments::new());
     let ports = [("guard".into(), opened(1 << POINT_ROUTE, 0, &[]))]
         .into_iter()
@@ -1054,7 +1054,7 @@ async fn each_catalog_walk_selects_its_own_pool_gates_and_an_unwalked_pool_refus
             &ports,
             &BTreeMap::new(),
             governance,
-            Arc::new(CostModel::resolve_parts(None, 0, &BTreeMap::new())),
+            Arc::new(CostBasis::resolve_parts(None, 0, &BTreeMap::new())),
             Arc::new(NodeAmendments::new()),
         )
         .unwrap();

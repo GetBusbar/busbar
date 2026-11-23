@@ -526,7 +526,7 @@ pub fn addresses(
     groups: &BTreeMap<String, GroupCfg>,
     now: u64,
 ) -> Result<Vec<(String, String, u64, String)>, String> {
-    let cost = crate::cost::CostModel::resolve_parts(None, 0, groups);
+    let cost = crate::cost::CostBasis::resolve_parts(None, 0, groups);
     let mut cells = BTreeMap::new();
     for b in &spec.bindings {
         let old = group(&b.old_principal);

@@ -110,7 +110,7 @@ impl RequestCtx {
     }
 
     /// Mark a member set as routed through, for the spill loop guard.
-    pub fn mark_pool_visited(&mut self, set: &busbar_contract::kept::Text) {
+    pub fn mark_set_visited(&mut self, set: &busbar_contract::kept::Text) {
         if !self.visited_sets.contains(set.as_str()) {
             self.visited_sets.insert(set.clone());
         }
@@ -118,7 +118,7 @@ impl RequestCtx {
 
     /// Whether this request has already routed through a member set.
     #[must_use]
-    pub fn is_pool_visited(&self, set: &str) -> bool {
+    pub fn is_set_visited(&self, set: &str) -> bool {
         self.visited_sets.contains(set)
     }
 }

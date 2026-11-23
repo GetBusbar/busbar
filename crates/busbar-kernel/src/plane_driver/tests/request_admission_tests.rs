@@ -69,7 +69,7 @@ fn context_with_key(
 fn allocation(context: InvocationContext) -> RequestAllocation {
     RequestAllocation::new(
         context,
-        Arc::new(CostModel::resolve_parts(None, 0, &Default::default())),
+        Arc::new(CostBasis::resolve_parts(None, 0, &Default::default())),
         100,
     )
     .unwrap()
@@ -81,7 +81,7 @@ fn allocation_is_take_once_and_local_is_explicit() {
     let pending = allocation(context.clone());
     assert!(RequestAllocation::new(
         context.clone(),
-        Arc::new(CostModel::resolve_parts(None, 0, &Default::default())),
+        Arc::new(CostBasis::resolve_parts(None, 0, &Default::default())),
         100
     )
     .is_err());
@@ -425,7 +425,7 @@ fn real_admission_view_keeps_selected_pool_and_rejects_retired_authority() {
         fn post(&self, _: &UnitCtx, _: Ended) {}
     }
     let group: GroupCfg = busbar_contract::yaml::from_str("limits:\n - {requests: 5, per: total, pool: p}\n - {requests: 9, per: total, pool: q}\n - {budget: 100, per: total}\n").unwrap();
-    let cost = Arc::new(CostModel::resolve_parts(
+    let cost = Arc::new(CostBasis::resolve_parts(
         None,
         0,
         &[("g".into(), group)].into(),

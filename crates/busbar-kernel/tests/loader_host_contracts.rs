@@ -11,7 +11,7 @@ use busbar_contract::ids::RecordSchemaId;
 use busbar_contract::kinds::RecordBytes;
 use busbar_contract::plane::codes::CHAIN_LENGTH_PREFIXED;
 use busbar_contract::services::{chain_key, Caller, Later, Ran, RecordsList, Stored};
-use busbar_kernel::host_services::{BlockingPool, InstanceFacts, KernelServices as Host};
+use busbar_kernel::host_services::{OffloadWorkers, InstanceFacts, KernelServices as Host};
 use busbar_kernel::persistence;
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
@@ -25,7 +25,7 @@ async fn admitted() -> Host {
     admitted_over(real_store::core().await).await
 }
 async fn admitted_over(store: Arc<persistence::facade::CoreStore>) -> Host {
-    let mut h = Host::new().with_pool(Arc::new(BlockingPool::new(
+    let mut h = Host::new().with_pool(Arc::new(OffloadWorkers::new(
         tokio::runtime::Handle::current(),
         1024,
     )));

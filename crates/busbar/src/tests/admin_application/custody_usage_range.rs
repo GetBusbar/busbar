@@ -4,7 +4,7 @@
 use busbar_contract::json::JsonContainerTrait as _;
 use busbar_contract::json::{self, JsonValueTrait as _};
 use busbar_contract::records::{MeteringDelta, VirtualKey, UNIT_INPUT};
-use busbar_kernel::cost::CostModel;
+use busbar_kernel::cost::CostBasis;
 use busbar_kernel::governance::{Adjustment, GovState};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -22,7 +22,7 @@ fn lane() -> String {
 }
 
 /// The enforcement card: the composed card, whose lanes are plane-qualified, at zero.
-fn zero_cost() -> CostModel {
+fn zero_cost() -> CostBasis {
     let rates = BTreeMap::from([(
         lane(),
         busbar_kernel::config::RateEntryCfg {
@@ -33,13 +33,13 @@ fn zero_cost() -> CostModel {
             ..Default::default()
         },
     )]);
-    CostModel::resolve_parts(Some(&rates), 0, &BTreeMap::new())
+    CostBasis::resolve_parts(Some(&rates), 0, &BTreeMap::new())
 }
 
 struct Fixture {
     gov: Arc<GovState>,
     key: VirtualKey,
-    cost: CostModel,
+    cost: CostBasis,
     served: crate::distribution::rig::native_admin::ServedAdmin,
     day: u64,
     epoch: u64,

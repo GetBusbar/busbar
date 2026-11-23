@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use busbar_contract::records::{ModelTokens, VirtualKey};
-use busbar_kernel::cost::CostModel;
+use busbar_kernel::cost::CostBasis;
 use busbar_kernel::governance::{budget_window, GovState, LimitBlocked, WINDOW_TOTAL};
 use busbar_kernel::persistence;
 use busbar_kernel::rate_apply::RateEpoch;
@@ -72,7 +72,7 @@ fn history_card(input_utok: f64) -> RateCard {
     RateCard::from_micro_rates([(LaneClass::new("m", "input"), input_utok)], 0)
 }
 
-fn cost(input_utok: f64, cap: u64) -> CostModel {
+fn cost(input_utok: f64, cap: u64) -> CostBasis {
     use busbar_kernel::config::groups::{LimitCfg, LimitMetric, LimitWindow};
     let card = BTreeMap::from([(
         "m".to_string(),
@@ -99,7 +99,7 @@ fn cost(input_utok: f64, cap: u64) -> CostModel {
             ..Default::default()
         },
     )]);
-    CostModel::resolve_parts(Some(&card), 0, &groups)
+    CostBasis::resolve_parts(Some(&card), 0, &groups)
 }
 
 fn input(n: u64) -> BTreeMap<String, u64> {
@@ -247,7 +247,7 @@ async fn a_clean_restart_after_a_card_edit_keeps_identical_money_and_headroom() 
     let store = real_store::core().await;
     let key = team_key(store.as_ref(), "vk_restart").await;
     let now = busbar_kernel::store::now();
-    let reads = async |gov: &GovState, cost: &CostModel| {
+    let reads = async |gov: &GovState, cost: &CostBasis| {
         let team = &cost.group_named("team").expect("configured").buckets[0];
         let group = (gov
             .derived_bucket_usage_async(cost, &team.bucket_id, team.window, true, now)
@@ -386,7 +386,7 @@ async fn a_durable_row_prices_as_the_cell_hydrated_from_it_after_a_card_edit() {
     );
 }
 
-fn fee_cost(fee_cents: i64) -> CostModel {
+fn fee_cost(fee_cents: i64) -> CostBasis {
     let card = BTreeMap::from([(
         "m".to_string(),
         busbar_kernel::config::RateEntryCfg {
@@ -401,7 +401,7 @@ fn fee_cost(fee_cents: i64) -> CostModel {
             ..Default::default()
         },
     )]);
-    CostModel::resolve_parts(Some(&card), fee_cents, &groups)
+    CostBasis::resolve_parts(Some(&card), fee_cents, &groups)
 }
 
 fn fee_card(fee_cents: i64) -> RateCard {
@@ -507,7 +507,7 @@ async fn a_plane_fee_edit_prices_each_admission_at_the_plane_fee_in_force() {
     let before = fee_cost(0).with_plane_fees(&fees(1));
     gov.try_admit(&before, &key, &pool, now)
         .expect("A admits at the plane fee 1");
-    let spend = async |gov: &GovState, cost: &CostModel| {
+    let spend = async |gov: &GovState, cost: &CostBasis| {
         (gov.usage_for_async(cost, &key.id, now).await)
             .expect("priced")
             .expect("the key exists")

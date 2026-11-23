@@ -15,7 +15,7 @@ const DAY: u64 = busbar_kernel::governance::METERING_BUCKET_SECS;
 const D1: u64 = 19_723 * DAY;
 const D2: u64 = D1 + DAY;
 
-fn cost() -> Arc<busbar_kernel::cost::CostModel> {
+fn cost() -> Arc<busbar_kernel::cost::CostBasis> {
     let rates = std::collections::BTreeMap::from([(
         LANE.to_string(),
         busbar_kernel::config::RateEntryCfg {
@@ -26,7 +26,7 @@ fn cost() -> Arc<busbar_kernel::cost::CostModel> {
             ..Default::default()
         },
     )]);
-    Arc::new(busbar_kernel::cost::CostModel::resolve_parts(
+    Arc::new(busbar_kernel::cost::CostBasis::resolve_parts(
         Some(&rates),
         0,
         &std::collections::BTreeMap::new(),

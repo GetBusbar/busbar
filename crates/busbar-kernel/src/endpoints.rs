@@ -8,7 +8,7 @@ use axum::{
 };
 use busbar_contract::json::{json, Value};
 
-use crate::governance::{pool_allowed, GovCtx};
+use crate::governance::{set_allowed, GovCtx};
 use busbar_kernel::store::now;
 
 use crate::plane_driver::port_egress::LaneHealth;
@@ -27,7 +27,7 @@ pub async fn stats(
 
     let visible_set = |name: &str| -> bool {
         match gov.key.as_ref() {
-            Some(key) => pool_allowed(key, name),
+            Some(key) => set_allowed(key, name),
             None => true,
         }
     };
@@ -159,7 +159,7 @@ pub(crate) fn lane_body(snap: busbar_kernel::store::LaneSnapshot, t: u64) -> Val
     })
 }
 
-/// The grant kind of core's own member set table (`allowed_pools`, `governance::pool_allowed`): the kind
+/// The grant kind of core's own member set table (`allowed_pools`, `governance::set_allowed`): the kind
 /// a catalog judges with where no seat declares a walk kind.
 pub const CORE_TABLE_KIND: &str = "pool";
 

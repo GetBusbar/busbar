@@ -13,7 +13,7 @@ use busbar_contract::records::VirtualKey;
 
 use super::*;
 use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
-use crate::cost::CostModel;
+use crate::cost::CostBasis;
 use crate::governance::{GovState, LimitBlocked, SECS_PER_DAY};
 use crate::plane_driver::money::{EndPost, FeeRefund, PlaneMoney};
 use crate::plane_driver::request_admission::{CommittingRequest, RequestAllocation, RequestRoutes};
@@ -41,7 +41,7 @@ fn payer() -> Arc<VirtualKey> {
 /// The native unit `unit`'s pre-money request, its arrival read at `arrived`, committing.
 fn arriving(
     unit: u64,
-    cost: &Arc<CostModel>,
+    cost: &Arc<CostBasis>,
     arrived: u64,
 ) -> (
     CommittingRequest,
@@ -85,7 +85,7 @@ async fn the_admission_check_reads_the_arrival_window_and_not_the_clock() {
             ..Default::default()
         },
     )]);
-    let cost = Arc::new(CostModel::resolve_parts(None, FEE_CENTS, &groups));
+    let cost = Arc::new(CostBasis::resolve_parts(None, FEE_CENTS, &groups));
     let gov = Arc::new(
         GovState::new_with_core(crate::real_store::core().await, None, None)
             .await

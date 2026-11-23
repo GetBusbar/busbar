@@ -72,7 +72,7 @@ async fn command_uses_original_pool_chain_and_one_request_count() {
     )
     .unwrap();
     let leaf: GroupCfg = busbar_contract::yaml::from_str("parent: root\nlimits:\n - {requests: 1, per: total, pool: command}\n - {requests: 9, per: total, pool: other}\n - {budget: 70, per: total, pool: command}\n").unwrap();
-    let cost = Arc::new(CostModel::resolve_parts(
+    let cost = Arc::new(CostBasis::resolve_parts(
         None,
         0,
         &[("root".into(), root), ("leaf".into(), leaf)].into(),
@@ -200,7 +200,7 @@ async fn native_ordinary_startup_rollback_retains_the_original_open() {
     impl EndPost for Posted {
         fn post(&self, _: &crate::teller::UnitCtx, _: crate::teller::Ended) {}
     }
-    let cost = Arc::new(CostModel::resolve_parts(None, 0, &Default::default()));
+    let cost = Arc::new(CostBasis::resolve_parts(None, 0, &Default::default()));
     let key = Arc::new(VirtualKey {
         id: "ordinary-rollback".into(),
         enabled: true,
@@ -308,7 +308,7 @@ async fn ordinary_rig_owned(
         }
         fn post(&self, _: &crate::teller::UnitCtx, _: crate::teller::Ended) {}
     }
-    let cost = Arc::new(CostModel::resolve_parts(None, 0, &Default::default()));
+    let cost = Arc::new(CostBasis::resolve_parts(None, 0, &Default::default()));
     let key = Arc::new(VirtualKey {
         id: "ordinary-terminal".into(),
         enabled: true,

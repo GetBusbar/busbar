@@ -130,7 +130,7 @@ fn fractional_counts_remain_exact_through_debt_and_mixed_scale_hydration() {
     let era_row = busbar_contract::records::UsageLedger {
         models: vec![
             busbar_contract::records::ModelTokens {
-                model: era_model(era, "model"),
+                model: era_lane(era, "model"),
                 scale: COUNT_SCALE,
                 usage_units: BTreeMap::from([("input".into(), 2_000_002)]),
             },
@@ -225,7 +225,7 @@ fn durable_usage_hydration_refuses_negative_dated_totals() {
     use std::collections::BTreeMap;
     let era = busbar_contract::records::UsageLedger {
         models: vec![busbar_contract::records::ModelTokens {
-            model: era_model(RawRateEra::legacy(1), "wide"),
+            model: era_lane(RawRateEra::legacy(1), "wide"),
             scale: COUNT_SCALE,
             usage_units: BTreeMap::from([("input".into(), -1)]),
         }],
@@ -246,7 +246,7 @@ fn model_cell_new_refuses_only_an_unnamed_lane_with_no_count() {
         )])
     };
     assert!(
-        ModelCell::new("".into(), era, none(), none(), none()).is_none(),
+        LaneCell::new("".into(), era, none(), none(), none()).is_none(),
         "an unnamed lane with no count prices as LaneUnpriced and carries nothing"
     );
     for (cur, flushed, flushed_era) in [
@@ -255,12 +255,12 @@ fn model_cell_new_refuses_only_an_unnamed_lane_with_no_count() {
         (none(), none(), one()),
     ] {
         assert!(
-            ModelCell::new("".into(), era, cur, flushed, flushed_era).is_some(),
+            LaneCell::new("".into(), era, cur, flushed, flushed_era).is_some(),
             "an unnamed lane WITH counts stays visible and fails closed"
         );
     }
     assert!(
-        ModelCell::new("m".into(), era, none(), none(), none()).is_some(),
+        LaneCell::new("m".into(), era, none(), none(), none()).is_some(),
         "a named empty row is allowed (dated-era split, correction baselines)"
     );
 }

@@ -14,7 +14,7 @@ use busbar_contract::{Count, UnitKey};
 
 use super::cancel::{CancelBill, Checkpoint, MoneySeam};
 use super::AuditSink as _;
-use crate::cost::CostModel;
+use crate::cost::CostBasis;
 use crate::governance::unit_checkpoint::AuditFacts;
 use crate::governance::{AdmitGrant, GovState};
 use crate::teller::{Ended, UnitCtx};
@@ -84,7 +84,7 @@ pub struct UnitMoney {
     /// The caller's key (the balance and the budget chain).
     pub key: Arc<VirtualKey>,
     /// The generation's cost table (the rate card and the budget chain).
-    pub cost: Arc<CostModel>,
+    pub cost: Arc<CostBasis>,
     /// The member set the unit routes over (a member set-scoped budget applies only to it).
     pub member_set: String,
     /// The lane the unit's counts are priced, ledgered and metered under: the serving member's
@@ -260,7 +260,7 @@ pub struct ParentMoney {
 
 impl ParentMoney {
     /// The frozen monetary generation a child inherits, independently of its destination route.
-    pub fn cost(&self) -> &Arc<CostModel> {
+    pub fn cost(&self) -> &Arc<CostBasis> {
         &self.money.cost
     }
 
@@ -868,7 +868,7 @@ impl PlaneMoney {
             .map_err(|_| Refusal::Unavailable)?;
         let targets = chain
             .iter()
-            .filter(|bucket| bucket.applies_to_pool(member_set))
+            .filter(|bucket| bucket.applies_to_set(member_set))
             .map(|bucket| crate::governance::unit_checkpoint::UnitTarget {
                 bucket: bucket.bucket_id.to_string(),
                 window: crate::governance::budget_window(bucket.window, money.arrived),
@@ -1504,7 +1504,7 @@ impl PlaneMoney {
         let targets = match m.cost.chain_carried(&m.key, m.charge.chain()) {
             Ok(chain) => chain
                 .iter()
-                .filter(|bucket| bucket.applies_to_pool(member_set))
+                .filter(|bucket| bucket.applies_to_set(member_set))
                 .map(|bucket| UnitTarget {
                     bucket: bucket.bucket_id.to_string(),
                     window: crate::governance::budget_window(bucket.window, m.arrived),

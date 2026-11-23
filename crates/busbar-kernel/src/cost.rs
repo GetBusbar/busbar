@@ -219,7 +219,7 @@ pub struct GroupRuntime {
     pub(crate) name_text: Text,
 }
 
-/// One bucket of a resolved enforcement chain (borrowed views into the key / the `CostModel`).
+/// One bucket of a resolved enforcement chain (borrowed views into the key / the `CostBasis`).
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct ChainBucket<'a> {
     /// The store/ledger bucket id (the key id, or `group:<name>@<window>[#<member set>]`).
@@ -262,7 +262,7 @@ impl ChainBucket<'_> {
         unit_cap_in(self.unit_caps, total)
     }
 
-    pub fn applies_to_pool(&self, pool: &str) -> bool {
+    pub fn applies_to_set(&self, pool: &str) -> bool {
         self.scope
             .is_none_or(|s| s.kind == "pool" && s.value == pool)
     }
@@ -296,7 +296,7 @@ impl<'a> Chain<'a> {
     }
 }
 
-pub struct CostModel {
+pub struct CostBasis {
     card: busbar_kernel_ledger::cost::RateCard,
     routing_prices: std::sync::Arc<BTreeMap<String, BTreeMap<String, f64>>>,
     groups: Vec<GroupRuntime>,
@@ -307,7 +307,7 @@ pub struct CostModel {
     generation: u64,
 }
 
-impl CostModel {
+impl CostBasis {
     pub fn resolve_parts(
         rate_card: Option<&std::collections::BTreeMap<String, crate::config::RateEntryCfg>>,
         per_request_fee: i64,
@@ -520,7 +520,7 @@ impl CostModel {
         }
     }
 
-    pub fn resolve_model_alias<'a>(&'a self, model: &'a str) -> &'a str {
+    pub fn resolve_lane_alias<'a>(&'a self, model: &'a str) -> &'a str {
         model
     }
 

@@ -249,7 +249,7 @@ a:
     errors.clear();
     validate_groups(&groups, &|p| p == "x@day", &mut errors);
     assert!(errors.is_empty(), "{errors:?}");
-    let cost = crate::cost::CostModel::resolve_parts(None, 0, &groups);
+    let cost = crate::cost::CostBasis::resolve_parts(None, 0, &groups);
     let bucket = &cost.group_named("a").unwrap().buckets[0];
     assert_eq!(bucket.bucket_id, "group:a@day#pool:x@day");
     assert_eq!(cost.group_named("a").unwrap().buckets.len(), 1);

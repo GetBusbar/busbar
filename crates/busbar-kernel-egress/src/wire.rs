@@ -71,7 +71,7 @@ impl Shed {
     pub fn overloaded(retry_after_secs: u64) -> Self {
         Self {
             retry_after_secs: Some(retry_after_secs),
-            ..Self::empty_pool()
+            ..Self::empty_set()
         }
     }
 
@@ -88,7 +88,7 @@ impl Shed {
 
     /// The member set has no members at all. Same words as an exhausted member set and, like the previous
     #[must_use]
-    pub fn empty_pool() -> Self {
+    pub fn empty_set() -> Self {
         Self::of(
             STATUS_SERVICE_UNAVAILABLE,
             KIND_OVERLOADED,

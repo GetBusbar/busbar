@@ -80,7 +80,7 @@ impl FleetCaps {
         bucket: &crate::cost::ChainBucket<'_>,
         cell: Option<&BudgetCell>,
         window: u64,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         fee: i64,
     ) -> Result<(), Short> {
         if !self.enabled() {
@@ -123,7 +123,7 @@ impl FleetCaps {
         bucket: &crate::cost::ChainBucket<'_>,
         cell: Option<&BudgetCell>,
         window: u64,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
     ) -> bool {
         if !self.enabled() || bucket.budget_cap.is_none() {
             return false;
@@ -155,7 +155,7 @@ impl FleetCaps {
         bucket: &crate::cost::ChainBucket<'_>,
         cell: Option<&BudgetCell>,
         window: u64,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
     ) -> Option<i64> {
         let caps = caps_of(bucket)?;
         let unit = unit_of(bucket);
@@ -186,7 +186,7 @@ impl GovState {
     /// node's credit left plus the fleet's room as of its last claim); `None` when it sets none.
     pub(crate) fn fleet_session_room_micros(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         bucket: &crate::cost::ChainBucket<'_>,
         window: u64,
     ) -> Option<i64> {
@@ -210,7 +210,7 @@ impl GovState {
     /// ([`FleetCaps::check`]) decides, so a failed top-up can only make admission refuse.
     pub async fn prepare_fleet_caps(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         key: &busbar_contract::records::VirtualKey,
         plane: &str,
         now: u64,
@@ -222,7 +222,7 @@ impl GovState {
     /// after admission (or cancellation) lets the next request prepare against the new usage.
     pub(crate) async fn prepare_fleet_admission(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         key: &busbar_contract::records::VirtualKey,
         plane: &str,
         now: u64,
@@ -338,7 +338,7 @@ impl GovState {
 
     /// Return every lease's unspent credit to the fleet ledger (graceful shutdown), so the other
     /// nodes can spend it. A failed return leaves it counted: the fleet admits less, never more.
-    pub async fn release_fleet_caps(&self, cost: &crate::cost::CostModel) {
+    pub async fn release_fleet_caps(&self, cost: &crate::cost::CostBasis) {
         if !self.fleet.enabled() {
             return;
         }
@@ -434,7 +434,7 @@ fn figures(
     unit: &str,
     cell: Option<&BudgetCell>,
     window: u64,
-    cost: &crate::cost::CostModel,
+    cost: &crate::cost::CostBasis,
 ) -> Option<Figures> {
     let Some(cell) = cell.filter(|cell| cell.window_start >= window) else {
         return Some(Figures::default());

@@ -37,7 +37,7 @@ pub(super) async fn refresh_money_gauges(app: &App, now: u64) -> Result<(), &'st
 
 pub(super) async fn refresh_governance_gauges(
     gov: &crate::governance::GovState,
-    cost: &crate::cost::CostModel,
+    cost: &crate::cost::CostBasis,
     now: u64,
 ) -> Result<(), &'static str> {
     // The member label is the word the fallback plane states (D287), read once per scrape; no word,

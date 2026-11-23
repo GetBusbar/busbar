@@ -778,7 +778,7 @@ async fn a_patch_narrowing_allowed_pools_refuses_the_key_at_once_and_audits_the_
             .expect("the key's token resolves on the plane")
     };
     assert!(
-        busbar_kernel::governance::pool_allowed(&resolved(&gov), "pa"),
+        busbar_kernel::governance::set_allowed(&resolved(&gov), "pa"),
         "the mint grants pool pa"
     );
 
@@ -801,7 +801,7 @@ async fn a_patch_narrowing_allowed_pools_refuses_the_key_at_once_and_audits_the_
         .unwrap();
     assert_eq!(stale.status().as_u16(), 409, "a stale If-Match conflicts");
     assert!(
-        busbar_kernel::governance::pool_allowed(&resolved(&gov), "pa"),
+        busbar_kernel::governance::set_allowed(&resolved(&gov), "pa"),
         "a refused PATCH leaves the grant as it was"
     );
 
@@ -819,7 +819,7 @@ async fn a_patch_narrowing_allowed_pools_refuses_the_key_at_once_and_audits_the_
         "the view holds the narrowed grant: {view}"
     );
     assert!(
-        !busbar_kernel::governance::pool_allowed(&resolved(&gov), "pa"),
+        !busbar_kernel::governance::set_allowed(&resolved(&gov), "pa"),
         "the plane resolves the narrowed grant at once: the key is refused pool pa"
     );
 

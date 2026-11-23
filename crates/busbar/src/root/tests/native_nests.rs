@@ -280,7 +280,7 @@ mod nest_custody {
 
     use busbar_contract::kinds::codes::KindCode;
     use busbar_contract::services::Caller;
-    use busbar_kernel::cost::CostModel;
+    use busbar_kernel::cost::CostBasis;
     use busbar_kernel::host_services::{
         NativeInvocationAdmission, NestDone, NestRoute, ServingGeneration,
     };
@@ -529,7 +529,7 @@ mod nest_custody {
         billing: PortBilling,
         money: Arc<PlaneMoney>,
         gov: Arc<busbar_kernel::governance::GovState>,
-        cost: Arc<CostModel>,
+        cost: Arc<CostBasis>,
         audit: Arc<Audited>,
         _admission: NativeInvocationAdmission,
     }
@@ -542,7 +542,7 @@ mod nest_custody {
         node: Arc<crate::root::plane_node::Node>,
         upstream: Option<Arc<dyn PortUpstream>>,
         auth: u32,
-        cost: Arc<CostModel>,
+        cost: Arc<CostBasis>,
         classes: Vec<UsageClass>,
         billed: bool,
     }
@@ -553,7 +553,7 @@ mod nest_custody {
                 node: crate::root::plane_node::node(),
                 upstream,
                 auth: AUTH_PUBLIC,
-                cost: Arc::new(CostModel::resolve_parts(None, 0, &Default::default())),
+                cost: Arc::new(CostBasis::resolve_parts(None, 0, &Default::default())),
                 classes: Vec::new(),
                 billed: true,
             }
@@ -568,14 +568,14 @@ mod nest_custody {
     fn priced(
         fee_cents: i64,
         groups: std::collections::BTreeMap<String, busbar_kernel::config::groups::GroupCfg>,
-    ) -> Arc<CostModel> {
+    ) -> Arc<CostBasis> {
         let rate = busbar_kernel::config::RateEntryCfg {
             input_utok: 1.0,
             output_utok: 1.0,
             ..Default::default()
         };
         let card = std::collections::BTreeMap::from([("m".to_string(), rate)]);
-        Arc::new(CostModel::resolve_parts(Some(&card), fee_cents, &groups))
+        Arc::new(CostBasis::resolve_parts(Some(&card), fee_cents, &groups))
     }
 
     /// The plane's usage classes `input` and `output` (indices 0 and 1).
@@ -2098,7 +2098,7 @@ mod nest_custody {
     }
 
     /// The rig over a pooled walk of `m-example`, its money priced by `cost`.
-    async fn pooled_priced(cost: Arc<CostModel>) -> (Rig, Arc<Pooled>) {
+    async fn pooled_priced(cost: Arc<CostBasis>) -> (Rig, Arc<Pooled>) {
         let pooled = Pooled::new(&["m-example"]);
         let rig = seat_rig_set(Setup {
             cost,

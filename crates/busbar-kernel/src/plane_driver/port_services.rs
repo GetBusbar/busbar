@@ -39,7 +39,7 @@ pub struct Services {
     /// OBS_SCOPE and OBSERVE (§12.4).
     pub observations: Option<Arc<dyn UsageObservations>>,
     /// Member-set health: the live lane state of the serving generation's member sets.
-    pub pools: Option<Arc<super::LivePools>>,
+    pub pools: Option<Arc<super::LiveMemberSets>>,
 }
 
 /// Decoded from one OBSERVE (counts are (class, amount, scale) of declared classes).

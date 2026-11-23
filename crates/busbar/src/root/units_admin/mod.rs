@@ -410,7 +410,7 @@ impl LedgerView for CountsLedger {
 
 pub(crate) async fn priced_keys(
     gov: &busbar_kernel::governance::GovState,
-    cost: &busbar_kernel::cost::CostModel,
+    cost: &busbar_kernel::cost::CostBasis,
     now: u64,
 ) -> Result<PricedLedger, String> {
     let mut keys = gov.all_keys_async().await.map_err(|e| e.to_string())?;

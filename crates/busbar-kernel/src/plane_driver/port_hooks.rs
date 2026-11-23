@@ -12,7 +12,7 @@ use busbar_contract::hooks::BudgetBucketState;
 use busbar_ports::hook::HookPort;
 
 use crate::config::{PolicyOnError, PromptAccess, UserAccess};
-use crate::cost::CostModel;
+use crate::cost::CostBasis;
 use crate::hooks::RequestedSignals;
 use crate::snapshot::{
     HOOK_CALLS_TOTAL, HOOK_CALL_DURATION_SECONDS, HOOK_CALL_FAILURES_TOTAL,
@@ -513,7 +513,7 @@ pub struct Selected {
     pub key: Option<CallerKey>,
     pub budget: Vec<BudgetBucketState>,
     pub rate_headroom: Option<f64>,
-    pub cost: Arc<CostModel>,
+    pub cost: Arc<CostBasis>,
     pub reads: HookRead,
     /// The route-policy counters of the selected walk member set; `None` outside a member set walk.
     pub counters: Option<Arc<RouteCounters>>,
