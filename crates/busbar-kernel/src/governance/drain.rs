@@ -3,7 +3,7 @@
 
 //! SHUTDOWN-HANG F4/F4a: the drain clock every shutdown wait and the money driver read, the one
 //! governed admission gate custody can see, and the spend-custody classification that decides a
-//! non-retired exit's code (0 clean, 75 spend saved but streams cut, 70 spend unsaved).
+//! non-retired exit's code (0 clean, 75 spend saved but flows cut, 70 spend unsaved).
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
