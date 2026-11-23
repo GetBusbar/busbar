@@ -6,19 +6,60 @@ use busbar_kernel::config::{self, RootCfg};
 use busbar_kernel::config_validate::*;
 use std::collections::HashMap;
 
-// Ordinary distribution validation includes the transport-owned phase installed after registry
-// admission, so these endpoint cases exercise the same pure locator as --validate.
+// Ordinary distribution validation uses the same admitted secret and auth owners as --validate.
 pub(crate) fn validate(cfg: &RootCfg) -> Result<(), Vec<String>> {
     validate_with_unset(cfg, &[])
 }
 
 fn validate_with_unset(cfg: &RootCfg, unset: &[String]) -> Result<(), Vec<String>> {
-    busbar_kernel::config_validate::validate_with_unset(cfg, unset)?;
-    // No linked door rows exist: provider destinations are located from the linked carriers alone.
-    let rows: std::sync::Arc<dyn busbar_contract::plugin_rows::PluginRows> =
-        std::sync::Arc::new(crate::root::loader::PluginRegistry::empty());
-    validate_provider_destinations(cfg, unset, &|target| {
-        crate::root::boot::locate_provider_destination(&rows, target)
+    let plugins = config::PluginsCfg {
+        enabled: false,
+        ..Default::default()
+    };
+    let process = crate::root::boot::images::process().map_err(|why| vec![why])?;
+    let images =
+        crate::root::boot::images::prepare(&process, &config::grammar::PhaseOneIn::of(&plugins))
+            .map_err(|why| vec![why.0])?;
+    let guard = crate::root::connector::dest_judge(cfg).guard().clone();
+    // A dedicated thread also supports callers already running on a Tokio runtime. Carry
+    // the subscriber across it so semantic advisories still reach the caller's capture.
+    let dispatch = tracing::dispatcher::get_default(Clone::clone);
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                tracing::dispatcher::with_default(&dispatch, || {
+                    let runtime = tokio::runtime::Builder::new_multi_thread()
+                        .worker_threads(1)
+                        .enable_all()
+                        .build()
+                        .expect("the validation runtime builds");
+                    runtime.block_on(async {
+                        let opened = crate::root::min3_boot::ValidateOpened::open(
+                            &process,
+                            images.images,
+                            cfg,
+                            guard,
+                        )
+                        .await
+                        .map_err(|why| vec![why])?;
+                        busbar_kernel::config_validate::validate_with_unset(cfg, unset)?;
+                        // Provider destinations use the linked transport carriers, as --validate does.
+                        let rows: std::sync::Arc<dyn busbar_contract::plugin_rows::PluginRows> =
+                            std::sync::Arc::new(crate::root::loader::PluginRegistry::empty());
+                        validate_provider_destinations(cfg, unset, &|target| {
+                            crate::root::boot::locate_provider_destination(&rows, target)
+                        })?;
+                        let refusals = opened.outbound_refusals(cfg, unset).await;
+                        if refusals.is_empty() {
+                            Ok(())
+                        } else {
+                            Err(refusals)
+                        }
+                    })
+                })
+            })
+            .join()
+            .expect("the validation thread completes")
     })
 }
 
@@ -30,12 +71,17 @@ const MAX_DURATION_MS: u64 = MAX_DURATION_SECS * 1_000;
 pub(crate) fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> RootCfg {
     crate::dist_root_install::install();
     crate::root::test_plugins::bind_operator();
+    let axis = crate::root::native_secrets::linked_for_tests();
+    let grammar = config::Grammar::new(axis.sugars(), Default::default(), Vec::new())
+        .with_secret_sources(axis.sources())
+        .bind_secret_instances(&Default::default())
+        .expect("the linked shorthand instances bind");
     config::RootCfg {
         login_limits: Default::default(),
         plane_defs: Default::default(),
         plane_pools: Default::default(),
         plane_sections: Default::default(),
-        grammar: busbar_kernel::config::GrammarField::bound(busbar_kernel::config::Grammar::empty()),
+        grammar: config::GrammarField::bound(grammar),
         min3: Default::default(),
         listen: busbar_kernel::config::DEFAULT_LISTEN_ADDR.into(),
         listen_explicit: false,
