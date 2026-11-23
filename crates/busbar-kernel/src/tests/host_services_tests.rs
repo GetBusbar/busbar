@@ -2733,6 +2733,113 @@ async fn ticket_press_receives_the_exact_host_unit_caller_and_principal() {
     assert_eq!(result.bytes, b"published");
 }
 
+/// A2-VERIFY-USE (review 2, item 2): a unit admitted on a delegated `bbd_` token is refused a
+/// ticket before any press is asked. The press binds the principal's key id, which names the
+/// root: its ticket would redeem as the root's row.
+#[tokio::test]
+async fn a_unit_admitted_on_a_delegated_token_is_refused_a_ticket() {
+    use crate::governance::delegate_token::{DelegateKeyset, DelegateMint, DelegateScopes};
+    use crate::governance::signing::{TokenSigner, DEFAULT_KID};
+    use crate::governance::{GovState, NewKeySpec};
+    struct NoPress;
+    #[async_trait::async_trait]
+    impl TicketPress for NoPress {
+        async fn mint(
+            &self,
+            _: &str,
+            _: &str,
+            _: u64,
+            _: &[u8],
+            _: u64,
+        ) -> Result<(String, u64), crate::governance::TicketRefusal> {
+            panic!("a delegated unit never reaches a press")
+        }
+        async fn mint_for_unit(
+            &self,
+            _: u64,
+            _: &Caller,
+            _: &Arc<VirtualKey>,
+            _: &str,
+            _: u64,
+            _: &[u8],
+            _: u64,
+        ) -> Result<(String, u64), crate::governance::TicketRefusal> {
+            panic!("a delegated unit never reaches a press")
+        }
+    }
+    const SECRET: [u8; 32] = [23; 32];
+    let gov = GovState::new_with_core(
+        crate::real_store::core().await,
+        None,
+        Some(TokenSigner::from_secret_bytes(&SECRET, DEFAULT_KID)),
+    )
+    .await
+    .expect("native governance");
+    let (root, _) = gov
+        .mint_signed_async(
+            NewKeySpec {
+                name: "delegating root".into(),
+                allowed_pools: Some(vec!["a".into()]),
+                ..Default::default()
+            },
+            2_000,
+            1_000,
+        )
+        .await
+        .expect("root");
+    let sc: DelegateScopes = [("pool".to_owned(), vec!["a".to_owned()])]
+        .into_iter()
+        .collect();
+    let token = DelegateKeyset::new(&SECRET, &[])
+        .expect("keyset")
+        .mint(&DelegateMint {
+            sub: &root.id,
+            g: crate::governance::binding_generation(&root.generation_hash),
+            ch: &[],
+            sc: &sc,
+            a: None,
+            iat: 1_000,
+            exp: 2_000,
+            c: None,
+            via: None,
+        })
+        .expect("delegate")
+        .token;
+    let authority = match crate::auth::keys_arm_verdict(Some(&gov), Some(&token), 1_000, None) {
+        crate::auth::ChainVerdict::Identified {
+            signed_authority: Some(authority),
+            ..
+        } => authority,
+        _ => panic!("the delegate verifies on the data plane"),
+    };
+    let mut r = rig();
+    r.s.admit(
+        &"minter".into(),
+        InstanceFacts {
+            ticket_prefix: Some("tk_".into()),
+            ..InstanceFacts::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(r
+        .s
+        .units()
+        .pre_admitted_signed_for(73, &caller("minter"), authority, 0));
+    r.s = r.s.with_tickets(Arc::new(NoPress));
+    let result = ticket_result(&r.s, caller("minter"), Some(73), 600, b"opaque").await;
+    assert_eq!(result.outcome, Outcome::Refused);
+    assert!(result.bytes.is_empty(), "no ticket text");
+    assert_eq!(
+        result.error,
+        "no ticket is minted: a delegated credential mints no ticket"
+    );
+    assert_eq!(
+        svc::TicketRefused::of(result.value).code,
+        svc::TICKET_REFUSED_OTHER
+    );
+}
+
 #[tokio::test]
 async fn a_refused_mint_carries_the_presss_code_retry_and_reason() {
     use crate::governance::TicketRefusal;

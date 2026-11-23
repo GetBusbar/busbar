@@ -681,6 +681,9 @@ impl crate::governance::GovState {
             for subject in commit.denied {
                 self.denylist.insert(&subject);
             }
+            for id in &commit.revoked_tokens {
+                self.denylist.insert_token(id);
+            }
             for key in commit.keys {
                 if admit_key_row(&mut cache, &key) {
                     install_live_key(&mut cache, std::sync::Arc::new(key));
@@ -899,6 +902,9 @@ pub(crate) fn mint_policy_from_auth(
             .and_then(|s| crate::config::parse::parse_duration_secs(s).ok()),
         block_binding_modes: modes_to_wire(&policy.binding_modes),
         ceilings,
+        delegated: crate::governance::delegate_mint::DelegatedMintPolicy::from_cfg(
+            &policy.delegated_mint,
+        ),
     }
 }
 

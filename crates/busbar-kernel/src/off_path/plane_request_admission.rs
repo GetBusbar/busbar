@@ -102,7 +102,7 @@ pub(crate) fn route_lanes(
 }
 
 /// THE SEAT'S NAME INDEX, made with its lanes ([`RequestRoutes::new`] and
-/// [`RequestRoutes::with_section_pools`]), so the request path reads answers and never sweeps the
+/// [`RequestRoutes::with_section_member_sets`]), so the request path reads answers and never sweeps the
 /// routes: every operator name a model listing can show, sorted and once each, with the judgement
 /// each is listed by (a catalog walk, the registration walk and a registered member by the key's
 /// scope, a member group by its members' grants), and whether any walk holds a member.
