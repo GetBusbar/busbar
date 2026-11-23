@@ -89,6 +89,17 @@ impl Rig {
     /// End `key` with `outcome` as an unadmitted native terminal, freeze its line with the node's
     /// native record builder, stage and confirm it on the book; the record it sealed.
     async fn seal(&self, key: UnitKey, outcome: Outcome) -> AuditRecord {
+        self.seal_admitted(key, outcome, None).await
+    }
+
+    /// [`Rig::seal`] for a native terminal `admitted` to a walk (its plane-qualified member set, as
+    /// the admission resolved it) with its original money report, or unadmitted (`None`).
+    async fn seal_admitted(
+        &self,
+        key: UnitKey,
+        outcome: Outcome,
+        admitted: Option<(&str, &Report)>,
+    ) -> AuditRecord {
         let before = self.records().len();
         let ctx = ctx(key);
         let facts = AuditFacts {
@@ -106,8 +117,14 @@ impl Rig {
                 .get(&key)
                 .expect("the unit is open on the node's post");
             match crate::root::durability::FrozenNativeAudit::prepare((), &self.book, &pass, |_| {
-                self.node
-                    .native_inputs(&ctx, outcome, facts, false, open, None)
+                self.node.native_inputs(
+                    &ctx,
+                    outcome,
+                    facts,
+                    admitted.map(|(walk, _)| walk),
+                    open,
+                    admitted.map(|(_, report)| report),
+                )
             }) {
                 Ok((frozen, ())) => frozen,
                 Err(refused) => panic!("the native line froze: {:?}", refused.why),
@@ -506,5 +523,103 @@ async fn a_served_unit_seals_the_dials_its_walk_reported() {
     assert_eq!(
         record.unit.attempts_total, 1,
         "the dial the tap saw is the one the walk reported"
+    );
+}
+
+/// The money report an admitted native unit's original owner transfers: nothing used, its serving
+/// lane as the money keyed it.
+fn admitted_report(lane: &str) -> Report {
+    Report {
+        usage: busbar_contract::billing::ExactUsage::default(),
+        fee_count: 0,
+        lane: lane.to_owned(),
+        attribution: String::new(),
+    }
+}
+
+/// AUDIT-MCP-NULL-TARGET (one_path `admit_audit_same_row_every_plane`,
+/// `route_one_walk_every_plane`): an admitted native unit whose walk dialled nothing (an MCP
+/// `initialize` its plane answers alone, a `tools/call` answered before any dial) sealed no
+/// destination, so its `/records` row named neither the plane instance nor the target. It seals
+/// the walk its admission resolved; a dial still names the lane it went to; a unit never admitted
+/// and never routed still names nothing.
+#[tokio::test]
+async fn an_admitted_unit_that_dialled_nothing_names_its_instance_and_target() {
+    use busbar_kernel_egress::ports::{Dispatched, Journal};
+    const WALK: &str = "mcp\u{1f}probe";
+    const LOCAL: &str = "mcp\u{1f}";
+    let rig = Rig::new(None).await;
+
+    let call = rig.open(1);
+    let record = rig
+        .seal_admitted(
+            call,
+            Outcome::Completed,
+            Some((WALK, &admitted_report(WALK))),
+        )
+        .await;
+    assert_eq!(
+        record.what.destination.as_deref(),
+        Some(WALK),
+        "an admitted unit that dialled nothing names the walk it was admitted to"
+    );
+    assert_eq!(
+        busbar_kernel_ledger::cost::split_plane_lane(
+            record.what.destination.as_deref().unwrap_or_default()
+        ),
+        ("mcp", "probe"),
+        "the sealed lane names the plane instance and the target"
+    );
+
+    let alone = rig.open(2);
+    let record = rig
+        .seal_admitted(
+            alone,
+            Outcome::Completed,
+            Some((LOCAL, &admitted_report(LOCAL))),
+        )
+        .await;
+    assert_eq!(
+        record.what.destination.as_deref(),
+        Some(LOCAL),
+        "a unit its plane answered alone names its plane instance"
+    );
+
+    let dialled = rig.open(3);
+    assert_eq!(
+        rig.post.dispatched(&Dispatched {
+            leg: 0,
+            attempt: 1,
+            pool: Text::EMPTY,
+            destination: busbar_contract::DestinationId::new(0),
+            lane: Some(Text::fixed("mcp\u{1f}probe-b")),
+            unit: dialled,
+        }),
+        Ok(()),
+        "the open unit takes its dispatch facts"
+    );
+    let record = rig
+        .seal_admitted(
+            dialled,
+            Outcome::Completed,
+            Some((WALK, &admitted_report(WALK))),
+        )
+        .await;
+    assert_eq!(
+        record.what.destination.as_deref(),
+        Some("mcp\u{1f}probe-b"),
+        "a dial names the lane it went to, over the admitted walk"
+    );
+
+    let refused = rig.open(4);
+    let record = rig
+        .seal(
+            refused,
+            Outcome::Refused(StepName::Approve, ReasonCode::ScopeDenied),
+        )
+        .await;
+    assert_eq!(
+        record.what.destination, None,
+        "a unit never admitted and never routed names nothing"
     );
 }

@@ -92,7 +92,7 @@ const API_REVISION_DIGESTS: &[(u32, &str)] = &[
     ),
     (
         21,
-        "c3be11072398e67f43512da7e7344be49d1e272e409a9ef1c7d4df1cfec10b6c",
+        "081477071a2c47465e7010ecea8392224dcc6565135cc25b33e866220b97f14c",
     ),
 ];
 
