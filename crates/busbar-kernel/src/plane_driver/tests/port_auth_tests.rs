@@ -875,16 +875,27 @@ mod carriers {
         .unwrap()
     }
 
-    /// The caller's credential in every carrier core withholds (`CLIENT_CREDENTIAL_FIELDS`), in
+    /// Every head field core withholds whatever is admitted: its own (`CLIENT_CREDENTIAL_FIELDS`)
+    /// and the issuer owner's proof field (`issuer::seam::proof_field`), with the kernel's one test
+    /// owner installed as a build installs the real one.
+    fn withheld_by_core() -> impl Iterator<Item = &'static str> {
+        crate::issuer::issuer_seam_tests::owner();
+        CLIENT_CREDENTIAL_FIELDS
+            .iter()
+            .copied()
+            .chain(crate::issuer::seam::proof_field())
+    }
+
+    /// The caller's credential in every carrier core withholds ([`withheld_by_core`]), in
     /// mixed case, beside the fields the plane may see, which carry exact bytes (not UTF-8, a
     /// repeated name, a mixed-case name).
     fn presented() -> Vec<(String, Vec<u8>)> {
         let mut fields = vec![("Accept".to_owned(), b"application/json".to_vec())];
-        for (n, name) in CLIENT_CREDENTIAL_FIELDS.iter().enumerate() {
+        for (n, name) in withheld_by_core().enumerate() {
             let name = if n % 2 == 0 {
                 name.to_ascii_uppercase()
             } else {
-                (*name).to_owned()
+                name.to_owned()
             };
             let mut value = b"Bearer ".to_vec();
             value.extend_from_slice(SECRET);
@@ -973,9 +984,7 @@ mod carriers {
             );
             for (name, _) in &c.headers {
                 assert!(
-                    !CLIENT_CREDENTIAL_FIELDS
-                        .iter()
-                        .any(|field| field.eq_ignore_ascii_case(name)),
+                    !withheld_by_core().any(|field| field.eq_ignore_ascii_case(name)),
                     "{case}: the {} crossing was lent the carrier `{name}`",
                     c.call
                 );
