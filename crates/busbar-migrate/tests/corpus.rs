@@ -12,8 +12,9 @@
 //!   `operator_modules` (the
 //!   `identity-providers` modules bound as the operator credential), `legacy` (`term` and
 //!   `columns`, the plane's `D_LEGACY_CLASS` map), `self_ids` (`[subject, epoch, id]`, the
-//!   self-serve key id derivation) and `real_binary_refuses` (the only codes the shipped binary may
-//!   refuse the planned document with, by design: dist/default/tests/upgrade_corpus.rs);
+//!   self-serve key id derivation) and `real_binary_refuses` (what a released case stated, when it
+//!   was captured, of the shipped binary's refusals; read by nothing: the shipped binary is the
+//!   target format's, so its judgment is that format's expected output, `to-<N>/refuses.txt`);
 //! - `records.tsv`, the record snapshot as the store emits it, where the case has one: for 1.5.5,
 //!   one `head` line per legacy table (`head <table> <role> <primary-key columns> <columns>`) and
 //!   one `row` line per row (`row <table> <cell>...`; a cell is `n` (NULL), `i:<integer>` or
@@ -24,7 +25,10 @@
 //! in the directory after it, the directory lock aside), `changes.txt` (the typed change list:
 //! owner, action and the rendered line), and for a case with records `totals.tsv` (per ledger and
 //! unit, the exact totals out) and `reach.tsv` (each key's reach before and after). A path of the
-//! scratch directory reads as `<dir>`.
+//! scratch directory reads as `<dir>`. Beside them, `refuses.txt` where the shipped binary refuses
+//! the planned document by design: the only codes it may refuse it with, one per line
+//! (dist/default/tests/upgrade_corpus.rs judges it; this library run neither produces nor blesses
+//! it, and keeps it through a bless).
 //!
 //! Per case, asserted: the bytes and the change list equal the golden; the plan and the write
 //! succeed, so proof four held (an edit no change claims is VERIFY); planning twice from the same
@@ -66,6 +70,8 @@ use busbar_migrate::{Change, Facts, Inputs, Moves, Operator, Written, CONFIG_FOR
 const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/corpus");
 const MANIFEST: &str = "MANIFEST";
 const UNRELEASED: &str = "UNRELEASED";
+/// The shipped binary's judgment of the planned document, in `to-<N>/` (the module's header).
+const REFUSES: &str = "refuses.txt";
 const FACTS: &str = "facts.yaml";
 const RECORDS: &str = "records.tsv";
 const FILES: &str = "files";
@@ -1120,6 +1126,7 @@ fn against_golden(case: &Case, produced: &BTreeMap<String, Vec<u8>>) -> Result<(
     let unreleased = !target.exists() || target.join(UNRELEASED).exists();
     let mut golden = tree(&target);
     golden.remove(UNRELEASED);
+    let refuses = golden.remove(REFUSES);
     if &golden == produced {
         return Ok(());
     }
@@ -1146,6 +1153,9 @@ fn against_golden(case: &Case, produced: &BTreeMap<String, Vec<u8>>) -> Result<(
             let file = target.join(path);
             std::fs::create_dir_all(file.parent().expect("a parent")).expect("bless a directory");
             std::fs::write(file, bytes).expect("bless a file");
+        }
+        if let Some(refuses) = refuses {
+            std::fs::write(target.join(REFUSES), refuses).expect("keep the binary's judgment");
         }
         std::fs::write(target.join(UNRELEASED), b"").expect("bless the marker");
         return Ok(());

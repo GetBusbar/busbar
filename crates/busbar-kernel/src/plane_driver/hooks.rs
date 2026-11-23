@@ -133,10 +133,14 @@ fn restrict_left_none(r: &Restrict, escaped: bool) {
     );
 }
 
-/// Whether a member carrying `tags` is admitted by `r`: it carries one of the restrict's tags.
+/// Whether a member carrying `tags` is admitted by `r`: it carries one of the restrict's tags, each
+/// read without its surrounding space (a `Restrict` built anywhere but the hook stage may hold it).
 fn admits(r: &Restrict, tags: &[String]) -> bool {
-    tags.iter()
-        .any(|tag| r.tags_any.iter().any(|wanted| **wanted == **tag))
+    tags.iter().any(|tag| {
+        r.tags_any
+            .iter()
+            .any(|wanted| wanted.trim() == tag.as_str())
+    })
 }
 
 /// THE CONSTRAINT THE HOOKS PUT ON THE WALK.

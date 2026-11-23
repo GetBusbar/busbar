@@ -163,7 +163,7 @@ pub(super) fn complete(paths: &mut Map<String, Value>, schemas: &mut Map<String,
             }
         }
     }
-    // Referenced object branches avoid generators processing nested inline models
+    // Referenced object branches avoid generators processing nested inline schemas
     // twice when this union appears as a standalone component.
     let mut hook_settings = hook_settings_schema();
     for (index, name) in ["SettingsReplacement", "SettingsModification"]
@@ -451,11 +451,24 @@ mod tests {
         );
         assert!(params.iter().any(|p| p["name"] == "cursor"));
         assert!(groups[RESPONSES_KEY].get("400").is_some());
-        for methods in paths.values() {
+        let probes = [
+            busbar_kernel::auth::HEALTHZ_PATH,
+            busbar_kernel::auth::LIVEZ_PATH,
+            busbar_kernel::auth::READYZ_PATH,
+        ];
+        for (path, methods) in paths.iter() {
             for method in ["get", "post", "put", "patch", "delete"] {
                 let Some(op) = methods.get(method) else {
                     continue;
                 };
+                // A probe takes no credential and no body (an anonymous line has no size gate)
+                // and answers its text bodies only: it declares no admin envelope refusal.
+                if probes.contains(&path.as_str()) {
+                    assert_eq!(op["security"], json!([]), "{method} {path}");
+                    assert_eq!(op[RESPONSES_KEY].get("413"), None, "{method} {path}");
+                    assert_eq!(op[RESPONSES_KEY].get("default"), None, "{method} {path}");
+                    continue;
+                }
                 assert!(op[RESPONSES_KEY].get("413").is_some());
                 assert!(op[RESPONSES_KEY].get("default").is_some());
                 if !matches!(method, "get") {
@@ -561,39 +574,11 @@ pub(super) fn plane_grants(schemas: &mut Map<String, Value>) {
     }
 }
 
-/// The surfaces the admin listener answers beside `/api/v1/admin` (CONSOLE-API-GAPS #2): the
-/// liveness and readiness probes (no credential, text bodies) and the administrative metrics
-/// (admin credential, `read-only`; the representation `Accept` selects).
-pub(super) fn listener_surfaces(paths: &mut Map<String, Value>, schemas: &mut Map<String, Value>) {
-    let text = |description: &str, schema: Value| json!({"description": description, "content": {"text/plain": {"schema": schema}}});
-    let probe = |summary: &str, responses: Value| json!({"get": {"summary": summary, "security": [], RESPONSES_KEY: responses}});
-    paths.insert(
-        busbar_kernel::auth::HEALTHZ_PATH.to_owned(),
-        probe(
-            "Serving health: judged from the live seats of this generation, every plane alike. No credential",
-            json!({
-                "200": text("Serving: a member some seat walks is usable, or no seat walks a member and every configured plane is open", json!({"type": "string", "const": "ok"})),
-                "503": text("Not serving: `no usable lanes` (every member a seat walks is suppressed by its breaker), or `plane '<key>' configured but not open`", json!({"type": "string"})),
-            }),
-        ),
-    );
-    paths.insert(
-        busbar_kernel::auth::LIVEZ_PATH.to_owned(),
-        probe(
-            "Process liveness, independent of readiness and of shutdown deregistration. No credential",
-            json!({"200": text("The process is live", json!({"type": "string", "const": "ok"}))}),
-        ),
-    );
-    paths.insert(
-        busbar_kernel::auth::READYZ_PATH.to_owned(),
-        probe(
-            "Admission readiness: the process admits new work (not stopping, the money journal accepts, every configured plane opened, a walked member usable). No credential",
-            json!({
-                "200": text("Ready", json!({"type": "string", "const": "ok"})),
-                "503": text("Not ready", json!({"type": "string", "const": "not ready"})),
-            }),
-        ),
-    );
+/// The administrative metrics the admin listener answers beside `/api/v1/admin`
+/// (CONSOLE-API-GAPS #2): admin credential, `read-only`, in the representation `Accept` selects.
+/// They pass the admin gate as every `/api/v1/admin` operation does (its body limit, its envelope
+/// refusals, its response headers), so they are operations before [`complete`] declares those.
+pub(super) fn metrics_operations(paths: &mut Map<String, Value>) {
     let error = |description: &str| json!({"description": description, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}});
     for (path, summary) in [
         (
@@ -635,6 +620,42 @@ pub(super) fn listener_surfaces(paths: &mut Map<String, Value>, schemas: &mut Ma
         }
         paths.insert(path.to_owned(), json!({ "get": operation }));
     }
+}
+
+/// The liveness and readiness probes the admin listener answers beside `/api/v1/admin`
+/// (CONSOLE-API-GAPS #2), and the metrics document's components. A probe takes no credential and
+/// no body (an anonymous line has no size gate) and answers text, never the admin envelope, so
+/// the probes are inserted after [`complete`] declared the admin gate's refusals and headers.
+pub(super) fn listener_surfaces(paths: &mut Map<String, Value>, schemas: &mut Map<String, Value>) {
+    let text = |description: &str, schema: Value| json!({"description": description, "content": {"text/plain": {"schema": schema}}});
+    let probe = |summary: &str, responses: Value| json!({"get": {"summary": summary, "security": [], RESPONSES_KEY: responses}});
+    paths.insert(
+        busbar_kernel::auth::HEALTHZ_PATH.to_owned(),
+        probe(
+            "Serving health: judged from the live seats of this generation, every plane alike. No credential",
+            json!({
+                "200": text("Serving: a member some seat walks is usable, or no seat walks a member and every configured plane is open", json!({"type": "string", "const": "ok"})),
+                "503": text("Not serving: `no usable lanes` (every member a seat walks is suppressed by its breaker), or `plane '<key>' configured but not open`", json!({"type": "string"})),
+            }),
+        ),
+    );
+    paths.insert(
+        busbar_kernel::auth::LIVEZ_PATH.to_owned(),
+        probe(
+            "Process liveness, independent of readiness and of shutdown deregistration. No credential",
+            json!({"200": text("The process is live", json!({"type": "string", "const": "ok"}))}),
+        ),
+    );
+    paths.insert(
+        busbar_kernel::auth::READYZ_PATH.to_owned(),
+        probe(
+            "Admission readiness: the process admits new work (not stopping, the money journal accepts, every configured plane opened, a walked member usable). No credential",
+            json!({
+                "200": text("Ready", json!({"type": "string", "const": "ok"})),
+                "503": text("Not ready", json!({"type": "string", "const": "not ready"})),
+            }),
+        ),
+    );
     let labels = json!({"type": "object", "additionalProperties": {"type": "string"}, "description": "The series' label pairs"});
     let number = json!({"type": ["number", "null"], "description": "The recorded value; null when it is not a finite number"});
     schemas.insert(
