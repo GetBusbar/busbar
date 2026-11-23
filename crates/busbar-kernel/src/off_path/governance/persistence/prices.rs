@@ -148,7 +148,7 @@ pub struct StoredEntry {
     /// `planes.<p>.rate_card`, ...).
     pub set_fields: Vec<String>,
     /// The whole rate card.
-    pub card: RateCardFields,
+    pub rate_card: RateCardFields,
     /// An optional signed-correction envelope, as opaque bytes.
     pub correction: Option<Vec<u8>>,
 }
@@ -178,7 +178,8 @@ struct EntryJson<C> {
 impl StoredEntry {
     #[must_use]
     pub fn value(&self) -> Vec<u8> {
-        let rate_card: json::Value = json::parse_value(&self.card.to_bytes()).unwrap_or_default();
+        let rate_card: json::Value =
+            json::parse_value(&self.rate_card.to_bytes()).unwrap_or_default();
         let json = EntryJson {
             v: 1,
             from: self.effective_from,
@@ -232,7 +233,7 @@ impl StoredEntry {
             base,
             writer: json.writer,
             set_fields: json.set,
-            card: rate_card,
+            rate_card,
             correction,
         })
     }
@@ -366,7 +367,7 @@ impl Snapshot {
                         .get(&entry.key)
                         .map_or(entry.effective_from, |a| a.effective_from),
                     effective_until: entry.effective_until,
-                    rate_card: rate_card(&entry.card),
+                    rate_card: rate_card(&entry.rate_card),
                     appended_at: entry.appended_at,
                     author,
                 },
