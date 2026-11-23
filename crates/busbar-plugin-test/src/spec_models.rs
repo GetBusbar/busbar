@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Discovery and botocore models expressed as JSON Schema for the pinned-document validator.
+//! Discovery and botocore document shapes expressed as JSON Schema for the pinned-document validator.
 
 use super::{json, schema, tree, Map, SchemaShape, SpecError, Value, DRAFT_2020_12};
 use busbar_contract::json::{JsonContainerTrait as _, JsonValueMutTrait as _, JsonValueTrait as _};
