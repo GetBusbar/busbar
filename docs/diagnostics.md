@@ -2682,6 +2682,17 @@ A plane configured in this generation has a door slot whose facing did not answe
 
 **What to do:** Read the plane's own diagnostic for why its door did not open, fix it and reload.
 
+<a id="plane-nest-cross-claim"></a>
+### BUSBAR-7113 — A plane nested into a route another plane instance claims (the nest is refused)
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `plane-nest-cross-claim`
+
+Plane isolation is enforced: a unit may nest only into routes its own plane instance claims. A nest whose selected route is claimed by another plane instance, with no operator `child_dispatch` grant naming that route, is refused before anything runs, opens money or reserves input, whatever that route's auth class. Each refusal is audited as `nest_refused` (verdict `refused`) under the parent's principal, naming the parent unit, the asking and the selected instance.
+
+**What to do:** If the plane is meant to call another plane's route, the operator grants it explicitly with a hook `child_dispatch` grant naming that plane, operation and target. Otherwise fix the plane to nest only into its own routes.
+
 ## 8xxx — Governance & cost
 
 <a id="revocation-resync-outstanding"></a>
