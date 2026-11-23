@@ -102,6 +102,11 @@ pub struct PlaneDeclaration {
     /// section's default forwards the caller's credential, so the plane owns its words and the
     /// kernel names only the reserved key. `None` for a plane on which forwarding it is legitimate.
     pub caller_credential_refusal: Option<&'static str>,
+    /// The metric words the plane owns on core's series (D287, describe item `D_METRIC_LABEL`):
+    /// `(slot, word)` pairs, each slot one [`metric_labels`](self::metric_labels) names, at most
+    /// once. Core reads the fallback plane's and spells none itself; a slot no pair states is a
+    /// label core does not emit.
+    pub metric_labels: &'static [(&'static str, &'static str)],
 }
 
 /// Which trust-lifecycle fact a [`TrustKeyDecl`] holds.

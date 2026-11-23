@@ -425,7 +425,23 @@ pub fn translation(from: &str, to: &str) {
 // Internal observation stream: Source exports exact cumulative integer samples, not a summary.
 pub(crate) const REQUEST_PHASE_DURATION: &str = "busbar_request_phase_duration_seconds";
 pub(crate) const REQUEST_PHASE_DROPPED: &str = "busbar_request_phase_observations_dropped_total";
-pub(crate) const PRODUCER_DRIVE: &str = "LlmProducerDrive";
+/// The word the fallback plane states for `slot` on core's series (D287, `D_METRIC_LABEL`;
+/// `busbar_contract::plane::metric_labels` names the slots), or `None` when it states none: core
+/// spells no word of its own, so a series that needs an unstated word is not emitted. Off the request
+/// path: read where a slot is built.
+pub(crate) fn metric_word(slot: &str) -> Option<&'static str> {
+    let fallback = crate::plane_driver::dispatch::fallback_key();
+    crate::plane_driver::registry::plane_decl_for(fallback)?
+        .metric_labels
+        .iter()
+        .find(|(stated, _)| *stated == slot)
+        .map(|(_, word)| *word)
+}
+
+/// The phase name of the fallback plane's producer drive, as the plane states it.
+pub(crate) fn producer_drive() -> Option<&'static str> {
+    metric_word(busbar_contract::plane::metric_labels::PRODUCER_DRIVE)
+}
 pub(crate) const RESPONSE_READY: &str = "MountedResponseReady";
 
 pub(crate) fn phase_duration_slot(

@@ -16,7 +16,7 @@ use crate::telemetry::{
     bank_key, counter_slot, declared_wire_formats, histogram_slot, phase_duration_slot, registry,
     AppSlots, CounterSlot, HistogramSlot, LaneFamily, LocalBank, MountedFamily, RequestFamily,
     SlotDesc, SlotTable, COUNTER_CHUNK, DISPOSITIONS, HIST_CHUNK, HIST_PARKED, KEY_SEP,
-    MEMBER_SET_LABEL_UNRESOLVED, OUTCOMES, PRODUCER_DRIVE, REASONS, RESPONSE_READY,
+    MEMBER_SET_LABEL_UNRESOLVED, OUTCOMES, REASONS, RESPONSE_READY,
 };
 
 /// The process's translation slot table: one slot per ordered pair of the model plane's declared
@@ -113,6 +113,8 @@ impl AppSlots {
         ingress_labels.sort();
         ingress_labels.dedup();
 
+        // The producer drive's phase is the fallback plane's word: no word, no producer phase series.
+        let producer_drive = crate::telemetry::producer_drive();
         let mut request =
             HashMap::with_capacity_and_hasher(ingress_labels.len(), Default::default());
         for set in &ingress_labels {
@@ -129,7 +131,10 @@ impl AppSlots {
                             ],
                         )
                     }),
-                    producer_duration: phase_duration_slot(plane, PRODUCER_DRIVE, proto, set),
+                    producer_duration: producer_drive
+                        .map_or([HistogramSlot::INVALID; OUTCOMES.len()], |drive| {
+                            phase_duration_slot(plane, drive, proto, set)
+                        }),
                     duration: histogram_slot(
                         REQUEST_DURATION_SECONDS,
                         &[("ingress_protocol", proto), ("pool", set)],

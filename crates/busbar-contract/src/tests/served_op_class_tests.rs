@@ -29,6 +29,7 @@ fn decl(key: &'static str, served: &'static [ServedOpClass]) -> PlaneDeclaration
         required_config_sections: &[],
         trust_keys: &[],
         caller_credential_refusal: None,
+        metric_labels: &[],
         served_op_classes: served,
         record_attributes: &[],
     }
