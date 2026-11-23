@@ -2136,15 +2136,22 @@ impl crate::plane_driver::port_session::Calls for WritingCalls {
 /// A DATA request's record writes are the verified caller's by the kernel's rule: a STORE or DELETE
 /// outside the caller's scope (no `LK_CALLER`, or the instance-wide chain), and a COMMIT of a record
 /// that is not the caller's (no `REC_CALLER`), end the session before anything is admitted; the
-/// caller-scoped forms are taken (and held by the pending screen until admission).
+/// caller-scoped forms are taken (and held by the pending screen until admission). An append to the
+/// caller's own chain (exactly `LK_CALLER | LK_CHAIN`, the A2A plane's task event chain) is taken;
+/// the instance-wide chain, a caller chain STORE with any further flag, and a chain DELETE are not.
 #[tokio::test]
 async fn native_data_record_writes_must_be_caller_scoped() {
-    use busbar_plugin_abi::plane::{LK_CALLER, LK_CHAIN};
+    use busbar_plugin_abi::plane::{LK_CALLER, LK_CHAIN, LK_PREFIX, LK_RETAIN};
     use busbar_plugin_abi::records::commit::REC_CALLER;
     for (write, taken) in [
         (Write::Store(0), false),
         (Write::Store(LK_CHAIN), false),
-        (Write::Store(LK_CALLER | LK_CHAIN), false),
+        (Write::Store(LK_CHAIN | LK_RETAIN), false),
+        (Write::Store(LK_CALLER | LK_CHAIN | LK_RETAIN), false),
+        (Write::Store(LK_CALLER | LK_CHAIN | LK_PREFIX), false),
+        (Write::Delete(LK_CHAIN), false),
+        (Write::Delete(LK_CALLER | LK_CHAIN), false),
+        (Write::Store(LK_CALLER | LK_CHAIN), true),
         (Write::Delete(0), false),
         (Write::Commit(0), false),
         (Write::Store(LK_CALLER), true),
