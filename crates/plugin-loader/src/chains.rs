@@ -792,6 +792,23 @@ pub(crate) fn set_at(
     value: json::Value,
     name: &str,
 ) -> Result<(), OpenError> {
+    let (object, key) = core_value_slot(v, pointer, name)?;
+    match object.get(&key) {
+        Some(held) if *held == value => return Ok(()),
+        Some(held) if !held.is_null() => {
+            return Err(plan_error(format!("{name}: core cannot write {pointer}: the operator's config already holds that position")));
+        }
+        _ => {}
+    }
+    object.insert(&key, value);
+    Ok(())
+}
+
+fn core_value_slot<'v>(
+    v: &'v mut json::Value,
+    pointer: &str,
+    name: &str,
+) -> Result<(&'v mut json::Map, String), OpenError> {
     let refuse = |why: &str| plan_error(format!("{name}: core cannot write {pointer}: {why}"));
     let (parent, key) = pointer
         .rsplit_once('/')
@@ -801,15 +818,53 @@ pub(crate) fn set_at(
     let object = parent
         .as_object_mut()
         .ok_or_else(|| refuse("the parent is not an object"))?;
-    match object.get(&key) {
-        Some(held) if *held == value => return Ok(()),
-        Some(held) if !held.is_null() => {
-            return Err(refuse("the operator's config already holds that position"));
-        }
-        _ => {}
+    Ok((object, key))
+}
+
+/// Project the plane's settled caller-list field back to the author's bag. A null is an
+/// unfilled slot, just as it is at open. The enclosing object may contain plane-owned settings.
+fn restore_caller_upstreams(
+    settled: &mut json::Value,
+    operator: Option<&json::Value>,
+    described: &Described,
+    s: &InstanceSpec<'_>,
+) -> Result<Option<SecureVec>, OpenError> {
+    let Some(pointer) = described
+        .paths(busbar_plugin_abi::plane::tag::D_CALLER_UPSTREAMS_PATH)
+        .next()
+        .filter(|_| described.kind == KindCode::Plane)
+    else {
+        return Ok(None);
+    };
+    let (parent, key) = core_value_slot(settled, pointer, s.name)?;
+    let answer = parent.get(&key);
+    if !answer.is_none_or(|answer| {
+        answer.is_null()
+            || answer.as_array().is_some_and(|names| {
+                names
+                    .iter()
+                    .map(|name| name.as_str())
+                    .eq(s.caller_upstreams.iter().map(|name| Some(name.as_ref())))
+            })
+    }) {
+        return Err(plan_error(format!(
+            "{}: open CONFIG changed core's caller upstreams at {pointer}",
+            s.name
+        )));
     }
-    object.insert(&key, value);
-    Ok(())
+    let original = operator.and_then(|bag| json::pointer(bag, pointer));
+    if original == answer {
+        return Ok(None);
+    }
+    if let Some(original) = original {
+        parent.insert(&key, original.clone());
+    } else {
+        parent.remove(&key);
+    }
+    json::to_vec(settled)
+        .map(SecureVec::from)
+        .map(Some)
+        .map_err(|_| plan_error(format!("{}: open CONFIG cannot be re-encoded", s.name)))
 }
 
 /// LEGACY-KEYFILE-MARKER r2 (IF r35 M-1): core migration vocabulary, written by core alone.
@@ -1419,7 +1474,7 @@ impl Registry {
             .binder
             .unbind_refs(id, unmarked.as_deref().unwrap_or(out.config))
             .map_err(|e| bind_error(s.name, e))?;
-        let settled = json::parse_value(config_json.as_slice())
+        let mut settled = json::parse_value(config_json.as_slice())
             .map_err(|_| plan_error(format!("{}: open CONFIG is not valid JSON", s.name)))?;
         let leaked = |at: &str| {
             plan_error(format!(
@@ -1436,6 +1491,8 @@ impl Registry {
         {
             return Err(leaked(&pointer));
         }
+        let config_json = restore_caller_upstreams(&mut settled, operator.as_ref(), described, s)?
+            .unwrap_or(config_json);
         let mut core_cfg = Vec::new();
         for rec in out.core_cfg {
             let rec = rec.map_err(fault)?;

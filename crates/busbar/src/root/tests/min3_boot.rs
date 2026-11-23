@@ -514,6 +514,93 @@ fn the_boot_types_only_the_declared_registration_table() {
         .is_some());
 }
 
+#[test]
+fn a_plane_receives_only_its_own_resolved_caller_registrations() {
+    use busbar_contract::json::{json, Value};
+    use busbar_kernel::auth_bindings::OperatorAuth;
+    use busbar_plugin_abi::plane::tag::D_CALLER_UPSTREAMS_PATH;
+
+    let operator = [
+        OperatorAuth {
+            name: "member",
+            module: "auth",
+            style: Some("oauth-connection"),
+            settings_keys: Vec::new(),
+        },
+        OperatorAuth {
+            name: "service",
+            module: "auth",
+            style: Some("bearer"),
+            settings_keys: Vec::new(),
+        },
+    ];
+    let mut declarations = std::collections::BTreeMap::new();
+    let mut instances = Vec::new();
+    for (name, binding, mode) in [
+        ("first", "member", "connection"),
+        ("second", "service", "own"),
+    ] {
+        let authored = json!({ "servers": {
+            "shared": { "url": "https://shared.example/", "auth": binding, "upstream_credentials": mode }
+        }});
+        let mut split = busbar_kernel::upstreams::declared(
+            name,
+            &authored,
+            &["/servers/*"],
+            &busbar_kernel::plugin_config::upstream_anchor,
+        )
+        .unwrap();
+        split
+            .resolve_bindings(
+                &[("auth", vec!["oauth-connection", "bearer"])],
+                &operator,
+                &|_, style| {
+                    if style == "oauth-connection" {
+                        busbar_plugin_abi::auth::STYLE_CALLER
+                    } else {
+                        0
+                    }
+                },
+            )
+            .unwrap();
+        instances.push(Configured {
+            kind: KindCode::Plane,
+            identity: "plane".to_owned(),
+            name: name.to_owned(),
+            config: busbar_contract::json::to_vec(&split.visible_bag).unwrap(),
+            limits: Default::default(),
+        });
+        declarations.insert(name.to_owned(), split);
+    }
+    let facts = PlaneConfigFacts {
+        caller_upstreams: caller_upstreams(&declarations),
+        ..Default::default()
+    };
+    let description = busbar_plugin_loader::instance::Described {
+        kind: KindCode::Plane,
+        methods: 0,
+        facts: 0,
+        items: vec![(D_CALLER_UPSTREAMS_PATH, b"/callers".to_vec())],
+        schema: None,
+        metrics: Vec::new(),
+    };
+    let specs = specifications(&instances, None, &facts, false);
+    for ((_, spec), expected) in specs.iter().zip([json!(["shared"]), json!([])]) {
+        let mut bag: Value = busbar_contract::json::parse_value(spec.config_json).unwrap();
+        assert_eq!(bag["servers"]["shared"], json!({}));
+        description
+            .write_core_values(
+                &mut bag,
+                spec.public_url,
+                spec.caller_upstreams,
+                spec.route_auth,
+                spec.name,
+            )
+            .unwrap();
+        assert_eq!(bag["callers"], expected);
+    }
+}
+
 /// PV-1-WIRE: a plane registration naming a `providers:` entry (`provider: <name>`) resolves against the load's
 /// providers library, never an empty one. The MCP plane as it is pinned (D_UPSTREAM_PATH `/servers/*`, D_DIALECT
 /// `mcp`, no provider schema) walks its servers as registrations; a server naming the operator's

@@ -615,9 +615,8 @@ pub struct InstanceSpec<'a> {
     /// Round 14: core's top-level `public_url` (None = unset), the same value for every instance. The registry
     /// writes it only at a D_PUBLIC_URL_PATH a plane image declared (§12.7 core values); every other kind ignores it.
     pub public_url: Option<&'a str>,
-    /// Round 22: the configured upstream names whose resolved binding is caller-mode (`UpstreamAuth.caller`,
-    /// §12.1), sorted; the same slice for every instance. Written only at a D_CALLER_UPSTREAMS_PATH a plane image
-    /// declared; every other kind ignores it.
+    /// This plane instance's configured registrations whose resolved outbound binding uses the caller's
+    /// connection, sorted by name. The registry writes the names only at its D_CALLER_UPSTREAMS_PATH.
     pub caller_upstreams: &'a [Box<str>],
     /// 1.6 growth: the auth facts core's configuration binds to this plane instance's routes
     /// (`busbar_kernel::auth::route_auth_facts`). Written only at a D_ROUTE_AUTH_PATH a plane image declared;
