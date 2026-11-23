@@ -1,6 +1,24 @@
 # Setup scripts are an experimental nextest feature; it must be named here or the config does not parse.
 experimental = ["setup-scripts"]
 
+# D-PERF-TESTS-GATE + owner decision 3a: the root workspace's perf-cap tests (the ids of
+# ci/perf-cap-tests.txt that are not busbar-default::) never run in a gating test job. Every gating
+# profile excludes them (the default profile's `default-filter`; CI's `loop` profile inherits it),
+# and the `perf` profile runs exactly them (CI's non-gating `perf-caps` job, `--profile perf`). Both
+# filters are generated from the list, one `(binary_id & test)` pair per line, no wildcard;
+# busbar-ci-checks `perf_cap_tests_tests` fails if either and the list differ. Nothing is retried.
+[profile.default]
+default-filter = '''
+not (
+(binary_id(=busbar-core-connector) & test(=conns::framed_stream::session::tests::an_accepted_connection_waiting_for_its_first_byte_has_made_nothing))
+)
+'''
+
+[profile.perf]
+default-filter = '''
+(binary_id(=busbar-core-connector) & test(=conns::framed_stream::session::tests::an_accepted_connection_waiting_for_its_first_byte_has_made_nothing))
+'''
+
 # The Q24 wipe proofs (busbar-plugin-test `canary_scan`, and the contract and kernel wipe tests that
 # include it) read freed memory back, so their test process keeps freed pages mapped: jemalloc's
 # decay is off (UNSAFE-MIN §4.4). `.cargo/config.toml` sets the same variable for `cargo test`; a
