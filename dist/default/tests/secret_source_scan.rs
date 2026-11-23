@@ -285,7 +285,8 @@ fn agents_lease_lapse() {
         .mint(&json!({
             "name": "secret-scan-agents",
             "audience": format!("http://127.0.0.1:{}/a2a", node.data),
-            "allowed_scopes": [{ "kind": "agent", "value": AGENT }],
+            // The a2a plane's own grant, `allowed_<root term>`: the admin mint takes no raw scope list.
+            "allowed_agents": [AGENT],
         }))
         .token;
 
