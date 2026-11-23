@@ -91,13 +91,22 @@ fn op_shape_as_str_is_stable_and_distinct() {
 #[test]
 fn operation_invoke_class_verbs_are_all_invoke_shape_with_their_published_name() {
     let cases = [
-        (OpVerb::CHAT, "chat"),
-        (OpVerb::EMBEDDINGS, "embeddings"),
-        (OpVerb::MODERATION, "moderation"),
-        (OpVerb::IMAGE, "image"),
-        (OpVerb::TRANSCRIPTION, "transcription"),
-        (OpVerb::SPEECH, "speech"),
-        (OpVerb::RERANK, "rerank"),
+        (OpVerb::declared(OpShape::Invoke, "chat"), "chat"),
+        (
+            OpVerb::declared(OpShape::Invoke, "embeddings"),
+            "embeddings",
+        ),
+        (
+            OpVerb::declared(OpShape::Invoke, "moderation"),
+            "moderation",
+        ),
+        (OpVerb::declared(OpShape::Invoke, "image"), "image"),
+        (
+            OpVerb::declared(OpShape::Invoke, "transcription"),
+            "transcription",
+        ),
+        (OpVerb::declared(OpShape::Invoke, "speech"), "speech"),
+        (OpVerb::declared(OpShape::Invoke, "rerank"), "rerank"),
     ];
     for (op, name) in cases {
         assert_eq!(op.shape(), OpShape::Invoke, "{name} must be Invoke-shaped");

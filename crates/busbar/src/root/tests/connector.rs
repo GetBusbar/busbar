@@ -349,13 +349,13 @@ fn a_provider_host_grants_no_authority_to_generic_destination_judging() {
 fn without_a_pool_each_request_dials() {
     let unpooled = deployment(&[], "limits:\n  pool_max_idle_per_host: 0\n");
     let settings = crate::root::policy::client_settings(&unpooled.limits);
-    assert_eq!(settings.pool_max_idle_per_host, 0);
+    assert_eq!(settings.max_idle_per_host, 0);
     let posture = idle_posture(&settings);
     assert_eq!(
         posture,
         ReusePosture {
             max_idle_per_host: 0,
-            idle_timeout: std::time::Duration::from_secs(settings.pool_idle_timeout_secs),
+            idle_timeout: std::time::Duration::from_secs(settings.idle_timeout_secs),
         },
         "no idle pool is stated, so none is kept"
     );

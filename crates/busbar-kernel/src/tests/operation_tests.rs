@@ -4,13 +4,41 @@
 use crate::operation::*;
 
 const ALL: [(OpVerb, OpShape, &str); 13] = [
-    (OpVerb::CHAT, OpShape::Invoke, "chat"),
-    (OpVerb::EMBEDDINGS, OpShape::Invoke, "embeddings"),
-    (OpVerb::MODERATION, OpShape::Invoke, "moderation"),
-    (OpVerb::IMAGE, OpShape::Invoke, "image"),
-    (OpVerb::TRANSCRIPTION, OpShape::Invoke, "transcription"),
-    (OpVerb::SPEECH, OpShape::Invoke, "speech"),
-    (OpVerb::RERANK, OpShape::Invoke, "rerank"),
+    (
+        OpVerb::declared(OpShape::Invoke, "chat"),
+        OpShape::Invoke,
+        "chat",
+    ),
+    (
+        OpVerb::declared(OpShape::Invoke, "embeddings"),
+        OpShape::Invoke,
+        "embeddings",
+    ),
+    (
+        OpVerb::declared(OpShape::Invoke, "moderation"),
+        OpShape::Invoke,
+        "moderation",
+    ),
+    (
+        OpVerb::declared(OpShape::Invoke, "image"),
+        OpShape::Invoke,
+        "image",
+    ),
+    (
+        OpVerb::declared(OpShape::Invoke, "transcription"),
+        OpShape::Invoke,
+        "transcription",
+    ),
+    (
+        OpVerb::declared(OpShape::Invoke, "speech"),
+        OpShape::Invoke,
+        "speech",
+    ),
+    (
+        OpVerb::declared(OpShape::Invoke, "rerank"),
+        OpShape::Invoke,
+        "rerank",
+    ),
     (OpVerb::INVOKE, OpShape::Invoke, "invoke"),
     (OpVerb::CATALOGUE, OpShape::Catalogue, "catalogue"),
     (OpVerb::FETCH, OpShape::Fetch, "fetch"),
@@ -27,7 +55,7 @@ fn names_are_stable_and_distinct() {
     sorted.sort();
     sorted.dedup();
     assert_eq!(sorted.len(), names.len(), "operation names must be unique");
-    assert_eq!(OpVerb::CHAT.name(), "chat");
+    assert_eq!(OpVerb::declared(OpShape::Invoke, "chat").name(), "chat");
 }
 
 #[test]
