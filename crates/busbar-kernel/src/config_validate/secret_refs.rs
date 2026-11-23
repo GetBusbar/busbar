@@ -296,6 +296,7 @@ fn walk_secret_refs_with_boot_token<'a>(
             subject: _,
             auth: _,
             allow_metadata_hosts: _,
+            tls: _,
             table: _,
         } = p;
         refs.push((format!("providers.{name}.api_key"), api_key));
