@@ -1016,6 +1016,10 @@ macro_rules! gauge_plane {
                     } else {
                         &[]
                     },
+                    member_paths: &[],
+                    member_set_paths: &[],
+                    words: busbar_contract::member_set::MemberSetWords::CORE,
+                    want_keys: &[],
                 },
                 wire_format_names: |_| &[],
                 provider_dialects: |_| &[],

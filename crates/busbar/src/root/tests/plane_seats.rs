@@ -2455,21 +2455,42 @@ mod breaker_across_applies {
             live.cooldown_remaining(&fast, moved, at, &token) > 0,
             "the model's learned health follows its pool and member to its new destination"
         );
+        // Every other catalog route dials the same member of the same endpoint from another walk
+        // group: a hard-down is a fact about the shared upstream and trips each of them
+        // (docs/circuit-breaker.md "Breaker cell"). No registration carries anything of it.
+        let catalogued: Vec<DestinationId> = after
+            .sealed
+            .associations
+            .values()
+            .map(|association| association.destination)
+            .collect();
         for association in after.sealed.associations.values() {
             if association.destination != moved {
                 assert!(
-                    !live.suppressing(association.destination, at),
-                    "{:?} carries nothing of the tripped model route's",
+                    live.suppressing(association.destination, at),
+                    "{:?} dials the tripped model route's member and endpoint: hard-down with it",
                     association.destination
                 );
             }
+        }
+        for member in second
+            .members
+            .iter()
+            .filter(|member| !catalogued.contains(&member.destination))
+        {
+            assert!(
+                live.ready("mcp", member.destination, at, &token)
+                    && !live.suppressing(member.destination, at),
+                "{}: carries nothing of the tripped model route's",
+                member.upstream
+            );
         }
     }
 
     /// D228: a hard-down the plane read states its reason in its own words, and the serving
     /// breaker keeps that reason on the route's retained destination: the generation after an
-    /// apply that moves the route reads the same reason at its new destination, and no other
-    /// route reads it.
+    /// apply that moves the route reads the same reason at its new destination, as does every
+    /// route dialing the same member endpoint from another walk group; no registration reads it.
     #[tokio::test]
     async fn a_stated_hard_down_s_reason_follows_the_model_route_to_its_new_destination() {
         let token = busbar_kernel::test_hooks::tokens::pass::<Route>();
@@ -2522,15 +2543,36 @@ mod breaker_across_applies {
             Some("credential rejected"),
             "the stated reason follows the model route to its new destination"
         );
+        // Every other catalog route dials the same member of the same endpoint from another walk
+        // group: the hard-down trips it with the same stated reason (docs/circuit-breaker.md
+        // "Breaker cell"). No registration reads the reason.
+        let catalogued: Vec<DestinationId> = after
+            .sealed
+            .associations
+            .values()
+            .map(|association| association.destination)
+            .collect();
         for association in after.sealed.associations.values() {
             if association.destination != moved {
                 assert_eq!(
-                    live.hard_down_reason(association.destination),
-                    None,
-                    "{:?} reads no reason of the tripped model route's",
+                    live.hard_down_reason(association.destination).as_deref(),
+                    Some("credential rejected"),
+                    "{:?} dials the tripped model route's member and endpoint: it reads the reason",
                     association.destination
                 );
             }
+        }
+        for member in second
+            .members
+            .iter()
+            .filter(|member| !catalogued.contains(&member.destination))
+        {
+            assert_eq!(
+                live.hard_down_reason(member.destination),
+                None,
+                "{}: reads no reason of the tripped model route's",
+                member.upstream
+            );
         }
     }
 

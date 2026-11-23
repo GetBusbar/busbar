@@ -630,8 +630,9 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
     // finishes during the drain gives its admission back and the settle wait for no live
     // admission can be met; it stops before the audit phase's own custody drive below.
     let (native_stop, native_stopped) = tokio::sync::watch::channel(false);
-    let native_upkeep =
-        DrainHandle::spawn(drive_native_until(Arc::clone(drain.node()), native_stopped));
+    // Spawned by the node and adopted, like the other early-started joins: the join below is
+    // the one wait, bounded by `drain.bounded` under the seal cut.
+    let native_upkeep = DrainHandle::adopt(drain.node().spawn_native_upkeep(native_stopped));
     match drain.wait_requests(generation_workers.stop()).await {
         Outcome::Done(Ok(())) => {}
         Outcome::Done(Err(error)) => {
@@ -1409,29 +1410,6 @@ async fn drain_native_custody(node: Arc<super::plane_node::Node>) {
         let retired = node.drive_native(&mut cursor).await;
         if retired == 0 && cursor.is_none() {
             tokio::time::sleep(DRAIN_PASS_IDLE).await;
-        }
-    }
-}
-
-/// The process upkeep's native sweep, continued by the drain from the request phase until `stop`:
-/// one sweep of the installed native entries per pass, an idle interval after a pass that retired
-/// nothing. A sweep already begun runs to its end (no native write is dropped mid-way).
-async fn drive_native_until(
-    node: Arc<super::plane_node::Node>,
-    mut stop: tokio::sync::watch::Receiver<bool>,
-) {
-    let mut cursor = None;
-    while !*stop.borrow_and_update() {
-        let retired = node.drive_native_sweep(&mut cursor).await;
-        if retired == 0 {
-            tokio::select! {
-                changed = stop.changed() => {
-                    if changed.is_err() {
-                        return;
-                    }
-                }
-                () = tokio::time::sleep(DRAIN_PASS_IDLE) => {}
-            }
         }
     }
 }
