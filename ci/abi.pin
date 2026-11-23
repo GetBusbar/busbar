@@ -1,7 +1,7 @@
 mechanism 2 0x4e5578754a73faf0
 store 3 0xbb296b61a202abdf
 secret 2 0x6c2ea702d531c449
-auth 3 0x593830ee250bfa9d
+auth 3 0xcaae632c4318eff6
 hook 2 0xb6f61343d960814b
 export 3 0x686159e3e6ac1ee2
 plane 1 0xa2bf7dd3f22b2d52
