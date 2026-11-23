@@ -334,8 +334,8 @@ impl RetainedBreaker {
     ) -> Arc<busbar_kernel_breaker::budget::LifetimeBudget> {
         let mut budgets = self.budgets.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(held) = budgets.get(member) {
-            if let Some(remaining) = held.remaining() {
-                held.restore(remaining.min(max_requests));
+            if held.remaining().is_some() {
+                held.cap_remaining(max_requests);
                 return Arc::clone(held);
             }
         }
