@@ -14,7 +14,7 @@ async fn real_encoded_frame_alias_retains_payload_credit_after_response_drop() {
     use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
     for representation in [
         Representation::Json,
-        Representation::Text(Format::Prometheus),
+        Representation::Text(Format::PlainText),
     ] {
         let process = ProcessAdmission::with_limits(1, 1024 * 1024, 1024);
         let request = process.try_enter(AdmissionClass::Operator).unwrap();
@@ -48,7 +48,7 @@ fn real_encoder_refusal_drops_partial_body_without_partial_success() {
     use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
     for representation in [
         Representation::Json,
-        Representation::Text(Format::Prometheus),
+        Representation::Text(Format::PlainText),
     ] {
         let scratch_bytes = if representation == Representation::Json {
             json_scratch(&families()).unwrap()
@@ -201,15 +201,15 @@ async fn body(response: Response) -> (StatusCode, HeaderMap, Vec<u8>) {
 
 #[test]
 fn metrics_accept_selects_the_representation() {
-    use crate::metrics_text::Format::{OpenMetrics, Prometheus};
+    use crate::metrics_text::Format::{OpenMetrics, PlainText};
     assert_eq!(
         negotiate(&HeaderMap::new()),
-        Representation::Text(Prometheus)
+        Representation::Text(PlainText)
     );
-    assert_eq!(negotiate(&accept("*/*")), Representation::Text(Prometheus));
+    assert_eq!(negotiate(&accept("*/*")), Representation::Text(PlainText));
     assert_eq!(
         negotiate(&accept("text/plain")),
-        Representation::Text(Prometheus)
+        Representation::Text(PlainText)
     );
     assert_eq!(
         negotiate(&accept(
@@ -220,7 +220,7 @@ fn metrics_accept_selects_the_representation() {
     assert_eq!(negotiate(&accept("application/json")), Representation::Json);
     assert_eq!(
         negotiate(&accept("application/json;q=0, text/plain")),
-        Representation::Text(Prometheus)
+        Representation::Text(PlainText)
     );
 }
 
