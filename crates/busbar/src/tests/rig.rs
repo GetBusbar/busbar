@@ -76,16 +76,16 @@ macro_rules! isolated {
 }
 
 /// The messages and deadline of one isolated re-run.
-pub(super) struct Isolation {
-    pub(super) thread: &'static str,
-    pub(super) spawn: &'static str,
-    pub(super) timeout: std::time::Duration,
-    pub(super) failed: &'static str,
-    pub(super) timed_out: &'static str,
+pub(crate) struct Isolation {
+    pub(crate) thread: &'static str,
+    pub(crate) spawn: &'static str,
+    pub(crate) timeout: std::time::Duration,
+    pub(crate) failed: &'static str,
+    pub(crate) timed_out: &'static str,
 }
 
 /// The parent side of `isolated!`: run this exact test in a child and judge it.
-pub(super) fn run_isolated(child_var: &str, witness: &str, isolation: Isolation) {
+pub(crate) fn run_isolated(child_var: &str, witness: &str, isolation: Isolation) {
     use std::io::Read as _;
     struct Child(std::process::Child);
     impl Drop for Child {
@@ -142,7 +142,7 @@ pub(super) fn run_isolated(child_var: &str, witness: &str, isolation: Isolation)
 /// Install the distribution root and stage the signed actual Store plugin in scratch `tag`.
 ///
 /// Returns the Store module name, the plugin directory, and the Store settings.
-pub(super) fn actual_store(
+pub(crate) fn actual_store(
     tag: &str,
 ) -> (String, std::path::PathBuf, busbar_contract::json::Value) {
     crate::dist_root_install::install();
