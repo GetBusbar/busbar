@@ -166,6 +166,9 @@ pub struct UnitBudget {
     pub finish: bool,
     /// `downgrade_to`'s value as shared text, made once when the rates are resolved.
     pub(crate) downgrade_text: Option<Text>,
+    /// `unit` as a shared handle, made once when the rates are resolved: a hold on the unit's
+    /// capped window (`governance::unit_window`) names the unit by sharing it, never by copying.
+    pub(crate) unit_text: std::sync::Arc<str>,
 }
 
 /// Fold one `{ budget: amount, of: unit }` limit into `budgets`: the first limit naming the unit
@@ -194,6 +197,7 @@ fn min_unit_budget(
                 downgrade_to: None,
                 finish: false,
                 downgrade_text: None,
+                unit_text: std::sync::Arc::from(unit),
             };
             governs(&mut budget);
             budgets.push(budget);
