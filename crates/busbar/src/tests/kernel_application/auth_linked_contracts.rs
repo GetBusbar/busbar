@@ -274,10 +274,21 @@ async fn actual_operator_and_signing_file_reload_preserves_governance_and_fails_
         "failed candidate preserves committed signer"
     );
     std::fs::write(&signing_path, hex::encode([9u8; 32])).unwrap();
+    // The operator's settings are opaque to the kernel build: the operator credential's own auth
+    // image judges them when serving opens its instance (`min3_boot::finish`, before `main` installs
+    // the admin chain), so a cold boot is refused there. The fixture opens the instance as serving
+    // does (`install_admin`); a refusal by the build itself is accepted too.
     for blank in ["", "   ", "\n\t "] {
         let refusal = match build(None, blank).await {
             Err(refusal) => refusal,
-            Ok(_) => panic!("blank operator credential hash must refuse cold boot"),
+            Ok((mut cold, _, _, serving, cold_config)) => match serving
+                .expect("a cold build admits its serving fixture")
+                .install_admin(&cold_config, &mut cold, &[])
+                .await
+            {
+                Err(refusal) => refusal,
+                Ok(_) => panic!("blank operator credential hash must refuse cold boot"),
+            },
         };
         assert!(refusal.contains(operator), "{refusal}");
         assert!(
