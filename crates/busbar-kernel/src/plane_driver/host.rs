@@ -103,7 +103,7 @@ pub fn live_standing(handle: Arc<crate::state::AppHandle>) -> crate::host_servic
     })
 }
 
-/// The member-set health reader over the SERVING generation ([`LiveMemberSets::pool_health`]). Plane seats are
+/// The member-set health reader over the SERVING generation (the health read of [`LiveMemberSets`]). Plane seats are
 /// built before the first App is published and outlive the generations an in-place edit derives, so the reader
 /// is bound late, once, to the process's [`AppHandle`](crate::state::AppHandle) and asks it for the current App on
 /// every read: never a generation it was built beside. It holds the handle weakly (the handle's App holds the
@@ -132,7 +132,7 @@ impl LiveMemberSets {
     }
 }
 
-/// `set`'s health in `app`, as the admin member-set listing reads its members (core-admin `pool_detail`): usable when
+/// `set`'s health in `app`, as the admin member-set listing reads its members (the core-admin member-set detail): usable when
 /// any member is ready in the set, the members' inflight calls and breaker trips summed, all at one clock
 /// reading. `R_NOT_FOUND`: `app` configures no such member set.
 fn member_set_health_in(app: &App, set: &str) -> Result<super::port_intents::PoolHealth, u32> {
