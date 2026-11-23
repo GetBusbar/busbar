@@ -8,11 +8,11 @@ use crate::off_path::governance::ledger::{RawCell, RawDebt, RawEra, RawModel, Ra
 
 type RawFeeEras = busbar_kernel_ledger::usage::FeeEras<RawRateEra>;
 
-fn change_unit(debt: &mut ExactUsageDelta, model: &str, unit: &str, change: i128) {
+fn change_unit(debt: &mut ExactUsageDelta, lane: &str, unit: &str, change: i128) {
     if change == 0 {
         return;
     }
-    if let Some(row) = debt.models.iter_mut().find(|row| row.model == model) {
+    if let Some(row) = debt.models.iter_mut().find(|row| row.model == lane) {
         let slot = row.usage_units.entry(unit.into()).or_default();
         *slot = slot
             .checked_add(change)
@@ -20,7 +20,7 @@ fn change_unit(debt: &mut ExactUsageDelta, model: &str, unit: &str, change: i128
     } else {
         debt.models
             .push(crate::governance::exact_debt::ExactModelDelta {
-                model: model.into(),
+                model: lane.into(),
                 scale: COUNT_SCALE,
                 usage_units: ledger_off_path::ledger_correction_unit_map(unit, change),
             });
@@ -167,16 +167,16 @@ fn positive_current(
 ) -> RecordStoreResult<(ExactUsageDelta, ExactUsageDelta)> {
     let mut plain = ExactUsageDelta::default();
     let mut dated = ExactUsageDelta::default();
-    // At most one transfer per (model, unit) of the accepted branch.
+    // At most one transfer per (lane, unit) of the accepted branch.
     let mut transfers = ledger_off_path::ledger_correction_staging(
-        accepted.models.iter().map(|model| model.cur.len()).sum(),
+        accepted.models.iter().map(|lane| lane.cur.len()).sum(),
     );
-    for model in &accepted.models {
-        if model.era != RawRateEra::legacy(0) && model.flushed != model.flushed_era {
-            return Err(unresolved("common raw model baselines diverged"));
+    for lane in &accepted.models {
+        if lane.era != RawRateEra::legacy(0) && lane.flushed != lane.flushed_era {
+            return Err(unresolved("common raw lane baselines diverged"));
         }
-        for (unit, current) in &model.cur {
-            let flushed = model.flushed.get(unit).copied().unwrap_or_default();
+        for (unit, current) in &lane.cur {
+            let flushed = lane.flushed.get(unit).copied().unwrap_or_default();
             let mut amount = current
                 .checked_sub(flushed)
                 .map_err(unresolved)?
@@ -186,7 +186,7 @@ fn positive_current(
                     before
                         .models
                         .iter()
-                        .find(|raw| raw.model == model.model && raw.era == model.era)
+                        .find(|raw| raw.model == lane.model && raw.era == lane.era)
                         .map_or(Ok(Count::ZERO), |raw| {
                             raw.cur
                                 .get(unit)
@@ -201,16 +201,16 @@ fn positive_current(
             if amount.is_zero() {
                 continue;
             }
-            change_unit(&mut plain, &model.model, unit, amount.micros());
-            if model.era != RawRateEra::legacy(0) {
+            change_unit(&mut plain, &lane.model, unit, amount.micros());
+            if lane.era != RawRateEra::legacy(0) {
                 change_unit(
                     &mut dated,
-                    &era_model(model.era, &model.model),
+                    &era_model(lane.era, &lane.model),
                     unit,
                     amount.micros(),
                 );
             }
-            transfers.push((model.model.clone(), model.era, unit.clone(), amount));
+            transfers.push((lane.model.clone(), lane.era, unit.clone(), amount));
         }
     }
     plain.requests = i128::from(accepted.requests.saturating_sub(accepted.flushed_requests));
@@ -262,12 +262,12 @@ fn positive_current(
             branch.flushed_billable_requests,
             plain.billable_requests,
         ))?;
-        for (model, era, unit, amount) in &transfers {
+        for (lane, era, unit, amount) in &transfers {
             let raw = branch
                 .models
                 .iter_mut()
-                .find(|raw| raw.model == *model && raw.era == *era)
-                .ok_or_else(|| unresolved("common raw model missing from one branch"))?;
+                .find(|raw| raw.model == *lane && raw.era == *era)
+                .ok_or_else(|| unresolved("common raw lane missing from one branch"))?;
             let baseline = raw.flushed.entry(unit.clone()).or_default();
             *baseline = baseline.checked_add(*amount).map_err(unresolved)?;
             if *era != RawRateEra::legacy(0) {
@@ -298,16 +298,16 @@ impl RawDebt {
             debt.billable_requests,
             debt.models
                 .iter()
-                .map(|model| (model.model.as_str(), &model.usage_units)),
+                .map(|lane| (lane.model.as_str(), &lane.usage_units)),
         )
-        .ok_or_else(|| unresolved("duplicate raw debt model in custody"))
+        .ok_or_else(|| unresolved("duplicate raw debt lane in custody"))
     }
 
     fn restore(self) -> RecordStoreResult<ExactUsageDelta> {
-        let (requests, billable_requests, models) = self.restore_with(
+        let (requests, billable_requests, lanes) = self.restore_with(
             |reason| unresolved(reason),
-            |model, usage_units| crate::governance::exact_debt::ExactModelDelta {
-                model,
+            |lane, usage_units| crate::governance::exact_debt::ExactModelDelta {
+                model: lane,
                 scale: COUNT_SCALE,
                 usage_units,
             },
@@ -315,7 +315,7 @@ impl RawDebt {
         Ok(ExactUsageDelta {
             requests,
             billable_requests,
-            models,
+            models: lanes,
         })
     }
 }
@@ -352,12 +352,12 @@ impl RawCell {
             models: cell
                 .models
                 .iter()
-                .map(|model| RawModel {
-                    model: model.model.to_string(),
-                    era: model.era.into(),
-                    current: model.cur.clone(),
-                    flushed: model.flushed.clone(),
-                    flushed_era: model.flushed_era.clone(),
+                .map(|lane| RawModel {
+                    model: lane.model.to_string(),
+                    era: lane.era.into(),
+                    current: lane.cur.clone(),
+                    flushed: lane.flushed.clone(),
+                    flushed_era: lane.flushed_era.clone(),
                 })
                 .collect(),
             fee_eras: cell
@@ -390,26 +390,26 @@ impl RawCell {
 
     fn restore(self, bucket: &str) -> RecordStoreResult<BudgetCell> {
         {
-            // Each (model, era) is stored once. The stored names are read where they lie: no
+            // Each (lane, era) is stored once. The stored names are read where they lie: no
             // name is copied to tell two rows apart.
             let mut identities = std::collections::BTreeSet::new();
-            for model in &self.models {
-                if !identities.insert((model.model.as_str(), RawRateEra::from(model.era))) {
+            for lane in &self.models {
+                if !identities.insert((lane.model.as_str(), RawRateEra::from(lane.era))) {
                     return Err(unresolved("duplicate raw model era in custody"));
                 }
             }
         }
-        let mut models = Vec::new();
+        let mut lanes = Vec::new();
         let mut dropped = 0usize;
-        for model in self.models {
+        for lane in self.models {
             match ModelCell::new(
-                model.model.into(),
-                model.era.into(),
-                model.current,
-                model.flushed,
-                model.flushed_era,
+                lane.model.into(),
+                lane.era.into(),
+                lane.current,
+                lane.flushed,
+                lane.flushed_era,
             ) {
-                Some(model) => models.push(model),
+                Some(lane) => lanes.push(lane),
                 None => dropped += 1,
             }
         }
@@ -429,7 +429,7 @@ impl RawCell {
             billable_requests: self.billable_requests,
             flushed_requests: self.flushed_requests,
             flushed_billable_requests: self.flushed_billable_requests,
-            models,
+            models: lanes,
             fee_eras,
             flushed_fee_eras,
             rolled: self
@@ -982,22 +982,22 @@ impl Custody {
                     - i128::from(row.expected.billable_requests),
                 ..Default::default()
             };
-            for model in &row.replacement.models {
+            for lane in &row.replacement.models {
                 let before = row
                     .expected
                     .models
                     .iter()
-                    .find(|before| before.model == model.model);
-                for (unit, count) in &model.usage_units {
+                    .find(|before| before.model == lane.model);
+                for (unit, count) in &lane.usage_units {
                     let previous = before
                         .and_then(|before| before.usage_units.get(unit))
                         .copied()
                         .unwrap_or(0);
                     change_unit(
                         &mut capacity,
-                        &model.model,
+                        &lane.model,
                         unit,
-                        Count::from_stored(*count, model.scale)
+                        Count::from_stored(*count, lane.scale)
                             .map_err(unresolved)?
                             .checked_sub(
                                 Count::from_stored(
@@ -1011,19 +1011,19 @@ impl Custody {
                     );
                 }
             }
-            for model in &row.expected.models {
+            for lane in &row.expected.models {
                 let after = row
                     .replacement
                     .models
                     .iter()
-                    .find(|after| after.model == model.model);
-                for (unit, count) in &model.usage_units {
+                    .find(|after| after.model == lane.model);
+                for (unit, count) in &lane.usage_units {
                     if after.is_none_or(|after| !after.usage_units.contains_key(unit)) {
                         change_unit(
                             &mut capacity,
-                            &model.model,
+                            &lane.model,
                             unit,
-                            -Count::from_stored(*count, model.scale)
+                            -Count::from_stored(*count, lane.scale)
                                 .map_err(unresolved)?
                                 .micros(),
                         );
@@ -1182,14 +1182,14 @@ pub(super) fn apply_selected_cut(
         live.flushed_requests = cut.requests;
         live.flushed_billable_requests = cut.billable_requests;
         live.flushed_fee_eras = cut.fee_eras.clone();
-        for model in &mut live.models {
+        for lane in &mut live.models {
             if let Some(base) = cut
                 .models
                 .iter()
-                .find(|base| base.model == model.model && base.era == model.era)
+                .find(|base| base.model == lane.model && base.era == lane.era)
             {
-                model.flushed.clone_from(&base.cur);
-                model.flushed_era.clone_from(&base.cur);
+                lane.flushed.clone_from(&base.cur);
+                lane.flushed_era.clone_from(&base.cur);
             }
         }
 
@@ -1197,7 +1197,7 @@ pub(super) fn apply_selected_cut(
             if !live
                 .models
                 .iter()
-                .any(|model| model.model == base.model && model.era == base.era)
+                .any(|lane| lane.model == base.model && lane.era == base.era)
             {
                 let (flushed, flushed_era) =
                     ledger_off_path::ledger_correction_baselines(&base.cur);

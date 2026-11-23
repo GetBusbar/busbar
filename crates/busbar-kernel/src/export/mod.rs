@@ -75,8 +75,8 @@ pub(crate) fn build_request_log(
     if let Some(ingress) = f.ingress_protocol {
         rec.set(ExportField::IngressProtocol, ingress);
     }
-    if let Some(pool) = f.pool {
-        rec.set(ExportField::Pool, pool);
+    if let Some(member_set) = f.pool {
+        rec.set(ExportField::Pool, member_set);
     }
     rec.set(ExportField::Ts, f.ts)
         .set(ExportField::Outcome, f.outcome)

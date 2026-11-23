@@ -376,9 +376,9 @@ pub(crate) fn validate_member_set_strategies(cfg: &config::RootCfg) -> Result<()
         .into_iter()
         .flat_map(|catalogs| catalogs.values())
         .flat_map(|plan| plan.member_sets().values())
-        .filter_map(|pool| match &pool.kind {
+        .filter_map(|set| match &set.kind {
             crate::plane_driver::provider_catalog::RouteKind::NamedMemberSet(name) => {
-                Some((name, &pool.config))
+                Some((name, &set.config))
             }
             crate::plane_driver::provider_catalog::RouteKind::DirectMember(_) => None,
         });
@@ -1079,7 +1079,7 @@ fn check_secret_module_claim(
     Ok(())
 }
 
-/// Whether a `plugins.fetch` URL may be downloaded from: https only, on every host (SEC-2, #297 model A:
+/// Whether a `plugins.fetch` URL may be downloaded from: https only, on every host (SEC-2, #297 variant A:
 /// the download is core-owned and no instance acceptance covers it, so there is no loopback or private
 /// plaintext exemption), and never a blocked cloud-metadata host.
 pub fn plugin_fetch_admits(url: &str, blocked: &[String]) -> Result<(), String> {

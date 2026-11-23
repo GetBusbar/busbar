@@ -58,8 +58,8 @@ pub(crate) const LATENCY_EWMA_ALPHA: f64 = 0.2;
 
 impl HealthState {
     #[cfg(test)]
-    pub(crate) fn cell_err_for_test(&self, pool: &str, lane: usize) -> u64 {
-        self.cell(pool, lane).err_count()
+    pub(crate) fn cell_err_for_test(&self, set: &str, lane: usize) -> u64 {
+        self.cell(set, lane).err_count()
     }
 
     pub fn new(lanes: Vec<LaneData>) -> Self {
@@ -308,13 +308,13 @@ impl HealthState {
         now()
     }
 
-    pub(crate) fn usable_for(&self, pool: &str, lane: usize, now: u64) -> bool {
+    pub(crate) fn usable_for(&self, set: &str, lane: usize, now: u64) -> bool {
         self.lane_admissible(lane)
-            && !matches!(self.cell(pool, lane).acquire(now), ProbeAdmit::Denied(_))
+            && !matches!(self.cell(set, lane).acquire(now), ProbeAdmit::Denied(_))
     }
 
-    pub(crate) fn ready_for(&self, pool: &str, lane: usize, now: u64) -> bool {
-        self.lane_admissible(lane) && self.cell(pool, lane).ready(now)
+    pub(crate) fn ready_for(&self, set: &str, lane: usize, now: u64) -> bool {
+        self.lane_admissible(lane) && self.cell(set, lane).ready(now)
     }
 
     pub(crate) fn lane_admissible(&self, lane: usize) -> bool {
@@ -326,15 +326,15 @@ impl HealthState {
         ls.budget.remaining().is_some_and(|r| r <= 0)
     }
 
-    pub(crate) fn breaker_state_for(&self, pool: &str, lane: usize) -> BreakerState {
+    pub(crate) fn breaker_state_for(&self, set: &str, lane: usize) -> BreakerState {
         if self.get_lane(lane).dead.load(Ordering::Relaxed) {
             return BreakerState::Open { until: u64::MAX };
         }
-        to_state(self.cell(pool, lane).state())
+        to_state(self.cell(set, lane).state())
     }
 
-    pub(crate) fn cooldown_remaining_for(&self, pool: &str, lane: usize, now: u64) -> u64 {
-        self.cell(pool, lane).cooldown_until().saturating_sub(now)
+    pub(crate) fn cooldown_remaining_for(&self, set: &str, lane: usize, now: u64) -> u64 {
+        self.cell(set, lane).cooldown_until().saturating_sub(now)
     }
 
     pub(crate) fn lane_usable_any_cell(&self, lane: usize, now: u64) -> bool {
@@ -379,7 +379,7 @@ impl HealthState {
 
     pub(crate) fn record_failure_for(
         &self,
-        pool: &str,
+        set: &str,
         lane: usize,
         now_time: u64,
         cfg: &BreakerCfg,
@@ -390,7 +390,7 @@ impl HealthState {
             return false;
         }
         let tripped = self
-            .cell(pool, lane)
+            .cell(set, lane)
             .record_failure(
                 now_time,
                 &fsm_cfg(cfg),
@@ -410,10 +410,10 @@ impl HealthState {
         ls.last_trip_at.store(now, Ordering::Relaxed);
     }
 
-    pub(crate) fn record_success_for(&self, pool: &str, lane: usize, now: u64) {
+    pub(crate) fn record_success_for(&self, set: &str, lane: usize, now: u64) {
         let ls = self.get_lane(lane);
 
-        let cell = self.cell(pool, lane);
+        let cell = self.cell(set, lane);
         if !ls.dead.load(Ordering::Relaxed) {
             let _ = cell.record_success(now);
         }
@@ -425,20 +425,20 @@ impl HealthState {
 impl HealthState {
     pub(crate) fn recover_close_if_recoverable(
         &self,
-        pool: &str,
+        set: &str,
         lane: usize,
         now: u64,
         observed: u64,
     ) -> bool {
-        self.cell(pool, lane).close_if_recoverable(now, observed)
+        self.cell(set, lane).close_if_recoverable(now, observed)
     }
 
-    pub(crate) fn cell_cooldown_until(&self, pool: &str, lane: usize) -> u64 {
-        self.cell(pool, lane).cooldown_until()
+    pub(crate) fn cell_cooldown_until(&self, set: &str, lane: usize) -> u64 {
+        self.cell(set, lane).cooldown_until()
     }
 
-    pub(crate) fn arm_half_open(&self, pool: &str, lane: usize, cooldown: u64) {
-        let c = self.cell(pool, lane);
+    pub(crate) fn arm_half_open(&self, set: &str, lane: usize, cooldown: u64) {
+        let c = self.cell(set, lane);
         // The lane's lifetime counts live in its cells: arming the probe keeps them.
         let held = c.snapshot();
         c.restore(CellSnapshot {

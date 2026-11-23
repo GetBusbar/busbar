@@ -21,7 +21,7 @@ pub struct SessionRemaining {
     pub hard: Option<i64>,
     pub finish: Option<i64>,
     /// The id of the `finish` limit `finish` was read from (its group bucket,
-    /// `group:<name>@<window>[#<pool>]`): the limit a session's overshoot is recorded against.
+    /// `group:<name>@<window>[#<member set>]`): the limit a session's overshoot is recorded against.
     pub finish_limit: Option<busbar_contract::kept::Text>,
 }
 
