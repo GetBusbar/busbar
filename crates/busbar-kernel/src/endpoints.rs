@@ -20,7 +20,10 @@ pub async fn stats(
 ) -> Response {
     let t = now();
 
-    let restricted = gov.key.as_ref().is_some_and(|k| k.allowed_scopes.is_some());
+    // Key access is deny by default (`plane_grants::grant`): a key that states no grant reaches
+    // nothing, so every key is judged by its grant; only a call that carries no key (an open
+    // `auth.chain: []`) sees the whole topology.
+    let restricted = gov.key.is_some();
 
     let visible_pool = |name: &str| -> bool {
         match gov.key.as_ref() {
