@@ -757,6 +757,7 @@ pub fn apply_pre_resolve_sections(deploy: &mut DeployCfg, doc: &OverlayDoc) -> R
                 phase: hook.phase.clone(),
                 kind: Some(hook.kind),
                 timeout_ms: Some(hook.timeout_ms),
+                output_window_bytes: hook.output_window_bytes,
                 on_error: hook.on_error.as_ref().map(|name| {
                     if super::hooks::on_error_terminal(name).is_some() {
                         super::OnErrorCfg::Terminal(name.clone())
