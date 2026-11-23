@@ -112,6 +112,23 @@ impl OutcomeWindow {
 #[path = "tests/window.rs"]
 mod window_tests;
 
+#[derive(Clone, Copy)]
+pub(crate) enum ProbeOwner {
+    /// Direct cell operations and active health observations can resolve the current probe.
+    Current,
+    /// An organic attempt can resolve only the probe it won at admission.
+    Attempt(Option<u64>),
+}
+
+impl ProbeOwner {
+    fn can_resolve(self, cell: &BreakerCell) -> bool {
+        match self {
+            Self::Current => true,
+            Self::Attempt(epoch) => epoch == Some(cell.probe_epoch()),
+        }
+    }
+}
+
 /// One breaker cell: the FSM state for a single `(member set, destination)` pair.
 pub struct BreakerCell {
     breaker_state: AtomicU64,
@@ -547,11 +564,17 @@ impl BreakerCell {
 
     /// `close` body, assuming the caller already holds `transition_lock`.
     fn close_locked(&self) {
+        self.recover_locked(0);
+    }
+
+    fn recover_locked(&self, until: u64) {
         self.streak.store(0, Ordering::Release);
 
         lock_recover(&self.outcome_window).clear();
-        self.cooldown_until.store(0, Ordering::Release);
-        self.suppressed_since.store(0, Ordering::Release);
+        self.cooldown_until.store(until, Ordering::Release);
+        if until == 0 {
+            self.suppressed_since.store(0, Ordering::Release);
+        }
         self.breaker_state.store(ST_CLOSED, Ordering::Release);
         self.probe_in_flight.store(false, Ordering::Release);
     }
@@ -565,6 +588,10 @@ impl BreakerCell {
     /// Recovery close for an out-of-band health probe: closes the cell ONLY if no peer has since
     pub fn close_if_recoverable(&self, now: u64, observed_cooldown: u64) -> bool {
         let _tx = lock_recover(&self.transition_lock);
+        self.close_if_recoverable_locked(now, observed_cooldown)
+    }
+
+    fn close_if_recoverable_locked(&self, now: u64, observed_cooldown: u64) -> bool {
         if self.cooldown_until.load(Ordering::Acquire) > observed_cooldown {
             return false;
         }
@@ -574,6 +601,19 @@ impl BreakerCell {
             self.close_locked();
         }
         suppressed
+    }
+
+    /// Fold an active probe's success into the window even when a newer suppression vetoes recovery.
+    pub(crate) fn record_background_success(&self, now: u64, observed_cooldown: Option<u64>) {
+        let _tx = lock_recover(&self.transition_lock);
+        if let Some(observed) = observed_cooldown {
+            self.close_if_recoverable_locked(now, observed);
+        } else if self.breaker_state.load(Ordering::Acquire) == ST_CLOSED
+            && self.cooldown_until() <= now
+        {
+            self.streak.store(0, Ordering::Release);
+        }
+        lock_recover(&self.outcome_window).push(now, false);
     }
 
     /// Release an UNDISPATCHED single-flight probe (owner-checked): a strict no-op unless
@@ -627,10 +667,36 @@ impl BreakerCell {
         retry_after: Option<u64>,
         max_honored_retry_after_secs: u64,
     ) -> FailureEffect {
+        self.record_failure_from(
+            now_time,
+            cfg,
+            retry_after,
+            max_honored_retry_after_secs,
+            ProbeOwner::Current,
+        )
+    }
+
+    pub(crate) fn record_failure_from(
+        &self,
+        now_time: u64,
+        cfg: &BreakerCfg,
+        retry_after: Option<u64>,
+        max_honored_retry_after_secs: u64,
+        owner: ProbeOwner,
+    ) -> FailureEffect {
         lock_recover(&self.outcome_window).push(now_time, true);
         self.err.fetch_add(1, Ordering::Relaxed);
 
         let _tx = lock_recover(&self.transition_lock);
+        // A positive upstream wait applies to this cell regardless of which request observed it.
+        if cfg.honor_retry_after {
+            let wait = retry_after.unwrap_or(0).min(max_honored_retry_after_secs);
+            if wait > 0 {
+                self.suppress_locked(now_time);
+                self.cooldown_until
+                    .fetch_max(now_time.saturating_add(wait), Ordering::Release);
+            }
+        }
         match self.breaker_state.load(Ordering::Acquire) {
             ST_CLOSED => {
                 self.streak.fetch_add(1, Ordering::Relaxed);
@@ -638,15 +704,6 @@ impl BreakerCell {
                     self.open_locked(now_time, cfg, retry_after, max_honored_retry_after_secs);
                     FailureEffect::Tripped
                 } else if !cfg.bench_below_trip_threshold {
-                    if cfg.honor_retry_after {
-                        if let Some(asked) = retry_after {
-                            self.suppress_locked(now_time);
-                            self.cooldown_until.fetch_max(
-                                now_time.saturating_add(asked.min(max_honored_retry_after_secs)),
-                                Ordering::Release,
-                            );
-                        }
-                    }
                     FailureEffect::Nothing
                 } else {
                     let duration = self.compute_cooldown_with_retry_after(
@@ -662,19 +719,22 @@ impl BreakerCell {
                 }
             }
 
-            ST_HALF_OPEN => {
+            ST_HALF_OPEN if owner.can_resolve(self) => {
                 self.streak.fetch_add(1, Ordering::Relaxed);
                 self.open_locked(now_time, cfg, retry_after, max_honored_retry_after_secs);
                 FailureEffect::Reopened
             }
 
-            ST_OPEN => FailureEffect::Nothing,
             _ => FailureEffect::Nothing,
         }
     }
 
     /// Record a success against the cell: reset the streak (unless the cell is Open — see below),
     pub fn record_success(&self, now_time: u64) -> bool {
+        self.record_success_from(now_time, ProbeOwner::Current)
+    }
+
+    pub(crate) fn record_success_from(&self, now_time: u64, owner: ProbeOwner) -> bool {
         if self.breaker_state.load(Ordering::Acquire) == ST_CLOSED
             && self.streak.load(Ordering::Acquire) == 0
         {
@@ -684,17 +744,17 @@ impl BreakerCell {
 
         let _tx = lock_recover(&self.transition_lock);
 
-        if self.breaker_state.load(Ordering::Acquire) != ST_OPEN {
-            self.streak.store(0, Ordering::Release);
-        }
         lock_recover(&self.outcome_window).push(now_time, false);
-        if self
-            .breaker_state
-            .compare_exchange(ST_HALF_OPEN, ST_CLOSED, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
-            self.close_locked();
-            return true;
+        match self.breaker_state.load(Ordering::Acquire) {
+            ST_CLOSED => self.streak.store(0, Ordering::Release),
+            ST_HALF_OPEN if owner.can_resolve(self) => {
+                // A peer can receive Retry-After while the recovery probe is in flight.
+                let until = self.cooldown_until();
+                let keep_wait = matches!(owner, ProbeOwner::Attempt(_)) && until > now_time;
+                self.recover_locked(if keep_wait { until } else { 0 });
+                return true;
+            }
+            _ => {}
         }
         false
     }
@@ -704,7 +764,7 @@ impl BreakerCell {
         let _tx = lock_recover(&self.transition_lock);
         let was_closed = self.breaker_state.load(Ordering::Acquire) == ST_CLOSED;
         self.suppress_locked(now_time);
-        self.cooldown_until.store(
+        self.cooldown_until.fetch_max(
             now_time.saturating_add(hard_down_cooldown_secs),
             Ordering::Release,
         );
