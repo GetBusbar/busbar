@@ -517,6 +517,67 @@ fn require_plugin(
     }
 }
 
+fn require_store_plugin(
+    registry: &dyn PluginRows,
+    dir: &str,
+    store_ref: &str,
+) -> Result<(), String> {
+    require_plugin(
+        registry,
+        dir,
+        store_ref,
+        PluginRef {
+            kind: "store",
+            names: format!("store.module: '{store_ref}'"),
+            matched: format!("store.module: '{store_ref}' matches"),
+            missing: format!("no plugin matching store.module: '{store_ref}'"),
+            must_be: "a store plugin",
+            label: "",
+            remedy: STORE_REMEDY,
+        },
+    )
+}
+
+/// The store steps of [`plugins_preflight`] alone (its CONSISTENCY and RESOLUTION steps for
+/// `store.module`), with the same refusals: a dropped-in store named while `plugins.enabled` is
+/// false names the flag, and a named store the scan did not admit names why (absent, refused by
+/// its trust check, or of another kind). The Store's image admission runs before every other
+/// check (boot and `--validate` alike), so this answers first with the precise reason. Builds no
+/// registry when the store is linked or absent.
+///
+/// # Errors
+/// The store refusal [`plugins_preflight`] gives for the same configuration.
+pub fn store_preflight(
+    store_cfg: Option<&config::StoreCfg>,
+    plugins_cfg: &config::PluginsCfg,
+) -> Result<(), String> {
+    let Some(store) = store_cfg else {
+        return Ok(());
+    };
+    let store_ref = store.module.as_str();
+    if store_ref.trim().is_empty()
+        || linked()?.resolve(store_ref).is_some()
+        || linked_image_answers(busbar_contract::kinds::codes::STORE, store_ref)
+    {
+        return Ok(());
+    }
+    if !plugins_cfg.enabled {
+        return Err(store_needs_plugins_error(store_ref, &plugins_cfg.dir));
+    }
+    let registry_build = root_rows()
+        .registry_build
+        .ok_or("no composition root installed the plugin registry build")?;
+    let registry = registry_build(
+        RegistryIn {
+            plugins: Some(plugins_cfg),
+            data_dir: None,
+            inventory_only: false,
+        },
+        &mut |_| {},
+    )?;
+    require_store_plugin(registry.as_ref(), &plugins_cfg.dir, store_ref)
+}
+
 pub fn linked() -> Result<Arc<dyn PluginRows>, String> {
     let build = root_rows()
         .registry_build
@@ -668,20 +729,7 @@ pub fn plugins_preflight(
     let rows: &dyn PluginRows = registry.as_ref();
 
     if store_is_plugin {
-        require_plugin(
-            rows,
-            &plugins_cfg.dir,
-            &store_ref,
-            PluginRef {
-                kind: "store",
-                names: format!("store.module: '{store_ref}'"),
-                matched: format!("store.module: '{store_ref}' matches"),
-                missing: format!("no plugin matching store.module: '{store_ref}'"),
-                must_be: "a store plugin",
-                label: "",
-                remedy: STORE_REMEDY,
-            },
-        )?;
+        require_store_plugin(rows, &plugins_cfg.dir, &store_ref)?;
     }
 
     for auth_ref in &auth_plugin_refs {
