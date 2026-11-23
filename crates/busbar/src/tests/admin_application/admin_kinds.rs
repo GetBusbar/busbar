@@ -197,7 +197,7 @@ async fn kinds_list_every_category_and_core() {
             "views",
         ];
         if plane {
-            expected.extend(["grant_field", "root_term", "served"]);
+            expected.extend(["grant_field", "plane", "root_term", "served"]);
             expected.sort_unstable();
         }
         assert_eq!(keys(&row), expected, "a /kinds row is closed: {row}");
