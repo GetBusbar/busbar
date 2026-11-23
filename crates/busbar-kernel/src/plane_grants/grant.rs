@@ -60,7 +60,7 @@ impl<'k> Grants<'k> {
     }
 
     /// Whether the grant reaches every item of `kind` (`["*"]` alone): what an item outside any
-    /// named group, such as a lane in no member set, is judged by.
+    /// named group, such as a lane in no pool, is judged by.
     #[must_use]
     pub fn reaches_every(&self, kind: &str) -> bool {
         !self.admin && !kind.is_empty() && matches!(self.kind(kind), Reach::All)
@@ -231,6 +231,18 @@ pub fn grant_kind_in<'d>(
     grant_kinds_in(planes, field).and_then(|kinds| kinds.first().copied())
 }
 
+/// The member set grant every build reads (`allowed_pools`, kind `pool`): the one grant 1.5.5 had, held
+/// by the contract's own record shapes ([`ScopeRef::pool`]), so it is named whatever plane is
+/// loaded.
+const POOL_PLANE: (&str, &[&str]) = ("pools", &["pool"]);
+
+/// The grant field of the one grant every build reads ([`POOL_PLANE`]): the field a 1.5.5 grant
+/// list (a role binding's or a mint ceiling's) is written under.
+#[must_use]
+pub fn carried_grant_field() -> String {
+    format!("{GRANT_FIELD_PREFIX}{}", POOL_PLANE.0)
+}
+
 /// The root terms the loaded plane images describe, each with the scope kinds its routes state and
 /// the kinds it checks grants under, in that order: what a MIN-3 plane declares instead of a
 /// registry entry. Additive for the process, as the kinds are (`port_routes`).
@@ -270,21 +282,24 @@ pub fn declare_root_term<'a>(term: &str, kinds: impl IntoIterator<Item = &'a str
     }
 }
 
-/// The loaded planes' declarations, `(root term, scope kinds)`: the registered planes, then the
-/// planes the loaded images describe. Core states no root term or kind of its own.
+/// The loaded planes' declarations, `(root term, scope kinds)`: the member set grant, the registered
+/// planes, then the planes the loaded images describe.
 fn declared_planes() -> impl Iterator<Item = (&'static str, &'static [&'static str])> {
     let described = DESCRIBED
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
-    crate::plane_driver::registry::plane_decls()
-        .iter()
-        .map(|decl| {
-            (
-                decl.declaration.config_section,
-                decl.declaration.scope_kinds,
-            )
-        })
+    std::iter::once(POOL_PLANE)
+        .chain(
+            crate::plane_driver::registry::plane_decls()
+                .iter()
+                .map(|decl| {
+                    (
+                        decl.declaration.config_section,
+                        decl.declaration.scope_kinds,
+                    )
+                }),
+        )
         .chain(described)
 }
 
