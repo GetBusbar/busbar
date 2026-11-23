@@ -69,6 +69,17 @@ crate::kind! {
         }
         }
         pods {
+        /// Credential intent: flags is need::credential::MINT or REVOKE. Tail is arg0 of that operation.
+        pub struct CredentialRec {
+            pub check: u32,
+            pub flags: u32,
+        }
+        /// CREDENTIAL_ANS: need_status, expiry, and (only on successful mint) a nested PAIR of id and signed token.
+        pub struct CredentialAns {
+            pub check: u32,
+            pub status: u32,
+            pub exp: u64,
+        }
         pub struct ResourceEchoRec {
             pub invocation: u64,
             pub generation: u64,
@@ -866,6 +877,9 @@ crate::kind! {
             /// and only UP_END ends the body (END_STREAM); UP_CUT and every other exit reset it. It rides only a
             /// session that states S_MULTIPLEX, else the attempt fails UnsentOpenRefused. 0x0176 is OUTPUT, 0x0177 OUTPUT_UNREAD.
             UP_OPEN = 0x0178;
+            /// Session-bound CREDENTIAL Need and its matching result in P_CREDENTIAL.
+            CREDENTIAL = 0x0179;
+            CREDENTIAL_ANS = 0x017A;
             /// 1.6 growth (E01), describe: the one root config key this plane owns (TEXT,
             /// `[a-z][a-z0-9_]{0,31}`; at most one). Core hands the whole block under that key to the plane,
             /// opaque, and reads none of it beyond its own reserved keys.
@@ -1406,6 +1420,8 @@ crate::kind! {
         /// the limit remaining), once per crossing. bytes = one LowBalanceRec. The plane answers a notice in
         /// the client's dialect where the dialect has a place for one, or nothing; the unit goes on.
             P_LOW_BALANCE: u32 = 0x2000_0000;
+            /// One CREDENTIAL_ANS per CREDENTIAL in the plane answer, delivered in order on exchange zero.
+            P_CREDENTIAL: u32 = 0x4000_0000;
         /// EndingRec.reason: why core ends the held unit (one per core cause; numbers never reused).
             END_BUDGET_EXHAUSTED: u32 = 1;
             END_DRAINING: u32 = 2;
