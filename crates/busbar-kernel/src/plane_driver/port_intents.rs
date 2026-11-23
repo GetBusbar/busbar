@@ -14,7 +14,7 @@
 //! session stated (HANDLE, [`handle_scope`]). Without one core answers the refusal itself and the host is never
 //! asked (it would otherwise answer from the shared namespace).
 //!
-//! The grant, trust, media and custody intents (`Entitle`, `Judge`, `Mint`, `Sign`, `Connect`, `Sight`, `Trust*`,
+//! The grant, trust, media and custody intents (`Entitle`, `Judge`, `Issue`, `Sign`, `Sight`, `Trust*`,
 //! `Rendezvous`, `Obs*`) are driven the same way, each onto its kernel service (`port_services::Services`); a service
 //! not installed answers its fail-closed value. WORK is decided by [`DurableDecider`] over [`DurableWork`]; with no
 //! decider installed [`NoWork`] answers `R_UNSUPPORTED`, the fail-closed answer the IF defines, so a plane refuses
@@ -29,21 +29,18 @@ use busbar_plugin_abi::fail::failed::F_UNAVAILABLE;
 use busbar_plugin_abi::fail::refused::{R_DENIED, R_INVALID, R_RATE_LIMITED, R_UNSUPPORTED};
 use busbar_plugin_abi::host_side::caller::{BoxFut, CallStack, Caller, InstanceLimits};
 use busbar_plugin_abi::plane::{
-    CONNECT_BEGIN, CONNECT_REVOKE, CONNECT_STATUS, CONN_NONE, CONN_PENDING, CONN_REFUSED,
     DEST_INTERNAL, DISTRUST_UNKNOWN, FROM_CORE, ISSUE_ONCE, LK_CALLER, LK_CHAIN, LK_PREFIX,
-    LK_RETAIN, MINT_ONCE, OBS_REFUSED, P_CHANNEL, P_COMMITTED, P_CONNECT, P_ENTITLE, P_ERROR,
-    P_ISSUED, P_JUDGED, P_LOOKUP, P_MINTED, P_OBSERVED, P_POOL, P_RENDEZVOUS, P_RV_FAILED,
-    P_SIGNAL, P_SIGNED, P_STORE_FAILED, P_TRUST, P_WORK, RV_ACCEPT, RV_REMOTE,
-    SIGNED_MALFORMED_ROOT, SIGN_JWS_DETACHED, TRUST_SERVES, TRUST_STATE, WORK_FIND, WORK_LIVE,
-    WORK_OPEN, WORK_SETTLE, WORK_SETTLED,
+    LK_RETAIN, OBS_REFUSED, P_CHANNEL, P_COMMITTED, P_ENTITLE, P_ERROR, P_ISSUED, P_JUDGED,
+    P_LOOKUP, P_OBSERVED, P_POOL, P_RENDEZVOUS, P_RV_FAILED, P_SIGNAL, P_SIGNED, P_STORE_FAILED,
+    P_TRUST, P_WORK, RV_ACCEPT, RV_REMOTE, SIGNED_MALFORMED_ROOT, SIGN_JWS_DETACHED, TRUST_SERVES,
+    TRUST_STATE, WORK_FIND, WORK_LIVE, WORK_OPEN, WORK_SETTLE, WORK_SETTLED,
 };
 use busbar_plugin_abi::records::{commit, tag, RecDelRec, RecPredRec, RecPutRec, Records, Reply};
 use busbar_plugin_abi::types::KindCode;
 use busbar_ports::codec::plane::{
-    encode_chain_state, encode_chan_attach, encode_committed, encode_connect_answers,
-    encode_entitle_answers, encode_issued, encode_judged, encode_lookup_hits, encode_minted,
-    encode_observed, encode_pool_answers, encode_refusal, encode_signed, encode_trust_answers,
-    encode_work_answers, SignedAnswer,
+    encode_chain_state, encode_chan_attach, encode_committed, encode_entitle_answers,
+    encode_issued, encode_judged, encode_lookup_hits, encode_observed, encode_pool_answers,
+    encode_refusal, encode_signed, encode_trust_answers, encode_work_answers, SignedAnswer,
 };
 use busbar_ports::plane::{ObservedAnswer, PoolAnswer, TrustAnswer, TrustItem, WorkAnswer};
 
@@ -202,16 +199,6 @@ pub enum Intent {
         check: u32,
         pool: Span,
     },
-    /// MINT: seal a ticket for the verified subject (§12.11); `flags` = MINT_ONCE?.
-    Mint {
-        check: u32,
-        flags: u32,
-        ttl_s: u64,
-        scope: Option<Span>,
-        audience: Option<Span>,
-        prefix: Option<Span>,
-        record: Option<Span>,
-    },
     /// I_ISSUE_FOR_RESOURCE: issue a credential for the verified caller, good only for `resource`
     /// (`<kind>:<value>`); `flags` = ISSUE_ONCE?, `record` = IR_RECORD. Answered by I_ISSUED (P_ISSUED).
     Issue {
@@ -226,13 +213,6 @@ pub enum Intent {
         check: u32,
         flags: u32,
         payload: Span,
-    },
-    /// CONNECT: a caller connection to a configured upstream (§12.12); `op` = CONNECT_BEGIN, _STATUS or _REVOKE.
-    Connect {
-        check: u32,
-        op: u32,
-        upstream: Span,
-        return_to: Option<Span>,
     },
     /// RENDEZVOUS: `flags` = RV_ACCEPT (a client's offer, accepted as client exchange `exchange`) or RV_REMOTE
     /// (the far end's answer for upstream exchange `exchange`); `description` = the session description (§12.13).
@@ -568,8 +548,8 @@ pub trait IntentHost: Send + Sync {
     fn pool_health(&self, _route: u32, _pool: &str) -> Result<PoolHealth, u32> {
         Err(R_UNSUPPORTED)
     }
-    /// MINT for the verified `m.subject`: the client-facing ticket text and its expiry (epoch seconds), or the
-    /// generic REFUSED code. The default is `R_UNSUPPORTED`.
+    /// Seal a ticket for the verified `m.subject` (I_ISSUE_FOR_RESOURCE): the client-facing ticket text and
+    /// its expiry (epoch seconds), or the generic REFUSED code. The default is `R_UNSUPPORTED`.
     fn mint<'a>(&'a self, _m: TicketMint<'a>) -> BoxFut<'a, Result<(Box<str>, u64), u32>> {
         Box::pin(std::future::ready(Err(R_UNSUPPORTED)))
     }
@@ -641,17 +621,6 @@ pub trait IntentHost: Send + Sync {
         _o: &'a ObservationIn<'a>,
     ) -> BoxFut<'a, (u32, Vec<u8>)> {
         Box::pin(std::future::ready((OBS_REFUSED, Vec::new())))
-    }
-    /// CONNECT as the verified `subject`: the `CONN_*` state and, for a BEGIN, the URL to send the caller to.
-    /// The default is `CONN_REFUSED`.
-    fn connect<'a>(
-        &'a self,
-        _op: u32,
-        _subject: &'a str,
-        _upstream: &'a str,
-        _return_to: Option<&'a str>,
-    ) -> BoxFut<'a, (u32, Option<Box<str>>)> {
-        Box::pin(std::future::ready((CONN_REFUSED, None)))
     }
 }
 
@@ -860,16 +829,16 @@ impl<'h> Resolver<'h> {
     }
 
     /// The request's verified principal: its ID_SUBJECT text and the identity records it was admitted with. It sets
-    /// the subject scope as [`subject_scope`] does, and is what ENTITLE, MINT and CONNECT run as; without one they
-    /// are refused here and the host is never asked.
+    /// the subject scope as [`subject_scope`] does, and is what ENTITLE and I_ISSUE_FOR_RESOURCE run as; without
+    /// one they are refused here and the host is never asked.
     ///
     /// The anonymous principal (`native_chain::ANONYMOUS`) is the one subject every caller of an open chain
     /// shares, so its subject is no caller reference. Its grants are its binding's (`role_bindings.anonymous`),
-    /// so ENTITLE and MINT run as it, exactly as on every plane. Its caller scope is the session's handle
-    /// (a HANDLE intent, [`handle_scope`]): a record one anonymous caller made is reached only by presenting
-    /// that handle, and without one every caller-scoped intent is refused (one anonymous caller never reads
-    /// another's records). CONNECT and WORK, which bind to the subject itself (a consented upstream
-    /// connection, a durable work row), stay refused for it. Matched by subject text, fail-closed.
+    /// so ENTITLE runs as it, exactly as on every plane (I_ISSUE_FOR_RESOURCE refuses it). Its caller scope is
+    /// the session's handle (a HANDLE intent, [`handle_scope`]): a record one anonymous caller made is reached
+    /// only by presenting that handle, and without one every caller-scoped intent is refused (one anonymous
+    /// caller never reads another's records). WORK, which binds to the subject itself (a durable work row),
+    /// stays refused for it. Matched by subject text, fail-closed.
     #[must_use]
     pub fn with_principal(mut self, subject: &'h str, identity: &'h [u8]) -> Self {
         self.principal = Some(Principal { subject, identity });
@@ -1076,10 +1045,8 @@ impl<'h> Resolver<'h> {
                 | Intent::Judge { .. }
                 | Intent::Credential { .. }
                 | Intent::PoolHealth { .. }
-                | Intent::Mint { .. }
                 | Intent::Issue { .. }
                 | Intent::Sign { .. }
-                | Intent::Connect { .. }
                 | Intent::Handle { .. } => {}
             }
         }
@@ -1102,10 +1069,8 @@ impl<'h> Resolver<'h> {
                 P_TRUST,
                 self.trusts(intents, lent, &mut reads.trust_items, &mut reads.named),
             ),
-            records_piece(P_MINTED, self.mints(intents, lent).await),
             records_piece(P_ISSUED, self.issues(intents, lent).await),
             records_piece(P_SIGNED, self.signs(intents, lent).await),
-            records_piece(P_CONNECT, self.connects(intents, lent).await),
         ];
         pieces.extend(kinds.into_iter().flatten());
         pieces.extend(channel_pieces);
@@ -1504,53 +1469,6 @@ impl<'h> Resolver<'h> {
         reply
     }
 
-    /// The MINTED of every MINT of the answer, in intent order; `None` when it has none. A ticket binds the
-    /// verified subject: without one the answer is `R_DENIED` and the host is not asked.
-    async fn mints(&self, intents: &[Intent], lent: &Lent) -> Option<Reply> {
-        let mut reply: Option<Reply> = None;
-        for intent in intents {
-            let Intent::Mint {
-                check,
-                flags,
-                ttl_s,
-                scope,
-                audience,
-                prefix,
-                record,
-            } = intent
-            else {
-                continue;
-            };
-            let minted = match self.principal {
-                None => Err(R_DENIED),
-                Some(p) => {
-                    self.host
-                        .mint(TicketMint {
-                            subject: p.subject,
-                            scope: scope.map_or("", |s| lent.text(s)),
-                            // Stated by the plane, else the door every ticket route redeems at.
-                            audience: audience
-                                .map_or(crate::auth::native_ticket::TICKET_DOOR, |s| lent.text(s)),
-                            ttl_s: *ttl_s,
-                            once: flags & MINT_ONCE != 0,
-                            prefix: prefix.map_or("", |s| lent.text(s)),
-                            record: record.map_or(&[][..], |r| lent.bytes(r)),
-                        })
-                        .await
-                }
-            };
-            let reply = reply.get_or_insert_with(Reply::new);
-            let put = match &minted {
-                Ok((ticket, expires_at_s)) => {
-                    encode_minted(reply, &[(*check, 0, *expires_at_s, &**ticket)])
-                }
-                Err(status) => encode_minted(reply, &[(*check, *status, 0, "")]),
-            };
-            debug_assert!(put.is_ok(), "MINTED records fit a Reply");
-        }
-        reply
-    }
-
     /// The I_ISSUED of every I_ISSUE_FOR_RESOURCE of the answer, in intent order; `None` when it has none.
     ///
     /// Core issues only to a verified caller that is not the anonymous principal and that holds the grant of the
@@ -1667,45 +1585,6 @@ impl<'h> Resolver<'h> {
             };
             let put = encode_signed(reply.get_or_insert_with(Reply::new), &[answer]);
             debug_assert!(put.is_ok(), "SIGNED records fit a Reply");
-        }
-        reply
-    }
-
-    /// The CONNECT_ANS of every CONNECT of the answer, in intent order; `None` when it has none. A connection
-    /// is the verified subject's: without one (or for the anonymous subject every open-chain caller shares) the
-    /// state is `CONN_REFUSED` and the host is not asked.
-    async fn connects(&self, intents: &[Intent], lent: &Lent) -> Option<Reply> {
-        let mut reply: Option<Reply> = None;
-        for intent in intents {
-            let Intent::Connect {
-                check,
-                op,
-                upstream,
-                return_to,
-            } = intent
-            else {
-                continue;
-            };
-            let (state, url) = match self.principal.filter(|_| !self.anonymous) {
-                None => (CONN_REFUSED, None),
-                Some(p) => {
-                    self.host
-                        .connect(
-                            *op,
-                            p.subject,
-                            lent.text(*upstream),
-                            return_to.map(|r| lent.text(r)),
-                        )
-                        .await
-                }
-            };
-            // Only a BEGIN carries a URL.
-            let url = url.filter(|_| *op == CONNECT_BEGIN);
-            let put = encode_connect_answers(
-                reply.get_or_insert_with(Reply::new),
-                &[(*check, state, url.as_deref())],
-            );
-            debug_assert!(put.is_ok(), "CONNECT_ANS records fit a Reply");
         }
         reply
     }
@@ -2713,36 +2592,6 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
             let who = self.who.caller();
             let (status, receipt) = custody.observe(&who, identity, o).await;
             (status, receipt.into_vec())
-        })
-    }
-
-    fn connect<'a>(
-        &'a self,
-        op: u32,
-        subject: &'a str,
-        upstream: &'a str,
-        return_to: Option<&'a str>,
-    ) -> BoxFut<'a, (u32, Option<Box<str>>)> {
-        Box::pin(async move {
-            let Some(connections) = self.services.connections.as_ref() else {
-                return (CONN_REFUSED, None);
-            };
-            let who = self.who.caller();
-            match op {
-                // The caller is sent to the URL to consent: pending until the callback stores the grant.
-                CONNECT_BEGIN => {
-                    match connections.begin(&who, subject, upstream, return_to).await {
-                        Ok(url) => (CONN_PENDING, Some(url)),
-                        Err(_) => (CONN_REFUSED, None),
-                    }
-                }
-                CONNECT_STATUS => (connections.status(&who, subject, upstream).await, None),
-                CONNECT_REVOKE => match connections.revoke(&who, subject, upstream).await {
-                    Ok(()) => (CONN_NONE, None),
-                    Err(_) => (CONN_REFUSED, None),
-                },
-                _ => (CONN_REFUSED, None),
-            }
         })
     }
 }

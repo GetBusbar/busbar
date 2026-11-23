@@ -24,12 +24,12 @@ use busbar_contract::services::Caller;
 use busbar_plugin_abi::auth::{FB_NEEDS_BODY, FB_NEEDS_BODY_HASH};
 use busbar_plugin_abi::host_side::caller::Caller as AbiCaller;
 use busbar_plugin_abi::host_side::caller::{BoxFut, InstanceLimits};
-use busbar_plugin_abi::plane::{AUTH_PRINCIPAL, AUTH_SIGNED_INGRESS};
 use busbar_plugin_abi::records::{tag, Records, Reply, U64Rec, Writer};
 use busbar_ports::auth::{
     decode_verify_ok, AuthIn, AuthPort, LoginAnswer, LoginIn, OutboundAnswer, ServeIn, ServeOut,
     UpstreamIn, Verify, VerifyAnswer, VerifyOk,
 };
+use busbar_ports::plane::route_who;
 use busbar_ports::PortError;
 
 use super::*;
@@ -247,7 +247,7 @@ fn signed_record() -> RouteRecord {
         .record
 }
 
-/// The route as its plane declares it. `auth`: the class it is mounted under.
+/// The route as its plane declares it. `auth`: the admission bits (`route_who`) it is mounted under.
 fn mounted_as(auth: u32) -> Mounted {
     Mounted {
         record: signed_record(),
@@ -257,7 +257,7 @@ fn mounted_as(auth: u32) -> Mounted {
         auth,
         effective: auth,
         pattern: "/hooks/provider".into(),
-        cred_header: Some(SIGNATURE_HEADER.into()),
+        cred_header: None,
         catalog: false,
         resource_kinds: Vec::<Box<str>>::new().into(),
     }
@@ -272,7 +272,7 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
-    fixture_of(AUTH_SIGNED_INGRESS, false)
+    fixture_of(route_who::SIGNED_INGRESS, false)
 }
 
 /// `auth`: the class the route is mounted under. `unbound`: the verifier states no replay claim.
@@ -347,7 +347,7 @@ fn fixture_of(auth: u32, unbound: bool) -> Fixture {
     // Candidate configuration only: every request below is a real physical arrival judged by the
     // production chain, the production ingress and the production custody.
     let route = Arc::new(NativeSignedRoute {
-        withheld: withheld_carriers(&chain, Some(SIGNATURE_HEADER)),
+        withheld: withheld_carriers(&chain, None),
         ingress: NativeSignedIngress::new(
             ChainSignature::bind(chain).expect("a chain of one verifier"),
             BOUND,
@@ -591,7 +591,7 @@ async fn a_body_over_the_bound_is_refused_before_any_verifier_runs() {
 
 #[tokio::test]
 async fn a_signature_bound_to_no_replay_claim_is_refused() {
-    let f = fixture_of(AUTH_SIGNED_INGRESS, true);
+    let f = fixture_of(route_who::SIGNED_INGRESS, true);
     // The verifier accepts the signature and states no claim for it: it could be sent twice.
     let why = refused(&f, 1, signed_fields("msg_1", now(), BODY), BODY).await;
     assert_eq!(why, SignedRefused::NoReplayBound);
@@ -680,7 +680,7 @@ async fn a_verified_value_of_another_request_completes_nothing() {
 #[tokio::test]
 async fn only_a_signed_route_is_completed_or_refused_as_signed() {
     // The same plane route mounted for principals: no signature admits anyone on it.
-    let f = fixture_of(AUTH_PRINCIPAL, false);
+    let f = fixture_of(route_who::PRINCIPAL, false);
     let (request, cx, _a) = arrival(&f, 1, signed_fields("msg_1", now(), BODY), BODY);
     let received = ChainRequest {
         cx,
@@ -725,7 +725,7 @@ fn offer(members: Option<&[(u64, Option<u64>)]>) -> SignedOffer<'_> {
 
 #[test]
 fn a_signed_route_is_mounted_only_with_a_verifier_that_covers_and_bounds_its_body() {
-    let mounted = mounted_as(AUTH_SIGNED_INGRESS);
+    let mounted = mounted_as(route_who::SIGNED_INGRESS);
     assert_eq!(
         NativeSignedRoute::offered(&mounted, offer(Some(&[COVERS]))),
         Ok(BOUND)
@@ -741,7 +741,8 @@ fn a_signed_route_is_mounted_only_with_a_verifier_that_covers_and_bounds_its_bod
         ),
         Ok(1024)
     );
-    // No instance reads its signature header: the data chain is never its verifier.
+    // No auth instance is bound to the route (`routes.<id>.auth_instances`): the data chain is never
+    // its verifier.
     assert_eq!(
         NativeSignedRoute::offered(&mounted, offer(None)),
         Err(SignedUnmounted::Coverage(NotCovered::NoVerifier))
@@ -775,7 +776,7 @@ fn a_signed_route_is_mounted_only_with_a_verifier_that_covers_and_bounds_its_bod
 
 #[test]
 fn a_signed_route_with_a_hook_or_another_class_is_not_mounted() {
-    let mounted = mounted_as(AUTH_SIGNED_INGRESS);
+    let mounted = mounted_as(route_who::SIGNED_INGRESS);
     assert_eq!(
         NativeSignedRoute::offered(
             &mounted,
@@ -788,14 +789,14 @@ fn a_signed_route_with_a_hook_or_another_class_is_not_mounted() {
         "a hook-bound route is never served unhooked"
     );
     // The operator chose another class for it: the route is not the signed class's.
-    let mut chosen = mounted_as(AUTH_SIGNED_INGRESS);
-    chosen.effective = AUTH_PRINCIPAL;
+    let mut chosen = mounted_as(route_who::SIGNED_INGRESS);
+    chosen.effective = route_who::PRINCIPAL;
     assert_eq!(
         NativeSignedRoute::offered(&chosen, offer(Some(&[COVERS]))),
         Err(SignedUnmounted::OperatorChoice)
     );
     // A record that admits principals is not this class at all.
-    let mut principal = mounted_as(AUTH_PRINCIPAL);
+    let mut principal = mounted_as(route_who::PRINCIPAL);
     principal.record = reference_plane::route_of(Admission::PrincipalOnly)
         .expect("the reference plane has a principal route")
         .record;
@@ -804,7 +805,7 @@ fn a_signed_route_with_a_hook_or_another_class_is_not_mounted() {
         Err(SignedUnmounted::NotSigned)
     );
     // A challenge that names a public URL the operator did not configure cannot be written.
-    let mut challenged = mounted_as(AUTH_SIGNED_INGRESS);
+    let mut challenged = mounted_as(route_who::SIGNED_INGRESS);
     challenged.record.challenge = Some("Signature realm=\"{public_url}/hooks\"".into());
     assert_eq!(
         NativeSignedRoute::offered(&challenged, offer(Some(&[COVERS]))),

@@ -15,7 +15,7 @@ pub use store::connect_url::{
     connect_required, ConnectSeats, VisitAnswer, CONNECT_PATH, CONNECT_URL_MAX,
 };
 pub use store::present::{CallerPresented, SeatGrants};
-pub use store::{settle_outbound, ConnectLogins, StoreConnections, LOGIN_TTL_S};
+pub use store::{settle_outbound, ConnStatus, ConnectLogins, StoreConnections, LOGIN_TTL_S};
 
 pub mod grant;
 #[cfg(test)]

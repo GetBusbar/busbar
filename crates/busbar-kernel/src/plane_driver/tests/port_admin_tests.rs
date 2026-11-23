@@ -5,7 +5,8 @@
 //! items make. The plane itself is an ffi handle, so the session runs in the image suite (W2-SW-PLANE e2e).
 
 use busbar_contract::route::{METHOD_GET, METHOD_POST};
-use busbar_plugin_abi::plane::{AUTH_OPERATOR, ROUTE_ADMIN};
+use busbar_plugin_abi::plane::{CALLER_HOLDER, ROUTE_ADMIN};
+use busbar_ports::plane::route_who;
 
 use crate::plane_driver::port_egress::OperatorEgress;
 
@@ -22,8 +23,8 @@ fn admin(route: u32, methods: u32, pattern: &str) -> Mounted {
         route,
         methods,
         flags: ROUTE_ADMIN,
-        auth: AUTH_OPERATOR,
-        effective: AUTH_OPERATOR,
+        auth: route_who::OPERATOR,
+        effective: route_who::OPERATOR,
         pattern: pattern.into(),
         cred_header: None,
         resource_kinds: Default::default(),
@@ -161,7 +162,7 @@ mod admitted {
     use busbar_plugin_abi::fail::FaultReason;
     use busbar_plugin_abi::host_side::caller::BoxFut;
     use busbar_plugin_abi::plane::{
-        AUTH_OPERATOR, CALLERS_SHARED, MONEY_NONE, ROUTE_ADMIN, SCOPE_NONE,
+        CALLERS_SHARED, CALLER_HOLDER, MONEY_NONE, ROUTE_ADMIN, SCOPE_NONE,
     };
     use busbar_ports::plane::{
         PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
@@ -343,7 +344,7 @@ mod admitted {
                 route: 7,
                 methods: METHOD_POST | busbar_contract::route::METHOD_GET,
                 flags: ROUTE_ADMIN,
-                auth: AUTH_OPERATOR,
+                auth: route_who::OPERATOR,
                 pattern: pattern.into(),
                 cred_header: None,
                 resource_kinds: Default::default(),
@@ -606,7 +607,7 @@ fn an_applied_answer_whose_head_cannot_render_is_still_audited() {
     let req = busbar_ports::plane::PlaneIn {
         route: 7,
         flags: ROUTE_ADMIN,
-        auth: AUTH_OPERATOR,
+        auth: CALLER_HOLDER,
         method: "POST",
         path: "/admin/plane/things/thing-1/revoke",
         query: "",

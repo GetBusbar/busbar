@@ -168,7 +168,7 @@ async fn a_grant_the_server_revoked_is_deleted_and_the_caller_is_asked_to_connec
     ));
     assert_eq!(
         conns.status(&plane(), "alice", "github").await,
-        CONN_NONE,
+        crate::connections::ConnStatus::None,
         "the revoked grant is deleted"
     );
 }

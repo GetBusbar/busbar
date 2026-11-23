@@ -18,7 +18,7 @@
 
 use std::sync::{Arc, PoisonError};
 
-use busbar_plugin_abi::plane::{AUTH_OPTIONAL, AUTH_PUBLIC, AUTH_SIGNED_INGRESS};
+use busbar_ports::plane::route_who;
 
 use super::refusal::PreparationState;
 use super::{
@@ -182,7 +182,7 @@ impl CompletingPhysicalRequest {
             return Err(ArrivalRefusal::Class);
         };
         let auth = target.mounted().auth;
-        if auth != AUTH_PUBLIC && auth != AUTH_OPTIONAL {
+        if auth != route_who::PUBLIC && auth != route_who::OPTIONAL {
             return Err(ArrivalRefusal::Class);
         }
         self.binding.check_live()?;
@@ -212,7 +212,9 @@ impl CompletingPhysicalRequest {
             return Err(ArrivalRefusal::Class);
         };
         let mounted = target.mounted();
-        if mounted.auth != AUTH_SIGNED_INGRESS || mounted.effective != AUTH_SIGNED_INGRESS {
+        if mounted.auth != route_who::SIGNED_INGRESS
+            || mounted.effective != route_who::SIGNED_INGRESS
+        {
             return Err(ArrivalRefusal::Class);
         }
         Ok(())

@@ -2518,7 +2518,7 @@ fn resolve_min3(deploy: &DeployCfg, errors: &mut Vec<String>) -> min3::Min3Confi
 
 /// The wire formats a provider's `protocol` may name under one read, from what the admitted planes
 /// declare and never from a list of core's own: each new-interface plane image the read admitted
-/// with a provider schema states its wire formats in its description (D_DIALECT), and a registered
+/// with a provider schema states its wire formats in its description (D_PROVIDER_PROTOCOL), and a registered
 /// old-interface plane lists its provider wire formats on its row. Old-interface rows first, in
 /// registration order; then each admitted plane's, in the order given; each wire format once. Built
 /// once per resolve and dropped with it.

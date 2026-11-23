@@ -36,53 +36,27 @@ impl Scope {
 }
 
 impl Who {
-    /// The callers a route admits, decided from the caller class it states (`D_ROUTE_CALLER`, D6):
+    /// The callers a route admits, decided from the caller class it states (`D_ROUTE_CALLER`, D6)
+    /// by the one class -> bits derivation, [`busbar_ports::plane::route_who_of`]:
     ///
-    /// - on an admin route (`ROUTE_ADMIN`) a holder is an operator: the admin chain judges it;
-    /// - `CALLER_ANYONE`: verified when a credential is presented, else anonymous;
+    /// - `CALLER_HOLDER`: a verified principal; on an admin route (`ROUTE_ADMIN`) an operator, judged
+    ///   by the admin chain;
+    /// - `CALLER_ANYONE`: verified when a credential is presented (a failing one is refused), else
+    ///   anonymous;
+    /// - `CALLER_PUBLIC`: no credential is read; a presented one is ignored;
     /// - `CALLER_SIGNED` on a data route that judges nothing and moves no money (scope none, money
     ///   none, callers shared): a signed sender, verified by the route's bound auth instances over
     ///   the bounded body before the plane sees a byte and served unbilled (the signed class's own
-    ///   path); on any other route the bound instances yield the principal its unit is billed to;
-    /// - `CALLER_HOLDER` (and a signed sender on a billed route): a verified principal.
+    ///   path); on any other route the bound instances yield the principal its unit is billed to.
     ///
-    /// `mask` is the route's `RouteRec.auth` as the loader handed it (for a route stating only its
-    /// class, the mask the loader derived from it). The one place core reads that mask: a route of an
-    /// image that states no class, or that states a mask beside its class other than the one its class
-    /// derives (the loader holds such a mask inside its class's bits), keeps the callers its mask
-    /// names, so an image written before the class item is served exactly as before. Deleted with the
-    /// route mask (1.6.0 retire: `RouteRec.auth` must be 0).
+    /// No class, or a word that is no caller class, admits nobody (0: the route is refused). A
+    /// plugin's RouteRec.auth is never read (1.6.0: the loader refuses a nonzero one).
     ///
     /// `admission` = (scope, money, callers) words of the route's `D_ROUTE_ADMISSION`, if stated.
-    pub fn of_route(
-        class: Option<u32>,
-        mask: u32,
-        flags: u32,
-        admission: Option<(u32, u32, u32)>,
-    ) -> u32 {
-        use busbar_plugin_abi::plane::{CALLER_ANYONE, CALLER_SIGNED, ROUTE_ADMIN};
-        let Some(class) = class else {
-            return mask;
-        };
-        let derived = if class == CALLER_ANYONE {
-            Self::OPTIONAL.mask()
-        } else if flags & ROUTE_ADMIN != 0 {
-            Self::OPERATOR.mask()
-        } else {
-            Self::PRINCIPAL.mask()
-        };
-        if mask != 0 && mask != derived {
-            return mask;
-        }
-        let judges_nothing = admission.is_some_and(|(scope, money, callers)| {
-            scope == wire::SCOPE_NONE
-                && money == wire::MONEY_NONE
-                && callers == wire::CALLERS_SHARED
-        });
-        if class == CALLER_SIGNED && flags == 0 && judges_nothing {
-            Self::SIGNED_INGRESS.mask()
-        } else {
-            derived
+    pub fn of_route(class: Option<u32>, flags: u32, admission: Option<(u32, u32, u32)>) -> u32 {
+        match class {
+            Some(class) => busbar_ports::plane::route_who_of(class, flags, admission).unwrap_or(0),
+            None => 0,
         }
     }
 }
@@ -176,41 +150,39 @@ impl RouteRecord {
 mod of_route_tests {
     use super::{wire, Who};
     use busbar_plugin_abi::plane::{
-        AUTH_OPERATOR, AUTH_OPTIONAL, AUTH_PRINCIPAL, AUTH_PUBLIC, AUTH_SIGNED_INGRESS,
-        AUTH_TICKET, CALLER_ANYONE, CALLER_HOLDER, CALLER_SIGNED, ROUTE_ADMIN, ROUTE_UPGRADE,
+        CALLER_ANYONE, CALLER_HOLDER, CALLER_PUBLIC, CALLER_SIGNED, ROUTE_ADMIN, ROUTE_UPGRADE,
     };
+    use busbar_ports::plane::route_who;
 
     const FREE: Option<(u32, u32, u32)> =
         Some((wire::SCOPE_NONE, wire::MONEY_NONE, wire::CALLERS_SHARED));
     const BILLED: Option<(u32, u32, u32)> =
         Some((wire::SCOPE_NONE, wire::MONEY_UNIT, wire::CALLERS_SHARED));
 
-    /// A route stating only its class is admitted by its class, whatever mask the loader derived
-    /// for it (or none): a holder is a principal, an operator on an admin route; anyone is optional.
+    /// A route is admitted by its stated class: a holder is a principal, an operator on an admin
+    /// route; anyone is optional; public reads no credential.
     #[test]
     fn a_stated_class_decides_the_callers() {
-        for mask in [0, AUTH_PRINCIPAL] {
-            assert_eq!(
-                Who::of_route(Some(CALLER_HOLDER), mask, 0, BILLED),
-                AUTH_PRINCIPAL
-            );
-            assert_eq!(
-                Who::of_route(Some(CALLER_HOLDER), mask, 0, FREE),
-                AUTH_PRINCIPAL
-            );
-        }
-        for mask in [0, AUTH_OPERATOR] {
-            assert_eq!(
-                Who::of_route(Some(CALLER_HOLDER), mask, ROUTE_ADMIN, FREE),
-                AUTH_OPERATOR
-            );
-        }
-        for mask in [0, AUTH_OPTIONAL] {
-            assert_eq!(
-                Who::of_route(Some(CALLER_ANYONE), mask, 0, FREE),
-                AUTH_OPTIONAL
-            );
-        }
+        assert_eq!(
+            Who::of_route(Some(CALLER_HOLDER), 0, BILLED),
+            route_who::PRINCIPAL
+        );
+        assert_eq!(
+            Who::of_route(Some(CALLER_HOLDER), 0, FREE),
+            route_who::PRINCIPAL
+        );
+        assert_eq!(
+            Who::of_route(Some(CALLER_HOLDER), ROUTE_ADMIN, FREE),
+            route_who::OPERATOR
+        );
+        assert_eq!(
+            Who::of_route(Some(CALLER_ANYONE), 0, FREE),
+            route_who::OPTIONAL
+        );
+        assert_eq!(
+            Who::of_route(Some(CALLER_PUBLIC), 0, FREE),
+            route_who::PUBLIC
+        );
     }
 
     /// A signed sender on a route that judges nothing and moves no money is the signed class's own
@@ -218,44 +190,37 @@ mod of_route_tests {
     /// instances yield the billed principal.
     #[test]
     fn a_signed_class_is_signed_ingress_only_where_nothing_is_judged() {
-        for mask in [0, AUTH_PRINCIPAL] {
-            assert_eq!(
-                Who::of_route(Some(CALLER_SIGNED), mask, 0, FREE),
-                AUTH_SIGNED_INGRESS
-            );
-            assert_eq!(
-                Who::of_route(Some(CALLER_SIGNED), mask, 0, BILLED),
-                AUTH_PRINCIPAL
-            );
-            assert_eq!(
-                Who::of_route(Some(CALLER_SIGNED), mask, ROUTE_UPGRADE, FREE),
-                AUTH_PRINCIPAL
-            );
-            let distinct = Some((wire::SCOPE_NONE, wire::MONEY_NONE, wire::CALLERS_DISTINCT));
-            assert_eq!(
-                Who::of_route(Some(CALLER_SIGNED), mask, 0, distinct),
-                AUTH_PRINCIPAL
-            );
-        }
+        assert_eq!(
+            Who::of_route(Some(CALLER_SIGNED), 0, FREE),
+            route_who::SIGNED_INGRESS
+        );
+        assert_eq!(
+            Who::of_route(Some(CALLER_SIGNED), 0, BILLED),
+            route_who::PRINCIPAL
+        );
+        assert_eq!(
+            Who::of_route(Some(CALLER_SIGNED), ROUTE_UPGRADE, FREE),
+            route_who::PRINCIPAL
+        );
+        let distinct = Some((wire::SCOPE_NONE, wire::MONEY_NONE, wire::CALLERS_DISTINCT));
+        assert_eq!(
+            Who::of_route(Some(CALLER_SIGNED), 0, distinct),
+            route_who::PRINCIPAL
+        );
+        assert_eq!(
+            Who::of_route(Some(CALLER_SIGNED), 0, None),
+            route_who::PRINCIPAL
+        );
     }
 
-    /// An image that states no class, or a mask beside its class other than the one its class
-    /// derives, keeps the callers its mask names (the legacy read, deleted with the mask).
+    /// The legacy mask read is gone: a route that states no class, or a word that is no caller
+    /// class, admits nobody (0, which `Who::from_mask` refuses), never the callers of a mask.
     #[test]
-    fn a_stated_mask_keeps_its_callers_until_it_retires() {
-        assert_eq!(Who::of_route(None, AUTH_PUBLIC, 0, FREE), AUTH_PUBLIC);
-        assert_eq!(
-            Who::of_route(Some(CALLER_ANYONE), AUTH_PUBLIC, 0, FREE),
-            AUTH_PUBLIC
-        );
-        let either = AUTH_PRINCIPAL | AUTH_TICKET;
-        assert_eq!(
-            Who::of_route(Some(CALLER_HOLDER), either, 0, BILLED),
-            either
-        );
-        assert_eq!(
-            Who::of_route(Some(CALLER_SIGNED), AUTH_SIGNED_INGRESS, 0, FREE),
-            AUTH_SIGNED_INGRESS
-        );
+    fn a_route_without_a_caller_class_admits_nobody() {
+        assert_eq!(Who::of_route(None, 0, FREE), 0);
+        assert_eq!(Who::of_route(None, ROUTE_ADMIN, BILLED), 0);
+        assert_eq!(Who::of_route(Some(0), 0, FREE), 0);
+        assert_eq!(Who::of_route(Some(5), 0, FREE), 0);
+        assert!(Who::from_mask(Who::of_route(None, 0, FREE)).is_none());
     }
 }

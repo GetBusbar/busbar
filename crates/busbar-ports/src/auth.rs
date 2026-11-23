@@ -630,7 +630,7 @@ pub trait AuthPort: Send + Sync + 'static {
         None
     }
     /// 1.6 growth (E01): D_CARRIER*, the credential carriers this instance reads. Empty = the image states none
-    /// (its D_CRED_HEADER names, if any, are still read through `cred_headers`).
+    /// (`cred_headers` lists the field names of these carriers; there is no other source).
     fn carriers(&self) -> &[DeclaredCarrier] {
         &[]
     }

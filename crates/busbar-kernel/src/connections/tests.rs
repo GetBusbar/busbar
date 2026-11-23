@@ -11,7 +11,6 @@ use busbar_contract::secure::SecureVec;
 use busbar_plugin_abi::auth::{FB_LOGIN_REDIRECT, SECURITY_CHECK};
 use busbar_plugin_abi::fail::refused::{R_CONNECT_REQUIRED, R_UNSUPPORTED};
 use busbar_plugin_abi::host_side::caller::{BoxFut, CallStack, Caller, InstanceLimits};
-use busbar_plugin_abi::plane::{CONN_NONE, CONN_READY};
 use busbar_plugin_abi::types::KindCode;
 use busbar_ports::auth::{
     AuthIn, AuthPort, LoginAnswer, LoginIn, OutboundAnswer, ServeIn, ServeOut, UpstreamIn, Verify,
@@ -19,6 +18,7 @@ use busbar_ports::auth::{
 use busbar_ports::{CallCx, PortError};
 
 use super::*;
+use crate::connections::store::ConnStatus;
 use crate::plugin_records::{RecordsDenied, StoreRecords};
 use crate::upstreams::{UpstreamAuth, UpstreamDef, UpstreamTls, Upstreams};
 
@@ -326,7 +326,10 @@ async fn begin_hands_the_plugin_no_pkce_and_the_callback_stores_the_grant() {
         assert_eq!(seen.connect.as_deref(), Some("github"));
         assert_eq!(challenge.len(), 43, "S256 of a 32-byte verifier, base64url");
     }
-    assert_eq!(conns.status(&who, "alice", "github").await, CONN_NONE);
+    assert_eq!(
+        conns.status(&who, "alice", "github").await,
+        ConnStatus::None
+    );
 
     let answer = conns
         .callback(CALLBACK, &format!("code=abc&state={state_key}"))
@@ -359,14 +362,17 @@ async fn begin_hands_the_plugin_no_pkce_and_the_callback_stores_the_grant() {
             "COMPLETE gets the plugin's own STATE back"
         );
     }
-    assert_eq!(conns.status(&who, "alice", "github").await, CONN_READY);
+    assert_eq!(
+        conns.status(&who, "alice", "github").await,
+        ConnStatus::Ready
+    );
     assert_eq!(
         conns.grant(&who, "alice", "github").await.as_deref(),
         Some(b"refresh-token-1".as_slice())
     );
     assert_eq!(
         conns.status(&who, "bob", "github").await,
-        CONN_NONE,
+        ConnStatus::None,
         "a grant is the caller's own"
     );
     assert_eq!(
@@ -415,7 +421,10 @@ async fn a_foreign_path_an_unknown_state_and_an_iss_mismatch_store_nothing() {
         CallbackAnswer::SecurityCheck,
         "the plugin's SECURITY_CHECK is the security-check page"
     );
-    assert_eq!(conns.status(&who, "alice", "github").await, CONN_NONE);
+    assert_eq!(
+        conns.status(&who, "alice", "github").await,
+        ConnStatus::None
+    );
 }
 
 #[tokio::test]
@@ -429,7 +438,11 @@ async fn an_upstream_without_a_redirect_connection_refuses_begin_and_answers_non
             Err(RecordsDenied::Invalid),
             "{name}"
         );
-        assert_eq!(conns.status(&who, "alice", name).await, CONN_NONE, "{name}");
+        assert_eq!(
+            conns.status(&who, "alice", name).await,
+            ConnStatus::None,
+            "{name}"
+        );
         assert_eq!(
             conns.revoke(&who, "alice", name).await,
             Err(RecordsDenied::Invalid),
@@ -484,7 +497,10 @@ async fn the_grant_survives_a_restart_and_is_read_by_a_second_replica() {
     connected(&rig, &rig.replica(), "alice").await;
     let restarted = rig.replica();
     let who = plane();
-    assert_eq!(restarted.status(&who, "alice", "github").await, CONN_READY);
+    assert_eq!(
+        restarted.status(&who, "alice", "github").await,
+        ConnStatus::Ready
+    );
     assert_eq!(
         restarted.grant(&who, "alice", "github").await.as_deref(),
         Some(b"refresh-token-1".as_slice())
@@ -495,7 +511,7 @@ async fn the_grant_survives_a_restart_and_is_read_by_a_second_replica() {
     };
     assert_eq!(
         restarted.status(&other_instance, "alice", "github").await,
-        CONN_NONE,
+        ConnStatus::None,
         "grants are keyed by the plane instance name"
     );
     let wrong_key = StoreConnections::new(
@@ -538,21 +554,33 @@ async fn revoke_and_a_connect_required_refusal_delete_the_grant_and_an_update_re
     settle_outbound(&conns, &who, "alice", "github", true, &other)
         .await
         .expect("nothing to do");
-    assert_eq!(conns.status(&who, "alice", "github").await, CONN_READY);
+    assert_eq!(
+        conns.status(&who, "alice", "github").await,
+        ConnStatus::Ready
+    );
 
     let revoked: Result<OutboundAnswer, PortError> = Err(refused(R_CONNECT_REQUIRED));
     settle_outbound(&conns, &who, "alice", "github", false, &revoked)
         .await
         .expect("no grant passed: nothing deleted");
-    assert_eq!(conns.status(&who, "alice", "github").await, CONN_READY);
+    assert_eq!(
+        conns.status(&who, "alice", "github").await,
+        ConnStatus::Ready
+    );
     settle_outbound(&conns, &who, "alice", "github", true, &revoked)
         .await
         .expect("the revoked grant is deleted");
-    assert_eq!(conns.status(&who, "alice", "github").await, CONN_NONE);
+    assert_eq!(
+        conns.status(&who, "alice", "github").await,
+        ConnStatus::None
+    );
 
     connected(&rig, &conns, "alice").await;
     conns.revoke(&who, "alice", "github").await.expect("REVOKE");
-    assert_eq!(conns.status(&who, "alice", "github").await, CONN_NONE);
+    assert_eq!(
+        conns.status(&who, "alice", "github").await,
+        ConnStatus::None
+    );
     assert!(conns.grant(&who, "alice", "github").await.is_none());
 }
 

@@ -6,7 +6,7 @@
 //! THE DESIGN (c3faaa06c1 "Delete the kernel's plugin auth axis", pinned in busbar-kernel
 //! `auth/tests/no_axis_tests.rs`): with no `kind: auth` plugin axis the data chain has no
 //! credential readers and no carriers, and the operator carries nothing. A data credential is read
-//! natively, from `authorization` and the D_CRED_HEADER lines the chain's instances declare
+//! natively, from `authorization` and the D_CARRIER lines the chain's instances declare
 //! (`auth::native_data::withheld_carriers`), never from a default inbound style. So the kernel gate
 //! reads no credential from any header a chain did not declare, and `x-admin-token` is no operator
 //! carrier (Bearer only, ADMIN-API-1.6-ONE-MODEL §8.1).

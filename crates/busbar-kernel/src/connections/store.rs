@@ -26,7 +26,6 @@ use busbar_contract::secure::SecureVec;
 use busbar_plugin_abi::auth::{FB_LOGIN_REDIRECT, SECURITY_CHECK};
 use busbar_plugin_abi::fail::refused::R_CONNECT_REQUIRED;
 use busbar_plugin_abi::host_side::caller::{BoxFut, CallStack, Caller, InstanceLimits};
-use busbar_plugin_abi::plane::{CONN_NONE, CONN_READY, CONN_REFUSED};
 use busbar_plugin_abi::types::KindCode;
 use busbar_ports::auth::{AuthPort, LoginAnswer, LoginIn, OutboundAnswer};
 use busbar_ports::{CallCx, PortError};
@@ -41,6 +40,19 @@ pub(super) mod present;
 use crate::plane_grants::{core_caller, core_name};
 use crate::plugin_records::{CommitOp, CommitOutcome, PluginRecords, RecordsDenied, Scope};
 use crate::upstreams::{UpstreamAuth, Upstreams};
+
+/// A caller connection's state as [`StoreConnections::status`] answers it. Kernel-internal: no plane reads it (the
+/// plane-facing form is RF_CONNECT_URL on a refusal); the numbers are the retired plane CONN_* statuses'.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum ConnStatus {
+    /// No grant is stored (or the upstream binds no caller-connection login).
+    None = 0,
+    /// A grant is stored.
+    Ready = 1,
+    /// The store could not answer: never a guessed `Ready` or `None`.
+    Refused = 3,
+}
 
 /// The core sub-namespace tag of a plane's grants.
 const TAG: &str = "connect";
@@ -58,7 +70,7 @@ const GRANT_KEY: &[u8] = b"grant/";
 
 /// The opened auth instances a caller connection can run its login through, by configured instance name. The
 /// boot's auth instances answer it; an instance that is not open answers `None` (BEGIN refuses, STATUS answers
-/// CONN_NONE).
+/// [`ConnStatus::None`]).
 #[derive(Default)]
 pub struct ConnectLogins(std::collections::BTreeMap<Box<str>, Arc<dyn AuthPort>>);
 
@@ -526,7 +538,7 @@ impl<R: PluginRecords> StoreConnections<R> {
 /// and replicas. Never shown to any plane: a plane holds only the opaque connection state core answers.
 /// Round 21: "the upstream's configured auth instance" is `UpstreamDef.auth.instance` (§12.1); an upstream with
 /// no `auth`, or whose instance did not declare FB_LOGIN_REDIRECT, answers BEGIN `Err(RecordsDenied::Invalid)` and STATUS
-/// CONN_NONE. The implementing instance is whichever auth-kind instance the upstream binds, through its
+/// [`ConnStatus::None`]. The implementing instance is whichever auth-kind instance the upstream binds, through its
 /// caller-mode outbound style (§8.3 caller connections).
 impl<R: PluginRecords> StoreConnections<R> {
     /// BEGIN: runs the upstream's configured auth instance `login(Begin{connect: Some(upstream), redirect_uri:
@@ -610,16 +622,16 @@ impl<R: PluginRecords> StoreConnections<R> {
         who: &'a Caller<'_>,
         subject: &'a str,
         upstream: &'a str,
-    ) -> BoxFut<'a, u32> {
+    ) -> BoxFut<'a, ConnStatus> {
         Box::pin(async move {
             if self.binding(upstream).is_none() {
-                return CONN_NONE;
+                return ConnStatus::None;
             }
             match self.read_grant(who, subject, upstream).await {
-                Ok(Some(_)) => CONN_READY,
-                Ok(None) => CONN_NONE,
+                Ok(Some(_)) => ConnStatus::Ready,
+                Ok(None) => ConnStatus::None,
                 // The store could not answer: never a guessed READY or NONE.
-                Err(_) => CONN_REFUSED,
+                Err(_) => ConnStatus::Refused,
             }
         })
     }
@@ -641,7 +653,7 @@ impl<R: PluginRecords> StoreConnections<R> {
     /// A caller-mode binding (round 22: `UpstreamAuth.caller`, STYLE_CALLER): the stored grant, passed to auth `outbound` as O_CALLER_GRANT; a GRANT_UPDATE in the
     /// answer replaces it (refresh happens in the auth plugin, through FETCH). Round 21: an `outbound` REFUSED
     /// R_CONNECT_REQUIRED while a grant was passed deletes that grant (the server revoked it) before the exchange
-    /// fails R_CONNECT_REQUIRED, so STATUS then answers CONN_NONE, as today after a failed refresh.
+    /// fails R_CONNECT_REQUIRED, so STATUS then answers [`ConnStatus::None`], as today after a failed refresh.
     // W0-ABI: the IF's value type is `zeroize::Zeroizing<Vec<u8>>`, which core bans (LR-094); the stub uses its
     // replacement `busbar_contract::secure::SecureVec`.
     pub fn grant<'a>(
@@ -671,7 +683,7 @@ impl<R: PluginRecords> StoreConnections<R> {
 
 /// What a caller-mode exchange's `outbound` answer does to the stored grant (IF §12.12, §12.2 rule 7): a
 /// GRANT_UPDATE replaces it (stored before the credential is published); a REFUSED R_CONNECT_REQUIRED while a
-/// grant was `passed` deletes it (the server revoked it), so STATUS answers CONN_NONE and the exchange fails
+/// grant was `passed` deletes it (the server revoked it), so STATUS answers [`ConnStatus::None`] and the exchange fails
 /// R_CONNECT_REQUIRED. Anything else leaves the grant as it is.
 pub async fn settle_outbound<R: PluginRecords>(
     connections: &StoreConnections<R>,

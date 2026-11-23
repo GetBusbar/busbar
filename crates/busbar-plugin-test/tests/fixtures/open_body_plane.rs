@@ -102,7 +102,7 @@ impl Plane for OpenBodyPlane {
         out.put_pod(
             t::UP_CARRIER,
             &p::UpCarrier {
-                carrier: p::CARRIER_HTTP,
+                carrier: p::CARRIER_DEFAULT,
                 outbound: p::OUTBOUND_DEFAULT,
             },
         )?;

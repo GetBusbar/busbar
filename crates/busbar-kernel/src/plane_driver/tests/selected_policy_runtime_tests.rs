@@ -12,8 +12,8 @@ use busbar_contract::caps::{Pass, Route};
 use busbar_contract::kinds::codes::KindCode;
 use busbar_contract::services::Caller;
 use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{AUTH_PRINCIPAL, FB_ATTEMPT_USAGE, UNIT_TOKENS};
-use busbar_ports::plane::{PlanePort, PlaneSession, RouteInfo, UsageClass};
+use busbar_plugin_abi::plane::{CALLER_HOLDER, FB_ATTEMPT_USAGE, UNIT_TOKENS};
+use busbar_ports::plane::{route_who, PlanePort, PlaneSession, RouteInfo, UsageClass};
 use busbar_ports::CallCx;
 
 use crate::auth::ChainVerdict;
@@ -442,7 +442,7 @@ fn signed_selected_preparation_rechecks_current_policy_and_revocation_before_han
                     route: 1,
                     methods: 2,
                     flags: 0,
-                    auth: AUTH_PRINCIPAL,
+                    auth: route_who::PRINCIPAL,
                     pattern: "/x".into(),
                     cred_header: None,
                     resource_kinds: Default::default(),
@@ -529,7 +529,7 @@ fn signed_selected_preparation_rechecks_current_policy_and_revocation_before_han
     };
     let mut request = req();
     request.request_id = context.unit();
-    request.auth = AUTH_PRINCIPAL;
+    request.auth = CALLER_HOLDER;
     let kernel = crate::teller::Kernel::new();
     let route = Pass::mint(kernel.seal());
     let make = |_: &Wants, _: Option<&RequestMemberSetReceipt>| NoSend;
@@ -827,7 +827,7 @@ fn a_selected_catalog_attempt_records_its_instance_qualified_pool() {
                     route: 1,
                     methods: 2,
                     flags: 0,
-                    auth: AUTH_PRINCIPAL,
+                    auth: route_who::PRINCIPAL,
                     pattern: "/x".into(),
                     cred_header: None,
                     resource_kinds: Default::default(),
@@ -926,7 +926,7 @@ fn a_selected_catalog_attempt_records_its_instance_qualified_pool() {
     };
     let mut request = req();
     request.request_id = context.unit();
-    request.auth = AUTH_PRINCIPAL;
+    request.auth = CALLER_HOLDER;
     let kernel = crate::teller::Kernel::new();
     let route = Pass::mint(kernel.seal());
     let make = {

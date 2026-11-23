@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! C-TICKET-EITHER (ABI-MIN3-INTERFACE §14, §12.11 round 15): one PRINCIPAL|TICKET route takes a key or a ticket.
+//! C-TICKET-EITHER (ABI-MIN3-INTERFACE §14, §12.11 round 15): one HOLDER route takes a key or a credential core issued for its resource (kernel admission bits PRINCIPAL|TICKET).
 //!
 //! W1-K8B's arms are the class rules (`busbar_kernel::auth::route_chain`): the default effective set, the
 //! per-request classification ((d): a ticket-marked credential runs TICKET only, never the key chain) and (e)
@@ -9,11 +9,9 @@
 //! (`ticket_either_arms`).
 
 use busbar_kernel::auth::route_chain::{applied_class, effective_classes};
-use busbar_plugin_abi::plane::{
-    AUTH_OPERATOR, AUTH_OPTIONAL, AUTH_PRINCIPAL, AUTH_PUBLIC, AUTH_TICKET,
-};
+use busbar_ports::plane::route_who::{OPERATOR, OPTIONAL, PRINCIPAL, PUBLIC, TICKET};
 
-const EITHER: u32 = AUTH_PRINCIPAL | AUTH_TICKET;
+const EITHER: u32 = PRINCIPAL | TICKET;
 
 fn is_ticket(credential: &str) -> bool {
     credential.starts_with("ek_")
@@ -27,32 +25,32 @@ fn the_default_set_and_per_request_classification() {
         "a mask with both defaults to both"
     );
     assert_eq!(
-        effective_classes("models", AUTH_PRINCIPAL | AUTH_OPTIONAL, None),
-        Ok(AUTH_PRINCIPAL)
+        effective_classes("models", PRINCIPAL | OPTIONAL, None),
+        Ok(PRINCIPAL)
     );
     assert_eq!(
-        effective_classes("health", AUTH_PUBLIC | AUTH_OPERATOR, None),
-        Ok(AUTH_PUBLIC),
+        effective_classes("health", PUBLIC | OPERATOR, None),
+        Ok(PUBLIC),
         "the lowest bit"
     );
     assert_eq!(
         applied_class(EITHER, Some("sk-live-key"), is_ticket),
-        AUTH_PRINCIPAL,
+        PRINCIPAL,
         "(a) a key runs the chain"
     );
     assert_eq!(
         applied_class(EITHER, Some("ek_minted"), is_ticket),
-        AUTH_TICKET,
+        TICKET,
         "(b) a ticket runs TICKET"
     );
     assert_eq!(
         applied_class(EITHER, None, is_ticket),
-        AUTH_PRINCIPAL,
+        PRINCIPAL,
         "no credential: PRINCIPAL refuses it"
     );
     assert_eq!(
-        applied_class(AUTH_PRINCIPAL, Some("ek_expired"), is_ticket),
-        AUTH_PRINCIPAL,
+        applied_class(PRINCIPAL, Some("ek_expired"), is_ticket),
+        PRINCIPAL,
         "(d) a set without TICKET never classifies"
     );
 }
@@ -60,34 +58,27 @@ fn the_default_set_and_per_request_classification() {
 #[test]
 fn routes_auth_narrows_the_set_and_refuses_a_class_the_route_does_not_offer() {
     assert_eq!(
-        effective_classes("calls", EITHER, Some(AUTH_PRINCIPAL)),
-        Ok(AUTH_PRINCIPAL)
+        effective_classes("calls", EITHER, Some(PRINCIPAL)),
+        Ok(PRINCIPAL)
     );
     assert_eq!(
-        applied_class(AUTH_PRINCIPAL, Some("ek_minted"), is_ticket),
-        AUTH_PRINCIPAL,
+        applied_class(PRINCIPAL, Some("ek_minted"), is_ticket),
+        PRINCIPAL,
         "(e) with `principal` a ticket goes to the key chain, which refuses it"
     );
+    assert_eq!(effective_classes("calls", EITHER, Some(TICKET)), Ok(TICKET));
     assert_eq!(
-        effective_classes("calls", EITHER, Some(AUTH_TICKET)),
-        Ok(AUTH_TICKET)
-    );
-    assert_eq!(
-        applied_class(AUTH_TICKET, Some("sk-live-key"), is_ticket),
-        AUTH_TICKET,
+        applied_class(TICKET, Some("sk-live-key"), is_ticket),
+        TICKET,
         "(e) with `ticket` a key is judged as a ticket, which refuses it"
     );
     assert_eq!(effective_classes("calls", EITHER, Some(EITHER)), Ok(EITHER));
     assert_eq!(
-        effective_classes("models", AUTH_PRINCIPAL, Some(AUTH_PUBLIC)),
+        effective_classes("models", PRINCIPAL, Some(PUBLIC)),
         Err("routes.models.auth names 'public', which route 'models' does not offer".to_owned())
     );
     assert_eq!(
-        effective_classes(
-            "models",
-            AUTH_PRINCIPAL | AUTH_OPTIONAL,
-            Some(AUTH_PRINCIPAL | AUTH_OPTIONAL)
-        ),
+        effective_classes("models", PRINCIPAL | OPTIONAL, Some(PRINCIPAL | OPTIONAL)),
         Err("routes.models.auth must be one class word or [principal, ticket]".to_owned())
     );
     assert!(effective_classes("bare", 0, None).is_err());
@@ -319,7 +310,7 @@ fn ticket_either_arms() {
         "(e) the ticket the principal route refused was not spent"
     );
 
-    // (f) Two concurrent presentations of one MINT_ONCE ticket, one per replica: exactly one is admitted.
+    // (f) Two concurrent presentations of one single-use ticket, one per replica: exactly one is admitted.
     let once = mint(60);
     let presented = bearer(&once);
     let (left, right) = rt.block_on(async {

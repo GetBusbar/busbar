@@ -975,7 +975,7 @@ pub fn reject(status: u16, message: &str) -> Value {
     json!({ "reject": { "status": status, "message": message } })
 }
 
-/// The streaming plane's own word for an OpenAI Realtime far end (its D_DIALECT). `openai` is the
+/// The streaming plane's own word for an OpenAI Realtime far end (its D_PROVIDER_PROTOCOL). `openai` is the
 /// llm plane's word: an entry belongs to the plane declaring its protocol, so a streams member on an
 /// `openai` provider is refused (A3 F2).
 pub const REALTIME_PROTOCOL: &str = "openai_realtime";

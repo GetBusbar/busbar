@@ -12,10 +12,11 @@ use std::time::{Duration, Instant};
 
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_abi::plane::{
-    CARRIER_HTTP, CARRIER_STDIO, CH_FRAME_NDJSON, CH_PER_CALLER, CH_SERIAL, DX_BROADCAST, DX_FINAL,
+    CARRIER_STDIO, CH_FRAME_NDJSON, CH_PER_CALLER, CH_SERIAL, DX_BROADCAST, DX_FINAL,
     DX_OUTSTANDING, DX_RESIGHT, P_SIGNAL, P_TEXT,
 };
 use busbar_plugin_abi::records::Records;
+use busbar_ports::plane::core_carrier;
 use tokio::io::{
     duplex, split, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHalf,
     WriteHalf,
@@ -539,7 +540,7 @@ async fn an_http_broadcast_preserves_the_key_and_channels_subject() {
     let mut f = fixture(up.clone()).await;
     let subject = [9u8; 32];
     let mut r = req(&f.budget, &f.authority, 1, "k", CH_PER_CALLER);
-    r.carrier = CARRIER_HTTP;
+    r.carrier = core_carrier::HTTP;
     r.subject = Some(subject);
     let mut a = attach(&f, &up, r).await.unwrap();
     a.ready(b"").unwrap();
@@ -890,7 +891,7 @@ async fn a_held_request_streams_in_and_takes_no_writes() {
     let up = Arc::new(upstream(300));
     let mut f = fixture(up.clone()).await;
     let mut r = req(&f.budget, &f.authority, 1, "k", 0);
-    r.carrier = CARRIER_HTTP;
+    r.carrier = core_carrier::HTTP;
     r.framing = busbar_plugin_abi::plane::CH_FRAME_SSE;
     let mut a = attach(&f, &up, r).await.unwrap();
     a.ready(b"").unwrap();

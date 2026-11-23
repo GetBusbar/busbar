@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! PV-3 (DESIGN-REFINE PROVIDERS recommendation 2): a provider entry's `protocol` names exactly one
-//! plane, so a dialect word (`D_DIALECT`) is declared by one admitted plane only. An image whose
+//! plane, so a dialect word (`D_PROVIDER_PROTOCOL`) is declared by one admitted plane only. An image whose
 //! word another admitted image already declares is refused, naming both images and the word. The
 //! stub planes here state only what a describe states; the admission reads nothing else, so a
 //! linked image and a dropped-in one meet the same refusal. Pure: no plane list is installed.
@@ -68,13 +68,13 @@ fn one_image_declaring_a_dialect_word_twice_stays_describe_invalid() {
     let describe = |words: &[&str]| {
         let mut r = Reply::new();
         for word in words {
-            r.put_text(t::D_DIALECT, word).unwrap();
+            r.put_text(t::D_PROVIDER_PROTOCOL, word).unwrap();
         }
         decode_describe(Records::new(r.as_bytes()), p::ALL, 0).map(|d| d.dialects.len())
     };
     assert_eq!(describe(&["x"]), Ok(1));
     assert_eq!(
         describe(&["x", "x"]),
-        Err(DescribeInvalid("describe.dialect"))
+        Err(DescribeInvalid("describe.provider_protocol"))
     );
 }

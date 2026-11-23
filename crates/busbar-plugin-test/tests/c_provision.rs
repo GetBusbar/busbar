@@ -12,7 +12,7 @@ use busbar_core_admin::provision::{
     admitted, capped, client_entry, mount_path, mounted, refusal, strip_credentials, Verified,
 };
 
-/// The instance's D_CRED_HEADER headers.
+/// The instance's D_CARRIER credential headers.
 fn creds() -> Vec<HeaderName> {
     vec![HeaderName::from_static("x-api-key")]
 }

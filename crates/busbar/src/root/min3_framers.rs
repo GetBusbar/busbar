@@ -6,11 +6,10 @@
 
 use std::sync::Arc;
 
-use busbar_plugin_abi::plane::{
-    CARRIER_DEFAULT, CARRIER_GRPC, CARRIER_HTTP, CARRIER_RTC, CARRIER_STDIO, CARRIER_WEBSOCKET,
-};
+use busbar_plugin_abi::plane::{CARRIER_DATAGRAM, CARRIER_DEFAULT, CARRIER_STDIO};
 use busbar_plugin_abi::transport::{FB_CLIENT, FB_DATAGRAM, FB_SERVER};
 use busbar_plugin_abi::types::KindCode;
+use busbar_ports::plane::core_carrier;
 
 use super::min3_boot::transports::ServedTransport;
 
@@ -18,10 +17,10 @@ use super::min3_boot::transports::ServedTransport;
 /// `[package.metadata.busbar.carriers]` key names each by. `CARRIER_STDIO` is core's own child-process path
 /// and `CARRIER_DEFAULT` means "the route's carrier": neither is ever a slot of the table.
 const CARRIERS: [(u32, &str); 4] = [
-    (CARRIER_HTTP, "http"),
-    (CARRIER_GRPC, "grpc"),
-    (CARRIER_WEBSOCKET, "websocket"),
-    (CARRIER_RTC, "rtc"),
+    (core_carrier::HTTP, "http"),
+    (core_carrier::GRPC, "grpc"),
+    (core_carrier::WEBSOCKET, "websocket"),
+    (CARRIER_DATAGRAM, "rtc"),
 ];
 
 /// One carrier the build assigns, generated from `[package.metadata.busbar.carriers]` into `$OUT_DIR/linked.rs`
@@ -84,10 +83,10 @@ impl std::fmt::Display for CarrierRefused {
 fn slot(carrier: u32) -> Result<usize, CarrierRefused> {
     match carrier {
         CARRIER_DEFAULT => Err(CarrierRefused::Unresolved),
-        CARRIER_HTTP => Ok(0),
-        CARRIER_GRPC => Ok(1),
-        CARRIER_WEBSOCKET => Ok(2),
-        CARRIER_RTC => Ok(3),
+        core_carrier::HTTP => Ok(0),
+        core_carrier::GRPC => Ok(1),
+        core_carrier::WEBSOCKET => Ok(2),
+        CARRIER_DATAGRAM => Ok(3),
         CARRIER_STDIO => Err(CarrierRefused::Stdio),
         other => Err(CarrierRefused::OutOfRange(other)),
     }
@@ -169,7 +168,7 @@ impl Carriers<Arc<str>> {
 
     /// Validation on DESCRIBED facts (nothing is opened: `--validate` opens nothing): every assigned image is an
     /// admitted transport with the carrier's role, the client role for every stream carrier and the datagram
-    /// role for `CARRIER_RTC`. `described` answers an identity's kind and describe facts, `None` when it is
+    /// role for `CARRIER_DATAGRAM`. `described` answers an identity's kind and describe facts, `None` when it is
     /// not admitted.
     fn check(&self, described: impl Fn(&str) -> Option<(KindCode, u64)>) -> Result<(), String> {
         for (carrier, word) in CARRIERS {
@@ -179,7 +178,7 @@ impl Carriers<Arc<str>> {
             let (kind, facts) = described(&**identity).ok_or_else(|| {
                 format!("carrier `{word}`: its transport image `{identity}` is not admitted")
             })?;
-            let role = if carrier == CARRIER_RTC {
+            let role = if carrier == CARRIER_DATAGRAM {
                 facts & FB_DATAGRAM != 0
             } else {
                 facts & FB_CLIENT != 0 && facts & FB_DATAGRAM == 0
@@ -187,7 +186,7 @@ impl Carriers<Arc<str>> {
             if kind != KindCode::Transport || !role {
                 return Err(format!(
                     "carrier `{word}`: image `{identity}` is not a transport with the {} role",
-                    if carrier == CARRIER_RTC {
+                    if carrier == CARRIER_DATAGRAM {
                         "datagram"
                     } else {
                         "stream client"
@@ -204,10 +203,10 @@ impl Carriers<Arc<str>> {
 /// no carrier.
 pub(crate) fn carrier_of_claim(word: &str) -> Option<u32> {
     match word.to_ascii_lowercase().as_str() {
-        "http" | "https" | "sse" => Some(CARRIER_HTTP),
-        "grpc" => Some(CARRIER_GRPC),
-        "ws" | "wss" | "websocket" => Some(CARRIER_WEBSOCKET),
-        "webrtc" | "rtc" => Some(CARRIER_RTC),
+        "http" | "https" | "sse" => Some(core_carrier::HTTP),
+        "grpc" => Some(core_carrier::GRPC),
+        "ws" | "wss" | "websocket" => Some(core_carrier::WEBSOCKET),
+        "webrtc" | "rtc" => Some(CARRIER_DATAGRAM),
         _ => None,
     }
 }
@@ -335,7 +334,7 @@ fn declared_table(
         .map(|(carrier, rows, messages, _)| DeclaredCarrier {
             carrier: *carrier,
             schemes: rows,
-            rides_streams: rows.is_empty() && !*messages && *carrier != CARRIER_RTC,
+            rides_streams: rows.is_empty() && !*messages && *carrier != CARRIER_DATAGRAM,
             messages: *messages,
         })
         .collect();
@@ -378,7 +377,7 @@ fn declared_framing(
     if port.messages() || !port.owned_head().is_empty() {
         return (port.messages(), Arc::from(port.owned_head()));
     }
-    if carrier == CARRIER_WEBSOCKET {
+    if carrier == core_carrier::WEBSOCKET {
         (
             true,
             Arc::from(

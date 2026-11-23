@@ -793,8 +793,11 @@ fn declared_routes(
     use busbar_contract::route::{
         METHOD_DELETE, METHOD_GET, METHOD_PATCH, METHOD_POST, METHOD_PUT,
     };
-    use busbar_plugin_abi::plane::{
-        AUTH_OPERATOR, AUTH_OPTIONAL, AUTH_PRINCIPAL, AUTH_PUBLIC, AUTH_SIGNED_INGRESS, AUTH_TICKET,
+    // Core-derived admission bits (the route class decides them; no plugin states a mask).
+    use busbar_plugin_abi::vocab::route1::{
+        WHO_OPERATOR as AUTH_OPERATOR, WHO_OPTIONAL as AUTH_OPTIONAL,
+        WHO_PRINCIPAL as AUTH_PRINCIPAL, WHO_PUBLIC as AUTH_PUBLIC,
+        WHO_SIGNED_INGRESS as AUTH_SIGNED_INGRESS, WHO_TICKET as AUTH_TICKET,
     };
     // The five verbs a data route is mounted on (the root's `port_mount::methods_of`).
     const METHODS: [(u32, &str); 5] = [

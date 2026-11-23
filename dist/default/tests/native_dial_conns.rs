@@ -30,9 +30,9 @@ use busbar_contract::storage::{StorageAccount, StorageDenied, StorageSource};
 use busbar_core_connector::native_dial::NativeCarrier;
 use busbar_core_connector::reuse::ReusePosture;
 use busbar_core_connector::{Connector, Judged, Verdict};
-use busbar_plugin_abi::plane::CARRIER_HTTP;
 use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
+use busbar_ports::plane::core_carrier;
 
 const OWNER: InstanceId = InstanceId(11);
 const NEED: NeedId = NeedId(1);
@@ -221,7 +221,7 @@ fn fixture() -> Fixture {
                 messages: port.messages(),
                 owned_head: Arc::from(port.owned_head()),
                 port,
-                carrier: CARRIER_HTTP,
+                carrier: core_carrier::HTTP,
                 stall_ms: None,
             }],
             StorageSource::new(Arc::clone(&account) as Arc<dyn StorageAccount>),

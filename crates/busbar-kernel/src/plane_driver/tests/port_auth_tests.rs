@@ -9,11 +9,9 @@ use busbar_plugin_abi::fail::refused::{
     R_AUTH_REQUIRED, R_BAD_CREDENTIAL, R_EXPIRED, R_POLICY, R_REPLAYED,
 };
 use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{
-    AUTH_OPERATOR, AUTH_OPTIONAL, AUTH_PRINCIPAL, AUTH_PUBLIC, AUTH_SIGNED_INGRESS, AUTH_TICKET,
-};
 use busbar_plugin_abi::records::{tag as g, Records};
 use busbar_ports::auth::Identity;
+use busbar_ports::plane::route_who;
 
 use super::{
     admit, bearer, classify, effective_classes, plain_refusal, subject_identity, Credentials,
@@ -84,37 +82,46 @@ async fn run(
 #[test]
 fn the_default_effective_set_is_the_lowest_bit_plus_ticket_beside_principal() {
     assert_eq!(
-        effective_classes(AUTH_PRINCIPAL | AUTH_TICKET, None),
-        Ok(AUTH_PRINCIPAL | AUTH_TICKET)
+        effective_classes(route_who::PRINCIPAL | route_who::TICKET, None),
+        Ok(route_who::PRINCIPAL | route_who::TICKET)
     );
     assert_eq!(
-        effective_classes(AUTH_OPTIONAL | AUTH_PUBLIC, None),
-        Ok(AUTH_OPTIONAL)
+        effective_classes(route_who::OPTIONAL | route_who::PUBLIC, None),
+        Ok(route_who::OPTIONAL)
     );
-    assert_eq!(effective_classes(AUTH_PUBLIC, None), Ok(AUTH_PUBLIC));
     assert_eq!(
-        effective_classes(AUTH_TICKET | AUTH_PUBLIC, None),
-        Ok(AUTH_PUBLIC)
+        effective_classes(route_who::PUBLIC, None),
+        Ok(route_who::PUBLIC)
+    );
+    assert_eq!(
+        effective_classes(route_who::TICKET | route_who::PUBLIC, None),
+        Ok(route_who::PUBLIC)
     );
 }
 
 #[test]
 fn a_configured_set_must_lie_inside_the_mask() {
-    let mask = AUTH_PRINCIPAL | AUTH_TICKET | AUTH_PUBLIC;
-    assert_eq!(effective_classes(mask, Some(AUTH_TICKET)), Ok(AUTH_TICKET));
-    assert!(effective_classes(mask, Some(AUTH_OPERATOR)).is_err());
+    let mask = route_who::PRINCIPAL | route_who::TICKET | route_who::PUBLIC;
+    assert_eq!(
+        effective_classes(mask, Some(route_who::TICKET)),
+        Ok(route_who::TICKET)
+    );
+    assert!(effective_classes(mask, Some(route_who::OPERATOR)).is_err());
     assert!(effective_classes(mask, Some(0)).is_err());
     assert!(effective_classes(0, None).is_err());
 }
 
 #[test]
 fn a_ticket_beside_principal_is_classified_per_request() {
-    let both = AUTH_PRINCIPAL | AUTH_TICKET;
+    let both = route_who::PRINCIPAL | route_who::TICKET;
     let d = door(Err(TicketDenied::Invalid));
-    assert_eq!(classify(both, Some(TICKET), &d), AUTH_TICKET);
-    assert_eq!(classify(both, Some("sk-key"), &d), AUTH_PRINCIPAL);
-    assert_eq!(classify(both, None, &d), AUTH_PRINCIPAL);
-    assert_eq!(classify(AUTH_PUBLIC, Some(TICKET), &d), AUTH_PUBLIC);
+    assert_eq!(classify(both, Some(TICKET), &d), route_who::TICKET);
+    assert_eq!(classify(both, Some("sk-key"), &d), route_who::PRINCIPAL);
+    assert_eq!(classify(both, None, &d), route_who::PRINCIPAL);
+    assert_eq!(
+        classify(route_who::PUBLIC, Some(TICKET), &d),
+        route_who::PUBLIC
+    );
 }
 
 #[test]
@@ -129,13 +136,15 @@ fn the_bearer_is_read_from_the_authorization_header_whatever_its_case() {
 #[tokio::test]
 async fn principal_without_an_identity_is_refused_and_a_bad_credential_is_named() {
     let d = door(Err(TicketDenied::Invalid));
-    let r = run(AUTH_PRINCIPAL, anonymous(), &d).await.unwrap_err();
+    let r = run(route_who::PRINCIPAL, anonymous(), &d)
+        .await
+        .unwrap_err();
     assert_eq!((r.code, r.status), (R_AUTH_REQUIRED, 401));
     let creds = Credentials {
         principal: Principal::Rejected(busbar_plugin_abi::kinds::auth::auth::BAD_CREDENTIAL),
         ..anonymous()
     };
-    let r = run(AUTH_PRINCIPAL, creds, &d).await.unwrap_err();
+    let r = run(route_who::PRINCIPAL, creds, &d).await.unwrap_err();
     assert_eq!((r.code, r.status), (R_BAD_CREDENTIAL, 401));
 }
 
@@ -146,8 +155,8 @@ async fn principal_hands_the_plane_the_verified_identity_records() {
         principal: ada(),
         ..anonymous()
     };
-    let a = run(AUTH_PRINCIPAL, creds, &d).await.unwrap();
-    assert_eq!(a.auth, AUTH_PRINCIPAL);
+    let a = run(route_who::PRINCIPAL, creds, &d).await.unwrap();
+    assert_eq!(a.auth, route_who::PRINCIPAL);
     assert_eq!(a.identity_records(), subject_identity("ada").as_slice());
     assert!(a.ticket_record().is_empty());
 }
@@ -155,7 +164,7 @@ async fn principal_hands_the_plane_the_verified_identity_records() {
 #[tokio::test]
 async fn optional_and_public_admit_without_credentials_and_with_an_empty_identity() {
     let d = door(Err(TicketDenied::Invalid));
-    for class in [AUTH_OPTIONAL, AUTH_PUBLIC] {
+    for class in [route_who::OPTIONAL, route_who::PUBLIC] {
         let a = run(class, anonymous(), &d).await.unwrap();
         assert_eq!(a.auth, class);
         assert!(a.identity.is_none());
@@ -170,7 +179,7 @@ async fn optional_refuses_a_credential_that_was_presented_and_rejected() {
         principal: Principal::Rejected(busbar_plugin_abi::kinds::auth::auth::EXPIRED),
         ..anonymous()
     };
-    let r = run(AUTH_OPTIONAL, creds, &d).await.unwrap_err();
+    let r = run(route_who::OPTIONAL, creds, &d).await.unwrap_err();
     assert_eq!(r.code, R_EXPIRED);
 }
 
@@ -181,8 +190,8 @@ async fn a_ticket_admits_with_its_subject_and_record() {
         bearer: Some(Presented::new(TICKET)),
         ..anonymous()
     };
-    let a = run(AUTH_TICKET, creds, &d).await.unwrap();
-    assert_eq!(a.auth, AUTH_TICKET);
+    let a = run(route_who::TICKET, creds, &d).await.unwrap();
+    assert_eq!(a.auth, route_who::TICKET);
     assert_eq!(a.ticket_record(), b"state");
     let mut recs = Records::new(a.identity_records());
     let first = recs.next().unwrap().unwrap();
@@ -209,7 +218,7 @@ async fn a_ticket_denial_is_final_and_maps_to_the_generic_codes() {
             principal: ada(),
             ..anonymous()
         };
-        let r = run(AUTH_PRINCIPAL | AUTH_TICKET, creds, &d)
+        let r = run(route_who::PRINCIPAL | route_who::TICKET, creds, &d)
             .await
             .unwrap_err();
         assert_eq!((r.code, r.status), (code, status), "{denied:?}");
@@ -224,39 +233,46 @@ async fn a_key_on_a_principal_and_ticket_route_runs_principal() {
         principal: ada(),
         ..anonymous()
     };
-    let a = run(AUTH_PRINCIPAL | AUTH_TICKET, creds, &d).await.unwrap();
-    assert_eq!(a.auth, AUTH_PRINCIPAL);
+    let a = run(route_who::PRINCIPAL | route_who::TICKET, creds, &d)
+        .await
+        .unwrap();
+    assert_eq!(a.auth, route_who::PRINCIPAL);
 }
 
 #[tokio::test]
 async fn a_ticket_class_with_no_bearer_needs_authentication() {
     let d = door(Ok(("s", None)));
-    let r = run(AUTH_TICKET, anonymous(), &d).await.unwrap_err();
+    let r = run(route_who::TICKET, anonymous(), &d).await.unwrap_err();
     assert_eq!(r.code, R_AUTH_REQUIRED);
 }
 
 #[tokio::test]
 async fn operator_and_signed_ingress_follow_what_the_route_checked() {
     let d = door(Err(TicketDenied::Invalid));
-    let r = run(AUTH_OPERATOR, anonymous(), &d).await.unwrap_err();
+    let r = run(route_who::OPERATOR, anonymous(), &d).await.unwrap_err();
     assert_eq!(r.code, R_POLICY);
     let ok = Credentials {
         operator: true,
         ..anonymous()
     };
     assert_eq!(
-        run(AUTH_OPERATOR, ok, &d).await.unwrap().auth,
-        AUTH_OPERATOR
+        run(route_who::OPERATOR, ok, &d).await.unwrap().auth,
+        route_who::OPERATOR
     );
-    let r = run(AUTH_SIGNED_INGRESS, anonymous(), &d).await.unwrap_err();
+    let r = run(route_who::SIGNED_INGRESS, anonymous(), &d)
+        .await
+        .unwrap_err();
     assert_eq!(r.code, R_BAD_CREDENTIAL);
     let signed = Credentials {
         signed: Some(true),
         ..anonymous()
     };
     assert_eq!(
-        run(AUTH_SIGNED_INGRESS, signed, &d).await.unwrap().auth,
-        AUTH_SIGNED_INGRESS
+        run(route_who::SIGNED_INGRESS, signed, &d)
+            .await
+            .unwrap()
+            .auth,
+        route_who::SIGNED_INGRESS
     );
 }
 
@@ -296,7 +312,7 @@ async fn two_requests_as_one_principal_hand_the_plane_the_same_identity_bytes() 
             ..anonymous()
         };
         seen.push(
-            run(AUTH_PRINCIPAL, creds, &d)
+            run(route_who::PRINCIPAL, creds, &d)
                 .await
                 .unwrap()
                 .identity_records()
@@ -330,7 +346,7 @@ fn b_identity_on_this_thread(requests: usize) -> (f64, f64, i64) {
                 principal: Principal::Verified(Subject::Shared(std::sync::Arc::clone(&name))),
                 ..anonymous()
             };
-            let a = run(AUTH_PRINCIPAL, creds, &d).await.unwrap();
+            let a = run(route_who::PRINCIPAL, creds, &d).await.unwrap();
             std::hint::black_box(a.identity_records());
         });
     };
@@ -405,7 +421,7 @@ async fn a_signed_ingress_route_admits_only_on_the_signature_and_carries_no_iden
                 signed,
                 ..anonymous()
             };
-            let refused = run(AUTH_SIGNED_INGRESS, creds, &d).await.unwrap_err();
+            let refused = run(route_who::SIGNED_INGRESS, creds, &d).await.unwrap_err();
             assert_eq!(
                 refused.code, R_BAD_CREDENTIAL,
                 "signed={signed:?} operator={operator}: nothing stands in for the signature"
@@ -418,8 +434,8 @@ async fn a_signed_ingress_route_admits_only_on_the_signature_and_carries_no_iden
         signed: Some(true),
         ..anonymous()
     };
-    let admitted = run(AUTH_SIGNED_INGRESS, creds, &d).await.unwrap();
-    assert_eq!(admitted.auth, AUTH_SIGNED_INGRESS);
+    let admitted = run(route_who::SIGNED_INGRESS, creds, &d).await.unwrap();
+    assert_eq!(admitted.auth, route_who::SIGNED_INGRESS);
     assert!(
         admitted.identity.is_none() && admitted.identity_records().is_empty(),
         "a signed request is admitted with no identity"
@@ -452,7 +468,7 @@ async fn an_operator_route_refuses_every_caller_that_is_not_the_operator() {
         },
     ];
     for (case, creds) in not_the_operator.into_iter().enumerate() {
-        let refused = run(AUTH_OPERATOR, creds, &d).await.unwrap_err();
+        let refused = run(route_who::OPERATOR, creds, &d).await.unwrap_err();
         assert_eq!(
             refused.code, R_POLICY,
             "case {case}: a caller that is not the operator was not refused by policy"
@@ -463,8 +479,8 @@ async fn an_operator_route_refuses_every_caller_that_is_not_the_operator() {
         ..anonymous()
     };
     assert_eq!(
-        run(AUTH_OPERATOR, operator, &d).await.unwrap().auth,
-        AUTH_OPERATOR
+        run(route_who::OPERATOR, operator, &d).await.unwrap().auth,
+        route_who::OPERATOR
     );
 }
 
@@ -481,7 +497,7 @@ async fn a_principal_route_is_never_satisfied_by_the_operator_or_a_signature_alo
             signed,
             ..anonymous()
         };
-        let refused = run(AUTH_PRINCIPAL, creds, &d).await.unwrap_err();
+        let refused = run(route_who::PRINCIPAL, creds, &d).await.unwrap_err();
         assert_eq!(
             (refused.code, refused.status),
             (R_AUTH_REQUIRED, 401),
@@ -517,10 +533,11 @@ mod carriers {
     use busbar_plugin_abi::fail::FaultReason;
     use busbar_plugin_abi::host_side::caller::BoxFut;
     use busbar_plugin_abi::plane::{
-        AUDIT_APPLIED, AUTH_OPTIONAL, AUTH_PRINCIPAL, AUTH_PUBLIC, CALLERS_SHARED, MONEY_NONE,
+        AUDIT_APPLIED, CALLERS_SHARED, CALLER_ANYONE, CALLER_HOLDER, CALLER_PUBLIC, MONEY_NONE,
         RENDER_CATALOG, ROUTE_CATALOG, ROUTE_LINE, SCOPE_NONE, SCOPE_WALK,
     };
     use busbar_plugin_abi::records::{tag as g, Records};
+    use busbar_ports::plane::route_who;
     use busbar_ports::plane::{
         PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
     };
@@ -1005,7 +1022,7 @@ mod carriers {
         assert!(records.next().is_none(), "{case}: one record only");
     }
 
-    /// OWED-095 E:29 (cut-root/TESTS.tsv:112): a native public route (AUTH_PUBLIC) is admitted
+    /// OWED-095 E:29 (cut-root/TESTS.tsv:112): a native public route (route_who::PUBLIC) is admitted
     /// without the data chain: the plane's serve is handed no identity, no ticket record and none
     /// of the caller's credential carriers (authorization, cookie, proxy-authorization and every
     /// other `CLIENT_CREDENTIAL_FIELDS` field), whether the caller presented nothing or a
@@ -1014,7 +1031,7 @@ mod carriers {
     /// answers no route and the plane is never crossed.
     #[test]
     fn a_public_route_is_served_by_the_planes_serve_without_a_credential() {
-        let plane = Recording::new(vec![route(PUBLIC, 0, AUTH_PUBLIC, "/hook")]);
+        let plane = Recording::new(vec![route(PUBLIC, 0, route_who::PUBLIC, "/hook")]);
         let driver = driver_of(&plane);
         let budget = ProcessAdmission::with_limits(4, 64, 8);
         for (case, creds) in [
@@ -1032,7 +1049,7 @@ mod carriers {
                 .iter()
                 .find(|c| c.call == "request")
                 .unwrap_or_else(|| panic!("{case}: the plane's serve ran"));
-            assert_eq!(request.auth, AUTH_PUBLIC, "{case}");
+            assert_eq!(request.auth, CALLER_PUBLIC, "{case}");
             assert!(request.identity.is_empty(), "{case}: no identity is handed");
             assert!(request.ticket_record.is_empty(), "{case}");
             assert_eq!(request.body, b"go", "{case}");
@@ -1062,7 +1079,7 @@ mod carriers {
         let plane = Recording::new(vec![route(
             CATALOG,
             ROUTE_CATALOG,
-            AUTH_PRINCIPAL,
+            route_who::PRINCIPAL,
             "/v1/models",
         )]);
         let driver = driver_of(&plane);
@@ -1130,7 +1147,7 @@ mod carriers {
     /// host line carrier's own (`PlaneIn.carrier`), with the carrier's principal as its identity.
     #[test]
     fn only_the_host_line_carrier_adds_a_session_after_external_fields_are_filtered() {
-        let plane = Recording::new(vec![route(LINE, ROUTE_LINE, AUTH_PRINCIPAL, "/line")]);
+        let plane = Recording::new(vec![route(LINE, ROUTE_LINE, route_who::PRINCIPAL, "/line")]);
         let seat = PortSeat {
             public_url: None,
             image: Arc::new(
@@ -1221,8 +1238,8 @@ mod carriers {
     #[test]
     fn a_line_arrival_carries_its_carrier_id_in_the_typed_field() {
         let plane = Recording::new(vec![
-            route(LINE, ROUTE_LINE, AUTH_PRINCIPAL, "/line"),
-            route(CLAIM, 0, AUTH_PRINCIPAL, "/claim"),
+            route(LINE, ROUTE_LINE, route_who::PRINCIPAL, "/line"),
+            route(CLAIM, 0, route_who::PRINCIPAL, "/claim"),
         ]);
         let seat = PortSeat {
             public_url: None,
@@ -1311,7 +1328,7 @@ mod carriers {
     /// plane in `TargetIn`: port_upstream_tests `a_candidate_is_the_plane_s_target_with_its_params`.)
     #[test]
     fn every_piece_lends_the_units_claim_dialect_and_caller_reference() {
-        let plane = Recording::new(vec![route(CLAIM, 0, AUTH_PRINCIPAL, "/claim")]);
+        let plane = Recording::new(vec![route(CLAIM, 0, route_who::PRINCIPAL, "/claim")]);
         let driver = driver_of(&plane);
         let budget = ProcessAdmission::with_limits(4, 64, 8);
         let seam = Arc::new(Seam::default());
@@ -1335,7 +1352,7 @@ mod carriers {
                 .find(|c| c.call == "request")
                 .unwrap_or_else(|| panic!("{case}: the plane's request ran"))
                 .clone();
-            assert_eq!(request.auth, AUTH_PRINCIPAL, "{case}");
+            assert_eq!(request.auth, CALLER_HOLDER, "{case}");
             exactly_the_subject(&request.identity, "key-alice", case);
             assert!(request.ticket_record.is_empty(), "{case}");
             assert_eq!(request.headers, permitted(), "{case}");
@@ -1352,7 +1369,7 @@ mod carriers {
     /// record, no credential field, governed or not.
     #[test]
     fn a_unit_lent_no_caller_reference_frames_it_absent() {
-        let plane = Recording::new(vec![route(OPEN, 0, AUTH_OPTIONAL, "/open")]);
+        let plane = Recording::new(vec![route(OPEN, 0, route_who::OPTIONAL, "/open")]);
         let driver = driver_of(&plane);
         let budget = ProcessAdmission::with_limits(4, 64, 8);
         let seam = Arc::new(Seam::default());
@@ -1369,7 +1386,7 @@ mod carriers {
                 .iter()
                 .find(|c| c.call == "request")
                 .unwrap_or_else(|| panic!("{case}: the plane's request ran"));
-            assert_eq!(request.auth, AUTH_OPTIONAL, "{case}");
+            assert_eq!(request.auth, CALLER_ANYONE, "{case}");
             assert!(request.identity.is_empty(), "{case}: the caller is absent");
             assert!(request.ticket_record.is_empty(), "{case}");
             assert_eq!(request.headers, permitted(), "{case}");
@@ -1462,11 +1479,16 @@ mod carriers {
         let refusals = CoreRefusals::new();
         let resolver = Resolver::new(&NoIntents, None);
         for (case, class, creds, expected) in [
-            ("alice", AUTH_PRINCIPAL, keyed("key-alice"), "key-alice"),
-            ("bob", AUTH_PRINCIPAL, keyed("key-bob"), "key-bob"),
+            (
+                "alice",
+                route_who::PRINCIPAL,
+                keyed("key-alice"),
+                "key-alice",
+            ),
+            ("bob", route_who::PRINCIPAL, keyed("key-bob"), "key-bob"),
             (
                 "open chain",
-                AUTH_OPTIONAL,
+                route_who::OPTIONAL,
                 anonymous(),
                 crate::auth::native_chain::ANONYMOUS,
             ),

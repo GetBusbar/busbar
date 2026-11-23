@@ -10,7 +10,7 @@ pub use busbar_plugin_abi::need::need::{
 };
 use busbar_plugin_abi::plane::{self, tag};
 use busbar_plugin_abi::records::{
-    tag as generic, Full, Pod, Rec, RecErr, Records, Reply, U32Rec, Writer,
+    tag as generic, Full, Pod, RecErr, Records, Reply, U32Rec, Writer,
 };
 use busbar_plugin_abi::types::Pair;
 use zeroize::Zeroize;
@@ -27,264 +27,6 @@ pub fn decode_provider_schema<'o>(describe: Records<'o>) -> Result<Option<&'o st
         }
     }
     Ok(schema)
-}
-
-/// Round 15: every D_DIALECT_AUTH item as a typed presentation, in describe order. A dialect not among the
-/// image's D_DIALECT items, a second row for one dialect, an unknown presentation word, a field that does
-/// not belong to the presentation, a missing DA_SIGN_SERVICE/DA_REGION_DEFAULT under PRESENT_SIGN, or a
-/// TEXT outside the charset/length of §8.6 is RecErr (the registry refuses DescribeInvalid). Borrowed; the
-/// registry copies it once at `add` into `DialectAuthOwned` (cold).
-///
-/// W1-A10: a misplaced tag is `Unknown(tag)` (a DA_* field outside D_DIALECT_AUTH or under the other
-/// presentation, a field record where the head's TEXT belongs, a third record in a DA_FAMILY); a missing,
-/// repeated or out-of-grammar value is `Size`; a non-zero reserved word is `Reserved`.
-pub fn decode_dialect_auth<'o>(describe: Records<'o>) -> Result<Vec<DialectAuth<'o>>, RecErr> {
-    // The image's dialects first: a row may come before the D_DIALECT item it names.
-    let mut dialects = Vec::new();
-    for rec in describe {
-        let rec = rec?;
-        match rec.tag {
-            tag::D_DIALECT => dialects.push(rec.text()?),
-            // Round 15: the DA_* fields are only valid inside a D_DIALECT_AUTH (FAULT UnknownTag elsewhere).
-            tag::DA_KEY_HEADER..=tag::DA_REGION_DEFAULT => return Err(RecErr::Unknown(rec.tag)),
-            _ => {}
-        }
-    }
-    let mut rows: Vec<DialectAuth<'o>> = Vec::new();
-    for rec in describe {
-        let rec = rec?;
-        if rec.tag != tag::D_DIALECT_AUTH {
-            continue;
-        }
-        let row = dialect_auth_row(rec)?;
-        if !dialects.contains(&row.dialect) || rows.iter().any(|seen| seen.dialect == row.dialect) {
-            return Err(RecErr::Size);
-        }
-        rows.push(row);
-    }
-    Ok(rows)
-}
-
-/// Round 15: one D_DIALECT_AUTH row. Core vocabulary only: nothing in it is a plugin settings key.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DialectAuth<'o> {
-    pub dialect: &'o str,
-    pub present: Presentation<'o>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Presentation<'o> {
-    Header {
-        key_header: Option<&'o str>,
-        own_header: Option<&'o str>,
-        passthrough_header: Option<&'o str>,
-        families: Vec<(
-            &'o str, /* prefix */
-            &'o str, /* header, "" = bearer */
-            bool,    /* trim_start */
-        )>,
-    },
-    Sign {
-        service: &'o str,
-        region_after: Vec<&'o str>,
-        region_default: &'o str,
-    },
-}
-
-/// The registry's owned copy (every `&'o str` becomes `Box<str>`; same shape, same field names).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DialectAuthOwned {
-    pub dialect: Box<str>,
-    pub present: PresentationOwned,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PresentationOwned {
-    Header {
-        key_header: Option<Box<str>>,
-        own_header: Option<Box<str>>,
-        passthrough_header: Option<Box<str>>,
-        families: Vec<(Box<str>, Box<str>, bool)>,
-    },
-    Sign {
-        service: Box<str>,
-        region_after: Vec<Box<str>>,
-        region_default: Box<str>,
-    },
-}
-
-impl DialectAuth<'_> {
-    pub fn to_owned(&self) -> DialectAuthOwned {
-        let present = match &self.present {
-            Presentation::Header {
-                key_header,
-                own_header,
-                passthrough_header,
-                families,
-            } => {
-                let mut owned: Vec<(Box<str>, Box<str>, bool)> = Vec::with_capacity(families.len());
-                for &(prefix, header, trim_start) in families {
-                    owned.push((Box::from(prefix), Box::from(header), trim_start));
-                }
-                PresentationOwned::Header {
-                    key_header: key_header.map(Box::from),
-                    own_header: own_header.map(Box::from),
-                    passthrough_header: passthrough_header.map(Box::from),
-                    families: owned,
-                }
-            }
-            Presentation::Sign {
-                service,
-                region_after,
-                region_default,
-            } => {
-                let mut owned: Vec<Box<str>> = Vec::with_capacity(region_after.len());
-                for &label in region_after {
-                    owned.push(Box::from(label));
-                }
-                PresentationOwned::Sign {
-                    service: Box::from(*service),
-                    region_after: owned,
-                    region_default: Box::from(*region_default),
-                }
-            }
-        };
-        DialectAuthOwned {
-            dialect: Box::from(self.dialect),
-            present,
-        }
-    }
-}
-
-/// The presentation words of D_DIALECT_AUTH (core vocabulary).
-pub const PRESENT_HEADER: &str = "header";
-pub const PRESENT_SIGN: &str = "request-signature";
-
-/// §8.6: every D_DIALECT_AUTH TEXT is at most this many bytes.
-const DA_TEXT_MAX: usize = 128;
-/// §8.6 RefusalRec: the status core chose is clamped into 400..=599, and its text is at most 300 bytes.
-const REFUSAL_STATUS_MIN: u16 = 400;
-const REFUSAL_STATUS_MAX: u16 = 599;
-const REFUSAL_TEXT_MAX: usize = 300;
-/// §8.6 TrustAns: the algorithm or critical member a TRUST_VERIFY verdict names, core-cut to 128 bytes.
-const TRUST_NAMED_MAX: usize = 128;
-
-/// One D_DIALECT_AUTH item: TEXT dialect, TEXT presentation word, then that presentation's fields.
-fn dialect_auth_row(rec: Rec<'_>) -> Result<DialectAuth<'_>, RecErr> {
-    let mut fields = rec.nested();
-    let dialect = da_text(head_text(&mut fields)?, Case::Any, false)?;
-    let present = match head_text(&mut fields)? {
-        PRESENT_HEADER => header_fields(fields)?,
-        PRESENT_SIGN => sign_fields(fields)?,
-        _ => return Err(RecErr::Size),
-    };
-    Ok(DialectAuth { dialect, present })
-}
-
-/// The next record, which must be a generic TEXT.
-fn head_text<'o>(fields: &mut Records<'o>) -> Result<&'o str, RecErr> {
-    let rec = fields.next().ok_or(RecErr::Size)??;
-    if rec.tag != generic::TEXT {
-        return Err(RecErr::Unknown(rec.tag));
-    }
-    rec.text()
-}
-
-fn header_fields(fields: Records<'_>) -> Result<Presentation<'_>, RecErr> {
-    let (mut key_header, mut own_header, mut passthrough_header) = (None, None, None);
-    let mut families = Vec::new();
-    for rec in fields {
-        let rec = rec?;
-        match rec.tag {
-            tag::DA_KEY_HEADER => once(&mut key_header, da_text(rec.text()?, Case::Lower, false)?)?,
-            tag::DA_OWN_HEADER => once(&mut own_header, da_text(rec.text()?, Case::Lower, false)?)?,
-            tag::DA_PASSTHROUGH_HEADER => {
-                once(
-                    &mut passthrough_header,
-                    da_text(rec.text()?, Case::Lower, false)?,
-                )?;
-            }
-            tag::DA_FAMILY => families.push(family(rec)?),
-            other => return Err(RecErr::Unknown(other)),
-        }
-    }
-    Ok(Presentation::Header {
-        key_header,
-        own_header,
-        passthrough_header,
-        families,
-    })
-}
-
-fn sign_fields(fields: Records<'_>) -> Result<Presentation<'_>, RecErr> {
-    let (mut service, mut region_default) = (None, None);
-    let mut region_after = Vec::new();
-    for rec in fields {
-        let rec = rec?;
-        match rec.tag {
-            tag::DA_SIGN_SERVICE => once(&mut service, da_text(rec.text()?, Case::Any, false)?)?,
-            tag::DA_REGION_AFTER => region_after.push(da_text(rec.text()?, Case::Any, false)?),
-            tag::DA_REGION_DEFAULT => {
-                once(&mut region_default, da_text(rec.text()?, Case::Any, false)?)?
-            }
-            other => return Err(RecErr::Unknown(other)),
-        }
-    }
-    Ok(Presentation::Sign {
-        service: service.ok_or(RecErr::Size)?,
-        region_after,
-        region_default: region_default.ok_or(RecErr::Size)?,
-    })
-}
-
-/// DA_FAMILY: DaFamilyRec, then exactly a nested TEXT key prefix and a TEXT header ("" = bearer).
-fn family(rec: Rec<'_>) -> Result<(&str, &str, bool), RecErr> {
-    let (head, tail) = rec.pod_tail::<plane::DaFamilyRec>()?;
-    if head._r != 0 {
-        return Err(RecErr::Reserved);
-    }
-    let trim_start = match head.trim_start {
-        0 => false,
-        1 => true,
-        _ => return Err(RecErr::Size),
-    };
-    let mut parts = Records::new(tail);
-    let prefix = da_text(head_text(&mut parts)?, Case::Any, false)?;
-    let header = da_text(head_text(&mut parts)?, Case::Lower, true)?;
-    match parts.next() {
-        None => Ok((prefix, header, trim_start)),
-        Some(Ok(extra)) => Err(RecErr::Unknown(extra.tag)),
-        Some(Err(e)) => Err(e),
-    }
-}
-
-/// A field stated at most once.
-fn once<'o>(slot: &mut Option<&'o str>, value: &'o str) -> Result<(), RecErr> {
-    match slot.replace(value) {
-        None => Ok(()),
-        Some(_) => Err(RecErr::Size),
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Case {
-    Any,
-    /// Header names: lowercase only.
-    Lower,
-}
-
-/// §8.6: ≤ 128 bytes of `[A-Za-z0-9._-]` (`[a-z0-9._-]` for a header name); empty only where `empty` allows.
-fn da_text(text: &str, case: Case, empty: bool) -> Result<&str, RecErr> {
-    let charset = |byte: u8| {
-        byte.is_ascii_lowercase()
-            || byte.is_ascii_digit()
-            || matches!(byte, b'.' | b'_' | b'-')
-            || (case == Case::Any && byte.is_ascii_uppercase())
-    };
-    if text.len() > DA_TEXT_MAX || (text.is_empty() && !empty) || !text.bytes().all(charset) {
-        return Err(RecErr::Size);
-    }
-    Ok(text)
 }
 
 /// `text` cut to at most `max` bytes, at a char boundary.
@@ -502,21 +244,6 @@ pub fn encode_judged(w: &mut impl Writer, answers: &[(u32, u32)]) -> Result<(), 
     Ok(())
 }
 
-/// One MINTED per MINT, in intent order: `status` 0 = minted (`ticket` = the client-facing text, opaque to the
-/// plane), else a generic REFUSED code (`ticket` is ignored and `expires_at_s` is 0).
-pub fn encode_minted(w: &mut impl Writer, answers: &[(u32, u32, u64, &str)]) -> Result<(), Full> {
-    for &(check, status, expires_at_s, ticket) in answers {
-        let ans = plane::MintedRec {
-            check,
-            status,
-            expires_at_s: if status == 0 { expires_at_s } else { 0 },
-        };
-        let text = if status == 0 { ticket } else { "" };
-        w.put_pod_tail(tag::MINTED, &ans, text.as_bytes())?;
-    }
-    Ok(())
-}
-
 /// One I_ISSUED per I_ISSUE_FOR_RESOURCE, in intent order: `status` 0 = issued (`credential` = the client-facing
 /// text, opaque to the plane), else a generic REFUSED code (`credential` is ignored and `expires_at_s` is 0).
 pub fn encode_issued(w: &mut impl Writer, answers: &[(u32, u32, u64, &str)]) -> Result<(), Full> {
@@ -622,18 +349,6 @@ pub fn encode_signed(w: &mut impl Writer, answers: &[SignedAnswer<'_>]) -> Resul
     Ok(())
 }
 
-/// One CONNECT_ANS per CONNECT, in intent order: (check, CONN_* state, the URL for a BEGIN that is READY).
-pub fn encode_connect_answers(
-    w: &mut impl Writer,
-    answers: &[(u32, u32, Option<&str>)],
-) -> Result<(), Full> {
-    for &(check, state, url) in answers {
-        let ans = plane::ConnectAns { check, state };
-        w.put_pod_tail(tag::CONNECT_ANS, &ans, url.unwrap_or("").as_bytes())?;
-    }
-    Ok(())
-}
-
 /// P_OBSERVED: OBS_SCOPE_ANS (check, status, scope id) and OBS_RECEIPT (check, status, receipt), in intent order.
 pub fn encode_observed(w: &mut impl Writer, answers: &[ObservedAnswer<'_>]) -> Result<(), Full> {
     for answer in answers {
@@ -692,7 +407,7 @@ pub fn encode_work_answers(w: &mut impl Writer, answers: &[WorkAnswer<'_>]) -> R
 mod tests {
     //! W1-A10: the plane encoders and describe decoders of IF §8.8, read back with the generic reader (§3.1).
 
-    use busbar_plugin_abi::records::{FactRec, Nested, PairRec};
+    use busbar_plugin_abi::records::{FactRec, PairRec, Rec};
     use busbar_plugin_abi::types::{Bytes, Str};
 
     use super::*;
@@ -1166,7 +881,8 @@ mod tests {
     #[test]
     fn the_provider_schema_is_at_most_one_text() {
         let mut none = Reply::new();
-        none.put_text(tag::D_DIALECT, "anthropic").expect("fits");
+        none.put_text(tag::D_PROVIDER_PROTOCOL, "anthropic")
+            .expect("fits");
         assert_eq!(
             decode_provider_schema(Records::new(none.as_bytes())),
             Ok(None)
@@ -1174,7 +890,8 @@ mod tests {
 
         let schema = r#"{"type":"object","properties":{"error_map":{"type":"object"}}}"#;
         let mut one = Reply::new();
-        one.put_text(tag::D_DIALECT, "anthropic").expect("fits");
+        one.put_text(tag::D_PROVIDER_PROTOCOL, "anthropic")
+            .expect("fits");
         one.put_text(tag::D_PROVIDER_SCHEMA, schema).expect("fits");
         assert_eq!(
             decode_provider_schema(Records::new(one.as_bytes())),
@@ -1202,356 +919,6 @@ mod tests {
         assert_eq!(
             decode_provider_schema(Records::new(&cut)),
             Err(RecErr::Truncated)
-        );
-    }
-
-    /// One D_DIALECT_AUTH item: TEXT dialect, TEXT presentation, then `fields`.
-    fn row(
-        w: &mut Reply,
-        dialect: &str,
-        present: &str,
-        fields: impl FnOnce(&mut Nested<'_>) -> Result<(), Full>,
-    ) {
-        w.put_nested(tag::D_DIALECT_AUTH, |n| {
-            n.put_text(generic::TEXT, dialect)?;
-            n.put_text(generic::TEXT, present)?;
-            fields(n)
-        })
-        .expect("fits");
-    }
-
-    /// One DA_FAMILY: DaFamilyRec, then nested TEXT prefix and TEXT header.
-    fn family(n: &mut Nested<'_>, trim_start: u32, prefix: &str, header: &str) -> Result<(), Full> {
-        let mut tail = Reply::new();
-        tail.put_text(generic::TEXT, prefix)?;
-        tail.put_text(generic::TEXT, header)?;
-        let head = plane::DaFamilyRec { trim_start, _r: 0 };
-        n.put_pod_tail(tag::DA_FAMILY, &head, tail.as_bytes())
-    }
-
-    /// plane-llm's six rows as IF §12.18 states them.
-    fn plane_llm() -> Reply {
-        let mut w = Reply::new();
-        for dialect in [
-            "anthropic",
-            "gemini",
-            "openai",
-            "responses",
-            "cohere",
-            "bedrock",
-        ] {
-            w.put_text(tag::D_DIALECT, dialect).expect("fits");
-        }
-        w.put_text(tag::D_PROVIDER_SCHEMA, "{}").expect("fits");
-        row(&mut w, "anthropic", PRESENT_HEADER, |n| {
-            n.put_text(tag::DA_KEY_HEADER, "x-api-key")?;
-            n.put_text(tag::DA_OWN_HEADER, "x-api-key")?;
-            family(n, 1, "sk-ant-api", "x-api-key")?;
-            family(n, 0, "sk-ant-oat", "")
-        });
-        row(&mut w, "gemini", PRESENT_HEADER, |n| {
-            n.put_text(tag::DA_KEY_HEADER, "x-goog-api-key")?;
-            n.put_text(tag::DA_OWN_HEADER, "x-goog-api-key")?;
-            n.put_text(tag::DA_PASSTHROUGH_HEADER, "x-goog-api-key")
-        });
-        for dialect in ["openai", "responses", "cohere"] {
-            row(&mut w, dialect, PRESENT_HEADER, |_| Ok(()));
-        }
-        row(&mut w, "bedrock", PRESENT_SIGN, |n| {
-            n.put_text(tag::DA_SIGN_SERVICE, "bedrock")?;
-            for label in [
-                "bedrock-runtime",
-                "bedrock-runtime-fips",
-                "bedrock",
-                "bedrock-fips",
-            ] {
-                n.put_text(tag::DA_REGION_AFTER, label)?;
-            }
-            n.put_text(tag::DA_REGION_DEFAULT, "us-east-1")
-        });
-        w
-    }
-
-    fn bearer(dialect: &str) -> DialectAuth<'_> {
-        DialectAuth {
-            dialect,
-            present: Presentation::Header {
-                key_header: None,
-                own_header: None,
-                passthrough_header: None,
-                families: Vec::new(),
-            },
-        }
-    }
-
-    #[test]
-    fn plane_llm_dialect_auth_rows_decode_typed_in_describe_order() {
-        let w = plane_llm();
-        let rows = decode_dialect_auth(Records::new(w.as_bytes())).expect("valid rows");
-        let want = vec![
-            DialectAuth {
-                dialect: "anthropic",
-                present: Presentation::Header {
-                    key_header: Some("x-api-key"),
-                    own_header: Some("x-api-key"),
-                    passthrough_header: None,
-                    families: vec![("sk-ant-api", "x-api-key", true), ("sk-ant-oat", "", false)],
-                },
-            },
-            DialectAuth {
-                dialect: "gemini",
-                present: Presentation::Header {
-                    key_header: Some("x-goog-api-key"),
-                    own_header: Some("x-goog-api-key"),
-                    passthrough_header: Some("x-goog-api-key"),
-                    families: Vec::new(),
-                },
-            },
-            bearer("openai"),
-            bearer("responses"),
-            bearer("cohere"),
-            DialectAuth {
-                dialect: "bedrock",
-                present: Presentation::Sign {
-                    service: "bedrock",
-                    region_after: vec![
-                        "bedrock-runtime",
-                        "bedrock-runtime-fips",
-                        "bedrock",
-                        "bedrock-fips",
-                    ],
-                    region_default: "us-east-1",
-                },
-            },
-        ];
-        assert_eq!(rows, want);
-        // An image that states no row decodes to none.
-        let mut empty = Reply::new();
-        empty.put_text(tag::D_DIALECT, "openai").expect("fits");
-        assert_eq!(
-            decode_dialect_auth(Records::new(empty.as_bytes())),
-            Ok(Vec::new())
-        );
-    }
-
-    #[test]
-    fn an_owned_row_is_the_same_row_boxed() {
-        let w = plane_llm();
-        let rows = decode_dialect_auth(Records::new(w.as_bytes())).expect("valid rows");
-        let anthropic = rows[0].to_owned();
-        assert_eq!(
-            anthropic,
-            DialectAuthOwned {
-                dialect: "anthropic".into(),
-                present: PresentationOwned::Header {
-                    key_header: Some("x-api-key".into()),
-                    own_header: Some("x-api-key".into()),
-                    passthrough_header: None,
-                    families: vec![
-                        ("sk-ant-api".into(), "x-api-key".into(), true),
-                        ("sk-ant-oat".into(), "".into(), false),
-                    ],
-                },
-            }
-        );
-        let bedrock = rows[5].to_owned();
-        assert_eq!(
-            bedrock,
-            DialectAuthOwned {
-                dialect: "bedrock".into(),
-                present: PresentationOwned::Sign {
-                    service: "bedrock".into(),
-                    region_after: vec![
-                        "bedrock-runtime".into(),
-                        "bedrock-runtime-fips".into(),
-                        "bedrock".into(),
-                        "bedrock-fips".into(),
-                    ],
-                    region_default: "us-east-1".into(),
-                },
-            }
-        );
-    }
-
-    /// A describe answer declaring `openai` with one row built by `build`.
-    fn one_row(build: impl FnOnce(&mut Reply)) -> Result<Vec<DialectAuthOwned>, RecErr> {
-        let mut w = Reply::new();
-        w.put_text(tag::D_DIALECT, "openai").expect("fits");
-        build(&mut w);
-        decode_dialect_auth(Records::new(w.as_bytes()))
-            .map(|rows| rows.iter().map(DialectAuth::to_owned).collect())
-    }
-
-    #[test]
-    fn a_row_for_an_undeclared_dialect_or_a_second_row_is_refused() {
-        assert_eq!(
-            one_row(|w| row(w, "anthropic", PRESENT_HEADER, |_| Ok(()))),
-            Err(RecErr::Size)
-        );
-        assert_eq!(
-            one_row(|w| {
-                row(w, "openai", PRESENT_HEADER, |_| Ok(()));
-                row(w, "openai", PRESENT_HEADER, |_| Ok(()));
-            }),
-            Err(RecErr::Size)
-        );
-    }
-
-    #[test]
-    fn an_unknown_presentation_word_or_a_missing_head_is_refused() {
-        assert_eq!(
-            one_row(|w| row(w, "openai", "bearer", |_| Ok(()))),
-            Err(RecErr::Size)
-        );
-        // Only the dialect: no presentation.
-        assert_eq!(
-            one_row(|w| w
-                .put_nested(tag::D_DIALECT_AUTH, |n| n.put_text(generic::TEXT, "openai"))
-                .expect("fits")),
-            Err(RecErr::Size)
-        );
-        // The head is two TEXT records, not a DA_* field.
-        assert_eq!(
-            one_row(|w| w
-                .put_nested(tag::D_DIALECT_AUTH, |n| {
-                    n.put_text(generic::TEXT, "openai")?;
-                    n.put_text(tag::DA_KEY_HEADER, "x-api-key")
-                })
-                .expect("fits")),
-            Err(RecErr::Unknown(tag::DA_KEY_HEADER))
-        );
-    }
-
-    #[test]
-    fn a_field_of_the_other_presentation_is_an_unknown_tag() {
-        assert_eq!(
-            one_row(|w| row(w, "openai", PRESENT_HEADER, |n| n
-                .put_text(tag::DA_SIGN_SERVICE, "bedrock"))),
-            Err(RecErr::Unknown(tag::DA_SIGN_SERVICE))
-        );
-        assert_eq!(
-            one_row(|w| row(w, "openai", PRESENT_SIGN, |n| {
-                n.put_text(tag::DA_SIGN_SERVICE, "bedrock")?;
-                n.put_text(tag::DA_REGION_DEFAULT, "us-east-1")?;
-                n.put_text(tag::DA_KEY_HEADER, "x-api-key")
-            })),
-            Err(RecErr::Unknown(tag::DA_KEY_HEADER))
-        );
-        // A DA_* field outside any D_DIALECT_AUTH.
-        assert_eq!(
-            one_row(|w| w.put_text(tag::DA_KEY_HEADER, "x-api-key").expect("fits")),
-            Err(RecErr::Unknown(tag::DA_KEY_HEADER))
-        );
-    }
-
-    #[test]
-    fn a_sign_row_needs_its_service_and_default_region_once() {
-        fn sign(service: &[&str], default: &[&str]) -> Result<Vec<DialectAuthOwned>, RecErr> {
-            one_row(|w| {
-                row(w, "openai", PRESENT_SIGN, |n| {
-                    for s in service {
-                        n.put_text(tag::DA_SIGN_SERVICE, s)?;
-                    }
-                    n.put_text(tag::DA_REGION_AFTER, "bedrock-runtime")?;
-                    for d in default {
-                        n.put_text(tag::DA_REGION_DEFAULT, d)?;
-                    }
-                    Ok(())
-                })
-            })
-        }
-        assert!(sign(&["bedrock"], &["us-east-1"]).is_ok());
-        assert_eq!(sign(&[], &["us-east-1"]), Err(RecErr::Size));
-        assert_eq!(sign(&["bedrock"], &[]), Err(RecErr::Size));
-        assert_eq!(
-            sign(&["bedrock", "bedrock"], &["us-east-1"]),
-            Err(RecErr::Size)
-        );
-        assert_eq!(
-            sign(&["bedrock"], &["us-east-1", "eu-west-1"]),
-            Err(RecErr::Size)
-        );
-    }
-
-    #[test]
-    fn every_text_keeps_the_charset_and_length_and_header_names_are_lowercase() {
-        fn header(name: &str) -> Result<Vec<DialectAuthOwned>, RecErr> {
-            one_row(|w| {
-                row(w, "openai", PRESENT_HEADER, |n| {
-                    n.put_text(tag::DA_KEY_HEADER, name)
-                })
-            })
-        }
-        assert!(header("x-api-key").is_ok());
-        assert!(header(&"h".repeat(128)).is_ok());
-        assert_eq!(header(&"h".repeat(129)), Err(RecErr::Size));
-        assert_eq!(header("X-Api-Key"), Err(RecErr::Size));
-        assert_eq!(header("x api key"), Err(RecErr::Size));
-        assert_eq!(header(""), Err(RecErr::Size));
-        assert_eq!(
-            one_row(|w| row(w, "openai", PRESENT_HEADER, |n| {
-                n.put_text(tag::DA_KEY_HEADER, "x-api-key")?;
-                n.put_text(tag::DA_KEY_HEADER, "x-api-key")
-            })),
-            Err(RecErr::Size)
-        );
-        // The signing texts are not header names: mixed case is in the charset.
-        assert!(one_row(|w| row(w, "openai", PRESENT_SIGN, |n| {
-            n.put_text(tag::DA_SIGN_SERVICE, "Bedrock")?;
-            n.put_text(tag::DA_REGION_DEFAULT, "us-east-1")
-        }))
-        .is_ok());
-        assert_eq!(
-            one_row(|w| row(w, "openai", PRESENT_SIGN, |n| {
-                n.put_text(tag::DA_SIGN_SERVICE, "bed/rock")?;
-                n.put_text(tag::DA_REGION_DEFAULT, "us-east-1")
-            })),
-            Err(RecErr::Size)
-        );
-    }
-
-    #[test]
-    fn a_family_is_a_trim_flag_a_prefix_and_a_header_or_bearer() {
-        fn fam(trim: u32, prefix: &str, header: &str) -> Result<Vec<DialectAuthOwned>, RecErr> {
-            one_row(|w| {
-                row(w, "openai", PRESENT_HEADER, |n| {
-                    family(n, trim, prefix, header)
-                })
-            })
-        }
-        assert!(fam(1, "sk-", "x-api-key").is_ok());
-        assert!(fam(0, "sk-", "").is_ok());
-        assert_eq!(fam(2, "sk-", ""), Err(RecErr::Size));
-        assert_eq!(fam(0, "", "x-api-key"), Err(RecErr::Size));
-        assert_eq!(fam(0, "sk-", "X-Api-Key"), Err(RecErr::Size));
-        // A third nested record in a family.
-        assert_eq!(
-            one_row(|w| row(w, "openai", PRESENT_HEADER, |n| {
-                let mut tail = Reply::new();
-                tail.put_text(generic::TEXT, "sk-")?;
-                tail.put_text(generic::TEXT, "")?;
-                tail.put_text(generic::TEXT, "extra")?;
-                let head = plane::DaFamilyRec {
-                    trim_start: 0,
-                    _r: 0,
-                };
-                n.put_pod_tail(tag::DA_FAMILY, &head, tail.as_bytes())
-            })),
-            Err(RecErr::Unknown(generic::TEXT))
-        );
-        // A non-zero reserved word.
-        assert_eq!(
-            one_row(|w| row(w, "openai", PRESENT_HEADER, |n| {
-                let mut tail = Reply::new();
-                tail.put_text(generic::TEXT, "sk-")?;
-                tail.put_text(generic::TEXT, "")?;
-                let head = plane::DaFamilyRec {
-                    trim_start: 0,
-                    _r: 1,
-                };
-                n.put_pod_tail(tag::DA_FAMILY, &head, tail.as_bytes())
-            })),
-            Err(RecErr::Reserved)
         );
     }
 
@@ -1649,9 +1016,8 @@ mod tests {
     }
 
     #[test]
-    fn minted_signed_and_connect_answers_read_back() {
+    fn signed_answers_read_back_in_intent_order() {
         let mut w = Reply::new();
-        encode_minted(&mut w, &[(1, 0, 99, "ek_bbt1.x"), (2, 4, 99, "ignored")]).expect("fits");
         encode_signed(
             &mut w,
             &[
@@ -1671,26 +1037,13 @@ mod tests {
             ],
         )
         .expect("fits");
-        encode_connect_answers(&mut w, &[(6, plane::CONN_PENDING, Some("https://x/y"))])
-            .expect("fits");
         let records = recs(w.as_bytes());
-        assert_eq!(records.len(), 6);
-        let (ok, text) = records[0]
-            .pod_tail::<plane::MintedRec>()
-            .expect("MintedRec");
-        assert_eq!(
-            (ok.check, ok.status, ok.expires_at_s, text),
-            (1, 0, 99, &b"ek_bbt1.x"[..])
-        );
-        let (no, text) = records[1]
-            .pod_tail::<plane::MintedRec>()
-            .expect("MintedRec");
-        assert_eq!((no.status, no.expires_at_s, text.len()), (4, 0, 0));
-        let (compact, tail) = records[2]
+        assert_eq!(records.len(), 3);
+        let (compact, tail) = records[0]
             .pod_tail::<plane::SignedRec>()
             .expect("SignedRec");
         assert_eq!((compact.status, tail), (0, &b"h.p.s"[..]));
-        let (detached, tail) = records[3]
+        let (detached, tail) = records[1]
             .pod_tail::<plane::SignedRec>()
             .expect("SignedRec");
         assert_eq!(detached.status, 0);
@@ -1703,19 +1056,12 @@ mod tests {
             (nested[1].tag, nested[1].text().expect("text")),
             (tag::SG_SIGNATURE, "S")
         );
-        let (refused_ans, tail) = records[4]
+        let (refused_ans, tail) = records[2]
             .pod_tail::<plane::SignedRec>()
             .expect("SignedRec");
         assert_eq!(
             (refused_ans.status, tail.len()),
             (refused::R_UNSUPPORTED, 0)
-        );
-        let (conn, url) = records[5]
-            .pod_tail::<plane::ConnectAns>()
-            .expect("ConnectAns");
-        assert_eq!(
-            (conn.check, conn.state, url),
-            (6, plane::CONN_PENDING, &b"https://x/y"[..])
         );
     }
 }

@@ -28,7 +28,7 @@ fn upgrade_route(r: &mut Reply) {
         route: 1,
         methods: 1,
         flags: p::ROUTE_UPGRADE,
-        auth: p::AUTH_PRINCIPAL,
+        auth: 0,
     };
     r.put_pod_tail(t::D_ROUTE, &route, b"/v1/realtime").unwrap();
     let admission = p::RouteAdmissionRec {
@@ -39,6 +39,14 @@ fn upgrade_route(r: &mut Reply) {
     };
     r.put_pod_tail(t::D_ROUTE_ADMISSION, &admission, b"")
         .unwrap();
+    r.put_pod(
+        t::D_ROUTE_CALLER,
+        &p::RouteCallerRec {
+            route: 1,
+            class: p::CALLER_HOLDER,
+        },
+    )
+    .unwrap();
 }
 
 fn describe(stated: &[u64]) -> Result<Option<u64>, DescribeInvalid> {

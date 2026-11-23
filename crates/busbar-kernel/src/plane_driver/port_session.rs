@@ -122,8 +122,8 @@ pub trait Calls {
         &[]
     }
 
-    /// The dialects the plane declares (D_DIALECT), in describe order: the only words a translation fact may
-    /// name (F_TRANSLATION_FROM, F_TRANSLATION_TO).
+    /// The protocol words the plane declares (D_PROVIDER_PROTOCOL), in describe order: the only words a
+    /// translation fact may name (F_TRANSLATION_FROM, F_TRANSLATION_TO).
     fn dialects(&self) -> &[Box<str>] {
         &[]
     }
@@ -1433,30 +1433,6 @@ impl Answer {
                     resource: resource.into(),
                 });
             }
-            PlaneOut::Mint {
-                check,
-                flags,
-                ttl_s,
-                scope,
-                audience,
-                prefix,
-                record,
-            } => {
-                let lent = &mut self.lent;
-                let scope = scope.map(|s| lent.put(s.as_bytes()));
-                let audience = audience.map(|s| lent.put(s.as_bytes()));
-                let prefix = prefix.map(|s| lent.put(s.as_bytes()));
-                let record = record.map(|r| lent.put(r));
-                self.intents.push(Intent::Mint {
-                    check,
-                    flags,
-                    ttl_s,
-                    scope,
-                    audience,
-                    prefix,
-                    record,
-                });
-            }
             PlaneOut::IssueForResource {
                 check,
                 flags,
@@ -1484,21 +1460,6 @@ impl Answer {
                 flags,
                 payload: self.lent.put(payload),
             }),
-            PlaneOut::Connect {
-                check,
-                op,
-                upstream,
-                return_to,
-            } => {
-                let upstream = self.lent.put(upstream.as_bytes());
-                let return_to = return_to.map(|r| self.lent.put(r.as_bytes()));
-                self.intents.push(Intent::Connect {
-                    check,
-                    op,
-                    upstream,
-                    return_to,
-                });
-            }
             PlaneOut::Rendezvous {
                 exchange,
                 flags,
@@ -2423,9 +2384,9 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
     }
 
     /// STREAMS-P3 s2.9: the F_TRANSLATION_FROM/F_TRANSLATION_TO pair any answer of the session may state. It counts
-    /// once per session on `busbar_translations_total`, labelled with the plane's own D_DIALECT words (never the
-    /// answer's text), and only when the two differ. One without the other, or a word the plane did not declare, is
-    /// the plane's breach.
+    /// once per session on `busbar_translations_total`, labelled with the plane's own D_PROVIDER_PROTOCOL words
+    /// (never the answer's text), and only when the two differ. One without the other, or a word the plane did
+    /// not declare, is the plane's breach.
     fn translation(&mut self, answer: &Answer) -> Result<(), SessionError> {
         let stated = |key: u32| {
             answer
@@ -2569,7 +2530,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         // messages: the caller's messages become the body's bytes. Anywhere else it is a broken answer.
         if answer.exchanges.iter().any(|exchange| {
             exchange.open
-                && (!messages || exchange.carrier == busbar_plugin_abi::plane::CARRIER_WEBSOCKET)
+                && (!messages || exchange.carrier == busbar_ports::plane::core_carrier::WEBSOCKET)
         }) {
             self.session = None;
             return Err(SessionError::Violation(Violation::BadRecords));

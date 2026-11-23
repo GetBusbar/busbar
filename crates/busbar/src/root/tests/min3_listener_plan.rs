@@ -165,35 +165,29 @@ fn an_explicit_root_bind_cannot_disappear_from_native_plan() {
     .is_err());
 }
 
-/// §12.11 "Route credential header" as the engine owner ruled it: an unread credential header leaves
-/// its route unmounted (never a boot refusal); the operator's explicit `routes.<id>.auth_instances` is
-/// the only refusal, and only for a name that is not an opened instance or does not read the header.
-mod route_credential_header {
+/// A route's chain is the operator's `routes.<id>.auth_instances` when one is bound, else the data
+/// chain (E01: no credential header chooses a chain). An unbound route has no entry; the operator's
+/// explicit list is the only refusal, and only for a name that is not an opened instance or a route
+/// the plane does not declare.
+mod route_chain_binding {
     use super::*;
     use busbar_kernel::config::min3::RouteAuthInstances;
     use busbar_kernel::plane_driver::port_routes::Mounted;
 
-    const TWILIO: &str = "x-twilio-signature";
-
-    fn route(id: u32, cred_header: Option<&str>) -> Mounted {
+    fn route(id: u32) -> Mounted {
         Mounted {
-            record: {
-                let mut record = busbar_kernel::auth::route_record::RouteRecord::stated(
-                    busbar_kernel::auth::route_record::RouteClass::Data,
-                    busbar_kernel::auth::route_record::Who::PRINCIPAL,
-                    busbar_kernel::auth::route_record::Scope::walk("pool"),
-                    busbar_kernel::auth::route_record::Money::Unit,
-                );
-                record.cred_header = cred_header.map(Box::from);
-                record
-            },
+            record: busbar_kernel::auth::route_record::RouteRecord::stated(
+                busbar_kernel::auth::route_record::RouteClass::Data,
+                busbar_kernel::auth::route_record::Who::PRINCIPAL,
+                busbar_kernel::auth::route_record::Scope::walk("pool"),
+                busbar_kernel::auth::route_record::Money::Unit,
+            ),
             route: id,
             methods: 1,
             flags: 0,
-            auth: busbar_plugin_abi::plane::AUTH_PRINCIPAL,
-            effective: busbar_plugin_abi::plane::AUTH_PRINCIPAL,
+            auth: busbar_ports::plane::route_who::PRINCIPAL,
+            effective: busbar_ports::plane::route_who::PRINCIPAL,
             pattern: format!("/r{id}").into(),
-            cred_header: cred_header.map(Box::from),
             resource_kinds: Default::default(),
             catalog: false,
         }
@@ -207,15 +201,11 @@ mod route_credential_header {
     }
 
     #[test]
-    /// E01: a route's own credential header chooses no chain; unbound, the route runs the data chain.
-    fn a_route_header_alone_chooses_no_chain() {
-        let twilio = route(5, Some(TWILIO));
-        let plain = route(1, None);
-        let bearer: [Box<str>; 1] = [Box::from("authorization")];
-        let readers = [Reader {
-            name: "keys",
-            cred_headers: &bearer,
-        }];
+    /// E01: unbound, a route runs the data chain: it has no entry of its own.
+    fn an_unbound_route_keeps_the_data_chain() {
+        let twilio = route(5);
+        let plain = route(1);
+        let readers = [Reader { name: "keys" }];
         let names = plan_route_names(
             [("streaming", &twilio), ("streaming", &plain)],
             &readers,
@@ -226,28 +216,14 @@ mod route_credential_header {
             !names
                 .get("streaming")
                 .is_some_and(|routes| routes.contains_key(&5) || routes.contains_key(&1)),
-            "unbound, a route keeps the data chain, header or not"
-        );
-        assert_eq!(
-            unserved_line("streaming", 5, TWILIO),
-            "route 'streaming/5' is not served: no configured auth instance reads 'x-twilio-signature'"
+            "unbound, a route keeps the data chain"
         );
     }
 
     #[test]
-    fn a_configured_instance_that_reads_the_header_mounts_the_route() {
-        let twilio = route(5, Some(TWILIO));
-        let headers: [Box<str>; 1] = [Box::from(TWILIO)];
-        let readers = [
-            Reader {
-                name: "keys",
-                cred_headers: &[],
-            },
-            Reader {
-                name: "twilio",
-                cred_headers: &headers,
-            },
-        ];
+    fn a_configured_instance_chains_a_route_only_when_named() {
+        let twilio = route(5);
+        let readers = [Reader { name: "keys" }, Reader { name: "twilio" }];
         let names = plan_route_names(
             [("streaming", &twilio)],
             &readers,
@@ -256,7 +232,7 @@ mod route_credential_header {
         .unwrap();
         assert!(
             !names.contains_key("streaming"),
-            "an instance reading the header does not bind the route by itself (E01)"
+            "an opened instance does not bind the route by itself (E01)"
         );
         // Named explicitly, it is the route's chain.
         let names =
@@ -268,16 +244,12 @@ mod route_credential_header {
     /// and only the operator's `routes.<id>.auth_instances` gives it a chain of its own. Unbound,
     /// it has none, so `signed_admits` finds no verifier and the route is not mounted.
     #[test]
-    fn a_signed_ingress_route_naming_no_header_is_bound_only_by_core_config() {
-        let webhook = route(5, None);
+    fn a_signed_ingress_route_is_bound_only_by_core_config() {
+        let webhook = route(5);
         let readers = [
-            Reader {
-                name: "keys",
-                cred_headers: &[],
-            },
+            Reader { name: "keys" },
             Reader {
                 name: "openai-webhooks",
-                cred_headers: &[],
             },
         ];
         let unbound = plan_route_names(
@@ -306,18 +278,8 @@ mod route_credential_header {
 
     #[test]
     fn an_explicit_wrong_name_refuses_naming_the_route() {
-        let twilio = route(5, Some(TWILIO));
-        let headers: [Box<str>; 1] = [Box::from(TWILIO)];
-        let readers = [
-            Reader {
-                name: "keys",
-                cred_headers: &[],
-            },
-            Reader {
-                name: "twilio",
-                cred_headers: &headers,
-            },
-        ];
+        let twilio = route(5);
+        let readers = [Reader { name: "keys" }, Reader { name: "twilio" }];
         let missing =
             plan_route_names([("streaming", &twilio)], &readers, &explicit(&["nope"])).unwrap_err();
         assert!(
@@ -326,13 +288,11 @@ mod route_credential_header {
                 && missing.contains("not a configured auth instance"),
             "{missing}"
         );
-        let deaf =
-            plan_route_names([("streaming", &twilio)], &readers, &explicit(&["keys"])).unwrap_err();
+        let empty =
+            plan_route_names([("streaming", &twilio)], &readers, &explicit(&[])).unwrap_err();
         assert!(
-            deaf.contains("streaming.routes.5.auth_instances")
-                && deaf.contains("'keys'")
-                && deaf.contains(TWILIO),
-            "{deaf}"
+            empty.contains("streaming.routes.5.auth_instances is empty"),
+            "{empty}"
         );
         let stray = plan_route_names(
             [("streaming", &twilio)],
@@ -344,15 +304,13 @@ mod route_credential_header {
     }
 
     /// SECURITY: an instance opened only for the admin chain (`auth.admin_auth`) is never a data or
-    /// plane route's chain, even when it reads the route's credential header: an operator's admin
-    /// token must never be verified on a data route. Named by the route's `auth_instances`, it is
-    /// the operator's explicit choice.
+    /// plane route's chain: an operator's admin token must never be verified on a data route. Named
+    /// by the route's `auth_instances`, it is the operator's explicit choice.
     #[test]
     fn an_instance_opened_only_for_the_admin_chain_never_judges_a_plane_route() {
-        let bedrock = route(7, Some("authorization"));
-        let bearer: [Box<str>; 1] = [Box::from("authorization")];
+        let bedrock = route(7);
         let admin = vec!["admin-tokens".to_owned()];
-        let opened = || [("admin-tokens", &bearer[..])];
+        let opened = || ["admin-tokens"];
         let llm = |names: &[&str]| {
             RouteAuthInstances::from([(
                 (Box::from("llm"), 7),
@@ -360,8 +318,7 @@ mod route_credential_header {
             )])
         };
 
-        // Unbound, llm/7 runs the data chain (E01: its header chooses no instance), which never
-        // holds an admin-only instance.
+        // Unbound, llm/7 runs the data chain, which never holds an admin-only instance.
         let readers = route_readers(opened(), &[], &admin, &RouteAuthInstances::new());
         assert!(
             readers.is_empty(),

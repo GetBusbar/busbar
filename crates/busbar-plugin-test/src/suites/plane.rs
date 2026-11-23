@@ -8,8 +8,8 @@
 //!
 //! The core side it plays: LOOKUP (the case's `lookups` plus whatever the plane STOREd), STORE, DELETE, ENTITLE
 //! (a grant scripted with `FakeNeeds::grant` is granted), JUDGE (always DEST_ALLOWED), ATTEMPT RETRY (the walk calls `upstream` again, at most [`MAX_ATTEMPTS`] times) and the exchanges
-//! the plane opens (`UpNew`), each answered from `upstream[n]`. An intent this driver does not serve (MINT, SIGN,
-//! CONNECT, RENDEZVOUS, TRUST, COMMIT, OBSERVE, WORK, CHANNEL, ...) fails the case loudly rather than being
+//! the plane opens (`UpNew`), each answered from `upstream[n]`. An intent this driver does not serve (SIGN,
+//! RENDEZVOUS, TRUST, COMMIT, OBSERVE, WORK, CHANNEL, ...) fails the case loudly rather than being
 //! answered wrongly: those arms are the dedicated `tests/c_*.rs` cases.
 
 use std::collections::BTreeMap;
@@ -76,9 +76,7 @@ impl Told {
                 }
             }
             PlaneOut::Finish => self.finished = true,
-            PlaneOut::Mint { .. } => self.unserved.push("MINT"),
             PlaneOut::Sign { .. } => self.unserved.push("SIGN"),
-            PlaneOut::Connect { .. } => self.unserved.push("CONNECT"),
             PlaneOut::Rendezvous { .. } => self.unserved.push("RENDEZVOUS"),
             PlaneOut::Trust { .. } | PlaneOut::TrustVerify { .. } | PlaneOut::Sight { .. } => {
                 self.unserved.push("TRUST")

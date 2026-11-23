@@ -17,9 +17,17 @@ fn describe(stated: &[u64]) -> Result<Option<u64>, DescribeInvalid> {
         route: 1,
         methods: POST,
         flags: 0,
-        auth: p::AUTH_PRINCIPAL,
+        auth: 0,
     };
     r.put_pod_tail(t::D_ROUTE, &rec, b"/v1/x").unwrap();
+    r.put_pod(
+        t::D_ROUTE_CALLER,
+        &p::RouteCallerRec {
+            route: 1,
+            class: p::CALLER_HOLDER,
+        },
+    )
+    .unwrap();
     let mut admission = Vec::new();
     for word in [1u32, 2, 2, 1] {
         admission.extend_from_slice(&word.to_le_bytes());
