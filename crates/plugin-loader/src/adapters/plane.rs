@@ -2304,11 +2304,27 @@ impl<N: Needs> PlaneAdapter<N> {
     }
 }
 
+/// `PlaneReq.auth`: the caller class (`CALLER_*`) of the admitted request, from the admission class core ran it
+/// under (`PlaneIn.auth`, core's own set: principal 1, optional 2, public 4, ticket 8, signed sender 16,
+/// operator 32). A signed sender is `CALLER_SIGNED`; an optional or public caller `CALLER_ANYONE`; a principal, a
+/// core-issued credential (the plane reads its record in `ticket_record`) and an operator `CALLER_HOLDER`. 0 (a call
+/// that admits nobody, e.g. `select_resources`) stays 0.
+fn caller_class(admitted: u32) -> u32 {
+    const ANYONE: u32 = 2 | 4;
+    const SIGNED: u32 = 16;
+    match admitted {
+        0 => 0,
+        a if a & SIGNED != 0 => p::CALLER_SIGNED,
+        a if a & ANYONE != 0 => p::CALLER_ANYONE,
+        _ => p::CALLER_HOLDER,
+    }
+}
+
 fn plane_req<'a>(r: &'a PlaneIn<'a>) -> PlaneReq<'a> {
     PlaneReq {
         route: r.route,
         flags: r.flags,
-        auth: r.auth,
+        auth: caller_class(r.auth),
         _r: 0,
         method: Str::new(r.method),
         path: Str::new(r.path),
@@ -4527,5 +4543,23 @@ mod route_item_tests {
             r.put(t::D_CHECKED_KIND, kind).unwrap();
             assert_eq!(describe(&r), bad, "{kind:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod caller_class_tests {
+    use super::{caller_class, p};
+
+    /// The plane is told the caller class of the request, never core's admission bits.
+    #[test]
+    fn plane_req_auth_is_the_caller_class() {
+        assert_eq!(caller_class(0), 0);
+        for holder in [1, 8, 1 | 8, 32] {
+            assert_eq!(caller_class(holder), p::CALLER_HOLDER, "{holder}");
+        }
+        for anyone in [2, 4] {
+            assert_eq!(caller_class(anyone), p::CALLER_ANYONE, "{anyone}");
+        }
+        assert_eq!(caller_class(16), p::CALLER_SIGNED);
     }
 }
