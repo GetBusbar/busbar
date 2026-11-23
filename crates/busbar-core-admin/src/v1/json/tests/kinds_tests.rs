@@ -174,6 +174,7 @@ static FACTS_PLANE: busbar_kernel::plane_driver::registry::PlaneDeclaration =
         required_config_sections: &[],
         trust_keys: &[],
         caller_credential_refusal: None,
+        metric_labels: &[],
     };
 
 #[test]

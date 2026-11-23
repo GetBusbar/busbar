@@ -2,9 +2,11 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 pub struct LaneView<'a> {
-    pub model: &'a str,
+    /// The member the lane serves (the lane label).
+    pub member: &'a str,
 
-    pub provider: &'a str,
+    /// The route (upstream) the member is reached through.
+    pub route: &'a str,
 
     pub base_url: &'a str,
 }
