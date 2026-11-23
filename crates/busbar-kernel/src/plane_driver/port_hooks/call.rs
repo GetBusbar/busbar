@@ -31,9 +31,38 @@ pub(super) struct Input<'a> {
     pub grant: Option<&'a crate::host_services::HookGrant>,
     pub candidates: &'a Candidates,
     pub quantities: &'a Arc<super::Quantities>,
-    /// A stage tap's facts; `None` on a request-stage call.
+    /// A stage tap's facts; `None` on a request-stage call. An output gate's call states `S_STAGE =
+    /// STAGE_OUTPUT` here ([`screens`]).
     pub stage: Option<&'a Arc<StageFacts>>,
     pub context: &'a crate::host_services::InvocationContext,
+    /// OUTPUT-GATE: the output document an output gate's call screens (`None` on every other call, and on an
+    /// output gate's when the plane stated none). It is the only CONTENT such a call is lent.
+    pub output: Option<&'a Output>,
+}
+
+/// OUTPUT-GATE: the plane's output document of the answered attempt (OUTPUT), of its declared type
+/// (D_OUTPUT_CONTENT_TYPE), in one wiping buffer shared with the call's worker.
+pub(super) struct Output {
+    pub document: Arc<busbar_contract::secure::SecureVec>,
+    pub content_type: Arc<str>,
+}
+
+/// Whether a call's stage facts are an output gate's (`S_STAGE = STAGE_OUTPUT`): the one decide call that
+/// states S_STAGE.
+fn screens(stage: Option<&Arc<StageFacts>>) -> bool {
+    stage.is_some_and(|facts| {
+        facts.iter().any(|(key, value)| {
+            *key == abi::S_STAGE && matches!(value, FactVal::U(abi::STAGE_OUTPUT))
+        })
+    })
+}
+
+/// Whether one call is lent the content: the operator granted it `prompt` and its image asked for it, on a
+/// request-stage call or an output gate's; a tap is never lent it.
+fn lends_content(call: &Call, stage: Option<&Arc<StageFacts>>) -> bool {
+    (stage.is_none() || screens(stage))
+        && call.prompt.sends_prompt()
+        && call.port.facts() & abi::FB_WANTS_PROMPT != 0
 }
 
 impl<'a> Input<'a> {
@@ -43,7 +72,7 @@ impl<'a> Input<'a> {
 }
 
 /// How many candidates, tags and cost terms per candidate, and budget buckets one hook view lays
-/// out in the call's own frame; a larger pool spills to the heap.
+/// out in the call's own frame; a larger member set spills to the heap.
 const CANDIDATES_INLINE: usize = 8;
 const TAGS_INLINE: usize = 4;
 const TERMS_INLINE: usize = 4;
@@ -135,11 +164,21 @@ async fn prepare(call: &Arc<Call>, point: u32, input: &Input<'_>) -> Result<Repl
     if call.port.points() & (1 << point) == 0 {
         return Err(Failed::Port);
     }
-    let facts = call.port.facts();
-    let content =
-        input.stage.is_none() && call.prompt.sends_prompt() && facts & abi::FB_WANTS_PROMPT != 0;
+    let content = lends_content(call, input.stage);
     let identity = lends_caller(call);
-    if content && input.projection.conversation.is_none() {
+    // An output gate's call is lent the answered output document, never the request's content.
+    let (conversation, content_type) = if screens(input.stage) {
+        (
+            input.output.map(|output| &output.document),
+            input.output.map(|output| &output.content_type),
+        )
+    } else {
+        (
+            input.projection.conversation.as_ref(),
+            input.projection.content_type.as_ref(),
+        )
+    };
+    if content && conversation.is_none() {
         return Err(Failed::Unprojected);
     }
     if content || identity {
@@ -178,12 +217,12 @@ async fn prepare(call: &Arc<Call>, point: u32, input: &Input<'_>) -> Result<Repl
             .cloned()
             .collect(),
         conversation: if content {
-            input.projection.conversation.clone()
+            conversation.map(Arc::clone)
         } else {
             None
         },
         content_type: if content {
-            input.projection.content_type.as_ref().map(Arc::clone)
+            content_type.map(Arc::clone)
         } else {
             None
         },
@@ -217,6 +256,8 @@ async fn prepare(call: &Arc<Call>, point: u32, input: &Input<'_>) -> Result<Repl
                 quantities: &quantities,
                 stage: stage.as_ref(),
                 context: &context,
+                // The worker's projection already holds what this call is lent.
+                output: None,
             };
             handle.block_on(async {
                 tokio::time::timeout_at(
@@ -255,9 +296,7 @@ async fn invoke(
     deadline: Instant,
     mono_ns: u64,
 ) -> Result<Reply, Failed> {
-    let facts = call.port.facts();
-    let content =
-        input.stage.is_none() && call.prompt.sends_prompt() && facts & abi::FB_WANTS_PROMPT != 0;
+    let content = lends_content(call, input.stage);
     let identity = lends_caller(call);
     let mut signals = super::view::signals(&input.projection.facts, call, content);
     // The request's fields by name (P_FIELD), from exactly the facts this call was lent and the
@@ -374,7 +413,7 @@ async fn invoke(
                         rec.error_rate_ppm = ppm(value);
                     }
                 }
-                // The member's breaker in the pool, whenever the lane has one.
+                // The member's breaker in the member set, whenever the lane has one.
                 if breaker_wanted {
                     if let Some(code) = facts.breaker_state.and_then(breaker_code) {
                         rec.flags |= abi::C_HAS_BREAKER;
@@ -478,7 +517,7 @@ pub(super) fn record(call: &Call, answer: Option<&HookAnswer>) -> HookApplied {
 
 /// The keys inside a fault window: the first fault of a window warns, the rest log at debug, and
 /// the key's next good answer closes it. A key is two configured names (a hook and `""`, or a
-/// policy and its pool), so the list stays as small as the config and no key is built per
+/// policy and its member set), so the list stays as small as the config and no key is built per
 /// request; `any` keeps the good path to one relaxed load while no window is open.
 pub(super) struct Windows {
     any: std::sync::atomic::AtomicBool,
@@ -527,7 +566,7 @@ impl Windows {
     }
 }
 
-/// The routing hooks (gates and pool policies, and their fallbacks) inside a fault window.
+/// The routing hooks (gates and member set policies, and their fallbacks) inside a fault window.
 static ROUTE_FAULTS: Windows = Windows::new();
 
 /// A routing hook that failed or timed out (BUSBAR-5005/5006 for the hook itself, 5008/5009 for
