@@ -51,6 +51,7 @@ fn cost(rate: u64) -> Arc<CostModel> {
             enabled: true,
             limits: vec![LimitCfg {
                 selected: None,
+                of: None,
                 metric: LimitMetric::Budget,
                 amount: 1,
                 per: Some(LimitWindow::Total),

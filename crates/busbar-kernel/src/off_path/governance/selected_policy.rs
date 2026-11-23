@@ -207,9 +207,10 @@ fn compile_row(
                 selected.id(),
             ),
         ),
-        Some(false) if limit.metric == LimitMetric::Tokens => errors.push(
-            crate::cold::governance::selected_policy::selected_policy_token_accounting(
+        Some(false) if matches!(limit.metric, LimitMetric::Unit(_)) => errors.push(
+            crate::cold::governance::selected_policy::selected_policy_unit_accounting(
                 group,
+                limit.metric.as_str(),
                 selected.id(),
             ),
         ),

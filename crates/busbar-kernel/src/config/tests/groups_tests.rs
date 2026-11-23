@@ -92,14 +92,14 @@ fn every_limit_metric_serde_round_trips() {
     fn spelling(m: LimitMetric) -> &'static str {
         match m {
             LimitMetric::Requests => "requests",
-            LimitMetric::Tokens => "tokens",
+            LimitMetric::Unit(_) => "tokens",
             LimitMetric::Budget => "budget",
             LimitMetric::Concurrent => "concurrent",
         }
     }
     let all = [
         LimitMetric::Requests,
-        LimitMetric::Tokens,
+        LimitMetric::Unit("tokens"),
         LimitMetric::Budget,
         LimitMetric::Concurrent,
     ];

@@ -1521,6 +1521,7 @@ mod nest_custody {
             GroupCfg {
                 limits: vec![LimitCfg {
                     selected: None,
+                    of: None,
                     metric: LimitMetric::Budget,
                     amount: 5,
                     per: Some(LimitWindow::Month),
@@ -2065,6 +2066,7 @@ mod nest_custody {
             GroupCfg {
                 limits: vec![LimitCfg {
                     selected: None,
+                    of: None,
                     metric,
                     amount,
                     per: (metric != LimitMetric::Concurrent).then_some(LimitWindow::Month),

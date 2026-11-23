@@ -18,6 +18,7 @@ async fn gov() -> GovState {
 fn limit(metric: LimitMetric, amount: u64, per: Option<LimitWindow>) -> LimitCfg {
     LimitCfg {
         selected: None,
+        of: None,
         metric,
         amount,
         per,
@@ -105,6 +106,7 @@ fn assert_blocked(
             scope: _,
             downgrade_to: _,
             retry_after,
+            of: _,
         } => {
             assert_eq!(g, group, "blocking group");
             assert_eq!(m, metric, "blocking metric");
@@ -206,7 +208,11 @@ async fn tokens_cap_blocks_after_ledger_crosses() {
         group_cfg(
             None,
             true,
-            vec![limit(LimitMetric::Tokens, 100, Some(LimitWindow::Minute))],
+            vec![limit(
+                LimitMetric::Unit("tokens"),
+                100,
+                Some(LimitWindow::Minute),
+            )],
         ),
     )]);
     let k = key("vk_tok", Some("g"));
@@ -737,6 +743,7 @@ async fn rate_headroom_reads_the_chain() {
 fn pooled(metric: LimitMetric, amount: u64, per: LimitWindow, pool: &str) -> LimitCfg {
     LimitCfg {
         selected: None,
+        of: None,
         metric,
         amount,
         per: Some(per),
@@ -778,6 +785,7 @@ async fn pool_scoped_budgets_account_independently() {
             scope: Some(pool),
             downgrade_to: None,
             retry_after: Some(_),
+            of: None,
         } => {
             assert_eq!(group, "team");
             assert_eq!(pool, "frontier", "the rejection names the exhausted pool");
@@ -1137,7 +1145,11 @@ async fn tokens_cap_counts_every_token_family_class_a_plane_declares() {
         group_cfg(
             None,
             true,
-            vec![limit(LimitMetric::Tokens, 100, Some(LimitWindow::Minute))],
+            vec![limit(
+                LimitMetric::Unit("tokens"),
+                100,
+                Some(LimitWindow::Minute),
+            )],
         ),
     )]);
     let k = key("vk_audio", Some("g"));
@@ -1988,7 +2000,11 @@ async fn fractional_token_cap_uses_real_quantity_and_checked_accumulation() {
         group_cfg(
             None,
             true,
-            vec![limit(LimitMetric::Tokens, 1, Some(LimitWindow::Day))],
+            vec![limit(
+                LimitMetric::Unit("tokens"),
+                1,
+                Some(LimitWindow::Day),
+            )],
         ),
     )]);
     let k = key("vk_fractional", Some("fractions"));
@@ -2028,7 +2044,11 @@ async fn exact_accrual_overflow_leaves_every_chain_bucket_and_meter_unchanged() 
         group_cfg(
             None,
             true,
-            vec![limit(LimitMetric::Tokens, u64::MAX, Some(LimitWindow::Day))],
+            vec![limit(
+                LimitMetric::Unit("tokens"),
+                u64::MAX,
+                Some(LimitWindow::Day),
+            )],
         ),
     )]);
     let k = key("vk_atomic_fraction", Some("full"));
@@ -2208,4 +2228,72 @@ fn class_parent_totals_keep_raw_ledger_and_pricing_disjoint() {
         ("part_b".into(), Count::ONE),
     ]);
     assert!(class_total("subject", &overflow, "input").is_err());
+}
+
+/// `MeterCounts::COLUMNS` names exactly the store row's four count members, in declaration order,
+/// and `request` fills the member at each position from the class `column_classes` gives for it.
+/// The destructure lists every member with no rest pattern, so a member added or renamed fails
+/// to compile here.
+#[test]
+fn meter_columns_name_the_count_members_in_declaration_order() {
+    let classes = MeterCounts::column_classes();
+    let units: BTreeMap<String, Count> = (1..=4)
+        .zip(classes)
+        .map(|(n, class)| (class.into(), whole_count(n)))
+        .collect();
+    let MeterCounts {
+        pricing,
+        requests,
+        tokens_input,
+        tokens_output,
+        tokens_cache_read,
+        tokens_cache_write,
+        usage_units,
+    } = MeterCounts::request(&units);
+    macro_rules! members {
+        ($($member:ident),*) => { [$((stringify!($member), $member)),*] };
+    }
+    let members = members!(
+        tokens_input,
+        tokens_output,
+        tokens_cache_read,
+        tokens_cache_write
+    );
+    assert_eq!(members.map(|(name, _)| name), MeterCounts::COLUMNS);
+    assert_eq!(
+        members.map(|(_, count)| count),
+        [1, 2, 3, 4].map(whole_count),
+        "each column holds the count of the class at its own position"
+    );
+    assert!(pricing.is_none());
+    assert_eq!(requests, 1);
+    assert!(
+        usage_units.is_empty(),
+        "a column class is not repeated in usage_units"
+    );
+}
+
+/// A class no plane declared under a column's name lands in no column: `request` leaves all four
+/// at zero and `usage_units` as it was, and the unit path files the class under `usage_units`.
+#[test]
+fn meter_made_up_class_lands_in_no_column() {
+    assert!(!MeterCounts::column_classes().contains(&"widgets"));
+    let units = whole_counts(&BTreeMap::from([("widgets".into(), 7)]));
+    let mut counts = MeterCounts::request(&units);
+    assert_eq!(
+        [
+            counts.tokens_input,
+            counts.tokens_output,
+            counts.tokens_cache_read,
+            counts.tokens_cache_write,
+        ],
+        [Count::ZERO; 4]
+    );
+    assert_eq!(counts.requests, 1);
+    assert!(counts.usage_units.is_empty());
+    counts
+        .try_merge_units(units.iter().map(|(class, n)| (class, *n)))
+        .unwrap();
+    assert_eq!(counts.usage_units, units);
+    assert_eq!(counts.tokens_input, Count::ZERO);
 }

@@ -245,6 +245,8 @@ impl FileImages {
         };
         let mut decls = Vec::new();
         let mut legacy_names = Vec::new();
+        // The sums each image declares over its own usage classes (`D_UNIT_SUM`), by its instance.
+        let mut sums = Vec::new();
         let mut words = DialectWords::default();
         for (identity, alias) in &self.aliases {
             let Some(described) = self.images.described(identity) else {
@@ -321,10 +323,21 @@ impl FileImages {
                     class: class.clone(),
                 }
             }));
+            for sum in &describe.unit_sums {
+                sums.push(busbar_kernel::governance::units::UnitSum {
+                    name: sum.name.clone(),
+                    plane: instance.into(),
+                    fallback: !describe.legacy_classes.is_empty(),
+                    classes: sum.classes.iter().cloned().collect(),
+                });
+            }
             words.admit(&plane)?;
             decls.push(described_plane(&plane));
         }
         install_described_planes(decls)?;
+        busbar_kernel::governance::units::install_unit_sums(sums).map_err(|fault| {
+            format!("a plane image declares a unit sum core refuses ({fault:?})")
+        })?;
         // The first installation stands, as for the plane list: a later publication in one process
         // (a second start stage) that states a name for another class changes nothing.
         if let Err(word) = busbar_kernel::governance::units::install_legacy_names(legacy_names) {

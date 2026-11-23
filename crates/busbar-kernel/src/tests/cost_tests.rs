@@ -52,6 +52,7 @@ fn resolve_card_fee(
 fn limit(metric: LimitMetric, amount: u64, per: Option<LimitWindow>) -> LimitCfg {
     LimitCfg {
         selected: None,
+        of: None,
         metric,
         amount,
         per,
@@ -71,7 +72,7 @@ fn selected_resource_limits_never_enter_request_money_buckets() {
     assert_eq!(group.buckets[0].requests_cap, Some(9));
     assert_eq!(group.buckets[0].tokens_cap, None);
     assert_eq!(
-        group.buckets[0].unit_cap(LimitMetric::Tokens.as_str()),
+        group.buckets[0].unit_cap(LimitMetric::Unit("tokens").as_str()),
         group.buckets[0].tokens_cap
     );
 }
@@ -247,7 +248,7 @@ fn group_limits_resolve_to_per_window_buckets() {
             None,
             vec![
                 limit(LimitMetric::Requests, 10, Some(LimitWindow::Minute)),
-                limit(LimitMetric::Tokens, 500, Some(LimitWindow::Minute)),
+                limit(LimitMetric::Unit("tokens"), 500, Some(LimitWindow::Minute)),
                 limit(LimitMetric::Requests, 1000, Some(LimitWindow::Day)),
                 limit(LimitMetric::Budget, 200, Some(LimitWindow::Month)),
                 limit(LimitMetric::Concurrent, 5, None),
@@ -269,11 +270,17 @@ fn group_limits_resolve_to_per_window_buckets() {
     let month = g.buckets.iter().find(|b| b.window == "month").unwrap();
     assert_eq!(month.budget_cap, Some(200));
     for b in &g.buckets {
-        assert_eq!(b.unit_cap(LimitMetric::Tokens.as_str()), b.tokens_cap);
+        assert_eq!(
+            b.unit_cap(LimitMetric::Unit("tokens").as_str()),
+            b.tokens_cap
+        );
     }
     let k = key(Some("bob"));
     for b in cm.chain_for(&k).expect("resolves").iter() {
-        assert_eq!(b.unit_cap(LimitMetric::Tokens.as_str()), b.tokens_cap);
+        assert_eq!(
+            b.unit_cap(LimitMetric::Unit("tokens").as_str()),
+            b.tokens_cap
+        );
     }
 }
 
@@ -359,22 +366,25 @@ fn chain_resolves_key_then_group_window_buckets() {
         (b.requests_cap, b.tokens_cap, b.budget_cap),
         (None, None, None)
     );
-    assert_eq!(b.unit_cap(LimitMetric::Tokens.as_str()), b.tokens_cap);
+    assert_eq!(
+        b.unit_cap(LimitMetric::Unit("tokens").as_str()),
+        b.tokens_cap
+    );
     assert!(chain.group_indices().is_empty());
 }
 
 #[test]
 fn unit_caps_keep_the_minimum_per_name_and_ride_the_chain() {
-    let total = LimitMetric::Tokens.as_str();
+    let total = LimitMetric::Unit("tokens").as_str();
     let groups = BTreeMap::from([(
         "widgets".to_string(),
         group(
             None,
             vec![
-                limit(LimitMetric::Tokens, 900, Some(LimitWindow::Minute)),
+                limit(LimitMetric::Unit("tokens"), 900, Some(LimitWindow::Minute)),
                 limit(LimitMetric::Requests, 4, Some(LimitWindow::Minute)),
-                limit(LimitMetric::Tokens, 300, Some(LimitWindow::Minute)),
-                limit(LimitMetric::Tokens, 600, Some(LimitWindow::Minute)),
+                limit(LimitMetric::Unit("tokens"), 300, Some(LimitWindow::Minute)),
+                limit(LimitMetric::Unit("tokens"), 600, Some(LimitWindow::Minute)),
                 limit(LimitMetric::Budget, 70, Some(LimitWindow::Day)),
             ],
         ),
@@ -1070,3 +1080,8 @@ fn omitted_cache_write_rate_prices_at_input() {
         None
     );
 }
+
+// Admission against a named count cap written straight into a resolved bucket: a child of this
+// module because the cap reaches the bucket through the private group list.
+#[path = "../governance/tests/unit_cap_admission_tests.rs"]
+mod unit_cap_admission_tests;

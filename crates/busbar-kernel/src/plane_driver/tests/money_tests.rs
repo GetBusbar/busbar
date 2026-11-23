@@ -45,6 +45,7 @@ fn cost_model(budget_cents: Option<u64>, fee: i64) -> CostModel {
         .map(|amount| {
             vec![LimitCfg {
                 selected: None,
+                of: None,
                 metric: LimitMetric::Budget,
                 amount,
                 per: Some(LimitWindow::Month),
@@ -778,6 +779,7 @@ async fn billing_off_serves_free_writes_its_metering_row_reading_zero_yet_still_
             enabled: true,
             limits: vec![LimitCfg {
                 selected: None,
+                of: None,
                 metric: LimitMetric::Requests,
                 amount: 1,
                 per: Some(LimitWindow::Month),
@@ -1868,6 +1870,7 @@ async fn the_real_governor_concurrency_grant_lives_through_every_unit_and_frees_
             enabled: true,
             limits: vec![LimitCfg {
                 selected: None,
+                of: None,
                 metric: LimitMetric::Concurrent,
                 amount: 1,
                 per: None,
@@ -2228,6 +2231,7 @@ async fn the_actual_reservation_grant_holds_concurrency_across_settled_mint_and_
                 enabled: true,
                 limits: vec![LimitCfg {
                     selected: None,
+                    of: None,
                     metric: LimitMetric::Concurrent,
                     amount: 1,
                     per: None,
@@ -3291,6 +3295,7 @@ fn finish_cost(budget_cents: u64) -> Arc<CostModel> {
             enabled: true,
             limits: vec![LimitCfg {
                 selected: None,
+                of: None,
                 metric: LimitMetric::Budget,
                 amount: budget_cents,
                 per: Some(LimitWindow::Month),

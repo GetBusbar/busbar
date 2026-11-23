@@ -555,7 +555,7 @@ fn signed_selected_preparation_rechecks_current_policy_and_revocation_before_han
     rt.block_on(handle.swap(tightened.clone()));
     let prepared = match admission.reserve(prepared) {
         Err(SelectedRateRejected::Rate(rejected)) => {
-            assert_eq!(rejected.reason.kind, RateRefusalKind::Rpm);
+            assert_eq!(rejected.reason.kind, RateRefusalKind::Requests);
             rejected.prepared
         }
         _ => panic!("current threshold must refuse the original preparation"),

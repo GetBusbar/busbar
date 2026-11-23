@@ -284,7 +284,7 @@ fn rate_observation_keeps_peak_and_requires_reported_coverage_including_zero() {
             ..Default::default()
         },
     );
-    let view = super::effective_tokens(&classes, &before, &partition);
+    let view = super::effective_counts(&classes, &before, &partition);
     // Each class carries the high-water its attempt had already counted before the batch.
     assert_eq!(view.0[0].counted, Count::from(8));
     assert_eq!(view.0[1].counted, Count::ZERO);
