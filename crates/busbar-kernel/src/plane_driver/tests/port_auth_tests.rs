@@ -1162,6 +1162,7 @@ mod carriers {
             let from = LineCaller {
                 principal: Arc::from("key-alice"),
                 authenticated,
+                admitted: None,
             };
             let input = crate::plane_driver::SessionInput {
                 bytes: line.clone(),
@@ -1250,6 +1251,7 @@ mod carriers {
         let from = LineCaller {
             principal: Arc::from("key-alice"),
             authenticated: true,
+            admitted: None,
         };
         let input = crate::plane_driver::SessionInput {
             bytes: b"{\"op\":1}".to_vec(),
