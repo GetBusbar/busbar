@@ -2605,6 +2605,21 @@ impl ServingReady {
         Arc::clone(self.candidate_secrets.resolver())
     }
 
+    /// D295: this candidate's plane instances, narrated through the registry that admitted them.
+    pub(crate) fn narration(&self) -> PlaneNarration {
+        PlaneNarration {
+            registry: Arc::clone(&self.built.registry),
+            planes: self
+                .instances
+                .iter()
+                .filter(|one| one.kind == KindCode::Plane)
+                .cloned()
+                .collect(),
+            public_url: self.public_url.clone(),
+            converting: self.converting,
+        }
+    }
+
     /// Reserve the complete candidate before any export pump receives a producer handle: the
     /// exports this generation opens (a runtime candidate opens none).
     pub(crate) fn export_names(&self) -> impl Iterator<Item = String> + '_ {
@@ -2625,6 +2640,48 @@ impl ServingReady {
                 .flat_map(|declared| declared.references.iter().cloned())
                 .collect(),
         }
+    }
+}
+
+/// D295: one candidate's sessionless plane narration ([`ServingReady::narration`]): each configured plane
+/// instance's bag, bound as its serving open binds it, answered by the plane's `narrate` over the lanes core
+/// holds. A plane image that does not state `FMT_NARRATES` narrates nothing.
+pub(crate) struct PlaneNarration {
+    registry: Arc<MinRegistry>,
+    planes: Vec<Configured>,
+    public_url: Option<String>,
+    converting: bool,
+}
+
+impl busbar_kernel::appbuild::BootNarrator for PlaneNarration {
+    fn narrate<'a>(
+        &'a self,
+        lanes: &'a [busbar_plugin_abi::plugin::Lane<'a>],
+    ) -> BoxFut<'a, Result<Vec<busbar_kernel::appbuild::BootLine>, String>> {
+        use busbar_kernel::appbuild::BootLine;
+        use busbar_plugin_loader::instance::BootLineKind;
+        Box::pin(async move {
+            // The route auth facts name the auth instances a serving open reads; a narration reads none.
+            let route_auth = std::collections::BTreeMap::new();
+            let mut lines = Vec::new();
+            for (_, spec) in specifications(
+                &self.planes,
+                self.public_url.as_deref(),
+                &route_auth,
+                self.converting,
+            ) {
+                let narrated = self
+                    .registry
+                    .narrate(&spec, lanes)
+                    .await
+                    .map_err(|error| super::boot::walk::OpenText(&error).to_string())?;
+                lines.extend(narrated.into_iter().map(|line| match line.kind {
+                    BootLineKind::Stderr => BootLine::Stderr(line.text),
+                    BootLineKind::Info => BootLine::Info(line.text),
+                }));
+            }
+            Ok(lines)
+        })
     }
 }
 
