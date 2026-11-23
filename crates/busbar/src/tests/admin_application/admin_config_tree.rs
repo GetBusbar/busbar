@@ -63,14 +63,47 @@ impl Served {
     }
 
     async fn read(&self, request: reqwest::RequestBuilder) -> Read {
-        let response = request.send().await.unwrap();
+        let mut response = request.send().await.unwrap();
         let status = response.status().as_u16();
         let etag = response
             .headers()
             .get("etag")
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
-        let bytes = response.bytes().await.unwrap();
+        let is_stream = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|media_type| media_type.trim() == "text/event-stream");
+        if response.url().path().ends_with("/stream") {
+            assert_eq!(
+                response.headers().get("content-type").unwrap(),
+                "text/event-stream",
+                "{}: expected SSE framing",
+                response.url()
+            );
+        }
+        let bytes = if is_stream {
+            // Live admin feeds never end by design. Inspect a bounded window rather than
+            // waiting for EOF at the server deadline. Retain chunks together so a canary
+            // split across chunks is still detected; transport failures remain failures.
+            assert_eq!(status, 200, "{}: expected a live feed", response.url());
+            let mut bytes = Vec::new();
+            let until = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+            loop {
+                match tokio::time::timeout_at(until, response.chunk()).await {
+                    Ok(Ok(Some(chunk))) => bytes.extend_from_slice(&chunk),
+                    Ok(Ok(None)) | Err(_) => break,
+                    Ok(Err(error)) => {
+                        panic!("{}: failed to read the live feed: {error}", response.url())
+                    }
+                }
+            }
+            bytes.into()
+        } else {
+            response.bytes().await.unwrap()
+        };
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let body = busbar_contract::json::parse_value(&bytes).unwrap_or_default();
         Read {
@@ -444,6 +477,9 @@ async fn no_secret_in_any_admin_body() {
 
     for path in &reads {
         let read = s.get(path).await;
+        if path.ends_with("/stream") {
+            assert_eq!(read.status, 200, "{path}: {}", read.text);
+        }
         if path.starts_with("/config/tree") {
             assert_eq!(read.status, 200, "{path}: {}", read.text);
         }
