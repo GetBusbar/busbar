@@ -1152,6 +1152,7 @@ const A_SERVED_PLANE: busbar_contract::plane::PlaneDeclaration =
         served_op_classes: &[],
         record_attributes: &[],
         caller_credential_refusal: None,
+        metric_labels: &[],
     };
 
 async fn a_q71_node(
