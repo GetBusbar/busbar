@@ -1066,7 +1066,9 @@ pub mod mint_policy;
 pub mod group_provision;
 
 pub(crate) mod state;
-pub use state::admitted_view::{AdmissionViewUnavailable, AdmittedView, SessionRemaining};
+pub use state::admitted_view::{
+    AdmissionViewUnavailable, AdmittedView, SessionRemaining, UnitRemaining,
+};
 pub(crate) use state::identity_runtime::{
     admit_key_row, cache_snapshot, committed_key, install_live_key,
 };
