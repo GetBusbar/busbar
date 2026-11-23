@@ -61,6 +61,9 @@
 //! webrequest-hook]`; `providers: {<name>: {protocol, far_end: <dialect>}}` (loopback providers
 //! take no credential); `config: |` the plane's section, `{far_end:<dialect>}` its far end's base
 //! URL (`{data_port}` and `{admin_port}` as `Deployment::section` fills them).
+//! `cards` keeps each agent's discovery card available beside its operation script; `trust.approve`
+//! names agents to connect and approve before running cells. `mint` names an audience path under
+//! the deployment's public URL and per-cell `agent:{upstream}` grants.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read as _, Write as _};
@@ -1079,6 +1082,7 @@ pub struct FarEnd {
     pub port: u16,
     ws: bool,
     script: Arc<Mutex<Script>>,
+    card: Arc<Mutex<Option<Vec<u8>>>>,
     received: Arc<Mutex<Vec<Received>>>,
 }
 
@@ -1161,17 +1165,37 @@ fn write_head(
     let _ = conn.write_all(head.as_bytes());
 }
 
-fn serve_http(mut conn: TcpStream, script: &Mutex<Script>, received: &Mutex<Vec<Received>>) {
+fn serve_http(
+    mut conn: TcpStream,
+    script: &Mutex<Script>,
+    card: &Mutex<Option<Vec<u8>>>,
+    received: &Mutex<Vec<Received>>,
+) {
     let _ = conn.set_read_timeout(Some(WAIT));
     let _ = conn.set_nodelay(true);
     let Some(request) = read_request(&mut conn) else {
         return;
     };
+    let discovery = request.method == "GET"
+        && (request.target.ends_with("/.well-known/agent-card.json")
+            || request.target.ends_with("/.well-known/agent.json"));
     received
         .lock()
         .expect("the far end's requests")
         .push(request);
-    let script = script.lock().expect("the far end's script").clone();
+    // Discovery remains available beside the operation script, including after approval.
+    // Record these requests too: an unexpected discovery during a cell remains visible.
+    let card = discovery
+        .then(|| card.lock().expect("the far end's card").clone())
+        .flatten();
+    let script = match card {
+        Some(body) => Script::Whole {
+            status: 200,
+            headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+            body,
+        },
+        None => script.lock().expect("the far end's script").clone(),
+    };
     match script {
         Script::Whole {
             status,
@@ -1316,6 +1340,7 @@ async fn serve_ws(
 impl FarEnd {
     fn start(ws: bool, runtime: &tokio::runtime::Runtime) -> FarEnd {
         let script = Arc::new(Mutex::new(Script::Unset));
+        let card = Arc::new(Mutex::new(None));
         let received = Arc::new(Mutex::new(Vec::new()));
         let port = if ws {
             let listener = runtime
@@ -1333,10 +1358,12 @@ impl FarEnd {
             let listener = TcpListener::bind("127.0.0.1:0").expect("bind a far end");
             let port = listener.local_addr().expect("its address").port();
             let (script, received) = (Arc::clone(&script), Arc::clone(&received));
+            let card = Arc::clone(&card);
             std::thread::spawn(move || {
                 for conn in listener.incoming().flatten() {
                     let (script, received) = (Arc::clone(&script), Arc::clone(&received));
-                    std::thread::spawn(move || serve_http(conn, &script, &received));
+                    let card = Arc::clone(&card);
+                    std::thread::spawn(move || serve_http(conn, &script, &card, &received));
                 }
             });
             port
@@ -1345,6 +1372,7 @@ impl FarEnd {
             port,
             ws,
             script,
+            card,
             received,
         }
     }
@@ -2240,6 +2268,9 @@ struct Deploy {
     stage: Vec<String>,
     providers: Vec<(String, String, String)>,
     config: String,
+    cards: BTreeMap<String, Value>,
+    approve: Vec<String>,
+    mint: Value,
 }
 
 fn deploy(text: &str) -> Result<Deploy, String> {
@@ -2287,11 +2318,34 @@ fn deploy(text: &str) -> Result<Deploy, String> {
         .as_str()
         .ok_or_else(|| "deploy.yaml holds the plane's `config` as text".to_owned())?
         .to_owned();
+    let cards = match tree["cards"].as_object() {
+        Some(cards) => cards
+            .iter()
+            .map(|(name, card)| (name.to_owned(), card.clone()))
+            .collect(),
+        None if tree["cards"].is_null() => BTreeMap::new(),
+        None => return Err("deploy.yaml: `cards` is a map of agent names to cards".to_owned()),
+    };
+    let approve = match tree["trust"]["approve"].as_array() {
+        Some(names) => names
+            .iter()
+            .map(|name| {
+                name.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| "deploy.yaml: trust.approve lists agent names".to_owned())
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        None if tree["trust"].is_null() => Vec::new(),
+        None => return Err("deploy.yaml: trust.approve lists agent names".to_owned()),
+    };
     Ok(Deploy {
         far_ends,
         stage,
         providers,
         config,
+        cards,
+        approve,
+        mint: tree["mint"].clone(),
     })
 }
 
@@ -2315,6 +2369,8 @@ struct Matrix<'t> {
     far_ends: BTreeMap<String, FarEnd>,
     node: Node,
     keys: AtomicU64,
+    mint: Value,
+    public_url: String,
     /// (case, caller, upstream) -> the content the whole row's caller read.
     whole_content: BTreeMap<(String, String, String), String>,
     /// case -> every served run's bill.
@@ -2364,7 +2420,50 @@ impl<'t> Matrix<'t> {
         for dialect in far_ends.keys() {
             config = config.replace(&format!("{{far_end:{dialect}}}"), &base(dialect));
         }
+        for (dialect, card) in &plan.cards {
+            let far = far_ends
+                .get(dialect)
+                .unwrap_or_else(|| panic!("XDIALECT {plane}: card {dialect} names no far end"));
+            assert!(
+                !far.ws,
+                "XDIALECT {plane}: card {dialect} needs an HTTP far end"
+            );
+            let mut card = card.to_string();
+            for dialect in far_ends.keys() {
+                card = card.replace(&format!("{{far_end:{dialect}}}"), &base(dialect));
+            }
+            // Validate the expanded JSON before installing the persistent discovery answer.
+            let card = json::parse_value(card.as_bytes()).expect("the expanded agent card is JSON");
+            *far.card.lock().expect("the far end's card") =
+                Some(json::to_vec(&card).expect("serialize the agent card"));
+        }
+        let public_url = deployment.public_url();
         let node = deployment.section(&config).boot();
+        for agent in &plan.approve {
+            let path = format!("/api/v1/admin/agents/{agent}");
+            let report = node.operator("POST", &format!("{path}/connect"), None);
+            assert_eq!(
+                report.status,
+                200,
+                "XDIALECT {plane}: connect {agent}: {}",
+                report.text()
+            );
+            let report = report.json();
+            let fingerprint = report["fingerprint"].as_str().unwrap_or_else(|| {
+                panic!("XDIALECT {plane}: connect {agent} reports no fingerprint: {report}")
+            });
+            let approved = node.operator(
+                "POST",
+                &format!("{path}/approve"),
+                Some(&json!({ "fingerprint": fingerprint })),
+            );
+            assert_eq!(
+                approved.status,
+                200,
+                "XDIALECT {plane}: approve {agent}: {}",
+                approved.text()
+            );
+        }
         Matrix {
             plane: plane.to_owned(),
             table,
@@ -2372,19 +2471,52 @@ impl<'t> Matrix<'t> {
             far_ends,
             node,
             keys: AtomicU64::new(0),
+            mint: plan.mint,
+            public_url,
             whole_content: BTreeMap::new(),
             bills: BTreeMap::new(),
         }
     }
 
-    fn mint(&self, sigv4: bool) -> Result<(Key, Option<SigV4Key>), String> {
+    fn mint(&self, cell: &Cell, sigv4: bool) -> Result<(Key, Option<SigV4Key>), String> {
         let n = self.keys.fetch_add(1, Ordering::Relaxed);
         let name = format!("xdialect-{}-{n}", self.plane);
         if sigv4 {
+            if !self.mint.is_null() {
+                return Err(
+                    "deploy.yaml: custom mint fields are not supported for SigV4 keys".to_owned(),
+                );
+            }
             let (key, akid, secret) = super::mint_aws(&self.node, &name)?;
             Ok((key, Some((akid, secret))))
         } else {
-            Ok((self.node.mint(&json!({ "name": name })), None))
+            let mut spec = json!({ "name": name });
+            if !self.mint.is_null() {
+                let mint = expand(&self.mint, cell);
+                let audience = mint["audience"]
+                    .as_str()
+                    .ok_or_else(|| "deploy.yaml: mint names its audience path".to_owned())?;
+                if !audience.starts_with('/') {
+                    return Err("deploy.yaml: mint.audience is a path under public_url".to_owned());
+                }
+                spec["audience"] = json!(format!("{}{audience}", self.public_url));
+                let grants = mint["grants"].as_array().ok_or_else(|| {
+                    "deploy.yaml: mint.grants lists its resource grants".to_owned()
+                })?;
+                let agents = grants
+                    .iter()
+                    .map(|grant| {
+                        grant
+                            .as_str()
+                            .and_then(|grant| grant.strip_prefix("agent:"))
+                            .filter(|agent| !agent.is_empty())
+                            .map(str::to_owned)
+                            .ok_or_else(|| format!("deploy.yaml: unsupported mint grant {grant}"))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                spec["allowed_agents"] = json!(agents);
+            }
+            Ok((self.node.mint(&spec), None))
         }
     }
 
@@ -2703,7 +2835,7 @@ impl<'t> Matrix<'t> {
 
         // Call, as a key of this run's own.
         let before = self.counts();
-        let (key, signer) = match self.mint(caller_transport == Transport::SigV4) {
+        let (key, signer) = match self.mint(cell, caller_transport == Transport::SigV4) {
             Ok(minted) => minted,
             Err(why) => return [faults, vec![Fault::product(4, why)]].concat(),
         };
