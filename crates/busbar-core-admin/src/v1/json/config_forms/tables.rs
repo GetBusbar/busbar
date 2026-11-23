@@ -113,7 +113,7 @@ pub(super) fn definitions() -> Map<String, Value> {
         ]);
         defs.insert(name.into(), schema);
     }
-    let mut model = object(
+    let mut entry = object(
         json!({
             "provider":string,
             "resource":nullable(json!({"type":"string","minLength":1,"maxLength":128,"pattern":"^[^\\u0000-\\u001F\\u007F-\\u009F]+$","description":"Opaque selected-rate identity; canonical host validation also limits it to 128 UTF-8 bytes."})),
@@ -127,11 +127,11 @@ pub(super) fn definitions() -> Map<String, Value> {
         }),
         &["provider"],
     );
-    model["x-busbar-runtime-validation"] = json!([
+    entry["x-busbar-runtime-validation"] = json!([
         "Provider and protocol resolution",
         "Positive concurrency/token limits and supported semaphore capacity"
     ]);
-    defs.insert("Model".into(), model);
+    defs.insert("Model".into(), entry);
     defs.insert(
         "PoolRichMember".into(),
         object(
@@ -210,7 +210,7 @@ pub(super) fn definitions() -> Map<String, Value> {
         "contains":{"anyOf":[{"type":"object"},{"enum":["weighted","cheapest","fastest","least_busy","usage"]}]},
         "minContains":0,"maxContains":1});
     hooks = nullable(hooks);
-    let mut pool = object(
+    let mut definition = object(
         json!({
             "members":defaulted(json!({"type":"array","items":reference("PoolMember")}),json!([])),
             "breaker":nullable(reference("PoolBreaker")),
@@ -226,12 +226,12 @@ pub(super) fn definitions() -> Map<String, Value> {
         }),
         &[],
     );
-    pool["x-busbar-runtime-validation"] = json!([
+    definition["x-busbar-runtime-validation"] = json!([
         "Member/hook/fallback references, admitted modules and trust scope",
         "Breaker, timeout and queue constraints including resolved failover budget",
         "Plane-specific member interchangeability and repeatable operation validation"
     ]);
-    defs.insert("Pool".into(), pool.clone());
+    defs.insert("Pool".into(), definition.clone());
     // split_section deliberately deserializes each entry through the YAML Value tree. Its sequence
     // and map visitors normalize null to empty; direct JSON deserialization of PoolCfg does not.
     // Keep that document grammar distinct rather than weakening the direct Pool input schema.
@@ -244,13 +244,13 @@ pub(super) fn definitions() -> Map<String, Value> {
         {"type":"string"},reference("PoolDocumentRichMember")]}),
     );
     for field in ["members", "weights", "repeatable"] {
-        let mut value = pool["properties"][field].take();
+        let mut value = definition["properties"][field].take();
         if field == "members" {
             value["items"] = reference("PoolDocumentMember");
         }
-        pool["properties"][field] = nullable(value);
+        definition["properties"][field] = nullable(value);
     }
-    defs.insert("PoolDocument".into(), nullable(pool));
+    defs.insert("PoolDocument".into(), nullable(definition));
     defs.insert("Pools".into(), json!({"type":"object","properties":{
         "hooks":nullable(defaulted(strings,json!([]))),
         "upstream_credentials":reference("UpstreamCredentials")
