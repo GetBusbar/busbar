@@ -97,8 +97,30 @@ fn bad_d_streams_bodies_are_describe_invalid() {
     );
 }
 
+/// Core routes a line only to an instance that declared its stream: the declared ones reach the port tagged
+/// with their stream id; an undeclared one (and an id past STREAM_COUNT) is shed, never delivered, and counted
+/// nowhere as custody.
 #[test]
-#[ignore = "owner: W1-K8C; re-checked 2026-11-16: the kernel has the delivery ids, custody counting and per-instance breaker cell (busbar-kernel export/delivery.rs, unit-tested in export/tests/delivery_tests.rs) but no export pump and no DiskSink (no DiskSink or ExportPump type in busbar-kernel or busbar; plugin-loader ports/export.rs:68 only names it), so the booted arm waits on open MR !2645 (W1-K8C + W2-SW-EXPORT, OUTSTANDING rows 4 and 9); stream routing and its refusals are the pump's"]
 fn stream_routing_and_refusals() {
-    todo!("owner: W1-K8C (C-EXPORT-STREAMS)")
+    use crate::export_door::{next, open, send, Disk, Double};
+    use busbar_contract::export_calls::{Delivered as Queued, ExportCalls};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let (port, rx) = Double::new(&[STREAM_LOGS, STREAM_EVENTS], false, None);
+    let door = open("c-streams", port, Arc::new(Disk::default()));
+    assert_eq!(door.streams(), &[STREAM_LOGS as u8, STREAM_EVENTS as u8]);
+    for stream in [STREAM_LOGS, STREAM_EVENTS] {
+        send(&door, stream, "{}");
+        assert_eq!(next(&rx).stream, stream);
+    }
+    for undeclared in [STREAM_METRICS, STREAM_TRACES, STREAM_CONTENT, STREAM_COUNT] {
+        assert_eq!(
+            door.deliver(undeclared as u8, b"{}".to_vec(), Box::new(())),
+            Queued::Shed,
+            "stream {undeclared} is not declared"
+        );
+    }
+    assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+    assert_eq!(door.custody_total(STREAM_METRICS, 1), 0);
 }
