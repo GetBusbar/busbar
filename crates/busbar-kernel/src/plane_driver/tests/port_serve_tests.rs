@@ -1407,6 +1407,7 @@ fn a_native_hook_cannot_run_without_its_admitted_invocation() {
         )),
         reads: Arc::new(|_, _, _, _| Box::pin(async { Ok(()) })),
         counters: None,
+        output: Arc::default(),
     };
     struct Hooked(Invocation);
     impl Effects for Hooked {
