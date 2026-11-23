@@ -58,7 +58,7 @@ async fn get(client: &reqwest::Client, endpoint: &str) -> Value {
 /// The LLM plane's instance name; its block is written under its root term `pools:`.
 const LLM: &str = "llm";
 
-/// The `work` pool's members as a loaded document's LLM plane block writes them (ROOT-TERM-CUT:
+/// The `batch` pool's members as a loaded document's LLM plane block writes them (ROOT-TERM-CUT:
 /// the pools are the plane's own configuration, carried raw in its block).
 fn work_members(deploy: &busbar_kernel::config::DeployCfg) -> Vec<serde_json::Value> {
     let block = deploy
@@ -67,13 +67,13 @@ fn work_members(deploy: &busbar_kernel::config::DeployCfg) -> Vec<serde_json::Va
         .expect("the llm plane's `pools` block is written");
     let block: serde_json::Value =
         busbar_contract::yaml::from_value(block).expect("the plane block reads as a tree");
-    block["work"]["members"]
+    block["batch"]["members"]
         .as_array()
-        .expect("`pools.work.members` is written")
+        .expect("`pools.batch.members` is written")
         .clone()
 }
 
-/// The `work` pool as the running generation's LLM plane instance reads back its `pools` block:
+/// The `batch` pool as the running generation's LLM plane instance reads back its `pools` block:
 /// the topology core's removed `pools.authored` view used to show.
 async fn plane_work_pool(client: &reqwest::Client, addr: std::net::SocketAddr) -> Value {
     let plane = get(
@@ -81,7 +81,7 @@ async fn plane_work_pool(client: &reqwest::Client, addr: std::net::SocketAddr) -
         &format!("http://{addr}/api/v1/admin/kinds/{LLM}/instances/{LLM}"),
     )
     .await;
-    plane["config"]["pools"]["work"].clone()
+    plane["config"]["pools"]["batch"].clone()
 }
 
 fn configured_cap(body: &Value) -> usize {
@@ -214,19 +214,19 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
                 "a": {"provider": "spare"}, "b": {"provider": "spare"},
                 "c": {"provider": "spare"}, "d": {"provider": "spare"},
             },
-            "work": {
+            "batch": {
                 "members": [{"model": "a", "weight": 1}, {"model": "b", "weight": 2, "tags": ["hidden-routing-tag"]}],
                 "hooks": ["weighted"],
             },
         });
     }
     if phase == "source-init-absent" {
-        document["pools"]["work"]
+        document["pools"]["batch"]
             .as_object_mut()
             .unwrap()
             .remove("hooks");
     } else if phase == "source-init-null" {
-        document["pools"]["work"]["hooks"] = serde_json::Value::Null;
+        document["pools"]["batch"]["hooks"] = serde_json::Value::Null;
     }
     let config_path = directory.join("config.yaml");
     let providers_path = directory.join("providers.yaml");
@@ -314,24 +314,24 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
 
     if phase == "source-init-absent" || phase == "source-init-null" || phase == "source-root-drift"
     {
-        document["pools"]["work"]["hooks"] = serde_json::json!(["fastest"]);
+        document["pools"]["batch"]["hooks"] = serde_json::json!(["fastest"]);
         let external = serde_json::to_vec_pretty(&document).unwrap();
         std::fs::write(&config_path, &external).unwrap();
         let stable = handle.load();
         let stable_bytes = overlay.read_bytes_async().await.unwrap();
         let requests = if phase == "source-root-drift" {
             vec![
-                patch("/pools/work/hooks", json::json!(["weighted"])),
-                patch("/pools/work/hooks", json::Value::new()),
-                json::json!({"document_patch": {"remove": ["/pools/work/hooks"]}}),
+                patch("/pools/batch/hooks", json::json!(["weighted"])),
+                patch("/pools/batch/hooks", json::Value::new()),
+                json::json!({"document_patch": {"remove": ["/pools/batch/hooks"]}}),
                 patch(
                     "/pools",
-                    json::json!({"work": {"members": ["a"], "hooks": ["weighted"]}}),
+                    json::json!({"batch": {"members": ["a"], "hooks": ["weighted"]}}),
                 ),
-                json::json!({"document_patch": {}, "reset_document_paths": ["/pools/work/hooks"]}),
+                json::json!({"document_patch": {}, "reset_document_paths": ["/pools/batch/hooks"]}),
             ]
         } else {
-            vec![patch("/pools/work/hooks", json::json!(["weighted"]))]
+            vec![patch("/pools/batch/hooks", json::json!(["weighted"]))]
         };
         for request in requests {
             let response = put(&client, &endpoint, &initial_etag, &request).await;
@@ -357,7 +357,7 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
             &client,
             &endpoint,
             &current_etag(&client, &endpoint).await,
-            &patch("/pools/work/hooks", json::json!(["weighted"])),
+            &patch("/pools/batch/hooks", json::json!(["weighted"])),
         )
         .await;
         let status = response.status();
@@ -391,7 +391,7 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
     if phase == "source-drift" {
         // An outside writer can change an authored index without changing the installed ETag.
         // Refuse before mutation against the exact source the candidate would consume.
-        document["pools"]["work"]["members"]
+        document["pools"]["batch"]["members"]
             .as_array_mut()
             .unwrap()
             .swap(0, 1);
@@ -403,7 +403,7 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
             &client,
             &endpoint,
             &initial_etag,
-            &patch("/pools/work/members/0/weight", json::json!(19)),
+            &patch("/pools/batch/members/0/weight", json::json!(19)),
         )
         .await;
         assert_eq!(response.status(), StatusCode::CONFLICT);
@@ -426,7 +426,7 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
                 &client,
                 &endpoint,
                 &current_etag(&client, &endpoint).await,
-                &patch("/pools/work/members/0/weight", json::json!(weight)),
+                &patch("/pools/batch/members/0/weight", json::json!(weight)),
             )
             .await;
             let status = response.status();
@@ -469,21 +469,21 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
         for (request, expected) in [
             (
                 patch(
-                    "/pools/work/members/-",
+                    "/pools/batch/members/-",
                     json::json!({"model": "c", "weight": 3}),
                 ),
                 vec!["a", "b", "c"],
             ),
             (
-                json::json!({"document_patch": {"set": {"/pools/work/members/2/weight": 7, "/pools/work/members/-": {"model": "d"}}}}),
+                json::json!({"document_patch": {"set": {"/pools/batch/members/2/weight": 7, "/pools/batch/members/-": {"model": "d"}}}}),
                 vec!["a", "b", "c", "d"],
             ),
             (
-                json::json!({"document_patch": {"set": {"/pools/work/hooks/0": {"strategy": "fastest"}}, "remove": ["/pools/work/members/0"]}}),
+                json::json!({"document_patch": {"set": {"/pools/batch/hooks/0": {"strategy": "fastest"}}, "remove": ["/pools/batch/members/0"]}}),
                 vec!["b", "c", "d"],
             ),
             (
-                patch("/pools/work/members/0/weight", json::json!(9)),
+                patch("/pools/batch/members/0/weight", json::json!(9)),
                 vec!["b", "c", "d"],
             ),
         ] {
@@ -523,7 +523,7 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
             &client,
             &endpoint,
             &initial_etag,
-            &patch("/pools/work/members/0/weight", json::json!(12)),
+            &patch("/pools/batch/members/0/weight", json::json!(12)),
         )
         .await;
         assert_eq!(stale.status(), StatusCode::CONFLICT);
@@ -532,7 +532,7 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
             &endpoint,
             &current_etag(&client, &endpoint).await,
             &json::json!({"document_patch": {"set": {
-                "/pools/work/members/-": {"model": "a"}, "/pools/work/members/99/weight": 13,
+                "/pools/batch/members/-": {"model": "a"}, "/pools/batch/members/99/weight": 13,
             }}}),
         )
         .await;
