@@ -4,7 +4,6 @@
 //! Session-owned sources share the selected checkpoint and original request budget.
 
 use super::*;
-use crate::config::groups::ExhaustionMode;
 use crate::plane_driver::cancel::Checkpoint;
 use crate::plane_driver::usage::SessionUsage;
 use busbar_plugin_abi::plane::{SRC_ESTIMATED, SRC_FLOOR, SRC_REPORTED};
@@ -104,6 +103,8 @@ impl NativeRequestMoney {
         Ok(rounded)
     }
 
+    /// A session's usage checkpoint (only a live session asks): `Cut` when its priced usage dries a
+    /// hard budget limit of its admission; a dry `on_exhaustion: finish` limit lets it run on.
     pub(crate) fn checkpoint(&self) -> Result<Checkpoint, NativeAttemptError> {
         let snapshot = {
             let all = self.money.shard(self.request.unit());
@@ -115,9 +116,6 @@ impl NativeRequestMoney {
             // projection is connected; never fall through to the legacy single-lane calculation.
             if open.spend_ceiling_micros.is_some() {
                 return Ok(Checkpoint::Unpriced);
-            }
-            if open.money.mode != ExhaustionMode::CutStream {
-                return Ok(Checkpoint::Continue);
             }
             open.native
                 .as_ref()

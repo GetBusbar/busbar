@@ -91,6 +91,9 @@ pub struct GroupBucket {
     /// several budget limits merge into this bucket, the MOST RESTRICTIVE (minimum) cap's
     /// behavior governs - it is the one that actually blocks.
     pub downgrade_to: Option<ScopeRef>,
+    /// `true` when the governing (minimum) budget limit of this bucket declared `on_exhaustion:
+    /// finish`: a live session or stream unit it runs dry on finishes instead of being cut.
+    pub budget_finish: bool,
     /// `bucket_id`, `scope`'s value and `downgrade_to`'s value as shared text, made once when the
     /// rates are resolved: a charge, a refusal or a unit's target names the bucket by sharing
     /// these, never by copying them.
@@ -145,6 +148,9 @@ pub(crate) struct ChainBucket<'a> {
     /// The budget limit's `downgrade_to` member set, when it declared `on_exhaust: downgrade`, as the
     /// resolved rates' shared text.
     pub downgrade_text: Option<&'a Text>,
+    /// The bucket's budget limit lets a live session or stream unit finish when it runs dry
+    /// ([`GroupBucket::budget_finish`]); `false` cuts it (the default, and the key's own bucket).
+    pub budget_finish: bool,
 }
 
 impl ChainBucket<'_> {
@@ -333,6 +339,7 @@ impl CostModel {
 
                                     if bucket.budget_cap.is_none_or(|c| amount < c) {
                                         bucket.downgrade_to.clone_from(&l.downgrade_to);
+                                        bucket.budget_finish = l.on_exhaustion.is_some();
                                     }
                                     bucket.budget_cap = Some(
                                         bucket.budget_cap.map_or(amount, |c: i64| c.min(amount)),
@@ -346,6 +353,14 @@ impl CostModel {
                     }
                 }
                 for bucket in &mut buckets {
+                    if bucket.budget_finish {
+                        tracing::info!(
+                            limit = %bucket.bucket_id,
+                            "budget limit is soft (on_exhaustion: finish): a live session or \
+                             stream on it finishes when it runs dry; each overshoot is audited \
+                             (budget_overshoot) and counted (busbar_budget_overshoot_micros_total)"
+                        );
+                    }
                     bucket.id_text = text(&bucket.bucket_id);
                     bucket.scope_text = bucket.scope.as_ref().map(|s| text(&s.value));
                     bucket.downgrade_text = bucket.downgrade_to.as_ref().map(|s| text(&s.value));
@@ -521,6 +536,7 @@ impl CostModel {
                     group_text: Some(&g.name_text),
                     scope_text: b.scope_text.as_ref(),
                     downgrade_text: b.downgrade_text.as_ref(),
+                    budget_finish: b.budget_finish,
                 });
             }
         }

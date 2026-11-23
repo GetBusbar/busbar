@@ -161,33 +161,38 @@ impl PlaneMoney {
             .gov
             .admitted_view(request)
             .map_err(|_| refused("selected budget admission is unavailable"))?;
-        let remaining = admitted
-            .budgets
-            .into_iter()
-            .filter_map(|bucket| bucket.remaining_micros)
-            .min();
-        let Some(remaining) = remaining else {
+        if admitted.session.hard.is_none() && admitted.session.finish.is_none() {
             return Ok(false);
-        };
-        let mut tally = busbar_kernel_ledger::cost::Tally::at_card(request.cost().card());
-        for (lane, counts) in projection.billed_by_lane()? {
-            tally
-                .row(
-                    &lane,
-                    0,
-                    busbar_kernel_ledger::cost::STANDARD_TIER_BP,
-                    counts.iter().map(|(class, count)| (class.as_str(), *count)),
-                    Count::ZERO,
-                )
-                .map_err(|_| refused("selected usage lane is unpriced"))?;
         }
-        let nanos = busbar_kernel_ledger::cost::nanos_of_exact(
-            tally
-                .exact()
-                .map_err(|_| refused("selected usage price overflow"))?,
-        )
-        .map_err(|_| refused("selected usage price overflow"))?;
-        Ok(nanos.div_ceil(NANOS_PER_MICRO) >= u128::try_from(remaining.max(0)).unwrap_or(0))
+        let priced = || -> RecordStoreResult<u128> {
+            let mut tally = busbar_kernel_ledger::cost::Tally::at_card(request.cost().card());
+            for (lane, counts) in projection.billed_by_lane()? {
+                tally
+                    .row(
+                        &lane,
+                        0,
+                        busbar_kernel_ledger::cost::STANDARD_TIER_BP,
+                        counts.iter().map(|(class, count)| (class.as_str(), *count)),
+                        Count::ZERO,
+                    )
+                    .map_err(|_| refused("selected usage lane is unpriced"))?;
+            }
+            let nanos = busbar_kernel_ledger::cost::nanos_of_exact(
+                tally
+                    .exact()
+                    .map_err(|_| refused("selected usage price overflow"))?,
+            )
+            .map_err(|_| refused("selected usage price overflow"))?;
+            Ok(nanos.div_ceil(NANOS_PER_MICRO))
+        };
+        // An unpriceable report refuses the checkpoint of a unit on a hard limit; on finish limits
+        // alone it is no overshoot (nothing to cut, nothing priced to record).
+        let micros = match priced() {
+            Ok(micros) => Some(micros),
+            Err(error) if admitted.session.hard.is_some() => return Err(error),
+            Err(_) => None,
+        };
+        Ok(self.session_dry(request.unit(), &request.key().id, &admitted.session, micros))
     }
 }
 

@@ -1036,7 +1036,6 @@ pub(super) async fn prepare_for(
                             &callback_slot,
                             classes,
                             FeeRefund::PlaneFeeUnits(fee_units),
-                            busbar_kernel::config::groups::ExhaustionMode::FinishUnit,
                         )
                         .map_err(|error| match error {
                             NativeAdmissionError::Blocked(blocked) => {

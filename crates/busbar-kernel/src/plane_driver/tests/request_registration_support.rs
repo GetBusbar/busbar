@@ -89,7 +89,6 @@ impl CommandAdmissionFixture {
                 receipt.begin().unwrap(),
                 Arc::from([]),
                 super::super::money::FeeRefund::CallerStatus,
-                crate::config::groups::ExhaustionMode::FinishUnit,
             )
             .unwrap();
         Self {

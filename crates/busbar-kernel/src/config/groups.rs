@@ -338,6 +338,9 @@ pub struct LimitCfg {
     /// The scope a `downgrade` sends exhausted traffic to. Present iff `on_exhaust: downgrade`.
     /// Same wire treatment as `scope`: the YAML key stays `downgrade_to: <pool-name>`.
     pub downgrade_to: Option<ScopeRef>,
+    /// What this BUDGET limit running dry does to a live session or stream unit: absent = cut it
+    /// at the checkpoint (the default), `finish` = let it finish ([`OnExhaustion`]).
+    pub on_exhaustion: Option<OnExhaustion>,
     /// Process-local per-key selected-resource policy, separate from monetary buckets.
     pub selected: Option<SelectedLimitCfg>,
 }
@@ -394,11 +397,12 @@ impl LimitCfg {
             && self.scope.is_none()
             && self.on_exhaust.is_none()
             && self.downgrade_to.is_none()
+            && self.on_exhaustion.is_none()
     }
 }
 
 /// The budget-exhaustion behavior a limit may declare (see [`LimitCfg::on_exhaust`]).
-#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum OnExhaust {
     /// Refuse the request (429 / the vendor's quota status) - the default.
@@ -407,17 +411,100 @@ pub enum OnExhaust {
     Downgrade,
 }
 
-/// What a BUDGET limit does to a unit already in flight when it runs dry. Not configurable: every
-/// limit finishes the unit in flight (`FinishUnit`); `CutStream` is the money layer's cut-at-
-/// checkpoint behavior, which no config key selects.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ExhaustionMode {
-    /// Finish the unit in flight. A unit that is not a stream overshoots by at most one request.
-    #[default]
-    FinishUnit,
-    /// Cut the unit at the checkpoint that dries the budget: the client is told in-stream, and one
-    /// Abort line bills what streamed.
-    CutStream,
+impl<'de> Deserialize<'de> for OnExhaust {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct OnExhaustVisitor;
+
+        impl Visitor<'_> for OnExhaustVisitor {
+            type Value = OnExhaust;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("`block` or `downgrade`")
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<OnExhaust, E> {
+                match v {
+                    "block" => Ok(OnExhaust::Block),
+                    "downgrade" => Ok(OnExhaust::Downgrade),
+                    // `finish` belongs to the 1.6.0 key `on_exhaustion` (what a dry budget does to a
+                    // live session or stream unit), not to 1.5.5's admission behavior.
+                    "finish" => Err(E::custom(
+                        "`on_exhaust` takes `block` or `downgrade`; to let a live session or \
+                         stream unit finish when this budget runs dry, write \
+                         `on_exhaustion: finish`",
+                    )),
+                    other => Err(E::unknown_variant(other, &["block", "downgrade"])),
+                }
+            }
+        }
+
+        deserializer.deserialize_str(OnExhaustVisitor)
+    }
+}
+
+/// What a dry BUDGET limit does to a live SESSION or STREAM unit (a unit that opened a session:
+/// realtime voice, a WebSocket session, a held stream). Absent, the default: the unit is CUT at
+/// the usage checkpoint that dries the limit. `finish` is the per-limit opt-in that lets it finish
+/// (still bounded by `session_max_secs`); the overshoot is recorded. A request unit always finishes
+/// (W2f), whatever its limits say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnExhaustion {
+    /// A live session or stream unit on this limit finishes instead of being cut.
+    Finish,
+}
+
+impl OnExhaustion {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OnExhaustion::Finish => "finish",
+        }
+    }
+}
+
+/// The refusal of any `on_exhaustion` value but `finish`, `what` spelled as the operator wrote it.
+fn on_exhaustion_refused<E: de::Error>(what: &str) -> E {
+    E::custom(format!(
+        "`on_exhaustion: {what}` is not accepted: the only value is `finish` (a live session or \
+         stream unit on this budget finishes instead of being cut); omit the key to cut, the \
+         default"
+    ))
+}
+
+impl<'de> Deserialize<'de> for OnExhaustion {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct OnExhaustionVisitor;
+
+        impl Visitor<'_> for OnExhaustionVisitor {
+            type Value = OnExhaustion;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("`finish`")
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<OnExhaustion, E> {
+                match v {
+                    "finish" => Ok(OnExhaustion::Finish),
+                    other => Err(on_exhaustion_refused(other)),
+                }
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<OnExhaustion, E> {
+                Err(on_exhaustion_refused("null"))
+            }
+
+            fn visit_none<E: de::Error>(self) -> Result<OnExhaustion, E> {
+                Err(on_exhaustion_refused("null"))
+            }
+        }
+
+        deserializer.deserialize_any(OnExhaustionVisitor)
+    }
+}
+
+impl Serialize for OnExhaustion {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
 }
 
 /// Every key a limit map accepts, as the unknown-key refusal lists them, in 1.5.5's order.
@@ -490,6 +577,7 @@ impl<'de> Deserialize<'de> for LimitCfg {
                 let mut pool: Option<String> = None;
                 let mut on_exhaust: Option<OnExhaust> = None;
                 let mut downgrade_to: Option<String> = None;
+                let mut on_exhaustion: Option<OnExhaustion> = None;
                 let mut id: Option<String> = None;
                 let mut resource: Option<String> = None;
                 let mut per_key: Option<bool> = None;
@@ -512,6 +600,7 @@ impl<'de> Deserialize<'de> for LimitCfg {
                         "pool" => once(&mut map, &mut pool, "pool")?,
                         "on_exhaust" => once(&mut map, &mut on_exhaust, "on_exhaust")?,
                         "downgrade_to" => once(&mut map, &mut downgrade_to, "downgrade_to")?,
+                        "on_exhaustion" => once(&mut map, &mut on_exhaustion, "on_exhaustion")?,
                         "id" => once(&mut map, &mut id, "id")?,
                         "upstream_resource" => once(&mut map, &mut resource, "upstream_resource")?,
                         "per_key" => once(&mut map, &mut per_key, "per_key")?,
@@ -543,6 +632,7 @@ impl<'de> Deserialize<'de> for LimitCfg {
                         scope: pool.map(ScopeRef::pool),
                         on_exhaust,
                         downgrade_to: downgrade_to.map(ScopeRef::pool),
+                        on_exhaustion,
                         selected: Some(selected),
                     };
                     if !row.valid_selected_shape() {
@@ -576,6 +666,13 @@ impl<'de> Deserialize<'de> for LimitCfg {
                         metric.as_str()
                     )));
                 }
+                if on_exhaustion.is_some() && metric != LimitMetric::Budget {
+                    return Err(de::Error::custom(format!(
+                        "`on_exhaustion` is what a dry BUDGET does to a live session or stream \
+                         unit; a `{}` limit does not take it",
+                        metric.as_str()
+                    )));
+                }
                 if on_exhaust == Some(OnExhaust::Downgrade) && pool.is_none() {
                     return Err(de::Error::custom(
                         "`on_exhaust: downgrade` requires a `pool:` scope on the limit - a \
@@ -600,6 +697,7 @@ impl<'de> Deserialize<'de> for LimitCfg {
                         scope: None,
                         on_exhaust: None,
                         downgrade_to: None,
+                        on_exhaustion: None,
                         selected: None,
                     }),
                     (_, None) => Err(de::Error::custom(format!(
@@ -614,6 +712,7 @@ impl<'de> Deserialize<'de> for LimitCfg {
                         scope: pool.map(ScopeRef::pool),
                         on_exhaust,
                         downgrade_to: downgrade_to.map(ScopeRef::pool),
+                        on_exhaustion,
                         selected: None,
                     }),
                 }
@@ -636,6 +735,7 @@ impl Serialize for LimitCfg {
             + usize::from(self.scope.is_some())
             + usize::from(self.on_exhaust.is_some())
             + usize::from(self.downgrade_to.is_some())
+            + usize::from(self.on_exhaustion.is_some())
             + 4 * usize::from(self.selected.is_some());
         let mut map = serializer.serialize_map(Some(len))?;
         map.serialize_entry(self.metric.as_str(), &self.amount)?;
@@ -651,6 +751,9 @@ impl Serialize for LimitCfg {
         }
         if let Some(to) = &self.downgrade_to {
             map.serialize_entry("downgrade_to", &to.value)?;
+        }
+        if let Some(on_exhaustion) = self.on_exhaustion {
+            map.serialize_entry("on_exhaustion", &on_exhaustion)?;
         }
         if let Some(selected) = &self.selected {
             map.serialize_entry("id", selected.id())?;

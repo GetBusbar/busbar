@@ -40,6 +40,7 @@ fn card_cost(budget_cents: Option<u64>) -> Arc<CostModel> {
                 scope: None,
                 on_exhaust: None,
                 downgrade_to: None,
+                on_exhaustion: None,
             }]
         })
         .unwrap_or_default();
@@ -78,7 +79,6 @@ fn unit(cost: &Arc<CostModel>) -> UnitMoney {
         lane: "m".into(),
         classes: Arc::from(vec!["input".to_string(), "output".to_string()]),
         arrived: NOW,
-        mode: ExhaustionMode::CutStream,
         fee: FeeRefund::CallerStatus,
         charge: Default::default(),
     }
