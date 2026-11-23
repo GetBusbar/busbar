@@ -14,14 +14,14 @@ pub const REQUEST_BODY_MAX_BYTES_FLOOR: usize = 64 * 1024;
 
 pub const REQUEST_BODY_MAX_BYTES_CEIL: usize = 1024 * 1024 * 1024;
 
-pub const DEFAULT_POOL_MAX_IDLE_PER_HOST: usize = DEFAULT_MAX_INBOUND_CONCURRENT;
+pub const DEFAULT_IDLE_CONNS_PER_HOST: usize = DEFAULT_MAX_INBOUND_CONCURRENT;
 
 const _: () = assert!(
-    DEFAULT_POOL_MAX_IDLE_PER_HOST >= DEFAULT_MAX_INBOUND_CONCURRENT,
+    DEFAULT_IDLE_CONNS_PER_HOST >= DEFAULT_MAX_INBOUND_CONCURRENT,
     "the default idle cap must cover the admissible working set"
 );
 
-pub const DEFAULT_POOL_IDLE_TIMEOUT_SECS: u64 = 300;
+pub const DEFAULT_IDLE_CONN_TIMEOUT_SECS: u64 = 300;
 
 pub const DEFAULT_MAX_INBOUND_CONCURRENT: usize = 8192;
 
@@ -89,11 +89,11 @@ pub fn default_upstream_request_timeout_secs() -> u64 {
 pub fn default_request_body_max_bytes() -> usize {
     DEFAULT_REQUEST_BODY_MAX_BYTES
 }
-pub fn default_pool_max_idle_per_host() -> usize {
-    DEFAULT_POOL_MAX_IDLE_PER_HOST
+pub fn default_idle_conns_per_host() -> usize {
+    DEFAULT_IDLE_CONNS_PER_HOST
 }
-pub fn default_pool_idle_timeout_secs() -> u64 {
-    DEFAULT_POOL_IDLE_TIMEOUT_SECS
+pub fn default_idle_conn_timeout_secs() -> u64 {
+    DEFAULT_IDLE_CONN_TIMEOUT_SECS
 }
 pub fn default_max_inbound_concurrent() -> usize {
     DEFAULT_MAX_INBOUND_CONCURRENT
@@ -146,12 +146,12 @@ pub struct LimitsCfg {
     /// always buffer-translatable on egress.
     #[serde(default = "default_request_body_max_bytes")]
     pub request_body_max_bytes: usize,
-    #[serde(default = "default_pool_max_idle_per_host")]
-    pub pool_max_idle_per_host: usize,
+    #[serde(default = "default_idle_conns_per_host")]
+    pub idle_conns_per_host: usize,
     /// Idle keep-alive lifetime (seconds) for pooled upstream connections — see
     /// `DEFAULT_POOL_IDLE_TIMEOUT_SECS` for the 300s (vs reqwest's implicit 90s) rationale.
-    #[serde(default = "default_pool_idle_timeout_secs")]
-    pub pool_idle_timeout_secs: u64,
+    #[serde(default = "default_idle_conn_timeout_secs")]
+    pub idle_conn_timeout_secs: u64,
     /// Inbound concurrency cap. `0` (default) = unlimited: NO layer is added (a true no-op). When
     /// `>0`, a `tower` global concurrency limit wraps the router as the outermost layer.
     #[serde(default = "default_max_inbound_concurrent")]
@@ -192,8 +192,8 @@ impl Default for LimitsCfg {
         Self {
             upstream_request_timeout_secs: default_upstream_request_timeout_secs(),
             request_body_max_bytes: default_request_body_max_bytes(),
-            pool_max_idle_per_host: default_pool_max_idle_per_host(),
-            pool_idle_timeout_secs: default_pool_idle_timeout_secs(),
+            idle_conns_per_host: default_idle_conns_per_host(),
+            idle_conn_timeout_secs: default_idle_conn_timeout_secs(),
             max_inbound_concurrent: default_max_inbound_concurrent(),
             max_keys_per_principal: default_max_keys_per_principal(),
             max_auto_provisioned_groups: default_max_auto_provisioned_groups(),
@@ -319,8 +319,8 @@ impl Default for ExportLimits {
 pub struct LimitsResolved {
     pub upstream_request_timeout_secs: u64,
     pub request_body_max_bytes: usize,
-    pub pool_max_idle_per_host: usize,
-    pub pool_idle_timeout_secs: u64,
+    pub idle_conns_per_host: usize,
+    pub idle_conn_timeout_secs: u64,
     pub max_inbound_concurrent: usize,
     /// Max keys bound to one group (0 = unlimited) — the self-service mint anti-sprawl cap.
     pub max_keys_per_principal: usize,
@@ -372,8 +372,8 @@ impl LimitsResolved {
         Self {
             upstream_request_timeout_secs: limits.upstream_request_timeout_secs,
             request_body_max_bytes: limits.request_body_max_bytes,
-            pool_max_idle_per_host: limits.pool_max_idle_per_host,
-            pool_idle_timeout_secs: limits.pool_idle_timeout_secs,
+            idle_conns_per_host: limits.idle_conns_per_host,
+            idle_conn_timeout_secs: limits.idle_conn_timeout_secs,
             max_inbound_concurrent: limits.max_inbound_concurrent,
             max_keys_per_principal: limits.max_keys_per_principal,
             max_auto_provisioned_groups: limits.max_auto_provisioned_groups,
