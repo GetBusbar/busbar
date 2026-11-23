@@ -176,7 +176,7 @@ fn line(unit_key: u64, attempts: u32) -> AuditRecord {
             billing: Some(PartitionedBillingV1::new(facts(attempts)).unwrap()),
             ..UnitFacts::at(1_700_000_000_000)
         },
-        linked_ms: 0,
+        chained_ms: 0,
         seq: 0,
         prev_hash: String::new(),
         recipe: Recipe::V9,
@@ -205,7 +205,7 @@ fn published() -> Vec<Value> {
                 record.unit.delivery = DeliveryFacts::new("part", Some("caller_gone"), 9);
             }
             record.seq = seq;
-            record.linked_ms = 1_700_000_000_000 + seq;
+            record.chained_ms = 1_700_000_000_000 + seq;
             record.prev_hash = std::mem::take(&mut previous);
             record.hash = busbar_kernel_audit::digest_record(&record);
             previous.clone_from(&record.hash);

@@ -18,7 +18,7 @@ fn fixture() -> (NotaryKeyRecord, LocalSigner) {
     let mut record = NotaryKeyRecord {
         node: 11,
         seq: 1,
-        linked_ms: 123,
+        chained_ms: 123,
         prev_link: Fingerprint::ZERO,
         fingerprint: Fingerprint::ZERO,
         certificate,
@@ -72,7 +72,7 @@ fn certificate_codec_refuses_truncation_trailing_data_and_corruption() {
         "v1 certificate must not silently disappear"
     );
     let mut changed = record.clone();
-    changed.linked_ms += 1;
+    changed.chained_ms += 1;
     assert!(changed.verify(bootstrap.public_key()).is_err());
     changed = record.clone();
     changed.certificate.signature[0] ^= 1;

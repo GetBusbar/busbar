@@ -161,10 +161,10 @@ impl Durability {
         ),
         DurabilityLost,
     > {
-        let linked_ms = busbar_kernel::store::now_ms();
+        let chained_ms = busbar_kernel::store::now_ms();
         let chained = self
             .record
-            .link_notary_key(prepared, linked_ms, pass)
+            .link_notary_key(prepared, chained_ms, pass)
             .map_err(|_| DurabilityLost::observed(token, StepName::Audit))?;
         let body = busbar_kernel_audit::notary_key::notary_key_body(chained.record())
             .map_err(|_| DurabilityLost::observed(token, StepName::Audit))?;
@@ -182,7 +182,7 @@ impl Durability {
         {
             return Err(DurabilityLost::observed(token, StepName::Audit));
         }
-        let entry = Entry::new(RecordClass::Transaction, body).at(linked_ms / 1_000, 0);
+        let entry = Entry::new(RecordClass::Transaction, body).at(chained_ms / 1_000, 0);
         let run = self
             .journal
             .stage_audit_run(
@@ -195,7 +195,7 @@ impl Durability {
             seq: chained.record().seq,
             node_seq: run.records().first().map_or(0, |row| row.node_seq),
             fp: chained.record().fingerprint.0,
-            wall_ms: linked_ms,
+            wall_ms: chained_ms,
         };
         let witness = self.head.original.witness(head, &run, &self.journal);
         self.record
@@ -276,7 +276,7 @@ impl Durability {
                 seq: last.chain_seq(),
                 node_seq: last_node_seq,
                 fp: fp.0,
-                wall_ms: last.linked_ms(),
+                wall_ms: last.chained_ms(),
             });
         }
         // This ring is a unit-facts projection, never a complete mixed-chain authority proof.
@@ -339,9 +339,9 @@ impl Durability {
             Option<super::notary::original::OriginalLineWitness>,
         ) -> T,
     ) -> Result<T, DurabilityLost> {
-        let linked_ms = busbar_kernel::store::now_ms();
-        let chained: Linked = self.record.link(prepared, linked_ms, pass);
-        self.stage_linked_custody(chained, linked_ms, token, install)
+        let chained_ms = busbar_kernel::store::now_ms();
+        let chained: Linked = self.record.link(prepared, chained_ms, pass);
+        self.stage_linked_custody(chained, chained_ms, token, install)
             .map_err(|(lost, _)| lost)
     }
 
@@ -354,9 +354,9 @@ impl Durability {
         pass: &busbar_contract::caps::Pass<busbar_contract::caps::Audit>,
         token: &Grant<DurableWrite>,
     ) -> Result<LineAt, Box<Prepared>> {
-        let linked_ms = busbar_kernel::store::now_ms();
-        let chained: Linked = self.record.link(prepared, linked_ms, pass);
-        self.stage_linked_custody(chained, linked_ms, token, |line, _, _| line)
+        let chained_ms = busbar_kernel::store::now_ms();
+        let chained: Linked = self.record.link(prepared, chained_ms, pass);
+        self.stage_linked_custody(chained, chained_ms, token, |line, _, _| line)
             .map_err(|(_, chained)| Box::new(chained.unlink()))
     }
 
@@ -366,12 +366,12 @@ impl Durability {
         AuditChain::prepare(inputs, self.record.node())
     }
 
-    /// Stage a line linked over this chain's tail at `linked_ms`. On a refusal the chain has not
+    /// Stage a line linked over this chain's tail at `chained_ms`. On a refusal the chain has not
     /// moved and the line comes back with the reason.
     fn stage_linked_custody<T>(
         &mut self,
         chained: Linked,
-        linked_ms: u64,
+        chained_ms: u64,
         token: &Grant<DurableWrite>,
         install: impl FnOnce(
             LineAt,
@@ -422,7 +422,7 @@ impl Durability {
             seq: line.chain_seq,
             node_seq: line.node_seq,
             fp: line.fp.0,
-            wall_ms: linked_ms,
+            wall_ms: chained_ms,
         };
         let original = self.head.original.witness(head, &run, &self.journal);
         let installed = install(line, run, original.clone());
