@@ -271,6 +271,7 @@ impl Deployment {
                     caller: true,
                     scoped: false,
                     per_request: false,
+                    framed: false,
                 }),
             ),
         );
