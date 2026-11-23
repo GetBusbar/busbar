@@ -1435,7 +1435,6 @@ mod native_route_plan {
             limits: Default::default(),
             session_store: Arc::new(busbar_kernel::session::SessionStore::new(1024, None)),
             incremental_scan: false,
-            plane_pools: Default::default(),
             auth: Arc::new(
                 busbar_kernel::auth::AuthMiddleware::new(&cfg, &registry, &resolver).unwrap(),
             ),

@@ -126,7 +126,6 @@ pub(crate) fn app() -> Arc<App> {
         limits: Default::default(),
         session_store: Arc::new(crate::session::SessionStore::new(1024, None)),
         incremental_scan: false,
-        plane_pools: Default::default(),
         auth: Arc::new(crate::auth::AuthMiddleware::new(&cfg, &registry, &resolver).unwrap()),
         plugin_registry: registry.clone(),
         hook_registry: Default::default(),

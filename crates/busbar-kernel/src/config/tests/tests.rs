@@ -2795,16 +2795,6 @@ fn omitted_phase_is_exactly_the_four_core_stages() {
 }
 
 #[test]
-fn failover_pools_are_absent_by_default() {
-    let deploy = base_deploy();
-    let cfg = resolve(&deploy, &HashMap::new()).expect("resolve");
-    assert!(
-        cfg.plane_pools.is_empty(),
-        "no plane failover unless asked for"
-    );
-}
-
-#[test]
 fn test_auth_policy_rejects_bad_input_at_parse() {
     let doc = |policy_body: &str| format!("auth:\n  policy:\n{policy_body}providers: {{}}\n");
 

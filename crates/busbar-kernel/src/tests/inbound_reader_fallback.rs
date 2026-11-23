@@ -222,7 +222,6 @@ fn mixed_bound(
         limits: Default::default(),
         session_store: Arc::new(crate::session::SessionStore::new(1024, None)),
         incremental_scan: Default::default(),
-        plane_pools: Default::default(),
         auth: Arc::new(crate::auth::AuthMiddleware::inbound_reader_fixture(
             reader,
             SIGNED_LINE,

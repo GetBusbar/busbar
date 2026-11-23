@@ -274,12 +274,6 @@ fn judge_with_plugins(
 
     validate_providers_with(&[], cfg, unset_env_vars, &mut errors);
 
-    for (pool_name, pool_cfg) in cfg.plane_pools.values().flat_map(|pools| pools.iter()) {
-        if let Some(breaker) = &pool_cfg.breaker {
-            check_pool_breaker(pool_name, breaker, &mut errors);
-        }
-    }
-
     for (hook_name, hook) in &cfg.hooks {
         if let Err(refusal) = validate_hook_timeout(hook_name, hook.timeout_ms) {
             errors.push(coded::config_hook_invalid(refusal).into());

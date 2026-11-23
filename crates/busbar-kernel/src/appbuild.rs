@@ -2370,8 +2370,7 @@ async fn build_app_native(
         // was refused by name at validation (`config_validate::storeless_refusals`).
         let storeless = cfg.store.is_none();
 
-        let stateful = cfg.plane_defs.values().any(|d| !d.def_names().is_empty())
-            || cfg.plane_pools.values().any(|p| !p.is_empty());
+        let stateful = cfg.plane_defs.values().any(|d| !d.def_names().is_empty());
 
         let core = boot_store.ok_or_else(|| {
             "normal app boot requires the admitted CoreStore from Startup".to_string()
@@ -2630,14 +2629,6 @@ async fn build_app_native(
     let incremental_scan =
         std::env::var_os("BUSBAR_INCREMENTAL_SCAN").is_some_and(|v| !v.is_empty() && v != "0");
 
-    let plane_member_sets = cfg
-        .plane_pools
-        .iter()
-        .filter_map(|(section, sets)| {
-            crate::plane_driver::registry::plane_decl_for_config_section(section)
-                .map(|decl| (decl.key, sets.clone()))
-        })
-        .collect();
     let auth = auth_mw.clone();
 
     let plugin_registry = plugin_registry.clone();
@@ -2759,7 +2750,6 @@ async fn build_app_native(
             store,
             session_store,
             incremental_scan,
-            plane_pools: plane_member_sets,
             auth,
             plugin_registry,
             hook_registry,
