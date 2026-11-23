@@ -48,7 +48,7 @@ fn retire_prepared(
 
 fn rate_failure(kind: RateRefusalKind) -> SelectedFailure {
     match kind {
-        RateRefusalKind::Rpm | RateRefusalKind::Tpm | RateRefusalKind::Uncertain => {
+        RateRefusalKind::Requests | RateRefusalKind::Unit | RateRefusalKind::Uncertain => {
             SelectedFailure::Quota
         }
         RateRefusalKind::InvalidBinding => SelectedFailure::Malformed,

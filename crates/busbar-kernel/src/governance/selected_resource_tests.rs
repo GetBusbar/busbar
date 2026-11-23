@@ -5,6 +5,8 @@ use super::*;
 
 const INPUT: &str = "tokens.input";
 const OUTPUT: &str = "tokens.output";
+/// The name the unit-count rules of these tests give their unit.
+const UNIT: &str = "widgets";
 
 impl SelectedRates {
     /// The tests' entry: class names given as plain text are made shared here, then reserved
@@ -45,7 +47,7 @@ fn rule(metric: RateMetric, threshold: u64) -> RateTerms {
         group_id: "engineering".into(),
         rule_id: match metric {
             RateMetric::Requests => "rpm",
-            RateMetric::Tokens => "tpm",
+            RateMetric::Unit(_) => "tpm",
         }
         .into(),
         key_id: "key-a".into(),
@@ -56,8 +58,8 @@ fn rule(metric: RateMetric, threshold: u64) -> RateTerms {
     }
 }
 
-fn token(class: &str, amount: Option<i128>, authoritative: bool) -> EffectiveToken<'_> {
-    EffectiveToken {
+fn token(class: &str, amount: Option<i128>, authoritative: bool) -> EffectiveCount<'_> {
+    EffectiveCount {
         class,
         quantity: amount.map(|n| Count::from_integer(n).unwrap()),
         counted: Count::ZERO,
@@ -65,12 +67,12 @@ fn token(class: &str, amount: Option<i128>, authoritative: bool) -> EffectiveTok
     }
 }
 
-fn view(amount: i128) -> EffectiveTokenView<'static> {
-    EffectiveTokenView(vec![token(INPUT, Some(amount), true)])
+fn view(amount: i128) -> EffectiveCountView<'static> {
+    EffectiveCountView(vec![token(INPUT, Some(amount), true)])
 }
 
 /// A later batch of one attempt: `amount` beside the high-water `counted` its facts already hold.
-fn after(amount: i128, counted: Count) -> EffectiveTokenView<'static> {
+fn after(amount: i128, counted: Count) -> EffectiveCountView<'static> {
     let mut view = view(amount);
     view.0[0].counted = counted;
     view
@@ -108,9 +110,9 @@ fn inspect(rates: &SelectedRates, term: RateTerms) -> RateSnapshot {
 fn all_rows_refuse_atomically_and_unsent_drop_releases_only_its_slot() {
     let (rates, _) = rates(16);
     let rpm = rule(RateMetric::Requests, 1);
-    let zero = rule(RateMetric::Tokens, 0);
+    let zero = rule(RateMetric::Unit(UNIT), 0);
     let denied = rates.reserve_terms(vec![rpm.clone(), zero], &[INPUT]);
-    assert_eq!(denied.err().unwrap().kind, RateRefusalKind::Tpm);
+    assert_eq!(denied.err().unwrap().kind, RateRefusalKind::Unit);
     assert_eq!(inspect(&rates, rpm.clone()).provisional_requests, 0);
     let held = reserve(&rates, vec![rpm.clone()]);
     assert_eq!(inspect(&rates, rpm.clone()).provisional_requests, 1);
@@ -120,7 +122,7 @@ fn all_rows_refuse_atomically_and_unsent_drop_releases_only_its_slot() {
             .err()
             .unwrap()
             .kind,
-        RateRefusalKind::Rpm
+        RateRefusalKind::Requests
     );
     drop(held);
     let mut sent = reserve(&rates, vec![rpm.clone()]);
@@ -135,7 +137,7 @@ fn all_rows_refuse_atomically_and_unsent_drop_releases_only_its_slot() {
 fn pre_send_release_precedes_fallback_and_preserves_peer_custody() {
     let (rates, _) = rates(16);
     let rpm = rule(RateMetric::Requests, 2);
-    let tpm = rule(RateMetric::Tokens, 100);
+    let tpm = rule(RateMetric::Unit(UNIT), 100);
     let peer = reserve(&rates, vec![rpm.clone(), tpm.clone()]);
     let cancelled = reserve(&rates, vec![rpm.clone(), tpm.clone()]);
     assert_eq!(inspect(&rates, rpm.clone()).provisional_requests, 2);
@@ -146,7 +148,7 @@ fn pre_send_release_precedes_fallback_and_preserves_peer_custody() {
     assert_eq!(snapshot.provisional_requests, 1);
     assert_eq!(snapshot.committed_requests, 0);
     let snapshot = inspect(&rates, tpm.clone());
-    assert_eq!(snapshot.known_tokens, Count::ZERO);
+    assert_eq!(snapshot.known, Count::ZERO);
     assert!(!snapshot.uncertain);
 
     let fallback = reserve(&rates, vec![rpm.clone(), tpm.clone()]);
@@ -180,7 +182,7 @@ fn reservation_expiry_refunds_old_cell_and_never_current_committed_work() {
 fn commit_rechecks_cap_raised_after_reservation_without_double_rpm() {
     let (rates, _) = rates(16);
     let rpm = rule(RateMetric::Requests, 3);
-    let tpm = rule(RateMetric::Tokens, 100);
+    let tpm = rule(RateMetric::Unit(UNIT), 100);
     let mut first = reserve(&rates, vec![rpm.clone(), tpm.clone()]);
     first.commit().unwrap();
     first.observe(&view(99)).unwrap();
@@ -188,7 +190,7 @@ fn commit_rechecks_cap_raised_after_reservation_without_double_rpm() {
     first
         .observe(&after(100, Count::from_integer(99).unwrap()))
         .unwrap();
-    assert_eq!(delayed.commit().unwrap_err().kind, RateRefusalKind::Tpm);
+    assert_eq!(delayed.commit().unwrap_err().kind, RateRefusalKind::Unit);
     let snapshot = inspect(&rates, rpm);
     assert_eq!(snapshot.committed_requests, 1);
     assert_eq!(snapshot.provisional_requests, 0);
@@ -199,14 +201,14 @@ fn commit_rechecks_terminal_unknown_and_arithmetic_exhaustion() {
     for exhausted in [false, true] {
         let (rates, _) = rates(16);
         let rpm = rule(RateMetric::Requests, 4);
-        let tpm = rule(RateMetric::Tokens, u64::MAX);
+        let tpm = rule(RateMetric::Unit(UNIT), u64::MAX);
         let mut first = reserve(&rates, vec![rpm.clone(), tpm.clone()]);
         first.commit().unwrap();
         let mut delayed = reserve(&rates, vec![rpm.clone(), tpm.clone()]);
         if exhausted {
             let mut second = reserve(&rates, vec![tpm.clone()]);
             second.commit().unwrap();
-            let over = EffectiveTokenView(vec![EffectiveToken {
+            let over = EffectiveCountView(vec![EffectiveCount {
                 class: INPUT,
                 quantity: Some(Count::from_micros(i128::MAX)),
                 counted: Count::ZERO,
@@ -218,7 +220,7 @@ fn commit_rechecks_terminal_unknown_and_arithmetic_exhaustion() {
                 RateObservationError::Arithmetic
             );
         } else {
-            first.finish(TokenCoverage::Unknown).unwrap();
+            first.finish(Coverage::Unknown).unwrap();
         }
         assert_eq!(
             delayed.commit().unwrap_err().kind,
@@ -235,48 +237,48 @@ fn commit_rechecks_terminal_unknown_and_arithmetic_exhaustion() {
 #[test]
 fn highwater_never_refunds_downward_source_replacement_and_preserves_overshoot() {
     let (rates, _) = rates(16);
-    let tpm = rule(RateMetric::Tokens, 25);
+    let tpm = rule(RateMetric::Unit(UNIT), 25);
     let mut held = reserve(&rates, vec![tpm.clone()]);
     held.commit().unwrap();
-    held.observe(&EffectiveTokenView(vec![token(INPUT, Some(20), false)]))
+    held.observe(&EffectiveCountView(vec![token(INPUT, Some(20), false)]))
         .unwrap();
     held.observe(&after(14, Count::from_integer(20).unwrap()))
         .unwrap();
     held.observe(&after(14, Count::from_integer(20).unwrap()))
         .unwrap();
     assert_eq!(
-        inspect(&rates, tpm.clone()).known_tokens,
+        inspect(&rates, tpm.clone()).known,
         Count::from_integer(20).unwrap()
     );
     held.observe(&after(30, Count::from_integer(20).unwrap()))
         .unwrap();
-    held.finish(TokenCoverage::Complete).unwrap();
+    held.finish(Coverage::Complete).unwrap();
     assert_eq!(
-        inspect(&rates, tpm.clone()).known_tokens,
+        inspect(&rates, tpm.clone()).known,
         Count::from_integer(30).unwrap()
     );
     assert_eq!(
         rates.reserve_terms(vec![tpm], &[INPUT]).err().unwrap().kind,
-        RateRefusalKind::Tpm
+        RateRefusalKind::Unit
     );
 }
 
 #[test]
 fn complete_requires_reported_zero_for_every_declared_physical_class() {
     let (rates, elapsed) = rates(16);
-    let tpm = rule(RateMetric::Tokens, 100);
+    let tpm = rule(RateMetric::Unit(UNIT), 100);
     let mut partial = rates
         .reserve_terms(vec![tpm.clone()], &[INPUT, OUTPUT])
         .unwrap();
     partial.commit().unwrap();
     partial
-        .observe(&EffectiveTokenView(vec![
+        .observe(&EffectiveCountView(vec![
             token(INPUT, Some(0), true),
             token(OUTPUT, None, false),
         ]))
         .unwrap();
     assert_eq!(
-        partial.finish(TokenCoverage::Complete).unwrap_err(),
+        partial.finish(Coverage::Complete).unwrap_err(),
         RateObservationError::Incomplete
     );
     assert!(inspect(&rates, tpm.clone()).uncertain);
@@ -286,19 +288,19 @@ fn complete_requires_reported_zero_for_every_declared_physical_class() {
         .unwrap();
     complete.commit().unwrap();
     complete
-        .observe(&EffectiveTokenView(vec![
+        .observe(&EffectiveCountView(vec![
             token(INPUT, Some(0), true),
             token(OUTPUT, Some(0), true),
         ]))
         .unwrap();
-    complete.finish(TokenCoverage::Complete).unwrap();
+    complete.finish(Coverage::Complete).unwrap();
     assert!(!inspect(&rates, tpm).uncertain);
 }
 
 #[test]
 fn one_complete_cross_window_attempt_cannot_clear_another_unknown() {
     let (rates, elapsed) = rates(16);
-    let tpm = rule(RateMetric::Tokens, 100);
+    let tpm = rule(RateMetric::Unit(UNIT), 100);
     let mut first = reserve(&rates, vec![tpm.clone()]);
     let mut second = reserve(&rates, vec![tpm.clone()]);
     first.commit().unwrap();
@@ -306,9 +308,9 @@ fn one_complete_cross_window_attempt_cannot_clear_another_unknown() {
     elapsed.store(60_000, Ordering::Relaxed);
     assert!(inspect(&rates, tpm.clone()).uncertain);
     first.observe(&view(0)).unwrap();
-    first.finish(TokenCoverage::Complete).unwrap();
+    first.finish(Coverage::Complete).unwrap();
     assert!(inspect(&rates, tpm.clone()).uncertain);
-    second.finish(TokenCoverage::Unknown).unwrap();
+    second.finish(Coverage::Unknown).unwrap();
     assert!(inspect(&rates, tpm.clone()).uncertain);
     elapsed.store(120_000, Ordering::Relaxed);
     assert!(!inspect(&rates, tpm).uncertain);
@@ -317,7 +319,7 @@ fn one_complete_cross_window_attempt_cannot_clear_another_unknown() {
 #[test]
 fn capacity_full_cross_window_unknown_retains_its_backing_lease_until_terminal_expiry() {
     let (rates, elapsed) = rates(1);
-    let tpm = rule(RateMetric::Tokens, 100);
+    let tpm = rule(RateMetric::Unit(UNIT), 100);
     let mut held = reserve(&rates, vec![tpm.clone()]);
     held.commit().unwrap();
     elapsed.store(60_000, Ordering::Relaxed);
@@ -378,7 +380,7 @@ fn stable_rule_revision_shares_and_structured_scope_keys_do_not_alias() {
             .err()
             .unwrap()
             .kind,
-        RateRefusalKind::Rpm
+        RateRefusalKind::Requests
     );
     revised.threshold = 2;
     drop(reserve(&rates, vec![revised]));
@@ -418,7 +420,7 @@ fn no_matching_rows_are_a_noop_even_without_a_usable_rate_clock() {
     elapsed.store(u64::MAX, Ordering::Relaxed);
     let mut hold = rates.reserve_terms(Vec::new(), &[] as &[&str]).unwrap();
     hold.commit().unwrap();
-    hold.finish(TokenCoverage::Complete).unwrap();
+    hold.finish(Coverage::Complete).unwrap();
     assert!(headroom_terms(&rates, Vec::new()).unwrap().is_empty());
     assert_eq!(rates.leases.load(Ordering::Relaxed), 0);
 }
@@ -457,15 +459,15 @@ fn concurrent_reservations_cannot_both_take_the_last_rpm_slot() {
 #[test]
 fn a_later_terminal_latch_survives_earlier_expiry_and_releases_its_lease_once() {
     let (rates, elapsed) = rates(1);
-    let tpm = rule(RateMetric::Tokens, 100);
+    let tpm = rule(RateMetric::Unit(UNIT), 100);
     let mut first = reserve(&rates, vec![tpm.clone()]);
     let mut second = reserve(&rates, vec![tpm.clone()]);
     first.commit().unwrap();
     second.commit().unwrap();
     elapsed.store(60_000, Ordering::Relaxed);
-    first.finish(TokenCoverage::Unknown).unwrap();
+    first.finish(Coverage::Unknown).unwrap();
     elapsed.store(120_000, Ordering::Relaxed);
-    second.finish(TokenCoverage::Partial).unwrap();
+    second.finish(Coverage::Partial).unwrap();
     rates.sweep_all();
     assert!(inspect(&rates, tpm.clone()).uncertain);
     assert_eq!(rates.leases.load(Ordering::Relaxed), 1);
@@ -479,12 +481,12 @@ fn a_later_terminal_latch_survives_earlier_expiry_and_releases_its_lease_once() 
 #[test]
 fn invalid_or_duplicate_class_views_do_not_mutate_known_usage() {
     let (rates, _) = rates(16);
-    let tpm = rule(RateMetric::Tokens, 100);
+    let tpm = rule(RateMetric::Unit(UNIT), 100);
     let mut hold = rates
         .reserve_terms(vec![tpm.clone()], &[INPUT, OUTPUT])
         .unwrap();
     hold.commit().unwrap();
-    let duplicate = EffectiveTokenView(vec![
+    let duplicate = EffectiveCountView(vec![
         token(INPUT, Some(3), true),
         token(INPUT, Some(4), true),
     ]);
@@ -492,7 +494,7 @@ fn invalid_or_duplicate_class_views_do_not_mutate_known_usage() {
         hold.observe(&duplicate).unwrap_err(),
         RateObservationError::InvalidView
     );
-    let negative = EffectiveTokenView(vec![
+    let negative = EffectiveCountView(vec![
         token(INPUT, Some(-1), true),
         token(OUTPUT, Some(3), true),
     ]);
@@ -500,16 +502,16 @@ fn invalid_or_duplicate_class_views_do_not_mutate_known_usage() {
         hold.observe(&negative).unwrap_err(),
         RateObservationError::InvalidView
     );
-    assert_eq!(inspect(&rates, tpm).known_tokens, Count::ZERO);
+    assert_eq!(inspect(&rates, tpm).known, Count::ZERO);
 }
 
 #[test]
 fn fractional_counts_reach_the_cap_without_rounding_or_clipping() {
     let (rates, _) = rates(16);
-    let tpm = rule(RateMetric::Tokens, 1);
+    let tpm = rule(RateMetric::Unit(UNIT), 1);
     let mut hold = reserve(&rates, vec![tpm.clone()]);
     hold.commit().unwrap();
-    hold.observe(&EffectiveTokenView(vec![EffectiveToken {
+    hold.observe(&EffectiveCountView(vec![EffectiveCount {
         class: INPUT,
         quantity: Some(Count::from_micros(999_999)),
         counted: Count::ZERO,
@@ -521,13 +523,13 @@ fn fractional_counts_reach_the_cap_without_rounding_or_clipping() {
         .unwrap();
     assert_eq!(
         rates.reserve_terms(vec![tpm], &[INPUT]).err().unwrap().kind,
-        RateRefusalKind::Tpm
+        RateRefusalKind::Unit
     );
 }
 
 #[test]
 fn retained_scope_key_storage_is_bounded_and_preallocated() {
-    let mut term = rule(RateMetric::Tokens, 1);
+    let mut term = rule(RateMetric::Unit(UNIT), 1);
     term.group_id = "g".repeat(128).into();
     term.rule_id = "r".repeat(128).into();
     term.key_id = "k".repeat(128).into();
@@ -584,18 +586,18 @@ fn native_dynamic_physical_classes_survive_their_declaring_storage_and_reject_ne
     drop(attempt_classes);
 
     let (rates, _) = rates(4);
-    let tpm = rule(RateMetric::Tokens, 100);
+    let tpm = rule(RateMetric::Unit(UNIT), 100);
     let mut hold = rates.reserve_terms(vec![tpm.clone()], &frozen).unwrap();
     drop(frozen);
     hold.commit().unwrap();
-    hold.observe(&EffectiveTokenView(vec![
-        EffectiveToken {
+    hold.observe(&EffectiveCountView(vec![
+        EffectiveCount {
             class: input.as_str(),
             quantity: Some(Count::from_integer(3).unwrap()),
             counted: Count::ZERO,
             authoritative: true,
         },
-        EffectiveToken {
+        EffectiveCount {
             class: output.as_str(),
             quantity: Some(Count::ZERO),
             counted: Count::ZERO,
@@ -605,14 +607,14 @@ fn native_dynamic_physical_classes_survive_their_declaring_storage_and_reject_ne
     .unwrap();
     let later_generation_class = format!("tokens.native_output_{}", 42);
     assert_eq!(
-        hold.observe(&EffectiveTokenView(vec![
-            EffectiveToken {
+        hold.observe(&EffectiveCountView(vec![
+            EffectiveCount {
                 class: input.as_str(),
                 quantity: Some(Count::from_integer(8).unwrap()),
                 counted: Count::from_integer(3).unwrap(),
                 authoritative: true
             },
-            EffectiveToken {
+            EffectiveCount {
                 class: later_generation_class.as_str(),
                 quantity: Some(Count::ZERO),
                 counted: Count::ZERO,
@@ -622,11 +624,8 @@ fn native_dynamic_physical_classes_survive_their_declaring_storage_and_reject_ne
         .unwrap_err(),
         RateObservationError::InvalidView
     );
-    assert_eq!(
-        inspect(&rates, tpm).known_tokens,
-        Count::from_integer(3).unwrap()
-    );
-    hold.finish(TokenCoverage::Complete).unwrap();
+    assert_eq!(inspect(&rates, tpm).known, Count::from_integer(3).unwrap());
+    hold.finish(Coverage::Complete).unwrap();
     drop(input);
     drop(output);
 }

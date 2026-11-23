@@ -188,7 +188,10 @@ fn current_rows_follow_current_ancestors_and_keep_per_rule_coverage() {
     let rows = first.applicable_rows(&key, "p", Some("r")).unwrap();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].group_id(), "child");
-    assert_eq!(rows[0].metric(), RateMetric::Tokens);
+    assert_eq!(
+        rows[0].metric(),
+        RateMetric::Unit(LimitMetric::Tokens.as_str())
+    );
     assert_eq!(rows[1].group_id(), "parent");
     assert_eq!(rows[1].threshold(), 2);
 
