@@ -115,7 +115,7 @@ fn the_snapshot_names_no_plane_owned_section() {
     for key in ["default_max_tokens", "reasoning_effort_budgets"] {
         assert!(
             !limits.contains(key),
-            "LimitsCfg in the snapshot names the llm plane's `{key}`"
+            "LimitsCfg in the snapshot names a plane's `{key}`"
         );
     }
     let types = snapshot["types"].as_object().expect("`types`");

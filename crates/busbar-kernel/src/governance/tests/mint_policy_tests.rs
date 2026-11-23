@@ -47,7 +47,7 @@ fn mint_ceiling_of_named_pools_refuses_a_grant_of_another_kind() {
     let with_other = vec![
         ScopeRef::pool("fast"),
         ScopeRef {
-            kind: "mcp_server".to_string(),
+            kind: "beta_server".to_string(),
             value: "fast".to_string(),
         },
     ];
@@ -56,7 +56,7 @@ fn mint_ceiling_of_named_pools_refuses_a_grant_of_another_kind() {
         .expect_err("another kind under a pool ceiling must be refused");
     assert!(err.contains("auth.policy.mint_ceilings"), "got: {err}");
     assert!(
-        err.contains("'mcp_server'"),
+        err.contains("'beta_server'"),
         "the refused kind is named: {err}"
     );
     assert!(policy

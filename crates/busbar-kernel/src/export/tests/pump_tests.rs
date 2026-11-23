@@ -4,7 +4,7 @@
 //! W2-SW-EXPORT red-first: the kernel's export lane delivers STREAM_METRICS, STREAM_LOGS and STREAM_TRACES
 //! (0/1/2) through a kind-level `ExportPort` double (rule 17 Δ4: no real export image) in the round-33 shape:
 //! pump-minted `delivery`, counted `attempt`, the ACK-prefix split, APPEND to the bound destination and custody
-//! counted per (stream, level). The real-image arms (export-file, export-otlp) are filed on #217.
+//! counted per (stream, level). The real-image arms (the file-sink and wire-protocol exporters) are filed on #217.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};

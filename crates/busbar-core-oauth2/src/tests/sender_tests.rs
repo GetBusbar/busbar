@@ -30,9 +30,9 @@ fn unbound() -> String {
     jwt(json::json!({ "sub": "a" }))
 }
 
-/// The route's chain reads `x-api-key` beside `authorization`.
+/// The route's chain reads `x-second-key` beside `authorization`.
 fn reads(name: &str) -> bool {
-    name.eq_ignore_ascii_case("x-api-key")
+    name.eq_ignore_ascii_case("x-second-key")
 }
 
 fn presented<'h>(head: &'h [(&'h str, String)]) -> Constraint<'h> {
@@ -48,7 +48,7 @@ fn an_unbound_token_is_unaffected() {
         vec![],
         vec![("authorization", format!("Bearer {}", unbound()))],
         vec![("authorization", "Bearer an-opaque-key".to_string())],
-        vec![("x-api-key", unbound())],
+        vec![("x-second-key", unbound())],
         vec![("authorization", "Basic dXNlcjpwYXNz".to_string())],
         // A proof header beside an ordinary bearer proves nothing and changes nothing.
         vec![
@@ -65,7 +65,7 @@ fn a_bound_token_used_as_a_bearer_is_refused() {
     for head in [
         vec![("authorization", format!("Bearer {}", bound()))],
         vec![("Authorization", format!("bearer {}", bound()))],
-        vec![("x-api-key", bound())],
+        vec![("x-second-key", bound())],
         // Behind a decoy first bearer, and with a proof header that no DPoP scheme asks for.
         vec![
             ("authorization", format!("Bearer {}", unbound())),
@@ -139,8 +139,8 @@ fn a_dpop_presentation_beside_any_other_credential_is_refused() {
         ("authorization", format!("Bearer {}", unbound())),
         ("authorization", format!("DPoP {token}")),
         ("authorization", "Basic dXNlcjpwYXNz".to_string()),
-        ("x-api-key", "an-opaque-key".to_string()),
-        ("x-api-key", bound()),
+        ("x-second-key", "an-opaque-key".to_string()),
+        ("x-second-key", bound()),
     ] {
         let head = [
             ("authorization", format!("DPoP {token}")),
