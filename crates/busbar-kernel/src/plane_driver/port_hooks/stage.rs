@@ -127,8 +127,8 @@ impl Stage {
     /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md sections 2.3, 3, 4): the unit's output gates, all at once at
     /// POINT_ROUTE with `S_STAGE = STAGE_OUTPUT`, on the output document its plane stated with the answered
     /// attempt's END (lent as CONTENT of its declared type only to a call granted `prompt: ro`). A REJECT wins,
-    /// at the rejecting gate's own status (the first in priority order); only REJECT and ABSTAIN are verbs here,
-    /// so a restrict, an order or a rewrite allows. A gate that fails, times out or cannot be lent the document
+    /// at the rejecting gate's own status (the first in priority order); only ABSTAIN allows, so a restrict, an
+    /// order, a rewrite or an unknown verb refuses as a failed gate does (fail closed). A gate that fails, times out or cannot be lent the document
     /// it was granted refuses: `on_error: reject` is the only terminal an output gate may state. The response
     /// taps are told `rejected_by_gate`, and the calls' records reach the unit's journal.
     async fn screen_output(
@@ -181,7 +181,18 @@ impl Stage {
                         self.selected.counters.as_deref(),
                     ));
                 }
-                Ok(_) => {}
+                Ok((_, answer)) if answer.verb == abi::VERB_ABSTAIN => {}
+                // A restrict, an order, a rewrite or a verb this core does not know has no meaning on
+                // what was already answered: the gate did not allow it, so it refuses (fail closed).
+                Ok((called, answer)) => {
+                    crate::diag_debug!(
+                        crate::diagnostics::DECISION_GATE_REJECTED,
+                        hook = &*called.name,
+                        verb = answer.verb,
+                        "an output gate answered a verb other than reject or abstain: refused"
+                    );
+                    verdict = Err(unavailable());
+                }
                 Err(_) => verdict = Err(unavailable()),
             }
         }
@@ -1313,6 +1324,95 @@ mod tests {
             allowed.lock().unwrap().is_empty(),
             "nothing reached the hook"
         );
+    }
+
+    /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md sections 2.3, 4): on what was already answered only ABSTAIN allows.
+    /// A restrict, a prefer, a prioritize, a rewrite or a verb this core does not know has no meaning there: the
+    /// gate did not allow the output, so it refuses as a failed gate does (fail closed, 503).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_output_gate_answering_any_verb_but_abstain_or_reject_refuses() {
+        use super::{Observed, Stage};
+        use crate::config::{PromptAccess, UserAccess};
+        use crate::plane_driver::port_hooks::tests::{configured, Fixture};
+        use crate::plane_driver::port_hooks::{Candidates, Projection};
+        use crate::plane_driver::port_session::{Effects, SessionError};
+        use busbar_plugin_abi::kinds::hook::hook as abi;
+        use busbar_ports::hook::{HookAnswer, HookCall, HookPort, HookView};
+        use busbar_ports::CallCx;
+        use std::sync::Arc;
+
+        /// A gate that answers `verb` with nothing else stated.
+        struct Gate(u32);
+        impl HookPort for Gate {
+            fn points(&self) -> u32 {
+                1 << abi::POINT_ROUTE
+            }
+            fn facts(&self) -> u64 {
+                abi::FB_WANTS_PROMPT
+            }
+            fn on<'a>(&'a self, _: CallCx, _: u32, _: &'a HookView<'a>) -> HookCall<'a> {
+                HookCall::Done(Ok(HookAnswer {
+                    verb: self.0,
+                    reject_status: None,
+                    order: Vec::new(),
+                    restrict: Vec::new(),
+                    message: None,
+                    rewrite: None,
+                }))
+            }
+        }
+        struct Quiet;
+        impl Effects for Quiet {
+            fn emit(&self, _: u64, _: &[u8]) {}
+        }
+        let fixture = Fixture::new();
+        let quiet = Quiet;
+        let refusals = crate::refusal::CoreRefusals::new();
+        for verb in [
+            abi::VERB_PREFER,
+            abi::VERB_PRIORITIZE,
+            abi::VERB_RESTRICT,
+            abi::VERB_REWRITE,
+            99,
+        ] {
+            let mut selected = fixture.selected.clone();
+            selected.output = vec![configured(
+                Arc::new(Gate(verb)),
+                PromptAccess::Ro,
+                UserAccess::No,
+            )]
+            .into();
+            let stage = Stage {
+                selected: Arc::new(selected),
+                projection: Projection::default(),
+                candidates: Candidates::new(Vec::new()),
+                quantities: Arc::default(),
+                scope: Arc::default(),
+                dialect: Arc::from("test"),
+                principal: None,
+                request_id: 7,
+                context: fixture.context.clone(),
+                journal: None,
+                unit: busbar_contract::UnitKey::new(7),
+                early: None,
+                held: None,
+                no_unit: false,
+            };
+            let screening = Observed::new(&quiet, stage, 7, &refusals);
+            let screened = screening
+                .screen_output(Some((
+                    Arc::<str>::from("chat1.out"),
+                    busbar_contract::secure::SecureVec::from(&b"{\"text\":\"hi\"}"[..]),
+                )))
+                .await;
+            assert!(
+                matches!(
+                    &screened,
+                    Err(SessionError::HookRefused(refusal)) if refusal.status == 503
+                ),
+                "verb {verb}: only ABSTAIN allows an answered output: {screened:?}"
+            );
+        }
     }
 
     #[test]

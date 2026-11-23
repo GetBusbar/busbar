@@ -351,6 +351,10 @@ pub struct Ran {
     pub attempts: u32,
     /// The walk found no member: the plane was told and its rendering (or core's text) is in `client`.
     pub exhausted: bool,
+    /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 3): the unit's output gates refused what the member
+    /// answered before any of it went out; the refusal's code. Its rendering is in `client`, and the unit
+    /// ends `rejected_by_gate`.
+    pub rejected_by_gate: Option<u32>,
     /// WAKE_AT and DETACH, for the session loop (slice 7's left list).
     pub wake_at: Option<u64>,
     pub detach: Option<Detach>,
@@ -841,6 +845,21 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                     drive.effects.observed_usage(task.usage());
                     hand_out(drive.effects, &mut ran.client).await;
                     ran.attempts = attempts;
+                }
+                // The unit's output gates refused what the member answered: the refusal, rendered by the
+                // plane in the caller's dialect, is the unit's answer, and the member served (its cost stands).
+                Attempted::Blocked {
+                    refusal,
+                    member,
+                    attempts,
+                } => {
+                    ran.client
+                        .extend(task.render_refusal(req, &refusal, drive.effects));
+                    drive.effects.observed_usage(task.usage());
+                    hand_out(drive.effects, &mut ran.client).await;
+                    ran.member = Some(member);
+                    ran.attempts = attempts;
+                    ran.rejected_by_gate = Some(refusal.code);
                 }
                 Attempted::Exhausted {
                     attempts,

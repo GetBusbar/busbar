@@ -267,3 +267,31 @@ fn a_port_failure_on_a_line_maps_to_core_s_refusal() {
     assert!(refusal.code < 0x100);
     assert!(!refusal.text.contains("backend said x"));
 }
+
+/// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 3): a unit whose output gates refused what its member answered
+/// ends `rejected_by_gate` in its summary, named by the refusal's code, never `completed`.
+#[test]
+fn a_unit_its_output_gates_refused_ends_rejected_by_gate() {
+    use crate::plane_driver::port_serve::Ran;
+    use crate::plane_driver::timing::Reason;
+    use busbar_plugin_abi::fail::refused::R_POLICY;
+    let ending = super::session_ending(&Ok(Ran {
+        member: Some("a".into()),
+        attempts: 1,
+        rejected_by_gate: Some(R_POLICY),
+        ..Ran::default()
+    }));
+    assert_eq!(ending.outcome, "rejected_by_gate");
+    assert_eq!(ending.reason, Some(Reason::Refused(R_POLICY)));
+    assert!(!ending.admission_refused);
+    let served = super::session_ending(&Ok(Ran {
+        member: Some("a".into()),
+        attempts: 1,
+        ..Ran::default()
+    }));
+    assert_eq!(
+        served.outcome, "completed",
+        "control: an allowed unit completes"
+    );
+    assert_eq!(served.reason, None);
+}
