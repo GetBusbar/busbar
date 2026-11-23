@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE BILLABLE-ITEM SHAPES a plane fills and the kernel prices (DECISIONS #83: contract = shapes).
+//! THE BILLABLE-ITEM SHAPES a plane fills and the kernel prices (design ruling #83: contract = shapes).
 
 use crate::Count;
 
@@ -81,7 +81,7 @@ pub enum Billing {
     Flat,
     /// A COUNTED non-token unit the provider billed: a rerank's search units. The
     /// `class` is the plane's DATA — the meter-class string it declares and an operator prices under
-    /// `rate_card.<model>.units` (#77(1)/(4)); this crate names no class. Ledgered verbatim as that
+    /// `rate_card.<member>.units` (#77(1)/(4)); this crate names no class. Ledgered verbatim as that
     /// open class (#71); a present rate card silent about it refuses (#42), an absent rate card reads 0.
     Counted { class: String, count: u64 },
 }
@@ -137,7 +137,7 @@ impl From<Usage> for ExactUsage {
 /// a whole number of nano-units, or past a `u64`; never rounded, OWNER rule 21), which boot
 /// validation refuses and the rate card records UNPRICED so a hit refuses (#42); it is never read as zero.
 ///
-/// THE REUSABLE PATTERN: each evictable numeric config section (S3 `limits`, S4 `models`-caps) gets
+/// THE REUSABLE PATTERN: each evictable numeric config section (S3 `limits`, S4 member-caps) gets
 /// its own neutral view of this shape — a small POD of the section's values in a canonical order —
 /// that core reads through and the owning plane fills. The section's GRAMMAR (field spellings,
 /// `deny_unknown_fields`, validation strings) stays with the plane; only these neutral numbers cross
@@ -187,7 +187,7 @@ impl RawTierRates {
 ///
 /// Each pair is `(class, rate)`:
 /// - `Some(n)`: the class is priced at exactly `n` nano-units per unit (`Some(0)` is a real, free price);
-/// - `None`: a rate WAS configured but the card cannot hold it (not a whole number of nano-units, or
+/// - `None`: a rate WAS configured but the rate card cannot hold it (not a whole number of nano-units, or
 ///   past a `u64`; never rounded). It is recorded UNPRICED so a hit refuses; it is never read as zero;
 /// - a class ABSENT from the list is unpriced: no rate was configured for it at all.
 ///
@@ -200,7 +200,7 @@ impl ClassRates {
     /// Build the view from `(class, rate)` pairs, keeping first-seen order.
     ///
     /// A class given more than once keeps one entry. If every rate given for it agrees, that rate
-    /// stands; if they disagree, the entry becomes `None` (a price the card cannot hold) so a hit
+    /// stands; if they disagree, the entry becomes `None` (a price the rate card cannot hold) so a hit
     /// refuses instead of silently charging one of the two.
     #[must_use]
     pub fn from_pairs<I, K>(pairs: I) -> Self
@@ -224,7 +224,7 @@ impl ClassRates {
     }
 
     /// The rate for `class`: `None` when the class is absent (unpriced), `Some(None)` when a rate was
-    /// configured that the card cannot hold, `Some(Some(n))` for exactly `n` nano-units per unit.
+    /// configured that the rate card cannot hold, `Some(Some(n))` for exactly `n` nano-units per unit.
     #[must_use]
     pub fn get(&self, class: &str) -> Option<Option<u64>> {
         self.0
