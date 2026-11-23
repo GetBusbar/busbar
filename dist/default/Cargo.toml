@@ -704,7 +704,7 @@ busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory"
 busbar-plane-mcp = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev = "2f5b0e5fda8d7b5dae3c2bad315fcdc5c015f3a9" }
 # Published MIN-3 decisions implementation, linked through its PLUGIN header. 096aaef states its members
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
-busbar-plane-decisions = { git = "https://github.com/GetBusbar/busbar-plane-decisions", rev = "6df844b263cb532772868602c15af0cd79e99117" }
+busbar-plane-decisions = { git = "https://github.com/GetBusbar/busbar-plane-decisions", rev = "3a7a14867504b16c999e4eca7c757bb06ebe0059" }
 # Published MIN-3 A2A implementation, linked through its PLUGIN header. ca9ad12 (dev: W_SIGHT 1cf5f98 merged, with the plane declaring its upstream dialect word, D_DIALECT a2a) states W_SIGHT on its connect FORWARD: the operator's sighting fetch of the agent's card.
 busbar-plane-a2a = { git = "https://github.com/GetBusbar/busbar-plane-a2a", rev = "ca9ad123227cd0d95cb6603a29028e9ed8648a9c" }
 # Published MIN-3 streaming implementation and its matching dropped-in artifact. 8f49dba declares only its
