@@ -309,3 +309,41 @@ fn provider_protocols_core_alone_serves_no_list() {
         "with no plane loaded no word is served"
     );
 }
+
+#[test]
+fn provider_deployment_schema_publishes_operator_consent_grammar() {
+    let mut schema = super::super::config_forms::schema_document();
+    schema["$ref"] = serde_json::json!("#/$defs/ProviderDeployment");
+    let properties = &schema["$defs"]["ProviderDeployment"]["properties"];
+    assert_eq!(properties["allow_private"]["type"], "boolean");
+    assert_eq!(
+        properties["insecure_transport"]["anyOf"][0]["$ref"],
+        "#/$defs/InsecureTransport"
+    );
+    let validator = super::super::config_forms::validator(&schema);
+    for case in [
+        serde_json::json!({"api_key":"none","allow_private":true}),
+        serde_json::json!({"api_key":"none","allow_private":false}),
+        serde_json::json!({"api_key":"none","insecure_transport":null}),
+        serde_json::json!({"api_key":"none","insecure_transport":{"accept":"plaintext","reason":"local service"}}),
+        serde_json::json!({"api_key":"none","insecure_transport":{"accept":["plaintext","unverified_tls"],"reason":"test lab"}}),
+    ] {
+        assert!(validator.is_valid(&case), "valid operator consent: {case}");
+    }
+    for case in [
+        serde_json::json!({"api_key":"none","allow_private":"yes"}),
+        serde_json::json!({"api_key":"none","allow_private":null}),
+        serde_json::json!({"api_key":"none","insecure_transport":true}),
+        serde_json::json!({"api_key":"none","insecure_transport":{"accept":"anything"}}),
+        serde_json::json!({"api_key":"none","insecure_transport":{"reason":"missing acceptance"}}),
+        serde_json::json!({"api_key":"none","insecure_transport":{"accept":"plaintext","reason":42}}),
+    ] {
+        assert!(
+            !validator.is_valid(&case),
+            "invalid operator consent: {case}"
+        );
+    }
+    let catalog = &schema["$defs"]["ProviderCatalogEntry"]["properties"];
+    assert!(catalog.get("allow_private").is_none());
+    assert!(catalog.get("insecure_transport").is_none());
+}
