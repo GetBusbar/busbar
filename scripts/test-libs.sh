@@ -245,7 +245,7 @@ test_native_listener_fixture() {
   sha=$(sha256sum "$archive" | cut -d' ' -f1)
   jq -n --arg store "$repo" --arg db "$dir/application.sqlite" --arg plugins "$dir/plugins" --arg publisher "$TEST_FIXTURE_PUBLISHER" \
     --arg key "$public" --arg url "https://distribution-fixtures.example/$repo.tar.gz" --arg sha "$sha" \
-    '{auth: {chain: ["anonymous"], role_bindings: {anonymous: {"*": {}}}},
+    '{auth: {chain: ["anonymous"]},
       store: {module: $store, settings: {db_path: $db}},
       listen: "127.0.0.1:8080",
       plugins: {enabled: true, dir: $plugins,
