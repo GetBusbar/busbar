@@ -2912,6 +2912,188 @@ async fn exhausted_terminal_storage_refuses_before_session_attachment() {
     println!("{TERMINAL_WITNESS}");
 }
 
+/// OWED-095 P095-23 (PROOF-091:8, cut-root/TESTS.tsv:391), MONEY, LEDGER M-7. A failed session
+/// attachment records its fault and cleans up once. The plane committed its 101 and the
+/// connection was not adopted (§12.27 step 3): the supervisor tells the committed unit its
+/// hand-over failed (`NativeNodeHandle::handoff_mismatched`), then the request is cancelled and the
+/// unit settles as a cut answer (`DataSettlement::finish`: its delivery's terminal is failed).
+/// The unit's one terminal is the fault the design names, `Failed(Route, HandoffMismatch)` (a node
+/// fault, `F_INTERNAL`: never a refusal the caller earned, never `Aborted(ClientGone)`, which
+/// the cut answer alone would elect), and electing it again or settling the cut after it replaces
+/// nothing. The other unit on the node is not touched: its own cut answer seals
+/// `Aborted(ClientGone)`. Each unit seals exactly one record; both entries retire, every owner
+/// and record-to-be is released once, and no money unit or governed hold is left. A later election or settle on the retired
+/// unit finds nothing and seals nothing. (Its money half, a failed activation removing only its
+/// own open and rolling back once, is the kernel's
+/// `failed_phase_activation_removes_only_the_new_open_and_rolls_back_once`.)
+#[tokio::test]
+async fn a_failed_session_attachment_records_its_fault_and_cleans_up_once() {
+    use busbar_contract::caps::{Abort, Outcome, ReasonCode, StepName};
+    use busbar_contract::response_delivery::{DeliverySnapshot, DeliveryTerminal, ResponseStop};
+    if !in_own_process() {
+        return;
+    }
+    let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    let (_, token) = rig.mint("failed-attachment").await;
+    let mut attaching = authorized(
+        &rig.connection,
+        &rig.budget,
+        AdmissionClass::Data,
+        1,
+        &token,
+        &rig,
+    )
+    .await;
+    let mut served = authorized(
+        &rig.connection,
+        &rig.budget,
+        AdmissionClass::Data,
+        3,
+        &token,
+        &rig,
+    )
+    .await;
+    let failed = match attaching.install(&installer) {
+        Ok(handle) => handle,
+        Err((error, _)) => panic!("the upgrading unit enters the book: {error:?}"),
+    };
+    let untouched = match served.install(&installer) {
+        Ok(handle) => handle,
+        Err((error, _)) => panic!("the other unit enters the book: {error:?}"),
+    };
+    let (pending, native, inflight, open, _) = installer.held();
+    assert_eq!(
+        (pending, native, inflight, open),
+        (2, 2, 2, 2),
+        "two entries, two owners, two records-to-be"
+    );
+    let records = || {
+        installer
+            ._book
+            .durability
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .audit_records()
+            .iter()
+            .map(|record| (record.outcome.unit_end.clone(), record.unit.status))
+            .collect::<Vec<_>>()
+    };
+    assert!(records().is_empty(), "no record yet");
+
+    // The hand-over failed: its unit's fault is elected first, and electing it again is the same
+    // one election.
+    let elected = failed.handoff_mismatched();
+    assert!(elected.is_ok(), "the fault is elected: {elected:?}");
+    let again = failed.handoff_mismatched();
+    assert!(
+        again.is_ok(),
+        "electing it again is the same election: {again:?}"
+    );
+    // Then the cancelled request settles as a cut answer: nothing was written for the 101.
+    let arrived = busbar_kernel::store::monotonic_ns();
+    let cut_answer = |handle: &crate::root::plane_node::NativeNodeHandle| {
+        handle.delivered(
+            &DeliverySnapshot {
+                first_payload_written: false,
+                terminal: Some(DeliveryTerminal::Failed(ResponseStop::Cancelled)),
+            },
+            None,
+            crate::root::plane_node::Measured::of(
+                101,
+                arrived,
+                None,
+                busbar_kernel::store::monotonic_ns(),
+            ),
+            0,
+            true,
+            false,
+        )
+    };
+    let settled = cut_answer(&failed);
+    assert!(
+        settled.is_ok(),
+        "the cut answer retires the unit and replaces nothing: {settled:?}"
+    );
+    // The other unit's request is cut the same way, with no hand-over of its own failed.
+    let other = cut_answer(&untouched);
+    assert!(
+        other.is_ok(),
+        "the other unit's cut answer retires it: {other:?}"
+    );
+
+    // The node's own pulse seals and retires them, as the process upkeep drives it.
+    let retired = tokio::time::timeout(Duration::from_secs(30), async {
+        let mut cursor = None;
+        while installer.node.native_pending() != 0 || installer.node.terminal_pending() != 0 {
+            installer.node.drive_native_sweep(&mut cursor).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        retired.is_ok(),
+        "both units retire: {} installed, {} in the terminal book, records {:?}",
+        installer.node.native_pending(),
+        installer.node.terminal_pending(),
+        records()
+    );
+    let sealed = records();
+    assert_eq!(sealed.len(), 2, "one record per unit: {sealed:?}");
+    assert_eq!(
+        sealed
+            .iter()
+            .filter(|(end, status)| *end
+                == Outcome::Failed(StepName::Route, ReasonCode::HandoffMismatch)
+                && *status == 101)
+            .count(),
+        1,
+        "the failed attachment seals exactly one record of its fault: {sealed:?}"
+    );
+    let client_gone = Outcome::Aborted(Abort::Kernel {
+        reason: ReasonCode::ClientGone,
+    });
+    assert_eq!(
+        sealed
+            .iter()
+            .filter(|(end, status)| *end == client_gone && *status == 101)
+            .count(),
+        1,
+        "the other unit seals its own cut, the fault is not its: {sealed:?}"
+    );
+    assert_eq!(
+        installer.held(),
+        (0, 0, 0, 0, (0, 0)),
+        "every entry, owner, record-to-be and node byte is released"
+    );
+    assert_eq!(
+        installer.node.native_open_unit_count(),
+        0,
+        "no money unit is left open"
+    );
+    assert_eq!(rig.gov.admissions().live(), 0, "no governed-admission hold");
+
+    // Cleaned up once: a later election or settle on the retired unit finds no entry.
+    let late = failed.handoff_mismatched();
+    assert!(
+        matches!(late, Err(InputError::Invalid)),
+        "the retired unit elects nothing: {late:?}"
+    );
+    let late = cut_answer(&failed);
+    assert!(
+        matches!(late, Err(InputError::Invalid)),
+        "a later settle on the retired unit settles nothing: {late:?}"
+    );
+    let mut cursor = None;
+    assert_eq!(
+        installer.node.drive_native_sweep(&mut cursor).await,
+        0,
+        "a later pulse retires nothing"
+    );
+    assert_eq!(records(), sealed, "and seals nothing more");
+    println!("{TERMINAL_WITNESS}");
+}
+
 /// MONEY-KEY-POLICY (NEEDS 1064), MONEY. Binding the money book keeps a core-signed key's
 /// standing. The book's boot publication advances the deployment's generation, so a listener slot
 /// assembled before the book (its chain on the old generation's epoch) is refused at the DATA gate;
