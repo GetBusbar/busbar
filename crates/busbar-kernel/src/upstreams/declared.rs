@@ -17,6 +17,9 @@ use crate::plugin_config::TrustAnchor;
 const CORE_KEYS: &[&str] = &[
     crate::config::providers::LIBRARY_REFERENCE_KEY,
     "url",
+    // The library grammar's second spelling of `url`: core's in a registration too (resolve_connection reads it
+    // as `url`, and refuses it beside `provider:` as a restated connection), never a plane's key.
+    "base_url",
     "command",
     "tls",
     "auth",
