@@ -303,11 +303,13 @@ fn scan_number(b: &[u8], i: usize) -> Result<usize, ScanErr> {
 
 /// `true`, `false` or `null`.
 fn literal(b: &[u8], i: usize, word: &[u8]) -> Result<usize, ScanErr> {
-    let end = i + word.len();
-    match b.get(i..end) {
-        Some(seen) if seen == word => Ok(end),
-        Some(_) => Err(ScanErr::Malformed),
-        None => Err(ScanErr::NeedMore),
+    let input = &b[i..];
+    if input.starts_with(word) {
+        Ok(i + word.len())
+    } else if word.starts_with(input) {
+        Err(ScanErr::NeedMore)
+    } else {
+        Err(ScanErr::Malformed)
     }
 }
 

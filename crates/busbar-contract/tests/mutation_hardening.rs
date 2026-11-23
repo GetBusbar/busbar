@@ -122,3 +122,19 @@ fn a_same_length_impostor_literal_is_malformed() {
     assert_eq!(resolve_pointer(b"nunl", ""), Resolved::Malformed);
     assert_eq!(resolve_pointer(b"folse", ""), Resolved::Malformed);
 }
+
+#[test]
+fn a_partial_literal_needs_more_only_while_its_bytes_match() {
+    for word in ["true", "false", "null"] {
+        for end in 1..word.len() {
+            assert_eq!(
+                resolve_pointer(&word.as_bytes()[..end], ""),
+                Resolved::NeedMore
+            );
+        }
+        assert_eq!(found(word.as_bytes(), ""), word.as_bytes());
+    }
+    assert_eq!(resolve_pointer(b"tx", ""), Resolved::Malformed);
+    assert_eq!(resolve_pointer(b"  fax", ""), Resolved::Malformed);
+    assert_eq!(resolve_pointer(b"[nx", "/0"), Resolved::Malformed);
+}
