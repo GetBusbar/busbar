@@ -178,7 +178,7 @@ struct EntryJson<C> {
 impl StoredEntry {
     #[must_use]
     pub fn value(&self) -> Vec<u8> {
-        let card: json::Value = json::parse_value(&self.card.to_bytes()).unwrap_or_default();
+        let rate_card: json::Value = json::parse_value(&self.card.to_bytes()).unwrap_or_default();
         let json = EntryJson {
             v: 1,
             from: self.effective_from,
@@ -189,7 +189,7 @@ impl StoredEntry {
             base: self.base.map(|k| k.hex()),
             writer: self.writer,
             set: self.set_fields.clone(),
-            card,
+            card: rate_card,
             correction: self.correction.as_deref().map(hex::encode),
         };
         json::to_vec(&json).unwrap_or_default()
@@ -197,25 +197,28 @@ impl StoredEntry {
 
     pub fn from_value(key: EntryKey, value: &[u8]) -> std::result::Result<Self, String> {
         let json: EntryJson<busbar_contract::json::Value> = busbar_contract::json::parse(value)
-            .map_err(|e| format!("card entry {key}: not an entry: {e}"))?;
+            .map_err(|e| format!("rate-card entry {key}: not an entry: {e}"))?;
         if json.v != 1 {
-            return Err(format!("card entry {key}: version {} is not known", json.v));
+            return Err(format!(
+                "rate-card entry {key}: version {} is not known",
+                json.v
+            ));
         }
-        let card = CardFields::from_bytes(
+        let rate_card = CardFields::from_bytes(
             &busbar_contract::json::to_vec(&json.card)
-                .map_err(|e| format!("card entry {key}: {e}"))?,
+                .map_err(|e| format!("rate-card entry {key}: {e}"))?,
         )?;
         let base = match json.base {
             Some(hex) => Some(
                 EntryKey::parse_hex(&hex)
-                    .ok_or_else(|| format!("card entry {key}: base `{hex}` is not a key"))?,
+                    .ok_or_else(|| format!("rate-card entry {key}: base `{hex}` is not a key"))?,
             ),
             None => None,
         };
         let correction = match json.correction {
             Some(h) => Some(
                 hex::decode(&h)
-                    .map_err(|e| format!("card entry {key}: correction envelope: {e}"))?,
+                    .map_err(|e| format!("rate-card entry {key}: correction envelope: {e}"))?,
             ),
             None => None,
         };
@@ -229,7 +232,7 @@ impl StoredEntry {
             base,
             writer: json.writer,
             set_fields: json.set,
-            card,
+            card: rate_card,
             correction,
         })
     }
