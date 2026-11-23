@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Core's login-state minting: random single-use values (state key, nonce) and, until the login plugins mint
-//! their own protocol proofs (E01-NAMES: L_CODE_CHALLENGE/L_CODE_VERIFIER retire in phase 2), the S256 challenge
-//! of a verifier. The hosted login and the caller-connection BEGIN ([`super::StoreConnections`]) call these. Both
+//! Core's login-state minting: random single-use values (state key, nonce), and the S256 challenge of a verifier
+//! for core's own hosted login (core is the OAuth client there). The caller-connection BEGIN
+//! ([`super::StoreConnections`]) mints only its state key and nonce: an auth plugin mints its own PKCE. Both
 //! run on the crypto facade (`busbar_crypto::fill` and `sha256`).
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
