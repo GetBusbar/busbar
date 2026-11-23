@@ -621,7 +621,7 @@ fn link_records(recipe: busbar_kernel_audit::Recipe) -> Vec<busbar_kernel_audit:
             assert!(record.unit.delivery.is_some());
             // And was admitted on a credential core's issuer minted: the minted-via tail, last.
             record.unit.minted_via = Some(busbar_kernel_audit::MintedVia {
-                issuer: "oauth_as".into(),
+                issuer: "issuer".into(),
                 client: "client-1".into(),
             });
             // And was admitted on a delegated token: the delegate tail, after the minted-via tail.
@@ -786,7 +786,7 @@ fn v7_records_verify_against_the_published_page() {
         "the delivery tail cannot be dropped"
     );
 
-    assert_eq!(range["records"][0]["minted_via_issuer"], "oauth_as");
+    assert_eq!(range["records"][0]["minted_via_issuer"], "issuer");
     assert_eq!(range["records"][0]["minted_via_client"], "client-1");
     assert!(
         range["records"][1].get("minted_via_issuer").is_none(),
