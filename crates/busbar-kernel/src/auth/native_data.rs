@@ -1645,6 +1645,13 @@ pub struct DataAuthorization {
     /// ticket minted for it ([`PendingData::complete`]).
     _issuing: Option<Serving>,
 }
+/// RED-FIRST STAND-IN: integration lets every authorization ask for an issue.
+#[cfg(test)]
+impl DataAuthorization {
+    pub(crate) fn issues_as_itself(&self) -> bool {
+        true
+    }
+}
 impl DataAuthorization {
     /// The delegate claims when the principal was admitted on a delegated `bbd_` token: the
     /// unit this authorization opens carries them, so its key is never re-read as the root's row.
@@ -2289,6 +2296,13 @@ pub struct NativeDataPending {
     custody: Arc<Mutex<DataCommitCustody>>,
     /// The governed key admission admitted the principal as ([`governed_key`]): what ENTITLE judges it by.
     key: Arc<VirtualKey>,
+}
+/// RED-FIRST STAND-IN: integration lets every DATA unit ask for an issue.
+#[cfg(test)]
+impl NativeDataPending {
+    pub(crate) fn issues_as_itself(&self) -> bool {
+        true
+    }
 }
 impl NativeDataPending {
     pub(crate) fn take_refusal(

@@ -1059,6 +1059,30 @@ impl Once {
     }
 }
 
+/// RED-FIRST STAND-IN: who a DATA unit's issue is judged for; integration has no such judgement.
+#[cfg(test)]
+pub(crate) struct IssueCaller<'a> {
+    pub(crate) own_seat: bool,
+    pub(crate) messages: bool,
+    pub(crate) principal: &'a str,
+}
+
+/// RED-FIRST STAND-IN: integration drives every I_ISSUE_FOR_RESOURCE of a DATA unit, at any phase,
+/// any number of times, and records nothing of the walk.
+#[cfg(test)]
+impl Once {
+    fn data_issue(
+        &mut self,
+        _answer: &Answer,
+        _caller: &IssueCaller<'_>,
+        _audit: &dyn super::AuditSink,
+    ) -> bool {
+        true
+    }
+
+    fn walk_piece(&mut self, _from: u32, _exchange: u32, _flags: u32, _bytes: &[u8]) {}
+}
+
 impl Answer {
     /// An answer to a `piece` that named `exchange`: a body-only answer belongs to it.
     pub(crate) fn for_exchange(exchange: u32) -> Self {
