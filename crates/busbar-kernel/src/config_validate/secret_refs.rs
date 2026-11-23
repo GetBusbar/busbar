@@ -134,11 +134,14 @@ pub(crate) fn registry_refusal_with(
 /// source axis checks the reference (an undeclared secret instance, a malformed source), and a reference a
 /// linked secret image serves (`env`, `file`) is resolved offline as boot's step 2a does. Used for the
 /// references a plane's registrations state (`upstreams::Declared::secret_refs`), which the root walk never sees.
+///
+/// `resolver` is the one the caller resolves with: boot passes its own, so a refusal reads as the boot's; `--validate`
+/// passes the builtins.
 pub fn unresolved_refs<'a>(
     refs: impl IntoIterator<Item = (String, &'a crate::config::SecretRef)>,
     axis: &dyn busbar_contract::secret::SecretAxis,
+    resolver: &crate::config::secret::SecretResolver,
 ) -> Vec<String> {
-    let builtins = crate::config::secret::SecretResolver::builtins_only();
     let mut out = Vec::new();
     for (what, r) in refs {
         let Some(module) = r.source_module() else {
@@ -154,7 +157,7 @@ pub fn unresolved_refs<'a>(
             continue;
         }
         if let Err(e) =
-            builtins.resolve_at_config(r, &busbar_contract::config_time::ConfigScope::config_time())
+            resolver.resolve_at_config(r, &busbar_contract::config_time::ConfigScope::config_time())
         {
             out.push(format!("{what}: {e}"));
         }

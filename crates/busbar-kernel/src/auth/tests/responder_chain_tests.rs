@@ -213,7 +213,7 @@ const AFTER: (&str, &[u8]) = ("x-after", b"1");
 
 #[tokio::test]
 async fn responders_run_apart_from_verifiers_and_never_identify_or_reach_the_cache() {
-    let budget = ProcessAdmission::with_limits(4, 65536, 65536);
+    let budget = ProcessAdmission::new(4);
     let (verifier, verifies) = member(1, "keys-like", Says::Identify("client"));
     let (cors, responds) = member(2, "cors", Says::Respond(&[VARY, ACAO], None));
     // Configured after the verifier, the responder still runs first and apart.
@@ -252,7 +252,7 @@ async fn responders_run_apart_from_verifiers_and_never_identify_or_reach_the_cac
 
 #[tokio::test]
 async fn fields_union_in_chain_order_and_the_first_status_ends_the_walk() {
-    let budget = ProcessAdmission::with_limits(4, 65536, 65536);
+    let budget = ProcessAdmission::new(4);
     let (first, _) = member(1, "first", Says::Respond(&[VARY], None));
     let (second, _) = member(2, "second", Says::Respond(&[ACAO], Some(204)));
     let (third, never) = member(3, "third", Says::Respond(&[AFTER], Some(200)));
@@ -272,7 +272,7 @@ async fn fields_union_in_chain_order_and_the_first_status_ends_the_walk() {
 
 #[tokio::test]
 async fn a_chain_of_responders_alone_admits_nobody() {
-    let budget = ProcessAdmission::with_limits(4, 65536, 65536);
+    let budget = ProcessAdmission::new(4);
     let (cors, _) = member(2, "cors", Says::Respond(&[VARY, ACAO], None));
     let chain = Arc::new(NativeChain::data(7, vec![cors], owners()).unwrap());
     assert!(!chain.is_open());
@@ -291,7 +291,7 @@ async fn a_chain_of_responders_alone_admits_nobody() {
 
 #[tokio::test]
 async fn a_chain_without_responders_stamps_nothing() {
-    let budget = ProcessAdmission::with_limits(4, 65536, 65536);
+    let budget = ProcessAdmission::new(4);
     let (verifier, _) = member(1, "verifier", Says::Identify("client"));
     let chain = NativeChain::data(7, vec![verifier], owners()).unwrap();
     assert!(!chain.has_responders());

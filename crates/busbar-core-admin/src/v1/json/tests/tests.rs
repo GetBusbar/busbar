@@ -76,12 +76,26 @@ fn openapi_doc_is_31_and_v1_prefixed() {
     );
     assert_eq!(doc["info"]["version"], env!("CARGO_PKG_VERSION"));
     let prefix = format!("{}/", crate::v1::contract::ADMIN_PREFIX);
+    // The surfaces the admin listener answers beside the prefix are operations of the document
+    // too (CONSOLE-API-GAPS #2): its probes and its metrics, mounted unprefixed. No other path
+    // leaves the prefix.
+    let listener_surfaces = std::collections::BTreeSet::from([
+        busbar_kernel::auth::HEALTHZ_PATH,
+        busbar_kernel::auth::LIVEZ_PATH,
+        busbar_kernel::auth::READYZ_PATH,
+        "/metrics",
+        "/metrics/hooks",
+    ]);
+    let mut unprefixed = std::collections::BTreeSet::new();
     for path in doc["paths"].as_object().unwrap().keys() {
-        assert!(
-            path.starts_with(&prefix),
-            "{path} escaped the frozen {prefix} prefix"
-        );
+        if !path.starts_with(&prefix) {
+            unprefixed.insert(path.as_str());
+        }
     }
+    assert_eq!(
+        unprefixed, listener_surfaces,
+        "only the listener's probes and metrics escape the frozen {prefix} prefix"
+    );
 }
 
 #[cfg(feature = "openapi-schema")]
@@ -229,6 +243,9 @@ fn openapi_error_enum_matches_admin_error_codes() {
     .map(|e| e.code().to_string())
     .chain([
         "unavailable".to_string(),
+        // The generation check's 428 (`auth.require_if_match`, RFC 6585 §3): raised before a
+        // handler runs, never an AdminError.
+        "precondition_required".to_string(),
         busbar_contract::protocol::ERR_TYPE_REQUEST_TOO_LARGE.to_string(),
         "idempotency_mismatch".to_string(),
         "mutation_applied".to_string(),
@@ -282,6 +299,38 @@ fn openapi_documents_the_loops_503_on_every_operation_it_walks() {
                     "{method} {path}: the loop can answer `503 unavailable`, so the operation \
                      documents the Error envelope alongside any durable action outcomes"
                 );
+            } else if method == "get" && ["/metrics", "/metrics/hooks"].contains(&path.as_str()) {
+                // The metrics handlers are mounted beside the codec (CONSOLE-API-GAPS #2) and
+                // answer their own `503 unavailable` (`telemetry_disabled`, not ready, over budget).
+                assert_eq!(
+                    documented["content"]["application/json"]["schema"],
+                    json!({"$ref": "#/components/schemas/Error"}),
+                    "{method} {path}: the metrics handler's 503 is the Error envelope"
+                );
+            } else if op["security"] == json!([]) {
+                // A probe the loop does not walk answers its own `503` text when it judges the
+                // process not serving or not ready (CONSOLE-API-GAPS #2), never the Error envelope.
+                assert!(
+                    [
+                        busbar_kernel::auth::HEALTHZ_PATH,
+                        busbar_kernel::auth::LIVEZ_PATH,
+                        busbar_kernel::auth::READYZ_PATH,
+                    ]
+                    .contains(&path.as_str())
+                        && method == "get",
+                    "{method} {path} takes no credential but is no probe"
+                );
+                if !documented.is_null() {
+                    assert_eq!(
+                        documented["content"],
+                        json!({"text/plain": documented["content"]["text/plain"].clone()}),
+                        "{method} {path}: a probe's 503 is its text body alone"
+                    );
+                    assert_eq!(
+                        documented["content"]["text/plain"]["schema"]["type"], "string",
+                        "{method} {path}: a probe's 503 is text"
+                    );
+                }
             } else {
                 assert!(
                     documented.is_null(),
