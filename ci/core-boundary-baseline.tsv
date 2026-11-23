@@ -1,7 +1,7 @@
 # core-boundary findings: <rule>\t<path>\t<count> (ci/scripts/boundary.sh); commit as ci/core-boundary-baseline.tsv
 S11:one-arrival	crates/busbar-contract/src/abi_scan/mod.rs	1
 S11:one-arrival	crates/busbar-core-admin/src/v1/json/handlers.rs	3
-S11:one-arrival	crates/busbar-core-admin/src/v1/service_operations.rs	5
+S11:one-arrival	crates/busbar-core-admin/src/v1/service_operations.rs	4
 S11:one-arrival	crates/busbar-kernel-audit/src/restart.rs	2
 S11:one-arrival	crates/busbar-kernel-audit/src/restart/backward.rs	2
 S11:one-arrival	crates/busbar-kernel/src/config/mod.rs	1
