@@ -116,24 +116,55 @@ fn judge_group(
     errors: &mut Vec<String>,
     advisories: &mut Advisories,
 ) {
-    let (pool_name, pool_cfg) = (group.name, group.set);
+    let (set_name, set_cfg) = (group.name, group.set);
+    let words = group.plan.words();
+    // The protocols the set's members are reached by, as the catalog resolved each target.
+    let member_protocols = group
+        .plan
+        .targets()
+        .iter()
+        .filter(|((walk, _), _)| walk == group.walk)
+        .map(|(_, target)| target.dialect.as_str());
+    super::advise_heterogeneous(words.set, set_name, member_protocols, advisories);
+    judge_member_set(
+        words,
+        set_name,
+        set_cfg,
+        &|target| named_group(group.plan, target).is_some(),
+        errors,
+    );
+    judge_set_hooks(cfg, words.set, set_name, set_cfg, plugins_enabled, errors);
+}
+
+/// THE PLANE-NEUTRAL RULES OF ONE MEMBER SET, whichever path builds its walk (a provider catalog's
+/// or a section's registrations): its members (BUSBAR-3105), breaker (3110), failover (3106),
+/// `on_exhausted` (3107) and affinity (3108), each refusal naming the set `set_name` and its
+/// members in the declaring plane's `words`. `has_set` says whether the plane holds a member set
+/// of a name: what an `on_exhausted` fallback may name.
+pub fn judge_member_set(
+    words: MemberSetWords,
+    set_name: &str,
+    set_cfg: &MemberSetCfg,
+    has_set: &dyn Fn(&str) -> bool,
+    errors: &mut Vec<String>,
+) {
     let MemberSetWords {
         set: set_word,
         member: member_word,
         ..
-    } = group.plan.words();
-    if pool_cfg.members.is_empty() {
+    } = words;
+    if set_cfg.members.is_empty() {
         errors.push(coded::member_set_members_invalid(format!(
-            "{set_word} '{pool_name}' has no members; a {set_word} with an empty member list is un-routable — every request to it 503s with a misleading 'overloaded' message. Add at least one member, or remove the {set_word}"
+            "{set_word} '{set_name}' has no members; a {set_word} with an empty member list is un-routable — every request to it 503s with a misleading 'overloaded' message. Add at least one member, or remove the {set_word}"
         )).into());
     }
 
-    for member in &pool_cfg.members {
+    for member in &set_cfg.members {
         if member.weight == 0 {
             errors.push(
                 coded::member_set_members_invalid(format!(
                     "{set_word} '{}' member '{}' weight must be >= 1 (got 0)",
-                    pool_name, member.name
+                    set_name, member.name
                 ))
                 .into(),
             );
@@ -142,13 +173,13 @@ fn judge_group(
         if member.attempt_timeout_ms == Some(0) {
             errors.push(coded::member_set_members_invalid(format!(
                 "{set_word} '{}' member '{}' has attempt_timeout_ms: 0; a zero cap fails every attempt instantly — use a positive millisecond value, or omit it to inherit the {member_word}'s setting",
-                pool_name, member.name
+                set_name, member.name
             )).into());
         }
         if let Some(ms) = member.attempt_timeout_ms.filter(|ms| *ms > MAX_DURATION_MS) {
             errors.push(
                 coded::member_set_members_invalid(format!(
-                "{set_word} '{pool_name}' member '{}' has attempt_timeout_ms: {ms}, above the maximum \
+                "{set_word} '{set_name}' member '{}' has attempt_timeout_ms: {ms}, above the maximum \
                  of {MAX_DURATION_MS} ms (30 years, the async runtime's own 'never' horizon); a \
                  larger duration overflows the clock arithmetic it feeds",
                 member.name
@@ -158,28 +189,19 @@ fn judge_group(
         }
     }
 
-    // The protocols the set's members are reached by, as the catalog resolved each target.
-    let member_protocols = group
-        .plan
-        .targets()
-        .iter()
-        .filter(|((walk, _), _)| walk == group.walk)
-        .map(|(_, target)| target.dialect.as_str());
-    super::advise_heterogeneous(set_word, pool_name, member_protocols, advisories);
-
-    if let Some(breaker) = &pool_cfg.breaker {
-        check_member_set_breaker(set_word, pool_name, breaker, errors);
+    if let Some(breaker) = &set_cfg.breaker {
+        check_member_set_breaker(set_word, set_name, breaker, errors);
     }
 
-    if let Some(failover) = &pool_cfg.failover {
+    if let Some(failover) = &set_cfg.failover {
         if failover.timeout_secs == 0 {
             errors.push(coded::member_set_failover_invalid(format!(
-                "{set_word} '{pool_name}' failover.timeout_secs must be >= 1; a 0 budget rejects the primary attempt before it runs (every request 503s)"
+                "{set_word} '{set_name}' failover.timeout_secs must be >= 1; a 0 budget rejects the primary attempt before it runs (every request 503s)"
             )).into());
         } else if failover.timeout_secs > crate::config::MAX_FAILOVER_DEADLINE_SECS {
             errors.push(coded::member_set_failover_invalid(format!(
                 "{set_word} '{}' failover.timeout_secs ({}) exceeds the maximum of {} s (24h); a per-request failover budget larger than a day is a fat-finger typo. Lower it to <= {} s",
-                pool_name,
+                set_name,
                 failover.timeout_secs,
                 crate::config::MAX_FAILOVER_DEADLINE_SECS,
                 crate::config::MAX_FAILOVER_DEADLINE_SECS
@@ -188,34 +210,34 @@ fn judge_group(
 
         if let Some(exclusions) = &failover.exclusions {
             let member_targets: HashSet<&str> =
-                pool_cfg.members.iter().map(|m| m.name.as_str()).collect();
+                set_cfg.members.iter().map(|m| m.name.as_str()).collect();
             for excluded in exclusions {
                 if !member_targets.contains(excluded.as_str()) {
                     errors.push(coded::member_set_failover_invalid(format!(
-                        "{set_word} '{pool_name}' failover.exclusions references '{excluded}', which is not a member of the {set_word}; an exclusion must name one of the {set_word}'s members (otherwise it silently benches nothing)"
+                        "{set_word} '{set_name}' failover.exclusions references '{excluded}', which is not a member of the {set_word}; an exclusion must name one of the {set_word}'s members (otherwise it silently benches nothing)"
                     )).into());
                 }
             }
         }
     }
 
-    if let Some(target) = fallback_target(pool_cfg) {
-        if named_group(group.plan, target).is_none() {
+    if let Some(target) = fallback_target(set_cfg) {
+        if !has_set(target) {
             errors.push(
                 coded::member_set_on_exhausted_invalid(format!(
-                    "{set_word} '{pool_name}' on_exhausted references unknown fallback {set_word} '{target}'"
+                    "{set_word} '{set_name}' on_exhausted references unknown fallback {set_word} '{target}'"
                 ))
                 .into(),
             );
-        } else if target == pool_name {
+        } else if target == set_name {
             errors.push(coded::member_set_on_exhausted_invalid(format!(
-                "{set_word} '{pool_name}' on_exhausted references itself as its fallback {set_word} ('{target}'); a self-referential fallback never engages (the runtime loop guard terminates it on re-entry) so it 503s exactly as having no fallback would. Point it at a different {set_word} or remove on_exhausted"
+                "{set_word} '{set_name}' on_exhausted references itself as its fallback {set_word} ('{target}'); a self-referential fallback never engages (the runtime loop guard terminates it on re-entry) so it 503s exactly as having no fallback would. Point it at a different {set_word} or remove on_exhausted"
             )).into());
         }
     }
 
-    if let Some(crate::config::OnExhaustedCfg::Queue { max_ms }) = &pool_cfg.on_exhausted {
-        let resolved_timeout_secs = pool_cfg
+    if let Some(crate::config::OnExhaustedCfg::Queue { max_ms }) = &set_cfg.on_exhausted {
+        let resolved_timeout_secs = set_cfg
             .failover
             .as_ref()
             .map(|f| f.timeout_secs)
@@ -223,35 +245,35 @@ fn judge_group(
         let budget_ms = resolved_timeout_secs.saturating_mul(1000);
         if *max_ms == 0 {
             errors.push(coded::member_set_on_exhausted_invalid(format!(
-                "{set_word} '{pool_name}' on_exhausted.queue.max_ms must be > 0; a 0 wait never queues (it is just `reject` with extra machinery)"
+                "{set_word} '{set_name}' on_exhausted.queue.max_ms must be > 0; a 0 wait never queues (it is just `reject` with extra machinery)"
             )).into());
         } else if *max_ms > budget_ms {
             errors.push(coded::member_set_on_exhausted_invalid(format!(
-                "{set_word} '{pool_name}' on_exhausted.queue.max_ms ({max_ms} ms) exceeds the resolved failover budget ({resolved_timeout_secs} s = {budget_ms} ms); a queue longer than the whole failover budget is clamped to it at runtime and never reaches its ceiling. Lower max_ms to <= {budget_ms} ms or raise failover.timeout_secs"
+                "{set_word} '{set_name}' on_exhausted.queue.max_ms ({max_ms} ms) exceeds the resolved failover budget ({resolved_timeout_secs} s = {budget_ms} ms); a queue longer than the whole failover budget is clamped to it at runtime and never reaches its ceiling. Lower max_ms to <= {budget_ms} ms or raise failover.timeout_secs"
             )).into());
         }
     }
 
-    if let Some(header_name) = pool_cfg
+    if let Some(header_name) = set_cfg
         .affinity
         .as_ref()
         .and_then(|a| a.header_name.as_ref())
     {
         if header_name.is_empty() {
             errors.push(coded::member_set_affinity_invalid(format!(
-                "{set_word} '{pool_name}' affinity.header_name must not be empty (an empty HTTP header field-name silently disables session affinity)"
+                "{set_word} '{set_name}' affinity.header_name must not be empty (an empty HTTP header field-name silently disables session affinity)"
             )).into());
         }
         if !header_name.is_ascii() {
             errors.push(coded::member_set_affinity_invalid(format!(
-                "{set_word} '{pool_name}' affinity.header_name '{header_name}' must be ASCII (an HTTP header field-name cannot contain non-ASCII bytes)"
+                "{set_word} '{set_name}' affinity.header_name '{header_name}' must be ASCII (an HTTP header field-name cannot contain non-ASCII bytes)"
             )).into());
         } else if !header_name.is_empty()
             && !busbar_contract::header::is_header_name_token(header_name.as_bytes())
         {
             errors.push(
                 coded::member_set_affinity_invalid(format!(
-                    "{set_word} '{pool_name}' affinity.header_name must be a valid HTTP field-name"
+                    "{set_word} '{set_name}' affinity.header_name must be a valid HTTP field-name"
                 ))
                 .into(),
             );
@@ -260,7 +282,7 @@ fn judge_group(
             errors.push(
                 coded::member_set_affinity_invalid(format!(
                     "{set_word} '{}' affinity.header_name is {} chars; must be <= {}",
-                    pool_name,
+                    set_name,
                     header_name.len(),
                     MAX_AFFINITY_HEADER_NAME_LEN
                 ))
@@ -268,19 +290,30 @@ fn judge_group(
             );
         }
     }
+}
 
-    for hook_name in &pool_cfg.gates {
+/// The hooks a catalog member set names (BUSBAR-3111): each a defined gate, and a built-in
+/// ordering strategy only in a binary that carries it.
+fn judge_set_hooks(
+    cfg: &RootCfg,
+    set_word: &str,
+    set_name: &str,
+    set_cfg: &MemberSetCfg,
+    plugins_enabled: bool,
+    errors: &mut Vec<String>,
+) {
+    for hook_name in &set_cfg.gates {
         match cfg.hooks.get(hook_name) {
             None => errors.push(
                 coded::member_set_hooks_invalid(format!(
-                    "{set_word} '{pool_name}' references unknown hook '{hook_name}'; define it under \
+                    "{set_word} '{set_name}' references unknown hook '{hook_name}'; define it under \
                      top-level `hooks:`"
                 ))
                 .into(),
             ),
             Some(h) if h.kind != crate::config::HookKind::Gate => errors.push(
                 coded::member_set_hooks_invalid(format!(
-                    "{set_word} '{pool_name}' hook '{hook_name}' is a tap, but a hook named in a \
+                    "{set_word} '{set_name}' hook '{hook_name}' is a tap, but a hook named in a \
                      {set_word}'s `hooks:` list must be a gate (fire-and-wait); a tap cannot \
                      influence routing"
                 ))
@@ -290,18 +323,18 @@ fn judge_group(
         }
     }
 
-    let strategy = pool_cfg.policy.native_name();
-    if !matches!(pool_cfg.policy, crate::config::MemberSetPolicy::Named(_))
+    let strategy = set_cfg.policy.native_name();
+    if !matches!(set_cfg.policy, crate::config::MemberSetPolicy::Named(_))
         && !plugins_enabled
         && strategy.is_some_and(|n| !crate::preflight::builtin_ordering_known(n))
     {
         errors.push(
             coded::member_set_hooks_invalid(format!(
-                "{set_word} '{pool_name}' names the {:?} ranking strategy but this binary was built \
+                "{set_word} '{set_name}' names the {:?} ranking strategy but this binary was built \
                  WITHOUT the `hooks-ranking` feature — the built-in ranking strategies are absent. \
                  Rebuild with default features, use `hooks: [weighted]` (or name no strategy), or \
                  reference an external ranking hook.",
-                pool_cfg.policy
+                set_cfg.policy
             ))
             .into(),
         );
