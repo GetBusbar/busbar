@@ -1062,6 +1062,8 @@ pub(crate) struct RegistrationLibrary {
     deployed: busbar_contract::json::Map,
     /// Every admitted plane instance: (its config block, its declared upstream protocol words).
     planes: Vec<(String, Vec<String>)>,
+    /// Inline defaults declared by registration planes, indexed by section key.
+    registration_defaults: std::collections::BTreeMap<String, String>,
     /// The grammar of the read the registrations belong to: each one's `auth:` secret reference is read under it,
     /// so a shorthand an admitted secret module declares reads there as it reads in the rest of the document.
     sugars: Sugars,
@@ -1076,6 +1078,7 @@ impl RegistrationLibrary {
         providers: &busbar_kernel::config::ResolvedProviders,
         sugars: Sugars,
     ) -> Result<Self, String> {
+        let mut registration_defaults = std::collections::BTreeMap::new();
         let planes = instances
             .iter()
             .filter(|one| matches!(one.kind, KindCode::Plane))
@@ -1083,18 +1086,26 @@ impl RegistrationLibrary {
                 let described = registry.described(&instance.identity).ok_or_else(|| {
                     format!("{}: the plane image has not been admitted", instance.name)
                 })?;
+                let block = section_key(&described, &instance.name);
+                if let Some(word) = described
+                    .paths(busbar_plugin_abi::plane::tag::D_REGISTRATION_DEFAULT_DIALECT)
+                    .next()
+                {
+                    registration_defaults.insert(block.clone(), word.to_owned());
+                }
                 Ok((
                     instance.identity.as_str(),
-                    (
-                        section_key(&described, &instance.name),
-                        plane_protocols(&described),
-                    ),
+                    (block, plane_protocols(&described)),
                 ))
             })
             .collect::<Result<Vec<_>, String>>()?;
         refuse_shared_protocol_words(&planes)?;
         let planes = planes.into_iter().map(|(_, plane)| plane).collect();
-        Self::new(providers, planes).map(|library| Self { sugars, ..library })
+        Self::new(providers, planes).map(|library| Self {
+            sugars,
+            registration_defaults,
+            ..library
+        })
     }
 
     /// The library over `providers` (the operator's entries merged with the catalog's) and `planes` (each admitted
@@ -1163,6 +1174,7 @@ impl RegistrationLibrary {
         Ok(Self {
             deployed,
             planes,
+            registration_defaults: Default::default(),
             sugars: Sugars::default(),
         })
     }
@@ -1226,6 +1238,7 @@ impl RegistrationLibrary {
             Some(&Referrer {
                 plane,
                 admitted: &admitted,
+                registration_default: self.registration_defaults.get(block).map(String::as_str),
             }),
             &self.sugars,
             anchor,

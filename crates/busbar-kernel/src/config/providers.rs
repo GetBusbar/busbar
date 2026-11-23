@@ -1538,6 +1538,8 @@ pub struct LibraryPlane<'a> {
 pub struct Referrer<'a> {
     pub plane: LibraryPlane<'a>,
     pub admitted: &'a [LibraryPlane<'a>],
+    /// The plane's D_REGISTRATION_DEFAULT_DIALECT. Applies only to inline registrations.
+    pub registration_default: Option<&'a str>,
 }
 
 /// The library a deployment reads: the catalog file's entries (facts only) and the operator's own `providers:`.
@@ -1565,8 +1567,8 @@ impl Library<'_> {
 pub struct Connection {
     /// The library entry's name; `None` for inline core fields (an unnamed entry).
     pub provider: Option<String>,
-    /// The dialect word the connection speaks (the entry's `protocol`, or the owning plane's one word), handed to
-    /// that plane as the target's dialect. `None` only for a registration read without the admitted planes.
+    /// The entry's protocol, the declared inline default, or the owning plane's sole dialect.
+    /// `None` only for a registration read without the admitted planes.
     pub protocol: Option<String>,
     /// Core's keys under the upstream grammar (`base_url` written as `url`), without `protocol`.
     pub core: busbar_contract::json::Map,
@@ -1838,7 +1840,17 @@ pub fn resolve_connection(
     let schema = match referrer {
         None => None,
         Some(referrer) => {
-            match owned_word(referrer, at, &entry_at, parts.protocol.as_deref()) {
+            let inline_default = if provider.is_none() {
+                referrer.registration_default
+            } else {
+                None
+            };
+            match owned_word(
+                referrer,
+                at,
+                &entry_at,
+                parts.protocol.as_deref().or(inline_default),
+            ) {
                 Ok(word) => parts.protocol = Some(word),
                 Err(why) => {
                     refused.push(why);

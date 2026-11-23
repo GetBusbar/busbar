@@ -111,10 +111,10 @@ impl Declared {
             })
             .collect();
         let bindings = bind_upstreams_for(&self.instance, &views, styles, operator, flags)?;
-        let mut definitions = BTreeMap::new();
+        let mut definitions = ConfiguredUpstreams::default();
         let mut implicit = Vec::new();
         for binding in bindings {
-            let Some(current) = self.definitions.get(&binding.name) else {
+            let Some((current, dialect)) = self.definitions.registration(&binding.name) else {
                 return Err(vec![
                     "an outbound binding has no declared registration".into()
                 ]);
@@ -140,9 +140,9 @@ impl Declared {
                     credential,
                 });
             }
-            definitions.insert(binding.name, Arc::new(definition));
+            definitions.insert(binding.name, Arc::new(definition), dialect.map(Box::from));
         }
-        self.definitions = ConfiguredUpstreams::from_definitions(definitions);
+        self.definitions = definitions;
         Ok(implicit)
     }
 
@@ -387,6 +387,7 @@ pub fn declared(
 /// `referrer` (this plane among the admitted ones) the entry belongs to the plane declaring its `protocol`, a
 /// reference may not restate it, and the entry's plane-owned keys are judged by the owning plane's
 /// D_PROVIDER_SCHEMA and lent to the registration's visible copy where it does not write them itself.
+/// D_REGISTRATION_DEFAULT_DIALECT also lends the resolved protocol to the plane before check and open.
 /// Each registration's `auth:` secret reference is read under `sugars`, the grammar of the read the block belongs to.
 pub fn declared_with_library(
     instance: &str,
@@ -400,13 +401,15 @@ pub fn declared_with_library(
     let members = registrations(authored, pointers)?;
     let mut visible_bag = authored.clone();
     let mut legacy = authored.clone();
-    let mut definitions = BTreeMap::new();
+    let mut definitions = ConfiguredUpstreams::default();
     let mut origins = BTreeMap::new();
     let mut parsed = BTreeMap::new();
     let mut retained = BTreeMap::new();
     let mut lent = BTreeMap::new();
     let mut references = Vec::new();
     let mut refused = Vec::new();
+    // Existing settings schemas receive a protocol only when the operator wrote one inline.
+    let lend_protocol = referrer.is_some_and(|plane| plane.registration_default.is_some());
     for (name, path, value) in members {
         let at = format!("{instance}{path}");
         let mut core = Map::new();
@@ -467,6 +470,7 @@ pub fn declared_with_library(
                 continue;
             }
         };
+        let dialect = connection.protocol;
         let entry = Value::from(connection_core);
         let cfg = match parse_upstream_entry(&at, &entry, sugars) {
             Ok(cfg) => cfg,
@@ -483,7 +487,12 @@ pub fn declared_with_library(
                         auth.instance = implicit_identity(instance, &name);
                     }
                 }
-                definitions.insert(name.clone().into_boxed_str(), Arc::new(def));
+                let target_dialect = if lend_protocol || connection.provider.is_some() {
+                    dialect.as_deref().map(Box::from)
+                } else {
+                    None
+                };
+                definitions.insert(name.clone().into_boxed_str(), Arc::new(def), target_dialect);
                 parsed.insert(name.clone().into_boxed_str(), cfg);
                 origins.insert(name.into_boxed_str(), path.clone());
                 if let Some(provider) = connection.provider {
@@ -506,6 +515,15 @@ pub fn declared_with_library(
                 member.remove(key);
             }
             let mut keys = Vec::new();
+            if let Some(dialect) = dialect.filter(|_| lend_protocol) {
+                let key = crate::config::providers::LIBRARY_PROTOCOL_KEY;
+                if let Some(authored) = member.get(&key) {
+                    core.insert(key, authored.clone());
+                } else {
+                    keys.push(key.to_owned());
+                }
+                member.insert(key, Value::from(dialect.as_str()));
+            }
             for (key, value) in connection.plane.iter() {
                 if member.get(&key).is_none() {
                     member.insert(&key, value.clone());
@@ -523,7 +541,7 @@ pub fn declared_with_library(
     }
     Ok(Declared {
         visible_bag,
-        definitions: ConfiguredUpstreams::from_definitions(definitions),
+        definitions,
         origins,
         parsed,
         references,

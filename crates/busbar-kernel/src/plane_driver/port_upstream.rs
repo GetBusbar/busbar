@@ -233,6 +233,8 @@ impl Need {
 pub enum TargetIdentity {
     /// A declared registration uses the requesting plane's wire format and the request's own wire name.
     Registration,
+    /// A registration with a resolved backend dialect keeps the request's wire name.
+    RegistrationDialect(Box<str>),
     /// A catalogued upstream always uses the wire format and wire name resolved in this generation's catalog.
     Catalog {
         wire_format: Box<str>,
@@ -304,6 +306,7 @@ impl Candidate {
     ) -> R {
         let (dialect, wire_name) = match &self.identity {
             TargetIdentity::Registration => (dialect, wire_name),
+            TargetIdentity::RegistrationDialect(word) => (word.as_ref(), wire_name),
             TargetIdentity::Catalog {
                 wire_format,
                 wire_name,
