@@ -461,10 +461,34 @@ impl GovState {
 
     pub fn finish_selected_checkpoint_with_fee(
         &self,
-        mut snapshot: UnitCheckpoint,
+        snapshot: UnitCheckpoint,
         expected_revision: Option<u64>,
         completion: Option<Arc<partitions::SelectedFeeCompletion>>,
     ) -> SelectedTransfer {
+        self.finish_selected_checkpoint_held(snapshot, expected_revision, completion, None)
+    }
+
+    /// [`Self::finish_selected_checkpoint_with_fee`] for a unit whose admission `grant` may hold
+    /// part of the capped windows of its budgets of a unit (design d). Once the transfer is owned,
+    /// the hold leaves the grant: the apply that posts the unit's counts here gives it back in the
+    /// step that publishes them, under the same shard guards; an entry kept pending (its fee
+    /// still open, or its apply refused) owns it until its counts post, and gives it back exactly
+    /// once when it leaves the book. A refused transfer leaves the hold on the grant, with the
+    /// Open the caller still owns.
+    pub(crate) fn finish_selected_checkpoint_held(
+        &self,
+        mut snapshot: UnitCheckpoint,
+        expected_revision: Option<u64>,
+        completion: Option<Arc<partitions::SelectedFeeCompletion>>,
+        grant: Option<&super::AdmitGrant>,
+    ) -> SelectedTransfer {
+        // Given back in the step that publishes the counts, under the shard guards that publish
+        // them (the hold table's lock rule).
+        fn give_back(hold: &mut Option<super::unit_window::UnitHold>) {
+            if let Some(hold) = hold.take() {
+                hold.release();
+            }
+        }
         let mut pending = self.unit_checkpoints.pending.lock();
         if let Some(previous) = pending
             .get(&snapshot.id)
@@ -537,36 +561,80 @@ impl GovState {
         };
         snapshot.revision = revision;
         let accepted = Arc::new(snapshot.clone());
+        // The transfer is owned from here: the unit's hold leaves its grant for this entry.
+        let mut hold = grant.and_then(super::AdmitGrant::take_units);
         if snapshot
             .partitions
             .as_ref()
             .is_some_and(|parts| parts.fee.pending())
         {
+            // The counts post once the fee resolves: the entry keeps the hold until then.
             pending.insert(
                 snapshot.id,
-                Pending::selected(snapshot, durable, true).with_fee_completion(completion),
+                Pending::selected(snapshot, durable, true)
+                    .with_fee_completion(completion)
+                    .with_unit_hold(hold),
             );
             return SelectedTransfer::RetainedPending(accepted);
         }
         if durable {
-            let applied = self.apply_unit_checkpoint_live(&snapshot).is_ok();
+            let applied = self
+                .apply_unit_checkpoint_live_then(&snapshot, || give_back(&mut hold))
+                .is_ok();
+            // Refused, nothing was posted: the recovered entry keeps the hold until its durable
+            // custody reloads the counts and it leaves the book.
             let entry = if applied {
                 Pending::terminal(snapshot, persisted)
             } else {
                 Pending::recovered(snapshot, persisted)
             };
-            pending.insert(entry.snapshot().id, entry.require_terminal_reader());
+            pending.insert(
+                entry.snapshot().id,
+                entry.require_terminal_reader().with_unit_hold(hold),
+            );
             SelectedTransfer::RetainedPending(accepted)
-        } else if self.apply_selected_checkpoint_memory(&snapshot).is_ok() {
+        } else if self
+            .apply_selected_checkpoint_memory_then(&snapshot, || give_back(&mut hold))
+            .is_ok()
+        {
             pending.remove(&snapshot.id);
             SelectedTransfer::Applied(accepted)
         } else {
             pending.insert(
                 snapshot.id,
-                Pending::selected(snapshot, false, true).require_terminal_reader(),
+                Pending::selected(snapshot, false, true)
+                    .require_terminal_reader()
+                    .with_unit_hold(hold),
             );
             SelectedTransfer::RetainedPending(accepted)
         }
+    }
+
+    /// A selected entry left the book after its durable custody reloaded its counts into its
+    /// targets (`targets`): the hold it owned is given back now, under the write guards of the
+    /// targets' shards (the cells it holds are its targets' buckets), taken in ascending order as
+    /// admission takes them. The caller holds no book or shard lock. An entry holding nothing
+    /// takes no guard.
+    pub(crate) fn give_back_entry_hold(
+        &self,
+        targets: &[UnitTarget],
+        hold: Option<super::unit_window::UnitHold>,
+    ) {
+        let Some(hold) = hold else {
+            return;
+        };
+        let mut left = targets.iter().fold(0u64, |mask, target| {
+            mask | (1u64 << self.budget.shard_index(&target.bucket))
+        });
+        let mut guards: smallvec::SmallVec<[std::sync::RwLockWriteGuard<'_, _>; 4]> =
+            smallvec::SmallVec::new();
+        while left != 0 {
+            let sh = left.trailing_zeros() as usize;
+            left &= left - 1;
+            guards.push(self.budget.shard_at(sh).write());
+        }
+        hold.release();
+        drop(guards);
     }
 
     /// Admission's question, answered from the book's recovered-target index without its lock.
@@ -760,7 +828,18 @@ impl GovState {
                     continue;
                 }
                 let snapshot = entry.snapshot().clone();
-                match self.apply_selected_checkpoint_memory(&snapshot) {
+                // The unit's hold is given back in the step that publishes its counts, under the
+                // shard guards that publish them; a refused apply hands it back to the entry.
+                let mut hold = entry.take_unit_hold();
+                let applied = self.apply_selected_checkpoint_memory_then(&snapshot, || {
+                    if let Some(hold) = hold.take() {
+                        hold.release();
+                    }
+                });
+                if applied.is_err() {
+                    entry.put_unit_hold(hold.take());
+                }
+                match applied {
                     Ok(()) => {
                         pending.remove(id);
                     }

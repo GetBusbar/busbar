@@ -25,6 +25,9 @@ pub(crate) enum NativeAttemptError {
     Usage,
     /// The rate owner refused the observation or the seal.
     Rate,
+    /// The attempt's estimates do not fit a budget of a unit its admission reaches (design d):
+    /// the unit's hold stands unchanged and the attempt is not sent.
+    Blocked(crate::governance::LimitBlocked),
 }
 
 /// The book-accepted complete checkpoint is the runtime's single factual source as well.
@@ -189,6 +192,11 @@ impl NativeRequestMoney {
         {
             return Err(NativeAttemptError::Binding);
         }
+        // RETRY (design d): this attempt's stated estimates become the unit's one hold before it
+        // is staged or sent. Refused, the hold stands and nothing is staged.
+        if let Some(entries) = prepared.estimates() {
+            resize_attempt_hold(&self.money.gov, open.grant.as_deref(), &open.money, entries)?;
+        }
         parts.attempts.push(AttemptPartition {
             preparation: selected.preparation(),
             dispatch: None,
@@ -306,6 +314,57 @@ mod session;
 #[cfg(test)]
 use live::effective_counts;
 pub(crate) use live::{NativeAttempt, NativeCommitError};
+
+/// RETRY (design d): the selected unit's one hold becomes what this attempt's stated estimates
+/// reach, judged as if its present hold were already given back (`GovState::resize_unit_hold`),
+/// in the windows its admission charged (its arrival's), so the hold stays on the cells its
+/// counts post to. A class the plane knows (`Known`) is estimated at its amount rounded UP to the
+/// count scale; a class it states as unknown has no estimate, and a budget on it is settle-only.
+/// No hold and nothing estimated holds nothing. Refused, the present hold stands unchanged.
+fn resize_attempt_hold(
+    gov: &crate::governance::GovState,
+    grant: Option<&crate::governance::AdmitGrant>,
+    money: &super::UnitMoney,
+    entries: &[(Box<str>, busbar_plugin_abi::fallback_usage::EstimateValue)],
+) -> Result<(), NativeAttemptError> {
+    use busbar_plugin_abi::fallback_usage::EstimateValue;
+    let grant = grant.ok_or(NativeAttemptError::Unavailable)?;
+    // At most `MAX_CLASSES` entries; eight inline.
+    let mut estimates = smallvec::SmallVec::<[(&str, busbar_contract::Count); 8]>::new();
+    for (class, value) in entries {
+        if let EstimateValue::Known { amount, scale } = *value {
+            if let Some(count) = crate::plane_driver::usage::estimate_scaled(amount, scale) {
+                estimates.push((&**class, count));
+            }
+        }
+    }
+    gov.resize_unit_hold(
+        &money.cost,
+        &money.key,
+        grant,
+        &money.member_set,
+        money.arrived,
+        &estimates,
+    )
+    .map_err(NativeAttemptError::Blocked)
+}
+
+impl NativeRequestMoney {
+    /// The attempt-estimate resize [`Self::prepare`] makes, on this unit's still-live Open: the
+    /// tests' handle on the retry step without minting a walk preparation.
+    #[cfg(test)]
+    pub(crate) fn resize_for_attempt(
+        &self,
+        entries: &[(Box<str>, busbar_plugin_abi::fallback_usage::EstimateValue)],
+    ) -> Result<(), NativeAttemptError> {
+        let all = self.money.shard(self.request.unit());
+        let open = all
+            .get(&self.request.unit())
+            .ok_or(NativeAttemptError::Unavailable)?;
+        self.check_open(open)?;
+        resize_attempt_hold(&self.money.gov, open.grant.as_deref(), &open.money, entries)
+    }
+}
 
 fn preparation_follows(limit: u32, attempts: &[AttemptPartition], preparation: u32) -> bool {
     preparation != 0
