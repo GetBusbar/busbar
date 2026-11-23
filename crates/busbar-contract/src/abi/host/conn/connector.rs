@@ -172,6 +172,9 @@ pub const KEEP_RESPONSE_HEADERS_MAX: usize = 32;
 /// The response head fields no `KEEP_NAMED` keep list may name: hop-by-hop fields (the connection's, not the
 /// message's) and the like. The caller-side request strip uses this set unconditionally;
 /// `KEEP_ALL_EXCEPT_DENIED` strips hop-by-hop fields, `ALWAYS_DENIED` and the plugin's deny list instead.
+/// The vendor credential fields at the tail stay until a declared carrier replaces them (ratchet D1:
+/// the sealed set becomes the union of the auth instances' `D_CARRIER` fields and the plane's declared
+/// key field); dropping one before that declaration reaches this check would let it cross.
 pub const NEVER_KEPT: &[&str] = &[
     "connection",
     "keep-alive",
