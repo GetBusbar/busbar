@@ -211,3 +211,63 @@ fn the_bridged_name_stays_a_limit_key_and_is_listed_first() {
     let distinct: std::collections::BTreeSet<&str> = names.iter().copied().collect();
     assert_eq!(distinct.len(), names.len(), "each name once: {names:?}");
 }
+
+#[test]
+fn a_configured_name_is_kept_once_and_a_bad_one_is_not_kept() {
+    let first = intern_total_name("configured_only_points").unwrap();
+    let again = intern_total_name("configured_only_points").unwrap();
+    assert!(std::ptr::eq(first, again), "the same text is kept once");
+    assert_eq!(first, "configured_only_points");
+    assert_eq!(intern_total_name("Not A Name"), None);
+    assert_eq!(intern_total_name(""), None);
+    // Keeping a name declares nothing: it is no limit key until a plane declares it.
+    assert_eq!(limit_name("configured_only_points"), None);
+    // A declared name comes back as the declaration's own text.
+    install_unit_totals(vec![total(
+        "units-fixture-g",
+        "declared_first_points",
+        &["widgets"],
+        true,
+        false,
+    )])
+    .unwrap();
+    let declared = limit_name("declared_first_points").unwrap();
+    assert!(std::ptr::eq(
+        intern_total_name("declared_first_points").unwrap(),
+        declared
+    ));
+}
+
+#[test]
+fn an_earlier_name_resolves_to_the_class_its_plane_declared() {
+    let name = |word: &str, class: &str| LegacyName {
+        word: word.into(),
+        class: class.into(),
+    };
+    install_legacy_names(vec![
+        name("old_widget_count", "widgets"),
+        name("old_widget_price", "widgets"),
+        name("old_gadget_count", "gadgets"),
+    ])
+    .unwrap();
+    assert_eq!(legacy_class("old_widget_count"), Some("widgets"));
+    assert_eq!(legacy_class("old_gadget_count"), Some("gadgets"));
+    assert_eq!(legacy_class("never_a_column"), None);
+    // A reader holding only its own member names finds the member of a class.
+    let columns = ["old_gadget_count", "old_widget_count"];
+    assert_eq!(
+        legacy_word_of("widgets", &columns),
+        Some("old_widget_count")
+    );
+    assert_eq!(legacy_word_of("sprockets", &columns), None);
+    // The same pair again changes nothing; the word for another class is refused.
+    assert_eq!(
+        install_legacy_names(vec![name("old_widget_count", "widgets")]),
+        Ok(())
+    );
+    assert_eq!(
+        install_legacy_names(vec![name("old_widget_count", "gadgets")]),
+        Err(Box::<str>::from("old_widget_count"))
+    );
+    assert_eq!(legacy_class("old_widget_count"), Some("widgets"));
+}

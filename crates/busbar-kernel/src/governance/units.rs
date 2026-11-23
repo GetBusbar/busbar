@@ -21,7 +21,10 @@ use std::sync::{PoisonError, RwLock};
 use busbar_contract::count::{Count, CountError};
 use busbar_kernel_ledger::cost::split_plane_lane;
 
-pub use crate::off_path::governance::units::{install_unit_totals, TotalFault};
+pub use crate::off_path::governance::units::{
+    install_legacy_names, install_unit_totals, intern_total_name, legacy_class, legacy_word_of,
+    LegacyName, TotalFault,
+};
 
 /// The most totals one plane may declare.
 pub const MAX_TOTALS_PER_PLANE: usize = 16;
