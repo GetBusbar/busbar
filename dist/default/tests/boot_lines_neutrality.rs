@@ -36,7 +36,22 @@ fn free_port() -> u16 {
     common::boot::free_port()
 }
 
-fn write_configs(dir: &Path, data_port: u16, admin_port: u16) {
+enum Listener<'a> {
+    Plaintext,
+    Tls { cert_env: &'a str, key_env: &'a str },
+}
+
+fn write_configs(dir: &Path, data_port: u16, admin_port: u16, listener: Listener<'_>) {
+    // TLS and a plaintext acceptance are mutually exclusive (BUSBAR-3172).
+    let listener_security = match listener {
+        Listener::Plaintext => {
+            "listen_insecure_transport: {accept: [plaintext], reason: \"loopback test listener\"}\n"
+                .to_string()
+        }
+        Listener::Tls { cert_env, key_env } => {
+            format!("tls:\n  cert: {{env: {cert_env}}}\n  key: {{env: {key_env}}}\n")
+        }
+    };
     std::fs::write(
         dir.join("providers.yaml"),
         "mock:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:9\"\n",
@@ -54,8 +69,7 @@ fn write_configs(dir: &Path, data_port: u16, admin_port: u16) {
         dir.join("config.yaml"),
         format!(
             r#"listen: "127.0.0.1:{data_port}"
-listen_insecure_transport: {{accept: [plaintext], reason: "loopback test listener"}}
-admin_listen: "127.0.0.1:{admin_port}"
+{listener_security}admin_listen: "127.0.0.1:{admin_port}"
 store: {{module: memory}}
 admin_require_mtls: false
 advanced:
@@ -92,8 +106,14 @@ pools:
     .unwrap();
 }
 
-fn write_heterogeneous_configs(dir: &Path, data_port: u16, admin_port: u16, extra: &str) {
-    write_configs(dir, data_port, admin_port);
+fn write_heterogeneous_configs(
+    dir: &Path,
+    data_port: u16,
+    admin_port: u16,
+    listener: Listener<'_>,
+    extra: &str,
+) {
+    write_configs(dir, data_port, admin_port, listener);
     std::fs::write(
         dir.join("providers.yaml"),
         "mock:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:9\"\nmock-oa:\n  protocol: openai\n  base_url: \"http://127.0.0.1:9\"\n",
@@ -204,7 +224,7 @@ fn boot_lines_match_1_5_5_shape() {
     let dir = fixture_dir();
     let data_port = free_port();
     let admin_port = free_port();
-    write_configs(&dir, data_port, admin_port);
+    write_configs(&dir, data_port, admin_port, Listener::Plaintext);
 
     let log_path = dir.join("out.log");
     let log = std::fs::File::create(&log_path).unwrap();
@@ -321,7 +341,7 @@ fn allow_all_metadata_boot_line_is_the_warn() {
     let dir = fixture_dir();
     let data_port = free_port();
     let admin_port = free_port();
-    write_configs(&dir, data_port, admin_port);
+    write_configs(&dir, data_port, admin_port, Listener::Plaintext);
     let config = dir.join("config.yaml");
     let mut text = read_to_string(&config);
     text.push_str("security:\n  allow_all_metadata: true\n");
@@ -466,7 +486,7 @@ fn heterogeneous_pool_warning_is_printed_once_in_the_1_5_5_slot() {
     let dir = fixture_dir();
     let data_port = free_port();
     let admin_port = free_port();
-    write_heterogeneous_configs(&dir, data_port, admin_port, "");
+    write_heterogeneous_configs(&dir, data_port, admin_port, Listener::Plaintext, "");
 
     let log_text = boot_heterogeneous_until_listening(&dir);
     let lines: Vec<String> = log_text
@@ -502,6 +522,7 @@ fn heterogeneous_pool_warning_survives_a_gate_refusal() {
         &dir,
         data_port,
         admin_port,
+        Listener::Plaintext,
         "  bad:\n    members:\n      - model: nope\n",
     );
 
@@ -530,7 +551,11 @@ fn heterogeneous_pool_warning_is_printed_once_before_a_tls_refusal() {
         &dir,
         data_port,
         admin_port,
-        "tls:\n  cert: {env: BB_T3_CERT}\n  key: {env: BB_T3_KEY}\n",
+        Listener::Tls {
+            cert_env: "BB_T3_CERT",
+            key_env: "BB_T3_KEY",
+        },
+        "",
     );
 
     let log_text =
