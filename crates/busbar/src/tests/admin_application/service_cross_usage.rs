@@ -156,70 +156,29 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
         &directory,
         &[(LANE, PROVIDER)],
     );
-    let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
-            document.clone(),
+            document,
             crate::root::test_plugins::trusted_config(&directory),
         )
         .without_overlay()
-        .providers(provider_defs.clone()),
+        .providers(provider_defs),
     )
     .await;
-    // The current configuration rebuilds against the same Store under the booted App's rules.
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let rules = app.root_rules.clone();
-    document["pools"]["rate_card"] = serde_json::to_value(BTreeMap::from([(
-        LANE,
-        busbar_kernel::config::RateEntryCfg {
-            input_utok: RATE_CURRENT,
-            ..Default::default()
-        },
-    )]))
-    .unwrap();
-    let provider_defs = super::admin_usage_history::complete_usage_fixture(
-        &mut document,
-        &directory,
-        &[(LANE, PROVIDER)],
-    );
-    let current = busbar_kernel::config::deploy_from_deserializer(
-        document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the current deployment parses");
-    let current = busbar_kernel::config::resolve(&current, &provider_defs)
-        .expect("the current deployment resolves");
-    // The prepared boot App's rules carry no candidate producer (the native one exists only once
-    // it serves), so the rebuild owns the bootstrap view of its own configuration: the booted
-    // rules stay the policy, the Store is the booted App's own.
-    let rules = crate::root::real_store::owned_rules(&current, &plugin_config, rules).await;
-    let core = app
-        .governance
-        .as_ref()
-        .expect("the actual Store opened governance")
-        .core_store_handle()
-        .expect("the booted App's admitted CoreStore");
-    let (next, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(current),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        Some(&app),
-        &rules,
-        Some(core),
-        false,
-    )
-    .await
-    .expect("the actual current configuration rebuilds against the same Store");
-    limits
-        .keep()
-        .await
-        .expect("the actual current rates commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    app = next;
+    // Complete boot before rebuilding: the serving rules own the native candidate factory,
+    // and the configuration transaction reserves the next generation over the same Store.
+    let served = prepared.serve(app).await;
+    let app = served
+        .publish_document(
+            |document| {
+                document["pools"]["rate_card"][LANE]["units"]["input"] =
+                    json::json!(RATE_CURRENT.to_string());
+                document["pools"]["rate_card"][LANE]["units"]["cache_write"] =
+                    json::json!(RATE_CURRENT.to_string());
+            },
+            |_| {},
+        )
+        .await;
     // ROOT-TERM-CUT: the card is the LLM plane's own, so the amendment states the plane's card.
     let historical = busbar_kernel::config::card::CardFields {
         plane_rate_cards: BTreeMap::from([(
@@ -319,7 +278,6 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
             Some(i128::from(TOKENS) * 2 * 10_i128.pow(busbar_contract::count::COUNT_SCALE))
         );
     }
-    let served = prepared.serve(app).await;
     let (addr, server, _book) = served.into_parts();
     let response = reqwest::Client::new()
         .get(format!("http://{addr}/api/v1/admin/usage?window={bucket}"))
