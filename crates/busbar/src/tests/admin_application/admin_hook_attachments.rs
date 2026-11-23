@@ -45,10 +45,11 @@ impl Served {
             .send()
             .await
             .unwrap();
+        let status = made.status();
         assert!(
-            made.status().is_success(),
-            "register {name}: {}",
-            made.status()
+            status.is_success(),
+            "register {name}: {status}: {:?}",
+            made.text().await
         );
     }
     async fn attach(&self, name: &str, target: &str, position: json::Value) -> reqwest::Response {
@@ -122,9 +123,13 @@ async fn serve(name: &str, require_if_match: bool) -> Served {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
+    // The fixture serves the empty data chain as the anonymous caller with no grant (the boot
+    // refuses an empty chain); the file a hook write rebuilds from states that same posture.
+    let mut file_document = document.clone();
+    file_document["auth"]["chain"] = json::json!(["anonymous"]);
     let config_path = directory.join("config.json");
     let providers_path = directory.join("providers.json");
-    std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
+    std::fs::write(&config_path, json::to_vec_pretty(&file_document).unwrap()).unwrap();
     std::fs::write(&providers_path, b"{}").unwrap();
     // The base configuration file defines exactly the `base` hook.
     let served = crate::distribution::rig::native_admin::serve(
@@ -263,7 +268,8 @@ async fn attach_requires_if_match_when_required() {
         .send()
         .await
         .unwrap();
-    assert!(made.status().is_success(), "{}", made.status());
+    let status = made.status();
+    assert!(status.is_success(), "{status}: {:?}", made.text().await);
     let refused = s.attach("h1", "pools", json::json!("last")).await;
     assert_eq!(refused.status().as_u16(), 428);
     let body = json::parse_value(&refused.bytes().await.unwrap()).unwrap();

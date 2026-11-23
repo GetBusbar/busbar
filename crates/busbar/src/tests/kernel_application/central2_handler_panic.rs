@@ -8,8 +8,8 @@ use busbar_contract::route::{RouteAuth, RouteMethod};
 
 /// A panicking handler on the real native data listener fails its own request with the kernel's
 /// 500 and nothing else: the listener keeps serving, the administrative surface's panic boundary
-/// answers the same way, each panic is logged once, and a wrong method on a served path is the
-/// listener's own 405 naming what the path accepts.
+/// answers the same way, each panic is logged once, and a wrong method on a served path from an
+/// ungranted key is answered as an unknown path (404, no existence leak).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_panicking_handler_fails_only_its_own_request() {
     async fn boom() -> &'static str {
@@ -153,8 +153,9 @@ async fn exercise(fixture: crate::native_listener_fixture::NativeFixture) {
         );
     }
 
-    // A wrong method on a served path, from a verified caller: the listener's own 405, naming the
-    // method the path accepts.
+    // A wrong method on a served path, from a caller whose key holds no grant: the key reaches
+    // nothing, so the listener answers as for a path that does not exist (404, no `Allow`), never
+    // telling it which methods the path accepts (auth before route, fail closed: no existence leak).
     let key = fixture.mint("door", &[]).await;
     let response = client
         .get(format!("http://{addr}/door/x?q=1"))
@@ -162,14 +163,11 @@ async fn exercise(fixture: crate::native_listener_fixture::NativeFixture) {
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status().as_u16(), 405);
+    assert_eq!(response.status().as_u16(), 404);
     assert_eq!(
-        response
-            .headers()
-            .get("allow")
-            .and_then(|allow| allow.to_str().ok()),
-        Some("POST"),
-        "the 405 names what the path accepts"
+        response.headers().get("allow"),
+        None,
+        "an ungranted caller is not told what the path accepts"
     );
     admin_server.abort();
     drop(client);
