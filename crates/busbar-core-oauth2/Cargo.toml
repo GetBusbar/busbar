@@ -11,6 +11,11 @@ license = "Apache-2.0"
 name = "busbar_core_oauth2"
 path = "src/lib.rs"
 
+[features]
+# The fuzz entry points (`hosted_login_fuzz`) of the engine fuzz harness (`fuzz/`). Never enabled by
+# shipped defaults.
+fuzz = []
+
 [dependencies]
 hex = { workspace = true }
 busbar-kernel = { path = "../busbar-kernel", default-features = false }

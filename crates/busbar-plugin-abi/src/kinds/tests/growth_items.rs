@@ -137,6 +137,8 @@ fn every_growth_item_has_its_frozen_number_in_its_kind_range() {
             ("V_METHOD", a::V_METHOD, 0x0119),
             ("V_URL", a::V_URL, 0x011A),
             ("V_FIELD", a::V_FIELD, 0x011B),
+            ("RSP_FIELD", a::RSP_FIELD, 0x010C),
+            ("RSP_STATUS", a::RSP_STATUS, 0x010D),
         ],
         &[
             ("D_CHALLENGE", a::D_CHALLENGE, 0x0186),
@@ -146,6 +148,7 @@ fn every_growth_item_has_its_frozen_number_in_its_kind_range() {
             ("D_SERVE_PUBLIC", a::D_SERVE_PUBLIC, 0x018A),
             ("D_STYLE_SCHEMA", a::D_STYLE_SCHEMA, 0x018B),
             ("D_JUDGE_CREDENTIAL", a::D_JUDGE_CREDENTIAL, 0x018C),
+            ("D_RESPONDER", a::D_RESPONDER, 0x018D),
         ],
     );
     assert_eq!(
@@ -478,4 +481,51 @@ fn need_child() {
     ] {
         assert_ne!(other, op::CHILD, "op {other} is not CHILD");
     }
+}
+
+/// MIGRATE-INTERFACE M3: `D_FORMATS` is a common describe item with its frozen number, distinct from every other
+/// common tag and from every retired one; `FMT_CHECK_SETTLES` is flags bit 1 and the one known flag.
+#[test]
+fn common_formats() {
+    use crate::records::{FMT_CHECK_SETTLES, FMT_KNOWN, FormatsRec, tag};
+    assert_eq!(tag::D_FORMATS, 0x004E);
+    assert!(
+        tag::D_FORMATS < 0x0100,
+        "a common tag lies below the kind ranges"
+    );
+    for other in [
+        tag::TEXT,
+        tag::FAIL,
+        tag::TOKEN,
+        tag::NEED,
+        tag::NEED_RES,
+        tag::FACT,
+        tag::FACT_TEXT,
+        tag::PAIR,
+        tag::INSTANCE,
+        tag::CONFIG,
+        tag::CORE_CFG,
+        tag::ERROR,
+        tag::D_METHODS,
+        tag::D_FACTS,
+        tag::D_SCHEMA,
+        tag::D_MAX_OUT,
+        tag::D_CEILING,
+        tag::D_SECRET_PATH,
+        tag::D_TRUST_PATH,
+        tag::D_METRIC,
+        tag::D_REF_PATH,
+        tag::D_ERRORS,
+        tag::METRIC,
+        tag::REC_PRED,
+        tag::REC_PUT,
+        tag::REC_DEL,
+        tag::ENDPOINT,
+    ] {
+        assert_ne!(other, tag::D_FORMATS, "{other:#06x} is not D_FORMATS");
+    }
+    assert!(!tag::RETIRED.contains(&tag::D_FORMATS));
+    assert_eq!(size_of::<FormatsRec>(), 24);
+    assert_eq!(FMT_CHECK_SETTLES, 2);
+    assert_eq!(FMT_KNOWN, FMT_CHECK_SETTLES);
 }

@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! Capture locked metadata and JSON messages from the actual final Cargo build (the port of
+//! `scripts/release/cargo_capture.py`).
+//!
+//! Runs wherever the protected controller runs the build (including confinement). It neither signs
+//! nor upgrades candidate-generated output to trusted observation.
+
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use busbar_json::{JsonContainerTrait, JsonValueTrait, Value};
+
+/// The flags that pass through to `cargo metadata` when present, in this order.
+const SELECTORS: [&str; 3] = ["--manifest-path", "--features", "--target"];
+const SWITCHES: [&str; 4] = [
+    "--all-features",
+    "--no-default-features",
+    "--offline",
+    "--frozen",
+];
+
+/// The `cargo metadata` options that describe the same build as `command`.
+fn metadata_options(command: &[String]) -> Result<Vec<String>, String> {
+    require(
+        command.first().is_some_and(|word| word == "build")
+            && command.iter().any(|w| w == "--locked"),
+        "locked Cargo build required",
+    )?;
+    require(
+        !command
+            .iter()
+            .any(|word| word.starts_with("--message-format")),
+        "capture owns Cargo message format",
+    )?;
+    let mut options = Vec::new();
+    for key in SELECTORS {
+        let Some(at) = command.iter().position(|word| word == key) else {
+            continue;
+        };
+        require(
+            command.iter().filter(|word| *word == key).count() == 1 && at + 1 < command.len(),
+            "duplicate build selection",
+        )?;
+        options.push(
+            if key == "--target" {
+                "--filter-platform"
+            } else {
+                key
+            }
+            .to_owned(),
+        );
+        options.push(command[at + 1].clone());
+    }
+    for key in SWITCHES {
+        if command.iter().any(|word| word == key) {
+            options.push(key.to_owned());
+        }
+    }
+    Ok(options)
+}
+
+fn require(ok: bool, reason: &str) -> Result<(), String> {
+    if ok {
+        Ok(())
+    } else {
+        Err(reason.to_owned())
+    }
+}
+
+fn metadata(options: &[String]) -> Result<Vec<u8>, String> {
+    let output = Command::new("cargo")
+        .args(["metadata", "--locked", "--format-version", "1"])
+        .args(options)
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|error| format!("cargo metadata: {error}"))?;
+    require(output.status.success(), "cargo metadata failed")?;
+    Ok(output.stdout)
+}
+
+/// Refuse a document in which any object repeats a key (a reader that keeps the first and one that
+/// keeps the last would see two different documents).
+fn no_duplicate_keys(value: &Value) -> Result<(), String> {
+    if let Some(items) = value.as_array() {
+        return items.iter().try_for_each(no_duplicate_keys);
+    }
+    let Some(members) = value.as_object() else {
+        return Ok(());
+    };
+    let mut seen = std::collections::HashSet::new();
+    for (key, member) in members.iter() {
+        require(seen.insert(key), "duplicate JSON key")?;
+        no_duplicate_keys(member)?;
+    }
+    Ok(())
+}
+
+fn workspace_lock(metadata: &[u8]) -> Result<PathBuf, String> {
+    let document: Value =
+        busbar_json::parse(metadata).map_err(|error| format!("metadata JSON: {error}"))?;
+    no_duplicate_keys(&document)?;
+    let root = document
+        .get("workspace_root")
+        .and_then(|root| root.as_str())
+        .ok_or_else(|| "workspace_root missing".to_owned())?;
+    Ok(Path::new(root).join("Cargo.lock"))
+}
+
+/// Record `cargo metadata`, `Cargo.lock` and the JSON messages of `cargo <command>` into the fresh
+/// `directory`. Any refusal after the directory was made removes the whole capture.
+///
+/// # Errors
+/// The reason the capture was refused: a command that is not a locked build, a failed build, a
+/// changed lock or changed resolved metadata, or an existing `directory`.
+pub fn capture(directory: &Path, command: &[String]) -> Result<(), String> {
+    let options = metadata_options(command)?;
+    let before = metadata(&options)?;
+    let lock = workspace_lock(&before)?;
+    let before_lock = fs::read(&lock).map_err(|error| format!("Cargo.lock: {error}"))?;
+    fs::create_dir_all(directory.parent().unwrap_or_else(|| Path::new(".")))
+        .map_err(|e| e.to_string())?;
+    fs::create_dir(directory).map_err(|error| format!("capture directory: {error}"))?;
+    let result = record(directory, command, &options, &lock, &before, &before_lock);
+    if result.is_err() {
+        let _ = fs::remove_dir_all(directory);
+    }
+    result
+}
+
+fn record(
+    directory: &Path,
+    command: &[String],
+    options: &[String],
+    lock: &Path,
+    before: &[u8],
+    before_lock: &[u8],
+) -> Result<(), String> {
+    let write = |name: &str, bytes: &[u8]| {
+        fs::write(directory.join(name), bytes).map_err(|e| format!("{name}: {e}"))
+    };
+    write("cargo-metadata.json", before)?;
+    write("Cargo.lock", before_lock)?;
+    let stream =
+        File::create_new(directory.join("cargo-messages.jsonl")).map_err(|e| e.to_string())?;
+    let status = Command::new("cargo")
+        .args(command)
+        .arg("--message-format=json")
+        .stdout(stream)
+        .status()
+        .map_err(|error| format!("cargo: {error}"))?;
+    require(status.success(), "Cargo build failed")?;
+    require(
+        fs::read(lock).map_err(|e| e.to_string())? == before_lock,
+        "lock changed during build",
+    )?;
+    require(
+        metadata(options)? == before,
+        "resolved Cargo metadata changed during build",
+    )
+}

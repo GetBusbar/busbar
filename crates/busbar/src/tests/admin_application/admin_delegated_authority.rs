@@ -7,6 +7,38 @@ use crate::test_common as common;
 
 const AUDIENCE: &str = "api://admin-delegated-authority";
 
+/// The principal the served admin chain says `token` is (`GET /whoami`, which any identified admin
+/// credential may read whatever verbs it holds), asserting the instance `provider` identified it.
+/// Asked of the native admin listener, so the native admin authority judges it as at boot.
+async fn served_actor(
+    client: &reqwest::Client,
+    addr: std::net::SocketAddr,
+    token: &str,
+    provider: &str,
+) -> String {
+    let response = client
+        .get(format!("http://{addr}/api/v1/admin/whoami"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        response.status().as_u16(),
+        200,
+        "the served admin chain identifies the {provider} credential"
+    );
+    let who = json::parse_value(&response.bytes().await.unwrap()).unwrap();
+    assert_eq!(who["credential"]["kind"], "identity_provider");
+    assert_eq!(
+        who["credential"]["provider"], provider,
+        "the configured instance that verified the credential identified it"
+    );
+    who["principal"]
+        .as_str()
+        .expect("whoami names the caller's principal")
+        .to_owned()
+}
+
 #[tokio::test]
 async fn test_admin_v1_idempotency_key_is_principal_scoped() {
     const CHILD: &str = "BUSBAR_ADMIN_BOOT_65782045F262";
@@ -35,6 +67,11 @@ async fn test_admin_v1_idempotency_key_is_principal_scoped() {
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
+        "admin_listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture listener" },
+        // The identity providers' key set is a loopback JWKS (docs/configuration.md
+        // `outbound.block_private_addresses`).
+        "outbound": { "block_private_addresses": false },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -120,6 +157,11 @@ async fn test_admin_v1_put_auth_dry_run_guard() {
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
+        "admin_listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture listener" },
+        // The identity providers' key set is a loopback JWKS (docs/configuration.md
+        // `outbound.block_private_addresses`).
+        "outbound": { "block_private_addresses": false },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -276,6 +318,11 @@ async fn test_admin_v1_put_auth_accepts_a_renamed_operator_provider() {
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
+        "admin_listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture listener" },
+        // The identity providers' key set is a loopback JWKS (docs/configuration.md
+        // `outbound.block_private_addresses`).
+        "outbound": { "block_private_addresses": false },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -376,6 +423,11 @@ async fn test_admin_v1_equal_subjects_from_distinct_issuers_cannot_replay_secret
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
+        "admin_listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture listener" },
+        // The identity providers' key set is a loopback JWKS (docs/configuration.md
+        // `outbound.block_private_addresses`).
+        "outbound": { "block_private_addresses": false },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -434,6 +486,14 @@ async fn test_admin_v1_equal_subjects_from_distinct_issuers_cannot_replay_secret
     let actor_b = identify(token_b.clone()).await;
     let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
+    // The same two credentials asked of the native admin listener: each is identified by its own
+    // configured instance, and the served chain keeps their principals apart.
+    let served_a = served_actor(&client, addr, &token_a, "test-scope-module").await;
+    let served_b = served_actor(&client, addr, &token_b, "second-issuer").await;
+    assert_ne!(
+        served_a, served_b,
+        "the served admin chain keeps the two verified issuers' principals distinct"
+    );
     let mint = |tok: &str| {
         client
             .post(format!("http://{addr}/api/v1/admin/keys"))
@@ -503,6 +563,11 @@ async fn test_admin_v1_distinct_issuer_connectors_obey_verbs_and_revoke_independ
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
+        "admin_listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture listener" },
+        // The identity providers' key set is a loopback JWKS (docs/configuration.md
+        // `outbound.block_private_addresses`).
+        "outbound": { "block_private_addresses": false },
         "auth": { "chain": ["test-scope-module"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -561,6 +626,14 @@ async fn test_admin_v1_distinct_issuer_connectors_obey_verbs_and_revoke_independ
     let actor_b = identify(token_b.clone()).await;
     let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
+    // The same two credentials asked of the native admin listener: each is identified by its own
+    // configured instance, and the served chain keeps their principals apart.
+    let served_a = served_actor(&client, addr, &token_a, "test-scope-module").await;
+    let served_b = served_actor(&client, addr, &token_b, "second-issuer").await;
+    assert_ne!(
+        served_a, served_b,
+        "the served admin chain keeps the two verified issuers' principals distinct"
+    );
     assert_ne!(
         actor_a, actor_b,
         "the two actual verified issuers retain distinct actors"
