@@ -6,7 +6,6 @@ S11:one-arrival	crates/busbar-kernel-audit/src/restart.rs	2
 S11:one-arrival	crates/busbar-kernel-audit/src/restart/backward.rs	2
 S11:one-arrival	crates/busbar-kernel/src/config_validate/secret_refs.rs	2
 S11:one-arrival	crates/busbar/src/root/min3_boot.rs	2
-S11:one-arrival	crates/plugin-loader/src/instance.rs	3
 S2:concept-words	crates/busbar-contract/src/abi/auth/mod.rs	1
 S2:concept-words	crates/busbar-contract/src/abi/export/mod.rs	34
 S2:concept-words	crates/busbar-contract/src/abi/export/validate.rs	3
