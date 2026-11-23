@@ -1564,7 +1564,7 @@ fn the_captured_selected_identity_is_the_bytes_its_record_reads_back() {
                     busbar_contract::json::to_vec(&owned).ok().as_ref()
                 );
                 let back: crate::root::durability::SelectedAuditIdentity =
-                    busbar_contract::json::from_slice(&written).expect("it reads back");
+                    busbar_contract::json::parse(&written).expect("it reads back");
                 assert_eq!(
                     back.delegate.map(|captured| (
                         captured.id,
