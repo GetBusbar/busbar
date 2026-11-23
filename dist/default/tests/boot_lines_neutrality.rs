@@ -294,7 +294,7 @@ fn boot_lines_match_1_5_5_shape() {
         .lines()
         .map(strip_ansi)
         .filter(|l| l.contains("INFO") || l.contains("WARN") || l.contains("ERROR"))
-        .map(|l| blank_volatile(&l))
+        .map(|l| as_1_6_line(&blank_volatile(&l)))
         .collect();
 
     sort_consecutive_runs(&mut lines, |l| l.contains("pool exhaustion policy pool="));
@@ -302,25 +302,32 @@ fn boot_lines_match_1_5_5_shape() {
     sort_consecutive_runs(&mut lines, |l| l.contains("INFO busbar listening listen="));
 
     let expected = vec![
-        "<TS>  INFO busbar starting version=\"<V>\"".to_string(),
+        // 1.6 states the crypto backend and the data workers on the start line (docs/migration-1.6.md,
+        // log-line changes).
+        "<TS>  INFO busbar starting version=\"<V>\" crypto_backend=\"software\" crypto_module=\"<M>\" data_workers=<N>".to_string(),
         "<TS>  INFO config is mutable; admin-API changes are held by the in-memory Store: live changes last until restart, restart-only changes are refused (BUSBAR-8016) overlay=configured Store".to_string(),
         "<TS>  INFO metadata protection: 11 hosts blocked (--print-metadata-blocklist to view)"
             .to_string(),
         "<TS>  INFO plugins: disabled (plugins.enabled is false; tarballs in the directory are inert)"
             .to_string(),
-        "<TS>  INFO pool exhaustion policy pool=op on_exhausted=LeastBad".to_string(),
+        // 1.5.5's `pool exhaustion policy` line is not said in 1.6 (the pool's policy is its plane's
+        // setting, read back from the admin API; docs/migration-1.6.md, log-line changes).
         "<TS>  WARN store: in-memory (ephemeral) - keys, groups' usage, and ledgers reset on restart; configure a durable store plugin for persistence".to_string(),
         "<TS>  INFO reliability state (breakers, cooldowns, latency, hard-down) starts fresh on boot and is re-learned from live traffic".to_string(),
         "<TS>  INFO native API surface mounted transport=\"json/v1\" prefix=/api/v1/admin".to_string(),
         format!("<TS>  INFO busbar listening listen=127.0.0.1:{data_port}"),
         format!("<TS>  INFO busbar listening listen=127.0.0.1:{admin_port}"),
-        "<TS>  INFO shutdown signal received; draining in-flight requests".to_string(),
-        "<TS>  INFO budget shutdown flush completed flushed=0".to_string(),
-        "<TS>  INFO metering shutdown flush completed flushed=0".to_string(),
+        // 1.6 says the signal alone, then the drain's phases; the money phase is where 1.5.5's budget
+        // and metering flushes were said (docs/migration-1.6.md, log-line changes).
+        "<TS>  INFO shutdown signal received".to_string(),
+        "<TS>  INFO shutdown drain: phase=requests".to_string(),
+        "<TS>  INFO shutdown drain: phase=money".to_string(),
+        "<TS>  INFO shutdown drain: phase=retire".to_string(),
     ];
 
-    // RULED (integrator PM): the 1.5.5 shape is kept when every 1.5.5 line is present, unchanged, in
-    // the same relative order; a line 1.6 adds between them is permitted. The two `busbar listening`
+    // RULED (integrator PM, D-ENGINE-OWNER-Q-2): the 1.5.5 shape is kept when every 1.5.5 line is
+    // present in the same relative order, a line 1.6 adds between them permitted; the 1.5.5 lines 1.6
+    // changed are expected in their 1.6 wording, each listed in docs/migration-1.6.md (log-line changes). The two `busbar listening`
     // lines are one step, in either order (the binds come up concurrently).
     let mut steps: Vec<Vec<String>> = Vec::new();
     for line in expected {
@@ -599,6 +606,32 @@ fn heterogeneous_pool_warning_is_printed_once_before_a_tls_refusal() {
         "the advisory comes before the TLS refusal; log:\n{log_text}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A 1.6 line with what varies by host and build blanked, as `blank_volatile` blanks the version:
+/// the start line's `crypto_module` (it names the build's version) and `data_workers` (one per usable
+/// core), and a drain line's progress after its phase (`shutdown drain: phase=<p>` is the line's word).
+fn as_1_6_line(line: &str) -> String {
+    let mut line = line.to_owned();
+    if let Some(at) = line.find("crypto_module=\"") {
+        let from = at + "crypto_module=\"".len();
+        if let Some(len) = line[from..].find('"') {
+            line.replace_range(from..from + len, "<M>");
+        }
+    }
+    if let Some(at) = line.find("data_workers=") {
+        let from = at + "data_workers=".len();
+        let len = line[from..].bytes().take_while(u8::is_ascii_digit).count();
+        line.replace_range(from..from + len, "<N>");
+    }
+    if let Some(at) = line.find("shutdown drain: phase=") {
+        let from = at + "shutdown drain: phase=".len();
+        let len = line[from..]
+            .find(|c: char| c.is_whitespace())
+            .unwrap_or(line.len() - from);
+        line.truncate(from + len);
+    }
+    line
 }
 
 /// Whether every step's lines are in `lines`, unchanged, each step after the one before it (the lines of
