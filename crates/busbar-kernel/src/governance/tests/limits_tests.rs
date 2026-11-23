@@ -1269,8 +1269,8 @@ async fn an_adjust_moves_the_key_group_and_metrics_reads_of_the_budget_book() {
     let delta = BTreeMap::from([(UNIT_INPUT.to_string(), -200_000i64)]);
     let adjustment = super::Adjustment {
         key_id: &k.id,
-        pool: "",
-        model: "m",
+        set: "",
+        lane: "m",
         entry_era: era_now(),
         entry_id: None,
         rate_card_epoch_ms: now * 1_000,
@@ -1316,8 +1316,8 @@ async fn an_adjust_larger_than_its_segment_is_refused_and_moves_nothing() {
     let delta = BTreeMap::from([(UNIT_INPUT.to_string(), -1_001i64)]);
     let adjustment = super::Adjustment {
         key_id: &k.id,
-        pool: "",
-        model: "m",
+        set: "",
+        lane: "m",
         entry_era: era_now(),
         entry_id: None,
         rate_card_epoch_ms: now * 1_000,
@@ -1347,7 +1347,7 @@ async fn an_adjust_larger_than_its_segment_is_refused_and_moves_nothing() {
     );
 
     let other_lane = super::Adjustment {
-        model: "never-served",
+        lane: "never-served",
         delta: &BTreeMap::from([(UNIT_INPUT.to_string(), -1i64)]),
         ..adjustment
     };
@@ -1405,8 +1405,8 @@ async fn admit_after_adjust(id: &'static str, recorded: u64, corrected: u64) -> 
     let delta = BTreeMap::from([(UNIT_INPUT.to_string(), signed(corrected) - signed(recorded))]);
     let adjustment = super::Adjustment {
         key_id: &k.id,
-        pool: "",
-        model: "m",
+        set: "",
+        lane: "m",
         entry_era: era_now(),
         entry_id: None,
         rate_card_epoch_ms: now * 1_000,
@@ -1478,8 +1478,8 @@ async fn q64_adjust(g: &GovState, cm: &CostBasis, id: &str, now: u64, pool: Opti
     let delta = BTreeMap::from([(UNIT_INPUT.to_string(), -200_000i64)]);
     let adjustment = super::Adjustment {
         key_id: id,
-        pool: pool.unwrap_or(""),
-        model: "m",
+        set: pool.unwrap_or(""),
+        lane: "m",
         entry_era: era_now(),
         entry_id: None,
         rate_card_epoch_ms: now * 1_000,
@@ -2202,7 +2202,7 @@ fn class_parent_totals_keep_raw_ledger_and_pricing_disjoint() {
     assert_eq!(cell.total_tier("input"), whole_count(7));
     assert_eq!(cell.total_tier("batch"), whole_count(7));
     assert_eq!(cell.total_tokens(), whole_count(7));
-    assert_eq!(cell.models[0].cur, counts);
+    assert_eq!(cell.lanes[0].cur, counts);
     assert_eq!(
         MeterCounts::request(&counts).tokens_input,
         Count::ZERO,
@@ -2222,7 +2222,7 @@ fn class_parent_totals_keep_raw_ledger_and_pricing_disjoint() {
     .unwrap();
     assert_eq!(cell.total_tier("input"), whole_count(9));
     assert_eq!(cell.total_tokens(), whole_count(9));
-    assert_eq!(cell.models.len(), 2);
+    assert_eq!(cell.lanes.len(), 2);
     let overflow = BTreeMap::from([
         ("part_a".into(), Count::from_micros(i128::MAX)),
         ("part_b".into(), Count::ONE),

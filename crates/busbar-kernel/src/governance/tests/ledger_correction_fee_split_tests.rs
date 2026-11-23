@@ -123,7 +123,7 @@ fn a_custody_cell_naming_one_model_era_twice_is_refused() {
         .expect("a named model")
     };
     let cell = BudgetCell {
-        models: vec![counted(dated(9)), counted(entry(9, 7)), counted(dated(3))],
+        lanes: vec![counted(dated(9)), counted(entry(9, 7)), counted(dated(3))],
         ..Default::default()
     };
     let record = RawCell::capture(&cell).expect("captures");
@@ -132,7 +132,7 @@ fn a_custody_cell_naming_one_model_era_twice_is_refused() {
             .clone()
             .restore("bucket")
             .expect("three rows, each once")
-            .models
+            .lanes
             .len(),
         3
     );

@@ -162,7 +162,7 @@ impl ExactUsageDelta {
             debt.billable_requests =
                 i128::from(cell.billable_requests) - i128::from(cell.flushed_billable_requests);
         }
-        for lane in &cell.models {
+        for lane in &cell.lanes {
             if dated && lane.era == RawRateEra::legacy(0) {
                 continue;
             }
@@ -188,10 +188,10 @@ impl ExactUsageDelta {
                 }
                 let name = if dated {
                     era_name
-                        .get_or_insert_with(|| era_lane(lane.era, &lane.model))
+                        .get_or_insert_with(|| era_lane(lane.era, &lane.lane))
                         .as_str()
                 } else {
-                    &*lane.model
+                    &*lane.lane
                 };
                 debt.unit(name, unit, change);
             }
@@ -786,7 +786,7 @@ impl GovState {
                     cell.flushed_requests = cell.requests;
                     cell.flushed_billable_requests = cell.billable_requests;
                     cell.flushed_fee_eras.clone_from(&cell.fee_eras);
-                    for lane in &mut cell.models {
+                    for lane in &mut cell.lanes {
                         lane.flushed.clone_from(&lane.cur);
                         lane.flushed_era.clone_from(&lane.cur);
                     }
