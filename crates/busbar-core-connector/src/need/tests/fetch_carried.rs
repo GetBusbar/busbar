@@ -15,9 +15,9 @@ use std::time::Duration;
 
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_abi::host_side::needs::FetchNeed;
-use busbar_plugin_abi::plane::{CARRIER_HTTP, CARRIER_WEBSOCKET};
 use busbar_plugin_abi::records::{tag, Fixed, U32Rec, Writer as _};
 use busbar_plugin_abi::transport as wire;
+use busbar_ports::plane::core_carrier;
 use busbar_ports::transport::{
     ConnIn, EmitParts, TransportEvent, TransportOut, TransportPort, TransportSession,
 };
@@ -307,7 +307,7 @@ async fn far_end() -> (SocketAddr, tokio::task::JoinHandle<Vec<u8>>) {
 async fn a_fetch_rides_the_admitted_transport_its_scheme_resolves_to() {
     let (addr, far) = far_end().await;
     let io = super::super::net::test_io();
-    io.carry_framed(vec![carrier(CARRIER_HTTP)], storage(), framer);
+    io.carry_framed(vec![carrier(core_carrier::HTTP)], storage(), framer);
     let judge = Fixed1 {
         addrs: vec![addr],
         asked: Mutex::default(),
@@ -350,7 +350,7 @@ async fn a_fetch_whose_scheme_no_handed_over_transport_carries_is_refused_before
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let io = super::super::net::test_io();
-    io.carry_framed(vec![carrier(CARRIER_WEBSOCKET)], storage(), framer);
+    io.carry_framed(vec![carrier(core_carrier::WEBSOCKET)], storage(), framer);
     let judge = Fixed1 {
         addrs: vec![addr],
         asked: Mutex::default(),

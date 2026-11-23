@@ -45,17 +45,16 @@ pub(crate) fn instance_challenge(
 }
 
 /// The credential carriers a native route is judged on, lowercase and once each: `authorization` (the
-/// bearer the scan below reads), every D_CRED_HEADER its chain's instances declare, and the route's own
-/// D_ROUTE_CRED_HEADER. Built once when the route is bound and kept by the route's completion (released
-/// with its slot); every request on the route withholds exactly these from the plane. Off the request
-/// path in the kernel: every kernel caller is a route bind. The listener's unrouted and core-key
-/// refusals (`busbar::root`) also read it, on a refusal only.
-pub fn withheld_carriers(chain: &NativeChain, cred_header: Option<&str>) -> Arc<[Box<str>]> {
+/// bearer the scan below reads), every header D_CARRIER its chain's instances declare, and the fields
+/// its `keys` member reads a key from. Built once when the route is bound and kept by the route's
+/// completion (released with its slot); every request on the route withholds exactly these from the
+/// plane. Off the request path in the kernel: every kernel caller is a route bind. The listener's
+/// unrouted and core-key refusals (`busbar::root`) also read it, on a refusal only.
+pub fn withheld_carriers(chain: &NativeChain) -> Arc<[Box<str>]> {
     let mut carriers: Vec<Box<str>> = Vec::new();
     for name in std::iter::once("authorization")
         .chain(chain.carriers())
         .chain(chain.key_carriers())
-        .chain(cred_header)
     {
         if !carriers
             .iter()

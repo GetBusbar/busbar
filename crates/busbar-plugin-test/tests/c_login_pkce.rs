@@ -5,7 +5,7 @@
 //! PKCE value; a login plugin mints its own PKCE pair and keeps the verifier in its STATE, which core seals and
 //! hands back. The auth plugins' arms run in their repos.
 //!
-//! W1-K10's arms: for a CONNECT(BEGIN), BEGIN carries core's L_NONCE and state key, the plugin's REDIRECT URL
+//! W1-K10's arms: for a caller-connection BEGIN, BEGIN carries core's L_NONCE and state key, the plugin's REDIRECT URL
 //! carries the challenge it minted, COMPLETE carries the same L_NONCE and the plugin's own STATE back, from which
 //! it reads the verifier whose S256 is that challenge; no STATE holds core's nonce; and core's two minting
 //! functions have exactly one definition, the S256 one called by core's own hosted login. The hosted REDIRECT login half (BEGIN/COMPLETE
@@ -116,7 +116,7 @@ fn core_mints_pkce_in_exactly_one_place() {
 }
 
 #[test]
-#[ignore = "owner: W2-SW-AUTH hosted login (#275); re-checked 2026-11-20 (NO-SKIP-AUTH): the hosted login still runs the legacy door (busbar-kernel auth/login.rs door_login_call over AuthCalls), AuthPort::login has no production caller outside the caller-connection flow (connections/store.rs) and login_facts::login_failure has none at all, so no hosted REDIRECT BEGIN/COMPLETE reaches an auth port yet (the CONNECT arms above run)"]
+#[ignore = "owner: W2-SW-AUTH hosted login (#275); re-checked 2026-11-20 (NO-SKIP-AUTH): the hosted login still runs the legacy door (busbar-kernel auth/login.rs door_login_call over AuthCalls), AuthPort::login has no production caller outside the caller-connection flow (connections/store.rs) and login_facts::login_failure has none at all, so no hosted REDIRECT BEGIN/COMPLETE reaches an auth port yet (the caller-connection arms above run)"]
 fn hosted_redirect_login_arms() {
     todo!("owner: W2-SW-AUTH (C-LOGIN-PKCE hosted login arm)")
 }

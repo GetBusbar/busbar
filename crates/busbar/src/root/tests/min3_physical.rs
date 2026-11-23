@@ -160,7 +160,7 @@ fn inventory_fixture() -> (PortDriver, Arc<InventoryPlane>, InventoryInputs) {
             route: 7,
             methods: METHOD_POST,
             flags: 0,
-            auth: busbar_plugin_abi::plane::AUTH_PRINCIPAL,
+            auth: busbar_ports::plane::route_who::PRINCIPAL,
             pattern: "/resource".into(),
             cred_header: None,
             resource_kinds: vec![Box::<str>::from("pool")].into(),

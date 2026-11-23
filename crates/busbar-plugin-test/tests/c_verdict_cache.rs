@@ -500,7 +500,14 @@ mod stated_auth {
         fn describe(d: &mut Describe<'_>) {
             d.schema(r#"{"type":"object"}"#);
             d.methods(auth::M_VERIFY);
-            d.item_text(auth::tag::D_CRED_HEADER, "authorization");
+            d.item_pod_nested(
+                auth::tag::D_CARRIER,
+                &auth::CarrierRec {
+                    place: auth::CF_HEADER,
+                    flags: 0,
+                },
+                |n| n.put_text(auth::tag::DC_FIELD, "authorization"),
+            );
         }
     }
     impl busbar_plugin_abi::Auth for StatedAuth {

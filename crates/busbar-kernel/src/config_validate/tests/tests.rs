@@ -931,7 +931,7 @@ fn an_anonymous_binding_grants_only_the_kinds_a_loaded_plane_image_states() {
         AdmissionItem, CALLERS_DISTINCT, MONEY_UNIT, SCOPE_SELECTED, SCOPE_WALK,
     };
     use crate::plane_driver::port_routes::declare_described_kinds;
-    use busbar_plugin_abi::plane::AUTH_PRINCIPAL;
+    use busbar_ports::plane::route_who::PRINCIPAL as AUTH_PRINCIPAL;
     use busbar_ports::plane::RouteInfo;
 
     let judged = |binding: &str| {
@@ -1023,7 +1023,7 @@ fn role_binding_plane_scope_a_checked_kind_is_grantable_before_mount() {
         AdmissionItem, CALLERS_DISTINCT, MONEY_UNIT, SCOPE_WALK,
     };
     use crate::plane_driver::port_routes::declare_described_kinds;
-    use busbar_plugin_abi::plane::AUTH_PRINCIPAL;
+    use busbar_ports::plane::route_who::PRINCIPAL as AUTH_PRINCIPAL;
     use busbar_ports::plane::RouteInfo;
 
     let judged = |binding: &str| {

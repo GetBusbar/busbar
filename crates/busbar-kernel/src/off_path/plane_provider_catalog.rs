@@ -537,7 +537,7 @@ pub(crate) fn resolve_advised(
     let sugars = deploy.grammar.get().map_or(&empty_sugars, |g| &g.sugars);
     let mut projections = BTreeMap::<(String, String), Arc<str>>::new();
     for (name, provider) in providers {
-        // An entry belongs to the admitted plane declaring its protocol (D_DIALECT), and that plane's provider
+        // An entry belongs to the admitted plane declaring its protocol (D_PROVIDER_PROTOCOL), and that plane's provider
         // schema judges every plane-owned key of it, referenced or not (DESIGN-REFINE PROVIDERS). Until a word is
         // unique across admitted planes (refused at admission), each plane declaring it is a judge.
         let protocol = provider.dialect();

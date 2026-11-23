@@ -140,14 +140,12 @@ pub struct NativeDataRoute {
     ticket: Option<Arc<TicketDesk>>,
 }
 
-/// The class a request is handed to its plane as (`PlaneReq.auth`): a ticket's, where a ticket
-/// admitted it, else a principal's.
-const fn auth_class(ticket: bool) -> u32 {
-    if ticket {
-        busbar_plugin_abi::plane::AUTH_TICKET
-    } else {
-        busbar_plugin_abi::plane::AUTH_PRINCIPAL
-    }
+/// The class a request is handed to its plane as (`PlaneReq.auth`, 1.6.0: the route's `CALLER_*`
+/// class): a data route that verifies its caller is a holder's, whether the caller presented a
+/// principal's credential or one core issued (`ticket`). The plane knows the latter by its
+/// non-empty `ticket_record`, never by the class.
+const fn auth_class(_ticket: bool) -> u32 {
+    busbar_plugin_abi::plane::CALLER_HOLDER
 }
 
 /// How the listener plan mounts one declared route ([`NativeDataRoute::planned`]).
@@ -542,9 +540,9 @@ impl NativeDataRoute {
         {
             return Err(DataRefused::Binding);
         }
-        let withheld = withheld_carriers(&owners.chain, mounted.cred_header.as_deref());
+        let withheld = withheld_carriers(&owners.chain, None);
         let admission = admission_of(&record);
-        // The desk is the seat's own: the one its plane's MINT is bound through. `admits` above
+        // The desk is the seat's own: the one its plane's I_ISSUE_FOR_RESOURCE is bound through. `admits` above
         // refused a ticket route on a seat with none.
         let ticket = seat.driver.ticket_desk().cloned();
         if ticket
@@ -687,10 +685,6 @@ impl NativeDataRoute {
             if !snapshot.request().same_request(binding.request()) {
                 return Err(DataRefused::Binding);
             }
-            let cred_header = match self.binding.target() {
-                RouteTarget::Plane(route) => route.mounted().cred_header.as_deref(),
-                RouteTarget::Core(_) | RouteTarget::Unrouted => None,
-            };
             let chain = &self.owners.chain;
             let audience = self.audience.as_deref();
             // The sender constraint first ([`judge_sender`]). A chain that names `keys` lets a
@@ -699,7 +693,7 @@ impl NativeDataRoute {
                 binding.app(),
                 snapshot,
                 chain,
-                cred_header,
+                None,
                 self.proof_url(),
                 chain.admits_keys(),
             )
@@ -709,23 +703,14 @@ impl NativeDataRoute {
             }
             // The engine's own credentials, judged by the engine alone ([`judge_by_core`]): no
             // instance of the chain is handed one.
-            let snapshot = match judge_by_core(
-                binding.app(),
-                chain,
-                cx,
-                snapshot,
-                proven,
-                cred_header,
-                audience,
-            )
-            .await?
-            {
-                CoreJudged::Admitted(prepared) => {
-                    binding.check_live().map_err(|_| DataRefused::Cancelled)?;
-                    return Ok(prepared);
-                }
-                CoreJudged::Chain(snapshot) => snapshot,
-            };
+            let snapshot =
+                match judge_by_core(binding.app(), chain, cx, snapshot, proven, audience).await? {
+                    CoreJudged::Admitted(prepared) => {
+                        binding.check_live().map_err(|_| DataRefused::Cancelled)?;
+                        return Ok(prepared);
+                    }
+                    CoreJudged::Chain(snapshot) => snapshot,
+                };
             let now_s = snapshot.now_s();
             let prepared = chain
                 .prepare_snapshot(cx, snapshot)
@@ -1014,7 +999,7 @@ pub(crate) fn governed_key(
 /// core minted is judged by its verifier, which has the signature and the claims. Every
 /// carrier the chain reads is scanned, as the request path judged its carried credential
 /// (`auth::carried_credential`): the bearer on `authorization`, and the value of every header a
-/// chain instance declares (D_CRED_HEADER), so a plain key or a foreign token is never admitted
+/// chain instance reads (its header D_CARRIER), so a plain key or a foreign token is never admitted
 /// by moving it to another carrier. Every occurrence is scanned, not a decoy first one.
 pub(crate) fn refuse_foreign_audience(
     snapshot: &crate::inbound::request_snapshot::ChargedRequestSnapshot,
@@ -1066,7 +1051,7 @@ pub(crate) fn refuse_foreign_audience(
 }
 
 /// The restrictive scan of every credential carrier a native route reads (`authorization`, the
-/// chain's own headers and the route's `D_ROUTE_CRED_HEADER`), before any verifier runs: a
+/// header carriers its instances declare, D_CARRIER), before any verifier runs: a
 /// key-bound or core-signed token is refused on these routes. Every occurrence is scanned, not a
 /// decoy first bearer. The upgrade route, the unrouted judgement, a keyed core route, and a DATA
 /// route whose chain does not name `keys` run this scan on a head with no proven
@@ -1076,9 +1061,8 @@ pub(crate) fn refuse_foreign_audience(
 pub(crate) fn refuse_bound_carriers(
     snapshot: &crate::inbound::request_snapshot::ChargedRequestSnapshot,
     chain: &NativeChain,
-    cred_header: Option<&str>,
 ) -> Result<(), DataRefused> {
-    scan_bound_carriers(snapshot, chain, cred_header, true)
+    scan_bound_carriers(snapshot, chain, true)
 }
 
 /// The sender constraint of one request (`native_sender::judge`), judged the one way at
@@ -1096,7 +1080,9 @@ pub(crate) async fn judge_sender(
     app: &App,
     snapshot: Arc<crate::inbound::request_snapshot::ChargedRequestSnapshot>,
     chain: &NativeChain,
-    cred_header: Option<&str>,
+    // Retired (1.6.0, D_ROUTE_CRED_HEADER is gone): every caller passes `None`; the carriers are
+    // the chain's own (D_CARRIER). Kept only until the callers outside this file drop it.
+    _cred_header: Option<&str>,
     proof_url: Option<&str>,
     core_tokens_verified: bool,
 ) -> Result<
@@ -1106,13 +1092,13 @@ pub(crate) async fn judge_sender(
     ),
     DataRefused,
 > {
-    match super::native_sender::judge(app, snapshot, chain, cred_header, proof_url).await? {
+    match super::native_sender::judge(app, snapshot, chain, None, proof_url).await? {
         super::native_sender::Sender::Proven(proven, issued) => Ok((proven, Some(issued))),
         super::native_sender::Sender::Unconstrained(snapshot) => {
             if core_tokens_verified {
-                refuse_sender_bound(&snapshot, chain, cred_header)?;
+                refuse_sender_bound(&snapshot, chain, None)?;
             } else {
-                refuse_bound_carriers(&snapshot, chain, cred_header)?;
+                refuse_bound_carriers(&snapshot, chain)?;
             }
             Ok((snapshot, None))
         }
@@ -1141,7 +1127,6 @@ pub(crate) async fn judge_by_core(
     cx: CallCx,
     snapshot: Arc<crate::inbound::request_snapshot::ChargedRequestSnapshot>,
     proven: Option<crate::issuer::seam::Issued>,
-    cred_header: Option<&str>,
     audience: Option<&str>,
 ) -> Result<CoreJudged, DataRefused> {
     // The engine's own token, judged by the engine: verified under the governance of the
@@ -1150,7 +1135,7 @@ pub(crate) async fn judge_by_core(
     if let Some(core) = super::native_keys::judge(
         &snapshot,
         chain,
-        cred_header,
+        None,
         app.governance.as_deref(),
         audience,
         snapshot.now_s(),
@@ -1161,7 +1146,7 @@ pub(crate) async fn judge_by_core(
     }
     let issued = match proven {
         Some(issued) => Some(issued),
-        None => super::native_keys::issued(app, &snapshot, chain, cred_header).await?,
+        None => super::native_keys::issued(app, &snapshot, chain, None).await?,
     };
     match issued {
         Some(issued) => {
@@ -1181,15 +1166,16 @@ pub(crate) async fn judge_by_core(
 pub(crate) fn refuse_sender_bound(
     snapshot: &crate::inbound::request_snapshot::ChargedRequestSnapshot,
     chain: &NativeChain,
-    cred_header: Option<&str>,
+    // Retired (1.6.0, D_ROUTE_CRED_HEADER is gone): every caller passes `None`; the carriers are
+    // the chain's own (D_CARRIER). Kept only until the callers outside this file drop it.
+    _cred_header: Option<&str>,
 ) -> Result<(), DataRefused> {
-    scan_bound_carriers(snapshot, chain, cred_header, false)
+    scan_bound_carriers(snapshot, chain, false)
 }
 
 fn scan_bound_carriers(
     snapshot: &crate::inbound::request_snapshot::ChargedRequestSnapshot,
     chain: &NativeChain,
-    cred_header: Option<&str>,
     refuse_core_signed: bool,
 ) -> Result<(), DataRefused> {
     // The open relay (`anonymous` alone) reads no credential, so no carrier is judged.
@@ -1216,9 +1202,7 @@ fn scan_bound_carriers(
                         continue;
                     }
                     token.trim()
-                } else if chain.reads_header(name)
-                    || cred_header.is_some_and(|header| header.eq_ignore_ascii_case(name))
-                {
+                } else if chain.reads_header(name) {
                     value
                 } else {
                     continue;
@@ -1711,7 +1695,7 @@ async fn core_or_chain(
     snapshot: Arc<crate::inbound::request_snapshot::ChargedRequestSnapshot>,
     proven: Option<crate::issuer::seam::Issued>,
 ) -> Result<NativePreparedAnswer, DataRefused> {
-    let snapshot = match judge_by_core(app, chain, cx, snapshot, proven, None, None).await? {
+    let snapshot = match judge_by_core(app, chain, cx, snapshot, proven, None).await? {
         CoreJudged::Admitted(prepared) => return Ok(NativePreparedAnswer::Identity(prepared)),
         CoreJudged::Chain(snapshot) => snapshot,
     };
@@ -2330,8 +2314,9 @@ impl NativeDataPending {
     pub fn identity(&self) -> &busbar_ports::auth::Identity {
         self.prepared.identity()
     }
-    /// The class the request is handed to its plane as (`PlaneReq.auth`): `AUTH_TICKET` where a
-    /// core ticket admitted it, else `AUTH_PRINCIPAL`.
+    /// The class the request is handed to its plane as (`PlaneReq.auth`): `CALLER_HOLDER`, whether a
+    /// principal's credential or a core-issued one admitted it (the latter known by
+    /// [`Self::ticket_record`]).
     pub(crate) fn auth_class(&self) -> u32 {
         auth_class(self.prepared.ticket_record().is_some())
     }
@@ -2481,18 +2466,10 @@ pub async fn verify_core_key_for(
     )
     .await?;
     let judged = if audiences.is_empty() {
-        judge_by_core(app, chain, cx, snapshot, proven, None, None).await
+        judge_by_core(app, chain, cx, snapshot, proven, None).await
     } else {
-        let mut judged = judge_by_core(
-            app,
-            chain,
-            cx,
-            Arc::clone(&snapshot),
-            proven.clone(),
-            None,
-            None,
-        )
-        .await;
+        let mut judged =
+            judge_by_core(app, chain, cx, Arc::clone(&snapshot), proven.clone(), None).await;
         for audience in audiences {
             if !matches!(judged, Err(DataRefused::Credential)) {
                 break;
@@ -2503,7 +2480,6 @@ pub async fn verify_core_key_for(
                 cx,
                 Arc::clone(&snapshot),
                 proven.clone(),
-                None,
                 Some(&**audience),
             )
             .await;
@@ -2590,7 +2566,7 @@ pub async fn judge_head(
         refuse_foreign_audience(&snapshot, chain, audience)?;
     }
     let now_s = snapshot.now_s();
-    let snapshot = match judge_by_core(app, chain, cx, snapshot, proven, None, audience).await? {
+    let snapshot = match judge_by_core(app, chain, cx, snapshot, proven, audience).await? {
         CoreJudged::Admitted(prepared) => return Ok(prepared),
         CoreJudged::Chain(snapshot) => snapshot,
     };

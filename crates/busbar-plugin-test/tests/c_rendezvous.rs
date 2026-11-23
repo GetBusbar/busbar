@@ -97,7 +97,7 @@ fn request(port: &dyn PlanePort, offer: &str) -> (Result<PlaneSession, PortError
     let req = PlaneIn {
         route: ref_plane::ROUTE,
         flags: 0,
-        auth: p::AUTH_PRINCIPAL,
+        auth: p::CALLER_HOLDER,
         method: "POST",
         path: ref_plane::PATH,
         query: "",

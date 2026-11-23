@@ -2,13 +2,15 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The ticket verifier of the native path: step 2 of a route whose admission is
-//! [`Admission::Ticket`] (`VerifyBy::TicketOrChain`).
+//! [`Admission::Ticket`] (`VerifyBy::TicketOrChain`), and the issued-credential step of the
+//! holder chain on a `CALLER_HOLDER` data route ([`NativeTicketVerifier::verify_issued`]).
 //!
-//! A ticket is core's own credential, minted for a principal that was verified and judged on the
-//! issuance route. Core's ticket store ([`crate::plane_grants::Tickets`]) seals what a ticket is
-//! for: the plane image, the plane instance's configured name, the audience (the door it opens),
-//! its subject, its expiry and its single use. That is not yet who may spend it: a subject is a
-//! name, and money, limits and scope are judged against a key. This module binds the two halves.
+//! A ticket is core's own credential, issued (`I_ISSUE_FOR_RESOURCE`) for a principal that was
+//! verified and judged on the issuance route, good only for the resource it names. Core's ticket
+//! store ([`crate::plane_grants::Tickets`]) seals what a ticket is for: the plane image, the
+//! plane instance's configured name, the audience (the door it opens), its subject, its expiry
+//! and its single use. That is not yet who may spend it: a subject is a name, and money, limits
+//! and scope are judged against a key. This module binds the two halves.
 //!
 //! * At the mint ([`IssuerBound::mint`]) the issuer's governed key, the door and the expiry are
 //!   written into the row core keeps for the ticket, around the plane's own record. The mint is
@@ -38,7 +40,7 @@ use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
 use busbar_ports::auth::Identity;
 
 use super::admission_table::{Admission, Facts, Verified, VerifyBy};
-use super::route_record::{RouteRecord, Who};
+use super::route_record::{RouteClass, RouteRecord, Scope, Who};
 use crate::governance::{TicketRefusal as MintRefusal, DELEGATED_MINTS_NO_TICKET};
 use crate::host_services::Standing;
 use crate::plane_driver::port_intents::Namespace;
@@ -99,13 +101,12 @@ impl Default for TicketCaps {
     }
 }
 
-/// The door of a native ticket route: the audience a ticket is minted for when its plane states
-/// none (IF §8.6 `MT_AUDIENCE`: "the route class it is good for, `ticket`") and the audience every
-/// ticket route's desk redeems under. One text for both sides: a ticket minted for any other
-/// audience opens no ticket route.
+/// The door of a native ticket route: the audience every credential core issues for a resource
+/// (`I_ISSUE_FOR_RESOURCE`) is minted for, and the audience every ticket route's desk redeems
+/// under. One text for both sides: a ticket minted for any other audience opens no ticket route.
 pub const TICKET_DOOR: &str = "ticket";
 
-/// The largest record a plane may store with a ticket (IF §12.11 `MAX_TICKET_RECORD`), less the
+/// The largest record a plane may store with a ticket (`IR_RECORD`, at most 64 KiB), less the
 /// room the issuer binding takes in the same row.
 pub(crate) const PLANE_RECORD_MAX: usize = 65_536 - BINDING_ROOM;
 
@@ -117,7 +118,8 @@ pub(crate) const BINDING_MARK: &[u8; 4] = b"bbi1";
 
 /// Whether this module is the verifier of `by`: the table selects it for exactly one way of
 /// verifying. Written with no catch-all arm, so a new way of verifying must say here whether a
-/// ticket has any part in it.
+/// ticket has any part in it. (On a holder data route, `VerifyBy::Chain`, an issued credential
+/// is a step of the chain itself, [`NativeTicketVerifier::verify_issued`], not this selection.)
 pub const fn selected_by(by: VerifyBy) -> bool {
     match by {
         VerifyBy::TicketOrChain => true,
@@ -127,6 +129,44 @@ pub const fn selected_by(by: VerifyBy) -> bool {
         | VerifyBy::Signature
         | VerifyBy::AdminChain => false,
     }
+}
+
+/// Whether a route takes a credential core issued as a step of its holder chain
+/// ([`NativeTicketVerifier::verify_issued`]): a data route whose callers are verified principals
+/// (`CALLER_HOLDER`). A route that also has the ticket bit is a ticket route
+/// ([`NativeTicketVerifier::verify`]) and is not judged twice.
+pub fn holds_issued(record: &RouteRecord) -> bool {
+    record.class == RouteClass::Data
+        && record.who.has(Who::PRINCIPAL)
+        && !record.who.has(Who::TICKET)
+}
+
+/// The resource an admitted credential was issued for: the `scope` its store sealed at the issue
+/// (`TicketMint.scope` = the `I_ISSUE_FOR_RESOURCE` resource), as its identity carries it.
+fn issued_resource(identity: &Identity) -> Option<&str> {
+    identity
+        .claims()
+        .find(|(name, _)| *name == "scope")
+        .and_then(|(_, value)| std::str::from_utf8(value).ok())
+}
+
+/// Whether a credential issued for `resource` (`<kind>:<value>`) names a resource of a route
+/// whose scope is `scope`: its kind is the route's walk kind or one of its selected kinds; on a
+/// route of scope none, the plane's root term (`root_term`, its `D_ROOT_TERM`; a plane that
+/// states none takes no issued credential there). The value is the plane's to judge on a
+/// scope-none route (it reads its own record) and the member's on a walk route
+/// ([`TicketVerified::admits_member`]). Kinds compare as opaque text.
+pub fn issued_for_route(resource: &str, scope: &Scope, root_term: Option<&str>) -> bool {
+    let Some((kind, value)) = resource.split_once(':') else {
+        return false;
+    };
+    if kind.is_empty() || value.is_empty() {
+        return false;
+    }
+    if scope.walk.is_none() && scope.selected.is_empty() {
+        return root_term == Some(kind);
+    }
+    scope.walk.as_deref() == Some(kind) || scope.selected.iter().any(|named| &**named == kind)
 }
 
 /// The verified principals being served on each plane instance: who a mint made now is for.
@@ -487,8 +527,8 @@ pub struct Redeemed {
 }
 
 /// Core's ticket store with the issuer bound into every ticket it mints. It is a [`Tickets`], so
-/// it stands wherever the plain store stood: a plane's MINT goes through [`IssuerBound::mint`]
-/// and no door can redeem a ticket around the issuer check.
+/// it stands wherever the plain store stood: a plane's `I_ISSUE_FOR_RESOURCE` goes through
+/// [`IssuerBound::mint`] and no door can redeem a ticket around the issuer check.
 pub struct IssuerBound<T: ?Sized> {
     issuers: Arc<Issuers>,
     standing: Standing,
@@ -811,9 +851,32 @@ pub struct TicketVerified {
     redeemed: Redeemed,
     /// The plane instance whose door admitted it.
     instance: u64,
+    /// The resource (`<kind>:<value>`) the credential was issued for, where it was admitted as a
+    /// step of a holder route's chain ([`NativeTicketVerifier::verify_issued`]); `None` on a
+    /// ticket route, whose record admits a ticket as such.
+    issued_for: Option<Box<str>>,
 }
 
 impl TicketVerified {
+    /// The resource (`<kind>:<value>`, sealed at its issue) a credential admitted on a holder
+    /// route was issued for; `None` for one a ticket route admitted.
+    pub fn issued_for(&self) -> Option<&str> {
+        self.issued_for.as_deref()
+    }
+
+    /// Whether this credential may serve the member a walk route's request names (`W_MEMBER`),
+    /// once it is known: a credential issued for a resource serves that resource's member and no
+    /// other. A ticket a ticket route admitted is bound to no resource here (its plane checks its
+    /// record). A `false` is the one 401, as any refused credential.
+    pub fn admits_member(&self, member: &str) -> bool {
+        match self.issued_for.as_deref() {
+            None => true,
+            Some(resource) => resource
+                .split_once(':')
+                .is_some_and(|(_, value)| value == member),
+        }
+    }
+
     /// The issuer's governed key as it stands now: the principal of the unit.
     pub fn key(&self) -> &Arc<VirtualKey> {
         &self.redeemed.key
@@ -936,9 +999,69 @@ impl NativeTicketVerifier {
             Ok(redeemed) => TicketJudged::Admitted(TicketVerified {
                 redeemed,
                 instance: self.who.instance,
+                issued_for: None,
             }),
             Err(denied) => self.refused(TicketRefused::of(denied)),
         }
+    }
+
+    /// The issued-credential step of the holder chain: judge the head of a request on a
+    /// `CALLER_HOLDER` data route (`Who::PRINCIPAL`, no ticket bit), where core's ticket store is
+    /// open for the instance. A credential core issued (`I_ISSUE_FOR_RESOURCE`) is admitted in
+    /// the principal's place when it is the one credential on the head, its seal, door, expiry
+    /// and issuer hold exactly as on a ticket route ([`IssuerBound::redeem`]), and the resource
+    /// sealed at its issue names a resource of THIS route ([`issued_for_route`]). `root_term` is
+    /// the plane's `D_ROOT_TERM`: the kind a credential for a scope-none route must name.
+    ///
+    /// No ticket on the head is [`TicketJudged::NoTicket`]: the route's chain judges the request
+    /// as on any holder route. A credential issued for another resource is spent and refused (the
+    /// one 401). On a walk route the member is not known on the head: the serving code asks
+    /// [`TicketVerified::admits_member`] once the request names it.
+    ///
+    /// Where no store or signing key is open there is no desk, this step never runs, and the
+    /// route is served by its chain alone (principal-only), never unmounted.
+    pub async fn verify_issued<'a>(
+        &self,
+        record: &RouteRecord,
+        root_term: Option<&str>,
+        headers: impl Iterator<Item = (&'a str, &'a [u8])>,
+        now_s: u64,
+    ) -> TicketJudged {
+        let credential = match self.presented(headers) {
+            Presented::NoTicket => return TicketJudged::NoTicket,
+            Presented::Ambiguous => return self.refused(TicketRefused::Ambiguous),
+            Presented::Ticket(credential) => credential,
+        };
+        // Only a holder's data route takes an issued credential as a step of its chain; any other
+        // refuses it here, unspent.
+        if !holds_issued(record) {
+            return self.refused(TicketRefused::RouteTakesNoTicket);
+        }
+        let plane = self.who.caller();
+        let redeemed = match self
+            .door
+            .redeem(&plane, &self.audience, credential, now_s)
+            .await
+        {
+            Ok(redeemed) => redeemed,
+            Err(denied) => return self.refused(TicketRefused::of(denied)),
+        };
+        let resource = issued_resource(&redeemed.identity);
+        let Some(resource) =
+            resource.filter(|resource| issued_for_route(resource, &record.scope, root_term))
+        else {
+            tracing::info!(
+                plane = &*self.who.name,
+                "issued credential refused: it was issued for no resource of this route"
+            );
+            return self.refused(TicketRefused::Invalid);
+        };
+        let issued_for = Some(Box::<str>::from(resource));
+        TicketJudged::Admitted(TicketVerified {
+            redeemed,
+            instance: self.who.instance,
+            issued_for,
+        })
     }
 
     fn refused(&self, refused: TicketRefused) -> TicketJudged {
@@ -981,7 +1104,7 @@ impl TicketDesk {
         &self.verifier
     }
 
-    /// The plane instance this desk is of: the instance a MINT is made as.
+    /// The plane instance this desk is of: the instance an `I_ISSUE_FOR_RESOURCE` is minted as.
     pub fn instance(&self) -> u64 {
         self.verifier.who.instance
     }
@@ -1003,3 +1126,284 @@ impl TicketDesk {
 #[cfg(test)]
 #[path = "tests/native_ticket_tests.rs"]
 mod tests;
+
+/// The issued-credential step of the holder chain: a credential core issued for a resource is
+/// admitted on a holder data route of that resource, and on no other route.
+#[cfg(test)]
+mod issued_tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use busbar_contract::records::ScopeRef;
+
+    use super::*;
+    use crate::auth::reference_plane;
+    use crate::plane_grants::SealedTickets;
+    use crate::plugin_records::StoreRecords;
+
+    const NOW: u64 = 1_800_000_000;
+    const INSTANCE: u64 = 9;
+
+    static CLOCK: AtomicU64 = AtomicU64::new(NOW);
+
+    fn clock() -> u64 {
+        CLOCK.load(Ordering::SeqCst)
+    }
+
+    fn who() -> Namespace {
+        Namespace {
+            plugin: Arc::from("plane-under-test"),
+            name: Arc::from("issued"),
+            instance: INSTANCE,
+            slot: 0,
+        }
+    }
+
+    fn issuer() -> Arc<VirtualKey> {
+        Arc::new(VirtualKey {
+            id: "key-issuer".into(),
+            generation_hash: "g1".into(),
+            name: "key-issuer".into(),
+            allowed_scopes: Some(vec![ScopeRef::pool("small")]),
+            enabled: true,
+            ..Default::default()
+        })
+    }
+
+    /// A holder data route (`CALLER_HOLDER`: principal, no ticket bit) of `scope`.
+    fn holder_route(scope: Scope) -> RouteRecord {
+        RouteRecord {
+            class: RouteClass::Data,
+            who: Who::PRINCIPAL,
+            scope,
+            ..reference_plane::route_of(Admission::Ticket)
+                .expect("the reference plane has a ticket route")
+                .record
+        }
+    }
+
+    fn bearer(ticket: &str) -> Vec<(String, Vec<u8>)> {
+        vec![(
+            "authorization".to_owned(),
+            format!("Bearer {ticket}").into_bytes(),
+        )]
+    }
+
+    fn head(headers: &[(String, Vec<u8>)]) -> impl Iterator<Item = (&str, &[u8])> + '_ {
+        headers
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_slice()))
+    }
+
+    struct Rig {
+        bound: Arc<IssuerBound<SealedTickets<StoreRecords>>>,
+        issuers: Arc<Issuers>,
+        verifier: NativeTicketVerifier,
+    }
+
+    async fn rig() -> Rig {
+        CLOCK.store(NOW, Ordering::SeqCst);
+        let core = crate::real_store::core().await;
+        let sealed = SealedTickets::new(StoreRecords::with_clock(core, clock), &[9u8; 32], clock)
+            .expect("a 32-byte key");
+        let issuers = Issuers::new();
+        let key = issuer();
+        let standing: Standing = Arc::new(move |_: &Arc<VirtualKey>, _now: u64| Some(key.clone()));
+        let bound = Arc::new(IssuerBound::new(
+            sealed,
+            Arc::clone(&issuers),
+            standing,
+            clock,
+        ));
+        let verifier =
+            NativeTicketVerifier::new(Arc::clone(&bound) as Arc<TicketDoor>, who(), TICKET_DOOR);
+        Rig {
+            bound,
+            issuers,
+            verifier,
+        }
+    }
+
+    impl Rig {
+        /// An `I_ISSUE_FOR_RESOURCE` for `resource`, made while its issuer's request is served.
+        async fn issue(&self, resource: &str) -> String {
+            let key = issuer();
+            let _serving = self.issuers.enter(INSTANCE, "alice", &key);
+            let (ticket, _) = self
+                .bound
+                .mint(
+                    &who().caller(),
+                    TicketMint {
+                        subject: "alice",
+                        scope: resource,
+                        audience: TICKET_DOOR,
+                        ttl_s: 60,
+                        once: true,
+                        prefix: "ek_",
+                        record: b"plane-record",
+                    },
+                )
+                .await
+                .expect("a served principal is issued a credential");
+            ticket.into()
+        }
+    }
+
+    #[test]
+    fn an_issued_resource_names_a_route_by_its_kind() {
+        let walk = Scope::walk("pools");
+        let selected = Scope::selected(&["models"]);
+        let none = Scope::none();
+        assert!(issued_for_route("pools:small", &walk, None));
+        assert!(issued_for_route("models:m1", &selected, None));
+        assert!(!issued_for_route("streams:s1", &walk, Some("streams")));
+        assert!(!issued_for_route("pools:small", &selected, None));
+        // Scope none: the plane's root term, and nothing where the plane states none.
+        assert!(issued_for_route("streams:s1", &none, Some("streams")));
+        assert!(!issued_for_route("pools:small", &none, Some("streams")));
+        assert!(!issued_for_route("streams:s1", &none, None));
+        // Not a resource at all.
+        for malformed in ["", "pools", "pools:", ":small", "realtime"] {
+            assert!(!issued_for_route(malformed, &walk, None), "{malformed:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_holder_data_route_takes_an_issued_credential() {
+        assert!(holds_issued(&holder_route(Scope::walk("pools"))));
+        let ticket_route = RouteRecord {
+            who: Who::PRINCIPAL.with(Who::TICKET),
+            ..holder_route(Scope::walk("pools"))
+        };
+        assert!(
+            !holds_issued(&ticket_route),
+            "a ticket route is judged once"
+        );
+        let anyone = RouteRecord {
+            who: Who::OPTIONAL,
+            ..holder_route(Scope::walk("pools"))
+        };
+        assert!(!holds_issued(&anyone));
+        let admin = RouteRecord {
+            class: RouteClass::Admin,
+            who: Who::OPERATOR,
+            ..holder_route(Scope::none())
+        };
+        assert!(!holds_issued(&admin));
+    }
+
+    #[tokio::test]
+    async fn a_credential_issued_for_a_resource_admits_its_route_and_member_only() {
+        let rig = rig().await;
+        let route = holder_route(Scope::walk("pools"));
+
+        // No credential: the holder chain judges the request.
+        let judged = rig
+            .verifier
+            .verify_issued(&route, None, head(&[]), NOW + 1)
+            .await;
+        assert!(matches!(judged, TicketJudged::NoTicket), "{judged:?}");
+
+        // A credential issued for a pool, on a route that walks pools.
+        let ticket = rig.issue("pools:small").await;
+        let judged = rig
+            .verifier
+            .verify_issued(&route, None, head(&bearer(&ticket)), NOW + 1)
+            .await;
+        let TicketJudged::Admitted(admitted) = judged else {
+            panic!("an issued credential on its resource's route is admitted: {judged:?}")
+        };
+        assert_eq!(admitted.issued_for(), Some("pools:small"));
+        assert_eq!(admitted.key().id, "key-issuer");
+        assert_eq!(admitted.identity().subject(), "alice");
+        assert_eq!(admitted.ticket_record(), b"plane-record");
+        assert!(admitted.admits_member("small"));
+        assert!(
+            !admitted.admits_member("large"),
+            "another member: the one 401"
+        );
+
+        // Single use, as on a ticket route.
+        let again = rig
+            .verifier
+            .verify_issued(&route, None, head(&bearer(&ticket)), NOW + 2)
+            .await;
+        assert!(
+            matches!(again, TicketJudged::Refused(TicketRefused::Replayed)),
+            "{again:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_credential_issued_for_another_resource_is_the_one_401() {
+        let rig = rig().await;
+        let ticket = rig.issue("streams:s1").await;
+        let route = holder_route(Scope::walk("pools"));
+        let judged = rig
+            .verifier
+            .verify_issued(&route, Some("streams"), head(&bearer(&ticket)), NOW + 1)
+            .await;
+        assert!(
+            matches!(judged, TicketJudged::Refused(TicketRefused::Invalid)),
+            "{judged:?}"
+        );
+        let facts = judged.facts(&route, false);
+        assert_eq!(facts.verified, Some(Verified::Denied));
+    }
+
+    #[tokio::test]
+    async fn a_scope_none_holder_route_takes_a_credential_for_its_root_term() {
+        let rig = rig().await;
+        let route = holder_route(Scope::none());
+        let ticket = rig.issue("streams:s1").await;
+        // A plane that states no root term takes none: refused and spent.
+        let judged = rig
+            .verifier
+            .verify_issued(&route, None, head(&bearer(&ticket)), NOW + 1)
+            .await;
+        assert!(
+            matches!(judged, TicketJudged::Refused(TicketRefused::Invalid)),
+            "{judged:?}"
+        );
+        let ticket = rig.issue("streams:s1").await;
+        let judged = rig
+            .verifier
+            .verify_issued(&route, Some("streams"), head(&bearer(&ticket)), NOW + 1)
+            .await;
+        let TicketJudged::Admitted(admitted) = judged else {
+            panic!("a credential for the root term is admitted: {judged:?}")
+        };
+        assert_eq!(admitted.issued_for(), Some("streams:s1"));
+    }
+
+    #[tokio::test]
+    async fn a_route_that_is_no_holder_data_route_refuses_the_credential_unspent() {
+        let rig = rig().await;
+        let ticket = rig.issue("pools:small").await;
+        let anyone = RouteRecord {
+            who: Who::OPTIONAL,
+            ..holder_route(Scope::walk("pools"))
+        };
+        let judged = rig
+            .verifier
+            .verify_issued(&anyone, None, head(&bearer(&ticket)), NOW + 1)
+            .await;
+        assert!(
+            matches!(
+                judged,
+                TicketJudged::Refused(TicketRefused::RouteTakesNoTicket)
+            ),
+            "{judged:?}"
+        );
+        // Unspent: the same credential still opens its own route.
+        let judged = rig
+            .verifier
+            .verify_issued(
+                &holder_route(Scope::walk("pools")),
+                None,
+                head(&bearer(&ticket)),
+                NOW + 2,
+            )
+            .await;
+        assert!(matches!(judged, TicketJudged::Admitted(_)), "{judged:?}");
+    }
+}

@@ -22,7 +22,7 @@ use crate::telemetry::{
 /// The process's translation slot table: one slot per ordered pair of the model plane's declared
 /// dialects. Built once per process, on the first translation. Another plane's pair takes the unbanked cold path
 /// once and its kept handle after; it is bounded by declarations, since a session counts only the stating plane's
-/// own D_DIALECT words (`port_session::Task::translation`).
+/// own D_PROVIDER_PROTOCOL words (`port_session::Task::translation`).
 pub(crate) fn translation_slots() -> Vec<(&'static str, &'static str, CounterSlot)> {
     let mut v = Vec::new();
     let formats = declared_wire_formats(crate::plane_driver::dispatch::fallback_key());

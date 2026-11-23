@@ -19,14 +19,15 @@ use busbar_ports::plane::PlaneOut;
 const GET: u32 = 1;
 const POST: u32 = 1 << 2;
 
+/// Each row is (methods, flags, CALLER_* class); RouteRec.auth is always 0.
 fn describe(routes: &[(u32, u32, u32)]) -> Result<PlaneDescribe, DescribeInvalid> {
     let mut r = Reply::new();
-    for (i, &(methods, flags, auth)) in routes.iter().enumerate() {
+    for (i, &(methods, flags, class)) in routes.iter().enumerate() {
         let rec = p::RouteRec {
             route: i as u32 + 1,
             methods,
             flags,
-            auth,
+            auth: 0,
         };
         r.put_pod_tail(t::D_ROUTE, &rec, b"/r").unwrap();
         // Plane 2.0: a route is declared with its admission (scope none, money none, shared callers
@@ -37,6 +38,14 @@ fn describe(routes: &[(u32, u32, u32)]) -> Result<PlaneDescribe, DescribeInvalid
             money: p::MONEY_NONE,
             callers: p::CALLERS_SHARED,
         };
+        r.put_pod(
+            t::D_ROUTE_CALLER,
+            &p::RouteCallerRec {
+                route: rec.route,
+                class,
+            },
+        )
+        .unwrap();
         r.put_pod_tail(t::D_ROUTE_ADMISSION, &admission, b"")
             .unwrap();
     }
@@ -59,35 +68,35 @@ fn answer(call: Call, r: &Reply) -> Result<(), FaultReason> {
 fn route_line_and_route_recovery_rules() {
     let line = |f: &'static str| Err(DescribeInvalid(f));
     // A ROUTE_LINE route takes POST only, and an instance has at most one.
-    assert!(describe(&[(POST, p::ROUTE_LINE, p::AUTH_PRINCIPAL)]).is_ok());
+    assert!(describe(&[(POST, p::ROUTE_LINE, p::CALLER_HOLDER)]).is_ok());
     assert_eq!(
-        describe(&[(GET, p::ROUTE_LINE, p::AUTH_PRINCIPAL)]),
+        describe(&[(GET, p::ROUTE_LINE, p::CALLER_HOLDER)]),
         line("describe.route_line")
     );
     let two = [
-        (POST, p::ROUTE_LINE, p::AUTH_PRINCIPAL),
-        (POST, p::ROUTE_LINE, p::AUTH_PUBLIC),
+        (POST, p::ROUTE_LINE, p::CALLER_HOLDER),
+        (POST, p::ROUTE_LINE, p::CALLER_ANYONE),
     ];
     assert_eq!(describe(&two), line("describe.route_line"));
     // Neither ROUTE_LINE nor ROUTE_RECOVERY combines with another ROUTE_* bit.
     let flags = line("describe.route.flags");
     assert_eq!(
-        describe(&[(POST, p::ROUTE_LINE | p::ROUTE_CATALOG, p::AUTH_PRINCIPAL)]),
+        describe(&[(POST, p::ROUTE_LINE | p::ROUTE_CATALOG, p::CALLER_HOLDER)]),
         flags
     );
     assert_eq!(
-        describe(&[(GET, p::ROUTE_RECOVERY | p::ROUTE_ADMIN, p::AUTH_PRINCIPAL)]),
+        describe(&[(GET, p::ROUTE_RECOVERY | p::ROUTE_ADMIN, p::CALLER_HOLDER)]),
         flags
     );
-    // A ROUTE_RECOVERY route takes GET only, under AUTH_PRINCIPAL only.
-    assert!(describe(&[(GET, p::ROUTE_RECOVERY, p::AUTH_PRINCIPAL)]).is_ok());
+    // A ROUTE_RECOVERY route takes GET only, under CALLER_HOLDER only.
+    assert!(describe(&[(GET, p::ROUTE_RECOVERY, p::CALLER_HOLDER)]).is_ok());
     let recovery = line("describe.route_recovery");
     assert_eq!(
-        describe(&[(POST, p::ROUTE_RECOVERY, p::AUTH_PRINCIPAL)]),
+        describe(&[(POST, p::ROUTE_RECOVERY, p::CALLER_HOLDER)]),
         recovery
     );
     assert_eq!(
-        describe(&[(GET, p::ROUTE_RECOVERY, p::AUTH_OPTIONAL)]),
+        describe(&[(GET, p::ROUTE_RECOVERY, p::CALLER_ANYONE)]),
         recovery
     );
 

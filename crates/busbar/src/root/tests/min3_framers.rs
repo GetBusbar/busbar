@@ -7,20 +7,19 @@
 
 use std::sync::Arc;
 
-use busbar_plugin_abi::plane::{
-    CARRIER_DEFAULT, CARRIER_GRPC, CARRIER_HTTP, CARRIER_RTC, CARRIER_STDIO, CARRIER_WEBSOCKET,
-};
+use busbar_plugin_abi::plane::{CARRIER_DATAGRAM, CARRIER_DEFAULT, CARRIER_STDIO};
 use busbar_plugin_abi::transport::{FB_CLIENT, FB_DATAGRAM, FB_SERVER};
 use busbar_plugin_abi::types::KindCode;
+use busbar_ports::plane::core_carrier;
 
 use super::{CarrierRefused, Carriers, NativeFramers};
 use crate::root::min3_boot::transports::tests::with_facts;
 
 const FOUR: [(u32, &str); 4] = [
-    (CARRIER_HTTP, "stream-image"),
-    (CARRIER_GRPC, "rpc-image"),
-    (CARRIER_WEBSOCKET, "session-image"),
-    (CARRIER_RTC, "datagram-image"),
+    (core_carrier::HTTP, "stream-image"),
+    (core_carrier::GRPC, "rpc-image"),
+    (core_carrier::WEBSOCKET, "session-image"),
+    (CARRIER_DATAGRAM, "datagram-image"),
 ];
 
 fn table(pairs: &[(u32, &str)]) -> Result<Carriers<Arc<str>>, String> {
@@ -65,7 +64,7 @@ fn the_checked_read_refuses_zero_stdio_and_out_of_range_without_a_panic() {
     assert!(CarrierRefused::OutOfRange(6)
         .to_string()
         .contains("the plane's exchange is refused"));
-    assert!(CarrierRefused::NoSupplier(CARRIER_GRPC)
+    assert!(CarrierRefused::NoSupplier(core_carrier::GRPC)
         .to_string()
         .contains("`grpc`"));
 }
@@ -76,20 +75,20 @@ fn each_carrier_reads_its_own_supplier() {
     for (carrier, identity) in FOUR {
         assert_eq!(&**full.get(carrier).expect("assigned"), identity);
     }
-    let one = table(&[(CARRIER_WEBSOCKET, "ws")]).expect("one carrier");
-    assert_eq!(&**one.get(CARRIER_WEBSOCKET).expect("assigned"), "ws");
-    for carrier in [CARRIER_HTTP, CARRIER_GRPC, CARRIER_RTC] {
+    let one = table(&[(core_carrier::WEBSOCKET, "ws")]).expect("one carrier");
+    assert_eq!(&**one.get(core_carrier::WEBSOCKET).expect("assigned"), "ws");
+    for carrier in [core_carrier::HTTP, core_carrier::GRPC, CARRIER_DATAGRAM] {
         assert_eq!(one.get(carrier), Err(CarrierRefused::NoSupplier(carrier)));
     }
 }
 
 #[test]
 fn a_doubled_carrier_an_image_under_two_carriers_and_a_bad_number_are_refused() {
-    let doubled = table(&[(CARRIER_HTTP, "a"), (CARRIER_HTTP, "b")])
+    let doubled = table(&[(core_carrier::HTTP, "a"), (core_carrier::HTTP, "b")])
         .err()
         .expect("a carrier assigned twice");
     assert!(doubled.contains("`http` is assigned twice"), "{doubled}");
-    let two = table(&[(CARRIER_HTTP, "a"), (CARRIER_GRPC, "a")])
+    let two = table(&[(core_carrier::HTTP, "a"), (core_carrier::GRPC, "a")])
         .err()
         .expect("one image under two carriers");
     assert!(
@@ -153,15 +152,17 @@ fn the_opened_table_lends_the_assigned_instance_and_refuses_the_rest() {
     let rtc = with_facts("datagram-image", FB_DATAGRAM);
     let (http_port, rtc_port) = (Arc::clone(&http.port), Arc::clone(&rtc.port));
     let assigned = table(&[
-        (CARRIER_HTTP, "stream-image"),
-        (CARRIER_RTC, "datagram-image"),
+        (core_carrier::HTTP, "stream-image"),
+        (CARRIER_DATAGRAM, "datagram-image"),
     ])
     .expect("two carriers");
     let framers = NativeFramers::new(vec![with_facts("other", FB_CLIENT), rtc, http])
         .carrying(&assigned)
         .expect("each assigned image is opened");
 
-    let lent = framers.for_carrier(CARRIER_HTTP).expect("http is assigned");
+    let lent = framers
+        .for_carrier(core_carrier::HTTP)
+        .expect("http is assigned");
     assert_eq!(&*lent.instance, "stream-image");
     assert!(Arc::ptr_eq(&lent.port, &http_port));
     assert_eq!(
@@ -169,10 +170,12 @@ fn the_opened_table_lends_the_assigned_instance_and_refuses_the_rest() {
         2,
         "a lookup borrows: the served table and the test's copy hold the port, the lookup takes no count"
     );
-    let rtc_lent = framers.for_carrier(CARRIER_RTC).expect("rtc is assigned");
+    let rtc_lent = framers
+        .for_carrier(CARRIER_DATAGRAM)
+        .expect("rtc is assigned");
     assert!(Arc::ptr_eq(&rtc_lent.port, &rtc_port));
 
-    for carrier in [CARRIER_GRPC, CARRIER_WEBSOCKET] {
+    for carrier in [core_carrier::GRPC, core_carrier::WEBSOCKET] {
         assert_eq!(
             framers.for_carrier(carrier).err(),
             Some(CarrierRefused::NoSupplier(carrier))
@@ -195,7 +198,7 @@ fn the_opened_table_lends_the_assigned_instance_and_refuses_the_rest() {
     drop(framers);
     assert_eq!(
         &*held
-            .for_carrier(CARRIER_HTTP)
+            .for_carrier(core_carrier::HTTP)
             .expect("the generation keeps its table")
             .instance,
         "stream-image"
@@ -209,7 +212,7 @@ fn the_opened_table_lends_the_assigned_instance_and_refuses_the_rest() {
 
 #[test]
 fn an_assigned_image_with_no_opened_instance_refuses_the_boot() {
-    let assigned = table(&[(CARRIER_GRPC, "rpc-image")]).expect("one carrier");
+    let assigned = table(&[(core_carrier::GRPC, "rpc-image")]).expect("one carrier");
     let refused = NativeFramers::new(vec![with_facts("stream-image", FB_CLIENT)])
         .carrying(&assigned)
         .err()
@@ -266,8 +269,8 @@ fn the_installed_table_names_each_transport_by_the_words_it_declares() {
     use busbar_ports::transport::{DeclaredScheme, TransportDeclares};
 
     let carriers = table(&[
-        (CARRIER_HTTP, "stream-image"),
-        (CARRIER_WEBSOCKET, "session-image"),
+        (core_carrier::HTTP, "stream-image"),
+        (core_carrier::WEBSOCKET, "session-image"),
     ])
     .expect("two carriers");
     let scheme = |word: &str| DeclaredScheme {
@@ -297,7 +300,7 @@ fn the_installed_table_names_each_transport_by_the_words_it_declares() {
         .expect("a transport states a scheme");
     assert_eq!(
         built.carrier_of_protocol("x-proto"),
-        Some(CARRIER_WEBSOCKET)
+        Some(core_carrier::WEBSOCKET)
     );
     assert_eq!(built.carrier_of_protocol("x-stream"), None);
     assert!(built.dial_scheme("x-session").is_ok());

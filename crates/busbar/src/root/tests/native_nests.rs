@@ -6,7 +6,7 @@ use busbar_contract::route::{METHOD_GET, METHOD_HEAD, METHOD_POST, PATH_EXACT};
 use busbar_kernel::guest::{Line, LineAuth, Route};
 use busbar_kernel::plane_driver::port_routes::Mounted;
 use busbar_kernel::plane_driver::port_routes::PortRoutes;
-use busbar_plugin_abi::plane::AUTH_PRINCIPAL;
+use busbar_ports::plane::route_who::PRINCIPAL as AUTH_PRINCIPAL;
 
 fn routes(entries: &[(u32, &str, u32)]) -> PortRoutes {
     PortRoutes {
@@ -196,7 +196,7 @@ async fn nested_child_of_a_keyed_parent_is_refused_on_a_principal_route() {
     use busbar_kernel::plane_driver::port_auth::{admit, NoTickets};
     use busbar_kernel::refusal::CoreRefusals;
     use busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED;
-    use busbar_plugin_abi::plane::{AUTH_OPTIONAL, AUTH_PUBLIC};
+    use busbar_ports::plane::route_who::{OPTIONAL as AUTH_OPTIONAL, PUBLIC as AUTH_PUBLIC};
     let key = parent_key();
     let parent = UnitRecord {
         principal: Some(Arc::clone(&key)),
@@ -290,7 +290,7 @@ mod nest_custody {
     use busbar_kernel::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope};
     use busbar_plugin_abi::fail::FaultReason;
     use busbar_plugin_abi::host_side::caller::BoxFut;
-    use busbar_plugin_abi::plane::AUTH_PUBLIC;
+    use busbar_ports::plane::route_who::PUBLIC as AUTH_PUBLIC;
     use busbar_ports::plane::{
         PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
     };

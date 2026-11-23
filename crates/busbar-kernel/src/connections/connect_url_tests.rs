@@ -7,9 +7,10 @@
 use std::borrow::Cow;
 
 use busbar_plugin_abi::fail::refused::{R_CONNECT_REQUIRED, R_POLICY};
-use busbar_plugin_abi::plane::{tag, RefusalRec, CONN_READY};
+use busbar_plugin_abi::plane::{tag, RefusalRec};
 use busbar_plugin_abi::records::{Records, Reply};
 
+use super::store::ConnStatus;
 use super::*;
 use crate::auth::native_chain::ANONYMOUS;
 use crate::refusal::ClientRefusal;
@@ -79,7 +80,10 @@ async fn the_subject_it_was_minted_for_is_sent_to_the_upstream_login() {
         matches!(answer, CallbackAnswer::Connected { .. }),
         "{answer:?}"
     );
-    assert_eq!(conns.status(&who, "alice", "github").await, CONN_READY);
+    assert_eq!(
+        conns.status(&who, "alice", "github").await,
+        ConnStatus::Ready
+    );
 }
 
 #[tokio::test]
@@ -233,7 +237,10 @@ async fn the_seats_begin_and_complete_through_the_instance_the_url_names() {
         matches!(answer, CallbackAnswer::Connected { .. }),
         "{answer:?}"
     );
-    assert_eq!(conns.status(&who, "alice", "github").await, CONN_READY);
+    assert_eq!(
+        conns.status(&who, "alice", "github").await,
+        ConnStatus::Ready
+    );
     assert_eq!(
         seats
             .callback(CALLBACK, &format!("code=abc&state={state_key}"))
