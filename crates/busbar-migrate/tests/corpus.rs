@@ -100,7 +100,7 @@ const FACT_KEYS: [&str; 8] = [
 ];
 /// The scale of a 1.6.0 unit count: whole units x 10^6.
 const SCALE: u128 = 1_000_000;
-/// The R0 roles of the legacy tables whose rows are money (`busbar_plugin_abi::store`).
+/// The R0 roles of the legacy tables whose rows are money (`busbar_plugin_abi::kinds::store`).
 const USAGE: i64 = 5;
 const METERING: i64 = 6;
 /// The R0 role of a key table.
@@ -288,10 +288,9 @@ fn read_facts(text: &str) -> Result<CaseFacts, String> {
     }
     let mut catalog_keys = strings(doc.get("catalog_keys"), "catalog_keys")?;
     if doc.get("catalog_keys").is_none() {
-        catalog_keys = busbar_kernel::config::providers::catalog_grammar_keys()
-            .iter()
-            .chain(PLANE_CATALOG_KEYS.iter())
-            .map(|key| (*key).to_owned())
+        catalog_keys = busbar_kernel::config::providers::catalog_written_keys()
+            .chain(PLANE_CATALOG_KEYS.iter().copied())
+            .map(str::to_owned)
             .collect();
     }
     let mut env = Vec::new();
@@ -522,7 +521,7 @@ fn address(native: &Native) -> String {
         Native::Usage(cell) => format!("usage/{}/{}", cell.bucket, cell.window_start),
         Native::Metering(row) => format!(
             "meter/{}/{}/{}/{}",
-            row.bucket, row.key_id, row.provider, row.model
+            row.bucket, row.key_id, row.provider, row.lane
         ),
         other => format!("{other:?}"),
     }
@@ -700,7 +699,7 @@ fn totals_out(written: &[Native]) -> Totals {
             Native::Usage(cell) => {
                 add("usage", "requests", cell.head.requests);
                 add("usage", "billable_requests", cell.head.billable_requests);
-                for ((_, units), classes) in cell.models.iter().zip(&cell.classes) {
+                for ((_, units), classes) in cell.lanes.iter().zip(&cell.classes) {
                     add("usage", "requests", units.requests);
                     add("usage", "billable_requests", units.billable_requests);
                     for (class, n) in classes {
@@ -912,6 +911,7 @@ fn facts_of(case: &Case, dir: &Path) -> Facts {
         open_units: case.facts.open_units.clone(),
         catalog_keys: case.facts.catalog_keys.clone(),
         env: case_env,
+        providers_env: "BUSBAR_PROVIDERS",
         cwd: dir.to_path_buf(),
         ephemeral_stores: case.facts.ephemeral_stores.clone(),
         moves: Moves::default(),

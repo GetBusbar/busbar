@@ -5,7 +5,7 @@
 //! old `far_end.rs` walk ([`EgressFarEnd`], async and token-bound) ported onto the port driver's seams.
 //!
 //! [`WalkMembers`] is [`Members`] and [`WalkSend`] is [`UpSend`] over any [`FarEnd`]: `next` is the walk's own
-//! pick (breaker, permit, pool terminals, W_UPSTREAM through `allowed_member`, W_AFFINITY and the stream want
+//! pick (breaker, permit, member set terminals, W_UPSTREAM through `allowed_member`, W_AFFINITY and the stream want
 //! through the route), `open` is the far end's own `send` and `next` (the durable dispatch record, the member's
 //! auth fields, the connector's open) with the reply read piece by piece, and the plane's verdicts are the
 //! breaker's inputs (`failed` and `served` are `judged_stating`). Every step is awaited on the session's own task:
@@ -20,7 +20,7 @@
 //! refused unless the instance's `insecure_transport.accept` holds `plaintext`. The plane never states or
 //! chooses any of it.
 //!
-//! [`PortEgress`] is the production [`PortUpstream`] (an [`Egress`], a kernel, the pool the instance walks, how a
+//! [`PortEgress`] is the production [`PortUpstream`] (an [`Egress`], a kernel, the member set the instance walks, how a
 //! member reads as a plane `Target`); [`EgressProbes`] is its [`ProbeFar`], the probe service's side of the same
 //! walk (`PortProbes`).
 
@@ -173,6 +173,11 @@ pub trait PortUpstream: Send + Sync {
     fn usable(&self, _now: u64) -> Option<LaneHealth> {
         None
     }
+    /// THE LIFETIME `(ok, err)` of the member the operator names `model` on this walk, as its breaker
+    /// counts them: `None` = no such member, or a breaker that keeps no count. Reads only.
+    fn lifetime(&self, _model: &str) -> Option<(u64, u64)> {
+        None
+    }
     fn walk<'a>(
         &'a self,
         facts: SessionFacts,
@@ -194,15 +199,15 @@ pub trait PortUpstream: Send + Sync {
         Box::pin(async { Err(SessionError::NotDriven) })
     }
     /// A HOST-BOUND CHILD'S TARGET (LEDGER S-R11): whether `member` (an operator member name) is a
-    /// member of the pool this walk walks: the one member a hook's child grant binds its child to,
+    /// member of the member set this walk walks: the one member a hook's child grant binds its child to,
     /// judged before the child opens anything. Default: no member, so a walk that cannot say
     /// serves no bound child (fail closed).
     fn reaches_member(&self, _member: &str) -> bool {
         false
     }
     /// THE WALK OF A HOST-BOUND CHILD (LEDGER S-R11): this walk confined to the one member `member`
-    /// of the pool it walks, on every pick, retry and spill. The plane's own wants (W_UPSTREAM,
-    /// affinity) and a hook's ranking only narrow it further; nothing widens it. Default: refused,
+    /// of the member set it walks, on every pick, retry and spill. The plane's own wants (W_UPSTREAM,
+    /// affinity) and a hook's ordering only narrow it further; nothing widens it. Default: refused,
     /// so the session is not driven and nothing is dialled (fail closed).
     fn bound_walk<'a>(
         &'a self,
@@ -255,8 +260,8 @@ impl PortUpstream for OperatorUpstream {
 type InHand = (Candidate, u32, Box<str>, Option<TargetDefinition>);
 
 /// The lane a member's money is priced, ledgered and metered under: its plane-qualified name
-/// (`<instance><SEP><member>`), priced by its plane's own card. A provider model is a member of
-/// its plane like any other (ROOT-TERM-CUT: no flat root card prices a bare model name).
+/// (`<instance><SEP><member>`), priced by its plane's own rate card. A provider model is a member of
+/// its plane like any other (ROOT-TERM-CUT: no flat root rate card prices a bare model name).
 fn money_lane(member: &Candidate) -> &str {
     &member.qualified_member
 }
@@ -288,7 +293,7 @@ struct Shared<'a, F: FarEnd> {
     /// Picks made so far (the walk's attempt number).
     picks: Owned<u32>,
     preparations: Owned<u32>,
-    /// The member (as the walk names it) and the pool in hand: the pick's own shared names.
+    /// The member (as the walk names it) and the member set in hand: the pick's own shared names.
     names: Owned<(Text, Text)>,
     /// The Retry-After the walk stated when it found no member left.
     exhausted_wait: Owned<Option<u32>>,
@@ -684,9 +689,14 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         self.0.far.get()?.failure(self.0.token)
     }
 
-    fn hook_candidates(&mut self, wants: &Wants) -> Option<super::hooks::Candidates> {
-        let far = self.0.inspected(wants)?;
-        far.candidates(self.0.token)
+    fn hook_candidates(
+        &mut self,
+        wants: &Wants,
+        each: &mut dyn FnMut(super::hooks::CandidateFacts, &Text),
+    ) -> bool {
+        self.0
+            .inspected(wants)
+            .is_some_and(|far| far.candidates(self.0.token, each))
     }
 
     fn hook_scope(&mut self, wants: &Wants) -> Option<super::RoutedScope> {
@@ -694,16 +704,11 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         far.scope(self.0.token)
     }
 
-    fn hook_lane(&mut self, wants: &Wants, index: usize) -> Option<String> {
-        let far = self.0.inspected(wants)?;
-        far.candidate_lane(self.0.token, index)
-    }
-
     fn hook_constrain(&mut self, wants: &Wants, constraint: super::hooks::Constraint) -> bool {
         let Some(far) = self.0.inspected(wants) else {
             return false;
         };
-        if far.candidates(self.0.token).is_none() {
+        if !far.candidates(self.0.token, &mut |_, _| {}) {
             return false;
         }
         far.constrain(self.0.token, constraint);
@@ -1452,10 +1457,21 @@ impl PortEgress {
                 .map(|pending| Arc::clone(pending.context().generation().core().units()));
         }
         if let Some(member) = bound {
-            route.member_grants = Some(std::collections::BTreeMap::from([(
-                route.pool.as_str().to_owned(),
-                vec![member.to_owned()],
-            )]));
+            // The bound member, named by the pool's own shared texts: no name is copied.
+            let named = self
+                .egress
+                .pools
+                .get(route.pool.as_str())
+                .and_then(|pool| {
+                    pool.admissible_members().iter().find(|m| {
+                        super::route::operator_name(m.name.as_bytes()) == member.as_bytes()
+                    })
+                })
+                .map(|m| m.name.clone());
+            route.bound = Some(super::far_end::Bound {
+                pool: route.pool.clone(),
+                member: named,
+            });
         }
         self.egress.unit(route).needing(&wants.needs)
     }
@@ -1503,6 +1519,17 @@ impl PortUpstream for PortEgress {
             }
         }
         down.map(LaneHealth::DownSince)
+    }
+
+    fn lifetime(&self, model: &str) -> Option<(u64, u64)> {
+        let sep = crate::governance::PLANE_LANE_SEP;
+        let member = self
+            .egress
+            .pools
+            .values()
+            .flat_map(|pool| pool.members.iter())
+            .find(|member| member.name.as_str().rsplit(sep).next() == Some(model))?;
+        (self.egress.breaker)().lifetime(member.destination)
     }
 
     fn walk<'a>(

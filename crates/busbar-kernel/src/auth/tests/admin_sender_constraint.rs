@@ -289,25 +289,41 @@ mod native_gate {
         assert_eq!(operator.calls.load(Ordering::SeqCst), 1);
 
         let bound = jwt(json::json!({"jkt": "key-thumbprint"}));
-        let mut under_authorization = HeaderMap::new();
-        under_authorization.insert(AUTHORIZATION, format!("Bearer {bound}").parse().unwrap());
-        under_authorization.insert("dpop", "unverified-proof".parse().unwrap());
-        let mut under_provider_header = HeaderMap::new();
-        under_provider_header.insert(PROVIDER_HEADER, bound.parse().unwrap());
-        for (case, headers) in [
-            ("authorization", under_authorization),
-            (PROVIDER_HEADER, under_provider_header),
-        ] {
-            // The native arm judges the charged request, whose identity the provider already
-            // answered (cached): only the presented headers differ from the identified call.
-            let (verdict, carried) = judge(&headers);
-            assert_eq!(verdict, ChainVerdict::Denied, "{case}");
-            assert!(
-                !carried.no_verdict,
-                "{case}: a refusal, not a missing verdict"
-            );
-            assert!(carried.native.is_none(), "{case}: nothing is prepared");
-            assert!(carried.strips.is_empty(), "{case}");
+        // Both admin carriers, each with and without an unverified proof beside it, and each
+        // presented twice: a refusal never leaves a verdict a later presentation could use.
+        for carrier in ["authorization", PROVIDER_HEADER] {
+            for proof in [false, true] {
+                let mut headers = HeaderMap::new();
+                let value = if carrier == "authorization" {
+                    format!("Bearer {bound}")
+                } else {
+                    bound.clone()
+                };
+                headers.insert(
+                    axum::http::HeaderName::from_static(carrier),
+                    value.parse().unwrap(),
+                );
+                if proof {
+                    headers.insert(
+                        "dpop",
+                        "an-unverified-proof-is-not-authority".parse().unwrap(),
+                    );
+                }
+                for presentation in 1..=2 {
+                    let case = format!("{carrier}, proof={proof}, presentation {presentation}");
+                    // The native arm judges the charged request, whose identity the provider
+                    // already answered (cached): only the presented headers differ from the
+                    // identified call.
+                    let (verdict, carried) = judge(&headers);
+                    assert_eq!(verdict, ChainVerdict::Denied, "{case}");
+                    assert!(
+                        !carried.no_verdict,
+                        "{case}: a refusal, not a missing verdict"
+                    );
+                    assert!(carried.native.is_none(), "{case}: nothing is prepared");
+                    assert!(carried.strips.lines().next().is_none(), "{case}");
+                }
+            }
         }
         // The same request with the opaque bearer is still identified: the refusals were the
         // headers', not a provider that stopped identifying.
