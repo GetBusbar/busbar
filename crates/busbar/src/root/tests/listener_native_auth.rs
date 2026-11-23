@@ -2941,6 +2941,473 @@ async fn exhausted_terminal_storage_refuses_before_session_attachment() {
     println!("{TERMINAL_WITNESS}");
 }
 
+/// The existing signed HTTP fixture supplies the original transport. No websocket image or
+/// upgrade-producing plane is needed: this deliberately broken handover has lost its answer
+/// feed, which `adopt` must refuse before a second transport can begin.
+async fn failed_attachment_through_supervisor(
+    rig: &Rig,
+    installer: &Installer,
+    connection: PhysicalConnection,
+    owner: &Arc<StreamOwner>,
+    handle: crate::root::plane_node::NativeNodeHandle,
+    snapshot: Arc<busbar_kernel::inbound::request_snapshot::ChargedRequestSnapshot>,
+) -> busbar_contract::response_delivery::DeliverySnapshot {
+    use busbar_core_connector::framed_stream::session::Act;
+    use busbar_kernel::plane_driver::port_session::{ClientSink, ToClient};
+    use busbar_plugin_abi::records::{Reply, U32Rec, Writer};
+    use busbar_plugin_abi::transport::E_HEAD;
+    use std::task::{Context, Poll, Waker};
+
+    let directory = std::path::PathBuf::from(
+        std::env::var_os("BUSBAR_NATIVE_LISTENER_FIXTURE")
+            .expect("the root test runner supplies its signed HTTP fixture"),
+    );
+    let plugins = crate::test_common::plugins::trusted_config(&directory.join("plugins"));
+    let grammar = crate::root::min3_boot::fixture::grammar(&plugins).unwrap();
+    let document = std::fs::read_to_string(directory.join("config.yaml")).unwrap();
+    let deploy = busbar_kernel::config::deploy_from_yaml_str(&document, &grammar).unwrap();
+    let cfg = busbar_kernel::config::resolve(&deploy, &Default::default()).unwrap();
+    let identity = std::fs::read_to_string(directory.join("transport-identity")).unwrap();
+    let (_admitted, serving) = crate::root::min3_boot::fixture::open(
+        &cfg,
+        &plugins,
+        Arc::new(crate::root::door_steps::Rules::default()),
+    )
+    .await
+    .expect("open the signed transport fixture")
+    .admit_serving()
+    .await;
+    let transport = serving
+        .transport(&cfg, identity.trim())
+        .await
+        .expect("open HTTP");
+    let workers = transport.workers.start();
+    let native = Arc::new(NativeListener {
+        slot: "listen".into(),
+        port: Arc::clone(&transport.port),
+        physical: PhysicalListener::new(
+            Arc::clone(&rig.handle),
+            "listen".into(),
+            Arc::clone(&rig.transport),
+            AdmissionClass::Data,
+            Arc::new(|app, name| {
+                crate::root::serve::native_slot(app, name).map(|slot| slot.prepared().clone())
+            }),
+        )
+        .unwrap(),
+        budget: Arc::clone(&rig.budget),
+        class: AdmissionClass::Data,
+        limits: NativeLimits {
+            max_connections: 2,
+            body_bytes: 1024,
+            stall_ms: None,
+            handshake_timeout: Duration::from_secs(5),
+            request_timeout: Duration::from_secs(5),
+            write_timeout: Duration::from_secs(5),
+            drain_grace: Duration::from_secs(5),
+        },
+        select: Arc::new(crate::root::serve::native_slot),
+        admin: None,
+    });
+    installer
+        .node
+        .bind_response_intents(
+            &rig.gov.core_store_handle().unwrap(),
+            installer
+                ._book
+                .response_intents
+                .as_ref()
+                .expect("book response intents")
+                .clone(),
+        )
+        .expect("bind the original book's response intents");
+
+    // Commit the plane's 101 through the real handover pipe. Its HTTP sink takes the head;
+    // only the production supervisor will decide the unit's fault when the attachment fails.
+    struct HeadSink;
+    impl ClientSink for HeadSink {
+        fn poll_items(&self, _: &mut Context<'_>, items: &mut Vec<ToClient>) -> Poll<bool> {
+            assert!(matches!(
+                items.as_slice(),
+                [ToClient::Head { status: 101, .. }]
+            ));
+            items.clear();
+            Poll::Ready(true)
+        }
+    }
+    let pipe = handover::UpgradePipe::new(
+        Arc::new(HeadSink),
+        Some(handover::HandTo {
+            carrier: crate::root::min3_boot::transports::ServedTransport {
+                instance: "refusing-attachment".into(),
+                port: crate::root::min3_boot::transports::tests::framer(&[handover::WEBSOCKET]),
+            },
+            request: snapshot,
+            withheld: Arc::default(),
+            owner: Arc::clone(owner),
+        }),
+    );
+    assert_eq!(
+        pipe.poll_items(
+            &mut Context::from_waker(Waker::noop()),
+            &mut vec![ToClient::Head {
+                status: 101,
+                fields: vec![]
+            },]
+        ),
+        Poll::Ready(true)
+    );
+    assert!(pipe.switched());
+
+    // A real accepted TCP writer and the actual HTTP session reach UPGRADE. The answer feed
+    // is absent when supervision resumes: that is the failed attachment under test.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (socket, _) = listener.accept().await.unwrap();
+    let mut opened = native
+        .accepted(socket, None)
+        .await
+        .expect("begin the HTTP transport");
+    let actions = opened.conn.ingest(
+        b"GET /v1/messages HTTP/1.1\r\nHost: gw.example\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        Instant::now(),
+    ).expect("the HTTP upgrade request parses");
+    assert!(actions
+        .iter()
+        .any(|action| matches!(action, Act::Head { stream: 1, .. })));
+    let mut head = Reply::new();
+    head.put_pod(tag::H_STATUS, &U32Rec { value: 101, _r: 0 })
+        .unwrap();
+    let actions = opened
+        .conn
+        .emit(1, E_HEAD, 0, head.as_bytes(), Instant::now())
+        .expect("HTTP hands over the committed 101");
+    assert!(
+        actions
+            .iter()
+            .any(|action| matches!(action, Act::Upgrade { .. })),
+        "the actual transport must hand over, not fail before adoption"
+    );
+    let responses = installer.node.response_intents().unwrap();
+    let response = responses.connection(installer.node.core_audit()).unwrap();
+    let handles = opened
+        .delivery
+        .admit(response.key(1, None).unwrap())
+        .unwrap();
+    handles.input.retired();
+    let watch = handles.watch;
+    let now = Instant::now();
+    let mut ingress = NativeIngress::new(
+        connection,
+        Arc::clone(&rig.budget),
+        AdmissionClass::Data,
+        1024,
+        None,
+        None,
+    );
+    ingress.slots.push(InputSlot {
+        stream: 1,
+        deadline: None,
+        body_started: tokio::time::Instant::now(),
+        body_deadline: now + Duration::from_secs(5),
+        pending: None,
+        body: None,
+        owner: Arc::clone(owner),
+        node: Some(handle),
+        carrier_reported: false,
+        refused: None,
+        answered_at_head: false,
+    });
+    opened.ingress = ingress;
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        serving::tests::run(opened, native, Arc::clone(&installer.node)),
+    )
+    .await
+    .expect("the failed adoption terminates its supervisor");
+    assert!(
+        matches!(result, Err(InputError::Invalid)),
+        "missing feed refuses adoption: {result:?}"
+    );
+    let mut received = Vec::new();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::io::AsyncReadExt::read_to_end(&mut client, &mut received),
+    )
+    .await
+    .expect("the original writer closed")
+    .unwrap();
+    assert!(
+        received.is_empty(),
+        "a failed attachment writes no 101: {received:?}"
+    );
+    workers.stop().await.expect("join transport workers");
+    watch.snapshot()
+}
+
+/// OWED-095 P:8: a committed 101 whose transport hands over without its answer feed fails
+/// attachment. Drive the production supervisor, including adopt and writer retirement: deleting
+/// its fault election must turn the exact Failed(Route, HandoffMismatch) assertion red. The
+/// second unit stays installed until its own settlement; both units seal once and release all
+/// owners. A late settlement neither charges money nor creates another record.
+#[tokio::test]
+async fn a_failed_session_attachment_records_its_fault_and_cleans_up_once() {
+    use busbar_contract::caps::{Abort, Outcome, ReasonCode, StepName};
+    use busbar_contract::response_delivery::{DeliverySnapshot, DeliveryTerminal, ResponseStop};
+    if !in_own_process() {
+        return;
+    }
+    let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    let (_, token) = rig.mint("failed-attachment").await;
+    let connection = rig.connect();
+    let (mut request, owner) = Rig::arrive_classed(
+        &connection,
+        &rig.budget,
+        AdmissionClass::Data,
+        1,
+        KEYED,
+        bearer(&token),
+    );
+    let snapshot = request
+        .binding()
+        .snapshot()
+        .expect("capture the upgrading request");
+    let authorization = verify(&mut request)
+        .await
+        .expect("authorize the upgrading request");
+    let classes = rig.seat_of(&request).driver.usage_classes();
+    let physical = request
+        .complete(authorization)
+        .unwrap_or_else(|_| panic!("join authorization"));
+    let mut attaching = Authorized {
+        allocation: busbar_kernel::auth::native_data::NativeDataAllocation::register(physical)
+            .expect("register the upgrading request")
+            .with_downgrades(Arc::clone(&rig.gov)),
+        stream: Arc::new(owner),
+        classes,
+    };
+    let mut served = authorized(
+        &rig.connection,
+        &rig.budget,
+        AdmissionClass::Data,
+        3,
+        &token,
+        &rig,
+    )
+    .await;
+    let failed = match attaching.install(&installer) {
+        Ok(handle) => handle,
+        Err((error, _)) => panic!("the upgrading unit enters the book: {error:?}"),
+    };
+    let untouched = match served.install(&installer) {
+        Ok(handle) => handle,
+        Err((error, _)) => panic!("the other unit enters the book: {error:?}"),
+    };
+    let (pending, native, inflight, open, _) = installer.held();
+    assert_eq!(
+        (pending, native, inflight, open),
+        (2, 2, 2, 2),
+        "two entries, two owners, two records-to-be"
+    );
+    let records = || {
+        installer
+            ._book
+            .durability
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .audit_records()
+            .iter()
+            .map(|record| (record.outcome.unit_end.clone(), record.unit.status))
+            .collect::<Vec<_>>()
+    };
+    assert!(records().is_empty(), "no record yet");
+
+    let delivery = failed_attachment_through_supervisor(
+        &rig,
+        &installer,
+        connection,
+        &attaching.stream,
+        failed.clone(),
+        snapshot,
+    )
+    .await;
+    assert!(
+        delivery
+            .terminal
+            .is_some_and(|end| matches!(end, DeliveryTerminal::Failed(_))),
+        "the actual failed handover retires its writer: {delivery:?}"
+    );
+    assert!(
+        !delivery.first_payload_written,
+        "no 101 or body reached the peer"
+    );
+    assert_eq!(
+        installer.node.native_pending(),
+        2,
+        "the other unit is still installed"
+    );
+    // Then the cancelled request settles as a cut answer: nothing was written for the 101.
+    let arrived = busbar_kernel::store::monotonic_ns();
+    let cut_answer = |handle: &crate::root::plane_node::NativeNodeHandle| {
+        handle.delivered(
+            &DeliverySnapshot {
+                first_payload_written: false,
+                terminal: Some(DeliveryTerminal::Failed(ResponseStop::Cancelled)),
+            },
+            None,
+            crate::root::plane_node::Measured::of(
+                101,
+                arrived,
+                None,
+                busbar_kernel::store::monotonic_ns(),
+            ),
+            0,
+            true,
+            false,
+        )
+    };
+    let settled = failed.delivered(
+        &delivery,
+        None,
+        crate::root::plane_node::Measured::of(
+            101,
+            arrived,
+            None,
+            busbar_kernel::store::monotonic_ns(),
+        ),
+        0,
+        true,
+        false,
+    );
+    assert!(
+        settled.is_ok(),
+        "the cut answer retires the unit and replaces nothing: {settled:?}"
+    );
+    let retired_failed = tokio::time::timeout(Duration::from_secs(30), async {
+        let mut cursor = None;
+        while installer.node.native_pending() != 1 || installer.node.terminal_pending() != 1 {
+            installer.node.drive_native_sweep(&mut cursor).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        retired_failed.is_ok(),
+        "only the failed attachment retires: {:?}",
+        installer.held()
+    );
+    assert_eq!(
+        records(),
+        vec![(
+            Outcome::Failed(StepName::Route, ReasonCode::HandoffMismatch),
+            101
+        )],
+        "the supervisor must record the failed handover, not caller loss"
+    );
+    let (pending, native, inflight, open, _) = installer.held();
+    assert_eq!(
+        (pending, native, inflight, open),
+        (1, 1, 1, 1),
+        "retirement removes only its own open and leaves the second unit's owners intact"
+    );
+    // The other unit's request is cut the same way, with no hand-over of its own failed.
+    let other = cut_answer(&untouched);
+    assert!(
+        other.is_ok(),
+        "the other unit's cut answer retires it: {other:?}"
+    );
+
+    // The node's own pulse seals and retires them, as the process upkeep drives it.
+    let retired = tokio::time::timeout(Duration::from_secs(30), async {
+        let mut cursor = None;
+        while installer.node.native_pending() != 0 || installer.node.terminal_pending() != 0 {
+            installer.node.drive_native_sweep(&mut cursor).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        retired.is_ok(),
+        "both units retire: {} installed, {} in the terminal book, records {:?}",
+        installer.node.native_pending(),
+        installer.node.terminal_pending(),
+        records()
+    );
+    let sealed = records();
+    assert_eq!(sealed.len(), 2, "one record per unit: {sealed:?}");
+    assert_eq!(
+        sealed
+            .iter()
+            .filter(|(end, status)| *end
+                == Outcome::Failed(StepName::Route, ReasonCode::HandoffMismatch)
+                && *status == 101)
+            .count(),
+        1,
+        "the failed attachment seals exactly one record of its fault: {sealed:?}"
+    );
+    let client_gone = Outcome::Aborted(Abort::Kernel {
+        reason: ReasonCode::ClientGone,
+    });
+    assert_eq!(
+        sealed
+            .iter()
+            .filter(|(end, status)| *end == client_gone && *status == 101)
+            .count(),
+        1,
+        "the other unit seals its own cut, the fault is not its: {sealed:?}"
+    );
+    assert_eq!(
+        installer.held(),
+        (0, 0, 0, 0, (0, 0)),
+        "every entry, owner, record-to-be and node byte is released"
+    );
+    assert_eq!(
+        installer.node.native_open_unit_count(),
+        0,
+        "no money unit is left open"
+    );
+    assert_eq!(rig.gov.admissions().live(), 0, "no governed-admission hold");
+
+    // Cleaned up once: a later settle on the retired unit finds no entry.
+    let late = cut_answer(&failed);
+    assert!(
+        matches!(late, Err(InputError::Invalid)),
+        "a later settle on the retired unit settles nothing: {late:?}"
+    );
+    let mut cursor = None;
+    assert_eq!(
+        installer.node.drive_native_sweep(&mut cursor).await,
+        0,
+        "a later pulse retires nothing"
+    );
+    assert_eq!(records(), sealed, "and seals nothing more");
+    let book = installer
+        ._book
+        .durability
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let billed: Vec<_> = book
+        .audit_records()
+        .iter()
+        .map(|record| (record.usage.fee_count, record.usage.lines.len()))
+        .collect();
+    assert_eq!(
+        billed,
+        vec![(0, 0), (0, 0)],
+        "the failed attachment and its later settle incur no fee or usage"
+    );
+    assert_eq!(
+        installer.node.native_open_unit_count(),
+        0,
+        "a late settle reopens no money owner"
+    );
+
+    println!("{TERMINAL_WITNESS}");
+}
+
 /// MONEY-KEY-POLICY (NEEDS 1064), MONEY. Binding the money book keeps a core-signed key's
 /// standing. The book's boot publication advances the deployment's generation, so a listener slot
 /// assembled before the book (its chain on the old generation's epoch) is refused at the DATA gate;

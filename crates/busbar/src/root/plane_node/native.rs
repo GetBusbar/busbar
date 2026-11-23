@@ -538,6 +538,23 @@ impl NativeNodeHandle {
         }
     }
 
+    /// THE HAND-OVER FAILED (§12.27 step 3): the plane committed its 101 and the transport it was
+    /// handed to did not adopt the connection (another protocol, not the upgraded answer's stream,
+    /// or the adopting transport refused `begin`), so the caller was given no session. The two
+    /// legs did not agree on what they were doing: the unit's terminal is elected
+    /// `Failed(Route, HandoffMismatch)` now, before its settlement reads the cut delivery, and the
+    /// first election stays (a later `delivered`/`unregistered` replaces nothing). Failed, not
+    /// Refused: the unit was admitted and its plane ran, so what it ledgered is final and its one
+    /// line states it. Electing twice is the same one election.
+    pub(crate) fn handoff_mismatched(&self) -> Result<(), InputError> {
+        self.with_native(|native| {
+            native.freeze_terminal(
+                Outcome::Failed(StepName::Route, ReasonCode::HandoffMismatch),
+                false,
+            )
+        })
+    }
+
     /// Output that never registered: W04's opaque carrier receipt (`carrier_retired`) plus the
     /// joined Task is the physical proof. No payload reached the client.
     pub(crate) fn unregistered(&self, work_ran: bool, work_failed: bool) -> Result<(), InputError> {
