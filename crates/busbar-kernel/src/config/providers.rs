@@ -1532,7 +1532,7 @@ impl Library<'_> {
     /// is never dialled.
     #[must_use]
     pub fn entry(&self, name: &str) -> Option<busbar_contract::json::Map> {
-        use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
+        use busbar_contract::json::JsonContainerTrait as _;
         let over = self.deployed.get(&name)?.as_object()?;
         let base = self.shipped.get(&name).and_then(|b| b.as_object());
         Some(overlay_entry(base, over))
@@ -1562,7 +1562,6 @@ pub struct Connection {
 /// Names only: the entry and the keys present, never a URL, host or secret reference.
 impl std::fmt::Debug for Connection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        use busbar_contract::json::JsonContainerTrait as _;
         let keys = |m: &busbar_contract::json::Map| {
             m.iter().map(|(k, _)| k.to_owned()).collect::<Vec<_>>()
         };
@@ -1595,7 +1594,7 @@ struct Split {
 }
 
 fn split(entry: &busbar_contract::json::Map, entry_at: &str, style_keys: &[&str]) -> Split {
-    use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
+    use busbar_contract::json::JsonValueTrait as _;
     let mut out = Split::default();
     for (key, value) in entry.iter() {
         if key == LIBRARY_CREDENTIAL_KEY {
@@ -1881,8 +1880,6 @@ pub fn judge_library(
     referenced: &[&str],
     style_keys: &[&str],
 ) -> Result<Vec<String>, Vec<String>> {
-    use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
-
     let mut refused = Vec::new();
     let mut warnings = Vec::new();
     for (name, _) in library.deployed.iter() {
@@ -1954,7 +1951,7 @@ pub fn judge_catalog_file(
     file: &str,
     catalog: &busbar_contract::json::Map,
 ) -> Result<(), Vec<String>> {
-    use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
+    use busbar_contract::json::JsonContainerTrait as _;
     let refused: Vec<String> = catalog
         .iter()
         .filter_map(|(name, entry)| entry.as_object().map(|entry| (name, entry)))
@@ -2073,7 +2070,7 @@ pub fn overlay_library(
     defaults: &busbar_contract::json::Map,
     deployed: &busbar_contract::json::Map,
 ) -> busbar_contract::json::Map {
-    use busbar_contract::json::{JsonContainerTrait as _, Map, Value};
+    use busbar_contract::json::{Map, Value};
 
     let library = Library {
         shipped: defaults,
