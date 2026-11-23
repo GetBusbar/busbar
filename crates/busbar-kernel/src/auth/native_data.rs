@@ -951,7 +951,7 @@ pub(crate) fn governed_key(
         .ok_or(DataRefused::Scope);
     }
     // A caller an instance verified by a credential core issued (an operator-granted issued kind,
-    // e.g. a SigV4 AccessKeyId minted with `issue: ["sigv4"]`): admitted as the governed key that
+    // a credential core minted for a key): admitted as the governed key that
     // owns the credential, as it stands now, exactly like that key's own bearer token (its grants,
     // its group, its budgets, and its sealed records). No role binding grants it anything; a
     // credential no live key owns admits nothing.

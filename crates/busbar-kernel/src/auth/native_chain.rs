@@ -931,8 +931,8 @@ impl PreparedNativeIdentity {
     }
     /// The issued kind of the credential that admitted this identity, when the chain instance
     /// that verified it declares that kind and the operator grants it to the instance
-    /// (`identity-providers.<name>.issued_kinds`, e.g. `sigv4`): the identity's subject is then
-    /// the public id of a credential core issued to a governed key (the SigV4 AccessKeyId).
+    /// (an identity source's `issued_kinds`): the identity's subject is then
+    /// the public id of a credential core issued to a governed key.
     pub(crate) fn issued_kind(&self) -> Option<&str> {
         let instance = match (&self.origin, &self.instance) {
             (Origin::Instance, Some(instance)) => instance,

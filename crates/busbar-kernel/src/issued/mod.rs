@@ -25,7 +25,7 @@ pub trait IssuedCredentials: Send + Sync + 'static {
         id: &'a str,
     ) -> BoxFut<'a, busbar_contract::secure::SecureVec>;
     /// Whether the operator grants auth instance `auth_instance` the issued kind `kind`
-    /// (`identity-providers.<name>.issued_kinds`) and custody is installed: an identity such an
+    /// (an identity source's `issued_kinds`) and custody is installed: an identity such an
     /// instance verifies names a credential core issued under that kind (its subject is the
     /// credential's public id), so it is admitted as the credential's owning key. `false` unless
     /// an owner states the grant.
