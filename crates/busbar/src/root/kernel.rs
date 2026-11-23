@@ -562,14 +562,19 @@ impl RootHistory {
 
 pub static ROOT_RATE_CARD: LazyLock<RootHistory> = LazyLock::new(RootHistory::default);
 
-pub(crate) fn rate_card_from_config<'r>(
-    rates: impl IntoIterator<Item = (&'r str, busbar_contract::billing::RawTierRates)>,
+/// The rate card of `(lane, every unit the lane prices)`: each unit at its own rate, a rate the card
+/// cannot hold placed UNPRICED (a hit refuses), a unit the lane leaves out unpriced. Absent when
+/// `present` is false.
+pub(crate) fn rate_card_from_config<'r, U, C>(
+    rates: impl IntoIterator<Item = (&'r str, U)>,
     flat_minor: i64,
     present: bool,
-) -> busbar_kernel_ledger::cost::RateCard {
-    let lanes = present.then(|| rates.into_iter().map(|(lane, raw)| (lane, raw.units())));
-
-    busbar_kernel_ledger::cost::RateCard::from_config(lanes, flat_minor)
+) -> busbar_kernel_ledger::cost::RateCard
+where
+    U: IntoIterator<Item = (C, Option<u64>)>,
+    C: Into<String>,
+{
+    busbar_kernel_ledger::cost::RateCard::from_config(present.then_some(rates), flat_minor)
 }
 
 /// The root, answering the engine's rate-apply seam.
@@ -684,7 +689,10 @@ pub(crate) fn rate_card_from_raw(
     rates: &busbar_kernel::rate_apply::RawRates<'_>,
 ) -> busbar_kernel_ledger::cost::RateCard {
     rate_card_from_config(
-        rates.lanes.iter().map(|(lane, r)| (lane.as_str(), *r)),
+        rates
+            .lanes
+            .iter()
+            .map(|(lane, units)| (lane.as_str(), units.iter())),
         rates.flat_minor,
         rates.present,
     )
@@ -697,20 +705,12 @@ pub(crate) fn rate_card_from_raw(
     .with_plane_fees(rates.plane_fees.iter().map(|(p, f)| (p.as_str(), *f)))
 }
 
-/// The classes a 1.5.5 lane's four rate fields price under, read off an all-default entry's
-/// generic price view ([`busbar_kernel::config::RateEntryCfg::class_rates`]): for each field the
-/// class a plane declared for its earlier name, else (until row R-final) the class at the same
-/// position as before. In field order; every rate in it is zero and unread.
-#[must_use]
-pub(crate) fn legacy_field_classes() -> busbar_contract::billing::ClassRates {
-    busbar_kernel::config::RateEntryCfg::default().class_rates()
-}
-
 pub(crate) fn register_classes(rates: &busbar_kernel::rate_apply::RawRates<'_>) {
     let mut registration = new_registration();
-    let legacy = legacy_field_classes();
-    for (class, _) in legacy.iter() {
-        let _ = registration.key(class);
+    for (_lane, units) in rates.lanes {
+        for (class, _) in units.iter() {
+            let _ = registration.key(class);
+        }
     }
 
     for decl in busbar_kernel::plane_driver::registry::plane_decls() {
@@ -745,10 +745,10 @@ pub(crate) struct PriceTableForm {
     flat: u64,
     /// Every configured lane key, in the deployment's order.
     lanes: Vec<String>,
-    /// `(lane, reserved class, nano-units per unit)` for each configured lane's four reserved
-    /// classes, as the card holds them; `None` is a cell the card could not represent (UNPRICED).
+    /// `(lane, unit, nano-units per unit)` for every unit each configured lane prices, as the card
+    /// holds them; `None` is a cell the card could not represent (UNPRICED).
     cells: Vec<(String, String, Option<u64>)>,
-    /// `(lane, open class, nano-units per unit)`, as configured.
+    /// `(lane, unit, nano-units per unit)` cells set over the lanes, as configured.
     units: Vec<(String, String, u64)>,
     /// `(plane, per request, per session)`, clamped as the card holds them.
     planes: Vec<(String, u64, u64)>,
@@ -763,18 +763,17 @@ impl PriceTableForm {
         card: &busbar_kernel_ledger::cost::RateCard,
     ) -> Self {
         let lanes: Vec<String> = rates.lanes.iter().map(|(lane, _)| lane.clone()).collect();
-        let legacy = legacy_field_classes();
-        let legacy = &legacy;
         let cells = if rates.present {
-            lanes
+            rates
+                .lanes
                 .iter()
-                .filter(|key| {
+                .filter(|(key, _)| {
                     !busbar_kernel_ledger::cost::split_plane_lane(key)
                         .1
                         .is_empty()
                 })
-                .flat_map(move |key| {
-                    legacy.iter().map(move |(class, _)| {
+                .flat_map(|(key, units)| {
+                    units.iter().map(move |(class, _)| {
                         let nanos = card
                             .lane_rates(key)
                             .filter(|rates| rates.class_priced(class))
@@ -819,14 +818,13 @@ impl PriceTableForm {
             .collect();
         let kept = |lane: &str| !unpriced.contains(lane);
         let figure = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
-        let legacy = legacy_field_classes();
         let base = if self.present {
             RateCard::from_config(
                 Some(
                     self.lanes
                         .iter()
                         .filter(|lane| kept(lane))
-                        .map(|lane| (lane.as_str(), legacy.iter())),
+                        .map(|lane| (lane.as_str(), std::iter::empty::<(&str, Option<u64>)>())),
                 ),
                 figure(self.flat),
             )
