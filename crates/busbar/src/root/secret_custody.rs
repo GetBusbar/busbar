@@ -277,7 +277,7 @@ impl BootSecrets {
         self.view.get(name).map(|source| source.port)
     }
 
-    /// A kernel-internal secret (admin token, signing key, mTLS material): by reference, with an
+    /// A kernel-internal secret (operator token, signing key, mTLS material): by reference, with an
     /// empty call stack. Errors carry no source name and no text (§12.2 step 4). `mono_ns` is the
     /// calling operation's one reading of the node's monotonic clock (`store::monotonic_ns`): the
     /// deadline is `timeout` after it, and the source is handed it.

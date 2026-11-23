@@ -38,7 +38,7 @@ pub fn identity(bytes: &[u8]) -> Result<(String, String, Vec<String>), String> {
     let stamp = crate::sign::native_stamp(bytes)?.ok_or("native image has no stamp")?;
     let name = crate::scan::text(&stamp.name).to_owned();
     let version = crate::scan::text(&stamp.version).to_owned();
-    let names = inspect_names(bytes, &name)?;
+    let (names, ()) = inspect(bytes, &name, |_| Ok(()))?;
     Ok((name, version, names))
 }
 
@@ -69,7 +69,8 @@ pub fn complete(
     {
         return Err("pack identity assertion disagrees with the native image stamp".into());
     }
-    let names = inspect_names(bytes, name)?;
+    // The image's own describe, admitted as the loader admits it, gives the statement signed here.
+    let (names, statement) = inspect(bytes, name, |opened| stated(opened, &stamp, kind, name))?;
     if names.iter().filter(|word| **word == manifest.alias).count() != 1 {
         return Err("--alias must occur exactly once in the native header's former_names".into());
     }
@@ -86,6 +87,7 @@ pub fn complete(
     manifest.kind = crate::admit::kind_word(kind).into();
     manifest.abi_version = stamp.kind_abi;
     manifest.former_names = names;
+    manifest.statement = Some(hex::encode(statement));
     // Validate operational-field authority here too, before signing or publishing any bytes.
     manifest.sha256 = crate::sign::sha256_hex(bytes);
     crate::sign::validate_structure(
@@ -113,8 +115,47 @@ impl Drop for Inspection {
     }
 }
 
+/// The native Statement rendering of the opened image: its describe, run as the loader runs it
+/// (`instance::describe_with` and the inspection checks), rendered with its verified `stamp`.
 #[cfg(unix)]
-fn inspect_names(bytes: &[u8], name: &str) -> Result<Vec<String>, String> {
+fn stated(
+    opened: &busbar_ffi::image::Opened,
+    stamp: &busbar_plugin_abi::stamp::Stamp,
+    kind: busbar_plugin_abi::types::KindCode,
+    name: &str,
+) -> Result<Vec<u8>, Undescribed> {
+    let slots = std::sync::Arc::new(crate::instance::SlotTable::new());
+    let max_out = crate::instance::Ceilings::DEFAULT.max_out;
+    let host = &busbar_plugin_abi::host_side::host_vt::HOST;
+    let described = crate::ffi_thread::on_plugin_thread(|| {
+        crate::instance::describe_with(&slots, max_out, name, kind, |out| {
+            opened.describe(host, out)
+        })
+    })
+    .map_err(|_| Undescribed::Panicked)?;
+    let (described, _) = described
+        .map_err(|refusal| Undescribed::Refused(format!("native pack describe: {refusal}")))?;
+    crate::instance::inspect_checks(name, &described)
+        .map_err(|refusal| Undescribed::Refused(format!("native pack describe: {refusal}")))?;
+    crate::native_statement::render(stamp, &described).map_err(Undescribed::Refused)
+}
+
+/// Why packing could not describe the image: refused, or a host-side panic inside the describe
+/// entry (the image may be mid-entry, so it is never closed).
+#[cfg(unix)]
+enum Undescribed {
+    Refused(String),
+    Panicked,
+}
+
+/// Open the image once, check its header stamp and read its `former_names`, then run `then` on the
+/// opened image before it closes.
+#[cfg(unix)]
+fn inspect<T>(
+    bytes: &[u8],
+    name: &str,
+    then: impl FnOnce(&busbar_ffi::image::Opened) -> Result<T, Undescribed>,
+) -> Result<(Vec<String>, T), String> {
     let (opened, staged) = crate::stage::open_image(bytes, name).map_err(|error| match error {
         crate::stage::Unopened::Stage(why) => format!("native pack staging: {why}"),
         crate::stage::Unopened::Image(why) => format!("native pack header: {why:?}"),
@@ -157,12 +198,42 @@ fn inspect_names(bytes: &[u8], name: &str) -> Result<Vec<String>, String> {
             names.push(word.to_owned());
         }
     }
-    Ok(names)
+    match then(opened) {
+        Ok(read) => Ok((names, read)),
+        Err(Undescribed::Refused(why)) => Err(why),
+        Err(Undescribed::Panicked) => {
+            // Mid-entry: never closed or unstaged (as inspection does, DES-443 r3 §4).
+            core::mem::forget(inspection);
+            Err("native pack describe panicked".into())
+        }
+    }
+}
+
+/// Without the staged-image loader nothing is ever opened or described.
+#[cfg(not(unix))]
+enum Undescribed {}
+
+/// No image is ever opened here.
+#[cfg(not(unix))]
+enum Unopened {}
+
+#[cfg(not(unix))]
+fn inspect<T>(
+    _bytes: &[u8],
+    _name: &str,
+    _then: impl FnOnce(&Unopened) -> Result<T, Undescribed>,
+) -> Result<(Vec<String>, T), String> {
+    Err("native pack inspection requires a platform with the native staged-image loader".into())
 }
 
 #[cfg(not(unix))]
-fn inspect_names(_bytes: &[u8], _name: &str) -> Result<Vec<String>, String> {
-    Err("native pack inspection requires a platform with the native staged-image loader".into())
+fn stated(
+    opened: &Unopened,
+    _stamp: &busbar_plugin_abi::stamp::Stamp,
+    _kind: busbar_plugin_abi::types::KindCode,
+    _name: &str,
+) -> Result<Vec<u8>, Undescribed> {
+    match *opened {}
 }
 
 #[cfg(all(test, unix))]
