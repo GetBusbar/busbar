@@ -806,7 +806,10 @@ async fn run(
                     root: &offline_rules,
                     fetch: None,
                     resolve_builtins: false,
-                    secret_axis: None,
+                    // The native secret axis this boot's images published above, as `--validate`
+                    // judges with: a linked secret image (`env`, `file`) is linked, not a dropped-in
+                    // plugin the registry must hold.
+                    secret_axis: Some(&root::native_secrets::NATIVE),
                 },
             )
             .map(drop)
