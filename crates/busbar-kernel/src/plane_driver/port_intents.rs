@@ -2009,7 +2009,7 @@ impl<K: Calls + ?Sized> Task<'_, K> {
 /// Whether a write or wake is bound to the verified caller by its own flags: a STORE or DELETE in the
 /// caller's scope (`LK_CALLER`, never the instance-wide host chain `LK_CHAIN` alone), an append to
 /// the caller's own host chain (a STORE whose flags are exactly `LK_CALLER | LK_CHAIN`: a plane's
-/// per-task event chain; the resolver keys it by the verified caller's scope as it keys the
+/// per-caller event chain; the resolver keys it by the verified caller's scope as it keys the
 /// caller's records, `Resolver::scope`, so a plane can never name another caller's chain), a SIGNAL
 /// that wakes only the caller's own held stream (`LK_CALLER`), a COMMIT whose every record is the
 /// caller's (`REC_CALLER`). A DATA unit drives no other write: its records are the caller's by the
