@@ -111,9 +111,12 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
             }],
         });
     let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
+    // `keys` beside the operator: the census probes through full-scope admin keys the operator
+    // mints, each its own principal with its own mutation budgets (docs/admin-api.md: the static
+    // operator token is one shared principal, and its 10/min config budget cannot hold the census).
     let mut document = serde_json::json!({
         "providers": {},
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "auth": { "chain": [], "admin_auth": [operator, "keys"], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
         "identity-providers": {},
@@ -231,11 +234,11 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
         .timeout(std::time::Duration::from_secs(5))
         .build()
         .expect("the bounded census client builds");
-    let ask = |addr: std::net::SocketAddr, method: &str, path: &str| {
+    let ask = |addr: std::net::SocketAddr, token: &str, method: &str, path: &str| {
         let method = reqwest::Method::from_bytes(method.as_bytes()).unwrap();
         let req = client
             .request(method.clone(), format!("http://{addr}{path}"))
-            .header("authorization", "Bearer admintok");
+            .header("authorization", format!("Bearer {token}"));
 
         let req = if method == reqwest::Method::GET {
             req
@@ -258,7 +261,7 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
         }
     };
 
-    let (status, body) = ask(addr, "GET", &format!("{PREFIX}/openapi.json")).await;
+    let (status, body) = ask(addr, "admintok", "GET", &format!("{PREFIX}/openapi.json")).await;
     let doc = json::parse_value(body.as_bytes()).expect("the served openapi.json parses");
     assert_eq!(
         doc["openapi"], "3.1.0",
@@ -337,12 +340,107 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
             .collect::<Vec<_>>()
             .join("/")
     };
+    let paths: BTreeSet<&String> = documented.keys().map(|(_, p)| p).collect();
+    let unmatched = format!("{PREFIX}/no-such-admin-route/resolve");
+
+    // The admin gate spends a principal's mutation budget BEFORE routing, failed attempts and 405s
+    // included (docs/admin-api.md: config 10/min, CRUD 60/min, plugin-inspect 30/min, per
+    // principal, fixed one-minute windows), and the budgets are fixed, not an operator setting.
+    // An over-budget request is answered 429 by the gate, which says nothing of the router, so
+    // every request below is planned onto a principal whose budget in its class still holds it,
+    // by the gate's own spend rule and classifier. No principal is planned past any budget even
+    // if the whole census lands in one window; a 429 below is therefore a census failure.
+    let mut plan: BTreeMap<(String, String), usize> = BTreeMap::new();
+    let mut spent: Vec<std::collections::HashMap<busbar_kernel::ratelimit::MutationClass, u32>> =
+        vec![Default::default()];
+    {
+        let mut assign = |method: &str, path: &str| -> usize {
+            if !busbar_kernel::ratelimit::admin_request_spends_budget(&app.port_seats, method, path)
+            {
+                return 0;
+            }
+            let class =
+                busbar_kernel::ratelimit::classify_admin_mutation(&app.port_seats, method, path);
+            assert!(
+                class.limit() > 0,
+                "{method} {path} spends the {} class, which admits nothing",
+                class.label()
+            );
+            let room = spent
+                .iter()
+                .position(|used| used.get(&class).copied().unwrap_or(0) < class.limit());
+            let at = match room {
+                Some(at) => at,
+                None => {
+                    spent.push(Default::default());
+                    spent.len() - 1
+                }
+            };
+            *spent[at].entry(class).or_insert(0) += 1;
+            at
+        };
+        for m in METHODS {
+            plan.insert((m.to_string(), unmatched.clone()), assign(m, &unmatched));
+        }
+        for path in &paths {
+            for m in METHODS {
+                let op = (m.to_string(), (*path).clone());
+                if documented.contains_key(&op) && kernel_loop.contains(&op) {
+                    continue;
+                }
+                let at = assign(m, &concrete(path));
+                plan.insert(op, at);
+            }
+        }
+    }
+    // Each census principal is a full-scope admin key, minted once by the operator (one CRUD
+    // mutation of the operator's budget each).
+    let mut tokens: Vec<String> = Vec::with_capacity(spent.len());
+    for (index, used) in spent.iter().enumerate() {
+        let mut counts: Vec<String> = used
+            .iter()
+            .map(|(class, n)| format!("{}={n}/{}", class.label(), class.limit()))
+            .collect();
+        counts.sort();
+        eprintln!("OpenAPI census principal {index}: {}", counts.join(" "));
+        let response = client
+            .post(format!("http://{addr}{PREFIX}/keys"))
+            .header("authorization", "Bearer admintok")
+            .header("content-type", "application/json")
+            .body(
+                serde_json::json!({
+                    "name": format!("openapi-census-{index}"),
+                    "admin": { "scope": "full" },
+                })
+                .to_string(),
+            )
+            .send()
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let text = response.text().await.unwrap();
+        assert_eq!(
+            status, 201,
+            "the operator mints census principal {index}: {text}"
+        );
+        let minted = json::parse_value(text.as_bytes()).expect("the minted key is JSON");
+        tokens.push(
+            minted["token"]
+                .as_str()
+                .expect("the mint returns the admin key's credential once")
+                .to_owned(),
+        );
+    }
+    let principal_of = |op: &(String, String)| -> usize {
+        *plan
+            .get(op)
+            .unwrap_or_else(|| panic!("the census planned no principal for {op:?}"))
+    };
+
     let mut fallback: BTreeMap<&str, (u16, String)> = BTreeMap::new();
     for m in METHODS {
-        fallback.insert(
-            m,
-            ask(addr, m, &format!("{PREFIX}/no-such-admin-route/resolve")).await,
-        );
+        let token = &tokens[principal_of(&(m.to_string(), unmatched.clone()))];
+        fallback.insert(m, ask(addr, token, m, &unmatched).await);
     }
     assert_eq!(
         fallback["GET"].0, 404,
@@ -353,7 +451,6 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
 
     let mut probed = BTreeSet::new();
     let mut skipped = BTreeSet::new();
-    let paths: BTreeSet<&String> = documented.keys().map(|(_, p)| p).collect();
     let census_started = std::time::Instant::now();
     for path in paths {
         eprintln!(
@@ -370,8 +467,22 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
                     );
                     continue;
                 }
-                _ => ask(addr, m, &concrete(path)).await,
+                _ => ask(addr, &tokens[principal_of(&op)], m, &concrete(path)).await,
             };
+            if answer.0 == 429 {
+                if documented.contains_key(&op) {
+                    assert!(
+                        probed.insert(op.clone()),
+                        "documented operation probed twice: {op:?}"
+                    );
+                }
+                failures.push(format!(
+                    "{m} {path} was shed 429 before routing: the census overspent its \
+                     principal's mutation budget, so the router's answer is unknown: {}",
+                    answer.1
+                ));
+                continue;
+            }
             let Some(statuses) = documented.get(&op) else {
                 if answer.0 != 405 && answer != fallback[m] {
                     failures.push(format!(
