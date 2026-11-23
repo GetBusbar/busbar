@@ -100,12 +100,24 @@ pub fn login_presentation(extensions: &[u8]) -> Result<Option<LoginPresentation>
 fn valid_path(path: &str) -> bool {
     let bytes = path.as_bytes();
     let (mut at, mut command, mut arity, mut count) = (0, 0u8, 0, 0usize);
+    let mut comma = false;
     while at < bytes.len() {
-        if bytes[at].is_ascii_whitespace() || bytes[at] == b',' {
+        if matches!(bytes[at], b' ' | b'\t' | b'\n' | b'\r') {
+            at += 1;
+            continue;
+        }
+        if bytes[at] == b',' {
+            if count == 0 || comma {
+                return false;
+            }
+            comma = true;
             at += 1;
             continue;
         }
         if bytes[at].is_ascii_alphabetic() {
+            if comma {
+                return false;
+            }
             if command != 0 && arity != 0 && (count == 0 || count % arity != 0) {
                 return false;
             }
@@ -130,6 +142,7 @@ fn valid_path(path: &str) -> bool {
         if command == 0 || arity == 0 {
             return false;
         }
+        comma = false;
         if command == b'A' && matches!(count % 7, 3 | 4) {
             if !matches!(bytes[at], b'0' | b'1') {
                 return false;
@@ -177,17 +190,12 @@ fn valid_path(path: &str) -> bool {
         if !number.is_finite() || number.abs() > 1_000_000.0 {
             return false;
         }
-        if command == b'A' {
-            if count % 7 < 2 && number < 0.0 {
-                return false;
-            }
-            if matches!(count % 7, 3 | 4) && number != 0.0 && number != 1.0 {
-                return false;
-            }
+        if command == b'A' && count % 7 < 2 && number < 0.0 {
+            return false;
         }
         count += 1;
     }
-    command != 0 && (arity == 0 || (count > 0 && count % arity == 0))
+    !comma && command != 0 && (arity == 0 || (count > 0 && count % arity == 0))
 }
 
 #[cfg(test)]
@@ -209,6 +217,7 @@ mod tests {
     fn presentation_accepts_only_bounded_inert_data() {
         for path in [
             "M0 0h9v9H0z",
+            "M0, 1 2,3L4\t5",
             "M1 2C3.5-4.5 5 6 7 8z",
             "M0 0A8.01 8.01 0 0016 8z",
         ] {
@@ -217,6 +226,13 @@ mod tests {
         for path in [
             "",
             "L1 2",
+            ",M0 0",
+            "M,0 0",
+            "M0,,0",
+            "M0 0, L1 1",
+            "M0 0,",
+            "M0 0Z,",
+            "M0\x0c1",
             "M1",
             "M0 0X1 2",
             "M0 0LNaN 1",
@@ -245,12 +261,16 @@ mod tests {
         ] {
             assert!(login_presentation(&encode(&[(EXT_LOGIN_PRESENTATION, bad)])).is_err());
         }
-        assert!(login_presentation(&encode(&[(
-            EXT_LOGIN_PRESENTATION,
-            &vec![b' '; MAX_PRESENTATION_BYTES + 1]
-        )]))
-        .is_err());
         let json = crate::json::to_vec(&declaration("M0 0L1 1")).unwrap();
+        let valid = declaration("M0 0L1 1");
+        let mut padded = crate::json::to_vec(&valid).unwrap();
+        padded.resize(MAX_PRESENTATION_BYTES, b' ');
+        assert_eq!(
+            login_presentation(&encode(&[(EXT_LOGIN_PRESENTATION, &padded)])),
+            Ok(Some(valid))
+        );
+        padded.push(b' ');
+        assert!(login_presentation(&encode(&[(EXT_LOGIN_PRESENTATION, &padded)])).is_err());
         assert!(login_presentation(&encode(&[
             (EXT_LOGIN_PRESENTATION, &json),
             (EXT_LOGIN_PRESENTATION, &json)
