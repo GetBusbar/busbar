@@ -319,7 +319,8 @@ pub struct LaneHealthSnapshot {
 /// One per-member set breaker cell's portable state (the FSM triple; windows/probe/SWRR stay ephemeral).
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct MemberSetCellHealthSnapshot {
-    pub pool: String,
+    /// The member set the cell guards (`""` = the lane's default cell).
+    pub set: String,
     pub breaker_state: u64,
     pub cooldown_until: u64,
     pub streak: u32,
