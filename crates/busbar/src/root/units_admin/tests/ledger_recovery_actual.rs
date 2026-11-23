@@ -177,7 +177,9 @@ async fn post_with_credential(
             None,
         )
         .expect("the operator request head");
-    let body = json::to_vec(body).unwrap();
+    // The funded input holds exactly its credited bytes (`finish_input` refuses spare capacity as
+    // foreign input): copy the encoding into an allocation of its own length.
+    let body = json::to_vec(body).unwrap().as_slice().to_vec();
     let credit = request.binding().request().try_reserve(body.len()).unwrap();
     let pending = request
         .finish_input(busbar_contract::secure::SecureVec::from(body), credit)

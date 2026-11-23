@@ -62,6 +62,11 @@ pub fn configure_server_timing(enabled: bool) {
     let _ = SERVER_TIMING_ENABLED.set(enabled);
 }
 
+/// Whether `Server-Timing` is on for this process ([`configure_server_timing`]; unset = off).
+pub(crate) fn server_timing_on() -> bool {
+    SERVER_TIMING_ENABLED.get().copied().unwrap_or(false)
+}
+
 /// One request's `Server-Timing: busbar;dur=<ms>` measurement: Busbar's OWN added latency, the
 /// request's wall-clock MINUS the upstream round trip the forward path recorded while it ran
 /// [`ServerTiming::measure`] (`PlaneUnits::attempts`). A request that dispatched no upstream call
