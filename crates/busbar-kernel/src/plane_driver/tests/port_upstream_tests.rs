@@ -2334,3 +2334,89 @@ fn gated_unit_follow_exchange_reply_never_reaches_the_client_past_the_gate() {
     );
     assert!(matches!(out, Ok(Attempted::Served { .. })), "{out:?}");
 }
+
+/// An END closes one reply's output window, not screening for the unit: a follow exchange's
+/// reply must get its own gate call before any of its content reaches the client.
+#[test]
+fn gated_unit_follow_exchange_after_end_screens_its_reply() {
+    let plane = forwarding();
+    queue(&plane, vec![head("one")]);
+    pieces(
+        &plane,
+        vec![
+            vec![It::Respond(200)],
+            vec![
+                It::Body(b"safe"),
+                It::Output(b"safe"),
+                It::UpNew(1, 0, 0),
+                It::UpMethod("POST"),
+                It::UpPath("/more"),
+            ],
+            vec![It::End],
+            // Follow exchange HEAD, then its content with no OUTPUT stated.
+            vec![],
+            vec![It::Body(b"secret"), It::End],
+            // The plane renders the gate's refusal in the already-started answer.
+            vec![It::Body(b"event: error\n\n"), It::End],
+        ],
+    );
+    let mut members = walk(&["a"]);
+    let (mut far, tap, _) = streamer(vec![
+        (200, vec![Ok(Chunk::Body(b"first".to_vec()))]),
+        (200, vec![Ok(Chunk::Body(b"follow".to_vec()))]),
+    ]);
+    let gate = Gated::new(
+        Some(&*tap as &dyn ClientSink),
+        crate::config::DEFAULT_OUTPUT_WINDOW_BYTES,
+    );
+    let mut task = begin(&plane);
+    let out = run_attempts(
+        &mut task,
+        &Wants::default(),
+        "chat",
+        "m",
+        &mut members,
+        &mut far,
+        &gate,
+    );
+    assert_eq!(far.replies.len(), 0, "both exchanges were opened");
+    assert_eq!(
+        gate.screened(),
+        [Some(b"safe".to_vec()), None],
+        "the first END must not bypass screening of the follow reply"
+    );
+    assert_eq!(
+        *tap.got.lock().unwrap(),
+        vec![
+            ToClient::Head {
+                status: 200,
+                fields: vec![]
+            },
+            ToClient::Body(b"safe".to_vec()),
+            ToClient::End,
+            ToClient::Body(b"event: error\n\n".to_vec()),
+            ToClient::End,
+        ],
+        "only the allowed first reply and the rendered refusal reach the client"
+    );
+    let fed: Vec<_> = plane
+        .piece_log
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(from, exchange, flags, _)| (*from, *exchange, *flags))
+        .collect();
+    assert_eq!(
+        fed,
+        vec![
+            (FROM_UPSTREAM, 0, P_HEAD),
+            (FROM_UPSTREAM, 0, P_BODY),
+            (FROM_UPSTREAM, 0, P_END),
+            (FROM_UPSTREAM, 1, P_HEAD),
+            (FROM_UPSTREAM, 1, P_BODY),
+            (FROM_UPSTREAM, 1, P_ERROR),
+        ],
+        "the refused body belongs to the follow exchange after the first END"
+    );
+    assert!(matches!(out, Ok(Attempted::Served { .. })), "{out:?}");
+}
