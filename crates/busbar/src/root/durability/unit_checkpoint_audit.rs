@@ -45,7 +45,7 @@ pub(crate) struct SelectedAuditIdentity {
     pub boot_nonce: [u8; 16],
     pub user: Option<String>,
     pub labels: Vec<(String, String)>,
-    /// The issuer and client of the core-issued credential the unit was admitted on (OAUTH-CORE
+    /// The issuer and client of the core-issued credential the unit was admitted on (the core-issuer design
     /// S14); absent from every checkpoint of a unit another credential admitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minted_via: Option<(String, String)>,
@@ -282,7 +282,7 @@ pub(super) async fn recover(
         .as_ref()
         .filter(|_| billing.is_some())
         .map_or([0; 16], |identity| identity.boot_nonce);
-    // OAUTH-CORE S14: the client core's issuer minted the unit's credential for, as captured.
+    // Core-issuer design S14: the client core's issuer minted the unit's credential for, as captured.
     let minted_via = facts
         .selected_identity
         .as_ref()
