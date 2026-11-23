@@ -3521,10 +3521,9 @@ impl KernelServices {
         // root: the press would mint, and the redemption admit, as the root's row.
         if self.units.delegated(unit) {
             let refusal = crate::governance::TicketRefusal::Delegated;
-            return Ran::Now(Stored {
-                value: svc::ticket_refused(refusal.code(), refusal.retry_after_secs()),
-                ..Stored::refused(refusal.reason())
-            });
+            let mut stored = Stored::refused(refusal.reason());
+            stored.value = svc::ticket_refused(refusal.code(), refusal.retry_after_secs());
+            return Ran::Now(stored);
         }
         let Some(facts) = self.facts(caller).filter(|f| f.ticket_prefix.is_some()) else {
             return Ran::Now(Stored::refused(TICKET_NO_PREFIX));
