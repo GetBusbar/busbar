@@ -302,11 +302,8 @@ async fn try_build_application(
     let hosted_credentials = auth_library.is_some();
     static BUILDING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _building = BUILDING.lock().await;
+    // The root's registrations, its issuer of core credentials among them, as main makes them.
     crate::dist_root_install::install();
-    // The composition root's registration of its issuer of core credentials, as main makes it:
-    // once per process, since the seam is process-wide.
-    static ISSUER: std::sync::Once = std::sync::Once::new();
-    ISSUER.call_once(busbar_core_oauth2::install::<crate::root::connector::AuthServerConns>);
 
     let store_library = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&store_library).name;
@@ -680,16 +677,16 @@ async fn try_build_application(
         .expect("the OAuth deployment owns governance")
         .core_store_handle()
         .expect("the OAuth deployment retains its admitted Store");
-    if let Some(bound) = crate::root::kernel::ROOT_CARD.card_store() {
+    if let Some(bound) = crate::root::kernel::ROOT_RATE_CARD.rate_card_store() {
         assert!(
             bound.is_bound_to(&price_store),
             "OAuth reloads must retain the price authority's exact CoreStore"
         );
     } else {
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .keep_in_store(price_store, busbar_kernel::door::op_id().counter())
             .expect("the first OAuth deployment binds its native price Store");
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .boot_in_store(None)
             .await
             .expect("the first OAuth deployment boots its native price history");

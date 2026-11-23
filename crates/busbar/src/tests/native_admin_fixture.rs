@@ -135,7 +135,7 @@ impl AdminServing {
         self
     }
 
-    /// Bind no money book at preparation: the test binds the rate-card history (`ROOT_CARD`)
+    /// Bind no money book at preparation: the test binds the rate-card history (`ROOT_RATE_CARD`)
     /// itself, and [`Prepared::serve`] then binds the book over that kept history
     /// (`boot::book_over_kept_prices`) and confirms the limits.
     #[must_use]
@@ -270,6 +270,16 @@ fn exact_numbers(value: &mut busbar_contract::json::Value) {
             .iter_mut()
             .for_each(|(_, member)| exact_numbers(member));
     }
+}
+
+/// `document` as the deployment boots it ([`AdminServing::new`]): the JSON value with every
+/// old-library number token read as its exact number. A test writing the `config.yaml` its
+/// deployment reads writes this, so the file states the numbers the boot read, not token maps.
+pub(crate) fn exact_document(document: impl serde::Serialize) -> busbar_contract::json::Value {
+    let mut document = busbar_contract::json::to_value(&document)
+        .expect("the deployment document is a JSON value");
+    exact_numbers(&mut document);
+    document
 }
 
 /// The served deployment: its admin listener's address, its data listener's address, the admin
