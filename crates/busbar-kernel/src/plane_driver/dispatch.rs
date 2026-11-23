@@ -401,7 +401,7 @@ pub(crate) const fn neutral_sibling_decl(
     }
 }
 
-/// A PLANE'S OAUTH RESOURCE-SERVER ADMISSION FACTS — the audience a token must carry to be spent on
+/// A PLANE'S RESOURCE-SERVER ADMISSION FACTS — the audience a token must carry to be spent on
 /// this plane's mount, and the RFC 9728 metadata URL a refused caller is pointed at. A neutral POD so
 /// a plane crate contributes its admission across the mount seam without naming a core type; core
 /// re-exports it, so `busbar_kernel::plane_driver::dispatch::PlaneAdmission` still resolves there.

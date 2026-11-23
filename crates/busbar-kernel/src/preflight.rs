@@ -542,8 +542,8 @@ fn require_store_plugin(
 /// `store.module`), with the same refusals: a dropped-in store named while `plugins.enabled` is
 /// false names the flag, and a named store the scan did not admit names why (absent, refused by
 /// its trust check, or of another kind). The Store's image admission runs before every other
-/// check (boot and `--validate` alike), so this answers first with the precise reason. Builds no
-/// registry when the store is linked or absent.
+/// check (boot and `--validate` alike), so this answers first with the precise reason. Every
+/// store takes one path: one registry is built and one admission question asked of it.
 ///
 /// # Errors
 /// The store refusal [`plugins_preflight`] gives for the same configuration.
@@ -555,27 +555,42 @@ pub fn store_preflight(
         return Ok(());
     };
     let store_ref = store.module.as_str();
-    if store_ref.trim().is_empty()
-        || linked()?.resolve(store_ref).is_some()
-        || linked_image_answers(busbar_contract::kinds::codes::STORE, store_ref)
-    {
+    if store_ref.trim().is_empty() {
         return Ok(());
-    }
-    if !plugins_cfg.enabled {
-        return Err(store_needs_plugins_error(store_ref, &plugins_cfg.dir));
     }
     let registry_build = root_rows()
         .registry_build
         .ok_or("no composition root installed the plugin registry build")?;
     let registry = registry_build(
         RegistryIn {
-            plugins: Some(plugins_cfg),
+            plugins: plugins_cfg.enabled.then_some(plugins_cfg),
             data_dir: None,
             inventory_only: false,
         },
         &mut |_| {},
     )?;
+    if admitted_image_answers(
+        registry.as_ref(),
+        busbar_contract::kinds::codes::STORE,
+        store_ref,
+    ) {
+        return Ok(());
+    }
+    if !plugins_cfg.enabled {
+        return Err(store_needs_plugins_error(store_ref, &plugins_cfg.dir));
+    }
     require_store_plugin(registry.as_ref(), &plugins_cfg.dir, store_ref)
+}
+
+/// Whether an admitted image of `kind` (its kind word) answers `module`: a row of `registry`, or
+/// one of the images the root admitted at process start ([`RootInstall::linked_images`]). One
+/// question, however the image arrived.
+fn admitted_image_answers(registry: &dyn PluginRows, kind: &str, module: &str) -> bool {
+    registry.resolve(module).is_some_and(|row| row.kind == kind)
+        || root_rows()
+            .linked_images
+            .iter()
+            .any(|image| image.kind == kind && image.answers(module))
 }
 
 pub fn linked() -> Result<Arc<dyn PluginRows>, String> {

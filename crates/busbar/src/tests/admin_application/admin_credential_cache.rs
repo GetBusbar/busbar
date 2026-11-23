@@ -61,7 +61,7 @@ async fn filtered_credential_flush_uses_actual_admin_and_data_caches() {
         "max_admin_scope": "full",
     });
     let mut omitted_settings = common::credentials::settings("api://omitted-cache");
-    omitted_settings.insert("issuer".into(), serde_json::json!(OMITTED_ISSUER));
+    omitted_settings.insert("issuer".into(), OMITTED_ISSUER.into());
     document["identity-providers"]["omitted"] = json::json!({
         "module": oidc_module,
         "settings": omitted_settings,
@@ -86,7 +86,10 @@ async fn filtered_credential_flush_uses_actual_admin_and_data_caches() {
         "cache-omitted",
         &["admins"],
         "api://omitted-cache",
-        serde_json::json!({ "iss": OMITTED_ISSUER }),
+        json::parse_foreign(
+            &json::to_vec(&json::json!({ "iss": OMITTED_ISSUER })).expect("the claims are JSON"),
+        )
+        .expect("the claims read as the signer's"),
     );
     let viewer = common::credentials::token_for("cache-viewer", &["viewers"], AUDIENCE);
 

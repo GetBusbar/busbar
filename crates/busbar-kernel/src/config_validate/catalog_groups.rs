@@ -337,14 +337,14 @@ fn fallback_cycles(groups: &[Group<'_>], errors: &mut Vec<String>) {
 /// catalogs resolved, a lane must be one of them (a rate entry is keyed by the member's config
 /// name); a lane of a plane nothing in this configuration answers to names nothing. An unqualified
 /// lane is a stored 1.5.5 rate card's, read back from rate history, and is not judged here.
-pub(super) fn card_lanes_name_members(
+pub(super) fn rate_card_lanes_name_members(
     cfg: &RootCfg,
-    card: &BTreeMap<String, crate::config::RateEntryCfg>,
+    rate_card: &BTreeMap<String, crate::config::RateEntryCfg>,
     errors: &mut Vec<String>,
 ) {
     use busbar_kernel_ledger::cost::{split_measurement_lane, split_plane_lane};
     let catalogs = cfg.grammar.provider_catalogs();
-    for key in card.keys() {
+    for key in rate_card.keys() {
         if split_measurement_lane(key).is_some() {
             continue;
         }

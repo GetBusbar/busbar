@@ -925,6 +925,7 @@ fn facts_of(case: &Case, dir: &Path) -> Facts {
             names: operator_names,
             digest: operator_digest,
         },
+        exporter_roles: busbar_migrate::ExporterRoles::default(),
     }
 }
 

@@ -13,6 +13,8 @@
 //!   kinds, units and protocol words) plus its distinctive names (repo, manifest name, former names);
 //! - S3 no-plane-string-branch: no literal equal to a plugin word in `==`/`!=`, `eq`, a `match` arm,
 //!   `matches!`, a `const`/`static` array, `serde(rename|alias)`, or a segment of a route path;
+//!   inside an issuer entry's `issuer_crate:` that entry's vocabulary is core's literal, as S2 allows it there;
+//!   an array of two or more literals, each a top-level directory of the repository scanned, is paths;
 //! - S4 auth-reads-no-plane-block: core's authn, ingress and validation code reads no key out of a plane's
 //!   block (it absorbs busbar-contract's `plane_agnostic_auth`, whose plane words S2 now covers everywhere);
 //! - S5 abi-kind-neutral: the plane kind's ABI items carry no authn word outside the `retired {}` list;
@@ -155,6 +157,9 @@ pub(crate) struct Issuer {
     pub dir: String,
     /// The entry's vocabulary, normalized: core's own words inside [`Issuer::dir`] only (S2).
     pub words: Vec<String>,
+    /// The same vocabulary as S3 holds it (lower-case, as [`Vocab::branch`] stores it): core's own literals
+    /// inside [`Issuer::dir`] only (S3).
+    pub branch: Vec<String>,
     /// The authorization-server crate suffix no auth repo carries (`-<alias>-as`, S9).
     pub server_crate: String,
     /// The well-known authorization-server paths core serves (S9).
@@ -189,6 +194,12 @@ impl Vocab {
                 vocab.issuers.push(Issuer {
                     dir: format!("crates/{issuer_crate}/"),
                     words: entry.vocabulary.iter().map(|w| normalize(w)).collect(),
+                    branch: entry
+                        .vocabulary
+                        .iter()
+                        .filter(|w| !core.contains(&normalize(w)))
+                        .map(|w| w.to_ascii_lowercase())
+                        .collect(),
                     server_crate: format!(
                         "-{}{SERVER_CRATE_SUFFIX}",
                         entry.alias.as_deref().unwrap_or(&entry.repo)
@@ -376,6 +387,15 @@ fn issuer_concept(list: &BTreeMap<String, String>, issuer: &Issuer) -> BTreeMap<
     out
 }
 
+/// The branch words as S3 reads them inside an issuer crate: the protocol literals core serves are its own.
+fn issuer_words(branch: &BTreeSet<String>, issuer: &Issuer) -> BTreeSet<String> {
+    let mut out = branch.clone();
+    for word in &issuer.branch {
+        out.remove(word);
+    }
+    out
+}
+
 /// S12 issuer-plane-blind: each issuer crate (tests included) holds no plane root term, plane key or plane
 /// name (the generated word list of S2, plus the planes' names). Its entry's vocabulary is its own.
 /// DESIGN-REFINE R22 keeps the kernel's top-level issuer block, so the kernel is not asked to drop that
@@ -426,6 +446,8 @@ fn lit_str(expr: &Expr) -> Option<String> {
 
 struct Branch<'v> {
     words: &'v BTreeSet<String>,
+    /// The top-level directory names of the repository scanned: a table of them is paths, not words.
+    roots: &'v BTreeSet<String>,
     hits: Vec<(usize, String)>,
 }
 
@@ -459,12 +481,23 @@ impl Branch<'_> {
         }
     }
 
-    /// The literals of an array initializer (`[..]`, `&[..]`), recursively.
+    /// A table of the repository's own roots: at least two literals, every literal the name of a top-level
+    /// directory of the repository scanned (`["crates", "dist"]`). Its literals are paths, not words.
+    fn roots_table(&self, array: &syn::ExprArray) -> bool {
+        let literals: Vec<String> = array.elems.iter().filter_map(lit_str).collect();
+        literals.len() >= 2 && literals.iter().all(|value| self.roots.contains(value))
+    }
+
+    /// The literals of an array initializer (`[..]`, `&[..]`), recursively; a table of the repository's
+    /// own top-level directories is paths, not words.
     fn check_array(&mut self, expr: &Expr) {
         match expr {
             Expr::Array(array) => {
+                let table = self.roots_table(array);
                 for elem in &array.elems {
-                    self.check_expr(elem, "a const array");
+                    if !table {
+                        self.check_expr(elem, "a const array");
+                    }
                     self.check_array(elem);
                 }
             }
@@ -589,10 +622,15 @@ impl<'ast> Visit<'ast> for Branch<'_> {
     }
 }
 
-/// S3 over one parsed file.
-pub(crate) fn branch_hits(file: &syn::File, words: &BTreeSet<String>) -> Vec<(usize, String)> {
+/// S3 over one parsed file; `roots` are the top-level directory names of the repository scanned.
+pub(crate) fn branch_hits(
+    file: &syn::File,
+    words: &BTreeSet<String>,
+    roots: &BTreeSet<String>,
+) -> Vec<(usize, String)> {
     let mut scan = Branch {
         words,
+        roots,
         hits: Vec::new(),
     };
     scan.visit_file(file);
@@ -952,8 +990,14 @@ fn emit(findings: &mut Vec<String>, rel: &str, hits: Vec<(usize, String)>, rule:
     }
 }
 
-/// Every rule S1-S6 over one core source file (`rel` from the repository root).
-pub(crate) fn core_file_findings(rel: &str, text: &str, vocab: &Vocab) -> Vec<String> {
+/// Every rule S1-S6 over one core source file (`rel` from the repository root); `roots` are the names of the
+/// repository's top-level directories (S3: a table of them is paths, not words).
+pub(crate) fn core_file_findings(
+    rel: &str,
+    text: &str,
+    vocab: &Vocab,
+    roots: &BTreeSet<String>,
+) -> Vec<String> {
     let mut findings = Vec::new();
     let parsed = syn::parse_file(text);
     let file = match &parsed {
@@ -973,16 +1017,18 @@ pub(crate) fn core_file_findings(rel: &str, text: &str, vocab: &Vocab) -> Vec<St
         }
     }
     let issuer_list;
-    let list = match vocab
+    let issuer_branch;
+    let (list, branch) = match vocab
         .issuers
         .iter()
         .find(|issuer| rel.starts_with(&issuer.dir))
     {
         Some(issuer) => {
             issuer_list = issuer_concept(&vocab.concept, issuer);
-            &issuer_list
+            issuer_branch = issuer_words(&vocab.branch, issuer);
+            (&issuer_list, &issuer_branch)
         }
-        None => &vocab.concept,
+        None => (&vocab.concept, &vocab.branch),
     };
     let concept: Vec<(usize, String)> = concept_hits(text, file, list, &vocab.compounds)
         .into_iter()
@@ -999,7 +1045,7 @@ pub(crate) fn core_file_findings(rel: &str, text: &str, vocab: &Vocab) -> Vec<St
         emit(
             &mut findings,
             rel,
-            branch_hits(file, &vocab.branch),
+            branch_hits(file, branch, roots),
             "S3 no-plane-string-branch",
             "core branches on a plugin word: ",
         );
@@ -1050,8 +1096,13 @@ pub(crate) fn core_file_findings(rel: &str, text: &str, vocab: &Vocab) -> Vec<St
 pub(crate) fn scan_core(root: &Path, vocab: &Vocab) -> Outcome {
     let mut findings = Vec::new();
     let mut files = Vec::new();
+    // S3: the repository's top-level directory names (every directory directly under the root).
+    let mut roots = BTreeSet::new();
     for dir in sorted_entries(root)? {
         let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if dir.is_dir() && !name.is_empty() {
+            roots.insert(name.to_string());
+        }
         if matches!(name, "dist" | "target") || name.starts_with('.') {
             continue;
         }
@@ -1074,7 +1125,7 @@ pub(crate) fn scan_core(root: &Path, vocab: &Vocab) -> Outcome {
         if test_file(Path::new(&relative)) || test_modules.iter().any(|m| m.covers(&file)) {
             continue;
         }
-        findings.extend(core_file_findings(&relative, &text, vocab));
+        findings.extend(core_file_findings(&relative, &text, vocab, &roots));
     }
     findings.extend(foreign_kinds(root)?);
     findings.extend(issuer_blind(root, vocab)?);

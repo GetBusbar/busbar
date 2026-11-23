@@ -167,6 +167,17 @@ pub struct InstalledExporter {
     pub words: Vec<String>,
 }
 
+/// The 1.5.5 `module:` words of the exporters the 1.x markers name by their telemetry role (data the
+/// distribution states, `[package.metadata.busbar.installed-exporter-roles]`; never a literal here).
+/// Empty words by default: a marker then names no exporter.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExporterRoles {
+    /// The exporter the retired top-level `metrics:` block folded under (its export type key).
+    pub metrics: String,
+    /// The exporter the retired `observability:` trace URL folded into.
+    pub traces: String,
+}
+
 /// The keys instance and the carriers 1.5.5's key reader took a key from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeysCarriers {

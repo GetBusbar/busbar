@@ -380,11 +380,7 @@ pub fn claim_conflict(
         return line;
     }
     let named = |identity: &str, signer: &crate::admit::Signer| {
-        let origin = match signer {
-            crate::admit::Signer::Linked => Some("linked".to_owned()),
-            crate::admit::Signer::Dropped { .. } => file_of(identity),
-        };
-        origin.map_or_else(
+        signer.origin(identity, file_of).map_or_else(
             || format!("'{identity}'"),
             |origin| format!("'{identity}' from {origin}"),
         )

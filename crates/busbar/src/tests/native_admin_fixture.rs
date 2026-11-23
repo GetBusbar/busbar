@@ -1366,7 +1366,7 @@ mod native_candidate_factory_tests {
         std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the signing key");
         let trusted = plugins::trusted_config(&directory);
         let operator = bind_operator(&trusted);
-        let mut document = serde_json::json!({
+        let mut document = busbar_contract::json::json!({
             "providers": {},
             "groups": {},
             "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
@@ -1374,7 +1374,7 @@ mod native_candidate_factory_tests {
             "store": { "module": module, "settings": settings },
             "advanced": {  },
         });
-        document["identity-providers"][operator] = serde_json::json!({
+        document["identity-providers"][operator] = busbar_contract::json::json!({
             "module": operator,
             "settings": { "sha256": plugins::operator_sha256_of(&operator_token) }
         });

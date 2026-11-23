@@ -12,14 +12,14 @@ use crate::{AuditChain, AuditRecord, Fingerprint};
 /// A decoded chain row. Boxing keeps cold read collections compact without enlarging every
 /// request-path unit record or changing its journal format.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AuditLinkedRecord {
+pub enum AuditChainRecord {
     /// A unit under any supported legacy or link recipe.
     Unit(Box<AuditRecord>),
     /// A Bootstrap-certified per-boot key in the link chain.
     NotaryKey(Box<NotaryKeyRecord>),
 }
 
-impl AuditLinkedRecord {
+impl AuditChainRecord {
     /// The node whose chain contains the row.
     #[must_use]
     pub fn node(&self) -> u64 {
@@ -40,10 +40,10 @@ impl AuditLinkedRecord {
 
     /// The link timestamp, zero for legacy unit records without one.
     #[must_use]
-    pub fn linked_ms(&self) -> u64 {
+    pub fn chained_ms(&self) -> u64 {
         match self {
-            Self::Unit(record) => record.linked_ms,
-            Self::NotaryKey(record) => record.linked_ms,
+            Self::Unit(record) => record.chained_ms,
+            Self::NotaryKey(record) => record.chained_ms,
         }
     }
 
@@ -87,25 +87,25 @@ impl AuditLinkedRecord {
 
 /// Decode every existing unit recipe through its original decoder, or a certificate through
 /// its versioned decoder. Recognized malformed rows fail; non-chain rows return None.
-pub fn linked_record_from_journal_body(
+pub fn chain_record_from_journal_body(
     bytes: &[u8],
     class: &dyn Fn(&str) -> Option<MeterClassId>,
-) -> Result<Option<AuditLinkedRecord>, String> {
+) -> Result<Option<AuditChainRecord>, String> {
     if let Some(record) = notary_key_from_journal_body(bytes)? {
-        return Ok(Some(AuditLinkedRecord::NotaryKey(Box::new(record))));
+        return Ok(Some(AuditChainRecord::NotaryKey(Box::new(record))));
     }
     crate::from_journal_body(bytes, class)
-        .map(|record| record.map(|record| AuditLinkedRecord::Unit(Box::new(record))))
+        .map(|record| record.map(|record| AuditChainRecord::Unit(Box::new(record))))
 }
 
 /// Check a complete chain from genesis, including certificates and legacy unit rows.
-pub fn verify_linked_chain(records: &[AuditLinkedRecord]) -> Result<(), String> {
+pub fn verify_linked_chain(records: &[AuditChainRecord]) -> Result<(), String> {
     walk(records, true)
 }
 
 /// Check continuity within a window. Its first predecessor is context, not independently
 /// authenticated trust; callers must resolve stamp/Bootstrap authority separately.
-pub fn verify_linked_window(records: &[AuditLinkedRecord]) -> Result<(), String> {
+pub fn verify_linked_window(records: &[AuditChainRecord]) -> Result<(), String> {
     walk(records, false)
 }
 
@@ -114,19 +114,19 @@ impl AuditChain {
     /// NOT integrity or authority verification: boot must retain a damaged tail's position so
     /// it can report a break without reusing old sequence numbers. Call verify_linked_window
     /// and the authority walk separately before authenticating history.
-    pub fn resume_linked(records: &[AuditLinkedRecord]) -> Result<Self, String> {
+    pub fn resume_linked(records: &[AuditChainRecord]) -> Result<Self, String> {
         let mut chain = Self::new();
         for record in records {
             match record {
-                AuditLinkedRecord::Unit(record) => chain.heads.observe(record),
-                AuditLinkedRecord::NotaryKey(record) => chain.heads.observe_notary_key(record),
+                AuditChainRecord::Unit(record) => chain.heads.observe(record),
+                AuditChainRecord::NotaryKey(record) => chain.heads.observe_notary_key(record),
             }
         }
         if let Some(last) = records.last() {
             chain = chain.sealing_as(last.node());
             chain.tail_hash = match last {
-                AuditLinkedRecord::Unit(record) => record.hash.clone(),
-                AuditLinkedRecord::NotaryKey(record) => record.fingerprint.to_string(),
+                AuditChainRecord::Unit(record) => record.hash.clone(),
+                AuditChainRecord::NotaryKey(record) => record.fingerprint.to_string(),
             };
             chain.next_seq = last
                 .chain_seq()
@@ -137,7 +137,7 @@ impl AuditChain {
     }
 }
 
-fn walk(records: &[AuditLinkedRecord], genesis: bool) -> Result<(), String> {
+fn walk(records: &[AuditChainRecord], genesis: bool) -> Result<(), String> {
     let Some(first) = records.first() else {
         return Ok(());
     };

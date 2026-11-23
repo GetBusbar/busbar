@@ -70,9 +70,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::json;
+use busbar_contract::json::{json, JsonValueTrait as _, Value};
 use e2e_support::{bearer, chat_answer, post_json, send, Deployment, Key, Node, Scripted, WAIT};
-use serde_json::Value;
 
 // ------------------------------------------------------------------------------------------------
 // The priced llm deployment: one pool of two members on two providers.
@@ -225,7 +224,7 @@ fn served(east: &Scripted, west: &Scripted) -> (usize, usize) {
 fn admin_json(node: &Node, path: &str) -> Value {
     let reply = node.operator("GET", path, None);
     assert_eq!(reply.status, 200, "GET {path}: {}", reply.text());
-    serde_json::from_slice(&reply.body)
+    busbar_contract::json::parse_value(&reply.body)
         .unwrap_or_else(|why| panic!("GET {path} answers JSON ({why}): {}", reply.text()))
 }
 
@@ -235,10 +234,9 @@ fn whole(value: &Value) -> Option<u128> {
     if let Some(n) = value.as_u64() {
         return Some(u128::from(n));
     }
-    let text = match value {
-        Value::String(text) => text.clone(),
-        Value::Number(number) => number.to_string(),
-        _ => return None,
+    let text = match value.as_str() {
+        Some(text) => text.to_owned(),
+        None => busbar_contract::json::number_text(value)?,
     };
     let (int, frac) = text.split_once('.').unwrap_or((text.as_str(), ""));
     if !frac.bytes().all(|b| b == b'0') {
@@ -331,7 +329,7 @@ fn member_matches(rows: &[Value], expect: &Expected) -> Result<(), String> {
         match expect
             .classes
             .iter()
-            .find(|(name, _, _)| *name == class.as_str())
+            .find(|(name, _, _)| *name == class)
         {
             Some((_, count, price)) => {
                 if whole(&usage["count"]) != Some(*count) || cost != *price {
@@ -352,7 +350,7 @@ fn member_matches(rows: &[Value], expect: &Expected) -> Result<(), String> {
         }
     }
     for (class, _, _) in &expect.classes {
-        if !classes.contains_key(*class) {
+        if !classes.contains_key(class) {
             return Err(format!(
                 "member `{}` does not state class `{class}`: {row}",
                 expect.member
@@ -391,7 +389,7 @@ fn plane_of(node: &Node, term: &str) -> (Value, Value) {
 fn declared_facts(kind_row: &Value) -> BTreeSet<String> {
     kind_row["record_attributes"]["properties"]
         .as_object()
-        .map(|properties| properties.keys().cloned().collect())
+        .map(|properties| properties.iter().map(|(name, _)| name.to_owned()).collect())
         .unwrap_or_default()
 }
 
@@ -404,7 +402,7 @@ fn facts_of_source(kind_row: &Value, source: &str) -> BTreeSet<String> {
             properties
                 .iter()
                 .filter(|(_, schema)| schema["source"] == source)
-                .map(|(name, _)| name.clone())
+                .map(|(name, _)| name.to_owned())
                 .collect()
         })
         .unwrap_or_default()
@@ -473,24 +471,20 @@ impl Vocabulary {
 /// Every member name of `value` that is a plane word, outside the plane-declared class maps
 /// (`classes`) and fact maps (`attributes`), as `path: member (word)`.
 fn plane_words(value: &Value, words: &Vocabulary, path: &str, out: &mut Vec<String>) {
-    match value {
-        Value::Object(members) => {
-            for (name, inner) in members {
-                if let Some(word) = words.hit(name) {
-                    out.push(format!("{path}/{name} ({word})"));
-                }
-                if name == "classes" || name == "attributes" {
-                    continue;
-                }
-                plane_words(inner, words, &format!("{path}/{name}"), out);
+    if let Some(members) = value.as_object() {
+        for (name, inner) in members {
+            if let Some(word) = words.hit(name) {
+                out.push(format!("{path}/{name} ({word})"));
             }
-        }
-        Value::Array(items) => {
-            for (at, item) in items.iter().enumerate() {
-                plane_words(item, words, &format!("{path}/{at}"), out);
+            if name == "classes" || name == "attributes" {
+                continue;
             }
+            plane_words(inner, words, &format!("{path}/{name}"), out);
         }
-        _ => {}
+    } else if let Some(items) = value.as_array() {
+        for (at, item) in items.iter().enumerate() {
+            plane_words(item, words, &format!("{path}/{at}"), out);
+        }
     }
 }
 
@@ -610,26 +604,27 @@ const MCP_TOOL: &str = "ping";
 const MCP_DESCRIPTION: &str = "Returns the label it was given.";
 
 fn canonical(value: &Value) -> String {
-    match value {
-        Value::Object(map) => {
-            let mut members: Vec<(&String, &Value)> = map.iter().collect();
-            members.sort_by(|a, b| a.0.cmp(b.0));
-            let body: Vec<String> = members
-                .into_iter()
-                .map(|(k, v)| format!("{}:{}", Value::from(k.as_str()), canonical(v)))
-                .collect();
-            format!("{{{}}}", body.join(","))
-        }
-        Value::Array(items) => {
-            let body: Vec<String> = items.iter().map(canonical).collect();
-            format!("[{}]", body.join(","))
-        }
-        other => other.to_string(),
+    if let Some(map) = value.as_object() {
+        let mut members: Vec<(&str, &Value)> = map.iter().collect();
+        members.sort_by(|a, b| a.0.cmp(b.0));
+        let body: Vec<String> = members
+            .into_iter()
+            .map(|(k, v)| {
+                let key = busbar_contract::json::to_string(k).expect("a member name is JSON");
+                format!("{key}:{}", canonical(v))
+            })
+            .collect();
+        format!("{{{}}}", body.join(","))
+    } else if let Some(items) = value.as_array() {
+        let body: Vec<String> = items.iter().map(canonical).collect();
+        format!("[{}]", body.join(","))
+    } else {
+        value.to_string()
     }
 }
 
 fn ping_schema() -> Value {
-    serde_json::json!({
+    json!({
         "type": "object",
         "properties": { "label": { "type": "string" } },
         "additionalProperties": false,
@@ -744,27 +739,26 @@ fn serve_tool(
         return;
     };
     if !head.starts_with("POST ") {
-        return common::upstream::respond(&mut conn, 404, &serde_json::json!({}));
+        return common::upstream::respond(&mut conn, 404, &json!({}));
     }
-    let request: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    let id = request.get("id").cloned().unwrap_or(Value::Null);
+    let request: Value = busbar_contract::json::parse_value(&body).unwrap_or_default();
+    let id = request.get("id").cloned().unwrap_or_default();
     let answer = match request.get("method").and_then(Value::as_str) {
-        Some("tools/list") => serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": {
+        Some("tools/list") => json!({ "jsonrpc": "2.0", "id": id, "result": {
             "tools": [{ "name": MCP_TOOL, "description": MCP_DESCRIPTION, "inputSchema": ping_schema() }],
         } }),
         Some("tools/call") => {
             calls.fetch_add(1, Ordering::SeqCst);
-            let label = request
-                .pointer("/params/arguments/label")
+            let label = busbar_contract::json::pointer(&request, "/params/arguments/label")
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
-            serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": {
+            json!({ "jsonrpc": "2.0", "id": id, "result": {
                 "content": [{ "type": "text", "text": format!("ping: {label}") }],
                 "isError": false,
             } })
         }
-        other => serde_json::json!({ "jsonrpc": "2.0", "id": id, "error": {
+        other => json!({ "jsonrpc": "2.0", "id": id, "error": {
             "code": -32601, "message": format!("unknown method {other:?}"),
         } }),
     };
@@ -802,7 +796,7 @@ trust:
 "#,
         url = server.url(),
         pin = server.pin,
-        ca_pem = serde_json::to_string(&server.ca_pem).expect("a YAML-compatible PEM string"),
+        ca_pem = busbar_contract::json::to_string(&server.ca_pem).expect("a YAML-compatible PEM string"),
         digest = ping_digest(),
     )
 }
@@ -810,7 +804,7 @@ trust:
 fn tool_call(node: &Node, key: &Key, label: &str) {
     let authorization = bearer(&key.token);
     let name = format!("{MCP_SERVER}_{MCP_TOOL}");
-    let body = serde_json::json!({
+    let body = json!({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
@@ -900,10 +894,10 @@ impl Agent {
                         common::upstream::respond(&mut conn, 200, &agent_card());
                     } else if line.starts_with("POST ") {
                         let n = made.fetch_add(1, Ordering::SeqCst) + 1;
-                        let id = serde_json::from_slice::<Value>(&body)
+                        let id = busbar_contract::json::parse_value(&body)
                             .map(|request| request["id"].clone())
-                            .unwrap_or(Value::Null);
-                        let answer = serde_json::json!({
+                            .unwrap_or_default();
+                        let answer = json!({
                             "jsonrpc": "2.0",
                             "id": id,
                             "result": { "task": {
@@ -914,7 +908,7 @@ impl Agent {
                         });
                         common::upstream::respond(&mut conn, 200, &answer);
                     } else {
-                        common::upstream::respond(&mut conn, 404, &serde_json::json!({}));
+                        common::upstream::respond(&mut conn, 404, &json!({}));
                     }
                 });
             }
@@ -924,7 +918,7 @@ impl Agent {
 }
 
 fn a2a_message(node: &Node, key: &Key, text: &str) {
-    let body = serde_json::json!({
+    let body = json!({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "SendMessage",
@@ -1102,7 +1096,8 @@ mod e2e_plane_facts_wire {
                     row["member"]
                 )
             });
-            let held: BTreeSet<String> = attributes.keys().cloned().collect();
+            let held: BTreeSet<String> =
+                attributes.iter().map(|(name, _)| name.to_owned()).collect();
             assert_eq!(
                 held, served,
                 "member row `{}` holds exactly the plane's declared served facts: {row}",
@@ -1222,7 +1217,7 @@ mod e2e_plane_facts_wire {
             let text = std::fs::read_to_string(&path).unwrap_or_default();
             if let Some(line) = text
                 .lines()
-                .find_map(|line| serde_json::from_str::<Value>(line).ok())
+                .find_map(|line| busbar_contract::json::parse_value(line.as_bytes()).ok())
             {
                 break line;
             }
@@ -1240,7 +1235,7 @@ mod e2e_plane_facts_wire {
         let facts = declared_facts(&kind_row);
         let sealed: BTreeSet<String> = record["attributes"]
             .as_object()
-            .map(|attributes| attributes.keys().cloned().collect())
+            .map(|attributes| attributes.iter().map(|(name, _)| name.to_owned()).collect())
             .unwrap_or_default();
         assert!(
             !facts.is_empty() && sealed == facts,
@@ -1263,10 +1258,10 @@ mod e2e_plane_facts_wire {
             )
         });
         let as_counts =
-            |classes: &serde_json::Map<String, Value>| -> BTreeMap<String, Option<u128>> {
+            |classes: &busbar_contract::json::Map| -> BTreeMap<String, Option<u128>> {
                 classes
                     .iter()
-                    .map(|(class, count)| (class.clone(), whole(count)))
+                    .map(|(class, count)| (class.to_owned(), whole(count)))
                     .collect()
             };
         assert_eq!(
@@ -1335,7 +1330,8 @@ mod e2e_plane_facts_wire {
             "connect reports: {}",
             connected.text()
         );
-        let report: Value = serde_json::from_slice(&connected.body).expect("connect's JSON");
+        let report: Value =
+            busbar_contract::json::parse_value(&connected.body).expect("connect's JSON");
         let fingerprint = report["fingerprint"]
             .as_str()
             .unwrap_or_else(|| panic!("connect reports the card's fingerprint: {report}"))

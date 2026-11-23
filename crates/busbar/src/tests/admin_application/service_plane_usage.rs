@@ -130,7 +130,7 @@ fn planes() -> &'static PlaneKeys {
     })
 }
 
-/// The prices a test states. ROOT-TERM-CUT (config/card.rs `CardFields::of_root` passes fee 0,
+/// The prices a test states. ROOT-TERM-CUT (config/card.rs `RateCardFields::of_root` passes fee 0,
 /// appbuild builds the cost with flat 0): there is no root flat fee, so every figure is a plane's
 /// own, written into that plane's block of the 1.6 document and booted into the Store's rate-card
 /// history as the deployment's card.
@@ -573,7 +573,7 @@ async fn serve(pool_calls: usize, plane: &str, calls: usize) -> (i64, i64) {
 
 async fn seed_price(
     core: &busbar_kernel::persistence::facade::CoreStore,
-    card: busbar_kernel::config::card::CardFields,
+    card: busbar_kernel::config::card::RateCardFields,
     at: u64,
 ) -> busbar_kernel::cost::EntryKey {
     use busbar_kernel::governance::persistence::prices::{
@@ -635,7 +635,7 @@ fn carded_cost(
     per_session: i64,
 ) -> (
     busbar_kernel::cost::CostModel,
-    busbar_kernel::config::card::CardFields,
+    busbar_kernel::config::card::RateCardFields,
 ) {
     let fee_plane = planes().fee;
 
@@ -680,7 +680,7 @@ fn carded_cost(
         &std::collections::BTreeMap::new(),
     )
     .with_plane_fees(&fees);
-    let fields = busbar_kernel::config::card::CardFields::from_composed(Some(&card), 5, fees);
+    let fields = busbar_kernel::config::card::RateCardFields::from_composed(Some(&card), 5, fees);
     (cost, fields)
 }
 
@@ -1126,7 +1126,7 @@ mod dated_pricing {
                 requests,
                 ..Default::default()
             };
-            busbar_core_admin::v1::service::derive_spend_micros_row_at_card(
+            busbar_core_admin::v1::service::derive_spend_micros_row_at_rate_card(
                 &view, 0, card, &cost, lane, &b,
             )
             .expect("priced")
@@ -1177,10 +1177,11 @@ mod dated_pricing {
                 requests,
                 ..Default::default()
             };
-            let dated = busbar_core_admin::v1::service::derive_spend_micros_row_classes_at_card(
-                &view, 0, card, &cost, lane, &b, &units,
-            )
-            .expect("priced");
+            let dated =
+                busbar_core_admin::v1::service::derive_spend_micros_row_classes_at_rate_card(
+                    &view, 0, card, &cost, lane, &b, &units,
+                )
+                .expect("priced");
             let fallback = busbar_core_admin::v1::service::derive_spend_micros_row_classes(
                 &cost, lane, &b, &units,
             )

@@ -44,7 +44,9 @@ mod listen;
 mod lock;
 mod migrate_1_6;
 mod moves;
-pub use moves::{Adopted, GroupPaths, InstalledExporter, KeysCarriers, LegacyPlane, Moves};
+pub use moves::{
+    Adopted, ExporterRoles, GroupPaths, InstalledExporter, KeysCarriers, LegacyPlane, Moves,
+};
 #[cfg(test)]
 mod ops;
 mod outbound_1_6;
@@ -257,6 +259,9 @@ pub struct Facts {
     /// The operator credential: which `identity-providers` definitions are the admitted operator
     /// row's, and core's resolution of a 1.5.5 `token:` to its digest.
     pub operator: Operator,
+    /// The exporters a 1.x marker names, by their telemetry role ([`ExporterRoles::default`] names
+    /// none): the distribution states them, this crate spells none.
+    pub exporter_roles: ExporterRoles,
 }
 
 impl Facts {
@@ -279,6 +284,7 @@ impl Facts {
             ephemeral_stores: None,
             moves: Moves::default(),
             operator: Operator::of_process(),
+            exporter_roles: ExporterRoles::default(),
         }
     }
 }
@@ -291,6 +297,7 @@ impl fmt::Debug for Facts {
             .field("cwd", &self.cwd)
             .field("ephemeral_stores", &self.ephemeral_stores)
             .field("moves", &self.moves)
+            .field("exporter_roles", &self.exporter_roles)
             .finish_non_exhaustive()
     }
 }
@@ -995,7 +1002,7 @@ fn chain(
     overlay: Option<&overlay::Read>,
     report: &mut Vec<String>,
 ) -> Result<Chained, Refusal> {
-    let detected = version::detect(source, from, facts.env)?;
+    let detected = version::detect(source, from, facts)?;
     let start = detected.grammar;
     let mut work = steps::Work {
         path,

@@ -165,7 +165,7 @@ impl ExportAxis for RootExports {
             .map(str::to_owned)
     }
 
-    fn linked_modules(&self, read: Option<&(dyn std::any::Any + Send + Sync)>) -> Vec<String> {
+    fn installed_modules(&self, read: Option<&(dyn std::any::Any + Send + Sync)>) -> Vec<String> {
         let Some(images) = read
             .and_then(|read| read.downcast_ref::<crate::root::boot::images::FileImages>())
             .map(|files| &files.images)

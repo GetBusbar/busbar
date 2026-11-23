@@ -4,36 +4,32 @@
 //! Supply-chain text checks over `deny.toml` and `Cargo.toml` files (IF §15.0, §15 rules 4 and 8). The
 //! files are compared as text sections, so no TOML parser is needed and a drift is reported by section.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use super::fleet::parse_registry;
 use super::Outcome;
 
 #[cfg(test)]
 mod vet_policy_tests;
 
-/// Crates a plugin consumes through a GetBusbar fork (IF §15 rule 4 ports and rule 8): core's root
-/// `[patch]` and the plugin's must carry the same source and rev.
-pub(crate) const PORT_CRATES: [&str; 8] = [
-    "postgres-protocol",
-    "mysql_common",
-    "str0m",
-    "str0m-proto",
-    "is",
-    "sctp-proto",
-    "tungstenite",
-    "tokenizers",
-];
-/// Port crates whose fork lives on the GitLab, not on a personal hosting account (rule 8).
-pub(crate) const GITLAB_PORTS: [&str; 7] = [
-    "postgres-protocol",
-    "mysql_common",
-    "str0m",
-    "str0m-proto",
-    "is",
-    "sctp-proto",
-    "tokenizers",
-];
+/// Crates plugins consume through a GetBusbar fork (IF §15 rule 4 ports and rule 8): core's root
+/// `[patch]` and the plugin's must carry the same source and rev. Each plugin declares its own in
+/// `plugins.yaml` (`port_crates:`, `gitlab_ports:`); this is the union over the registry. Port crates
+/// whose fork lives on the GitLab, not on a personal hosting account, are the `gitlab_ports:` union.
+fn declared_ports() -> (BTreeSet<String>, BTreeSet<String>) {
+    // The registry is the only source of the forked crates: an unreadable one must fail the check, never empty it.
+    let yaml = std::fs::read_to_string(super::repo_root().join("plugins.yaml"))
+        .expect("plugins.yaml declares the forked plugin crates (supply check)");
+    let registry = parse_registry(&yaml);
+    let mut ports = BTreeSet::new();
+    let mut gitlab = BTreeSet::new();
+    for entry in registry.entries {
+        ports.extend(entry.port_crates);
+        gitlab.extend(entry.gitlab_ports);
+    }
+    (ports, gitlab)
+}
 const GITLAB_HOST: &str = "git.getbusbar.dev";
 
 /// A deny.toml as its sections: header and comment-free body. `[licenses]` tables and `[bans] skip`
@@ -169,7 +165,8 @@ pub(crate) fn patch_drift(core: &str, plugin: &str, name: &str) -> Vec<String> {
     let core = patch_entries(core);
     let plugin = patch_entries(plugin);
     let mut findings = Vec::new();
-    for krate in PORT_CRATES {
+    let (ports, _) = declared_ports();
+    for krate in &ports {
         match (core.get(krate), plugin.get(krate)) {
             (Some(a), Some(b)) if a != b => findings.push(format!(
                 "{name}: [patch] {krate} is {b:?}, core's root has {a:?} (§15 rule 8 drift)"
@@ -188,14 +185,15 @@ pub(crate) fn patch_drift(core: &str, plugin: &str, name: &str) -> Vec<String> {
 
 /// IF §15 rule 8 on core alone: a GitLab port is sourced from the GitLab fork.
 pub(crate) fn core_patch_findings(core: &str) -> Vec<String> {
+    let (ports, gitlab) = declared_ports();
     let mut findings = Vec::new();
     for (krate, (git, rev)) in patch_entries(core) {
-        if GITLAB_PORTS.contains(&krate.as_str()) && !git.contains(GITLAB_HOST) {
+        if gitlab.contains(&krate) && !git.contains(GITLAB_HOST) {
             findings.push(format!(
                 "Cargo.toml: [patch] {krate} is {git}, a port crate is a GetBusbar GitLab fork ({GITLAB_HOST}) (§15 rule 8)"
             ));
         }
-        if rev.is_empty() && PORT_CRATES.contains(&krate.as_str()) {
+        if rev.is_empty() && ports.contains(&krate) {
             findings.push(format!("Cargo.toml: [patch] {krate} names no rev"));
         }
     }

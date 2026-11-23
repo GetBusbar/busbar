@@ -1491,7 +1491,7 @@ fn validate_cost_metadata(
     let flat = cfg.rate_card.is_some()
         && flat_rate_card_present(card.keys().map(|k| split_plane_lane(k).0));
     for declaration in declarations {
-        validate_plane_card(declaration, card, flat, lanes, &mut errors);
+        validate_plane_rate_card(declaration, card, flat, lanes, &mut errors);
         if let Some(fees) = cfg.plane_fees.get(declaration.key) {
             validate_plane_fees(declaration, fees, &mut errors);
         }
@@ -1664,7 +1664,7 @@ fn a_non_fallback_planes_card_is_checked_per_lane_including_absent_cards() {
     ];
     let mut errors = Vec::new();
     let (_, warnings) = capture_rate_warnings(|| {
-        validate_plane_card(&CLASS_PLANE, &card, false, &lanes, &mut errors)
+        validate_plane_rate_card(&CLASS_PLANE, &card, false, &lanes, &mut errors)
     });
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(
@@ -1681,7 +1681,7 @@ fn a_non_fallback_planes_card_is_checked_per_lane_including_absent_cards() {
 
     let mut errors = Vec::new();
     let (_, warnings) = capture_rate_warnings(|| {
-        validate_plane_card(
+        validate_plane_rate_card(
             &CLASS_PLANE,
             &Default::default(),
             false,
@@ -1782,7 +1782,7 @@ fn a_present_card_refuses_every_configured_lane_it_does_not_name() {
         format!("class-plane{PLANE_LANE_SEP}c"),
     ];
     let mut errors = Vec::new();
-    validate_plane_card(&CLASS_PLANE, &card, false, &lanes, &mut errors);
+    validate_plane_rate_card(&CLASS_PLANE, &card, false, &lanes, &mut errors);
     assert_eq!(
         errors,
         vec![
@@ -1796,7 +1796,7 @@ fn a_present_card_refuses_every_configured_lane_it_does_not_name() {
 
     let mut errors = Vec::new();
     let (_, warnings) = capture_rate_warnings(|| {
-        validate_plane_card(
+        validate_plane_rate_card(
             &CLASS_PLANE,
             &Default::default(),
             false,
@@ -1894,8 +1894,9 @@ fn parent_classes_do_not_supply_prices_for_raw_child_counts() {
     };
     let card = plane_card("class-plane", "a", "units: { measure: 0 }");
     let mut errors = Vec::new();
-    let (_, warnings) =
-        capture_rate_warnings(|| validate_plane_card(&declaration, &card, false, &[], &mut errors));
+    let (_, warnings) = capture_rate_warnings(|| {
+        validate_plane_rate_card(&declaration, &card, false, &[], &mut errors)
+    });
     assert!(errors.is_empty(), "{errors:?}");
     assert!(
         warnings.contains("lane 'a' billable class(es) detail"),

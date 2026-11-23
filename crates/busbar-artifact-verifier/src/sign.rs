@@ -1583,23 +1583,23 @@ pub fn validate_abi(
 /// switch, no config key, and no field a plugin states (a stamp's or manifest's own crypto claim
 /// is never read).
 fn backend_admits_external() -> bool {
-    crypto::EXTERNAL_PLUGINS && !fips_backend_linked()
+    crypto::EXTERNAL_PLUGINS && !fips_backend_selected()
 }
 
 #[cfg(any(test, feature = "test-support"))]
-fn fips_backend_linked() -> bool {
+fn fips_backend_selected() -> bool {
     FIPS_BACKEND.with(std::cell::Cell::get)
 }
 
 #[cfg(not(any(test, feature = "test-support")))]
-const fn fips_backend_linked() -> bool {
+const fn fips_backend_selected() -> bool {
     false
 }
 
 /// The linked crypto backend's name (`busbar_crypto::BACKEND`), the one a release attests its
 /// gates for. Under the [`FipsBackend`] test seam it is the FIPS backend's name, `fips`.
 fn linked_backend() -> &'static str {
-    if fips_backend_linked() {
+    if fips_backend_selected() {
         "fips"
     } else {
         crypto::BACKEND

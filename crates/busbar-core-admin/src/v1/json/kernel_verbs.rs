@@ -544,7 +544,7 @@ pub(crate) struct AdjustReq {
     /// lands in the budget windows, the card entry and the metering day holding it, never in those
     /// current when it is made, and `entry` must be the entry in force at it.
     #[serde(rename = "card_epoch_ms")]
-    _card_epoch_ms: u64,
+    _rate_card_epoch_ms: u64,
     /// The signed delta per billable class: whole counts, never a money figure. At least one class.
     #[serde(rename = "delta")]
     _delta: BTreeMap<String, i64>,
@@ -572,7 +572,8 @@ pub(crate) struct AdjustView {
     #[schemars(regex(pattern = r"^[0-9a-f]{40}$"))]
     entry: String,
     /// The corrected unit's card epoch, unix milliseconds: where the correction landed.
-    card_epoch_ms: u64,
+    #[serde(rename = "card_epoch_ms")]
+    rate_card_epoch_ms: u64,
     /// The pool the correction names.
     pool: String,
     /// The signed delta applied, per class.

@@ -58,7 +58,7 @@ pub enum Recipe {
     /// [`crate::record::UnitFacts`] after the `v6` fields.
     V7,
     /// The link-only line ([`LINK_RECIPE`], journal tag `audit.v8`): `v7`'s content, hashed first,
-    /// then [`crate::record::AuditRecord::linked_ms`], `seq` and the predecessor's 32 raw bytes.
+    /// then [`crate::record::AuditRecord::chained_ms`], `seq` and the predecessor's 32 raw bytes.
     /// Signed by no line; covered by a page stamp.
     V8,
     /// Complete bounded billing partitions and mandatory records facts, linked by v2.
@@ -177,7 +177,7 @@ impl FieldSink for crate::digest::Digest {
 pub fn visit_fields(record: &crate::record::AuditRecord, f: &mut impl FieldSink) {
     if record.recipe.is_link() {
         visit_content(record, f);
-        crate::link::visit_trailer(record.linked_ms, record.seq, &record.prev_hash, f);
+        crate::link::visit_trailer(record.chained_ms, record.seq, &record.prev_hash, f);
         return;
     }
     f.text("prev_hash", &record.prev_hash);

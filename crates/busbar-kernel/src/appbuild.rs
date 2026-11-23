@@ -1036,9 +1036,9 @@ async fn rewrap_at_rest(gs: &governance::GovState) {
 #[must_use = "an unkept InstalledLimits never publishes the generation's limits"]
 pub struct InstalledLimits {
     limits: config::LimitsResolved,
-    rates: config::card::CardRates,
+    rates: config::card::RateCardRates,
 
-    configured_rate_card: config::card::CardFields,
+    configured_rate_card: config::card::RateCardFields,
 
     destinations: config::Destinations,
 
@@ -1047,7 +1047,7 @@ pub struct InstalledLimits {
 
 impl InstalledLimits {
     pub fn stage_boot(&self) {
-        crate::rate_apply::card_applied(&self.configured_rate_card);
+        crate::rate_apply::rate_card_was_applied(&self.configured_rate_card);
     }
 
     pub async fn prepare_rates(self) -> Result<PreparedLimits, String> {
@@ -2030,7 +2030,7 @@ async fn build_app_native(
         .clone()
         .or_else(|| prior.map(|p| Arc::clone(&p.operator_file_defs)))
         .unwrap_or_default();
-    let configured_rate_card = config::card::CardFields::of_root(&cfg);
+    let configured_rate_card = config::card::RateCardFields::of_root(&cfg);
     let grammar = cfg.grammar.clone();
     let restart_candidate = config::restart::Root::capture(&cfg, &plugins_cfg);
     let configured_view = Arc::new(config::readback::ConfiguredView::from_root(
@@ -2173,7 +2173,7 @@ async fn build_app_native(
             units.push((lane.clone(), class.clone(), rate.nanos_per_unit()));
         }
     }
-    let resolved_rates = config::card::CardRates {
+    let resolved_rates = config::card::RateCardRates {
         lanes,
         units,
         flat_minor: 0,

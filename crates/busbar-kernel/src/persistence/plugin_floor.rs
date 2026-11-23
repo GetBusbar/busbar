@@ -206,7 +206,7 @@ impl PluginFloor {
             file: candidate.file.into(),
             first_party: candidate.first_party,
             trusted: candidate.trusted,
-            linked: candidate.linked,
+            floored: candidate.floored(),
             rollback_pinned: candidate.rollback_pinned,
             release_keys_version,
             archive_sha256: archive_sha256.into(),
@@ -473,7 +473,7 @@ pub struct AdmissionProof {
     file: String,
     first_party: bool,
     trusted: bool,
-    linked: bool,
+    floored: bool,
     rollback_pinned: bool,
     release_keys_version: Option<u64>,
     archive_sha256: String,
@@ -507,7 +507,7 @@ impl AdmissionProof {
             || self.file != candidate.file
             || self.first_party != candidate.first_party
             || self.trusted != candidate.trusted
-            || self.linked != candidate.linked
+            || self.floored != candidate.floored()
             || self.rollback_pinned != candidate.rollback_pinned
             || self.release_keys_version != release_keys_version
             || self.archive_sha256 != archive_sha256

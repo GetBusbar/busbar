@@ -626,7 +626,7 @@ impl Answers {
                 }
                 _ => self.breach(),
             },
-            // SEND_TO, SECURE, RENDEZVOUS, ICE_TERMS, ICE_CANDIDATE, PATH_BIND: datagram answers, which a
+            // SEND_TO, SECURE, RENDEZVOUS, the connectivity-check terms and candidate messages, PATH_BIND: datagram answers, which a
             // byte-stream session cannot carry.
             _ => self.breach(),
         }

@@ -41,7 +41,7 @@ use std::time::{Duration, Instant};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use busbar_contract::crypto::ed25519::SigningKey;
-use serde_json::{json, Value};
+use busbar_contract::json::{json, JsonValueTrait as _, Value};
 
 /// Set in the environment of the namespaced re-execution of case 1.
 const INSIDE: &str = "BUSBAR_E2E_NO_PHONE_HOME_INSIDE";
@@ -138,7 +138,7 @@ impl Far {
                     let method = parts.next().unwrap_or("");
                     let raw_path = parts.next().unwrap_or("");
                     let path = format!("/{}", raw_path.trim_start_matches('/'));
-                    let rpc: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                    let rpc: Value = busbar_contract::json::parse_value(&body).unwrap_or_default();
                     let rpc_method = rpc["method"].as_str().unwrap_or("").to_string();
                     let id = rpc["id"].clone();
                     let key = if rpc_method.is_empty() {
@@ -296,7 +296,7 @@ fn mcp_serve(mut conn: rustls::StreamOwned<rustls::ServerConnection, TcpStream>,
     }
     let mut parts = line.split_whitespace();
     let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-    let rpc: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let rpc: Value = busbar_contract::json::parse_value(&body).unwrap_or_default();
     let rpc_method = rpc["method"].as_str().unwrap_or("").to_string();
     let id = rpc["id"].clone();
     *seen
@@ -630,7 +630,7 @@ trust:
             agent_root = agent_root_spki(),
             mcp_port = mcp.port,
             mcp_pin = mcp.pin,
-            mcp_ca = serde_json::to_string(&mcp.ca_pem).expect("a YAML-compatible PEM string"),
+            mcp_ca = busbar_contract::json::to_string(&mcp.ca_pem).expect("a YAML-compatible PEM string"),
             admin_sha = busbar_contract::redacted::sha256_hex(ADMIN_TOKEN.as_bytes()),
             signing = dir.join("signing.key").display(),
         ),
@@ -710,7 +710,7 @@ async fn drive((data, admin): (u16, u16), n: usize, red: bool) -> Vec<String> {
         let url = admin_url("/keys");
         async move {
             let (status, body) = send(&c, "POST", &url, ADMIN_TOKEN, &[], &spec.to_string()).await;
-            let token = serde_json::from_str::<Value>(&body)
+            let token = busbar_contract::json::parse_value(body.as_bytes())
                 .ok()
                 .and_then(|v| v["token"].as_str().map(str::to_string));
             (status, body, token)
@@ -769,7 +769,7 @@ async fn drive((data, admin): (u16, u16), n: usize, red: bool) -> Vec<String> {
     if status != 200 {
         failures.push(format!("connect the agent: {status} {view}"));
     } else {
-        let fingerprint = serde_json::from_str::<Value>(&view)
+        let fingerprint = busbar_contract::json::parse_value(view.as_bytes())
             .ok()
             .and_then(|v| v["fingerprint"].as_str().map(str::to_string))
             .unwrap_or_default();

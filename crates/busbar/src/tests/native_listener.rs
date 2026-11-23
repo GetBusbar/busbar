@@ -110,10 +110,11 @@ where
         .expect("the runner supplies a supported native configuration");
     let document = match FRESH_DATASET.try_with(Clone::clone) {
         Ok(dataset) => {
-            let mut stated: serde_json::Value = busbar_contract::yaml::from_str(&document)
-                .expect("the runner's native configuration is a document");
-            stated["store"]["settings"]["db_path"] = serde_json::json!(dataset);
-            serde_json::to_string(&stated).expect("the native configuration re-encodes")
+            let mut stated: busbar_contract::json::Value =
+                busbar_contract::yaml::from_str(&document)
+                    .expect("the runner's native configuration is a document");
+            stated["store"]["settings"]["db_path"] = busbar_contract::json::json!(dataset);
+            busbar_contract::json::to_string(&stated).expect("the native configuration re-encodes")
         }
         Err(_) => document,
     };

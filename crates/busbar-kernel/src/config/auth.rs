@@ -496,7 +496,7 @@ pub struct AuthPolicyCfg {
 /// key during a rotation, and one more for a rotation begun before the last finished.
 pub const VERIFY_ONLY_KEYS_MAX: usize = 2;
 
-/// The deepest delegation chain any config may allow (`NEST_DEPTH_MAX`'s bound for sub-agent chains).
+/// The deepest delegation chain any config may allow (`NEST_DEPTH_MAX`'s bound for nested delegation chains).
 pub const DELEGATED_DEPTH_CAP: u32 = 3;
 
 /// The longest `delegated_mint.max_ttl` any config may state: 24 hours, in seconds.

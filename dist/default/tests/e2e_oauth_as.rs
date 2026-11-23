@@ -640,7 +640,7 @@ fn a_client_id_metadata_document_client_runs_the_pkce_code_flow_refreshes_and_re
     });
     let host = DocumentHost::start(document.to_string());
     let proxy = Proxy::start(host.port);
-    let ca = serde_json::to_string(&host.ca_pem).expect("a YAML-compatible PEM string");
+    let ca = busbar_contract::json::to_string(&host.ca_pem).expect("a YAML-compatible PEM string");
     let deployment = issuing("oauth-as-cimd")
         .section(&format!(
             "outbound:\n  tls:\n    destinations:\n      - match: \"{DOCUMENT_IP}\"\n        \

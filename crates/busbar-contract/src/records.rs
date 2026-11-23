@@ -27,7 +27,7 @@ mod selected_metering_tests;
 /// routed through admission). Each admission call site that cares about a specific kind (pool
 /// admission, budget scoping) is the thing that knows which kind string it expects; `ScopeRef`
 /// itself stays kind-agnostic, structurally unable to privilege "pool" over any future kind (a
-/// tool plane's tool or server, an agent plane's delegate-target agent, …).
+/// callable-target plane's operation or server, a delegation plane's delegate-target peer, …).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ScopeRef {
     pub kind: String,
@@ -762,15 +762,15 @@ pub struct MeteringDelta {
     ///
     /// It is also the only thing that gives a UTC-DAY bucket an instant finer than the day. A
     /// metering cell is an aggregate over `(key, bucket, model, provider)`; with nothing between
-    /// midnight and midnight to resolve at, a card published at noon either repriced the whole day
-    /// or none of it, and both are wrong. This joins the accrual key, so a card edit SPLITS the
-    /// day's cell at the edit and each half prices at the card it was earned under. Cardinality
-    /// grows by the number of card edits in a day and by nothing else.
+    /// midnight and midnight to resolve at, a rate card published at noon either repriced the whole day
+    /// or none of it, and both are wrong. This joins the accrual key, so a rate card edit SPLITS the
+    /// day's cell at the edit and each half prices at the rate card it was earned under. Cardinality
+    /// grows by the number of rate card edits in a day and by nothing else.
     ///
     /// `#[serde(default)]`, so a delta persisted before this field existed reads back `0` — which
     /// is the OPENING entry's own `effective_from` and covers every instant by construction. An
-    /// undated row therefore resolves to the card the deployment opened with, never to the newest
-    /// card ever authored, which is the same reading the 1.5.5 migration gives a pre-history row.
+    /// undated row therefore resolves to the rate card the deployment opened with, never to the newest
+    /// rate card ever authored, which is the same reading the 1.5.5 migration gives a pre-history row.
     #[serde(default)]
     pub priced_from_ms: u64,
     /// **EVERY LEDGERED CLASS THE TOKEN COLUMNS DO NOT HOLD** (#71), by class name: a plane's
@@ -810,8 +810,8 @@ pub struct MeteringRow {
     #[serde(default)]
     pub pricing_version: String,
     /// The instant this row's price started — see [`MeteringDelta::priced_from_ms`]. The read
-    /// resolves the dated rate-card history AT THIS INSTANT, so the row prices against the card it
-    /// was earned under rather than against the newest card ever authored.
+    /// resolves the dated rate-card history AT THIS INSTANT, so the row prices against the rate card it
+    /// was earned under rather than against the newest rate card ever authored.
     #[serde(default)]
     pub priced_from_ms: u64,
     /// Every ledgered class the token columns do not hold — see [`MeteringDelta::usage_units`].
