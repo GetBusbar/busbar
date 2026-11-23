@@ -30,10 +30,7 @@ fn object(properties: Value, required: &[&str]) -> Value {
 pub(super) fn definitions() -> Map<String, Value> {
     let string = json!({"type":"string"});
     let strings = json!({"type":"array", "items":{"type":"string"}});
-    let boolean = json!({"type":"boolean"});
     let u64_value = unsigned(u64::MAX);
-    let usize_value = unsigned(usize::MAX as u64);
-    let u32_value = unsigned(u64::from(u32::MAX));
     let mut defs = Map::new();
     defs.insert(
         "ProviderHealth".into(),
@@ -121,46 +118,98 @@ pub(super) fn definitions() -> Map<String, Value> {
         ]);
         defs.insert(name.into(), schema);
     }
-    let mut entry = object(
-        json!({
-            "provider":string,
-            "resource":nullable(json!({"type":"string","minLength":1,"maxLength":128,"pattern":"^[^\\u0000-\\u001F\\u007F-\\u009F]+$","description":"Opaque selected-rate identity; canonical host validation also limits it to 128 UTF-8 bytes."})),
-            "max_requests": {"type":"integer","minimum":i64::MIN,"maximum":i64::MAX,"default":-1,"x-busbar-integer-token":"signed"},
-            "max_concurrent":nullable(usize_value.clone()),
-            "default_max_tokens":nullable(u32_value.clone()),
-            "upstream_model":nullable(string.clone()),
-            "attempt_timeout_ms":nullable(u64_value.clone()),
-            "reasoning":nullable(boolean.clone()),
-            "prompt_caching":nullable(boolean.clone())
-        }),
-        &["provider"],
-    );
+    for words in set_plane_words() {
+        member_set_definitions(&mut defs, &words);
+    }
+    defs
+}
+
+/// The pointer a plane declares when its member sets sit directly in its block.
+const DIRECT_SET_PATH: &str = "/*";
+
+/// The words of every admitted plane whose member sets sit directly in its block, in plane order.
+/// Core names no plane: the member-set tables below exist once per declaring plane, named from its
+/// words.
+fn set_plane_words() -> impl Iterator<Item = busbar_contract::member_set::MemberSetWords> {
+    busbar_kernel::plane_driver::registry::plane_decls()
+        .iter()
+        .filter(|decl| {
+            decl.member_set_paths.contains(&DIRECT_SET_PATH) && !decl.config_section.is_empty()
+        })
+        .map(|decl| decl.words)
+}
+
+/// A declared word as a schema component name part: `member set` -> `MemberSet`.
+fn pascal(word: &str) -> String {
+    let mut out = String::new();
+    for piece in word.split(|c: char| !c.is_alphanumeric()) {
+        let mut chars = piece.chars();
+        if let Some(first) = chars.next() {
+            out.extend(first.to_uppercase());
+            out.push_str(chars.as_str());
+        }
+    }
+    out
+}
+
+/// A declared word as a document key: `member set` -> `member_set`.
+fn snake(word: &str) -> String {
+    word.split(|c: char| !c.is_alphanumeric())
+        .filter(|piece| !piece.is_empty())
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
+/// The member registration and member-set tables of ONE declaring plane, every component and key
+/// named from its declared words (`<Set><Part>`, `<Member>`, `<Sets>`).
+pub(super) fn member_set_definitions(
+    defs: &mut Map<String, Value>,
+    words: &busbar_contract::member_set::MemberSetWords,
+) {
+    let set = pascal(words.set);
+    let part = |suffix: &str| format!("{set}{suffix}");
+    let member_key = snake(words.member);
+    let set_key = snake(words.set);
+    let string = json!({"type":"string"});
+    let strings = json!({"type":"array", "items":{"type":"string"}});
+    let boolean = json!({"type":"boolean"});
+    let u64_value = unsigned(u64::MAX);
+    let usize_value = unsigned(usize::MAX as u64);
+    let u32_value = unsigned(u64::from(u32::MAX));
+    let mut registration = Map::new();
+    registration.insert("provider".into(), string.clone());
+    registration.insert("resource".into(), nullable(json!({"type":"string","minLength":1,"maxLength":128,"pattern":"^[^\\u0000-\\u001F\\u007F-\\u009F]+$","description":"Opaque selected-rate identity; canonical host validation also limits it to 128 UTF-8 bytes."})));
+    registration.insert("max_requests".into(), json!({"type":"integer","minimum":i64::MIN,"maximum":i64::MAX,"default":-1,"x-busbar-integer-token":"signed"}));
+    registration.insert("max_concurrent".into(), nullable(usize_value.clone()));
+    registration.insert("default_max_tokens".into(), nullable(u32_value.clone()));
+    registration.insert(format!("upstream_{member_key}"), nullable(string.clone()));
+    registration.insert("attempt_timeout_ms".into(), nullable(u64_value.clone()));
+    registration.insert("reasoning".into(), nullable(boolean.clone()));
+    registration.insert("prompt_caching".into(), nullable(boolean.clone()));
+    let mut entry = object(Value::Object(registration), &["provider"]);
     entry["x-busbar-runtime-validation"] = json!([
         "Provider and protocol resolution",
         "Positive concurrency/token limits and supported semaphore capacity"
     ]);
-    defs.insert("Model".into(), entry);
+    defs.insert(pascal(words.member), entry);
+    let mut rich = Map::new();
+    rich.insert(member_key.clone(), string.clone());
+    rich.insert("weight".into(), defaulted(u32_value.clone(), json!(1)));
+    rich.insert("context_max".into(), nullable(usize_value.clone()));
+    rich.insert("tier".into(), nullable(string.clone()));
+    rich.insert("attempt_timeout_ms".into(), nullable(u64_value.clone()));
+    rich.insert("reasoning".into(), nullable(boolean));
+    rich.insert("tags".into(), defaulted(strings.clone(), json!([])));
     defs.insert(
-        "PoolRichMember".into(),
-        object(
-            json!({
-                "model":string,
-                "weight":defaulted(u32_value.clone(),json!(1)),
-                "context_max":nullable(usize_value.clone()),
-                "tier":nullable(string.clone()),
-                "attempt_timeout_ms":nullable(u64_value.clone()),
-                "reasoning":nullable(boolean),
-                "tags":defaulted(strings.clone(),json!([]))
-            }),
-            &["model"],
-        ),
+        part("RichMember"),
+        object(Value::Object(rich), &[member_key.as_str()]),
     );
     defs.insert(
-        "PoolMember".into(),
-        json!({"oneOf":[string,reference("PoolRichMember")]}),
+        part("Member"),
+        json!({"oneOf":[string,reference(&part("RichMember"))]}),
     );
     defs.insert(
-        "PoolBreakerTrip".into(),
+        part("BreakerTrip"),
         object(
             json!({
                 "mode":{"type":"string","enum":["error_rate","consecutive"],"default":"error_rate"},
@@ -173,18 +222,18 @@ pub(super) fn definitions() -> Map<String, Value> {
         ),
     );
     defs.insert(
-        "PoolBreaker".into(),
+        part("Breaker"),
         object(
             json!({
                 "base_cooldown_secs":defaulted(u64_value.clone(),json!(15)),
                 "max_cooldown_secs":defaulted(u64_value.clone(),json!(120)),
-                "trip":nullable(reference("PoolBreakerTrip"))
+                "trip":nullable(reference(&part("BreakerTrip")))
             }),
             &[],
         ),
     );
     defs.insert(
-        "PoolFailover".into(),
+        part("Failover"),
         object(
             json!({
                 "timeout_secs":defaulted(u64_value.clone(),json!(120)),
@@ -195,16 +244,19 @@ pub(super) fn definitions() -> Map<String, Value> {
         ),
     );
     let nonempty = json!({"type":"string","pattern":"\\S"});
+    let fallback_key = format!("fallback_{set_key}");
+    let mut fallback = Map::new();
+    fallback.insert(fallback_key.clone(), nonempty.clone());
     defs.insert(
-        "PoolOnExhausted".into(),
+        part("OnExhausted"),
         json!({"oneOf":[
             {"type":"string","enum":["reject","least_bad"]},
-            object(json!({"fallback_pool":nonempty}), &["fallback_pool"]),
+            object(Value::Object(fallback), &[fallback_key.as_str()]),
             object(json!({"queue":object(json!({"max_ms":u64_value}), &["max_ms"])}), &["queue"])
         ]}),
     );
     defs.insert(
-        "PoolAffinity".into(),
+        part("Affinity"),
         object(
             json!({
                 "mode":{"type":"string","enum":["session"],"default":"session"},
@@ -220,11 +272,11 @@ pub(super) fn definitions() -> Map<String, Value> {
     hooks = nullable(hooks);
     let mut definition = object(
         json!({
-            "members":defaulted(json!({"type":"array","items":reference("PoolMember")}),json!([])),
-            "breaker":nullable(reference("PoolBreaker")),
-            "failover":nullable(reference("PoolFailover")),
-            "on_exhausted":nullable(reference("PoolOnExhausted")),
-            "affinity":nullable(reference("PoolAffinity")),
+            "members":defaulted(json!({"type":"array","items":reference(&part("Member"))}),json!([])),
+            "breaker":nullable(reference(&part("Breaker"))),
+            "failover":nullable(reference(&part("Failover"))),
+            "on_exhausted":nullable(reference(&part("OnExhausted"))),
+            "affinity":nullable(reference(&part("Affinity"))),
             "hooks":hooks,
             "upstream_credentials":nullable(reference("UpstreamCredentials")),
             "weights":defaulted(json!({"type":"object","additionalProperties":u32_value}),json!({})),
@@ -239,33 +291,40 @@ pub(super) fn definitions() -> Map<String, Value> {
         "Breaker, timeout and queue constraints including resolved failover budget",
         "Plane-specific member interchangeability and repeatable operation validation"
     ]);
-    defs.insert("Pool".into(), definition.clone());
+    defs.insert(set.clone(), definition.clone());
     // split_section deliberately deserializes each entry through the YAML Value tree. Its sequence
-    // and map visitors normalize null to empty; direct JSON deserialization of PoolCfg does not.
-    // Keep that document grammar distinct rather than weakening the direct Pool input schema.
-    let mut document_member = defs["PoolRichMember"].clone();
+    // and map visitors normalize null to empty; direct JSON deserialization of one set does not.
+    // Keep that document grammar distinct rather than weakening the direct set input schema.
+    let mut document_member = defs[&part("RichMember")].clone();
     document_member["properties"]["tags"] = nullable(defaulted(strings.clone(), json!([])));
-    defs.insert("PoolDocumentRichMember".into(), document_member);
+    defs.insert(part("DocumentRichMember"), document_member);
     defs.insert(
-        "PoolDocumentMember".into(),
+        part("DocumentMember"),
         json!({"oneOf":[
-        {"type":"string"},reference("PoolDocumentRichMember")]}),
+        {"type":"string"},reference(&part("DocumentRichMember"))]}),
     );
     for field in ["members", "weights", "repeatable"] {
         let mut value = definition["properties"][field].take();
         if field == "members" {
-            value["items"] = reference("PoolDocumentMember");
+            value["items"] = reference(&part("DocumentMember"));
         }
         definition["properties"][field] = nullable(value);
     }
-    defs.insert("PoolDocument".into(), nullable(definition));
-    defs.insert("Pools".into(), json!({"type":"object","properties":{
+    defs.insert(part("Document"), nullable(definition));
+    let sets = pascal(words.sets);
+    let validation = format!(
+        "{sets}Cfg requires a registered owning plane; reserved hooks are attached before per-{set_word} hooks, and per-{set_word} upstream_credentials replaces the section default (own when absent).",
+        set_word = words.set
+    );
+    defs.insert(
+        sets,
+        json!({"type":"object","properties":{
         "hooks":nullable(defaulted(strings,json!([]))),
         "upstream_credentials":reference("UpstreamCredentials")
-    },"additionalProperties":reference("PoolDocument"),
+    },"additionalProperties":reference(&part("Document")),
         "x-busbar-reserved-keys":["hooks","upstream_credentials"],
-        "x-busbar-runtime-validation":"PoolsCfg requires a registered owning plane; reserved hooks are attached before per-pool hooks, and per-pool upstream_credentials replaces the section default (own when absent)."}));
-    defs
+        "x-busbar-runtime-validation":validation}),
+    );
 }
 
 #[cfg(test)]
