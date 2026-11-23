@@ -1,3 +1,21 @@
+# D-PERF-TESTS-GATE: the perf-cap tests (ci/perf-cap-tests.txt, and only those) run one at a time in
+# the `perf-cap` group and are retried twice: a wall-clock or memory cap measured on a shared Spot
+# runner that passes on a retry passes, and nextest reports it FLAKY. The filter below is generated
+# from the list, one `(binary_id & test)` pair per line, no wildcard; busbar-ci-checks
+# `perf_cap_tests_tests` fails if it and the list differ. CI's profiles (default, and `loop`, which
+# inherits default) both apply it.
+[test-groups]
+"perf-cap" = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = '''
+(binary_id(=busbar-default::cap_perf_streams_2000) & test(=cap_perf_streams_2000))
+| (binary_id(=busbar-default::e2e_idle_connection_memory) & test(=e2e_idle_connection_memory_plain_idle_connection_holds_what_v155_held))
+| (binary_id(=busbar-default::bin/busbar) & test(=native_retained_memory::a_served_priced_call_leaves_no_memory_behind))
+'''
+test-group = "perf-cap"
+retries = 2
+
 # The per-request work-budget gate prints its counts (`WORK-COUNT section=<s> <item>=<n>`) for
 # perf/work-budget.toml; show them in the log when it passes, not only when it fails.
 [[profile.default.overrides]]

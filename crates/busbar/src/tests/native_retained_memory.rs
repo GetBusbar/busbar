@@ -236,6 +236,7 @@ async fn settled_heap(fixture: &NativeFixture) -> (i128, String) {
     (live_heap(), held)
 }
 
+// PERF-CAP: live heap bytes left per served call (ci/perf-cap-tests.txt).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_served_priced_call_leaves_no_memory_behind() {
     let upstream = kept_alive_upstream().await;
