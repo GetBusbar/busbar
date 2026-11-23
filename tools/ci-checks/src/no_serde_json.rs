@@ -27,8 +27,16 @@ use super::{rel, sorted_entries, Outcome};
 /// The allowlist of wave-3 paths, relative to the repository root.
 pub(crate) const ALLOW_FILE: &str = "ci/serde-json-w3.allow";
 
-/// The trees scanned for first-party code.
-const ROOTS: [&str; 4] = ["crates", "dist", "tools", "testing"];
+/// The trees scanned for first-party code: crates, dist, testing, and the top-level tree that holds this
+/// checker crate (the repo's utility crates), named by where the crate lives, as `repo_root` does.
+fn roots() -> [&'static str; 4] {
+    let home = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or_default();
+    ["crates", "dist", home, "testing"]
+}
 
 /// The crate name the check refuses.
 const CRATE: &str = "serde_json";
@@ -44,7 +52,7 @@ pub(crate) fn no_serde_json(root: &Path) -> Outcome {
         })
         .collect();
     let mut files = Vec::new();
-    for dir in ROOTS {
+    for dir in roots() {
         let dir = root.join(dir);
         if dir.is_dir() {
             first_party_files(&dir, &mut files)?;
