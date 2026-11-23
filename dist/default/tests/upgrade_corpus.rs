@@ -77,21 +77,10 @@ mod corpus {
             .collect()
     }
 
-    /// The case's environment and the codes it may be refused with (facts `env`, `real_binary_refuses`).
-    fn case_facts(facts: &str) -> (Vec<(String, String)>, Vec<String>) {
+    /// The case's environment (facts `env`).
+    fn case_env(facts: &str) -> Vec<(String, String)> {
         let doc: Value = yaml::from_str(facts).expect("facts.yaml is YAML");
-        let refuses = doc
-            .get("real_binary_refuses")
-            .and_then(|codes| codes.as_sequence())
-            .map(|codes| {
-                codes
-                    .iter()
-                    .filter_map(|code| code.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let env = doc
-            .get("env")
+        doc.get("env")
             .and_then(|env| env.as_mapping())
             .map(|pairs| {
                 pairs
@@ -101,8 +90,28 @@ mod corpus {
                     })
                     .collect()
             })
-            .unwrap_or_default();
-        (env, refuses)
+            .unwrap_or_default()
+    }
+
+    /// The codes this binary may refuse the case's planned document with, by design: its target
+    /// format's expected output `to-<N>/refuses.txt`, one code per line (none: it accepts it). The
+    /// judgment is this binary's, so it lives beside the format's other expected output, never in
+    /// the released case's facts.
+    fn case_refuses(dir: &Path) -> Vec<String> {
+        let path = dir.join(format!(
+            "to-{}/refuses.txt",
+            busbar_contract::upgrade::CONFIG_FORMAT
+        ));
+        match std::fs::read_to_string(&path) {
+            Ok(text) => text
+                .lines()
+                .map(str::trim)
+                .filter(|code| !code.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => panic!("{}: {error}", path.display()),
+        }
     }
 
     fn cases() -> Vec<Case> {
@@ -122,10 +131,11 @@ mod corpus {
             dirs.sort();
             for dir in dirs {
                 let mut inputs = files(&dir);
-                let (env, refuses) = inputs
+                let env = inputs
                     .remove("facts.yaml")
-                    .map(|facts| case_facts(&String::from_utf8_lossy(&facts)))
+                    .map(|facts| case_env(&String::from_utf8_lossy(&facts)))
                     .unwrap_or_default();
+                let refuses = case_refuses(&dir);
                 inputs.remove("records.tsv");
                 out.push(Case {
                     name: format!(
@@ -243,7 +253,7 @@ mod corpus {
         let codes = refusal_codes(&stderr);
         if out.status.success() && !case.refuses.is_empty() {
             return Err(format!(
-                "--validate accepted the case, which states it is refused with {:?}: drop the stale `real_binary_refuses`",
+                "--validate accepted the case, which states it is refused with {:?}: drop the stale `to-<N>/refuses.txt`",
                 case.refuses
             ));
         }

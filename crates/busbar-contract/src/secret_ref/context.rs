@@ -476,6 +476,16 @@ fn undeclared(word: &str) -> String {
     )
 }
 
+/// The refusal for a one-entry reference map whose key no admitted secret module declares and whose
+/// value is not text. That map is not a shorthand use (`{word: text}`), so its key is no shorthand
+/// word: it is often the secret itself, pasted where its reference belongs (`{sk-live-…}` reads as a
+/// key with no value). The key is never echoed; the class marker is the undeclared one.
+const UNDECLARED_KEY_REFUSAL: &str = "BUSBAR-3121\u{b7}undeclared: a one-entry reference map is a \
+     secret shorthand `{<word>: <text>}`, and this one holds no text value under a key no admitted \
+     secret module declares (key not echoed: it may be the secret itself). Write a declared \
+     shorthand with its text value, or the canonical `{ module: <secret module>, settings: { \u{2026} \
+     } }` reference. `busbar --list-plugins` shows what was admitted.";
+
 struct Reference<'a, V> {
     inner: V,
     ctx: Ctx<'a>,
@@ -553,12 +563,14 @@ impl<'de, V: Visitor<'de>> Visitor<'de> for Reference<'_, V> {
             if let Some(used) = self.ctx.used {
                 used.word(word);
             }
-            let sugar = self
-                .ctx
-                .sugars
-                .get(word)
-                .ok_or_else(|| de::Error::custom(undeclared(word)))?;
-            let value = value.as_str().filter(|s| !s.trim().is_empty()).ok_or_else(||
+            let text = value.as_str().filter(|s| !s.trim().is_empty());
+            let Some(sugar) = self.ctx.sugars.get(word) else {
+                return Err(match text {
+                    Some(_) => de::Error::custom(undeclared(word)),
+                    None => de::Error::custom(UNDECLARED_KEY_REFUSAL),
+                });
+            };
+            let value = text.ok_or_else(||
                 de::Error::custom("a declared secret shorthand requires a non-empty text value (value not echoed)"))?;
             let reference = sugar.checked_reference(value).map_err(de::Error::custom)?;
             held = Tree(serde_json::to_value(reference.writing()).map_err(de::Error::custom)?);

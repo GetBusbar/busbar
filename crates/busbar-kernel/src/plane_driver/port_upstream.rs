@@ -466,6 +466,19 @@ pub trait UpSend: Send {
         exchange: UpExchange,
     ) -> impl Future<Output = Result<UpOpen<Self::Rest<'a>>, SendFailed>> + Send + 'a;
 
+    /// A further exchange of the attempt in hand (UP_NEW: the call a look cleared), sent to `member` once the reply
+    /// to the exchange before it has ended and the plane went on from it: that exchange is judged answered, and this
+    /// one is a fresh admitted dispatch on the same member (`FarEnd::followup`), never a replay of the first. The
+    /// default carrier continues no exchange: the walk fails the member over.
+    fn follow<'a>(
+        &'a mut self,
+        member: &'a Candidate,
+        exchange: UpExchange,
+    ) -> impl Future<Output = Result<UpOpen<Self::Rest<'a>>, SendFailed>> + Send + 'a {
+        let _ = (member, exchange);
+        std::future::ready(Err(SendFailed))
+    }
+
     /// The carrier's own reading of the reply it last opened, by the request path's table: a probe's finding
     /// where the plane states no reading of the answer ([`probe_member`]). `None` (the default) = it keeps none.
     fn reading(&self) -> Option<Outcome> {
@@ -544,6 +557,8 @@ struct Fed {
     /// The exchanges the answers opened beyond exchange 0 (UP_NEW), in the order they began: each is sent
     /// once the reply in hand has ended, and its reply is fed on its own id.
     follow: std::collections::VecDeque<UpExchange>,
+    /// OUTPUT-GATE: the window of client items held for the unit's output gates ([`screened`]).
+    window: OutputWindow,
 }
 
 fn failing(attempt: Option<&AttemptItem>) -> bool {
@@ -580,11 +595,171 @@ fn take<K: Calls + ?Sized>(
     if answer.attempt.is_some() {
         fed.attempt = answer.attempt;
     }
+    if let Some((content_type, bytes)) = answer.output {
+        fed.window.state(content_type, bytes);
+    }
 }
 
-/// One `piece(FROM_UPSTREAM)`. `false` = stop reading: a failing verdict, or the client went away. The intents
-/// its answer states are resolved through `resolver` before the reply goes on, and every answer they provoke is
-/// taken as the piece's own; `None` (a probe: no caller, no records host) leaves them unresolved.
+/// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 3): what a unit whose selection holds an output gate holds
+/// back of its answered attempt, one window at a time. Allocated per attempt only when a plane states OUTPUT;
+/// a unit without an output gate never touches it.
+#[derive(Default)]
+struct OutputWindow {
+    /// The window's output document: the previous window's last OUTPUT (the overlap), then every OUTPUT the
+    /// plane stated with the held items, concatenated in order (busbar-plugin-abi `kinds/plane.rs` OUTPUT).
+    document: Option<(std::sync::Arc<str>, busbar_contract::secure::SecureVec)>,
+    /// The length of the last OUTPUT appended (the tail of `document`): the next window's overlap.
+    last: usize,
+    /// The plane stated an OUTPUT in this window; a window without one is screened as no document (refused).
+    stated: bool,
+    /// The client bytes (BODY, MSG) held in this window, over the held items up to `counted`.
+    held: u64,
+    counted: usize,
+    /// The END was screened, or a window was refused in-stream: what is left goes out as it comes.
+    ended: bool,
+    /// A screened window went to the client (its head is out): a later refusal can no longer be a fresh
+    /// response, so it ends the stream with the plane's in-dialect error event ([`screen`]).
+    released: bool,
+}
+
+impl OutputWindow {
+    /// One OUTPUT the plane stated with the client records of its answer.
+    fn state(
+        &mut self,
+        content_type: std::sync::Arc<str>,
+        bytes: busbar_contract::secure::SecureVec,
+    ) {
+        self.stated = true;
+        self.last = bytes.len();
+        match &mut self.document {
+            Some((_, document)) => document.extend_from_slice(bytes.as_slice()),
+            None => self.document = Some((content_type, bytes)),
+        }
+    }
+
+    /// The client bytes this window holds, counting only the items held since the last count.
+    fn held(&mut self, client: &[ToClient]) -> u64 {
+        for item in client.get(self.counted..).unwrap_or_default() {
+            let bytes = match item {
+                ToClient::Body(bytes) | ToClient::Msg { bytes, .. } => bytes.len(),
+                _ => 0,
+            };
+            self.held = self
+                .held
+                .saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX));
+        }
+        self.counted = client.len();
+        self.held
+    }
+
+    /// What is left of the client items once the released ones were handed on: counted already.
+    fn handed(&mut self, client: &[ToClient]) {
+        self.counted = client.len();
+    }
+
+    /// Close the window for its gates: its document (`None` when the plane stated no OUTPUT in it, which the
+    /// gates refuse), the last OUTPUT kept to lead the next window unless this one ends the attempt.
+    fn cut(
+        &mut self,
+        end: bool,
+    ) -> Option<(std::sync::Arc<str>, busbar_contract::secure::SecureVec)> {
+        self.held = 0;
+        self.ended = end;
+        let stated = std::mem::take(&mut self.stated);
+        let document = self.document.take();
+        if !end {
+            if let Some((content_type, document)) = &document {
+                let tail = &document.as_slice()[document.len().saturating_sub(self.last)..];
+                if !tail.is_empty() {
+                    self.document = Some((content_type.clone(), tail.into()));
+                }
+            }
+        }
+        document.filter(|_| stated)
+    }
+}
+
+/// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 3): a unit whose selection holds an output gate keeps the
+/// answered attempt's client items until its window is full (the smallest `output_window_bytes` of its gates,
+/// in client bytes), their END, or (`ended`) the attempt is served without one; it then hands them on only
+/// once its output gates allowed the window's output document. A whole answer is one window. `Ok(false)` =
+/// still held. A refusal (`Err`) drops what is held; what an earlier window released stays released. A unit
+/// without an output gate holds nothing.
+async fn screened(fed: &mut Fed, effects: &dyn Effects, ended: bool) -> Result<bool, SessionError> {
+    if fed.window.ended || !effects.screens_output() {
+        return Ok(true);
+    }
+    let end = ended || matches!(fed.client.last(), Some(ToClient::End));
+    if !end && fed.window.held(&fed.client) < effects.output_window() {
+        return Ok(false);
+    }
+    effects.screen_output(fed.window.cut(end)).await?;
+    Ok(true)
+}
+
+/// What screening the held client items came to ([`screen`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    /// Still held: the window is not full.
+    Held,
+    /// Allowed (or nothing screens this unit): the held items go on.
+    Open,
+    /// Refused after an earlier window went to the client: the held items were dropped and the client items
+    /// are now the plane's in-dialect error event, which ends the stream.
+    Ended,
+}
+
+/// [`screened`], and a window refused after an earlier one was released (pm/OUTPUT-GATE-DESIGN.md section 3,
+/// streamed text): the client has the response's head, so the refusal cannot be a fresh response. Its held
+/// items are dropped and the plane is told the refusal as one REFUSAL on `piece(FROM_UPSTREAM, P_ERROR)`, as
+/// for a reply cut after the response began; the plane renders it in-stream and ends the stream. A refusal
+/// before anything was released stays the session's refusal (`Err`), served as a whole response.
+async fn screen<K: Calls + ?Sized>(
+    task: &mut Task<'_, K>,
+    fed: &mut Fed,
+    resolver: Option<&Resolver<'_>>,
+    effects: &dyn Effects,
+    ended: bool,
+) -> Result<Screen, SessionError> {
+    let refusal = match screened(fed, effects, ended).await {
+        Ok(true) => return Ok(Screen::Open),
+        Ok(false) => return Ok(Screen::Held),
+        Err(SessionError::HookRefused(refusal)) if fed.window.released => refusal,
+        Err(error) => return Err(error),
+    };
+    fed.client.clear();
+    fed.window.ended = true;
+    let mut bytes = Reply::new();
+    encode_refusal(&mut bytes, refusal.status, refusal.code, &refusal.text)
+        .map_err(|_| SessionError::Encode)?;
+    let answer = task.piece(FROM_UPSTREAM, fed.on, P_ERROR, bytes.as_bytes(), effects)?;
+    answered(task, fed, answer, resolver, effects).await?;
+    Ok(Screen::Ended)
+}
+
+/// Takes a piece's answer into `fed`: the intents it states resolved through `resolver` first, every answer
+/// they provoke taken as the piece's own; `None` (a probe: no caller, no records host) leaves them unresolved.
+async fn answered<K: Calls + ?Sized>(
+    task: &mut Task<'_, K>,
+    fed: &mut Fed,
+    answer: super::port_session::Answer,
+    resolver: Option<&Resolver<'_>>,
+    effects: &dyn Effects,
+) -> Result<(), SessionError> {
+    match resolver {
+        Some(resolver) if !answer.intents.is_empty() => {
+            for answer in task.resolve(answer, resolver, effects).await? {
+                take(task, fed, answer);
+            }
+        }
+        _ => take(task, fed, answer),
+    }
+    Ok(())
+}
+
+/// One `piece(FROM_UPSTREAM)`. `false` = stop reading: a failing verdict, the client went away, or an output
+/// gate refused the stream in-dialect ([`screen`]). The intents its answer states are resolved through
+/// `resolver` before the reply goes on ([`answered`]).
 async fn step<K: Calls + ?Sized>(
     task: &mut Task<'_, K>,
     fed: &mut Fed,
@@ -594,14 +769,7 @@ async fn step<K: Calls + ?Sized>(
     effects: &dyn Effects,
 ) -> Result<bool, SessionError> {
     let answer = task.piece(FROM_UPSTREAM, fed.on, flags, bytes, effects)?;
-    match resolver {
-        Some(resolver) if !answer.intents.is_empty() => {
-            for answer in task.resolve(answer, resolver, effects).await? {
-                take(task, fed, answer);
-            }
-        }
-        _ => take(task, fed, answer),
-    }
+    answered(task, fed, answer, resolver, effects).await?;
     if failing(fed.attempt.as_ref()) {
         return Ok(false);
     }
@@ -609,11 +777,18 @@ async fn step<K: Calls + ?Sized>(
     // attempt with nothing for the client), so it goes out at once when a sink takes it.
     fed.began |= !fed.client.is_empty();
     effects.observed_usage(task.usage());
+    let screening = screen(task, fed, resolver, effects, false).await?;
+    if screening == Screen::Held {
+        return Ok(true);
+    }
+    let releasing = effects.client().is_some() && !fed.client.is_empty();
     if !hand_out(effects, &mut fed.client).await {
         fed.gone = true;
         return Ok(false);
     }
-    Ok(true)
+    fed.window.released |= releasing;
+    fed.window.handed(&fed.client);
+    Ok(screening == Screen::Open)
 }
 
 /// Feeds the reply to exchange 0 as `piece(FROM_UPSTREAM)`: HEAD, then BODY and TRAILERS as they arrive, END.
@@ -922,7 +1097,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 }
                 effects.dialled();
                 fed.on = next.id;
-                let Ok(reply) = send.open(&member, next).await else {
+                let Ok(reply) = send.follow(&member, next).await else {
                     fed.broken = true;
                     break;
                 };
@@ -963,6 +1138,9 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
         }
         task.served_attempt()?;
         members.served(&member);
+        // An answer served without its END to the client is screened whole all the same; refused after an
+        // earlier window went out, what is left to hand on is the plane's in-dialect error event.
+        screen(task, &mut fed, Some(resolver), effects, true).await?;
         return Ok(Attempted::Served {
             client: fed.client,
             member: member.upstream.clone(),

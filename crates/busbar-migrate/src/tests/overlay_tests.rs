@@ -95,6 +95,12 @@ listen: 0.0.0.0:8080
 listen_insecure_transport:
   accept: [plaintext]
   reason: served without TLS by 1.5.5, carried by the 1.6.0 upgrade
+auth:
+  chain: [anonymous]
+  role_bindings:
+    anonymous:
+      \"*\":
+        allowed_pools: [\"*\"]
 store:
   module: sqlite
   settings:

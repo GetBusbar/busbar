@@ -6,7 +6,7 @@
 
 use std::cell::RefCell;
 
-use crate::scratch::{accept, facts, Scratch, CARRIED_LISTEN};
+use crate::scratch::{accept, facts, Scratch, CARRIED_LISTEN, OPEN_CHAIN_1_5_5};
 use crate::{plan, write, Facts, Inputs, Refusal, Written, UPGRADE_FIRST};
 
 /// Plan and write `config` (beside an empty providers.yaml) with `facts`; the written config.yaml
@@ -60,28 +60,24 @@ fn the_1_5_5_goldens_are_rewritten_byte_for_byte() {
 
 /// (j): the store-less shapes 1.5.5 ran on its built-in store each get the explicit block, one
 /// report line, and nothing else changes: no block, a null block, and a block naming no module
-/// (its keys kept; the store's own migrate drops what it does not read).
+/// (its keys kept; the store's own migrate drops what it does not read). None has an `auth:` block,
+/// so each also gains the open chain at its schema position, before `store` (MIG-155-SHAPES).
 #[test]
 fn a_store_less_1_5_5_config_names_the_store_1_5_5_implied() {
-    for (source, golden) in [
-        (
-            "listen: x\n",
-            "config_version: 1\nlisten: x\nstore:\n  module: memory\n",
-        ),
-        (
-            "listen: x\nstore:\n",
-            "config_version: 1\nlisten: x\nstore:\n  module: memory\n",
-        ),
+    for (source, store) in [
+        ("listen: x\n", "store:\n  module: memory\n"),
+        ("listen: x\nstore:\n", "store:\n  module: memory\n"),
         (
             "listen: x\nstore: {token: x}\n",
-            "config_version: 1\nlisten: x\nstore: {module: memory, token: x}\n",
+            "store: {module: memory, token: x}\n",
         ),
         (
             "listen: x\nstore: {module: ~, token: x}\n",
-            "config_version: 1\nlisten: x\nstore: {module: memory, token: x}\n",
+            "store: {module: memory, token: x}\n",
         ),
     ] {
         let (written, report) = upgrade(source, &facts());
+        let golden = format!("config_version: 1\nlisten: x\n{OPEN_CHAIN_1_5_5}{store}");
         assert_eq!(written, golden, "{source:?}");
         assert_eq!(
             report
@@ -208,7 +204,7 @@ fn module_words_are_left_as_written() {
             .unwrap_or_else(|refusal| panic!("{module}: {refusal}"));
         assert_eq!(
             planned.planned(),
-            format!("config_version: 1\n{CARRIED_LISTEN}{source}")
+            format!("config_version: 1\n{CARRIED_LISTEN}{OPEN_CHAIN_1_5_5}{source}")
         );
         assert_eq!(seen.borrow().as_deref(), Some(planned.planned()));
     }
@@ -237,8 +233,9 @@ fn the_deleted_passes_inputs_reach_the_strict_parse_unchanged() {
         let refused = plan(&Inputs::new(&path, &facts(), &check)).unwrap_err();
         assert_eq!(
             seen.borrow().as_deref(),
-            Some(format!("config_version: 1\n{CARRIED_LISTEN}{source}").as_str()),
-            "{shape:?} reaches the parse unchanged (beside the carried listener acceptance, UD-22)"
+            Some(format!("config_version: 1\n{CARRIED_LISTEN}{OPEN_CHAIN_1_5_5}{source}").as_str()),
+            "{shape:?} reaches the parse unchanged (beside the carried listener acceptance, UD-22, \
+             and the open chain, MIG-155-SHAPES)"
         );
         assert_eq!(
             refused.to_string(),
@@ -291,7 +288,7 @@ fn the_open_units_are_the_boots_facts_and_the_boots_parse_judges_them() {
     assert_eq!(
         written,
         format!(
-            "config_version: 1\n{CARRIED_LISTEN}rate_card:\n  claude: {{input_utok: 3, output_utok: \
+            "config_version: 1\n{CARRIED_LISTEN}{OPEN_CHAIN_1_5_5}rate_card:\n  claude: {{input_utok: 3, output_utok: \
              15, units: {{web_search: 0}}}}\nstore: {{module: sqlite}}\n"
         )
     );

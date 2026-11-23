@@ -11,7 +11,7 @@ use super::{core_field_paths, core_secret_paths, declared, Upstreams};
 fn consumed_core_prefixes_exclude_plugin_lift_authority() {
     let config = json!({"a/b": {"s": {"auth": {"bearer": "literal"}, "custom": "literal"}}});
     let paths = core_field_paths(&config, &["/a~1b/*"]).unwrap();
-    assert_eq!(paths.len(), 8);
+    assert_eq!(paths.len(), 9);
     for key in [
         "provider",
         "url",
@@ -21,6 +21,7 @@ fn consumed_core_prefixes_exclude_plugin_lift_authority() {
         "upstream_credentials",
         "allow_private",
         "resource",
+        "insecure_transport",
     ] {
         assert!(paths.contains(&format!("/a~1b/s/{key}")));
     }

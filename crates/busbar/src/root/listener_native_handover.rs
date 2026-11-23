@@ -3,7 +3,7 @@
 
 //! The hand-over of an admitted upgrade request (§12.27 steps 2 to 5): the one seam between
 //! admission, which is the listener's, and the carrier that takes the stream, which is the
-//! websocket transport's. Admission's part ends before this file: everything through money
+//! upgrade transport's (the instance declaring the HTTP upgrade word the request switches to). Admission's part ends before this file: everything through money
 //! happened on the HTTP head, through the data admission.
 
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use crate::root::min3_boot::transports::ServedTransport;
 // ---------------------------------------------------------------------------------------------
 // THE HAND-OVER ITSELF (owner decision 18). What follows is the carrier side of an admitted
 // upgrade: the caller's side of the plane session before and after the 101, and the adoption of
-// the connection by the websocket transport. Nothing here admits anything: the request reached
+// the connection by the upgrade transport. Nothing here admits anything: the request reached
 // this file through the data admission (`listener_native_upgrade.rs`), unit and money included.
 // ---------------------------------------------------------------------------------------------
 
@@ -38,9 +38,6 @@ use busbar_ports::transport::ConnIn;
 use tokio::sync::{mpsc, oneshot};
 
 use super::NativeLimits;
-
-/// The protocol an upgrade route's connection is handed to (§12.27).
-pub(crate) const WEBSOCKET: &str = "websocket";
 
 /// The stream a session begun with CONN_UPGRADED serves (transport kind, `ConnInfo.head`).
 pub(crate) const ADOPTED_STREAM: u64 = 1;
@@ -162,7 +159,7 @@ pub(crate) struct UpgradePipe {
 
 /// What a committed upgrade's connection is handed over with.
 pub(crate) struct HandTo {
-    /// The websocket transport the connection is handed to.
+    /// The upgrade transport the connection is handed to.
     pub(crate) carrier: ServedTransport,
     /// The upgrade request's head, as the adopting transport is handed it.
     pub(crate) request: Arc<ChargedRequestSnapshot>,
@@ -485,11 +482,11 @@ pub(crate) fn forget(owner: &Arc<StreamOwner>) {
     drop(take_switching(owner));
 }
 
-/// The connection after its hand-over: the websocket transport's session on the same socket,
+/// The connection after its hand-over: the upgrade transport's session on the same socket,
 /// begun and not yet driven. The supervisor drives it (`session::drive`) in place of the HTTP
 /// session's task, with exactly these parts.
 pub(crate) struct AdoptedConnection<S> {
-    /// The websocket transport's session, begun with CONN_UPGRADED (its 101 is its begin answer).
+    /// The upgrade transport's session, begun with CONN_UPGRADED (its 101 is its begin answer).
     pub(crate) conn: TransportConn,
     /// The connection, unchanged.
     pub(crate) io: S,
@@ -512,35 +509,53 @@ pub(crate) struct AdoptedConnection<S> {
     pub(crate) until: Option<tokio::time::Instant>,
 }
 
+/// Why a connection was not adopted ([`adopt`]), and whose committed upgrade it was.
+pub(crate) struct NotAdopted {
+    /// What refused the hand-over.
+    pub(crate) error: InputError,
+    /// The stream owner of the request whose 101 was committed, once one was found: its unit's
+    /// hand-over failed (`NativeNodeHandle::handoff_mismatched`). `None`: no committed upgrade
+    /// of this connection was waiting, so no unit's hand-over was attempted.
+    pub(crate) committed: Option<Arc<StreamOwner>>,
+}
+
 /// THE ADOPT STEP (§12.27 step 3; delivery evidence E.5). The HTTP transport answered UPGRADE to
 /// the 101 of the request one of `owners` carries: the connection, its byte counters, its
-/// progress reader and the delivery entry of the upgraded answer go to the websocket transport,
+/// progress reader and the delivery entry of the upgraded answer go to the upgrade transport,
 /// which is begun with CONN_UPGRADED and the head, writes the 101 itself and serves the answer
 /// as stream 1. The upgraded answer's feed goes with it: the pieces after the head are its
 /// messages.
 ///
 /// # Errors
-/// No committed upgrade of this connection is waiting; the protocol named is not `websocket`; the
+/// No committed upgrade of this connection is waiting; the protocol named is not an upgrade word the carrier declares (D_UPGRADE_WORD); the
 /// upgraded answer is not this connection's stream 1 (the delivery entry cannot be renamed yet);
-/// the websocket transport refused `begin`. In every case nothing was written for the 101: the
+/// the upgrade transport refused `begin`. In every case nothing was written for the 101: the
 /// connection is closed with its writer retired, the request is cancelled and its unit settles as
-/// a cut answer.
+/// a cut answer. Once a committed upgrade was found, its failure names that request's stream
+/// owner ([`NotAdopted::committed`]): the unit's line says its hand-over failed.
 pub(crate) fn adopt<S>(
     upgrade: Box<session::Upgrade<S>>,
     owners: &[Arc<StreamOwner>],
     facts: &AcceptedConnection,
     limits: &NativeLimits,
-) -> Result<AdoptedConnection<S>, InputError> {
+) -> Result<AdoptedConnection<S>, NotAdopted> {
     fn refused<S>(
         upgrade: Box<session::Upgrade<S>>,
         error: InputError,
-    ) -> Result<AdoptedConnection<S>, InputError> {
+        committed: Option<&Arc<StreamOwner>>,
+    ) -> Result<AdoptedConnection<S>, NotAdopted> {
         // The exact writer is disposed before the failed delivery is frozen.
         session::Outcome::Upgraded(upgrade).retire();
-        Err(error)
+        Err(NotAdopted {
+            error,
+            committed: committed.cloned(),
+        })
     }
-    let Some(switching) = owners.iter().find_map(take_switching) else {
-        return refused(upgrade, InputError::Invalid);
+    let Some((owner, switching)) = owners
+        .iter()
+        .find_map(|owner| take_switching(owner).map(|switching| (owner, switching)))
+    else {
+        return refused(upgrade, InputError::Invalid, None);
     };
     let Switching {
         to_plane,
@@ -550,20 +565,15 @@ pub(crate) fn adopt<S>(
         ..
     } = switching;
     let Ok(head) = head else {
-        return refused(upgrade, InputError::Capacity);
+        return refused(upgrade, InputError::Capacity, Some(owner));
     };
-    if &*upgrade.protocol != WEBSOCKET
-        || !carrier
-            .port
-            .protocols()
-            .iter()
-            .any(|protocol| protocol.as_ref() == WEBSOCKET)
+    if !carrier.takes_upgrade(&upgrade.protocol)
         || !upgrade
             .feed
             .as_ref()
             .is_some_and(|(stream, _)| *stream == ADOPTED_STREAM)
     {
-        return refused(upgrade, InputError::Invalid);
+        return refused(upgrade, InputError::Invalid, Some(owner));
     }
     // `begin` first: the HTTP session still owns the answer until it returns OK.
     let begun = TransportConn::begin(
@@ -588,7 +598,7 @@ pub(crate) fn adopt<S>(
     );
     let conn = match begun {
         Ok(conn) => conn,
-        Err(ended) => return refused(upgrade, InputError::Transport(ended)),
+        Err(ended) => return refused(upgrade, InputError::Transport(ended), Some(owner)),
     };
     let session::Upgrade {
         delivery,
@@ -610,8 +620,12 @@ pub(crate) fn adopt<S>(
     let (feeds, fed) = mpsc::channel(1);
     let (inbound, inputs) = mpsc::channel(1);
     let (close, closed) = oneshot::channel();
+    let not_adopted = || NotAdopted {
+        error: InputError::Invalid,
+        committed: Some(Arc::clone(owner)),
+    };
     let Some((_, pieces)) = feed else {
-        return Err(InputError::Invalid);
+        return Err(not_adopted());
     };
     // The upgraded answer's own pieces, on the stream the adopted session serves. The queue was
     // made just above with room for one: this cannot be refused.
@@ -621,7 +635,7 @@ pub(crate) fn adopt<S>(
             pieces,
             opened: None,
         })
-        .map_err(|_| InputError::Invalid)?;
+        .map_err(|_| not_adopted())?;
     // Adopted: the session's limit is the supervisor's from here.
     let until = limit.hand_over();
     Ok(AdoptedConnection {

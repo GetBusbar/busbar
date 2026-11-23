@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use busbar_contract::services::{Caller, Incarnation};
 use busbar_plugin_abi::fail::failed::F_INTERNAL;
-use busbar_plugin_abi::plane::{ADMIN_CARRIER_END, ADMIN_TICK, RQ_PROJECT};
+use busbar_plugin_abi::plane::{ADMIN_CARRIER_END, ADMIN_TICK, RQ_OUTPUT, RQ_PROJECT};
 use busbar_plugin_abi::records::{tag as g, Reply, U64Rec, Writer};
 use busbar_ports::plane::{PlaneIn, PlanePort};
 use busbar_ports::{CallCx, PortError};
@@ -86,6 +86,9 @@ struct ServeEffects<'a> {
     deadline: Option<std::time::Instant>,
     /// The request's `busbar::request` summary, while that summary is enabled.
     summary: Option<Arc<super::timing::UnitSummary>>,
+    /// The governed key a line session was admitted as ([`LineCaller::admitted`]); a DATA request carries its own in
+    /// `data`.
+    line_key: Option<&'a Arc<busbar_contract::records::VirtualKey>>,
 }
 
 impl ServeEffects<'_> {
@@ -931,12 +934,16 @@ fn lent_headers(http: &HttpIn) -> LentPairs<'_> {
     headers
 }
 
-/// The carrier's own binding, as its lines see it: the principal its session was bound as, and whether that was a
-/// verified credential (an unbound session is anonymous).
+/// The carrier's own binding, as its lines see it: the principal its session was bound as, whether that was a
+/// verified credential (an unbound session is anonymous), and the governed key its session admission admitted it
+/// as (a registry key, or the key a role binding grants the verified identity; `None` when ungoverned).
 #[derive(Clone, Debug)]
 pub struct LineCaller {
     pub principal: Arc<str>,
     pub authenticated: bool,
+    /// What ENTITLE judges every line of the session by: a role-bound principal holds no registry key to be
+    /// found by its subject, exactly as for a DATA request ([`crate::auth::native_data::NativeDataPending::admitted_key`]).
+    pub admitted: Option<Arc<busbar_contract::records::VirtualKey>>,
 }
 
 /// A line's admission (IF §12.11): the carrier's principal is the one credential a line has, so a PRINCIPAL route
@@ -1053,6 +1060,7 @@ impl Seated<'_> {
             deadline: None,
             // A line or a recovery poll is no caller's request: no request summary.
             summary: None,
+            line_key: None,
         }
     }
 
@@ -1131,15 +1139,13 @@ impl PortSeat {
         }
         let admission =
             admit_line(route.route, route.effective, from, &*self.driver.refusals).await;
-        // Caller-scoped records, WORK and audit rows take a verified principal only.
-        let principal = from.authenticated.then(|| Arc::clone(&from.principal));
         let seated = self.seated();
         // The complete input owner, custody included, is held for the whole session.
         line_session(
             &seated,
             &route,
             admission,
-            principal.as_deref(),
+            from,
             carrier.get(),
             request_id,
             &line.bytes,
@@ -1194,7 +1200,7 @@ async fn line_session<Answered, Written>(
     seated: &Seated<'_>,
     route: &Mounted,
     admission: Result<Admitted, ClientRefusal>,
-    principal: Option<&str>,
+    from: &LineCaller,
     carrier: u64,
     request_id: u64,
     line: &[u8],
@@ -1204,7 +1210,11 @@ where
     Answered: FnOnce(Vec<u8>) -> Written,
     Written: std::future::Future<Output = ()>,
 {
+    // Caller-scoped records, WORK and audit rows take a verified principal only.
+    let principal = from.authenticated.then_some(&*from.principal);
     let mut effects = seated.effects();
+    // ENTITLE judges every line by the key the session admission admitted its principal as.
+    effects.line_key = from.admitted.as_ref();
     let build = one_lifetime(|auth, identity, ticket_record| PlaneIn {
         route: route.route,
         flags: 0,
@@ -1327,14 +1337,15 @@ pub struct HttpIn {
 /// `cookie`), and, until each is declared by the reader that takes it ([`declare_carriers`]), the fields of core's
 /// `keys` reader (`x-api-key`, `x-goog-api-key`: its configured `issued::KeyCarriers`), the vendor key fields a
 /// client may present (`api-key`, `x-amz-security-token`), the 1.5 admin carrier an old client may still send its
-/// secret in (`x-admin-token`) and the DPoP proof core verifies itself (RFC 9449, `auth::dpop::DPOP_HEADER`). Every
-/// carrier an admitted instance declares is withheld beside these. A plane is
+/// secret in (`x-admin-token`). Core names no proof of possession here: the field one travels in is the issuer
+/// owner's ([`crate::issuer::seam::proof_field`]), withheld beside these when a build links one
+/// ([`is_withheld_by_core`]). Every carrier an admitted instance declares is withheld beside these. A plane is
 /// never lent one of them, whatever the route's chain read (an anonymous chain reads none): the plane builds every
 /// upstream request from what it is lent, so a credential the client presented to Busbar never reaches an upstream
 /// through it. The upstream gets the credential core seals for it; a caller's own credential reaches an upstream only
 /// through core's configured passthrough (`upstream_credentials: passthrough`, the lent `auth::CallerCredential`),
 /// never through the plane.
-pub const CLIENT_CREDENTIAL_FIELDS: [&str; 9] = [
+pub const CLIENT_CREDENTIAL_FIELDS: [&str; 8] = [
     "authorization",
     "proxy-authorization",
     "cookie",
@@ -1343,8 +1354,18 @@ pub const CLIENT_CREDENTIAL_FIELDS: [&str; 9] = [
     "x-goog-api-key",
     "x-amz-security-token",
     "x-admin-token",
-    "dpop",
 ];
+
+/// Whether `name` is a head field core withholds whatever is admitted: one of [`CLIENT_CREDENTIAL_FIELDS`] or the
+/// field the issuer owner carries a proof of possession in ([`crate::issuer::seam::proof_field`]; a proof binds
+/// the caller's credential, so it is the caller's too). A build that links no owner reads no proof, so names none.
+#[must_use]
+pub fn is_withheld_by_core(name: &str) -> bool {
+    CLIENT_CREDENTIAL_FIELDS
+        .iter()
+        .any(|field| field.eq_ignore_ascii_case(name))
+        || crate::issuer::seam::proof_field().is_some_and(|field| field.eq_ignore_ascii_case(name))
+}
 
 /// The credential carriers every admitted auth instance declares (its `D_CRED_HEADER*`), lowercase and once each,
 /// beside core's own fields: a head field a client's credential travels in whichever route's chain judged the
@@ -1388,13 +1409,12 @@ pub fn declare_auth_carriers(port: &dyn busbar_ports::auth::AuthPort) {
     );
 }
 
-/// Whether `name` is a head field a client's credential travels in: one of [`CLIENT_CREDENTIAL_FIELDS`] or a
-/// carrier an admitted auth instance declared ([`declare_carriers`]).
+/// Whether `name` is a head field a client's credential travels in: one core withholds whatever is admitted
+/// ([`is_withheld_by_core`]: [`CLIENT_CREDENTIAL_FIELDS`] and the owner's proof field) or a carrier an admitted
+/// auth instance declared ([`declare_carriers`]).
 #[must_use]
 pub fn is_client_credential(name: &str) -> bool {
-    CLIENT_CREDENTIAL_FIELDS
-        .iter()
-        .any(|field| field.eq_ignore_ascii_case(name))
+    is_withheld_by_core(name)
         || DECLARED_CARRIERS
             .load()
             .iter()
@@ -1811,6 +1831,7 @@ async fn serve_session(
         invocation,
         deadline,
         summary,
+        line_key: None,
     };
     let headers = lent_headers(&http);
     // `records.user`: a node that keeps the end user asks the plane for its projection (PJ_END_USER).
@@ -1824,10 +1845,23 @@ async fn serve_session(
             .as_ref()
             .and_then(|u| u.journal.as_deref())
             .is_some_and(|journal| journal.keeps_end_user());
+    // OUTPUT-GATE: only a seat that holds an output gate asks the plane for its output (RQ_OUTPUT); every
+    // other unit is today's request, byte for byte.
+    let output = effects
+        .hooks
+        .as_ref()
+        .is_some_and(|hooks| hooks.binder.screens_output(route.route));
+    let mut flags = 0;
+    if project {
+        flags |= RQ_PROJECT;
+    }
+    if output {
+        flags |= RQ_OUTPUT;
+    }
     let query = http.query();
     let build = one_lifetime(|auth, identity, ticket_record| PlaneIn {
         route: route.route,
-        flags: if project { RQ_PROJECT } else { 0 },
+        flags,
         auth,
         method: http.method(),
         path: http.path(),
@@ -1941,13 +1975,14 @@ async fn drive_session(
     .with_admission(effects.admission.as_deref())
     // A LOOKUP never waits past the request's own deadline, whatever admitted it.
     .with_deadline(effects.request_deadline())
-    // ENTITLE judges a DATA request's principal by the key its admission admitted it as (a role-bound
-    // principal holds no registry key to be found by its subject).
+    // ENTITLE judges a DATA request's principal, or a line session's, by the key its admission admitted it as
+    // (a role-bound principal holds no registry key to be found by its subject).
     .with_admitted_key(
         effects
             .data
             .as_deref()
-            .map(crate::auth::native_data::NativeDataPending::admitted_key),
+            .map(crate::auth::native_data::NativeDataPending::admitted_key)
+            .or(effects.line_key),
     );
     let session = carrier.map(|carrier| {
         carrier
