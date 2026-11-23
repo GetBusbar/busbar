@@ -62,28 +62,23 @@ mod native_egress_guard;
 
 /// The carriers the root assigned at boot and the account every native dial's framer session is charged to.
 pub(crate) struct Natives {
-    pub(crate) carriers: Vec<NativeCarrier>,
+    /// The instance that serves each carrier number, looked up by that number.
+    pub(crate) carriers: std::collections::BTreeMap<u32, NativeCarrier>,
     /// Each carrier's client head lines (its transport's `ROLE_CLIENT` defaults), as a head's
-    /// defaults: index for index with `carriers`, made once when the carriers are set.
-    pub(crate) client_lines: Vec<Arc<[(Vec<u8>, Vec<u8>)]>>,
+    /// defaults: keyed like `carriers`, made once when the carriers are set.
+    pub(crate) client_lines: std::collections::BTreeMap<u32, Arc<[(Vec<u8>, Vec<u8>)]>>,
     pub(crate) storage: StorageSource,
 }
 
 impl Natives {
     /// The instance that carries `carrier`, if the build assigned one.
     pub(crate) fn carrier(&self, carrier: u32) -> Option<&NativeCarrier> {
-        self.carriers.get(self.carrier_at(carrier)?)
+        self.carriers.get(&carrier)
     }
 
     /// The client head lines of the instance that carries `carrier`, shared.
     pub(crate) fn client_lines(&self, carrier: u32) -> Option<&Arc<[(Vec<u8>, Vec<u8>)]>> {
-        self.client_lines.get(self.carrier_at(carrier)?)
-    }
-
-    /// Where the instance that carries `carrier` sits in `carriers` (and `client_lines`): the
-    /// build assigns a handful of carriers, looked up by their number.
-    fn carrier_at(&self, carrier: u32) -> Option<usize> {
-        self.carriers.iter().position(|one| one.carrier == carrier)
+        self.client_lines.get(&carrier)
     }
 }
 
@@ -328,8 +323,9 @@ pub(crate) struct Exchange {
 struct Slot {
     exchange: Option<Exchange>,
     out: bool,
-    /// The calls that found it out, woken when it is back.
-    missed: Vec<Waker>,
+    /// The calls that found it out, woken when it is back: one entry per waker, keyed by what
+    /// `Waker::will_wake` compares (its data and vtable addresses).
+    missed: HashMap<(usize, usize), Waker>,
 }
 
 /// A native entry of the connection table, beside the framed one in [`super::Held`].
@@ -354,7 +350,7 @@ impl NativeHeld {
             slot: Mutex::new(Slot {
                 exchange: Some(exchange),
                 out: false,
-                missed: Vec::new(),
+                missed: HashMap::new(),
             }),
             core,
         }
@@ -375,9 +371,12 @@ impl NativeHeld {
         let incoming = waker.clone();
         let mut slot = self.slot.lock().expect("native slot");
         if slot.out {
-            if !slot.missed.iter().any(|w| w.will_wake(waker)) {
-                slot.missed.push(incoming);
-            }
+            slot.missed
+                .entry((
+                    waker.data().addr(),
+                    std::ptr::from_ref(waker.vtable()).addr(),
+                ))
+                .or_insert(incoming);
             return None;
         }
         let exchange = slot.exchange.take()?;
@@ -396,7 +395,7 @@ impl NativeHeld {
             slot.out = false;
             std::mem::take(&mut slot.missed)
         };
-        for w in missed {
+        for w in missed.into_values() {
             w.wake();
         }
     }

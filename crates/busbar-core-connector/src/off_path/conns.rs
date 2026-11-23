@@ -540,17 +540,23 @@ impl crate::conns::Connector {
         carriers: Vec<crate::native_dial::NativeCarrier>,
         storage: busbar_contract::storage::StorageSource,
     ) -> Result<(), String> {
-        // Each carrier's client head lines, made once here: every head completion shares them.
-        let client_lines: Vec<std::sync::Arc<[(Vec<u8>, Vec<u8>)]>> = carriers
-            .iter()
-            .map(|one| {
-                one.port
+        // The first instance assigned a carrier serves it; its client head lines are made once
+        // here, and every head completion shares them.
+        let mut held = std::collections::BTreeMap::new();
+        let mut client_lines = std::collections::BTreeMap::new();
+        for one in carriers {
+            if let std::collections::btree_map::Entry::Vacant(slot) = held.entry(one.carrier) {
+                let lines: std::sync::Arc<[(Vec<u8>, Vec<u8>)]> = one
+                    .port
                     .defaults(busbar_plugin_abi::transport::ROLE_CLIENT)
                     .iter()
                     .map(|(name, value)| (name.as_bytes().to_vec(), value.as_bytes().to_vec()))
-                    .collect()
-            })
-            .collect();
+                    .collect();
+                client_lines.insert(one.carrier, lines);
+                slot.insert(one);
+            }
+        }
+        let carriers = held;
         self.native
             .set(crate::conns::native_conns::Natives {
                 carriers,

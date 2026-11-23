@@ -39,7 +39,7 @@ pub struct Member {
     /// The member's capacities, from the operator's `capacity.<name>=<decimal>` tags: what a plane's
     /// needs (`W_NEEDS`) are compared with. Core reads each name as opaque text, never what it measures.
     /// Shared: a member copied into a shaped pick copies no capacity.
-    pub capacity: std::sync::Arc<[(Box<str>, u64)]>,
+    pub capacity: std::sync::Arc<std::collections::BTreeMap<Box<str>, u64>>,
     /// The lane this member is priced on, as the verify step sealed it.
     pub lane: Option<busbar_contract::LaneId>,
     /// Through this pool the member is reached with the caller's own credential (the pool's
@@ -159,8 +159,8 @@ impl Member {
     #[inline]
     pub fn carries(&self, name: &str, at_least: u64) -> bool {
         self.capacity
-            .iter()
-            .any(|(held, amount)| **held == *name && *amount >= at_least)
+            .get(name)
+            .is_some_and(|amount| *amount >= at_least)
     }
 }
 
