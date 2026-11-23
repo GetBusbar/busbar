@@ -106,8 +106,11 @@ pub(crate) fn registry_refusal_with(
     cfg: &RootCfg,
     axis: Option<&dyn busbar_contract::secret::SecretAxis>,
 ) -> Result<(), String> {
-    for module in cfg.secrets.keys() {
-        secret_module(registry, module)?;
+    let grammar = cfg.grammar().map_err(|error| error.0)?;
+    for config in cfg.secrets.values() {
+        if !axis.is_some_and(|a| a.linked(&config.module)) {
+            secret_module(registry, &config.module)?;
+        }
     }
     for (what, r) in secret_refs(cfg) {
         if r.is_none() {
@@ -119,11 +122,23 @@ pub(crate) fn registry_refusal_with(
         if let Some(axis) = axis.filter(|a| a.answers(module)) {
             checked_reference_result(&what, r.check_sources(axis))?;
         }
-        let linked = axis.is_some_and(|a| a.linked(module));
+        // References name configured instances, including implicit shorthand instances. The
+        // read bound each one to its admitted image before parsing references; the image registry
+        // and the native axis are keyed by that image, not by the instance's name.
+        let identity = grammar
+            .secret_instances
+            .get(module)
+            .map_or(module, |source| source.identity.as_str());
+        if identity != module {
+            if let (Some(axis), Some(source)) = (axis, r.source()) {
+                checked_reference_result(&what, axis.check(identity, &source.settings))?;
+            }
+        }
+        let linked = axis.is_some_and(|a| a.linked(identity));
         let row = if linked {
             None
         } else {
-            registry.resolve(module)
+            registry.resolve(identity)
         };
         reference_module_row(&what, module, linked, row)?;
     }
