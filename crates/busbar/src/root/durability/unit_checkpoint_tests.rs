@@ -614,6 +614,15 @@ async fn actual_store_terminal_replay_after_apply_before_ack_does_not_double_cha
             .await
             .unwrap();
     }
+    // Each operation's chain (revision, state) as replayed before and after the final flush, so a
+    // failing count shows whether the flush retired the chain or it was never written.
+    let chains = |events: &[RecoveryEvent]| -> Vec<(String, u64, RecoveryState)> {
+        events
+            .iter()
+            .map(|event| (hex::encode(event.operation_id), event.revision, event.state))
+            .collect()
+    };
+    let before_flush = chains(&recovery_sink(&resumed).replay().await.unwrap());
     gov.flush_unit_checkpoints().await.unwrap();
     let events = recovery_sink(&resumed).replay().await.unwrap();
     for id in operation_ids {
@@ -622,7 +631,10 @@ async fn actual_store_terminal_replay_after_apply_before_ack_does_not_double_cha
                 .iter()
                 .filter(|event| event.operation_id == id && event.revision == 0)
                 .count(),
-            1
+            1,
+            "operation {}: replayed before the final flush {before_flush:?}, after it {:?}",
+            hex::encode(id),
+            chains(&events)
         );
         assert_eq!(
             events
