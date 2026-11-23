@@ -127,6 +127,7 @@ fn budget_refusal(group: &str) -> LimitBlocked {
         scope: None,
         downgrade_to: None,
         retry_after: None,
+        of: None,
     }
 }
 

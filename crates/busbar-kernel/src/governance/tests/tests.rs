@@ -491,6 +491,7 @@ async fn test_try_admit_rejects_at_group_cap() {
             scope: None,
             downgrade_to: None,
             retry_after: None,
+            of: None,
         },
         "3rd (would be 3c > 2c cap) rejected atomically, naming the exact bucket"
     );
@@ -2404,6 +2405,7 @@ async fn test_chain_enforcement_rejects_naming_the_blocking_group() {
             downgrade_to: None,
             retry_after: crate::governance::window_end("month", at)
                 .map(|end| end.saturating_sub(at).max(1)),
+            of: None,
         },
         "a zero-cap group blocks and the exact bucket is NAMED"
     );
@@ -2488,6 +2490,7 @@ async fn test_group_token_spend_blocks_chain_admission() {
             scope: None,
             downgrade_to: None,
             retry_after: None,
+            of: None,
         } => assert_eq!(group, "team"),
         other => panic!("expected team's budget to block, got {other:?}"),
     }

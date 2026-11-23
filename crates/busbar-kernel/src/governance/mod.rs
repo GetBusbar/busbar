@@ -691,6 +691,11 @@ pub enum LimitBlocked {
         /// should re-admit + dispatch through instead of refusing. `None` = block.
         downgrade_to: Option<Text>,
         retry_after: Option<u64>,
+        /// For a `budget` block, the unit the budget counts (`{ budget: N, of: <unit> }`), as the
+        /// registry states its name; `None` for money and for every other metric. A budget of a
+        /// unit is refused exactly as money is (same status, reason and wait); only the text
+        /// names the unit.
+        of: Option<&'static str>,
     },
     /// A group in the chain is FROZEN (`enabled: false`): every request charging through it is
     /// rejected while its history is kept.
@@ -2361,6 +2366,10 @@ mod limits_tests;
 #[cfg(test)]
 #[path = "tests/budget_cell_tests.rs"]
 mod budget_cell_tests;
+
+#[cfg(test)]
+#[path = "tests/unit_budget_admission_tests.rs"]
+mod unit_budget_admission_tests;
 
 #[cfg(test)]
 #[path = "tests/unit_total_tests.rs"]

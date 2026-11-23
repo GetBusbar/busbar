@@ -106,6 +106,7 @@ fn assert_blocked(
             scope: _,
             downgrade_to: _,
             retry_after,
+            of: _,
         } => {
             assert_eq!(g, group, "blocking group");
             assert_eq!(m, metric, "blocking metric");
@@ -784,6 +785,7 @@ async fn pool_scoped_budgets_account_independently() {
             scope: Some(pool),
             downgrade_to: None,
             retry_after: Some(_),
+            of: None,
         } => {
             assert_eq!(group, "team");
             assert_eq!(pool, "frontier", "the rejection names the exhausted pool");
