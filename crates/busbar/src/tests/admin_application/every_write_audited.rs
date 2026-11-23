@@ -181,10 +181,11 @@ async fn serve(
     );
     // The deployment states its own plaintext `listen` posture, so the base files a group or hook
     // change rebuilds its configuration generation from validate as the booted document did.
+    // Name the built-in key verifier: an empty data chain is refused when a write rebuilds it.
     let mut document = json::json!({
         "providers": {},
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture listener" },
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "auth": { "chain": ["keys"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "plugins": plugin_document,
         "advanced": {  },
