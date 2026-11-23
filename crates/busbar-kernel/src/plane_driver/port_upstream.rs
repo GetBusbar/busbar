@@ -544,6 +544,12 @@ struct Fed {
     /// The exchanges the answers opened beyond exchange 0 (UP_NEW), in the order they began: each is sent
     /// once the reply in hand has ended, and its reply is fed on its own id.
     follow: std::collections::VecDeque<UpExchange>,
+    /// OUTPUT-GATE: the output document the plane stated with the attempt's END (under RQ_OUTPUT), until the
+    /// unit's output gates read it.
+    output: Option<(std::sync::Arc<str>, busbar_contract::secure::SecureVec)>,
+    /// OUTPUT-GATE: the unit's output gates allowed the held items ([`screened`]); from here on they go out
+    /// as they come.
+    screened: bool,
 }
 
 fn failing(attempt: Option<&AttemptItem>) -> bool {
@@ -580,6 +586,26 @@ fn take<K: Calls + ?Sized>(
     if answer.attempt.is_some() {
         fed.attempt = answer.attempt;
     }
+    if answer.output.is_some() {
+        fed.output = answer.output;
+    }
+}
+
+/// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 3, request/response): a unit whose selection holds an
+/// output gate keeps the answered attempt's client items until their END (or, `ended`, until the attempt is
+/// served without one), then hands them on only once its output gates allowed the output document the plane
+/// stated with them. `Ok(false)` = still held. A refusal (`Err`) drops what was held: nothing of the answer
+/// reaches the client. A unit without an output gate holds nothing.
+async fn screened(fed: &mut Fed, effects: &dyn Effects, ended: bool) -> Result<bool, SessionError> {
+    if fed.screened || !effects.screens_output() {
+        return Ok(true);
+    }
+    if !ended && !matches!(fed.client.last(), Some(ToClient::End)) {
+        return Ok(false);
+    }
+    fed.screened = true;
+    effects.screen_output(fed.output.take()).await?;
+    Ok(true)
 }
 
 /// One `piece(FROM_UPSTREAM)`. `false` = stop reading: a failing verdict, or the client went away. The intents
@@ -609,6 +635,9 @@ async fn step<K: Calls + ?Sized>(
     // attempt with nothing for the client), so it goes out at once when a sink takes it.
     fed.began |= !fed.client.is_empty();
     effects.observed_usage(task.usage());
+    if !screened(fed, effects, false).await? {
+        return Ok(true);
+    }
     if !hand_out(effects, &mut fed.client).await {
         fed.gone = true;
         return Ok(false);
@@ -963,6 +992,8 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
         }
         task.served_attempt()?;
         members.served(&member);
+        // An answer served without its END to the client is screened whole all the same.
+        screened(&mut fed, effects, true).await?;
         return Ok(Attempted::Served {
             client: fed.client,
             member: member.upstream.clone(),

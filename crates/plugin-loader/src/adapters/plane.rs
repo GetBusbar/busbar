@@ -122,6 +122,9 @@ pub struct PlaneDescribe {
     pub project_keys: Vec<Box<str>>,
     /// D_CONTENT_TYPE: the plane's content document name.
     pub content_type: Option<Box<str>>,
+    /// D_OUTPUT_CONTENT_TYPE: the plane's output document name (OUTPUT-GATE); `None` = it cannot state
+    /// its output, and no output gate may be attached where it serves.
+    pub output_content_type: Option<Box<str>>,
     /// D_LEGACY_CLASS*: (legacy name, declared usage class), for migrate.
     pub legacy_classes: Vec<(Box<str>, Box<str>)>,
     /// D_GROUP_PATH*: RFC 6901 pointers to this plane's member groups (`*`-final), at most four.
@@ -663,13 +666,16 @@ pub fn decode_describe(
             t::D_CONTENT_TYPE => {
                 let bad = DescribeInvalid("describe.content_type");
                 let name = rec.text().map_err(|_| bad)?;
-                let b = name.as_bytes();
-                let ok = (1..=64).contains(&b.len())
-                    && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
-                    && b.iter().all(|c| {
-                        c.is_ascii_lowercase() || c.is_ascii_digit() || b".+-".contains(c)
-                    });
-                if !ok || d.content_type.replace(name.into()).is_some() {
+                if !is_content_type_name(name) || d.content_type.replace(name.into()).is_some() {
+                    return Err(bad);
+                }
+            }
+            t::D_OUTPUT_CONTENT_TYPE => {
+                let bad = DescribeInvalid("describe.output_content_type");
+                let name = rec.text().map_err(|_| bad)?;
+                if !is_content_type_name(name)
+                    || d.output_content_type.replace(name.into()).is_some()
+                {
                     return Err(bad);
                 }
             }
@@ -949,6 +955,8 @@ struct Seen {
     demux: bool,
     resource_echo: bool,
     attempt_end: bool,
+    /// OUTPUT stated (once per answer, with the to-client END).
+    output: bool,
     selected: bool,
     prepared: bool,
     channel: bool,
@@ -1042,6 +1050,7 @@ fn walk(
         let out = match rec.tag {
             t::PROJECT_FIELD => project_field(&rec, declaration).map_err(fault)?,
             t::CONTENT => content(&rec, declaration).map_err(fault)?,
+            t::OUTPUT => output(&rec, declaration).map_err(fault)?,
             g::FACT | g::FACT_TEXT if fact_key(&rec).map_err(fault)? == p::W_NEEDS => {
                 need(&rec, declaration).map_err(fault)?
             }
@@ -1073,6 +1082,10 @@ fn walk(
     }
     if s.trailers && s.render != 4 {
         return Err(misplaced(t::TRAILERS));
+    }
+    // The output document is the whole answered attempt: it rides the answer that ends it to the client.
+    if s.output && s.render != 4 {
+        return Err(misplaced(t::OUTPUT));
     }
     if call == Call::Render && s.render != 4 {
         return Err(misplaced(t::END));
@@ -1140,6 +1153,10 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         g::PAIR => upstream || flow,
         t::UP_BODY | t::UP_MSG | t::UP_END | t::UP_NEW | t::EX_MSG | t::UP_CUT => upstream || flow,
         g::CONVERSATION | t::PROJECT_FIELD | t::CONTENT => call == Call::Request,
+        // OUTPUT-GATE: once, in the upstream reply's answer that ends the attempt to the client.
+        t::OUTPUT => {
+            call == Call::Piece(p::FROM_UPSTREAM) && !core::mem::replace(&mut s.output, true)
+        }
         t::ATTEMPT => call == Call::Upstream || call == Call::Piece(p::FROM_UPSTREAM),
         t::CHANNEL => flow || call == Call::Probe || call == Call::Channel,
         t::LOOKUP | t::ENTITLE | t::JUDGE | t::MINT | t::SIGN | t::CONNECT | t::TRUST => flow,
@@ -1657,6 +1674,15 @@ fn need<'o>(rec: &Rec<'o>, declaration: Declaration<'_>) -> Result<PlaneOut<'o>,
     Ok(PlaneOut::Want(f.key, FactRef::Text(text)))
 }
 
+/// A content document name (D_CONTENT_TYPE, D_OUTPUT_CONTENT_TYPE): `[a-z0-9][a-z0-9.+-]{0,63}`.
+fn is_content_type_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    (1..=64).contains(&b.len())
+        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b".+-".contains(c))
+}
+
 /// CONTENT (1.6 growth): the plane's content document, of the type it declared (D_CONTENT_TYPE). A plane that
 /// declared no content type states no CONTENT.
 fn content<'o>(rec: &Rec<'o>, declaration: Declaration<'o>) -> Result<PlaneOut<'o>, RecErr> {
@@ -1665,6 +1691,19 @@ fn content<'o>(rec: &Rec<'o>, declaration: Declaration<'o>) -> Result<PlaneOut<'
         .ok_or(RecErr::Unknown(t::CONTENT))?;
     check(rec.body.len() <= MAX_CONTENT)?;
     Ok(PlaneOut::Content {
+        content_type,
+        bytes: rec.body,
+    })
+}
+
+/// OUTPUT (OUTPUT-GATE): the plane's output document, of the type it declared (D_OUTPUT_CONTENT_TYPE). A plane
+/// that declared no output type states no OUTPUT.
+fn output<'o>(rec: &Rec<'o>, declaration: Declaration<'o>) -> Result<PlaneOut<'o>, RecErr> {
+    let content_type = declaration
+        .output_content_type()
+        .ok_or(RecErr::Unknown(t::OUTPUT))?;
+    check(rec.body.len() <= MAX_CONTENT)?;
+    Ok(PlaneOut::Output {
         content_type,
         bytes: rec.body,
     })
@@ -2177,6 +2216,7 @@ impl<N: Needs> PlaneAdapter<N> {
                     &self.describe.project_keys,
                     self.describe.content_type.as_deref(),
                 )
+                .with_output(self.describe.output_content_type.as_deref())
                 .with_wants(&self.describe.want_keys)
         })
         .map_err(|r| PortError::Call(CallError::Fault(fault(r))))
@@ -2357,6 +2397,10 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
 
     fn refusal_envelope(&self, route: u32) -> bool {
         self.describe.refusal_envelope_routes.contains(&route)
+    }
+
+    fn output_content_type(&self) -> Option<&str> {
+        self.describe.output_content_type.as_deref()
     }
 
     fn admin_openapi(&self) -> Option<&str> {
@@ -2878,6 +2922,78 @@ mod tests {
             &untyped
         )
         .is_err());
+    }
+
+    /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 2.4): the output document reaches core typed by the plane's
+    /// D_OUTPUT_CONTENT_TYPE, once, only in the upstream reply's answer that ends the attempt to the client. A
+    /// plane that declared no output type, a second OUTPUT, one without the END or one in any other answer is a
+    /// fault, delivered to nobody.
+    #[test]
+    fn a_piece_answer_hands_on_the_declared_output_document_with_the_end() {
+        let bare = Declaration::new(0, &[], &[]).unwrap();
+        let declaration = bare.with_output(Some("chat1.out"));
+        fn decode(
+            declaration: Declaration<'_>,
+            call: Call,
+            out: &Reply,
+        ) -> Result<Vec<String>, FaultReason> {
+            let mut got = Vec::new();
+            let decoded = decode_answer(
+                call,
+                false,
+                declaration,
+                None,
+                None,
+                Records::new(out.as_bytes()),
+                &mut |item| {
+                    got.push(match item {
+                        PlaneOut::Output {
+                            content_type,
+                            bytes,
+                        } => format!("output {content_type} {}", bytes.len()),
+                        PlaneOut::End => "end".to_owned(),
+                        _ => "other".to_owned(),
+                    });
+                },
+            );
+            decoded.map(|()| got)
+        }
+        let answer = |outputs: usize, end: bool| {
+            let mut r = Reply::new();
+            respond(&mut r, 200);
+            r.put(t::BODY, b"hi").unwrap();
+            for _ in 0..outputs {
+                r.put(t::OUTPUT, b"{\"text\":\"hi\"}").unwrap();
+            }
+            if end {
+                r.put(t::END, b"").unwrap();
+            }
+            r
+        };
+        let up = Call::Piece(p::FROM_UPSTREAM);
+        assert_eq!(
+            decode(declaration, up, &answer(1, true)).unwrap(),
+            ["other", "other", "output chat1.out 13", "end"]
+        );
+        // Without OUTPUT the answer is today's.
+        assert_eq!(
+            decode(declaration, up, &answer(0, true)).unwrap(),
+            ["other", "other", "end"]
+        );
+        // A plane that declared no output type states none.
+        assert!(decode(bare, up, &answer(1, true)).is_err());
+        // Once, and only with the END of the attempt.
+        assert!(decode(declaration, up, &answer(2, true)).is_err());
+        assert!(decode(declaration, up, &answer(1, false)).is_err());
+        // Only in the upstream reply's answer.
+        assert!(decode(declaration, Call::Request, &answer(1, true)).is_err());
+        assert!(decode(declaration, Call::Piece(p::FROM_CORE), &answer(1, true)).is_err());
+
+        let mut long = Reply::new();
+        respond(&mut long, 200);
+        long.put(t::OUTPUT, &vec![b'o'; MAX_CONTENT + 1]).unwrap();
+        long.put(t::END, b"").unwrap();
+        assert!(decode(declaration, up, &long).is_err());
     }
 
     fn route(r: &mut Reply, route: u32, methods: u32, flags: u32, auth: u32, pattern: &str) {
