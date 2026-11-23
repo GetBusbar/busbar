@@ -357,6 +357,7 @@ pub(crate) fn decode_described(
     if kind == KindCode::Auth {
         style_schemas(&items)?;
         judge_credentials(&items)?;
+        frame_styles(&items, methods)?;
     }
     if kind == KindCode::Transport {
         busbar_ports::codec::transport::decode_listener_slots(
@@ -435,6 +436,36 @@ fn judge_credentials(items: &[(u16, Vec<u8>)]) -> Result<(), Refusal> {
             ));
         }
         seen.push(style.as_slice());
+    }
+    Ok(())
+}
+
+/// 1.6 growth (A1): a D_STYLE_FLAGS item that states STYLE_FRAME is admitted only when the image declares M_FRAME and
+/// the same style also states STYLE_PER_REQUEST, and never together with STYLE_CALLER. Anything else is
+/// DescribeInvalid (`describe.style_flags`).
+fn frame_styles(items: &[(u16, Vec<u8>)], methods: u64) -> Result<(), Refusal> {
+    use busbar_plugin_abi::auth::{self as a, tag as at};
+    use busbar_plugin_abi::records::{MaskRec, Rec};
+    let want = "STYLE_FRAME with M_FRAME and STYLE_PER_REQUEST, without STYLE_CALLER";
+    for (t, body) in items.iter().filter(|(t, _)| *t == at::D_STYLE_FLAGS) {
+        let rec = Rec { tag: *t, body };
+        let Ok((flags, style)) = rec.pod_tail::<MaskRec>() else {
+            continue;
+        };
+        let mask = flags.mask;
+        if mask & a::STYLE_FRAME == 0 {
+            continue;
+        }
+        if methods & a::M_FRAME == 0
+            || mask & a::STYLE_PER_REQUEST == 0
+            || mask & a::STYLE_CALLER != 0
+        {
+            return Err(invalid(
+                "describe.style_flags",
+                String::from_utf8_lossy(style).into_owned(),
+                want,
+            ));
+        }
     }
     Ok(())
 }
@@ -1690,6 +1721,46 @@ mod tests {
             assert_eq!(
                 (e.code, e.field),
                 (RefusalCode::DescribeInvalid, "describe.style_schema")
+            );
+        }
+    }
+
+    fn frame_style(methods: u64, flags: u64) -> Reply {
+        use busbar_plugin_abi::auth::tag as at;
+        let mut out = Reply::new();
+        mask(&mut out, tag::D_METHODS, methods);
+        out.put_text(at::D_OUTBOUND_STYLE, "hmac-chain").unwrap();
+        out.put_pod_tail(at::D_STYLE_FLAGS, &MaskRec { mask: flags }, b"hmac-chain")
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn a_frame_style_needs_m_frame_and_per_request_and_is_never_caller() {
+        use busbar_plugin_abi::auth::{
+            M_FRAME, M_OUTBOUND, STYLE_CALLER, STYLE_FRAME, STYLE_PER_REQUEST, STYLE_SCOPE,
+        };
+        let methods = M_OUTBOUND | M_FRAME;
+        for ok in [
+            frame_style(methods, STYLE_FRAME | STYLE_PER_REQUEST),
+            frame_style(methods, STYLE_FRAME | STYLE_PER_REQUEST | STYLE_SCOPE),
+            // M_FRAME with no frame style, and a per-request style without STYLE_FRAME, are unchanged.
+            frame_style(methods, STYLE_PER_REQUEST),
+            frame_style(M_OUTBOUND, STYLE_PER_REQUEST),
+        ] {
+            decode_described(KindCode::Auth, Records::new(ok.as_bytes())).expect("admits");
+        }
+        for bad in [
+            frame_style(M_OUTBOUND, STYLE_FRAME | STYLE_PER_REQUEST),
+            frame_style(methods, STYLE_FRAME),
+            frame_style(methods, STYLE_FRAME | STYLE_PER_REQUEST | STYLE_CALLER),
+        ] {
+            let e = decode_described(KindCode::Auth, Records::new(bad.as_bytes()))
+                .err()
+                .expect("refused");
+            assert_eq!(
+                (e.code, e.field),
+                (RefusalCode::DescribeInvalid, "describe.style_flags")
             );
         }
     }

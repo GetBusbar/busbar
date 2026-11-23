@@ -27,8 +27,9 @@ use crate::call::kinds::auth::Proxy;
 use crate::call::Mono;
 use crate::instance::ErrorBook;
 use busbar_ports::auth::{
-    decode_login_identity, decode_respond_ok, decode_verify_ok, AuthIn, AuthPort, LoginAnswer,
-    LoginIn, OutboundAnswer, ServeIn, ServeOut, UpstreamIn, Verify, VerifyAnswer, VerifyOk,
+    decode_login_identity, decode_respond_ok, decode_verify_ok, AuthIn, AuthPort, FrameIn,
+    FrameOut, LoginAnswer, LoginIn, OutboundAnswer, ServeIn, ServeOut, UpstreamIn, Verify,
+    VerifyAnswer, VerifyOk,
 };
 use busbar_ports::codec::auth as enc;
 use busbar_ports::PluginCode;
@@ -255,6 +256,7 @@ impl<N: Needs> AuthPort for AuthAdapter<N> {
                 CallError::NotDeclared,
             ))));
         }
+        let framed = req.framed;
         let req = chain_req(inst.max_out, &Outbound(req));
         Box::pin(async move {
             let req = req?;
@@ -269,7 +271,37 @@ impl<N: Needs> AuthPort for AuthAdapter<N> {
             if a.status != Status::OK {
                 return Err(self.plugin_error(&a));
             }
-            decode_outbound(a.records()).map_err(fault)
+            decode_outbound(a.records(), framed).map_err(fault)
+        })
+    }
+
+    fn frame<'a>(
+        &'a self,
+        cx: CallCx,
+        req: &'a FrameIn<'a>,
+    ) -> BoxFut<'a, Result<FrameOut, PortError>> {
+        let inst = self.inst();
+        if inst.methods & abi::M_FRAME == 0 {
+            return Box::pin(core::future::ready(Err(PortError::Call(
+                CallError::NotDeclared,
+            ))));
+        }
+        let payload_len = req.payload.len();
+        let req = chain_req(inst.max_out, &Frame(req));
+        Box::pin(async move {
+            let req = req?;
+            let inst = self.inst();
+            let mut drv = Driver::new(&*self.needs, caller(inst, cx));
+            let owned = self
+                .proxy
+                .frame(&mut drv, crate::call::at(&cx), req)
+                .await
+                .map_err(PortError::Call)?;
+            let a = owned.answer();
+            if a.status != Status::OK {
+                return Err(self.plugin_error(&a));
+            }
+            enc::decode_frame(a.records(), payload_len).map_err(fault)
         })
     }
 
@@ -388,6 +420,13 @@ struct Serve<'r>(&'r ServeIn<'r>);
 impl Encode for Serve<'_> {
     fn encode<W: Writer>(&self, w: &mut W) -> Result<(), Full> {
         enc::encode_serve(w, self.0)
+    }
+}
+
+struct Frame<'r>(&'r FrameIn<'r>);
+impl Encode for Frame<'_> {
+    fn encode<W: Writer>(&self, w: &mut W) -> Result<(), Full> {
+        enc::encode_frame(w, self.0)
     }
 }
 
@@ -625,13 +664,15 @@ pub fn decode_login(step: u32, connect: bool, records: Records<'_>) -> Result<Lo
 }
 
 /// An outbound OK answer (§8.3): SET_HEADER*, SET_QUERY* (pair shape), GRANT_UPDATE?, FACT(F_CACHE_S)? (absent
-/// = 0, already expired, §12.2 rule 5).
-pub fn decode_outbound(records: Records<'_>) -> Result<OutboundAnswer, RecErr> {
+/// = 0, already expired, §12.2 rule 5). 1.6 growth (A1): CHAIN_SEED (1..=1024 bytes) exactly once when `framed`
+/// (the binding's style declared STYLE_FRAME), and never otherwise.
+pub fn decode_outbound(records: Records<'_>, framed: bool) -> Result<OutboundAnswer, RecErr> {
     let mut out = OutboundAnswer {
         headers: Vec::new(),
         query: Vec::new(),
         cache_s: 0,
         grant_update: None,
+        chain_seed: None,
     };
     let mut cache = false;
     for rec in records {
@@ -649,6 +690,9 @@ pub fn decode_outbound(records: Records<'_>) -> Result<OutboundAnswer, RecErr> {
             t::GRANT_UPDATE if out.grant_update.is_none() => {
                 out.grant_update = Some(SecureVec::from(rec.body));
             }
+            t::CHAIN_SEED if framed && out.chain_seed.is_none() => {
+                out.chain_seed = Some(enc::chain_state(rec.body)?);
+            }
             tag::FACT if !cache => {
                 let f = fact_rec(rec.pod::<FactRec>()?)?;
                 if f.key != abi::F_CACHE_S {
@@ -659,6 +703,9 @@ pub fn decode_outbound(records: Records<'_>) -> Result<OutboundAnswer, RecErr> {
             }
             other => return Err(RecErr::Unknown(other)),
         }
+    }
+    if framed && out.chain_seed.is_none() {
+        return Err(RecErr::Truncated);
     }
     Ok(out)
 }
@@ -1199,7 +1246,7 @@ mod tests {
         w.put(t::GRANT_UPDATE, b"grant").unwrap();
         put_fact(&mut w, abi::F_CACHE_S, 3600);
         w.put_metric(1, 1, 1.0, &[]).unwrap();
-        let out = decode_outbound(recs(&w)).unwrap();
+        let out = decode_outbound(recs(&w), false).unwrap();
         assert_eq!(out.headers.len(), 1);
         assert_eq!(&*out.headers[0].0, "authorization");
         assert_eq!(out.headers[0].1.as_slice(), b"Bearer t");
@@ -1213,33 +1260,33 @@ mod tests {
         // No F_CACHE_S = 0 (already expired); a lifetime past u32 is clamped.
         let mut w = Reply::new();
         w.put_pair(t::SET_HEADER, "x-goog-api-key", b"k").unwrap();
-        assert_eq!(decode_outbound(recs(&w)).unwrap().cache_s, 0);
+        assert_eq!(decode_outbound(recs(&w), false).unwrap().cache_s, 0);
         let mut w = Reply::new();
         put_fact(&mut w, abi::F_CACHE_S, u64::MAX);
-        assert_eq!(decode_outbound(recs(&w)).unwrap().cache_s, u32::MAX);
+        assert_eq!(decode_outbound(recs(&w), false).unwrap().cache_s, u32::MAX);
 
         // Another fact key, a second F_CACHE_S, a second GRANT_UPDATE or a login tag is a fault.
         let mut w = Reply::new();
         put_fact(&mut w, abi::F_EXPIRES_AT_S, 1);
-        assert_eq!(decode_outbound(recs(&w)).err(), Some(RecErr::Size));
+        assert_eq!(decode_outbound(recs(&w), false).err(), Some(RecErr::Size));
         let mut w = Reply::new();
         put_fact(&mut w, abi::F_CACHE_S, 1);
         put_fact(&mut w, abi::F_CACHE_S, 2);
         assert_eq!(
-            decode_outbound(recs(&w)).err(),
+            decode_outbound(recs(&w), false).err(),
             Some(RecErr::Unknown(tag::FACT))
         );
         let mut w = Reply::new();
         w.put(t::GRANT_UPDATE, b"a").unwrap();
         w.put(t::GRANT_UPDATE, b"b").unwrap();
         assert_eq!(
-            decode_outbound(recs(&w)).err(),
+            decode_outbound(recs(&w), false).err(),
             Some(RecErr::Unknown(t::GRANT_UPDATE))
         );
         let mut w = Reply::new();
         w.put_text(t::REDIRECT, "https://idp").unwrap();
         assert_eq!(
-            decode_outbound(recs(&w)).err(),
+            decode_outbound(recs(&w), false).err(),
             Some(RecErr::Unknown(t::REDIRECT))
         );
     }

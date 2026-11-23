@@ -3,11 +3,12 @@
 
 //! Auth request encoders and answer/describe decoders (IF §8.8, §8.3).
 
-use busbar_plugin_abi::auth::{self as abi, tag as t, IssuedShapeRec};
+use busbar_contract::secure::SecureVec;
+use busbar_plugin_abi::auth::{self as abi, tag as t, FrameRec, IssuedShapeRec};
 use busbar_plugin_abi::host_side::answer::Answer;
 use busbar_plugin_abi::records::{tag, Full, RecErr, Records, U32Rec, Writer};
 
-use crate::auth::{IssuedShape, LoginIn, ServeIn, ServeOut, UpstreamIn};
+use crate::auth::{FrameIn, FrameOut, IssuedShape, LoginIn, ServeIn, ServeOut, UpstreamIn};
 
 /// The longest id prefix a shape may carry, the id length ceiling and the secret length range (IF §8.3).
 const PREFIX_MAX: usize = 16;
@@ -182,6 +183,54 @@ pub fn encode_serve(w: &mut impl Writer, s: &ServeIn<'_>) -> Result<(), Full> {
     w.put_text(t::Q_CLIENT, s.client)
 }
 
+/// 1.6 growth (A1): the bounds of a chain state (CHAIN_SEED, FR_CHAIN, FR_CHAIN_NEXT), in bytes.
+pub const CHAIN_STATE: core::ops::RangeInclusive<usize> = 1..=1024;
+/// 1.6 growth (A1): FR_OUT is at most the payload length plus this many bytes (the style's wrapping).
+pub const FRAME_OVERHEAD_MAX: usize = 4096;
+
+/// A chain state (CHAIN_SEED or FR_CHAIN_NEXT) within [`CHAIN_STATE`]; anything else is a malformed answer.
+pub fn chain_state(body: &[u8]) -> Result<SecureVec, RecErr> {
+    if !CHAIN_STATE.contains(&body.len()) {
+        return Err(RecErr::Size);
+    }
+    Ok(SecureVec::from(body))
+}
+
+/// 1.6 growth (A1), `frame`: FR_HEAD (FrameRec, FRAME_LAST?), FR_CHAIN, FR_PAYLOAD, FACT(F_NOW_S).
+pub fn encode_frame(w: &mut impl Writer, f: &FrameIn<'_>) -> Result<(), Full> {
+    let flags = if f.last { abi::FRAME_LAST } else { 0 };
+    w.put_pod(t::FR_HEAD, &FrameRec { flags, _r: 0 })?;
+    w.put(t::FR_CHAIN, f.chain)?;
+    w.put(t::FR_PAYLOAD, f.payload)?;
+    w.put_fact(abi::F_NOW_S, f.now_s)
+}
+
+/// 1.6 growth (A1), a `frame` OK answer for a payload of `payload_len` bytes: FR_OUT (at most `payload_len` +
+/// [`FRAME_OVERHEAD_MAX`]) and FR_CHAIN_NEXT (within [`CHAIN_STATE`]), each exactly once, METRIC* beside them.
+/// Any other tag, a repeat or a missing one is a malformed answer (FAULT, §3).
+pub fn decode_frame(records: Records<'_>, payload_len: usize) -> Result<FrameOut, RecErr> {
+    let mut out: Option<Vec<u8>> = None;
+    let mut next: Option<SecureVec> = None;
+    for rec in records {
+        let rec = rec?;
+        match rec.tag {
+            tag::METRIC => {}
+            t::FR_OUT if out.is_none() => {
+                if rec.body.len() > payload_len.saturating_add(FRAME_OVERHEAD_MAX) {
+                    return Err(RecErr::Size);
+                }
+                out = Some(rec.body.to_vec());
+            }
+            t::FR_CHAIN_NEXT if next.is_none() => next = Some(chain_state(rec.body)?),
+            other => return Err(RecErr::Unknown(other)),
+        }
+    }
+    match (out, next) {
+        (Some(out), Some(chain_next)) => Ok(FrameOut { out, chain_next }),
+        _ => Err(RecErr::Truncated),
+    }
+}
+
 /// Round 29, a `serve` OK answer: SV_STATUS (200..=599), SV_HEADER*, SV_BODY?.
 pub fn decode_serve(a: &Answer<'_>) -> Result<ServeOut, RecErr> {
     decode_serve_records(a.records())
@@ -335,6 +384,7 @@ mod tests {
             scope: Some("s1 s2"),
             caller_grant: Some(b"grant"),
             min_valid_s: 30,
+            framed: false,
         }
     }
 
@@ -353,6 +403,119 @@ mod tests {
                 (tag::FACT, fact(abi::F_MIN_VALID_S, 30)),
             ]
         );
+    }
+
+    #[test]
+    fn frame_writes_head_chain_payload_and_the_clock_fact() {
+        let mut w = Reply::new();
+        let req = FrameIn {
+            chain: b"seed",
+            payload: b"msg",
+            last: false,
+            now_s: 1_700_000_000,
+        };
+        encode_frame(&mut w, &req).unwrap();
+        let head = |flags: u32| [flags.to_le_bytes(), 0u32.to_le_bytes()].concat();
+        assert_eq!(
+            recs(&w),
+            vec![
+                (t::FR_HEAD, head(0)),
+                (t::FR_CHAIN, b"seed".to_vec()),
+                (t::FR_PAYLOAD, b"msg".to_vec()),
+                (tag::FACT, fact(abi::F_NOW_S, 1_700_000_000)),
+            ]
+        );
+        // The orderly end: FRAME_LAST and an empty payload, still written.
+        let mut w = Reply::new();
+        let last = FrameIn {
+            chain: b"s2",
+            payload: b"",
+            last: true,
+            now_s: 5,
+        };
+        encode_frame(&mut w, &last).unwrap();
+        assert_eq!(recs(&w)[0], (t::FR_HEAD, head(abi::FRAME_LAST)));
+        assert_eq!(recs(&w)[2], (t::FR_PAYLOAD, Vec::new()));
+    }
+
+    fn frame_answer(out: Option<&[u8]>, next: Option<&[u8]>) -> Reply {
+        let mut w = Reply::new();
+        if let Some(out) = out {
+            w.put(t::FR_OUT, out).unwrap();
+        }
+        if let Some(next) = next {
+            w.put(t::FR_CHAIN_NEXT, next).unwrap();
+        }
+        w
+    }
+
+    #[test]
+    fn a_frame_answer_round_trips_within_its_bounds() {
+        let mut w = frame_answer(Some(b"wrapped"), Some(b"next"));
+        w.put_metric(1, 1, 1.0, &[]).unwrap();
+        let got = decode_frame(Records::new(w.as_bytes()), 3).unwrap();
+        assert_eq!(got.out, b"wrapped");
+        assert_eq!(got.chain_next.as_slice(), b"next");
+        // The edges are admitted: a 1024-byte state, FR_OUT of exactly payload + 4 KiB.
+        let state = vec![1u8; 1024];
+        let out = vec![2u8; 10 + FRAME_OVERHEAD_MAX];
+        let w = frame_answer(Some(&out), Some(&state));
+        let got = decode_frame(Records::new(w.as_bytes()), 10).unwrap();
+        assert_eq!((got.out.len(), got.chain_next.len()), (out.len(), 1024));
+        // An empty FR_OUT is the style's to answer.
+        let w = frame_answer(Some(b""), Some(b"n"));
+        assert!(decode_frame(Records::new(w.as_bytes()), 0).is_ok());
+    }
+
+    #[test]
+    fn a_frame_answer_outside_its_bounds_or_grammar_is_refused() {
+        let refused = |w: &Reply, payload_len: usize| {
+            decode_frame(Records::new(w.as_bytes()), payload_len)
+                .err()
+                .expect("refused")
+        };
+        let big = vec![0u8; 11 + FRAME_OVERHEAD_MAX];
+        assert_eq!(
+            refused(&frame_answer(Some(&big), Some(b"n")), 10),
+            RecErr::Size
+        );
+        assert_eq!(
+            refused(&frame_answer(Some(b"o"), Some(b"")), 0),
+            RecErr::Size
+        );
+        let state = vec![1u8; 1025];
+        assert_eq!(
+            refused(&frame_answer(Some(b"o"), Some(&state)), 0),
+            RecErr::Size
+        );
+        assert_eq!(
+            refused(&frame_answer(None, Some(b"n")), 0),
+            RecErr::Truncated
+        );
+        assert_eq!(
+            refused(&frame_answer(Some(b"o"), None), 0),
+            RecErr::Truncated
+        );
+        // A repeat, or any other tag (an outbound answer, CHAIN_SEED), is an unknown tag: FAULT.
+        let mut w = frame_answer(Some(b"o"), Some(b"n"));
+        w.put(t::FR_OUT, b"again").unwrap();
+        assert_eq!(refused(&w, 0), RecErr::Unknown(t::FR_OUT));
+        let mut w = frame_answer(Some(b"o"), Some(b"n"));
+        w.put(t::FR_CHAIN_NEXT, b"again").unwrap();
+        assert_eq!(refused(&w, 0), RecErr::Unknown(t::FR_CHAIN_NEXT));
+        for other in [t::CHAIN_SEED, t::SET_HEADER, t::FR_PAYLOAD] {
+            let mut w = frame_answer(Some(b"o"), Some(b"n"));
+            w.put(other, b"x").unwrap();
+            assert_eq!(refused(&w, 0), RecErr::Unknown(other));
+        }
+    }
+
+    #[test]
+    fn a_chain_state_is_one_to_1024_bytes() {
+        assert_eq!(chain_state(b"").err(), Some(RecErr::Size));
+        assert_eq!(chain_state(&[0; 1025]).err(), Some(RecErr::Size));
+        assert_eq!(chain_state(b"s").unwrap().as_slice(), b"s");
+        assert_eq!(chain_state(&[9; 1024]).unwrap().len(), 1024);
     }
 
     #[test]

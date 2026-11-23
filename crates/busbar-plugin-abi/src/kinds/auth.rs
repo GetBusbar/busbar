@@ -57,6 +57,12 @@ crate::kind! {
             pub methods: u32,
             pub flags: u32,
         }
+        /// 1.6 growth (A1), FR_HEAD of a `frame` request: flags = FRAME_LAST? (this is the stream's orderly end:
+        /// the payload is empty and the answer is the style's terminator).
+        pub struct FrameRec {
+            pub flags: u32,
+            pub _r: u32,
+        }
         }
         tags {
             /// answers: generic ID_SUBJECT, ID_GROUP*, ID_CLAIM* (records.rs; first and contiguous), then STRIP*
@@ -88,6 +94,12 @@ crate::kind! {
             /// is a FAULT.
             RSP_FIELD = 0x010C;
             RSP_STATUS = 0x010D;
+            /// 1.6 growth (A1), outbound answer of a STYLE_FRAME style only (required there; a FAULT from any other
+            /// style): CHAIN_SEED (bytes, 1..=1024), the first state of the held stream's message chain (sigv4: the
+            /// head signature). The state is opaque to core and may carry a style's session material. Core keeps it
+            /// for this one far-end attempt only, never caches or shares it (the style is STYLE_PER_REQUEST), wipes
+            /// it with the attempt, and a failover attempt re-seeds from its own `outbound`.
+            CHAIN_SEED = 0x010E;
             /// verify answer instead of a verdict: "look up the core-issued credential with this id" (text).
             /// Core looks it up under this plugin's D_ISSUED_KIND and calls the same method again with
             /// AuthReq.issued set (sync verify) or Q_ISSUED added (verify_io). At most once per request.
@@ -105,6 +117,11 @@ crate::kind! {
             SV_STATUS = 0x0140;
             SV_HEADER = 0x0141;
             SV_BODY = 0x0142;
+            /// 1.6 growth (A1), `frame` answer: FR_OUT (bytes, the whole wrapped message, at most the payload
+            /// length + 4 KiB) and FR_CHAIN_NEXT (bytes, 1..=1024, the state core passes to the next frame). Both
+            /// exactly once; any other tag is a FAULT.
+            FR_OUT = 0x0143;
+            FR_CHAIN_NEXT = 0x0144;
             /// login inputs.
             L_RETURN_TO = 0x0120;
             L_REDIRECT_URI = 0x0121;
@@ -137,6 +154,12 @@ crate::kind! {
             O_CALLER_CRED = 0x0133;
             O_SCOPE = 0x0134;
             O_CALLER_GRANT = 0x0135;
+            /// 1.6 growth (A1), `frame` request: FR_HEAD (Pod FrameRec; flags = FRAME_LAST?), FR_CHAIN (the current
+            /// chain state, 1..=1024 bytes, as CHAIN_SEED or the last FR_CHAIN_NEXT gave it), FR_PAYLOAD (the message
+            /// to wrap, possibly empty), FACT(F_NOW_S) from core's clock.
+            FR_PAYLOAD = 0x0136;
+            FR_CHAIN = 0x0137;
+            FR_HEAD = 0x0138;
             /// describe: a request header this plugin reads credentials from (core strips it upstream).
             D_CRED_HEADER = 0x0180;
             /// describe: the core-issued credential kind this plugin may look up (text, e.g. "sigv4"). At most one.
@@ -239,6 +262,10 @@ crate::kind! {
         /// Round 24: STYLE_PER_REQUEST = the style's credential is bound to one request (sigv4, a header read
         /// per call); core never caches or shares it (§12.2 rule 5). Without it, F_CACHE_S 0 = already expired.
             STYLE_PER_REQUEST: u64 = 4;
+        /// 1.6 growth (A1): STYLE_FRAME = the style wraps every message of a held stream (`frame`). Only with
+        /// STYLE_PER_REQUEST on the same style and M_FRAME on the image, never with STYLE_CALLER (DescribeInvalid
+        /// otherwise). Its `outbound` answers CHAIN_SEED.
+            STYLE_FRAME: u64 = 8;
         /// Round 8, describe fact bits: which login this plugin offers (today's LOGIN_KIND_REDIRECT /
         /// LOGIN_KIND_CREDENTIAL). REDIRECT: `login` answers BEGIN/COMPLETE (browser redirect; oidc, github).
         /// CREDENTIAL: `login` answers CREDENTIAL (a username/password form; ldap). A plugin that declares
@@ -259,6 +286,9 @@ crate::kind! {
             M_OUTBOUND: u64 = 1 << 2;
             M_REFRESH: u64 = 1 << 3;
             M_SERVE: u64 = 1 << 4;
+            M_FRAME: u64 = 1 << 5;
+        /// 1.6 growth (A1), FrameRec.flags: the orderly end of the held stream (UP_END).
+            FRAME_LAST: u32 = 1;
         /// 1.6 growth, verdict facts of a `verify` answer. VF_AUDIENCE (FACT_TEXT ≤ 512 bytes): the opaque
         /// audience the credential is bound to; core compares it with the route's configured audience.
         /// VF_BOUND (FACT 1): the credential is sender-constrained and its proof (a CF_PROOF carrier) verified.
@@ -321,6 +351,17 @@ crate::kind! {
         /// onto DIRECTORY Needs and answers SV_STATUS, SV_HEADER*, SV_BODY?; it never authenticates the client, never
         /// decides a deprovision limit and never touches a principal (core's, §12.29).
         async fn serve(&self, h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> { let _ = (h, req); Err(crate::fail::Fail::unsupported()) }
+        /// 1.6 growth (A1, optional: M_FRAME, a STYLE_FRAME style only). Wrap one message of a held stream for the
+        /// one binding this instance was opened with. req = FR_HEAD (FrameRec), FR_CHAIN, FR_PAYLOAD, FACT(F_NOW_S).
+        /// Answer: FR_OUT (the wrapped message, at most payload + 4 KiB) and FR_CHAIN_NEXT (1..=1024 bytes).
+        /// Contract: the chain state is opaque to core and may carry the style's session material; core keeps
+        /// it per far-end attempt and replaces it only on an OK answer, so a failed call never advances the chain
+        /// (REFUSED or FAILED cuts the far end). Core never requires a custody read per frame; the plugin reads its
+        /// credential through custody per call exactly as `outbound` does, holds no state, and derives any
+        /// date-scoped key from each F_NOW_S. Core writes FR_OUT as one binary message on a message carrier (or
+        /// as body bytes of an open body). A zero-length payload without FRAME_LAST is passed to the style,
+        /// which may refuse it. With FRAME_LAST the payload is empty and FR_OUT is the stream's terminator.
+        async fn frame(&self, h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> { let _ = (h, req); Err(crate::fail::Fail::unsupported()) }
 
         extras {
             /// D_CHALLENGE text rule: 1..=256 bytes, and every `{`..`}` word is `{public_url}` or `{mount}`.
@@ -441,6 +482,24 @@ crate::kind! {
                         let (bufs, at) = proxy::staged(req);
                         self.live
                             .start(slot::serve, bufs, |b, cross| pack::serve(crate::host_side::proxy::now(), b.get(at), cross), lease)
+                            .into()
+                    })
+                }
+
+                pub fn frame<'a, N: crate::host_side::needs::Needs>(
+                    &'a self,
+                    drv: &'a mut crate::host_side::driver::Driver<'a, N>,
+                    req: crate::host_side::pool::PooledOut,
+                ) -> impl core::future::Future<
+                    Output = Result<crate::host_side::answer::OwnedAnswer, crate::fail::CallError>,
+                > + Send
+                + 'a {
+                    use crate::host_side::proxy;
+                    proxy::chain::<Marker, _, _>(&self.inst, drv, proxy::entry(M_FRAME), req, |req, lease| {
+                        let _ = req;
+                        let (bufs, at) = proxy::staged(req);
+                        self.live
+                            .start(slot::frame, bufs, |b, cross| pack::frame(crate::host_side::proxy::now(), b.get(at), cross), lease)
                             .into()
                     })
                 }

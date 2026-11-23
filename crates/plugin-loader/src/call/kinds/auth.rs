@@ -21,6 +21,8 @@ pub const LOGIN: u8 = 1;
 pub const OUTBOUND: u8 = 2;
 pub const REFRESH: u8 = 3;
 pub const SERVE: u8 = 4;
+/// 1.6 growth (A1): the optional per-message slot of a STYLE_FRAME style (M_FRAME).
+pub const FRAME: u8 = 5;
 
 /// The head of `verify`: `flags:u32, _r:u32, now_s:u64`.
 #[repr(C)]
@@ -112,5 +114,15 @@ impl Proxy {
         req: HostOut,
     ) -> impl std::future::Future<Output = Result<OwnedAnswer, CallError>> + Send + 'a {
         call::chain(&self.to, drv, SERVE, at, (), req, true)
+    }
+
+    /// `blobs[0]` = `req` (FR_HEAD, FR_CHAIN, FR_PAYLOAD, FACT(F_NOW_S)).
+    pub fn frame<'a, N: Needs>(
+        &'a self,
+        drv: &'a mut Driver<'a, N>,
+        at: Mono,
+        req: PooledOut,
+    ) -> impl std::future::Future<Output = Result<OwnedAnswer, CallError>> + Send + 'a {
+        call::chain(&self.to, drv, FRAME, at, (), req, true)
     }
 }
