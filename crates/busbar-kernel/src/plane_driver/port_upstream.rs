@@ -707,6 +707,9 @@ enum Screen {
     /// Refused after an earlier window went to the client: the held items were dropped and the client items
     /// are now the plane's in-dialect error event, which ends the stream.
     Ended,
+    /// Refused before any window went to the client: the held items were dropped and the refusal
+    /// (`Fed::blocked`) is the unit's answer ([`Attempted::Blocked`]); the far end is read no further.
+    Blocked,
 }
 
 /// [`screened`], and a window refused after an earlier one was released (pm/OUTPUT-GATE-DESIGN.md section 3,
@@ -727,11 +730,15 @@ async fn screen<K: Calls + ?Sized>(
     let refusal = match screened(fed, effects, ended).await {
         Ok(true) => return Ok(Screen::Open),
         Ok(false) => return Ok(Screen::Held),
-        Err(SessionError::HookRefused(refusal)) if fed.window.released => refusal,
+        Err(SessionError::HookRefused(refusal)) => refusal,
         Err(error) => return Err(error),
     };
     fed.client.clear();
     fed.window.ended = true;
+    if !fed.window.released {
+        fed.blocked = Some(refusal);
+        return Ok(Screen::Blocked);
+    }
     let mut bytes = Reply::new();
     encode_refusal(&mut bytes, refusal.status, refusal.code, &refusal.text)
         .map_err(|_| SessionError::Encode)?;
@@ -781,8 +788,12 @@ async fn step<K: Calls + ?Sized>(
     fed.began |= !fed.client.is_empty();
     effects.observed_usage(task.usage());
     let screening = screen(task, fed, resolver, effects, false).await?;
-    if screening == Screen::Held {
-        return Ok(true);
+    match screening {
+        Screen::Held => return Ok(true),
+        // Refused before anything went out: nothing is handed on and the far end is read no further, so the
+        // money is the usage observed so far.
+        Screen::Blocked => return Ok(false),
+        Screen::Open | Screen::Ended => {}
     }
     let releasing = effects.client().is_some() && !fed.client.is_empty();
     if !hand_out(effects, &mut fed.client).await {
