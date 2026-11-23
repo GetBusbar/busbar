@@ -120,7 +120,16 @@ fn boot(tag: &str, env: &[(&str, &str)], workers: Option<usize>) -> (usize, Stri
         }
         log_text().contains("busbar listening")
     });
-    let threads = data_worker_threads(child.id());
+    // A data worker names itself from inside its own thread once it starts, so the listener's line
+    // can print while a sibling worker is still unnamed (a loaded runner counted 3 of 4). Give the
+    // count time to settle on the full size; a different size still fails the caller's assert.
+    let mut threads = data_worker_threads(child.id());
+    if ready {
+        wait_for(Duration::from_secs(10), || {
+            threads = data_worker_threads(child.id());
+            threads == full_size()
+        });
+    }
     let _ = child.kill();
     let _ = child.wait();
     assert!(
