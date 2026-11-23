@@ -90,6 +90,18 @@ pub(crate) fn exec(command: &mut std::process::Command) -> std::io::Error {
     command.exec()
 }
 
+/// Windows has no exec: run `command` as a child on this console (stdio inherited, handles not:
+/// std creates them non-inheritable), wait for it, and leave with its exit status through
+/// [`exit`] (the first start was already handed over, so it is not driven again). This process
+/// holds no instance while it waits; a console Ctrl+C or close reaches the child as well.
+#[cfg(windows)]
+pub(crate) fn exec(command: &mut std::process::Command) -> std::io::Error {
+    match command.status() {
+        Ok(status) => exit(status.code().unwrap_or(1)),
+        Err(error) => error,
+    }
+}
+
 /// The first statement of `run`: until the listener's own handler owns signals, SIGTERM, SIGINT
 /// and a console close exit through [`exit`] (status 143), so an armed owner hands over. Send on
 /// the returned handoff (or drop it) once the listener's handler is installed.
