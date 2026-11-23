@@ -11,20 +11,20 @@ impl ConfigTables {
     #[must_use]
     pub fn of<'m>(
         lanes: &[crate::plane_driver::route_input::LaneInput],
-        sets: &[crate::plane_driver::route_input::MemberSetInput],
+        member_sets: &[crate::plane_driver::route_input::MemberSetInput],
         by_member: impl IntoIterator<Item = (&'m String, &'m usize)>,
         upstream_credentials: busbar_contract::config::UpstreamCreds,
     ) -> Self {
         ConfigTables {
             lanes: lanes
                 .iter()
-                .map(|l| (l.model.clone(), l.provider.clone(), l.base_url.clone()))
+                .map(|l| (l.member.clone(), l.provider.clone(), l.base_url.clone()))
                 .collect(),
-            by_model: by_member
+            by_member: by_member
                 .into_iter()
                 .map(|(member, &idx)| (member.clone(), idx))
                 .collect(),
-            pools: sets
+            member_sets: member_sets
                 .iter()
                 .map(|p| {
                     (
@@ -33,10 +33,10 @@ impl ConfigTables {
                     )
                 })
                 .collect(),
-            fallbacks: sets
+            fallbacks: member_sets
                 .iter()
                 .filter_map(|p| match &p.on_exhausted {
-                    crate::plane_driver::route_input::OnExhaustedInput::FallbackPool(to) => {
+                    crate::plane_driver::route_input::OnExhaustedInput::FallbackMemberSet(to) => {
                         Some((p.name.clone(), to.clone()))
                     }
                     _ => None,
@@ -48,23 +48,23 @@ impl ConfigTables {
 }
 
 impl EngineTablesView for ConfigTables {
-    fn pools(&self) -> Vec<(&str, Vec<usize>)> {
-        self.pools
+    fn member_sets(&self) -> Vec<(&str, Vec<usize>)> {
+        self.member_sets
             .iter()
             .map(|(name, members)| (name.as_str(), members.iter().map(|(i, _)| *i).collect()))
             .collect()
     }
-    fn pool_exists(&self, set: &str) -> bool {
-        self.pools.contains_key(set)
+    fn member_set_exists(&self, member_set: &str) -> bool {
+        self.member_sets.contains_key(member_set)
     }
-    fn model_indices(&self) -> Vec<(&str, usize)> {
-        self.by_model
+    fn member_indices(&self) -> Vec<(&str, usize)> {
+        self.by_member
             .iter()
             .map(|(m, &idx)| (m.as_str(), idx))
             .collect()
     }
-    fn model_index(&self, member: &str) -> Option<usize> {
-        self.by_model.get(member).copied()
+    fn member_index(&self, member: &str) -> Option<usize> {
+        self.by_member.get(member).copied()
     }
     fn lane_view(&self, idx: usize) -> Option<LaneView<'_>> {
         self.lanes
@@ -78,14 +78,17 @@ impl EngineTablesView for ConfigTables {
     fn lane_count(&self) -> usize {
         self.lanes.len()
     }
-    fn pool_members(&self, set: &str) -> Vec<(usize, u32)> {
-        self.pools.get(set).cloned().unwrap_or_default()
+    fn member_set_members(&self, member_set: &str) -> Vec<(usize, u32)> {
+        self.member_sets
+            .get(member_set)
+            .cloned()
+            .unwrap_or_default()
     }
-    fn queued_depth(&self, set: &str) -> u64 {
-        crate::plane_driver::route_tables::queued_depth_of(set)
+    fn queued_depth(&self, member_set: &str) -> u64 {
+        crate::plane_driver::route_tables::queued_depth_of(member_set)
     }
-    fn on_exhausted_fallback(&self, set: &str) -> Option<String> {
-        self.fallbacks.get(set).cloned()
+    fn on_exhausted_fallback(&self, member_set: &str) -> Option<String> {
+        self.fallbacks.get(member_set).cloned()
     }
     fn upstream_creds(&self) -> busbar_contract::config::UpstreamCreds {
         self.upstream_credentials

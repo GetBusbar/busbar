@@ -42,7 +42,7 @@ pub trait EngineHost: Send + Sync {
         &self,
         gov: &busbar_contract::records::PlaneRequestCtx,
         ingress_protocol: &str,
-        pool: &str,
+        member_set: &str,
         started: std::time::Instant,
         charged_at: u64,
         resp: axum::response::Response,
@@ -68,7 +68,7 @@ impl EngineHost for EngineHostImpl {
         &self,
         gov: &busbar_contract::records::PlaneRequestCtx,
         ingress_protocol: &str,
-        pool: &str,
+        member_set: &str,
         started: std::time::Instant,
         charged_at: u64,
         resp: axum::response::Response,
@@ -77,7 +77,7 @@ impl EngineHost for EngineHostImpl {
             &self.app,
             gov,
             ingress_protocol,
-            pool,
+            member_set,
             started,
             charged_at,
             resp,
@@ -136,12 +136,12 @@ impl super::port_services::PoolHealthRead for LivePools {
 /// reading. `R_NOT_FOUND`: `app` configures no such pool.
 fn pool_health_in(app: &App, pool: &str) -> Result<super::port_intents::PoolHealth, u32> {
     let view = app.engine_tables_view();
-    if !view.pool_exists(pool) {
+    if !view.member_set_exists(pool) {
         return Err(busbar_plugin_abi::fail::refused::R_NOT_FOUND);
     }
     let now = crate::store::now();
     let mut health = super::port_intents::PoolHealth::default();
-    for (idx, _weight) in view.pool_members(pool) {
+    for (idx, _weight) in view.member_set_members(pool) {
         let snap = app.store.snapshot(idx, now);
         health.usable |= app.store.ready_in(pool, idx, now);
         health.inflight = health

@@ -29,7 +29,7 @@
 //!
 //! An IR exists to solve N x M translation. Six protocols in and six out turns 30 conversions into
 //! 12, and that is its entire justification. A plane with ONE wire format in and one out would have
-//! an "IR" with exactly one protocol on each side, which is a data model wearing a costume, plus a
+//! an "IR" with exactly one protocol on each side, which is a data shape wearing a costume, plus a
 //! second thing to keep lossless and a second place for a translation bug in a product whose
 //! headline claim is lossless translation.
 //!
@@ -47,7 +47,7 @@
 //!
 //! Even without a superset, every plane has one canonical internal type, so the architecture reads
 //! the same everywhere: protocol in, canonical type, protocol out. For a single-wire-format plane
-//! that canonical type IS the protocol's own model, MIRRORED IN OUR STRUCTS rather than adopted
+//! that canonical type IS the protocol's own shape, MIRRORED IN OUR STRUCTS rather than adopted
 //! from a third party's generated ones. A protocol that is versioned and moving must not let its
 //! internal representation be somebody's generated types; if it were, a spec revision would ripple
 //! through the engine, the registry, the catalogue cache and the audit records instead of staying
