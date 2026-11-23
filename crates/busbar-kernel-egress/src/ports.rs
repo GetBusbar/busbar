@@ -357,6 +357,8 @@ pub struct StatedLabels {
 }
 
 /// `// contract:` the counters the walk moves. Every method is an observation and none may fail,
+/// This is the leaf-to-root dynamic boundary in DESIGN-REFINE §22: the walk cannot depend on the
+/// root's `WalkTelemetry`, which composes the kernel's recorder and diagnostics.
 pub trait Telemetry: Send + Sync {
     /// One upstream attempt was started against this member.
     fn upstream_attempt(&self, pool: &str, destination: DestinationId);
