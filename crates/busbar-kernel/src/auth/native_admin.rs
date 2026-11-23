@@ -41,6 +41,17 @@ impl NativeAdmin {
         self
     }
 
+    /// Whether this authority can identify anyone at position `name`: a configured verification
+    /// chain, or the built-in `keys` position when admin keys are prepared natively. An unset
+    /// position answers "not mine" and identifies no one.
+    pub(crate) fn identifies_at(&self, name: &str) -> bool {
+        if name == crate::config::KEYS_MODULE {
+            self.keys.is_some()
+        } else {
+            self.chains.contains_key(name)
+        }
+    }
+
     /// The prepared identity of an admin key whose token core verified for `request`. `None`
     /// when this node prepares no admin key natively.
     pub(crate) fn keys_identity(
@@ -302,6 +313,40 @@ impl ExecutionAdmission {
         let (_, prepared) = self.native()?;
         let (verdict, cap) = admitted_verdict(app, prepared);
         Some(super::admin_door_of(app, verdict, cap))
+    }
+
+    /// This admission's door re-judged under `current`, a generation published after the one it
+    /// was admitted on (`admitted`). The identity verified at admission stands only while
+    /// `current` still names the position that verified it, still has a chain that can identify
+    /// there, and configures that provider exactly as `admitted` did (a rotated, retired or
+    /// re-pointed verifier cannot vouch for an identity it did not verify); an admin key must
+    /// still stand with its `admin` grant. The door is then derived from `current`'s bindings and
+    /// ceilings and must still admit the original request's method and target. `None`: refused.
+    pub(super) fn current_door(&self, admitted: &App, current: &App) -> Option<super::AdminDoor> {
+        let (_, prepared) = self.native()?;
+        let provider = prepared.provider();
+        if !current.admin_chain.iter().any(|name| name == provider)
+            || !current
+                .native_admin
+                .as_ref()
+                .is_some_and(|native| native.identifies_at(provider))
+            || admitted.identity_providers.get(provider) != current.identity_providers.get(provider)
+        {
+            return None;
+        }
+        if let Some(core) = prepared.core_key() {
+            match core.standing_in(current, crate::store::now()) {
+                Ok(key) if key.admin.is_some() => {}
+                _ => return None,
+            }
+        }
+        let door = self.door_for(current)?;
+        super::admin_door_admits(
+            &door,
+            prepared.request().method(),
+            prepared.request().target(),
+        )
+        .then_some(door)
     }
 
     /// The original invocation this admission was completed for: its generation, request and
