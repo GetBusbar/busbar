@@ -5,9 +5,9 @@
 
 use busbar_contract::caps::{Pass, Route};
 
-use crate::pool::{Member, Pool};
 use crate::ports::{Breaker, Permit};
 use crate::walk::WalkPorts;
+use crate::Member;
 
 /// The wait a shed advertises when nothing else justifies a longer one, in whole seconds.
 pub const AT_CAPACITY_RETRY_AFTER_SECS: u64 = 2;
@@ -33,7 +33,7 @@ pub fn retry_after_secs(
 /// THE LAST RESORT: the member with the soonest cooldown and a free slot, even though it is
 pub fn least_bad(
     ports: &WalkPorts<'_>,
-    set: &Pool,
+    set: &str,
     members: &[Member],
     now: u64,
     token: &Pass<Route>,
@@ -47,10 +47,9 @@ pub fn least_bad(
             .enumerate()
             .filter(|(_, m)| m.weight != 0 && ports.breaker.admissible(m.destination))
             .map(|(position, m)| {
-                let cooldown =
-                    ports
-                        .breaker
-                        .cooldown_remaining(&set.name, m.destination, now, token);
+                let cooldown = ports
+                    .breaker
+                    .cooldown_remaining(set, m.destination, now, token);
                 ((cooldown, position), m)
             })
             .filter(|(rank, _)| tried.is_none_or(|last| *rank > last))
