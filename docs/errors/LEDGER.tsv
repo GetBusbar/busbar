@@ -316,3 +316,17 @@ BUSBAR-9027	readiness-stopping	1.6.0
 BUSBAR-9028	readiness-unbound	1.6.0
 BUSBAR-3412	dialect-word-shared-by-two-planes	1.6.0
 BUSBAR-7113	plane-nest-cross-claim	1.6.0
+BUSBAR-4046	delegate-mint-disabled	1.6.0
+BUSBAR-4047	delegate-principal-not-allowed	1.6.0
+BUSBAR-4048	delegate-caller-refused	1.6.0
+BUSBAR-4049	delegate-sender-constrained	1.6.0
+BUSBAR-4050	delegate-subject-held	1.6.0
+BUSBAR-4051	delegate-scope-refused	1.6.0
+BUSBAR-4052	delegate-audience-refused	1.6.0
+BUSBAR-4053	delegate-ttl-refused	1.6.0
+BUSBAR-4054	delegate-depth-exceeded	1.6.0
+BUSBAR-4055	delegate-ceiling-refused	1.6.0
+BUSBAR-4056	delegate-rate-limited	1.6.0
+BUSBAR-4057	delegate-token-too-large	1.6.0
+BUSBAR-4058	delegate-signer-unavailable	1.6.0
+BUSBAR-4059	delegate-revoke-store-unavailable	1.6.0

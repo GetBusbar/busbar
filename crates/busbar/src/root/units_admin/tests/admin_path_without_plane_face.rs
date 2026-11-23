@@ -1361,9 +1361,18 @@ async fn an_unbound_verb_is_not_served_it_answers_the_unmounted_404_and_seals_no
     )
     .await;
     assert_eq!(unmounted_status, 404, "the control is the unmounted path");
+    // The answer carries its own `request_id` (docs/admin-api.md, "The error contract"), so the
+    // control and every removed verb are compared as envelopes with it left out.
+    let unmounted = the_envelope(&unmounted);
     assert_eq!(
         unmounted,
-        br#"{"error":{"code":"not_found","message":"resource not found"}}"#.to_vec(),
+        enveloped(
+            "BUSBAR-8101",
+            "not_found",
+            "unknown_resource",
+            "resource not found",
+            false
+        ),
         "the control is the router's generic miss"
     );
     for (method, path) in THE_REMOVED_VERBS {
@@ -1374,8 +1383,8 @@ async fn an_unbound_verb_is_not_served_it_answers_the_unmounted_404_and_seals_no
         };
         let (status, answer, _) = over(&mounted, method, path, body).await;
         assert_eq!(
-            (status, answer.as_slice()),
-            (unmounted_status, unmounted.as_slice()),
+            (status, the_envelope(&answer)),
+            (unmounted_status, unmounted.clone()),
             "{method} {path}: a removed verb answers exactly what an unmounted path answers"
         );
         assert_eq!(
@@ -1661,6 +1670,25 @@ fn envelope_of(body: &serde_json::Value) -> serde_json::Value {
         .expect("the error is an object")
         .remove("request_id");
     error
+}
+
+/// The whole documented 1.6 admin error envelope (docs/admin-api.md, "The error contract") of a
+/// refusal body: its top-level diagnostic `code` and its `error`, the per-request `request_id`
+/// (which must be present) left out.
+fn the_envelope(body: &[u8]) -> serde_json::Value {
+    let body: serde_json::Value = serde_json::from_slice(body).expect("the refusal is JSON");
+    serde_json::json!({ "code": body["code"].clone(), "error": envelope_of(&body) })
+}
+
+/// The documented envelope of a refusal under diagnostic `banner`, as [`the_envelope`] reads it.
+fn enveloped(
+    banner: &str,
+    code: &str,
+    reason: &str,
+    message: &str,
+    retryable: bool,
+) -> serde_json::Value {
+    serde_json::json!({ "code": banner, "error": refusal(code, reason, message, retryable) })
 }
 
 fn refusal(code: &str, reason: &str, message: &str, retryable: bool) -> serde_json::Value {
@@ -1952,14 +1980,19 @@ async fn a_new_verb_past_the_nodes_mutation_budget_is_refused() {
             break;
         }
     }
+    let (status, body) =
+        refused.expect("a call past the node's budget was admitted: the limiter forgot the window");
+    assert_eq!(status, 429);
     assert_eq!(
-        refused,
-        Some((
-            429,
-            r#"{"error":{"code":"rate_limited","message":"admin mutation rate limit exceeded; retry next minute"}}"#
-                .to_string()
-        )),
-        "a call past the node's budget was admitted: the limiter forgot the window"
+        the_envelope(body.as_bytes()),
+        enveloped(
+            "BUSBAR-8108",
+            "rate_limited",
+            "mutation_budget",
+            "admin mutation rate limit exceeded; retry next minute",
+            true,
+        ),
+        "the spent budget is refused in the documented envelope"
     );
 }
 
@@ -2271,7 +2304,15 @@ async fn over_with_key(router: &AdminSurface, path: &str, body: &str, key: &str)
 #[tokio::test]
 async fn the_q71_writes_replay_under_an_idempotency_key() {
     crate::root::test_plugins::bind_operator();
-    const MISMATCH: &str = r#"{"error":{"code":"conflict","message":"this Idempotency-Key was already used with a different request body"}}"#;
+    let mismatch = || {
+        enveloped(
+            "BUSBAR-8107",
+            "conflict",
+            "idempotency_mismatch",
+            "this Idempotency-Key was already used with a different request body",
+            false,
+        )
+    };
     let (node, kept) = a_q71_node(a_door_that_identifies_the_operator()).await;
 
     let (_, _, write) = the_q71_verbs()[1].clone();
@@ -2289,9 +2330,10 @@ async fn the_q71_writes_replay_under_an_idempotency_key() {
         "and writes nothing again"
     );
     let other = r#"{"plane":"example","kind":"note","id":"n-2","body":{}}"#;
+    let (status, body) = over_with_key(&node, path, other, "k-write").await;
     assert_eq!(
-        over_with_key(&node, path, other, "k-write").await,
-        (409, MISMATCH.to_string()),
+        (status, the_envelope(body.as_bytes())),
+        (409, mismatch()),
         "the same key with a different body is refused by name"
     );
     assert_eq!(
@@ -2315,10 +2357,8 @@ async fn the_q71_writes_replay_under_an_idempotency_key() {
         first,
         "the retry answers the first commit's seq and hash, sealing nothing again"
     );
-    assert_eq!(
-        over_with_key(&node, path, r#"{"version":"0.0.1"}"#, "k-commit").await,
-        (409, MISMATCH.to_string())
-    );
+    let (status, body) = over_with_key(&node, path, r#"{"version":"0.0.1"}"#, "k-commit").await;
+    assert_eq!((status, the_envelope(body.as_bytes())), (409, mismatch()));
 }
 
 /// The credentials the trust end-to-end tests present: the operator (full), a read-only reader, and

@@ -2068,7 +2068,10 @@ async fn the_ledger_paths_answer_counts_times_card_and_survive_a_restart() {
         "the store holds the one model's counts"
     );
     let model = &stored.models[0];
-    assert_eq!(model.model, "m");
+    assert_eq!(
+        model.model, lane,
+        "the row is keyed by the plane-qualified lane it was recorded on"
+    );
     assert_eq!(
         model.scale,
         busbar_contract::count::COUNT_SCALE,
