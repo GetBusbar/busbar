@@ -30,7 +30,6 @@ fn malformed_or_retired_inputs_are_refused_without_mutating_the_authored_documen
         "auth: [opaque]\n",
         "auth: {chain: opaque}\n",
         "store: opaque\n",
-        "store: [opaque]\n",
         "store: 7\n",
         "budget_period: yearly\n",
         "tool_pools: {unreleased: {members: [a]}}\n",
@@ -66,39 +65,49 @@ fn malformed_or_retired_inputs_are_refused_without_mutating_the_authored_documen
     }
 }
 
-/// The plan keeps an unknown export module as written (`busbar_migrate` former_builtins
-/// `report_plugins`); the boot's own judgement refuses it (D66). The refusal and the
-/// no-mutation properties of the retired plan case, on the path that refuses.
+/// The plan keeps an unknown module as written (`busbar_migrate` former_builtins
+/// `report_plugins`; `store: [module]` is the positional store form); the boot's own judgement
+/// refuses it (D66). The refusal and no-mutation properties of the retired plan cases, on the
+/// path that refuses.
 #[test]
 fn an_unknown_export_module_is_refused_at_boot_without_mutating_the_authored_document() {
     crate::dist_root_install::install();
-    let source = "export: {\"7\": {module: unknown-sink, settings: {keep: original}}}\n";
-    let dir = std::env::temp_dir().join(format!("busbar-c3-boot-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("config.yaml");
-    std::fs::write(&path, source).unwrap();
-    std::fs::write(dir.join("providers.yaml"), "{}\n").unwrap();
-    let providers = dir.join("providers.yaml");
-    let refused = busbar_kernel::rt::multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .expect("the validation runtime")
-        .block_on(crate::root::cli::validate_judged(
-            &path,
-            Some(&providers),
-            false,
-        ))
-        .map(drop)
-        .expect_err("an unknown export module must be refused at boot")
-        .render();
-    assert!(refused.contains("unknown-sink"), "{refused}");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
-    let mut files: Vec<_> = std::fs::read_dir(&dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .collect();
-    files.sort();
-    assert_eq!(files, ["config.yaml", "providers.yaml"]);
-    std::fs::remove_dir_all(&dir).unwrap();
+    let cases = [
+        (
+            "export: {\"7\": {module: unknown-sink, settings: {keep: original}}}\n",
+            "unknown-sink",
+        ),
+        ("store: [opaque]\n", "opaque"),
+    ];
+    for (index, (source, module)) in cases.into_iter().enumerate() {
+        let dir =
+            std::env::temp_dir().join(format!("busbar-c3-boot-{}-{index}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.yaml");
+        std::fs::write(&path, source).unwrap();
+        std::fs::write(dir.join("providers.yaml"), "{}\n").unwrap();
+        let providers = dir.join("providers.yaml");
+        let refused = busbar_kernel::rt::multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("the validation runtime")
+            .block_on(crate::root::cli::validate_judged(
+                &path,
+                Some(&providers),
+                false,
+            ))
+            .map(drop)
+            .expect_err("an unknown module must be refused at boot")
+            .render();
+        assert!(refused.contains(module), "case {index}: {refused}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        files.sort();
+        assert_eq!(files, ["config.yaml", "providers.yaml"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -106,7 +106,8 @@ async fn test_admin_v1_hook_settings_patch_commit_on_ack_and_schema() {
     );
     let mut document = json::json!({
         "providers": {},
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "listen_insecure_transport": {"accept": ["plaintext"], "reason": "test fixture data listener"},
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
         "identity-providers": {},

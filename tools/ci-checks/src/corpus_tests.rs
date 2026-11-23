@@ -13,7 +13,7 @@ use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait, Value};
 
 use crate::repo_root;
 
-const PLANES: [&str; 4] = ["a2a", "core", "llm", "mcp"];
+const PLANES: [&str; 4] = ["agents", "core", "models", "tools"];
 const DRIVERS: [&str; 5] = ["capture", "concurrent", "exec", "http", "script"];
 const MODES: [&str; 3] = ["boot", "cli", "validate"];
 
