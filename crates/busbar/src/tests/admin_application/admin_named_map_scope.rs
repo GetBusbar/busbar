@@ -125,10 +125,17 @@ async fn test_admin_v1_named_map_rejects_an_under_scoped_caller() {
         ("identity-providers", "test-scope-module"),
         ("export", "base-metrics"),
     ] {
-        let definition = document[section][base].clone();
+        // The spare identity provider is the built-in `keys` reader: a module that declares no principal
+        // format, so adding it changes no tracked identity domain and the principal-continuity guard
+        // (fail closed) has nothing to refuse. What the edit exercises is the scope check alone.
+        let definition = if section == "identity-providers" {
+            json::json!({"module": busbar_kernel::config::auth::KEYS_MODULE, "settings": {}})
+        } else {
+            document[section][base].clone()
+        };
         let mut replacement = definition.clone();
         let edited_settings = if section == "identity-providers" {
-            json::to_value(&common::credentials::settings("api://admin-namedmap-spare")).unwrap()
+            json::json!({"carriers": ["x-api-key"]})
         } else {
             json::json!({"buffer_seconds": 120})
         };
@@ -138,7 +145,7 @@ async fn test_admin_v1_named_map_rejects_an_under_scoped_caller() {
         for (label, body) in [
             (
                 "create",
-                json::json!({"document_patch": {"set": {(path.as_str()): definition}}}),
+                json::json!({"document_patch": {"set": {(path.as_str()): definition.clone()}}}),
             ),
             (
                 "replace",
@@ -146,7 +153,7 @@ async fn test_admin_v1_named_map_rejects_an_under_scoped_caller() {
             ),
             (
                 "patch-settings",
-                json::json!({"document_patch": {"set": {(settings_path.as_str()): document[section][base]["settings"].clone()}}}),
+                json::json!({"document_patch": {"set": {(settings_path.as_str()): definition["settings"].clone()}}}),
             ),
             (
                 "delete",
