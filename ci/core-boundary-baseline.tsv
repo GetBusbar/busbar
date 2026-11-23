@@ -395,8 +395,6 @@ S3:no-plane-string-branch	crates/busbar-core-admin/src/v1/json/config_document.r
 S3:no-plane-string-branch	crates/busbar-core-admin/src/v1/json/hook_attachments.rs	2
 S3:no-plane-string-branch	crates/busbar-core-admin/src/v1/json/kernel_verbs.rs	1
 S3:no-plane-string-branch	crates/busbar-core-admin/src/v1/json/kinds.rs	1
-S3:no-plane-string-branch	crates/busbar-core-oauth2/src/config.rs	2
-S3:no-plane-string-branch	crates/busbar-core-oauth2/src/issuer/serve.rs	1
 S3:no-plane-string-branch	crates/busbar-kernel/src/config/groups.rs	2
 S3:no-plane-string-branch	crates/busbar-kernel/src/cost.rs	1
 S3:no-plane-string-branch	crates/busbar-kernel/src/governance/mod.rs	1
@@ -408,8 +406,6 @@ S3:no-plane-string-branch	crates/busbar-migrate/src/migrate_1_6.rs	1
 S3:no-plane-string-branch	crates/busbar-migrate/src/records/legacy_rows.rs	2
 S3:no-plane-string-branch	crates/busbar/src/linked_gen.rs	2
 S3:no-plane-string-branch	crates/busbar/src/root/min3_framers.rs	5
-S3:no-plane-string-branch	tools/ci-checks/src/no_serde_json.rs	1
-S3:no-plane-string-branch	tools/ci-checks/src/no_stubs.rs	1
 S5:abi-kind-neutral	crates/busbar-contract/src/abi/plane/check.rs	6
 S5:abi-kind-neutral	crates/busbar-contract/src/abi/plane/mod.rs	23
 S5:abi-kind-neutral	crates/busbar-plugin-abi/src/kinds/plane.rs	19
