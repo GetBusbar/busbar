@@ -414,6 +414,34 @@ pub fn done(instance: &Instance<Secret>, scenario: &[u8]) -> Status {
     }
 }
 
+std::thread_local! {
+    /// The block `done_lent` lent, given back zeroed when its chain was done; it stays the fixture host's until
+    /// the next lend, the way the engine's pool keeps a given-back block.
+    static LENT: Cell<Option<Vec<u8>>> = const { Cell::new(None) };
+}
+
+/// Like `done`, but the argument is lent the way the engine host lends a request (busbar-plugin-abi
+/// `proxy::staged`, `ChainBufs::lend_block`): when the chain is done busbar-ffi zeroes it and gives the block
+/// back, so it stays live host memory instead of being freed. C-STALE-PANIC's stash points into it, so a stale
+/// read that a broken guard lets through (the bare-store negative control) reads zeroed memory, not a freed
+/// buffer, and the case fails by its own asserts.
+pub fn done_lent(instance: &Instance<Secret>, scenario: &[u8]) -> Status {
+    let mut bufs = ChainBufs::new();
+    let at = bufs.lend_block(scenario.to_vec(), scenario.len(), |block| {
+        LENT.set(Some(block))
+    });
+    let started = instance.start(
+        busbar_plugin_abi::secret::slot::resolve,
+        bufs,
+        |bufs, cross| busbar_plugin_abi::secret::pack::resolve(0, bufs.get(at), cross),
+        &mut lease(),
+    );
+    match started {
+        Started::Done(status) => status,
+        Started::Need(_) => panic!("{scenario:?} NEEDed"),
+    }
+}
+
 /// Resumes `chain` with one SECRET result; the final status, or None on NEED.
 pub fn resume_secret(
     chain: &mut Chain<'_, Secret>,
