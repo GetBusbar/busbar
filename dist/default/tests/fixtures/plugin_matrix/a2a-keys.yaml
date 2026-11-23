@@ -1,0 +1,23 @@
+# PLUGIN-MATRIX (the a2a plane alone, the keys chain).
+# Placeholders are filled by tests/plugin_matrix.rs. The document references only what this case
+# serves: no other plane section, and only the store, secret and auth plugins it names.
+config_version: 1
+listen: "127.0.0.1:{data_port}"
+admin_listen: "127.0.0.1:{admin_port}"
+listen_insecure_transport: { accept: [plaintext], reason: "loopback test node" }
+admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback test node" }
+admin_require_mtls: false
+public_url: "http://127.0.0.1:{data_port}"
+store: { module: memory }
+identity-providers:
+  admin-tokens:
+    module: admin-tokens
+    settings: { sha256: "fedf2a2125e6a9e22b46439590e96f5d7cfc26d513b398d62102f5bf510f1f66" }
+auth:
+  chain: [keys]
+  signing_key: { file: "{signing_key}" }
+  admin_auth: [admin-tokens]
+agents:
+  format: 2
+  agents:
+    a1: { url: "https://a.example/card", pin: unpinned }
