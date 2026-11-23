@@ -134,8 +134,18 @@ async fn test_admin_v1_put_hook_replaces_live_with_guards() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
     });
+    // A native root builds every hook write as a fresh generation over its configuration files
+    // (a root started without files has no disk base and its rules refuse a copy of the serving
+    // generation), so the served App is started from the files this document is written to.
+    document["plugins"] = crate::root::test_plugins::config_document(&plugin_config);
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap())
+        .expect("write the base configuration");
+    std::fs::write(&providers_path, b"{}").expect("write the base providers");
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
-        crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config),
+        crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config)
+            .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
     assert!(
