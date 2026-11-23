@@ -238,8 +238,10 @@ fn write_configs(
             )
         }
     };
+    // The linked LLM plane requires the `providers` section (its describe's D_REQUIRES_SECTION; a model plane needs
+    // its `providers`, docs/configuration.md): with no upstream the document carries it empty.
     let (catalog, routing) = upstream.map_or_else(
-        || ("{}\n".to_owned(), String::new()),
+        || ("{}\n".to_owned(), "providers: {}\n".to_owned()),
         |upstream| {
             // The provider's credential goes only over TLS: the upstream is a TLS responder, and the
             // one trust store (`outbound.tls`, docs/configuration.md) trusts its private CA for that
@@ -665,7 +667,9 @@ fn an_mcp_block_with_a_canonical_uri_and_no_issuer_boots() {
 /// and a key bound to no audience, are refused there with the one unverified answer (401).
 #[test]
 fn the_documented_mcp_canonical_uri_is_the_planes_audience_and_binds_it() {
-    let node = Node::boot_with_planes(None, true, true);
+    // A route is mounted only where a configured model routes to its plane: the audience is judged on a mounted /mcp.
+    let upstream = spawn_upstream();
+    let node = Node::boot_with_planes(Some(&upstream), true, true);
     let initialize = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"min3-audience","version":"1"}}}"#;
     let post = |token: &str| {
         exchange(

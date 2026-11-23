@@ -609,6 +609,12 @@ path = "tests/a_1_5_5_root_models_upgrade_is_written.rs"
 name = "default_config_no_outbound"
 path = "tests/default_config_no_outbound.rs"
 
+# The site's no-phone-home promise on the real binary: an air-gapped boot serving every plane, no
+# unasked dial over boot, 60 requests and an idle minute, and a binary linking only the C library.
+[[test]]
+name = "e2e_no_phone_home"
+path = "tests/e2e_no_phone_home.rs"
+
 [workspace]
 # THE DISTRIBUTION WORKSPACE. The shipped binary is core (path crates beside this one) plus the
 # plugins pinned below. This is the only workspace that names a plugin; the upgrade tests run the
@@ -699,10 +705,8 @@ busbar-plane-mcp = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp
 # Published MIN-3 decisions implementation, linked through its PLUGIN header. 096aaef states its members
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
 busbar-plane-decisions = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions", rev = "2c8bb0839f676c9921c9a5ee802ac026e552b4ba" }
-# Published MIN-3 A2A implementation, linked through its PLUGIN header. 8c69b84 (card/R90) is dev 6e0f1f5,
-# which holds the XD-5 translation table (plane-a2a-plugin/tests/vendor_spec/xdialect), merged with 1cf5f98
-# (card/A2A-CONNECT-SIGHT), which states W_SIGHT on its connect FORWARD: the operator's sighting fetch.
-busbar-plane-a2a = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a", rev = "8c69b84680211b9cb7c95b214bcfff65c10998e9" }
+# Published MIN-3 A2A implementation, linked through its PLUGIN header. ca9ad12 (dev: W_SIGHT 1cf5f98 merged, with the plane declaring its upstream dialect word, D_DIALECT a2a) states W_SIGHT on its connect FORWARD: the operator's sighting fetch of the agent's card.
+busbar-plane-a2a = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a", rev = "ca9ad123227cd0d95cb6603a29028e9ed8648a9c" }
 # Published MIN-3 streaming implementation and its matching dropped-in artifact. 8f49dba declares only its
 # far-end words (openai_realtime, gemini_live: A3-STREAMS-OWN-WORDS) and refuses a session.model that is not a
 # streams.models member (PV-7).

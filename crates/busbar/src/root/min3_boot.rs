@@ -2892,6 +2892,7 @@ fn prepare_serving_owned(
         let unresolved = busbar_kernel::config_validate::unresolved_refs(
             owned.iter().map(|(what, r)| (what.clone(), r)),
             &super::native_secrets::NATIVE,
+            candidate_secrets.resolver(),
         );
         if !unresolved.is_empty() {
             return Err(format!(
@@ -4307,6 +4308,7 @@ impl ValidateOpened {
             refusals.extend(busbar_kernel::config_validate::unresolved_refs(
                 owned.iter().map(|(what, r)| (what.clone(), r)),
                 &super::native_secrets::NATIVE,
+                &busbar_kernel::config::secret::SecretResolver::builtins_only(),
             ));
         }
         for one in &instances {

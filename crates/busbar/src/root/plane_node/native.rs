@@ -237,7 +237,7 @@ impl Node {
             arrived,
             owner.context().origin,
         );
-        // OAUTH-CORE S14: the unit's record names the client core's issuer minted its credential
+        // Core issuer design, S14: the unit's record names the client core's issuer minted its credential
         // for, when it did.
         if let Some((issuer, client)) = allocation.minted_via() {
             native.post.minted_via(
@@ -536,6 +536,23 @@ impl NativeNodeHandle {
         } else {
             Err(InputError::TerminalStage)
         }
+    }
+
+    /// THE HAND-OVER FAILED (§12.27 step 3): the plane committed its 101 and the transport it was
+    /// handed to did not adopt the connection (another protocol, not the upgraded answer's stream,
+    /// or the adopting transport refused `begin`), so the caller was given no session. The two
+    /// legs did not agree on what they were doing: the unit's terminal is elected
+    /// `Failed(Route, HandoffMismatch)` now, before its settlement reads the cut delivery, and the
+    /// first election stays (a later `delivered`/`unregistered` replaces nothing). Failed, not
+    /// Refused: the unit was admitted and its plane ran, so what it ledgered is final and its one
+    /// line states it. Electing twice is the same one election.
+    pub(crate) fn handoff_mismatched(&self) -> Result<(), InputError> {
+        self.with_native(|native| {
+            native.freeze_terminal(
+                Outcome::Failed(StepName::Route, ReasonCode::HandoffMismatch),
+                false,
+            )
+        })
     }
 
     /// Output that never registered: W04's opaque carrier receipt (`carrier_retired`) plus the

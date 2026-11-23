@@ -7,7 +7,7 @@ use std::cell::Cell;
 use std::os::unix::fs::PermissionsExt;
 
 use super::*;
-use crate::scratch::{accept, facts, Scratch, CARRIED_LISTEN};
+use crate::scratch::{accept, facts, Scratch, CARRIED_LISTEN, OPEN_CHAIN_1_5_5};
 
 /// A 1.5.5 deployment whose core sections 1.6.0 reads unchanged (it names its store: AGREED QM2
 /// writes the block a store-less 1.5.5 config implied, which red (j) pins).
@@ -47,7 +47,8 @@ fn the_one_field_is_config_version() {
 
 /// (a) and (u)(1): a 1.5.5 config is rewritten once, in place: `config_version: 1` is its first key,
 /// every other byte is the operator's but the data listener's carried plaintext acceptance (UD-22: 1.5.5
-/// served `0.0.0.0:8080` without TLS), and `config.yaml.1.5.5` holds the original bytes.
+/// served `0.0.0.0:8080` without TLS) and the open chain with its 1.5.5 reach (MIG-155-SHAPES: the
+/// config has no `auth:`), and `config.yaml.1.5.5` holds the original bytes.
 #[test]
 fn a_1_5_5_config_is_stamped_once_in_place_with_its_backup() {
     let scratch = Scratch::new();
@@ -73,8 +74,8 @@ fn a_1_5_5_config_is_stamped_once_in_place_with_its_backup() {
         written,
         format!(
             "# production gateway\nconfig_version: 1\nlisten: 0.0.0.0:8080   # data plane\n\
-             {CARRIED_LISTEN}admin_listen: '127.0.0.1:8081'\n\nmodels:\n  sonnet:\n    \
-             provider: anthropic\nstore:\n  module: sqlite\n"
+             {CARRIED_LISTEN}admin_listen: '127.0.0.1:8081'\n{OPEN_CHAIN_1_5_5}\nmodels:\n  \
+             sonnet:\n    provider: anthropic\nstore:\n  module: sqlite\n"
         )
     );
     assert_eq!(
@@ -265,15 +266,23 @@ fn two_gateways_race_and_the_second_finds_the_peer_stamp() {
         assert_eq!(b.join().expect("B"), Ok(Written::StampedByPeer));
     });
     let stamped = std::fs::read_to_string(&path).unwrap();
-    // A's planned document: the stamp and the data listener's carried acceptance (UD-22), once.
+    // A's planned document: the stamp, the data listener's carried acceptance (UD-22) and the open
+    // chain with its 1.5.5 reach (MIG-155-SHAPES), once.
     assert_eq!(stamped, plan_a.planned());
     assert_eq!(
         stamped,
-        patch::stamp(CONFIG_1_5_5, CONFIG_FORMAT).unwrap().replacen(
-            "# data plane\n",
-            &format!("# data plane\n{CARRIED_LISTEN}"),
-            1
-        )
+        patch::stamp(CONFIG_1_5_5, CONFIG_FORMAT)
+            .unwrap()
+            .replacen(
+                "# data plane\n",
+                &format!("# data plane\n{CARRIED_LISTEN}"),
+                1
+            )
+            .replacen(
+                "'127.0.0.1:8081'\n",
+                &format!("'127.0.0.1:8081'\n{OPEN_CHAIN_1_5_5}"),
+                1
+            )
     );
     assert_eq!(stamped.matches("config_version").count(), 1);
     assert_eq!(
