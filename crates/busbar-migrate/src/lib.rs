@@ -934,12 +934,12 @@ pub enum WroteBack {
     Changed,
 }
 
-/// 5W (§3, r42), the settled write-back on a stamped boot, also the reload path's: under the
-/// config directory lock (5L), re-read config.yaml; when its bytes are no longer the ones `seen`
-/// digests ([`digest`]), write nothing; else apply `edit` (the patch writer's edits of the settled
-/// bags and CORE_CFG) and, when the bytes changed, replace config.yaml by a new file with its mode
-/// and owner, fsynced and renamed over it, the directory fsynced. No backup is kept and the stamp
-/// does not change.
+/// 5W (§3, r42), the settled write-back on a stamped boot, also the reload path's: under a lock on
+/// config.yaml itself (never a file beside it), re-read config.yaml; when its bytes are no longer
+/// the ones `seen` digests ([`digest`]), write nothing; else apply `edit` (the patch writer's
+/// edits of the settled bags and CORE_CFG) and, when the bytes changed, replace config.yaml by a
+/// new file with its mode and owner, fsynced and renamed over it, the directory fsynced. No backup
+/// is kept and the stamp does not change.
 ///
 /// # Errors
 /// CONFIG when the lock is not held in time, `edit` refuses, the edited document is not stamped
@@ -953,7 +953,7 @@ pub fn write_back(
     edit: &dyn Fn(&str) -> Result<String, Refusal>,
 ) -> Result<WroteBack, Refusal> {
     entered!(write_back);
-    let _held = lock::Held::take(config)?;
+    let _held = lock::Held::take_config(config)?;
     let now = files::read_bounded(config)?;
     if busbar_contract::crypto::sha256(now.as_bytes()) != *seen {
         return Ok(WroteBack::Changed);

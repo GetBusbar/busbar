@@ -212,8 +212,25 @@ where
                     // Every line is one request of its caller: it counts against the caller's group
                     // limits as a data request does, and a blocked line is refused, served nothing.
                     let _grant = match admit_line_limits(&app, &line_caller, seat.lane.as_str()) {
-                        Ok(grant) => grant,
+                        Ok(grant) => {
+                            // DIAGNOSTIC (mcp_stdio_serve budget): every admitted line, by its number.
+                            tracing::warn!(
+                                request_id,
+                                lane = seat.lane.as_str(),
+                                governed = grant.is_some(),
+                                line = %String::from_utf8_lossy(line.as_ref()),
+                                "DIAG stdio line admitted"
+                            );
+                            grant
+                        }
                         Err(refusal) => {
+                            // DIAGNOSTIC (mcp_stdio_serve budget): the refused line, by its number.
+                            tracing::warn!(
+                                request_id,
+                                lane = seat.lane.as_str(),
+                                line = %String::from_utf8_lossy(line.as_ref()),
+                                "DIAG stdio line refused by its group limit"
+                            );
                             match seat
                                 .refuse_line(
                                     carrier,
@@ -572,7 +589,18 @@ fn admit_line_limits(
     let Some(gov) = current.governance.as_ref() else {
         return Ok(None);
     };
-    gov.try_admit(&current.cost, key, lane, busbar_kernel::store::now())
+    let now = busbar_kernel::store::now();
+    let admitted = gov.try_admit(&current.cost, key, lane, now);
+    // DIAGNOSTIC (mcp_stdio_serve budget): the key, its group and the admission outcome.
+    tracing::warn!(
+        key = %key.id,
+        group = ?key.group,
+        lane,
+        now,
+        outcome = ?admitted.as_ref().map(|_| ()),
+        "DIAG stdio line governance admission"
+    );
+    admitted
         .map(Some)
         .map_err(|blocked| crate::root::port_mount::blocked_client(&blocked).0)
 }

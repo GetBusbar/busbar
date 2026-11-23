@@ -283,24 +283,24 @@
     {
       "repo": "busbar-plane-decisions",
       "url": "https://github.com/GetBusbar/busbar-plane-decisions",
-      "commit": "6ff67db7813d9edcd0d38a2740b654c4b853ce89",
+      "commit": "580aefa7fa664ad8aad3b2845f9c8bdc732b5231",
       "package": "busbar-plane-decisions-plugin",
       "kind": "plane",
       "alias": "decisions",
       "image": "libbusbar_plane_decisions_plugin.so",
       "declares": "plane-decisions/declares.json",
-      "lock_sha256": "714cd57be322c64d2dff296a970672a032bf00b2a45dd99e3aae209bf724830a"
+      "lock_sha256": "529896a5143da0551d25116bd2e21499845ba4eb316de6f294311f284c358f6d"
     },
     {
       "repo": "busbar-plane-mcp",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp",
-      "commit": "4aa70948a304cfe951d4eba015e7eca8f7d9e9f9",
-      "package": "busbar-plane-mcp-plugin",
+      "commit": "6e52b0f0569feb0d7f26d6f359885375f3c4b892",
+      "package": "busbar-plane-tools-plugin",
       "kind": "plane",
       "alias": "mcp",
-      "image": "libbusbar_plane_mcp_plugin.so",
-      "declares": "plane-mcp/declares.json",
-      "lock_sha256": "0c70a330ad3910c40d26842053f7131b0f5368415939b5748dc983dbff8b8583"
+      "image": "libbusbar_plane_tools_plugin.so",
+      "declares": "plane-tools/declares.json",
+      "lock_sha256": "6ca0687e1f05b38b2ac208f3bc6179b2842df07be233ed7f4650b1733881d747"
     },
     {
       "repo": "busbar-plane-streaming",

@@ -70,7 +70,7 @@ fn read_request_io(conn: &mut impl std::io::Read) -> Option<(String, Vec<u8>)> {
 
 /// A complete `chunked` body decoded, or `None` while its last chunk (and the empty line after
 /// any trailers) has not arrived yet.
-fn dechunk(raw: &[u8]) -> Option<Vec<u8>> {
+pub fn dechunk(raw: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let mut at = 0;
     loop {

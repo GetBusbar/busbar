@@ -133,25 +133,18 @@ static OBSERVING_ALLOCATOR: ObservingAllocator = ObservingAllocator;
 // bytes immediately before the matching System deallocation, on the observing test's thread.
 unsafe impl std::alloc::GlobalAlloc for ObservingAllocator {
     unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
-        if RECORDING.try_with(std::cell::Cell::get).unwrap_or(false) {
-            // The site recorder's own allocation: delegated, neither counted nor recorded.
-            // SAFETY: the caller supplied GlobalAlloc's layout.
-            let pointer = unsafe { std::alloc::GlobalAlloc::alloc(&std::alloc::System, layout) };
-            if !pointer.is_null() {
-                let size = isize::try_from(layout.size()).unwrap_or(isize::MAX);
-                let _ = HELD_BYTES.try_with(|held| held.set(held.get().wrapping_add(size)));
-            }
-            return pointer;
+        // The site recorder's own allocation is delegated below, neither counted nor recorded.
+        if !RECORDING.try_with(std::cell::Cell::get).unwrap_or(false) {
+            record_site(layout.size());
+            let _ = ALLOCATIONS.try_with(|count| count.set(count.get().wrapping_add(1)));
+            let _ = ALLOCATED_BYTES.try_with(|bytes| {
+                bytes.set(
+                    bytes
+                        .get()
+                        .wrapping_add(u64::try_from(layout.size()).unwrap_or(u64::MAX)),
+                );
+            });
         }
-        record_site(layout.size());
-        let _ = ALLOCATIONS.try_with(|count| count.set(count.get().wrapping_add(1)));
-        let _ = ALLOCATED_BYTES.try_with(|bytes| {
-            bytes.set(
-                bytes
-                    .get()
-                    .wrapping_add(u64::try_from(layout.size()).unwrap_or(u64::MAX)),
-            );
-        });
         // SAFETY: the caller supplied GlobalAlloc's layout.
         let pointer = unsafe { std::alloc::GlobalAlloc::alloc(&std::alloc::System, layout) };
         if !pointer.is_null() {

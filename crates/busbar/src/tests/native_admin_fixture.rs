@@ -998,8 +998,11 @@ impl Prepared {
 
         // The boot's one request admission (`limits.max_inbound_concurrent`): the node's terminal book
         // is funded from it before anything enters, and both listeners admit under it, as at boot.
+        // The node is the process's own (`plane_node::node`), as `main` serves on it: every GovState
+        // the root builds hands its fee captures to that node (`RootRules::fee_debt_owner`), so on a
+        // private node an admitted unit's fee join never completed and the unit never retired.
         let budget = ProcessAdmission::new(cfg.limits.max_inbound_concurrent);
-        let node = Arc::new(crate::root::plane_node::Node::new());
+        let node = crate::root::plane_node::node();
         node.rebind_terminal_storage(&budget);
         if let Some(book) = &book {
             node.bind_book(Arc::clone(&book.durability));
@@ -1136,6 +1139,14 @@ impl Prepared {
         // The key replay cache the mounted surface answers mints and rotations from, kept with the
         // deployment so a test meets the very cache the served surface reads.
         let replays = Arc::new(busbar_core_admin::keys::KeyReplayCache::new());
+        // A test's wrap goes on the router the admin unit dispatches to: over the money book every
+        // admin request runs as its unit's own spawned task (`units_admin::mount_node`, custody
+        // through client cancellation), so a layer on the outer door ran outside the task the
+        // handlers run in and its task-local scope (a capture-time observer) never reached them.
+        let admin_router = match wrap_admin {
+            Some(wrap) => wrap(admin_router),
+            None => admin_router,
+        };
         // The node routes mount over the money book, as at boot (none without one).
         let admin_router = match &book {
             Some(book) => crate::root::units_admin::mount_node(
@@ -1150,10 +1161,6 @@ impl Prepared {
                 Arc::clone(&replays),
             )
             .expect("admit the admin node routes over the Store"),
-            None => admin_router,
-        };
-        let admin_router = match wrap_admin {
-            Some(wrap) => wrap(admin_router),
             None => admin_router,
         };
 
