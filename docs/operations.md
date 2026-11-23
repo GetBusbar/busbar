@@ -289,7 +289,7 @@ Inbound TLS, mutual TLS, certificate rotation and connection hardening are on th
 | --- | --- | --- |
 | `/livez` | Data and admin listeners | Authentication exempt; listener TLS/mTLS still applies. Process liveness only, independent of upstreams and the store. Use it for restart-triggering liveness and startup probes. |
 | `/readyz` | Data and admin listeners | Authentication exempt; listener TLS/mTLS still applies. `200 ok` when configured planes, usable lanes, governance custody and journal admission are ready, else `503 not ready`. A side-effect-free snapshot; it does not probe a remote store. Use it for readiness and load-balancer checks. |
-| `/healthz` | Data and admin listeners | Observational response, kept for compatibility. |
+| `/healthz` | Data and admin listeners | Observational response, kept for compatibility. From the first shutdown signal it answers `503 draining`, as `/readyz` answers `503`, so a balancer that checks either routes around a draining node. |
 | `/stats` | Data listener | Per-lane health snapshot and pool membership, JSON; behind the auth chain. Field reference: [observability → /stats](observability.md#stats). |
 | `/metrics`, `/metrics/hooks` | Admin listener only, with admin auth (the data listener never serves them) | See [observability → /metrics](observability.md#metrics). |
 | `/api/v1/admin/*` | Admin listener, default `127.0.0.1:8081` | The configured admin authentication; a network-exposed admin listener requires mTLS unless explicitly waived. |
@@ -300,7 +300,8 @@ process.
 
 ### Readiness propagation before shutdown
 
-The first operator signal, or an admin restart, makes `/readyz` return `503` at once. `/livez` is
+The first operator signal, or an admin restart, makes `/readyz` return `503` and `/healthz` return
+`503 draining` at once. `/livez` is
 unaffected. Listeners, request handling and credential refresh continue for
 `shutdown.deregister_delay` (default none, `0s`..`300s`, captured at boot; set it to your load
 balancer's health-check period times its failure threshold, see

@@ -22,6 +22,7 @@ use busbar_core_connector::framed_stream::session::{
 };
 use busbar_core_connector::listen::{Admits, Admitted};
 use busbar_kernel::inbound::native::StreamOwner;
+use busbar_kernel::plane_driver::port_duplex::{ClientEvent, DrainNotice};
 use busbar_plugin_abi::transport::{CR_DRAIN, CR_NORMAL, CR_REVOKED, CR_TIMEOUT};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
@@ -437,6 +438,10 @@ async fn supervise(
     // the connection is closed CR_DRAIN at its first idle moment, all inside the drain window
     // (`ShutdownDrain` joins this task under the request cut).
     let mut draining = false;
+    // A held session's drain notice, once handed to its plane session: answered once the plane's last
+    // messages for the drain (P_ENDING, END_DRAINING) were handed out, or let go when that session was
+    // already over. The connection is closed CR_DRAIN then, so the restart's close follows them.
+    let mut drain_told: Option<oneshot::Receiver<()>> = None;
     // The request being prepared (one at a time) and the answer in flight, driven here in place;
     // an answer that starts while another is still in flight runs as its own task (`responses`).
     let mut preparing = std::pin::pin!(vacant(prepare_one));
@@ -503,18 +508,26 @@ async fn supervise(
                 registrations,
             )))));
         }
-        // Draining: a held session (one adopted after the drain began included) ends now; a
-        // connection of requests ends once every request it was given has been answered.
-        if draining
-            && close.is_some()
-            && (adopted.is_some()
-                || (waiting.is_empty()
-                    && preparing.is_none()
-                    && answering.is_none()
-                    && responses.is_empty()))
-        {
-            input_open = false;
-            stop_connection(&ingress, &mut waiting, &mut close, CR_DRAIN);
+        // Draining: a held session (one adopted after the drain began included) is handed the
+        // drain notice once, after any caller event it holds, and ends when that is answered (the
+        // branch below); a connection of requests ends once every request it was given has been
+        // answered.
+        if draining && close.is_some() {
+            if let Some(side) = adopted.as_mut() {
+                if drain_told.is_none() && side.held.is_none() {
+                    let (notice, told) = DrainNotice::new();
+                    side.held = Some(ClientEvent::Draining(notice));
+                    drain_told = Some(told);
+                    input_open = false;
+                }
+            } else if waiting.is_empty()
+                && preparing.is_none()
+                && answering.is_none()
+                && responses.is_empty()
+            {
+                input_open = false;
+                stop_connection(&ingress, &mut waiting, &mut close, CR_DRAIN);
+            }
         }
         if driver_done && preparing.is_none() && answering.is_none() && responses.is_empty() {
             break;
@@ -581,6 +594,13 @@ async fn supervise(
                 failure.get_or_insert(passed);
                 input_open = false;
                 stop_connection(&ingress, &mut waiting, &mut close, reason);
+            },
+            // The held session's plane handed out its last messages for the drain (or its session
+            // was already over): the caller's side is closed as a restart (CR_DRAIN, WebSocket 1012).
+            _ = async { drain_told.as_mut().expect("guarded").await }, if close.is_some() && drain_told.is_some() => {
+                drain_told = None;
+                input_open = false;
+                stop_connection(&ingress, &mut waiting, &mut close, CR_DRAIN);
             },
             changed = stopped.changed(), if close.is_some() && !draining => {
                 if changed.is_err() || *stopped.borrow() {

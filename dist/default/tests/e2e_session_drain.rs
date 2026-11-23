@@ -3,10 +3,12 @@
 
 //! A graceful stop through the real binary (SESSION-DRAIN, X16). A node holding a live Realtime
 //! session (`GET /v1/realtime`, upgraded to WebSocket) and a plain chat request in flight is sent
-//! SIGTERM. `/readyz` answers 503 at once. When the listeners drain, the held session is closed in
-//! band as a restart (`CR_DRAIN`, WebSocket 1012) well before the drain window ends, a new session
+//! SIGTERM. Through `shutdown.deregister_delay` the listeners still serve and report the drain
+//! (`/readyz` 503, `/healthz` 503 `draining`). When the listeners drain, the held session's plane is
+//! told why (P_ENDING, END_DRAINING) and the session is closed in band as a restart (`CR_DRAIN`, WebSocket 1012) well before the drain window ends, a new session
 //! is refused, the request in flight is answered in full, and the process exits 0: the writer
-//! retired with every unit's spend settled.
+//! retired with every unit's spend settled. Started again on the same store, the node serves both
+//! units' records.
 
 #![cfg(unix)]
 #![cfg(all(
@@ -42,6 +44,10 @@ const DOOR: &str = "/v1/realtime?model=test-model";
 
 /// The engine's drain window at its default (decision 174): every promise below is kept inside it.
 const WINDOW: Duration = Duration::from_secs(20);
+
+/// `shutdown.deregister_delay`: after SIGTERM the listeners serve this long, reporting draining, before
+/// they drain.
+const DEREGISTER: Duration = Duration::from_secs(3);
 
 /// The turn's end the Realtime provider sends as soon as a session opens.
 fn response_done() -> String {
@@ -161,6 +167,10 @@ fn boot(rt: u16, chat: u16) -> Node {
     .section(&realtime_section(
         "  insecure_transport: { accept: plaintext, reason: \"loopback test provider\" }\n",
     ))
+    .section(&format!(
+        "shutdown:\n  deregister_delay: {}s\n",
+        DEREGISTER.as_secs()
+    ))
     .boot()
 }
 
@@ -218,20 +228,32 @@ async fn close_code(session: &mut Session, within: Duration) -> Option<u16> {
     }
 }
 
-/// `GET /readyz` on the data listener: its status, or `None` when nothing answered.
-fn readyz(port: u16) -> Option<u16> {
+/// `GET <path>` (a probe) on the data listener: its status and body, or `None` when nothing answered.
+fn probe(port: u16, path: &str) -> Option<(u16, String)> {
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
     stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
     stream
-        .write_all(b"GET /readyz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .write_all(
+            format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        )
         .ok()?;
     let mut answer = String::new();
     let _ = stream.read_to_string(&mut answer);
-    answer
+    let status = answer
         .lines()
         .next()
         .and_then(|line| line.split_whitespace().nth(1))
-        .and_then(|status| status.parse().ok())
+        .and_then(|status| status.parse().ok())?;
+    let body = answer
+        .split_once("\r\n\r\n")
+        .map_or_else(String::new, |(_, body)| body.trim().to_owned());
+    Some((status, body))
+}
+
+/// `GET /readyz` on the data listener: its status, or `None` when nothing answered.
+fn readyz(port: u16) -> Option<u16> {
+    probe(port, "/readyz").map(|(status, _)| status)
 }
 
 #[test]
@@ -259,6 +281,26 @@ fn sigterm_closes_a_held_session_with_1012_finishes_a_request_in_flight_and_exit
 
     let signalled = Instant::now();
     node.terminate();
+
+    // Through `shutdown.deregister_delay` the listeners still serve, and both probes a balancer may
+    // check report the drain: `/readyz` not ready, `/healthz` draining.
+    let deadline = signalled + DEREGISTER;
+    let (mut ready, mut health) = (None, None);
+    while Instant::now() < deadline && (ready != Some(503) || health.is_none()) {
+        ready = readyz(data);
+        health = probe(data, "/healthz").filter(|(status, _)| *status == 503);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        signalled.elapsed() < DEREGISTER,
+        "the probes were read while the listeners still served"
+    );
+    assert_eq!(ready, Some(503), "/readyz reports a draining node not ready");
+    assert_eq!(
+        health,
+        Some((503, "draining".to_owned())),
+        "/healthz reports a draining node draining"
+    );
 
     // The held session is closed in band as a restart, well before the drain window ends.
     let code = runtime.block_on(close_code(&mut session, WINDOW));
@@ -303,11 +345,17 @@ fn sigterm_closes_a_held_session_with_1012_finishes_a_request_in_flight_and_exit
 
     // Exit 0: the writer retired, every unit's spend settled; neither 75 (a flow cut) nor 70.
     let status = node
-        .exited_within(WINDOW + Duration::from_secs(10))
+        .exited_within(DEREGISTER + WINDOW + Duration::from_secs(10))
         .expect("the node exited after its drain");
     assert_eq!(
         status.code(),
         Some(0),
         "a graceful stop with a held session and a request in flight exits clean: {status:?}"
     );
+
+    // Started again on the same store, the node serves the records the stopped one settled: the
+    // held session's unit (its 101) and the request answered during the drain.
+    node.reboot();
+    node.settled_where(&key, |record| record["status"] == 101);
+    node.settled_where(&key, |record| record["status"] == 200);
 }
