@@ -1206,7 +1206,6 @@ impl CommandAdmission {
                 receipt.begin().unwrap(),
                 Arc::from([]),
                 busbar_kernel::plane_driver::FeeRefund::CallerStatus,
-                busbar_kernel::config::groups::ExhaustionMode::FinishUnit,
             )
             .unwrap();
         let authority =

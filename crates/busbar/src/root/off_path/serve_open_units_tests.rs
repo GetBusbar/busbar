@@ -53,7 +53,6 @@ async fn a_boot_generation_unit_open_at_exit_is_reported() {
             lane: "m".into(),
             classes: Arc::from(vec!["input".to_string()]),
             arrived: ARRIVED,
-            mode: busbar_kernel::config::groups::ExhaustionMode::FinishUnit,
             fee: FeeRefund::CallerStatus,
             charge: Default::default(),
         },

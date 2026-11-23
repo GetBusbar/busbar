@@ -77,7 +77,7 @@ fn checkpoint() -> UnitCheckpoint {
 
 #[tokio::test]
 async fn selected_quantity_fold_retains_both_attempts_without_legacy_attribution() {
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     let accepted = r.gov.stage_selected_checkpoint(checkpoint(), None).unwrap();
     r.money
         .shard(UnitKey::new(1))
@@ -109,7 +109,7 @@ async fn selected_quantity_fold_retains_both_attempts_without_legacy_attribution
 
 #[tokio::test]
 async fn selected_initial_builder_refuses_missing_admitted_chain_without_fallback() {
-    let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+    let r = rig(None, 0).await;
     let mut all = r.money.shard(UnitKey::new(1));
     let open = all.get_mut(&UnitKey::new(1)).unwrap();
     let original = Arc::make_mut(&mut open.money);
