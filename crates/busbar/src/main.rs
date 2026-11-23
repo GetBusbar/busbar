@@ -836,7 +836,9 @@ async fn run(
                     root: &offline_rules,
                     fetch: None,
                     resolve_builtins: false,
-                    secret_axis: None,
+                    // The linked secret modules (`env`, `file`) are judged on the same native axis
+                    // `--validate` and the serving build judge them on: a linked module is admitted.
+                    secret_axis: Some(&root::native_secrets::NATIVE),
                 },
             )
             .map(drop)
