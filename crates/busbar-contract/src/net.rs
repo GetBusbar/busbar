@@ -516,8 +516,8 @@ impl UrlFamily {
             [
                 http::uri::Scheme::HTTP,
                 http::uri::Scheme::HTTPS,
-                "ws".parse().expect("RFC 6455 WebSocket scheme"),
-                "wss".parse().expect("RFC 6455 secure WebSocket scheme"),
+                "ws".parse().expect("RFC 6455 scheme"),
+                "wss".parse().expect("RFC 6455 secure scheme"),
             ]
         });
         if WEB.iter().any(|protocol| protocol.as_str() == scheme) {
