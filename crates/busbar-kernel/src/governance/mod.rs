@@ -84,7 +84,7 @@ pub fn generation_matches(generation_hash: &str, presented: Option<&str>) -> boo
 #[derive(Clone)]
 pub(crate) struct ModelCell {
     pub(crate) model: std::sync::Arc<str>,
-    /// The card start and optional exact entry identity captured for these counts (Q14, #79).
+    /// The rate card start and optional exact entry identity captured for these counts (Q14, #79).
     /// Only legacy zero is undated; a known opening entry remains distinct. One cell per
     /// (model, era), including distinct entries that share a start.
     pub(crate) era: RawRateEra,
@@ -141,9 +141,9 @@ mod model_cell_seal {
 
 /// In-memory TOKEN-LEDGER cell for a bucket's CURRENT window - the AUTHORITATIVE hot-path
 /// enforcement state. A bucket is a key's own budget bucket OR a budget-group bucket (same shape).
-/// NO SPEND FIELD: money is derived at check time as `cell tokens x the card IN FORCE WHEN EACH WAS
+/// NO SPEND FIELD: money is derived at check time as `cell tokens x the rate card IN FORCE WHEN EACH WAS
 /// EARNED` (+ the flat fee x requests per admission era). The counts are
-/// segmented by card era and each era prices at the card the dated history resolves for it, so an
+/// segmented by rate card era and each era prices at the rate card the dated history resolves for it, so an
 /// edit prices what follows it and a signed back-dated correction reprices the window it names,
 /// with no data fix either way. The durable store is a write-behind
 /// layer flushed off the request path. One cell per bucket (current window only; reset on
@@ -177,8 +177,8 @@ pub(crate) struct BudgetCell {
     /// Per-(model, era, tier) token counters + flush baselines. Small Vec (the models this bucket
     /// actually used), scanned linearly.
     pub(crate) models: Vec<ModelCell>,
-    /// The fee base split by the card era each billable request was admitted under, so each fee
-    /// prices at the card in force when that request was admitted.
+    /// The fee base split by the rate card era each billable request was admitted under, so each fee
+    /// prices at the rate card in force when that request was admitted.
     pub(crate) fee_eras: RawFeeEras,
     /// The fee eras' flush watermark (twin of `flushed_billable_requests`, per dated era).
     pub(crate) flushed_fee_eras: RawFeeEras,
@@ -682,7 +682,7 @@ pub enum LimitBlocked {
 /// WHAT ONE ADMISSION'S FEE CHARGE REACHED, carried from the charge to its refund (the design's
 /// money section: a refund returns the bucket actually charged). Per bucket, the window of the cell
 /// the fee landed on — the request's own window, or the newer one a concurrent admission had
-/// already rolled the cell to — the fee lane it landed on (`None`: the flat fee base), and the card
+/// already rolled the cell to — the fee lane it landed on (`None`: the flat fee base), and the rate card
 /// era it was charged under (`era_at` of the admission instant). Read back only by
 /// [`GovState::refund_charge`]; a refund never re-derives any of it from a clock.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -2407,7 +2407,7 @@ pub fn metering_bucket(now: u64) -> u64 {
 }
 
 /// A derived (read-time) usage view for admin/metrics consumers: `spend_cents` is COMPUTED from
-/// the token ledger, each era at the card in force when it was earned, at the moment of the
+/// the token ledger, each era at the rate card in force when it was earned, at the moment of the
 /// read - never stored.
 ///
 /// A pure three-field figure with no engine dependency at all, so it lives HERE (the neutral
@@ -2416,7 +2416,7 @@ pub fn metering_bucket(now: u64) -> u64 {
 /// type as `busbar_kernel::governance::DerivedUsage` — the same type, one home.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DerivedUsage {
-    /// The spend derived from the token ledger at the card in force per era, truncated to whole
+    /// The spend derived from the token ledger at the rate card in force per era, truncated to whole
     /// cents.
     pub spend_cents: i64,
     /// The token count the ledger holds for the bucket.
