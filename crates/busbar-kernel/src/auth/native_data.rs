@@ -2355,13 +2355,11 @@ impl NativeDataPending {
     pub(crate) fn credential_key(&self) -> Option<&super::native_keys::CoreKey> {
         if self.admitted().is_none()
             || !self.context.effects_allowed()
-            || self.prepared.is_anonymous()
-            || self.prepared.ticket_record().is_some()
             || !self.binding.connection().permits_credential()
         {
             return None;
         }
-        self.prepared.core_key()
+        self.prepared.credential_key()
     }
 
     pub(crate) fn pending(&self) -> &Arc<Pending> {
