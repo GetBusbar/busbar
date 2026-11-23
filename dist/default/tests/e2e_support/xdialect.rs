@@ -7,7 +7,8 @@
 //!
 //! A plane's table (`<plane>-plugin/tests/vendor_spec/xdialect/`, read by
 //! `busbar_plugin_test::spec`) is taken from the plane checkout the engine is pinned to
-//! (`common::pinned_planes::resolve`): the binary is judged against the table of the very revision
+//! (`common::pinned_planes::resolve`), except A2A's explicitly pinned engine-owned test corpus:
+//! the binary is judged against the table of the recorded revision
 //! it links. ONE node is booted from the table's `deploy.yaml` with one far end per upstream
 //! dialect; then every row of `cells.tsv` runs under its own minted key and is held to six checks:
 //!
@@ -2580,8 +2581,13 @@ fn scripted_proto(
 // The run
 // ---------------------------------------------------------------------------------------------
 
-/// The table of `plane` at the revision the engine is pinned to.
+/// The plane's test corpus. A2A's product pin does not publish its XD-5 test artifacts;
+/// the engine owns a complete copy with its independent source revision recorded alongside it.
 fn table_dir(plane: &str) -> PathBuf {
+    if plane == "a2a" {
+        return Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/xdialect/a2a/xdialect");
+    }
     common::pinned_planes::resolve(
         Path::new(env!("CARGO_MANIFEST_DIR")),
         &format!("crates/busbar-plane-{plane}-plugin/tests/vendor_spec/xdialect"),
