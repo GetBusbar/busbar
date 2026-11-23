@@ -87,7 +87,7 @@ async fn test_admin_v1_config_apply_body_swaps_and_carries_health() {
     );
     let mut document = json::json!({
         "providers": {},
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "plugins": plugin_document,
         "advanced": {  },
@@ -515,7 +515,12 @@ async fn config_digest_is_stable_across_same_config_reload_and_moves_on_a_sectio
     let providers_path = directory.join("providers.json");
     std::fs::write(
         &providers_path,
-        busbar_contract::json::to_vec_pretty(&definitions).unwrap(),
+        // Keep the authored catalog identical at boot and reload. Serializing ProviderDef
+        // adds an explicit empty error_map, which resolution preserves as a plane option.
+        json::to_vec_pretty(&json::json!({
+            "test-provider": {"protocol": protocol, "base_url": "http://127.0.0.1:1/"}
+        }))
+        .unwrap(),
     )
     .unwrap();
     let mut disk = document.clone();
