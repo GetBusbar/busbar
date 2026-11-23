@@ -342,6 +342,7 @@ pub(super) struct Relayed {
 }
 
 enum Event {
+    Core(super::port_session::SessionEnding),
     Client(ClientEvent),
     Up(Result<Option<UpMessage>, SendFailed>),
     Timer,
@@ -496,6 +497,8 @@ impl<R: UpChunks> Relay<'_, R> {
             }
         };
         tokio::select! {
+            biased;
+            ending = super::port_session::core_ending(self.effects) => Event::Core(ending),
             event = timer => event,
             event = caller => event,
             event = far => event,
@@ -608,6 +611,17 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
         }
         while !relay.done() {
             let answer = match relay.wait().await {
+                Event::Core(ending) => {
+                    relay.close_up().await;
+                    if let Some(last) =
+                        task.ending_with_drain(ending.reason, ending.remaining, effects)
+                    {
+                        relay.apply(task, last).await?;
+                    }
+                    relay.gone = true;
+                    break;
+                }
+
                 Event::Client(ClientEvent::Message { flags, bytes }) => {
                     task.piece(FROM_CLIENT, 0, piece_flags(flags), &bytes, effects)?
                 }
