@@ -97,6 +97,45 @@ fn refusal_text(refusal: &Refusal) -> String {
     }
 }
 
+/// The `library` member of the effective config: each entry of the generation's connection library,
+/// by name, projected without any credential reference (PV-12, D25).
+pub(crate) fn library_entry_views(
+    library: &busbar_kernel::config::library_view::LibraryView,
+) -> Vec<crate::v1::contract::LibraryEntryView> {
+    use crate::v1::contract::{
+        InsecureTransportView, LibraryCredentialView, LibraryEntryView, LibraryReferencesView,
+    };
+    use busbar_kernel::config::library_view::Credential;
+    library
+        .entries
+        .iter()
+        .map(|(name, entry)| LibraryEntryView {
+            name: name.clone(),
+            protocol: entry.protocol.clone(),
+            deployed: entry.deployed,
+            credential: match &entry.credential {
+                Credential::None => LibraryCredentialView::None,
+                Credential::Inline => LibraryCredentialView::Inline,
+                Credential::Instance(instance) => LibraryCredentialView::Instance {
+                    instance: instance.to_string(),
+                },
+            },
+            allow_private: entry.allow_private,
+            insecure_transport: entry.insecure_transport.as_ref().map(|accepted| {
+                InsecureTransportView {
+                    accept: accepted.accept_words(),
+                    reason: accepted.reason.to_string(),
+                }
+            }),
+            host: entry.host.clone(),
+            references: LibraryReferencesView {
+                count: entry.references.len(),
+                paths: entry.references.clone(),
+            },
+        })
+        .collect()
+}
+
 fn plugin_io_failed(operation: &'static str, error: std::io::Error) -> AdminError {
     diag_error!(
         ADMIN_STORE_OPERATION_FAILED,
@@ -1215,6 +1254,12 @@ impl AdminService {
             auth: self.get_auth().await?,
             planes: crate::v1::json::kinds::plane_configs(&self.app)?,
             providers: self.list_providers().await?.items,
+            library: self
+                .app
+                .configured_view
+                .as_deref()
+                .map(|view| library_entry_views(view.library()))
+                .unwrap_or_default(),
             hooks: self.list_hooks().await?.items,
             global_hooks: self.app.global_hooks.clone(),
             reload_to_apply: self.app.planes_awaiting_restart.clone(),
@@ -1565,7 +1610,7 @@ pub(super) fn project_usage_rows_with_observations(
         for aggregate in [
             &mut total,
             by_member
-                .entry((r.model.clone(), r.provider.clone()))
+                .entry((row_member(&r.model).to_owned(), r.provider.clone()))
                 .or_default(),
             by_key.entry(r.key_id.clone()).or_default(),
         ] {
@@ -1709,6 +1754,21 @@ const SERIES_INSTANCE_KIND: &str = "plane";
 /// The instance a metering row belongs to, derived at read from its plane-qualified `provider`
 /// by the rule `metering_lane` prices with: a non-fallback plane key names its own plane, and
 /// every other row belongs to the fallback (pools) plane. The accrual key is not touched.
+/// The plane of a metering row whose model is a whole plane lane (`plane SEP member`: a plane
+/// lane served by a named provider, whose provider column is that provider).
+fn row_plane(model: &str) -> Option<&str> {
+    model
+        .split_once(busbar_kernel::cost::PLANE_LANE_SEP)
+        .map(|(plane, _)| plane)
+}
+
+/// The member a metering row was ledgered under: its model, less the plane of a whole plane lane.
+fn row_member(model: &str) -> &str {
+    model
+        .split_once(busbar_kernel::cost::PLANE_LANE_SEP)
+        .map_or(model, |(_, member)| member)
+}
+
 fn row_instance(provider: &str) -> String {
     use busbar_kernel::plane_driver::registry::{plane_decl_for, plane_decls};
     match plane_decl_for(provider) {
@@ -1829,9 +1889,9 @@ pub(super) fn project_usage_series(
             let dims = DimValues::of(
                 &r.key_id,
                 &r.key_group_at_use,
-                &r.model,
+                row_member(&r.model),
                 &r.provider,
-                row_instance(&r.provider),
+                row_instance(row_plane(&r.model).unwrap_or(&r.provider)),
             );
             if !dims.admitted(&spec.filters) {
                 continue;
@@ -2779,8 +2839,8 @@ mod linked_store_rows_tests {
                         former_names: Vec::new(),
                     },
                     busbar_kernel::preflight::LinkedImage {
-                        identity: "busbar-plane-llm".into(),
-                        alias: "llm".into(),
+                        identity: "busbar-plane-models".into(),
+                        alias: "models".into(),
                         kind: "plane",
                         former_names: Vec::new(),
                     },

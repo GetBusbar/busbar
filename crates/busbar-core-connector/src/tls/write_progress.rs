@@ -22,17 +22,17 @@ pub(super) struct FundedHandshake<F> {
     credit: Option<StorageCredit>,
 }
 
-pub(super) struct FundedStream<S> {
-    stream: S,
+pub(super) struct FundedStream<I> {
+    stream: I,
     credit: StorageCredit,
 }
 
-impl<S> FundedStream<S> {
-    pub(super) fn stream(&self) -> &S {
+impl<I> FundedStream<I> {
+    pub(super) fn stream(&self) -> &I {
         &self.stream
     }
     #[cfg(test)]
-    pub(super) fn stream_mut(&mut self) -> &mut S {
+    pub(super) fn stream_mut(&mut self) -> &mut I {
         &mut self.stream
     }
 }
@@ -49,11 +49,11 @@ pub(super) fn handshake<F>(
     owner
 }
 
-impl<F, S> Future for FundedHandshake<F>
+impl<F, I> Future for FundedHandshake<F>
 where
-    F: Future<Output = io::Result<S>> + Unpin,
+    F: Future<Output = io::Result<I>> + Unpin,
 {
-    type Output = io::Result<FundedStream<S>>;
+    type Output = io::Result<FundedStream<I>>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let Some(future) = self.future.as_mut() else {
