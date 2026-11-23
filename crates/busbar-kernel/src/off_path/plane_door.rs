@@ -101,7 +101,7 @@ pub fn judge_provider(
     table: &crate::config::ProviderTable,
 ) -> Option<Result<(), String>> {
     let wire_format = table
-        .get(busbar_contract::section::MODEL_PROTOCOL_KEYS[0])
+        .get(busbar_contract::member_set::MEMBER_PROTOCOL_KEYS[0])
         .and_then(serde_json::Value::as_str)?;
     let door = (crate::plane_driver::registry::plane_decls().iter())
         .filter_map(|d| d.door)

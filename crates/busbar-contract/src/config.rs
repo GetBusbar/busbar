@@ -1,76 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The model-serving config SHAPE, as neutral vocabulary.
+//! The member-set config vocabulary every plane shares, as neutral words. A member's own keys are
+//! read by the kernel's one member reader (`busbar_kernel::config::member_sets`).
 
-use serde::Deserialize;
-
-/// A single model-serving entry: what a `models:` map's value deserializes into.
-#[derive(Debug, Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
-pub struct ModelCfg {
-    /// Opaque configured selected-rate identity, validated by the host target producer.
-    #[serde(default)]
-    pub resource: Option<Box<str>>,
-    /// Lifetime request cap for this model entry. `-1` (the default, via [`neg1`]) means unlimited.
-    #[serde(default = "neg1")]
-    pub max_requests: i64,
-    /// The `providers:` entry this model is served through — the transport-agnostic connection
-    /// (base_url, error_map, credential ref).
-    pub provider: String,
-    /// Member dialect override; otherwise core uses the provider's resolved protocol.
-    #[serde(default, alias = "dialect")]
-    pub protocol: Option<String>,
-    /// Per-lane concurrency limiter: the max number of in-flight requests admitted to this lane at
-    /// once (excess requests park on the lane's semaphore until a slot frees or the request budget
-    /// expires). OPTIONAL — omitted means UNBOUNDED (no concurrency cap), the same opt-in-limiter
-    /// posture as `max_requests` (default -1 = unlimited). Set a positive integer to opt into a cap;
-    /// `0` is rejected at boot (`config_validate`) as a lane that admits nothing. Unbounded is
-    /// realized as a `Semaphore` seeded with `tokio::sync::Semaphore::MAX_PERMITS` (see main.rs) —
-    /// "effectively unbounded"; a literal `usize::MAX` would panic (tokio caps permits at
-    /// `MAX_PERMITS`).
-    #[serde(default)]
-    pub max_concurrent: Option<usize>,
-    /// Default max output tokens injected when a cross-protocol translation targets a backend that
-    /// REQUIRES `max_tokens` (a vendor messages API) and the source request omitted it (legal for
-    /// another vendor). Unset falls back to `proto::DEFAULT_MAX_TOKENS`. Must be > 0 when set.
-    #[serde(default)]
-    pub default_max_tokens: Option<u32>,
-    /// Optional upstream model name override. When set, this value is sent to the provider as the
-    /// model identifier in the request body and URL path, instead of the config key. Useful when
-    /// the provider expects a different model string (e.g. a cloud host's IDs).
-    #[serde(default)]
-    pub upstream_model: Option<String>,
-    /// Per-ATTEMPT time-to-response-headers cap (ms). If this lane has not returned response headers
-    /// within the budget, the attempt is abandoned (transient → breaker) and the request FAILS OVER
-    /// to the next member — the hang detector. Model-level default; a pool member's
-    /// `attempt_timeout_ms` overrides it per workload. Absent = bounded only by the request budget.
-    #[serde(default)]
-    pub attempt_timeout_ms: Option<u64>,
-    /// Operator declaration that THIS model accepts reasoning/thinking request parameters
-    /// (each vendor's own reasoning field). Capability is
-    /// per-MODEL, not per-provider (Sonnet takes `thinking`, Haiku 400s on it), and busbar keeps no
-    /// model database — this flag is the operator asserting what they deployed, in the same family
-    /// as `context_max`/`cost_per_mtok`. When absent/false, a cross-protocol reasoning ask is
-    /// DROPPED at the seam with a warn (never sent, so a non-reasoning model can never 400 from
-    /// translation). A pool member's `reasoning` overrides this per pool. Same-protocol passthrough
-    /// is byte-exact and ignores the flag.
-    #[serde(default)]
-    pub reasoning: Option<bool>,
-    /// Operator declaration that THIS model accepts prompt-cache markers on dialects where the
-    /// marker is model-gated (a cloud host's `cachePoint`: Claude accepts it, Amazon Nova
-    /// hard-rejects it with 400 "extraneous key"). Same family as `reasoning` — busbar keeps no
-    /// model database, the operator asserts what they deployed. When absent/false, cross-protocol
-    /// `cache_control` breakpoints headed to such a dialect are DROPPED at the seam with a warn
-    /// (the request proceeds uncached — fail-safe, never a translation-induced 400). Dialects
-    /// whose cache form is universally accepted (a vendor's `cache_control`) ignore this flag, as
-    /// does same-protocol passthrough (byte-exact).
-    #[serde(default)]
-    pub prompt_caching: Option<bool>,
-}
-
-/// `upstream_credentials:` — the OTHER reserved member every model-serving section carries next to
-/// [`ModelCfg`], and it arrived here for the same reason and by the same route. It lived in
+/// `upstream_credentials:` — the reserved key every member-set section carries. It lived in
 /// `busbar-api`, which meant the one pure plane that reused it (the jev decisions
 /// plane) had to name `busbar-api` in its manifest — the only pure plane that did — and
 /// that edge dragged `sha2 -> cpufeatures -> libc` into a plane's dependency closure, which the
@@ -78,7 +12,7 @@ pub struct ModelCfg {
 /// and two serde derives. It moved here verbatim — same name, same variants, same order, same serde
 /// attributes, so no config key and no wire byte changed — and `busbar-api` re-exports it at its
 /// historical `crate::config::UpstreamCreds` path so every kernel-side caller keeps compiling
-/// unchanged, exactly as `busbar-kernel` re-exports [`ModelCfg`]. The value this buys is measured,
+/// unchanged. The value this buys is measured,
 /// not asserted: `cargo xtask gate denylist` names the offending path in full.
 /// The UPSTREAM-credential mode (`upstream_credentials:`) — whose credential reaches the provider.
 /// DISTINCT from authentication (which auth module, if any, ran at the front door — that's the
@@ -147,11 +81,6 @@ pub fn outbound_owner<'s, 'w, S: AsRef<[&'w str]>>(
                 .collect(),
         )),
     }
-}
-
-/// The serde default for `ModelCfg::max_requests` (`-1` = unlimited).
-pub fn neg1() -> i64 {
-    -1
 }
 
 #[cfg(test)]

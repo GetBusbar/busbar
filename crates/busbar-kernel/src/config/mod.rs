@@ -731,7 +731,7 @@ pub fn augment_config_error(err: impl std::fmt::Display) -> String {
 }
 
 pub use busbar_kernel::config::providers::{
-    HealthCfg, HealthMode, ModelCfg, ProviderCfg, ProviderDef, ProviderDeploy, ProviderTable,
+    HealthCfg, HealthMode, ProviderCfg, ProviderDef, ProviderDeploy, ProviderTable,
     ResolvedProvider,
 };
 

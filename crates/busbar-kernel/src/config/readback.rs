@@ -611,17 +611,31 @@ fn catalog_views(cfg: &RootCfg) -> Vec<(String, Value)> {
             .map(|parent| parent.trim_start_matches('/').replace('/', "."))
             .filter(|parent| !parent.is_empty())
             .unwrap_or_else(|| plan.words().members.to_owned());
+        // The member key the plane's own schema marks as the far-end name, under which each
+        // member's wire name is shown.
+        let member_schema = planes
+            .iter()
+            .find(|plane| plane.instance == plan.instance)
+            .map(|plane| {
+                super::member_sets::SchemaKeys::of(
+                    plane.settings_schema.as_deref(),
+                    plane.member_paths.iter().map(String::as_str),
+                )
+            })
+            .unwrap_or_default();
+        let wire_key = member_schema.with_role(super::member_sets::UPSTREAM_NAME_ROLE);
         let members: BTreeMap<&str, Value> = plan
             .targets()
             .values()
             .map(|m| {
-                (
-                    m.member.as_str(),
-                    json!({
-                        "provider": m.provider, "upstream_model": m.wire_name,
-                        "max_requests": m.max_requests, "max_concurrent": m.max_concurrent,
-                    }),
-                )
+                let mut member = Map::new();
+                member.insert("provider".to_owned(), json!(m.provider));
+                if let Some(wire_key) = wire_key {
+                    member.insert(wire_key.to_owned(), json!(m.wire_name));
+                }
+                member.insert("max_requests".to_owned(), json!(m.max_requests));
+                member.insert("max_concurrent".to_owned(), json!(m.max_concurrent));
+                (m.member.as_str(), Value::Object(member))
             })
             .collect();
         let mut view = Map::new();

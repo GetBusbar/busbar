@@ -53,10 +53,26 @@ fn provider_tables_match_owned_input_deserializers() {
     );
 }
 
+/// One model entry read by the one member reader (`config::member_sets::read_members`), as a serde
+/// type. Only core's member keys are judged here: the plane's own (`default_max_tokens`, `reasoning`,
+/// `prompt_caching`, `upstream_model`) are its schema's and its check's, so no case states one.
+struct OneModel;
+
+impl<'de> serde::Deserialize<'de> for OneModel {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use busbar_contract::yaml::Value;
+        let entry = busbar_contract::yaml::untyped(deserializer)?;
+        let models = Value::Map(vec![(Value::from("m"), entry)]);
+        let block = Value::Map(vec![(Value::from("models"), models)]);
+        busbar_kernel::config::member_sets::read_members(&block, &LLM, &|_: &str| false)
+            .map(|_| OneModel)
+            .map_err(|why| serde::de::Error::custom(why.join("; ")))
+    }
+}
+
 #[test]
 fn model_table_preserves_nullable_defaults_and_integer_tokens() {
-    use busbar_contract::config::ModelCfg;
-    agrees::<ModelCfg>(
+    agrees::<OneModel>(
         "Model",
         &[
             json!({"provider":"p"}),
@@ -66,12 +82,10 @@ fn model_table_preserves_nullable_defaults_and_integer_tokens() {
             json!({"provider":"p","max_requests":i64::MIN}),
             json!({"provider":"p","max_requests":u64::MAX}),
             json!({"provider":"p","max_requests":1.0}),
-            json!({"provider":"p","max_concurrent":null,"reasoning":null}),
-            json!({"provider":"p","max_concurrent":0,"default_max_tokens":0}),
+            json!({"provider":"p","max_concurrent":null}),
+            json!({"provider":"p","max_concurrent":0}),
             json!({"provider":"p","max_concurrent":-1}),
-            json!({"provider":"p","default_max_tokens":u64::from(u32::MAX)+1}),
             json!({"provider":"p","attempt_timeout_ms":u64::MAX}),
-            json!({"provider":"p","prompt_caching":true}),
             json!({"provider":"p","unexpected":true}),
         ],
     );
