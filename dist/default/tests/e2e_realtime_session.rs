@@ -429,7 +429,7 @@ fn e2e_realtime_finish_budget_still_ends_at_session_max_secs_and_settles_once() 
          \x20 session_max_secs: 5\n\
          \x20 rate_card:\n\
          \x20   test-model:\n\
-         \x20     units: { text_tokens_in: 1000, text_tokens_out: 1000, audio_tokens_in: 0, audio_tokens_out: 0, audio_seconds_in: 0, image_tokens_in: 0, video_tokens_in: 0, tool_calls: 0, session: 0 }\n\
+         \x20     units: { text_tokens_in: 1000, text_tokens_out: 1000, audio_tokens_in: 0, audio_tokens_out: 0, audio_seconds_in: 0, image_tokens_in: 0, video_tokens_in: 0, tool_calls: 0 }\n\
          \x20 fees: { per_request: 0, per_session: 0 }\n",
     ))
     .section("groups:\n  finishing:\n    limits:\n      - { budget: 1, per: total, on_exhaustion: finish }\n")
@@ -468,7 +468,12 @@ fn e2e_realtime_finish_budget_still_ends_at_session_max_secs_and_settles_once() 
             node.records_of(&key).is_empty(),
             "both turns leave the session unsettled"
         );
+        // `session_max_secs` is the plane's own ceiling: core holds only the ceiling the plane
+        // states (D_SESSION_CEILING_S, 3600 s) and closes CR_TIMEOUT (1013) at that one. At its
+        // own ceiling the plane tells the caller why in its dialect (`session_expired`) and ends
+        // the session in order, a normal close.
         let deadline = started + WAIT;
+        let mut expired = false;
         loop {
             let message = tokio::time::timeout_at(deadline, caller.next())
                 .await
@@ -477,14 +482,31 @@ fn e2e_realtime_finish_budget_still_ends_at_session_max_secs_and_settles_once() 
                 .expect("the close is a valid WebSocket frame");
             match message {
                 Message::Close(Some(frame)) => {
+                    assert!(
+                        expired,
+                        "the caller is told the session expired before its close"
+                    );
                     assert_eq!(
                         u16::from(frame.code),
-                        1013,
-                        "the transport renders CR_TIMEOUT"
+                        1000,
+                        "the plane's ceiling ends the session in order"
                     );
                     break;
                 }
-                Message::Text(_) | Message::Ping(_) | Message::Pong(_) => {}
+                Message::Text(text) => {
+                    assert!(
+                        !expired,
+                        "a frame followed the ceiling's error: {}",
+                        text.as_str()
+                    );
+                    let event: Value =
+                        json::parse_str(text.as_str()).expect("the caller's event is JSON");
+                    if event["type"] == "error" {
+                        assert_eq!(event["error"]["code"], "session_expired", "{event}");
+                        expired = true;
+                    }
+                }
+                Message::Ping(_) | Message::Pong(_) => {}
                 other => panic!("unexpected frame before the deadline close: {other:?}"),
             }
         }
