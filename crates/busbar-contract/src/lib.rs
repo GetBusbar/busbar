@@ -252,8 +252,8 @@ pub use signal::{Signal, SignalBag, SignalValue};
 pub use unit::{AuditFacts, FinishClass, RefusalReason, ResourceLocator, ScopeFacts};
 pub use wire::{
     ArrivalRecord, CertFacts, CloseReason, Conn, ConnHandle, Decode, Direction, DiscardCode,
-    Encode, Frame, FrameCursor, FrameMeta, Framing, Handoff, RawIo, RawStream, StatusAt,
-    TransportError, Unit0Trigger, WireFault, WireStatus, WireStatusClass,
+    Encode, Frame, FrameCursor, FrameMeta, Framing, Handoff, RawStream, StatusAt, TransportError,
+    Unit0Trigger, WireFault, WireStatus, WireStatusClass,
 };
 
 /// The default admin-scope CEILING for an identity provider that names none (`read-only`). Relocated
