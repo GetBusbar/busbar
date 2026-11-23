@@ -217,7 +217,7 @@ pub(super) fn schema_document() -> Value {
     });
     // The core issuer's section is the kernel config's `issuer` block (`DeployCfg::issuer`); its
     // grammar is the installed issuer owner's input schema.
-    document["properties"]["issuer"] = nullable(reference("IssuerInput"));
+    document["properties"]["issuer"] = nullable(reference(host::ISSUER_INPUT_DEF));
     document
 }
 
