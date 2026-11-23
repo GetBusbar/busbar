@@ -130,7 +130,7 @@ async fn the_jwks_and_metadata_documents_are_byte_identical_to_1_5_5() {
         clients: Vec::new(),
     };
     let identity = crate::config::AsIdentity::from_cfg(&cfg, "https://gw.example.com")
-        .expect("a valid oauth_as block");
+        .expect("a valid issuer block");
     let kid = identity.key_id().to_string();
     let (jwks_path, metadata_path) = (
         identity.jwks_path().to_string(),

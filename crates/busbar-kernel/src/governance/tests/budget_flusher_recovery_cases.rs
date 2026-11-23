@@ -66,8 +66,8 @@ async fn flusher_resumes_not_landed_with_current_cost(drain: bool) {
     let correction_delta = BTreeMap::from([(busbar_contract::records::UNIT_INPUT.into(), -60)]);
     let adjustment = crate::governance::Adjustment {
         key_id: &key.id,
-        pool: "",
-        model: MODEL,
+        set: "",
+        lane: MODEL,
         entry_era: era_now(),
         entry_id: None,
         rate_card_epoch_ms: now * 1_000,

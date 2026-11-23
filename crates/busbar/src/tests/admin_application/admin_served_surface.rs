@@ -2540,11 +2540,11 @@ async fn openapi_host_authoring_uses_installed_oauth_owner_and_loader_parser() {
         .expect("the generated administrative document is JSON");
     let definitions = &doc["x-busbar-config-schemas"]["schema"]["$defs"];
 
-    let oauth = &definitions["OAuthAS"];
+    let oauth = &definitions["IssuerInput"];
     assert_eq!(
         *oauth,
         busbar_core_oauth2::config::input_schema(),
-        "the oauth_as form is the installed owner's own grammar, verbatim"
+        "the issuer form is the installed owner's own grammar, verbatim"
     );
     assert_eq!(
         oauth["x-busbar-input-owner"],

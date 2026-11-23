@@ -188,8 +188,8 @@ async fn exact_opening_and_same_timestamp_cards_survive_later_day_and_restart() 
     let delta = BTreeMap::from([(UNIT_INPUT.to_string(), -1)]);
     let ambiguous = busbar_kernel::governance::Adjustment {
         key_id: &key.id,
-        pool: "",
-        model: RAW_MODEL,
+        set: "",
+        lane: RAW_MODEL,
         entry_era: shared_start,
         entry_id: None,
         rate_card_epoch_ms: later * 1_000,
@@ -578,8 +578,8 @@ async fn scoped_pool_and_ancestor_buckets_keep_exact_raw_counts_and_partial_corr
         &current,
         &busbar_kernel::governance::Adjustment {
             key_id: &key.id,
-            pool: POOL,
-            model: RAW_MODEL,
+            set: POOL,
+            lane: RAW_MODEL,
             entry_era: era.effective_from,
             entry_id: None,
             rate_card_epoch_ms: now * 1_000,

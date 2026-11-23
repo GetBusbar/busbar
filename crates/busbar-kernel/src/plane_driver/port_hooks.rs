@@ -529,7 +529,7 @@ pub struct Selection<'a> {
     pub route: u32,
     pub member_set: &'a str,
     pub container: &'a str,
-    pub dialect: &'a str,
+    pub protocol: &'a str,
     pub principal: Option<&'a str>,
     /// The exact admitted billing key retained by InvocationContext, including external keys.
     pub key: Option<&'a busbar_contract::records::VirtualKey>,

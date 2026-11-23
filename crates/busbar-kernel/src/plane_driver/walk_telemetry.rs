@@ -53,7 +53,7 @@ impl LabelBound {
                 None => own,
             };
         let set_word = take(
-            &stated.pool,
+            &stated.member_set,
             &|w| reach.is_some_and(|(sets, _)| sets.contains(w)),
             own.0,
         );

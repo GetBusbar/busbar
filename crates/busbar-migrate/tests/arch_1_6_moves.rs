@@ -5,7 +5,7 @@
 //! moves through a generic mechanism driven by what the installed planes declare, and nothing else.
 //! A 1.5.5 config with `models:`, a `limits` key, a root `rate_card:` and `per_request_fee:`
 //! migrates to the D1b (the plane's block, `D_ADOPTS_ROOT`) and D3a (`units.<class>` under the
-//! plane's card by its `D_LEGACY_CLASS` map, the fee under `fees`) shapes; `oauth_as:` (core's own)
+//! plane's card by its `D_LEGACY_CLASS` map, the fee under `fees`) shapes; `issuer:` (core's own)
 //! and the provider entry (its format does not change) are kept as written; a 1.5.5 ledger converts
 //! to `(lane, unit, count)` rows with identical totals; and a legacy name the plane declares no
 //! class for refuses the upgrade naming it, never dropped and never zeroed.
@@ -79,7 +79,7 @@ rate_card:
     input_utok: 1.25
     output_utok: 10
 per_request_fee: 2
-oauth_as:
+issuer:
   issuer: https://gw.example.com
 store:
   module: memory
@@ -188,9 +188,9 @@ fn arch_1_6_moves_a_1_5_5_config_to_the_plane_owned_shapes() {
         Some(2)
     );
 
-    // Kept as written: core's `oauth_as:` and the provider entry's format (M6).
+    // Kept as written: core's `issuer:` and the provider entry's format (M6).
     assert_eq!(
-        at(&doc, &["oauth_as", "issuer"]).and_then(Value::as_str),
+        at(&doc, &["issuer", "issuer"]).and_then(Value::as_str),
         Some("https://gw.example.com")
     );
     assert_eq!(
@@ -205,12 +205,12 @@ fn arch_1_6_moves_a_1_5_5_config_to_the_plane_owned_shapes() {
     assert!(at(&doc, &["identity-providers", "vertex-outbound"]).is_none());
 }
 
-// OAC-5 under DESIGN-REFINE R22: the documented `oauth_as:` block stays the top-level `oauth_as:` (no
+// OAC-5 under DESIGN-REFINE R22: the documented `issuer:` block stays the top-level `issuer:` (no
 // `auth.issuance`, no `identity-providers.oauth-as` instance, no chain member, no `public_url`
 // derived from its `issuer`). The upgrade writes nothing for it, whatever its keys, and running it
 // a second time changes nothing.
 
-/// A 1.5.5 config with `public_url` (when given) and an `oauth_as:` block naming `issuer`.
+/// A 1.5.5 config with `public_url` (when given) and an `issuer:` block naming `issuer`.
 fn with_oauth_as(public_url: Option<&str>, issuer: &str) -> String {
     let public_url = public_url.map_or_else(String::new, |url| format!("public_url: {url}\n"));
     format!(
@@ -254,7 +254,7 @@ fn nothing_written_for_oauth_as(doc: &Value, report: &[String]) {
         "no role binding written"
     );
     assert!(
-        report.iter().all(|line| !line.contains("oauth_as")),
+        report.iter().all(|line| !line.contains("issuer")),
         "{report:?}"
     );
 }
@@ -265,8 +265,8 @@ fn oauth_as_block_loads_unchanged() {
     let (doc, report) = upgraded_once(&source);
     let before: Value = yaml::from_str(&source).expect("the source parses");
     assert_eq!(
-        doc.get("oauth_as"),
-        before.get("oauth_as"),
+        doc.get("issuer"),
+        before.get("issuer"),
         "every key of the block kept as written"
     );
     assert_eq!(doc.get("public_url"), before.get("public_url"));
@@ -278,7 +278,7 @@ fn oauth_as_issuer_is_not_written_to_public_url_when_absent() {
     let (doc, report) = upgraded_once(&with_oauth_as(None, "https://gw.example.com"));
     assert!(doc.get("public_url").is_none(), "no public_url derived");
     assert_eq!(
-        at(&doc, &["oauth_as", "issuer"]).and_then(Value::as_str),
+        at(&doc, &["issuer", "issuer"]).and_then(Value::as_str),
         Some("https://gw.example.com"),
         "the issuer identity is kept"
     );
@@ -297,7 +297,7 @@ fn oauth_as_issuer_that_differs_is_kept_and_writes_nothing() {
         "public_url unchanged"
     );
     assert_eq!(
-        at(&doc, &["oauth_as", "issuer"]).and_then(Value::as_str),
+        at(&doc, &["issuer", "issuer"]).and_then(Value::as_str),
         Some("https://as.example.com/tenant"),
         "the issuer identity is never changed: clients keep discovering it and issued tokens keep verifying"
     );
@@ -308,7 +308,7 @@ fn oauth_as_issuer_that_differs_is_kept_and_writes_nothing() {
 fn oauth_as_absent_writes_nothing() {
     let (doc, report) =
         upgraded_once("listen: 0.0.0.0:8080\nauth:\n  chain: [keys]\nstore:\n  module: memory\n");
-    assert!(doc.get("oauth_as").is_none(), "no block created");
+    assert!(doc.get("issuer").is_none(), "no block created");
     assert!(doc.get("public_url").is_none(), "no public_url created");
     nothing_written_for_oauth_as(&doc, &report);
 }
@@ -384,7 +384,7 @@ fn arch_1_6_moves_nothing_without_declarations() {
     facts.env = no_env;
     let planned = plan(&Inputs::new(&path, &facts, &accept)).expect("plans");
     let doc: Value = yaml::from_str(planned.planned()).expect("parses");
-    for root in ["models", "rate_card", "per_request_fee", "oauth_as"] {
+    for root in ["models", "rate_card", "per_request_fee", "issuer"] {
         assert!(
             doc.get(root).is_some(),
             "{root} kept:\n{}",

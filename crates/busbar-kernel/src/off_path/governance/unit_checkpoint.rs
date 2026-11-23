@@ -449,9 +449,9 @@ fn same_checkpoint_cell(a: Option<&BudgetCell>, b: Option<&BudgetCell>) -> bool 
                 && a.rolled_eras == b.rolled_eras
                 && a.dirty == b.dirty
                 && a.last_touch == b.last_touch
-                && a.models.len() == b.models.len()
-                && a.models.iter().zip(&b.models).all(|(a, b)| {
-                    a.model == b.model
+                && a.lanes.len() == b.lanes.len()
+                && a.lanes.iter().zip(&b.lanes).all(|(a, b)| {
+                    a.lane == b.lane
                         && a.era == b.era
                         && a.cur == b.cur
                         && a.flushed == b.flushed

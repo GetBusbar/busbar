@@ -626,8 +626,8 @@ async fn a_correction_lands_in_its_units_own_window_and_card_entry() {
     let delta = BTreeMap::from([("input".to_string(), -100_000i64)]);
     let correction = Adjustment {
         key_id: &key.id,
-        pool: "",
-        model: "m",
+        set: "",
+        lane: "m",
         entry_era: 0,
         entry_id: None,
         rate_card_epoch_ms: yesterday * 1_000,
@@ -734,8 +734,8 @@ async fn a_correction_whose_window_no_longer_holds_its_segment_is_refused_and_mo
     let delta = BTreeMap::from([("input".to_string(), -500i64)]);
     let correction = Adjustment {
         key_id: &key.id,
-        pool: "",
-        model: "m",
+        set: "",
+        lane: "m",
         entry_era: 0,
         entry_id: None,
         rate_card_epoch_ms: yesterday * 1_000,
