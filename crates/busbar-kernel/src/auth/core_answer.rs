@@ -5,7 +5,7 @@
 //! whose body core writes and for any row a plane could not render. The 401 is the one answer an
 //! unverified caller receives on every route and on none: the same status, the same body bytes,
 //! and a `WWW-Authenticate` header (HTTP requires one on a 401). A route whose plane declares it
-//! renders every refusal there (D_REFUSAL_ENVELOPE) has the body in its wire format ([`in_dialect`]),
+//! renders every refusal there (D_REFUSAL_ENVELOPE) has the body in its wire format ([`in_wire_format`]),
 //! still one body for every unverified caller of that route. Only that header's text can
 //! differ: where a route's record declares the challenge its protocol's specification requires,
 //! and, on a Bearer challenge, by RFC 6750 §3.1's `error="invalid_token"` when a credential was
@@ -175,11 +175,11 @@ pub fn record_before_verification(refusal: Refusal) -> crate::refusal::ClientRef
 /// head fields are the plane's; the challenge and every header the row fixes stay core's, so every
 /// unverified caller of the route is given one answer whoever writes the body. The status is
 /// core's, except that an unverified caller's refusal wears the status its wire format documents for
-/// one when that is a 4xx (Bedrock's 403): the refusal stays a refusal, decided by core. A
+/// one when that is a 4xx (one upstream API's 403): the refusal stays a refusal, decided by core. A
 /// rendering of any other status, with no body, or holding anything but its head, body pieces and
 /// the end is not used: `core` is returned as is.
 #[must_use]
-pub fn in_dialect(core: CoreAnswer, refusal: Refusal, rendered: Vec<ToClient>) -> CoreAnswer {
+pub fn in_wire_format(core: CoreAnswer, refusal: Refusal, rendered: Vec<ToClient>) -> CoreAnswer {
     let mut items = rendered.into_iter();
     let Some(ToClient::Head { status, fields }) = items.next() else {
         return core;
