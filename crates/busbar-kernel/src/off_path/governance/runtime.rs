@@ -525,6 +525,19 @@ pub(crate) fn unit_checkpoint_counts_events<T>(
     Ok(events)
 }
 
+/// `unit_checkpoint_counts`: a selected terminal unit's recovery vector, collected from the
+/// children `fill` feeds, once per sealed or measured terminal.
+pub(crate) fn unit_checkpoint_selected_events<T>(
+    fill: impl FnOnce(&mut dyn FnMut(T) -> RecordStoreResult<()>) -> RecordStoreResult<()>,
+) -> RecordStoreResult<Vec<T>> {
+    let mut events = Vec::new();
+    fill(&mut |event: T| {
+        events.push(event);
+        Ok(())
+    })?;
+    Ok(events)
+}
+
 /// `unit_checkpoint_counts`: the raw units a terminal unit meters, once per terminal unit.
 pub(crate) fn unit_checkpoint_counts_usage_units(
     units: &std::collections::BTreeMap<String, Count>,
@@ -667,6 +680,9 @@ impl crate::governance::GovState {
             cache.revision = cache.revision.max(commit.revision);
             for subject in commit.denied {
                 self.denylist.insert(&subject);
+            }
+            for id in &commit.revoked_tokens {
+                self.denylist.insert_token(id);
             }
             for key in commit.keys {
                 if admit_key_row(&mut cache, &key) {
@@ -886,6 +902,9 @@ pub(crate) fn mint_policy_from_auth(
             .and_then(|s| crate::config::parse::parse_duration_secs(s).ok()),
         block_binding_modes: modes_to_wire(&policy.binding_modes),
         ceilings,
+        delegated: crate::governance::delegate_mint::DelegatedMintPolicy::from_cfg(
+            &policy.delegated_mint,
+        ),
     }
 }
 

@@ -43,7 +43,7 @@
 //! [`super::EgressConns`] (the connector's calls as closures), the auth binding the contract's
 //! [`OutboundAuth`], and both are handed in by the composition root.
 
-use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -70,7 +70,7 @@ use busbar_kernel_egress::{
         MemberPermits, Outcome, Permit, StatedLabels, UpstreamStatus,
     },
     walk::budget_secs,
-    Member, Pool, Shape, Shed, Step, Taken, Walk, WalkPorts,
+    Member, Pool, Shape, Shaped, Shed, Step, Taken, Walk, WalkPorts,
 };
 
 use super::hooks::{CandidateFacts, Constraint};
@@ -115,18 +115,22 @@ pub struct MemberRoute {
     /// Every need bound for the member beside [`Self::need`], one per (transport, auth),
     /// each with its keep rule: a far request that names one of
     /// them (`OutboundRequest::need`) opens on it. Empty = the member rides [`Self::need`] alone.
-    pub rides: Vec<(NeedId, ResponseKeep)>,
+    /// Keyed by the need: a far request naming one looks it up.
+    pub rides: BTreeMap<NeedId, ResponseKeep>,
     /// The member's trust anchors: the far end's key pin and
     /// busbar's client identity, sealed into the connector at the egress's composition so every
     /// connection to the member, the walk's and the plane's own, is held to them. Default = none.
     pub anchors: busbar_contract::transport::trust::Anchors,
-    /// Explicit per-need trust for independently declared destinations.
-    pub ride_anchors: Vec<(NeedId, busbar_contract::transport::trust::Anchors)>,
+    /// Explicit per-need trust for independently declared destinations, keyed by the need.
+    pub ride_anchors: BTreeMap<NeedId, busbar_contract::transport::trust::Anchors>,
     /// The base URL a bound need dials, where its transport spells the member's `base_url` in its
     /// own scheme (a framer composed over the base URL's carrier: the same authority and path, read
     /// by that framer); a need not listed dials [`Self::base_url`]. Composed where the route is built
-    /// ([`Self::ride_messages`]), from core's scheme table.
-    pub spelled: Vec<(NeedId, String)>,
+    /// ([`Self::ride_messages`]), from core's scheme table. Keyed by the need.
+    pub spelled: BTreeMap<NeedId, String>,
+    /// The need [`Self::ride_messages`] bound as the member's WebSocket ride, kept as it binds it:
+    /// what [`Self::message_ride`] answers before the member's own `base_url`. `None` = none bound.
+    pub websocket: Option<NeedId>,
     /// The member's connection's own `insecure_transport.accept` (`UpstreamDef::insecure_transport`): what
     /// every dial to this member is judged by in place of the unit's ([`UnitRoute::accept`], its plane
     /// section's). `None` = the connection states none, and the unit's acceptance judges the dial.
@@ -146,10 +150,7 @@ pub struct Ride<'a> {
 
 impl MemberRoute {
     pub fn anchors_for(&self, need: NeedId) -> &busbar_contract::transport::trust::Anchors {
-        self.ride_anchors
-            .iter()
-            .find(|(id, _)| *id == need)
-            .map_or(&self.anchors, |(_, anchors)| anchors)
+        self.ride_anchors.get(&need).unwrap_or(&self.anchors)
     }
 
     /// Binds `need` as the member's message transport ride when its base URL has a message transport spelling
@@ -158,17 +159,19 @@ impl MemberRoute {
     /// there. The ride keeps the member's response-head rule, its auth binding and its anchors (it is
     /// the member's own origin: no [`Self::ride_anchors`] entry). The caller declares `need` and seals
     /// its anchors on the connection table as it does the member's own. Answers whether it bound one:
-    /// a base URL already in a message transport scheme is its own ride, and a need already bound is refused.
+    /// a base URL already in a WebSocket scheme is its own ride, and a need already bound is refused.
     pub fn ride_messages(&mut self, need: NeedId) -> bool {
-        if need == self.need || self.rides.iter().any(|(bound, _)| *bound == need) {
+        if need == self.need || self.rides.contains_key(&need) {
             return false;
         }
         let Some(spelled) = crate::config_validate::schemes::websocket_spelling(&self.base_url)
         else {
             return false;
         };
-        self.rides.push((need, self.keep.clone()));
-        self.spelled.push((need, spelled));
+        self.rides.insert(need, self.keep.clone());
+        self.spelled.insert(need, spelled);
+        // The first WebSocket ride bound is the one a WebSocket request rides.
+        self.websocket.get_or_insert(need);
         true
     }
 
@@ -185,7 +188,8 @@ impl MemberRoute {
                     == Ok(busbar_plugin_abi::plane::CARRIER_WEBSOCKET)
             })
         }
-        if let Some((need, _)) = self.spelled.iter().find(|(_, url)| message_transport(url)) {
+        // [`Self::ride_messages`] keeps the need it bound with a WebSocket spelling.
+        if let Some(need) = self.websocket {
             return need.0.checked_add(1);
         }
         message_transport(&self.base_url).then_some(0)
@@ -196,16 +200,14 @@ impl MemberRoute {
         let (need, keep) = match named.checked_sub(1) {
             Some(index) if self.need.0 != index => self
                 .rides
-                .iter()
-                .find(|(need, _)| need.0 == index)
+                .get_key_value(&NeedId(index))
                 .map(|(need, keep)| (*need, keep))?,
             _ => (self.need, &self.keep),
         };
         let base_url = self
             .spelled
-            .iter()
-            .find(|(n, _)| *n == need)
-            .map_or(self.base_url.as_str(), |(_, url)| url.as_str());
+            .get(&need)
+            .map_or(self.base_url.as_str(), String::as_str);
         Some(Ride {
             need,
             keep,
@@ -273,7 +275,7 @@ pub enum AuthBinding {
     Caller(crate::auth_bindings::native::CallerRouteBinding),
 }
 impl AuthBinding {
-    fn passthrough(&self) -> bool {
+    pub(crate) fn passthrough(&self) -> bool {
         matches!(self, Self::Configured(binding) if binding.passthrough)
     }
 }
@@ -563,26 +565,6 @@ impl Egress {
         }
     }
 
-    #[must_use]
-    pub fn probe(&self, destination: DestinationId, timeout: Duration) -> Option<EgressFarEnd<'_>> {
-        let route = self.routes.get(&destination)?;
-        // A caller-mode member has no credential of its own to probe with: never probed.
-        if matches!(
-            &route.auth,
-            Some(AuthBinding::Native(_) | AuthBinding::Caller(_))
-        ) || route.auth.as_ref().is_some_and(|a| a.passthrough())
-        {
-            return None;
-        }
-        let member = self
-            .member_sets
-            .values()
-            .flat_map(|p| &p.members)
-            .find(|m| m.destination == destination)?
-            .clone();
-        Some(self.probe_member(Text::EMPTY, member, timeout))
-    }
-
     /// A native probe retains the exact configured member set/member selection. A member whose selected
     /// row takes no credential (a keyless provider, `api_key: none`) is never probed: a probe of it
     /// says nothing about a lane that never authenticates (docs/configuration.md, health).
@@ -622,7 +604,7 @@ impl Egress {
         Some(self.probe_member(name.clone(), member, timeout))
     }
 
-    fn probe_member(
+    pub(crate) fn probe_member(
         &self,
         member_set: Text,
         member: Member,
@@ -1057,16 +1039,17 @@ impl EgressFarEnd<'_> {
     }
 
     /// The members are lent: with no constraint, grant or binding, or one that leaves them as they
-    /// are, the same list goes back and no member is copied. A grant or a binding narrows the list
-    /// in the same pass that copies it (each member copied once, only when kept). `order`, when
-    /// asked for, takes the hooks' order of them, naming only kept members.
-    fn constrained<'m>(
+    /// are, the answer names them as lent and no member is copied. A grant or a binding narrows
+    /// the list in the same pass that copies it into the walk's lent `kept` (each member copied
+    /// once, only when kept). `order` takes the hooks' order of them, naming only kept members.
+    fn constrained(
         &self,
         member_set: &str,
-        members: &'m [Member],
+        members: &[Member],
         primary: bool,
-        order: Option<&mut Vec<DestinationId>>,
-    ) -> Result<Cow<'m, [Member]>, ()> {
+        order: &mut Vec<DestinationId>,
+        kept: &mut Vec<Member>,
+    ) -> Result<Shaped, ()> {
         let constraint = self
             .constraint
             .lock()
@@ -1077,21 +1060,20 @@ impl EgressFarEnd<'_> {
         let narrows = self.narrows() || members.iter().any(|m| !meets(&needs, m));
         let Some(c) = constraint else {
             if !narrows {
-                return Ok(Cow::Borrowed(members));
+                return Ok(Shaped::AsLent);
             }
-            let mut kept = Vec::with_capacity(members.len());
             kept.extend(
                 members
                     .iter()
                     .filter(|m| self.grants_member(member_set, m, &needs))
                     .cloned(),
             );
-            return Ok(Cow::Owned(kept));
+            return Ok(Shaped::Kept);
         };
         if primary {
             let keeps = |i: usize| c.keep.as_ref().is_none_or(|keep| keep.contains(&i));
-            let kept = if c.prioritize.is_none() && !narrows && (0..members.len()).all(keeps) {
-                Cow::Borrowed(members)
+            let shaped = if c.prioritize.is_none() && !narrows && (0..members.len()).all(keeps) {
+                Shaped::AsLent
             } else {
                 // The preferred set is a group, never an ordering. Encode its lexicographic
                 // priority ahead of the configured tiers so the existing picker still applies
@@ -1114,7 +1096,6 @@ impl EgressFarEnd<'_> {
                         }
                     }
                 }
-                let mut kept: Vec<Member> = Vec::with_capacity(members.len());
                 kept.extend(
                     members
                         .iter()
@@ -1133,18 +1114,19 @@ impl EgressFarEnd<'_> {
                             member
                         }),
                 );
-                Cow::Owned(kept)
+                Shaped::Kept
             };
-            if let (Some(order), Some(wanted)) = (order, &c.order) {
+            if let Some(wanted) = &c.order {
+                let list = shaped.of(members, kept);
                 order.extend(
                     wanted
                         .iter()
                         .filter_map(|i| members.get(usize::try_from(*i).ok()?))
                         .map(|m| m.destination)
-                        .filter(|id| !narrows || kept.iter().any(|m| m.destination == *id)),
+                        .filter(|id| !narrows || list.iter().any(|m| m.destination == *id)),
                 );
             }
-            return Ok(kept);
+            return Ok(shaped);
         }
         let tagged = members
             .iter()
@@ -1152,9 +1134,8 @@ impl EgressFarEnd<'_> {
             .map(|(i, m)| (i, self.tags_of(m)));
         let narrowing = c.enforce(tagged).map_err(|_| ())?;
         if !narrows && members.iter().all(|m| narrowing.admits(self.tags_of(m))) {
-            return Ok(Cow::Borrowed(members));
+            return Ok(Shaped::AsLent);
         }
-        let mut kept = Vec::with_capacity(members.len());
         kept.extend(
             members
                 .iter()
@@ -1163,31 +1144,20 @@ impl EgressFarEnd<'_> {
                 })
                 .cloned(),
         );
-        Ok(Cow::Owned(kept))
-    }
-
-    /// [`Shape::shape`], its order written into `order` when it is asked for (a count of the
-    /// members left asks for none).
-    fn narrowed<'m>(
-        &self,
-        member_set: &str,
-        members: &'m [Member],
-        primary: bool,
-        order: Option<&mut Vec<DestinationId>>,
-    ) -> Option<Cow<'m, [Member]>> {
-        self.constrained(member_set, members, primary, order).ok()
+        Ok(Shaped::Kept)
     }
 }
 
 impl Shape for EgressFarEnd<'_> {
-    fn shape<'m>(
+    fn shape(
         &self,
         member_set: &str,
-        members: &'m [Member],
+        members: &[Member],
         primary: bool,
         order: &mut Vec<DestinationId>,
-    ) -> Option<Cow<'m, [Member]>> {
-        self.narrowed(member_set, members, primary, Some(order))
+        kept: &mut Vec<Member>,
+    ) -> Option<Shaped> {
+        self.constrained(member_set, members, primary, order, kept).ok()
     }
 }
 
@@ -1303,18 +1273,15 @@ impl Drop for UrlBuf<'_> {
 /// action for a refused Need, TRANSPORT-SECURITY-POLICY §4).
 pub(crate) const INSECURE_TRANSPORT_REFUSED: &str = "egress.insecure_transport_refused";
 
-/// A transport default's name as the outbound head carries it: the name's own bytes, moved, when
-/// they are UTF-8 (a framer's lines always are); otherwise read with replacement, as before.
-fn head_name(name: Vec<u8>) -> String {
-    String::from_utf8(name).unwrap_or_else(|e| lossy(e.as_bytes()))
-}
-
-/// `bytes` as an owned name, read as `from_utf8_lossy` reads it, written straight into the `String`
-/// the head keeps.
-fn lossy(bytes: &[u8]) -> String {
-    let mut text = String::with_capacity(bytes.len());
-    push_lossy(&mut text, bytes);
-    text
+/// `bytes` onto `out` as UTF-8 bytes, read as `from_utf8_lossy` reads it ([`push_lossy`] for a
+/// byte name): what `out` holds stays valid UTF-8.
+fn push_lossy_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+    for chunk in bytes.utf8_chunks() {
+        out.extend_from_slice(chunk.valid().as_bytes());
+        if !chunk.invalid().is_empty() {
+            out.extend_from_slice("\u{FFFD}".as_bytes());
+        }
+    }
 }
 
 fn split(url: &str) -> (&str, &str) {
@@ -2424,13 +2391,14 @@ impl EgressFarEnd<'_> {
             fields.append_to(&mut head);
         }
         // Each header credential MOVES out of its custody into the head (the same allocation, never
-        // a copy): from here `auth` is read only for its names, query fields and flags.
-        head.extend(auth.iter_mut().filter(|f| !f.query).map(|f| {
-            (
-                lossy(&f.name),
-                std::mem::take(&mut f.value).into_exposed(&crate::seal::lend()),
-            )
-        }));
+        // a copy): from here `auth` is read only for its names, query fields and flags. Its name is
+        // written straight into the head's own slot, read as `from_utf8_lossy` reads it.
+        for f in auth.iter_mut().filter(|f| !f.query) {
+            let (name, value) = head.push_slot();
+            name.reserve(f.name.len());
+            push_lossy(name, &f.name);
+            *value = std::mem::take(&mut f.value).into_exposed(&crate::seal::lend());
+        }
         head.extend(auth.iter().filter(|f| f.query).map(|f| {
             (
                 busbar_contract::conn::SEALED_QUERY_FIELD.to_owned(),
@@ -2462,28 +2430,36 @@ impl EgressFarEnd<'_> {
                 .filter_map(|(n, v)| String::from_utf8(n).ok().map(|n| (n, v))),
         );
 
-        head.extend(
-            defaults
-                .into_iter()
-                .filter(|(n, _)| {
-                    !n.eq_ignore_ascii_case(CONTENT_LENGTH)
-                        && (!native_selected
-                            || !std::str::from_utf8(n)
-                                .is_ok_and(crate::auth::upstream_binding::framer_owned))
-                        && !auth
-                            .iter()
-                            .any(|f| !f.query && f.name.eq_ignore_ascii_case(n))
-                        && !native_names
-                            .iter()
-                            .any(|name| name.as_bytes().eq_ignore_ascii_case(n))
-                })
-                .map(|(n, v)| (head_name(n), v)),
-        );
+        // A transport default's name: its own bytes, moved, when they are UTF-8 (a framer's lines
+        // always are); otherwise read with replacement straight into the head's own slot.
+        let kept_defaults = defaults.into_iter().filter(|(n, _)| {
+            !n.eq_ignore_ascii_case(CONTENT_LENGTH)
+                && (!native_selected
+                    || !std::str::from_utf8(n)
+                        .is_ok_and(crate::auth::upstream_binding::framer_owned))
+                && !auth
+                    .iter()
+                    .any(|f| !f.query && f.name.eq_ignore_ascii_case(n))
+                && !native_names
+                    .iter()
+                    .any(|name| name.as_bytes().eq_ignore_ascii_case(n))
+        });
+        for (n, v) in kept_defaults {
+            match String::from_utf8(n) {
+                Ok(name) => head.push(name, v),
+                Err(e) => {
+                    let (name, value) = head.push_slot();
+                    name.reserve(e.as_bytes().len());
+                    push_lossy(name, e.as_bytes());
+                    *value = v;
+                }
+            }
+        }
 
-        // The sealed-fields line, written straight into its value: the credential's own names
-        // (lower-cased), then the native credential's, comma-joined.
-        let mut sealed = Vec::new();
-        let mut named = false;
+        // The sealed-fields line, written straight into its value in the head's own slot: the
+        // credential's own names (lower-cased), then the native credential's, comma-joined. The
+        // slot is opened by the first name; the name iterator (its closures) ends with the loop, so
+        // the send future never holds it across an await.
         let auth_names = auth
             .iter()
             .filter(|f| !f.query)
@@ -2491,18 +2467,21 @@ impl EgressFarEnd<'_> {
         let native_sealed = native_names
             .iter()
             .map(|n| std::borrow::Cow::Borrowed(n.as_str()));
+        let mut sealed: Option<&mut Vec<u8>> = None;
         for name in auth_names.chain(native_sealed) {
-            if named {
-                sealed.push(b',');
-            }
-            named = true;
-            sealed.extend(name.bytes().map(|b| b.to_ascii_lowercase()));
-        }
-        if named {
-            head.push(
-                busbar_contract::conn::SEALED_FIELDS_FIELD.to_owned(),
-                sealed,
-            );
+            let line = match sealed.take() {
+                Some(line) => {
+                    line.push(b',');
+                    line
+                }
+                None => {
+                    let (field, line) = head.push_slot();
+                    field.push_str(busbar_contract::conn::SEALED_FIELDS_FIELD);
+                    line
+                }
+            };
+            line.extend(name.bytes().map(|b| b.to_ascii_lowercase()));
+            sealed = Some(line);
         }
         let require_secure =
             protected || auth.iter().any(|f| f.require_secure) || native_requires_secure;
@@ -2907,15 +2886,26 @@ impl EgressFarEnd<'_> {
         let mut answer = self.first_piece(token, piece, Vec::new(), at);
         // The head is read only for an answer that keeps it.
         if !answer.fail_over {
-            let mut head: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-            head.extend(lines(block).filter_map(|(n, v)| {
-                let mut name = lossy(n);
+            // Written straight into the answer's own head: each line's name (lower-cased, read as
+            // `from_utf8_lossy` reads it) into its own slot, judged there; a kept line's value
+            // follows it, a dropped line's slot goes.
+            answer.head.clear();
+            for (n, v) in lines(block) {
+                let at = answer.head.len();
+                answer.head.push((Vec::with_capacity(n.len()), Vec::new()));
+                let (name, value) = &mut answer.head[at];
+                push_lossy_bytes(name, n);
                 name.make_ascii_lowercase();
-                let names_elsewhere = failing && name == "location";
-                (!names_elsewhere && keep.keeps(&name, nominated()))
-                    .then(|| (name.into_bytes(), v.to_vec()))
-            }));
-            answer.head = head;
+                let kept = std::str::from_utf8(name).is_ok_and(|name| {
+                    let names_elsewhere = failing && name == "location";
+                    !names_elsewhere && keep.keeps(name, nominated())
+                });
+                if kept {
+                    value.extend_from_slice(v);
+                } else {
+                    answer.head.truncate(at);
+                }
+            }
         }
         answer
     }
@@ -3631,25 +3621,12 @@ impl FarEnd for EgressFarEnd<'_> {
     }
 
     fn remaining(&self, _token: &Pass<Route>) -> Option<usize> {
-        let w = self.lock();
+        let mut w = self.lock();
         let Some((name, primary)) = w.walk.walking() else {
             return Some(0);
         };
         let member_set = self.egress.member_sets.get(name)?;
-        let members = self
-            .narrowed(
-                &member_set.name,
-                member_set.admissible_members(),
-                primary,
-                None,
-            )
-            .unwrap_or_default();
-        Some(
-            members
-                .iter()
-                .filter(|m| !w.walk.ctx().is_excluded(m.destination))
-                .count(),
-        )
+        Some(w.walk.untried(member_set, self, primary))
     }
 
     fn failure(&self, _token: &Pass<Route>) -> Option<&'static str> {

@@ -121,12 +121,13 @@ impl StagedCatalog {
                     kept: Vec::new(),
                     denied: Vec::new(),
                 },
-                rides: Vec::new(),
+                rides: std::collections::BTreeMap::new(),
                 // Canonical configured-provider reach is anchored to this route's exact URL, with the entry's own
                 // TLS identity. It does not change metadata, own-listener, redirects or OPEN_WEB policy.
                 anchors: row.anchors,
-                ride_anchors: Vec::new(),
-                spelled: Vec::new(),
+                ride_anchors: std::collections::BTreeMap::new(),
+                spelled: std::collections::BTreeMap::new(),
+                websocket: None,
                 accept: row
                     .definition
                     .insecure_transport

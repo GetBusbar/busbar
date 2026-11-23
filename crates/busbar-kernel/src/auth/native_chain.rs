@@ -109,8 +109,6 @@ struct InstanceFacts {
     all_declare_headers: bool,
     /// The declared credential headers.
     headers: HeaderNames,
-    /// The opened instances' names, in chain order.
-    names: Box<[Arc<str>]>,
 }
 
 impl InstanceFacts {
@@ -131,10 +129,6 @@ impl InstanceFacts {
                     .iter()
                     .map(|header| &**header)
             })),
-            names: instances
-                .iter()
-                .map(|instance| Arc::clone(&instance.opened.who.name))
-                .collect(),
         }
     }
 }
@@ -907,6 +901,12 @@ impl PreparedNativeIdentity {
     /// The core-signed token the built-in member `keys` verified for this identity, if it is one.
     pub(crate) fn core_key(&self) -> Option<&super::native_keys::CoreKey> {
         self.core.as_ref()
+    }
+    /// The claims of the delegated token that admitted this identity, when one did.
+    pub(crate) fn delegate(&self) -> Option<&crate::governance::delegate_token::DelegateClaims> {
+        self.core
+            .as_ref()
+            .and_then(super::native_keys::CoreKey::delegate)
     }
     /// What core's issuer asserts about the credential that admitted this identity, if one did.
     pub(crate) fn issued(&self) -> Option<&crate::issuer::seam::Issued> {
