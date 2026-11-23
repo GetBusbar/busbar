@@ -324,6 +324,7 @@ pub(super) const UNSTATED_UNITS: &[(&str, &str, &str)] = &[
     ("/schemas/RotatedKeyView", "created_at", "s"),
     ("/schemas/RotatedKeyView", "deleted_at", "s"),
     ("/schemas/RotatedKeyView", "expires_at", "s"),
+    ("/schemas/UpdateKeyReq", "expires_at", "s"),
     ("/schemas/UsageView", "as_of", "s"),
     ("/schemas/UsageWindow", "end", "s"),
     ("/schemas/UsageWindow", "start", "s"),

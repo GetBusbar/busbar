@@ -2080,6 +2080,24 @@ async fn applied<S: AsyncWrite + Unpin>(
     }
 }
 
+/// [`applied`] as the driver's write turn. A turn's future exists only while the turn runs: kept
+/// inline it would reserve its largest frame in the connection's driver even while the connection
+/// is idle, so it is boxed, and only when there is an answer to apply or a credit owed. With
+/// neither, [`applied`] does nothing, and an accepted connection waiting for its first byte makes
+/// nothing (owner's allocation ruling).
+async fn turn<S: AsyncWrite + Unpin>(
+    task: &mut Task,
+    conn: &mut TransportConn,
+    io: &mut DeliveryIo<S>,
+    write_timeout: Duration,
+    clock: &mut Option<(Instant, u64)>,
+) -> Flow {
+    if conn.actions().is_empty() && !io.ledger().owes() {
+        return Flow::Go;
+    }
+    Box::pin(applied(task, conn, io, write_timeout, clock)).await
+}
+
 /// Every credit the driver says is owed after an answer was applied (see [`applied`]), each
 /// credit's own answer applied in turn.
 async fn owed<S: AsyncWrite + Unpin>(
@@ -2369,17 +2387,8 @@ where
         let mut registrations_open = true;
 
         let mut clock = None;
-        // A write turn's future exists only while the turn runs. Keeping it inline reserves its
-        // largest frame in the connection's driver even while the connection is idle.
-        match Box::pin(applied(
-            &mut task,
-            &mut conn,
-            &mut io,
-            write_timeout,
-            &mut clock,
-        ))
-        .await
-        {
+        // A write turn's future exists only while the turn runs (see [`turn`]).
+        match turn(&mut task, &mut conn, &mut io, write_timeout, &mut clock).await {
             Flow::Go => {}
             flow => return finished(flow, conn, io),
         }
@@ -2680,15 +2689,7 @@ where
             if let Err(ended) = answered {
                 return over(&mut io, ended);
             }
-            match Box::pin(applied(
-                &mut task,
-                &mut conn,
-                &mut io,
-                write_timeout,
-                &mut clock,
-            ))
-            .await
-            {
+            match turn(&mut task, &mut conn, &mut io, write_timeout, &mut clock).await {
                 Flow::Go => {}
                 flow => return finished(flow, conn, io),
             }

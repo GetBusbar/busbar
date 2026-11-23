@@ -387,12 +387,19 @@ fn a_v9_line_with_billing_seals_the_delegate_tail_after_the_minted_via_tail() {
 
     let plain_body = journal_body(&plain).unwrap();
     let body = journal_body(&delegated).unwrap();
+    // A link line's body carries its own digest in its fixed header, and the tail moves that
+    // digest, so the prefix is the delegated line's body with the tail taken off and its digest
+    // kept: everything the line already seals, byte for byte, then the tail.
+    let mut untailed = delegated.clone();
+    untailed.unit.delegate = None;
+    let untailed_body = journal_body(&untailed).unwrap();
+    assert_eq!(untailed_body.len(), plain_body.len());
     assert_eq!(
-        &body[..plain_body.len()],
-        plain_body.as_slice(),
+        &body[..untailed_body.len()],
+        untailed_body.as_slice(),
         "the delegate tail is appended after every tail the line already seals"
     );
-    let tail = &body[plain_body.len()..];
+    let tail = &body[untailed_body.len()..];
     assert_eq!(&tail[..4], 8u32.to_be_bytes().as_slice());
     assert_eq!(&tail[4..12], b"delegate".as_slice());
     assert_eq!(

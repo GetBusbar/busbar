@@ -123,7 +123,7 @@ pub(super) async fn answers(
                     *check,
                     status::OK,
                     minted.exp,
-                    Some((&minted.id, &minted.token)),
+                    Some((minted.id.as_str(), minted.token.as_str())),
                 );
                 minted.token.zeroize();
                 written

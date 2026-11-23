@@ -44,7 +44,7 @@ use crate::governance::signing::AudienceRule;
 #[derive(serde::Serialize)]
 struct Minted<'a> {
     id: &'a str,
-    token: &'a str,
+    token: &'a busbar_contract::secure::SecureString,
     exp: u64,
 }
 
