@@ -164,23 +164,44 @@ impl Fixture {
     async fn adjust(&self, change: i64) {
         let delta = BTreeMap::from([(UNIT_INPUT.into(), change)]);
         let lane = lane();
-        self.gov
-            .adjust_usage_async(
-                &self.cost,
-                &Adjustment {
-                    key_id: &self.key.id,
-                    pool: "",
-                    model: &lane,
-                    entry_era: self.era,
-                    entry_id: self.entry_id,
-                    rate_card_epoch_ms: self.epoch,
-                    delta: &delta,
-                    now: busbar_kernel::store::now(),
-                },
-            )
-            .await
-            .expect("store accepts exact correction")
-            .expect("valid correction");
+        // A correction aimed at a window an in-flight flush still owns is refused until that flush
+        // lands (the store's documented answer); the background flusher may hold it for a moment
+        // after the request settles, so the test waits for the window instead of racing the flush.
+        let mut attempts = 0;
+        loop {
+            let answer = self
+                .gov
+                .adjust_usage_async(
+                    &self.cost,
+                    &Adjustment {
+                        key_id: &self.key.id,
+                        pool: "",
+                        model: &lane,
+                        entry_era: self.era,
+                        entry_id: self.entry_id,
+                        rate_card_epoch_ms: self.epoch,
+                        delta: &delta,
+                        now: busbar_kernel::store::now(),
+                    },
+                )
+                .await;
+            match answer {
+                Err(error)
+                    if attempts < 100
+                        && format!("{error:?}")
+                            .contains("an in-flight flush owns the target window") =>
+                {
+                    attempts += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                answer => {
+                    answer
+                        .expect("store accepts exact correction")
+                        .expect("valid correction");
+                    return;
+                }
+            }
+        }
     }
 
     async fn read(&self) -> Result<json::Value, reqwest::Error> {

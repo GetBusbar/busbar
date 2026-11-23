@@ -397,11 +397,18 @@ async fn serve(fapi2: bool) -> Subject {
         // `canonical_uri` is the plane's word, read by no one else), on the MCP routes 2, 3, 4.
         "tools": {
             // Session initialization is answered by the plane without an upstream call. Keep
-            // an unapproved registration (no tools allowed) so its principal route is mounted.
-            "fapi-resource": {
-                "url": origin,
-                "allow_private": true,
-                "pin": { "mechanism": "unpinned" },
+            // an unapproved registration (no tools allowed) so its principal route is mounted:
+            // the current (format 2) grammar, whose registrations core reads at the plane's
+            // D_UPSTREAM_PATH `/servers/*`. A server written at the section's top level is the
+            // pre-1.6 shape core finds no registration in, and `/mcp` is then not served.
+            "format": 2,
+            "servers": {
+                "fapi-resource": {
+                    "url": origin,
+                    "core_upstream": true,
+                    "allow_private": true,
+                    "pin": { "mechanism": "unpinned" },
+                },
             },
             "canonical_uri": origin,
             "routes": {
