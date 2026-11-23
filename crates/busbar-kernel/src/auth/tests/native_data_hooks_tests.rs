@@ -105,7 +105,7 @@ fn a_hook_bound_route_whose_hooks_would_not_run_stays_unmounted() {
             stated(
                 RouteClass::Data,
                 Who::PRINCIPAL,
-                Scope::selected(&["mcp_tool"]),
+                Scope::selected(&["alpha_tool"]),
                 Money::Unit,
             ),
         ),
@@ -114,7 +114,7 @@ fn a_hook_bound_route_whose_hooks_would_not_run_stays_unmounted() {
             stated(
                 RouteClass::Data,
                 Who::PRINCIPAL,
-                Scope::walk_and_selected("mcp_server", &["mcp_tool"]),
+                Scope::walk_and_selected("plane-a", &["alpha_tool"]),
                 Money::Unit,
             ),
         ),
@@ -123,7 +123,7 @@ fn a_hook_bound_route_whose_hooks_would_not_run_stays_unmounted() {
             stated(
                 RouteClass::Data,
                 Who::PRINCIPAL,
-                Scope::selected(&["mcp_tool"]),
+                Scope::selected(&["alpha_tool"]),
                 Money::None,
             ),
         ),

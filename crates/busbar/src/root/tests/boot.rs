@@ -1076,7 +1076,7 @@ fn provider_location_reads_the_scheme_table_and_needs_the_carriers_supplier() {
 }
 
 /// A carrier the build assigns to a separately installed image is supplied exactly when the deployment admits that
-/// image: a ws:// provider is refused at configuration when no websocket image is installed.
+/// image: a ws:// provider is refused at configuration when no message-transport image is installed.
 #[test]
 fn an_installed_carrier_supplies_a_destination_only_when_its_image_is_installed() {
     let installed = [crate::root::min3_framers::InstalledCarrier {
@@ -1095,7 +1095,7 @@ fn an_installed_carrier_supplies_a_destination_only_when_its_image_is_installed(
     let ws = locate_provider_destination_with("ws://127.0.0.1:9000", &[], &installed, &|id| {
         id == "busbar-transport-ws"
     })
-    .expect("ws rides the installed websocket carrier");
+    .expect("ws rides the installed message-transport carrier");
     assert_eq!(ws.authority, "127.0.0.1:9000");
     assert!(!ws.secure);
 }

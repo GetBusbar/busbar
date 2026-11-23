@@ -3,7 +3,7 @@
 
 //! ONE-PATH step 5, Route (ARCH-PLAN E10): every selector a plane forwards resolves on ONE walk over
 //! the seat's registered members. A named member group (a section pool) and one member named on its
-//! own (what the LLM plane calls a direct model) are the same kind of walk: the same domain, the
+//! own (what a plane calls a direct model) are the same kind of walk: the same domain, the
 //! same registration lanes, judged by the same grant rule on the name the plane forwarded. No walk
 //! comes from a core model catalog.
 use super::*;
@@ -147,7 +147,7 @@ fn group_members(groups: &BTreeMap<String, DeclaredGroup>) -> Vec<(&str, Vec<&st
 /// registration map, core's reserved words and the plane's own settings are no group.
 #[test]
 fn groups_are_read_where_the_plane_declares_them() {
-    let llm_shaped = block(
+    let root_shaped = block(
         "models:\n  m1: {provider: a}\n  m2: {provider: b}\n\
          q:\n  members: [m1, {name: m2, tier: 1}]\n  on_exhausted: {fallback_pool: r}\n\
          r:\n  members: [m2]\n  member_granted: true\n\
@@ -156,7 +156,7 @@ fn groups_are_read_where_the_plane_declares_them() {
          default_max_tokens: 4096\n\
          reasoning_effort_budgets: {low: 1024}\n",
     );
-    let groups = declared_groups(&llm_shaped, &["/*"], &["/models/*"]).expect("groups read");
+    let groups = declared_groups(&root_shaped, &["/*"], &["/models/*"]).expect("groups read");
     assert_eq!(
         group_members(&groups),
         [("q", vec!["m1", "m2"]), ("r", vec!["m2"])]

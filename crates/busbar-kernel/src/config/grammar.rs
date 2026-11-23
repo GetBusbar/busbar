@@ -242,7 +242,7 @@ pub struct Grammar {
     /// What the read's scan did not admit, one capped line per file: appended to a refusal.
     report: Vec<String>,
     /// The recognized plane instances whose admitted images serve HTTP routes on the data listener
-    /// (the loader's route records): what oauth_as's protected resources are drawn from.
+    /// (the loader's route records): what the issuer's protected resources are drawn from.
     http_instances: std::collections::BTreeSet<String>,
     /// Each plane section's top-level key, with the instance name it is the section of
     /// (DESIGN-REFINE G2: a plane's key is its root term). A Section item no entry names answers

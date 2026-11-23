@@ -35,7 +35,7 @@ async fn boot_builds_a_pool_of_nine_unbounded_lanes_without_overflowing_its_bann
     }))
     .expect("the actual provider catalog entry parses");
     // Nine models with no `max_concurrent` (the ordinary omitted concurrency limit) and one pool
-    // over all of them, written in the llm plane's `pools:` block.
+    // over all of them, written in a plane's `pools:` block.
     let members: Vec<_> = (0..9).map(|index| format!("unbounded-{index}")).collect();
     let mut models = serde_json::Map::new();
     for name in &members {

@@ -103,7 +103,7 @@ fn native_plan_refuses_need_routes_unknown_slots_and_duplicate_addresses() {
 #[test]
 fn a_plane_with_upgrade_routes_is_assembled_while_no_instance_could_be_handed_one() {
     // E9a: the blanket "native plane upgrades have no complete physical producer" is gone. With
-    // no admitted websocket instance every authorized upgrade request is answered 501.
+    // no admitted message-transport instance every authorized upgrade request is answered 501.
     assert_eq!(upgrades_honoured(true, None), Ok(()));
     assert_eq!(upgrades_honoured(false, None), Ok(()));
     let websocket = ServedTransport {
@@ -271,7 +271,7 @@ mod route_credential_header {
                 cred_headers: &[],
             },
             Reader {
-                name: "openai-webhooks",
+                name: "example-webhooks",
                 cred_headers: &[],
             },
         ];
@@ -290,12 +290,12 @@ mod route_credential_header {
         let bound = plan_route_names(
             [("streaming", &webhook)],
             &readers,
-            &explicit(&["openai-webhooks"]),
+            &explicit(&["example-webhooks"]),
         )
         .unwrap();
         assert_eq!(
             bound["streaming"][&5],
-            Some(vec!["openai-webhooks".to_owned()])
+            Some(vec!["example-webhooks".to_owned()])
         );
     }
 
@@ -344,7 +344,7 @@ mod route_credential_header {
     /// is unmounted. In the data chain, or named by the route's `auth_instances`, it is chosen.
     #[test]
     fn an_instance_opened_only_for_the_admin_chain_never_judges_a_plane_route() {
-        let bedrock = route(7, Some("authorization"));
+        let seven = route(7, Some("authorization"));
         let bearer: [Box<str>; 1] = [Box::from("authorization")];
         let admin = vec!["admin-tokens".to_owned()];
         let opened = || [("admin-tokens", &bearer[..])];
@@ -357,7 +357,7 @@ mod route_credential_header {
 
         let readers = route_readers(opened(), &[], &admin, &RouteAuthInstances::new());
         let names =
-            plan_route_names([("llm", &bedrock)], &readers, &RouteAuthInstances::new()).unwrap();
+            plan_route_names([("llm", &seven)], &readers, &RouteAuthInstances::new()).unwrap();
         assert_eq!(
             names["llm"][&7], None,
             "an admin-only instance does not judge llm/7: it is unmounted"
@@ -366,7 +366,7 @@ mod route_credential_header {
         let data = vec!["admin-tokens".to_owned()];
         let readers = route_readers(opened(), &data, &admin, &RouteAuthInstances::new());
         let names =
-            plan_route_names([("llm", &bedrock)], &readers, &RouteAuthInstances::new()).unwrap();
+            plan_route_names([("llm", &seven)], &readers, &RouteAuthInstances::new()).unwrap();
         assert_eq!(
             names["llm"][&7],
             Some(vec!["admin-tokens".to_owned()]),
@@ -375,7 +375,7 @@ mod route_credential_header {
 
         let named = llm(&["admin-tokens"]);
         let readers = route_readers(opened(), &[], &admin, &named);
-        let names = plan_route_names([("llm", &bedrock)], &readers, &named).unwrap();
+        let names = plan_route_names([("llm", &seven)], &readers, &named).unwrap();
         assert_eq!(
             names["llm"][&7],
             Some(vec!["admin-tokens".to_owned()]),

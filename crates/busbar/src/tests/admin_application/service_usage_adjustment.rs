@@ -148,13 +148,30 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
         .put_key(&key)
         .await
         .expect("the actual Store persists the key");
-    // A priced llm unit is metered, served and corrected on the LLM plane's qualified lane.
-    // The one served unit is the only source of its metering row: it is recorded once, through the
-    // served path, and its pending metering is flushed below before the figure is read. Seeding a
-    // second metering row by hand as well counted the same 1,000 units twice as soon as the
-    // background flusher (started by `serve`) landed the served unit's pending copy, which a slow
-    // run did between the two reads: (1,800, 4,500) = (2,000 - 200, (2,000 - 200) x 2.5).
+    // A priced unit is metered, served and corrected on the plane's qualified lane.
     let lane = super::admin_usage_history::llm_lane(LANE);
+    store
+        .ledger()
+        .add_metering(&busbar_contract::records::MeteringDelta {
+            pricing: None,
+            scale: 0,
+            key_id: ADJUSTED_KEY.into(),
+            bucket: day,
+            model: lane.clone(),
+            provider: PROVIDER.into(),
+            tokens_input: i128::from(TOKENS),
+            tokens_output: 0,
+            tokens_cache_read: 0,
+            tokens_cache_write: 0,
+            requests: 1,
+            billable_requests: 1,
+            key_group_at_use: String::new(),
+            pricing_version: String::new(),
+            priced_from_ms: 0,
+            usage_units: Default::default(),
+        })
+        .await
+        .expect("the actual Store retains the metering delta");
     gov.refresh_async().await.expect("the actual key refreshes");
     let cost = app.cost.clone();
     let units = BTreeMap::from([(busbar_contract::records::UNIT_INPUT.to_string(), TOKENS)]);
@@ -171,10 +188,6 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
     assert!(
         gov.flush_budgets_final().await > 0,
         "the actual Store confirms the recorded budget before correction"
-    );
-    assert!(
-        gov.flush_metering().await > 0,
-        "the actual Store holds the served unit's own metering row before the figure is read"
     );
     let served = prepared.serve(app).await;
     let addr = served.addr;

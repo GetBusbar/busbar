@@ -14,7 +14,7 @@ const WITNESS: &str = "actual durable admin restart phase completed";
 const KEY_HANDOFF: &str = "BUSBAR_RESTART_KEY:";
 const TOKEN_HANDOFF: &str = "BUSBAR_RESTART_TOKEN:";
 
-/// Each boot owns its process globals and reopens the same actual SQLite namespace.
+/// Each boot owns its process globals and reopens the same actual store namespace.
 /// The rotate token crosses only the captured stdout/stdin pipes, never a file or env var.
 fn restart_phases(child_env: &str, with_token: bool) {
     struct Directory(PathBuf);

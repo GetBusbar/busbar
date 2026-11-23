@@ -129,7 +129,7 @@ pub struct ProbeRequest {
     /// Digest of the actual native instance and dataset origin.
     pub native_anchor_sha256: [u8; 32],
     /// Exact native names, interpreted only by the selected trusted adapter.
-    /// MySQL uses its canonical user@host spelling; never infer missing writers.
+    /// A SQL server uses its canonical user@host spelling; never infer missing writers.
     pub old_writers: Vec<String>,
     /// Digest of the separately validated sender quiescence statement.
     pub sender_attestation_sha256: [u8; 32],

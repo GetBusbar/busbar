@@ -207,9 +207,9 @@ mod tests {
         let call = call_with(PromptAccess::No, UserAccess::No);
         let lent = signals(&facts, &call, false);
         assert_eq!(
-            named(&fields(&lent, &[], false, false, "openai-chat")),
+            named(&fields(&lent, &[], false, false, "alpha-chat")),
             [
-                ("ingress_protocol", "openai-chat".to_owned()),
+                ("ingress_protocol", "alpha-chat".to_owned()),
                 ("model", "asked-model".to_owned()),
                 ("total_chars", "21".to_owned()),
                 ("message_count", "2".to_owned()),
@@ -227,7 +227,7 @@ mod tests {
         let facts = projected();
         let call = call_with(PromptAccess::Ro, UserAccess::Ro);
         let lent = signals(&facts, &call, true);
-        let shown = named(&fields(&lent, &[], true, true, "openai-chat"));
+        let shown = named(&fields(&lent, &[], true, true, "alpha-chat"));
         assert!(shown.contains(&("end_user", "end-user-9".to_owned())));
         assert!(shown.contains(&("request_text_complete", "1".to_owned())));
         assert_eq!(shown.len(), 11);
@@ -249,7 +249,7 @@ mod tests {
 
         let call = call_with(PromptAccess::No, UserAccess::No);
         let lent = signals(&facts, &call, false);
-        let shown = named(&fields(&lent, &plane, false, false, "openai-chat"));
+        let shown = named(&fields(&lent, &plane, false, false, "alpha-chat"));
         assert!(shown.contains(&("model", "plane-model".to_owned())));
         assert!(!shown.contains(&("model", "asked-model".to_owned())));
         assert!(shown.contains(&("turns", "3".to_owned())));
@@ -259,7 +259,7 @@ mod tests {
 
         let call = call_with(PromptAccess::Ro, UserAccess::Ro);
         let lent = signals(&facts, &call, true);
-        let shown = named(&fields(&lent, &plane, true, true, "openai-chat"));
+        let shown = named(&fields(&lent, &plane, true, true, "alpha-chat"));
         assert!(shown.contains(&("end_user", "plane-user".to_owned())));
         assert!(!shown.contains(&("end_user", "end-user-9".to_owned())));
         assert!(shown.contains(&("request_text_complete", "1".to_owned())));

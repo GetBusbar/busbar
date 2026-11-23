@@ -3,7 +3,7 @@
 
 //! JSON-STACK §8 T5: the JSON the kernel emits is the same bytes whether or not sonic-rs's
 //! `sort_keys` feature is on. `dist/default` unifies `sort_keys` into the kernel's sonic-rs through
-//! the llm plane (JSON-STACK §2.8 "Feature unification"); the kernel builds no owned
+//! a model plane (JSON-STACK §2.8 "Feature unification"); the kernel builds no owned
 //! `sonic_rs::Value` object, so nothing it emits may move. CI runs this test twice: in the root
 //! workspace run, and alone with `--features sonic-rs/sort_keys` (the QA tier's
 //! `kernel-sort-keys` step). Both runs compare against the same literals below. The kernel reads

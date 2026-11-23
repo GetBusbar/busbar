@@ -44,7 +44,7 @@ pub enum WireStatusClass {
 /// The transport's reading of what an answer means to the BREAKER — the fault, where the answer
 /// was one, and whose.
 ///
-/// A separate fact from [`WireStatusClass`], on purpose: that class is the fee decision's leg and
+/// A separate fact from [`WireStatusClass`], on purpose: that class is the fee verdict's leg and
 /// is read by the ledger; this one is read by the breaker, and the two disagree where the money and
 /// the destination's health do (a request the far end throttled is not billed to the destination,
 /// yet it is the destination that is busy). The transport states each from its own declared table

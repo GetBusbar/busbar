@@ -137,7 +137,7 @@ async fn healthz_of_an_admin_only_engine_is_ready() {
     assert_eq!(
         lane_less_healthz(None).await,
         (200, b"ok".to_vec()),
-        "no LLM plane, no providers and no other plane configured: lanes do not count against health"
+        "no model plane, no providers and no other plane configured: lanes do not count against health"
     );
 }
 

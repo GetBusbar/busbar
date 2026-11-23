@@ -253,7 +253,7 @@ async fn serve(tag: &str, shape: Shape) -> Served {
     });
     // The LLM plane is installed by its `pools` block: one model over one catalog provider.
     let catalog = if shape.llm_plane {
-        let key = directory.join("llm-provider-key");
+        let key = directory.join("example-provider-key");
         std::fs::write(&key, "unused-provider-key").expect("write the provider key input");
         document["providers"] = json::json!({ "spare": { "api_key": { "file": key } } });
         document["pools"] = json::json!({
