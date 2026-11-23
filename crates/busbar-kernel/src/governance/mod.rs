@@ -762,11 +762,35 @@ pub struct AdmitGrant {
     /// The governed admission gate's count (SHUTDOWN-HANG F4a), released when the grant drops,
     /// which is after its unit's terminal checkpoint is staged.
     hold: Option<drain::GateHold>,
+    /// The unit of work's hold on the capped windows of its budgets of a unit (design d): its
+    /// estimate, reserved at admission inside the all-or-nothing critical section. `None` holds
+    /// nothing (no estimate, or no budget of a unit it reaches). Given back after the unit's
+    /// counts are posted ([`GovState::record_counts_settled`]), resized by a retry
+    /// ([`GovState::resize_unit_hold`]), and released by the drop on every other end (a refund,
+    /// a cancel, a drain, a panic): a hold never outlives its grant.
+    unit_hold: std::sync::Mutex<Option<unit_window::UnitHold>>,
 }
 
 impl AdmitGrant {
     pub fn charge(&self) -> &FeeCharge {
         &self.charge
+    }
+
+    /// The unit of work's hold, locked. Taken inside the budget shard guards of the cells it
+    /// holds (the hold table's lock rule), never around a shard guard.
+    fn unit_hold(&self) -> std::sync::MutexGuard<'_, Option<unit_window::UnitHold>> {
+        self.unit_hold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether the grant holds part of a capped window.
+    #[cfg(test)]
+    #[must_use]
+    pub fn holds_units(&self) -> bool {
+        self.unit_hold()
+            .as_ref()
+            .is_some_and(|hold| !hold.is_empty())
     }
 
     /// THE ADMISSION SETTLED: its `concurrent` slots are free from now. Called only by the money
@@ -840,6 +864,10 @@ pub struct GovState {
     pub(crate) fleet: fleet_cap::FleetCaps,
 
     selected_rates: Arc<selected_resource::SelectedRates>,
+
+    /// The process's live holds on capped unit windows (design d), kept across configuration
+    /// reloads as the governor is: a reload never forgets a unit in flight.
+    pub(crate) unit_windows: Arc<unit_window::UnitWindows>,
 
     pub(crate) recovery_book: recovery::RecoveryBook,
 
@@ -2417,6 +2445,10 @@ mod budget_cell_tests;
 #[cfg(test)]
 #[path = "tests/unit_budget_admission_tests.rs"]
 mod unit_budget_admission_tests;
+
+#[cfg(test)]
+#[path = "tests/unit_reserve_tests.rs"]
+mod unit_reserve_tests;
 
 #[cfg(test)]
 #[path = "tests/unit_total_tests.rs"]
