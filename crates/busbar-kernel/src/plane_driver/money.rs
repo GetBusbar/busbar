@@ -582,6 +582,11 @@ struct Open {
 
     session: bool,
 
+    /// The unit committed a live message session on the port driver ([`MoneySeam::session_live`]):
+    /// a running checkpoint that dries a hard budget limit cuts it, as it cuts a session opened
+    /// by [`MoneySeam::session_opened`]; its end is billed by the port driver's own end.
+    live: bool,
+
     provider: Option<String>,
 
     laned: bool,
@@ -628,6 +633,7 @@ impl Open {
             abandoned: false,
             finished: false,
             session: false,
+            live: false,
             provider: None,
             laned: false,
             dialled: false,
@@ -1871,7 +1877,7 @@ impl MoneySeam for PlaneMoney {
         }
         // A request unit finishes (W2f: exact admission, a unit in flight finishes). A live session or
         // stream unit is cut at the checkpoint that dries a hard budget limit (SESSION-BUDGET-CUT).
-        if !open.session {
+        if !open.session && !open.live {
             return Checkpoint::Continue;
         }
         let money = Arc::clone(&open.money);
@@ -1977,6 +1983,14 @@ impl MoneySeam for PlaneMoney {
                 Ok(())
             }
             _ => Err(ReasonCode::Unpriced),
+        }
+    }
+
+    fn session_live(&self, ctx: &UnitCtx) {
+        if let Some(open) = self.shard(ctx.key).get_mut(&ctx.key) {
+            if !open.ledgered && open.native.is_none() {
+                open.live = true;
+            }
         }
     }
 
