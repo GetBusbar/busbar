@@ -644,7 +644,7 @@ pub fn from_state(hooks: &HashMap<String, HookCfg>, global_hooks: &[String]) -> 
 /// because of that grammar (a shorthand no module the read admits declares) refuses the read.
 pub fn apply_root_to_deploy(deploy: &mut DeployCfg, doc: &OverlayDoc) -> Result<(), String> {
     if let Some(root) = &doc.root {
-        // A stored root card or fee that no plane can carry, or a card rate it cannot hold, is
+        // A stored root rate card or fee that no plane can carry, or a rate card rate it cannot hold, is
         // refused, never dropped (migrate never refuses what it can carry; this it cannot).
         root.legacy_card_plane()?;
         if let Some(card) = &root.rate_card {

@@ -56,7 +56,7 @@ pub struct PlaneDeclaration {
     pub owned_config_sections: &'static [&'static str],
     /// The billable unit classes this plane ledgers, each with the unit family it counts in.
     /// Raw components are pairwise disjoint. `class_parents` derives reporting totals without
-    /// adding priced raw components. When the plane's section carries a rate card, the card must
+    /// adding priced raw components. When the plane's section carries a rate card, the rate card must
     /// configure every class listed here. `&[]` for a plane that bills nothing.
     pub billable_classes: &'static [BillableClass],
     /// Generic derived reporting/cap parent edges; raw counts and prices remain disjoint.
