@@ -349,14 +349,17 @@ pub(crate) async fn execute(
             .map(|store| store.authoring(&authoring_seal)),
     )?;
     let effective_sha256 = effective_fingerprint(source_sha256, overlay)?;
-    let registry = busbar_kernel::preflight::plugins_preflight(
-        cfg.store.as_ref(),
-        cfg.auth.as_ref(),
-        &cfg.identity_providers,
-        &cfg.hooks,
-        plugins,
-        &cfg.export,
-    )
+    // An admission judgement, not the serving App's build: it leaves `plugins: disabled` to that build.
+    let registry = busbar_kernel::preflight::without_off_note(|| {
+        busbar_kernel::preflight::plugins_preflight(
+            cfg.store.as_ref(),
+            cfg.auth.as_ref(),
+            &cfg.identity_providers,
+            &cfg.hooks,
+            plugins,
+            &cfg.export,
+        )
+    })
     .map_err(|_| "principal transition plugin admission failed")?;
     let required = transition::requirements(cfg, registry.as_ref())
         .map_err(|_| "cannot bind admitted principal formats")?;

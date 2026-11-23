@@ -395,6 +395,12 @@ fn main() {
             std::path::PathBuf::from(root::cli::resolve_config_path(argv.config.as_deref()));
         root::migrate::run(&config, argv.providers_flag_given(), argv.ignore_overlay)
             .unwrap_or_else(|error| die(error));
+        // An unstamped config converts in this process and re-executes onto the upgraded one: that
+        // serving boot says whether plugins are off, in its place among the boot lines; this
+        // converting pass does not say it as well.
+        if !root::migrate::stamped() {
+            busbar_kernel::preflight::plugins_off_already_said();
+        }
     }
     #[cfg(not(unix))]
     let worker_threads = *WORKERS;
