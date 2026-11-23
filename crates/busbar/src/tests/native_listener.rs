@@ -102,6 +102,18 @@ where
         .expect("the actual admitted images supply the fixture grammar");
     let document = std::fs::read_to_string(directory.join("config.yaml"))
         .expect("the runner supplies a supported native configuration");
+    // The runner's fixture names one dataset for every test process; tests run in parallel
+    // processes, and a second node over a dataset whose first start a live peer owns waits on it
+    // (FIRST-START-TAKEOVER §2.1, `Progress::Pending`). Each test serves its own dataset.
+    let document = {
+        let mut stated: serde_json::Value = busbar_contract::yaml::from_str(&document)
+            .expect("the runner's native configuration is a document");
+        stated["store"]["settings"]["db_path"] = serde_json::json!(root::test_plugins::scratch(
+            "native-listener-dataset"
+        )
+        .join("application.sqlite"));
+        serde_json::to_string(&stated).expect("the native configuration re-encodes")
+    };
     let deploy = config::deploy_from_yaml_str(&document, &grammar)
         .expect("the actual native fixture configuration parses");
     let cfg = config::resolve(&deploy, &Default::default())
