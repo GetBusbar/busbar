@@ -188,7 +188,21 @@ impl Far {
                         }
                         ("POST", "/v1/realtime/client_secrets", _) => http_json(
                             &mut conn,
-                            &json!({"value": "ek_e2e_0001", "expires_at": 1_767_225_600}),
+                            // A GA mint the plane accepts (D9105): an unexpired secret and the
+                            // provider's own session (id + object), never a nested client_secret.
+                            &json!({
+                                "value": "ek_e2e_0001",
+                                "expires_at": std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map_or(0, |since| since.as_secs())
+                                    + 3_600,
+                                "session": {
+                                    "id": "sess_e2e_0001",
+                                    "object": "realtime.session",
+                                    "type": "realtime",
+                                    "model": "voice-model"
+                                }
+                            }),
                         ),
                         _ => common::upstream::respond(&mut conn, 404, &"{}"),
                     }
