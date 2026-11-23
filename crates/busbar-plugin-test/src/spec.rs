@@ -1205,7 +1205,7 @@ impl ProtoShape {
             }
         }
         let valid = match ty {
-            "string" => value.is_string(),
+            "string" => value.is_str(),
             "bool" => value.as_bool().is_some(),
             "bytes" => value.as_str().is_some_and(|text| {
                 let bare = text.trim_end_matches('=');
