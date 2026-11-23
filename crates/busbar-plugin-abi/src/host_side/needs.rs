@@ -8,8 +8,8 @@ use zerocopy::{FromZeros, IntoBytes};
 
 use crate::host_side::caller::Caller;
 use crate::host_side::out_bufs::HostOut;
-use crate::need::{need_status, NeedResRec};
-use crate::records::{tag, Full, PairRec, RawWrite, RecHead, Records};
+use crate::need::{NeedResRec, need_status};
+use crate::records::{Full, PairRec, RawWrite, RecHead, Records, tag};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ConnId(pub u64);

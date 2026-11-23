@@ -79,10 +79,10 @@ pub(crate) fn produced_fields(stream: ExportStream) -> &'static [ExportField] {
         ],
 
         ExportStream::Costs
-        | ExportStream::Decisions
+        | ExportStream::Rulings
         | ExportStream::Identity
-        | ExportStream::Prompts
-        | ExportStream::Completions
+        | ExportStream::ReservedRequest
+        | ExportStream::ReservedResponse
         | ExportStream::Content => &[],
     }
 }

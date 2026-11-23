@@ -32,13 +32,11 @@ S2:concept-words	crates/busbar-contract/src/hooks.rs	23
 S2:concept-words	crates/busbar-contract/src/kinds.rs	1
 S2:concept-words	crates/busbar-contract/src/persistence/archive.rs	1
 S2:concept-words	crates/busbar-contract/src/plane.rs	1
-S2:concept-words	crates/busbar-contract/src/plane_calls.rs	21
 S2:concept-words	crates/busbar-contract/src/records.rs	78
 S2:concept-words	crates/busbar-contract/src/records/correction.rs	21
 S2:concept-words	crates/busbar-contract/src/records/count_scale.rs	22
 S2:concept-words	crates/busbar-contract/src/records/dedupe.rs	9
 S2:concept-words	crates/busbar-contract/src/section.rs	28
-S2:concept-words	crates/busbar-contract/src/signal.rs	8
 S2:concept-words	crates/busbar-contract/src/transport/wire.rs	12
 S2:concept-words	crates/busbar-core-admin/src/admin_codec/claims.rs	1
 S2:concept-words	crates/busbar-core-admin/src/keys.rs	29

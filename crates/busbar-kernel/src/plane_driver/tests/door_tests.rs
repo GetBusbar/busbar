@@ -23,15 +23,15 @@ fn registration(key: &'static str, section: &'static str) -> PlaneRegistration {
         requires: Vec::new(),
         admin_routes: Vec::new(),
         admin_openapi: None,
-        streaming_content_types: vec!["text/event-stream"],
+        stream_content_types: vec!["text/event-stream"],
         secret_refs: vec!["settings.*.token.secret", "settings.*.env.*"],
         label: "Fleet",
         subject_noun: "fleet member",
         admin_noun: "member",
         audit_kind: "fleet_member",
         signing: Some(("fleet/signing/v1", "fleet-")),
-        dialects: vec!["first", "second"],
-        dialect_flags: vec![0, 0],
+        protocols: vec!["first", "second"],
+        protocol_flags: vec![0, 0],
         scope_kinds: vec!["member"],
         billable_classes: vec![("bytes", "byte")],
         class_parents: vec![],
@@ -91,7 +91,7 @@ fn registration(key: &'static str, section: &'static str) -> PlaneRegistration {
             |_: &[u8],
              _: &[u8],
              public_url: Option<&str>,
-             _: &[busbar_contract::plane_calls::DialectFacts]| {
+             _: &[busbar_contract::plane_calls::ProtocolFacts]| {
                 Ok(busbar_contract::plane_calls::DoorFacing {
                     claims: vec![
                         ("/fleet".to_string(), "first"),
@@ -253,8 +253,8 @@ fn a_door_registration_folds_into_a_row_every_word_of_which_is_the_doors() {
 fn two_folds_under_one_key_are_two_rows_each_reading_its_own_door() {
     let first = fold(registration("door-fold-twice", NAMED)).expect("folds");
     let second = fold(PlaneRegistration {
-        dialects: vec!["third"],
-        dialect_flags: vec![busbar_contract::plane::codes::PROVIDER_PROTOCOL],
+        protocols: vec!["third"],
+        protocol_flags: vec![busbar_contract::plane::codes::PROVIDER_PROTOCOL],
         ..registration("door-fold-twice", NAMED)
     })
     .expect("folds");
@@ -534,7 +534,7 @@ fn a_doors_owned_section_is_carried_and_handed_to_its_facing() {
         |_: &[u8],
          owned: &[u8],
          _: Option<&str>,
-         _: &[busbar_contract::plane_calls::DialectFacts]| {
+         _: &[busbar_contract::plane_calls::ProtocolFacts]| {
             let doc: serde_json::Value =
                 serde_json::from_slice(owned).map_err(|e| e.to_string())?;
             let audience = doc["door_fold_owned_block"]["uri"]
@@ -582,7 +582,7 @@ fn a_doors_listed_names_are_scope_filtered_as_its_admission_judges() {
     use busbar_contract::records::{ScopeRef, VirtualKey};
     let mut reg = registration("door-fold-listed", NAMED);
     reg.facing = Arc::new(
-        |_: &[u8], _: &[u8], _: Option<&str>, _: &[busbar_contract::plane_calls::DialectFacts]| {
+        |_: &[u8], _: &[u8], _: Option<&str>, _: &[busbar_contract::plane_calls::ProtocolFacts]| {
             Ok(busbar_contract::plane_calls::DoorFacing {
                 listed: vec!["zeta".to_string(), "alpha".to_string()],
                 ..Default::default()
@@ -685,7 +685,7 @@ fn a_doors_probe_is_handed_its_referenced_providers_dialect_facts() {
         |_: &[u8],
          _: &[u8],
          _: Option<&str>,
-         dialects: &[busbar_contract::plane_calls::DialectFacts]| {
+         dialects: &[busbar_contract::plane_calls::ProtocolFacts]| {
             Ok(busbar_contract::plane_calls::DoorFacing {
                 claims: dialects
                     .iter()
