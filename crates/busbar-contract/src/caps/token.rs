@@ -14,7 +14,7 @@
 //! `busbar_seal::mint_kernel`, which a crate can name only if it lists `busbar-seal` in its own
 //! manifest; a free function does not travel with a re-exported type. Two manifests may list it,
 //! `busbar-kernel` (which mints) and this crate (for the type): the `busbar-seal` row of `deny.toml`
-//! and the `tools/ci-checks` test `only_the_named_crates_may_depend_on_the_seal_and_the_kernel`
+//! and the busbar-ci-checks crate test `only_the_named_crates_may_depend_on_the_seal_and_the_kernel`
 //! hold every manifest to that. `busbar-ports` carries the `compile_fail` proof that a crate
 //! without the dependency cannot mint.
 //!
