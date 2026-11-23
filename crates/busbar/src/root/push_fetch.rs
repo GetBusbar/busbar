@@ -3,7 +3,7 @@
 
 //! THE PRODUCTION [`PlaneFetch`] (via [`ConnectorPlaneFetch::plane_fetch`]): core's guarded, bounded fetch for its plane maintenance services (a queued plane
 //! PUSH, IF §12.9), over the process's one connector, as the client-metadata fetch rides it
-//! (`busbar_core_oauth2::cimd`: declare once, open, read the pieces).
+//! (the metadata-document fetch helper: declare once, open, read the pieces).
 //!
 //! - One Need, declared once under the root's owner: outbound `https`, egress class `EGRESS_OPEN_WEB`, so the
 //!   destination guard's open-web rules judge every connection (private, loopback and metadata hosts refused) and
@@ -41,7 +41,7 @@ use busbar_plugin_abi::need::egress;
 use busbar_plugin_abi::records::tag;
 use busbar_ports::binder::TrustAnchor;
 
-/// The Need a maintenance fetch rides under the root's owner (`cimd` holds 0, the plugin download 1).
+/// The Need a maintenance fetch rides under the root's owner (the metadata-document fetcher holds 0, the plugin download 1).
 pub(crate) const PUSH_NEED: NeedId = NeedId(2);
 
 /// The first Need a pinned CA rides; each distinct CA (by its digest) takes the next.

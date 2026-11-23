@@ -1863,7 +1863,7 @@ impl<K: Calls + ?Sized> Task<'_, K> {
     /// write the plane awaits before it says anything more (a record it redeems, then answers) is
     /// held too, since no hook waits between the walk and the money to be shown the request. A read
     /// beside a held write is answered ahead of it only when it cannot see it ([`HeldWrites`]): an
-    /// MCP session request renews its session record beside the grants and records it reads. The
+    /// plane session request renews its session record beside the grants and records it reads. The
     /// walk is then resolved from what the plane stated: no FORWARD is a local admission, and a
     /// local admission never acquires a route later.
     pub async fn resolve_before_admission(

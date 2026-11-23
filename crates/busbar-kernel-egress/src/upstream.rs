@@ -32,7 +32,7 @@ pub const ERR_NET_TIMEOUT: &str = "timeout";
 /// The fields the upstream connection derives for itself, lower-case: busbar's own (`host`,
 /// `content-length`, `accept-encoding`), HTTP's hop-by-hop set (RFC 9110 §7.6.1 and the proxy
 /// pair), and the framer's own protocol handshake lines (IF §13 round 23: `upgrade`, `connection`,
-/// `sec-websocket-key`, `sec-websocket-version`, a closed list), which the framer writes after auth
+/// the handshake key and version headers, a closed list), which the framer writes after auth
 /// `outbound`, so no auth style sees or signs them and the wire never carries two of one.
 ///
 /// busbar asks an upstream for no content coding (as 1.5.5): a client's `accept-encoding` is

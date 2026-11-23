@@ -32,13 +32,13 @@ pub struct ModelCfg {
     #[serde(default)]
     pub max_concurrent: Option<usize>,
     /// Default max output tokens injected when a cross-protocol translation targets a backend that
-    /// REQUIRES `max_tokens` (Anthropic Messages) and the source request omitted it (legal for
-    /// OpenAI). Unset falls back to `proto::DEFAULT_MAX_TOKENS`. Must be > 0 when set.
+    /// REQUIRES `max_tokens` (a vendor messages API) and the source request omitted it (legal for
+    /// another vendor). Unset falls back to `proto::DEFAULT_MAX_TOKENS`. Must be > 0 when set.
     #[serde(default)]
     pub default_max_tokens: Option<u32>,
     /// Optional upstream model name override. When set, this value is sent to the provider as the
     /// model identifier in the request body and URL path, instead of the config key. Useful when
-    /// the provider expects a different model string (e.g. Bedrock model IDs).
+    /// the provider expects a different model string (e.g. a cloud host's IDs).
     #[serde(default)]
     pub upstream_model: Option<String>,
     /// Per-ATTEMPT time-to-response-headers cap (ms). If this lane has not returned response headers
@@ -48,7 +48,7 @@ pub struct ModelCfg {
     #[serde(default)]
     pub attempt_timeout_ms: Option<u64>,
     /// Operator declaration that THIS model accepts reasoning/thinking request parameters
-    /// (Anthropic `thinking`, Gemini `thinkingConfig`, OpenAI `reasoning_effort`). Capability is
+    /// (each vendor's own reasoning field). Capability is
     /// per-MODEL, not per-provider (Sonnet takes `thinking`, Haiku 400s on it), and busbar keeps no
     /// model database — this flag is the operator asserting what they deployed, in the same family
     /// as `context_max`/`cost_per_mtok`. When absent/false, a cross-protocol reasoning ask is
@@ -58,12 +58,12 @@ pub struct ModelCfg {
     #[serde(default)]
     pub reasoning: Option<bool>,
     /// Operator declaration that THIS model accepts prompt-cache markers on dialects where the
-    /// marker is model-gated (Bedrock Converse `cachePoint`: Claude accepts it, Amazon Nova
+    /// marker is model-gated (a cloud host's `cachePoint`: Claude accepts it, Amazon Nova
     /// hard-rejects it with 400 "extraneous key"). Same family as `reasoning` — busbar keeps no
     /// model database, the operator asserts what they deployed. When absent/false, cross-protocol
     /// `cache_control` breakpoints headed to such a dialect are DROPPED at the seam with a warn
     /// (the request proceeds uncached — fail-safe, never a translation-induced 400). Dialects
-    /// whose cache form is universally accepted (Anthropic `cache_control`) ignore this flag, as
+    /// whose cache form is universally accepted (a vendor's `cache_control`) ignore this flag, as
     /// does same-protocol passthrough (byte-exact).
     #[serde(default)]
     pub prompt_caching: Option<bool>,
