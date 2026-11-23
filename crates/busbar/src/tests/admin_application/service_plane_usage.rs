@@ -429,13 +429,12 @@ async fn with_no_history_source_the_read_is_the_previous_release_to_the_byte() {
     const KEY: &str = "vk_payg";
     let rates = BTreeMap::from([(
         LANE.to_string(),
-        busbar_kernel::config::RateEntryCfg {
-            input_utok: 10_000_000.0,
-            output_utok: 20_000_000.0,
-            cache_read_utok: 0.0,
-            cache_write_utok: Some(0.0),
-            ..Default::default()
-        },
+        busbar_kernel::config::RateEntryCfg::of([
+            (busbar_contract::records::UNIT_INPUT, 10000000000),
+            (busbar_contract::records::UNIT_OUTPUT, 20000000000),
+            (busbar_contract::records::UNIT_CACHE_READ, 0),
+            (busbar_contract::records::UNIT_CACHE_WRITE, 0),
+        ]),
     )]);
     let (app, prepared) =
         app_unbooked(CostModel::resolve_parts(Some(&rates), 3, &BTreeMap::new())).await;

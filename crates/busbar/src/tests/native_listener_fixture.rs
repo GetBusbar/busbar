@@ -885,7 +885,7 @@ pub(crate) fn the_rest_free(
     let entry = units
         .as_object_mut()
         .expect("a card entry's units are a mapping");
-    for class in llm.open_classes() {
+    for class in llm.priced_classes() {
         if !entry.contains_key(&class) {
             entry.insert(&class, busbar_contract::json::json!(0));
         }

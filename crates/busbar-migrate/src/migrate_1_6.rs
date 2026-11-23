@@ -401,7 +401,7 @@ fn carry_worker_threads(root: &mut Pairs, resolved: &Value, report: &mut Vec<Str
 fn unfold_zero_cache_write(root: &mut Pairs, resolved: &Value, report: &mut Vec<String>) {
     let lanes = resolved
         .as_mapping()
-        .map(busbar_kernel::config::zero_cache_write_models)
+        .map(zero_cache_write_models)
         .unwrap_or_default();
     let Some(table) = mapping_mut(root, "rate_card") else {
         return;
@@ -416,6 +416,27 @@ fn unfold_zero_cache_write(root: &mut Pairs, resolved: &Value, report: &mut Vec<
             }
         }
     }
+}
+
+/// The lanes of a 1.5.5 root `rate_card:` mapping whose `cache_write_utok` is the number 0 (`0` or
+/// `0.0`): 1.5.5's "no separate write tariff" (1.5.5 billed cache writes inside the input and wrote
+/// `0` into every rate card), never a free write class. Root entries only (a plane-qualified lane is
+/// no 1.5.5 shape), and only a number (a non-number is refused downstream as written).
+pub(crate) fn zero_cache_write_models(root: &Pairs) -> Vec<String> {
+    let Some(card) = root.get_key("rate_card").and_then(Value::as_mapping) else {
+        return Vec::new();
+    };
+    card.iter()
+        .filter(|(_, entry)| {
+            entry
+                .get("cache_write_utok")
+                .and_then(Value::as_f64)
+                .is_some_and(|rate| rate == 0.0)
+        })
+        .filter_map(|(model, _)| model.as_str())
+        .filter(|model| !model.contains(busbar_kernel_ledger::cost::PLANE_LANE_SEP))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// `security.blocked_metadata_hosts` entries that name no host matched nothing on 1.5.5, and 1.6.0

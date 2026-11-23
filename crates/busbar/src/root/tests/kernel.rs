@@ -929,10 +929,12 @@ fn usage_row_micros(holder: &RootHistory, priced_from_ms: u64, input: u64) -> i6
     let cost = busbar_kernel::cost::CostModel::resolve_parts(
         Some(&std::collections::BTreeMap::from([(
             FLAT_LANE.to_string(),
-            busbar_kernel::config::RateEntryCfg {
-                input_utok: 1.0,
-                ..Default::default()
-            },
+            busbar_kernel::config::RateEntryCfg::of([
+                (busbar_contract::records::UNIT_INPUT, 1000),
+                (busbar_contract::records::UNIT_OUTPUT, 0),
+                (busbar_contract::records::UNIT_CACHE_READ, 0),
+                (busbar_contract::records::UNIT_CACHE_WRITE, 1000),
+            ]),
         )])),
         0,
         &std::collections::BTreeMap::new(),

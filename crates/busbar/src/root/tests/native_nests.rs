@@ -562,11 +562,12 @@ mod nest_custody {
         fee_cents: i64,
         groups: std::collections::BTreeMap<String, busbar_kernel::config::groups::GroupCfg>,
     ) -> Arc<CostModel> {
-        let rate = busbar_kernel::config::RateEntryCfg {
-            input_utok: 1.0,
-            output_utok: 1.0,
-            ..Default::default()
-        };
+        let rate = busbar_kernel::config::RateEntryCfg::of([
+            (busbar_contract::records::UNIT_INPUT, 1000),
+            (busbar_contract::records::UNIT_OUTPUT, 1000),
+            (busbar_contract::records::UNIT_CACHE_READ, 0),
+            (busbar_contract::records::UNIT_CACHE_WRITE, 1000),
+        ]);
         let card = std::collections::BTreeMap::from([("m".to_string(), rate)]);
         Arc::new(CostModel::resolve_parts(Some(&card), fee_cents, &groups))
     }

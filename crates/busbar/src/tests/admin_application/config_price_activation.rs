@@ -245,11 +245,12 @@ async fn reload_refuses_a_root_yaml_zero_cache_write() {
     // The running card: writes priced at input_utok (no separate write tariff).
     let running = std::collections::BTreeMap::from([(
         "test-model".to_string(),
-        busbar_kernel::config::RateEntryCfg {
-            input_utok: 2.5,
-            output_utok: 10.0,
-            ..Default::default()
-        },
+        busbar_kernel::config::RateEntryCfg::of([
+            (busbar_contract::records::UNIT_INPUT, 2500),
+            (busbar_contract::records::UNIT_OUTPUT, 10000),
+            (busbar_contract::records::UNIT_CACHE_READ, 0),
+            (busbar_contract::records::UNIT_CACHE_WRITE, 2500),
+        ]),
     )]);
     app.cost = Arc::new(busbar_kernel::cost::CostModel::resolve_parts(
         Some(&running),

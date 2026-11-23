@@ -1865,10 +1865,12 @@ async fn answer_over_seeded_ledger(request: AdminRequest) -> AdminAnswer {
 
 fn one_lane_rates() -> std::collections::BTreeMap<String, busbar_kernel::config::RateEntryCfg> {
     crate::dist_root_install::install();
-    let mut entry = busbar_kernel::config::RateEntryCfg {
-        input_utok: 2.5,
-        ..Default::default()
-    };
+    let mut entry = busbar_kernel::config::RateEntryCfg::of([
+        (busbar_contract::records::UNIT_INPUT, 2500),
+        (busbar_contract::records::UNIT_OUTPUT, 0),
+        (busbar_contract::records::UNIT_CACHE_READ, 0),
+        (busbar_contract::records::UNIT_CACHE_WRITE, 2500),
+    ]);
     let plane = busbar_kernel::plane_driver::registry::plane_decl_for(
         busbar_kernel::plane_driver::dispatch::fallback_key(),
     )
