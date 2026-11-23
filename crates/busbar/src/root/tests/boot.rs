@@ -645,7 +645,6 @@ async fn the_admin_catalog_row_for_a_harness_signed_plugin(
     tag: &str,
 ) -> (serde_json::Value, serde_json::Value) {
     use crate::root::loader::sign::SigningKey;
-    use tower::ServiceExt as _;
     let test_key = SigningKey::from_bytes(&[0x6b; 32]);
     let artifact = b"\x7fELF admin catalog under the root's trust";
     let manifest = first_party_signed_by(&test_key, artifact);
@@ -663,85 +662,42 @@ async fn the_admin_catalog_row_for_a_harness_signed_plugin(
     .unwrap();
     // 1.6.0 always needs an admin credential: bind the linked operator before the read.
     crate::root::test_plugins::bind_operator();
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
+    let serving = crate::distribution::rig::native_admin::AdminServing::new(
         serde_json::json!({
             "providers": {}, "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
             "store": {"module": module, "settings": settings},
             "advanced": {}
         }),
-        &crate::root::boot::axis_test_grammar(),
+        Default::default(),
     )
-    .unwrap();
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default()).unwrap();
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let crate::root::min3_boot::fixture::Fixture {
-        backend: core,
-        rules,
-        ..
-    } = crate::root::min3_boot::fixture::open(&config, &Default::default(), rules.clone())
-        .await
-        .expect("the configured native target opens");
-    let core = crate::root::real_store::core_over(core).await;
-    crate::root::boot::bind_plugin_floor(core.clone())
-        .await
-        .expect("the catalog uses the configured native plugin-floor owner");
-    let (mut app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        Default::default(),
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-        Some(core),
-        false,
-    )
-    .await
-    .expect("the product builds the admin trust deployment");
-    limits.stage_boot();
-    crate::root::kernel::ROOT_RATE_CARD
-        .keep_in_store(
-            app.governance
-                .as_ref()
-                .expect("the actual deployment configured governance")
-                .core_store_handle()
-                .expect("the actual configured Store exposes its admitted core"),
-            121,
-        )
-        .expect("the fixture binds its actual admitted Store once");
-    crate::root::kernel::ROOT_RATE_CARD
-        .boot_in_store(None)
-        .await
-        .expect("the actual configured Store boots its rate history");
-    limits.keep().await.unwrap();
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    app.plugins_dir = dir.clone();
-    app.plugin_admission = Some(&crate::root::admission::ADMISSION);
-    let app = crate::root::real_store::hydrated(Arc::new(app)).await;
-    let router = busbar_core_admin::build_router(app);
-    let request = axum::http::Request::builder()
-        .uri("/api/v1/admin/plugins?type=store")
-        .header(
-            "authorization",
-            format!("Bearer {}", busbar_kernel::test_hooks::operator::TOKEN),
-        )
-        .body(axum::body::Body::empty())
-        .expect("a request");
+    .without_overlay()
+    .edit({
+        let dir = dir.clone();
+        move |app| {
+            app.plugins_dir = dir;
+            app.plugin_admission = Some(&crate::root::admission::ADMISSION);
+        }
+    });
+    // Serve through the native listener: it opens the configured operator instance,
+    // installs its admin chain and carries the request's physical admission.
+    let served = crate::distribution::rig::native_admin::serve(serving).await;
     std::env::set_var(
         HARNESS_KEY_VAR,
         hex::encode(test_key.verifying_key().as_bytes()),
     );
-    let response = router.oneshot(request).await;
+    let response = reqwest::Client::new()
+        .get(format!(
+            "http://{}/api/v1/admin/plugins?type=store",
+            served.addr
+        ))
+        .bearer_auth(busbar_kernel::test_hooks::operator::TOKEN)
+        .send()
+        .await;
     std::env::remove_var(HARNESS_KEY_VAR);
     let response = response.expect("the admin surface answers");
     assert_eq!(response.status().as_u16(), 200);
-    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
-        .await
-        .expect("the body");
+    let bytes = response.bytes().await.expect("the body");
+    served.stop().await;
     let _ = std::fs::remove_dir_all(&dir);
     let page: serde_json::Value = serde_json::from_slice(&bytes).expect("a JSON page");
     let row = page["items"]
