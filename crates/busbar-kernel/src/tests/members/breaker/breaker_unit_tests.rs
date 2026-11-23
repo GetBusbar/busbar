@@ -35,7 +35,8 @@ fn trip_then_cooldown_then_half_open_then_success_closes() {
         &Pass::<Route>::mint(&crate::seal::acquire()),
     );
     assert!(tripped, "a single failure must trip a consecutive_n=1 cell");
-    let LaneState::Suppressed { until } = unit.state(
+    let LaneState::Suppressed { until } = Breaker::state(
+        &unit,
         "pool",
         DestinationId::new(1),
         now,
@@ -61,7 +62,8 @@ fn trip_then_cooldown_then_half_open_then_success_closes() {
         }
     ));
     assert_eq!(
-        unit.state(
+        Breaker::state(
+            &unit,
             "pool",
             DestinationId::new(1),
             past,
@@ -80,7 +82,8 @@ fn trip_then_cooldown_then_half_open_then_success_closes() {
     );
     assert!(!re_tripped, "a success is never reported as a trip");
     assert_eq!(
-        unit.state(
+        Breaker::state(
+            &unit,
             "pool",
             DestinationId::new(1),
             past,
@@ -104,7 +107,8 @@ fn a_failed_probe_re_trips_with_the_shifted_cooldown() {
         now,
         &Pass::<Route>::mint(&crate::seal::acquire()),
     );
-    let LaneState::Suppressed { until: first_until } = unit.state(
+    let LaneState::Suppressed { until: first_until } = Breaker::state(
+        &unit,
         "pool",
         DestinationId::new(1),
         now,
@@ -133,7 +137,8 @@ fn a_failed_probe_re_trips_with_the_shifted_cooldown() {
     );
     let LaneState::Suppressed {
         until: second_until,
-    } = unit.state(
+    } = Breaker::state(
+        &unit,
         "pool",
         DestinationId::new(1),
         first_until,
@@ -155,7 +160,8 @@ fn an_exhausted_destination_budget_is_excluded_not_ordered_last() {
     unit.set_budget(DestinationId::new(1), 0);
 
     assert_eq!(
-        unit.state(
+        Breaker::state(
+            &unit,
             "pool",
             DestinationId::new(1),
             now,
@@ -177,7 +183,8 @@ fn an_exhausted_destination_budget_is_excluded_not_ordered_last() {
         &Pass::<Route>::mint(&crate::seal::acquire()),
     );
     assert_eq!(
-        unit.state(
+        Breaker::state(
+            &unit,
             "pool",
             DestinationId::new(1),
             now,
@@ -194,7 +201,8 @@ fn hard_down_trips_every_pool_cell_for_the_destination() {
     let now = 1_000;
 
     assert_eq!(
-        unit.state(
+        Breaker::state(
+            &unit,
             "",
             DestinationId::new(1),
             now,
@@ -203,7 +211,8 @@ fn hard_down_trips_every_pool_cell_for_the_destination() {
         LaneState::Ready
     );
     assert_eq!(
-        unit.state(
+        Breaker::state(
+            &unit,
             "pool-a",
             DestinationId::new(1),
             now,
@@ -212,7 +221,8 @@ fn hard_down_trips_every_pool_cell_for_the_destination() {
         LaneState::Ready
     );
     assert_eq!(
-        unit.state(
+        Breaker::state(
+            &unit,
             "pool-b",
             DestinationId::new(1),
             now,
@@ -232,7 +242,8 @@ fn hard_down_trips_every_pool_cell_for_the_destination() {
     assert!(fresh, "the first hard-down trip must be reported fresh");
 
     for pool in ["", "pool-a", "pool-b"] {
-        match unit.state(
+        match Breaker::state(
+            &unit,
             pool,
             DestinationId::new(1),
             now,
@@ -263,7 +274,8 @@ fn a_pool_that_only_read_readiness_is_parked_by_a_hard_down_through_another() {
     let now = 1_000;
 
     assert_eq!(
-        unit.state(
+        Breaker::state(
+            &unit,
             "considered",
             destination,
             now,
@@ -275,7 +287,8 @@ fn a_pool_that_only_read_readiness_is_parked_by_a_hard_down_through_another() {
 
     assert!(
         matches!(
-            unit.state(
+            Breaker::state(
+                &unit,
                 "considered",
                 destination,
                 now,
@@ -295,7 +308,8 @@ fn a_readiness_read_creates_no_cell_that_a_subsequent_trip_would_miss() {
     let now = 1_000;
 
     assert_eq!(
-        unit.state(
+        Breaker::state(
+            &unit,
             "asked",
             destination,
             now,
@@ -316,7 +330,7 @@ fn a_readiness_read_creates_no_cell_that_a_subsequent_trip_would_miss() {
     for pool in ["asked", "never-asked"] {
         assert!(
             matches!(
-                unit.state(pool, destination, now, &Pass::<Route>::mint(&crate::seal::acquire())),
+                Breaker::state(&unit, pool, destination, now, &Pass::<Route>::mint(&crate::seal::acquire())),
                 LaneState::Suppressed { until } if until > now
             ),
             "pool {pool:?} must read the destination's trip"
@@ -339,7 +353,8 @@ fn a_pool_first_touched_after_a_hard_down_is_parked_by_it() {
 
     assert!(unit.hard_down_all(destination, now));
 
-    let LaneState::Suppressed { until } = unit.state(
+    let LaneState::Suppressed { until } = Breaker::state(
+        &unit,
         "late",
         destination,
         now,
@@ -443,7 +458,8 @@ fn six_healthy_502s_in_a_row_do_not_trip_a_cell() {
         assert!(!tripped, "healthy answer {i} must not trip");
     }
     assert_eq!(
-        healthy.state(
+        Breaker::state(
+            &healthy,
             "pool",
             DestinationId::new(1),
             now,
