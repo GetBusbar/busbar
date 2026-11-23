@@ -1260,7 +1260,7 @@ pub fn sigv4_headers(
 }
 
 /// SigV4's URI encoding: every byte but the unreserved set, and `/` in a path.
-pub(super) fn aws_encode(text: &str, path: bool) -> String {
+fn aws_encode(text: &str, path: bool) -> String {
     let mut out = String::with_capacity(text.len());
     for &b in text.as_bytes() {
         match b {
@@ -1275,7 +1275,7 @@ pub(super) fn aws_encode(text: &str, path: bool) -> String {
 }
 
 /// `(YYYYMMDDTHHMMSSZ, YYYYMMDD)` of an epoch second (the civil-from-days algorithm).
-pub(super) fn amz_time(epoch: u64) -> (String, String) {
+fn amz_time(epoch: u64) -> (String, String) {
     let days = (epoch / 86_400) as i64;
     let sod = epoch % 86_400;
     let z = days + 719_468;
