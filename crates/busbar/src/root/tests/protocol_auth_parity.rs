@@ -496,10 +496,11 @@ fn every_keyed_provider_of_every_v155_corpus_config_binds_as_before() {
                 .unwrap_or_default();
             let Some(protocol) = protocol else { continue };
             let mut overrides: Vec<Option<&str>> = vec![None];
-            if let Some(models) = document.get("models").and_then(Yaml::as_mapping) {
-                for (_, model) in models.iter() {
-                    if text(model, "provider") == Some(name) {
-                        overrides.push(text(model, "protocol").or_else(|| text(model, "dialect")));
+            if let Some(members) = document.get("models").and_then(Yaml::as_mapping) {
+                for (_, member) in members.iter() {
+                    if text(member, "provider") == Some(name) {
+                        overrides
+                            .push(text(member, "protocol").or_else(|| text(member, "dialect")));
                     }
                 }
             }

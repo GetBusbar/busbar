@@ -293,7 +293,7 @@ impl FileImages {
                         Some((&**name, source))
                     })
                     .collect();
-            let dialects: Vec<&str> = describe.dialects.iter().map(|word| &**word).collect();
+            let protocols: Vec<&str> = describe.protocols.iter().map(|word| &**word).collect();
             // The metric words it states on core's series, as the loader kept them (D287).
             let metric_labels: Vec<(&str, &str)> = (describe.metric_labels.iter())
                 .map(|(slot, word)| (&**slot, &**word))
@@ -310,7 +310,7 @@ impl FileImages {
                 legacy: !describe.legacy_classes.is_empty(),
                 required_sections: &required,
                 record_attributes: &record_attributes,
-                protocols: &dialects,
+                protocols: &protocols,
                 metric_labels: &metric_labels,
                 member_paths: &member_paths,
                 set_paths: &set_paths,
