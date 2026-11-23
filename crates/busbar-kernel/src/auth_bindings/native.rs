@@ -359,11 +359,11 @@ fn complete(mut answer: OutboundAnswer, cap: Option<u32>) -> Result<OutboundAnsw
 /// A caller-mode registration's route binding (STYLE_CALLER, `upstream_credentials: connection`): the
 /// configured upstream it names and the seat's caller-grant presentation over the seat's own caller
 /// connections. It holds no credential and no grant: every attempt asks `grants` for the walk's verified
-/// subject's own ([`crate::connections::CallerGrants::present`]).
+/// subject's own ([`crate::connections::SeatGrants::present`]).
 #[derive(Clone)]
 pub struct CallerRouteBinding {
     pub upstream: Box<str>,
-    pub grants: Arc<dyn crate::connections::CallerGrants>,
+    pub grants: Arc<crate::connections::SeatGrants<Arc<crate::plugin_records::StoreRecords>>>,
 }
 
 #[derive(Clone)]
