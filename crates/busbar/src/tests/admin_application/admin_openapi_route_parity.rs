@@ -30,8 +30,8 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
                 .spawn()
                 .expect("start the isolated actual-root case"),
         );
-        // Each path composes an isolated router over the actual Store. The bounded child
-        // budget must grow with the complete document, not stop a progressing census halfway.
+        // The bounded child budget must grow with the complete document, not stop a
+        // progressing census over the actual Store halfway.
         let document = json::parse_value(
             include_str!("../../../../busbar-core-admin/src/v1/json/openapi.json").as_bytes(),
         )
@@ -164,6 +164,24 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
             .remove(section)
             .expect("the exact fixture census was checked");
     }
+    // The shared sections' models name these providers. Supply both halves of their
+    // configuration, as inbound_table.rs does: the catalog states each plane's dialect,
+    // and the deployment supplies its file-backed credential and bearer auth. No data
+    // operation is sent by this administrative census.
+    let provider_token = directory.join("provider-token");
+    std::fs::write(&provider_token, "unused-openapi-census-upstream-credential")
+        .expect("write the census upstream credential");
+    for provider in ["decide", "rt"] {
+        document["providers"][provider] = serde_json::json!({
+            "api_key": { "file": provider_token }, "auth": "bearer"
+        });
+    }
+    let providers = busbar_kernel::config::providers::catalog_from_str(
+        "decide:\n  protocol: jev\n  base_url: http://127.0.0.1:1\n\
+         rt:\n  protocol: openai_realtime\n  base_url: http://127.0.0.1:1\n",
+        &crate::root::boot::axis_test_grammar(),
+    )
+    .expect("the shared plane fixtures' provider catalog parses");
     // Served on the native admin listener, in the production boot's order, where the operator
     // credential is judged: a plain `axum::serve` of `build_router` has no native admin authority
     // and answers every operator call 401 (FIX-ADMIN-401-FIXTURE). A deployment boots once per
@@ -172,7 +190,8 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
     // resource that does not exist.
     eprintln!("OpenAPI census: booting the actual Store and admin application natively");
     let served = crate::distribution::rig::native_admin::serve(
-        crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config),
+        crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config)
+            .providers(providers),
     )
     .await;
     let app = served.current();
@@ -226,14 +245,12 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
         }
     };
 
-    let doc = json::parse_value(
-        ask(addr, "GET", &format!("{PREFIX}/openapi.json"))
-            .await
-            .1
-            .as_bytes(),
-    )
-    .expect("the served openapi.json parses");
-    assert_eq!(doc["openapi"], "3.1.0");
+    let (status, body) = ask(addr, "GET", &format!("{PREFIX}/openapi.json")).await;
+    let doc = json::parse_value(body.as_bytes()).expect("the served openapi.json parses");
+    assert_eq!(
+        doc["openapi"], "3.1.0",
+        "GET openapi.json: {status}: {body}"
+    );
     assert_eq!(doc["info"]["title"], "Busbar Admin API");
     let codes = doc["components"]["schemas"]["Error"]["properties"]["error"]["properties"]["code"]
         ["x-busbar-known-values"]
