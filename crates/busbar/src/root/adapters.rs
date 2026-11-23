@@ -44,7 +44,9 @@ use busbar_contract::caps::{Pass, Route};
 use busbar_kernel_breaker::cell::BreakerState as CellState;
 use busbar_kernel_breaker::cfg::BreakerCfg;
 use busbar_kernel_breaker::classify::Reading;
-use busbar_kernel_breaker::{Breaker as BreakerUnitTrait, BreakerUnit, DestinationId, LaneState};
+use busbar_kernel_breaker::{
+    Breaker as BreakerUnitTrait, BreakerUnit, DestinationId, LaneState, ReportedHardDown,
+};
 use busbar_kernel_egress::ports::{
     Admit, AttemptOutcome, Breaker, Classified, Outcome, Unavailable, UpstreamStatus,
 };
@@ -592,6 +594,13 @@ impl Breaker for BreakerAdapter {
 
     fn hard_down_reason(&self, destination: DestinationId) -> Option<String> {
         self.unit.hard_down_reason(self.at(destination)?)
+    }
+
+    fn reported_hard_down(&self, group: &str, destination: DestinationId) -> ReportedHardDown {
+        self.at(destination)
+            .map_or_else(ReportedHardDown::default, |at| {
+                self.unit.reported_hard_down(group, at)
+            })
     }
 
     fn probed(&self, destination: DestinationId, outcome: Outcome, now: u64, token: &Pass<Route>) {
