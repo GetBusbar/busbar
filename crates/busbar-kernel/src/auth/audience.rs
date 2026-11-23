@@ -26,7 +26,7 @@ pub fn inspect_bearer(token: &str, expected_aud: &str) -> Binding {
 }
 
 /// What the kernel reads of a bearer, its JWT payload decoded ONCE per request: the audience
-/// pre-filter ([`Bearer::binding`]) and the DPoP binding check (`auth::dpop`) both read it.
+/// pre-filter ([`Bearer::binding`]) and the key-binding check of a sender constraint both read it.
 #[derive(Debug)]
 pub enum Bearer {
     /// A busbar-signed token: never parsed here.
@@ -77,11 +77,11 @@ impl Bearer {
         }
     }
 
-    /// Whether the token is DPoP-bound: any `cnf.jkt`, whatever its type. A malformed jkt must not
+    /// Whether the token is bound to a key: any `cnf.jkt`, whatever its type. A malformed jkt must not
     /// turn a sender-constrained credential into an ordinary bearer; it can only ever be refused,
     /// since proving it needs a string thumbprint.
     #[must_use]
-    pub fn dpop_bound(&self) -> bool {
+    pub fn key_bound(&self) -> bool {
         matches!(self, Bearer::Jwt(claims) if claims.cnf_jkt().present)
     }
 }
