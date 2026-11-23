@@ -5,22 +5,47 @@ use super::*;
 
 const INPUT: &str = "tokens.input";
 const OUTPUT: &str = "tokens.output";
-/// The name the unit-count rules of these tests give their unit.
-const UNIT: &str = "widgets";
+/// The name the unit-count rules of these tests give their unit: a sum the fixture plane
+/// declares over the fixture's classes ([`install_fixture`]).
+const UNIT: &str = "selected_rate_points";
+/// The fixture plane: the rules' instance, whose own lane the holds count on.
+const PLANE: &str = "plane-a";
+const LANE: &str = "plane-a\u{1f}";
+/// A class the fixture plane declares outside the unit.
+const OUTSIDE: &str = "gadgets";
+
+/// The fixture plane's declared sum: the unit adds every class these tests count, and not
+/// [`OUTSIDE`].
+fn install_fixture() {
+    crate::governance::units::install_unit_sums(vec![crate::governance::units::UnitSum {
+        name: UNIT.into(),
+        plane: PLANE.into(),
+        fallback: false,
+        classes: vec![
+            INPUT.into(),
+            OUTPUT.into(),
+            format!("tokens.native_input_{}", 41).into_boxed_str(),
+            format!("tokens.native_output_{}", 41).into_boxed_str(),
+        ]
+        .into_boxed_slice(),
+    }])
+    .expect("the fixture sum installs");
+}
 
 impl SelectedRates {
     /// The tests' entry: class names given as plain text are made shared here, then reserved
-    /// exactly as a prepared attempt's are (`reserve_shared`).
+    /// exactly as a prepared attempt's are (`reserve_shared`), on the fixture plane's lane.
     fn reserve_terms<C: AsRef<str>>(
         self: &Arc<Self>,
         terms: impl IntoIterator<Item = RateTerms, IntoIter: ExactSizeIterator>,
         classes: &[C],
     ) -> Result<RateHold, RateRefusal> {
+        install_fixture();
         let shared: Arc<[busbar_contract::kept::Text]> = classes
             .iter()
             .map(|class| busbar_contract::kept::off_path::text(class.as_ref()))
             .collect();
-        self.reserve_shared(terms, &shared)
+        self.reserve_shared(terms, &shared, &busbar_contract::kept::Text::fixed(LANE))
     }
 }
 
@@ -503,6 +528,48 @@ fn invalid_or_duplicate_class_views_do_not_mutate_known_usage() {
         RateObservationError::InvalidView
     );
     assert_eq!(inspect(&rates, tpm).known, Count::ZERO);
+}
+
+#[test]
+fn a_class_outside_the_unit_does_not_count_toward_its_rate() {
+    let (rates, _) = rates(16);
+    let tpm = rule(RateMetric::Unit(UNIT), 10);
+    let mut hold = rates
+        .reserve_terms(vec![tpm.clone()], &[INPUT, OUTSIDE])
+        .unwrap();
+    hold.commit().unwrap();
+    hold.observe(&EffectiveCountView(vec![
+        token(INPUT, Some(4), true),
+        token(OUTSIDE, Some(50), true),
+    ]))
+    .unwrap();
+    // Only the unit's own class counts: 50 of a class outside it is not 50 of the unit.
+    assert_eq!(
+        inspect(&rates, tpm.clone()).known,
+        Count::from_integer(4).unwrap()
+    );
+    drop(
+        rates
+            .reserve_terms(vec![tpm.clone()], &[INPUT, OUTSIDE])
+            .expect("4 of 10 leaves the window open"),
+    );
+    // On a lane of another plane the fixture's sum is not declared: its classes count nothing.
+    let classes: Arc<[busbar_contract::kept::Text]> =
+        vec![busbar_contract::kept::Text::fixed(INPUT)].into();
+    let mut foreign = rates
+        .reserve_shared(
+            vec![tpm.clone()],
+            &classes,
+            &busbar_contract::kept::Text::fixed("plane-b\u{1f}"),
+        )
+        .unwrap();
+    foreign.commit().unwrap();
+    foreign
+        .observe(&EffectiveCountView(vec![token(INPUT, Some(9), true)]))
+        .unwrap();
+    assert_eq!(inspect(&rates, tpm).known, Count::from_integer(4).unwrap());
+    foreign.finish(Coverage::Complete).unwrap();
+    hold.finish(Coverage::Complete).unwrap();
 }
 
 #[test]

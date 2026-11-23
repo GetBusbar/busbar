@@ -396,7 +396,7 @@ impl SelectedRates {
         }
         let result = Self::terms(resolved).and_then(|terms| {
             self.sweep_next();
-            self.reserve_shared(terms, prepared.physical_classes())
+            self.reserve_shared(terms, prepared.physical_classes(), resolved.lane())
         });
         match result {
             Ok(hold) => Ok(RateReservation { hold, prepared }),
@@ -533,8 +533,8 @@ impl SelectedRates {
                     Some(_) => None,
                 },
                 RateMetric::Unit(_) if snapshot.uncertain => Some(RateRefusalKind::Uncertain),
-                // `known` adds every physical class of the prepared attempts: the unit's name
-                // does not yet select the classes counted.
+                // `known` adds the physical classes of the prepared attempts that count toward
+                // the rule's unit on the instance's lane (`units::counts_toward`).
                 RateMetric::Unit(_)
                     if snapshot.known
                         >= Count::from_micros(i128::from(row.terms.threshold) * 1_000_000) =>
@@ -549,11 +549,14 @@ impl SelectedRates {
 
     /// Reserve over `classes`, the prepared attempt's physical class names. The list is shared
     /// (the checkpoint's own), so the hold names its classes without copying one; each class's
-    /// counted high-water lives in the attempt's own usage facts, never in the hold.
+    /// counted high-water lives in the attempt's own usage facts, never in the hold. `lane`: the
+    /// instance's own lane, shared into the hold: a unit-count row counts only the classes that
+    /// count toward its unit there.
     fn reserve_shared(
         self: &Arc<Self>,
         terms: impl IntoIterator<Item = RateTerms, IntoIter: ExactSizeIterator>,
         classes: &Arc<[busbar_contract::kept::Text]>,
+        lane: &busbar_contract::kept::Text,
     ) -> Result<RateHold, RateRefusal> {
         if classes.len() > MAX_CLASSES
             || classes.iter().enumerate().any(|(at, class)| {
@@ -611,6 +614,7 @@ impl SelectedRates {
             minute,
             phase: Phase::Reserved,
             classes: Arc::clone(classes),
+            lane: lane.clone(),
             // No class to report is every class reported.
             authoritative: classes.is_empty(),
         })
@@ -673,27 +677,33 @@ impl SelectedRates {
         }
     }
 
-    /// Add `delta` known units to every unit-count row of `captures`, all or none: one row that
-    /// cannot take it exhausts them all.
+    /// Add to every unit-count row of `captures` the rise of `view` that counts toward the row's
+    /// unit on `lane` ([`unit_rise`]), all or none: one row that cannot take its rise exhausts
+    /// them all.
     fn add_known(
         captures: &[Captured],
         locks: &mut Locked<'_>,
         minute: u64,
-        delta: Count,
+        lane: &str,
+        view: &EffectiveCountView<'_>,
     ) -> Result<(), RateObservationError> {
-        if captures.iter().any(|row| {
-            matches!(row.terms.metric, RateMetric::Unit(_))
-                && row.cell(locks, minute).known.checked_add(delta).is_err()
+        if captures.iter().any(|row| match row.terms.metric {
+            RateMetric::Unit(unit) => match unit_rise(unit, lane, view) {
+                Ok(rise) => row.cell(locks, minute).known.checked_add(rise).is_err(),
+                Err(_) => true,
+            },
+            RateMetric::Requests => false,
         }) {
             Self::exhaust_rows(captures, locks, minute);
             return Err(RateObservationError::Arithmetic);
         }
         for row in captures {
-            if matches!(row.terms.metric, RateMetric::Unit(_)) {
+            if let RateMetric::Unit(unit) = row.terms.metric {
+                let rise = unit_rise(unit, lane, view).expect("all-row checked unit rise");
                 let cell = row.cell(locks, minute);
                 cell.known = cell
                     .known
-                    .checked_add(delta)
+                    .checked_add(rise)
                     .expect("all-row checked unit addition");
             }
         }
@@ -722,6 +732,31 @@ impl SelectedRates {
     }
 }
 
+/// The rise of `view` that counts toward `unit` on `lane`: for each class of the unit
+/// (`units::counts_toward`), its quantity above the high-water its attempt already counted. A
+/// class outside the unit adds nothing. `Err`: the sum leaves the count range.
+fn unit_rise(
+    unit: &str,
+    lane: &str,
+    view: &EffectiveCountView<'_>,
+) -> Result<Count, busbar_contract::count::CountError> {
+    Count::total(
+        view.0
+            .iter()
+            .filter(|value| super::units::counts_toward(unit, lane, value.class))
+            .map(|value| {
+                // Both values are nonnegative; subtracting the smaller is exact and cannot
+                // overflow.
+                value
+                    .quantity
+                    .unwrap_or(Count::ZERO)
+                    .max(value.counted)
+                    .checked_sub(value.counted)
+                    .expect("nonnegative high-water difference")
+            }),
+    )
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Reserved,
@@ -736,6 +771,9 @@ struct RateHold {
     phase: Phase,
     /// The prepared attempt's physical classes (its shared list), in declaration order.
     classes: Arc<[busbar_contract::kept::Text]>,
+    /// The instance's own lane (its seat's shared text): a unit-count row counts the classes
+    /// that count toward its unit on this lane's plane.
+    lane: busbar_contract::kept::Text,
     /// Whether the last observed view reported every class (kept as each view is observed).
     authoritative: bool,
 }
@@ -776,7 +814,8 @@ impl RateHold {
 
     /// Observe a declaration-aligned view: entry `i` is the hold's class `i`, so each class is
     /// matched by its position, never searched for. Each entry carries the high-water its
-    /// attempt has already counted, so only the rise above it is added.
+    /// attempt has already counted, so only the rise above it is added, and each unit-count row
+    /// adds only the rise of the classes of its own unit.
     fn observe(&mut self, view: &EffectiveCountView<'_>) -> Result<(), RateObservationError> {
         if self.phase != Phase::Committed {
             return Err(RateObservationError::Sealed);
@@ -791,25 +830,9 @@ impl RateHold {
         {
             return Err(RateObservationError::InvalidView);
         }
-        let delta = Count::total(view.0.iter().map(|value| {
-            // Both values are nonnegative; subtracting the smaller is exact and cannot overflow.
-            value
-                .quantity
-                .unwrap_or(Count::ZERO)
-                .max(value.counted)
-                .checked_sub(value.counted)
-                .expect("nonnegative high-water difference")
-        }));
         let rates = self.rates.clone();
         let mut locks = rates.lock(&self.captures);
-        let delta = match delta {
-            Ok(delta) => delta,
-            Err(_) => {
-                SelectedRates::exhaust_rows(&self.captures, &mut locks, self.minute);
-                return Err(RateObservationError::Arithmetic);
-            }
-        };
-        SelectedRates::add_known(&self.captures, &mut locks, self.minute, delta)?;
+        SelectedRates::add_known(&self.captures, &mut locks, self.minute, &self.lane, view)?;
         self.authoritative = view.0.iter().all(|value| value.authoritative);
         Ok(())
     }
