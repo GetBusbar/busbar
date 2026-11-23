@@ -145,8 +145,8 @@ async fn boot_starts_a_keyless_lane_declared_none() {
     let result = crate::root::real_store::build_boot_generation(cfg, plugin_config, &rules).await;
     let (app, rotate, limits) = result.expect("`api_key: none` starts the lane");
     limits.stage_boot();
-    if !crate::root::kernel::ROOT_CARD.keeps_store() {
-        crate::root::kernel::ROOT_CARD
+    if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
+        crate::root::kernel::ROOT_RATE_CARD
             .keep_in_store(
                 app.governance
                     .as_ref()
@@ -157,7 +157,7 @@ async fn boot_starts_a_keyless_lane_declared_none() {
             )
             .expect("the native rate-card Store binds");
     };
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("actual rate history boots");
