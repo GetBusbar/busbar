@@ -41,7 +41,7 @@ crate::kind! {
         }
         /// One term of the candidate's cost recipe (today's busbar_contract::signal::route_cost Term), built by
         /// core: price_per_unit from the operator's rate card for this member and class (NaN with
-        /// COST_UNPRICED when the card has no price), expected_units from the plane's EXPECT for this
+        /// COST_UNPRICED when the rate card has no price), expected_units from the plane's EXPECT for this
         /// request or its D_USAGE_CLASS default (§8.6). Tail = class text. A hook multiplies; core prices.
         pub struct CostTermRec {
             pub price_per_unit: f64,
@@ -76,8 +76,8 @@ crate::kind! {
             B_PERIOD = 0x0109;
             B_GROUP = 0x010A;
             /// answer: VERDICT, then ORDER (u32 LE indices) | RESTRICT* (text) | MESSAGE (text) | REWRITE.
-            /// REWRITE body = the generic CONVERSATION JSON shape (dialect-neutral; never the caller's dialect).
-            /// Core hands it to the plane's `rewrite` (§8.6), which re-encodes it in the client's dialect.
+            /// REWRITE body = the generic CONVERSATION JSON shape (protocol-neutral; never the caller's wire protocol).
+            /// Core hands it to the plane's `rewrite` (§8.6), which re-encodes it in the client's protocol.
             VERDICT = 0x0110;
             ORDER = 0x0111;
             RESTRICT = 0x0112;
@@ -87,7 +87,7 @@ crate::kind! {
             D_POINTS = 0x0180;
             /// Round 12, describe: one routing-strategy word this hook answers at POINT_ROUTE (text,
             /// `[a-z][a-z0-9_-]{0,31}`; at most 8; requires POINT_ROUTE in D_POINTS, else DescribeInvalid).
-            /// Replaces today's MARK_WORD_HOOK marks. A pool that names the word as its ranking strategy is
+            /// Replaces today's MARK_WORD_HOOK marks. A member set that names the word as its ordering strategy is
             /// served by this hook, and the view carries the word as FACT_TEXT(S_ROUTING_POLICY) (§12.25).
             D_WORD = 0x0181;
             /// 1.6 growth, nested in CANDIDATE: C_MEMBER (TEXT, the member's name); C_TAG_PAIR* (pair shape, one
@@ -110,20 +110,20 @@ crate::kind! {
             VERB_RESTRICT: u32 = 3;
             VERB_REJECT: u32 = 4;
             VERB_REWRITE: u32 = 5;
-        /// Hook-only signal keys (FACT / FACT_TEXT). The request-shape signals of round 1 (requested model,
-        /// total chars, message, tool and system counts, stream, max tokens) are the generic PJ_* keys now;
+        /// Hook-only signal keys (FACT / FACT_TEXT). The request-shape signals of round 1 (requested member,
+        /// total chars, item and system counts, stream, max tokens) are the generic PJ_* keys now;
         /// 0x100..=0x106 are retired.
             S_BUDGET_REMAINING_MICROS: u32 = 0x107;
             S_USER_SUBJECT: u32 = 0x108;
             S_ATTEMPT: u32 = 0x109;
             S_PREVIOUS_FAILURE: u32 = 0x10A;
         /// 0x10B (S_RESPONSE_TOKENS_OUT) is retired with hook 2.0 (E.9: named by no image).
-        /// S_ROUTING_POLICY (FACT_TEXT, round 12): the strategy word the pool named, when core resolved the
-        /// pool's strategy to this instance by D_WORD (§12.25); absent otherwise.
+        /// S_ROUTING_POLICY (FACT_TEXT, round 12): the strategy word the member set named, when core resolved
+        /// the member set's strategy to this instance by D_WORD (§12.25); absent otherwise.
             S_OUTCOME: u32 = 0x10C;
             S_STATUS: u32 = 0x10D;
             S_ROUTING_POLICY: u32 = 0x10E;
-        /// round 6 (FACT_TEXT): the request's pool (operator name), its ingress protocol (the plane dialect
+        /// round 6 (FACT_TEXT): the request's member set (operator name), its ingress protocol (the plane's protocol
         /// text, e.g. "alpha"), and the calling API key's id and name (operator vocabulary; absent for
         /// unkeyed callers). S_REMAINING_CANDIDATES (FACT): candidates left after this attempt.
             S_POOL: u32 = 0x10F;
@@ -131,11 +131,11 @@ crate::kind! {
             S_KEY_ID: u32 = 0x111;
             S_KEY_NAME: u32 = 0x112;
             S_REMAINING_CANDIDATES: u32 = 0x113;
-        /// Round 17 (today's StageView `at` and `model`, contract abi/hook/mod.rs:700-719). S_STAGE (FACT): which
+        /// Round 17 (today's StageView fields, contract abi/hook/mod.rs:700-719). S_STAGE (FACT): which
         /// operator stage fired the POINT_NOTIFY tap, one of STAGE_*; **present exactly on a stage tap** (today's
         /// candidate/routing/response taps) and absent on a request-stage call, so its presence is today's
-        /// "this view has a `stage` object". S_STAGE_MODEL (FACT_TEXT): the attempt's model (today's
-        /// `stage.model`, STAGE_HAS_MODEL), not PJ_MODEL (the model the client asked for); absent when today's
+        /// "this view has a `stage` object". Key 0x115 (FACT_TEXT): the attempt's member (today's
+        /// stage member field), not the PJ_* key for the member the client asked for; absent when today's
         /// presence bit is clear.
             S_STAGE: u32 = 0x114;
             S_STAGE_MODEL: u32 = 0x115;
@@ -187,13 +187,14 @@ crate::kind! {
         /// withdrawn before it shipped (a hook knows no plane).
             RETIRED_VALUES: &[(&str, u32)] = &[("S_PLANE", 0x119)];
         }
-        // C_MODEL 0x0101 (the candidate member is C_MEMBER) and B_POOL 0x010B left with E01 phase 2 (D9).
+        // 0x0101 (the old candidate member tag; the member is C_MEMBER now) and 0x010B (the old budget member-set
+        // tag) left with E01 phase 2 (D9).
         retired { 0x0101, 0x010B }
         /// In-process opinion. Answer: VERDICT + its data, plus METRIC* (generic, any point). At POINT_NOTIFY
         /// only METRIC is read. Core clamps reject_status to 400..=499 (else 403), drops out-of-range ORDER
         /// indices, and treats MESSAGE as operator text: audited, and shown to the client only as §12.15 says.
         sync fn on(&self, h: &Host, point: u32, view: Bytes<'_>, out: &mut Out<'_>) -> Result<(), Fail> { let _ = (h, point, view, out); Err(crate::fail::Fail::unsupported()) }
-        /// The same, when the opinion needs I/O (hook-webrequest). Off the hot path. Declare exactly one of on / on_io.
+        /// The same, when the opinion needs I/O (an I/O hook). Off the hot path. Declare exactly one of on / on_io.
         async fn on_io(&self, h: &'static Host, point: u32, view: ChainBytes) -> Result<Reply, Fail> { let _ = (h, point, view); Err(crate::fail::Fail::unsupported()) }
 
         extras {
