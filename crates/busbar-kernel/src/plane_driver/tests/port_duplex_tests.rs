@@ -1542,7 +1542,7 @@ fn a_cut_session_hands_its_plane_the_reason_and_writes_its_last_message_before_t
         "the session ends refused for budget: {:?}",
         ran.result
     );
-    let mut reason = vec![0u8; 8];
+    let mut reason = vec![0u8; 16];
     reason[..4].copy_from_slice(&busbar_plugin_abi::plane::END_BUDGET_EXHAUSTED.to_le_bytes());
     let handed = ran.plane.handed();
     assert_eq!(
@@ -1605,7 +1605,7 @@ fn a_session_at_its_limit_hands_its_plane_the_deadline_and_writes_its_last_messa
     *session.script.until.lock().unwrap() = Some(tokio::time::Instant::now());
     let ran = session.run();
     assert!(ran.result.is_ok(), "{:?}", ran.result);
-    let mut reason = vec![0u8; 8];
+    let mut reason = vec![0u8; 16];
     reason[..4].copy_from_slice(&busbar_plugin_abi::plane::END_DEADLINE.to_le_bytes());
     let handed = ran.plane.handed();
     assert_eq!(
@@ -1653,7 +1653,7 @@ fn a_session_at_its_limit_on_a_plane_without_d_ending_is_told_the_caller_is_gone
 
 /// The EndingRec core hands a plane it ends for an output gate's refusal (END_POLICY_BLOCKED).
 fn policy_blocked() -> Handed {
-    let mut reason = vec![0u8; 8];
+    let mut reason = vec![0u8; 16];
     reason[..4].copy_from_slice(&busbar_plugin_abi::plane::END_POLICY_BLOCKED.to_le_bytes());
     (FROM_CORE, 0, busbar_plugin_abi::plane::P_ENDING, reason)
 }
