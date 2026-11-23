@@ -48,7 +48,6 @@ const EXACT: &[&str] = &[
     "authorization",
     "proxy-authorization",
     "cookie",
-    "x-api-key",
 ];
 
 /// `_`-delimited tails that name secret material (`foo_secret`, `bar_token`, `baz_key`).

@@ -24,7 +24,7 @@ Rename the pool (or the provider or model) so every name is distinct, and update
 
 ```text
 models:
-  fast: { provider: openai }
+  fast: { provider: example-provider }
 pools:
   fast: { members: [fast] }
 ```

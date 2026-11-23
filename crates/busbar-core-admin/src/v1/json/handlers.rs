@@ -3279,7 +3279,7 @@ pub(crate) async fn put_config_settings(
     let rate_card_origin = format!("config/settings by {actor}");
     let expected = ok_or_respond!(if_match_version(&headers));
     let raw: serde_json::Value = ok_or_respond!(boxed json_body(&body, "config settings"));
-    // ROOT-TERM-CUT: the rate card and the request fee are the fallback plane's own. A stored
+    // ROOT-TERM-CUT: the rate card and the request fee are the owning plane's own. A stored
     // overlay may still hold the 1.5.x root keys (read, and applied to that plane), but none is
     // written again.
     if let Some(key) = ["rate_card", "per_request_fee"]
@@ -3287,7 +3287,7 @@ pub(crate) async fn put_config_settings(
         .find(|key| raw.get(key).is_some())
     {
         return err_json(&AdminError::Validation(format!(
-            "`{key}` is no root setting: the rate card and the request fee are the llm plane's \
+            "`{key}` is no root setting: the rate card and the request fee are the owning plane's \
              own (`pools.rate_card`, `pools.fees.per_request`); edit them through the \
              configuration document (`document_patch` on `/pools/rate_card` or `/pools/fees`)"
         )));

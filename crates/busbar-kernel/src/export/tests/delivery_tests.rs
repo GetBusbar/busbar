@@ -107,12 +107,12 @@ fn custody_count(instance: &str, stream: &str, level: &str) -> u64 {
 fn custody_is_counted_per_instance_stream_and_level() {
     crate::snapshot::init_for_test(Duration::from_secs(3600));
     count_custody("file-a", ExportStream::Logs, CUSTODY_ACCEPTED);
-    count_custody("otlp-b", ExportStream::Logs, CUSTODY_DURABLE);
-    count_custody("otlp-b", ExportStream::Logs, CUSTODY_DURABLE);
-    count_custody("otlp-b", ExportStream::Events, CUSTODY_NONE);
+    count_custody("example-b", ExportStream::Logs, CUSTODY_DURABLE);
+    count_custody("example-b", ExportStream::Logs, CUSTODY_DURABLE);
+    count_custody("example-b", ExportStream::Events, CUSTODY_NONE);
     assert_eq!(custody_count("file-a", "logs", "accepted"), 1);
-    assert_eq!(custody_count("otlp-b", "logs", "durable"), 2);
-    assert_eq!(custody_count("otlp-b", "events", "none"), 0);
+    assert_eq!(custody_count("example-b", "logs", "durable"), 2);
+    assert_eq!(custody_count("example-b", "events", "none"), 0);
 }
 
 const NOW: u64 = 1_800_000_000;

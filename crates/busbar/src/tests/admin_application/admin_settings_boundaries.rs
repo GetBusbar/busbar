@@ -450,7 +450,7 @@ async fn test_admin_v1_config_settings_unknown_field_400() {
     let body = json::parse_value(&bad.bytes().await.unwrap()).unwrap();
     assert_eq!(body["error"]["code"], "invalid_request");
 
-    // The root card and fee are no root settings: the LLM plane's block owns them
+    // The root card and fee are no root settings: the plane's block owns them
     // (`pools.rate_card`, `pools.fees`), so a settings PUT naming either is refused, the remedy
     // naming where they are edited now; nothing reaches the overlay.
     for retired in [

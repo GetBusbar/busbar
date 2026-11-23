@@ -594,7 +594,7 @@ pub(super) fn metrics_operations(paths: &mut Map<String, Value>) {
     ] {
         let scope = crate::v1::contract::required_scope(&axum::http::Method::GET, path);
         let mut operation = json!({
-            "summary": format!("{summary}, in the representation `Accept` selects: Prometheus text (absent, `*/*`, `text/plain` or nothing recognised), OpenMetrics text, or JSON"),
+            "summary": format!("{summary}, in the representation `Accept` selects: text exposition 0.0.4 (absent, `*/*`, `text/plain` or nothing recognised), OpenMetrics text, or JSON"),
             "security": [{"bearerAuth": []}],
             "x-busbar-required-scope": scope.as_str(),
             RESPONSES_KEY: {
@@ -606,7 +606,7 @@ pub(super) fn metrics_operations(paths: &mut Map<String, Value>) {
                     },
                     "content": {
                         "application/json": {"schema": {"$ref": "#/components/schemas/MetricsDocument"}},
-                        "text/plain": {"schema": {"type": "string", "description": "Prometheus text exposition format 0.0.4"}},
+                        "text/plain": {"schema": {"type": "string", "description": "Text exposition format 0.0.4 (OpenMetrics/Prometheus-compatible)"}},
                         "application/openmetrics-text": {"schema": {"type": "string", "description": "OpenMetrics text format 1.0.0"}}
                     }
                 },

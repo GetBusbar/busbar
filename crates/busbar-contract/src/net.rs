@@ -74,7 +74,8 @@ pub const METADATA_HOSTS: &[&str] = &[
 
 /// TRUE for an IPv4 literal no busbar guard may connect to: loopback, link-local (which is where the
 pub fn ipv4_is_internal(v4: &Ipv4Addr) -> bool {
-    const AZURE_WIRESERVER: Ipv4Addr = Ipv4Addr::new(168, 63, 129, 16);
+    /// The platform wire-server address (168.63.129.16): a cloud VM's hypervisor services answer on it.
+    const PLATFORM_WIRE_SERVER_V4: Ipv4Addr = Ipv4Addr::new(168, 63, 129, 16);
     let o = v4.octets();
     v4.is_loopback()
         || v4.is_link_local()
@@ -82,7 +83,7 @@ pub fn ipv4_is_internal(v4: &Ipv4Addr) -> bool {
         || is_cgnat_shared_v4(v4)
         || v4.is_unspecified()
         || v4.is_broadcast()
-        || *v4 == AZURE_WIRESERVER
+        || *v4 == PLATFORM_WIRE_SERVER_V4
         || v4.is_multicast()
         || v4.is_documentation()
         || o[0] == 0
@@ -500,7 +501,7 @@ pub enum UrlFamily {
     /// The web schemes [`UrlFamily::of`] names: the WHATWG URL rules (`\` is `/`, slashes after
     /// the scheme skipped, the host percent-decoded).
     Web,
-    /// Every other scheme (`ldap`, `ldaps`, …): RFC 3986 (the authority opens with
+    /// Every other scheme (`ftp`, `sftp`, …): RFC 3986 (the authority opens with
     /// exactly `//` and ends at the first `/`, `?` or `#`).
     Generic,
 }

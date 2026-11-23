@@ -777,7 +777,7 @@ pub(crate) fn pools_grammar(instance: &str) -> crate::config::Grammar {
     with_pools_plane(crate::config::Grammar::empty(), instance)
 }
 
-/// The plane `instance` as the provider catalog admits it, keeping its members where plane-llm
+/// The plane `instance` as the provider catalog admits it, keeping its members where the plane
 /// declares them in its block (D_UPSTREAM_PATH `/models/*`, D_GROUP_PATH `/*`).
 pub(crate) fn pools_plane(
     instance: &str,
@@ -793,15 +793,15 @@ pub(crate) fn pools_plane(
     }
 }
 
-/// The llm plane's block as `deploy` carries it (its section, core's words lifted off).
+/// The models plane's block as `deploy` carries it (its section, core's words lifted off).
 pub(crate) fn pools_block(deploy: &crate::config::DeployCfg) -> busbar_contract::yaml::Value {
     deploy
         .door_sections()
         .remove(LLM)
-        .expect("the document writes the llm plane's `pools:` block")
+        .expect("the document writes the models plane's `pools:` block")
 }
 
-/// The member `name` of the llm plane's block, read with core's member grammar.
+/// The member `name` of the models plane's block, read with core's member grammar.
 pub(crate) fn pools_model(
     deploy: &crate::config::DeployCfg,
     name: &str,

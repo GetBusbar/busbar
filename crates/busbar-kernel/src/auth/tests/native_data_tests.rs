@@ -1132,7 +1132,7 @@ async fn native_data_scans_later_duplicate_bound_carrier_before_verification() {
 }
 
 /// RFC 9449 s4.3 (9): a DPoP proof names the URL the request was received at. On an
-/// audience-bound plane (MCP's `canonical_uri`, RFC 8707) the audience is the resource's name, and
+/// audience-bound plane (a plane's `canonical_uri`, RFC 8707) the audience is the resource's name, and
 /// its origin can differ from core's public URL, where the request actually arrives: the proof's
 /// origin is the public URL. With no public URL configured the plane's own canonical URI is the
 /// only URL the route can state.
@@ -1140,12 +1140,12 @@ async fn native_data_scans_later_duplicate_bound_carrier_before_verification() {
 async fn audience_bound_route_names_the_public_url_in_its_dpop_proof() {
     let mut f = fixture(true);
     let route = Arc::get_mut(&mut f.route).unwrap();
-    route.audience = Some(Arc::from("https://mcp.example.com/mcp"));
+    route.audience = Some(Arc::from("https://api.example.com/plane-a"));
     route.public_url = Some(Arc::from("https://gw.example.com"));
     assert_eq!(f.route.proof_url(), Some("https://gw.example.com"));
     let route = Arc::get_mut(&mut f.route).unwrap();
     route.public_url = None;
-    assert_eq!(f.route.proof_url(), Some("https://mcp.example.com/mcp"));
+    assert_eq!(f.route.proof_url(), Some("https://api.example.com/plane-a"));
 }
 
 #[tokio::test]
@@ -1579,7 +1579,7 @@ struct NoSelection {
     pending: Arc<NativeDataPending>,
 }
 
-/// One authenticated request on an llm-shaped route (no resource kinds) under the key's group
+/// One authenticated request on a route with no resource kinds, under the key's group
 /// `limits`, through verification, its unit, the plane's `request` and core's money admission.
 async fn no_selection_request(
     limits: Vec<crate::config::groups::LimitCfg>,
@@ -2157,7 +2157,7 @@ enum DataOutcome {
 /// outside the caller's scope (no `LK_CALLER`, or the instance-wide chain), and a COMMIT of a record
 /// that is not the caller's (no `REC_CALLER`), end the session before anything is admitted; the
 /// caller-scoped forms are taken (and held by the pending screen until admission). An append to the
-/// caller's own chain (exactly `LK_CALLER | LK_CHAIN`, the A2A plane's task event chain) is taken;
+/// caller's own chain (exactly `LK_CALLER | LK_CHAIN`, a message plane's task event chain) is taken;
 /// the instance-wide chain, a caller chain STORE with any further flag, and a chain DELETE are not.
 /// The caller chain append is taken only for a verified subject: the anonymous caller (the open
 /// chain's principal, whose scope is a session handle) is refused with `UnverifiedCallerChain`.
@@ -2741,10 +2741,10 @@ fn an_instance_challenge_is_written_for_its_route() {
         super::instance_challenge(
             TEXT,
             Some("https://gw.example.com/"),
-            Some("https://gw.example.com/mcp")
+            Some("https://gw.example.com/plane-a")
         )
         .as_deref(),
-        Some("Bearer resource_metadata=\"https://gw.example.com/.well-known/oauth-protected-resource/mcp\"")
+        Some("Bearer resource_metadata=\"https://gw.example.com/.well-known/oauth-protected-resource/plane-a\"")
     );
     assert_eq!(
         super::instance_challenge(TEXT, Some("https://gw.example.com"), None).as_deref(),
@@ -2759,7 +2759,7 @@ fn an_instance_challenge_is_written_for_its_route() {
         super::instance_challenge(
             TEXT,
             Some("https://gw.example.com"),
-            Some("https://other.example.com/mcp")
+            Some("https://other.example.com/plane-a")
         ),
         None,
         "a seat outside core's base names no mount"
