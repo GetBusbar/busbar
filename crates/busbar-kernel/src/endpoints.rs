@@ -52,10 +52,9 @@ pub async fn stats(
         .collect();
 
     // A key granted every member set reaches a lane that sits in no set as well.
-    let reaches_every_set = gov
-        .key
-        .as_ref()
-        .is_some_and(|key| crate::plane_grants::grant::Grants::of(key).reaches_every("pool"));
+    let reaches_every_set = gov.key.as_ref().is_some_and(|key| {
+        crate::plane_grants::grant::Grants::of(key).reaches_every(core_table_kind())
+    });
     let lane_visible = |i: usize| -> bool {
         if !restricted || reaches_every_set {
             return true;
@@ -159,9 +158,16 @@ pub(crate) fn lane_body(snap: busbar_kernel::store::LaneSnapshot, t: u64) -> Val
     })
 }
 
-/// The grant kind of core's own member set table (`allowed_pools`, `governance::set_allowed`): the kind
-/// a catalog judges with where no seat declares a walk kind.
-pub const CORE_TABLE_KIND: &str = "pool";
+/// The grant kind of core's own member set table (`governance::set_allowed`): the first kind the
+/// carried grant field grants ([`grant::carried_grant_field`](crate::plane_grants::grant::carried_grant_field)),
+/// read from the grant declarations, never spelled here. The kind a catalog judges with where no seat
+/// declares a walk kind; empty (judging nothing) where no declaration names the field.
+#[must_use]
+pub fn core_table_kind() -> &'static str {
+    crate::plane_grants::grant::grant_kinds(&crate::plane_grants::grant::carried_grant_field())
+        .and_then(|kinds| kinds.first().copied())
+        .unwrap_or("")
+}
 
 /// `qualifier` is the door's rate card qualifier (`DoorFacts.plane`), not a plane key: the catalogue is
 /// the plane it names ([`LaneQualifier::plane_key`](crate::plane_driver::dispatch::LaneQualifier::plane_key)).
@@ -189,10 +195,11 @@ pub fn catalog_names(
     // A name is listed exactly when admission would approve the key's call of it (Approve, ONE
     // PATH step 3: `plane_grants::grant::approves`, deny by default, `["*"]` = every item), so
     // the catalog never shows a name its caller cannot call. No seat declares a walk kind for
-    // core's own table, so core's member set kind judges it (`CORE_TABLE_KIND`).
+    // core's own table, so core's member set kind judges it ([`core_table_kind`]).
+    let table_kind = core_table_kind();
     let visible = |name: &str| -> bool {
         match gov.key.as_deref() {
-            Some(key) => crate::plane_grants::grant::approves(key, Some(CORE_TABLE_KIND), name),
+            Some(key) => crate::plane_grants::grant::approves(key, Some(table_kind), name),
             None => true,
         }
     };
