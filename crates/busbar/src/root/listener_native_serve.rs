@@ -523,9 +523,11 @@ fn supervise(
     let (mut lanes, session_lanes) = session::lanes();
     let (close, closed) = oneshot::channel();
     let mut close = Some(close);
-    // Boxed: the driver future is large and an idle connection holds only the pointer.
+    // Boxed: the driver future is large and an idle connection holds only the pointer. Started
+    // through the feed-end entry (with no policy) so an adopted connection's driver, which carries
+    // one, is the same future type and can replace it in place.
     let (park, mut parked_rx) = oneshot::channel();
-    let mut driver = Box::pin(session::drive_parking(
+    let mut driver = Box::pin(session::drive_parking_with_feed_end(
         conn,
         io,
         progress,
@@ -541,6 +543,7 @@ fn supervise(
             read_holders: Some(holders),
         },
         park_plain.then_some(park),
+        None,
     ));
     Ok(async move {
         let mut driver_done = false;
