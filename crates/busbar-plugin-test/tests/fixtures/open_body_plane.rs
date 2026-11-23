@@ -71,7 +71,7 @@ fn message(out: &mut Out<'_>, flags: u32, payload: &[u8]) -> Result<(), Fail> {
 }
 
 impl Plane for OpenBodyPlane {
-    type Session = ();
+    type Session = Vec<u8>;
 
     fn request(
         &self,
@@ -79,7 +79,7 @@ impl Plane for OpenBodyPlane {
         _: &PlaneReq<'_>,
         _: Bytes<'_>,
         out: &mut Out<'_>,
-    ) -> Result<(), Fail> {
+    ) -> Result<Self::Session, Fail> {
         out.put_pod(
             t::FORWARD,
             &p::Forward {
@@ -89,13 +89,13 @@ impl Plane for OpenBodyPlane {
         )?;
         out.put_fact_text(p::W_MEMBER, "session")?;
         out.put_fact(p::W_STREAM, 1)?;
-        Ok(())
+        Ok(Vec::new())
     }
 
     fn upstream(
         &self,
         _: &Host,
-        _: &mut (),
+        _: &mut Self::Session,
         _: &Target<'_>,
         out: &mut Out<'_>,
     ) -> Result<(), Fail> {
@@ -117,7 +117,7 @@ impl Plane for OpenBodyPlane {
     fn piece(
         &self,
         _: &Host,
-        _: &mut (),
+        pending: &mut Self::Session,
         from: u32,
         exchange: u32,
         flags: u32,
@@ -155,24 +155,28 @@ impl Plane for OpenBodyPlane {
                 }
             }
             p::FROM_CLIENT if flags & p::P_END != 0 => out.put(t::UP_END, &[])?,
-            p::FROM_CLIENT if bytes.get() == b"cut" && flags & p::P_FIN != 0 => {
-                out.put(t::UP_CUT, &[])?;
-            }
             p::FROM_CLIENT if flags & (p::P_TEXT | p::P_BINARY) != 0 => {
-                let kind = if flags & p::P_TEXT != 0 {
-                    p::MSG_TEXT
-                } else {
-                    p::MSG_BINARY
-                };
-                let fin = if flags & p::P_FIN != 0 { p::MSG_FIN } else { 0 };
-                message(out, kind | fin, bytes.get())?;
+                pending.extend_from_slice(bytes.get());
+                if flags & p::P_FIN != 0 {
+                    let whole = std::mem::take(pending);
+                    if whole.as_slice() == b"cut" {
+                        out.put(t::UP_CUT, &[])?;
+                    } else {
+                        let kind = if flags & p::P_TEXT != 0 {
+                            p::MSG_TEXT
+                        } else {
+                            p::MSG_BINARY
+                        };
+                        message(out, kind | p::MSG_FIN, &whole)?;
+                    }
+                }
             }
             _ => {}
         }
         Ok(())
     }
 
-    fn end(&self, _: &Host, _: (), _: &mut Out<'_>) -> Result<(), Fail> {
+    fn end(&self, _: &Host, _: Self::Session, _: &mut Out<'_>) -> Result<(), Fail> {
         Ok(())
     }
 }

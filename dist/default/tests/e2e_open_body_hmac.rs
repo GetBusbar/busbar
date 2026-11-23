@@ -248,6 +248,23 @@ async fn accepted(caller: Caller) -> WsSession {
         .expect("upgrade refused")
 }
 
+async fn fragmented_text(ws: &mut WsSession, first: &'static [u8], last: &'static [u8]) {
+    use tokio_tungstenite::tungstenite::protocol::frame::{
+        coding::{Data, OpCode},
+        Frame,
+    };
+
+    for (bytes, opcode, fin) in [(first, Data::Text, false), (last, Data::Continue, true)] {
+        ws.send(Message::Frame(Frame::message(
+            bytes,
+            OpCode::Data(opcode),
+            fin,
+        )))
+        .await
+        .expect("send caller fragment");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queued_and_live_frames_then_a_signed_terminator_and_end_stream() {
     let tls = pki();
@@ -281,11 +298,9 @@ async fn marked_caller_message_resets_without_a_terminator_or_end_stream() {
     let mut wire = member.opening().await;
     let _response = wire.answer(200, false);
     let mut ws = accepted(caller).await;
-    ws.send(Message::text("before-cut"))
-        .await
-        .expect("send data");
+    fragmented_text(&mut ws, b"before-", b"cut").await;
     wire.frame(b"before-cut", false).await;
-    ws.send(Message::text("cut")).await.expect("ask for UP_CUT");
+    fragmented_text(&mut ws, b"c", b"ut").await;
     let reset = wire.end().await.expect_err("UP_CUT sent END_STREAM");
     assert!(reset.is_remote() && reset.is_reset(), "{reset:?}");
 }
