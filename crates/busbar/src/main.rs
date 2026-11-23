@@ -814,20 +814,24 @@ async fn run(
             let offline_rules = |c: &config::RootCfg| {
                 root::door_steps::offline_root_rules(c).map_err(|errors| errors.join("\n  - "))
             };
-            config_validate::check(
-                &converting.config,
-                config_validate::Check {
-                    plugins: &deploy.plugins,
-                    unset_env_vars: &[],
-                    root: &offline_rules,
-                    fetch: None,
-                    resolve_builtins: false,
-                    // The native secret axis this boot's images published above, as `--validate`
-                    // judges with: a linked secret image (`env`, `file`) is linked, not a dropped-in
-                    // plugin the registry must hold.
-                    secret_axis: Some(&root::native_secrets::NATIVE),
-                },
-            )
+            // A successful conversion does not serve; its restarted boot narrates the
+            // configuration advisories. Every validation refusal below is kept.
+            tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {
+                config_validate::check(
+                    &converting.config,
+                    config_validate::Check {
+                        plugins: &deploy.plugins,
+                        unset_env_vars: &[],
+                        root: &offline_rules,
+                        fetch: None,
+                        resolve_builtins: false,
+                        // The native secret axis this boot's images published above, as
+                        // `--validate` judges with: a linked secret image (`env`, `file`) is
+                        // linked, not a dropped-in plugin the registry must hold.
+                        secret_axis: Some(&root::native_secrets::NATIVE),
+                    },
+                )
+            })
             .map(drop)
             .unwrap_or_else(|refused| match refused {
                 config_validate::Refusal::Config(errors) => {
