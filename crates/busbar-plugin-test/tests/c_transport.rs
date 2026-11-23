@@ -550,7 +550,7 @@ fn audit_actions_catalogue() {
     let kernel = busbar_kernel::audit::auditlog::AUDIT_ACTIONS;
     let document = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../busbar-core-admin/src/v1/json/openapi.json"
+        "/../../dist/default/openapi.json"
     ))
     .expect("the committed admin document");
     let document = json::parse_value(&document).expect("the admin document is JSON");

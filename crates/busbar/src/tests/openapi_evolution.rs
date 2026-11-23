@@ -12,7 +12,8 @@ use busbar_contract::json::JsonContainerTrait as _;
 use busbar_contract::json::{self, JsonValueTrait as _};
 use std::collections::BTreeSet;
 
-const DOCUMENT: &str = include_str!("../../../busbar-core-admin/src/v1/json/openapi.json");
+/// The admin API document the default distribution publishes (dist/default/openapi.json).
+const DOCUMENT: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/openapi.json"));
 const SCHEMA_REF: &str = "#/components/schemas/";
 const OPERATIONS: [&str; 5] = ["get", "put", "post", "delete", "patch"];
 /// Members whose value is a map of name to schema.
