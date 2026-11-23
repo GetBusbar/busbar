@@ -6,13 +6,13 @@
 
 use busbar_contract::caps::OriginKind;
 use busbar_contract::measurement::UNITS_REPORTED;
-use busbar_contract::records::{RecordStoreResult, VirtualKey};
+use busbar_contract::records::VirtualKey;
 use busbar_contract::stage_probe::{Derive, Scope};
 
 use super::*;
 use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
 use crate::governance::recovery::{RecoveryError, RecoveryEvent, RecoverySink};
-use crate::governance::unit_checkpoint::{UnitCheckpoint, UnitCheckpointSink};
+
 use crate::registry::Generation;
 
 const NOW: u64 = 1_700_000_000;
@@ -94,24 +94,12 @@ fn reported(amount: u64) -> [UnitCount; 1] {
 
 struct Quiet;
 impl EndPost for Quiet {
+    fn checkpoint_facts(&self, _key: busbar_contract::caps::UnitKey, out: &mut Vec<u8>) -> bool {
+        // Root audit facts are opaque to the kernel; supply a capture for signed custody.
+        out.extend_from_slice(b"{}");
+        true
+    }
     fn post(&self, _: &UnitCtx, _: Ended) {}
-}
-
-#[derive(Default)]
-struct Custody(Mutex<Vec<UnitCheckpoint>>);
-#[async_trait::async_trait]
-impl UnitCheckpointSink for Custody {
-    async fn persist(&self, snapshot: &UnitCheckpoint) -> RecordStoreResult<()> {
-        *locked(&self.0) = vec![snapshot.clone()];
-        Ok(())
-    }
-    async fn remove(&self, _: &UnitCheckpoint) -> RecordStoreResult<()> {
-        locked(&self.0).clear();
-        Ok(())
-    }
-    async fn replay(&self) -> RecordStoreResult<Vec<UnitCheckpoint>> {
-        Ok(locked(&self.0).clone())
-    }
 }
 
 struct Recovery;
@@ -140,9 +128,11 @@ async fn checkpoint_staged_on_change_only() {
     gov.attach_recovery_sink(Arc::new(Recovery))
         .await
         .expect("usage recovery attaches");
-    gov.attach_unit_checkpoint_sink(Arc::new(Custody::default()))
-        .await
-        .expect("running unit custody attaches");
+    gov.attach_unit_checkpoint_sink(
+        crate::governance::unit_checkpoint_store::fixture::sink().await,
+    )
+    .await
+    .expect("running unit custody attaches");
     let cost = card_cost(None);
     let money = PlaneMoney::new(gov, Arc::new(Quiet));
     money.open(UnitKey::new(1), unit(&cost));

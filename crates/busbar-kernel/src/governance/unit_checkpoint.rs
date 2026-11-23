@@ -12,6 +12,7 @@ use busbar_kernel_ledger::cost::{EntryId, RawRateEra};
 use serde::{Deserialize, Serialize};
 
 use super::recovery::RecoveryEvent;
+use super::unit_checkpoint_store::StoreUnitCheckpoints;
 use super::{GovState, RecordStoreError, RecordStoreResult};
 use crate::persistence::journal::runtime::Carried;
 
@@ -161,33 +162,6 @@ pub struct UnitRemoval<'a> {
     pub audit: Option<Carried>,
 }
 
-/// The root implements this with kernel-owned named Store slots and journal evidence.
-#[async_trait::async_trait]
-pub trait UnitCheckpointSink: Send + Sync {
-    async fn persist(&self, snapshot: &UnitCheckpoint) -> RecordStoreResult<()>;
-    async fn remove(&self, snapshot: &UnitCheckpoint) -> RecordStoreResult<()>;
-    async fn replay(&self) -> RecordStoreResult<Vec<UnitCheckpoint>>;
-    async fn recover_audit(&self, _snapshot: &UnitCheckpoint) -> RecordStoreResult<()> {
-        Ok(())
-    }
-    /// One flush batch's phase P, a result per snapshot so one failure never fails its siblings.
-    async fn persist_batch(&self, snapshots: &[UnitCheckpoint]) -> Vec<RecordStoreResult<()>> {
-        let mut out = Vec::with_capacity(snapshots.len());
-        for snapshot in snapshots {
-            out.push(self.persist(snapshot).await);
-        }
-        out
-    }
-    /// One flush batch's phase R. The default drops the audit hint (the cold lookup).
-    async fn remove_batch(&self, items: &[UnitRemoval<'_>]) -> Vec<RecordStoreResult<()>> {
-        let mut out = Vec::with_capacity(items.len());
-        for item in items {
-            out.push(self.remove(item.snapshot).await);
-        }
-        out
-    }
-}
-
 pub(crate) mod book;
 
 pub use book::UnitAuditMiss;
@@ -197,7 +171,7 @@ use book::{Pending, PendingBook};
 #[derive(Default)]
 pub(crate) struct UnitCheckpointBook {
     identity: Arc<()>,
-    pub(crate) sink: OnceLock<Arc<dyn UnitCheckpointSink>>,
+    pub(crate) sink: OnceLock<Arc<StoreUnitCheckpoints>>,
     pub(crate) pending: PendingBook,
     flushing: tokio::sync::Mutex<()>,
 }
@@ -236,7 +210,7 @@ impl GovState {
     /// request path: called once at boot (the root's `boot`), before any unit is admitted.
     pub async fn attach_unit_checkpoint_sink(
         &self,
-        sink: Arc<dyn UnitCheckpointSink>,
+        sink: Arc<StoreUnitCheckpoints>,
     ) -> RecordStoreResult<()> {
         if !self.recovery_enabled() {
             return Err(error("running unit custody requires usage recovery"));
