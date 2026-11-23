@@ -403,11 +403,11 @@ fn prices() -> Prices {
 /// [`prices`]' pools fee with a card: the pools model's tokens and `search_units`, the fee
 /// plane's `srv.read` `tool_calls` at `per_call_micros` and its own fees.
 fn carded_prices(per_call_micros: u64, per_request: i64, per_session: i64) -> Prices {
-    let mut pools: busbar_kernel::config::RateEntryCfg =
-        serde_json::from_value(serde_json::json!({ "units": { "search_units": 3 } }))
-            .expect("a rate entry");
-    pools.input_utok = 1.0;
-    pools.output_utok = 2.0;
+    let pools: busbar_kernel::config::RateEntryCfg =
+        serde_json::from_value(serde_json::json!({ "units": {
+            "search_units": 3, "input": 1, "output": 2, "cache_read": 0, "cache_write": 1,
+        } }))
+        .expect("a rate entry");
     Prices {
         pools_fee: 5,
         pools_entry: Some(pools),
@@ -645,9 +645,13 @@ fn carded_cost(
             .collect();
         serde_json::from_value(serde_json::json!({ "units": units })).expect("a rate entry")
     };
-    let mut pools = entry(&[("search_units", 3)]);
-    pools.input_utok = 1.0;
-    pools.output_utok = 2.0;
+    let pools = entry(&[
+        ("search_units", 3),
+        ("input", 1),
+        ("output", 2),
+        ("cache_read", 0),
+        ("cache_write", 1),
+    ]);
     let card = std::collections::BTreeMap::from([
         (POOLS_MODEL.to_string(), pools),
         (PLANE_LANE_SEP.to_string(), Default::default()),
@@ -1086,9 +1090,13 @@ mod dated_pricing {
                 .collect();
             serde_json::from_value(serde_json::json!({ "units": units })).expect("a rate entry")
         };
-        let mut pools = entry(&[("search_units", 3)]);
-        pools.input_utok = 1.0;
-        pools.output_utok = 2.0;
+        let pools = entry(&[
+            ("search_units", 3),
+            ("input", 1),
+            ("output", 2),
+            ("cache_read", 0),
+            ("cache_write", 1),
+        ]);
         let card = std::collections::BTreeMap::from([
             (POOLS_MODEL.to_string(), pools),
             (PLANE_LANE_SEP.to_string(), Default::default()),

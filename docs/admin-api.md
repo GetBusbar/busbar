@@ -679,10 +679,9 @@ that `/usage` truncates to micro-units. The two can also differ for reasons that
 
 **A rate finer than one nano-unit.** The card is integers: nano-units per unit. A configured or
 corrected rate that is not a whole number of nano-units is refused where it is configured, never
-rounded: `amend-rate-history` answers `400 invalid_request`, and a configuration whose
-`input_utok`, `output_utok`, `cache_read_utok` or `cache_write_utok` is finer than one nano-unit
-(more than three decimals of micro-units, or past about 1.8e16) is invalid, as is an open-class rate
-under `units:`. A `null` `nanos_per_unit` is therefore only a stored rate that was not refused at
+rounded: `amend-rate-history` answers `400 invalid_request`, and a configuration whose rate
+under `units:` is finer than one nano-unit (more than three decimals of micro-units) or past about
+1.8e16 is invalid. A `null` `nanos_per_unit` is therefore only a stored rate that was not refused at
 entry. The card holds that class as an unpriced cell, and a count of it cannot be priced: it is
 neither zero nor rounded. `GET /usage` for a day with such a row answers `409 unpriced_class` (a
 range read, `from`/`to`, does not refuse: the cell that holds the row is served with
@@ -732,7 +731,6 @@ places. "Truncated" means toward zero, once, from the exact sum (see the arithme
 | `POST /ledger/amend-rate-history` | request `per_request_fee` | minor units | JSON integer, never negative | exact |
 | `POST /ledger/amend-rate-history` | request `rates[].micro_per_unit` | micro-units per unit of the class | JSON number, read from its decimal text; at most three decimals | exact (finer is refused) |
 | The configuration file (and `PUT /config/settings` `document_patch`) | `pools.fees.per_request`, `pools.fees.per_session` (a plane's own `fees:`) | minor units | JSON integer | exact |
-| The configuration file (and `PUT /config/settings` `document_patch`) | `pools.rate_card.<lane>.input_utok`, `output_utok`, `cache_read_utok`, `cache_write_utok` | micro-units per token | JSON number | exact when it has at most three decimals; finer is refused |
 | The configuration file (and `PUT /config/settings` `document_patch`) | `pools.rate_card.<lane>.units.<class>` | micro-units per unit of the class | JSON integer, or a decimal string | exact (finer than a nano-unit is refused) |
 
 The `amend-rate-history` answer, and `GET /ledger/migration`, carry no money figure.
