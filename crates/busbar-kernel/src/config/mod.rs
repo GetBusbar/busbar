@@ -2479,7 +2479,7 @@ fn resolve_advised(
 fn accept_backend_section(block: Option<&busbar_contract::yaml::Value>, errors: &mut Vec<String>) {
     let section =
         busbar_contract::crypto::CONFIG_SECTION.unwrap_or(busbar_contract::crypto::BACKEND);
-    let text = match block.map(serde_json::to_string).transpose() {
+    let text = match block.map(busbar_contract::json::to_string).transpose() {
         Ok(text) => text,
         Err(error) => {
             errors.push(coded::config_section_invalid(format!("{section}: {error}")).into());
