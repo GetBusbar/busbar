@@ -58,7 +58,7 @@ S2:concept-words	crates/busbar-contract/src/transport/wire.rs	12
 S2:concept-words	crates/busbar-contract/src/unit.rs	4
 S2:concept-words	crates/busbar-contract/src/upstream.rs	3
 S2:concept-words	crates/busbar-core-admin/src/admin_codec/claims.rs	1
-S2:concept-words	crates/busbar-core-admin/src/keys.rs	30
+S2:concept-words	crates/busbar-core-admin/src/keys.rs	29
 S2:concept-words	crates/busbar-core-admin/src/v1/contract/mod.rs	48
 S2:concept-words	crates/busbar-core-admin/src/v1/contract/taxonomy.rs	3
 S2:concept-words	crates/busbar-core-admin/src/v1/json/config_document.rs	4
