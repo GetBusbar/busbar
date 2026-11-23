@@ -909,15 +909,21 @@ pub(crate) fn declared_planes(
         let pointers: Vec<_> = described.registration_paths().collect();
         let authored = busbar_contract::json::parse_value(&instance.config)
             .map_err(|e| format!("{}: its authored config is invalid: {e}", instance.name))?;
+        let section = section_key(&described, &instance.name);
         let declared = library
-            .declared(
-                &instance.name,
-                &section_key(&described, &instance.name),
-                &authored,
-                &pointers,
-            )
+            .declared(&instance.name, &section, &authored, &pointers)
             .map_err(|errors| errors.join("; "))?;
-        instance.config = busbar_contract::json::to_vec(&declared.visible_bag).map_err(|e| {
+        let mut resolved;
+        let visible = if section == streams::SECTION {
+            resolved = declared.visible_bag.clone();
+            streams::resolve(&mut resolved, &library.deployed)
+                .and_then(|()| streams::validate(&resolved))
+                .map_err(|error| format!("{}: {error}", instance.name))?;
+            &resolved
+        } else {
+            &declared.visible_bag
+        };
+        instance.config = busbar_contract::json::to_vec(visible).map_err(|e| {
             format!(
                 "{}: its visible config cannot be encoded: {e}",
                 instance.name
@@ -1900,7 +1906,14 @@ impl Steps<'_> {
             busbar_contract::kinds::codes::KindCode::Plane,
         );
         let prefix = self.prefix();
-        let driver = PortDriver::new(
+        let streams = self
+            .registry
+            .described(spec.identity)
+            .filter(|facts| section_key(facts, spec.name) == streams::SECTION)
+            .map(|_| busbar_contract::json::parse_value(spec.config_json))
+            .transpose()
+            .map_err(|error| OpenError::Unknown(format!("streams settings: {error}")))?;
+        let driver = PortDriver::with_selected_routes(
             port,
             Arc::clone(&services),
             caller.clone(),
@@ -1908,6 +1921,11 @@ impl Steps<'_> {
             Arc::new(hooks.refusals()),
             // The operator's `routes.<id>.auth` choice arrives with the K7 config (slice 9 leaves it unset).
             &|_| None,
+            &|route| {
+                streams
+                    .as_ref()
+                    .is_none_or(|bag| streams::serves(bag, route))
+            },
         )
         .map_err(|error| {
             OpenError::Unknown(format!(
@@ -3872,8 +3890,11 @@ pub(super) async fn finish_with_store(
             }
         }
         if let Some(retained) = declared.get(&instance.name) {
-            let visible = busbar_contract::json::parse_value(answer.config_json.as_slice())
+            let mut visible = busbar_contract::json::parse_value(answer.config_json.as_slice())
                 .map_err(|_| "CONFIG: invalid plane CONFIG")?;
+            if section_key(&described, &instance.name) == streams::SECTION {
+                streams::remove_resolved(&mut visible, &retained.visible_bag);
+            }
             let complete = retained
                 .reattach(&visible)
                 .map_err(|errors| errors.join("; "))?;
@@ -4219,6 +4240,9 @@ mod seat_mount;
 /// `Registry::open_transport` and published for the connector.
 #[path = "min3_transports.rs"]
 pub(crate) mod transports;
+
+#[path = "min3_streams.rs"]
+mod streams;
 
 #[path = "min3_settled.rs"]
 mod settlement;
