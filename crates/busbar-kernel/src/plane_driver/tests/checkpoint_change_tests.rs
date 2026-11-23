@@ -34,6 +34,7 @@ fn card_cost(budget_cents: Option<u64>) -> Arc<CostModel> {
         .map(|amount| {
             vec![LimitCfg {
                 selected: None,
+                of: None,
                 metric: LimitMetric::Budget,
                 amount,
                 per: Some(LimitWindow::Month),
