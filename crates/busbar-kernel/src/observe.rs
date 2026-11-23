@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-/// The label core writes on every plugin metric: the instance's kind word (IF §12.17). There is no `plugin` label:
-/// no metric names a stamp name, module or former name (I2).
-pub const KIND_LABEL: &str = "kind";
-/// The label core writes on every MIN-3 plugin metric: the configured instance name (IF §12.17).
-pub const INSTANCE_LABEL: &str = "instance";
+/// The labels core writes on every plugin metric (IF §12.17), defined with the recorder.
+pub use busbar_ports::metric::{INSTANCE_LABEL, KIND_LABEL};
 
 /// An opaque budget group. The composition root reuses one owner for every
 /// instance of an implementation, including replacements. This is not authority.
