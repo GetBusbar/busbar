@@ -127,6 +127,10 @@ test_libs() { # test_libs [name...]: the named libraries, or every row of the ta
   if [ "$want" = "  " ] || [ "${want#* open-body-fixtures }" != "$want" ]; then
     test_open_body_fixtures || { echo "test-libs: open-body-fixtures NOT provisioned"; failed=1; }
   fi
+  # The witness plane is built from this tree: with every row, or when named.
+  if [ "$want" = "  " ] || [ "${want#* witness-plane }" != "$want" ]; then
+    test_witness_plane || { echo "test-libs: witness-plane (BUSBAR_TEST_WITNESS_PLANE_CDYLIB) NOT provisioned"; failed=1; }
+  fi
   # The issuer-squat and delegate-squat planes are built from this tree: with every row, or when named.
   if [ "$want" = "  " ] || [ "${want#* issuer-squat-plane }" != "$want" ]; then
     test_issuer_squat_plane || { echo "test-libs: issuer-squat-plane (BUSBAR_TEST_PLANE_ISSUER_SQUAT_CDYLIB, BUSBAR_TEST_PLANE_DELEGATE_SQUAT_CDYLIB) NOT provisioned"; failed=1; }
@@ -155,6 +159,20 @@ test_open_body_fixtures() {
   export BUSBAR_TEST_OPEN_BODY_PLANE_CDYLIB=$out/debug/examples/libopen_body_plane.so
   export BUSBAR_TEST_REF_AUTH_CDYLIB=$out/debug/examples/libref_auth_image.so
   test -f "$BUSBAR_TEST_OPEN_BODY_PLANE_CDYLIB" && test -f "$BUSBAR_TEST_REF_AUTH_CDYLIB"
+}
+
+# The SDK test kit's witness plane (crates/busbar-plugin-test/tests/fixtures/witness_plane.rs; GENERIC-MEMBERS
+# section 5): a non-LLM plane stating its own member-set words, for dist/default's witness_member_sets test. Built
+# from this tree in the debug profile, in the recording plane's target directory. Never a row of dist/default and
+# never a release artifact. Writes BUSBAR_TEST_WITNESS_PLANE_CDYLIB.
+test_witness_plane() {
+  local root out
+  root=${CI_PROJECT_DIR:-$(git rev-parse --show-toplevel)} || return 1
+  out=${TEST_LIBS_OUT:-$root/target/test-libs}/recording-plane
+  cargo build --locked --manifest-path "$root/Cargo.toml" -p busbar-plugin-test \
+    --example witness_plane --target-dir "$out" || return 1
+  export BUSBAR_TEST_WITNESS_PLANE_CDYLIB=$out/debug/examples/libwitness_plane.so
+  test -f "$BUSBAR_TEST_WITNESS_PLANE_CDYLIB"
 }
 
 # The SDK test kit's replacement hook image (crates/busbar-plugin-test/tests/fixtures/replacement_hook.rs; P095-25):

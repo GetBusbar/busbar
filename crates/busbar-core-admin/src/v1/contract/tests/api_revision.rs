@@ -219,3 +219,8 @@ fn prose_does_not_move_the_revision_but_shape_does() {
         "a member named like a prose keyword is shape"
     );
 }
+
+/// The declared-words guard (GENERIC-MEMBERS section 5.4) over the same committed document: green today, must
+/// stay green.
+#[path = "../../json/tests/declared_words_surface.rs"]
+mod declared_words_surface;
