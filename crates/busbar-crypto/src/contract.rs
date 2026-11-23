@@ -15,7 +15,7 @@ use crate::Error;
 
 type R<T> = Result<T, b::Error>;
 
-// The longer pinned signatures, named (a bare `fn(..)` this long trips clippy::type_complexity).
+// The longer pinned signatures, named (a bare `fn(..)` this long trips clippy's complex-type lint).
 type Verify = fn(&[u8], &[u8], &[u8]) -> R<()>;
 type Hkdf = fn(&[u8], &[u8], &[u8], &mut [u8]) -> R<()>;
 type Pbkdf2 = fn(&[u8], &[u8], u32, &mut [u8]) -> R<()>;
@@ -116,7 +116,7 @@ const _: () = {
     );
     // Required, no default (IF §5.2 round 13): a backend that never states it does not build.
     let _: bool = b::EXTERNAL_PLUGINS;
-    // Required, no default (ADMIN-API-1.6-ONE-MODEL §10.1): validated_mode is derived from it alone.
+    // Required, no default (the admin API 1.6 design §10.1): validated_mode is derived from it alone.
     let _: Option<&'static str> = b::VALIDATION;
     // Required, no default: the one root config section the backend owns, judged by accept_section.
     let _: Option<&'static str> = b::CONFIG_SECTION;

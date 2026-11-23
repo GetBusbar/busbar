@@ -54,7 +54,7 @@ pub const VALIDATION: Option<&'static str> = b::VALIDATION;
 
 /// Whether this binary runs a validated crypto module: derived here, once, from [`VALIDATION`] and
 /// nothing else (never from [`BACKEND`], a feature, an entitlement or configuration;
-/// ADMIN-API-1.6-ONE-MODEL §10.1). Every surface that states it reads this constant.
+/// the admin API 1.6 design §10.1). Every surface that states it reads this constant.
 pub const VALIDATED_MODE: bool = VALIDATION.is_some();
 
 /// The one root config section the linked backend owns (`None` in core): the document reader admits
@@ -265,7 +265,7 @@ pub fn sha256_parts(parts: &[&[u8]]) -> [u8; 32] {
     h.finish()
 }
 
-/// A streaming SHA-256.
+/// An incremental SHA-256.
 #[derive(Clone, Debug, Default)]
 pub struct Sha256(b::Sha256State);
 
