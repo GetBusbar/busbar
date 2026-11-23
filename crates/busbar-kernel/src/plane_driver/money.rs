@@ -545,6 +545,17 @@ impl Drop for FeeParticipation {
             // Every participant has settled: the admission's slots are free in this same step,
             // before its record can be read, never before (SESSION-SLOT-ORDER).
             if let Some(grant) = self.account.grant.upgrade() {
+                // HARD BUDGETS OF A UNIT (design d): the last participant to post normally gave
+                // the admission's hold on capped windows back in the step that published its
+                // counts ([`Open::settling_grant`]). A hold still held here (the last to end posted
+                // nothing: a reservation, a refused post, or a child that posted while the owner
+                // still ran) is given back now, under the budget shard guards: every participant
+                // posted its counts before it ended. Only an ordinary admission holds one: a
+                // selected unit's counts may post later, so it reserves nothing.
+                let m = &self.account.money;
+                self.account
+                    .gov
+                    .settle_unit_hold(&m.cost, &m.key, &grant, &m.member_set);
                 grant.settled();
             }
             self.account.completion.complete(result);
@@ -564,8 +575,11 @@ struct Open {
     /// The unit's last captured audit facts, shared with every checkpoint taken from them.
     checkpoint_audit: Option<AuditFacts>,
     identity: Arc<()>,
-    grant: Option<Arc<AdmitGrant>>,
+    /// Declared before [`Self::grant`], so it drops first: the last participant finds the
+    /// admission's grant alive and gives any hold on capped windows still held back under the
+    /// budget shard guards ([`FeeParticipation`]'s drop), after this Open posted its counts.
     fee: FeeParticipation,
+    grant: Option<Arc<AdmitGrant>>,
     money: Arc<UnitMoney>,
     last: Vec<UnitCount>,
     /// Bumped whenever a checkpoint replaces [`Self::last`].
@@ -640,6 +654,25 @@ impl Open {
             overshoot: None,
             unit_overshoot: smallvec::SmallVec::new(),
         }
+    }
+
+    /// The admission's grant when this Open is the last of its fee participants (the owner with
+    /// no child or reservation left, or the one child left after the owner ended): its terminal
+    /// counts are the admission's last, so the step that posts them also gives the admission's
+    /// hold on capped windows back, under the same shard guards (design d). Called once the Open
+    /// can take no new participant (removed, or ledgered), so the answer cannot change after.
+    /// `None`: another participant still runs, and the last one to end gives the hold back.
+    fn settling_grant(&self) -> Option<&Arc<AdmitGrant>> {
+        let grant = self.grant.as_ref()?;
+        let last = {
+            let state = locked(&self.fee.account.state);
+            if self.fee.owner {
+                state.children == 0
+            } else {
+                state.children == 1 && state.parent_refund.is_some()
+            }
+        };
+        last.then_some(grant)
     }
 
     /// The unit's usage folded at its current revision: the cached fold while no checkpoint has
@@ -1383,7 +1416,14 @@ impl PlaneMoney {
             let fold = open.usage_fold();
             let counts = fold.counts();
             if !self.finish_checkpoint_unread(key, &open, counts, delivered, open.unread) {
-                self.bill(&open.money, open.provider.as_deref(), counts, || delivered);
+                let settling = open.settling_grant().map(Arc::as_ref);
+                self.bill(
+                    &open.money,
+                    open.provider.as_deref(),
+                    counts,
+                    settling,
+                    || delivered,
+                );
             }
         }
         open.fee.refundable = open.money.fee.refunds(caller_status, &open.last);
@@ -1569,7 +1609,14 @@ impl PlaneMoney {
             busbar_contract::stage_probe::tick(
                 busbar_contract::stage_probe::Derive::CheckpointStage,
             );
-            self.gov.finish_unit_checkpoint(snapshot);
+            // The admission's last unit gives its hold on capped windows back in the step that
+            // publishes its counts, under the same shard guards (design d).
+            let settling = open.settling_grant();
+            self.gov.finish_unit_checkpoint_then(snapshot, || {
+                if let Some(grant) = settling {
+                    grant.give_back_units();
+                }
+            });
         } else {
             tracing::error!(unit = key.get(), checkpoint = %hex::encode(open.checkpoint_id),
                 "terminal unit count conversion failed; running custody remains unresolved");
@@ -1578,28 +1625,45 @@ impl PlaneMoney {
         true
     }
 
+    /// Post the unit's counts. `settling`: the admission's grant when this unit is its last fee
+    /// participant ([`Open::settling_grant`]); its hold on capped windows is then given back
+    /// after the counts are published, under the same shard guards (design d).
     fn bill(
         &self,
         m: &UnitMoney,
         provider: Option<&str>,
         counts: &[(u32, Count)],
+        settling: Option<&AdmitGrant>,
         metered: impl FnOnce() -> bool,
     ) {
         let Some(units) = named(&m.classes, usage_only(m, counts.iter().copied())) else {
             tracing::error!("exact unit count overflow refused at settlement");
             return;
         };
-        if let Err(error) = self.gov.record_counts_served_on(
-            &m.cost,
-            &m.key,
-            m.charge.chain(),
-            &m.member_set,
-            m.lane.as_str(),
-            provider,
-            &units,
-            m.arrived,
-            m.charge.raw_era(),
-        ) {
+        let posted = match settling {
+            Some(grant) => self.gov.record_counts_settled(
+                &m.cost,
+                &m.key,
+                grant,
+                &m.member_set,
+                m.lane.as_str(),
+                provider,
+                &units,
+                m.arrived,
+            ),
+            None => self.gov.record_counts_served_on(
+                &m.cost,
+                &m.key,
+                m.charge.chain(),
+                &m.member_set,
+                m.lane.as_str(),
+                provider,
+                &units,
+                m.arrived,
+                m.charge.raw_era(),
+            ),
+        };
+        if let Err(error) = posted {
             tracing::error!(%error, "exact usage accrual refused");
             return;
         }
@@ -2016,7 +2080,7 @@ impl MoneySeam for PlaneMoney {
     }
 
     fn cancelled(&self, ctx: &UnitCtx, bill: &CancelBill) {
-        let (money, provider, removed, durable) = {
+        let (money, provider, settling, removed, durable) = {
             let mut all = self.shard(ctx.key);
             all.measurement_requests.remove(&ctx.key);
             let Some(open) = all.get_mut(&ctx.key) else {
@@ -2035,17 +2099,23 @@ impl MoneySeam for PlaneMoney {
             );
             let money = open.money.clone();
             let provider = open.provider.clone();
+            // Ledgered: the unit takes no new participant, so whether it is the last is settled.
+            let settling = open.settling_grant().cloned();
             let removed = if open.abandoned {
                 all.remove(&ctx.key)
             } else {
                 None
             };
-            (money, provider, removed, durable)
+            (money, provider, settling, removed, durable)
         };
         if !durable {
-            self.bill(&money, provider.as_deref(), &bill.billed, || {
-                bills(usage_only(&money, bill.billed.iter().copied()))
-            });
+            self.bill(
+                &money,
+                provider.as_deref(),
+                &bill.billed,
+                settling.as_deref(),
+                || bills(usage_only(&money, bill.billed.iter().copied())),
+            );
         }
         drop(removed);
     }
@@ -2079,9 +2149,14 @@ impl MoneySeam for PlaneMoney {
                     bills(usage_only(&open.money, counts.iter().copied())),
                     open.unread,
                 ) {
-                    self.bill(&open.money, open.provider.as_deref(), &counts, || {
-                        bills(usage_only(&open.money, counts.iter().copied()))
-                    });
+                    let settling = open.settling_grant().map(Arc::as_ref);
+                    self.bill(
+                        &open.money,
+                        open.provider.as_deref(),
+                        &counts,
+                        settling,
+                        || bills(usage_only(&open.money, counts.iter().copied())),
+                    );
                 }
             } else if !open.ledgered {
                 // Empty abandoned units still retire their last running snapshot.
@@ -2113,7 +2188,7 @@ impl MoneySeam for PlaneMoney {
     }
 
     fn session_ended(&self, ctx: &UnitCtx) {
-        let (money, provider, counts, removed, durable) = {
+        let (money, provider, counts, settling, removed, durable) = {
             let mut all = self.shard(ctx.key);
             let Some(open) = all.get_mut(&ctx.key) else {
                 return;
@@ -2132,17 +2207,23 @@ impl MoneySeam for PlaneMoney {
                 bills(usage_only(&open.money, counts.iter().copied())),
                 open.unread,
             );
+            // Ledgered: the unit takes no new participant, so whether it is the last is settled.
+            let settling = open.settling_grant().cloned();
             let removed = if open.abandoned {
                 all.remove(&ctx.key)
             } else {
                 None
             };
-            (money, provider, counts, removed, durable)
+            (money, provider, counts, settling, removed, durable)
         };
         if !durable {
-            self.bill(&money, provider.as_deref(), &counts, || {
-                bills(usage_only(&money, counts.iter().copied()))
-            });
+            self.bill(
+                &money,
+                provider.as_deref(),
+                &counts,
+                settling.as_deref(),
+                || bills(usage_only(&money, counts.iter().copied())),
+            );
         }
         drop(removed);
     }

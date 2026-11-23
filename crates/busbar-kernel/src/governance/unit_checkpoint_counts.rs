@@ -253,17 +253,29 @@ impl GovState {
         &self,
         snapshot: &UnitCheckpoint,
     ) -> Result<(), CountError> {
+        self.apply_unit_checkpoint_live_then(snapshot, || {})
+    }
+
+    /// [`Self::apply_unit_checkpoint_live`], then, for an ordinary unit, `after_publish` once its
+    /// counts are published, under every target's shard guard: the admission's last unit gives
+    /// its hold on capped windows back there (design d). Not run when the accrual is refused,
+    /// nor for a selected unit (whose admission holds nothing).
+    pub(super) fn apply_unit_checkpoint_live_then(
+        &self,
+        snapshot: &UnitCheckpoint,
+        after_publish: impl FnOnce(),
+    ) -> Result<(), CountError> {
         if snapshot.partitions.is_some() {
             return self.apply_selected_checkpoint_counts(snapshot, true);
         }
-        self.accrue_count_targets(
+        self.accrue_lanes_targets(
             &snapshot.targets,
-            &snapshot.lane,
+            &[(snapshot.lane.as_str(), &snapshot.units)],
             snapshot.era(),
-            &snapshot.units,
             snapshot.arrived,
             true,
             || Ok(()),
+            after_publish,
         )
     }
 
