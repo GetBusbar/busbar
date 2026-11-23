@@ -451,10 +451,9 @@ impl RawCell {
     }
 }
 
-/// The raw correction custody layout this build writes and reads. Version 2 (1.6.0) names its
-/// intent `set` and `lane` and its lane rows `lanes` and `lane`; a version 1 record is refused
-/// here: converting it is the migrator's stored-record step.
-const CUSTODY_VERSION: u32 = 2;
+/// The raw correction custody layout this build writes and reads (born in 1.6.0: no released store
+/// carries an earlier layout, so the field renames keep version 1).
+const CUSTODY_VERSION: u32 = 1;
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
