@@ -34,6 +34,12 @@ pub use crate::off_path::governance::units::{
     LegacyName, SumFault,
 };
 
+/// A test's stand-in for a plane image's declaration (`crate::test_hooks`): the fallback plane's one
+/// sum, under the names the existing tests use. Production installs sums only from the admitted
+/// images (`install_unit_sums`, called by the start stage).
+#[cfg(any(test, feature = "test-support"))]
+pub use crate::test_hooks::{fixture_unit_sum, install_fixture_plane_units};
+
 /// The most sums one plane may declare.
 pub const MAX_SUMS_PER_PLANE: usize = 16;
 
@@ -80,33 +86,16 @@ static SUMS: RwLock<&'static [UnitSum]> = RwLock::new(&[]);
 /// Every sum the admitted planes declared, in installation order.
 #[must_use]
 pub fn declared_sums() -> &'static [UnitSum] {
+    // The kernel's own tests read the fixture plane's sum as an image's declaration, first, before
+    // anything else is installed (`crate::test_hooks::install_fixture_plane_units`).
+    #[cfg(test)]
+    crate::test_hooks::fixture_plane_units_once();
     *SUMS.read().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Replace the installed sums. The caller is [`install_unit_sums`], which judged them.
 pub(crate) fn publish(list: &'static [UnitSum]) {
     *SUMS.write().unwrap_or_else(PoisonError::into_inner) = list;
-}
-
-/// The name of the one sum core still derives itself, from the unit families and the reserved
-/// class names it holds today ([`is_token_class`]), for images that state no sum. It
-/// keeps every existing cap exact until the plane kind carries the declaration item; it is
-/// removed in the same change that makes the item live, and nothing else in core may name it.
-const BRIDGED: &str = "tokens";
-
-/// Whether the bridged sum adds `class`.
-fn bridged(unit: &str, class: &str) -> bool {
-    unit == BRIDGED && is_token_class(class)
-}
-
-/// The bridged sum's classes: the four reserved names, and every class an admitted plane states in
-/// the token unit family.
-fn is_token_class(class: &str) -> bool {
-    use crate::plane_driver::registry::plane_decls;
-    busbar_contract::records::RESERVED_UNITS.contains(&class)
-        || plane_decls()
-            .iter()
-            .any(|d| (d.billable_classes.iter()).any(|c| c.family == "token" && c.class == class))
 }
 
 /// The class named `key`, when an admitted plane declared it.
@@ -128,19 +117,17 @@ pub fn unit_name(key: &str) -> Option<&'static str> {
         .iter()
         .find(|sum| *sum.name == *key)
         .map(|sum| &*sum.name)
-        .or_else(|| (key == BRIDGED).then_some(BRIDGED))
         .or_else(|| declared_class(key))
 }
 
-/// Call `each` with every unit's name, once per name: the bridged sum (first, as the 1.5.5
-/// refusal text lists it), the declared sums, then the declared classes, each in declared order.
+/// Call `each` with every unit's name, once per name: the declared sums, then the declared classes,
+/// each in declared order.
 /// This is the list a refusal of an unknown name prints: it is read from the declarations, never
 /// from a list in core.
 pub fn each_unit_name(mut each: impl FnMut(&'static str)) {
-    each(BRIDGED);
     let sums = declared_sums();
     for (at, sum) in sums.iter().enumerate() {
-        if *sum.name != *BRIDGED && !sums[..at].iter().any(|earlier| earlier.name == sum.name) {
+        if !sums[..at].iter().any(|earlier| earlier.name == sum.name) {
             each(&*sum.name);
         }
     }
@@ -148,8 +135,7 @@ pub fn each_unit_name(mut each: impl FnMut(&'static str)) {
     for (at, plane) in planes.iter().enumerate() {
         for (nth, class) in plane.billable_classes.iter().enumerate() {
             let name = class.class;
-            let said = name == BRIDGED
-                || sums.iter().any(|sum| *sum.name == *name)
+            let said = sums.iter().any(|sum| *sum.name == *name)
                 || plane.billable_classes[..nth]
                     .iter()
                     .any(|earlier| earlier.class == name)
@@ -166,11 +152,11 @@ pub fn each_unit_name(mut each: impl FnMut(&'static str)) {
     }
 }
 
-/// Whether `unit` is a sum (declared or bridged) and not a single class: its count is derived
+/// Whether `unit` is a sum a plane declared and not a single class: its count is derived
 /// from its members, and the rate card prices it through them unless it prices the sum itself.
 #[must_use]
 pub fn is_sum(unit: &str) -> bool {
-    unit == BRIDGED || declared_sums().iter().any(|sum| *sum.name == *unit)
+    declared_sums().iter().any(|sum| *sum.name == *unit)
 }
 
 /// Whether a count of `class` ledgered on `lane` counts toward `unit`: the unit is that class,
@@ -180,7 +166,6 @@ pub fn counts_toward(unit: &str, lane: &str, class: &str) -> bool {
     declared_sums()
         .iter()
         .any(|sum| *sum.name == *unit && sum.owns(lane) && sum.adds(class))
-        || bridged(unit, class)
         || (unit == class && !is_sum(unit))
 }
 

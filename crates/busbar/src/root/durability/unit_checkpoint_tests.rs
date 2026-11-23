@@ -524,6 +524,12 @@ impl RecoverySink for LoseAppliedAck {
 
 #[tokio::test]
 async fn actual_store_terminal_replay_after_apply_before_ack_does_not_double_charge() {
+    // The count read back is the `checkpoint` plane's sum over its lane (the fixture plane's sum,
+    // declared for that plane); a plane image declares its own sum in production.
+    busbar_kernel::governance::units::install_unit_sums(vec![
+        busbar_kernel::governance::units::fixture_unit_sum("checkpoint", false),
+    ])
+    .expect("the checkpoint plane's sum installs");
     let fixture = ActualStore::new();
     let store = fixture.open().await;
     let host = format!(

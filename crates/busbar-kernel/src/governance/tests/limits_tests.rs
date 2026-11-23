@@ -1135,6 +1135,18 @@ async fn tokens_cap_counts_every_token_family_class_a_plane_declares() {
         return;
     }
     crate::plane_driver::registry::publish_planes(&[&TOKEN_FAMILY_PLANE]);
+    // The plane declares its own sum over its token classes, as a plane image states it
+    // (`D_UNIT_SUM`); core no longer counts a class toward a sum by its unit family. The plane
+    // owns the unqualified lane this case ledgers on.
+    crate::governance::units::install_unit_sums(vec![crate::governance::units::UnitSum {
+        name: "tokens".into(),
+        plane: "token-family-plane".into(),
+        fallback: true,
+        classes: ["audio_tokens_in", "audio_tokens_out"]
+            .map(Box::<str>::from)
+            .into(),
+    }])
+    .expect("the plane's sum installs");
     let g = gov().await;
     let cm = model(&[(
         "g",
@@ -2240,6 +2252,16 @@ fn class_parent_totals_keep_raw_ledger_and_pricing_disjoint() {
         return;
     }
     crate::plane_driver::registry::publish_planes(&[&CLASS_PARENT_PLANE]);
+    // The plane declares the sum its caps count, over its own classes (`D_UNIT_SUM`).
+    crate::governance::units::install_unit_sums(vec![crate::governance::units::UnitSum {
+        name: "tokens".into(),
+        plane: "class-parent-plane".into(),
+        fallback: true,
+        classes: ["input", "part_a", "part_b", "batch"]
+            .map(Box::<str>::from)
+            .into(),
+    }])
+    .expect("the plane's sum installs");
     let counts = whole_counts(&BTreeMap::from([
         ("part_a".into(), 3),
         ("part_b".into(), 4),
