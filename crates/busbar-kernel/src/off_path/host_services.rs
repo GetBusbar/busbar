@@ -4,7 +4,7 @@
 //! Off-path code for the request-path `host_services` tree: what a services instance needs once
 //! as it is built, as an instance is admitted, as an operator decides trust, as a carrier line
 //! opens, or on the flusher's tick, the recovery scheduler's poll and the shutdown drain. None of
-//! it runs per request. The trust decisions here are an operator's (the admin route, or a plane
+//! it runs per request. Each trust decision here is an operator's (the admin route, or a plane
 //! relaying one under a core-issued grant), the kernel's trust events are trust-state changes, and
 //! a caller binding or a record bootstrap is bound once per principal or first start.
 
@@ -104,7 +104,7 @@ pub(crate) fn recovery_batch<W>(
     ready
 }
 
-// --- operator trust decisions and the kernel's own trust events ---
+// --- an operator's trust decision and the kernel's own trust events ---
 
 impl KernelServices {
     /// THE ADMIN DECISION (`POST /trust/approve|revoke`, r3 §4.1–§4.2). `reviewed` is what the
@@ -118,7 +118,7 @@ impl KernelServices {
         actor: &str,
         operation: Option<&str>,
     ) -> Decided {
-        // The decision's one reading of the host clock: its stamp and its audit row's.
+        // One reading of the host clock per decision: its stamp and its audit row's.
         let at_ms = (self.wall_ms)();
         let resource = match ruling {
             Ruling::Approve => "/api/v1/admin/trust/approve",
@@ -146,7 +146,7 @@ impl KernelServices {
             return audit_decision(&attempt, key, Err(TrustRefused::Unavailable), at_ms);
         };
         // Step 2: a flattened key must name exactly one row; the first of two matches would let an
-        // upstream choose the row by naming a tool.
+        // upstream choose the row by naming an entry.
         let mut matching = self.trust.rows().into_iter().filter(|r| r.key() == key);
         let Some(found) = matching.next() else {
             return audit_decision(&attempt, key, Err(TrustRefused::NoSuchKey), at_ms);
@@ -177,7 +177,7 @@ impl KernelServices {
         if self.facts(caller).is_none() {
             return Ran::Now(Stored::refused(NOT_ADMITTED));
         }
-        // The decision's one reading of the host clock: its stamp and its audit row's.
+        // One reading of the host clock per decision: its stamp and its audit row's.
         let at_ms = (self.wall_ms)();
         let ruling = if approve {
             Ruling::Approve
@@ -234,10 +234,10 @@ impl KernelServices {
                 return Ran::Now(trust_decision_answer(decided.result));
             }
         };
-        let Some(pool) = self.pool() else {
+        let Some(offload) = self.pool() else {
             return Ran::Now(Stored::refused(NO_POOL));
         };
-        submit_async(pool, later, async move {
+        submit_async(offload, later, async move {
             let result = work.finish().await;
             trust_decision_answer(audit_decision(&attempt, &key_text, result, at_ms).result)
         })
@@ -283,10 +283,10 @@ impl KernelServices {
 }
 
 /// A sighting that changes a counterparty's trust state (a drift demotion, or the automatic clear
-/// that restores it): its durable settlement on the pool and the kernel's audit row. It runs once per
+/// that restores it): its durable settlement on the offload workers and the kernel's audit row. It runs once per
 /// trust-state change, never for a sighting that leaves the state as it was.
 pub(crate) fn settle_sighting(
-    (d, pool): (&Demotions, &dyn Offload),
+    (d, offload): (&Demotions, &dyn Offload),
     caller: &Caller,
     counterparty: &str,
     effect: Effect,
@@ -303,7 +303,7 @@ pub(crate) fn settle_sighting(
         (Arc::clone(caller.namespace()), counterparty.to_string());
 
     let unprefixed = d.default_instance.as_ref() == Some(caller.namespace());
-    pool.run_async(Box::pin(async move {
+    offload.run_async(Box::pin(async move {
         let settled = if effect == Effect::Demote {
             crate::trust::demotion::settle(&record, &key, crate::trust::TrustState::Quarantined)
                 .await
