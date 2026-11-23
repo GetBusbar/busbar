@@ -217,7 +217,11 @@ impl Stage {
         }))
         .await;
         let mut ran = Vec::with_capacity(results.len());
-        let mut verdict = Ok(());
+        let mut verdict = if output.is_some() {
+            Ok(())
+        } else {
+            Err(unavailable())
+        };
         let mut rejecting = false;
         for (outcome, records) in results {
             ran.extend(records);
@@ -482,6 +486,9 @@ impl Effects for Observed<'_> {
     }
     fn screens_output(&self) -> bool {
         !self.stage.selected.output.is_empty()
+    }
+    fn allow_unread_output(&self) -> bool {
+        self.stage.selected.allow_unread_output
     }
     fn output_window(&self) -> u64 {
         self.stage
@@ -1387,6 +1394,105 @@ mod tests {
             allowed.lock().unwrap().is_empty(),
             "nothing reached the hook"
         );
+        let shape_only = configured(
+            Arc::new(Gate(abi::VERB_ABSTAIN, allowed.clone())),
+            PromptAccess::No,
+            UserAccess::No,
+        );
+        let missing = Observed::new(&quiet, stage(vec![shape_only]), 7, &refusals);
+        assert!(matches!(
+            missing.screen_output(None).await,
+            Err(SessionError::HookRefused(refusal)) if refusal.status == 503
+        ));
+    }
+
+    /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md sections 2.3, 4): on what was already answered only ABSTAIN allows.
+    /// A restrict, a prefer, a prioritize, a rewrite or a verb this core does not know has no meaning there: the
+    /// gate did not allow the output, so it refuses as a failed gate does (fail closed, 503).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_output_gate_answering_any_verb_but_abstain_or_reject_refuses() {
+        use super::{Observed, Stage};
+        use crate::config::{PromptAccess, UserAccess};
+        use crate::plane_driver::port_hooks::tests::{configured, Fixture};
+        use crate::plane_driver::port_hooks::{Candidates, Projection};
+        use crate::plane_driver::port_session::{Effects, SessionError};
+        use busbar_plugin_abi::kinds::hook::hook as abi;
+        use busbar_ports::hook::{HookAnswer, HookCall, HookPort, HookView};
+        use busbar_ports::CallCx;
+        use std::sync::Arc;
+
+        /// A gate that answers `verb` with nothing else stated.
+        struct Gate(u32);
+        impl HookPort for Gate {
+            fn points(&self) -> u32 {
+                1 << abi::POINT_ROUTE
+            }
+            fn facts(&self) -> u64 {
+                abi::FB_WANTS_PROMPT
+            }
+            fn on<'a>(&'a self, _: CallCx, _: u32, _: &'a HookView<'a>) -> HookCall<'a> {
+                HookCall::Done(Ok(HookAnswer {
+                    verb: self.0,
+                    reject_status: None,
+                    order: Vec::new(),
+                    restrict: Vec::new(),
+                    message: None,
+                    rewrite: None,
+                }))
+            }
+        }
+        struct Quiet;
+        impl Effects for Quiet {
+            fn emit(&self, _: u64, _: &[u8]) {}
+        }
+        let fixture = Fixture::new();
+        let quiet = Quiet;
+        let refusals = crate::refusal::CoreRefusals::new();
+        for verb in [
+            abi::VERB_PREFER,
+            abi::VERB_PRIORITIZE,
+            abi::VERB_RESTRICT,
+            abi::VERB_REWRITE,
+            99,
+        ] {
+            let mut selected = fixture.selected.clone();
+            selected.output = vec![configured(
+                Arc::new(Gate(verb)),
+                PromptAccess::Ro,
+                UserAccess::No,
+            )]
+            .into();
+            let stage = Stage {
+                selected: Arc::new(selected),
+                projection: Projection::default(),
+                candidates: Candidates::new(Vec::new()),
+                quantities: Arc::default(),
+                scope: Arc::default(),
+                dialect: Arc::from("test"),
+                principal: None,
+                request_id: 7,
+                context: fixture.context.clone(),
+                journal: None,
+                unit: busbar_contract::UnitKey::new(7),
+                early: None,
+                held: None,
+                no_unit: false,
+            };
+            let screening = Observed::new(&quiet, stage, 7, &refusals);
+            let screened = screening
+                .screen_output(Some((
+                    Arc::<str>::from("chat1.out"),
+                    busbar_contract::secure::SecureVec::from(&b"{\"text\":\"hi\"}"[..]),
+                )))
+                .await;
+            assert!(
+                matches!(
+                    &screened,
+                    Err(SessionError::HookRefused(refusal)) if refusal.status == 503
+                ),
+                "verb {verb}: only ABSTAIN allows an answered output: {screened:?}"
+            );
+        }
     }
 
     /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md sections 2.3, 4): on what was already answered only ABSTAIN allows.

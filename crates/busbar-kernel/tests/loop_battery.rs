@@ -600,7 +600,7 @@ fn a_caller_that_goes_away_drops_the_route_leg_and_frees_the_unit() {
     {
         let mut running = std::pin::pin!(run_unit_async(
             &kernel,
-            &units,
+            &route,
             &unit,
             Run {
                 cell: slot.cell(),
@@ -611,7 +611,6 @@ fn a_caller_that_goes_away_drops_the_route_leg_and_frees_the_unit() {
                 meter: &meter,
                 taps: None,
             },
-            &route,
         ));
         let mut cx = Context::from_waker(Waker::noop());
         assert!(
@@ -709,7 +708,7 @@ fn the_door_draws_the_in_flight_lease_and_the_end_gives_it_back() {
     {
         let mut running = std::pin::pin!(run_unit_async(
             &kernel,
-            &units,
+            &route,
             &unit,
             Run {
                 cell: slot.cell(),
@@ -720,7 +719,6 @@ fn the_door_draws_the_in_flight_lease_and_the_end_gives_it_back() {
                 meter: &meter,
                 taps: None,
             },
-            &route,
         ));
         let mut cx = Context::from_waker(Waker::noop());
         assert!(running.as_mut().poll(&mut cx).is_pending());
@@ -768,7 +766,7 @@ fn two_capped_groups_are_two_leases_while_the_unit_flies_and_none_after() {
     {
         let mut running = std::pin::pin!(run_unit_async(
             &kernel,
-            &units,
+            &route,
             &unit,
             Run {
                 cell: slot.cell(),
@@ -779,7 +777,6 @@ fn two_capped_groups_are_two_leases_while_the_unit_flies_and_none_after() {
                 meter: &meter,
                 taps: None,
             },
-            &route,
         ));
         let mut cx = Context::from_waker(Waker::noop());
         assert!(running.as_mut().poll(&mut cx).is_pending());
@@ -842,7 +839,7 @@ fn a_challenge_a_tick_and_a_kernel_verb_unit_draw_no_lease() {
         let cell = cell(&kernel);
         let mut running = std::pin::pin!(run_unit_async(
             &kernel,
-            &units,
+            &route,
             &unit_ctx,
             Run {
                 cell: &cell,
@@ -853,7 +850,6 @@ fn a_challenge_a_tick_and_a_kernel_verb_unit_draw_no_lease() {
                 meter: &meter,
                 taps: None,
             },
-            &route,
         ));
         let mut cx = Context::from_waker(Waker::noop());
         assert!(running.as_mut().poll(&mut cx).is_pending());
@@ -917,7 +913,7 @@ fn a_group_capped_at_one_refuses_the_second_unit_until_the_first_has_ended() {
     {
         let mut running = std::pin::pin!(run_unit_async(
             &kernel,
-            &units,
+            &route,
             &flying,
             Run {
                 cell: first.cell(),
@@ -928,7 +924,6 @@ fn a_group_capped_at_one_refuses_the_second_unit_until_the_first_has_ended() {
                 meter: &meter,
                 taps: None,
             },
-            &route,
         ));
         let mut cx = Context::from_waker(Waker::noop());
         assert!(running.as_mut().poll(&mut cx).is_pending());

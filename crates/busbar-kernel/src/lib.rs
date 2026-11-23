@@ -37,6 +37,7 @@ mod alloc_gate_instrument;
 pub mod canary;
 
 // busbar:request-path
+pub mod door;
 #[cfg_attr(
     not(test),
     deny(
@@ -52,7 +53,7 @@ pub mod canary;
         clippy::allow_attributes_without_reason
     )
 )]
-pub mod door;
+mod fallible;
 pub mod grammar;
 pub mod guest;
 pub(crate) mod hashing;
@@ -376,6 +377,7 @@ pub mod limits;
 pub mod observability;
 pub mod outbox;
 pub mod rt;
+pub mod served_lanes;
 pub mod snapshot;
 
 pub mod operation {
@@ -567,8 +569,8 @@ mod caps_tests;
 pub use appbuild::{
     build_app_from_config, inert_durable_keys_banner, load_config_from_disk,
     load_config_from_disk_judged, load_config_from_disk_with_store, open_relay_banner,
-    resolve_model_context_max, CommittedLimits, ConfirmedLimits, GovCredentialRotation,
-    InstalledLimits, LoadedConfig, PreparedLimits, DEFAULT_CONFIG_PATH, ENV_CONFIG,
+    CommittedLimits, ConfirmedLimits, GovCredentialRotation, InstalledLimits, LoadedConfig,
+    PreparedLimits, DEFAULT_CONFIG_PATH, ENV_CONFIG,
 };
 pub use preflight::plugins_preflight;
 pub use router::{

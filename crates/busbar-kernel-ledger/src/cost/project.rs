@@ -104,7 +104,7 @@ impl<'r> MeteredRow<'r> {
         Ok(())
     }
 
-    /// What the row cost, in micro-units, against the card in force at `arrived_ms` (#79): the row
+    /// What the row cost, in micro-units, against the rate card in force at `arrived_ms` (#79): the row
     pub fn spend_micros_in_view(
         &self,
         arrived_ms: u64,
@@ -128,19 +128,23 @@ impl<'r> MeteredRow<'r> {
         t.exact()
     }
 
-    /// What the row cost, in micro-units, at one `card`: the reading when no dated history is
-    pub fn spend_micros_at_card(&self, card: &RateCard) -> Result<i64, MoneyError> {
-        Money::of_exact(self.exact_at_card(card)?).micros_i64()
+    /// What the row cost, in micro-units, at one `rate_card`: the reading when no dated history is
+    pub fn spend_micros_at_rate_card(&self, rate_card: &RateCard) -> Result<i64, MoneyError> {
+        Money::of_exact(self.exact_at_rate_card(rate_card)?).micros_i64()
     }
 
     /// Retain the exact scale-15 figure for aggregation across rows.
-    pub fn exact_at_card(&self, card: &RateCard) -> Result<i128, MoneyError> {
-        self.exact_with_tally(Tally::at_card(card))
+    pub fn exact_at_rate_card(&self, rate_card: &RateCard) -> Result<i128, MoneyError> {
+        self.exact_with_tally(Tally::at_rate_card(rate_card))
     }
 
     /// Retain the exact figure at the resolved historical entry.
-    pub fn exact_at_card_seq(&self, seq: EntryKey, card: &RateCard) -> Result<i128, MoneyError> {
-        self.exact_with_tally(Tally::at_card_seq(seq, card))
+    pub fn exact_at_rate_card_seq(
+        &self,
+        seq: EntryKey,
+        rate_card: &RateCard,
+    ) -> Result<i128, MoneyError> {
+        self.exact_with_tally(Tally::at_rate_card_seq(seq, rate_card))
     }
 
     fn exact_with_tally(&self, mut t: Tally<'_>) -> Result<i128, MoneyError> {
@@ -202,7 +206,7 @@ mod tests {
 
     #[test]
     fn exact_row_prices_fractional_token_and_open_class_with_the_same_tally() {
-        let card = RateCard::from_micro_rates(
+        let rate_card = RateCard::from_micro_rates(
             [
                 (LaneClass::new("lane", "input"), 16.0),
                 (LaneClass::new("lane", "seconds"), 4.0),
@@ -216,7 +220,7 @@ mod tests {
             .into_iter()
             .collect::<BTreeMap<String, _>>();
         let row = MeteredRow::exact("lane", counts.clone(), 0, classes.clone());
-        let mut tally = Tally::at_card(&card);
+        let mut tally = Tally::at_rate_card(&rate_card);
         tally
             .row(
                 "lane",
@@ -231,8 +235,8 @@ mod tests {
             .unwrap();
         let expected = tally.money().unwrap().micros_i64().unwrap();
         assert_eq!(expected, 441);
-        assert_eq!(row.spend_micros_at_card(&card).unwrap(), expected);
-        let history = History::opening(card, 0);
+        assert_eq!(row.spend_micros_at_rate_card(&rate_card).unwrap(), expected);
+        let history = History::opening(rate_card, 0);
         assert_eq!(
             row.spend_micros_in_view(0, &history.current()).unwrap(),
             expected
@@ -241,7 +245,7 @@ mod tests {
 
     #[test]
     fn whole_constructor_keeps_legacy_units_and_duplicate_classes_refuse_overflow() {
-        let card = RateCard::from_micro_rates([(LaneClass::new("lane", "input"), 16.0)], 0);
+        let rate_card = RateCard::from_micro_rates([(LaneClass::new("lane", "input"), 16.0)], 0);
         let empty = BTreeMap::new();
         let legacy = MeteredRow::new(
             "lane",
@@ -251,7 +255,7 @@ mod tests {
             0,
             &empty,
         );
-        assert_eq!(legacy.spend_micros_at_card(&card).unwrap(), 432);
+        assert_eq!(legacy.spend_micros_at_rate_card(&rate_card).unwrap(), 432);
         let overflow = MeteredRow::exact(
             "lane",
             [("input".into(), Count::from_micros(i128::MAX))]
@@ -263,7 +267,7 @@ mod tests {
                 .collect::<BTreeMap<String, _>>(),
         );
         assert_eq!(
-            overflow.spend_micros_at_card(&card),
+            overflow.spend_micros_at_rate_card(&rate_card),
             Err(MoneyError::Overflow)
         );
     }
