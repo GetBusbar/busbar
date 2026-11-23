@@ -12,7 +12,7 @@ use busbar_contract::json::{self, SchemaCheck};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::config::providers::CORE_PROVIDER_KEYS;
+use crate::config::providers::{CORE_PROVIDER_KEYS, LIBRARY_CORE_KEYS};
 use crate::config::{DeployCfg, ModelCfg, PoolCfg, PoolMember, ResolvedProviders};
 use crate::plane_driver::provider_catalog::{
     CatalogMemberSet, CatalogPlan, ProviderAuthSelection, ProviderCatalogs, ProviderPlane,
@@ -590,7 +590,9 @@ pub(crate) fn resolve_advised(
             }
             continue;
         }
-        let unknown = |key: &str| !CORE_PROVIDER_KEYS.contains(&key);
+        // Core's keys of a library entry (`allow_private`, `insecure_transport`, ...) are never a plane's.
+        let unknown =
+            |key: &str| !CORE_PROVIDER_KEYS.contains(&key) && !LIBRARY_CORE_KEYS.contains(&key);
         for key in provider.table.keys().filter(|k| unknown(k)) {
             if !owners.iter().any(|s| s.owns(key)) {
                 errors.push(format!(

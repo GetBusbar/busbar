@@ -243,21 +243,46 @@ impl RecorderRequirements {
     }
 }
 
-/// The instance's public settings as the facade's object, carried as JSON text. The kernel's
-/// settings tree keeps a number as its lexeme token, which `json::to_value` would rebuild as a
-/// token object rather than a number; written out and parsed back it is the integer the operator
-/// wrote.
+/// The instance's public settings as the facade's object. The kernel's settings tree keeps a number
+/// as its lexeme token, which `json::to_value` builds as a one-member token object
+/// (`$serde_json::private::Number`); each is read back as the number it holds, so an integer the operator wrote
+/// is that integer.
 ///
 /// # Errors
-/// A value that does not write as a JSON object.
+/// A value that does not write as a JSON object, or a token that holds no JSON number.
 pub fn stated_settings<T: serde::Serialize>(view: &T) -> Result<crate::json::Map, String> {
     use crate::json::JsonContainerTrait as _;
-    let text = serde_json::to_string(view).map_err(|e| e.to_string())?;
-    crate::json::parse_str::<crate::json::Value>(&text)
-        .map_err(|e| e.to_string())?
+    let mut value = crate::json::to_value(view).map_err(|e| e.to_string())?;
+    lexeme_numbers(&mut value)?;
+    value
         .as_object()
         .cloned()
         .ok_or_else(|| "settings are not an object".to_owned())
+}
+
+/// The member name of the serde tree's exact-number token, as a serializer hands it on.
+const NUMBER_TOKEN_KEY: &str = "$serde_json::private::Number";
+
+/// Replace every exact-number token object in `value` by the number its lexeme reads as.
+fn lexeme_numbers(value: &mut crate::json::Value) -> Result<(), String> {
+    use crate::json::{JsonContainerTrait as _, JsonValueMutTrait as _, JsonValueTrait as _};
+    let lexeme = value
+        .as_object()
+        .filter(|members| members.len() == 1)
+        .and_then(|members| members.get(&NUMBER_TOKEN_KEY))
+        .and_then(|member| member.as_str())
+        .map(str::to_owned);
+    if let Some(lexeme) = lexeme {
+        *value = crate::json::parse_str::<crate::json::Value>(&lexeme)
+            .map_err(|_| "a settings number token holds no number".to_owned())?;
+    } else if let Some(items) = value.as_array_mut() {
+        items.iter_mut().try_for_each(lexeme_numbers)?;
+    } else if let Some(members) = value.as_object_mut() {
+        members
+            .iter_mut()
+            .try_for_each(|(_, member)| lexeme_numbers(member))?;
+    }
+    Ok(())
 }
 
 /// Validate the admitted declaration protocol version. Absence opts out.
