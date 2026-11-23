@@ -77,11 +77,13 @@ pub enum Answer {
     },
 }
 
-/// What the responder serves right now, and every method name it has received, counted.
+/// What the responder serves right now, every method name it has received, counted, and the
+/// `authorization` field of every request it was sent (empty when a request carried none).
 #[derive(Debug, Default)]
 pub struct Script {
     pub methods: BTreeMap<String, Answer>,
     pub received: BTreeMap<String, usize>,
+    pub authorizations: Vec<String>,
 }
 
 pub struct Responder {
@@ -137,7 +139,7 @@ impl Responder {
         let port = listener.local_addr().expect("its address").port();
         let script = Arc::new(Mutex::new(Script {
             methods,
-            received: BTreeMap::new(),
+            ..Script::default()
         }));
         let (config, ca_pem, spki) = match tls {
             Some((config, ca, pin)) => (Some(config), Some(ca), Some(pin)),
@@ -204,6 +206,27 @@ impl Responder {
     pub fn received(&self) -> BTreeMap<String, usize> {
         self.script.lock().expect("the script").received.clone()
     }
+
+    /// The `authorization` field of every request received, in arrival order.
+    pub fn authorizations(&self) -> Vec<String> {
+        self.script
+            .lock()
+            .expect("the script")
+            .authorizations
+            .clone()
+    }
+}
+
+/// The value of the `authorization` field in a request head; empty when the request carries none.
+fn authorization(head: &str) -> String {
+    head.lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("authorization")
+                .then(|| value.trim().to_string())
+        })
+        .unwrap_or_default()
 }
 
 fn render(answer: &Answer, req: &Value) -> Value {
@@ -250,6 +273,11 @@ fn serve_request(conn: &mut (impl std::io::Read + std::io::Write), state: &Mutex
     let Some((head, body)) = read_request_io(conn) else {
         return;
     };
+    state
+        .lock()
+        .expect("the script")
+        .authorizations
+        .push(authorization(&head));
     if !head.starts_with("POST ") {
         return respond(conn, 404, &json!({ "error": "only POST is served" }));
     }
