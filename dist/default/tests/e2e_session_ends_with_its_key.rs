@@ -668,7 +668,7 @@ fn delegate_of(node: &Node, root: &Key, exp: u64) -> Key {
     );
     Key {
         id: root.id.clone(),
-        token: minted.token,
+        token: minted.token.into_string(),
     }
 }
 
