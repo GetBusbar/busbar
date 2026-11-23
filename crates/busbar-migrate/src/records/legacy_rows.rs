@@ -616,7 +616,7 @@ fn named_key(
     named: &Named<'_>,
     self_id: Option<SelfId<'_>>,
 ) -> Result<(VirtualKey, bool), Refusal> {
-    let pools = named
+    let granted = named
         .opt_text("allowed_pools")?
         .map(|json| {
             busbar_contract::json::parse_str::<Vec<String>>(json)
@@ -637,7 +637,7 @@ fn named_key(
             .opt_text("key_group")?
             .filter(|group| !group.is_empty())
             .map(str::to_owned),
-        allowed_scopes: pools.map(|names| names.into_iter().map(ScopeRef::pool).collect()),
+        allowed_scopes: granted.map(|names| names.into_iter().map(ScopeRef::pool).collect()),
         labels,
         enabled,
         generation_hash: named.text("generation_hash")?.to_owned(),

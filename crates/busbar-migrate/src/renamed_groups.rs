@@ -16,7 +16,8 @@
 //! A grant naming a rename's new name, which no 1.5.5 group held (the plane picks a free name), is
 //! removed: it reached nothing in 1.5.5 and is never handed the renamed group.
 
-use busbar_contract::section::{PLANE_RESERVED_WORDS, POOL_MEMBERS_KEY};
+use busbar_contract::member_set::SET_MEMBERS_KEY;
+use busbar_contract::section::PLANE_RESERVED_WORDS;
 use busbar_contract::yaml::{self, MappingExt, Pairs, Value, ValueExt};
 
 use crate::migrate_1_6::{escape_control, EVERY, GROUP_GRANT};
@@ -28,7 +29,7 @@ pub(crate) type Renamed = (String, String);
 fn is_group(entry: &Value) -> bool {
     entry
         .as_mapping()
-        .is_some_and(|fields| fields.contains_key(POOL_MEMBERS_KEY))
+        .is_some_and(|fields| fields.contains_key(SET_MEMBERS_KEY))
 }
 
 /// The groups of `block` by name, core's reserved words skipped.

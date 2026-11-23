@@ -153,7 +153,7 @@ pub(super) fn schema_document() -> Value {
             "x-busbar-runtime-validation":"Names must be declared by this build's admin verb table."}
     }));
     // A plane grant is `allowed_<root term>`: the owner accepts any nonempty root term after
-    // allowed_, except pools (owned above), and never appends an s; whether a loaded plane declares
+    // allowed_, except the one named grant (owned above), and never appends an s; whether a loaded plane declares
     // the term is runtime validation's. Dot matches line terminators too: the owning parser uses a
     // string prefix, not ASCII IDs.
     binding["patternProperties"] = json!({"^allowed_(?!pools$)[\\s\\S]+$":strings()});

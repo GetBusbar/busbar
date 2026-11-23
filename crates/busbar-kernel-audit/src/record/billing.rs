@@ -40,7 +40,7 @@ tags! { /// Original logical fee outcome, independent of request counters.
 }
 tags! { /// Captured target kind.
     TargetKind { /// Original host session.
-        Session => "session", /// Selected model target.
+        Session => "session", /// Selected lane target.
         Model => "model", /// Selected registration target.
         Registration => "registration" }
 }
