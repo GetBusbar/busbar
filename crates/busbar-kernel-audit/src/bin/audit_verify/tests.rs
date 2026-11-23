@@ -529,12 +529,7 @@ fn mixed_v5_v6_v5_exact_quantity_chain_verifies_with_explicit_dispatch() {
     assert_eq!(range["records"][0], original);
 }
 
-/// A LINK RANGE VERIFIES AGAINST THE PUBLISHED LINK PAGE (`docs/audit-link-v1.md`) UNDER ITS
-/// COVERING STAMP: an outside verifier recomputes every line from the page's field table, the
-/// attempts group and the records tail included; the covering stamp verifies, and an edit breaks
-/// it.
-#[test]
-fn v7_records_verify_against_the_published_page() {
+fn link_records(recipe: busbar_kernel_audit::Recipe) -> Vec<busbar_kernel_audit::AuditRecord> {
     use busbar_contract::caps::{Outcome, UnitKey};
     use busbar_kernel_audit::{
         Attempt, AttemptOutcome, AuditRecord, Controls, FinishClass, OpClassId, OutcomeFacts,
@@ -614,7 +609,7 @@ fn v7_records_verify_against_the_published_page() {
             linked_ms: 1_700_000_000_000 + seq,
             seq,
             prev_hash: previous.clone(),
-            recipe: Recipe::V8,
+            recipe: recipe.clone(),
             hash: String::new(),
             signature: None,
             key_id: None,
@@ -646,10 +641,56 @@ fn v7_records_verify_against_the_published_page() {
                 labels: vec![(std::sync::Arc::from("x-team"), "payments".into())],
             };
         }
+        if recipe == Recipe::V9 {
+            use busbar_kernel_audit::record::billing::{
+                BillingDisposition, BillingEra, BillingFacts, FeeState, LogicalFee, LogicalRequest,
+                PartitionedBillingV1, SessionOrigin,
+            };
+            let era = BillingEra {
+                effective_from: 17,
+                entry_id: Some([1; 12]),
+            };
+            record.usage.lines.clear();
+            record.unit.billing = Some(
+                PartitionedBillingV1::new(BillingFacts {
+                    revision: 1,
+                    request_pool: "p\u{1f}original".into(),
+                    routing_generation: 3,
+                    era,
+                    session_origin: SessionOrigin {
+                        instance: "p".into(),
+                        lane: "p\u{1f}".into(),
+                        provider: None,
+                    },
+                    logical_request: LogicalRequest::HostOrigin,
+                    fee: LogicalFee {
+                        state: FeeState::Charged,
+                        lane: None,
+                        era,
+                    },
+                    disposition: BillingDisposition::End,
+                    far_end_answered: false,
+                    caller_bytes_committed: false,
+                    final_target: None,
+                    partitions: Vec::new(),
+                })
+                .unwrap(),
+            );
+        }
         record.hash = AuditChain::digest_of(&record);
         previous.clone_from(&record.hash);
         records.push(record);
     }
+    records
+}
+
+/// A LINK RANGE VERIFIES AGAINST THE PUBLISHED LINK PAGE (`docs/audit-link-v1.md`) UNDER ITS
+/// COVERING STAMP: an outside verifier recomputes every line from the page's field table, the
+/// attempts group and the records tail included; the covering stamp verifies, and an edit breaks
+/// it.
+#[test]
+fn v7_records_verify_against_the_published_page() {
+    let records = link_records(busbar_kernel_audit::Recipe::V8);
     let mut range: Value =
         json::parse_value(busbar_kernel_audit::expose::range_body(&records, 1, 2).as_bytes())
             .unwrap();
@@ -825,6 +866,36 @@ fn v7_records_verify_against_the_published_page() {
         verify(&keys(), &tampered, None).is_err(),
         "an attempt is digested"
     );
+}
+
+/// V9's published table must compose billing, delivery, minted-via and delegate facts in the
+/// same order as the producer. Recompute both the delegated and ordinary line from that table.
+#[test]
+fn v9_billing_minted_via_and_delegate_verify_against_the_published_page() {
+    let records = link_records(busbar_kernel_audit::Recipe::V9);
+    let range: Value =
+        json::parse_value(busbar_kernel_audit::expose::range_body(&records, 1, 2).as_bytes())
+            .unwrap();
+    for (index, record) in records.iter().enumerate() {
+        assert_eq!(
+            record_digest(&range["records"][index], LINK_RECIPE_V2).unwrap(),
+            record.hash,
+            "the published V9 table must digest every sealed tail"
+        );
+    }
+    for (member, changed) in [
+        ("minted_via_client", json::json!("client-2")),
+        ("delegate_id", json::json!("dt_other")),
+        ("billing_revision", json::json!("2")),
+    ] {
+        let mut forged = range["records"][0].clone();
+        forged[member] = changed;
+        assert_ne!(
+            record_digest(&forged, LINK_RECIPE_V2).unwrap(),
+            records[0].hash,
+            "V9 must bind {member}"
+        );
+    }
 }
 
 /// #315 step 4: `docs/audit-link-v1.md` is the link line's whole contract. The verifier checks a
