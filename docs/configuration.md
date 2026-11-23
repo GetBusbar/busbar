@@ -1726,11 +1726,7 @@ trust:
         search_code: "sha256:<64 lowercase hex>"
 ```
 
-A 1.5.5 configuration that approved a tool at `tools.<server>.tools_allow.<tool>.schema_hash` is
-moved here by the upgrade (`trust.tools.<server>.items.<tool>`); an approval already written here is
-the operator's and is kept, and a 1.5.5 value that is not a `sha256:` digest approved nothing and is
-removed, leaving the tool allowed and refused until it is approved. A current configuration's
-`schema_hash` approves nothing.
+A registration's `schema_hash` approves nothing: an item is approved only here.
 
 A key that is not an admitted plane's
 section key is refused (the refusal names `trust.<section key>` when you wrote the instance name), and
