@@ -45,10 +45,10 @@ fn attempt(scope: Option<&str>, grant_types: Option<Vec<&str>>) -> ClientMetadat
 
 #[tokio::test]
 async fn a_self_registered_client_cannot_ask_for_more_than_the_default_grant() {
-    let issuer = issuer(&["tools:read"]).await;
+    let issuer = issuer(&["files:read"]).await;
     let refusal = issuer
         .server()
-        .register_dynamic_client(&attempt(Some("tools:read tools:write admin"), None), None)
+        .register_dynamic_client(&attempt(Some("files:read files:write admin"), None), None)
         .await
         .expect_err(
             "registering with `admin` succeeded. A client that can name its own scope at \
@@ -66,7 +66,7 @@ async fn with_no_default_grant_configured_every_requested_scope_is_refused() {
     let issuer = issuer(&[]).await;
     let refusal = issuer
         .server()
-        .register_dynamic_client(&attempt(Some("tools:read"), None), None)
+        .register_dynamic_client(&attempt(Some("files:read"), None), None)
         .await
         .expect_err("an unconfigured ceiling admitted a scope");
     assert!(matches!(refusal, RegistrationFailure::Invalid(_)));
@@ -74,10 +74,10 @@ async fn with_no_default_grant_configured_every_requested_scope_is_refused() {
 
 #[tokio::test]
 async fn a_registration_within_the_default_grant_is_accepted() {
-    let issuer = issuer(&["tools:read"]).await;
+    let issuer = issuer(&["files:read"]).await;
     let info = issuer
         .server()
-        .register_dynamic_client(&attempt(Some("tools:read"), None), None)
+        .register_dynamic_client(&attempt(Some("files:read"), None), None)
         .await
         .expect("a registration inside the operator's ceiling must succeed");
     assert!(!info.client_id.is_empty());
@@ -85,9 +85,9 @@ async fn a_registration_within_the_default_grant_is_accepted() {
 
 #[tokio::test]
 async fn a_self_registered_client_cannot_ask_for_the_client_credentials_grant() {
-    let issuer = issuer(&["tools:read"]).await;
+    let issuer = issuer(&["files:read"]).await;
 
-    let mut metadata = attempt(Some("tools:read"), Some(vec!["client_credentials"]));
+    let mut metadata = attempt(Some("files:read"), Some(vec!["client_credentials"]));
     metadata.token_endpoint_auth_method = Some("client_secret_basic".to_string());
     let refusal = issuer
         .server()
@@ -102,8 +102,8 @@ async fn a_self_registered_client_cannot_ask_for_the_client_credentials_grant() 
 
 #[tokio::test]
 async fn a_client_that_names_itself_after_the_deployment_is_refused() {
-    let issuer = issuer(&["tools:read"]).await;
-    let mut metadata = attempt(Some("tools:read"), None);
+    let issuer = issuer(&["files:read"]).await;
+    let mut metadata = attempt(Some("files:read"), None);
     metadata.client_name = Some("Busbar Gateway".to_string());
     let refusal = issuer
         .server()
@@ -118,7 +118,7 @@ async fn a_client_that_names_itself_after_the_deployment_is_refused() {
 /// invisible character between the letters.
 #[tokio::test]
 async fn a_client_named_after_the_deployment_in_confusable_letters_is_refused() {
-    let issuer = issuer(&["tools:read"]).await;
+    let issuer = issuer(&["files:read"]).await;
     for name in [
         "\u{0412}usbar Gateway",
         "busb\u{0430}r",
@@ -127,7 +127,7 @@ async fn a_client_named_after_the_deployment_in_confusable_letters_is_refused() 
         "\u{FF42}\u{FF55}\u{FF53}\u{FF42}\u{FF41}\u{FF52}",
         "bus\u{200B}bar",
     ] {
-        let mut metadata = attempt(Some("tools:read"), None);
+        let mut metadata = attempt(Some("files:read"), None);
         metadata.client_name = Some(name.to_string());
         match issuer
             .server()
@@ -142,8 +142,8 @@ async fn a_client_named_after_the_deployment_in_confusable_letters_is_refused() 
             ),
         }
     }
-    let mut metadata = attempt(Some("tools:read"), None);
-    metadata.client_name = Some("Acme Agent".to_string());
+    let mut metadata = attempt(Some("files:read"), None);
+    metadata.client_name = Some("Acme App".to_string());
     issuer
         .server()
         .register_dynamic_client(&metadata, None)
@@ -157,7 +157,7 @@ async fn a_client_named_after_the_deployment_in_confusable_letters_is_refused() 
 /// network, to a script URI, or to a URI carrying userinfo.
 #[tokio::test]
 async fn a_registration_with_an_unsafe_redirect_uri_is_refused() {
-    let issuer = issuer(&["tools:read"]).await;
+    let issuer = issuer(&["files:read"]).await;
     for uri in [
         "http://app.example.com/callback",
         "javascript:alert(1)",
@@ -166,7 +166,7 @@ async fn a_registration_with_an_unsafe_redirect_uri_is_refused() {
         "https://user@app.example.com/callback",
         "myapp:/callback",
     ] {
-        let mut metadata = attempt(Some("tools:read"), None);
+        let mut metadata = attempt(Some("files:read"), None);
         metadata.redirect_uris = vec![uri.to_string()];
         match issuer
             .server()
@@ -183,7 +183,7 @@ async fn a_registration_with_an_unsafe_redirect_uri_is_refused() {
         "http://127.0.0.1:3000/callback",
         "com.example.app:/callback",
     ] {
-        let mut metadata = attempt(Some("tools:read"), None);
+        let mut metadata = attempt(Some("files:read"), None);
         metadata.redirect_uris = vec![uri.to_string()];
         issuer
             .server()
@@ -199,7 +199,7 @@ async fn registration_is_on_whenever_the_issuer_is() {
         issuer: None,
         signing_key: None,
         key_id: None,
-        default_grant: vec!["tools:read".to_string()],
+        default_grant: vec!["files:read".to_string()],
         access_token_ttl_secs: None,
         refresh_token_ttl_secs: None,
         fapi2: false,

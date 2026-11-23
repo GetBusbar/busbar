@@ -27,8 +27,8 @@ use crate::call::kinds::auth::Proxy;
 use crate::call::Mono;
 use crate::instance::ErrorBook;
 use busbar_ports::auth::{
-    decode_login_identity, decode_verify_ok, AuthIn, AuthPort, LoginAnswer, LoginIn,
-    OutboundAnswer, ServeIn, ServeOut, UpstreamIn, Verify, VerifyAnswer, VerifyOk,
+    decode_login_identity, decode_respond_ok, decode_verify_ok, AuthIn, AuthPort, LoginAnswer,
+    LoginIn, OutboundAnswer, ServeIn, ServeOut, UpstreamIn, Verify, VerifyAnswer, VerifyOk,
 };
 use busbar_ports::codec::auth as enc;
 use busbar_ports::PluginCode;
@@ -48,6 +48,8 @@ pub struct AuthAdapter<N: Needs> {
     challenge: Option<Box<str>>,
     /// D_CARRIER* (1.6 growth).
     carriers: Box<[busbar_ports::auth::DeclaredCarrier]>,
+    /// D_RESPONDER, if declared (A4): the method bits on which this responder may answer RSP_STATUS.
+    responder: Option<u32>,
     errors: &'static ErrorBook,
     /// The undeclared-ERROR WARN latch (`ErrorBook::resolve`).
     undeclared: AtomicBool,
@@ -55,7 +57,7 @@ pub struct AuthAdapter<N: Needs> {
 
 impl<N: Needs> AuthAdapter<N> {
     /// `describe` = the image's describe records (D_CRED_HEADER*, D_ISSUED_KIND?, D_ISSUED_SHAPE?,
-    /// D_BODY_MAX?, D_CHALLENGE?, D_CARRIER*);
+    /// D_BODY_MAX?, D_CHALLENGE?, D_CARRIER*, D_RESPONDER?);
     pub fn new(
         proxy: Proxy,
         needs: Arc<N>,
@@ -67,6 +69,7 @@ impl<N: Needs> AuthAdapter<N> {
         let challenge = decode_challenge(describe)?;
         let carriers = decode_carriers(describe)?;
         let cred_headers = header_carriers(decode_cred_headers(describe)?, &carriers);
+        let responder = decode_responder(describe)?;
         Ok(AuthAdapter {
             proxy,
             needs,
@@ -75,6 +78,7 @@ impl<N: Needs> AuthAdapter<N> {
             body_max,
             challenge,
             carriers,
+            responder,
             errors,
             undeclared: AtomicBool::new(false),
         })
@@ -104,9 +108,20 @@ impl<N: Needs> AuthAdapter<N> {
     }
 
     /// One verify answer, as what it asks of the adapter next.
-    fn said(&self, a: Result<Answer<'_>, CallError>) -> Result<VerifyAnswer, PortError> {
+    /// `method` = the head's method: a responder may answer RSP_STATUS only for a method in its D_RESPONDER mask.
+    fn said(
+        &self,
+        a: Result<Answer<'_>, CallError>,
+        method: &str,
+    ) -> Result<VerifyAnswer, PortError> {
         let a = a.map_err(PortError::Call)?;
         if a.status == Status::OK {
+            if let Some(mask) = self.responder {
+                let status_allowed = mask & busbar_contract::route::method_bit(method) != 0;
+                return decode_respond_ok(a.records(), status_allowed)
+                    .map(VerifyAnswer::Responded)
+                    .map_err(fault);
+            }
             return match decode_verify_ok(a.records()).map_err(fault)? {
                 VerifyOk::Identity(id) => Ok(VerifyAnswer::Identity(id)),
                 VerifyOk::IssuedWanted(id) => Ok(VerifyAnswer::IssuedWanted(id)),
@@ -127,10 +142,15 @@ impl<N: Needs> AuthAdapter<N> {
         Err(self.plugin_error(&a))
     }
 
-    /// The sync verify, inline on the thread-local sync buffers (no pool, no box).
-    fn verify_sync(&self, at: Mono, req: &AuthReq<'_>) -> Result<VerifyAnswer, PortError> {
+    /// The sync verify, inline on the thread-local sync buffers (no shared buffer, no box).
+    fn verify_sync(
+        &self,
+        at: Mono,
+        req: &AuthReq<'_>,
+        method: &str,
+    ) -> Result<VerifyAnswer, PortError> {
         sync_out(self.inst().max_out, |out| {
-            self.said(self.proxy.verify(out, at, req))
+            self.said(self.proxy.verify(out, at, req), method)
         })
     }
 }
@@ -152,6 +172,10 @@ impl<N: Needs> AuthPort for AuthAdapter<N> {
         &self.carriers
     }
 
+    fn responder(&self) -> Option<u32> {
+        self.responder
+    }
+
     fn body_max(&self) -> Option<u64> {
         self.body_max
     }
@@ -171,6 +195,7 @@ impl<N: Needs> AuthPort for AuthAdapter<N> {
             return Verify::Done(self.verify_sync(
                 crate::call::at(&cx),
                 &view(req, issued.unwrap_or_default(), flags),
+                req.method,
             ));
         }
         // Auth 4.0 has one verify: a plugin that does not declare it verifies nothing.
@@ -422,6 +447,36 @@ pub fn decode_challenge(describe: Records<'_>) -> Result<Option<Box<str>>, RecEr
     Ok(stated)
 }
 
+/// D_RESPONDER? (1.6 growth, A4): the method bits (route vocabulary) on which this responder image may answer
+/// RSP_STATUS. At most one item, a non-zero mask of known method bits, and a responder states no D_CRED_HEADER
+/// and no D_CARRIER (it never sees a credential and core strips nothing for it): anything else is a describe the
+/// loader refuses.
+pub fn decode_responder(describe: Records<'_>) -> Result<Option<u32>, RecErr> {
+    let mut stated: Option<u32> = None;
+    let mut reads_credentials = false;
+    for rec in describe {
+        let rec = rec?;
+        match rec.tag {
+            t::D_CRED_HEADER | t::D_CARRIER => reads_credentials = true,
+            t::D_RESPONDER => {
+                let mask = rec.pod::<busbar_plugin_abi::records::MaskRec>()?.mask;
+                let methods = u32::try_from(mask).map_err(|_| RecErr::Size)?;
+                if stated.is_some()
+                    || methods == 0
+                    || methods & !busbar_contract::route::METHOD_ANY != 0
+                {
+                    return Err(RecErr::Size);
+                }
+                stated = Some(methods);
+            }
+            _ => {}
+        }
+    }
+    if stated.is_some() && reads_credentials {
+        return Err(RecErr::Size);
+    }
+    Ok(stated)
+}
 /// The header fields an image reads a credential from: its D_CRED_HEADER names, then the DC_FIELD of every header
 /// D_CARRIER it declares (proof carriers included: a proof is withheld from planes like a credential), once each. So
 /// every core reader of `cred_headers` (strip set, verdict cache key, head scans) honours a D_CARRIER image today,
@@ -1042,6 +1097,43 @@ mod tests {
         let carriers = decode_carriers(recs(&w)).unwrap();
         let got = header_carriers(decode_cred_headers(recs(&w)).unwrap(), &carriers);
         assert_eq!(&*got, &[Box::<str>::from("x-api-key")]);
+    }
+
+    /// A4 design 3: D_RESPONDER is one non-zero mask of known method bits, on an image that reads no credential.
+    #[test]
+    fn a_responder_states_one_method_mask_and_reads_no_credential() {
+        use busbar_contract::abi::transport::route::{METHOD_ANY, METHOD_OPTIONS};
+        use busbar_plugin_abi::records::MaskRec;
+        let mask = |w: &mut Reply, mask: u64| w.put_pod(t::D_RESPONDER, &MaskRec { mask }).unwrap();
+        assert_eq!(decode_responder(recs(&Reply::new())).unwrap(), None);
+        let mut w = Reply::new();
+        mask(&mut w, u64::from(METHOD_OPTIONS));
+        assert_eq!(decode_responder(recs(&w)).unwrap(), Some(METHOD_OPTIONS));
+        // Twice; an empty mask; a bit outside the method vocabulary.
+        mask(&mut w, u64::from(METHOD_OPTIONS));
+        assert_eq!(decode_responder(recs(&w)).unwrap_err(), RecErr::Size);
+        for bad in [0, u64::from(METHOD_ANY) + 1, 1 << 40] {
+            let mut w = Reply::new();
+            mask(&mut w, bad);
+            assert_eq!(
+                decode_responder(recs(&w)).unwrap_err(),
+                RecErr::Size,
+                "{bad:#x}"
+            );
+        }
+        // A responder that states a credential header or a carrier.
+        let mut w = Reply::new();
+        w.put_text(t::D_CRED_HEADER, "authorization").unwrap();
+        mask(&mut w, u64::from(METHOD_OPTIONS));
+        assert_eq!(decode_responder(recs(&w)).unwrap_err(), RecErr::Size);
+        let mut w = Reply::new();
+        mask(&mut w, u64::from(METHOD_OPTIONS));
+        carrier(&mut w, abi::CF_QUERY, 0, "api_key", None);
+        assert_eq!(decode_responder(recs(&w)).unwrap_err(), RecErr::Size);
+        // A verifier's credential items alone are not a responder's concern.
+        let mut w = Reply::new();
+        w.put_text(t::D_CRED_HEADER, "authorization").unwrap();
+        assert_eq!(decode_responder(recs(&w)).unwrap(), None);
     }
 
     #[test]
