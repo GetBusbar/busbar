@@ -249,6 +249,16 @@ async fn a_minted_ticket_admits_one_request_on_its_route_as_its_issuer() {
 }
 
 #[tokio::test]
+async fn a_served_ticket_has_no_bearer_authority_for_a_credential_intent() {
+    let rig = rig().await;
+    let ticket = rig.mint("alice", &issuer("vk_alice"), TICKET_DOOR).await;
+    let (arrived, _request, _owner) = rig.arrive(1, bearer(&ticket)).await;
+    let authorization = arrived.unwrap().complete().await.unwrap();
+    assert_eq!(authorization.key().id, "vk_alice");
+    assert!(authorization.prepared.credential_key().is_none());
+}
+
+#[tokio::test]
 async fn a_ticket_is_refused_on_another_route() {
     // Another plane instance's door.
     let other = rig_of(now, "another", Who::PRINCIPAL.with(Who::TICKET), false).await;

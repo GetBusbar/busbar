@@ -5711,3 +5711,6 @@ fn test_base_url_is_a_prefix_the_plane_appends_its_v1_path_to() {
         assert_eq!(url(base, target), want, "{base} + {target}");
     }
 }
+
+#[path = "frame_auth_tests.rs"]
+mod frame_auth_tests;
