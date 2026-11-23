@@ -491,10 +491,7 @@ fn test_unauthorized_body_carries_no_busbar_vocabulary() {
         "/totally/unknown/path",
     ];
     for path in paths {
-        let ingress = crate::plane_driver::dispatch::Ingress::Fallback(
-            crate::ingress::protocols::residual_dialect_for_path(path),
-        );
-        let response = unauthorized_ingress_response(ingress);
+        let response = unverified_response();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         let body = decode_body(response);
         let mut strings = Vec::new();
@@ -941,7 +938,7 @@ async fn identity_refusal_projection_preserves_the_401_envelope() {
     )
     .expect_err("an identified unbound principal has no grant");
     let all_pass = inspect(identity_refusal_response(no_grant, None, true, || {
-        unauthorized_ingress_response(crate::plane_driver::dispatch::Ingress::Fallback(None))
+        unverified_response()
     }))
     .await;
     assert_eq!(
@@ -952,7 +949,7 @@ async fn identity_refusal_projection_preserves_the_401_envelope() {
         IdentityRefusal::Denied,
         None,
         true,
-        || unauthorized_ingress_response(crate::plane_driver::dispatch::Ingress::Fallback(None)),
+        || unverified_response(),
     ))
     .await;
     assert_eq!(rejected, all_pass, "a REJECT: the 1.5.5 401, byte for byte");

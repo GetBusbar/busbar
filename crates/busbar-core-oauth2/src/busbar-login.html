@@ -2,7 +2,7 @@
 <style>
   :root {
     --bg: #f4f6f4;
-    --card: #ffffff;
+    --panel: #ffffff;
     --ink: #0b1220;
     --ink-soft: #1e293b;
     --muted: #64748b;
@@ -23,7 +23,7 @@
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #0a0e0a;
-      --card: #12171a;
+      --panel: #12171a;
       --ink: #f1f5f0;
       --ink-soft: #cbd5cc;
       --muted: #8b978c;
@@ -60,11 +60,11 @@
   }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 
-  /* ── card ── */
+  /* ── panel ── */
   .stack { display: flex; flex-direction: column; align-items: center; gap: 40px; width: 100%; }
-  .card {
+  .panel {
     width: 100%; max-width: 400px;
-    background: var(--card);
+    background: var(--panel);
     border: 1px solid var(--line);
     border-radius: 16px;
     box-shadow: var(--shadow);
@@ -72,7 +72,7 @@
     animation: rise .5s cubic-bezier(.2,.7,.3,1) both;
   }
   @keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-  @media (prefers-reduced-motion: reduce) { .card { animation: none; } }
+  @media (prefers-reduced-motion: reduce) { .panel { animation: none; } }
 
   /* ── brand lockup ── */
   .brand { display: flex; align-items: center; gap: 11px; margin-bottom: 26px; }
@@ -100,7 +100,7 @@
     cursor: pointer; text-decoration: none;
     transition: border-color .15s, background .15s, transform .06s;
   }
-  .provider:hover { border-color: var(--limed); background: var(--card); }
+  .provider:hover { border-color: var(--limed); background: var(--panel); }
   .provider:active { transform: translateY(1px); }
   .provider:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
   .provider .picon { width: 20px; height: 20px; flex: 0 0 auto; }
@@ -140,7 +140,7 @@
   .copy:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
   .copy svg { width: 14px; height: 14px; flex: 0 0 auto; }
   .copy.copied { color: var(--good); }
-  /* BYOK-block copy button (light card background). */
+  /* BYOK-block copy button (light panel background). */
   .useinrow { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; margin: 0 0 8px; }
   .useinrow .usein { margin: 0; }
   .copymini {
@@ -149,7 +149,7 @@
     color: var(--limed); font-weight: 600; font-size: 12px; font-family: inherit;
     border-radius: 8px; padding: 6px 10px; cursor: pointer;
   }
-  .copymini:hover { border-color: var(--limed); background: var(--card); }
+  .copymini:hover { border-color: var(--limed); background: var(--panel); }
   .copymini:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
   .copymini svg { width: 13px; height: 13px; flex: 0 0 auto; }
   .copymini.copied { color: var(--good); border-color: var(--good); }
@@ -192,7 +192,7 @@
   .credform { display: flex; flex-direction: column; gap: 12px; margin-top: 6px; }
   .credform .flabel { display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: var(--muted); text-align: left; }
   .credform .finput {
-    background: var(--card); border: 1px solid var(--line-strong); border-radius: 10px;
+    background: var(--panel); border: 1px solid var(--line-strong); border-radius: 10px;
     padding: 11px 12px; color: var(--ink); font-size: 14px;
   }
   .credform .finput:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; border-color: var(--limed); }

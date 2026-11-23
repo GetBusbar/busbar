@@ -68,6 +68,8 @@ pub struct Declared {
     pub definitions: ConfiguredUpstreams,
     pub origins: BTreeMap<Box<str>, String>,
     pub parsed: BTreeMap<Box<str>, UpstreamCfg>,
+    /// Each registration naming a `providers:` entry (`provider: <name>`): (its path, the entry's name).
+    pub references: Vec<(String, String)>,
     retained: BTreeMap<String, Map>,
     /// The operator's block as written, less every retained registration's core fields: the only source a
     /// plane's migrate may move a registration's connection values from (DESIGN-REFINE §17).
@@ -403,6 +405,7 @@ pub fn declared_with_library(
     let mut parsed = BTreeMap::new();
     let mut retained = BTreeMap::new();
     let mut lent = BTreeMap::new();
+    let mut references = Vec::new();
     let mut refused = Vec::new();
     for (name, path, value) in members {
         let at = format!("{instance}{path}");
@@ -481,6 +484,9 @@ pub fn declared_with_library(
                 definitions.insert(name.clone().into_boxed_str(), Arc::new(def));
                 parsed.insert(name.clone().into_boxed_str(), cfg);
                 origins.insert(name.into_boxed_str(), path.clone());
+                if let Some(provider) = connection.provider {
+                    references.push((at, provider));
+                }
             }
             Err(mut errors) => {
                 refused.append(&mut errors);
@@ -518,6 +524,7 @@ pub fn declared_with_library(
         definitions: ConfiguredUpstreams::from_definitions(definitions),
         origins,
         parsed,
+        references,
         retained,
         legacy,
         lent,

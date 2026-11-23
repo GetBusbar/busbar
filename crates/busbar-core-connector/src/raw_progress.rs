@@ -147,34 +147,33 @@ pub fn unix(stream: tokio::net::UnixStream) -> RawCarrier<tokio::net::UnixStream
     RawCarrier::new(stream)
 }
 
-/// The connection a listener hands to its security wrapper: `carrier` itself, held by value and
-/// observed by that same carrier's progress, charged to `storage`.
+/// The connection a listener hands to its security wrapper: `carrier` as the transport contract's
+/// byte stream ([`Carrier`]), observed by that same carrier's progress, charged to `storage`.
 #[must_use]
-pub fn connection<S>(
-    carrier: RawCarrier<S>,
-    storage: StorageSource,
-) -> ConnectionIo<RawCarrier<S>> {
+pub fn connection<S>(carrier: RawCarrier<S>, storage: StorageSource) -> ConnectionIo<Carrier<S>>
+where
+    S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+{
     let progress = carrier.progress();
     ConnectionIo {
-        io: carrier,
+        io: IoCompat::new(carrier),
         progress,
         storage,
     }
 }
 
-/// `io` with no security layer: the carrier itself is the secured stream, as a listener's
-/// audited plaintext acceptance serves it.
-#[must_use]
-pub fn plaintext<S>(io: ConnectionIo<RawCarrier<S>>) -> SecuredIo<Secured<S>> {
-    SecuredIo::anonymous(io.map(Secured::plain))
-}
+/// The raw carrier as the security wrapper reads and writes it.
+pub type Carrier<S> = IoCompat<RawCarrier<S>>;
 
-/// The secured stream over carrier `S` as a connection's session drives it.
-pub type SessionIo<S> = IoCompat<SecuredIo<Secured<S>>>;
+/// An accepted TCP connection's carrier, as the native listener hands it to its security wrapper.
+pub type TcpCarrier = Carrier<tokio::net::TcpStream>;
+
+/// The secured stream as a connection's session drives it.
+pub type SessionIo = IoCompat<SecuredIo<Secured<TcpCarrier>>>;
 
 /// `secured` as a connection's session drives it ([`SessionIo`]).
 #[must_use]
-pub fn session<S>(secured: SecuredIo<Secured<S>>) -> SessionIo<S> {
+pub fn session(secured: SecuredIo<Secured<TcpCarrier>>) -> SessionIo {
     IoCompat::new(secured)
 }
 
@@ -253,10 +252,26 @@ pub(crate) fn test_carrier<S>(io: S) -> RawCarrier<S> {
     RawCarrier::new(io)
 }
 
+/// A test byte stream observed as a raw carrier; never available to production assembly.
+#[cfg(test)]
+pub(crate) type TestCarrier<S> = Carrier<IoCompat<S>>;
+
 /// Explicit test connection over `io`; never available to production assembly.
 #[cfg(test)]
-pub(crate) fn test_io<S>(io: S, storage: StorageSource) -> ConnectionIo<RawCarrier<S>> {
-    connection(RawCarrier::new(io), storage)
+pub(crate) fn test_io<S>(
+    io: S,
+    storage: busbar_contract::storage::StorageSource,
+) -> busbar_contract::transport::wire::ConnectionIo<TestCarrier<S>>
+where
+    S: futures::io::AsyncRead + futures::io::AsyncWrite + Unpin,
+{
+    let io = RawCarrier::new(IoCompat::new(io));
+    let progress = io.progress();
+    busbar_contract::transport::wire::ConnectionIo {
+        io: IoCompat::new(io),
+        progress,
+        storage,
+    }
 }
 
 #[cfg(test)]

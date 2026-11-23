@@ -436,12 +436,14 @@ impl fmt::Debug for Conn {
 
 /// A raw stream paired with read-only progress from its actual carrier boundary.
 ///
+/// `S` is the carrier's own duplex byte stream type, named by the layer that accepted or dialled
+/// it: no erasure, so reads and writes reach the carrier directly.
+///
 /// Host assembly supplies the genuine pair. Arbitrary byte-stream implementations or publicly
-/// constructed observations do not establish physical writes. `C` is the host's concrete carrier
-/// type: the stream is held by value, never erased.
-pub struct ConnectionIo<C> {
+/// constructed observations do not establish physical writes.
+pub struct ConnectionIo<S> {
     /// The stream at the supported raw carrier boundary.
-    pub io: C,
+    pub io: S,
     /// Observations maintained by that same carrier's private write producer.
     pub progress: Arc<dyn CarrierProgressReader>,
     /// The trusted listener/origin's actual shared storage account; holding it reserves no bytes.
@@ -449,26 +451,15 @@ pub struct ConnectionIo<C> {
     pub storage: StorageSource,
 }
 
-impl<C> ConnectionIo<C> {
-    /// The same connection with its stream replaced by `wrap(io)`: progress and storage move
-    /// unchanged, so the observation stays that of the original carrier.
-    pub fn map<S>(self, wrap: impl FnOnce(C) -> S) -> ConnectionIo<S> {
-        ConnectionIo {
-            io: wrap(self.io),
-            progress: self.progress,
-            storage: self.storage,
-        }
-    }
-}
-
-impl<C> fmt::Debug for ConnectionIo<C> {
+impl<S> fmt::Debug for ConnectionIo<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ConnectionIo").finish_non_exhaustive()
     }
 }
 
 /// The core↔transport connection-security seam (DECISIONS #40): an opaque wrap a binding's
-/// security applies to carrier `C`, yielding the secured stream `S`.
+///
+/// `C` is the raw carrier stream it is handed; `S` the secured stream it hands back.
 pub trait ConnectionSecurity<C, S>: Send + Sync {
     /// Apply this binding's connection security to a freshly accepted/dialled raw stream, handing
     fn wrap<'a>(&'a self, io: ConnectionIo<C>) -> SecuredIoFut<'a, S>;
@@ -607,8 +598,7 @@ impl fmt::Debug for PeerCertificate {
     }
 }
 
-/// A secured stream and the peer leaf certificate verified by its handshake. `S` is the
-/// security layer's concrete stream type, held by value.
+/// A secured stream and the peer leaf certificate verified by its handshake.
 pub struct SecuredIo<S> {
     /// The stream returned by the completed security handshake.
     pub io: S,
