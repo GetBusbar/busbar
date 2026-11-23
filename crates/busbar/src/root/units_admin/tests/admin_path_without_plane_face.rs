@@ -107,6 +107,7 @@ fn a_recording_surface(log: Arc<SurfaceLog>) -> axum::Router {
     ))
 }
 
+#[derive(Clone)]
 struct AdminSurface {
     router: axum::Router,
     native: Option<Arc<busbar_kernel::state::AppHandle>>,
@@ -267,7 +268,10 @@ async fn the_real_surface_bare_and_mounted() -> (AdminSurface, AdminSurface) {
         .admit_serving()
         .await;
     let (mut built, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        config.clone(),
+        crate::root::test_plugins::plaintext_listeners(
+            busbar_kernel::config::resolve(&deploy, &Default::default())
+                .expect("the real admin deployment resolves"),
+        ),
         plugins,
         None,
         Default::default(),
@@ -956,7 +960,10 @@ async fn every_root_only_mutating_verb_seals_one_durable_row_and_a_read_seals_no
         .admit_serving()
         .await;
     let (mut built, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        config.clone(),
+        crate::root::test_plugins::plaintext_listeners(
+            busbar_kernel::config::resolve(&deploy, &Default::default())
+                .expect("the real admin deployment resolves"),
+        ),
         plugins,
         None,
         Default::default(),
@@ -1116,7 +1123,10 @@ async fn a_booted_nodes_recovery_verbs_reach_its_configured_store_through_the_bo
         .admit_serving()
         .await;
     let (mut built, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        config.clone(),
+        crate::root::test_plugins::plaintext_listeners(
+            busbar_kernel::config::resolve(&deploy, &Default::default())
+                .expect("the real admin deployment resolves"),
+        ),
         plugins,
         None,
         Default::default(),
@@ -1262,7 +1272,10 @@ async fn an_unbound_verb_is_not_served_it_answers_the_unmounted_404_and_seals_no
         .admit_serving()
         .await;
     let (mut built, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        config.clone(),
+        crate::root::test_plugins::plaintext_listeners(
+            busbar_kernel::config::resolve(&deploy, &Default::default())
+                .expect("the real admin deployment resolves"),
+        ),
         plugins,
         None,
         Default::default(),
