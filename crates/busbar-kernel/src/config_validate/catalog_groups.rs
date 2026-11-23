@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use crate::config::{PoolCfg, RootCfg};
-use crate::diagnostics::{coded, diag_warn, CONFIG_POOL_HETEROGENEOUS};
+use crate::diagnostics::coded;
 use crate::plane_driver::provider_catalog::{CatalogPlan, RouteKind};
 
 use super::{check_pool_breaker, Advisories, MAX_AFFINITY_HEADER_NAME_LEN, MAX_DURATION_MS};
@@ -150,26 +150,13 @@ fn judge_group(
     }
 
     // The protocols the group's members are reached by, as the catalog resolved each target.
-    let member_protocols: HashSet<&str> = group
+    let member_protocols = group
         .plan
         .targets()
         .iter()
         .filter(|((walk, _), _)| walk == group.walk)
-        .map(|(_, target)| target.dialect.as_str())
-        .collect();
-    if member_protocols.len() > 1 {
-        let mut protocols: Vec<&str> = member_protocols.into_iter().collect();
-        protocols.sort();
-        let (pool, protocols) = (pool_name.to_string(), protocols.join("+"));
-        advisories.raise(move || {
-            diag_warn!(
-                CONFIG_POOL_HETEROGENEOUS,
-                pool = %pool,
-                protocols = %protocols,
-                "heterogeneous pool: cross-protocol failover translates via the IR and may not preserve all provider features"
-            )
-        });
-    }
+        .map(|(_, target)| target.dialect.as_str());
+    super::advise_heterogeneous(pool_name, member_protocols, advisories);
 
     if let Some(breaker) = &pool_cfg.breaker {
         check_pool_breaker(pool_name, breaker, errors);

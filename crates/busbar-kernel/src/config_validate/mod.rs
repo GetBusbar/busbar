@@ -129,17 +129,38 @@ pub fn validate_bootstrap_security(cfg: &RootCfg) -> Result<(), Vec<String>> {
 /// itself; whoever consumes the pass's result logs them, once, so a configuration judged once warns
 /// once, even when it was judged before logging was up.
 #[derive(Default)]
-struct Advisories(Vec<Box<dyn FnOnce() + Send + Sync>>);
+pub(crate) struct Advisories(Vec<Box<dyn FnOnce() + Send + Sync>>);
 
 impl Advisories {
-    fn raise(&mut self, advisory: impl FnOnce() + Send + Sync + 'static) {
+    pub(crate) fn raise(&mut self, advisory: impl FnOnce() + Send + Sync + 'static) {
         self.0.push(Box::new(advisory));
     }
 
-    fn log(self) {
+    pub(crate) fn log(self) {
         for advisory in self.0 {
             advisory();
         }
+    }
+}
+
+/// Shared by semantic validation and a catalog refusal, which cannot produce a serving config.
+pub(crate) fn advise_heterogeneous<'a>(
+    pool: &str,
+    protocols: impl Iterator<Item = &'a str>,
+    advisories: &mut Advisories,
+) {
+    let protocols: std::collections::BTreeSet<&str> = protocols.collect();
+    if protocols.len() > 1 {
+        let pool = pool.to_owned();
+        let protocols = protocols.into_iter().collect::<Vec<_>>().join("+");
+        advisories.raise(move || {
+            diag_warn!(
+                crate::diagnostics::CONFIG_POOL_HETEROGENEOUS,
+                pool = %pool,
+                protocols = %protocols,
+                "heterogeneous pool: cross-protocol failover translates via the IR and may not preserve all provider features"
+            )
+        });
     }
 }
 
