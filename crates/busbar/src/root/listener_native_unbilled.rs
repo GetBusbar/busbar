@@ -172,7 +172,7 @@ fn listing(
         )
     };
     let own = |names: &mut Vec<String>, seat: &PortSeat| {
-        // The seat's own pools and members, each shown only where the key's grant approves it.
+        // The seat's own member groups and members, each shown only where the key's grant approves it.
         for name in seat.request_routes.listed_for(key) {
             if !names.contains(&name) {
                 names.push(name);
