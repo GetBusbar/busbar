@@ -1494,6 +1494,8 @@ pub(crate) struct AdminService {
 #[path = "service_operations.rs"]
 mod operations;
 #[cfg(test)]
+pub(crate) use operations::library_entry_views;
+#[cfg(test)]
 pub(crate) use operations::refused as admission_refused;
 pub(crate) use operations::{parse_utc_day, SeriesSpec, UsageDim};
 
