@@ -955,7 +955,7 @@ fn live(gov: &GovState, token: &super::super::self_keys::IssuedKey) -> bool {
 #[tokio::test]
 async fn an_admin_disable_is_not_undone_by_the_next_login() {
     let gov = gov().await;
-    let alice = principal("oidc:alice", &["eng"]);
+    let alice = principal("alpha:alice", &["eng"]);
 
     let t0 = login(&gov, &alice, "corp", SelfMintOp::Issue)
         .await
@@ -966,7 +966,7 @@ async fn an_admin_disable_is_not_undone_by_the_next_login() {
         .await
         .unwrap()
         .expect("the key exists");
-    let before = subject_rows(&gov, "oidc:alice").await;
+    let before = subject_rows(&gov, "alpha:alice").await;
 
     assert_eq!(
         login(&gov, &alice, "corp", SelfMintOp::Issue)
@@ -991,7 +991,7 @@ async fn an_admin_disable_is_not_undone_by_the_next_login() {
         "the pre-disable token must NOT come back to life"
     );
     assert_eq!(
-        subject_rows(&gov, "oidc:alice").await,
+        subject_rows(&gov, "alpha:alice").await,
         before,
         "no fresh key was minted beside the disabled one"
     );
@@ -1000,7 +1000,7 @@ async fn an_admin_disable_is_not_undone_by_the_next_login() {
 #[tokio::test]
 async fn a_disable_at_a_skipped_epoch_mints_no_sibling() {
     let gov = gov().await;
-    let alice = principal("oidc:alice", &["eng"]);
+    let alice = principal("alpha:alice", &["eng"]);
     login(&gov, &alice, "corp", SelfMintOp::Issue)
         .await
         .unwrap();
@@ -1025,7 +1025,7 @@ async fn a_disable_at_a_skipped_epoch_mints_no_sibling() {
         Err(ExchangeError::Held(SelfMintRefusal::Disabled)),
         "a disable at an epoch the probe skips is not routed around"
     );
-    let rows = subject_rows(&gov, "oidc:alice").await;
+    let rows = subject_rows(&gov, "alpha:alice").await;
     assert_eq!(
         rows.iter().map(|k| k.id.as_str()).collect::<Vec<_>>(),
         vec![current.key_id.as_str()],
@@ -1037,7 +1037,7 @@ async fn a_disable_at_a_skipped_epoch_mints_no_sibling() {
 async fn a_revoked_self_key_is_refused_403_not_500() {
     for refreshes in [0usize, 3] {
         let gov = gov().await;
-        let alice = principal("oidc:alice", &["eng"]);
+        let alice = principal("alpha:alice", &["eng"]);
         let mut current = login(&gov, &alice, "corp", SelfMintOp::Issue)
             .await
             .unwrap();
@@ -1057,7 +1057,7 @@ async fn a_revoked_self_key_is_refused_403_not_500() {
                  or a fresh sibling key"
             );
         }
-        let rows = subject_rows(&gov, "oidc:alice").await;
+        let rows = subject_rows(&gov, "alpha:alice").await;
         assert_eq!(
             rows.iter().map(|k| k.id.as_str()).collect::<Vec<_>>(),
             vec![current.key_id.as_str()],
@@ -1069,7 +1069,7 @@ async fn a_revoked_self_key_is_refused_403_not_500() {
 #[tokio::test]
 async fn a_revoked_self_key_is_never_re_enabled_and_delete_resets() {
     let gov = gov().await;
-    let alice = principal("oidc:alice", &["eng"]);
+    let alice = principal("alpha:alice", &["eng"]);
     let t0 = login(&gov, &alice, "corp", SelfMintOp::Issue)
         .await
         .unwrap();
@@ -1122,7 +1122,7 @@ async fn a_revoked_self_key_is_never_re_enabled_and_delete_resets() {
 #[tokio::test]
 async fn an_admin_re_enable_lets_the_next_login_reshow_the_same_key() {
     let gov = gov().await;
-    let alice = principal("oidc:alice", &["eng"]);
+    let alice = principal("alpha:alice", &["eng"]);
     let t0 = login(&gov, &alice, "corp", SelfMintOp::Issue)
         .await
         .unwrap();
@@ -1144,7 +1144,7 @@ async fn an_admin_re_enable_lets_the_next_login_reshow_the_same_key() {
 #[tokio::test]
 async fn an_admin_regroup_is_kept_across_login_and_refresh() {
     let gov = gov().await;
-    let alice = principal("oidc:alice", &["eng"]);
+    let alice = principal("alpha:alice", &["eng"]);
     let t0 = login(&gov, &alice, "corp", SelfMintOp::Issue)
         .await
         .unwrap();
@@ -1173,7 +1173,7 @@ async fn an_admin_regroup_is_kept_across_login_and_refresh() {
         Some("quarantine"),
         "the refresh carries the admin's group"
     );
-    let rows = subject_rows(&gov, "oidc:alice").await;
+    let rows = subject_rows(&gov, "alpha:alice").await;
     assert_eq!(
         rows.iter()
             .filter(|k| k.enabled)
@@ -1187,7 +1187,7 @@ async fn an_admin_regroup_is_kept_across_login_and_refresh() {
 #[tokio::test]
 async fn a_disable_racing_a_login_is_a_403_not_a_500() {
     let gov = gov().await;
-    let alice = principal("oidc:alice", &["eng"]);
+    let alice = principal("alpha:alice", &["eng"]);
     let t0 = login(&gov, &alice, "corp", SelfMintOp::Issue)
         .await
         .unwrap();
@@ -1218,7 +1218,7 @@ async fn a_disable_racing_a_login_is_a_403_not_a_500() {
 async fn a_held_refusal_is_audited() {
     crate::audit::auditlog::ensure_global_audit_stream_registered().await;
     let gov = gov().await;
-    let sub = format!("oidc:audited-{}", busbar_kernel::door::op_id().counter());
+    let sub = format!("alpha:audited-{}", busbar_kernel::door::op_id().counter());
     let who = principal(&sub, &["eng"]);
     let t0 = login(&gov, &who, "corp", SelfMintOp::Issue).await.unwrap();
     gov.update_key_outcome_async(&t0.key_id, Some(false), None)
@@ -1250,7 +1250,7 @@ async fn a_self_serve_key_carries_empty_labels_as_1_5_5_wrote_it() {
     let gov = gov().await;
 
     let mint_now = busbar_kernel::store::now();
-    let alice = principal("oidc:alice", &["eng"]);
+    let alice = principal("alpha:alice", &["eng"]);
     let ttl = Duration::from_secs(3600);
 
     let issued = mint_provisioned_self_key(
@@ -1307,7 +1307,7 @@ async fn a_second_provider_asserting_the_same_subject_is_refused() {
 
     let mint_now = busbar_kernel::store::now();
 
-    let alice = principal("oidc:alice", &["eng"]);
+    let alice = principal("alpha:alice", &["eng"]);
     let ttl = Duration::from_secs(3600);
 
     let issued = mint_provisioned_self_key(
@@ -1389,7 +1389,7 @@ async fn a_legacy_self_serve_binding_adopts_the_first_provider_that_logs_in() {
 
     let mint_now = busbar_kernel::store::now();
 
-    let alice = principal("oidc:alice", &["eng"]);
+    let alice = principal("alpha:alice", &["eng"]);
     let ttl = Duration::from_secs(3600);
 
     let issued = mint_provisioned_self_key(

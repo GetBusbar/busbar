@@ -617,7 +617,7 @@ async fn session(
             resolver: &resolver,
             members: Some(walk),
             send: Some(far),
-            dialect: "openai",
+            dialect: "alpha",
             refusals: &refusals,
             effects,
             books,

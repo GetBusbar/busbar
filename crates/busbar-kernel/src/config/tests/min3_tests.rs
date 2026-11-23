@@ -219,7 +219,7 @@ fn verdict_cache_overrides_survive_resolved_auth_authoring() {
 fn transport(yaml: &str) -> Result<InsecureTransport, String> {
     let doc: InsecureTransportDoc =
         busbar_contract::yaml::from_str(yaml).map_err(|e| e.to_string())?;
-    doc.resolve("auth.corp-ldap")
+    doc.resolve("auth.example")
 }
 
 #[test]
@@ -250,7 +250,7 @@ fn insecure_transport_refusals_are_busbar_3163_naming_the_key() {
         let err = transport(yaml).expect_err(yaml);
         assert!(err.starts_with("BUSBAR-3163"), "{yaml}: {err}");
         assert!(
-            err.contains(&format!("auth.corp-ldap.insecure_transport.{key}")),
+            err.contains(&format!("auth.example.insecure_transport.{key}")),
             "{yaml}: {err}"
         );
     }
@@ -274,19 +274,19 @@ fn the_warning_line_carries_the_instance_reason_and_removal_advice() {
     let t =
         transport("{ accept: unverified_tls, reason: \"AD DC cert expired\" }").expect("parses");
     let line = t.warning_line(
-        "auth.corp-ldap",
-        "ldap",
+        "auth.example",
+        "example",
         &["dc1.corp:636 (tcp+tls, certificate not verified)".to_owned()],
     );
-    assert!(line.starts_with("BUSBAR-3162: auth.corp-ldap (module ldap) runs with insecure_transport: accept unverified_tls for dc1.corp:636"), "{line}");
+    assert!(line.starts_with("BUSBAR-3162: auth.example (module example) runs with insecure_transport: accept unverified_tls for dc1.corp:636"), "{line}");
     assert!(line.contains("Reason: \"AD DC cert expired\"."), "{line}");
     assert!(
         line.ends_with(
-            "Remove auth.corp-ldap.insecure_transport once the server offers verifiable TLS."
+            "Remove auth.example.insecure_transport once the server offers verifiable TLS."
         ),
         "{line}"
     );
-    let none = t.warning_line("auth.corp-ldap", "ldap", &[]);
+    let none = t.warning_line("auth.example", "example", &[]);
     assert!(
         none.contains("no declared endpoint uses this yet"),
         "{none}"
@@ -405,10 +405,10 @@ fn a_plane_sections_insecure_transport_is_the_instance_s_accept_and_never_its_ba
         r#"
 providers: {}
 tools:
-  docs: { url: "http://127.0.0.1:9000/mcp" }
+  docs: { url: "http://127.0.0.1:9000/docs" }
   insecure_transport: { accept: plaintext, reason: "loopback test upstream" }
 agents:
-  peer: { url: "https://agent.example/a2a" }
+  peer: { url: "https://agent.example/peer" }
 "#,
         &["tools", "agents"],
     );
@@ -474,17 +474,17 @@ const UPSTREAMS: &str = r#"
 providers: {}
 upstreams:
   docs:
-    url: https://docs.example/mcp
-    auth: corp-outbound
+    url: https://docs.example/v1
+    auth: example-outbound
     upstream_credentials: passthrough
   agent:
-    url: https://agent.example/a2a
+    url: https://agent.example/peer
     auth: { bearer: { module: file, settings: { path: /run/agent-token } }, cache_max_s: 300 }
   search:
     url: https://search.example/api
     auth: { api_key: { header: X-Api-Key, secret: { module: file, settings: { path: /run/search-key } } } }
   local:
-    command: { argv: [/opt/mcp/server] }
+    command: { argv: [/opt/tools/server] }
 "#;
 
 /// IF §12.1, §12.18: the top-level `upstreams:` section is config grammar, and each entry's `auth` and
@@ -497,7 +497,7 @@ fn declared_registration_entries_carry_their_binding() {
         matches!(
             &docs.auth,
             Some(UpstreamAuthCfg { form: UpstreamAuthForm::Instance(name), cache_max_s: None })
-                if &**name == "corp-outbound"
+                if &**name == "example-outbound"
         ),
         "the operator form names an auth instance"
     );
@@ -602,13 +602,13 @@ fn a_secret_pasted_as_its_reference_is_never_echoed_in_the_refusal() {
             (
                 "token_exchange.subject_token",
                 format!(
-                    "{{token_exchange: {{token_url: 'https://idp.vendor/token', resource: \
-                     'https://agent.vendor', subject_token: {secret}}}}}"
+                    "{{token_exchange: {{token_url: 'https://api.example.com/token', resource: \
+                     'https://api.example.com', subject_token: {secret}}}}}"
                 ),
             ),
         ] {
             let yaml = format!(
-                "servers: {{planner: {{url: 'https://agent.vendor/planner', auth: {auth}}}}}"
+                "servers: {{planner: {{url: 'https://api.example.com/planner', auth: {auth}}}}}"
             );
             let doc: busbar_contract::yaml::Value =
                 busbar_contract::yaml::from_str(&yaml).expect("the operator's YAML parses");
@@ -912,7 +912,7 @@ fn route_audience_is_read_by_plane_and_route_beside_auth_instances_and_refused_w
         );
         cfg
     };
-    const AUDIENCE: &str = "http://127.0.0.1:20100/mcp";
+    const AUDIENCE: &str = "http://127.0.0.1:20100/docs";
     let parsed = parse_min3(&with(&format!(
         "{{\"2\": {{audience: \"{AUDIENCE}\"}}, \"3\": {{audience: \"{AUDIENCE}\"}}, \
          \"4\": {{audience: \"{AUDIENCE}\", auth_instances: [keys]}}}}"
@@ -935,9 +935,9 @@ fn route_audience_is_read_by_plane_and_route_beside_auth_instances_and_refused_w
     );
     for written in [
         "\"\"",
-        "mcp.example/mcp",
-        "\"https:///mcp\"",
-        "\"https://mcp.example/mcp#frag\"",
+        "api.example.com/docs",
+        "\"https:///docs\"",
+        "\"https://api.example.com/docs#frag\"",
         "[a, b]",
     ] {
         let why = parse_min3(&with(&format!("{{\"2\": {{audience: {written}}}}}")))
@@ -1346,7 +1346,7 @@ providers: {}
 store:
   module: sqlite
 tools:
-  docs: { url: "http://127.0.0.1:9000/mcp" }
+  docs: { url: "http://127.0.0.1:9000/docs" }
   insecure_transport: { accept: plaintext, reason: "loopback test upstream" }
 "#,
         &["tools"],

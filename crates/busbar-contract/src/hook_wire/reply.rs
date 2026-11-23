@@ -30,7 +30,7 @@ pub struct HookMetric {
     /// need not send it.
     #[serde(default)]
     pub value: f64,
-    /// PROMETHEUS-STYLE DIMENSIONS (the per-strategy / per-model breakdown a dashboard drills into).
+    /// METRIC DIMENSIONS (the per-strategy / per-model breakdown a dashboard drills into).
     /// Several entries may share `name` and differ here. Keys `^[a-z][a-z0-9_]{0,63}$`, values
     /// sanitized ≤ 64 chars; ≤ [`MAX_METRIC_LABELS`] pairs (excess/invalid pairs dropped).
     #[serde(default)]

@@ -164,13 +164,13 @@
     {
       "repo": "busbar-transport-http",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-transport-http",
-      "commit": "55661d5b94735225c4f9d31db10ed209309be328",
+      "commit": "9f38add1535d6e162a8e862c938a4f7a07ec4c73",
       "package": "busbar-transport-http-plugin",
       "kind": "transport",
       "alias": "http",
       "image": "libbusbar_transport_http_plugin.so",
       "declares": "transport-http/declares.json",
-      "lock_sha256": "778c819c6720dd54ddd17de226fbef329893c82b0eb9e54bba23708bf6ab0ae3"
+      "lock_sha256": "f327dc46827c3f4fe614619722c945bec83c98762ea9247db50afced2cc2783e"
     },
     {
       "repo": "busbar-transport-webrtc",
@@ -258,13 +258,13 @@
     {
       "repo": "busbar-hook-webrequest",
       "url": "https://github.com/GetBusbar/busbar-hook-webrequest",
-      "commit": "7b7b5924cff5272c51ad2ad5546aeae570fb2e94",
+      "commit": "77f435bbc8b9944f9e9522012aaf7bd3543b61d8",
       "package": "busbar-hook-webrequest-plugin",
       "kind": "hook",
       "alias": "webrequest",
       "image": "libbusbar_hook_webrequest_plugin.so",
       "declares": "hook-webrequest/declares.json",
-      "lock_sha256": "f251c048b5ce1dff0c83205ca957366ec4393769d0a1fc95711cf510c949e52f",
+      "lock_sha256": "1983e3bb0943420030fbb96058de2559e7b440c766a57f7de6e3e788851b6da3",
       "former_names": [
         "busbar-webrequest"
       ]
@@ -294,13 +294,13 @@
     {
       "repo": "busbar-plane-mcp",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp",
-      "commit": "4aa70948a304cfe951d4eba015e7eca8f7d9e9f9",
-      "package": "busbar-plane-mcp-plugin",
+      "commit": "6e52b0f0569feb0d7f26d6f359885375f3c4b892",
+      "package": "busbar-plane-tools-plugin",
       "kind": "plane",
       "alias": "mcp",
-      "image": "libbusbar_plane_mcp_plugin.so",
-      "declares": "plane-mcp/declares.json",
-      "lock_sha256": "0c70a330ad3910c40d26842053f7131b0f5368415939b5748dc983dbff8b8583"
+      "image": "libbusbar_plane_tools_plugin.so",
+      "declares": "plane-tools/declares.json",
+      "lock_sha256": "6ca0687e1f05b38b2ac208f3bc6179b2842df07be233ed7f4650b1733881d747"
     },
     {
       "repo": "busbar-plane-streaming",

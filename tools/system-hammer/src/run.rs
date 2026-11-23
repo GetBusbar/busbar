@@ -970,7 +970,7 @@ mod tests {
         assert!(v.get("hammer_cpu_us_per_req").is_none(), "{v}");
     }
 
-    /// SELFTEST (design mcp-issuer §3.4, §4): a case with `contains:` checks EVERY body, not one
+    /// SELFTEST (design doc for the issuer, §3.4, §4): a case with `contains:` checks EVERY body, not one
     /// in 97, and fails on any miss. A local far end answers one body in a hundred without the
     /// marker; every answered body is checked, the misses are counted as `body_miss n/total`, and
     /// the case is FAILED.
@@ -1079,7 +1079,7 @@ mod tests {
         let t = audience_token(
             &"11".repeat(32),
             &format!("bbk_{claims}.sig"),
-            "http://a/mcp",
+            "http://a/plane-a",
         )
         .unwrap();
         use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _, UnparsedPublicKey, ED25519};
@@ -1090,7 +1090,7 @@ mod tests {
             .verify(&body, &e.decode(sig).unwrap())
             .expect("re-signed with the deployment signing key over the new claims");
         let v: Value = sonic_rs::from_slice(&body).unwrap();
-        assert_eq!(v["a"], "http://a/mcp");
+        assert_eq!(v["a"], "http://a/plane-a");
         assert_eq!(v["g"], "grp");
         assert_eq!(v["sub"], "k1");
     }

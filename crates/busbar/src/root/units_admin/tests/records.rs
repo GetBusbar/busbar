@@ -754,7 +754,7 @@ fn records_name_the_delegated_token_a_unit_was_admitted_on() {
     text(&mut body, "dt_parent");
     body.extend_from_slice(&1_700_000_900u64.to_be_bytes());
     body.extend_from_slice(&1u64.to_be_bytes());
-    text(&mut body, "urn:test:mcp");
+    text(&mut body, "urn:test:plane-a");
     body.extend_from_slice(&1u64.to_be_bytes());
     body.extend_from_slice(&5_000_000u64.to_be_bytes());
     body.extend_from_slice(&32u32.to_be_bytes());
@@ -768,7 +768,7 @@ fn records_name_the_delegated_token_a_unit_was_admitted_on() {
     assert_eq!(delegate["id"].as_str(), Some("dt_child"), "{served}");
     assert_eq!(delegate["chain"][0].as_str(), Some("dt_parent"), "{served}");
     assert_eq!(delegate["exp"].as_u64(), Some(1_700_000_900), "{served}");
-    assert_eq!(delegate["audience"].as_str(), Some("urn:test:mcp"));
+    assert_eq!(delegate["audience"].as_str(), Some("urn:test:plane-a"));
     assert_eq!(delegate["ceiling"].as_u64(), Some(5_000_000), "{served}");
     assert_eq!(
         delegate["scope_digest"].as_str(),

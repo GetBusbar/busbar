@@ -22,7 +22,7 @@ fn claim<'a>(
     }
 }
 
-/// Two export-prometheus instances at `/metrics` on one listener: refused naming both and the path.
+/// Two exporter instances at `/metrics` on one listener: refused naming both and the path.
 #[test]
 fn two_exports_on_one_listener_are_refused_naming_both() {
     let claims = [
@@ -52,11 +52,11 @@ fn the_same_path_on_different_listeners_is_accepted() {
 fn a_plane_route_on_a_core_route_names_core() {
     let claims = [
         claim(ListenerId::Data, GET, "/healthz", "core"),
-        claim(ListenerId::Data, GET | POST, "/healthz", "plane llm"),
+        claim(ListenerId::Data, GET | POST, "/healthz", "plane plane-a"),
     ];
     let refused = check_path_claims(&claims).expect_err("core overlap must refuse");
     assert!(refused.0.contains("core"), "{}", refused.0);
-    assert!(refused.0.contains("plane llm"), "{}", refused.0);
+    assert!(refused.0.contains("plane plane-a"), "{}", refused.0);
     assert!(refused.0.contains("`/healthz`"), "{}", refused.0);
 }
 

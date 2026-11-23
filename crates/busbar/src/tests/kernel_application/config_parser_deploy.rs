@@ -89,7 +89,7 @@ fn test_identity_provider_definition_is_referenced_by_name_from_both_planes() {
     let op = crate::root::test_plugins::bind_operator();
     let deploy: DeployCfg = parse_deploy_text(&format!(
         "identity-providers:\n  \
-           corp-ad: {{ module: ad, max_admin_scope: full, settings: {{ server: \"ldaps://corp\" }} }}\n  \
+           corp-ad: {{ module: ad, max_admin_scope: full, settings: {{ server: \"https://corp.example.com\" }} }}\n  \
            {op}: {{ module: {op}, token: {{ env: BUSBAR_T_AD_TOKEN }} }}\n\
          auth:\n  chain: [keys, corp-ad]\n  admin_auth: [{op}, corp-ad]\n\
          providers: {{}}\n",
@@ -116,7 +116,7 @@ fn test_identity_provider_definition_is_referenced_by_name_from_both_planes() {
             .unwrap()
             .get("server")
             .and_then(|v| v.as_str()),
-        Some("ldaps://corp")
+        Some("https://corp.example.com")
     );
     assert_eq!(
         data, admin,
@@ -199,8 +199,8 @@ fn test_token_on_a_non_operator_provider_is_an_error() {
     );
 }
 
-/// `text` read as the boot reads config.yaml and resolved against the linked provider planes (the
-/// llm plane holds `pools:`, ROOT-TERM-CUT): every refusal of the read or the resolve.
+/// `text` read as the boot reads config.yaml and resolved against the linked provider planes (a
+/// provider plane holds `pools:`, ROOT-TERM-CUT): every refusal of the read or the resolve.
 fn read_and_resolve(text: &str) -> Result<busbar_kernel::config::ResolvedConfig, Vec<String>> {
     let deploy = parse_deploy_text(text).map_err(|e| vec![e])?;
     busbar_kernel::config::resolve_with_provider_planes(
@@ -228,7 +228,7 @@ fn section_hooks(cfg: &busbar_kernel::config::RootCfg) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// The pool `name` of the llm plane's block as the provider catalog holds it (core's group grammar).
+/// The pool `name` of a provider plane's block as the provider catalog holds it (core's group grammar).
 fn catalog_pool(resolved: &busbar_kernel::config::ResolvedConfig, name: &str) -> PoolCfg {
     resolved
         .catalogs
@@ -380,7 +380,7 @@ fn pools_upstream_credentials_is_a_scalar_override() {
          providers: {}\n",
     )
     .expect("resolves");
-    // ROOT-TERM-CUT: the all-pools default is a word of the llm plane's block, read by the catalog
+    // ROOT-TERM-CUT: the all-pools default is a word of a provider plane's block, read by the catalog
     // for each member it serves; no core field holds it.
     let block_default: Vec<busbar_kernel::auth::UpstreamCreds> = resolved
         .config
@@ -613,7 +613,7 @@ fn test_otlp_folds_into_an_export_instance() {
 }
 
 /// A 1.5.5 pool named `tier`, `work` or `breaker` (words core reserves inside a pool, never at the
-/// top of the block in 1.5.5) is still a pool of the llm plane's block: plane-llm reads every key
+/// top of the block in 1.5.5) is still a pool of a provider plane's block: that plane reads every key
 /// but `models`, `limits` and core's section words as a pool, and core's group walk must find it
 /// too, or a pool 1.5.5 served stops routing. Core's three section words stay refused by name.
 #[test]

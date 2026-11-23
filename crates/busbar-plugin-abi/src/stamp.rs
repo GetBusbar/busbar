@@ -46,7 +46,7 @@ pub const STAMP_MAGIC: [u8; 16] = *b"BUSBAR\0PLUGSTAMP";
 pub const STAMP_LOCAL_BUILD: u32 = 1;
 // Round 28: bits 2 and 4 are retired, never reused; a stamp setting
 // either is StampMalformed (unknown flag). AGREED 289 stays a distribution rule (§16.183), not a stamp bit.
-/// New (r4 §3.1): runs only in busbar-plugin-host, network denied (rung 3 / webrtc).
+/// New (r4 §3.1): runs only in busbar-plugin-host, network denied (rung 3).
 pub const STAMP_OUT_OF_PROCESS: u32 = 8;
 pub const STAMP_FLAGS_KNOWN: u32 = 9;
 const fn build_id_of(hex: Option<&str>) -> ([u8; 32], u32) {
@@ -518,7 +518,7 @@ mod tests {
 
     #[test]
     fn names_versions_and_crypto_words_follow_r10() {
-        assert!(valid_name("busbar-store-sqlite"));
+        assert!(valid_name("busbar-store-example"));
         assert!(!valid_name("-lead") && !valid_name("trail-") && !valid_name("Upper"));
         assert!(!valid_name("") && !valid_name(&"a".repeat(65)));
         assert!(
@@ -534,8 +534,8 @@ mod tests {
         assert_eq!(pick_name(None, None, "pkg"), "pkg");
         assert_eq!(former_names(None).get(), "");
         assert_eq!(
-            former_names(Some("sqlite,busbar-store-sqlite-plugin")).get(),
-            "sqlite,busbar-store-sqlite-plugin"
+            former_names(Some("example,busbar-store-example-plugin")).get(),
+            "example,busbar-store-example-plugin"
         );
         assert!(std::panic::catch_unwind(|| former_names(Some("ok,,bad"))).is_err());
     }

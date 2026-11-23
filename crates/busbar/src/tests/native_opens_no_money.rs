@@ -4,7 +4,7 @@
 //! MONEY, LEDGER M-1 and M-2 (PROOF-081), with the ungrouped-key row of the same cut
 //! (`cut-root/TESTS.tsv` 387), end to end on the shared native-listener fixture
 //! (`native_listener_fixture.rs`): a real socket, the application Store, its money book, the node
-//! the listener posts to, and the linked LLM plane serving one model on a loopback upstream.
+//! the listener posts to, and the linked plane serving one model on a loopback upstream.
 //!
 //! | test | row | what is counted |
 //! |---|---|---|
@@ -24,7 +24,7 @@ use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
 /// fixture's own waits use.
 const SETTLE: Duration = Duration::from_secs(10);
 
-/// One OpenAI chat call naming `model`, presenting `bearer`, over a real socket: its status and
+/// One chat-completions call naming `model`, presenting `bearer`, over a real socket: its status and
 /// body.
 async fn keyed_chat(addr: std::net::SocketAddr, bearer: &str, model: &str) -> (u16, String) {
     let resp = reqwest::Client::new()

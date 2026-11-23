@@ -2,10 +2,10 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! C-WEBRTC-ICE-RESTART (ABI-MIN3-INTERFACE §14): a session's deterministic `random_into` records every draw
-//! (round 18). The transport-webrtc arms run in its repo.
+//! (round 18). The message-transport plugin's arms run in its repo.
 //!
 //! A session task draws its local ICE terms from a recording fill at session start and again on each re-offer
-//! (an ICE restart), the way transport-webrtc's P-builder draws from `Host::random_into`. The fill here is the
+//! (an ICE restart), the way a message transport's builder draws from `Host::random_into`. The fill here is the
 //! recorder the arm checks the terms against; with it not installed the draw panics and the panic is the FAULT
 //! (the forks never produce a value). The session runs on a current-thread runtime over an in-memory pipe (the
 //! engine's MemIo, which this arm first ran on, was cut with the labelled output model: WIRE-022, E-MEMIO).

@@ -1379,7 +1379,7 @@ async fn red_a_book_with_no_signing_key_lends_every_principal_its_own_reference(
                 .map(|k| k.caller_ref(p))
                 .unwrap_or_default()
         };
-        (lent("oidc:alice"), lent("oidc:bob"))
+        (lent("example:alice"), lent("example:bob"))
     };
 
     let (boot_alice, boot_bob) = node(None).await;
@@ -1418,13 +1418,13 @@ async fn red_a_node_with_no_signing_key_and_no_signing_chain_lends_two_principal
             .map(|k| k.caller_ref(p))
             .unwrap_or_default()
     };
-    let (alice, bob) = (lent("oidc:alice"), lent("oidc:bob"));
+    let (alice, bob) = (lent("example:alice"), lent("example:bob"));
     assert!(
         !alice.is_empty() && !bob.is_empty(),
         "a verified principal was lent the empty reference"
     );
     assert_ne!(alice, bob, "two verified principals share one reference");
-    assert_eq!(lent("oidc:alice"), alice, "one principal, one reference");
+    assert_eq!(lent("example:alice"), alice, "one principal, one reference");
 }
 
 #[tokio::test]
