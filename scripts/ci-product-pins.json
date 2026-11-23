@@ -95,13 +95,13 @@
     {
       "repo": "busbar-plane-llm",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm",
-      "commit": "b873a6f0e1a56f14c18dce52956581dc58a0f502",
+      "commit": "5276cbfc77ab76f74f8637d6cdc0dd98141092a0",
       "package": "busbar-plane-llm-plugin",
       "kind": "plane",
       "alias": "llm",
       "image": "libbusbar_plane_llm_plugin.so",
       "declares": "plane-llm/declares.json",
-      "lock_sha256": "09584fe10102f018d2dc228a620bc9e5a804ca18e23a4ea34b1054502bbcb478"
+      "lock_sha256": "5a97e5e82bd45177bc651b80a4e9848a504e7a4cdce7853cef04ddcc9f079d80"
     },
     {
       "repo": "busbar-secret-env",
@@ -294,13 +294,13 @@
     {
       "repo": "busbar-plane-mcp",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp",
-      "commit": "d1b6ac98a40762f093ddc791bccec583974bb512",
+      "commit": "87017f4cf086ab242bb6685860175fdf75dafe57",
       "package": "busbar-plane-mcp-plugin",
       "kind": "plane",
       "alias": "mcp",
       "image": "libbusbar_plane_mcp_plugin.so",
       "declares": "plane-mcp/declares.json",
-      "lock_sha256": "2a086fafe51ff9988d3e0ade2713338a228987e64261ebb4f3318d40487e6cb9"
+      "lock_sha256": "0c70a330ad3910c40d26842053f7131b0f5368415939b5748dc983dbff8b8583"
     },
     {
       "repo": "busbar-plane-streaming",
