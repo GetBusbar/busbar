@@ -2493,6 +2493,11 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                         | Intent::Handle { .. }
                         | Intent::Sight { .. }
                         | Intent::Credential { .. }
+                        // I_ISSUE_FOR_RESOURCE: core judges it itself (`port_intents::issues`: a
+                        // verified, non-anonymous principal granted the very resource, else
+                        // R_DENIED), and the admission screen holds it as a write until the unit
+                        // is open; a unit whose route dials a far end before it issues is a DATA unit.
+                        | Intent::Issue { .. }
                         // Already judged by `Once::data_rendezvous` above.
                         | Intent::Rendezvous { .. }
                 ) && !super::port_intents::verifies_destination(intent)
