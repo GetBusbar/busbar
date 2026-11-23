@@ -84,7 +84,28 @@ pub const WEBHOOK_IMAGE: TestImage = TestImage {
 /// [`trusted_config`] trusts, its manifest completed from its stamp and header. Returns each image's
 /// stamped module name, in order. An unset or missing image fails naming its variable: never a skip.
 pub fn stage(directory: &Path, images: &[TestImage]) -> Vec<String> {
-    let signing_key = key(0x5a);
+    stage_signed(directory, images, FIXTURE_PUBLISHER, &key(0x5a))
+}
+
+/// [`stage`] as the release's own images (the first-party publisher, sealed under the release key the
+/// test builds trust, the same key as the fixture publisher's), so each
+/// is admitted first-party as a shipped image is: only a first-party export image is granted the host
+/// recorder `/metrics` renders (#65).
+pub fn stage_release(directory: &Path, images: &[TestImage]) -> Vec<String> {
+    stage_signed(
+        directory,
+        images,
+        busbar_plugin_loader::sign::FIRST_PARTY_PUBLISHER,
+        &key(0x5a),
+    )
+}
+
+fn stage_signed(
+    directory: &Path,
+    images: &[TestImage],
+    publisher: &str,
+    signing_key: &SigningKey,
+) -> Vec<String> {
     images
         .iter()
         .map(|image| {
@@ -100,13 +121,13 @@ pub fn stage(directory: &Path, images: &[TestImage]) -> Vec<String> {
                 image.variable,
                 path.display()
             );
-            let manifest = native_manifest(image.kind, &path, FIXTURE_PUBLISHER);
+            let manifest = native_manifest(image.kind, &path, publisher);
             let module = manifest.name.clone();
             let bytes = std::fs::read(&path)
                 .unwrap_or_else(|e| panic!("{} image reads: {e}", image.variable));
             std::fs::write(
                 directory.join(format!("{}.tar.gz", image.archive)),
-                signed(&signing_key, manifest, &bytes),
+                signed(signing_key, manifest, &bytes),
             )
             .unwrap_or_else(|e| panic!("stage the {} image: {e}", image.variable));
             module
