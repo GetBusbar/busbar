@@ -10,7 +10,7 @@
 //!
 //! Expected data: [`FORMER_ROWS`] is what the llm, decisions and streaming planes stated as D_DIALECT_AUTH
 //! before the move (plane heads llm 0268a4c, decisions 580aefa, streaming 205deb1), and [`former_binding`] is
-//! core's former row-to-binding rule (`dialect_styles::dialect_binding`, deleted from core), kept here only as
+//! core's former row-to-binding rule (`outbound_styles::dialect_binding`, deleted from core), kept here only as
 //! the oracle. [`STATED`] is what each plane states now (the plane-side spec); the linked half checks every
 //! linked plane image states exactly that. The binding under test runs through core's real binder
 //! (`auth_bindings::bind_providers`). For the request-signing style the settings move the host rule into the

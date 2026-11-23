@@ -1,6 +1,5 @@
 # core-boundary findings: <rule>\t<path>\t<count> (ci/scripts/boundary.sh); commit as ci/core-boundary-baseline.tsv
 S11:one-arrival	crates/busbar-artifact-verifier/src/sign.rs	1
-S11:one-arrival	crates/busbar-contract/src/abi_scan/mod.rs	1
 S11:one-arrival	crates/busbar-core-admin/src/v1/json/handlers.rs	5
 S11:one-arrival	crates/busbar-core-admin/src/v1/service_operations.rs	5
 S11:one-arrival	crates/busbar-kernel-audit/src/linked_record.rs	4
@@ -26,11 +25,9 @@ S2:concept-words	crates/busbar-contract/src/abi/export/mod.rs	34
 S2:concept-words	crates/busbar-contract/src/abi/export/validate.rs	3
 S2:concept-words	crates/busbar-contract/src/abi/hook/mod.rs	25
 S2:concept-words	crates/busbar-contract/src/abi/host/conn/connector.rs	3
-S2:concept-words	crates/busbar-contract/src/abi/mechanism/door.rs	1
 S2:concept-words	crates/busbar-contract/src/abi/mechanism/observe.rs	2
-S2:concept-words	crates/busbar-contract/src/abi/mechanism/rendering/mod.rs	1
 S2:concept-words	crates/busbar-contract/src/abi/mechanism/rendering/tail.rs	32
-S2:concept-words	crates/busbar-contract/src/abi/plane/check.rs	14
+S2:concept-words	crates/busbar-contract/src/abi/plane/check.rs	9
 S2:concept-words	crates/busbar-contract/src/abi/plane/mod.rs	107
 S2:concept-words	crates/busbar-contract/src/abi/transport/check.rs	5
 S2:concept-words	crates/busbar-contract/src/abi/transport/mod.rs	24
@@ -39,8 +36,7 @@ S2:concept-words	crates/busbar-contract/src/authz.rs	1
 S2:concept-words	crates/busbar-contract/src/billing.rs	7
 S2:concept-words	crates/busbar-contract/src/bounded.rs	1
 S2:concept-words	crates/busbar-contract/src/caps/seat_verdict.rs	3
-S2:concept-words	crates/busbar-contract/src/config.rs	2
-S2:concept-words	crates/busbar-contract/src/config/dialect_styles.rs	15
+S2:concept-words	crates/busbar-contract/src/config/outbound_styles.rs	15
 S2:concept-words	crates/busbar-contract/src/conn.rs	2
 S2:concept-words	crates/busbar-contract/src/dest.rs	6
 S2:concept-words	crates/busbar-contract/src/diagnostic.rs	2
@@ -51,17 +47,13 @@ S2:concept-words	crates/busbar-contract/src/hook_wire/reply.rs	4
 S2:concept-words	crates/busbar-contract/src/hooks.rs	23
 S2:concept-words	crates/busbar-contract/src/ids.rs	1
 S2:concept-words	crates/busbar-contract/src/kinds.rs	1
-S2:concept-words	crates/busbar-contract/src/media.rs	1
-S2:concept-words	crates/busbar-contract/src/net.rs	2
 S2:concept-words	crates/busbar-contract/src/operation.rs	20
 S2:concept-words	crates/busbar-contract/src/persistence/archive.rs	1
 S2:concept-words	crates/busbar-contract/src/persistence/cells.rs	3
 S2:concept-words	crates/busbar-contract/src/persistence/lifecycle/codec/source.rs	9
 S2:concept-words	crates/busbar-contract/src/persistence/lifecycle/source.rs	3
 S2:concept-words	crates/busbar-contract/src/plane.rs	1
-S2:concept-words	crates/busbar-contract/src/plane/codes.rs	1
 S2:concept-words	crates/busbar-contract/src/plane_calls.rs	21
-S2:concept-words	crates/busbar-contract/src/protocol.rs	3
 S2:concept-words	crates/busbar-contract/src/records.rs	78
 S2:concept-words	crates/busbar-contract/src/records/correction.rs	21
 S2:concept-words	crates/busbar-contract/src/records/count_scale.rs	22
@@ -71,7 +63,6 @@ S2:concept-words	crates/busbar-contract/src/signal.rs	8
 S2:concept-words	crates/busbar-contract/src/transport/registry.rs	4
 S2:concept-words	crates/busbar-contract/src/transport/wire.rs	12
 S2:concept-words	crates/busbar-contract/src/unit.rs	3
-S2:concept-words	crates/busbar-contract/src/upstream.rs	3
 S2:concept-words	crates/busbar-core-admin/src/admin_codec/claims.rs	1
 S2:concept-words	crates/busbar-core-admin/src/keys.rs	29
 S2:concept-words	crates/busbar-core-admin/src/v1/contract/mod.rs	47
@@ -380,7 +371,6 @@ S2:concept-words	tools/system-hammer/src/mock/shaped.rs	3
 S2:concept-words	tools/system-hammer/src/report.rs	1
 S2:concept-words	tools/system-hammer/src/scenario.rs	1
 S3:no-plane-string-branch	crates/busbar-contract/src/abi/host/conn/connector.rs	1
-S3:no-plane-string-branch	crates/busbar-contract/src/config.rs	1
 S3:no-plane-string-branch	crates/busbar-contract/src/records.rs	1
 S3:no-plane-string-branch	crates/busbar-contract/src/section.rs	1
 S3:no-plane-string-branch	crates/busbar-core-admin/src/keys.rs	2
