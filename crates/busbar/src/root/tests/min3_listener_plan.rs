@@ -126,7 +126,7 @@ fn native_plan_records_the_admitted_websocket_upgrade_target() {
         &NativeFramers::new(vec![initial("http", &["listen"])]),
     )
     .unwrap();
-    assert!(none.websocket.is_none());
+    assert!(none.upgrade_target.is_none());
     // The carrier is the instance that DECLARES an upgrade word (D_UPGRADE_WORD), whatever word it is: no
     // protocol name core knows picks it.
     let carrier = ServedTransport {
@@ -139,7 +139,7 @@ fn native_plan_records_the_admitted_websocket_upgrade_target() {
         &NativeFramers::new(vec![initial("http", &["listen"]), carrier]),
     )
     .unwrap();
-    assert!(Arc::ptr_eq(&some.websocket.unwrap().port, &port));
+    assert!(Arc::ptr_eq(&some.upgrade_target.unwrap().port, &port));
     // An instance that only names a protocol (D_PROTOCOL) takes no connection over.
     let named = ServedTransport {
         instance: Arc::from("transport-named"),
@@ -150,7 +150,7 @@ fn native_plan_records_the_admitted_websocket_upgrade_target() {
         &NativeFramers::new(vec![initial("http", &["listen"]), named]),
     )
     .unwrap();
-    assert!(unnamed.websocket.is_none());
+    assert!(unnamed.upgrade_target.is_none());
 }
 
 #[test]
