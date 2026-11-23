@@ -67,6 +67,13 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
             std::thread::park_timeout(std::time::Duration::from_millis(5));
         }
     }
+    // Test-only diagnostic: the listener and the admin unit state on their own log why a request
+    // was closed with no answer (`no output authority`, a panicked unit task); show it on stderr.
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .try_init();
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     crate::dist_root_install::install();
     let store_library = crate::root::test_plugins::application_store_library();
@@ -242,8 +249,13 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
         } else {
             req.header("content-type", "application/json").body("{")
         };
+        let asked = format!("{method} {path}");
         async move {
-            let resp = req.send().await.unwrap();
+            // Test-only diagnostic: name the method a closed connection answered.
+            let resp = req
+                .send()
+                .await
+                .unwrap_or_else(|e| panic!("{asked}: no complete answer: {e:?}"));
             // A live event stream (audit/stream) has no end: its verdict is the status and
             // content type already received, so the body is not read to completion.
             let is_stream = resp

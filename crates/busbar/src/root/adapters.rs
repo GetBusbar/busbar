@@ -98,6 +98,12 @@ pub struct BreakerAdapter {
     /// generation's destinations to the retained destination of the same route. A destination it
     /// does not hold is no route of this generation: it is refused, and nothing is recorded for it.
     retained: Option<foldhash::HashMap<DestinationId, DestinationId>>,
+    /// Each retained destination to the OTHER retained destinations of this generation that dial
+    /// the same member of the same upstream endpoint from another walk group (a member sitting in
+    /// several walk groups): a definitive hard-down is a fact about the shared upstream, so it trips
+    /// them all (docs/circuit-breaker.md "Breaker cell"). Empty for an adapter of its own
+    /// destinations.
+    siblings: foldhash::HashMap<DestinationId, Vec<DestinationId>>,
     /// `Some` for a generation over a retained unit: its `limits.hard_down_cooldown_secs` and
     /// `limits.max_honored_retry_after_secs`, held on the unit for every record this generation
     /// makes, so a candidate that never goes live never changes them.
@@ -114,6 +120,7 @@ impl BreakerAdapter {
             unit: unit.into(),
             policy,
             retained: None,
+            siblings: foldhash::HashMap::default(),
             limits: None,
         }
     }
@@ -141,6 +148,15 @@ impl BreakerAdapter {
             .ok_or_else(|| crate::root::cold::budget_names_no_route(destination))?;
         self.unit.share_budget(at, budget);
         Ok(())
+    }
+
+    /// A definitive hard-down of `at` is a fact about the upstream it dials, so the same member of
+    /// the same endpoint in this generation's other walk groups is hard-down with it, carrying the
+    /// reason.
+    fn hard_down_siblings(&self, at: DestinationId, reason: Option<&str>, now: u64) {
+        for sibling in self.siblings.get(&at).into_iter().flatten() {
+            self.recording().hard_down_stated(*sibling, reason, now);
+        }
     }
 
     /// The unit, holding this generation's limits for the record about to be made.
@@ -346,7 +362,19 @@ impl RetainedBreaker {
         let mut retained = self.routes.lock().unwrap_or_else(PoisonError::into_inner);
         let mut mapped = foldhash::HashMap::default();
         let mut held = foldhash::HashSet::default();
+        // The retained destinations of one member endpoint across this generation's walk groups.
+        let mut shared: std::collections::BTreeMap<(String, String, String), Vec<DestinationId>> =
+            std::collections::BTreeMap::new();
         for (destination, identity) in routes {
+            let endpoint = match &identity {
+                RouteIdentity::Member {
+                    member,
+                    provider,
+                    base_url,
+                    ..
+                } => Some((member.clone(), provider.clone(), base_url.clone())),
+                RouteIdentity::Registration { .. } => None,
+            };
             let at = match retained.by_identity.get(&identity) {
                 Some(at) => *at,
                 None => {
@@ -365,11 +393,25 @@ impl RetainedBreaker {
             if mapped.insert(destination, at).is_some() {
                 return Err(crate::root::cold::destination_names_two_routes(destination));
             }
+            if let Some(endpoint) = endpoint {
+                shared.entry(endpoint).or_default().push(at);
+            }
+        }
+        let mut siblings: foldhash::HashMap<DestinationId, Vec<DestinationId>> =
+            foldhash::HashMap::default();
+        for ats in shared.values().filter(|ats| ats.len() > 1) {
+            for at in ats {
+                siblings.insert(
+                    *at,
+                    ats.iter().copied().filter(|other| other != at).collect(),
+                );
+            }
         }
         Ok(BreakerAdapter {
             unit: Arc::clone(&self.unit),
             policy,
             retained: Some(mapped),
+            siblings,
             limits: Some(limits),
         })
     }
@@ -526,8 +568,13 @@ impl Breaker for BreakerAdapter {
             }
             return false;
         };
-        self.recording()
-            .observe(group, at, outcome, cfg, now, token)
+        let tripped = self
+            .recording()
+            .observe(group, at, outcome, cfg, now, token);
+        if matches!(outcome, Outcome::HardDown) {
+            self.hard_down_siblings(at, None, now);
+        }
+        tripped
     }
 
     /// A hard-down the plane read keeps the reason its reading states on the unit's destination;
@@ -550,7 +597,9 @@ impl Breaker for BreakerAdapter {
         let Some(at) = self.at(destination) else {
             return false;
         };
-        self.recording().hard_down_stated(at, reason, now)
+        let tripped = self.recording().hard_down_stated(at, reason, now);
+        self.hard_down_siblings(at, reason, now);
+        tripped
     }
 
     fn suppressed_since(&self, destination: DestinationId, now: u64) -> Option<u64> {
