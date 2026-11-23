@@ -3,4 +3,7 @@
 
 //! The release scripts' evidence tools, ported from `scripts/release/*.py`.
 
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
+
 pub mod cargo_capture;

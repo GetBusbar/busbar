@@ -7,6 +7,22 @@ use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
 
 use crate::root::test_plugins as plugins;
 
+// `GET /admin/info` names the durable `config_generation`, not the per-process `config_version`.
+async fn info_generation(client: &reqwest::Client, addr: std::net::SocketAddr) -> u64 {
+    let info: json::Value = client
+        .get(format!("http://{addr}/api/v1/admin/info"))
+        .header("authorization", "Bearer admintok")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    info["config_generation"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("info names its config_generation: {info:?}"))
+}
+
 // A native root builds a hook change as a fresh generation over the config files it started from;
 // it refuses a copy of the serving generation (the ephemeral path). So the served document is
 // also written as the files the root started from.
@@ -122,7 +138,7 @@ async fn test_admin_v1_register_hook_takes_effect_live() {
     let mut document = json::json!({
         "providers": {},
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "auth": { "chain": ["anonymous"], "role_bindings": { "anonymous": { "*": { "allowed_pools": ["*"] } } }, "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
         "identity-providers": {},
@@ -160,6 +176,7 @@ async fn test_admin_v1_register_hook_takes_effect_live() {
         .await
         .unwrap();
     assert_eq!(before["items"].as_array().unwrap().len(), 0);
+    let generation_before = info_generation(&client, addr).await;
 
     let body = json::json!({
         "name": "compress",
@@ -203,18 +220,10 @@ async fn test_admin_v1_register_hook_takes_effect_live() {
     );
     assert_eq!(items[0]["name"], "compress");
 
-    let info: json::Value = client
-        .get(format!("http://{addr}/api/v1/admin/info"))
-        .header("authorization", "Bearer admintok")
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(
-        info["config_version"], 1,
-        "one apply bumped the config version"
+    let generation_after = info_generation(&client, addr).await;
+    assert!(
+        generation_after > generation_before,
+        "the apply advanced the durable config generation: {generation_before} -> {generation_after}"
     );
 
     let one = client
@@ -409,7 +418,7 @@ async fn test_admin_v1_audit_records_mutations() {
     let mut document = json::json!({
         "providers": {},
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "auth": { "chain": ["anonymous"], "role_bindings": { "anonymous": { "*": { "allowed_pools": ["*"] } } }, "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
         "identity-providers": {},
@@ -611,7 +620,7 @@ async fn test_admin_v1_delete_hook_takes_effect_live() {
     let mut document = json::json!({
         "providers": {},
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "auth": { "chain": ["anonymous"], "role_bindings": { "anonymous": { "*": { "allowed_pools": ["*"] } } }, "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
         "identity-providers": {},
@@ -1123,7 +1132,7 @@ async fn limit_zero_does_not_produce_a_self_referential_cursor() {
     let mut document = json::json!({
         "providers": {},
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "auth": { "chain": ["anonymous"], "role_bindings": { "anonymous": { "*": { "allowed_pools": ["*"] } } }, "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
         "identity-providers": {},
@@ -1376,7 +1385,7 @@ async fn test_admin_v1_hook_register_persists_to_overlay() {
     let mut document = json::json!({
         "providers": {},
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "auth": { "chain": ["anonymous"], "role_bindings": { "anonymous": { "*": { "allowed_pools": ["*"] } } }, "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
         "identity-providers": {},

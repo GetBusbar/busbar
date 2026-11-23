@@ -93,6 +93,7 @@ fn caller_over<R: AsyncRead + Unpin + Send>(reader: R) -> LineCaller<R> {
         max_line: 1024,
         out: mpsc::channel(LINE_OUTPUT_QUEUE_CAPACITY).0,
         failure: Arc::new(IoFailure::default()),
+        input_over: tokio_util::sync::CancellationToken::new(),
     }
 }
 
