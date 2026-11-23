@@ -62,6 +62,7 @@ fn connect_core_arms() {
         query: Vec::new(),
         cache_s: 3_600,
         grant_update: Some(SecureVec::from(b"gho_refresh-token-2".as_slice())),
+        chain_seed: None,
     });
     rt.block_on(settle_outbound(
         &conns, &who, SUBJECT, CONNECTED, true, &refreshed,

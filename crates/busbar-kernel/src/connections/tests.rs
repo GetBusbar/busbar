@@ -150,6 +150,7 @@ impl AuthPort for FakeOauth {
             query: Vec::new(),
             cache_s: 0,
             grant_update: None,
+            chain_seed: None,
         };
         let answer = match req.caller_grant {
             Some(b"refresh-token-1") => Ok(OutboundAnswer {
@@ -508,6 +509,7 @@ async fn revoke_and_a_connect_required_refusal_delete_the_grant_and_an_update_re
         query: Vec::new(),
         cache_s: 60,
         grant_update: Some(SecureVec::from(b"refresh-token-2".as_slice())),
+        chain_seed: None,
     });
     settle_outbound(&conns, &who, "alice", "github", true, &updated)
         .await

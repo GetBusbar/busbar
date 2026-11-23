@@ -117,6 +117,7 @@ impl<R: PluginRecords> CallerGrants for SeatGrants<R> {
                 scope: request.scope.filter(|_| auth.scoped),
                 caller_grant: Some(grant.as_slice()),
                 min_valid_s: request.min_valid_s,
+                framed: false,
             };
             let answer = port.outbound(cx, &input).await;
             // The grant the answer replaces (or the server revoked) is settled before anything is presented.

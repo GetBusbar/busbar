@@ -48,6 +48,7 @@ fn native_credentials_seal_names_and_require_secure_transport() {
         query: vec![("key".into(), SecureVec::from(&b"a &b"[..]))],
         cache_s: 60,
         grant_update: None,
+        chain_seed: None,
     });
     assert!(credential.require_secure());
     assert!(credential.covers_header(b"authorization"));
@@ -67,6 +68,7 @@ fn empty_native_answer_does_not_require_credential_transport() {
         query: Vec::new(),
         cache_s: 0,
         grant_update: None,
+        chain_seed: None,
     });
     assert!(!credential.require_secure());
 }
@@ -153,6 +155,7 @@ impl AuthPort for NativePort {
                 query: vec![("key".into(), SecureVec::from(&b"q &"[..]))],
                 cache_s: 600,
                 grant_update: None,
+                chain_seed: None,
             })
         })
     }
@@ -207,6 +210,7 @@ fn input(scope: Option<&str>) -> UpstreamIn<'_> {
         scope,
         caller_grant: None,
         min_valid_s: 0,
+        framed: false,
     }
 }
 
@@ -448,6 +452,7 @@ impl AuthPort for ScriptedPort {
                     query: Vec::new(),
                     cache_s: 600,
                     grant_update: None,
+                    chain_seed: None,
                 }),
                 Answer::Outage => Err(PortError::Failed {
                     code: F_UNAVAILABLE,

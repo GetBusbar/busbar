@@ -81,10 +81,10 @@ fn store_secret_hook_and_export_layouts() {
 
 #[test]
 fn auth_layouts() {
-    assert_eq!(auth::ENTRIES, 5);
+    assert_eq!(auth::ENTRIES, 6);
     assert_eq!(
         auth::METHODS,
-        ["verify", "login", "outbound", "refresh", "serve"]
+        ["verify", "login", "outbound", "refresh", "serve", "frame"]
     );
     let req = auth::AuthReq {
         flags: 1,
@@ -108,6 +108,7 @@ fn auth_layouts() {
     assert_eq!(auth::pack::login(0, 1, B, shape), (4, 0, 1));
     assert_eq!(auth::pack::outbound(0, B, shape), (0, 0, 1));
     assert_eq!(auth::pack::refresh(0, shape), (0, 0, 0));
+    assert_eq!(auth::pack::frame(0, B, shape), (0, 0, 1));
     assert_eq!(auth::pack::serve(0, B, shape), (0, 0, 1));
 }
 

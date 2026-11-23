@@ -974,6 +974,7 @@ impl AuthRig {
                 scope: None,
                 caller_grant: (style == "oauth-connection").then_some(EXPIRED_GRANT),
                 min_valid_s: 0,
+                framed: false,
             };
             let cx = CallCx {
                 deadline: Instant::now() + Duration::from_secs(30),

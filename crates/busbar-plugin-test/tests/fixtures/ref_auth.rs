@@ -15,6 +15,12 @@
 //!
 //! No credential header: REFUSED NOT_MINE. A malformed or wrong signature: REFUSED BAD_CREDENTIAL. A match:
 //! ID_SUBJECT = the configured subject.
+//!
+//! A1 (test only): the outbound style `hmac-chain` (STYLE_FRAME | STYLE_PER_REQUEST, M_OUTBOUND | M_FRAME), which
+//! frames every message of a held stream. `outbound` answers CHAIN_SEED = HMAC(key, "seed"); `frame` answers
+//! FR_CHAIN_NEXT = HMAC(key, chain, payload, FRAME_LAST byte) and FR_OUT = that tag followed by the payload, so the
+//! terminator (FRAME_LAST, empty payload) is the bare tag. A zero-length payload without FRAME_LAST is REFUSED
+//! BAD_CREDENTIAL. The style keeps nothing between calls: the state is only what core passes in FR_CHAIN.
 
 use std::collections::HashMap;
 
@@ -24,13 +30,16 @@ use busbar_plugin_abi::fail::Fail;
 use busbar_plugin_abi::host::{Hash, Host, HostExt};
 use busbar_plugin_abi::need::ChainBytes;
 use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{tag as record, Out, Writer};
+use busbar_plugin_abi::records::{tag as record, Out, Records, Reply, Writer};
 use busbar_plugin_abi::Auth;
 
 /// The header that carries the signed id.
 pub const ID_HEADER: &str = "x-ref-id";
 /// The header that carries the signature (the credential header this plugin declares).
 pub const SIGNATURE_HEADER: &str = "x-ref-signature";
+/// The outbound frame style (A1, test only) and the header its `outbound` presents the chain seed in (hex).
+const FRAME_STYLE: &str = "hmac-chain";
+const CHAIN_HEADER: &str = "x-ref-chain";
 
 /// The reference auth: one key, one subject.
 pub struct RefAuth {
@@ -88,9 +97,15 @@ impl Open for RefAuth {
         d.schema(
             r#"{"type":"object","required":["key","subject"],"additionalProperties":false,"properties":{"key":{"type":"string","minLength":1},"subject":{"type":"string","minLength":1}}}"#,
         );
-        d.methods(auth::M_VERIFY);
+        d.methods(auth::M_VERIFY | auth::M_OUTBOUND | auth::M_FRAME);
         d.facts(auth::FB_NEEDS_BODY);
         d.item_text(auth::tag::D_CRED_HEADER, SIGNATURE_HEADER);
+        d.item_text(auth::tag::D_OUTBOUND_STYLE, FRAME_STYLE);
+        let flags = auth::STYLE_FRAME | auth::STYLE_PER_REQUEST;
+        d.item_parts(
+            auth::tag::D_STYLE_FLAGS,
+            &[&flags.to_le_bytes(), FRAME_STYLE.as_bytes()],
+        );
     }
 }
 
@@ -118,6 +133,72 @@ impl Auth for RefAuth {
             _ => Err(Fail::refused(auth::BAD_CREDENTIAL)),
         }
     }
+
+    /// `hmac-chain`: the head carries the seed in hex, and CHAIN_SEED starts the held stream's chain.
+    async fn outbound(&self, h: &'static Host, _req: ChainBytes) -> Result<Reply, Fail> {
+        let seed = h
+            .hmac_parts(Hash::Sha256, &self.key, &[b"seed".as_slice()])
+            .map_err(Fail::from)?;
+        let mut hex = Vec::with_capacity(seed.as_slice().len() * 2);
+        for byte in seed.as_slice() {
+            hex.extend_from_slice(&[HEX[usize::from(byte >> 4)], HEX[usize::from(byte & 15)]]);
+        }
+        let mut reply = Reply::new();
+        reply
+            .put_pair(auth::tag::SET_HEADER, CHAIN_HEADER, &hex)
+            .map_err(Fail::from)?;
+        reply
+            .put(auth::tag::CHAIN_SEED, seed.as_slice())
+            .map_err(Fail::from)?;
+        Ok(reply)
+    }
+
+    /// `hmac-chain`: one message of a held stream, chained to the state core passed.
+    async fn frame(&self, h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> {
+        req.with(|bytes| {
+            let mut last = None;
+            let mut chain = None;
+            let mut payload = None;
+            for rec in Records::new(bytes) {
+                let rec = rec.map_err(|_| Fail::refused(auth::BAD_CREDENTIAL))?;
+                match rec.tag {
+                    auth::tag::FR_HEAD => {
+                        let head = rec
+                            .pod::<auth::FrameRec>()
+                            .map_err(|_| Fail::refused(auth::BAD_CREDENTIAL))?;
+                        last = Some(head.flags & auth::FRAME_LAST != 0);
+                    }
+                    auth::tag::FR_CHAIN => chain = Some(rec.body),
+                    auth::tag::FR_PAYLOAD => payload = Some(rec.body),
+                    _ => {}
+                }
+            }
+            let (Some(last), Some(chain), Some(payload)) = (last, chain, payload) else {
+                return Err(Fail::refused(auth::BAD_CREDENTIAL));
+            };
+            if payload.is_empty() != last {
+                return Err(Fail::refused(auth::BAD_CREDENTIAL));
+            }
+            let next = h
+                .hmac_parts(
+                    Hash::Sha256,
+                    &self.key,
+                    &[chain, payload, &[u8::from(last)]],
+                )
+                .map_err(Fail::from)?;
+            let mut reply = Reply::new();
+            reply
+                .put_parts(auth::tag::FR_OUT, &[next.as_slice(), payload])
+                .map_err(Fail::from)?;
+            reply
+                .put(auth::tag::FR_CHAIN_NEXT, next.as_slice())
+                .map_err(Fail::from)?;
+            Ok(reply)
+        })
+    }
 }
+
+/// Lowercase hex digits, for the seed header.
+const HEX: &[u8; 16] = b"0123456789abcdef";
 
 busbar_plugin_abi::plugin!(Auth, RefAuth, name: "reference-auth");
