@@ -15,15 +15,15 @@ use crate::tls::client::Sealed;
 /// The deployment's reuse set posture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReusePosture {
-    /// The per-host idle budget, across every shard (`limits.pool_max_idle_per_host`); `0` keeps
+    /// The per-host idle budget, across every shard (the deployment limits' idle-per-host budget); `0` keeps
     /// nothing, so every open dials.
     pub max_idle_per_host: usize,
-    /// How long an idle connection is kept (`limits.pool_idle_timeout_secs`).
+    /// How long an idle connection is kept (the deployment limits' idle timeout).
     pub idle_timeout: Duration,
 }
 
 impl ReusePosture {
-    /// No pooling: every open dials, every close closes.
+    /// No reuse: every open dials, every close closes.
     pub const NONE: Self = Self {
         max_idle_per_host: 0,
         idle_timeout: Duration::ZERO,
