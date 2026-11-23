@@ -417,17 +417,14 @@ pub fn declared_errors(method: MethodTag, rel: &str) -> &'static [DocErr] {
             VersionConflict / StaleIfMatch,
         ],
 
-        (Post, "/tools/{name}/connect") => {
-            de![
-                Validation / InvalidConfig,
-                Validation / PluginRejected,
-                NotFound / UnknownResource,
-            ]
-        }
-
-        (Post, "/agents/{name}/connect") => {
-            de![Validation / PluginRejected, NotFound / UnknownResource,]
-        }
+        // A plane-served member connect verb (`/<root term>/{name}/connect`, E01: the connect URL is
+        // generic per kind): one declaration for every kind, keyed on the path SHAPE, never on a
+        // plane's root term. The union of what any kind's connect verb refuses with.
+        (Post, r) if is_member_connect(r) => de![
+            Validation / InvalidConfig,
+            Validation / PluginRejected,
+            NotFound / UnknownResource,
+        ],
         (Post, "/{term}/{name}/approve") => de![
             Validation / MalformedBody,
             Validation / InvalidConfig,
@@ -693,6 +690,19 @@ pub fn declared_errors(method: MethodTag, rel: &str) -> &'static [DocErr] {
             }
         }
     }
+}
+
+/// Whether `rel` is a plane-served member connect verb: exactly `/<root term>/{name}/connect`, the root term
+/// the literal segment a plane declares or core's generic `{term}` placeholder. Shape-only: core names no
+/// plane here.
+#[cfg(any(test, feature = "openapi-schema", feature = "test-support"))]
+fn is_member_connect(rel: &str) -> bool {
+    let mut segs = rel.strip_prefix('/').unwrap_or("").split('/');
+    matches!(
+        (segs.next(), segs.next(), segs.next(), segs.next()),
+        (Some(term), Some("{name}"), Some("connect"), None)
+            if !term.is_empty()
+    )
 }
 
 #[cfg(any(test, feature = "openapi-schema", feature = "test-support"))]
