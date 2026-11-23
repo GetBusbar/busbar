@@ -176,17 +176,6 @@ fn paths(s: &Section) -> Vec<String> {
 
 #[test]
 fn red_each_exact_depth_is_stripped_and_recorded_at_its_path() {
-    // The `tools` plane holds its member sets under `pools` (its declared set path): core reserves
-    // that key only because the plane declares it.
-    crate::test_hooks::member_sets::bind(&[crate::test_hooks::member_sets::Described {
-        key: "tools",
-        fallback: false,
-        root_term: "tools",
-        words: busbar_contract::member_set::MemberSetWords::CORE,
-        scope_kinds: &[],
-        member_paths: &[],
-        member_set_paths: &["/pools/*"],
-    }]);
     let d = doc("\
 tools:
   work: {max_live: 4}
@@ -223,7 +212,7 @@ tools:
         .iter()
         .any(|(p, v)| p == &verbs(&["tools", "pools"])
             && v.pointer("/p1/member_granted") == Some(&json!(true))));
-    assert!(is_reserved("pools"));
+    assert!(is_reserved(busbar_contract::section::RESERVED_POOLS_KEY));
 }
 
 #[test]
