@@ -769,7 +769,9 @@ pub struct AdmitGrant {
     /// admission's last fee participant in the step that publishes its counts, else by
     /// `GovState::settle_unit_hold` once that participant ended), resized by a retry
     /// ([`GovState::resize_unit_hold`]), and released by the drop on every other end (a refund,
-    /// a cancel, a drain, a panic): a hold never outlives its grant.
+    /// a cancel, a drain, a panic). A selected unit's hold leaves the grant at its terminal
+    /// transfer ([`Self::take_units`]): from then on its pending checkpoint entry owns it, because
+    /// its counts may post after the grant's last participant ended.
     unit_hold: std::sync::Mutex<Option<unit_window::UnitHold>>,
 }
 
@@ -795,6 +797,13 @@ impl AdmitGrant {
         if let Some(hold) = hold {
             hold.release();
         }
+    }
+
+    /// The unit of work's hold, taken out of the grant (nothing is released): a selected unit's
+    /// terminal transfer hands it to the checkpoint entry that will post its counts. `None`: the
+    /// grant holds nothing (or already handed its hold on).
+    pub(crate) fn take_units(&self) -> Option<unit_window::UnitHold> {
+        self.unit_hold().take()
     }
 
     /// Whether the grant holds part of a capped window.

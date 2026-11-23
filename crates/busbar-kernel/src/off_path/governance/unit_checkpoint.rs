@@ -215,8 +215,12 @@ impl GovState {
                         failed.push((item.id, why));
                         continue;
                     }
-                    pending.remove(&item.id);
+                    let removed = pending.remove(&item.id);
                     drop(pending);
+                    // A selected entry's hold leaves with it, its counts reloaded first.
+                    if let Some(mut removed) = removed {
+                        self.give_back_entry_hold(&item.snapshot.targets, removed.take_unit_hold());
+                    }
                     for event in item.snapshot.terminal.iter().flatten() {
                         self.forget_confirmed_recovery(event.operation_id);
                     }
