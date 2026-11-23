@@ -1172,13 +1172,13 @@ struct UnpricedLane {
 #[cfg(test)]
 fn validate_plane_rate_card(
     d: &crate::plane_driver::registry::PlaneDeclaration,
-    card: &std::collections::BTreeMap<String, crate::config::RateEntryCfg>,
+    rate_card: &std::collections::BTreeMap<String, crate::config::RateEntryCfg>,
     flat_rate_card: bool,
     lanes: &[String],
     errors: &mut Vec<String>,
 ) {
     let mut advisories = Advisories::default();
-    let gaps = judge_plane_rate_card(d, card, flat_rate_card, lanes, errors);
+    let gaps = judge_plane_rate_card(d, rate_card, flat_rate_card, lanes, errors);
     raise_unpriced(d, gaps, &mut advisories);
     advisories.log();
 }
@@ -1209,18 +1209,23 @@ fn raise_unpriced(
 /// The BUSBAR-3026 advisories a present rate card raises, as boot logs them. `--validate` runs
 /// before any log subscriber exists, so it prints these through its own report instead.
 pub fn rate_card_advisories(cfg: &RootCfg) -> Vec<String> {
-    let Some(card) = cfg.rate_card.as_ref() else {
+    let Some(rate_card) = cfg.rate_card.as_ref() else {
         return Vec::new();
     };
-    let flat_rate_card = flat_rate_card_present(card.keys().map(|key| split_plane_lane(key).0));
+    let flat_rate_card =
+        flat_rate_card_present(rate_card.keys().map(|key| split_plane_lane(key).0));
     let lanes = priced_lanes(cfg);
     // Refusals are reported by validation itself; only the advisories are wanted here.
     let mut refusals = Vec::new();
     let mut advisories = Vec::new();
     for d in crate::plane_driver::registry::plane_decls() {
-        for gap in
-            judge_plane_rate_card(&d.declaration, card, flat_rate_card, &lanes, &mut refusals)
-        {
+        for gap in judge_plane_rate_card(
+            &d.declaration,
+            rate_card,
+            flat_rate_card,
+            &lanes,
+            &mut refusals,
+        ) {
             advisories.push(gap.message);
         }
     }
@@ -1249,7 +1254,7 @@ fn catalog_lanes(cfg: &RootCfg) -> std::collections::BTreeSet<String> {
 
 fn judge_plane_rate_card(
     d: &crate::plane_driver::registry::PlaneDeclaration,
-    card: &std::collections::BTreeMap<String, crate::config::RateEntryCfg>,
+    rate_card: &std::collections::BTreeMap<String, crate::config::RateEntryCfg>,
     flat_rate_card: bool,
     lanes: &[String],
     errors: &mut Vec<String>,
@@ -1258,7 +1263,7 @@ fn judge_plane_rate_card(
     // A plane's lanes are qualified by its key; the plane carrying 1.5.5's rate sheet also owns an
     // unqualified lane (a stored 1.5.5 rate sheet read back from rate history).
     let owns = |plane: &str| plane == d.key || (d.fallback && plane.is_empty());
-    let on: Vec<_> = card
+    let on: Vec<_> = rate_card
         .iter()
         .filter(|(k, _)| owns(split_plane_lane(k).0))
         .collect();
@@ -1276,7 +1281,7 @@ fn judge_plane_rate_card(
     let mut unnamed: Vec<&str> = Vec::new();
     for key in lanes {
         let lane = split_plane_lane(key).1;
-        let rate = card.get(key);
+        let rate = rate_card.get(key);
         // A present rate sheet is the whole rate sheet: a lane it does not name is a refusal in the money
         // layer (LaneUnpriced -> 409 unpriced_class) for spend already served, so refuse it here.
         if present && rate.is_none() {
@@ -1393,11 +1398,15 @@ pub fn storeless_refusals(cfg: &RootCfg) -> Vec<String> {
             ));
         }
     }
-    if cfg.rate_card.as_ref().is_some_and(|card| !card.is_empty()) {
+    if cfg
+        .rate_card
+        .as_ref()
+        .is_some_and(|rate_card| !rate_card.is_empty())
+    {
         let mut planes: Vec<&str> = cfg
             .rate_card
             .iter()
-            .flat_map(|card| card.keys())
+            .flat_map(|rate_card| rate_card.keys())
             .map(|key| split_plane_lane(key).0)
             .collect();
         planes.sort();
@@ -1453,8 +1462,8 @@ fn validate_cost_model(cfg: &RootCfg, errors: &mut Vec<String>) {
 }
 
 fn judge_cost_model(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Advisories) {
-    if let Some(card) = &cfg.rate_card {
-        for (key, r) in card {
+    if let Some(rate_card) = &cfg.rate_card {
+        for (key, r) in rate_card {
             let (plane, lane) = split_plane_lane(key);
             let at = crate::plane_driver::registry::plane_decl_for(plane)
                 .map_or(plane, |d| d.config_section);
@@ -1534,18 +1543,20 @@ fn judge_cost_model(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Ad
     // A deployment that configures no rate card anywhere has usage pricing off, as in 1.5.5:
     // there is no rate sheet to complete, so completeness is not judged and boot says nothing about it.
     // Once any rate sheet is present, every plane's lanes are judged against it.
-    if let Some(card) = cfg.rate_card.as_ref() {
-        let flat_rate_card = flat_rate_card_present(card.keys().map(|key| split_plane_lane(key).0));
+    if let Some(rate_card) = cfg.rate_card.as_ref() {
+        let flat_rate_card =
+            flat_rate_card_present(rate_card.keys().map(|key| split_plane_lane(key).0));
         for d in crate::plane_driver::registry::plane_decls() {
-            let gaps = judge_plane_rate_card(&d.declaration, card, flat_rate_card, &lanes, errors);
+            let gaps =
+                judge_plane_rate_card(&d.declaration, rate_card, flat_rate_card, &lanes, errors);
             raise_unpriced(&d.declaration, gaps, advisories);
         }
         // The admitted native plane images: what each DECLARED at describe, judged fail closed.
-        declared_units::judge_declared_units(cfg, card, &lanes, errors);
+        declared_units::judge_declared_units(cfg, rate_card, &lanes, errors);
     }
     // After completeness, as 1.5.5 ordered it: the stub for unnamed models prints first.
-    if let Some(card) = cfg.rate_card.as_ref() {
-        catalog_groups::rate_card_lanes_name_members(cfg, card, errors);
+    if let Some(rate_card) = cfg.rate_card.as_ref() {
+        catalog_groups::rate_card_lanes_name_members(cfg, rate_card, errors);
     }
 
     let fee_decls = (cfg.plane_fees.iter()).filter_map(|(p, f)| Some((plane_decl_for(p)?, f)));
