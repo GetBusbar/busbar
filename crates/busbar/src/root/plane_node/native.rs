@@ -739,6 +739,33 @@ impl Node {
         retired
     }
 
+    /// The process upkeep's native sweep, continued by the shutdown drain from its request phase
+    /// until `stop`: one sweep of the installed native entries per pass, an idle interval after a
+    /// pass that retired nothing. A sweep already begun runs to its end (no native write is
+    /// dropped mid-way). The drain adopts the handle and joins it under its cut (R16).
+    pub(crate) fn spawn_native_upkeep(
+        self: &Arc<Self>,
+        mut stop: tokio::sync::watch::Receiver<bool>,
+    ) -> tokio::task::JoinHandle<()> {
+        let node = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut cursor = None;
+            while !*stop.borrow_and_update() {
+                let retired = node.drive_native_sweep(&mut cursor).await;
+                if retired == 0 {
+                    tokio::select! {
+                        changed = stop.changed() => {
+                            if changed.is_err() {
+                                return;
+                            }
+                        }
+                        () = tokio::time::sleep(busbar_kernel::governance::DRAIN_PASS_IDLE) => {}
+                    }
+                }
+            }
+        })
+    }
+
     /// THE UNIT'S END, UNDER ITS ENTRY LOCK: the elected terminal's money transfer, then the
     /// unit's one audit line frozen and staged, and the line's evidence noted on the unit's
     /// checkpoint (SHUTDOWN-HANG F1a). The transfer makes the checkpoint terminal; the line is
