@@ -14,10 +14,10 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) fn digest_hex(card: &CardFields) -> String {
     hex::encode(card.digest())
 }
-pub fn rate_card_of(card: &CardFields) -> busbar_kernel_ledger::cost::RateCard {
-    let rates = card.rates();
+pub fn rate_card_of(rate_card: &CardFields) -> busbar_kernel_ledger::cost::RateCard {
+    let rates = rate_card.rates();
     crate::root::kernel::register_classes(&rates.raw());
-    crate::root::kernel::card_from_raw(&rates.raw())
+    crate::root::kernel::rate_card_from_raw(&rates.raw())
 }
 #[cfg(test)]
 pub type Chain = (u64, Vec<busbar_kernel_wal::JournalRecord>);
@@ -169,5 +169,5 @@ fn amended_fields(body: &[u8]) -> CardFields {
 }
 
 #[cfg(test)]
-#[path = "tests/card_history.rs"]
+#[path = "tests/rate_card_history.rs"]
 mod tests;
