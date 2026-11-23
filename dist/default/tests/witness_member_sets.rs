@@ -211,7 +211,6 @@ fn a_raised_need_walks_to_a_truck_with_the_capacity() {
     );
 }
 
-
 #[test]
 fn an_empty_convoy_is_refused_under_the_member_set_number_in_the_planes_words() {
     let (status, printed) = witness("witness-empty")
@@ -220,7 +219,10 @@ fn an_empty_convoy_is_refused_under_the_member_set_number_in_the_planes_words() 
             "    empty:\n      members: []\n",
         ))
         .refused();
-    assert!(!status.success(), "an empty convoy refuses the boot: {printed}");
+    assert!(
+        !status.success(),
+        "an empty convoy refuses the boot: {printed}"
+    );
     assert!(
         printed.contains("BUSBAR-3105: convoy 'empty' has no members"),
         "the refusal carries the member-set number an llm config gets, in the plane's noun: {printed}"

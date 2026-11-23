@@ -644,7 +644,8 @@ trust:
             agent_root = agent_root_spki(),
             mcp_port = mcp.port,
             mcp_pin = mcp.pin,
-            mcp_ca = busbar_contract::json::to_string(&mcp.ca_pem).expect("a YAML-compatible PEM string"),
+            mcp_ca = busbar_contract::json::to_string(&mcp.ca_pem)
+                .expect("a YAML-compatible PEM string"),
             admin_sha = busbar_contract::redacted::sha256_hex(ADMIN_TOKEN.as_bytes()),
             signing = dir.join("signing.key").display(),
         ),

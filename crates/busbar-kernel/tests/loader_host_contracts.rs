@@ -11,7 +11,7 @@ use busbar_contract::ids::RecordSchemaId;
 use busbar_contract::kinds::RecordBytes;
 use busbar_contract::plane::codes::CHAIN_LENGTH_PREFIXED;
 use busbar_contract::services::{chain_key, Caller, Later, Ran, RecordsList, Stored};
-use busbar_kernel::host_services::{OffloadWorkers, InstanceFacts, KernelServices as Host};
+use busbar_kernel::host_services::{InstanceFacts, KernelServices as Host, OffloadWorkers};
 use busbar_kernel::persistence;
 use std::sync::{mpsc, Arc};
 use std::time::Duration;

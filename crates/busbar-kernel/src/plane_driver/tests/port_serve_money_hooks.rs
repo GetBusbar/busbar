@@ -13,8 +13,8 @@
 use super::*;
 use crate::config::{PolicyOnError, PromptAccess, UserAccess};
 use crate::host_services::{
-    OffloadWorkers, InvocationContext, KernelServices, NativeInvocationAdmission, Nest, NestDone,
-    NestRoute, ServingGeneration,
+    InvocationContext, KernelServices, NativeInvocationAdmission, Nest, NestDone, NestRoute,
+    OffloadWorkers, ServingGeneration,
 };
 use crate::plane_driver::native_hook_bindings::Bindings;
 use crate::plane_driver::port_admission::Pending;
@@ -62,10 +62,12 @@ fn request(order: &Order) -> Request {
 
 /// [`request`], whose monetary callback refuses with `refusal`.
 fn request_refused(order: &Order, refusal: fn() -> ClientRefusal) -> Request {
-    let core = Arc::new(KernelServices::new().with_pool(Arc::new(OffloadWorkers::new(
-        tokio::runtime::Handle::current(),
-        16,
-    ))));
+    let core = Arc::new(
+        KernelServices::new().with_pool(Arc::new(OffloadWorkers::new(
+            tokio::runtime::Handle::current(),
+            16,
+        ))),
+    );
     let caller = busbar_contract::services::Caller::for_test(
         Arc::from("seat"),
         busbar_contract::kinds::codes::KindCode::Plane,
@@ -872,10 +874,12 @@ struct Unbilled {
 }
 
 fn unbilled_request(unit: u64) -> Unbilled {
-    let core = Arc::new(KernelServices::new().with_pool(Arc::new(OffloadWorkers::new(
-        tokio::runtime::Handle::current(),
-        16,
-    ))));
+    let core = Arc::new(
+        KernelServices::new().with_pool(Arc::new(OffloadWorkers::new(
+            tokio::runtime::Handle::current(),
+            16,
+        ))),
+    );
     let caller = busbar_contract::services::Caller::for_test(
         Arc::from("seat"),
         busbar_contract::kinds::codes::KindCode::Plane,

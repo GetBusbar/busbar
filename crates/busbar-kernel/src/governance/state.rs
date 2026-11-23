@@ -488,15 +488,13 @@ impl GovState {
         // Chains are a handful of buckets deep: the borrowed targets live on the stack.
         let mut targets: ChainScratch<ChainTarget<'_>> = ChainScratch::new();
         match cost.chain_carried(key, chain) {
-            Ok(chain) => {
-                targets.extend(chain.iter().filter(|b| b.applies_to_set(pool)).map(|b| {
-                    ChainTarget {
-                        bucket: b.bucket_id,
-                        window: budget_window(b.window, now),
-                        group: b.group_name,
-                    }
-                }))
-            }
+            Ok(chain) => targets.extend(chain.iter().filter(|b| b.applies_to_set(pool)).map(|b| {
+                ChainTarget {
+                    bucket: b.bucket_id,
+                    window: budget_window(b.window, now),
+                    group: b.group_name,
+                }
+            })),
             Err(missing) => {
                 diag_debug!(ACCRUAL_GROUP_MISSING, key = %key.id, group = missing,
                     "group missing at accrual; tokens ledgered to the key bucket only");

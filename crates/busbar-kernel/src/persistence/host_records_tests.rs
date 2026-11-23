@@ -580,7 +580,7 @@ async fn native_chain_queue_appends_and_drops_atomically_with_legacy_framing() {
 
 #[tokio::test]
 async fn native_host_callbacks_write_and_read_without_legacy_rows_or_blocking_pool_work() {
-    use crate::host_services::{OffloadWorkers, InstanceFacts, KernelServices};
+    use crate::host_services::{InstanceFacts, KernelServices, OffloadWorkers};
     use busbar_contract::{
         abi::{host::service, mechanism::KindCode},
         ids::RecordSchemaId,

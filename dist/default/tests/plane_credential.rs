@@ -154,7 +154,10 @@ fn loaded_plane_mints_narrows_and_revokes() {
     )
     .unwrap();
     assert_eq!(claims["via"], "plugin:credentialproof");
-    assert_eq!(claims["sc"], busbar_contract::json::json!({"entry":["read"]}));
+    assert_eq!(
+        claims["sc"],
+        busbar_contract::json::json!({"entry":["read"]})
+    );
     assert_eq!(
         node.call("/proof/read", Some(token), ""),
         (200, "admitted".into())

@@ -14,7 +14,7 @@ use busbar_contract::records::{ModelTokensDelta, ScopeRef};
 use busbar_kernel_ledger::cost::RawRateEra;
 
 use crate::governance::{
-    BudgetCell, MeterCounts, LaneCell, RecordStoreError, RecordStoreResult, UsageDelta, VirtualKey,
+    BudgetCell, LaneCell, MeterCounts, RecordStoreError, RecordStoreResult, UsageDelta, VirtualKey,
 };
 
 /// `mod`: a ledger row's stored name, rendered once per durable row write, read or correction.
