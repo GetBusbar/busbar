@@ -89,7 +89,7 @@ fn whole_fractional_whole_chain_keeps_v5_bytes_and_verifies_v6() {
             record.unit = busbar_kernel_audit::UnitFacts::default();
             // A v5/v6 line carries no link date: since SF-4 part 2 (4bc8cfec86) `seal` makes a link line,
             // whose `linked_ms` the legacy recipe neither frames nor journals.
-            record.linked_ms = 0;
+            record.chained_ms = 0;
             record.prev_hash = std::mem::take(&mut previous);
             record.hash = AuditChain::digest_of(&record);
             record.signature = Some(legacy.sign_digest(&record.hash));
@@ -285,7 +285,7 @@ fn v7_frames_whole_and_fractional_quantities() {
         .into_iter()
         .map(|mut record| {
             record.recipe = Recipe::V7;
-            record.linked_ms = 0;
+            record.chained_ms = 0;
             record.prev_hash = std::mem::take(&mut previous);
             record.hash = AuditChain::digest_of(&record);
             record.signature = Some(legacy.sign_digest(&record.hash));

@@ -251,7 +251,7 @@ async fn a_successor_rereads_the_journal_after_fencing_a_different_owner() {
             sealer: node_a.id,
             host: "owner-reread".into(),
             every: 1,
-            stamped_ms: line.linked_ms,
+            stamped_ms: line.chained_ms,
             down_from_ms: 0,
             down_to_ms: 0,
             crypto: String::new(),

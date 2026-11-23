@@ -77,7 +77,7 @@ pub fn journal_body(record: &AuditRecord) -> Result<Vec<u8>, FieldTooLong> {
         // predecessor as zeros), then the date it was linked. No signature: a stamp vouches.
         w.bytes(&link_bytes(&record.prev_hash).0);
         w.bytes(&link_bytes(&record.hash).0);
-        w.num(record.linked_ms);
+        w.num(record.chained_ms);
     } else {
         w.text(&record.prev_hash);
         w.text(&record.hash);

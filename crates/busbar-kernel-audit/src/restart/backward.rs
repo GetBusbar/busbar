@@ -19,7 +19,7 @@ struct Line {
     wal: u64,
     hash: String,
     prev: String,
-    linked_ms: u64,
+    chained_ms: u64,
 }
 
 #[derive(Debug)]
@@ -117,8 +117,8 @@ impl BackwardWalk {
                 }
             } else if stamp.kind == StampKind::Final {
                 unsealed(BreakReason::AfterFinal)
-            } else if tail.linked_ms.saturating_sub(first.linked_ms) > span_ms(stamp.every)
-                || first.linked_ms.saturating_add(span_ms(stamp.every)) < stamp.stamped_ms
+            } else if tail.chained_ms.saturating_sub(first.chained_ms) > span_ms(stamp.every)
+                || first.chained_ms.saturating_add(span_ms(stamp.every)) < stamp.stamped_ms
             {
                 unsealed(BreakReason::Span)
             } else if let Some(fingerprint) = Fingerprint::from_hex(&tail.hash) {
@@ -129,7 +129,7 @@ impl BackwardWalk {
                     fingerprint,
                     to_node_seq: tail.wal,
                     every: stamp.every,
-                    down_from_ms: tail.linked_ms,
+                    down_from_ms: tail.chained_ms,
                 }
             } else {
                 unsealed(BreakReason::Digest)
@@ -206,7 +206,7 @@ impl BackwardWalk {
                     wal: *node_seq,
                     hash: record.hash.clone(),
                     prev: record.prev_hash.clone(),
-                    linked_ms: record.linked_ms,
+                    chained_ms: record.chained_ms,
                 },
                 record.node,
                 record.recipe.is_link(),
@@ -224,7 +224,7 @@ impl BackwardWalk {
                     } else {
                         record.prev_link.to_string()
                     },
-                    linked_ms: record.linked_ms,
+                    chained_ms: record.chained_ms,
                 },
                 record.node,
                 true,

@@ -270,7 +270,7 @@ fn certificate(by: &LocalSigner) -> Line {
     let mut record = NotaryKeyRecord {
         node: NODE,
         seq: 1,
-        linked_ms: 1_700_000_000_000,
+        chained_ms: 1_700_000_000_000,
         prev_link: Fingerprint::ZERO,
         fingerprint: Fingerprint::ZERO,
         certificate,

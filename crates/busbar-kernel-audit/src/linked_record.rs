@@ -40,10 +40,10 @@ impl AuditChainRecord {
 
     /// The link timestamp, zero for legacy unit records without one.
     #[must_use]
-    pub fn linked_ms(&self) -> u64 {
+    pub fn chained_ms(&self) -> u64 {
         match self {
-            Self::Unit(record) => record.linked_ms,
-            Self::NotaryKey(record) => record.linked_ms,
+            Self::Unit(record) => record.chained_ms,
+            Self::NotaryKey(record) => record.chained_ms,
         }
     }
 
