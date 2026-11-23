@@ -240,6 +240,8 @@ pub use busbar_ffi::ChainBytes;
 
 // ---- §6.3 Plugin-side Need API ----
 
+mod credential_intent;
+
 /// A secret position in this instance's config, as core wrote it: `{"$secret": n}` (§12.7). The plugin reads n
 /// with the config parser it already uses (jiter or sonic-rs, AGREED 223; abi has no JSON parser) and never sees
 /// the reference behind it. Core validated the object against SECRET_SCHEMA before `open`.
@@ -644,6 +646,12 @@ pub mod api {
     pub fn child(payload: &[u8]) -> NeedFut<'_, ChildAnswer> {
         NeedFut::new(Req::Child(payload), child_answer)
     }
+
+    /// A plane submits these operations through its session output. Core returns their results
+    /// in the matching FROM_CORE piece under the same request admission.
+    pub use super::credential_intent::{
+        CredentialResult, credential_mint, credential_revoke, decode_credential_answer,
+    };
 
     /// Pipelining: several Needs in one step (one resume). Results come back in push order.
     #[derive(Default)]

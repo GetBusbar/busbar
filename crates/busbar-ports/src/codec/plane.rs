@@ -5,6 +5,9 @@
 //! and reads the plane describe items K6 and K7 need here; the L8 adapter and the K8 serving code call them.
 
 use busbar_plugin_abi::fail::{fact, refused};
+pub use busbar_plugin_abi::need::need::{
+    credential_mint, credential_revoke, decode_credential_answer, CredentialResult,
+};
 use busbar_plugin_abi::plane::{self, tag};
 use busbar_plugin_abi::records::{
     tag as generic, Full, Pod, Rec, RecErr, Records, Reply, U32Rec, Writer,
@@ -529,30 +532,6 @@ pub fn encode_issued(w: &mut impl Writer, answers: &[(u32, u32, u64, &str)]) -> 
     Ok(())
 }
 
-/// Request a narrowed credential from the bound unit. The document uses the /auth/delegate mint schema.
-pub fn credential_mint(w: &mut impl Writer, check: u32, document: &[u8]) -> Result<(), Full> {
-    w.put_pod_tail(
-        tag::CREDENTIAL,
-        &plane::CredentialRec {
-            check,
-            flags: busbar_plugin_abi::need::credential::MINT,
-        },
-        document,
-    )
-}
-
-/// Revoke by the id returned in the mint answer.
-pub fn credential_revoke(w: &mut impl Writer, check: u32, id: &str) -> Result<(), Full> {
-    w.put_pod_tail(
-        tag::CREDENTIAL,
-        &plane::CredentialRec {
-            check,
-            flags: busbar_plugin_abi::need::credential::REVOKE,
-        },
-        id.as_bytes(),
-    )
-}
-
 /// Write the signed token directly into the wiping reply buffer.
 pub fn credential_answer(
     w: &mut impl Writer,
@@ -561,6 +540,8 @@ pub fn credential_answer(
     exp: u64,
     minted: Option<(&str, &str)>,
 ) -> Result<(), Full> {
+    let minted = minted.filter(|_| status == busbar_plugin_abi::need::need_status::OK);
+    let exp = if minted.is_some() { exp } else { 0 };
     w.put_pod_nested(
         tag::CREDENTIAL_ANS,
         &plane::CredentialAns { check, status, exp },
@@ -1596,6 +1577,52 @@ mod tests {
             .expect("ChanAttach");
         assert_eq!(head.greet, 0);
         assert!(tail.is_empty());
+    }
+
+    #[test]
+    fn credential_results_echo_each_check_and_only_a_successful_mint_carries_a_bearer() {
+        use busbar_plugin_abi::need::need_status::{DENIED, OK};
+        let mut reply = Reply::new();
+        credential_answer(&mut reply, 1, OK, 50, Some(("first", "signed"))).unwrap();
+        credential_answer(&mut reply, 2, OK, 0, None).unwrap();
+        credential_answer(&mut reply, 3, DENIED, 50, Some(("hidden", "secret"))).unwrap();
+        let records = recs(reply.as_bytes());
+        let [mint, revoke, refusal] = records.as_slice() else {
+            panic!("three results")
+        };
+        assert!(matches!(
+            decode_credential_answer(*mint),
+            Ok((
+                1,
+                CredentialResult::Minted {
+                    id: "first",
+                    token: "signed",
+                    exp: 50
+                }
+            ))
+        ));
+        assert!(matches!(
+            decode_credential_answer(*revoke),
+            Ok((2, CredentialResult::Revoked))
+        ));
+        assert!(matches!(
+            decode_credential_answer(*refusal),
+            Ok((3, CredentialResult::Refused(DENIED)))
+        ));
+
+        let mut malformed = Reply::new();
+        malformed
+            .put_pod_tail(
+                tag::CREDENTIAL_ANS,
+                &plane::CredentialAns {
+                    check: 3,
+                    status: DENIED,
+                    exp: 0,
+                },
+                b"unexpected payload",
+            )
+            .unwrap();
+        assert!(decode_credential_answer(recs(malformed.as_bytes())[0]).is_err());
     }
 
     #[test]
