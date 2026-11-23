@@ -380,6 +380,7 @@ version = "1.6.0"
 source = "git+https://github.com/GetBusbar/busbar-auth-sigv4?rev=710ccc4183305302e24f43e8ce3fd3cd04e992e9#710ccc4183305302e24f43e8ce3fd3cd04e992e9"
 dependencies = [
  "busbar-plugin-abi",
+ "crc32fast",
  "serde",
  "smallvec",
  "sonic-rs",
