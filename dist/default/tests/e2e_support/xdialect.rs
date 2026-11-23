@@ -1573,9 +1573,10 @@ pub fn answer_valid(
             faults.push(Fault::product(
                 3,
                 format!(
-                    "the answer the caller read is not {}'s documented {}: {why}",
+                    "the answer the caller read is not {}'s documented {}: {why}; it read {}",
                     cell.caller,
-                    read_kind.word()
+                    read_kind.word(),
+                    String::from_utf8_lossy(&read.body)
                 ),
             ));
         }
@@ -1899,7 +1900,10 @@ pub fn refusal_holds(
                 )),
                 Some(at) => {
                     let kind = json::pointer(&body, &at.kind).and_then(|v| v.as_str());
-                    if kind != Some(refusal.kind.as_str()) {
+                    // The table's `-` kind: the caller dialect's error document states no kind
+                    // (nanojev's `{"error": ...}`), so the refusal must carry none.
+                    let stated = (refusal.kind != "-").then_some(refusal.kind.as_str());
+                    if kind != stated {
                         faults.push(Fault::product(
                             4,
                             format!(
@@ -2447,14 +2451,28 @@ impl<'t> Matrix<'t> {
         }
     }
 
+    /// The key field that grants this plane's resources (`allowed_<root term>`).
+    fn grant_field(&self) -> &'static str {
+        match self.plane.as_str() {
+            "llm" => "allowed_pools",
+            "decisions" => "allowed_decisions",
+            "a2a" => "allowed_agents",
+            other => panic!("XDIALECT {other}: this harness knows no grant field for the plane"),
+        }
+    }
+
     fn mint(&self, sigv4: bool) -> Result<(Key, Option<SigV4Key>), String> {
         let n = self.keys.fetch_add(1, Ordering::Relaxed);
         let name = format!("xdialect-{}-{n}", self.plane);
         if sigv4 {
-            let (key, akid, secret) = super::mint_aws(&self.node, &name)?;
+            let (key, akid, secret) =
+                super::mint_aws(&self.node, &name, (self.grant_field(), json!(["*"])))?;
             Ok((key, Some((akid, secret))))
         } else {
-            Ok((self.node.mint(&json!({ "name": name })), None))
+            // Key access is deny by default: the key holds every item of the plane under test.
+            let mut spec = json!({ "name": name });
+            spec[self.grant_field()] = json!(["*"]);
+            Ok((self.node.mint(&spec), None))
         }
     }
 
