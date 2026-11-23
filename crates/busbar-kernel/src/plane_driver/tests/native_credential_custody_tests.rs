@@ -326,7 +326,7 @@ async fn an_unresolvable_credential_fails_closed_and_names_the_member() {
         lines
             .iter()
             .any(|line| line.contains("(\"member\", \"m0\")")
-                && line.contains("(\"pool\", \"p\")")
+                && line.contains("(\"member_set\", \"p\")")
                 && line.contains("(\"plane\", \"plane\")")),
         "the operator's report names the member whose credential failed: {lines:?}"
     );
