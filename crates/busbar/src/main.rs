@@ -1572,7 +1572,7 @@ async fn run(
     // MEMBER-SET HEALTH: the seats (opened before any App was published) read the member sets of the App this
     // handle serves now, through every later generation (the reload kernels share this reader).
     if let Some(kernel) = services.kernel() {
-        kernel.plane_pools().bind(&app_handle);
+        kernel.plane_member_sets().bind(&app_handle);
     }
     // Every later publication (an admin apply, a reload) carries its generation's `log:` to the
     // console filter without a restart.
