@@ -47,7 +47,7 @@ async fn slow_store_read_does_not_stall_the_executor() {
     let signing_path = directory.join("transaction-signing.key");
     std::fs::write(&signing_path, [7_u8; 32]).unwrap();
     document["auth"]["signing_key"] = serde_json::json!({"file": signing_path});
-    let (config_path, providers_path) = disk_base(&directory, &document);
+    let (config_path, providers_path) = disk_base(&directory, &mut document);
     // The delayed Store enters at the Store open, so the served deployment (its native admin
     // authority, the operator credential, the configuration lock) reads keys through it.
     let delay = Duration::from_millis(400);
@@ -135,7 +135,7 @@ async fn cap_is_read_from_the_post_lock_snapshot() {
     let signing_path = directory.join("transaction-signing.key");
     std::fs::write(&signing_path, [7_u8; 32]).unwrap();
     document["auth"]["signing_key"] = serde_json::json!({"file": signing_path});
-    let (config_path, providers_path) = disk_base(&directory, &document);
+    let (config_path, providers_path) = disk_base(&directory, &mut document);
     let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document.clone(),
@@ -271,7 +271,7 @@ async fn concurrent_mints_never_bind_a_deleted_group() {
         let signing_path = directory.join("transaction-signing.key");
         std::fs::write(&signing_path, [7_u8; 32]).unwrap();
         document["auth"]["signing_key"] = serde_json::json!({"file": signing_path});
-        let (config_path, providers_path) = disk_base(&directory, &document);
+        let (config_path, providers_path) = disk_base(&directory, &mut document);
         let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
             crate::distribution::rig::native_admin::AdminServing::new(
                 document.clone(),
@@ -332,7 +332,7 @@ async fn concurrent_mints_never_bind_a_deleted_group() {
         let signing_path = directory.join("transaction-signing.key");
         std::fs::write(&signing_path, [7_u8; 32]).unwrap();
         document["auth"]["signing_key"] = serde_json::json!({"file": signing_path});
-        let (config_path, providers_path) = disk_base(&directory, &document);
+        let (config_path, providers_path) = disk_base(&directory, &mut document);
         let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
             crate::distribution::rig::native_admin::AdminServing::new(
                 document.clone(),
@@ -614,25 +614,24 @@ impl PersistenceBackend for SlowStore {
 /// generation on the disk documents, so an App without them refuses it as ephemeral.
 fn disk_base(
     directory: &std::path::Path,
-    document: &serde_json::Value,
+    document: &mut serde_json::Value,
 ) -> (std::path::PathBuf, std::path::PathBuf) {
-    let mut on_disk = document.clone();
     let plugins = json::to_vec_pretty(&crate::root::test_plugins::config_document(
         &crate::root::test_plugins::trusted_config(directory),
     ))
     .unwrap();
-    on_disk["plugins"] = serde_json::from_slice(&plugins).unwrap();
-    // A generation built from this file goes through the real loader, which refuses an empty
-    // `auth.chain`: the file names the verifier of core-signed tokens, as a deployment does.
-    on_disk["auth"]["chain"] = serde_json::json!(["keys"]);
+    document["plugins"] = serde_json::from_slice(&plugins).unwrap();
+    // Boot and disk rebuilds use this same explicit verifier of core-signed tokens. An empty
+    // chain is refused by the real loader; do not rely on the serving fixture rewriting it.
+    document["auth"]["chain"] = serde_json::json!(["keys"]);
     // The listeners serve plaintext as the served fixture does (`plaintext_listeners`): a
     // configuration generation built from this file must state that acceptance itself.
     let plaintext = serde_json::json!({"accept": ["plaintext"], "reason": "test fixture listener"});
-    on_disk["listen_insecure_transport"] = plaintext.clone();
-    on_disk["admin_listen_insecure_transport"] = plaintext;
+    document["listen_insecure_transport"] = plaintext.clone();
+    document["admin_listen_insecure_transport"] = plaintext;
     let config_path = directory.join("config.json");
     let providers_path = directory.join("providers.json");
-    std::fs::write(&config_path, serde_json::to_vec_pretty(&on_disk).unwrap()).unwrap();
+    std::fs::write(&config_path, serde_json::to_vec_pretty(document).unwrap()).unwrap();
     std::fs::write(&providers_path, b"{}").unwrap();
     (config_path, providers_path)
 }
