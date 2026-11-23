@@ -145,7 +145,12 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_install_limits()
     let config_path = dir.join("config.json");
     let providers_path = dir.join("providers.json");
     std::fs::write(&providers_path, json::to_vec_pretty(&definitions).unwrap()).unwrap();
-    std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
+    // The file is the whole configuration a settings write rebuilds from, so it carries the
+    // deliberate plaintext acceptance every fixture listener carries (BUSBAR-3172).
+    let mut file_document = document.clone();
+    file_document["listen_insecure_transport"] =
+        json::json!({ "accept": ["plaintext"], "reason": "test fixture listener" });
+    std::fs::write(&config_path, json::to_vec_pretty(&file_document).unwrap()).unwrap();
     let (served, outage) = serve_behind_outage(
         document,
         &directory,
@@ -258,7 +263,12 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_rotate_gov_crede
     let config_path = dir.join("config.json");
     let providers_path = dir.join("providers.json");
     std::fs::write(&providers_path, json::to_vec_pretty(&definitions).unwrap()).unwrap();
-    std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
+    // The file is the whole configuration a settings write rebuilds from, so it carries the
+    // deliberate plaintext acceptance every fixture listener carries (BUSBAR-3172).
+    let mut file_document = document.clone();
+    file_document["listen_insecure_transport"] =
+        json::json!({ "accept": ["plaintext"], "reason": "test fixture listener" });
+    std::fs::write(&config_path, json::to_vec_pretty(&file_document).unwrap()).unwrap();
     let (served, outage) = serve_behind_outage(
         document,
         &directory,
