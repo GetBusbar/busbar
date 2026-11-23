@@ -2299,7 +2299,7 @@ fn test_export_health_reads_consistent_state_cooldown_pair() {
     let pool_cell = s0
         .cells
         .iter()
-        .find(|c| c.pool == "poolA")
+        .find(|c| c.set == "poolA")
         .expect("the tripped poolA cell must be exported");
     assert_eq!(pool_cell.breaker_state, 1, "poolA cell exported as Open");
     assert!(
