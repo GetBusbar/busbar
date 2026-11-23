@@ -2139,27 +2139,65 @@ impl crate::plane_driver::port_session::Calls for WritingCalls {
 /// caller-scoped forms are taken (and held by the pending screen until admission). An append to the
 /// caller's own chain (exactly `LK_CALLER | LK_CHAIN`, the A2A plane's task event chain) is taken;
 /// the instance-wide chain, a caller chain STORE with any further flag, and a chain DELETE are not.
+/// The caller chain append is taken only for a verified subject: the anonymous caller (the open
+/// chain's principal, whose scope is a session handle) is refused with `UnverifiedCallerChain`.
 #[tokio::test]
 async fn native_data_record_writes_must_be_caller_scoped() {
     use busbar_plugin_abi::plane::{LK_CALLER, LK_CHAIN, LK_PREFIX, LK_RETAIN};
     use busbar_plugin_abi::records::commit::REC_CALLER;
-    for (write, taken) in [
-        (Write::Store(0), false),
-        (Write::Store(LK_CHAIN), false),
-        (Write::Store(LK_CHAIN | LK_RETAIN), false),
-        (Write::Store(LK_CALLER | LK_CHAIN | LK_RETAIN), false),
-        (Write::Store(LK_CALLER | LK_CHAIN | LK_PREFIX), false),
-        (Write::Delete(LK_CHAIN), false),
-        (Write::Delete(LK_CALLER | LK_CHAIN), false),
-        (Write::Store(LK_CALLER | LK_CHAIN), true),
-        (Write::Delete(0), false),
-        (Write::Commit(0), false),
-        (Write::Store(LK_CALLER), true),
-        (Write::Delete(LK_CALLER), true),
-        (Write::Commit(REC_CALLER), true),
+    #[derive(Debug, PartialEq)]
+    enum Outcome {
+        Taken,
+        NotDriven,
+        Unverified,
+    }
+    const VERIFIED: bool = false;
+    const ANONYMOUS: bool = true;
+    for (write, anonymous, outcome) in [
+        (Write::Store(0), VERIFIED, Outcome::NotDriven),
+        (Write::Store(LK_CHAIN), VERIFIED, Outcome::NotDriven),
+        (
+            Write::Store(LK_CHAIN | LK_RETAIN),
+            VERIFIED,
+            Outcome::NotDriven,
+        ),
+        (
+            Write::Store(LK_CALLER | LK_CHAIN | LK_RETAIN),
+            VERIFIED,
+            Outcome::NotDriven,
+        ),
+        (
+            Write::Store(LK_CALLER | LK_CHAIN | LK_PREFIX),
+            VERIFIED,
+            Outcome::NotDriven,
+        ),
+        (Write::Delete(LK_CHAIN), VERIFIED, Outcome::NotDriven),
+        (
+            Write::Delete(LK_CALLER | LK_CHAIN),
+            VERIFIED,
+            Outcome::NotDriven,
+        ),
+        (Write::Store(LK_CALLER | LK_CHAIN), VERIFIED, Outcome::Taken),
+        (
+            Write::Store(LK_CALLER | LK_CHAIN),
+            ANONYMOUS,
+            Outcome::Unverified,
+        ),
+        (
+            Write::Delete(LK_CALLER | LK_CHAIN),
+            ANONYMOUS,
+            Outcome::NotDriven,
+        ),
+        (Write::Store(LK_CHAIN), ANONYMOUS, Outcome::NotDriven),
+        (Write::Delete(0), VERIFIED, Outcome::NotDriven),
+        (Write::Commit(0), VERIFIED, Outcome::NotDriven),
+        (Write::Store(LK_CALLER), VERIFIED, Outcome::Taken),
+        (Write::Delete(LK_CALLER), VERIFIED, Outcome::Taken),
+        (Write::Commit(REC_CALLER), VERIFIED, Outcome::Taken),
     ] {
         // One fixture per request: a replayed request would be refused before the plane is asked.
-        let f = fixture_with(true, false, Vec::new());
+        // `anonymous`: the open chain (`auth.chain: []`) admits the request as the anonymous principal.
+        let f = fixture_of(true, false, Vec::new(), anonymous);
         let (request, wire, cx, _owner) = arrival(&f, 1);
         let authorized = f
             .route
@@ -2210,14 +2248,21 @@ async fn native_data_record_writes_must_be_caller_scoped() {
                 .map(|_| ())
             })
             .unwrap();
-        if taken {
-            assert!(begun.is_ok(), "{write:?}: {begun:?}");
-        } else {
-            assert!(
-                matches!(begun, Err(SessionError::NotDriven)),
-                "{write:?} is refused on a DATA unit: {begun:?}"
-            );
-        }
+        assert_eq!(
+            pending.identity().subject() == crate::auth::native_chain::ANONYMOUS,
+            anonymous,
+            "{write:?}: the fixture admits the caller it names"
+        );
+        let got = match &begun {
+            Ok(_) => Outcome::Taken,
+            Err(SessionError::NotDriven) => Outcome::NotDriven,
+            Err(SessionError::UnverifiedCallerChain) => Outcome::Unverified,
+            Err(other) => panic!("{write:?} (anonymous: {anonymous}): {other:?}"),
+        };
+        assert_eq!(
+            got, outcome,
+            "{write:?} (anonymous: {anonymous}) on a DATA unit: {begun:?}"
+        );
         assert!(pending.execution().is_none(), "{write:?}: nothing ran");
         drop(audit);
     }
