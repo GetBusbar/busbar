@@ -297,10 +297,16 @@ fn scoped_headroom(session: bool, pool: &str, lane: &str, other: &str) {
         Checkpoint::Continue,
         "the unrelated, depleted tier-b scope must not cut tier-a"
     );
+    // SESSION-BUDGET-CUT: the checkpoint that dries tier-a's own remaining 49,994 micros cuts a live
+    // session; a request unit finishes (W2f), its spend still billed once below.
     assert_eq!(
         r.money.checkpoint(&ctx(), &report(49_988)),
-        Checkpoint::Cut,
-        "tier-a's own remaining 49,994 micros must cut the stream"
+        if session {
+            Checkpoint::Cut
+        } else {
+            Checkpoint::Continue
+        },
+        "tier-a's own remaining 49,994 micros cut a live session (session: {session})"
     );
     assert_eq!(
         counts(&r, A, serving).get("input").copied().unwrap_or(0),
