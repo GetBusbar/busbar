@@ -377,6 +377,7 @@ pub mod limits;
 pub mod observability;
 pub mod outbox;
 pub mod rt;
+pub mod served_lanes;
 pub mod snapshot;
 
 pub mod operation {
