@@ -141,10 +141,7 @@ impl AppSlots {
                         }),
                     duration: histogram_slot(
                         REQUEST_DURATION_SECONDS,
-                        &stated_pairs([
-                            (Some("ingress_protocol"), proto),
-                            (words.member_set, set),
-                        ]),
+                        &stated_pairs([(Some("ingress_protocol"), proto), (words.member_set, set)]),
                     ),
                 })
                 .collect();
