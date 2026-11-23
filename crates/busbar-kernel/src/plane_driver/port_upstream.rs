@@ -591,6 +591,9 @@ pub enum Attempted {
         member: Box<str>,
         attempts: u32,
         attempt: Option<AttemptItem>,
+        /// The member that served, as the walk picked it: a held session sends the exchanges its plane opens
+        /// after the walk to it ([`super::port_carrier::Follow`]).
+        target: Box<Candidate>,
     },
     /// No member is left.
     Exhausted { attempts: u32, local_quota: bool },
@@ -614,7 +617,7 @@ pub enum Attempted {
 }
 
 /// The reply's head as the piece it is fed in: H_STATUS, PAIR*.
-fn head_piece(status: u16, headers: &HeadFields) -> Result<Reply, SessionError> {
+pub(super) fn head_piece(status: u16, headers: &HeadFields) -> Result<Reply, SessionError> {
     let mut head = Reply::new();
     encode_upstream_head(&mut head, status, &[], None, None).map_err(|_| SessionError::Encode)?;
     for (name, value) in headers.iter() {
@@ -627,7 +630,7 @@ fn head_piece(status: u16, headers: &HeadFields) -> Result<Reply, SessionError> 
 }
 
 /// The far end's trailing fields as the PAIR* a TRAILERS piece carries.
-fn trailer_piece(block: &[u8]) -> Result<Reply, SessionError> {
+pub(super) fn trailer_piece(block: &[u8]) -> Result<Reply, SessionError> {
     let mut out = Reply::new();
     for (name, value) in lines(block) {
         if let Some(name) = std::str::from_utf8(name).ok().filter(|n| !n.is_empty()) {
@@ -1285,6 +1288,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             member: member.upstream.clone(),
             attempts,
             attempt: fed.attempt,
+            target: Box::new(member.clone()),
         });
     }
 }
