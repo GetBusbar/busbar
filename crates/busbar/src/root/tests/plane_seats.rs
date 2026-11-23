@@ -981,6 +981,7 @@ async fn a_direct_routes_fault_is_recorded_on_the_lanes_default_cell() {
         need: 0,
         scope: None,
         no_member_auth: false,
+        open_body: false,
     };
     assert!(!far.send(&token, request).await, "the dial fails");
     drop(far);
@@ -2240,6 +2241,7 @@ mod breaker_across_applies {
             need: 0,
             scope: None,
             no_member_auth: false,
+            open_body: false,
         }
     }
 

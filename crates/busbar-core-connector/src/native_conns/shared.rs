@@ -314,6 +314,14 @@ impl Riding<'_> {
         }
     }
 
+    /// `NativeConnection::multiplexes`.
+    pub(super) fn multiplexes(&self) -> bool {
+        match self {
+            Self::Alone(conn) => conn.multiplexes(),
+            Self::Shared(shared) => shared.with(|conn| conn.multiplexes()),
+        }
+    }
+
     /// `NativeConnection::message_text`.
     pub(super) fn message_text(&self, stream: u64) -> Option<bool> {
         match self {

@@ -434,6 +434,7 @@ fn request(member: &str, pool: &str, attempt_no: u32) -> OutboundRequest {
         body: b"request".to_vec(),
         scope: None,
         no_member_auth: false,
+        open_body: false,
     }
 }
 
