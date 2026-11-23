@@ -28,7 +28,7 @@ use busbar_contract::count::Count;
 use foldhash::{HashMap, HashMapExt};
 
 /// One capped window of one unit: the bucket's stored name, the start of its window and the
-/// unit's name (`governance::units`). The handles are shared with the cost model and the declaration, so a
+/// unit's name (`governance::units`). The handles are shared with the cost book and the declaration, so a
 /// hold copies no text.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CellKey {
