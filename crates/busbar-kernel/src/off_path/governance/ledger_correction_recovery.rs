@@ -12,15 +12,15 @@ fn change_unit(debt: &mut ExactUsageDelta, lane: &str, unit: &str, change: i128)
     if change == 0 {
         return;
     }
-    if let Some(row) = debt.models.iter_mut().find(|row| row.model == lane) {
+    if let Some(row) = debt.lanes.iter_mut().find(|row| row.lane == lane) {
         let slot = row.usage_units.entry(unit.into()).or_default();
         *slot = slot
             .checked_add(change)
             .expect("raw correction debt overflow");
     } else {
-        debt.models
+        debt.lanes
             .push(crate::governance::exact_debt::ExactLaneDelta {
-                model: lane.into(),
+                lane: lane.into(),
                 scale: COUNT_SCALE,
                 usage_units: ledger_off_path::ledger_correction_unit_map(unit, change),
             });
@@ -44,7 +44,7 @@ fn absorb_with_capacity(
 fn negate(mut debt: ExactUsageDelta) -> ExactUsageDelta {
     debt.requests = -debt.requests;
     debt.billable_requests = -debt.billable_requests;
-    for row in &mut debt.models {
+    for row in &mut debt.lanes {
         for count in row.usage_units.values_mut() {
             *count = -*count;
         }
@@ -296,9 +296,9 @@ impl RawDebt {
         RawDebt::of_lanes(
             debt.requests,
             debt.billable_requests,
-            debt.models
+            debt.lanes
                 .iter()
-                .map(|lane| (lane.model.as_str(), &lane.usage_units)),
+                .map(|lane| (lane.lane.as_str(), &lane.usage_units)),
         )
         .ok_or_else(|| unresolved("duplicate raw debt lane in custody"))
     }
@@ -307,7 +307,7 @@ impl RawDebt {
         let (requests, billable_requests, lanes) = self.restore_with(
             |reason| unresolved(reason),
             |lane, usage_units| crate::governance::exact_debt::ExactLaneDelta {
-                model: lane,
+                lane,
                 scale: COUNT_SCALE,
                 usage_units,
             },
@@ -315,7 +315,7 @@ impl RawDebt {
         Ok(ExactUsageDelta {
             requests,
             billable_requests,
-            models: lanes,
+            lanes,
         })
     }
 }
@@ -349,11 +349,11 @@ impl RawCell {
             billable_requests: cell.billable_requests,
             flushed_requests: cell.flushed_requests,
             flushed_billable_requests: cell.flushed_billable_requests,
-            models: cell
+            lanes: cell
                 .models
                 .iter()
                 .map(|lane| RawLane {
-                    model: lane.model.to_string(),
+                    lane: lane.model.to_string(),
                     era: lane.era.into(),
                     current: lane.cur.clone(),
                     flushed: lane.flushed.clone(),
@@ -393,17 +393,17 @@ impl RawCell {
             // Each (lane, era) is stored once. The stored names are read where they lie: no
             // name is copied to tell two rows apart.
             let mut identities = std::collections::BTreeSet::new();
-            for lane in &self.models {
-                if !identities.insert((lane.model.as_str(), RawRateEra::from(lane.era))) {
-                    return Err(unresolved("duplicate raw model era in custody"));
+            for lane in &self.lanes {
+                if !identities.insert((lane.lane.as_str(), RawRateEra::from(lane.era))) {
+                    return Err(unresolved("duplicate raw lane era in custody"));
                 }
             }
         }
         let mut lanes = Vec::new();
         let mut dropped = 0usize;
-        for lane in self.models {
+        for lane in self.lanes {
             match LaneCell::new(
-                lane.model.into(),
+                lane.lane.into(),
                 lane.era.into(),
                 lane.current,
                 lane.flushed,
@@ -450,6 +450,11 @@ impl RawCell {
         Ok(cell)
     }
 }
+
+/// The raw correction custody layout this build writes and reads. Version 2 (1.6.0) names its
+/// intent `set` and `lane` and its lane rows `lanes` and `lane`; a version 1 record is refused
+/// here: converting it is the migrator's stored-record step.
+const CUSTODY_VERSION: u32 = 2;
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -862,7 +867,7 @@ impl Custody {
             })
             .collect::<RecordStoreResult<Vec<RawTarget>>>()?;
         Ok(Self {
-            version: 1,
+            version: CUSTODY_VERSION,
             request: pending.request.clone(),
             intent: pending.intent.clone(),
             sent_at: pending.sent_at,
@@ -896,7 +901,7 @@ impl Custody {
     pub(super) fn decode(bytes: &[u8]) -> RecordStoreResult<Self> {
         let custody: Self = busbar_contract::json::parse(bytes)
             .map_err(|_| unresolved("invalid raw correction custody encoding"))?;
-        if custody.version != 1 || custody.targets.is_empty() {
+        if custody.version != CUSTODY_VERSION || custody.targets.is_empty() {
             return Err(unresolved("unsupported or empty raw correction custody"));
         }
         exact(custody.request.validate())?;

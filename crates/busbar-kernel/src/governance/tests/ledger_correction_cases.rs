@@ -692,9 +692,9 @@ async fn correction_common_positives_keep_same_timestamp_fee_refunds_in_both_raw
         assert_eq!((positive.requests, positive.billable_requests), (1, 1));
         let units = |debt: &ExactUsageDelta, model: &str, unit: &str| {
             let micros = debt
-                .models
+                .lanes
                 .iter()
-                .find(|row| row.model == model)
+                .find(|row| row.lane == model)
                 .and_then(|row| row.usage_units.get(unit))
                 .copied()
                 .unwrap_or(0);
@@ -1421,9 +1421,9 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
     };
     let exact_count = |debt: &ExactUsageDelta, model: &str| {
         let micros = debt
-            .models
+            .lanes
             .iter()
-            .find(|row| row.model == model)
+            .find(|row| row.lane == model)
             .and_then(|row| row.usage_units.get(PER_SESSION))
             .copied()
             .unwrap_or(0);
