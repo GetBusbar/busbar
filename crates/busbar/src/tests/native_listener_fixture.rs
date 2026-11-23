@@ -1147,7 +1147,11 @@ pub(crate) async fn charged(
         )
         .await
         .expect("the key's bucket reads");
-    (usage.requests, usage.tokens, usage.spend_cents)
+    (
+        usage.requests,
+        usage.unit_count("tokens"),
+        usage.spend_cents,
+    )
 }
 
 /// The chat answer the scripted upstream gives every call.

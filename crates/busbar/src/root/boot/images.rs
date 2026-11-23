@@ -219,11 +219,12 @@ impl FileImages {
 
     /// The unit family a declared usage class counts in, from the ABI unit it states
     /// (`D_USAGE_CLASS`): the family words of the contract's billable classes (`token`, `count`,
-    /// `byte`, `duration`, `character`). A token class counts toward a `tokens:` cap.
+    /// `byte`, `duration`, `character`). The family describes the physical unit only: what a
+    /// limit counts is the unit list the planes declare (`governance::units`).
     fn unit_family(unit: u32) -> &'static str {
         use busbar_plugin_abi::plane as p;
         match unit {
-            p::UNIT_TOKENS => busbar_kernel::plane_driver::registry::TOKEN_FAMILY,
+            p::UNIT_TOKENS => "token",
             p::UNIT_BYTES => "byte",
             p::UNIT_MILLISECONDS => "duration",
             p::UNIT_CHARACTERS => "character",

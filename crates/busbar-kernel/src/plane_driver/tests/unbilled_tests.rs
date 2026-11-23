@@ -678,7 +678,7 @@ async fn ledgered(r: &Rig) -> Count {
         .derived_bucket_usage_async(&r.cost, &r.key.id, WINDOW_TOTAL, true, NOW)
         .await
         .expect("usage")
-        .tokens
+        .unit_count("tokens")
 }
 
 /// What every case that bills the stated (7, 11) asserts: the books took the HEAD's running (3, 4)
