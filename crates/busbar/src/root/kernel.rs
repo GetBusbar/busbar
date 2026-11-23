@@ -96,10 +96,10 @@ impl PinnedHistory {
 ///
 /// APPEND-ONLY, not swap-in-place. The engine rebuilds its projection's rates on every config apply
 /// and reload; the root answers by APPENDING a dated entry that prices what happens after it. The
-/// entry before it is not touched, not closed and not deleted — which is the whole design: a booked
-/// line is never rewritten, so a posting that already happened goes on resolving to the card it was
-/// earned under however many times an operator edits a price. Replacing the card, as this holder did
-/// before, silently re-priced every past posting on the next read.
+/// entry before it is not touched, not closed and not deleted — which is the whole design: a
+/// booked line is never rewritten, so a posting that already happened goes on resolving to the rate
+/// card it was earned under however many times an operator edits a price. Replacing the rate card,
+/// as this holder did before, silently re-priced every past posting on the next read.
 ///
 /// PINNED BY THE READER, not read twice. A unit takes its [`PinnedHistory`] at ADMISSION and prices
 /// its whole life against that one snapshot, including the accrual that lands after its body has
@@ -110,7 +110,7 @@ impl PinnedHistory {
 pub struct RootHistory {
     /// `None` until the boot resolution raises the rate-apply seam. Absent, a report is not priced
     /// and nothing is posted — the honest answer for a build that has read no configuration yet,
-    /// rather than a fallback card whose figures no operator wrote.
+    /// rather than a fallback rate card whose figures no operator wrote.
     history: arc_swap::ArcSwapOption<busbar_kernel_ledger::cost::History>,
     /// **THE ROOT'S OWN COUNT OF CONFIG RESOLUTIONS**, and that count is what an entry records as
     /// its policy epoch.
@@ -129,10 +129,10 @@ pub struct RootHistory {
     /// **THE FLEET-SHARED HISTORY IN THE STORE** (MONEY-DESIGN section 3a): set by the production boot
     /// before its book opens ([`Self::keep_in_store`]). Once it is loaded nothing is journalled,
     /// and every change of the configured card appends an entry to it.
-    store: std::sync::OnceLock<Arc<crate::root::card_history::PriceTableStore>>,
+    store: std::sync::OnceLock<Arc<crate::root::rate_card_history::PriceTableStore>>,
     /// The card the boot's configuration resolved: the history's opening entry, or the boot's own
     /// change, once the history is loaded.
-    boot_card: Mutex<Option<busbar_kernel::config::card::CardFields>>,
+    boot_rate_card: Mutex<Option<busbar_kernel::config::card::CardFields>>,
 }
 
 /// Why the boot's rebuild of the dated history refused the boot.
@@ -163,14 +163,14 @@ impl std::fmt::Display for PriceTableBootError {
     }
 }
 
-/// WHY A CONFIG CARD APPLY WAS REFUSED: the card was not made durable, so the card in force is the
-/// one that was (MONEY-AUDIT D-6).
+/// WHY A CONFIG RATE CARD APPLY WAS REFUSED: the rate card was not made durable, so the rate card
+/// in force is the one that was (MONEY-AUDIT D-6).
 #[derive(Debug)]
 pub(crate) enum PriceTableRefused {
     /// The boot's book has rebuilt the history but its handle is not bound yet: there is no journal
-    /// the card could go on.
+    /// the rate card could go on.
     Unbound,
-    /// The history is Store-owned. Legacy raw-rate notifications cannot append another card;
+    /// The history is Store-owned. Legacy raw-rate notifications cannot append another rate card;
     /// generation transactions use the confirmed preparation seam.
     InStore,
 }
@@ -184,7 +184,7 @@ impl std::fmt::Debug for RootHistory {
 impl RootHistory {
     #[must_use]
     pub fn pin(&self) -> Option<PinnedHistory> {
-        let history = match self.card_store() {
+        let history = match self.rate_card_store() {
             Some(store) => store.node_history()?,
             None => self.history()?,
         };
@@ -206,10 +206,10 @@ impl RootHistory {
         store: Arc<busbar_kernel::persistence::facade::CoreStore>,
         node: u64,
     ) -> Result<(), String> {
-        let history = crate::root::card_history::PriceTableStore::new(
+        let history = crate::root::rate_card_history::PriceTableStore::new(
             store,
             node,
-            crate::root::card_history::rate_card_of,
+            crate::root::rate_card_history::rate_card_of,
         )?;
         self.store
             .set(history)
@@ -217,7 +217,7 @@ impl RootHistory {
     }
 
     #[must_use]
-    pub fn card_store(&self) -> Option<&Arc<crate::root::card_history::PriceTableStore>> {
+    pub fn rate_card_store(&self) -> Option<&Arc<crate::root::rate_card_history::PriceTableStore>> {
         self.store.get().filter(|s| s.is_loaded())
     }
 
@@ -226,21 +226,24 @@ impl RootHistory {
         self.store.get().is_some()
     }
 
-    pub(crate) fn card_applied(
+    pub(crate) fn rate_card_applied(
         &self,
-        card: &busbar_kernel::config::card::CardFields,
+        rate_card: &busbar_kernel::config::card::CardFields,
         origin: &str,
     ) {
-        match self.card_store() {
+        match self.rate_card_store() {
             Some(_) => {
                 // Live configuration publishes through the confirmed RateApply
                 // preparation. This notification performs no persistence.
                 let _ = origin;
             }
             None => {
-                let mut boot = self.boot_card.lock().unwrap_or_else(|p| p.into_inner());
+                let mut boot = self
+                    .boot_rate_card
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
                 if boot.is_none() {
-                    *boot = Some(card.clone());
+                    *boot = Some(rate_card.clone());
                 }
             }
         }
@@ -262,14 +265,14 @@ impl RootHistory {
 
     async fn boot_store(
         &self,
-        store: &Arc<crate::root::card_history::PriceTableStore>,
+        store: &Arc<crate::root::rate_card_history::PriceTableStore>,
         own: Option<&[busbar_kernel_wal::JournalRecord]>,
     ) -> Result<(), String> {
         // Historical node-journal price import is an explicit offline operation.
         // Serving boot reads only the canonical native price namespace.
         let _ = own;
-        let Some(card) = self
-            .boot_card
+        let Some(rate_card) = self
+            .boot_rate_card
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
@@ -281,7 +284,11 @@ impl RootHistory {
             return Ok(());
         };
         store
-            .boot(&card, &format!("boot of node {}", store.node()), Vec::new())
+            .boot(
+                &rate_card,
+                &format!("boot of node {}", store.node()),
+                Vec::new(),
+            )
             .await
     }
 
@@ -458,7 +465,7 @@ impl RootHistory {
         actor: &str,
         seal: impl FnOnce(&busbar_kernel_ledger::cost::RateCard, CorrectionBase) -> Result<(), E>,
     ) -> Result<busbar_kernel_ledger::cost::HistorySeq, AmendRefused<E>> {
-        let store = self.card_store();
+        let store = self.rate_card_store();
 
         let current = self.history().ok_or(AmendRefused::NoHistory)?;
 
@@ -493,24 +500,25 @@ impl RootHistory {
                 .effective_until
                 .ok_or_else(|| AmendRefused::Store("an amend must name its end".to_string()))?;
             let original = store_base.ok_or(AmendRefused::NoSolePriceTable)?;
-            let base_card = original.card;
+            let base_rate_card = original.card;
             let cells: Vec<(String, String, u64)> = correction
                 .cells
                 .iter()
                 .map(|(cell, nanos)| (cell.lane.clone(), cell.class.clone(), *nanos))
                 .collect();
-            let card = match &correction.fee_plane {
-                None => cells_onto(&base_card, &cells, correction.fee),
+            let rate_card = match &correction.fee_plane {
+                None => cells_onto(&base_rate_card, &cells, correction.fee),
                 Some(plane) => {
-                    let mut card = cells_onto(&base_card, &cells, None);
+                    let mut rate_card = cells_onto(&base_rate_card, &cells, None);
                     // The plane's own request fee, exactly; its session fee is kept.
                     if let Some(fee) = correction.fee {
-                        card.plane_fees
+                        rate_card
+                            .plane_fees
                             .entry(plane.clone())
                             .or_default()
                             .per_request = fee.max(0);
                     }
-                    card
+                    rate_card
                 }
             };
             let reason_hash = match &correction.author {
@@ -521,7 +529,7 @@ impl RootHistory {
                 .amend_from(
                     (correction.effective_from, until),
                     Some(original.key),
-                    card,
+                    rate_card,
                     reason_hash,
                     actor,
                 )
@@ -552,9 +560,9 @@ impl RootHistory {
     }
 }
 
-pub static ROOT_CARD: LazyLock<RootHistory> = LazyLock::new(RootHistory::default);
+pub static ROOT_RATE_CARD: LazyLock<RootHistory> = LazyLock::new(RootHistory::default);
 
-pub(crate) fn card_from_config<'r>(
+pub(crate) fn rate_card_from_config<'r>(
     rates: impl IntoIterator<Item = (&'r str, busbar_contract::billing::RawTierRates)>,
     flat_minor: i64,
     present: bool,
@@ -566,10 +574,10 @@ pub(crate) fn card_from_config<'r>(
 
 /// The root, answering the engine's rate-apply seam.
 ///
-/// The whole of the wiring: the engine resolved the deployment's rates — at boot or on a live apply —
-/// and the root builds a card from the SAME two configured figures and APPENDS it to the history,
-/// dated at the instant the apply landed. One configuration, two readings, and the apply moves both
-/// or neither.
+/// The whole of the wiring: the engine resolved the deployment's rates — at boot or on a live
+/// apply — and the root builds a rate card from the SAME two configured figures and APPENDS it to
+/// the history, dated at the instant the apply landed. One configuration, two readings, and the
+/// apply moves both or neither.
 ///
 /// The instant is read HERE, once, from the same wall clock a unit's arrival is read from, so the
 /// entry's `effective_from` and a posting's `arrived_ms` are two readings of one scale and a
@@ -580,28 +588,33 @@ pub struct PriceTableRepricer;
 impl busbar_kernel::rate_apply::RateApply for PriceTableRepricer {
     fn prepare_recovery<'a>(
         &'a self,
-        card: &'a busbar_kernel::config::card::CardFields,
+        rate_card: &'a busbar_kernel::config::card::CardFields,
         rates: &'a busbar_kernel::rate_apply::RawRates<'_>,
         origin: &'a str,
     ) -> busbar_kernel::rate_apply::RateFuture<
         'a,
         Result<Box<dyn busbar_kernel::rate_apply::PreparedRates>, String>,
     > {
-        busbar_kernel::rate_apply::RateApply::prepare_recovery(&*ROOT_CARD, card, rates, origin)
+        busbar_kernel::rate_apply::RateApply::prepare_recovery(
+            &*ROOT_RATE_CARD,
+            rate_card,
+            rates,
+            origin,
+        )
     }
     fn prepare<'a>(
         &'a self,
-        card: &'a busbar_kernel::config::card::CardFields,
+        rate_card: &'a busbar_kernel::config::card::CardFields,
         rates: &'a busbar_kernel::rate_apply::RawRates<'_>,
         origin: &'a str,
     ) -> busbar_kernel::rate_apply::RateFuture<
         'a,
         Result<Box<dyn busbar_kernel::rate_apply::PreparedRates>, String>,
     > {
-        busbar_kernel::rate_apply::RateApply::prepare(&*ROOT_CARD, card, rates, origin)
+        busbar_kernel::rate_apply::RateApply::prepare(&*ROOT_RATE_CARD, rate_card, rates, origin)
     }
     fn rates_applied(&self, rates: &busbar_kernel::rate_apply::RawRates<'_>) {
-        match ROOT_CARD.apply_rates(rates, busbar_kernel::store::now_ms()) {
+        match ROOT_RATE_CARD.apply_rates(rates, busbar_kernel::store::now_ms()) {
             Ok(_) | Err(PriceTableRefused::InStore) => {}
             Err(refused) => tracing::error!(
                 ?refused,
@@ -609,14 +622,14 @@ impl busbar_kernel::rate_apply::RateApply for PriceTableRepricer {
             ),
         }
     }
-    fn card_applied(&self, card: &busbar_kernel::config::card::CardFields, origin: &str) {
-        ROOT_CARD.card_applied(card, origin);
+    fn card_applied(&self, rate_card: &busbar_kernel::config::card::CardFields, origin: &str) {
+        ROOT_RATE_CARD.rate_card_applied(rate_card, origin);
     }
 }
 impl busbar_kernel::rate_apply::RateApply for RootHistory {
     fn prepare_recovery<'a>(
         &'a self,
-        card: &'a busbar_kernel::config::card::CardFields,
+        rate_card: &'a busbar_kernel::config::card::CardFields,
         _rates: &'a busbar_kernel::rate_apply::RawRates<'_>,
         origin: &'a str,
     ) -> busbar_kernel::rate_apply::RateFuture<
@@ -628,14 +641,17 @@ impl busbar_kernel::rate_apply::RateApply for RootHistory {
                 .store
                 .get()
                 .ok_or("rate recovery requires the configured Store")?;
-            store.prepare_recovery(card, origin).await.map(|prepared| {
-                Box::new(prepared) as Box<dyn busbar_kernel::rate_apply::PreparedRates>
-            })
+            store
+                .prepare_recovery(rate_card, origin)
+                .await
+                .map(|prepared| {
+                    Box::new(prepared) as Box<dyn busbar_kernel::rate_apply::PreparedRates>
+                })
         })
     }
     fn prepare<'a>(
         &'a self,
-        card: &'a busbar_kernel::config::card::CardFields,
+        rate_card: &'a busbar_kernel::config::card::CardFields,
         _rates: &'a busbar_kernel::rate_apply::RawRates<'_>,
         origin: &'a str,
     ) -> busbar_kernel::rate_apply::RateFuture<
@@ -647,7 +663,7 @@ impl busbar_kernel::rate_apply::RateApply for RootHistory {
                 .store
                 .get()
                 .ok_or("rate activation requires the configured Store")?;
-            store.prepare(card, origin).await.map(|prepared| {
+            store.prepare(rate_card, origin).await.map(|prepared| {
                 Box::new(prepared) as Box<dyn busbar_kernel::rate_apply::PreparedRates>
             })
         })
@@ -660,14 +676,14 @@ impl busbar_kernel::rate_apply::RateApply for RootHistory {
             );
         }
     }
-    fn card_applied(&self, card: &busbar_kernel::config::card::CardFields, origin: &str) {
-        RootHistory::card_applied(self, card, origin);
+    fn card_applied(&self, rate_card: &busbar_kernel::config::card::CardFields, origin: &str) {
+        RootHistory::rate_card_applied(self, rate_card, origin);
     }
 }
-pub(crate) fn card_from_raw(
+pub(crate) fn rate_card_from_raw(
     rates: &busbar_kernel::rate_apply::RawRates<'_>,
 ) -> busbar_kernel_ledger::cost::RateCard {
-    card_from_config(
+    rate_card_from_config(
         rates.lanes.iter().map(|(lane, r)| (lane.as_str(), *r)),
         rates.flat_minor,
         rates.present,
@@ -1048,11 +1064,11 @@ pub(crate) enum JournalledPriceTable {
     Corrected(Correction, CorrectionBase),
 }
 
-/// **A SIGNED CORRECTION, AS CELLS OVER THE CARD IN FORCE** (#79: a correction reprices exactly
-/// its window and exactly the cells it names). The live verb and a restart's rebuild both turn it
-/// into its history entry through [`Correction::draft_over`] alone, against the same history prefix
-/// (the live append runs under the apply lock, so the chain's order is the history's), so the card
-/// a restart rebuilds is the card the live node priced.
+/// **A SIGNED CORRECTION, AS CELLS OVER THE RATE CARD IN FORCE** (#79: a correction reprices
+/// exactly its window and exactly the cells it names). The live verb and a restart's rebuild both
+/// turn it into its history entry through [`Correction::draft_over`] alone, against the same
+/// history prefix (the live append runs under the apply lock, so the chain's order is the
+/// history's), so the rate card a restart rebuilds is the rate card the live node priced.
 #[derive(Debug, Clone)]
 pub struct Correction {
     /// Start of the corrected window, milliseconds, inclusive.
@@ -1068,7 +1084,7 @@ pub struct Correction {
     /// The per-request fee it names, minor units; `None` keeps every fee in force.
     pub fee: Option<i64>,
     /// The plane registry key whose own per-request fee `fee` is (ROOT-TERM-CUT: a plane's fee is
-    /// its block's `fees.per_request`); `None`: `fee` is the flat card's (1.5.5's
+    /// its block's `fees.per_request`); `None`: `fee` is the flat rate card's (1.5.5's
     /// `per_request_fee:`).
     pub fee_plane: Option<String>,
 }
@@ -1082,9 +1098,10 @@ impl Correction {
         }
     }
 
-    /// Why the fee this correction names is no fee the card over its window holds: a flat fee on a
-    /// card whose fees are its planes', or a plane the card holds nothing for. `None` when it names
-    /// no fee, when the window has no sole card (refused as such), or when the card holds the fee.
+    /// Why the fee this correction names is no fee the rate card over its window holds: a flat fee
+    /// on a rate card whose fees are its planes', or a plane the rate card holds nothing for.
+    /// `None` when it names no fee, when the window has no sole rate card (refused as such), or
+    /// when the rate card holds the fee.
     #[must_use]
     pub(crate) fn fee_refused(
         &self,
@@ -1101,24 +1118,25 @@ impl Correction {
         view: busbar_kernel_ledger::cost::HistoryView<'_>,
     ) -> Option<(CorrectionBase, busbar_kernel_ledger::cost::PriceEntryDraft)> {
         let base = view.sole_entry_over(self.effective_from, self.effective_until)?;
-        let card = base.card().corrected(self.cells.iter().cloned(), None)?;
-        // A flat fee equal to the one in force changes nothing (a record seals the flat fee of every
-        // card it corrects, a current card's 0 included); any other fee lands on what it names.
-        let card = match self.fee {
-            Some(fee) if self.fee_plane.is_some() || fee.max(0) != card.fee() => {
-                card.fee_corrected(self.fee_target(), fee).ok()?
+        let rate_card = base.card().corrected(self.cells.iter().cloned(), None)?;
+        // A flat fee equal to the one in force changes nothing (a record seals the flat fee of
+        // every rate card it corrects, a current rate card's 0 included); any other fee lands on
+        // what it names.
+        let rate_card = match self.fee {
+            Some(fee) if self.fee_plane.is_some() || fee.max(0) != rate_card.fee() => {
+                rate_card.fee_corrected(self.fee_target(), fee).ok()?
             }
-            _ => card,
+            _ => rate_card,
         };
         Some((
             CorrectionBase::Key {
                 key: base.key(),
-                card_digest: base.card().digest(),
+                rate_card_digest: base.card().digest(),
             },
             busbar_kernel_ledger::cost::PriceEntryDraft {
                 effective_from: self.effective_from,
                 effective_until: self.effective_until,
-                card,
+                card: rate_card,
                 appended_at: self.appended_at,
                 author: self.author.clone(),
             },
@@ -1132,9 +1150,10 @@ impl Correction {
         sealed_over: CorrectionBase,
     ) -> Result<busbar_kernel_ledger::cost::PriceEntryDraft, BaseMismatch> {
         match sealed_over {
-            CorrectionBase::Key { key, card_digest } => {
-                self.rebuild_over_key(history, key, card_digest)
-            }
+            CorrectionBase::Key {
+                key,
+                rate_card_digest,
+            } => self.rebuild_over_key(history, key, rate_card_digest),
             CorrectionBase::LegacyOrdinal { .. } => Err(BaseMismatch::MissingBase),
         }
     }
@@ -1144,10 +1163,10 @@ impl Correction {
         &self,
         history: &busbar_kernel_ledger::cost::History,
         key: busbar_kernel_ledger::cost::EntryKey,
-        card_digest: [u8; 32],
+        rate_card_digest: [u8; 32],
     ) -> Result<busbar_kernel_ledger::cost::PriceEntryDraft, BaseMismatch> {
         let entry = history.entry(&key).ok_or(BaseMismatch::MissingBase)?;
-        if entry.card().digest() != card_digest {
+        if entry.card().digest() != rate_card_digest {
             return Err(BaseMismatch::BaseDigest);
         }
         let view = history.snapshot(key);
@@ -1176,8 +1195,14 @@ impl Correction {
         BaseMismatch,
     > {
         let (key, digest) = match sealed_over {
-            CorrectionBase::Key { key, card_digest } => (key, card_digest),
-            CorrectionBase::LegacyOrdinal { seq, card_digest } => {
+            CorrectionBase::Key {
+                key,
+                rate_card_digest,
+            } => (key, rate_card_digest),
+            CorrectionBase::LegacyOrdinal {
+                seq,
+                rate_card_digest,
+            } => {
                 let key = usize::try_from(seq.get())
                     .ok()
                     .and_then(|at| original_keys.get(at))
@@ -1191,7 +1216,7 @@ impl Correction {
                 if sole.key() != key {
                     return Err(BaseMismatch::OtherBase(Some(sole.key())));
                 }
-                (key, card_digest)
+                (key, rate_card_digest)
             }
         };
         self.rebuild_over_key(history, key, digest)
@@ -1202,12 +1227,12 @@ impl Correction {
 /// The exact identity a correction was sealed over, or an explicitly legacy journal ordinal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CorrectionBase {
-    /// A fleet entry identity and the exact card sealed by the live correction.
+    /// A fleet entry identity and the exact rate card sealed by the live correction.
     Key {
         /// The actual known history entry key.
         key: busbar_kernel_ledger::cost::EntryKey,
-        /// The digest of its card.
-        card_digest: [u8; 32],
+        /// The digest of its rate card.
+        rate_card_digest: [u8; 32],
     },
     /// An old v3 record, resolved only through its original journal chain.
     #[cfg(test)]
@@ -1215,7 +1240,7 @@ pub enum CorrectionBase {
         /// The original chain-local position, never a current fleet position.
         seq: busbar_kernel_ledger::cost::HistorySeq,
         /// The digest sealed by that old record.
-        card_digest: [u8; 32],
+        rate_card_digest: [u8; 32],
     },
 }
 
@@ -1229,10 +1254,10 @@ impl std::fmt::Display for CorrectionBase {
     }
 }
 
-/// **A JOURNALLED SIGNED CORRECTION THE REBUILD REFUSED** (#79): the history a restart rebuilt
-/// does not hold, at the correction's place on the chain, the entry the correction was sealed
-/// over. Rebuilding it over whatever card prices its window now would reprice the window at a card
-/// no operator signed, so it is not rebuilt. The refusal is a named restart finding
+/// **A JOURNALLED SIGNED CORRECTION THE REBUILD REFUSED** (#79): the history a restart rebuilt does
+/// not hold, at the correction's place on the chain, the entry the correction was sealed over.
+/// Rebuilding it over whatever rate card prices its window now would reprice the window at a rate
+/// card no operator signed, so it is not rebuilt. The refusal is a named restart finding
 /// ([`crate::root::durability::JournalDisagreement::CorrectionRefused`]), as a set-aside amendment
 /// record or a quarantined segment is, and never only a log line.
 #[cfg(test)]
@@ -1308,11 +1333,12 @@ impl std::fmt::Display for CorrectionRefused {
 pub enum AmendRefused<E> {
     /// No history yet: no opening entry a correction could out-rank.
     NoHistory,
-    /// No single card prices the whole window, or a named cell has no present card to land on.
+    /// No single rate card prices the whole window, or a named cell has no present rate card to
+    /// land on.
     NoSolePriceTable,
-    /// The fee it names is no fee the card over its window holds (ROOT-TERM-CUT): a flat fee on a
-    /// card whose request fees are its planes' (name the `plane`), or a plane the card holds
-    /// nothing for.
+    /// The fee it names is no fee the rate card over its window holds (ROOT-TERM-CUT): a flat fee
+    /// on a rate card whose request fees are its planes' (name the `plane`), or a plane the rate
+    /// card holds nothing for.
     Fee(busbar_kernel_ledger::cost::FeeRefused),
     /// The boundary that would cut inside a metering row (#32,
     /// [`busbar_kernel_ledger::cost::HistoryView::correction_cut`]).
@@ -1409,22 +1435,22 @@ fn journalled_amendment(body: &[u8]) -> Option<JournalledPriceTable> {
 
 impl busbar_kernel::rate_apply::RateEpoch for PriceTableRepricer {
     fn era_at(&self, at_ms: u64) -> busbar_kernel_ledger::cost::RawRateEra {
-        busbar_kernel::rate_apply::RateEpoch::era_at(&*ROOT_CARD, at_ms)
+        busbar_kernel::rate_apply::RateEpoch::era_at(&*ROOT_RATE_CARD, at_ms)
     }
 
     fn effective_from_at(&self, at_ms: u64) -> u64 {
-        busbar_kernel::rate_apply::RateEpoch::effective_from_at(&*ROOT_CARD, at_ms)
+        busbar_kernel::rate_apply::RateEpoch::effective_from_at(&*ROOT_RATE_CARD, at_ms)
     }
 
     fn history(&self) -> Option<Arc<busbar_kernel_ledger::cost::History>> {
-        ROOT_CARD.history()
+        ROOT_RATE_CARD.history()
     }
 }
 
 impl busbar_kernel::rate_apply::RateEpoch for RootHistory {
     fn era_at(&self, at_ms: u64) -> busbar_kernel_ledger::cost::RawRateEra {
         let history = self
-            .card_store()
+            .rate_card_store()
             .and_then(|store| store.node_history())
             .or_else(|| self.history());
         let Some(history) = history else {
@@ -1451,7 +1477,7 @@ impl busbar_kernel::rate_apply::RateEpoch for RootHistory {
 }
 
 #[cfg(any(test, distribution_root))]
-pub(crate) fn install_card_repricer() {}
+pub(crate) fn install_rate_card_repricer() {}
 
 /// The admission unit, standing at the in-flight table's arrival door.
 ///
