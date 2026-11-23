@@ -406,7 +406,7 @@ fn every_rate_and_fee_is_exact_decimal_text_that_reads_back_to_the_stored_figure
                     "input" => (Some(entry.input_utok), priced.input),
                     "output" => (Some(entry.output_utok), priced.output),
                     "cache_read" => (Some(entry.cache_read_utok), priced.cache_read),
-                    "cache_write" => (entry.cache_write_utok, priced.cache_write),
+                    "cache_write" => (Some(entry.cache_write_rate()), priced.cache_write),
                     class => {
                         let unit = entry.units[class].nanos_per_unit();
                         assert_eq!(rate.nanos_per_unit, Some(unit.to_string()));
@@ -437,7 +437,7 @@ fn every_rate_and_fee_is_exact_decimal_text_that_reads_back_to_the_stored_figure
             }
         }
     }
-    assert_eq!(checked, 4 + 1 + 3 + 3);
+    assert_eq!(checked, 4 + 1 + 4 + 4);
 
     let smart = flat.lanes.iter().find(|l| l.lane == "smart").unwrap();
     let rates: BTreeMap<&str, (&str, Option<&str>)> = smart
@@ -460,10 +460,9 @@ fn every_rate_and_fee_is_exact_decimal_text_that_reads_back_to_the_stored_figure
     );
     assert_eq!(rates["search_units"], ("1.5", Some("1500")));
     let big = flat.lanes.iter().find(|l| l.lane == "big").unwrap();
-    assert!(
-        big.rates.iter().all(|r| r.class != "cache_write"),
-        "an unconfigured cache_write is not invented"
-    );
+    let write = big.rates.iter().find(|r| r.class == "cache_write").unwrap();
+    assert_eq!(write.micro_per_unit, "123456789.123");
+    assert_eq!(write.nanos_per_unit.as_deref(), Some("123456789123"));
     assert_eq!(big.rates[0].nanos_per_unit.as_deref(), Some("123456789123"));
     assert_eq!(
         card.plane_fees,
