@@ -149,7 +149,7 @@ crate::kind! {
             REQUIRED: u64 = 0b11111;
         /// Round 11, describe fact bit (D_FACTS): this store does blocking local-file I/O (fsync, file locks,
         /// a database busy-timeout sleeps) inside its polls and never NEEDs. Core makes every entry of such an
-        /// instance on its store lane (a blocking-pool thread, never a tokio worker) under the store-lane
+        /// instance on its store lane (a blocking-worker thread, never a tokio worker) under the store-lane
         /// ceilings (§10.6, §11.3), and refuses any NEED from it (FAULT NeedNotAllowed, §6.1).
             F_BLOCKING_FILE: u64 = 0b1;
         /// Round 12, describe fact bit (D_FACTS; MIGRATE-ON-BOOT r15 item (f)): what this store holds is lost
@@ -210,7 +210,7 @@ crate::kind! {
         /// source digest. KEY / CREDENTIAL / METERING: the
         /// local-database v1.0.6 column order of `keys` / `credentials` / `usage_metering`. REVISION: store revision
         /// (i64). DENY: sub, reason, created_at. USAGE: one cell per 1.5.5 bucket key: flags (bit 0 =
-        /// R0_HEADLESS), bucket key cells, window_start, requests, billable_requests, then per model: model,
+        /// R0_HEADLESS), bucket key cells, window_start, requests, billable_requests, then per lane: lane,
         /// requests, billable_requests, tokens_input, tokens_output, tokens_cache_read, tokens_cache_write.
         /// AUDIT: seq, ts, action, resource, outcome, principal, prev_hash, hash. Counts stay in 1.5.5 whole
         /// units; a u64 above i64::MAX is refused BOUNDS.
