@@ -69,11 +69,13 @@ fn boot_with(operator: &str) -> Node {
     // fixture and an llm `pools:` section over one keyless mock provider.
     let planes = PLANE_SECTIONS
         .replace("{data_port}", &data.to_string())
-        .replace("{admin_port}", &admin.to_string());
+        .replace("{admin_port}", &admin.to_string())
+        .replace("{agent_port}", "9");
     std::fs::write(
         dir.join("providers.yaml"),
         "mock:\n  protocol: openai\n  base_url: \"http://127.0.0.1:9\"\n  error_map: {}\n\
-         decide:\n  protocol: jev\n  base_url: \"http://127.0.0.1:9\"\n",
+         decide:\n  protocol: jev\n  base_url: \"http://127.0.0.1:9\"\n\
+         rt:\n  protocol: openai_realtime\n  base_url: \"http://127.0.0.1:9\"\n",
     )
     .expect("providers.yaml");
     std::fs::write(
@@ -96,6 +98,8 @@ store: {{ module: memory }}
   decide:
     api_key: none
     auth: bearer
+  rt:
+    api_key: none
 pools:
   models:
     test-model:
