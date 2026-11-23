@@ -75,13 +75,16 @@ pub enum PlaneOut<'o> {
         content_type: &'o str,
         bytes: &'o [u8],
     },
-    /// OUTPUT-GATE, OUTPUT (`piece` answer from upstream of a unit whose request carried RQ_OUTPUT): the plane's
+    /// OUTPUT-GATE, OUTPUT (request or piece answer of a unit whose request carried RQ_OUTPUT): the plane's
     /// output document, of the type it declared (D_OUTPUT_CONTENT_TYPE, `output_content_type`), stated once with
-    /// the to-client END of the answered attempt.
+    /// client records or END of the answer, on every client-delivery path.
     Output {
         content_type: &'o str,
         bytes: &'o [u8],
     },
+    /// OUTPUT-GATE, OUTPUT_UNREAD: the answer hands the client content its OUTPUT does not state (an image,
+    /// audio, a block the plane does not model). Core refuses the window it is in (fail closed).
+    OutputUnread,
     /// Selected exchange-zero correlation; host authority is retained separately.
     SelectedResource(busbar_plugin_abi::fallback_usage::SelectedResource<'o>),
     PreparedEstimates(busbar_plugin_abi::fallback_usage::PreparedEstimates<'o>),

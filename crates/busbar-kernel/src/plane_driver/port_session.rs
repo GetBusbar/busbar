@@ -488,6 +488,9 @@ pub struct Answer {
     /// (D_OUTPUT_CONTENT_TYPE), stated with the to-client END under RQ_OUTPUT; kept in wiping custody until the
     /// unit's output gates have read it.
     pub output: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,
+    /// OUTPUT-GATE: the plane said this answer hands the client content its OUTPUT does not state
+    /// (OUTPUT_UNREAD: an image, audio, a block it does not model). Core refuses the window it is in.
+    pub unread: bool,
     pub finish: bool,
     /// An item a later slice drives (intents, accounting, upstream exchanges, records).
     pub later: bool,
@@ -591,6 +594,11 @@ pub trait Effects: Sync {
     /// answered attempt's client items are then held until their END and handed out only once
     /// [`Effects::screen_output`] allowed them. Default: none (nothing is held, today's path).
     fn screens_output(&self) -> bool {
+        false
+    }
+
+    /// The selected route explicitly permits content declared OUTPUT_UNREAD. Default: deny.
+    fn allow_unread_output(&self) -> bool {
         false
     }
 
@@ -737,6 +745,158 @@ pub async fn hand_out(effects: &dyn Effects, items: &mut Vec<ToClient>) -> bool 
         }
         _ => true,
     }
+}
+
+/// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md sections 3, 4): what a unit whose selection holds an output gate has
+/// stated of what it hands the client, one window at a time: the upstream reply's held items
+/// (`port_upstream`), and every other path's items as they go out ([`screen_out`]). Empty until a plane
+/// states OUTPUT; a unit without an output gate never touches it.
+#[derive(Default)]
+pub struct OutputWindow {
+    /// The window's output document: the previous window's last OUTPUT (the overlap), then every OUTPUT the
+    /// plane stated with the held items, concatenated in order (busbar-plugin-abi `kinds/plane.rs` OUTPUT).
+    document: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,
+    /// The length of the last OUTPUT appended (the tail of `document`): the next window's overlap.
+    last: usize,
+    /// The plane stated an OUTPUT in this window; a window without one is screened as no document (refused).
+    stated: bool,
+    /// The plane said it handed out content in this window that its OUTPUT does not state (OUTPUT_UNREAD):
+    /// without the selected route's explicit permission the window is refused, whatever it stated.
+    unread: bool,
+    /// The client bytes (BODY, MSG) held in this window, over the held items up to `counted`.
+    held: u64,
+    pub(super) counted: usize,
+    /// The END was screened, or a window was refused in-stream: what is left goes out as it comes.
+    pub(super) ended: bool,
+    /// A window was refused in-stream: nothing more is read or screened.
+    pub(super) refused: bool,
+    /// A screened window went to the client (its head is out): a later refusal can no longer be a fresh
+    /// response.
+    pub(super) released: bool,
+}
+
+impl std::fmt::Debug for OutputWindow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OutputWindow")
+            .field("stated", &self.stated)
+            .field("unread", &self.unread)
+            .field("released", &self.released)
+            .finish_non_exhaustive()
+    }
+}
+
+impl OutputWindow {
+    /// One OUTPUT the plane stated with the client records of its answer.
+    pub(super) fn state(
+        &mut self,
+        content_type: Arc<str>,
+        bytes: busbar_contract::secure::SecureVec,
+    ) {
+        self.stated = true;
+        self.last = bytes.len();
+        match &mut self.document {
+            Some((_, document)) => document.extend_from_slice(bytes.as_slice()),
+            None => self.document = Some((content_type, bytes)),
+        }
+    }
+
+    /// The plane said an answer in this window hands out content its OUTPUT does not state (OUTPUT_UNREAD).
+    pub(super) fn said_unread(&mut self) {
+        self.unread = true;
+    }
+
+    /// What one answer stated of its client content: its OUTPUT, and OUTPUT_UNREAD.
+    pub(super) fn take(&mut self, answer: &mut Answer) {
+        if let Some((content_type, bytes)) = answer.output.take() {
+            self.state(content_type, bytes);
+        }
+        self.unread |= std::mem::take(&mut answer.unread);
+    }
+
+    /// The client bytes this window holds, counting only the items held since the last count.
+    pub(super) fn held(&mut self, client: &[ToClient]) -> u64 {
+        for item in client.get(self.counted..).unwrap_or_default() {
+            let bytes = match item {
+                ToClient::Body(bytes) | ToClient::Msg { bytes, .. } => bytes.len(),
+                _ => 0,
+            };
+            self.held = self
+                .held
+                .saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX));
+        }
+        self.counted = client.len();
+        self.held
+    }
+
+    /// What is left of the client items once the released ones were handed on: counted already.
+    pub(super) fn handed(&mut self, client: &[ToClient]) {
+        self.counted = client.len();
+    }
+
+    /// Apply the selected route's unread policy to this window. Permission covers only explicitly
+    /// declared unread content: any stated text still reaches the gates, and undeclared content refuses.
+    pub(super) async fn screen(
+        &mut self,
+        effects: &dyn Effects,
+        end: bool,
+    ) -> Result<(), SessionError> {
+        if self.unread && effects.allow_unread_output() {
+            self.unread = false;
+            if !self.stated {
+                // Consume this window, including its overlap, without inventing a text document.
+                drop(self.cut(end));
+                return Ok(());
+            }
+        }
+        effects.screen_output(self.cut(end)).await
+    }
+
+    /// Close the window for its gates: its document (`None` when the plane stated no OUTPUT in it, or said it
+    /// handed out content it did not state, which the gates refuse), the last OUTPUT kept to lead the next
+    /// window unless this one ends the attempt.
+    pub(super) fn cut(
+        &mut self,
+        end: bool,
+    ) -> Option<(Arc<str>, busbar_contract::secure::SecureVec)> {
+        self.held = 0;
+        self.ended = end;
+        let unread = std::mem::take(&mut self.unread);
+        let stated = std::mem::take(&mut self.stated) && !unread;
+        let document = self.document.take();
+        if !end {
+            if let Some((content_type, document)) = &document {
+                let tail = &document.as_slice()[document.len().saturating_sub(self.last)..];
+                if !tail.is_empty() {
+                    self.document = Some((content_type.clone(), tail.into()));
+                }
+            }
+        }
+        document.filter(|_| stated)
+    }
+}
+
+/// Whether a client item is content an output gate screens (BODY, MSG). A head, trailers and the END are
+/// core's framing, not content.
+pub(super) fn content(item: &ToClient) -> bool {
+    matches!(item, ToClient::Body(_) | ToClient::Msg { .. })
+}
+
+/// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 4, fail closed): the client items `new` that a path other than
+/// the upstream reply's window (a local answer, a command, a carrier's message, a duplex message, the END
+/// answer) is about to hand out on a unit whose selection holds an output gate pass its output gates first,
+/// as one window of what `window` was stated for them. Items with no content (heads, trailers, the END)
+/// pass unscreened. Unless explicitly allowed by this route, content declared OUTPUT_UNREAD is
+/// screened as no document: the gates refuse it. Missing OUTPUT without OUTPUT_UNREAD always refuses. `Err` = refused; the caller drops `new`. A unit without an
+/// output gate screens nothing.
+pub(super) async fn screen_out(
+    effects: &dyn Effects,
+    window: &mut OutputWindow,
+    new: &[ToClient],
+) -> Result<(), SessionError> {
+    if !effects.screens_output() || !new.iter().any(content) {
+        return Ok(());
+    }
+    window.screen(effects, false).await
 }
 
 /// What a deferred FORWARD may carry from the answer's intents (IF plane.rs `piece`, round 18): the writes core
@@ -1013,6 +1173,7 @@ impl Answer {
                     busbar_contract::secure::SecureVec::from(bytes),
                 ));
             }
+            PlaneOut::OutputUnread => self.unread = true,
             PlaneOut::Emit { carrier, bytes } => {
                 self.emitted = true;
                 effects.emit(carrier, bytes);
@@ -2431,3 +2592,21 @@ pub fn render<K: Calls + ?Sized>(
 #[cfg(test)]
 #[path = "tests/port_session_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod output_window_tests {
+    use super::OutputWindow;
+    use std::sync::Arc;
+
+    #[test]
+    fn unread_output_declaration_is_consumed_by_its_own_window() {
+        let mut window = OutputWindow::default();
+        window.said_unread();
+        assert!(window.cut(false).is_none());
+        window.state(Arc::from("text/plain"), b"screen this".as_slice().into());
+        let (_, text) = window
+            .cut(true)
+            .expect("the next window states all its content");
+        assert_eq!(text.as_slice(), b"screen this");
+    }
+}
