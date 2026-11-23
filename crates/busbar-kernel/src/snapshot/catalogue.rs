@@ -270,6 +270,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         "Full histogram buffers replayed into the recorder on the request thread because the slot already had two buffers parked or the 8 MiB park budget was spent",
     ),
     // Billing and metering.
+    row(
+        BUDGET_OVERSHOOT_MICROS_TOTAL,
+        Counter,
+        &["limit"],
+        None,
+        "Micros live sessions and streams ran past an on_exhaustion: finish budget limit, by limit id; each checkpoint adds what it overshoots beyond the last",
+    ),
     carried(
         BILLING_TRUNCATED_TOTAL,
         &[],
