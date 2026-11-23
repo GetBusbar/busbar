@@ -731,19 +731,37 @@ impl ClientSink for Sink {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // DIAGNOSTIC (e2e_session_drain, the in-flight half): which branch let the body's producer
+        // go, once a head was handed out (a body that then ends with no END).
+        let diag = |state: &SinkState, why: &'static str| {
+            if state.head.is_none() {
+                tracing::warn!(
+                    why,
+                    ended = self.ended.load(std::sync::atomic::Ordering::Acquire),
+                    cut = self
+                        .cut
+                        .as_ref()
+                        .is_some_and(tokio_util::sync::CancellationToken::is_cancelled),
+                    "DIAG a native DATA sink refused an item after its head"
+                );
+            }
+        };
         while let Some(next) = items.first() {
             if matches!(next, ToClient::Body(_) | ToClient::Trailers(_)) {
                 if state.head.is_some() || state.trailers {
+                    diag(&state, "a body item after the trailers");
                     state.body.take();
                     return Poll::Ready(false);
                 }
                 // The body's one slot: wait (this task's waker is kept) until the response body took the last item.
                 let Some(body) = state.body.as_mut() else {
+                    diag(&state, "the body sender was already gone");
                     return Poll::Ready(false);
                 };
                 match body.poll_reserve(cx) {
                     Poll::Pending => return Poll::Pending,
                     Poll::Ready(Err(_)) => {
+                        diag(&state, "the response body was dropped");
                         state.body.take();
                         return Poll::Ready(false);
                     }
@@ -751,7 +769,15 @@ impl ClientSink for Sink {
                 }
             }
             let item = items.remove(0);
+            let kind = match &item {
+                ToClient::Head { .. } => "head",
+                ToClient::Body(_) => "body",
+                ToClient::Trailers(_) => "trailers",
+                ToClient::End => "end",
+                ToClient::Msg { .. } => "message",
+            };
             if self.put(&mut state, item).is_err() {
+                diag(&state, kind);
                 state.body.take();
                 return Poll::Ready(false);
             }
