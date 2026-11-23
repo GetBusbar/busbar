@@ -27,7 +27,9 @@ use std::time::{Duration, Instant, SystemTime};
 use busbar_contract::json::{self, JsonValueMutTrait, JsonValueTrait};
 
 const ADMIN_TOKEN: &str = "store-min3-switch-admin";
-const OBSOLETE_ENV: &str = "SQLITE_OBSOLETE_LICENSE_SENTINEL";
+/// The obsolete 1.5.5 `license_key` value: a plain string, the only form a stamped config can carry at a
+/// position the store does not declare (a secret reference there is refused at bind: `ConfigBinder::bind`).
+const OBSOLETE_LICENSE: &str = "sqlite-obsolete-license-sentinel";
 const BOOT: Duration = Duration::from_secs(30);
 
 fn fixture_dir(tag: &str) -> PathBuf {
@@ -43,17 +45,19 @@ fn fixture_dir(tag: &str) -> PathBuf {
     dir
 }
 
-/// A stamped (`config_version: 1`) config over `store`, with the admin token the reload uses.
+/// A stamped (`config_version: 1`) config over `store`, with the admin token the reload uses in its
+/// current (stamped) form: the token's digest.
 fn write_config(dir: &Path, data: u16, admin: u16, store: &json::Value) {
     std::fs::write(
         dir.join("config.yaml"),
         format!(
             "config_version: 1\nlisten: \"127.0.0.1:{data}\"\nadmin_listen: \"127.0.0.1:{admin}\"\n\
              admin_require_mtls: false\nplugins: {plugins}\nstore: {store}\n\
-             identity-providers:\n  admin-tokens:\n    module: admin-tokens\n    settings:\n      \
-             token: {{ env: BUSBAR_ADMIN_TOKEN }}\n\
+             identity-providers:\n  admin-tokens:\n    module: admin-tokens\n    \
+             settings: {{ sha256: \"{admin_sha}\" }}\n\
              auth:\n  chain: []\n  admin_auth: [admin-tokens]\nproviders: {{}}\n",
             plugins = common::plugins::trusted_config_document(&dir.join("plugins")),
+            admin_sha = common::plugins::sha256(ADMIN_TOKEN.as_bytes()),
         ),
     )
     .unwrap();
@@ -67,7 +71,7 @@ fn sqlite_store_1_5_5(dir: &Path) -> json::Value {
     let selection = common::fresh_namespace::selection(dir).expect("the staged Store selection");
     let mut store =
         json::parse_value(selection.to_string().as_bytes()).expect("the staged Store selection");
-    store["settings"]["license_key"] = json::json!({ "env": OBSOLETE_ENV });
+    store["settings"]["license_key"] = json::json!(OBSOLETE_LICENSE);
     store
 }
 
@@ -91,8 +95,6 @@ impl Node {
         let child = Command::new(common::boot::exe())
             .env("BUSBAR_CONFIG", dir.join("config.yaml"))
             .env_remove("BUSBAR_PROVIDERS")
-            .env("BUSBAR_ADMIN_TOKEN", ADMIN_TOKEN)
-            .env(OBSOLETE_ENV, "unused-by-sqlite")
             .env("RUST_LOG", "info")
             .env(
                 common::credentials::HARNESS_FIRST_PARTY_KEY_ENV,
