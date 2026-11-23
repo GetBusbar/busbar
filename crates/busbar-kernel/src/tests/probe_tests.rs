@@ -44,7 +44,7 @@ fn target() -> (Arc<PortProbes<Plane, Members>>, Arc<Members>) {
     let target = PortProbes::new(
         Arc::new(plane(false, true)),
         Arc::clone(&members),
-        "openai".into(),
+        "example".into(),
         "probe-model".into(),
         Arc::new(Quiet),
     );

@@ -12,7 +12,7 @@ use super::{LateRecords, PluginRecords, RecordsDenied, Scope, StoreRecords};
 
 fn caller<'a>() -> Caller<'a> {
     Caller {
-        plugin: "plane-a2a",
+        plugin: "plane-a",
         kind: KindCode::Plane,
         name: "agents",
         instance: 7,

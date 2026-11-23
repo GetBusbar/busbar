@@ -2280,7 +2280,7 @@ async fn a_self_serve_mint_for_another_subject_is_not_held_behind_one_parked_in_
     let alice_gov = gov.clone();
     let alice = tokio::spawn(async move {
         alice_gov
-            .issue_self("oidc:alice", "corp", None, now + 3600, now)
+            .issue_self("idp:alice", "corp", None, now + 3600, now)
             .await
     });
     tokio::time::timeout(std::time::Duration::from_secs(5), entered)
@@ -2289,15 +2289,15 @@ async fn a_self_serve_mint_for_another_subject_is_not_held_behind_one_parked_in_
         .unwrap();
     let bob = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        gov.issue_self("oidc:bob", "corp", None, now + 3600, now),
+        gov.issue_self("idp:bob", "corp", None, now + 3600, now),
     )
     .await;
     release.send(()).unwrap();
     alice.await.unwrap().unwrap();
     bob.expect("bob must not wait for alice's parked native commit")
         .unwrap();
-    assert!(self_binding_for(&gov, "oidc:alice").await.is_some());
-    assert!(self_binding_for(&gov, "oidc:bob").await.is_some());
+    assert!(self_binding_for(&gov, "idp:alice").await.is_some());
+    assert!(self_binding_for(&gov, "idp:bob").await.is_some());
 }
 
 #[tokio::test]
@@ -2917,7 +2917,7 @@ mod signed_token {
         use crate::governance::signing::TokenVerifier;
 
         let g = gov().await;
-        let plane_x = "https://busbar.example.com/plane-x";
+        let plane_a = "https://busbar.example.com/plane-a";
         let (binding, plain) = g
             .mint_signed_async(spec("agent", None, Some(vec!["fast"])), 2_000, 1_000)
             .await
@@ -2930,7 +2930,7 @@ mod signed_token {
             .expect("plain claims")
             .generation;
         let bound =
-            signer.mint_for_audience(&binding.id, 2_000, generation.as_deref(), plane_x, None);
+            signer.mint_for_audience(&binding.id, 2_000, generation.as_deref(), plane_a, None);
 
         assert!(g
             .verify_token(plain.expose(&crate::seal::lend()), 1_000, None)
@@ -2940,9 +2940,9 @@ mod signed_token {
             "an audience-bound token must be rejected on the data plane even with a valid binding"
         );
 
-        assert!(g.verify_token(&bound, 1_000, Some(plane_x)).is_some());
+        assert!(g.verify_token(&bound, 1_000, Some(plane_a)).is_some());
         assert!(
-            g.verify_token(plain.expose(&crate::seal::lend()), 1_000, Some(plane_x))
+            g.verify_token(plain.expose(&crate::seal::lend()), 1_000, Some(plane_a))
                 .is_none(),
             "a plain data-plane key must be rejected on an audience-checked ingress"
         );
@@ -3679,7 +3679,7 @@ async fn refresh_self_failed_atomic_commit_keeps_the_old_binding() {
         .await
         .unwrap();
     let now = 1_700_000_000;
-    let sub = "oidc:alice";
+    let sub = "idp:alice";
     let (old, old_token) = gov
         .issue_self(sub, "corp", None, now + 3600, now)
         .await
@@ -3701,7 +3701,7 @@ async fn self_serve_key_records_idp_subject_and_user_bound_mode() {
     let gov = GovState::new_with_core(store, None, Some(self_serve_signer()))
         .await
         .unwrap();
-    let sub = "oidc:carol";
+    let sub = "idp:carol";
     let now = 1_700_000_000u64;
 
     let (binding, token) = gov
@@ -3735,7 +3735,7 @@ async fn refresh_self_tombstones_the_old_binding_on_success() {
     let gov = GovState::new_with_core(store, None, Some(self_serve_signer()))
         .await
         .unwrap();
-    let sub = "oidc:bob";
+    let sub = "idp:bob";
     let now = 1_700_000_000u64;
 
     let (_first_binding, first_token) = gov
@@ -3765,7 +3765,7 @@ async fn self_refresh_publishes_atomic_binding_transfer_without_postcommit_scan(
         .await
         .unwrap();
     let now = 1_700_000_000;
-    let sub = "oidc:alice";
+    let sub = "idp:alice";
     let (old, old_token) = gov
         .issue_self(sub, "corp", None, now + 3600, now)
         .await
@@ -3806,7 +3806,7 @@ async fn default_self_refresh_publishes_when_the_derived_id_is_reused() {
         .await
         .unwrap();
     let now = 1_700_000_000;
-    let sub = "oidc:alice";
+    let sub = "idp:alice";
     let (old, old_token) = gov
         .issue_self(sub, "corp", None, now + 3600, now)
         .await
@@ -4014,7 +4014,7 @@ async fn durable_disable_is_published_without_postcommit_scan() {
         .await
         .unwrap();
     let now = 1_700_000_000;
-    let sub = "oidc:alice";
+    let sub = "idp:alice";
     let (old, old_token) = gov
         .issue_self(sub, "corp", None, now + 3600, now)
         .await
@@ -4128,7 +4128,7 @@ async fn refresh_self_evicts_old_binding_without_postcommit_scan() {
         .await
         .unwrap();
     let now = 1_700_000_000;
-    let sub = "oidc:alice";
+    let sub = "idp:alice";
     let (old, old_token) = gov
         .issue_self(sub, "corp", None, now + 3600, now)
         .await
@@ -4170,7 +4170,7 @@ async fn mint_self_offloaded_issues_and_refreshes_through_native_async_identity(
             .await
             .unwrap(),
     );
-    let sub = "oidc:offloaded";
+    let sub = "idp:offloaded";
     let now = 1_700_000_000u64;
 
     let (issued, issued_token) = crate::governance::mint_self_offloaded(
@@ -4917,7 +4917,7 @@ async fn an_admin_deletion_of_a_self_serve_key_survives_the_next_login() {
     let gov = GovState::new_with_core(store, None, Some(self_serve_signer()))
         .await
         .unwrap();
-    let sub = "oidc:carol";
+    let sub = "idp:carol";
     let now = 1_700_000_000u64;
 
     let (first, first_token) = gov
@@ -4973,7 +4973,7 @@ async fn an_admin_rotation_of_a_self_serve_key_survives_the_next_refresh() {
     .await
     .unwrap();
 
-    let sub = "oidc:alice";
+    let sub = "idp:alice";
     let now = 1_700_000_000u64;
 
     gov.issue_self(sub, "corp", None, now + 3600, now)
@@ -5017,17 +5017,17 @@ async fn a_transition_held_subjects_self_key_fails_chain_verify() {
         .unwrap();
     let now = 1_700_000_000u64;
     let (held, held_token) = gov
-        .issue_self("oidc:held", "corp", None, now + 3600, now)
+        .issue_self("idp:held", "corp", None, now + 3600, now)
         .await
         .unwrap();
     let (_, other_token) = gov
-        .issue_self("oidc:other", "corp", None, now + 3600, now)
+        .issue_self("idp:other", "corp", None, now + 3600, now)
         .await
         .unwrap();
     let admin = gov
         .mint_signed_async(
             NewKeySpec {
-                name: "oidc:held".into(),
+                name: "idp:held".into(),
                 ..Default::default()
             },
             now + 3600,
@@ -5037,7 +5037,7 @@ async fn a_transition_held_subjects_self_key_fails_chain_verify() {
         .unwrap();
     assert!(gov.verify_token(&held_token, now, None).is_some());
 
-    gov.install_transition_self_holds(std::iter::once("oidc:held".to_string()).collect());
+    gov.install_transition_self_holds(std::iter::once("idp:held".to_string()).collect());
 
     assert!(
         gov.verify_token(&held_token, now, None).is_none(),
@@ -5062,7 +5062,7 @@ async fn a_failed_atomic_refresh_can_still_be_retried() {
         .await
         .unwrap();
     let now = 1_700_000_000;
-    let sub = "oidc:alice";
+    let sub = "idp:alice";
     let (old, old_token) = gov
         .issue_self(sub, "corp", None, now + 3600, now)
         .await
@@ -5097,7 +5097,7 @@ async fn a_long_refresh_history_does_not_lock_a_subject_out_after_a_deletion() {
     let gov = GovState::new_with_core(store, None, Some(self_serve_signer()))
         .await
         .unwrap();
-    let sub = "oidc:erin";
+    let sub = "idp:erin";
     let now = 1_700_000_000u64;
 
     gov.issue_self(sub, "corp", None, now + 3600, now)
@@ -5153,7 +5153,7 @@ async fn an_admin_rotate_then_a_pools_change_does_not_fork_the_binding() {
     let gov = GovState::new_with_core(store, None, Some(self_serve_signer()))
         .await
         .unwrap();
-    let sub = "oidc:zed";
+    let sub = "idp:zed";
     let now = 1_700_000_000u64;
 
     gov.issue_self(sub, "corp", None, now + 3600, now)
@@ -5296,7 +5296,7 @@ async fn proof_manual_revoke_kills_a_minted_key() {
     let gov = GovState::new_with_core(store, None, Some(self_serve_signer()))
         .await
         .unwrap();
-    let sub = "oidc:dave";
+    let sub = "idp:dave";
     let now = 1_700_000_000u64;
 
     let (binding, token) = gov
@@ -5325,7 +5325,7 @@ async fn proof_manual_revoke_is_authoritative_across_the_fleet() {
     let node_a = GovState::new_with_core(store.clone(), None, Some(self_serve_signer()))
         .await
         .unwrap();
-    let sub = "oidc:erin";
+    let sub = "idp:erin";
     let now = 1_700_000_000u64;
 
     let (binding, token) = node_a
@@ -5361,7 +5361,7 @@ async fn proof_one_session_mints_a_personal_key_plus_n_independent_app_tokens() 
     let gov = GovState::new_with_core(store, None, Some(self_serve_signer()))
         .await
         .unwrap();
-    let admin = "oidc:matthew";
+    let admin = "idp:matthew";
     let now = 1_700_000_000u64;
 
     let (personal, personal_tok) = gov
@@ -5623,7 +5623,7 @@ async fn proof_minted_key_verifies_locally_and_never_calls_the_idp() {
             gov.verify_token(
                 token.expose(&crate::seal::lend()),
                 now,
-                Some("plane-x://example/canonical")
+                Some("plane-a://example/canonical")
             )
             .is_none(),
             "audience gate: a plain token is refused where a specific audience is required (local)"
@@ -6569,7 +6569,7 @@ async fn credential_precommit_write_failure_is_not_typed_applied() {
 
 /// UPG-A04c: the card names only this lane. An exhausted pool unit is served by no member, so its
 /// checkpoint carries the empty lane and no counts.
-const A04C_CARD_LANE: &str = "m-openai-chat";
+const A04C_CARD_LANE: &str = "m-alpha-chat";
 
 fn exhausted_unit(
     key: &VirtualKey,

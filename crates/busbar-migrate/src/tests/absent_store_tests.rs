@@ -40,7 +40,7 @@ fn the_store_1_5_5_implied_is_written_where_none_is_named() {
     let (after, _) = named("listen: x\nstore: {token: x}\n");
     assert_eq!(after.at("store").at("token").as_str(), Some("x"));
     // A named store, whatever the word, is the operator's.
-    for source in ["store: {module: sqlite}\n", "store: {module: redis}\n"] {
+    for source in ["store: {module: example}\n", "store: {module: redis}\n"] {
         let (after, report) = named(source);
         let before: Value = yaml::from_str(source).unwrap();
         assert!(yaml::same_tree(&after, &before), "{source:?}");

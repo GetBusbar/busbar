@@ -20,7 +20,7 @@ fn test_admin_v1_named_map_reads_project_settings_keys_never_values() {
     for (section, name, secret, keys) in [
         (
             "identity-providers",
-            "corp-oidc",
+            "corp-example",
             "hunter2-idp",
             ["client_secret", "issuer"],
         ),

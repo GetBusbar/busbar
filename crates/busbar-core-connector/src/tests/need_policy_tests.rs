@@ -19,7 +19,7 @@ fn a_plaintext_open_is_denied_without_the_acceptance() {
         "127.0.0.1:5432",
         "[::1]:5432",
         "localhost:6379",
-        "unix:/run/valkey.sock",
+        "unix:/run/example.sock",
     ] {
         assert_eq!(
             admit_open(NONE, TLS_NONE, dest),

@@ -73,14 +73,11 @@ fn plugins_logs_is_refused_as_an_unknown_key() {
 #[test]
 fn models_protocol_is_the_adopted_dialect_override() {
     let deploy = deploy_from_yaml_str(
-        "pools:\n  models:\n    m: { provider: p, protocol: openai }\n",
+        "pools:\n  models:\n    m: { provider: p, protocol: alpha }\n",
         &pools_grammar(),
     )
     .expect("models.<m>.protocol is the member dialect override (IF r34 §8.6 item 2)");
-    assert_eq!(
-        pools_model(&deploy, "m").protocol.as_deref(),
-        Some("openai")
-    );
+    assert_eq!(pools_model(&deploy, "m").protocol.as_deref(), Some("alpha"));
 }
 
 #[test]

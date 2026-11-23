@@ -465,7 +465,7 @@ plane_behaviour! {
     /// is checked. A plane that answers on a path it does NOT return here has left a confused-deputy
     /// hole: the door where any resource's token is admitted. So the invariant this list upholds is:
     /// every path a plane answers on is a path it claims here. A plane may return several claims
-    /// (an HTTP path and a gRPC service path a client derives from its own interface definition and cannot be
+    /// (an HTTP path and an RPC service path a client derives from its own interface definition and cannot be
     /// pointed elsewhere).
     ///
     /// Returns the empty vec when the plane mounts nothing (an outbound-only deployment, or a
