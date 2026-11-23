@@ -539,6 +539,11 @@ fn supervise(
         let mut driver_done = false;
         let mut parked_session = None;
         let mut input_open = true;
+        // THE GRACEFUL STOP (SESSION-DRAIN): set when the listener drains. A held session is closed at
+        // once, as a restart (CR_DRAIN); a request already on the connection is answered in full and
+        // the connection is closed CR_DRAIN at its first idle moment, all inside the drain window
+        // (`ShutdownDrain` joins this task under the request cut).
+        let mut draining = false;
         // The request being prepared (one at a time) and the answer in flight, driven here in place;
         // an answer that starts while another is still in flight runs as its own task (`responses`).
         let mut preparing = std::pin::pin!(vacant(prepare_one));
@@ -623,6 +628,19 @@ fn supervise(
                     registrations,
                 )))));
             }
+            // Draining: a held session (one adopted after the drain began included) ends now; a
+            // connection of requests ends once every request it was given has been answered.
+            if draining
+                && close.is_some()
+                && (adopted.is_some()
+                    || (waiting.is_empty()
+                        && preparing.is_none()
+                        && answering.is_none()
+                        && responses.is_empty()))
+            {
+                input_open = false;
+                stop_connection(&ingress, &mut waiting, &mut close, CR_DRAIN);
+            }
             if driver_done && preparing.is_none() && answering.is_none() && responses.is_empty() {
                 break;
             }
@@ -686,10 +704,10 @@ fn supervise(
                     input_open = false;
                     stop_connection(&ingress, &mut waiting, &mut close, reason);
                 },
-                changed = stopped.changed(), if close.is_some() => {
+                changed = stopped.changed(), if close.is_some() && !draining => {
                     if changed.is_err() || *stopped.borrow() {
-                        input_open = false;
-                        stop_connection(&ingress, &mut waiting, &mut close, CR_DRAIN);
+                        // Closed at the loop's head: a held session at once, requests once answered.
+                        draining = true;
                     }
                 },
                 // Queued stream items are taken before the session's end: a clean end of the peer's
