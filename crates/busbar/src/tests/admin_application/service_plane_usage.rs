@@ -62,8 +62,15 @@ fn isolated() -> bool {
 struct PlaneKeys {
     pools: &'static str,
     fee: &'static str,
-    session: &'static str,
+    session: Option<&'static str>,
     free: &'static str,
+}
+
+/// The session plane: the installed plane whose declaration counts `per_session`.
+fn session_plane() -> &'static str {
+    planes()
+        .session
+        .expect("an actual nonfallback plane that counts per_session")
 }
 
 fn planes() -> &'static PlaneKeys {
@@ -96,7 +103,9 @@ fn planes() -> &'static PlaneKeys {
             .expect("an actual nonfallback plane that counts per_request and ledgers tool_calls")
             .key;
         // The session plane is the one whose declaration counts `per_session`: a session fee on any
-        // other plane is refused (BUSBAR-3118), so it is chosen by what it declares too.
+        // other plane is refused (BUSBAR-3118), so it is chosen by what it declares too. It is
+        // required only by the tests that state a session fee ([`session_plane`]): a test that
+        // prices no session never needs one.
         let session = rows
             .iter()
             .find(|row| {
@@ -105,8 +114,7 @@ fn planes() -> &'static PlaneKeys {
                         .fee_units
                         .contains(&busbar_kernel::plane_driver::registry::PER_SESSION)
             })
-            .expect("an actual nonfallback plane that counts per_session")
-            .key;
+            .map(|row| row.key);
         let free = rows
             .iter()
             .find(|row| !row.fallback && row.key != fee)
@@ -161,7 +169,7 @@ fn priced(
         // The session fee is the session plane's own: only a plane that declares `per_session`
         // counts it, and the document's other planes refuse it (BUSBAR-3118).
         let session = crate::root::boot::axis_test_grammar()
-            .section_key_of(planes().session)
+            .section_key_of(session_plane())
             .to_owned();
         document[session.as_str()]["fees"] =
             serde_json::json!({ "per_session": prices.fee.per_session });
@@ -659,7 +667,7 @@ fn carded_cost(
     )]);
     if per_session != 0 {
         // The session fee is the session plane's own (the plane that declares `per_session`).
-        fees.entry(planes().session.to_string())
+        fees.entry(session_plane().to_string())
             .or_insert(PlaneFees {
                 per_request: 0,
                 per_session: 0,
@@ -746,7 +754,7 @@ async fn serve_calls_view(prices: fn() -> Prices, calls: &[Call]) -> (i64, Usage
                     &cost,
                     &key,
                     "sessions",
-                    &plane_fee_lane(planes().session),
+                    &plane_fee_lane(session_plane()),
                     &units(&[(PER_SESSION, 1)]),
                     now,
                 );
