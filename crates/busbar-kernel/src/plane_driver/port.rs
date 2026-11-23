@@ -77,6 +77,7 @@ impl Effects for LineEffects<'_> {
 /// gave a sink.
 struct ServeEffects<'a> {
     data: Option<Arc<crate::auth::native_data::NativeDataPending>>,
+    admitted_key: Option<Arc<busbar_contract::records::VirtualKey>>,
     admission: Option<Arc<super::port_admission::Pending>>,
     lines: LineEffects<'a>,
     client: Option<Arc<dyn ClientSink>>,
@@ -525,27 +526,38 @@ impl PortDriver {
         }
     }
 
-    /// [`Self::serve`] for a request the native path admitted with no unit (`owner`). Where a core ticket
-    /// admitted it, the plane is handed the ticket's class, identity and record from that admission: the ticket
-    /// was spent at the route's desk, so nothing is redeemed here and no credential is read.
+    /// A request the native path admitted with no unit keeps its verified identity and governed key.
+    /// A ticket also keeps its class and record: it was already spent at the route's desk.
     async fn serve_unbilled(
         &self,
         input: ServeIn<'_>,
         owner: &crate::inbound::native::PhysicalUnbilledExecution,
     ) -> Result<Served, ServeError> {
-        let Some((authorization, record)) = owner
-            .authorization()
-            .and_then(|authorization| Some((authorization, authorization.ticket_record()?)))
-        else {
+        let Some(authorization) = owner.authorization() else {
             return Box::pin(self.serve_inner(input, None)).await;
         };
-        if !authorization.made_on(self, input.route) {
-            return Err(ServeError::Invocation(
-                "the ticket's admission is not this route's",
-            ));
-        }
-        let ticket = Admitted::ticket(authorization.identity().clone(), record);
-        Box::pin(self.serve_as(input, None, Some(ticket))).await
+        let admitted = match authorization.ticket_record() {
+            Some(record) => {
+                if !authorization.made_on(self, input.route) {
+                    return Err(ServeError::Invocation(
+                        "the ticket's admission is not this route's",
+                    ));
+                }
+                Admitted::ticket(authorization.identity().clone(), record)
+            }
+            None => {
+                let route = self.mounted.get(&input.route).ok_or(ServeError::NoRoute)?;
+                let class = super::port_auth::classify(route.effective, None, &*self.tickets);
+                Admitted::verified(class, authorization.identity().clone())
+            }
+        };
+        Box::pin(self.serve_as(
+            input,
+            None,
+            Some(admitted),
+            Some(Arc::clone(authorization.key())),
+        ))
+        .await
     }
 
     /// Serves one request of a mounted route: admission (§12.11, the call site of `admit` for HTTP), then the
@@ -610,22 +622,23 @@ impl PortDriver {
         input: ServeIn<'_>,
         data: Option<Arc<crate::auth::native_data::NativeDataPending>>,
     ) -> Result<Served, ServeError> {
-        Box::pin(self.serve_as(input, data, None)).await
+        Box::pin(self.serve_as(input, data, None, None)).await
     }
 
-    /// `ticket`: the admission of a request a core ticket already admitted with no unit
-    /// ([`Self::serve_unbilled`]); it stands in place of `admit`, which would redeem the spent ticket again.
+    /// `ticket`: the native admission of an unbilled request, including its full verified identity.
+    /// It replaces credential admission, which would lose role-bound authority or redeem a spent ticket.
     async fn serve_as(
         &self,
         input: ServeIn<'_>,
         data: Option<Arc<crate::auth::native_data::NativeDataPending>>,
         ticket: Option<Admitted>,
+        admitted_key: Option<Arc<busbar_contract::records::VirtualKey>>,
     ) -> Result<Served, ServeError> {
         // The arrival's entry span, chosen by its head fields first (D_HEAD_SPAN), then its route
         // (D_ROUTE_SPAN), around the whole arrival: its admission and its session, whose `forward`
         // opens beneath it.
         let entry = self.spans.entry(input.route, |name| input.http.field(name));
-        Box::pin(self.serve_entered(input, data, ticket))
+        Box::pin(self.serve_entered(input, data, ticket, admitted_key))
             .instrument(entry)
             .await
     }
@@ -635,6 +648,7 @@ impl PortDriver {
         input: ServeIn<'_>,
         data: Option<Arc<crate::auth::native_data::NativeDataPending>>,
         ticket: Option<Admitted>,
+        admitted_key: Option<Arc<busbar_contract::records::VirtualKey>>,
     ) -> Result<Served, ServeError> {
         if input.admission.is_some() && (input.unit.is_some() || input.invocation.is_none()) {
             return Err(ServeError::Invocation(
@@ -672,7 +686,9 @@ impl PortDriver {
             ServingAdmission::Data(data)
         } else if let Some(ticket) = ticket {
             // A ticket route's own class must be among the route's: nothing else is served as a ticket.
-            if route.effective & busbar_plugin_abi::plane::AUTH_TICKET == 0 {
+            if ticket.auth == busbar_plugin_abi::plane::AUTH_TICKET
+                && route.effective & busbar_plugin_abi::plane::AUTH_TICKET == 0
+            {
                 return Err(ServeError::Invocation(
                     "a ticket's admission on a route that admits no ticket",
                 ));
@@ -709,9 +725,13 @@ impl PortDriver {
             deadline,
             ..
         } = input;
-        // Who the request is served as: a DATA request's verified identity, else the credentials' verified subject.
+        // Native admission owns the identity used by both intents and audit records. Credentials
+        // supply a subject only when no verified admission already carries one.
         let principal = match (&admission, creds.principal) {
             (ServingAdmission::Data(data), _) => Some(Subject::Identity(data.identity().clone())),
+            (ServingAdmission::Credentials(Ok(admitted)), _) if admitted.identity.is_some() => {
+                admitted.identity.clone().map(Subject::Identity)
+            }
             (_, Principal::Verified(subject)) => Some(subject),
             _ => None,
         };
@@ -734,6 +754,7 @@ impl PortDriver {
             Serving {
                 route,
                 admission,
+                admitted_key,
                 http,
                 principal,
                 unit,
@@ -1064,6 +1085,7 @@ impl Seated<'_> {
     fn effects(&self) -> ServeEffects<'_> {
         ServeEffects {
             data: None,
+            admitted_key: None,
             admission: None,
             lines: LineEffects {
                 carriers: self.services.line_carriers(),
@@ -1792,6 +1814,7 @@ enum ServingAdmission {
 struct Serving {
     route: Arc<Mounted>,
     admission: ServingAdmission,
+    admitted_key: Option<Arc<busbar_contract::records::VirtualKey>>,
     http: HttpIn,
     /// Who the request is served as: the scope of its caller-bound records, its audit rows and its WORK.
     principal: Option<Subject>,
@@ -1822,6 +1845,7 @@ async fn serve_session(
     let Serving {
         route,
         admission,
+        admitted_key,
         http,
         principal,
         unit,
@@ -1894,6 +1918,7 @@ async fn serve_session(
         (_, client) => client,
     };
     let effects = ServeEffects {
+        admitted_key,
         data: match &admission {
             ServingAdmission::Data(data) => Some(Arc::clone(data)),
             ServingAdmission::Credentials(_) => None,
@@ -2049,13 +2074,14 @@ async fn drive_session(
     .with_admission(effects.admission.as_deref())
     // A LOOKUP never waits past the request's own deadline, whatever admitted it.
     .with_deadline(effects.request_deadline())
-    // ENTITLE judges a DATA request's principal, or a line session's, by the key its admission admitted it as
-    // (a role-bound principal holds no registry key to be found by its subject).
+    // ENTITLE judges a DATA request's principal, an unbilled native admission's, or a line session's, by the key
+    // its admission admitted it as (a role-bound principal holds no registry key to be found by its subject).
     .with_admitted_key(
         effects
             .data
             .as_deref()
             .map(crate::auth::native_data::NativeDataPending::admitted_key)
+            .or(effects.admitted_key.as_ref())
             .or(effects.line_key),
     );
     let session = carrier.map(|carrier| {
