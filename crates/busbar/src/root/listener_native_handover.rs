@@ -512,6 +512,16 @@ pub(crate) struct AdoptedConnection<S> {
     pub(crate) until: Option<tokio::time::Instant>,
 }
 
+/// Why a connection was not adopted ([`adopt`]), and whose committed upgrade it was.
+pub(crate) struct NotAdopted {
+    /// What refused the hand-over.
+    pub(crate) error: InputError,
+    /// The stream owner of the request whose 101 was committed, once one was found: its unit's
+    /// hand-over failed (`NativeNodeHandle::handoff_mismatched`). `None`: no committed upgrade
+    /// of this connection was waiting, so no unit's hand-over was attempted.
+    pub(crate) committed: Option<Arc<StreamOwner>>,
+}
+
 /// THE ADOPT STEP (§12.27 step 3; delivery evidence E.5). The HTTP transport answered UPGRADE to
 /// the 101 of the request one of `owners` carries: the connection, its byte counters, its
 /// progress reader and the delivery entry of the upgraded answer go to the websocket transport,
@@ -524,23 +534,31 @@ pub(crate) struct AdoptedConnection<S> {
 /// upgraded answer is not this connection's stream 1 (the delivery entry cannot be renamed yet);
 /// the websocket transport refused `begin`. In every case nothing was written for the 101: the
 /// connection is closed with its writer retired, the request is cancelled and its unit settles as
-/// a cut answer.
+/// a cut answer. Once a committed upgrade was found, its failure names that request's stream
+/// owner ([`NotAdopted::committed`]): the unit's line says its hand-over failed.
 pub(crate) fn adopt<S>(
     upgrade: Box<session::Upgrade<S>>,
     owners: &[Arc<StreamOwner>],
     facts: &AcceptedConnection,
     limits: &NativeLimits,
-) -> Result<AdoptedConnection<S>, InputError> {
+) -> Result<AdoptedConnection<S>, NotAdopted> {
     fn refused<S>(
         upgrade: Box<session::Upgrade<S>>,
         error: InputError,
-    ) -> Result<AdoptedConnection<S>, InputError> {
+        committed: Option<&Arc<StreamOwner>>,
+    ) -> Result<AdoptedConnection<S>, NotAdopted> {
         // The exact writer is disposed before the failed delivery is frozen.
         session::Outcome::Upgraded(upgrade).retire();
-        Err(error)
+        Err(NotAdopted {
+            error,
+            committed: committed.cloned(),
+        })
     }
-    let Some(switching) = owners.iter().find_map(take_switching) else {
-        return refused(upgrade, InputError::Invalid);
+    let Some((owner, switching)) = owners
+        .iter()
+        .find_map(|owner| take_switching(owner).map(|switching| (owner, switching)))
+    else {
+        return refused(upgrade, InputError::Invalid, None);
     };
     let Switching {
         to_plane,
@@ -550,7 +568,7 @@ pub(crate) fn adopt<S>(
         ..
     } = switching;
     let Ok(head) = head else {
-        return refused(upgrade, InputError::Capacity);
+        return refused(upgrade, InputError::Capacity, Some(owner));
     };
     if &*upgrade.protocol != WEBSOCKET
         || !carrier
@@ -563,7 +581,7 @@ pub(crate) fn adopt<S>(
             .as_ref()
             .is_some_and(|(stream, _)| *stream == ADOPTED_STREAM)
     {
-        return refused(upgrade, InputError::Invalid);
+        return refused(upgrade, InputError::Invalid, Some(owner));
     }
     // `begin` first: the HTTP session still owns the answer until it returns OK.
     let begun = TransportConn::begin(
@@ -588,7 +606,7 @@ pub(crate) fn adopt<S>(
     );
     let conn = match begun {
         Ok(conn) => conn,
-        Err(ended) => return refused(upgrade, InputError::Transport(ended)),
+        Err(ended) => return refused(upgrade, InputError::Transport(ended), Some(owner)),
     };
     let session::Upgrade {
         delivery,
@@ -610,8 +628,12 @@ pub(crate) fn adopt<S>(
     let (feeds, fed) = mpsc::channel(1);
     let (inbound, inputs) = mpsc::channel(1);
     let (close, closed) = oneshot::channel();
+    let not_adopted = || NotAdopted {
+        error: InputError::Invalid,
+        committed: Some(Arc::clone(owner)),
+    };
     let Some((_, pieces)) = feed else {
-        return Err(InputError::Invalid);
+        return Err(not_adopted());
     };
     // The upgraded answer's own pieces, on the stream the adopted session serves. The queue was
     // made just above with room for one: this cannot be refused.
@@ -621,7 +643,7 @@ pub(crate) fn adopt<S>(
             pieces,
             opened: None,
         })
-        .map_err(|_| InputError::Invalid)?;
+        .map_err(|_| not_adopted())?;
     // Adopted: the session's limit is the supervisor's from here.
     let until = limit.hand_over();
     Ok(AdoptedConnection {
