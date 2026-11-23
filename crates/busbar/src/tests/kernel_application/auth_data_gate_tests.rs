@@ -673,13 +673,20 @@ async fn test_admin_prefix_is_boundary_safe() {
         "an /apix path must be a normal data auth refusal: {body}"
     );
     assert_eq!(content_type.as_deref(), Some("application/json"));
+    // The one 401 core writes for an unverified caller (spec/design/inb/LINE.md): the data
+    // plane's `authentication_required` word and text, never the admin envelope's `unauthorized`
+    // code with its `reason` and `request_id`.
     assert_eq!(
-        body["error"]["type"],
-        busbar_contract::protocol::KIND_AUTHENTICATION,
-        "the data plane native authentication envelope answers: {body}"
+        body["error"]["code"], "authentication_required",
+        "the data plane authentication envelope answers: {body}"
+    );
+    assert_eq!(
+        body["error"]["message"],
+        busbar_kernel::auth::admission_table::TEXT_UNVERIFIED,
+        "the data plane authentication envelope answers: {body}"
     );
     assert!(
-        body["error"].get("code").is_none(),
+        body["error"].get("reason").is_none() && body["error"].get("request_id").is_none(),
         "admin code envelope must not answer /apix: {body}"
     );
 }
