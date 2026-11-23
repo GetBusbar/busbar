@@ -419,8 +419,8 @@ pub fn native_auth_answers(module: &str) -> bool {
 /// (D_SECRET_PATH) and where they may hold a reference that is not secret (D_REF_PATH).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeclaredSlots {
-    pub secret: Vec<String>,
-    pub reference: Vec<String>,
+    pub secret_paths: Vec<String>,
+    pub reference_paths: Vec<String>,
 }
 
 /// The declared settings paths of the image `module` names: its registry row's (a dropped-in image), else the
@@ -430,8 +430,8 @@ pub struct DeclaredSlots {
 pub fn declared_slots(registry: &dyn PluginRows, module: &str) -> DeclaredSlots {
     if registry.resolve(module).is_some() {
         return DeclaredSlots {
-            secret: registry.secret_slots(module),
-            reference: registry.reference_slots(module),
+            secret_paths: registry.secret_slots(module),
+            reference_paths: registry.reference_slots(module),
         };
     }
     root_rows()

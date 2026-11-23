@@ -45,8 +45,8 @@ pub(crate) fn publish(
             Declared {
                 names,
                 slots: DeclaredSlots {
-                    secret: images.declared_paths(identity, tag::D_SECRET_PATH),
-                    reference: images.declared_paths(identity, tag::D_REF_PATH),
+                    secret_paths: images.declared_paths(identity, tag::D_SECRET_PATH),
+                    reference_paths: images.declared_paths(identity, tag::D_REF_PATH),
                 },
             }
         })
