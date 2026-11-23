@@ -1479,6 +1479,7 @@ fn build(
     cfg: &RootCfg,
     images: busbar_plugin_loader::instance::Images,
 ) -> Result<Built, String> {
+    super::native_secrets::NATIVE.publish_instances(cfg.grammar().map_err(|error| error.0)?);
     let sugars = cfg.grammar().map_err(|error| error.0)?.sugars.clone();
     let binder = super::min3_candidate_secrets::new_binder(cfg.grammar().map_err(|error| error.0)?);
     // The process's one secret kind, built over the binder and kept for the life of the process.
