@@ -2853,12 +2853,6 @@ impl EgressFarEnd<'_> {
         let keep = ride
             .and_then(|(destination, need)| self.egress.routes.get(&destination)?.ride(need))
             .map_or(&no_keep, |ride| ride.keep);
-        // The `connection` lines' values, read lazily from the block each time a field is judged.
-        let nominated = || {
-            lines(block)
-                .filter(|(n, _)| n.eq_ignore_ascii_case(b"connection"))
-                .map(|(_, v)| v)
-        };
         // A failing answer's `location` names a destination the remote side chose after the guard judged
         // this one (a redirect's target): it never reaches the plane, whatever the walk does with the
         // answer (docs/security.md, "Redirects are refused, never followed").
@@ -2877,6 +2871,17 @@ impl EgressFarEnd<'_> {
             // `from_utf8_lossy` reads it) into its own slot, judged there; a kept line's value
             // follows it, a dropped line's slot goes.
             answer.head.clear();
+            if keep.mode == busbar_contract::abi::host::conn::connector::KEEP_NAMED
+                && keep.kept.is_empty()
+            {
+                return answer;
+            }
+            let nominated: std::collections::BTreeSet<Vec<u8>> = lines(block)
+                .filter(|(name, _)| name.eq_ignore_ascii_case(b"connection"))
+                .flat_map(|(_, value)| value.split(|b| *b == b','))
+                .map(<[u8]>::trim_ascii)
+                .map(<[u8]>::to_ascii_lowercase)
+                .collect();
             for (n, v) in lines(block) {
                 let at = answer.head.len();
                 answer.head.push((Vec::with_capacity(n.len()), Vec::new()));
@@ -2885,7 +2890,9 @@ impl EgressFarEnd<'_> {
                 name.make_ascii_lowercase();
                 let kept = std::str::from_utf8(name).is_ok_and(|name| {
                     let names_elsewhere = failing && name == "location";
-                    !names_elsewhere && keep.keeps(name, nominated())
+                    !names_elsewhere
+                        && !nominated.contains(name.as_bytes())
+                        && keep.keeps(name, std::iter::empty())
                 });
                 if kept {
                     value.extend_from_slice(v);
