@@ -916,7 +916,9 @@ pub(crate) fn declared_planes(
         let mut resolved;
         let visible = if section == streams::SECTION {
             resolved = declared.visible_bag.clone();
-            streams::resolve(&mut resolved, &library.deployed)?;
+            streams::resolve(&mut resolved, &library.deployed)
+                .and_then(|()| streams::validate(&resolved))
+                .map_err(|error| format!("{}: {error}", instance.name))?;
             &resolved
         } else {
             &declared.visible_bag
