@@ -153,7 +153,7 @@ pub struct PlaneRegistration {
     /// The tail's sentence refusing a forwarded caller credential; `None` = it states none.
     pub caller_credential_refusal: Option<&'static str>,
     /// Whether the tail states `TAIL_FALLBACK`: the plane is the catch-all every unclaimed path
-    /// falls through to, and its card is the flat one (at most one registered plane).
+    /// falls through to, and its rate card is the flat one (at most one registered plane).
     pub fallback: bool,
     /// The provider-key descriptor its Statement states under
     /// [`crate::provider_keys::EXT_PROVIDER_KEYS`]: the `providers:` entry keys the
