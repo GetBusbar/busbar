@@ -13,7 +13,7 @@ use crate::export::plugin::{
     axis, Admission, Exports, PluginSink, Served, Unopened, MAX_INFLIGHT_PLUGIN_DELIVERIES,
 };
 use crate::export::projection::{
-    produced_fields, stream_produced, Member, Projection, FIELDS, PRODUCED_STREAMS,
+    produced_fields, stream_produced, Member, Projection, FIELDS, PRODUCED_FLOWS,
 };
 use crate::limits::admission::AdmissionGate;
 use crate::plugin_routes::{PluginHttpDispatch, RouteDecl, RouteKind};
@@ -26,7 +26,7 @@ use std::sync::Arc;
 // --- export (mod.rs) ---
 
 /// Host-owned user configuration capabilities, derived from the same producer tables used by
-/// export projection resolution. Module-specific carried streams remain an admission check.
+/// export projection resolution. Module-specific carried flows remain an admission check.
 #[cfg(feature = "openapi-schema")]
 pub fn configuration_capabilities() -> serde_json::Value {
     serde_json::json!({
@@ -56,7 +56,7 @@ pub fn configuration_capabilities() -> serde_json::Value {
             "privacy": "added timing fields contain generated identity, destination index, fixed outcomes and timings only; no body, headers, prompt, credential or provider error text; other span attributes retain the existing exporter policy",
             "metrics": "existing producer_drive and response_ready cumulative distributions are unchanged"
         },
-        "streams": PRODUCED_STREAMS.iter().map(|stream| {
+        "streams": PRODUCED_FLOWS.iter().map(|stream| {
             let produced = produced_fields(*stream);
             serde_json::json!({
                 "name": stream.as_token(),
@@ -141,7 +141,7 @@ pub(crate) fn resolve_projection(
     let subscribed: Vec<ExportStream> = match stream_tokens {
         None => {
             let produced: Vec<ExportStream> = module_carries
-                .unwrap_or(PRODUCED_STREAMS)
+                .unwrap_or(PRODUCED_FLOWS)
                 .iter()
                 .copied()
                 .filter(|s| stream_produced(*s))
@@ -154,7 +154,7 @@ pub(crate) fn resolve_projection(
                          deliver nothing while reporting success. The streams this release \
                          produces are: {}.",
                         tokens(module_carries.unwrap_or(&[])),
-                        tokens(PRODUCED_STREAMS)
+                        tokens(PRODUCED_FLOWS)
                     ))
                     .into(),
                 );
@@ -207,7 +207,7 @@ pub(crate) fn resolve_projection(
                          reporting success. It arrives in a later release. The streams this \
                          release produces are: {}.",
                         stream.as_token(),
-                        tokens(PRODUCED_STREAMS)
+                        tokens(PRODUCED_FLOWS)
                     ))
                         .into(),
                     );
@@ -430,8 +430,8 @@ impl<I: Iterator<Item = &'static str> + Clone> std::fmt::Display for Joined<I> {
     }
 }
 
-fn tokens(streams: &[ExportStream]) -> impl std::fmt::Display + '_ {
-    Joined(streams.iter().map(|s| s.as_token()))
+fn tokens(flows: &[ExportStream]) -> impl std::fmt::Display + '_ {
+    Joined(flows.iter().map(|s| s.as_token()))
 }
 
 fn subscribed_field_tokens(subscribed: &[ExportStream]) -> impl std::fmt::Display + '_ {
@@ -462,7 +462,7 @@ pub(crate) fn scrape_instance(
     };
     recorder.validate()?;
     let metrics = ExportStream::Metrics;
-    if !declared.is_some_and(|streams| streams.contains(&metrics)) {
+    if !declared.is_some_and(|flows| flows.contains(&metrics)) {
         return Err("a recorder declaration requires the metrics stream".into());
     }
     if !projection.wants_stream(metrics) {
@@ -528,20 +528,20 @@ pub(crate) fn probe(
     read: Option<&(dyn std::any::Any + Send + Sync)>,
 ) -> Option<Probed> {
     let axis = axis()?;
-    let (streams, mut problems, recorder) = match sink_settings(axis, module, settings) {
+    let (flows, mut problems, recorder) = match sink_settings(axis, module, settings) {
         Ok(cfg) => axis.probe(module, name, &cfg, read)?,
         Err(e) => {
             let written = settings.prepare();
-            let (streams, _, _) = axis.probe(module, name, &written, read)?;
-            (streams, vec![format!("export.{name}.settings: {e}")], None)
+            let (flows, _, _) = axis.probe(module, name, &written, read)?;
+            (flows, vec![format!("export.{name}.settings: {e}")], None)
         }
     };
-    let streams = streams.map(|b| declared_streams(&b));
+    let flows = flows.map(|b| declared_flows(&b));
     let recorder = honoured(module, recorder, settings, read).unwrap_or_else(|e| {
         problems.push(format!("export.{name}.settings: {e}"));
         None
     });
-    Some((streams, problems, recorder))
+    Some((flows, problems, recorder))
 }
 
 /// The host recorder backs busbar's own `/metrics`, so only a FIRST-PARTY row (linked, or dropped in
@@ -613,8 +613,8 @@ pub(crate) fn sink_settings_with_resolver(
     )
 }
 
-/// The streams a sink declares, held for config resolution.
-pub(crate) fn declared_streams(bytes: &[u8]) -> Vec<ExportStream> {
+/// The flows a sink declares, held for config resolution.
+pub(crate) fn declared_flows(bytes: &[u8]) -> Vec<ExportStream> {
     bytes
         .iter()
         .filter_map(|&b| ExportStream::ALL.get(usize::from(b)).copied())
@@ -627,13 +627,17 @@ pub(crate) fn linked_modules(read: Option<&(dyn std::any::Any + Send + Sync)>) -
         .unwrap_or_default()
 }
 
-pub(crate) fn one_instance(module: &str) -> bool {
-    axis().is_some_and(|axis| axis.one_instance(module))
+pub(crate) fn one_instance(
+    module: &str,
+    read: Option<&(dyn std::any::Any + Send + Sync)>,
+) -> Option<String> {
+    axis().and_then(|axis| axis.one_instance(module, read))
 }
 
 pub(crate) fn check_one_instance(
     module: &str,
     instances: &[(String, busbar_contract::plugin_settings::Settings)],
+    stated: String,
 ) -> Vec<String> {
     let names: Vec<String> = instances.iter().map(|(n, _)| n.clone()).collect();
     let found = axis()
@@ -655,7 +659,8 @@ pub(crate) fn check_one_instance(
                 &instances,
             )
         })
-        .unwrap_or_default();
+        .filter(|lines| !lines.is_empty())
+        .unwrap_or_else(|| vec![stated]);
     word_one_instance(module, &names, found)
 }
 
@@ -721,21 +726,10 @@ pub(crate) fn check(cfg: &ExportCfg, phase: CheckPhase, errors: &mut Vec<String>
 // --- export::plugin: boot (open, start) and reload ---
 
 impl Admission {
-    pub(crate) fn of(module: &str, stated: Option<(bool, u64, String)>) -> Admission {
-        let (live, inflight, gate) = stated.unwrap_or((true, 0, String::new()));
-        let bound = match inflight {
-            0 => MAX_INFLIGHT_PLUGIN_DELIVERIES,
-            n => usize::try_from(n).unwrap_or(usize::MAX),
-        };
-        let bound = bound.clamp(1, tokio::sync::Semaphore::MAX_PERMITS);
-        let gate = if gate.is_empty() {
-            module.to_string()
-        } else {
-            gate
-        };
+    /// One instance's own admission gate, named for its module and bounded by the pump's queue.
+    pub(crate) fn of(module: &str) -> Admission {
         Admission {
-            live,
-            gate: AdmissionGate::new(bound, gate),
+            gate: AdmissionGate::new(MAX_INFLIGHT_PLUGIN_DELIVERIES, module.to_string()),
         }
     }
 }
@@ -768,10 +762,10 @@ pub(crate) fn definition_requires_restart(
     boot: Option<(&str, Projection, &[u8])>,
     def: Option<&crate::config::ExportDefCfg>,
 ) -> bool {
-    let (module, projection, streams, def) = match (boot, def) {
+    let (module, projection, flows, def) = match (boot, def) {
         (None, None) => return false,
         (None, Some(_)) | (Some(_), None) => return true,
-        (Some((module, projection, streams)), Some(def)) => (module, projection, streams, def),
+        (Some((module, projection, flows)), Some(def)) => (module, projection, flows, def),
     };
     if def.module.trim() != module {
         return true;
@@ -780,7 +774,7 @@ pub(crate) fn definition_requires_restart(
     let desired = resolve_projection(
         name,
         module,
-        Some(&declared_streams(streams)),
+        Some(&declared_flows(flows)),
         def.streams.as_deref(),
         def.fields.as_deref(),
         false,
@@ -793,10 +787,7 @@ pub(crate) fn definition_requires_restart(
 /// This path never opens another instance or resolves settings through the legacy axis.
 pub fn open_prepared(
     cfg: &ExportCfg,
-    prepared: &std::collections::BTreeMap<
-        String,
-        Arc<dyn busbar_contract::export_calls::ExportCalls>,
-    >,
+    prepared: &std::collections::BTreeMap<String, Arc<crate::export::pump::PortDoor>>,
     amendments: Arc<crate::audit::amend::NodeAmendments>,
 ) -> Result<Exports, String> {
     if prepared
@@ -819,7 +810,7 @@ fn open_with(
     mut open: impl FnMut(
         &str,
         &crate::config::ExportDefCfg,
-    ) -> Result<Arc<dyn busbar_contract::export_calls::ExportCalls>, String>,
+    ) -> Result<Arc<crate::export::pump::PortDoor>, String>,
 ) -> Result<Exports, String> {
     let mut errors = Vec::new();
     let mut opened = Vec::new();
@@ -836,7 +827,7 @@ fn open_with(
         let projection = resolve_projection(
             name,
             module,
-            Some(&declared_streams(sink.streams())),
+            Some(&declared_flows(sink.streams())),
             def.streams.as_deref(),
             def.fields.as_deref(),
             false,
@@ -871,7 +862,7 @@ fn open_with(
             continue;
         }
         let span_record = sink.takes_span_records();
-        let admission = Admission::of(module, sink.admission());
+        let admission = Admission::of(module);
         opened.push(PluginSink {
             name: name.clone(),
             module: module.into(),
@@ -936,17 +927,19 @@ pub(crate) fn refresh_pending(exports: &Exports) {
             }
             next
         };
-        let Some((defs, generation, read)) = next else {
+        let Some((defs, _, read)) = next else {
             return;
         };
-        refresh(exports, &defs, generation, read.get());
+        refresh(exports, &defs, read.get());
     }
 }
+
+/// Why an opened export instance keeps its settings on reload.
+const NO_REFRESH: &str = "this export instance does not support refresh";
 
 fn refresh(
     exports: &Exports,
     defs: &crate::config::ExportDefs,
-    generation: u64,
     read: Option<&(dyn std::any::Any + Send + Sync)>,
 ) {
     let Some(axis) = axis() else {
@@ -976,32 +969,23 @@ fn refresh(
         if requires_restart(exports, &sink.name, Some(def), read) {
             continue;
         }
-        let refreshed = sink_settings(axis, &sink.module, &def.settings)
-            .and_then(|settings| sink.sink.refresh(&settings, generation));
-        if let Err(error) = refreshed {
-            tracing::warn!(
-                instance = %sink.name,
-                error = %error,
-                "export refresh refused; the prior settings remain active"
-            );
-        }
+        // An opened door keeps its settings: a MIN-3 instance takes new ones only as a successor
+        // binding (DES-454 §4.2), never in place. The candidate's settings are still judged here.
+        let error = match sink_settings(axis, &sink.module, &def.settings) {
+            Err(error) => error,
+            Ok(_) => NO_REFRESH.to_owned(),
+        };
+        tracing::warn!(
+            instance = %sink.name,
+            error = %error,
+            "export refresh refused; the prior settings remain active"
+        );
     }
 }
 
-pub fn start(exports: &Exports) -> Result<(), String> {
-    let mut errors: Vec<String> = Vec::new();
-    for s in &exports.sinks {
-        if let Err(e) = s.sink.start() {
-            errors.push(coded::config_export_invalid(format!("export.{}: {e}", s.name)).into());
-            continue;
-        }
-        start_one(s);
-    }
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors.join("\n  - "))
-    }
+/// Open every sink's capture intake. The root starts each door's pump itself; this never starts a door.
+pub fn start(exports: &Exports) {
+    exports.sinks.iter().for_each(start_one);
 }
 
 pub(crate) fn start_one(s: &PluginSink) {
@@ -1049,10 +1033,8 @@ pub(crate) fn project_routes(cfg: &ExportCfg, boot_sinks: &[PluginSink]) -> Vec<
                     .flatten()
             });
         let (public_routes, persistent_routes) = match opened {
-            Some(s) => (
-                s.sink.public_routes().to_vec(),
-                s.sink.persistent_routes().to_vec(),
-            ),
+            // An opened door retains no route across configuration removal.
+            Some(s) => (s.sink.public_routes().to_vec(), Vec::new()),
             None => axis().map_or_else(
                 || (Vec::new(), Vec::new()),
                 |a| (a.public_routes(module), a.persistent_routes(module)),
@@ -1099,27 +1081,6 @@ pub(crate) fn project_routes(cfg: &ExportCfg, boot_sinks: &[PluginSink]) -> Vec<
                 dispatch: dispatch.clone(),
             });
         }
-    }
-    if let Some(s) = boot_sinks.iter().find(|s| s.scrape) {
-        let served: Arc<dyn PluginHttpDispatch> = Arc::new(Served(s.sink.clone()));
-        let dispatch: Arc<dyn PluginHttpDispatch> =
-            Arc::new(crate::export::scrape::Granted(served));
-        out.extend(
-            s.sink
-                .routes()
-                .iter()
-                .filter(|r| s.sink.persistent_routes().contains(&r.path))
-                .map(|route| RouteDecl {
-                    owner: s.module.to_string(),
-                    source_instance: s.name.clone(),
-                    dispatch_available: true,
-                    kind: RouteKind::Export,
-                    route: route.clone(),
-                    scrape: true,
-                    persistent: true,
-                    dispatch: dispatch.clone(),
-                }),
-        );
     }
     out
 }

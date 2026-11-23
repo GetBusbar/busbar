@@ -28,7 +28,7 @@
 //! `NativeDial` gains `tunnel: Option<Tunnel>`; `NativeHead` gains `sealed_in_clear: bool` (the
 //! destination's own plaintext acceptance, `Connector::sealed_in_clear`), passed to
 //! `seal_and_encode` as `destination_accepts`; `Act` gains the transport 2.0 variants `out_of`
-//! reads (`Session`, `Busy`, `NoNewStreams`, `WireSealed`, and `WireEnd { stream, how, arg }`,
+//! reads (`Session`, `Busy`, `NoNewLanes`, `WireSealed`, and `WireEnd { stream, how, arg }`,
 //! `Reset { stream, code, flags }`, `WirePart { class: u32, .. }`), which the session adapter makes
 //! with `crate::outbound::records::decode`; `TransportConn` gains
 //! `consumed(stream, count, now)` = `emit(stream, E_CONSUMED)` with the count in `credit`.
@@ -439,7 +439,7 @@ impl NativeConnection {
     }
 
     /// CALLED in `poll_read` when the reader took `len` body bytes of `stream`: on a multiplexed
-    /// session, the credit that reopens the stream's window, given as `emit(stream, E_CONSUMED)`.
+    /// session, the credit that reopens the stream window, given as `emit(stream, E_CONSUMED)`.
     pub(super) fn give_credit(&mut self, stream: u64, len: usize) -> Result<(), NativeFailure> {
         let Some(count) = self.reader_took(stream, len) else {
             return Ok(());
@@ -455,7 +455,7 @@ impl NativeConnection {
     }
 
     /// CALLED LAST in `apply_last`, once the answer's own items are acted on: the credit owed for
-    /// inbound body bytes of streams the engine has left ([`Outcome::left`]), given as
+    /// inbound body bytes of lanes the engine has left ([`Outcome::left`]), given as
     /// `emit(stream, E_CONSUMED)` with the count in the call's `credit`. Nobody reads those bytes,
     /// so the whole of each is owed at once; a multiplexing session reopens the connection's
     /// window by exactly that and no more. The transport's answer (a window update) is queued
@@ -591,7 +591,7 @@ impl NativeConnection {
         self.wire.in_use().shares()
     }
 
-    /// The upstream's transport declares that it frames messages (`D_MESSAGES`): its opening is an upgrade and
+    /// The upstream transport declares that it frames messages (`D_MESSAGES`): its opening is an upgrade and
     /// its connection is never kept.
     pub(crate) fn frames_messages(&self) -> bool {
         self.carrier.messages
@@ -630,13 +630,13 @@ impl NativeConnection {
         self.wire.taken(stream, len as u64)
     }
 
-    /// The delivery state of `stream`'s request as the record words it: `none`, `part` or `whole`.
+    /// The delivery state of `stream` request as the record words it: `none`, `part` or `whole`.
     #[must_use]
     pub fn sent_word(&self, stream: u64) -> &'static str {
         self.wire.state_of(stream).as_str()
     }
 
-    /// How much of `stream`'s request the operating system accepted, as it stands.
+    /// How much of `stream` request the operating system accepted, as it stands.
     pub(crate) fn sent_state(&self, stream: u64) -> crate::outbound::delivery::State {
         self.wire.state_of(stream)
     }
@@ -647,7 +647,7 @@ impl NativeConnection {
         self.wire.ended_how(stream)
     }
 
-    /// What the connection has said about taking streams (`crate::outbound::lend::choose` reads it).
+    /// What the connection has said about taking lanes (`crate::outbound::lend::choose` reads it).
     pub(crate) fn lending(&self) -> crate::outbound::lend::InUse {
         self.wire.in_use()
     }
@@ -664,10 +664,10 @@ impl NativeConnection {
 
     /// The answer's head of `stream` was handed up.
     pub(crate) fn answered(&self, stream: u64) -> bool {
-        self.streams.get(&stream).is_some_and(|one| one.answered)
+        self.lanes.get(&stream).is_some_and(|one| one.answered)
     }
 
-    /// The engine can no longer send `stream`'s head again: its sealed values are wiped now.
+    /// The engine can no longer send `stream` head again: its sealed values are wiped now.
     pub(crate) fn release_head(&mut self, stream: u64) {
         self.wire.release_head(stream);
     }
@@ -675,7 +675,7 @@ impl NativeConnection {
     /// The engine is done with `stream` on this connection. With `resend`, its sealed values come
     /// back rewound for the next head; the credit the stream still owed is given to the transport
     /// so the connection's window is not left closed behind it. REPLACES the bookkeeping half of
-    /// `finish` and `reset` (which keep their `emit(E_RESET)` and their `streams` removal).
+    /// `finish` and `reset` (which keep their `emit(E_RESET)` and their `lanes` removal).
     pub(crate) fn stream_over(&mut self, stream: u64, resend: bool) -> Option<Slots> {
         // An operation of its own: its own drive.
         self.drive();
@@ -716,7 +716,7 @@ impl NativeConnection {
         if let Err(failure) = self.progress(cx) {
             return Poll::Ready(Err(failure));
         }
-        let Some(open) = self.streams.get(&stream) else {
+        let Some(open) = self.lanes.get(&stream) else {
             return Poll::Ready(Err(NativeFailure::outbound(
                 "a message for a stream that is not open",
             )));
