@@ -768,8 +768,15 @@ impl RequestBinding {
         // Native core execution bypasses the legacy common layers. Keep the handler's unwind
         // inside this router, while the caller still holds its physical execution authority.
         let router = (self.prepared.dispatch_layer)(self.prepared.router.clone())
-            .with_state(self.handle.clone())
-            .layer(crate::router::CatchPanicLayer::new(self.handle.clone()));
+            .with_state(self.handle.clone());
+        // `Server-Timing` on a core answer (`/healthz`, `/stats`, a plugin's route) as the common
+        // layers stamp it, when the setting is on; a plane's answer is stamped by its listener.
+        let router = if crate::router::server_timing_on() {
+            router.layer(axum::middleware::from_fn(crate::router::server_timing))
+        } else {
+            router
+        };
+        let router = router.layer(crate::router::CatchPanicLayer::new(self.handle.clone()));
         self.bound.store(Some(Arc::new(BoundRouter {
             prepared: Arc::downgrade(&self.prepared),
             handle: Arc::downgrade(&self.handle),

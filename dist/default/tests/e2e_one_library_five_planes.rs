@@ -232,8 +232,9 @@ fn written(tag: &str, variant: &Variant, upstreams: &Upstreams) -> Deployment {
             "      ",
         ),
     );
+    // Inline, the library is empty: the llm plane still requires its `providers:` section (R495).
     let library = if variant.inline {
-        String::new()
+        "providers: {}\n".to_owned()
     } else {
         format!("providers:\n{credentials}")
     };

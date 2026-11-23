@@ -8,8 +8,8 @@
 //! file name. One driver per linked plane section, chosen by where that plane's member credential
 //! can fail (the plane docs):
 //!
-//! - `agents` (A2A): an agent's `upstream_credential` is leased and renewed off the request path at
-//!   half its `lease_ttl_ms`; a source that answers not-found twice drops it (BUSBAR-8027
+//! - `agents` (A2A): an agent's credential (core's `auth: { bearer: <reference> }`, held at most
+//!   its `cache_max_s`) is renewed off the request path; a source that answers not-found twice drops it (BUSBAR-8027
 //!   revoked-at-source) and the hop is refused. Driven live: served, source removed, the refused
 //!   hop's whole answer scanned.
 //! - `pools`, `decisions`, `streams` (a provider's `api_key`) and `tools` (a server registration's
@@ -250,13 +250,20 @@ fn agents_lease_lapse() {
     let secret = holder.join("agent-credential.secret");
     std::fs::write(&secret, AGENT_SECRET).expect("write the agent's credential");
     let path = secret.to_str().expect("a UTF-8 path").to_owned();
+    // The current (`format: 2`) section: the agent's credential is core's outbound `auth` bearer,
+    // held at most two seconds (what the plane's `open` converts a 1.5 `upstream_credential` with
+    // `lease_ttl_ms: 2000` to), and its pinned root is core's trust approval. The plane declares no
+    // secret position of its own, so a 1.5 `upstream_credential.secret` reference is refused at
+    // bind before `open` could convert it.
     let node = Deployment::new("secret-scan-agents")
         .section(&format!(
-            "agents:\n  insecure_transport: {{ accept: plaintext, reason: \"loopback test agent\" }}\n  \
+            "agents:\n  format: 2\n  \
+             insecure_transport: {{ accept: plaintext, reason: \"loopback test agent\" }}\n  \
              agents:\n    {AGENT}:\n      url: \"http://127.0.0.1:{port}/a2a\"\n      \
-             allow_private: true\n      pin: {{ mechanism: jws_issuer_key, key: \"{pin}\" }}\n      \
-             upstream_credential:\n        secret: {{ file: \"{path}\" }}\n        \
-             lease_ttl_ms: 2000\n",
+             allow_private: true\n      pin: jws_issuer_key\n      \
+             auth: {{ bearer: {{ file: \"{path}\" }}, cache_max_s: 2 }}\n\
+             trust:\n  agents:\n    {AGENT}:\n      \
+             root: {{ mechanism: jws_issuer_key, key: \"{pin}\" }}\n",
             port = agent.port,
         ))
         .boot();

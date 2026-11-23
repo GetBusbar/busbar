@@ -71,7 +71,11 @@
 //! URL (`{data_port}` and `{admin_port}` as `Deployment::section` fills them).
 //! `cards` keeps each agent's discovery card available beside its operation script; `trust.approve`
 //! names agents to connect and approve before running cells. `mint` names an audience path under
-//! the deployment's public URL and per-cell `agent:{upstream}` grants.
+//! the deployment's public URL and per-cell `agent:{upstream}` grants, or only the plane's own
+//! grant list (`allowed_streams: ["{upstream}"]`). `twilio: {auth_token_from: webhook-signature}`
+//! configures the auth instance `twilio` (the staged image's Twilio variant) the Twilio door's route
+//! names, and a caller header `{twilio_signature}` is the signature Twilio sends for its request
+//! (that caller presents no key).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read as _, Write as _};
@@ -91,6 +95,11 @@ use tokio_tungstenite::tungstenite::Message;
 
 use super::{Deployment, Key, Node, WAIT};
 use crate::common;
+
+/// The A2A operator's out-of-band root and the cards it signs: an agent the table approves is pinned
+/// to it (`trust.approve`).
+#[path = "signed_card.rs"]
+pub mod signed_card;
 
 // ---------------------------------------------------------------------------------------------
 // Framings
@@ -2635,6 +2644,24 @@ fn scripted_proto(
 // The run
 // ---------------------------------------------------------------------------------------------
 
+/// The origin the operator states Twilio requests under (`wss://` as Twilio dials it): what a
+/// `{twilio_signature}` is computed over, before the request's path.
+const TWILIO_ORIGIN: &str = "wss://edge.example.com";
+
+/// The Twilio account auth token: the signing secret both Twilio and the deployment hold.
+const TWILIO_TOKEN: &str = "xdialect-twilio-account-auth-token";
+const TWILIO_TOKEN_ENV: &str = "XDIALECT_TWILIO_AUTH_TOKEN";
+
+/// Twilio's `X-Twilio-Signature` for a request to `target` at [`TWILIO_ORIGIN`]: the base64 of the
+/// HMAC-SHA1, keyed by the account auth token, of the full URL followed by each POST parameter
+/// sorted by name (a WebSocket upgrade is a GET and has none).
+fn twilio_signature(token: &str, target: &str) -> String {
+    let url = format!("{TWILIO_ORIGIN}{target}");
+    let mac = busbar_contract::crypto::legacy::hmac_sha1(token.as_bytes(), url.as_bytes())
+        .expect("an HMAC-SHA1 over the URL");
+    base64::engine::general_purpose::STANDARD.encode(mac)
+}
+
 /// The plane's test corpus. A2A's product pin does not publish its XD-5 test artifacts;
 /// the engine owns a complete copy with its independent source revision recorded alongside it.
 fn table_dir(plane: &str) -> PathBuf {
@@ -2656,6 +2683,8 @@ struct Deploy {
     cards: BTreeMap<String, Value>,
     approve: Vec<String>,
     mint: Value,
+    /// `twilio.auth_token_from`: the staged auth image the Twilio door's sender is verified by.
+    twilio: Option<String>,
 }
 
 fn deploy(text: &str) -> Result<Deploy, String> {
@@ -2724,6 +2753,11 @@ fn deploy(text: &str) -> Result<Deploy, String> {
         cards,
         approve,
         mint: tree["mint"].clone(),
+        twilio: match tree["twilio"]["auth_token_from"].as_str() {
+            Some(image) => Some(image.to_owned()),
+            None if tree["twilio"].is_null() => None,
+            None => return Err("deploy.yaml: `twilio` names its `auth_token_from`".to_owned()),
+        },
     })
 }
 
@@ -2796,6 +2830,9 @@ struct Matrix<'t> {
     keys: AtomicU64,
     mint: Value,
     public_url: String,
+    /// The Twilio account auth token a caller's `{twilio_signature}` is computed with, when the
+    /// deployment verifies the Twilio door.
+    twilio_token: Option<&'static str>,
     /// (case, caller, upstream) -> the content the whole row's caller read.
     whole_content: BTreeMap<(String, String, String), String>,
     /// case -> every served run's bill.
@@ -2841,9 +2878,44 @@ impl<'t> Matrix<'t> {
                 deployment.non_llm_keyless_provider(name, protocol, &base(far_end))
             };
         }
+        if let Some(image) = &plan.twilio {
+            assert!(
+                image == "webhook-signature" && plan.stage.iter().any(|staged| staged == image),
+                "XDIALECT {plane}: deploy.yaml verifies the Twilio door by `{image}`, which this \
+                 harness does not stage"
+            );
+            // The Twilio door's sender is verified by the auth instance its route names
+            // (`twilio`): the staged webhook-signature image's Twilio variant, keyed by the account
+            // auth token. The verified sender is granted the plane's streams (deny by default).
+            deployment = deployment
+                .identity(
+                    "twilio",
+                    &format!(
+                        "{{ module: webhook-signature, settings: {{ variant: twilio, \
+                         origin: \"{TWILIO_ORIGIN}\", signing_secret: {{ env: {TWILIO_TOKEN_ENV} }} }} }}"
+                    ),
+                )
+                .env(TWILIO_TOKEN_ENV, TWILIO_TOKEN)
+                .role_binding("twilio", "{ allowed_streams: [\"*\"] }");
+        }
         let mut config = plan.config.clone();
         for dialect in far_ends.keys() {
             config = config.replace(&format!("{{far_end:{dialect}}}"), &base(dialect));
+        }
+        // An agent `trust.approve` names is pinned `jws_issuer_key` to the operator's root: an
+        // `unpinned` agent is never sighted, so never approvable (docs/a2a.md "What Busbar
+        // verifies", plane-a2a connect.rs). Its card is served signed by that root, and the root
+        // is written as its `trust:` entry.
+        let signer = signed_card::key(1);
+        let pinned = plane == "a2a" && !plan.approve.is_empty();
+        if pinned {
+            let root = signed_card::root_of(&signer);
+            config.push_str("trust:\n  agents:\n");
+            for agent in &plan.approve {
+                config.push_str(&format!(
+                    "    {agent}:\n      root: {{ mechanism: jws_issuer_key, key: \"{root}\" }}\n"
+                ));
+            }
         }
         for (dialect, card) in &plan.cards {
             let far = far_ends
@@ -2858,7 +2930,11 @@ impl<'t> Matrix<'t> {
                 card = card.replace(&format!("{{far_end:{dialect}}}"), &base(dialect));
             }
             // Validate the expanded JSON before installing the persistent discovery answer.
-            let card = json::parse_value(card.as_bytes()).expect("the expanded agent card is JSON");
+            let mut card: Value =
+                json::parse_value(card.as_bytes()).expect("the expanded agent card is JSON");
+            if pinned && plan.approve.contains(dialect) {
+                card = signed_card::sign_card(card, &signer);
+            }
             *far.card.lock().expect("the far end's card") =
                 Some(json::to_vec(&card).expect("serialize the agent card"));
         }
@@ -2897,6 +2973,7 @@ impl<'t> Matrix<'t> {
             node,
             keys: AtomicU64::new(0),
             mint: plan.mint,
+            twilio_token: plan.twilio.as_ref().map(|_| TWILIO_TOKEN),
             public_url,
             whole_content: BTreeMap::new(),
             bills: BTreeMap::new(),
@@ -2909,6 +2986,7 @@ impl<'t> Matrix<'t> {
             "llm" => "allowed_pools",
             "decisions" => "allowed_decisions",
             "a2a" => "allowed_agents",
+            "streaming" => "allowed_streams",
             other => panic!("XDIALECT {other}: this harness knows no grant field for the plane"),
         }
     }
@@ -2930,7 +3008,19 @@ impl<'t> Matrix<'t> {
             // unless the plane's deployment mints its own audience and exact agent grants.
             let mut spec = json!({ "name": name });
             spec[self.grant_field()] = json!(["*"]);
-            if !self.mint.is_null() {
+            if !self.mint.is_null() && self.mint["audience"].is_null() {
+                // The plane's own grant spelled directly (`allowed_streams: ["{upstream}"]`): the
+                // key holds exactly the cell's member, and no other mint field is read.
+                let mint = expand(&self.mint, cell);
+                let field = self.grant_field();
+                let fields = mint.as_object().map_or(0, |fields| fields.len());
+                if fields != 1 || mint[field].as_array().is_none() {
+                    return Err(format!(
+                        "deploy.yaml: mint names an audience or exactly the plane's `{field}` list"
+                    ));
+                }
+                spec[field] = mint[field].clone();
+            } else if !self.mint.is_null() {
                 let mint = expand(&self.mint, cell);
                 let audience = mint["audience"]
                     .as_str()
@@ -3035,7 +3125,19 @@ impl<'t> Matrix<'t> {
         sigv4: &Value,
     ) -> Result<Answered, String> {
         let mut headers = out.headers.clone();
+        // A signed sender (the Twilio door) presents its request signature, never a key.
+        let mut signed = false;
+        for (_, value) in &mut headers {
+            if value.contains("{twilio_signature}") {
+                let token = self.twilio_token.ok_or_else(|| {
+                    "the case signs as Twilio, but deploy.yaml configures no `twilio`".to_owned()
+                })?;
+                *value = value.replace("{twilio_signature}", &twilio_signature(token, &out.target));
+                signed = true;
+            }
+        }
         match (transport, signer) {
+            _ if signed => {}
             (Transport::SigV4, Some((akid, secret))) => {
                 let (path, query) = out
                     .target
@@ -3113,7 +3215,12 @@ impl<'t> Matrix<'t> {
         let table: &'t Table = self.table;
         let case = &table.cases[&cell.case];
         let caller = expand(&case.caller[&cell.caller], cell);
-        let upstream = expand(&case.upstream[&cell.upstream], cell);
+        // A refused row's case may spell no side for its upstream (the table loader admits it):
+        // nothing is scripted there, as the plane refuses before any egress.
+        let upstream = case
+            .upstream
+            .get(&cell.upstream)
+            .map_or_else(Value::new, |spelling| expand(spelling, cell));
         let runs: Vec<Run> = match (&cell.expect, cell.mode) {
             (Expect::Refused(_), _) => vec![Run::Refused],
             (Expect::Served, Mode::Whole) => vec![Run::Whole],

@@ -458,8 +458,13 @@ fn replay_decision(book: &mut Book, row: &RulingRow) {
         return;
     }
     match (&row.item, &row.approved) {
-        (Some(item), _) if row.demoted => {
-            s.demoted.insert(item.clone());
+        (Some(item), at) if row.demoted => {
+            // The demotion of an approval the item no longer stands at (the configuration now
+            // approves it at another digest, or a later ruling did) is the operator's decision
+            // superseding it: it is not replayed.
+            if s.approval(entry, item) == at.as_deref() {
+                s.demoted.insert(item.clone());
+            }
         }
         (Some(item), at) => {
             s.granted.insert(item.clone(), at.clone());
@@ -631,6 +636,16 @@ impl TrustBook {
                 .filter(|_| old.entries.get(name).map(|e| &e.pin) == Some(&entry.pin));
             let mut s = kept.cloned().unwrap_or_else(|| Subject::declared(entry));
             s.decision_epoch = Arc::new(());
+            // An item demoted by drift is demoted against the approval it drifted from. A reload
+            // whose configuration approves the item at another digest is the operator deciding it
+            // again: the demotion of the old approval no longer stands (an operator ruling on the
+            // item, `granted`, still wins over both and keeps it).
+            if let Some(was) = old.entries.get(name) {
+                let granted = &s.granted;
+                s.demoted.retain(|item| {
+                    granted.contains_key(item) || was.approved.get(item) == entry.approved.get(item)
+                });
+            }
             if entry.rootless() {
                 s.unroot();
             }
