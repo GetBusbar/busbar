@@ -92,6 +92,12 @@ const WRITE_PAUSE_MAX_MS: u64 = 64;
 
 pub const DEFAULT_ERROR_BODY_MAX: usize = 256 * 1024;
 
+/// Audit action (`busbar::audit`): a member's far end was refused at its handshake as not the destination
+/// configured, its key moved from its pin or its certificate not naming the host (OWNER RULING 6). The
+/// event names the member set, the member, the `trigger` (`pin_mismatch`, `name_mismatch`) and the
+/// handshake's own words.
+pub const AUDIT_UPSTREAM_UNTRUSTED: &str = "upstream_untrusted";
+
 /// One member's sealed route: the need the plane declared for it, the `base_url` the target is
 /// joined onto, and its auth binding.
 #[derive(Clone)]
@@ -572,6 +578,7 @@ impl Egress {
                 local: None,
                 credential_refused: false,
                 connect_required: None,
+                untrusted: false,
                 sent: false,
                 failed: None,
                 probe_read: None,
@@ -655,6 +662,7 @@ impl Egress {
                 local: None,
                 credential_refused: false,
                 connect_required: None,
+                untrusted: false,
                 sent: false,
                 failed: None,
                 probe_read: None,
@@ -864,6 +872,10 @@ struct State {
     /// §12.12): the `RF_CONNECT_URL` minted for the caller, empty when none could be. Attempt-scoped, as
     /// `credential_refused` is.
     connect_required: Option<Box<str>>,
+    /// An attempt of this walk was refused at its handshake because its far end is not the destination
+    /// configured (`ConnCause::untrusted`). Walk-scoped, never cleared by a later attempt: an exhausted
+    /// walk that met one is refused not trusted (403), never "no upstream" (503).
+    untrusted: bool,
 
     sent: bool,
 
@@ -1992,6 +2004,48 @@ impl EgressFarEnd<'_> {
             }
             live.probe = None;
             self.lock().failed = Some(failover);
+            retirement.finish();
+        }
+        fail_over()
+    }
+
+    /// THE NOT-TRUSTED CLASS (OWNER RULING 6): the member's far end presented a key other than the one
+    /// its destination is pinned to, or a certificate that does not name the host it was dialled at
+    /// (`why`), so not a byte of the request reached it. A possible interception must not look like an
+    /// outage, so it is a hard, stated reason and never a transient failure: the member is NOT charged
+    /// to the breaker (a trip would turn the next callers' answers into "no upstream" and hide it) and
+    /// no transient upstream failure is stated against it. It is audited [`AUDIT_UPSTREAM_UNTRUSTED`]
+    /// (`busbar::audit`, at WARN), counted on `busbar_upstream_untrusted_total`, and named on the
+    /// lane's `/stats` `dead_reason` until a far end of the member answers again. The walk moves on (a
+    /// member that verifies may still serve); once none does, the unit is refused not trusted (403,
+    /// `R_NOT_TRUSTED`), never no route (503).
+    fn refuse_untrusted(&self, why: busbar_contract::conn::Untrusted, text: &str) -> FarPiece {
+        let e = self.egress;
+        let _retirement = self.retiring();
+        let live = self.lock().live.take();
+        if let Some(live) = live {
+            let mut retirement = Retirement { owner: self, live };
+            let live = &retirement.live;
+            let member_set = Self::metric_member_set(&live.member_set, &live.member);
+            let destination = live.member.destination;
+            tracing::warn!(
+                target: "busbar::audit",
+                action = AUDIT_UPSTREAM_UNTRUSTED,
+                member_set = %member_set,
+                member = %live.member.name.as_str(),
+                trigger = why.word(),
+                detail = %text,
+                "an upstream's far end is not the destination configured; nothing was sent to it and the \
+                 request is refused as not trusted (a possible interception)"
+            );
+            e.telemetry.untrusted(member_set, destination, why, text);
+            e.telemetry.failover(member_set, net::UNTRUSTED);
+            {
+                let mut w = self.lock();
+                w.untrusted = true;
+                w.failed = Some(net::UNTRUSTED);
+            }
+            // The member's probe, if this attempt held it, is released untried: no verdict either way.
             retirement.finish();
         }
         fail_over()
@@ -3439,6 +3493,13 @@ impl EgressFarEnd<'_> {
                     Some(cause) if cause.stage == CAUSE_PROXY => {
                         self.no_answer(token, target, NoAnswer::Proxy, at)
                     }
+                    // The far end is not the destination configured: a possible interception, stated as
+                    // such and never charged as an outage.
+                    Some(ConnCause {
+                        untrusted: Some(why),
+                        text,
+                        ..
+                    }) => self.refuse_untrusted(why, &text),
                     _ => self.no_answer(token, target, NoAnswer::of(ConnError::Fault), at),
                 });
             }
@@ -3510,12 +3571,18 @@ impl EgressFarEnd<'_> {
         at: Clocked,
     ) -> FarPiece {
         use busbar_contract::transport::fields::lines;
-        let ride = {
+        let (answering, ride) = {
             let w = self.lock();
-            w.live
-                .as_ref()
-                .and_then(|l| Some((l.member.destination, l.need?)))
+            let live = w.live.as_ref();
+            (
+                live.map(|l| l.member.destination),
+                live.and_then(|l| Some((l.member.destination, l.need?))),
+            )
         };
+        // A far end that answered passed its handshake: the member is no longer named not trusted.
+        if let Some(destination) = answering {
+            self.egress.telemetry.answered(destination);
+        }
         let no_keep = ResponseKeep::default();
         let keep = ride
             .and_then(|(destination, need)| self.egress.routes.get(&destination)?.ride(need))
@@ -4338,6 +4405,10 @@ impl FarEnd for EgressFarEnd<'_> {
 
     fn credential_refused(&self, _token: &Pass<Route>) -> bool {
         self.lock().credential_refused
+    }
+
+    fn untrusted(&self, _token: &Pass<Route>) -> bool {
+        self.lock().untrusted
     }
 
     fn connect_required(&self, _token: &Pass<Route>) -> Option<Box<str>> {

@@ -391,8 +391,21 @@ impl NativeFailure {
                 stage,
                 text: text.into(),
                 outbound: false,
+                untrusted: None,
             },
         }
+    }
+
+    /// The far end's handshake was refused because it is not the destination the operator configured
+    /// (`why`): stage SECURITY, in `text`, the cause marked not trusted, so the walk refuses the unit as
+    /// not trusted and charges no breaker for it.
+    pub(crate) fn untrusted(
+        why: busbar_contract::conn::Untrusted,
+        text: impl Into<std::borrow::Cow<'static, str>>,
+    ) -> Self {
+        let mut failure = Self::at(stage::SECURITY, text);
+        failure.cause.untrusted = Some(why);
+        failure
     }
 
     /// The transport answered `STREAM_BUSY`: the connection takes no new stream now. Nothing of the
@@ -413,6 +426,7 @@ impl NativeFailure {
                 stage: stage::FRAMER,
                 text: text.into(),
                 outbound: true,
+                untrusted: None,
             },
         }
     }
@@ -1343,8 +1357,8 @@ impl NativeConnection {
             .and_then(|sealed| sealed.key_pin.as_deref())
         {
             if self.peer_key_pin.as_deref() != Some(pin) {
-                return Err(NativeFailure::at(
-                    stage::SECURITY,
+                return Err(NativeFailure::untrusted(
+                    busbar_contract::conn::Untrusted::PinMismatch,
                     "the far end's key does not match the destination's pinned key",
                 ));
             }
@@ -1518,9 +1532,11 @@ impl NativeConnection {
                 }
                 // A refused handshake keeps rustls's words plus the remedy core states for an unknown issuer or a CA
                 // served as the leaf (the operator docs, "A self-signed upstream"), as every dialled handshake does.
-                let state = tls.process_new_packets().map_err(|error| {
-                    NativeFailure::at(stage::SECURITY, crate::cold::tls::handshake_refusal(&error))
-                })?;
+                // A far end that is not the destination configured (a certificate that does not name the host, a
+                // key off its pin) is refused as not trusted.
+                let state = tls
+                    .process_new_packets()
+                    .map_err(|error| crate::cold::tls::handshake_failed(&error))?;
                 let ready = state.plaintext_bytes_to_read();
                 if ready > 0 {
                     // Read straight into the zeroed room the buffer lends: no scratch zeroes per read.
@@ -1538,7 +1554,7 @@ impl NativeConnection {
                     .map_err(io_failure(stage::SECURITY))?;
                 authenticated_end = tls
                     .process_new_packets()
-                    .map_err(|error| crate::cold::conns::native_failed(stage::SECURITY, &error))?
+                    .map_err(|error| crate::cold::tls::handshake_failed(&error))?
                     .peer_has_closed();
             }
             cut = end && !authenticated_end;
@@ -1570,6 +1586,7 @@ impl NativeConnection {
                 stage: stage::SECURITY,
                 text: std::borrow::Cow::Borrowed(CUT),
                 outbound: false,
+                untrusted: None,
             });
         }
         let ended = if self.tls.is_some() {

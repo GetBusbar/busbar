@@ -77,6 +77,11 @@ impl rustls::client::danger::ServerCertVerifier for AcceptsAnyCertificate {
     }
 }
 
+/// The pinned-key verifier's refusal of a far end whose key is not one the destination is pinned to: the
+/// words the handshake fails with, and how the dial classes the failure as not trusted
+/// (`crate::cold::tls::untrusted`).
+pub(crate) const PIN_REFUSED: &str = "the peer's key is not one this destination is pinned to";
+
 /// A server-certificate verifier that runs `inner` AND then requires the peer's
 /// SubjectPublicKeyInfo to hash (SHA-256) to one of the pinned values. Over the ordinary
 /// chain-and-name verifier the pin is layered on top: a pinned key on an otherwise-invalid chain is
@@ -113,9 +118,7 @@ impl rustls::client::danger::ServerCertVerifier for PinnedKeyVerifier {
         if self.pins.contains(&digest) {
             Ok(verified)
         } else {
-            Err(rustls::Error::General(
-                "the peer's key is not one this destination is pinned to".into(),
-            ))
+            Err(rustls::Error::General(PIN_REFUSED.into()))
         }
     }
 
