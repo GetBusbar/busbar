@@ -2038,6 +2038,13 @@ impl Steps<'_> {
             spec.public_url,
         )
         .map_err(|why| OpenError::Unknown(format!("plane `{}`: {why}", spec.name)))?;
+        if let Some(audience) = audience.as_deref() {
+            // A key minted for this seat's audience is the one its consent address is visited with.
+            self.connects
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .bind_audience(spec.name, audience);
+        }
         self.seats
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -2626,6 +2633,21 @@ impl ServingReady {
         Arc::clone(self.candidate_secrets.resolver())
     }
 
+    /// D295: this candidate's plane instances, narrated through the registry that admitted them.
+    pub(crate) fn narration(&self) -> PlaneNarration {
+        PlaneNarration {
+            registry: Arc::clone(&self.built.registry),
+            planes: self
+                .instances
+                .iter()
+                .filter(|one| one.kind == KindCode::Plane)
+                .cloned()
+                .collect(),
+            public_url: self.public_url.clone(),
+            converting: self.converting,
+        }
+    }
+
     /// Reserve the complete candidate before any export pump receives a producer handle: the
     /// exports this generation opens (a runtime candidate opens none).
     pub(crate) fn export_names(&self) -> impl Iterator<Item = String> + '_ {
@@ -2646,6 +2668,48 @@ impl ServingReady {
                 .flat_map(|declared| declared.references.iter().cloned())
                 .collect(),
         }
+    }
+}
+
+/// D295: one candidate's sessionless plane narration ([`ServingReady::narration`]): each configured plane
+/// instance's bag, bound as its serving open binds it, answered by the plane's `narrate` over the lanes core
+/// holds. A plane image that does not state `FMT_NARRATES` narrates nothing.
+pub(crate) struct PlaneNarration {
+    registry: Arc<MinRegistry>,
+    planes: Vec<Configured>,
+    public_url: Option<String>,
+    converting: bool,
+}
+
+impl busbar_kernel::appbuild::BootNarrator for PlaneNarration {
+    fn narrate<'a>(
+        &'a self,
+        lanes: &'a [busbar_plugin_abi::plugin::Lane<'a>],
+    ) -> BoxFut<'a, Result<Vec<busbar_kernel::appbuild::BootLine>, String>> {
+        use busbar_kernel::appbuild::BootLine;
+        use busbar_plugin_loader::instance::BootLineKind;
+        Box::pin(async move {
+            // The route auth facts name the auth instances a serving open reads; a narration reads none.
+            let route_auth = std::collections::BTreeMap::new();
+            let mut lines = Vec::new();
+            for (_, spec) in specifications(
+                &self.planes,
+                self.public_url.as_deref(),
+                &route_auth,
+                self.converting,
+            ) {
+                let narrated = self
+                    .registry
+                    .narrate(&spec, lanes)
+                    .await
+                    .map_err(|error| super::boot::walk::OpenText(&error).to_string())?;
+                lines.extend(narrated.into_iter().map(|line| match line.kind {
+                    BootLineKind::Stderr => BootLine::Stderr(line.text),
+                    BootLineKind::Info => BootLine::Info(line.text),
+                }));
+            }
+            Ok(lines)
+        })
     }
 }
 
@@ -4457,7 +4521,7 @@ impl ValidateOpened {
     /// `auth_bindings::bind_providers`) and closed at once: the refusal of each one its image refuses, worded
     /// "provider '<p>' <style> credential (from <reference>) is invalid: <why>". A credential served by a
     /// dropped-in secret plugin is not opened here (that plugin may reach the network): boot judges it.
-    pub(crate) async fn outbound_refusals(&self, cfg: &RootCfg) -> Vec<String> {
+    pub(crate) async fn outbound_refusals(&self, cfg: &RootCfg, unset: &[String]) -> Vec<String> {
         use busbar_contract::secret::SecretAxis as _;
         use busbar_kernel::auth_bindings::{
             self, CredentialFrom, MemberView, ProviderAuth, ProviderPlan, ProviderView,
@@ -4469,11 +4533,8 @@ impl ValidateOpened {
             .iter()
             .filter_map(|(name, provider)| {
                 let word = provider.auth.as_ref()?.as_str();
-                let module = provider.api_key.source_module()?;
-                (declared(word)
-                    && !cfg.identity_providers.contains_key(word)
-                    && super::native_secrets::NATIVE.linked(module))
-                .then_some((name.as_str(), word))
+                (declared(word) && !cfg.identity_providers.contains_key(word))
+                    .then_some((name.as_str(), word))
             })
             .collect();
         let views: Vec<ProviderView<'_>> = checked
@@ -4545,6 +4606,38 @@ impl ValidateOpened {
                 |grammar| shorthand_of(&grammar.sugars, &provider.api_key),
             );
             let refs = self.prefix.refs();
+            // Settings and endpoint declarations belong to the auth image even when the
+            // credential is unavailable offline. Its ordinary check binds secret handles,
+            // so it can judge those settings without resolving or inventing a credential.
+            if let Err(error) = self
+                .built
+                .registry
+                .check_endpoints_with_refs(&spec, &refs)
+                .await
+            {
+                refusals.push(format!(
+                    "provider '{name}' {} binding `auth.{}` was refused: {}",
+                    implicit.style,
+                    implicit.name,
+                    super::boot::walk::OpenText(&error)
+                ));
+                continue;
+            }
+            // A deferred credential remains deferred, but its owner's settings check above
+            // always runs. Dropped-in secret sources are resolved only at boot.
+            if !provider
+                .api_key
+                .source_module()
+                .is_some_and(|module| super::native_secrets::NATIVE.linked(module))
+                || unset.iter().any(|name| {
+                    !name.is_empty()
+                        && described
+                            .split_once(':')
+                            .is_some_and(|(_, value)| value == name)
+                })
+            {
+                continue;
+            }
             // 1.6 growth (D_JUDGE_CREDENTIAL): an image that states the judgement for this style judges the
             // resolved credential in its pure DRY_RUN check; its refusal is the provider's credential refusal.
             // An image that states none is not called, and its `open` below judges what it judges.

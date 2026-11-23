@@ -167,6 +167,8 @@ pub(crate) struct NativeSlot {
     data_chain: Option<Arc<NativeChain>>,
     /// Every mounted plane route's `(methods, pattern)`: what a wrong method on a known path is.
     patterns: Vec<(u32, Box<str>)>,
+    /// The audiences of the seats that hold caller connections: what a visit to core's `/auth/connect` is admitted on besides a key bound to none.
+    connect_audiences: Vec<Box<str>>,
 }
 impl std::fmt::Debug for NativeSlot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -181,6 +183,11 @@ impl NativeSlot {
     /// operator slot only: a data slot with no chain is refused at boot.
     pub(crate) fn data_chain(&self) -> Option<Arc<NativeChain>> {
         self.data_chain.clone()
+    }
+
+    /// The audiences a visit to core's `/auth/connect` may be bound to ([`busbar_kernel::connections::ConnectSeats::audiences`]).
+    pub(crate) fn connect_audiences(&self) -> &[Box<str>] {
+        &self.connect_audiences
     }
 
     /// The methods mask of every mounted route whose pattern matches `path` (0 = no such path).
@@ -713,6 +720,12 @@ pub(crate) fn assemble_slot(
     let prepared = prepared
         .with_physical(plan)
         .map_err(|_| "native physical plan was already attached".to_string())?;
+    let connect_audiences = match dispatch.served.native.as_ref() {
+        Some(native) if slot == "listen" => {
+            native.connects.audiences().map(Box::<str>::from).collect()
+        }
+        _ => Vec::new(),
+    };
     Ok(Arc::new(NativeSlot {
         slot: slot.into(),
         prepared: Arc::new(prepared),
@@ -722,6 +735,7 @@ pub(crate) fn assemble_slot(
         upgrade_carrier,
         data_chain,
         patterns,
+        connect_audiences,
     }))
 }
 
@@ -822,6 +836,7 @@ pub(crate) fn assemble_admin_slot(
         upgrade_carrier: None,
         data_chain: None,
         patterns: Vec::new(),
+        connect_audiences: Vec::new(),
     }))
 }
 

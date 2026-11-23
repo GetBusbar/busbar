@@ -231,7 +231,22 @@ on its own page when it ships it. How a block lands then depends on the kind of 
   before it stays released.
 - **A realtime voice session** is screened on its text: text deltas, transcripts and tool calls (a
   tool call is held until screened, so it never runs unscreened). A block ends the session with a
-  reason. **Audio itself is not screened before playback**: it plays before its transcript exists.
+  reason.
+
+**What is screened, and what is refused.** Where an output gate is attached, every piece of content
+that would reach the caller passes an output gate first, whatever produced it: the upstream's
+answer, an answer the plane gives itself without calling an upstream, a command's answer, the
+closing part of the answer, a message a held session (a carrier) delivers later, and a message of a
+two-way session (a WebSocket or realtime session). The reply to a second upstream call the plane
+makes inside the same answer is screened too, in its own window. Only Busbar's own refusals and the
+response's status line, headers and end are not screened: they are Busbar's, not the upstream's.
+
+Content the plane states nothing about for the gates, or says it cannot describe (an image, audio,
+a block it does not model), is **refused**, never let through: the gates are not asked, and the
+caller gets the output gate's unavailable refusal (`rejected_by_gate`). Before anything was sent the
+refusal is the whole answer; after, the answer stops there; a held session or a two-way session
+ends. So a plane that has not yet been taught to describe a kind of answer cannot serve it where an
+output gate is attached.
 
 ## The other two planes: MCP tool calls and A2A submissions (1.6.0)
 

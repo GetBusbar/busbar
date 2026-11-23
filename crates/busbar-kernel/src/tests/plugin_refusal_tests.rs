@@ -177,6 +177,89 @@ async fn a_retired_key_skip_seals_one_rejected_plugin_trust_record() {
     );
 }
 
+/// #260 (DES-1): on a FIPS backend a busbar-sealed drop-in whose release does not attest the
+/// crypto-graph and fips-verify gates is refused through the real directory scan, and the boot
+/// logger seals one rejected `plugin.trust` record coded `crypto_unattested`, as it does for
+/// `external_crypto`.
+#[tokio::test]
+async fn a_fips_backend_refusal_of_an_unattested_first_party_seal_is_audited() {
+    use busbar_contract::plugin_rows::PluginRows;
+    use busbar_plugin_loader::sign::{
+        seal_test_artifact, FipsBackend, FirstPartyKey, Manifest, SigningKey, TrustPolicy,
+        FIRST_PARTY_PUBLISHER,
+    };
+
+    ensure_global_audit_stream_registered().await;
+    let file = "fips-unattested-sealed-probe.tar.gz";
+    let lib = b"fips unattested first-party probe library; refused before it is ever opened";
+    let root = SigningKey::from_bytes(&[61; 32]);
+    let manifest = seal_test_artifact(
+        &root,
+        Manifest {
+            name: "fips-unattested-sealed-probe".into(),
+            alias: "fips-unattested-sealed-probe".into(),
+            kind: "store".into(),
+            version: "1.0.0".into(),
+            publisher: FIRST_PARTY_PUBLISHER.into(),
+            abi_version: busbar_plugin_abi::versions::abi_of(
+                busbar_plugin_abi::types::KindCode::Store,
+            ),
+            ..Manifest::default()
+        },
+        lib,
+    );
+    let dir = std::env::temp_dir().join(format!(
+        "busbar-kernel-fips-unattested-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create the plugins dir");
+    let tarball = busbar_plugin_loader::tarball::package(&manifest, "libplugin.so", lib)
+        .expect("package the probe");
+    std::fs::write(dir.join(file), tarball).expect("write the probe tarball");
+    let policy = TrustPolicy {
+        allow_untrusted: true,
+        binary_version: "1.6.0".into(),
+        first_party_keys: vec![FirstPartyKey::unnamed(root.verifying_key())],
+        ..TrustPolicy::default()
+    };
+    let registry = {
+        let _fips = FipsBackend::link();
+        busbar_plugin_loader::scan_and_validate(&dir, &policy)
+            .expect("a refused plugin is skipped, not fatal")
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let loadable = PluginRows::loadable(&registry);
+    let skipped = PluginRows::skipped(&registry);
+    assert!(
+        loadable.is_empty(),
+        "a FIPS backend loads no first-party release that does not attest its gates: {loadable:?}"
+    );
+    assert_eq!(skipped.len(), 1, "the refusal is a skip: {skipped:?}");
+    assert_eq!(
+        skipped[0].code, "crypto_unattested",
+        "{}",
+        skipped[0].reason
+    );
+
+    log_scanned_rows(&loadable, &skipped, &[], "/plugins");
+
+    let resource = plugin_refusal_resource("file", file, "crypto_unattested");
+    crate::audit::auditlog::flush_pending()
+        .await
+        .expect("native refusal audit confirmed");
+    let sealed = AUDIT_LOG.list_filtered(
+        0,
+        usize::MAX,
+        Some(PluginRefusal::Trust.action()),
+        Some(&resource),
+    );
+    assert_eq!(sealed.len(), 1, "one record per refusal: {sealed:?}");
+    assert_eq!(sealed[0].outcome, "rejected");
+    assert_eq!(sealed[0].principal, PLUGIN_REFUSAL_PRINCIPAL);
+}
+
 /// FIPS admission (CRYPTO-SEAM §9 "no external"): on a crypto backend that admits no external
 /// plugin, an unsigned drop-in is refused through the real directory scan with every
 /// `plugins.trust` opt-in on, and the boot logger seals one rejected `plugin.trust` record coded
