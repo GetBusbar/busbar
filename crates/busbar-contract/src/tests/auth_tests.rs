@@ -40,8 +40,17 @@ fn login_debug_never_prints_a_credential() {
         nonce: Some("the-nonce".into()),
         login,
     };
-    let shown = format!("{callback:?} {:?}", LoginOutcome::Exchange(hop));
+    let authorize = crate::auth_calls::LoginSettled(Some(LoginOutcome::Authorize(
+        "https://login.example/authorize?state=authorize-state&nonce=authorize-nonce".into(),
+    )));
+    let shown = format!(
+        "{callback:?} {authorize:?} {:?}",
+        LoginOutcome::Exchange(hop)
+    );
     for secret in [
+        "login.example/authorize",
+        "authorize-state",
+        "authorize-nonce",
         "the-state",
         "the-nonce",
         "the-code",
