@@ -886,6 +886,9 @@ pub(crate) fn mint_policy_from_auth(
             .and_then(|s| crate::config::parse::parse_duration_secs(s).ok()),
         block_binding_modes: modes_to_wire(&policy.binding_modes),
         ceilings,
+        delegated: crate::governance::delegate_mint::DelegatedMintPolicy::from_cfg(
+            &policy.delegated_mint,
+        ),
     }
 }
 
