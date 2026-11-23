@@ -196,7 +196,7 @@ fn written(tag: &str, variant: &Variant, upstreams: &Upstreams) -> Deployment {
             url(name)
         ));
         credentials.push_str(&format!(
-            "  {name}:\n    api_key: {{ env: {variable} }}\n    auth: bearer\n"
+            "  {name}:\n    api_key: {{ env: {variable} }}\n    auth: bearer\n    allow_private: true\n"
         ));
     }
     if let Some((entry, credential)) = variant.extra_entry {
@@ -209,7 +209,7 @@ fn written(tag: &str, variant: &Variant, upstreams: &Upstreams) -> Deployment {
     let connection = |name: &str, protocol: &str, variable: &str, field: &str| -> String {
         if variant.inline {
             format!(
-                "{field}protocol: {protocol}\n{field}base_url: \"{}\"\n{field}api_key: {{ env: {variable} }}\n{field}auth: bearer\n",
+                "{field}protocol: {protocol}\n{field}base_url: \"{}\"\n{field}api_key: {{ env: {variable} }}\n{field}auth: bearer\n{field}allow_private: true\n",
                 url(name)
             )
         } else {
@@ -269,7 +269,6 @@ tools:
   servers:
     learn:
 {mcp}      core_upstream: true
-      allow_private: true
       pin:
         mechanism: unpinned
       verify_ttl: "0s"
@@ -280,8 +279,7 @@ agents:
   format: 2
   agents:
     helper:
-{a2a}      allow_private: true
-      pin: jws_issuer_key
+{a2a}      pin: jws_issuer_key
 decisions:
   catalog:
     jev-1:
