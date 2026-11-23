@@ -400,15 +400,12 @@ pub struct Manifest {
     /// `false` by default (serde-default so every existing manifest still parses).
     #[serde(default)]
     pub schema_derived: bool,
-    /// Which product this manifest was packaged for: `busbar` (the OSS engine, and the IMPLICIT
-    /// default when absent) or a sibling product's own identity (e.g. `busbar-ui`). SIGNED (covered
-    /// by the signature, so it cannot be spoofed after packing) and checked STRUCTURALLY at load
-    /// time (phase 1, [`validate_structure`]) against [`HOST_IDENTITY`] — not merely parsed and
-    /// ignored. `None` means `busbar`, so every manifest packed before this field existed (none of
-    /// them carry it) keeps parsing and loading exactly as before: this is additive, not a breaking
-    /// change. A manifest that EXPLICITLY declares a `host` other than this binary's own is a hard
-    /// structural reject, because the same `kind` string (`store`/`auth`/`secret`) can carry
-    /// entirely incompatible payload contracts across host products — see [`HOST_IDENTITY`].
+    /// The product this manifest was packaged for, such as [`HOST_IDENTITY`] for the OSS engine
+    /// or `busbar-ui` for a sibling product. The field is signed. At load time,
+    /// [`validate_structure`] rejects a declared identity that differs from the caller's host
+    /// identity because products can use the same `kind` for incompatible payload contracts.
+    /// An omitted `host` passes the host identity check for any caller, preserving compatibility
+    /// with manifests packed before this field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
     /// What the plugin DECLARES it will say to the host beyond its kind's answers (K9a, the export

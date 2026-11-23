@@ -81,17 +81,16 @@ One plugin is one `.tar.gz` per (plugin, target) containing exactly two members:
 }
 ```
 
-`host` (optional, absent above) declares which product this manifest was packaged for: `busbar`
-(the engine, and the implicit default when the field is absent, so every manifest packed before this
-field existed keeps loading unchanged) or a sibling product's own identity, e.g. `busbar-ui`.
+`host` (optional, absent above) declares the product this manifest was packaged for, such as
+`busbar` for the engine or `busbar-ui` for a sibling product. An omitted `host` passes the host
+identity check for any caller, preserving compatibility with manifests packed before this field
+existed.
 `busbar` and a sibling product like `busbar-ui` deliberately reuse this exact manifest/signing/ABI
 machinery, and their plugin `kind` strings overlap by name (`store`, `auth`, `secret`) even though
 the payload contracts are incompatible. A busbar-ui `store` plugin persists tenants/deployments,
-an engine `store` plugin persists keys/denylists. `host` is signed (covered by the manifest
-signature, so it cannot be spoofed) and checked structurally at load time: the loader refuses to
-load any manifest whose `host` is present and does not match this binary's own identity (`busbar`),
-even if the manifest is validly signed. A foreign-host plugin never gets far enough to be
-laundered through a loose trust posture.
+an engine `store` plugin persists keys/denylists. A declared `host` is covered by the manifest
+signature. The loader rejects an explicit host mismatch during structural validation, before
+applying signature and trust policy.
 
 The signature covers every field except `signature` itself (deterministic sorted-key JSON), and
 `sha256` pins the manifest to the exact library bytes, so neither the manifest nor the library can
