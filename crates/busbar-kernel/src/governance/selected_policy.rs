@@ -24,7 +24,7 @@ pub use crate::plane_driver::image_identity::PlaneImageIdentity;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SelectedTargetKind {
     Registration,
-    Model,
+    Member,
 }
 
 /// Borrowed configuration facts from the candidate generation's actual target producers.
@@ -280,10 +280,8 @@ fn check_current_target(
         || target.base_path != original.base_path
         || target.flags != original.flags
         || target.params != original.params
-        || (matches!(
-            original.identity,
-            TargetIdentity::Registration | TargetIdentity::RegistrationDialect(_)
-        ) && target.registered_upstream.as_deref() != Some(original.upstream.as_ref()))
+        || (!matches!(original.identity, TargetIdentity::Catalog { .. })
+            && target.registered_upstream.as_deref() != Some(original.upstream.as_ref()))
     {
         return Err(StalePolicyTarget);
     }
@@ -302,7 +300,7 @@ fn check_current_target(
 }
 
 /// Compare actual retained destination policy, not a plane projection or Arc identity.
-/// The selected pair already fixes target identity; model allocation names may change when
+/// The selected pair already fixes target identity; member allocation names may change when
 /// unrelated routes are inserted. Registration names are checked separately by the resolver.
 fn compatible_definition(
     original: &crate::upstreams::UpstreamDef,
