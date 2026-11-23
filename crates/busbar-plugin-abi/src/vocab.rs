@@ -118,8 +118,9 @@ pub mod route1 {
     vocab! {
     /// The body of a route describe item (the plane's D_ROUTE). Tail = the path pattern text
     /// (`/v1/chat/completions`, `/mcp`, `{*rest}` wildcard). `flags` = the route's class: no bit (a data
-    /// route) or exactly one ROUTE_* bit. `auth` = who may call: a non-empty set of WHO_* (the plane's
-    /// AUTH_* numbers).
+    /// route) or exactly one ROUTE_* bit. `auth` = 0 in a plugin's describe (1.6.0: who may call is the
+    /// route's caller class, D_ROUTE_CALLER); [`check`] reads it as the WHO_* admission bits core
+    /// derived from that class.
     #[repr(C)]
     #[derive(Clone, Copy, PartialEq, Eq, Debug, FromBytes, IntoBytes, Immutable, KnownLayout)]
     pub struct RouteRec {
@@ -153,7 +154,8 @@ pub mod route1 {
     pub const ROUTE_UPGRADE: u32 = 16;
     pub const ROUTE_ALL: u32 = 31;
 
-    /// RouteRec.auth: the numbers of the plane's AUTH_* classes.
+    /// The admission bits [`check`] judges (core-derived from a route's caller class; a plugin never
+    /// states them: [`check_caller`] and [`write_route`] judge a route by its class).
     pub const WHO_PRINCIPAL: u32 = 1;
     pub const WHO_OPTIONAL: u32 = 2;
     pub const WHO_PUBLIC: u32 = 4;
@@ -293,13 +295,14 @@ pub mod route1 {
         Ok(())
     }
 
-    /// The old route mask a plane caller class stands for while core still reads the mask (the 1.6
-    /// growth, phase 1): HOLDER is a principal (an operator on a ROUTE_ADMIN route); ANYONE is optional;
-    /// SIGNED is a principal too, yielded by the route's bound auth instances. The loader and the writer
-    /// below use this one function.
-    pub const fn caller_mask(class: u32, flags: u32) -> u32 {
+    /// The WHO_* bits [`check`] judges a class under: only the load rules' view (who may be scoped or
+    /// billed, who is an operator), never what core admits (core derives its own admission from the
+    /// class, `busbar_ports::plane::route_who_of`). Private: a plugin states a class, never a mask.
+    const fn judged_who(class: u32, flags: u32) -> u32 {
         if class == crate::plane::CALLER_ANYONE {
             WHO_OPTIONAL
+        } else if class == crate::plane::CALLER_PUBLIC {
+            WHO_PUBLIC
         } else if flags & ROUTE_ADMIN != 0 {
             WHO_OPERATOR
         } else {
@@ -307,12 +310,40 @@ pub mod route1 {
         }
     }
 
+    /// The load rules of one route as a plugin states it (1.6.0): `route.auth` is 0 and the route's
+    /// callers are `caller_class` (CALLER_HOLDER, CALLER_ANYONE, CALLER_SIGNED or CALLER_PUBLIC).
+    /// A nonzero `auth` is `Field("auth")`, any other class `Field("caller")`; then [`check`]'s rules
+    /// under the class: ANYONE and PUBLIC only on a route that judges no scope and moves no money, a
+    /// ROUTE_ADMIN route only for HOLDER (`OperatorAdmin`). The loader, the conformance suite and
+    /// [`write_route`] call this one function.
+    pub const fn check_caller(
+        route: &RouteRec,
+        admission: Option<&RouteAdmissionRec>,
+        caller_class: u32,
+        has: Has,
+    ) -> Result<(), RouteFault> {
+        if route.auth != 0 {
+            return Err(RouteFault::Field("auth"));
+        }
+        if caller_class < crate::plane::CALLER_HOLDER || caller_class > crate::plane::CALLER_PUBLIC
+        {
+            return Err(RouteFault::Field("caller"));
+        }
+        let judged = RouteRec {
+            route: route.route,
+            methods: route.methods,
+            flags: route.flags,
+            auth: judged_who(caller_class, route.flags),
+        };
+        check(&judged, admission, has)
+    }
+
     /// Why [`write_route`] wrote nothing.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub enum WriteFault {
         /// The route breaks a load rule: the loader would refuse it.
         Rule(RouteFault),
-        /// The caller class is not CALLER_HOLDER, CALLER_ANYONE or CALLER_SIGNED.
+        /// The caller class is not CALLER_HOLDER, CALLER_ANYONE, CALLER_SIGNED or CALLER_PUBLIC.
         Caller,
         /// The describe answer has no room.
         Full,
@@ -320,8 +351,8 @@ pub mod route1 {
 
     /// Writes one plane route in the one legal shape: D_ROUTE (the record with `auth` 0, then `path`),
     /// D_ROUTE_ADMISSION (`admission`, then `walk_kind`) and D_ROUTE_CALLER (`caller_class`). The route is
-    /// judged by [`check`] first, under the mask its class stands for, so a plane cannot write a route the
-    /// loader refuses; on a rule or caller fault nothing is written.
+    /// judged by [`check_caller`] first (whatever `route.auth` holds, the record is written with 0), so a
+    /// plane cannot write a route the loader refuses; on a rule or caller fault nothing is written.
     pub fn write_route<W: crate::records::Writer>(
         out: &mut W,
         route: &RouteRec,
@@ -331,17 +362,14 @@ pub mod route1 {
         caller_class: u32,
         has: Has,
     ) -> Result<(), WriteFault> {
-        use crate::plane::{CALLER_HOLDER, CALLER_SIGNED, RouteCallerRec, tag};
-        if !(CALLER_HOLDER..=CALLER_SIGNED).contains(&caller_class) {
+        use crate::plane::{tag, RouteCallerRec, CALLER_HOLDER, CALLER_PUBLIC};
+        if !(CALLER_HOLDER..=CALLER_PUBLIC).contains(&caller_class) {
             return Err(WriteFault::Caller);
         }
-        let judged = RouteRec {
-            auth: caller_mask(caller_class, route.flags),
-            ..*route
-        };
-        check(
-            &judged,
+        check_caller(
+            &RouteRec { auth: 0, ..*route },
             Some(admission),
+            caller_class,
             Has {
                 walk_kind: !walk_kind.is_empty(),
                 ..has

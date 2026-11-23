@@ -40,7 +40,8 @@ use crate::instance::ErrorBook;
 use busbar_ports::codec::fallback_usage::Declaration;
 use busbar_ports::codec::plane::decode_provider_schema;
 use busbar_ports::plane::{
-    HeadSpan, PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
+    core_carrier, route_who, route_who_of, HeadSpan, PlaneIn, PlaneOut, PlanePort, PlaneSession,
+    RouteInfo, TargetIn, UsageClass,
 };
 use busbar_ports::PluginCode;
 use busbar_ports::{CallCx, FactRef, PortError};
@@ -52,12 +53,6 @@ const GET: u32 = 1;
 const POST: u32 = 1 << 2;
 const ROUTE_BITS: u32 =
     p::ROUTE_CATALOG | p::ROUTE_ADMIN | p::ROUTE_LINE | p::ROUTE_RECOVERY | p::ROUTE_UPGRADE;
-const AUTH_BITS: u32 = p::AUTH_PRINCIPAL
-    | p::AUTH_OPTIONAL
-    | p::AUTH_PUBLIC
-    | p::AUTH_TICKET
-    | p::AUTH_SIGNED_INGRESS
-    | p::AUTH_OPERATOR;
 const MSG_BITS: u32 = p::MSG_TEXT | p::MSG_BINARY | p::MSG_FIN;
 const DX_BITS: u32 = p::DX_RESIGHT | p::DX_OUTSTANDING | p::DX_BROADCAST | p::DX_FINAL;
 
@@ -75,7 +70,10 @@ pub struct RouteAdmission {
 /// The plane-only items of one image's describe answer (§8.6), decoded once at `Registry::add`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlaneDescribe {
+    /// The declared routes; each route's `auth` holds the core admission bits (`route_who`) derived from
+    /// its D_ROUTE_CALLER class (`route_who_of`), never a plugin's mask.
     pub routes: Vec<RouteInfo>,
+    /// D_PROVIDER_PROTOCOL*: the provider-entry protocol words this plane serves, opaque to core.
     pub dialects: Vec<Box<str>>,
     /// D_PROVIDER_SCHEMA as declared by the image that opened this port.
     pub provider_schema: Option<Box<str>>,
@@ -92,8 +90,6 @@ pub struct PlaneDescribe {
     pub route_admissions: Vec<RouteAdmission>,
     /// D_ROUTE_EMPTY_WALK*: Walk routes that serve with no configured member (D168).
     pub empty_walk_routes: Vec<u32>,
-    /// D_ROUTE_CHALLENGE, at most one per route: the `WWW-Authenticate` text of the route's refusal.
-    pub route_challenges: Vec<(u32, Box<str>)>,
     /// D_SESSION_CEILING_S, at most once: the plane's stated session ceiling in whole seconds, from its
     /// protocol's specification or its own documented default. `None`: the plane states none (a
     /// describe written before the item), and the engine puts no ceiling of its own in its place.
@@ -115,7 +111,7 @@ pub struct PlaneDescribe {
     pub root_term: Option<Box<str>>,
     /// D_ADOPTS_ROOT*: (legacy dotted path, dotted path inside the plane's block), for migrate.
     pub adopts_roots: Vec<(Box<str>, Box<str>)>,
-    /// D_ROUTE_CALLER*: (route, CALLER_*), at most one per route.
+    /// D_ROUTE_CALLER*: (route, CALLER_*), exactly one per declared route.
     pub route_callers: Vec<(u32, u32)>,
     /// D_WANT_KEY*: the capacity names W_NEEDS may state.
     pub want_keys: Vec<Box<str>>,
@@ -257,23 +253,6 @@ fn dotted_ok(w: &str) -> bool {
         })
 }
 
-/// The old AUTH_* bits that mean caller class `class` (D6). A signed sender is a principal once its bound
-/// auth instance has verified it, so SIGNED admits the principal bit beside the signed-ingress one.
-fn bits_of_class(class: u32) -> u32 {
-    match class {
-        p::CALLER_ANYONE => p::AUTH_OPTIONAL | p::AUTH_PUBLIC,
-        p::CALLER_SIGNED => p::AUTH_PRINCIPAL | p::AUTH_SIGNED_INGRESS,
-        _ => p::AUTH_PRINCIPAL | p::AUTH_TICKET | p::AUTH_OPERATOR,
-    }
-}
-
-/// The AUTH_* mask a stated caller class stands for while core still reads the mask: the contract's one
-/// function (`route1::caller_mask`). SIGNED is a principal: the route's bound auth instances (core config, D6)
-/// yield it; the rule "a signed route is not served until bound" is core's, read from `route_callers`.
-fn mask_of_class(class: u32, flags: u32) -> u32 {
-    route1::caller_mask(class, flags)
-}
-
 /// The longest session ceiling the engine can enforce: whole seconds its nanosecond clock holds.
 const SESSION_CEILING_MAX_S: u64 = u64::MAX / 1_000_000_000;
 
@@ -282,7 +261,8 @@ const SESSION_CEILING_MAX_S: u64 = u64::MAX / 1_000_000_000;
 pub struct DescribeInvalid(pub &'static str);
 
 /// Decodes the plane describe items under the §8.6 describe rules. `methods`/`facts` are the image's D_METHODS
-/// and D_FACTS. Generic items (tags below 0x0100) and D_DIALECT_AUTH are the registry's and are skipped here.
+/// and D_FACTS. Generic items (tags below 0x0100) are the registry's and are skipped here. D_PROTOCOL_AUTH is
+/// judged here (shape, declared word, one per word) and read by core from the describe's items.
 pub fn decode_describe(
     describe: Records<'_>,
     methods: u64,
@@ -293,7 +273,7 @@ pub fn decode_describe(
     // lists once it is whole.
     let mut usage_classes: Vec<UsageClass> = Vec::new();
     let mut attempt_classes: Vec<Box<str>> = Vec::new();
-    let mut headers: Vec<(u32, &str)> = Vec::new();
+    let mut protocol_auth_words: Vec<&str> = Vec::new();
     let mut resource_routes: Vec<(u32, Vec<Box<str>>)> = Vec::new();
     // D_ROUTE_CHARGES bodies, judged once the routes, their admissions and the classes are known.
     let mut charges: Vec<&[u8]> = Vec::new();
@@ -307,11 +287,13 @@ pub fn decode_describe(
                 let bad = DescribeInvalid("describe.route");
                 let (r, tail) = rec.pod_tail::<p::RouteRec>().map_err(|_| bad)?;
                 let pattern = core::str::from_utf8(tail).map_err(|_| bad)?;
-                // 1.6 growth: a route that states its caller class (D_ROUTE_CALLER) may leave the mask 0;
-                // its rules are judged once the class is known, after the walk.
+                // 1.6.0: the route mask is retired. A route states its callers only as its class
+                // (D_ROUTE_CALLER, required); core derives its own admission bits from that class after the
+                // walk. A nonzero mask is refused, never read.
                 if r.auth != 0 {
-                    route_rules(&r)?;
+                    return Err(DescribeInvalid("describe.route.auth"));
                 }
+                route_rules(&r)?;
                 if pattern.is_empty() || d.routes.iter().any(|x| x.route == r.route) {
                     return Err(bad);
                 }
@@ -354,30 +336,17 @@ pub fn decode_describe(
                 }
                 resource_routes.push((h.route, kinds));
             }
-            t::D_ROUTE_CRED_HEADER => {
-                let bad = DescribeInvalid("describe.route_cred_header");
-                let (h, tail) = rec.pod_tail::<p::RouteHeaderRec>().map_err(|_| bad)?;
-                let name = core::str::from_utf8(tail).map_err(|_| bad)?;
-                let lower = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-';
-                if h._r != 0
-                    || !(1..=128).contains(&name.len())
-                    || !name.bytes().all(lower)
-                    || headers.iter().any(|(r, _)| *r == h.route)
-                {
-                    return Err(bad);
-                }
-                headers.push((h.route, name));
-            }
-            t::D_DIALECT => {
-                let bad = DescribeInvalid("describe.dialect");
+            t::D_PROVIDER_PROTOCOL => {
+                let bad = DescribeInvalid("describe.provider_protocol");
                 let word = rec.text().map_err(|_| bad)?;
                 if !word_ok(word, 128) || d.dialects.iter().any(|x| **x == *word) {
                     return Err(bad);
                 }
                 d.dialects.push(word.into());
             }
-            t::D_REGISTRATION_DEFAULT_DIALECT => {
-                let bad = DescribeInvalid("describe.registration_default_dialect");
+            t::D_PROTOCOL_AUTH => protocol_auth_words.push(protocol_auth(rec.body)?),
+            t::D_REGISTRATION_DEFAULT_PROTOCOL => {
+                let bad = DescribeInvalid("describe.registration_default_protocol");
                 if registration_default
                     .replace(rec.text().map_err(|_| bad)?)
                     .is_some()
@@ -445,20 +414,6 @@ pub fn decode_describe(
                     walk_kind: walk_kind.into(),
                 });
             }
-            t::D_ROUTE_CHALLENGE => {
-                let bad = DescribeInvalid("describe.route_challenge");
-                let (h, tail) = rec.pod_tail::<p::RouteHeaderRec>().map_err(|_| bad)?;
-                let text = core::str::from_utf8(tail).map_err(|_| bad)?;
-                if h._r != 0
-                    || !(1..=route1::CHALLENGE_MAX).contains(&text.len())
-                    || d.route_challenges
-                        .iter()
-                        .any(|(route, _)| *route == h.route)
-                {
-                    return Err(bad);
-                }
-                d.route_challenges.push((h.route, text.into()));
-            }
             t::D_SESSION_CEILING_S => {
                 let bad = DescribeInvalid("describe.session_ceiling_s");
                 let v: U64Rec = rec.pod().map_err(|_| bad)?;
@@ -523,7 +478,7 @@ pub fn decode_describe(
             }
             // D_UPSTREAM_PATH is judged with every kind's describe (`upstream_paths::validate`, from
             // `chains::decode_described`, before this decoder runs): `*`-final, at most four, disjoint.
-            t::D_UPSTREAM_PATH | t::D_PROVIDER_SCHEMA | t::D_DIALECT_AUTH => {}
+            t::D_UPSTREAM_PATH | t::D_PROVIDER_SCHEMA => {}
             // 1.6 growth (E01): the items below are decoded and held; their consumers read them from here.
             t::D_ROOT_TERM => {
                 let bad = DescribeInvalid("describe.root_term");
@@ -565,7 +520,7 @@ pub fn decode_describe(
             t::D_ROUTE_CALLER => {
                 let bad = DescribeInvalid("describe.route_caller");
                 let c: p::RouteCallerRec = rec.pod().map_err(|_| bad)?;
-                if !(p::CALLER_HOLDER..=p::CALLER_SIGNED).contains(&c.class)
+                if !(p::CALLER_HOLDER..=p::CALLER_PUBLIC).contains(&c.class)
                     || d.route_callers.iter().any(|(r, _)| *r == c.route)
                 {
                     return Err(bad);
@@ -742,29 +697,29 @@ pub fn decode_describe(
             _ => return Err(DescribeInvalid("describe")),
         }
     }
-    // 1.6 growth: each stated caller class names a declared route. A route with mask 0 takes the mask its
-    // class stands for (core reads the mask until it reads the class), then meets the route rules; a route
-    // stating both must mean one class by every bit of its mask.
-    for &(route, class) in &d.route_callers {
-        let r = d
-            .routes
-            .iter_mut()
-            .find(|r| r.route == route)
-            .ok_or(DescribeInvalid("describe.route_caller"))?;
-        if r.auth == 0 {
-            r.auth = mask_of_class(class, r.flags);
-            route_rules(&p::RouteRec {
-                route: r.route,
-                methods: r.methods,
-                flags: r.flags,
-                auth: r.auth,
-            })?;
-        } else if r.auth & !bits_of_class(class) != 0 {
+    // 1.6.0: every caller class names a declared route and every route states exactly one class. The
+    // route's core admission bits are derived from that class here (`route_who_of`), the one place, and
+    // the class rules of an admin or recovery route are judged under it.
+    for &(route, _) in &d.route_callers {
+        if !d.routes.iter().any(|r| r.route == route) {
             return Err(DescribeInvalid("describe.route_caller"));
         }
     }
-    if d.routes.iter().any(|r| r.auth == 0) {
-        return Err(DescribeInvalid("describe.route.auth"));
+    for r in &mut d.routes {
+        let class = d
+            .route_callers
+            .iter()
+            .find(|(route, _)| *route == r.route)
+            .map(|(_, class)| *class)
+            .ok_or(DescribeInvalid("describe.route_caller"))?;
+        caller_rules(r.flags, class)?;
+        let admission = d
+            .route_admissions
+            .iter()
+            .find(|a| a.route == r.route)
+            .map(|a| (a.scope, a.money, a.callers));
+        r.auth = route_who_of(class, r.flags, admission)
+            .ok_or(DescribeInvalid("describe.route_caller"))?;
     }
     if !d
         .refusal_envelope_routes
@@ -774,7 +729,15 @@ pub fn decode_describe(
         return Err(DescribeInvalid("describe.refusal_envelope"));
     }
     if registration_default.is_some_and(|word| !d.dialects.iter().any(|d| d.as_ref() == word)) {
-        return Err(DescribeInvalid("describe.registration_default_dialect"));
+        return Err(DescribeInvalid("describe.registration_default_protocol"));
+    }
+    // D_PROTOCOL_AUTH: each names one of this image's D_PROVIDER_PROTOCOL words, at most once.
+    for (at, word) in protocol_auth_words.iter().enumerate() {
+        if !d.dialects.iter().any(|d| d.as_ref() == *word)
+            || protocol_auth_words[..at].contains(word)
+        {
+            return Err(DescribeInvalid("describe.protocol_auth"));
+        }
     }
     if !d
         .route_spans
@@ -790,15 +753,6 @@ pub fn decode_describe(
         .all(|(route, _)| d.routes.iter().any(|r| r.route == *route))
     {
         return Err(DescribeInvalid("describe.head_span"));
-    }
-    for (route, name) in headers {
-        let r = d.routes.iter_mut().find(|r| r.route == route);
-        match r {
-            Some(r) if r.auth & (p::AUTH_PRINCIPAL | p::AUTH_OPTIONAL) != 0 => {
-                r.cred_header = Some(name.into())
-            }
-            _ => return Err(DescribeInvalid("describe.route_cred_header")),
-        }
     }
     // Plane 2.0 retired the fact bit that restated "some route selects": a route that names resource
     // kinds needs the image's `select_resources`, and its admission must say SCOPE_SELECTED (below).
@@ -816,7 +770,7 @@ pub fn decode_describe(
             .iter_mut()
             .find(|r| r.route == route)
             .ok_or(DescribeInvalid("describe.route_resources"))?;
-        if route.flags != 0 || route.auth != p::AUTH_PRINCIPAL {
+        if route.flags != 0 || route.auth != route_who::PRINCIPAL {
             return Err(DescribeInvalid("describe.route_resources"));
         }
         route.resource_kinds = kinds.into();
@@ -824,9 +778,6 @@ pub fn decode_describe(
     let declared = |route: u32| d.routes.iter().any(|r| r.route == route);
     if !d.route_admissions.iter().all(|a| declared(a.route)) {
         return Err(DescribeInvalid("describe.route_admission"));
-    }
-    if !d.route_challenges.iter().all(|(route, _)| declared(*route)) {
-        return Err(DescribeInvalid("describe.route_challenge"));
     }
     let any = |bit: u32| d.routes.iter().any(|r| r.flags & bit != 0);
     if any(p::ROUTE_ADMIN) != d.admin_openapi.is_some() {
@@ -915,12 +866,18 @@ fn route_charges(d: &mut PlaneDescribe, bodies: &[&[u8]]) -> Result<(), Describe
 fn route_admission_rules(d: &PlaneDescribe, methods: u64) -> Result<(), DescribeInvalid> {
     for r in &d.routes {
         let stated = d.route_admissions.iter().find(|a| a.route == r.route);
+        // The route as the plugin stated it: mask 0, its callers its class (every route has one by now).
         let route = p::RouteRec {
             route: r.route,
             methods: r.methods,
             flags: r.flags,
-            auth: r.auth,
+            auth: 0,
         };
+        let class = d
+            .route_callers
+            .iter()
+            .find(|(route, _)| *route == r.route)
+            .map_or(0, |(_, class)| *class);
         let admission = stated.map(|a| p::RouteAdmissionRec {
             route: a.route,
             scope: a.scope,
@@ -935,7 +892,7 @@ fn route_admission_rules(d: &PlaneDescribe, methods: u64) -> Result<(), Describe
             walk_kind: stated.is_some_and(|a| !a.walk_kind.is_empty()),
             method_get: GET,
         };
-        if let Err(fault) = route1::check(&route, admission.as_ref(), has) {
+        if let Err(fault) = route1::check_caller(&route, admission.as_ref(), class, has) {
             tracing::error!(
                 route = r.route,
                 pattern = %r.pattern,
@@ -958,11 +915,8 @@ fn route_admission_rules(d: &PlaneDescribe, methods: u64) -> Result<(), Describe
     Ok(())
 }
 
-/// The RouteRec.flags and auth rules of §8.6 (rounds 8, 10 and 13).
+/// The RouteRec.flags rules of §8.6 (rounds 8, 10 and 13). The callers are judged by [`caller_rules`].
 fn route_rules(r: &p::RouteRec) -> Result<(), DescribeInvalid> {
-    if r.auth == 0 || r.auth & !AUTH_BITS != 0 {
-        return Err(DescribeInvalid("describe.route.auth"));
-    }
     if r.flags & !ROUTE_BITS != 0 || r.methods == 0 {
         return Err(DescribeInvalid("describe.route"));
     }
@@ -973,18 +927,56 @@ fn route_rules(r: &p::RouteRec) -> Result<(), DescribeInvalid> {
     if r.flags & p::ROUTE_LINE != 0 && r.methods != POST {
         return Err(DescribeInvalid("describe.route_line"));
     }
-    if r.flags & p::ROUTE_RECOVERY != 0 && (r.methods != GET || r.auth != p::AUTH_PRINCIPAL) {
+    if r.flags & p::ROUTE_RECOVERY != 0 && r.methods != GET {
         return Err(DescribeInvalid("describe.route_recovery"));
     }
     if r.flags & p::ROUTE_UPGRADE != 0 && r.methods != GET {
         return Err(DescribeInvalid("describe.route_upgrade"));
     }
-    if r.flags & p::ROUTE_ADMIN != 0
-        && (r.auth != p::AUTH_OPERATOR || r.flags & p::ROUTE_CATALOG != 0)
-    {
+    if r.flags & p::ROUTE_ADMIN != 0 && r.flags & p::ROUTE_CATALOG != 0 {
         return Err(DescribeInvalid("describe.route_admin"));
     }
     Ok(())
+}
+
+/// The caller-class rules of a route (1.6.0, in place of the retired mask rules): a ROUTE_RECOVERY route
+/// and a ROUTE_ADMIN route are CALLER_HOLDER only (a verified principal; an operator on an admin route).
+fn caller_rules(flags: u32, class: u32) -> Result<(), DescribeInvalid> {
+    if flags & p::ROUTE_RECOVERY != 0 && class != p::CALLER_HOLDER {
+        return Err(DescribeInvalid("describe.route_recovery"));
+    }
+    if flags & p::ROUTE_ADMIN != 0 && class != p::CALLER_HOLDER {
+        return Err(DescribeInvalid("describe.route_admin"));
+    }
+    Ok(())
+}
+
+/// One D_PROTOCOL_AUTH body: nested TEXT protocol word (`[A-Za-z0-9._-]{1,128}`), TEXT style word
+/// (`[a-z0-9][a-z0-9-]{0,63}`), TEXT settings (one JSON object, at most 4096 bytes), nothing else. Core binds
+/// `{style, settings}` opaque and reads neither; whether the word is declared is judged once the describe is
+/// whole. Returns the word.
+fn protocol_auth<'a>(body: &'a [u8]) -> Result<&'a str, DescribeInvalid> {
+    let bad = DescribeInvalid("describe.protocol_auth");
+    let mut parts = Records::new(body);
+    let mut text = || -> Result<&'a str, DescribeInvalid> {
+        let r = parts.next().ok_or(bad)?.map_err(|_| bad)?;
+        if r.tag != g::TEXT {
+            return Err(bad);
+        }
+        r.text().map_err(|_| bad)
+    };
+    let (word, style, settings) = (text()?, text()?, text()?);
+    let style_ok = (1..=64).contains(&style.len())
+        && style
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        && !style.starts_with('-');
+    let object = settings.len() <= 4096
+        && serde_json::from_str::<serde_json::Value>(settings).is_ok_and(|v| v.is_object());
+    if parts.next().is_some() || !word_ok(word, 128) || !style_ok || !object {
+        return Err(bad);
+    }
+    Ok(word)
 }
 
 /// Which call answered. It decides what the answer may hold (§8.6). `Piece` carries `from`.
@@ -1239,7 +1231,7 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         t::OUTPUT_UNREAD => flow && !core::mem::replace(&mut s.unread, true),
         t::ATTEMPT => call == Call::Upstream || call == Call::Piece(p::FROM_UPSTREAM),
         t::CHANNEL => flow || call == Call::Probe || call == Call::Channel,
-        t::LOOKUP | t::ENTITLE | t::JUDGE | t::MINT | t::SIGN | t::CONNECT | t::TRUST => flow,
+        t::LOOKUP | t::ENTITLE | t::JUDGE | t::SIGN | t::TRUST => flow,
         t::WORK | t::RENDEZVOUS | t::OBS_SCOPE | t::CH_READY | t::I_ISSUE_FOR_RESOURCE => flow,
         t::POOL_HEALTH | t::CREDENTIAL => flow,
         t::DEMUX => call == Call::Demux && !core::mem::replace(&mut s.demux, true),
@@ -1305,9 +1297,7 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         | t::UP_BODY
         | t::UP_MSG => s.up = true,
         t::UP_END | t::UP_CUT | t::EX_MSG | t::UP_OPEN => s.up = true,
-        t::LOOKUP | t::ENTITLE | t::JUDGE | t::MINT | t::SIGN | t::CONNECT | t::TRUST => {
-            s.intent = true
-        }
+        t::LOOKUP | t::ENTITLE | t::JUDGE | t::SIGN | t::TRUST => s.intent = true,
         t::WORK | t::CHANNEL | t::RENDEZVOUS | t::OBS_SCOPE | t::OBSERVE => s.intent = true,
         t::I_ISSUE_FOR_RESOURCE | t::POOL_HEALTH | t::CREDENTIAL => s.intent = true,
         t::ATTEMPT => {
@@ -1405,7 +1395,7 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
         }
         t::UP_CARRIER => {
             let c: p::UpCarrier = rec.pod()?;
-            check(c.carrier <= p::CARRIER_DATAGRAM && c.outbound <= p::OUTBOUND_NONE)?;
+            check(plane_carrier(c.carrier) && c.outbound <= p::OUTBOUND_NONE)?;
             PlaneOut::UpCarrier {
                 carrier: c.carrier,
                 outbound: c.outbound,
@@ -1433,7 +1423,7 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
         t::UP_OPEN => empty(PlaneOut::UpOpen)?,
         t::UP_NEW => {
             let n: p::UpNew = rec.pod()?;
-            check(n.exchange >= 1 && n.carrier <= p::CARRIER_DATAGRAM)?;
+            check(n.exchange >= 1 && plane_carrier(n.carrier))?;
             check(n.outbound <= p::OUTBOUND_NONE && n._r == 0)?;
             PlaneOut::UpNew {
                 exchange: n.exchange,
@@ -1658,7 +1648,7 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
                 pool: utf8(pool)?,
             }
         }
-        t::MINT => mint(rec)?,
+
         t::I_ISSUE_FOR_RESOURCE => issue(rec)?,
         t::SIGN => {
             let (sg, payload) = rec.pod_tail::<p::SignRec>()?;
@@ -1667,20 +1657,6 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
                 check: sg.check,
                 flags: sg.flags,
                 payload,
-            }
-        }
-        t::CONNECT => {
-            let (c, tail) = rec.pod_tail::<p::ConnectRec>()?;
-            check((p::CONNECT_BEGIN..=p::CONNECT_REVOKE).contains(&c.op))?;
-            let mut n = Nested::new(tail);
-            let upstream = n.text(t::CN_UPSTREAM, 1)?.ok_or(RecErr::Size)?;
-            let return_to = n.text(t::CN_RETURN_TO, 0)?;
-            n.done()?;
-            PlaneOut::Connect {
-                check: c.check,
-                op: c.op,
-                upstream,
-                return_to,
             }
         }
         t::CHANNEL => channel(rec)?,
@@ -1829,7 +1805,14 @@ fn class_text(b: &[u8]) -> Result<&str, RecErr> {
     utf8(b)
 }
 
-/// A dialect word or ticket prefix: `[A-Za-z0-9._-]{1,max}`.
+/// A carrier a plane may state in UP_CARRIER or UP_NEW (1.6.0): CARRIER_DEFAULT (its far-end protocol is the
+/// T_PROTOCOL word) or the core datagram carrier. The retired numbers 1..=3 (core's own `core_carrier::*`) and
+/// anything else are refused.
+fn plane_carrier(carrier: u32) -> bool {
+    carrier == p::CARRIER_DEFAULT || carrier == p::CARRIER_DATAGRAM
+}
+
+/// A protocol word: `[A-Za-z0-9._-]{1,max}`.
 fn word_ok(w: &str, max: usize) -> bool {
     (1..=max).contains(&w.len())
         && w.bytes()
@@ -2033,30 +2016,6 @@ fn trust<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
     Ok(out)
 }
 
-/// MINT: MT_SCOPE?, MT_AUDIENCE?, MT_PREFIX?, MT_RECORD?, each checked (§8.6 round 15). The item carries
-/// `MintRec.flags` (MINT_ONCE), MT_PREFIX and MT_RECORD, which §12.11 `TicketMint` takes.
-fn mint<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
-    let (m, tail) = rec.pod_tail::<p::MintRec>()?;
-    check(m.flags & !p::MINT_ONCE == 0)?;
-    let mut n = Nested::new(tail);
-    let scope = n.text(t::MT_SCOPE, 0)?;
-    let audience = n.text(t::MT_AUDIENCE, 0)?;
-    let prefix = n.text(t::MT_PREFIX, 1)?;
-    check(prefix.is_none_or(|w| word_ok(w, 16) && !w.contains('.')))?;
-    let record = n.one(t::MT_RECORD)?;
-    check(record.is_none_or(|r| r.len() as u64 <= p::MAX_TICKET_RECORD))?;
-    n.done()?;
-    Ok(PlaneOut::Mint {
-        check: m.check,
-        flags: m.flags,
-        ttl_s: m.ttl_s,
-        scope,
-        audience,
-        prefix,
-        record,
-    })
-}
-
 /// I_ISSUE_FOR_RESOURCE: IssueRec, then nested IR_RESOURCE (TEXT `<kind>:<value>`, ≤ 256 bytes, both halves
 /// non-empty) and IR_RECORD? (≤ MAX_ISSUED_RECORD), nothing else; `flags` ⊆ ISSUE_ONCE. Whether the caller may
 /// hold a credential for the resource is core's judgement when it resolves the intent, not the adapter's.
@@ -2082,18 +2041,18 @@ fn issue<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
     })
 }
 
-/// CHANNEL: ChanRec, then nested TEXT key (1..=128 bytes) and, for a held request (CARRIER_DEFAULT, or the
-/// superseded CARRIER_HTTP), the head H_METHOD, H_PATH, PAIR*.
+/// CHANNEL: ChanRec, then nested TEXT key (1..=128 bytes) and, for a held request (CARRIER_DEFAULT), the head
+/// H_METHOD, H_PATH, PAIR*.
 ///
 /// IF reading: §8.6 says "ChanRec + key, then head records"; the key is the first nested record so the head can
 /// follow it in the same body.
 ///
 /// E01 phase 2: a held request names no protocol carrier number. CARRIER_DEFAULT with a head is the member's own
-/// request/reply carrier, the one CARRIER_HTTP named; core holds both as one held-request channel (the same
-/// key, the same wire), so a plane may move off the old number with no change in behaviour.
+/// request/reply carrier: core's held-request channel (`core_carrier::HTTP`). 1.6.0: a plane stating a retired
+/// carrier number (1..=3) is refused, like any number other than CARRIER_DEFAULT and CARRIER_STDIO.
 fn channel<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
     let (c, tail) = rec.pod_tail::<p::ChanRec>()?;
-    let held = c.carrier == p::CARRIER_DEFAULT || c.carrier == p::CARRIER_HTTP;
+    let held = c.carrier == p::CARRIER_DEFAULT;
     check(c.carrier == p::CARRIER_STDIO || held)?;
     check(c.flags & !(p::CH_PER_CALLER | p::CH_SERIAL) == 0 && c.framing <= p::CH_FRAME_SSE)?;
     let mut n = Nested::new(tail);
@@ -2113,8 +2072,8 @@ fn channel<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
     }
     Ok(PlaneOut::Channel {
         exchange: c.exchange,
-        // Core's held-request channel keeps its one carrier number until the retire loop renames it.
-        carrier: if held { p::CARRIER_HTTP } else { c.carrier },
+        // Core's held-request channel is core's own carrier number, never a plugin's.
+        carrier: if held { core_carrier::HTTP } else { c.carrier },
         flags: c.flags,
         framing: c.framing,
         key,
@@ -2236,15 +2195,6 @@ impl<N: Needs> PlaneAdapter<N> {
             .route_admissions
             .iter()
             .find(|admission| admission.route == route)
-    }
-
-    /// The challenge text `route` states (D_ROUTE_CHALLENGE), if it states one.
-    pub fn route_challenge(&self, route: u32) -> Option<&str> {
-        self.describe
-            .route_challenges
-            .iter()
-            .find(|(declared, _)| *declared == route)
-            .map(|(_, text)| &**text)
     }
 
     pub fn proxy(&self) -> &Proxy {
@@ -2418,10 +2368,6 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
     fn route_admission(&self, route: u32) -> Option<(u32, u32, u32, &str)> {
         PlaneAdapter::route_admission(self, route)
             .map(|a| (a.scope, a.money, a.callers, &*a.walk_kind))
-    }
-
-    fn route_challenge(&self, route: u32) -> Option<&str> {
-        PlaneAdapter::route_challenge(self, route)
     }
 
     fn route_span(&self, route: u32) -> Option<&str> {
@@ -3301,13 +3247,19 @@ mod tests {
         assert!(decode(&later).is_err());
     }
 
-    fn route(r: &mut Reply, route: u32, methods: u32, flags: u32, auth: u32, pattern: &str) {
+    /// One route as 1.6.0 states it: D_ROUTE (mask 0), its admission and, unless `class` is 0, its caller
+    /// class (D_ROUTE_CALLER).
+    fn route(r: &mut Reply, route: u32, methods: u32, flags: u32, class: u32, pattern: &str) {
         let rec = p::RouteRec {
             route,
             methods,
             flags,
-            auth,
+            auth: 0,
         };
+        if class != 0 {
+            r.put_pod(t::D_ROUTE_CALLER, &p::RouteCallerRec { route, class })
+                .unwrap();
+        }
         r.put_pod_tail(t::D_ROUTE, &rec, pattern.as_bytes())
             .unwrap();
         // Plane 2.0: every route states its admission. A catalog route walks core's pools and moves
@@ -3327,9 +3279,11 @@ mod tests {
             .unwrap();
     }
 
+    /// The retired route credential header item, by its number (1.6.0: refused, never read).
     fn cred(r: &mut Reply, route: u32, name: &str) {
+        const RETIRED_ROUTE_CRED_HEADER: u16 = 0x018E;
         let rec = p::RouteHeaderRec { route, _r: 0 };
-        r.put_pod_tail(t::D_ROUTE_CRED_HEADER, &rec, name.as_bytes())
+        r.put_pod_tail(RETIRED_ROUTE_CRED_HEADER, &rec, name.as_bytes())
             .unwrap();
     }
 
@@ -3425,37 +3379,74 @@ mod tests {
     fn the_registration_default_names_one_declared_dialect_in_any_order() {
         let decode = |words: &[&str]| {
             let mut r = Reply::new();
-            route(&mut r, 1, POST, 0, p::AUTH_PRINCIPAL, "/run");
+            route(&mut r, 1, POST, 0, p::CALLER_HOLDER, "/run");
             for word in words {
-                r.put_text(t::D_REGISTRATION_DEFAULT_DIALECT, word).unwrap();
+                r.put_text(t::D_REGISTRATION_DEFAULT_PROTOCOL, word)
+                    .unwrap();
             }
-            r.put_text(t::D_DIALECT, "ag-ui").unwrap();
-            r.put_text(t::D_DIALECT, "a2a").unwrap();
+            r.put_text(t::D_PROVIDER_PROTOCOL, "word-b").unwrap();
+            r.put_text(t::D_PROVIDER_PROTOCOL, "word-a").unwrap();
             describe(&r, p::ALL, 0)
         };
-        assert!(decode(&["a2a"]).is_ok());
-        for invalid in [&["missing"][..], &["a2a", "ag-ui"], &["a2a", "a2a"]] {
+        assert!(decode(&["word-a"]).is_ok());
+        for invalid in [
+            &["missing"][..],
+            &["word-a", "word-b"],
+            &["word-a", "word-a"],
+        ] {
             assert_eq!(
                 decode(invalid).unwrap_err(),
-                DescribeInvalid("describe.registration_default_dialect")
+                DescribeInvalid("describe.registration_default_protocol")
             );
+        }
+    }
+
+    /// 1.6.0: D_PROTOCOL_AUTH names a declared protocol word, at most once, with a style word and a JSON
+    /// object of settings; anything else is refused.
+    #[test]
+    fn a_protocol_auth_names_a_declared_word_once_with_a_style_and_an_object() {
+        let decode = |items: &[(&str, &str, &str)]| {
+            let mut r = Reply::new();
+            route(&mut r, 1, POST, 0, p::CALLER_HOLDER, "/run");
+            r.put_text(t::D_PROVIDER_PROTOCOL, "word-a").unwrap();
+            for (word, style, settings) in items {
+                let mut body = Reply::new();
+                body.put_text(g::TEXT, word).unwrap();
+                body.put_text(g::TEXT, style).unwrap();
+                body.put_text(g::TEXT, settings).unwrap();
+                r.put(t::D_PROTOCOL_AUTH, body.as_bytes()).unwrap();
+            }
+            describe(&r, p::ALL, 0)
+        };
+        assert!(decode(&[("word-a", "style-x", "{\"k\":\"v\"}")]).is_ok());
+        let bad = DescribeInvalid("describe.protocol_auth");
+        let too_big = format!("{{\"k\":\"{}\"}}", "v".repeat(4096));
+        for items in [
+            &[("word-b", "style-x", "{}")][..],
+            &[("word-a", "Style", "{}")],
+            &[("word-a", "-style", "{}")],
+            &[("word-a", "style-x", "[]")],
+            &[("word-a", "style-x", "not json")],
+            &[("word-a", "style-x", too_big.as_str())],
+            &[("word-a", "style-x", "{}"), ("word-a", "style-y", "{}")],
+        ] {
+            assert_eq!(decode(items).unwrap_err(), bad, "{items:?}");
         }
     }
 
     #[test]
     fn a_describe_decodes_routes_dialects_classes_and_the_tick() {
         let mut r = Reply::new();
-        cred(&mut r, 1, "x-sig");
-        route(&mut r, 1, POST, 0, p::AUTH_PRINCIPAL, "/v1/chat");
+        route(&mut r, 1, POST, 0, p::CALLER_HOLDER, "/v1/chat");
         route(
             &mut r,
             2,
             GET,
             p::ROUTE_RECOVERY,
-            p::AUTH_PRINCIPAL,
+            p::CALLER_HOLDER,
             "/poll/{*rest}",
         );
-        r.put_text(t::D_DIALECT, "openai").unwrap();
+        r.put_text(t::D_PROVIDER_PROTOCOL, "word-a").unwrap();
         let class = p::UsageClassRec {
             unit: p::UNIT_TOKENS,
             _r: 0,
@@ -3467,9 +3458,12 @@ mod tests {
         r.put_metric(1, 1, 1.0, &[]).unwrap();
         let d = describe(&r, p::ALL, 0).unwrap();
         assert_eq!(d.routes.len(), 2);
-        assert_eq!(d.routes[0].cred_header.as_deref(), Some("x-sig"));
+        // Each route's core admission bits come from its class, never from plugin bytes.
+        assert_eq!(d.routes[0].auth, route_who::PRINCIPAL);
+        assert_eq!(d.routes[0].cred_header, None);
         assert_eq!(d.routes[1].flags, p::ROUTE_RECOVERY);
-        assert_eq!(&*d.dialects[0], "openai");
+        assert_eq!(d.routes[1].auth, route_who::PRINCIPAL);
+        assert_eq!(&*d.dialects[0], "word-a");
         assert_eq!(d.usage_classes[0].expected_units, None);
         assert_eq!(d.tick_s, Some(30));
         assert_eq!(d.admin_openapi, None);
@@ -3482,7 +3476,7 @@ mod tests {
     fn a_plane_stating_its_path_items_loads_and_a_bad_or_second_position_refuses() {
         let stated = |items: &[(u16, &str)]| {
             let mut r = Reply::new();
-            route(&mut r, 1, POST, 0, p::AUTH_PRINCIPAL, "/v1/realtime");
+            route(&mut r, 1, POST, 0, p::CALLER_HOLDER, "/v1/realtime");
             for (tag, text) in items {
                 r.put_text(*tag, text).unwrap();
             }
@@ -3523,7 +3517,7 @@ mod tests {
     fn a_plane_stating_its_route_auth_path_loads_and_a_bad_or_second_position_refuses() {
         let stated = |items: &[(u16, &str)]| {
             let mut r = Reply::new();
-            route(&mut r, 1, POST, 0, p::AUTH_PRINCIPAL, "/v1/message");
+            route(&mut r, 1, POST, 0, p::CALLER_HOLDER, "/v1/message");
             for (tag, text) in items {
                 r.put_text(*tag, text).unwrap();
             }
@@ -3543,24 +3537,28 @@ mod tests {
     #[test]
     fn admin_routes_need_the_openapi_fragment_and_operator_auth() {
         let mut r = Reply::new();
-        route(&mut r, 1, GET, p::ROUTE_ADMIN, p::AUTH_OPERATOR, "/health");
+        route(&mut r, 1, GET, p::ROUTE_ADMIN, p::CALLER_HOLDER, "/health");
         assert_eq!(
             describe(&r, p::ALL, 0),
             Err(DescribeInvalid("describe.admin_openapi"))
         );
         r.put_text(t::D_ADMIN_OPENAPI, "{\"/health\":{}}").unwrap();
-        assert_eq!(
-            describe(&r, p::ALL, 0).unwrap().admin_openapi.as_deref(),
-            Some("{\"/health\":{}}")
-        );
+        let d = describe(&r, p::ALL, 0).unwrap();
+        assert_eq!(d.admin_openapi.as_deref(), Some("{\"/health\":{}}"));
+        // A holder on an admin route is an operator: core's bits, derived from the class.
+        assert_eq!(d.routes[0].auth, route_who::OPERATOR);
+        for class in [p::CALLER_ANYONE, p::CALLER_SIGNED, p::CALLER_PUBLIC] {
+            let mut r = Reply::new();
+            route(&mut r, 1, GET, p::ROUTE_ADMIN, class, "/health");
+            r.put_text(t::D_ADMIN_OPENAPI, "{\"/health\":{}}").unwrap();
+            assert_eq!(
+                describe(&r, p::ALL, 0),
+                Err(DescribeInvalid("describe.route_admin")),
+                "class {class}"
+            );
+        }
         let mut r = Reply::new();
-        route(&mut r, 1, GET, p::ROUTE_ADMIN, p::AUTH_PRINCIPAL, "/health");
-        assert_eq!(
-            describe(&r, p::ALL, 0),
-            Err(DescribeInvalid("describe.route_admin"))
-        );
-        let mut r = Reply::new();
-        route(&mut r, 1, GET, 0, p::AUTH_PUBLIC, "/x");
+        route(&mut r, 1, GET, 0, p::CALLER_PUBLIC, "/x");
         r.put_text(t::D_ADMIN_OPENAPI, "{}").unwrap();
         assert_eq!(
             describe(&r, p::ALL, 0),
@@ -3569,7 +3567,7 @@ mod tests {
     }
 
     #[test]
-    fn catalog_needs_render_probes_need_probe_and_auth_is_never_zero() {
+    fn catalog_needs_render_probes_need_probe_and_every_route_states_its_class() {
         let mut r = Reply::new();
         route(
             &mut r,
@@ -3577,7 +3575,7 @@ mod tests {
             GET,
             p::ROUTE_CATALOG,
             // A catalog is listed for a verified key (plane 1.0: a public caller has no scope to walk).
-            p::AUTH_PRINCIPAL,
+            p::CALLER_HOLDER,
             "/v1/models",
         );
         let no_render = p::ALL & !p::M_RENDER;
@@ -3591,27 +3589,72 @@ mod tests {
             describe(&r, no_probe, p::FB_PROBES),
             Err(DescribeInvalid("describe.probes"))
         );
+        // 1.6.0: a route without its caller class is refused.
         let mut r = Reply::new();
         route(&mut r, 1, GET, 0, 0, "/x");
         assert_eq!(
             describe(&r, p::ALL, 0),
-            Err(DescribeInvalid("describe.route.auth"))
+            Err(DescribeInvalid("describe.route_caller"))
         );
+        // A class naming no declared route is refused.
+        let mut r = Reply::new();
+        route(&mut r, 1, GET, 0, p::CALLER_HOLDER, "/x");
+        r.put_pod(
+            t::D_ROUTE_CALLER,
+            &p::RouteCallerRec {
+                route: 9,
+                class: p::CALLER_HOLDER,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            describe(&r, p::ALL, 0),
+            Err(DescribeInvalid("describe.route_caller"))
+        );
+        // The retired mask is refused whatever it holds, even beside a class.
+        for mask in [1u32, 2, 4, 8, 16, 32] {
+            let mut r = Reply::new();
+            let rec = p::RouteRec {
+                route: 1,
+                methods: GET,
+                flags: 0,
+                auth: mask,
+            };
+            r.put_pod_tail(t::D_ROUTE, &rec, b"/x").unwrap();
+            r.put_pod(
+                t::D_ROUTE_CALLER,
+                &p::RouteCallerRec {
+                    route: 1,
+                    class: p::CALLER_HOLDER,
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                describe(&r, p::ALL, 0),
+                Err(DescribeInvalid("describe.route.auth")),
+                "mask {mask}"
+            );
+        }
     }
 
+    /// 1.6.0: the route credential header item is retired: stated anywhere, on any route, it is refused as
+    /// retired, never read (the route's carriers come from its bound auth instances).
     #[test]
-    fn a_cred_header_needs_a_declared_principal_route_and_a_lowercase_name() {
-        let mut r = Reply::new();
-        route(&mut r, 1, POST, 0, p::AUTH_PUBLIC, "/hook");
-        cred(&mut r, 1, "x-sig");
-        let refused = Err(DescribeInvalid("describe.route_cred_header"));
-        assert_eq!(describe(&r, p::ALL, 0), refused);
+    fn a_route_credential_header_is_refused_as_retired() {
+        let refused = Err(DescribeInvalid("describe.retired"));
+        for (class, name) in [
+            (p::CALLER_PUBLIC, "x-sig"),
+            (p::CALLER_ANYONE, "X-Sig"),
+            (p::CALLER_HOLDER, "x-sig"),
+            (p::CALLER_SIGNED, "x-sig"),
+        ] {
+            let mut r = Reply::new();
+            route(&mut r, 1, POST, 0, class, "/hook");
+            cred(&mut r, 1, name);
+            assert_eq!(describe(&r, p::ALL, 0), refused, "class {class}");
+        }
         let mut r = Reply::new();
         cred(&mut r, 9, "x-sig");
-        assert_eq!(describe(&r, p::ALL, 0), refused);
-        let mut r = Reply::new();
-        route(&mut r, 1, POST, 0, p::AUTH_OPTIONAL, "/hook");
-        cred(&mut r, 1, "X-Sig");
         assert_eq!(describe(&r, p::ALL, 0), refused);
     }
 
@@ -3903,7 +3946,7 @@ mod tests {
         );
         assert_eq!(run(Call::Request, &r).unwrap(), ["channel 5 tools"]);
         let mut r = Reply::new();
-        r.put_pod_tail(t::CHANNEL, &chan(p::CARRIER_HTTP), key.as_bytes())
+        r.put_pod_tail(t::CHANNEL, &chan(p::CARRIER_DEFAULT), key.as_bytes())
             .unwrap();
         assert_eq!(
             run(Call::Request, &r),
@@ -3912,13 +3955,13 @@ mod tests {
         key.put_text(g::H_METHOD, "GET").unwrap();
         key.put_text(g::H_PATH, "/sse").unwrap();
         let mut r = Reply::new();
-        r.put_pod_tail(t::CHANNEL, &chan(p::CARRIER_HTTP), key.as_bytes())
+        r.put_pod_tail(t::CHANNEL, &chan(p::CARRIER_DEFAULT), key.as_bytes())
             .unwrap();
         assert!(run(Call::Request, &r).is_ok());
     }
 
-    /// E01 phase 2: a held-request CHANNEL stated on CARRIER_DEFAULT decodes exactly as the superseded
-    /// CARRIER_HTTP one does (core's one held-request channel), and needs the same head.
+    /// E01 phase 2: a held-request CHANNEL is stated on CARRIER_DEFAULT (core's one held-request channel) and
+    /// needs its head; the retired carrier numbers are refused (1.6.0).
     #[test]
     fn a_default_carrier_channel_is_the_held_request_channel() {
         let chan = |carrier: u32| p::ChanRec {
@@ -3946,10 +3989,19 @@ mod tests {
                 .unwrap();
             run(Call::Request, &r)
         };
+        // Core's held-request channel, under core's own carrier number.
         assert_eq!(
             decoded(p::CARRIER_DEFAULT).unwrap(),
-            decoded(p::CARRIER_HTTP).unwrap()
+            [format!("channel {} tools", core_carrier::HTTP)]
         );
+        // 1.6.0: the retired carrier numbers are refused from a plane, the old held-request one included.
+        for retired in [
+            core_carrier::HTTP,
+            core_carrier::GRPC,
+            core_carrier::WEBSOCKET,
+        ] {
+            assert!(decoded(retired).is_err(), "carrier {retired}");
+        }
         let mut seen = Vec::new();
         let mut r = Reply::new();
         r.put_pod_tail(t::CHANNEL, &chan(p::CARRIER_DEFAULT), headed.as_bytes())
@@ -3968,7 +4020,7 @@ mod tests {
             },
         );
         assert_eq!(seen.len(), 1);
-        assert_eq!(seen[0].0, p::CARRIER_HTTP);
+        assert_eq!(seen[0].0, core_carrier::HTTP);
         assert_eq!(seen[0].1, 2, "the head rides with the channel");
     }
 
@@ -4266,20 +4318,32 @@ mod tests {
 #[path = "plane_fallback_tests.rs"]
 mod fallback_tests;
 
-/// The two per-route describe items of plane 1.0: the admission is required and judged by the
-/// contract's load rules, the challenge is optional; both are kept as written, refused when malformed.
+/// The per-route describe items: the admission is required and judged by the contract's load rules and kept as
+/// written; the retired route challenge is refused.
 #[cfg(test)]
 mod route_item_tests {
     use super::*;
 
+    /// The retired route challenge item, by its number (1.6.0: refused, never read).
+    const RETIRED_ROUTE_CHALLENGE: u16 = 0x019B;
+
+    /// The route of these tests, as 1.6.0 states it: mask 0 and its caller class.
     fn chat_route(r: &mut Reply) {
         let rec = p::RouteRec {
             route: 1,
             methods: POST,
             flags: 0,
-            auth: p::AUTH_PRINCIPAL,
+            auth: 0,
         };
         r.put_pod_tail(t::D_ROUTE, &rec, b"/v1/chat").unwrap();
+        r.put_pod(
+            t::D_ROUTE_CALLER,
+            &p::RouteCallerRec {
+                route: 1,
+                class: p::CALLER_HOLDER,
+            },
+        )
+        .unwrap();
     }
 
     fn admission(route: u32, scope: u32, money: u32, callers: u32, walk: &str) -> Vec<u8> {
@@ -4304,17 +4368,12 @@ mod route_item_tests {
     }
 
     #[test]
-    fn a_routes_admission_and_challenge_are_kept_as_the_image_wrote_them() {
+    fn a_routes_admission_is_kept_as_the_image_wrote_it() {
         let mut r = Reply::new();
         // The items may come before the route they name.
         r.put(t::D_ROUTE_ADMISSION, &admission(1, 2, 2, 1, "pool"))
             .unwrap();
         chat_route(&mut r);
-        r.put(
-            t::D_ROUTE_CHALLENGE,
-            &challenge(1, 0, "Bearer realm=\"{public_url}\""),
-        )
-        .unwrap();
         let d = describe(&r).unwrap();
         assert_eq!(
             d.route_admissions,
@@ -4326,10 +4385,7 @@ mod route_item_tests {
                 walk_kind: "pool".into(),
             }]
         );
-        assert_eq!(
-            d.route_challenges,
-            [(1, Box::from("Bearer realm=\"{public_url}\""))]
-        );
+        assert_eq!(d.routes[0].auth, route_who::PRINCIPAL);
     }
 
     /// The contract's rule: a route without its admission item is not declared, so it cannot be mounted.
@@ -4339,12 +4395,10 @@ mod route_item_tests {
         let mut r = Reply::new();
         chat_route(&mut r);
         assert_eq!(describe(&r), bad);
-        // The challenge stays optional.
         r.put(t::D_ROUTE_ADMISSION, &admission(1, 2, 2, 1, "pool"))
             .unwrap();
         let d = describe(&r).unwrap();
         assert_eq!(d.route_admissions.len(), 1);
-        assert!(d.route_challenges.is_empty());
     }
 
     /// The load rules are the contract's (`vocab::route1::check`), against this image's methods.
@@ -4377,18 +4431,22 @@ mod route_item_tests {
             decode_describe(Records::new(r.as_bytes()), p::ALL & !p::M_UPSTREAM, 0),
             bad
         );
-        // Money on a route a public caller may reach is refused: there is nobody to charge.
-        let mut open = Reply::new();
-        let rec = p::RouteRec {
-            route: 1,
-            methods: POST,
-            flags: 0,
-            auth: p::AUTH_PUBLIC,
-        };
-        open.put_pod_tail(t::D_ROUTE, &rec, b"/open").unwrap();
-        open.put(t::D_ROUTE_ADMISSION, &admission(1, 1, 2, 1, ""))
-            .unwrap();
-        assert_eq!(describe(&open), bad);
+        // Money on a route a public or anonymous caller may reach is refused: there is nobody to charge.
+        for class in [p::CALLER_PUBLIC, p::CALLER_ANYONE] {
+            let mut open = Reply::new();
+            let rec = p::RouteRec {
+                route: 1,
+                methods: POST,
+                flags: 0,
+                auth: 0,
+            };
+            open.put_pod_tail(t::D_ROUTE, &rec, b"/open").unwrap();
+            open.put_pod(t::D_ROUTE_CALLER, &p::RouteCallerRec { route: 1, class })
+                .unwrap();
+            open.put(t::D_ROUTE_ADMISSION, &admission(1, 1, 2, 1, ""))
+                .unwrap();
+            assert_eq!(describe(&open), bad, "class {class}");
+        }
     }
 
     #[test]
@@ -4424,10 +4482,13 @@ mod route_item_tests {
         assert_eq!(describe(&not_text), bad);
     }
 
+    /// 1.6.0: the plane route challenge item is retired: stated in any shape, it is refused as retired,
+    /// never read (the 401 challenge comes from the bound auth instance's D_CHALLENGE).
     #[test]
-    fn a_challenge_with_a_nonzero_word_no_text_or_no_route_is_refused() {
-        let bad = Err(DescribeInvalid("describe.route_challenge"));
+    fn a_route_challenge_is_refused_as_retired() {
+        let bad = Err(DescribeInvalid("describe.retired"));
         for body in [
+            challenge(1, 0, "Bearer realm=\"{public_url}\""),
             challenge(1, 1, "Bearer"),
             challenge(1, 0, ""),
             challenge(9, 0, "Bearer"),
@@ -4435,18 +4496,11 @@ mod route_item_tests {
         ] {
             let mut r = Reply::new();
             chat_route(&mut r);
-            r.put(t::D_ROUTE_CHALLENGE, &body).unwrap();
-            assert_eq!(describe(&r), bad);
+            r.put(t::D_ROUTE_ADMISSION, &admission(1, 2, 2, 1, "pool"))
+                .unwrap();
+            r.put(RETIRED_ROUTE_CHALLENGE, &body).unwrap();
+            assert_eq!(describe(&r), bad, "{body:?}");
         }
-        let mut twice = Reply::new();
-        chat_route(&mut twice);
-        twice
-            .put(t::D_ROUTE_CHALLENGE, &challenge(1, 0, "Bearer"))
-            .unwrap();
-        twice
-            .put(t::D_ROUTE_CHALLENGE, &challenge(1, 0, "Basic"))
-            .unwrap();
-        assert_eq!(describe(&twice), bad);
     }
 
     /// MCP-TOOLKIND: the kinds a plane checks a grant under that no route states are kept as the

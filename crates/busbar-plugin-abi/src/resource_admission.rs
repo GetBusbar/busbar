@@ -4,7 +4,7 @@
 //! Pure resource selection and immutable forwarding descriptor facts (#408).
 //! These records are claims to validate against the retained host inventory, never capabilities.
 
-use crate::plane::{ResourceEchoRec, tag as t};
+use crate::plane::{tag as t, ResourceEchoRec};
 use crate::records::{Full, Rec, Records, U32Rec, Writer};
 
 pub const MAX_SELECTION_BYTES: usize = 16 * 1024;
@@ -123,11 +123,11 @@ pub fn echo_record(rec: Rec<'_>) -> Result<DescriptorEcho<'_>, Invalid> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Forward<'a> {
     pub descriptor: u32,
-    pub pool: &'a str,
+    pub group: &'a str,
     pub member: &'a str,
     pub upstream: &'a str,
-    pub dialect: &'a str,
-    pub model: &'a str,
+    pub protocol: &'a str,
+    pub upstream_name: &'a str,
     pub method: &'a str,
     pub target: &'a str,
 }
@@ -152,11 +152,11 @@ pub fn write_resource(out: &mut impl Writer, resource: &Resource<'_>) -> Result<
                     },
                 )?;
                 for (tag, value) in [
-                    (t::RESOURCE_POOL, f.pool),
+                    (t::RESOURCE_GROUP, f.group),
                     (t::RESOURCE_MEMBER, f.member),
                     (t::RESOURCE_UPSTREAM, f.upstream),
-                    (t::RESOURCE_DIALECT, f.dialect),
-                    (t::RESOURCE_MODEL, f.model),
+                    (t::RESOURCE_PROTOCOL, f.protocol),
+                    (t::RESOURCE_UPSTREAM_NAME, f.upstream_name),
                     (crate::records::tag::H_METHOD, f.method),
                     (crate::records::tag::H_PATH, f.target),
                 ] {
@@ -182,11 +182,11 @@ fn forward(bytes: &[u8]) -> Result<Forward<'_>, Invalid> {
             continue;
         }
         let i = match rec.tag {
-            t::RESOURCE_POOL => 0,
+            t::RESOURCE_GROUP => 0,
             t::RESOURCE_MEMBER => 1,
             t::RESOURCE_UPSTREAM => 2,
-            t::RESOURCE_DIALECT => 3,
-            t::RESOURCE_MODEL => 4,
+            t::RESOURCE_PROTOCOL => 3,
+            t::RESOURCE_UPSTREAM_NAME => 4,
             crate::records::tag::H_METHOD => 5,
             crate::records::tag::H_PATH => 6,
             _ => return Err(Invalid),
@@ -198,26 +198,27 @@ fn forward(bytes: &[u8]) -> Result<Forward<'_>, Invalid> {
             return Err(Invalid);
         }
     }
-    let [pool, member, upstream, dialect, model, method, target] = fields.map(|s| s.ok_or(Invalid));
+    let [group, member, upstream, protocol, upstream_name, method, target] =
+        fields.map(|s| s.ok_or(Invalid));
     let f = Forward {
         descriptor: id.ok_or(Invalid)?,
-        pool: pool?,
+        group: group?,
         member: member?,
         upstream: upstream?,
-        dialect: dialect?,
-        model: model?,
+        protocol: protocol?,
+        upstream_name: upstream_name?,
         method: method?,
         target: target?,
     };
     if f.descriptor == 0
-        || !valid_value(f.pool)
+        || !valid_value(f.group)
         || f.member.is_empty()
         || f.member.len() > 512
         || !valid_value(f.upstream)
-        || f.dialect.len() > 256
-        || f.model.len() > 256
-        || f.dialect.chars().any(char::is_control)
-        || f.model.chars().any(char::is_control)
+        || f.protocol.len() > 256
+        || f.upstream_name.len() > 256
+        || f.protocol.chars().any(char::is_control)
+        || f.upstream_name.chars().any(char::is_control)
         || !(1..=32).contains(&f.method.len())
         || !f.method.bytes().all(|b| b.is_ascii_uppercase())
         || f.target.len() > 8192
@@ -231,7 +232,7 @@ fn forward(bytes: &[u8]) -> Result<Forward<'_>, Invalid> {
 }
 
 /// Byte and fact limits are checked before allocating. Host validation must additionally resolve
-/// every pool/member against its actual configuration and retain the exact resulting target.
+/// every group/member against its actual configuration and retain the exact resulting target.
 pub fn decode_inventory(bytes: &[u8], byte_limit: usize) -> Result<Vec<Resource<'_>>, Invalid> {
     if bytes.len() > byte_limit {
         return Err(Invalid);
