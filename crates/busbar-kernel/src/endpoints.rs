@@ -72,21 +72,23 @@ pub async fn stats(
         .filter(|&i| lane_visible(i))
         .map(|i| {
             let mut snap = app.store.snapshot(i, t);
+            // The lane as serving holds it (usable, dead and its reason, cooldown), where a seat
+            // walks it (D228).
             if let Some(lane) = view.lane_view(i) {
-                // The served path counts into the walk's breaker, not the Store's own cells: read
-                // through the handle the root registered with the seats (D5008), by the lane's model.
-                if let Some(reading) = app
-                    .breaker_readout
-                    .as_ref()
-                    .and_then(|readout| readout.lane(lane.member))
-                {
-                    snap.ok = reading.ok;
-                    snap.err = reading.err;
-                    snap.breaker_state = reading.state;
-                }
                 if let Some(served) = served.take(lane.member, lane.route) {
                     served.overlay(&mut snap, t);
                 }
+            }
+            // The served path counts into the walk's breaker, not the Store's own cells: read
+            // through the handle the root registered with the seats (D5008), by the lane's member.
+            if let Some(reading) = app
+                .breaker_readout
+                .as_ref()
+                .and_then(|readout| readout.lane(view.lane_view(i)?.member))
+            {
+                snap.ok = reading.ok;
+                snap.err = reading.err;
+                snap.breaker_state = reading.state;
             }
             lane_body(snap, t)
         })

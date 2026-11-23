@@ -7,7 +7,7 @@
 //! The tables are resolved and frozen off the request path (`off_path::plane_native_hooks`); a
 //! request only selects from them ([`Bindings::select`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use busbar_ports::hook::HookPort;
@@ -102,6 +102,7 @@ pub struct Bindings {
     pub(crate) tables: WalkTables,
     /// What every caller group selects in every scope, decided when the tables froze.
     pub(crate) selections: Selections,
+    pub(crate) unread_output: BTreeSet<u32>,
     pub(crate) governance: Arc<GovState>,
     pub(crate) cost: Arc<CostModel>,
     pub(crate) amendments: Arc<NodeAmendments>,
@@ -116,6 +117,7 @@ pub struct Inputs {
     pub(crate) plan: WalkPlan,
     pub(crate) hooks: HookRegistry,
     pub(crate) groups: BTreeMap<String, crate::config::groups::GroupCfg>,
+    pub(crate) unread_output: BTreeSet<u32>,
 }
 
 /// What a request asks of its seat's frozen hook policy: whether a route has hooks, whether they
@@ -185,6 +187,7 @@ impl Bindings {
             policy: selected.policy.clone(),
             taps: selected.taps.clone(),
             output: Arc::clone(&selected.output),
+            allow_unread_output: self.unread_output.contains(&input.route),
             key: key.map(|k| CallerKey {
                 id: k.id.clone(),
                 name: k.name.clone(),
@@ -320,6 +323,11 @@ impl Bindings {
             output: Arc::clone(&chosen.output),
         };
         Self {
+            unread_output: if chosen.allow_unread_output {
+                routes.iter().copied().collect()
+            } else {
+                BTreeSet::new()
+            },
             scope: SeatScope {
                 section: "test".into(),
                 routes,

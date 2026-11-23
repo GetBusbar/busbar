@@ -501,14 +501,11 @@ Each of these is an owner-accepted difference from 1.5.5: additive, or strictly 
 - **Top-level validation messages keep 1.5.5's key list.** An `expected one of` list names
   exactly the keys 1.5.5 named; the plane keys (`mcp`, `oauth_as`, `tools`, `agents`, `streams`, `decisions`, …)
   parse but are not named in it.
-- **Group-limit validation messages keep 1.5.5's text.** A group limit's refusals, wherever a config
-  or group body is validated (boot/validate stderr, exit 1; the 400 `error.message` of admin groups
-  POST/PUT/PATCH, config reload and config document PUT), name the same keys in the same order as
-  1.5.5: `requests | tokens | budget | concurrent`, then `per`, `pool`, `on_exhaust`, `downgrade_to`,
-  `id`, `upstream_resource`, `per_key` and `enforcement`. The pre-release per-class token metrics
-  `tokens_input`, `tokens_output`, `tokens_cache_read` and `tokens_cache_write`, and the budget
-  options `admission` and `on_exhaustion`, were removed before release and are refused as unknown
-  keys.
+- **Group-limit validation messages keep 1.5.5's metric names and key-list prefix.** The
+  no-metric-key sentence and the `expecting` line still name `requests | tokens | budget |
+  concurrent`. The unknown-key list keeps 1.5.5's keys first; it does not name `admission` or
+  `on_exhaustion`, even though a budget limit accepts `on_exhaustion: finish`. Refusal exit codes
+  and HTTP statuses are unchanged.
 - **An inline literal where a secret reference belongs is refused without echoing it.** Every
   secret-bearing key takes a reference — `{ env: VAR }`, `{ file: /path }`, or a secret module —
   and pasting the value inline is the mistake that grammar exists to prevent. 1.5.5 rejected it

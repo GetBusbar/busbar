@@ -88,6 +88,8 @@ pub struct PlaneDescribe {
     /// the describe is refused). Each passed the contract's load rules (`vocab::route1::check`) against
     /// this image's methods; the kernel builds the route's record from it (`RouteRecord::from_wire`).
     pub route_admissions: Vec<RouteAdmission>,
+    /// D_ROUTE_EMPTY_WALK*: Walk routes that serve with no configured member (D168).
+    pub empty_walk_routes: Vec<u32>,
     /// D_ROUTE_CHALLENGE, at most one per route: the `WWW-Authenticate` text of the route's refusal.
     pub route_challenges: Vec<(u32, Box<str>)>,
     /// D_SESSION_CEILING_S, at most once: the plane's stated session ceiling in whole seconds, from its
@@ -539,6 +541,15 @@ pub fn decode_describe(
                 }
                 d.adopts_roots.push((from.into(), into.into()));
             }
+            t::D_ROUTE_EMPTY_WALK => {
+                let bad = DescribeInvalid("describe.route_empty_walk");
+                let fact = rec.pod::<U32Rec>().map_err(|_| bad)?;
+                let route = fact.value;
+                if fact._r != 0 || d.empty_walk_routes.contains(&route) {
+                    return Err(bad);
+                }
+                d.empty_walk_routes.push(route);
+            }
             t::D_ROUTE_CALLER => {
                 let bad = DescribeInvalid("describe.route_caller");
                 let c: p::RouteCallerRec = rec.pod().map_err(|_| bad)?;
@@ -831,6 +842,13 @@ pub fn decode_describe(
     }
     decode_provider_schema(describe).map_err(|_| DescribeInvalid("describe.provider_schema"))?;
     route_admission_rules(&d, methods)?;
+    if !d.empty_walk_routes.iter().all(|route| {
+        d.route_admissions
+            .iter()
+            .any(|a| a.route == *route && a.scope & route1::SCOPE_WALK != 0)
+    }) {
+        return Err(DescribeInvalid("describe.route_empty_walk"));
+    }
     Ok(d)
 }
 
@@ -1192,14 +1210,12 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         g::PAIR => upstream || flow,
         t::UP_BODY | t::UP_MSG | t::UP_END | t::UP_NEW | t::EX_MSG | t::UP_CUT => upstream || flow,
         g::CONVERSATION | t::PROJECT_FIELD | t::CONTENT => call == Call::Request,
-        // OUTPUT-GATE: once per answer, in the upstream reply's answers that carry client records or the END.
-        t::OUTPUT => {
-            call == Call::Piece(p::FROM_UPSTREAM) && !core::mem::replace(&mut s.output, true)
-        }
+        // OUTPUT-GATE: every client-delivery path can state what its gates must screen:
+        // local request answers, command replies, carrier deliveries and duplex pieces.
+        // The final cross-record checks still require client records or END.
+        t::OUTPUT => flow && !core::mem::replace(&mut s.output, true),
         // OUTPUT-GATE: as OUTPUT, once per answer: the answer hands out content its OUTPUT does not state.
-        t::OUTPUT_UNREAD => {
-            call == Call::Piece(p::FROM_UPSTREAM) && !core::mem::replace(&mut s.unread, true)
-        }
+        t::OUTPUT_UNREAD => flow && !core::mem::replace(&mut s.unread, true),
         t::ATTEMPT => call == Call::Upstream || call == Call::Piece(p::FROM_UPSTREAM),
         t::CHANNEL => flow || call == Call::Probe || call == Call::Channel,
         t::LOOKUP | t::ENTITLE | t::JUDGE | t::MINT | t::SIGN | t::CONNECT | t::TRUST => flow,
@@ -2393,6 +2409,10 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
             .map(|(_, class)| *class)
     }
 
+    fn route_serves_empty_walk(&self, route: u32) -> bool {
+        self.describe.empty_walk_routes.contains(&route)
+    }
+
     fn route_charges(&self, route: u32) -> Option<&[Box<str>]> {
         self.describe
             .route_charges
@@ -2982,7 +3002,7 @@ mod tests {
     }
 
     /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 2.4): the output document reaches core typed by the plane's
-    /// D_OUTPUT_CONTENT_TYPE, once per answer, only in the upstream reply's answers, with the client records or
+    /// D_OUTPUT_CONTENT_TYPE, once per answer, in request and piece answers, with the client records or
     /// the END it states the facts of. A plane that declared no output type, a second OUTPUT, one with neither or
     /// one in any other answer is a fault, delivered to nobody.
     #[test]
@@ -3045,15 +3065,88 @@ mod tests {
         let mut unhanded = Reply::new();
         unhanded.put(t::OUTPUT, b"{\"text\":\"hi\"}").unwrap();
         assert!(decode(declaration, up, &unhanded).is_err());
-        // Only in the upstream reply's answer.
-        assert!(decode(declaration, Call::Request, &answer(1, true)).is_err());
-        assert!(decode(declaration, Call::Piece(p::FROM_CORE), &answer(1, true)).is_err());
+        // Owner decision, spec/OUTPUT-GATE-COVERAGE-S2.md: all client-delivery paths can state output.
+        for call in [
+            Call::Request,
+            Call::Piece(p::FROM_CORE),
+            Call::Piece(p::FROM_CLIENT),
+        ] {
+            assert_eq!(
+                decode(declaration, call, &answer(1, true)).unwrap(),
+                ["other", "other", "output chat1.out 13", "end"]
+            );
+            assert!(decode(declaration, call, &answer(2, true)).is_err());
+            assert!(decode(declaration, call, &unhanded).is_err());
+            assert!(decode(bare, call, &answer(1, true)).is_err());
+        }
+        assert!(decode(declaration, Call::Upstream, &answer(1, true)).is_err());
+        assert!(decode(declaration, Call::End, &answer(1, true)).is_err());
 
         let mut long = Reply::new();
         respond(&mut long, 200);
         long.put(t::OUTPUT, &vec![b'o'; MAX_CONTENT + 1]).unwrap();
         long.put(t::END, b"").unwrap();
         assert!(decode(declaration, up, &long).is_err());
+    }
+
+    /// The unread marker has the same delivery placement as OUTPUT, including non-upstream answers.
+    #[test]
+    fn output_unread_covers_every_client_delivery_path() {
+        let bare = Declaration::new(0, &[], &[]).unwrap();
+        let declared = bare.with_output(Some("chat1.out"));
+        let decode = |declaration, call, out: &Reply| {
+            let mut unread = 0;
+            decode_answer(
+                call,
+                false,
+                declaration,
+                None,
+                None,
+                Records::new(out.as_bytes()),
+                &mut |item| {
+                    if matches!(item, PlaneOut::OutputUnread) {
+                        unread += 1;
+                    }
+                },
+            )
+            .map(|()| unread)
+        };
+        for call in [
+            Call::Request,
+            Call::Piece(p::FROM_CORE),
+            Call::Piece(p::FROM_CLIENT),
+            Call::Piece(p::FROM_UPSTREAM),
+        ] {
+            let mut answer = Reply::new();
+            answer.put(t::BODY, b"pixels").unwrap();
+            answer.put(t::OUTPUT_UNREAD, b"").unwrap();
+            assert_eq!(decode(declared, call, &answer).unwrap(), 1);
+            assert!(decode(bare, call, &answer).is_err());
+            answer.put(t::OUTPUT_UNREAD, b"").unwrap();
+            assert!(decode(declared, call, &answer).is_err());
+            let mut unhanded = Reply::new();
+            unhanded.put(t::OUTPUT_UNREAD, b"").unwrap();
+            assert!(decode(declared, call, &unhanded).is_err());
+            let mut nonempty = Reply::new();
+            nonempty.put(t::BODY, b"pixels").unwrap();
+            nonempty.put(t::OUTPUT_UNREAD, b"not empty").unwrap();
+            assert!(decode(declared, call, &nonempty).is_err());
+        }
+        for call in [
+            Call::Upstream,
+            Call::Channel,
+            Call::End,
+            Call::Rewrite,
+            Call::Render,
+            Call::Probe,
+            Call::Demux,
+            Call::Tick,
+        ] {
+            let mut answer = Reply::new();
+            answer.put(t::OUTPUT_UNREAD, b"").unwrap();
+            answer.put(t::END, b"").unwrap();
+            assert!(decode(declared, call, &answer).is_err());
+        }
     }
 
     /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 3, streamed text): a streamed answer states the output

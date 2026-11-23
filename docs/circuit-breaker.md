@@ -251,19 +251,17 @@ Both planes use the same breaker admission as the LLM plane: the MCP dispatch pa
 
 ### What a tripped target returns: MCP
 
-A tripped tool server answers HTTP **`503`** with a **`Retry-After`** header populated from the cell's own remaining cooldown: an exact number rather than a guess, the same shape budget rejection already uses with `429`. The body is a **JSON-RPC error** with code **`-32030`**, in Busbar's implementation-defined band (JSON-RPC 2.0 §5.1 reserves `-32000`..`-32099` for exactly this), carrying structured `data`:
+A tripped tool server is refused before any socket is opened, and core's walk is what refuses: the caller gets **core's status, `503`**, with a **`Retry-After`** header that core stamps from the cell's own remaining cooldown: an exact number rather than a guess, the same shape budget rejection already uses with `429`. The body is a **JSON-RPC error** with code **`-32000`** (the MCP plane's one implementation-defined refusal code) and core's message, `no upstream is available for this request`. It carries **no `data` member and no `result` member**: the body does not name the server or repeat the wait, so read the wait from `Retry-After`. A call the walk dispatched and then cut at the server's `timeout:` is answered the same way.
 
-```json
-{ "reason": "upstream_unavailable", "server": "acme", "retry_after_ms": 12000 }
-```
-
-The breaker is consulted before any socket, immediately after the authorization gate and before the dispatch loop, and the task-creating path consults it at the same position and *before* the task row is minted. [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md#what-a-tripped-upstream-returns) carries the full response.
+The breaker is consulted before any socket, immediately after the authorization gate and before the dispatch loop. [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md#what-a-tripped-upstream-returns) carries the full response.
 
 **It is an error, never a tool result with `isError: true`.** MCP's `isError` means *the tool ran and it failed*. A tripped breaker means *the call never happened*. Returning the second as the first tells the calling model that a tool executed and reported a failure. The model then reasons from a lie, and may report that false result onward as fact. The reserved JSON-RPC codes are each wrong for a specific reason: `-32603` internal error blames Busbar, `-32601` method-not-found says the tool does not exist when it does, and `-32602` invalid-params blames the caller.
 
 ### What a tripped target returns: A2A
 
-A2A has what MCP lacks: task state is first class. A fresh submission to a tripped agent yields the task state **`rejected`**, not `failed`, returned **with a task id**, alongside `503` and the same exact `Retry-After`. A verb naming an *existing* task is different: the task lives at exactly one backend and a tripped backend must not end it, so the verb gets the refusal and the row keeps its last-known state. [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md#what-a-tripped-agent-returns) carries the full response.
+A tripped agent is refused before the socket is opened: core's status, **`503`**, with the same exact **`Retry-After`**.
+
+A2A has what MCP lacks: task state is first class. A fresh submission to a tripped agent ends the task **`rejected`**, not `failed`, and the refusal names that task's id so the caller has a task to read. The error body carries core's message (`no upstream is available for this request`). On the JSON-RPC binding the error code is **`-32000`** and `error.data` holds two entries: an entry with `reason: "UNAVAILABLE"` and a `google.rpc.ResourceInfo` whose `resourceName` is the task id. On the REST binding the error's `code` is `503` and the same two entries sit in `error.details`. A verb naming an *existing* task is different: the task lives at exactly one backend and a tripped backend must not end it, so the verb gets the refusal and the row keeps its last-known state. [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md#what-a-tripped-agent-returns) carries the full response.
 
 The two states are different claims and the spec gives us both. `failed` means we tried and it broke. `rejected` means **we did not accept this work**, which is literally what a breaker refusing to start a call has done. The caller still gets a task id to poll and correlate, so it loses nothing, and **the calling agent decides whether and when to retry.** Busbar does not invent a retry schedule on another agent's behalf.
 

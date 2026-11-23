@@ -210,6 +210,7 @@ pub(crate) async fn build_boot_generation(
         rules: &opened.rules,
         boot_store: opened.core,
         secret_resolver,
+        narrator: None,
     })
     .await
 }

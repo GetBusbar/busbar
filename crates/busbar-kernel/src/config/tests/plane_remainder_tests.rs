@@ -88,7 +88,7 @@ fn a_plane_sections_rate_card_is_lifted_off_before_the_plane_sees_it() {
     );
     assert!(composed.contains_key(&lane), "{composed:?}");
     assert!(
-        !busbar_kernel_ledger::cost::flat_card_present(
+        !busbar_kernel_ledger::cost::flat_rate_card_present(
             composed
                 .keys()
                 .map(|k| busbar_kernel_ledger::cost::split_plane_lane(k).0)

@@ -926,6 +926,8 @@ async fn passed(effects: &dyn Effects, ran: &mut Ran) {
 /// refusal, rendered by the plane in the caller's dialect, is the unit's answer, as for a refused upstream
 /// answer. Refused after: the items are dropped and the response ends with what was released. Once refused,
 /// nothing the plane answers later reaches the client. A unit without an output gate screens nothing.
+/// `task` is borrowed `&mut` across the gate call: its channels are `Send`, not `Sync`, so a shared borrow
+/// held over an await would make the session's future not `Send`.
 async fn release<K: Calls + ?Sized>(
     task: &mut Task<'_, K>,
     req: &PlaneIn<'_>,

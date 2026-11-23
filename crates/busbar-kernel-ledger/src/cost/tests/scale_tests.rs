@@ -62,7 +62,7 @@ fn a_fee_of_nothing_is_an_explicit_zero_row_and_a_named_fee_bills() {
     let charged = RateCard::from_micro_rates([(LaneClass::new("m", INPUT), 5.0)], 3);
     assert_eq!(charged.fee(), 3);
     let priced_fee =
-        price_ledger(&slice, &History::opening(charged, 0)).expect("the card names a fee");
+        price_ledger(&slice, &History::opening(charged, 0)).expect("the rate card names a fee");
     assert_eq!(priced_fee.to_decimal_string(), "0.125000");
 
     let negative = RateCard::from_micro_rates([(LaneClass::new("m", INPUT), 5.0)], -7);

@@ -73,7 +73,7 @@ USAGE:
                             [--native] [--allow-unsigned]
     busbar-plugin-pack keygen
     busbar-plugin-pack canonical <tarball> [--out <file>]
-    busbar-plugin-pack release-manifest --version <n> --expires <time> --out <file> <tarball>=<target>...
+    busbar-plugin-pack release-manifest --version <n> --expires <time> [--attest <attest.json>] --out <file> <tarball>=<target>...
     busbar-plugin-pack keys-doc --spec <spec.json> --out <file>
     busbar-plugin-pack envelope --signed <file> --key <alg>:<hex> --signature <file> --out <file>
     busbar-plugin-pack keyid <alg>:<hex>
@@ -104,6 +104,10 @@ USAGE:
              writes the SIGNED BYTES of one release manifest listing each <tarball> (first-party,
              unsigned) for its <target>: name, version, target, canonical-manifest sha256 and
              length. <time> is YYYY-MM-DDTHH:MM:SSZ. The release signer signs exactly these bytes.
+             --attest writes the gate claim into every entry (`custom.attest`): {\"backend\": \"<name>\",
+             \"gates\": {\"crypto-graph\": \"<commit>\", \"fips-verify\": \"<commit>\"}}. Give it only from
+             the gate receipts of this pipeline, after both gates passed: a FIPS build loads a
+             first-party plugin only when its release attests both gates for its backend.
     keys-doc writes the SIGNED BYTES of a keys document from a JSON spec: version, expires,
              signers ([\"<alg>:<hex>\"...]), threshold, revoked_keyids, revoked_digests
              ({\"<sha256>\": \"<why>\"}). A root key signs exactly these bytes.
@@ -296,6 +300,7 @@ pub(crate) fn release_entry(tarball: &[u8], target: &str) -> Result<release_trus
         target: target.to_string(),
         sha256: sha256_hex(&bytes),
         length: bytes.len() as u64,
+        attest: None,
     })
 }
 
@@ -322,7 +327,7 @@ pub(crate) fn release_manifest_bytes(
 }
 
 fn release_manifest_cli(args: &[String]) -> Result<String, String> {
-    let (pos, flags) = flag_args(args, &["version", "expires", "out"])?;
+    let (pos, flags) = flag_args(args, &["version", "expires", "attest", "out"])?;
     let version: u64 = need(&flags, "version")?
         .parse()
         .map_err(|e| format!("--version: {e}"))?;
@@ -337,6 +342,13 @@ fn release_manifest_cli(args: &[String]) -> Result<String, String> {
             .ok_or_else(|| format!("'{p}' is not <tarball>=<target>"))?;
         targets
             .push(release_entry(&read_file(path)?, target).map_err(|e| format!("'{path}': {e}"))?);
+    }
+    if let Some(path) = flag(&flags, "attest") {
+        let attest =
+            read_attest_file(&read_file(path)?).map_err(|e| format!("--attest '{path}': {e}"))?;
+        for t in &mut targets {
+            t.attest = Some(attest.clone());
+        }
     }
     let n = targets.len();
     let bytes = release_manifest_bytes(version, expires, targets)?;
@@ -840,6 +852,13 @@ fn pack(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// The `--attest` file of `release-manifest`: one `attest` object, read by the release
+/// manifest's own wire rules so the CLI never writes a claim the loader would refuse to read.
+pub(crate) fn read_attest_file(bytes: &[u8]) -> Result<release_trust::Attest, String> {
+    let v = busbar_contract::json::parse_value(bytes).map_err(|e| format!("not JSON: {e}"))?;
+    wire::read_attest(&v)
 }
 
 #[cfg(test)]

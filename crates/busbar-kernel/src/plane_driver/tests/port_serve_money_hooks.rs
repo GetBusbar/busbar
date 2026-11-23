@@ -235,6 +235,7 @@ fn selecting(
         reads: Arc::new(|_, _, _, _| Box::pin(async { Ok(()) })),
         counters: None,
         output: Arc::default(),
+        allow_unread_output: false,
     }
 }
 
