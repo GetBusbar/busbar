@@ -85,6 +85,9 @@ fn command(dir: &Path, env: &[(&str, &str)]) -> Command {
 /// (the converting first boot upgrades the file and re-executes before it serves).
 fn serve(dir: &Path, log: &Path, data: u16, env: &[(&str, &str)]) -> common::boot::Reap {
     let file = std::fs::File::create(log).expect("the node's log");
+    // Boot can fail before the caller installs its serving-phase log guard. Keep the child's
+    // refusal in CI's saved failure output for both an early exit and a health-check timeout.
+    let _dump = common::boot::DumpOnPanic(log);
     let mut node = common::boot::Reap(
         command(dir, env)
             .stdout(file.try_clone().expect("the log, twice"))
@@ -183,8 +186,7 @@ fn a_1_5_5_keyed_provider_with_no_auth_style_boots_migrated_and_is_dialled_with_
     let sent = heads(&seen);
     assert!(
         sent.iter().any(|head| {
-            head.starts_with("POST ")
-                && head.to_ascii_lowercase().contains("bearer sk-mig-keyed")
+            head.starts_with("POST ") && head.to_ascii_lowercase().contains("bearer sk-mig-keyed")
         }),
         "the upstream is dialled with the provider's key; requests: {sent:?}"
     );
@@ -340,7 +342,12 @@ fn a_1_5_5_loopback_http_token_url_migrates_boots_and_its_mint_is_refused() {
     )
     .unwrap();
     let log = dir.join("node.log");
-    let node = serve(&dir, &log, data, &[("MIG_OAUTH_CLIENT", "client-id:client-secret")]);
+    let node = serve(
+        &dir,
+        &log,
+        data,
+        &[("MIG_OAUTH_CLIENT", "client-id:client-secret")],
+    );
     let _dump = common::boot::DumpOnPanic(&log);
     let (status, raw) = chat(data).expect("the call is answered");
     drop(node);
