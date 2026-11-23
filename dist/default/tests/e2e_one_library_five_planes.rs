@@ -155,7 +155,8 @@ impl Upstreams {
 }
 
 /// The key pin an unserved entry states: `--validate` dials nothing, so any well-formed pin roots it.
-const UNSERVED_PIN: &str = "sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae";
+const UNSERVED_PIN: &str =
+    "sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae";
 
 /// The credential the node is handed for one entry's variable: its own, unlike every other entry's.
 fn credential(variable: &str) -> String {
