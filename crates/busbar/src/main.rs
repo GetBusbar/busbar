@@ -1569,7 +1569,7 @@ async fn run(
     let (admin_trust_decide, admin_trust_read) = root::serve::admin_trust(&services);
     let app_handle =
         Arc::new(busbar_kernel::state::AppHandle::new(app).with_trust(admin_trust_read));
-    // POOL_HEALTH: the seats (opened before any App was published) read the pools of the App this
+    // MEMBER-SET HEALTH: the seats (opened before any App was published) read the member sets of the App this
     // handle serves now, through every later generation (the reload kernels share this reader).
     if let Some(kernel) = services.kernel() {
         kernel.plane_pools().bind(&app_handle);
