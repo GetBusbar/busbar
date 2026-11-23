@@ -213,9 +213,9 @@ async fn the_real_surface_bare_and_mounted() -> (axum::Router, axum::Router) {
     )
     .await
     .expect("the product builds the actual admin application");
-    if !crate::root::kernel::ROOT_CARD.keeps_store() {
+    if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
         limits.stage_boot();
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .keep_in_store(
                 built
                     .governance
@@ -226,7 +226,7 @@ async fn the_real_surface_bare_and_mounted() -> (axum::Router, axum::Router) {
                 busbar_kernel::door::op_id().counter(),
             )
             .expect("bind native price history");
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .boot_in_store(None)
             .await
             .expect("the actual configured Store boots its initial rate history");
@@ -411,9 +411,9 @@ async fn the_mounted_live_admin_door_keeps_no_verdict_apart_from_bad_credentials
         )
         .await
         .expect("the product builds the actual admin application");
-        if !crate::root::kernel::ROOT_CARD.keeps_store() {
+        if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
             limits.stage_boot();
-            crate::root::kernel::ROOT_CARD
+            crate::root::kernel::ROOT_RATE_CARD
                 .keep_in_store(
                     built
                         .governance
@@ -424,7 +424,7 @@ async fn the_mounted_live_admin_door_keeps_no_verdict_apart_from_bad_credentials
                     busbar_kernel::door::op_id().counter(),
                 )
                 .expect("bind native price history");
-            crate::root::kernel::ROOT_CARD
+            crate::root::kernel::ROOT_RATE_CARD
                 .boot_in_store(None)
                 .await
                 .expect("the actual configured Store boots its initial rate history");
@@ -731,9 +731,9 @@ async fn every_root_only_mutating_verb_seals_one_durable_row_and_a_read_seals_no
     )
     .await
     .expect("the product builds the actual admin application");
-    if !crate::root::kernel::ROOT_CARD.keeps_store() {
+    if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
         limits.stage_boot();
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .keep_in_store(
                 built
                     .governance
@@ -744,7 +744,7 @@ async fn every_root_only_mutating_verb_seals_one_durable_row_and_a_read_seals_no
                 busbar_kernel::door::op_id().counter(),
             )
             .expect("bind native price history");
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .boot_in_store(None)
             .await
             .expect("the actual configured Store boots its initial rate history");
@@ -1003,9 +1003,9 @@ async fn an_unbound_verb_is_not_served_it_answers_the_unmounted_404_and_seals_no
     )
     .await
     .expect("the product builds the actual admin application");
-    if !crate::root::kernel::ROOT_CARD.keeps_store() {
+    if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
         limits.stage_boot();
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .keep_in_store(
                 built
                     .governance
@@ -1016,7 +1016,7 @@ async fn an_unbound_verb_is_not_served_it_answers_the_unmounted_404_and_seals_no
                 busbar_kernel::door::op_id().counter(),
             )
             .expect("bind native price history");
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .boot_in_store(None)
             .await
             .expect("the actual configured Store boots its initial rate history");
@@ -1237,9 +1237,9 @@ async fn a_q71_node_replaying(
     )
     .await
     .expect("the product builds the actual admin application");
-    if !crate::root::kernel::ROOT_CARD.keeps_store() {
+    if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
         limits.stage_boot();
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .keep_in_store(
                 built
                     .governance
@@ -1250,7 +1250,7 @@ async fn a_q71_node_replaying(
                 busbar_kernel::door::op_id().counter(),
             )
             .expect("bind native price history");
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .boot_in_store(None)
             .await
             .expect("the actual configured Store boots its initial rate history");
