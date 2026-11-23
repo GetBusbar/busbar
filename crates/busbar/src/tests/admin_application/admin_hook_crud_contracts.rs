@@ -664,7 +664,8 @@ async fn test_admin_v1_delete_hook_takes_effect_live() {
         .send()
         .await
         .unwrap();
-    assert_eq!(created.status().as_u16(), 201);
+    let created_status = created.status().as_u16();
+    assert_eq!(created_status, 201, "{}", created.text().await.unwrap());
 
     let absent = client
         .delete(format!("http://{addr}/api/v1/admin/hooks/nope"))
@@ -1180,7 +1181,8 @@ async fn limit_zero_does_not_produce_a_self_referential_cursor() {
         .send()
         .await
         .unwrap();
-    assert_eq!(created.status().as_u16(), 201);
+    let created_status = created.status().as_u16();
+    assert_eq!(created_status, 201, "{}", created.text().await.unwrap());
     let deleted = admin(client.delete(format!("http://{addr}/api/v1/admin/hooks/lz-hook")))
         .send()
         .await
@@ -1432,7 +1434,8 @@ async fn test_admin_v1_hook_register_persists_to_overlay() {
         .send()
         .await
         .unwrap();
-    assert_eq!(created.status().as_u16(), 201);
+    let created_status = created.status().as_u16();
+    assert_eq!(created_status, 201, "{}", created.text().await.unwrap());
 
     let doc = busbar_kernel::config::overlay::read_async(&overlay)
         .await

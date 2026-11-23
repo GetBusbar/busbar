@@ -290,6 +290,23 @@ impl Images {
             })
             .unwrap_or_default()
     }
+    /// The `.`-joined settings paths the admitted image with this identity declares under `wanted`
+    /// (D_SECRET_PATH or D_REF_PATH) in its describe, in describe order, as a Statement's slots read;
+    /// empty for an unknown identity. A linked image has no archive digest the registry rows key its
+    /// declared positions by (`PluginRows::secret_slots`), so they are read here, of the same describe.
+    pub fn declared_paths(&self, identity: &str, wanted: u16) -> Vec<String> {
+        self.entries
+            .iter()
+            .find(|entry| entry.identity.as_ref() == identity)
+            .map(|entry| {
+                entry
+                    .described
+                    .paths(wanted)
+                    .filter_map(crate::cold::rows::settings_path)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
     /// Create an independent candidate sharing the admitted image leases, never mutating this snapshot.
     pub fn extend(&self) -> ImagesBuilder {
         ImagesBuilder {

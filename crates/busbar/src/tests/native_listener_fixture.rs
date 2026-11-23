@@ -1578,6 +1578,24 @@ async fn a_session_terminal_stage_refusal_fails_finish() {
                 .record
                 .next_seq()
         };
+        // The boot notary certifies its live key with one chain line staged after boot. Its boot
+        // gate ends only once that line is confirmed, so no boot line is in flight once the
+        // session starts.
+        let audit = fixture
+            .book
+            .audit
+            .as_ref()
+            .expect("the fixture runs the audit notary");
+        let settled = tokio::time::timeout(STEP, async {
+            while !audit.boot_ready() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        assert!(
+            settled.is_ok(),
+            "the notary's boot gate ends before the session"
+        );
         let call = tokio::spawn(chat(addr, POOL));
         let HeldUpstream {
             arrived, release, ..
