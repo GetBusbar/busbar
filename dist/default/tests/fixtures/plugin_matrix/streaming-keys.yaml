@@ -22,6 +22,10 @@ providers:
     api_key: none
 streams:
   insecure_transport: { accept: plaintext, reason: "loopback test upstream" }
+  # The session dials one of the plane's own members (PV-7).
+  models:
+    test-model:
+      provider: rt
   session:
     model: test-model
   context_window_tokens: 16384
