@@ -4,13 +4,13 @@
 //! Two-phase holds on a capped unit total: reserve before the call, settle after.
 //!
 //! Some quantities are only known once a unit has run, yet the cap on them has to be judged before
-//! it starts. For a total its plane declared reserving (`governance::units`), admission RESERVES
+//! it starts. For a hard cap (a budget) on a unit whose use the plane estimates, admission RESERVES
 //! the unit's stated estimate in every capped window the unit charges, and the end of the unit
 //! SETTLES: the actual count lands in the ledger as it always did and the hold is released. A unit
 //! that fails before it used anything releases its hold and settles nothing. A unit that tries
 //! again keeps its one hold, resized to the new estimate.
 //!
-//! One cell per (bucket, window, total) carries the sum of the live holds. The settled count is
+//! One cell per (bucket, window, unit) carries the sum of the live holds. The settled count is
 //! not kept here: it is the ledger's, and the caller states it with each reservation.
 //!
 //! THE LOCK RULE. The caller reads a cell's settled count, reserves, posts an actual count and
@@ -27,8 +27,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use busbar_contract::count::Count;
 use foldhash::{HashMap, HashMapExt};
 
-/// One capped window of one total: the bucket's stored name, the start of its window and the
-/// total's declared name. The handles are shared with the cost model and the declaration, so a
+/// One capped window of one unit: the bucket's stored name, the start of its window and the
+/// unit's name (`governance::units`). The handles are shared with the cost model and the declaration, so a
 /// hold copies no text.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CellKey {
@@ -36,8 +36,8 @@ pub struct CellKey {
     pub bucket: Arc<str>,
     /// The start of the bucket's current window.
     pub window: u64,
-    /// The total's declared name.
-    pub total: Arc<str>,
+    /// The unit's name.
+    pub unit: Arc<str>,
 }
 
 impl CellKey {
@@ -46,7 +46,7 @@ impl CellKey {
         Self {
             bucket: Arc::clone(&self.bucket),
             window: self.window,
-            total: Arc::clone(&self.total),
+            unit: Arc::clone(&self.unit),
         }
     }
 }
@@ -56,11 +56,11 @@ impl CellKey {
 pub struct Leg {
     /// The window.
     pub cell: CellKey,
-    /// The cap on the total in this window.
+    /// The cap on the unit in this window.
     pub cap: Count,
     /// What the ledger holds for the window now, read under the lock that guards it.
     pub settled: Count,
-    /// The unit's estimate of what it will use of the total.
+    /// The estimate of what the admitted unit of work will use of it.
     pub estimate: Count,
 }
 
@@ -79,7 +79,7 @@ pub struct UnitWindows {
 }
 
 /// The cells one unit holds, each with the amount held (four inline: a chain's capped windows of
-/// one total are few).
+/// one unit are few).
 type Held = smallvec::SmallVec<[(CellKey, Count); 4]>;
 
 /// One unit's hold. Dropping it releases every cell it holds, so a unit that ends on any path
@@ -220,7 +220,7 @@ fn give_back(table: &mut HashMap<CellKey, Count>, held: &mut Held) {
 }
 
 impl UnitHold {
-    /// A hold of nothing, for a unit no capped reserving total applies to. Releasing it does
+    /// A hold of nothing, for a request no hard cap with an estimate applies to. Releasing it does
     /// nothing.
     pub fn empty(owner: &Arc<UnitWindows>) -> Self {
         Self {
