@@ -1588,7 +1588,7 @@ fn backend_admits_external() -> bool {
 
 #[cfg(any(test, feature = "test-support"))]
 fn fips_backend_linked() -> bool {
-    FIPS_BACKEND.with(std::cell::Cell::get)
+    FIPS_BACKEND_GUARDS.with(|active| active.get() != 0)
 }
 
 #[cfg(not(any(test, feature = "test-support")))]
@@ -1597,7 +1597,7 @@ const fn fips_backend_linked() -> bool {
 }
 
 /// The linked crypto backend's name (`busbar_crypto::BACKEND`), the one a release attests its
-/// gates for. Under the [`FipsBackend`] test seam it is the FIPS backend's name, `fips`.
+/// gates for. Under the `FipsBackend` test seam it is the FIPS backend's name, `fips`.
 fn linked_backend() -> &'static str {
     if fips_backend_linked() {
         "fips"
@@ -1699,7 +1699,7 @@ fn backend_admission(
 
 #[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
-    static FIPS_BACKEND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FIPS_BACKEND_GUARDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// TEST SEAM, dev builds only: while the value is held, trust evaluation on this thread answers
@@ -1708,10 +1708,19 @@ std::thread_local! {
 /// second one; this substitutes only the backend's answer. It only ever narrows admission: it
 /// can make a software-backend test refuse what a FIPS build refuses, and nothing can make a FIPS
 /// build admit more, so a build that unifies `test-support` in still fails closed.
+/// The override stays active until the last guard on this thread is dropped. Each guard
+/// is bound to the thread that created it.
+///
+/// ```compile_fail
+/// use busbar_artifact_verifier::sign::FipsBackend;
+///
+/// let guard = FipsBackend::link();
+/// std::thread::spawn(move || drop(guard));
+/// ```
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Debug)]
 pub struct FipsBackend {
-    was: bool,
+    _thread: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1719,8 +1728,12 @@ impl FipsBackend {
     /// Judge as a FIPS backend on this thread until the value is dropped.
     #[must_use]
     pub fn link() -> Self {
+        FIPS_BACKEND_GUARDS.with(|active| {
+            let next = active.get().checked_add(1).expect("too many FIPS guards");
+            active.set(next);
+        });
         Self {
-            was: FIPS_BACKEND.with(|stated| stated.replace(true)),
+            _thread: std::marker::PhantomData,
         }
     }
 }
@@ -1728,7 +1741,8 @@ impl FipsBackend {
 #[cfg(any(test, feature = "test-support"))]
 impl Drop for FipsBackend {
     fn drop(&mut self) {
-        FIPS_BACKEND.with(|stated| stated.set(self.was));
+        // A guard stored in thread-local state can also be dropped during thread teardown.
+        let _ = FIPS_BACKEND_GUARDS.try_with(|active| active.set(active.get().saturating_sub(1)));
     }
 }
 
