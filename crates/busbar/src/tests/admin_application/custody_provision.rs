@@ -100,6 +100,10 @@ async fn mint_failure_after_the_provision_commit_still_records_the_committed_gro
     )
     .await;
     let handle = Arc::clone(served.handle());
+    assert!(
+        handle.load().config_path.is_some(),
+        "provisioning runs over the deployment's configuration file"
+    );
     let (address, serving_task, _served) = served.into_parts();
     let client = crate::root::test_plugins::operator_client();
     let versions_before = handle
