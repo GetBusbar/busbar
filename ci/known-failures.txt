@@ -1,4 +1,4 @@
-# Ratchet (FLOW v2, D-RC-WAIVER): failing test ids. Baseline 405 (run 37494, 2026-11-22 23:56); now exactly the ids failing in run 38298 (integration 4366282a): 110.
+# Ratchet (FLOW v2, D-RC-WAIVER): failing test ids. Baseline 405 (run 37494, 2026-11-22 23:56); now exactly the ids failing in run 38331 (integration fccfd567): 93.
 # Green-for-merge = compiles, nothing outside this list fails, and nothing on this list passes. The list only shrinks. Empty = true green.
 busbar-ci-checks::bin/busbar-ci-checks::no_serde_json::no_serde_json_tests::no_first_party_code_names_serde_json_outside_the_wave_3_list
 busbar-ci-checks::real_tree::core_tree_has_zero_boundary_findings
@@ -8,7 +8,6 @@ busbar-default::bin/busbar::distribution::admin_application_admin_hook_attachmen
 busbar-default::bin/busbar::distribution::admin_application_admin_hook_settings_ack::test_admin_v1_hook_settings_patch_commit_on_ack_and_schema
 busbar-default::bin/busbar::distribution::admin_application_admin_named_map_scope::test_admin_v1_named_map_rejects_an_under_scoped_caller
 busbar-default::bin/busbar::distribution::admin_application_admin_openapi_route_parity::test_admin_v1_openapi_paths_all_resolve
-busbar-default::bin/busbar::distribution::admin_application_service_cross_usage::one_recorded_usage_is_one_number_on_every_surface
 busbar-default::bin/busbar::distribution::admin_configuration_health::info_readiness_equals_readyz_with_the_upstream_down
 busbar-default::bin/busbar::distribution::admin_configuration_health::test_admin_v1_config_apply_body_swaps_and_carries_health
 busbar-default::bin/busbar::distribution::admin_configuration_health::test_admin_v1_config_reload_swaps_disk_truth_and_carries_health
@@ -27,19 +26,8 @@ busbar-default::bin/busbar::distribution::every_write_audited::every_refused_wri
 busbar-default::bin/busbar::distribution::every_write_audited::every_refused_write_is_audited_once_4
 busbar-default::bin/busbar::distribution::kernel_application_auth_linked_contracts::actual_operator_and_signing_file_reload_preserves_governance_and_fails_closed
 busbar-default::bin/busbar::distribution::misc_ingress_terminal::the_refused_terminal_labels_a_configured_pool_with_its_name
-busbar-default::bin/busbar::distribution::oauth2_application::code_flow_tests::a_request_naming_no_scope_is_shown_the_default_it_is_granted
 busbar-default::bin/busbar::distribution::oauth2_application::code_flow_tests::default_profile_code_reuse_revokes_the_previously_admitted_token
-busbar-default::bin/busbar::distribution::oauth2_application::code_flow_tests::dynamic_client_registration_admits_a_client_end_to_end
-busbar-default::bin/busbar::distribution::oauth2_application::code_flow_tests::the_authorization_code_flow_mints_and_exchanges_a_code
 busbar-default::bin/busbar::distribution::oauth2_application::code_flow_tests::the_consent_screen_names_a_requested_scope_and_an_empty_grant
-busbar-default::bin/busbar::distribution::oauth2_application::code_flow_tests::the_default_profile_binds_public_codes_to_client_redirect_and_pkce
-busbar-default::bin/busbar::distribution::oauth2_application::device_tests::advertised_device_flow_requires_confirmation_mints_and_revokes
-busbar-default::bin/busbar::distribution::oauth2_application::fapi2_tests::a_dpop_bound_token_reaches_the_resource_with_its_proof
-busbar-default::bin/busbar::distribution::oauth2_application::fapi2_tests::a_ps256_client_runs_the_profile_and_rs256_is_refused
-busbar-default::bin/busbar::distribution::oauth2_application::fapi2_tests::a_token_revoked_by_code_reuse_no_longer_reaches_the_resource
-busbar-default::bin/busbar::distribution::oauth2_application::fapi2_tests::an_inbound_receipt_preserves_real_dpop_proof_checks_and_single_use
-busbar-default::bin/busbar::distribution::oauth2_application::fapi2_tests::the_resource_refuses_what_rfc_9449_forbids
-busbar-default::bin/busbar::distribution::oauth2_application::fapi2_tests::with_an_authorization_server_a_bound_token_is_admitted_only_with_its_proof
 busbar-default::bin/busbar::distribution::plane_pool_health::pool_health_reads_the_serving_generations_live_lanes
 busbar-default::bin/busbar::distribution::service_plane_usage::mixed_traffic_agrees_with_the_budget_book
 busbar-default::bin/busbar::distribution::service_plane_usage::two_sessions_price_their_session_fee_on_admin_usage
@@ -49,12 +37,7 @@ busbar-default::bin/busbar::native_stats_lanes::test_admin_v1_pool_detail_report
 busbar-default::bin/busbar::native_stats_lanes::the_scrape_states_a_lane_its_upstream_refused_unavailable
 busbar-default::bin/busbar::root::durability::unit_checkpoint::tests::actual_store_terminal_replay_after_apply_before_ack_does_not_double_charge
 busbar-default::bin/busbar::root::listener_native::framed_tests::eof_errors_an_unfinished_body_without_invalidating_a_piece_end_body
-busbar-default::bin/busbar::root::min3_boot::fixture::native_export_lifecycle::installed_export_routes_and_restart_pending_follow_add_remove_and_reversion
 busbar-default::bin/busbar::root::units_admin::admin_mount::admin_path_without_plane_face::a_booted_nodes_recovery_verbs_reach_its_configured_store_through_the_book
-busbar-default::bin/busbar::root::units_admin::admin_mount::admin_path_without_plane_face::a_rejected_approval_is_audited
-busbar-default::bin/busbar::root::units_admin::admin_mount::admin_path_without_plane_face::the_mounted_live_admin_door_keeps_no_verdict_apart_from_bad_credentials
-busbar-default::bin/busbar::root::units_admin::admin_mount::admin_path_without_plane_face::the_served_audit_body_is_byte_identical_with_and_without_the_root
-busbar-default::bin/busbar::root::units_admin::admin_mount::admin_path_without_plane_face::the_trust_verbs_decide_over_the_kernels_trust_book
 busbar-default::bin/busbar::root::units_admin::admin_mount::admin_path_without_plane_face::unauthorized_trust_mutation_changes_nothing_and_is_audited
 busbar-default::boot_lines_neutrality::boot_lines_match_1_5_5_shape
 busbar-default::c_a2a_push_url_set_time::push_urls_are_judged_at_set_time
