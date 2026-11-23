@@ -151,12 +151,16 @@ impl<'a> IssuedFor<'a> {
     /// The admitted ticket's identity carries the resource sealed in it (its `scope` claim) and it names a resource
     /// of this route.
     fn admits(&self, identity: &Identity) -> bool {
-        identity
-            .claims()
-            .find(|(name, _)| *name == "scope")
-            .and_then(|(_, sealed)| std::str::from_utf8(sealed).ok())
-            .is_some_and(|sealed| self.names(sealed))
+        sealed_resource(identity).is_some_and(|sealed| self.names(sealed))
     }
+}
+
+/// The resource sealed in an admitted ticket (its `scope` claim, `<kind>:<value>`), as its identity carries it.
+fn sealed_resource(identity: &Identity) -> Option<&str> {
+    identity
+        .claims()
+        .find(|(name, _)| *name == "scope")
+        .and_then(|(_, sealed)| std::str::from_utf8(sealed).ok())
 }
 
 /// The tickets one plane instance admits.
@@ -295,6 +299,10 @@ pub struct Admitted {
     /// `None`: the plane is handed no identity.
     pub identity: Option<Identity>,
     ticket_record: Option<SecureVec>,
+    /// The resource (`<kind>:<value>`) sealed in the credential core issued that admitted the request on a HOLDER
+    /// route; `None` for every other admission. The session binds the request's walk to its member
+    /// (`port_serve::issued_walk`).
+    issued_for: Option<Box<str>>,
 }
 
 /// The class and the identity's length: the identity bytes and the ticket record are credentials-adjacent and
@@ -315,6 +323,7 @@ impl Admitted {
             auth,
             identity: Some(identity),
             ticket_record: None,
+            issued_for: None,
         }
     }
 
@@ -327,7 +336,22 @@ impl Admitted {
             auth: TICKET,
             identity: Some(identity),
             ticket_record: (!record.is_empty()).then(|| SecureVec::from(record)),
+            issued_for: None,
         }
+    }
+
+    /// This admission, made by a credential core issued for `resource` (the route's native desk judged it).
+    #[must_use]
+    pub(crate) fn with_issued_for(mut self, resource: Option<&str>) -> Self {
+        self.issued_for = resource.map(Box::from);
+        self
+    }
+
+    /// The resource (`<kind>:<value>`) the credential core issued that admitted this request was issued for; `None`
+    /// when no issued credential admitted it.
+    #[must_use]
+    pub fn issued_for(&self) -> Option<&str> {
+        self.issued_for.as_deref()
     }
 
     /// `PlaneIn::identity`: the identity records, empty when there is none.
@@ -395,6 +419,7 @@ pub async fn admit(
         auth: class,
         identity,
         ticket_record: None,
+        issued_for: None,
     };
     match class {
         PRINCIPAL => match &creds.principal {
@@ -427,6 +452,8 @@ pub async fn admit(
                 }
                 Ok(t) => Ok(Admitted {
                     auth: class,
+                    // Its member is not known yet on a walk route: the session binds the walk to it.
+                    issued_for: sealed_resource(&t.identity).map(Box::from),
                     identity: Some(t.identity),
                     ticket_record: t.record.filter(|r| !r.is_empty()),
                 }),

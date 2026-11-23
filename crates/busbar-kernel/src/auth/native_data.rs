@@ -1641,6 +1641,12 @@ impl DataAuthorization {
         self.prepared.ticket_record()
     }
 
+    /// The resource (`<kind>:<value>`) the credential core issued that admitted this request was
+    /// issued for (a holder route's issued-credential step); `None` when none did.
+    pub fn issued_for(&self) -> Option<&str> {
+        self.prepared.issued_for()
+    }
+
     /// Whether this authorization was made on `route` of `driver`'s plane instance.
     pub(crate) fn made_on(
         &self,
@@ -2354,6 +2360,12 @@ impl NativeDataPending {
     /// request; empty when it stored none or no ticket did.
     pub(crate) fn ticket_record(&self) -> &[u8] {
         self.prepared.ticket_record().unwrap_or_default()
+    }
+    /// The resource (`<kind>:<value>`) the credential core issued that admitted this request was
+    /// issued for (a holder route's issued-credential step); `None` when none did. The session
+    /// binds the walk to its member (`plane_driver::port_serve::issued_walk`).
+    pub(crate) fn issued_for(&self) -> Option<&str> {
+        self.prepared.issued_for()
     }
     pub fn snapshot(&self) -> &Arc<crate::inbound::request_snapshot::ChargedRequestSnapshot> {
         self.prepared.snapshot()

@@ -1099,6 +1099,136 @@ fn a_forward_with_no_upstream_to_walk_is_not_driven() {
     assert!(matches!(err, SessionError::NotDriven));
 }
 
+/// The effects of a request a credential core issued for one member of the route's walk kind admitted
+/// (`Effects::issued_member`); `None`: a principal's request.
+struct Issued(Option<&'static str>);
+
+impl Effects for Issued {
+    fn issued_member(&self) -> Option<&str> {
+        self.0
+    }
+    fn emit(&self, _: u64, _: &[u8]) {}
+}
+
+/// A far end that counts its dials.
+#[derive(Default)]
+struct CountingFar(usize);
+
+impl UpSend for CountingFar {
+    type Rest<'a> = Whole;
+
+    async fn open<'a>(
+        &'a mut self,
+        _: &'a Candidate,
+        _: crate::plane_driver::port_session::UpExchange,
+    ) -> Result<UpOpen<Whole>, SendFailed> {
+        self.0 += 1;
+        Ok(UpReply {
+            status: 200,
+            headers: Vec::new(),
+            body: b"ok".to_vec(),
+        }
+        .opened())
+    }
+}
+
+/// A session whose plane FORWARDs naming `member` (W_MEMBER; `None`: it names none), driven under `issued`; the
+/// answer, the dials the far end took, and the pieces the plane was fed.
+fn run_issued(
+    member: Option<&'static str>,
+    issued: &Issued,
+) -> (Result<super::Ran, SessionError>, usize, usize, Vec<String>) {
+    use busbar_plugin_abi::plane::W_MEMBER;
+    let mut plane = forwarding();
+    plane.request = match member {
+        Some(member) => vec![It::Forward, It::Want(W_MEMBER, member)],
+        None => vec![It::Forward],
+    };
+    let mut walk = Walk {
+        queue: VecDeque::from([candidate()]),
+        ..Walk::default()
+    };
+    let store = Store;
+    let resolver = Resolver::new(&store, Some([1; 32]));
+    let refusals = CoreRefusals::new();
+    let books = Log::default();
+    let mut far = CountingFar::default();
+    let ran = run_walked(
+        &plane,
+        &req(),
+        b"{}",
+        Drive {
+            resolver: &resolver,
+            members: Some(&mut walk),
+            send: Some(&mut far),
+            dialect: "openai",
+            refusals: &refusals,
+            effects: issued,
+            books: &books,
+            carrier: None,
+        },
+    );
+    let fed = plane.piece_log.lock().unwrap().len();
+    (ran, far.0, fed, walk.served)
+}
+
+#[test]
+fn a_credential_issued_for_a_member_serves_a_request_that_walks_that_member() {
+    let (ran, dials, fed, served) = run_issued(Some("room-1"), &Issued(Some("room-1")));
+    let ran = ran.expect("the member it was issued for is served");
+    assert_eq!(statuses(&ran.client), ["head 200", "body hi", "end"]);
+    assert_eq!(dials, 1);
+    assert!(fed > 0);
+    assert_eq!(served, ["m1"]);
+}
+
+#[test]
+fn a_credential_issued_for_one_member_never_walks_another_of_its_kind() {
+    use busbar_plugin_abi::fail::refused::R_BAD_CREDENTIAL;
+    // Issued for `room-1`; the request names `room-2` of the same kind: the one 401 a credential issued for
+    // another resource gets, before the walk is taken: no dial, no upstream byte, no member served.
+    let (ran, dials, fed, served) = run_issued(Some("room-2"), &Issued(Some("room-1")));
+    assert!(
+        matches!(ran, Err(SessionError::CoreRefused(code)) if code == R_BAD_CREDENTIAL),
+        "{ran:?}"
+    );
+    assert_eq!(dials, 0, "no member was dialled");
+    assert_eq!(fed, 0, "the plane was fed no upstream piece");
+    assert!(served.is_empty());
+    // A FORWARD that names no member walks the registration default, which is not the member it was issued for.
+    let (ran, dials, fed, _) = run_issued(None, &Issued(Some("room-1")));
+    assert!(
+        matches!(ran, Err(SessionError::CoreRefused(code)) if code == R_BAD_CREDENTIAL),
+        "{ran:?}"
+    );
+    assert_eq!((dials, fed), (0, 0));
+}
+
+#[test]
+fn a_principals_request_walks_whatever_member_it_names() {
+    // No issued credential admitted it: its walk is judged by its grants as before, never by this check.
+    let (ran, dials, _, served) = run_issued(Some("room-2"), &Issued(None));
+    ran.expect("a principal's walk is untouched");
+    assert_eq!(dials, 1);
+    assert_eq!(served, ["m1"]);
+}
+
+#[test]
+fn the_issued_member_bound_reaches_the_walk_through_every_wrapper() {
+    // Buffered, Metered and Observed forward it; a wrapper that dropped it would let any member be walked.
+    let issued = Issued(Some("room-1"));
+    let buffered = crate::plane_driver::port_session::Buffered::new(&issued);
+    assert_eq!(buffered.issued_member(), Some("room-1"));
+    let books = Log::default();
+    let metered = super::Metered {
+        inner: &buffered,
+        books: &books,
+        taken: Mutex::new(None),
+        cut: std::sync::atomic::AtomicBool::new(false),
+    };
+    assert_eq!(metered.issued_member(), Some("room-1"));
+}
+
 #[test]
 fn a_plane_fault_after_the_session_began_is_billed_as_failed() {
     let plane = Plane {
