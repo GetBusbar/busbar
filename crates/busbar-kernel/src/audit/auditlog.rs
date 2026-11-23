@@ -2211,7 +2211,7 @@ fn native_owner(kind: u32) -> Option<Arc<NativeAudit>> {
         .cloned()
 }
 /// The chain this process appends its admin audit to: the node id boot allocated it in the store
-/// (unique in the dataset, never reused). A process with no boot node (tests, offline tools)
+/// (unique in the dataset, never reused). A process with no boot node (tests, offline utilities)
 /// writes the single chain `admin`, under the same conditional append.
 fn node_chain() -> String {
     crate::persistence::boot_identity::live()
