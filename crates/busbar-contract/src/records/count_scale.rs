@@ -72,8 +72,8 @@ impl UsageLedger {
             let position = row
                 .models
                 .iter()
-                .position(|model| model.model == change.model);
-            let model = match position {
+                .position(|held| held.model == change.model);
+            let lane = match position {
                 Some(position) => &mut row.models[position],
                 None => {
                     row.models.push(ModelTokens {
@@ -81,11 +81,11 @@ impl UsageLedger {
                         model: change.model,
                         usage_units: Default::default(),
                     });
-                    row.models.last_mut().expect("inserted model")
+                    row.models.last_mut().expect("inserted lane")
                 }
             };
             for (class, change) in change.usage_units {
-                let count = model.usage_units.entry(class).or_default();
+                let count = lane.usage_units.entry(class).or_default();
                 *count = count
                     .checked_add(change)
                     .ok_or(CountError::Overflow)?
@@ -100,25 +100,25 @@ impl UsageLedger {
         Ok(())
     }
 
-    /// Normalize all models atomically in memory; admission and fee counters are unscaled.
+    /// Normalize all lane rows atomically in memory; admission and fee counters are unscaled.
     pub fn normalize_scale6(&mut self) -> Result<(), CountError> {
-        let mut models = self.models.clone();
-        for row in &mut models {
+        let mut lanes = self.models.clone();
+        for row in &mut lanes {
             row.normalize_scale6()?;
         }
-        self.models = models;
+        self.models = lanes;
         Ok(())
     }
 }
 
 impl UsageDelta {
-    /// Normalize all signed models atomically; request deltas remain whole numbers.
+    /// Normalize all signed lane rows atomically; request deltas remain whole numbers.
     pub fn normalize_scale6(&mut self) -> Result<(), CountError> {
-        let mut models = self.models.clone();
-        for row in &mut models {
+        let mut lanes = self.models.clone();
+        for row in &mut lanes {
             row.normalize_scale6()?;
         }
-        self.models = models;
+        self.models = lanes;
         Ok(())
     }
 }
