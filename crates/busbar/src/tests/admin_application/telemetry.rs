@@ -82,10 +82,15 @@ async fn served_admin(
     if native_keys {
         document["auth"]["admin_auth"] = json::json!([operator, "keys"]);
     }
+    // The file is the whole configuration a reload rebuilds from, so it carries the deliberate
+    // plaintext acceptance every fixture listener carries (BUSBAR-3172).
+    let mut file_document = document.clone();
+    file_document["listen_insecure_transport"] =
+        json::json!({ "accept": ["plaintext"], "reason": "test fixture listener" });
     let config_path = directory.join("config.yaml");
     std::fs::write(
         &config_path,
-        json::to_vec_pretty(&document).expect("the document serializes"),
+        json::to_vec_pretty(&file_document).expect("the document serializes"),
     )
     .expect("write the served configuration");
     let served = crate::distribution::rig::native_admin::serve(

@@ -429,15 +429,32 @@ async fn secret_positions_never_values() {
         .get(&format!("/kinds/auth/instances/{}", s.operator))
         .await;
     assert_eq!(provider.status, 200, "{}", provider.text);
-    // 1.6 states the operator credential as the instance's `settings.sha256` (no `token:`).
-    let token = &provider.body["config"]["settings"]["sha256"];
-    assert_eq!(
-        keys(token),
-        ["secret_ref", "set"],
-        "the operator token is a secret position: {}",
+    // 1.6 states the operator credential as the instance's `settings.sha256` (no `token:`). An
+    // auth instance's settings are served by key name only (`settings_keys`) plus the module's
+    // public settings: the operator digest is named, never served as a value.
+    let config = &provider.body["config"];
+    assert!(
+        config["settings"].is_null(),
+        "an auth instance never echoes its raw settings: {}",
         provider.text
     );
-    assert_eq!(token["set"].as_bool(), Some(true));
+    assert_eq!(
+        config["settings_keys"],
+        json!(["sha256"]),
+        "the operator credential's position is named: {}",
+        provider.text
+    );
+    assert!(
+        config["settings_public"]["sha256"].is_null(),
+        "the operator credential is not a public setting: {}",
+        provider.text
+    );
+    assert_eq!(
+        keys(&config["token"]),
+        ["secret_ref", "set"],
+        "the legacy token stays a secret position: {}",
+        provider.text
+    );
     // No read of the discovery surface carries a secret value, in any instance.
     let mut bodies = vec![s.get("/kinds").await.text];
     for kind in kind_ids(&s.get("/kinds").await) {
