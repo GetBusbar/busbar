@@ -356,6 +356,77 @@ async fn heads(store: &CoreStore) -> Result<Vec<([u8; 16], Head)>, RecoveryError
     Ok(result)
 }
 
+/// Retire the exact-once records owned by a terminal checkpoint in the same CAS as
+/// that checkpoint. Only the unchanged, successful three-event root chain qualifies:
+/// adopted, quarantined, corrected or handed-off work keeps its selected authority.
+/// The signed journal originals and materialized usage/metering totals are untouched.
+pub(crate) async fn terminal_receipts(
+    store: &CoreStore,
+    node: u64,
+    events: &[RecoveryEvent],
+) -> Result<Vec<Predicate>, RecoveryError> {
+    use crate::governance::{
+        recovery::{unlinked_root, RecoveryKind},
+        GovState,
+    };
+    use busbar_contract::records::{dedupe::Dedupe, OpId};
+
+    let mut retired = Vec::new();
+    for initial in events {
+        if initial.revision != 0
+            || initial.state != RecoveryState::Intent
+            || !unlinked_root(initial)
+        {
+            continue;
+        }
+        let Some((tip, raw)) = head(store, &initial.operation_id).await? else {
+            continue;
+        };
+        let Some(payload) =
+            super::super::raw_recovery::terminal_applied_payload(initial).map_err(unavailable)?
+        else {
+            continue;
+        };
+        let applied = initial.checkpoint(RecoveryState::Applied, payload)?;
+        let settled = applied.checkpoint(RecoveryState::Settled, applied.payload.clone())?;
+        if tip.node != node
+            || tip.revision != settled.revision
+            || tip.event_digest != settled.fingerprint()?
+        {
+            continue;
+        }
+        let digest = match initial.kind {
+            RecoveryKind::Usage => {
+                let values = GovState::legacy_usage_values(initial).map_err(unavailable)?;
+                let cells: Vec<_> = values
+                    .iter()
+                    .map(|(bucket, window, delta)| (bucket.as_str(), *window, delta.clone()))
+                    .collect();
+                *Dedupe::usage(&cells).body()
+            }
+            RecoveryKind::Metering => {
+                let values = GovState::legacy_metering_values(initial).map_err(unavailable)?;
+                *Dedupe::metering(&values).body()
+            }
+            RecoveryKind::Correction => continue,
+        };
+        let (decision, receipt) = store
+            .ledger()
+            .recovery_receipt(OpId(initial.operation_id), digest)
+            .await
+            .map_err(unavailable)?;
+        if decision != Some(0) {
+            return Err(invalid("settled terminal has no applied ledger receipt"));
+        }
+        retired.push(Predicate {
+            address: address(&initial.operation_id),
+            expected: ExpectedValue::Exact(raw),
+        });
+        retired.push(receipt);
+    }
+    Ok(retired)
+}
+
 async fn bucket_heads(
     store: &CoreStore,
     bucket: u8,
