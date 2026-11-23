@@ -90,11 +90,6 @@ fn unpack_checked(
 pub struct RootAdmission;
 
 impl PluginAdmission for RootAdmission {
-    /// No linked row states a door Statement: every linked plugin is a MIN-3 image.
-    fn linked_configuration(&self) -> Vec<Stated> {
-        Vec::new()
-    }
-
     fn loaded_configuration(
         &self,
         registry: &dyn busbar_contract::plugin_rows::PluginRows,
@@ -206,12 +201,12 @@ impl PluginAdmission for RootAdmission {
                 )));
             }
         }
-        // No linked row of the old interface serves a dropped-in manifest in its place.
+        // No admitted image of the old interface serves this manifest in its place.
         Ok(Admitted {
             stated: stated(manifest).map_err(Refusal::Validation)?,
             judged,
             verification,
-            linked_serves: false,
+            already_served: false,
         })
     }
 

@@ -143,17 +143,12 @@ pub struct Admitted {
     pub judged: Judged,
     /// Actual cryptographic proof from the same evaluation; empty for unverified admission.
     pub verification: busbar_contract::plugin_rows::Verification,
-    /// The build links this plugin at this version and the linked build serves it: nothing is to
-    /// be written.
-    pub linked_serves: bool,
+    /// An admitted image already serves this identity at this version: nothing is to be
+    /// written.
+    pub already_served: bool,
 }
 
 pub trait PluginAdmission: Send + Sync {
-    /// Cached linked declarations populated during startup, never by an admin read.
-    fn linked_configuration(&self) -> Vec<Stated> {
-        Vec::new()
-    }
-
     /// Cached admission facts only. Discovery must not open or call a plugin door.
     fn loaded_configuration(
         &self,
