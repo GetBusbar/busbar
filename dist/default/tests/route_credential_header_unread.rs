@@ -210,16 +210,20 @@ fn the_default_configuration_boots_with_the_unread_route_unmounted_and_says_so()
     );
 }
 
-/// The rule is general: with `auth.chain: [anonymous]` nothing reads plane-llm's Bedrock route header
-/// (`authorization`, SigV4), so that route is unmounted too and a data request to it gets the 404 every
-/// unknown route gets: the anonymous principal, bound by `role_bindings.anonymous`, is a verified caller,
-/// and a verified caller on no route is told 404 (spec/design/inb/LINE.md).
+/// BEHAVIOUR CHANGE (1.6.0, E01: D_ROUTE_CRED_HEADER retires; docs/migration-1.6.md): a route's own
+/// credential header no longer chooses its verifiers. plane-llm's Bedrock route (`authorization`, where
+/// SigV4 arrives) is a credential-holder route like any other: unbound
+/// (`pools.routes.<id>.auth_instances`), it runs the operator's data chain. Under the operator-chosen
+/// `auth.chain: [anonymous]` it is therefore mounted and served to the anonymous caller (before: not
+/// mounted, the 404 of no route). No "not served" line names it, and the plane answers the request.
 #[test]
-fn every_route_whose_header_nothing_reads_is_unmounted_with_its_own_line() {
+fn a_route_header_alone_leaves_the_route_on_the_data_chain() {
     let node = boot_default();
     let log = node.log();
-    let bedrock = "route 'llm/7' is not served: no configured auth instance reads 'authorization'";
-    assert_eq!(log.matches(bedrock).count(), 1, "log:\n{log}");
+    assert!(
+        !log.contains("route 'llm/7' is not served"),
+        "the Bedrock route is mounted on the data chain; log:\n{log}"
+    );
     let data = send(
         node.data,
         "POST",
@@ -228,8 +232,10 @@ fn every_route_whose_header_nothing_reads_is_unmounted_with_its_own_line() {
     );
     let nowhere = send(node.data, "POST", "/no/such/route", "");
     let (data, nowhere) = (status_and_body(&data), status_and_body(&nowhere));
-    assert!(data.0.contains(" 404 "), "{data:?}");
-    assert_eq!(data, nowhere);
+    assert_ne!(
+        data, nowhere,
+        "the plane answers the Bedrock route; it is not the answer of no route; log:\n{log}"
+    );
 }
 
 /// With an operator configured (admin-tokens) and still no instance that reads the Twilio header,

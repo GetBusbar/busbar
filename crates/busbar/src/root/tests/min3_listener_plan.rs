@@ -207,7 +207,8 @@ mod route_credential_header {
     }
 
     #[test]
-    fn a_header_no_opened_instance_reads_leaves_the_route_unmounted() {
+    /// E01: a route's own credential header chooses no chain; unbound, the route runs the data chain.
+    fn a_route_header_alone_chooses_no_chain() {
         let twilio = route(5, Some(TWILIO));
         let plain = route(1, None);
         let bearer: [Box<str>; 1] = [Box::from("authorization")];
@@ -221,10 +222,11 @@ mod route_credential_header {
             &RouteAuthInstances::new(),
         )
         .expect("the default configuration is never refused");
-        assert_eq!(names["streaming"][&5], None, "not served");
         assert!(
-            !names["streaming"].contains_key(&1),
-            "a route without a header keeps the data chain"
+            !names
+                .get("streaming")
+                .is_some_and(|routes| routes.contains_key(&5) || routes.contains_key(&1)),
+            "unbound, a route keeps the data chain, header or not"
         );
         assert_eq!(
             unserved_line("streaming", 5, TWILIO),
@@ -252,8 +254,11 @@ mod route_credential_header {
             &RouteAuthInstances::new(),
         )
         .unwrap();
-        assert_eq!(names["streaming"][&5], Some(vec!["twilio".to_owned()]));
-        // Named explicitly, it mounts the same way.
+        assert!(
+            !names.contains_key("streaming"),
+            "an instance reading the header does not bind the route by itself (E01)"
+        );
+        // Named explicitly, it is the route's chain.
         let names =
             plan_route_names([("streaming", &twilio)], &readers, &explicit(&["twilio"])).unwrap();
         assert_eq!(names["streaming"][&5], Some(vec!["twilio".to_owned()]));
@@ -340,8 +345,8 @@ mod route_credential_header {
 
     /// SECURITY: an instance opened only for the admin chain (`auth.admin_auth`) is never a data or
     /// plane route's chain, even when it reads the route's credential header: an operator's admin
-    /// token must never be verified on a data route. With nothing else reading the header, the route
-    /// is unmounted. In the data chain, or named by the route's `auth_instances`, it is chosen.
+    /// token must never be verified on a data route. Named by the route's `auth_instances`, it is
+    /// the operator's explicit choice.
     #[test]
     fn an_instance_opened_only_for_the_admin_chain_never_judges_a_plane_route() {
         let bedrock = route(7, Some("authorization"));
@@ -355,22 +360,18 @@ mod route_credential_header {
             )])
         };
 
+        // Unbound, llm/7 runs the data chain (E01: its header chooses no instance), which never
+        // holds an admin-only instance.
         let readers = route_readers(opened(), &[], &admin, &RouteAuthInstances::new());
-        let names =
-            plan_route_names([("llm", &bedrock)], &readers, &RouteAuthInstances::new()).unwrap();
-        assert_eq!(
-            names["llm"][&7], None,
-            "an admin-only instance does not judge llm/7: it is unmounted"
+        assert!(
+            readers.is_empty(),
+            "an admin-only instance is no route's reader"
         );
-
-        let data = vec!["admin-tokens".to_owned()];
-        let readers = route_readers(opened(), &data, &admin, &RouteAuthInstances::new());
         let names =
             plan_route_names([("llm", &bedrock)], &readers, &RouteAuthInstances::new()).unwrap();
-        assert_eq!(
-            names["llm"][&7],
-            Some(vec!["admin-tokens".to_owned()]),
-            "also in the data chain, it is a data instance"
+        assert!(
+            !names.contains_key("llm"),
+            "an admin-only instance does not judge llm/7"
         );
 
         let named = llm(&["admin-tokens"]);

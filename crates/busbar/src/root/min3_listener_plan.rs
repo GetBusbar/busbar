@@ -342,13 +342,10 @@ pub(crate) type RouteNames = BTreeMap<String, BTreeMap<u32, Option<Vec<String>>>
 /// 1. the operator's `<plane>.routes.<id>.auth_instances`: each name must be an opened auth instance
 ///    and, on a route that declares D_ROUTE_CRED_HEADER `h`, one whose image declares D_CRED_HEADER
 ///    `h`; anything else refuses the candidate naming the route;
-/// 2. the route declares `h`: every opened instance whose image declares `h`, in opening order;
-///    when none does, the route is **not served** (`None`): it is not mounted, and a request to it is
-///    answered exactly as a request to no route is;
-/// 3. otherwise the data chain (no entry).
+/// 2. otherwise the data chain (no entry): a route's own credential header no longer chooses its
+///    chain (E01: D_ROUTE_CRED_HEADER retires).
 ///
 /// An explicit entry for a route id the plane instance does not declare refuses the candidate.
-/// Instances chosen by arm 2 never join the data chain.
 pub(crate) fn plan_route_names<'a>(
     routes: impl IntoIterator<
         Item = (
@@ -395,23 +392,9 @@ pub(crate) fn plan_route_names<'a>(
                 }
                 Some(chain)
             }
-            None => {
-                let Some(header) = header else {
-                    continue;
-                };
-                // A signed route's chain is its signature verifier: the built-in `keys` verifies
-                // no sender's signature, so it never joins one by reading the header.
-                let signed = super::min3_physical::is_signed_route(route);
-                let chain: Vec<String> = readers
-                    .iter()
-                    .filter(|reader| reader.reads(header))
-                    .filter(|reader| {
-                        !(signed && reader.name == busbar_kernel::auth::native_chain::KEYS)
-                    })
-                    .map(|reader| reader.name.to_owned())
-                    .collect();
-                (!chain.is_empty()).then_some(chain)
-            }
+            // No binding: the data chain. A header the route states chooses no instance (E01:
+            // D_ROUTE_CRED_HEADER retires; the operator binds a route by `auth_instances`).
+            None => continue,
         };
         out.entry(instance.to_owned())
             .or_default()

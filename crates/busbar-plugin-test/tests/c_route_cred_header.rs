@@ -27,7 +27,7 @@ fn twilio_route<'a>(auth_instances: Option<&'a [Box<str>]>) -> RouteAuth<'a> {
 }
 
 #[test]
-fn the_route_header_selects_its_readers_and_never_joins_the_data_chain() {
+fn a_route_header_selects_no_reader_and_the_route_runs_the_data_chain() {
     let twilio = headers(&["x-twilio-signature"]);
     let standard = headers(&["webhook-signature", "webhook-id", "webhook-timestamp"]);
     let key = headers(&["authorization"]);
@@ -45,14 +45,16 @@ fn the_route_header_selects_its_readers_and_never_joins_the_data_chain() {
             cred_headers: &standard,
         },
     ];
+    // E01: D_ROUTE_CRED_HEADER retires; a header the route states chooses no instance.
     assert_eq!(
         effective_chain(twilio_route(None), &configured, &["key"]),
-        Ok(vec!["twilio"])
+        Ok(vec!["key"]),
+        "unbound, the twilio route runs the data chain"
     );
     assert_eq!(
         effective_chain(twilio_route(None), &configured, &[]),
-        Ok(vec!["twilio"]),
-        "a config with no data chain still serves the twilio route"
+        Ok(Vec::<&str>::new()),
+        "the header reader is never chosen by the header alone"
     );
     let realtime = RouteAuth {
         plane: "streams",
@@ -103,7 +105,7 @@ fn auth_instances_wins_and_names_only_configured_instances() {
 }
 
 #[test]
-fn a_route_header_no_instance_reads_refuses_config() {
+fn a_route_header_no_instance_reads_is_no_config_fault() {
     let key = headers(&["authorization"]);
     let configured = [ConfiguredAuth {
         name: "key",
@@ -111,9 +113,8 @@ fn a_route_header_no_instance_reads_refuses_config() {
     }];
     assert_eq!(
         effective_chain(twilio_route(None), &configured, &["key"]),
-        Err("route 'streams/twilio' takes its credential in 'x-twilio-signature' and no configured auth \
-             instance reads it; configure one or set routes.twilio.auth_instances"
-            .to_owned())
+        Ok(vec!["key"]),
+        "a header no instance reads refuses nothing: the route runs the data chain"
     );
 }
 

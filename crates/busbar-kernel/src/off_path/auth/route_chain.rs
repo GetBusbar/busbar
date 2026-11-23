@@ -43,9 +43,8 @@ pub fn effective_classes(route: &str, mask: u32, configured: Option<u32>) -> Res
 }
 
 /// The route's effective chain (round 23, first match wins): (1) `routes.<id>.auth_instances`, in that order,
-/// each a configured auth instance; (2) the route's D_ROUTE_CRED_HEADER `h`: every configured instance whose image
-/// declares D_CRED_HEADER `h`, in config order, none being a CONFIG refusal; (3) the data chain. An instance
-/// selected by (2) is never added to the data chain. Err = the CONFIG text.
+/// each a configured auth instance; (2) the data chain. A route's own credential header chooses no instance
+/// (E01). Err = the CONFIG text.
 pub fn effective_chain<'a>(
     route: RouteAuth<'_>,
     configured: &[ConfiguredAuth<'a>],
@@ -68,24 +67,6 @@ pub fn effective_chain<'a>(
             })
             .collect();
     }
-    let Some(header) = route.cred_header else {
-        return Ok(data_chain.to_vec());
-    };
-    let chain: Vec<&'a str> = configured
-        .iter()
-        .filter(|c| {
-            c.cred_headers
-                .iter()
-                .any(|h| h.eq_ignore_ascii_case(header))
-        })
-        .map(|c| c.name)
-        .collect();
-    if chain.is_empty() {
-        return Err(format!(
-            "route '{}/{}' takes its credential in '{header}' and no configured auth instance reads it; \
-             configure one or set routes.{}.auth_instances",
-            route.plane, route.id, route.id
-        ));
-    }
-    Ok(chain)
+    // A credential header the route states chooses no instance (E01: D_ROUTE_CRED_HEADER retires).
+    Ok(data_chain.to_vec())
 }
