@@ -882,6 +882,18 @@ pub(crate) fn answer_response(status: StatusCode, answer: &SecureVec) -> Respons
         .into_response()
 }
 
+/// Marks a mint or rotate answered from this node's replay slot: the original request performed
+/// and audited the operation (even when its caller went away), so the replay records no row.
+#[derive(Clone, Copy)]
+pub(crate) struct ReplayedKeyAnswer;
+
+/// Answer a mint or rotate again from its replay slot: the same bytes, marked replayed.
+fn replayed_key_answer(status: StatusCode, answer: &SecureVec) -> Response {
+    let mut response = answer_response(status, answer);
+    response.extensions_mut().insert(ReplayedKeyAnswer);
+    response
+}
+
 /// Answer a mint or rotate: the reserved replay slot keeps the answer in custody and the caller
 /// is sent the same bytes.
 pub(crate) fn commit_key_answer(
@@ -1156,7 +1168,7 @@ async fn create_key_owned(
         match replays.probe_bound(ck.clone(), fingerprint, busbar_kernel::store::now()) {
             Ok(Probe::NoKey) => {}
 
-            Ok(Probe::Replay(cached)) => return answer_response(StatusCode::CREATED, &cached),
+            Ok(Probe::Replay(cached)) => return replayed_key_answer(StatusCode::CREATED, &cached),
 
             Ok(Probe::InFlight) => {
                 return key_err(
@@ -2227,7 +2239,7 @@ async fn rotate_key_owned(
     if let Some(ref ck) = idem_ckey {
         match replays.probe_bound(ck.clone(), fingerprint, busbar_kernel::store::now()) {
             Ok(Probe::NoKey) => {}
-            Ok(Probe::Replay(cached)) => return answer_response(StatusCode::OK, &cached),
+            Ok(Probe::Replay(cached)) => return replayed_key_answer(StatusCode::OK, &cached),
             Ok(Probe::InFlight) => {
                 return key_err(
                     who,
