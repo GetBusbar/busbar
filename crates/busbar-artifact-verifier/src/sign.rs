@@ -1309,8 +1309,14 @@ pub fn version_at_least(have: &str, floor: &str) -> bool {
     busbar_artifact_metadata::semver::version_at_least(have, floor)
 }
 
-fn floor_note(floor: &str) -> &'static str {
-    if floor.is_empty() || busbar_artifact_metadata::semver::valid_authored(floor) {
+fn floor_note(floor: &str, authored: bool) -> &'static str {
+    let valid = if authored {
+        floor.is_empty() || busbar_artifact_metadata::semver::valid_authored(floor)
+    } else {
+        // Readable stored floors compare equal to themselves, even with legacy suffixes.
+        version_at_least(floor, floor)
+    };
+    if valid {
         ""
     } else {
         " — NOTE: this floor is not a valid MAJOR.MINOR.PATCH version (no leading 'v', e.g. \
@@ -2044,7 +2050,7 @@ pub(crate) fn evaluate_against_with_evidence(
                     manifest.name,
                     manifest.version,
                     floor,
-                    floor_note(floor)
+                    floor_note(floor, pinned.is_some())
                 ),
             )
             .into());
@@ -2065,7 +2071,7 @@ pub(crate) fn evaluate_against_with_evidence(
                          (anti-downgrade){}",
                         manifest.name,
                         manifest.version,
-                        floor_note(floor)
+                        floor_note(floor, true)
                     ),
                 )
                 .into());
@@ -2078,7 +2084,7 @@ pub(crate) fn evaluate_against_with_evidence(
                          prove it meets the floor (not signed by a trusted key); a trusted manifest \
                          at or above the floor is required (anti-downgrade){}",
                         manifest.name,
-                        floor_note(floor)
+                        floor_note(floor, true)
                     ),
                 ).into());
             }
@@ -2129,7 +2135,7 @@ pub mod test_support {
         super::hard_seal_refusal(refusal)
     }
     pub fn floor_note(floor: &str) -> &'static str {
-        super::floor_note(floor)
+        super::floor_note(floor, true)
     }
     pub fn evaluate_against(
         bytes: &[u8],
