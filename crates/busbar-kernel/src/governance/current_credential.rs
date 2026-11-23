@@ -3,10 +3,23 @@
 
 //! Retained signed credential authority for later checks against current hydrated policy.
 //! This is credential evidence only; the auth owner must bind it to the original request.
+//!
+//! Two credentials verify here, dispatched on the prefix: a stored key's `bbk_` token and a
+//! delegated `bbd_` token (A2 v2, design section 5). A delegate is never a key row: it stands on
+//! its ROOT stored key's live row (the same standing policy, with the token's generation), and the
+//! unit carries an EFFECTIVE key built in memory from that row: the token's scopes kept only where
+//! the root's current grant still permits them, expiry the earlier of row and token, no admin
+//! grant. Id, group, labels and binding stay the root's, so the root's spend chain, holds,
+//! revocation and narrowing act on the delegate with no state of its own.
+//! [`VerifiedKeyAuthority::current_key`] rebuilds the effective key from the current row; it never
+//! hands a delegated unit the root's own row.
 
+use super::delegate_token::{DelegateClaims, DELEGATE_TOKEN_PREFIX};
 use super::revocation::RevocationSync;
-use super::signing::VerifiedToken;
+use super::signing::{TokenClaims, VerifiedToken};
 use super::{GovState, VirtualKey};
+use crate::plane_grants::grant::Grants;
+use busbar_contract::records::ScopeRef;
 use std::sync::Arc;
 
 /// The actual branch that refused the retained credential. These are cached local verdicts,
@@ -50,10 +63,30 @@ impl CurrentCredentialRefusal {
     }
 }
 
+/// Which signed credential the authority was established on.
+enum Proof {
+    /// A stored key's `bbk_` token.
+    Key(VerifiedToken),
+    /// A delegated `bbd_` token over a stored root key.
+    Delegate(Box<DelegateProof>),
+}
+
+/// A verified delegated token, retained.
+struct DelegateProof {
+    claims: DelegateClaims,
+    /// The root's standing claims (`sub`, `g`), built once at verify by [`root_standing_claims`]
+    /// so the root row passes the stored key's standing policy unchanged.
+    root: TokenClaims,
+    /// The verifying key that checked the signature: a later keyset that no longer holds it under
+    /// the same kid makes the proof untrusted.
+    public_key: [u8; 32],
+}
+
 /// The exact signature, original key and identity-cache domain established at authentication.
 /// There is no constructor from a key, subject, claims or caller-supplied verification result.
+/// For a delegated token the original key is the effective key (module doc), never the root row.
 pub struct VerifiedKeyAuthority {
-    token: VerifiedToken,
+    proof: Proof,
     original: Arc<VirtualKey>,
     domain: Arc<RevocationSync>,
 }
@@ -65,7 +98,10 @@ impl VerifiedKeyAuthority {
 
     /// The verified token's expiry (`exp`, Unix seconds).
     pub(crate) fn expires_at(&self) -> u64 {
-        self.token.claims().exp
+        match &self.proof {
+            Proof::Key(token) => token.claims().exp,
+            Proof::Delegate(delegate) => delegate.claims.exp,
+        }
     }
 
     pub(super) fn into_original_key(self) -> Arc<VirtualKey> {
@@ -80,6 +116,7 @@ impl VerifiedKeyAuthority {
     /// Read current standing without verification, refresh, replay or monetary admission.
     /// The caller supplies the audience from its actual current route, and must separately
     /// establish the original request and current target binding before using this result.
+    /// A delegate's answer is its effective key rebuilt from the root's current row.
     pub(crate) fn current_key(
         &self,
         current: &GovState,
@@ -92,14 +129,106 @@ impl VerifiedKeyAuthority {
         let material = current
             .signing_material()
             .ok_or(CurrentCredentialRefusal::SigningUnavailable)?;
-        self.token
-            .check_current(&material.verifier, now, expected_aud)?;
-        let key = current.standing_key_cached(self.token.claims(), now)?;
-        if key.deleted_at.is_some() {
-            return Err(CurrentCredentialRefusal::DeletedKey);
+        match &self.proof {
+            Proof::Key(token) => {
+                token.check_current(&material.verifier, now, expected_aud)?;
+                standing_row(current, token.claims(), now)
+            }
+            Proof::Delegate(delegate) => {
+                delegate.check_current(&material, now, expected_aud)?;
+                if current.denylist.delegate_revoked(&delegate.claims) {
+                    return Err(CurrentCredentialRefusal::Revoked);
+                }
+                let row = standing_row(current, &delegate.root, now)?;
+                Ok(Arc::new(effective_key(&row, &delegate.claims)))
+            }
         }
-        Ok(key)
     }
+}
+
+impl DelegateProof {
+    fn check_current(
+        &self,
+        material: &super::SigningMaterial,
+        now: u64,
+        expected_aud: Option<&str>,
+    ) -> Result<(), CurrentCredentialRefusal> {
+        if self.claims.exp <= now {
+            return Err(CurrentCredentialRefusal::Expired);
+        }
+        if self.claims.a.as_deref() != expected_aud {
+            return Err(CurrentCredentialRefusal::AudienceMismatch);
+        }
+        let keyset = material
+            .delegates()
+            .ok_or(CurrentCredentialRefusal::SigningUnavailable)?;
+        if keyset.verifying_key_bytes(&self.claims.kid) != Some(self.public_key) {
+            return Err(CurrentCredentialRefusal::UntrustedSigner);
+        }
+        Ok(())
+    }
+}
+
+/// The root row's standing for `claims`, refusing a deleted row as the stored key path does.
+fn standing_row(
+    current: &GovState,
+    claims: &TokenClaims,
+    now: u64,
+) -> Result<Arc<VirtualKey>, CurrentCredentialRefusal> {
+    let key = current.standing_key_cached(claims, now)?;
+    if key.deleted_at.is_some() {
+        return Err(CurrentCredentialRefusal::DeletedKey);
+    }
+    Ok(key)
+}
+
+/// The standing claims of a delegate's root: its `sub` and generation `g`, the token's `exp` and
+/// `kid`, nothing else (no audience, no ticket, no mint origin). Module-private, built once per
+/// verified delegate: a `bbk_` path has no way to reach it, and nothing builds a [`TokenClaims`]
+/// for a stored key outside the stored key verifier.
+fn root_standing_claims(claims: &DelegateClaims) -> TokenClaims {
+    TokenClaims {
+        sub: claims.sub.clone(),
+        exp: claims.exp,
+        kid: claims.kid.clone(),
+        generation: claims.g.clone(),
+        aud: None,
+        minted_via: None,
+        ticket: None,
+    }
+}
+
+/// Whether the claims are admissible in this build, before any row is read: no spend ceiling on
+/// the token or its chain until the ceiling is enforced at admission (A2-CEILING). A `*` scope
+/// item never gets here: the keyset verifier refuses it with the claim format.
+fn admissible_claims(claims: &DelegateClaims) -> bool {
+    claims.c.is_none() && claims.ch.iter().all(|link| link.c.is_none())
+}
+
+/// The effective key of a delegate over the root's current `row`. Deny by default: a token
+/// `(kind, item)` is kept only when the row's own grant ([`Grants::permits`]) reaches it, so a kind
+/// the token does not name reaches nothing, a row whose list states nothing (or a mixed `*` list)
+/// passes nothing on, and the result is always a stated list (`Some`, possibly empty).
+fn effective_key(row: &VirtualKey, claims: &DelegateClaims) -> VirtualKey {
+    let grants = Grants::of(row);
+    let allowed: Vec<ScopeRef> = claims
+        .sc
+        .iter()
+        .flat_map(|(kind, items)| {
+            items
+                .iter()
+                .filter(move |item| grants.permits(kind, item))
+                .map(move |item| ScopeRef {
+                    kind: kind.clone(),
+                    value: item.clone(),
+                })
+        })
+        .collect();
+    let mut key = row.clone();
+    key.allowed_scopes = Some(allowed);
+    key.expires_at = Some(row.expires_at.map_or(claims.exp, |at| at.min(claims.exp)));
+    key.admin = None;
+    key
 }
 
 impl GovState {
@@ -109,13 +238,17 @@ impl GovState {
     }
 
     /// Execute the existing signed verification and standing policy once, retaining its proof.
-    /// The returned original key is the one to install in the original request admission.
+    /// The returned original key is the one to install in the original request admission: the
+    /// stored row for a `bbk_` token, the effective key for a `bbd_` delegate.
     pub fn verify_token_authority(
         &self,
         token: &str,
         now: u64,
         expected_aud: Option<&str>,
     ) -> Option<VerifiedKeyAuthority> {
+        if token.starts_with(DELEGATE_TOKEN_PREFIX) {
+            return self.verify_delegate_authority(token, now, expected_aud);
+        }
         let material = self.signing_material()?;
         let token = match material.verifier.verify_retained(token, now, expected_aud) {
             Ok(token) => token,
@@ -126,7 +259,50 @@ impl GovState {
         };
         let original = self.standing_key(token.claims(), now)?;
         Some(VerifiedKeyAuthority {
-            token,
+            proof: Proof::Key(token),
+            original,
+            domain: Arc::clone(&self.denylist),
+        })
+    }
+
+    /// The delegate path: the delegate verifier (signature, `exp`, audience against the route's),
+    /// the admissible-claims rule, the revoked-token hook, the root row through the stored key's
+    /// standing policy with the token's generation, then the effective key. All in memory: no
+    /// store read, so a token minted on any node of the fleet is admitted here at once.
+    fn verify_delegate_authority(
+        &self,
+        token: &str,
+        now: u64,
+        expected_aud: Option<&str>,
+    ) -> Option<VerifiedKeyAuthority> {
+        let material = self.signing_material()?;
+        let keyset = material.delegates()?;
+        let claims = match keyset.verify(token, now, expected_aud) {
+            Ok(claims) => claims,
+            Err(error) => {
+                tracing::debug!(reason = %error, "delegated-token verify rejected");
+                return None;
+            }
+        };
+        if !admissible_claims(&claims) {
+            tracing::debug!(sub = %claims.sub, "delegated-token rejected: claims not admissible");
+            return None;
+        }
+        if self.denylist.delegate_revoked(&claims) {
+            tracing::debug!(sub = %claims.sub, "delegated-token rejected: token id revoked");
+            return None;
+        }
+        let public_key = keyset.verifying_key_bytes(&claims.kid)?;
+        let root = root_standing_claims(&claims);
+        self.prepare_current_credentials(now);
+        let row = standing_row(self, &root, now).ok()?;
+        let original = Arc::new(effective_key(&row, &claims));
+        Some(VerifiedKeyAuthority {
+            proof: Proof::Delegate(Box::new(DelegateProof {
+                claims,
+                root,
+                public_key,
+            })),
             original,
             domain: Arc::clone(&self.denylist),
         })

@@ -48,7 +48,16 @@ pub(crate) struct RevocationSync {
     /// [`RevocationWatch`] that made it.
     pub(crate) watchers: Mutex<Watchers>,
     next_watch: AtomicU64,
+
+    /// The revoked delegated-token ids (`dt_...`) not yet past their expiry: the revoked-token
+    /// hook the delegate verify path consults ([`Self::delegate_revoked`]). Card A2-CASCADE fills
+    /// it from the identity snapshot refresh and sets [`REVOKED_TOKENS_SOURCED`].
+    revoked_tokens: RwLock<HashSet<String>>,
 }
+
+/// Whether the snapshot refresh fills [`RevocationSync`]'s revoked-token set (A2-CASCADE). While it
+/// is `false` no route that mints a delegated token may be mounted: a test fails if one is.
+pub const REVOKED_TOKENS_SOURCED: bool = false;
 
 /// One live request on a subject's list (keyed by its watch id): its connection's cut, the stored
 /// key row it was admitted on (`None` for a subject that is no stored row: only its revocation
@@ -350,6 +359,7 @@ impl RevocationSync {
             inflight: AtomicBool::new(false),
             watchers: Mutex::new(HashMap::default()),
             next_watch: AtomicU64::new(0),
+            revoked_tokens: RwLock::new(HashSet::default()),
         })
     }
 
@@ -358,6 +368,16 @@ impl RevocationSync {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .contains(sub)
+    }
+
+    /// Whether a delegated token is revoked: its own id or any ancestor id in its chain is in the
+    /// revoked-token set (at most 1 + [`super::delegate_token::MAX_DELEGATE_CHAIN`] lookups).
+    pub(crate) fn delegate_revoked(&self, claims: &super::delegate_token::DelegateClaims) -> bool {
+        let revoked = self
+            .revoked_tokens
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        revoked.contains(&claims.j) || claims.ch.iter().any(|link| revoked.contains(&link.j))
     }
 
     /// The cache's row for `sub` as it stands now, and whether `sub` is a stored key row at all
