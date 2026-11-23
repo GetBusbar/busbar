@@ -306,44 +306,20 @@ pub(crate) struct LegacyPriceable {
 /// node no longer has.
 pub(crate) fn project(record: &AuditRecord, planes: Planes<'_>) -> (UnitRecord, Option<Priceable>) {
     let v7 = record.recipe.carries_unit_facts();
-    let delivered = record.unit.billing.as_ref().and_then(|billing| {
-        let ordinal = billing.facts().final_target?;
-        billing.facts().partitions.iter().find(|p| {
-            matches!(p.scope,
-            signed::PartitionScope::Attempt { preparation, .. } if preparation == ordinal)
-        })
-    });
+    let delivered = delivered_partition(record.unit.billing.as_ref());
     let target = if record.recipe == Recipe::V9 {
         delivered.map(|p| p.lane.as_str())
     } else {
         record.what.destination.as_deref()
     };
-    // The lane's subject: the member that served the unit. An unqualified (1.5.5) lane is the
-    // fallback plane's, which the lookup answers for the empty key.
-    let (instance, served, owner) = match target {
-        Some(lane) => match busbar_kernel_ledger::cost::split_plane_lane(lane) {
-            ("", _) => (
-                Some(busbar_contract::section::RESERVED_POOLS_KEY),
-                Some(lane),
-                "",
-            ),
-            (plane, subject) => (Some(plane), (!subject.is_empty()).then_some(subject), plane),
-        },
-        None => (None, None, ""),
-    };
+    let (instance, served, owner) = lane_subject(target);
     let declared = instance.and_then(planes);
     let [group, named_member, provider] = if v7 {
         record.unit.attributed()
     } else {
         [None, None, None]
     };
-    // The member of the route's walk kind the request named, as admitted.
-    let named = record
-        .unit
-        .billing
-        .as_ref()
-        .map(|b| b.facts().request_pool.clone())
-        .or_else(|| named_member.map(str::to_string));
+    let named = named_walk_member(record.unit.billing.as_ref(), named_member);
     let mut classes = BTreeMap::new();
     for line in &record.usage.lines {
         classes.insert(line.class.as_str().to_string(), line.quantity);
@@ -420,13 +396,9 @@ pub(crate) fn project(record: &AuditRecord, planes: Planes<'_>) -> (UnitRecord, 
             .map(|(name, value)| (name.to_string(), value.clone()))
             .collect(),
         attributes: attributes(
-            declared.or_else(|| {
-                (target.is_some() && owner.is_empty())
-                    .then(|| planes(""))
-                    .flatten()
-            }),
+            attributed_plane(declared, target, owner, planes),
             served,
-            named.as_deref(),
+            named,
         ),
         outcome: outcome_tag(record.outcome.unit_end),
         finish: finish_tag(record.outcome.finish),
@@ -475,6 +447,100 @@ pub(crate) fn project(record: &AuditRecord, planes: Planes<'_>) -> (UnitRecord, 
         hash: record.hash.clone(),
     };
     (unit, priceable)
+}
+
+/// The partition a partitioned (v9) line's money was delivered on: its final target's attempt.
+fn delivered_partition(
+    billing: Option<&signed::PartitionedBillingV1>,
+) -> Option<&signed::BillingPartition> {
+    let facts = billing?.facts();
+    let ordinal = facts.final_target?;
+    facts.partitions.iter().find(|p| {
+        matches!(p.scope,
+        signed::PartitionScope::Attempt { preparation, .. } if preparation == ordinal)
+    })
+}
+
+/// The lane's subject: its plane, the member that served the unit and the plane that owns the
+/// lane. An unqualified (1.5.5) lane is the fallback plane's, which the lookup answers for the
+/// empty key.
+fn lane_subject(target: Option<&str>) -> (Option<&str>, Option<&str>, &str) {
+    match target {
+        Some(lane) => match busbar_kernel_ledger::cost::split_plane_lane(lane) {
+            ("", _) => (
+                Some(busbar_contract::section::RESERVED_POOLS_KEY),
+                Some(lane),
+                "",
+            ),
+            (plane, subject) => (Some(plane), (!subject.is_empty()).then_some(subject), plane),
+        },
+        None => (None, None, ""),
+    }
+}
+
+/// The member of the route's walk kind the request named, as admitted: a partitioned line's
+/// request pool, else the pool its attribution sealed.
+fn named_walk_member<'r>(
+    billing: Option<&'r signed::PartitionedBillingV1>,
+    pool: Option<&'r str>,
+) -> Option<&'r str> {
+    billing.map_or(pool, |billing| Some(billing.facts().request_pool.as_str()))
+}
+
+/// The plane whose declaration names the record's attributes: the lane's own, else (for an
+/// unqualified lane) the fallback plane's.
+fn attributed_plane(
+    declared: Option<PlaneDeclaration>,
+    target: Option<&str>,
+    owner: &str,
+    planes: Planes<'_>,
+) -> Option<PlaneDeclaration> {
+    declared.or_else(|| {
+        (target.is_some() && owner.is_empty())
+            .then(|| planes(""))
+            .flatten()
+    })
+}
+
+/// WHAT A UNIT'S LINE STATES AS IT SEALS, read from its canonical inputs: the `attributes` and
+/// `usage.classes` that `GET /records` serves for that line once it is read back (the same
+/// derivation, [`project`]'s), which its request-log export record carries (D389).
+pub(crate) struct SealedFacts {
+    pub(crate) attributes: BTreeMap<String, String>,
+    pub(crate) classes: BTreeMap<String, String>,
+}
+
+impl SealedFacts {
+    /// The facts of the line `inputs` seals (a line with billing seals as recipe v9).
+    pub(crate) fn of(inputs: &busbar_kernel_audit::AuditInputs, planes: Planes<'_>) -> SealedFacts {
+        let billing = inputs.unit.billing.as_ref();
+        let target = if billing.is_some() {
+            delivered_partition(billing).map(|p| p.lane.as_str())
+        } else {
+            inputs.what.destination.as_deref()
+        };
+        let (instance, served, owner) = lane_subject(target);
+        let declared = instance.and_then(planes);
+        let [_, pool, _] = inputs.unit.attributed();
+        SealedFacts {
+            attributes: attributes(
+                attributed_plane(declared, target, owner, planes),
+                served,
+                named_walk_member(billing, pool),
+            ),
+            classes: inputs
+                .usage
+                .lines
+                .iter()
+                .map(|line| {
+                    (
+                        line.class.as_str().to_string(),
+                        line.quantity.to_decimal_string(),
+                    )
+                })
+                .collect(),
+        }
+    }
 }
 
 /// THE RECORD'S ATTRIBUTES: each fact the unit's plane declared its records carry
