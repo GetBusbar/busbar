@@ -77,7 +77,41 @@ pub enum ClientEvent {
     Closed,
     /// The caller is gone without closing: its connection dropped, it reset the stream, or the engine cut it.
     Gone,
+    /// The engine is draining (SESSION-DRAIN): the session ends as a restart. Its plane (D_ENDING) is told
+    /// why (`P_ENDING`, END_DRAINING) and its last messages are handed out; then the notice is answered and
+    /// the caller's side is the connection's to close (CR_DRAIN, WebSocket 1012).
+    Draining(DrainNotice),
 }
+
+/// The answer to a drain notice: fired once the plane's last messages for the drain were handed out. Its
+/// receiver also wakes when the notice is let go unanswered (the plane session was already over).
+#[derive(Debug, Clone)]
+pub struct DrainNotice(Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>);
+
+impl DrainNotice {
+    /// A notice and the receiver its answer (or its loss) reaches.
+    #[must_use]
+    pub fn new() -> (Self, tokio::sync::oneshot::Receiver<()>) {
+        let (told, answered) = tokio::sync::oneshot::channel();
+        (Self(Arc::new(Mutex::new(Some(told)))), answered)
+    }
+
+    /// The plane's last messages for the drain were handed out.
+    pub fn answer(&self) {
+        if let Some(told) = self.0.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            let _ = told.send(());
+        }
+    }
+}
+
+/// Every drain notice is the same event: what it carries is only the way back.
+impl PartialEq for DrainNotice {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for DrainNotice {}
 
 /// Why an upgraded session ends when the end is not the plane's own orderly one. The caller's side maps it
 /// to the close it writes (a close code on a message transport).
@@ -89,6 +123,9 @@ pub enum Ending {
     /// The far end closed with this code, and the protocol lets an endpoint send it
     /// ([`caller_close_code`] answered it): the caller's close carries the far end's own code.
     UpstreamClosed(u16),
+    /// The engine is draining: the caller's close is the restart's (CR_DRAIN, WebSocket 1012), written by
+    /// the connection, not the plane's orderly end.
+    Draining,
 }
 
 /// The close code the caller is written when the far end closed with `upstream` (the transport's own
@@ -626,6 +663,19 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
                     }
                     relay.gone = true;
                     task.piece(FROM_CORE, 0, P_CLIENT_GONE, &[], effects)?
+                }
+                Event::Client(ClientEvent::Draining(notice)) => {
+                    // The engine drains: the plane (D_ENDING) is told why and its last messages are
+                    // handed out, then the connection closes the caller's side as a restart. Nothing
+                    // more of the caller is read.
+                    client.ending(Ending::Draining);
+                    relay.client_open = false;
+                    if let Some(last) = task.ending(busbar_plugin_abi::plane::END_DRAINING, effects)
+                    {
+                        relay.apply(task, last).await?;
+                    }
+                    notice.answer();
+                    continue;
                 }
                 Event::Up(Ok(Some(message))) => task.piece(
                     FROM_UPSTREAM,
