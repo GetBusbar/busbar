@@ -45,13 +45,16 @@ fn fixture_dir(tag: &str) -> PathBuf {
 
 /// A stamped (`config_version: 1`) config over `store`, with the admin token the reload uses.
 fn write_config(dir: &Path, data: u16, admin: u16, store: &json::Value) {
+    let digest = busbar_contract::redacted::sha256_hex(ADMIN_TOKEN.as_bytes());
     std::fs::write(
         dir.join("config.yaml"),
         format!(
             "config_version: 1\nlisten: \"127.0.0.1:{data}\"\nadmin_listen: \"127.0.0.1:{admin}\"\n\
+             listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback test listener\" }}\n\
+             admin_listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback test admin listener\" }}\n\
              admin_require_mtls: false\nplugins: {plugins}\nstore: {store}\n\
              identity-providers:\n  admin-tokens:\n    module: admin-tokens\n    settings:\n      \
-             token: {{ env: BUSBAR_ADMIN_TOKEN }}\n\
+             sha256: \"{digest}\"\n\
              auth:\n  chain: []\n  admin_auth: [admin-tokens]\nproviders: {{}}\n",
             plugins = common::plugins::trusted_config_document(&dir.join("plugins")),
         ),
