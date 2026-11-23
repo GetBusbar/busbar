@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The 1.5.5 usage and metering rows in the 1.6.0 row shape (ARCH-PLAN E09/E16, D3): one row is
-//! `(lane, unit, count)` under its plane, with no token, model or provider column. A 1.5.5 row's
+//! `(lane, unit, count)` under its plane, with no token, priced-name or provider column. A 1.5.5 row's
 //! lane was unqualified and its counts sat in fixed columns; here the lane is qualified with the
 //! plane that owned it (`<term>` + the ledger's lane separator + the lane) and each column's count
 //! becomes the count of the unit the plane declares for that column ([`LegacyColumns`], the
@@ -103,12 +103,12 @@ pub fn of_units(
     })
 }
 
-/// A 1.5.5 metering row as one 1.6.0 row: its lane is the row's model (1.5.5's lane).
+/// A 1.5.5 metering row as one 1.6.0 row: its lane is the row's 1.5.5 lane.
 ///
 /// # Errors
 /// As [`of_units`].
 pub fn of_metering(row: &Metering, legacy: &LegacyColumns<'_>) -> Result<UnitCounts, Refusal> {
-    of_units(&row.model, &row.units, legacy)
+    of_units(&row.lane, &row.units, legacy)
 }
 
 /// A 1.5.5 usage cell as one 1.6.0 row per lane, in the cell's order.
@@ -116,7 +116,7 @@ pub fn of_metering(row: &Metering, legacy: &LegacyColumns<'_>) -> Result<UnitCou
 /// # Errors
 /// As [`of_units`].
 pub fn of_usage(cell: &UsageCell, legacy: &LegacyColumns<'_>) -> Result<Vec<UnitCounts>, Refusal> {
-    cell.models
+    cell.lanes
         .iter()
         .map(|(lane, units)| of_units(lane, units, legacy))
         .collect()
