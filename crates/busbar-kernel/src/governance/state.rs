@@ -1128,7 +1128,7 @@ impl GovState {
         };
         let mut states = self.ordinary_budget_state_buckets(cost, buckets(), now);
         self.apply_observation_liability(&mut states);
-        admitted_view::SessionRemaining::of(&states, buckets())
+        self.session_remaining(cost, &states, buckets())
     }
 
     fn apply_observation_liability(
