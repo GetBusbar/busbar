@@ -114,7 +114,7 @@ async fn selected_initial_builder_refuses_missing_admitted_chain_without_fallbac
     let open = all.get_mut(&UnitKey::new(1)).unwrap();
     let original = Arc::make_mut(&mut open.money);
     original.lane = "plane\u{1f}".into();
-    original.pool = "plane\u{1f}original".into();
+    original.member_set = "plane\u{1f}original".into();
     open.checkpoint_audit = Some(b"{}".to_vec().into());
     let mut parts = checkpoint().partitions.unwrap();
     parts.attempts.clear();

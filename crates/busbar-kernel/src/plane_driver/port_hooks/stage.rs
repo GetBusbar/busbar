@@ -446,8 +446,8 @@ impl Effects for Observed<'_> {
     fn client(&self) -> Option<&dyn ClientSink> {
         self.inner.client()
     }
-    fn routing(&self, attempt: u32, model: &str, remaining: Option<usize>, failed: Option<&str>) {
-        // The facts (and their copies of the model and the failure) are made only for a
+    fn routing(&self, attempt: u32, member: &str, remaining: Option<usize>, failed: Option<&str>) {
+        // The facts (and their copies of the member and the failure) are made only for a
         // configured routing tap.
         if !self.stage.selected.taps.routing.is_empty() {
             let mut facts = call::StageFacts::new();
@@ -455,8 +455,8 @@ impl Effects for Observed<'_> {
             facts.push((abi::S_ATTEMPT, FactVal::U(attempt.into())));
             // The attempt's member: S_STAGE_MEMBER is the generic view's fact; S_STAGE_MODEL
             // carries the same name for a hook built before it, until E01 phase 2 retires it.
-            facts.push((abi::S_STAGE_MODEL, FactVal::Text(model.into())));
-            facts.push((abi::S_STAGE_MEMBER, FactVal::Text(model.into())));
+            facts.push((abi::S_STAGE_MODEL, FactVal::Text(member.into())));
+            facts.push((abi::S_STAGE_MEMBER, FactVal::Text(member.into())));
             if let Some(remaining) = remaining {
                 facts.push((abi::S_REMAINING_CANDIDATES, FactVal::U(remaining as u64)));
             }
@@ -466,7 +466,7 @@ impl Effects for Observed<'_> {
             self.stage
                 .taps(&self.stage.selected.taps.routing, facts, None);
         }
-        self.inner.routing(attempt, model, remaining, failed);
+        self.inner.routing(attempt, member, remaining, failed);
     }
     // Hook 3.0 retired the response stage's output-token fact (no shipped hook read it and
     // v1.5.5's response stage carried the outcome and the status only), so the stage keeps no
@@ -567,7 +567,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
     }
     let selection = Selection {
         route: req.route,
-        pool: &scope.member_set,
+        member_set: &scope.member_set,
         container: &scope.container,
         dialect: drive.dialect,
         principal: invocation
@@ -885,7 +885,7 @@ fn restrict_tags(mut tags: Vec<Box<str>>) -> Vec<Box<str>> {
     tags
 }
 
-/// The member set policies (by `policy@pool`) that made no choice while no member had a known routing
+/// The member set policies (by `policy@member_set`) that made no choice while no member had a known routing
 /// cost (BUSBAR-5050): warned once, until the policy ranks that member set again.
 static UNPRICED: call::Windows = call::Windows::new();
 

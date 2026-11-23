@@ -330,7 +330,7 @@ impl DataSettlement {
             self.ran,
             work_failed,
         )?;
-        let pool = Some(admitted.request.pool());
+        let pool = Some(admitted.request.member_set());
         // This first cohort uses the adopted ordinary DATA callback. Selected activation
         // requires its finite route ceiling and actual Node audit admission producer.
         if admitted.selected.is_some() {
@@ -1147,7 +1147,7 @@ pub(super) async fn prepare_for(
                             client: Some(client),
                             carrier: seat.carrier.clone(),
                             intents: seat.intents.clone(),
-                            models: Vec::new(),
+                            members: Vec::new(),
                             deadline: Some(deadline),
                         },
                         authority,

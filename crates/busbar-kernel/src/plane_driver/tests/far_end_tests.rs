@@ -3017,7 +3017,7 @@ async fn the_hooks_constraint_orders_and_restricts_the_pick() {
     );
     let names: Vec<(usize, &str, &str)> = candidates
         .iter()
-        .map(|c| (c.idx, c.model.as_str(), c.provider.as_str()))
+        .map(|c| (c.idx, c.wire_name.as_str(), c.provider.as_str()))
         .collect();
     assert_eq!(names, [(0, "m0", "p0"), (1, "m1", "p1"), (2, "m2", "p2")]);
     assert_eq!(&candidates[2].tags[..], ["baa"]);

@@ -48,8 +48,8 @@ use crate::retry::{Retry, RetryPolicy, RetrySite};
 const STICKY_MAX: usize = 256;
 
 /// What a FORWARD asked core to choose candidates by (§8.6 wants). A key stated with the wrong shape, and any
-/// key core does not read, is ignored. Core reads names only: what a member is to the plane (a model, a
-/// server, an agent) it never learns.
+/// key core does not read, is ignored. Core reads names only: what a member is to the plane (a wire name, a
+/// server, a peer) it never learns.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Wants {
     /// W_MEMBER: the member, or member group, of the route's walk the request names (the selector the one
@@ -288,22 +288,22 @@ impl Candidate {
         &self,
         attempt: u32,
         dialect: &str,
-        model: &str,
+        wire_name: &str,
         f: impl FnOnce(&TargetIn<'_>) -> R,
     ) -> R {
-        self.with_admission_target(attempt, dialect, model, &[], f)
+        self.with_admission_target(attempt, dialect, wire_name, &[], f)
     }
 
     pub(crate) fn with_admission_target<R>(
         &self,
         attempt: u32,
         dialect: &str,
-        model: &str,
+        wire_name: &str,
         admission: &[u8],
         f: impl FnOnce(&TargetIn<'_>) -> R,
     ) -> R {
-        let (dialect, model) = match &self.identity {
-            TargetIdentity::Registration => (dialect, model),
+        let (dialect, wire_name) = match &self.identity {
+            TargetIdentity::Registration => (dialect, wire_name),
             TargetIdentity::Catalog {
                 wire_format,
                 wire_name,
@@ -319,7 +319,7 @@ impl Candidate {
             attempt,
             flags: self.flags,
             dialect,
-            model,
+            model: wire_name,
             base_path: &self.base_path,
             upstream: &self.upstream,
             provider: &self.provider,
@@ -1015,7 +1015,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
     task: &mut Task<'_, K>,
     wants: &Wants,
     dialect: &str,
-    model: &str,
+    wire_name: &str,
     members: &mut M,
     send: &mut S,
     resolver: &Resolver<'_>,
@@ -1057,7 +1057,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
         };
         let mut fed = if task.selected_attempts() {
             let Some(prepared) =
-                task.prepare_selected(&member, attempts, dialect, model, effects)?
+                task.prepare_selected(&member, attempts, dialect, wire_name, effects)?
             else {
                 members.declined(&member);
                 continue;
@@ -1108,7 +1108,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             }
         } else {
             let answer =
-                member.with_target(attempts, dialect, model, |t| task.upstream(t, effects))?;
+                member.with_target(attempts, dialect, wire_name, |t| task.upstream(t, effects))?;
             if answer
                 .attempt
                 .as_ref()
@@ -1233,12 +1233,12 @@ pub async fn probe_member<K: Calls + ?Sized, S: UpSend>(
     calls: &K,
     member: &Candidate,
     dialect: &str,
-    model: &str,
+    wire_name: &str,
     send: &mut S,
     effects: &dyn Effects,
 ) -> Result<ProbeOutcome, SessionError> {
     let (mut task, answer) =
-        member.with_target(1, dialect, model, |t| Task::probe(calls, t, effects))?;
+        member.with_target(1, dialect, wire_name, |t| Task::probe(calls, t, effects))?;
     if answer
         .attempt
         .as_ref()

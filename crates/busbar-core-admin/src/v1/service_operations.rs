@@ -332,9 +332,9 @@ impl AdminService {
     pub(crate) async fn list_routing_detailed(&self) -> Result<Page<PoolDetailView>, AdminError> {
         let view = self.app.engine_tables_view();
         let mut details: Vec<PoolDetailView> = view
-            .pools()
+            .member_sets()
             .iter()
-            .map(|(name, _)| self.routing_detail(name, &view.pool_members(name)))
+            .map(|(name, _)| self.routing_detail(name, &view.member_set_members(name)))
             .collect();
         details.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(Page::single(details))

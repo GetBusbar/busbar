@@ -394,7 +394,7 @@ async fn serve(
                     client: Some(producer.sink()),
                     carrier: seat.carrier.clone(),
                     intents: seat.intents.clone(),
-                    models: members,
+                    members,
                     deadline: Some(deadline),
                 })
                 .await

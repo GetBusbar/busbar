@@ -97,7 +97,7 @@ pub async fn refresh_scrape_gauges(app: &App) -> Result<(), &'static str> {
     // The member set label is the word the fallback plane states (D287), read once per scrape.
     let words = crate::telemetry::MetricWords::of_fallback();
     let view = app.engine_tables_view();
-    for (pool_name, member_idxs) in view.pools() {
+    for (pool_name, member_idxs) in view.member_sets() {
         metrics::gauge!(
             MEMBER_SET_QUEUED,
             crate::telemetry::stated_labels([(words.member_set, pool_name)])
@@ -130,7 +130,7 @@ pub async fn refresh_scrape_gauges(app: &App) -> Result<(), &'static str> {
         }
     }
 
-    for (model, lane_idx) in view.model_indices() {
+    for (model, lane_idx) in view.member_indices() {
         let snap = snap_cache
             .entry(lane_idx)
             .or_insert_with(|| app.store.snapshot(lane_idx, now));

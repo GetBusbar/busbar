@@ -49,7 +49,7 @@ async fn a_boot_generation_unit_open_at_exit_is_reported() {
                 0,
                 &std::collections::BTreeMap::new(),
             )),
-            pool: String::new(),
+            member_set: String::new(),
             lane: "m".into(),
             classes: Arc::from(vec!["input".to_string()]),
             arrived: ARRIVED,

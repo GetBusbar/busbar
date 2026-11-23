@@ -54,8 +54,8 @@ fn a_group_and_a_single_member_route_through_one_registration_walk() {
     );
     assert_eq!(group.domain().name(), "q");
     assert_eq!(member.domain().name(), "m1");
-    assert_eq!(group.pool(), format!("seat{PLANE_LANE_SEP}q"));
-    assert_eq!(member.pool(), format!("seat{PLANE_LANE_SEP}m1"));
+    assert_eq!(group.member_set(), format!("seat{PLANE_LANE_SEP}q"));
+    assert_eq!(member.member_set(), format!("seat{PLANE_LANE_SEP}m1"));
     let walked = |receipt: &RequestMemberSetReceipt| {
         receipt
             .walk_key()
@@ -130,7 +130,12 @@ fn group_members(groups: &BTreeMap<String, DeclaredGroup>) -> Vec<(&str, Vec<&st
     groups
         .iter()
         .map(|(name, group)| {
-            let members = group.pool.members.iter().map(String::as_str).collect();
+            let members = group
+                .member_set
+                .members
+                .iter()
+                .map(String::as_str)
+                .collect();
             (name.as_str(), members)
         })
         .collect()
@@ -157,10 +162,10 @@ fn groups_are_read_where_the_plane_declares_them() {
         [("q", vec!["m1", "m2"]), ("r", vec!["m2"])]
     );
     let q = &groups["q"];
-    assert_eq!(q.pool.fallback.as_deref(), Some("r"));
-    assert!(!q.pool.member_granted);
+    assert_eq!(q.member_set.fallback.as_deref(), Some("r"));
+    assert!(!q.member_set.member_granted);
     assert_eq!(q.tiers, [0, 1], "a member writing no tier is at tier 0");
-    assert!(groups["r"].pool.member_granted);
+    assert!(groups["r"].member_set.member_granted);
     assert_eq!(groups["r"].tiers, [0], "no tier written: declared order");
 }
 

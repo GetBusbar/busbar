@@ -76,7 +76,7 @@ impl GovState {
             .cost()
             .admitted_chain(request.key(), plan)
             .ok_or(AdmissionViewUnavailable::WrongChain)?;
-        let (_, member_set) = busbar_kernel_ledger::cost::split_plane_lane(request.pool());
+        let (_, member_set) = busbar_kernel_ledger::cost::split_plane_lane(request.member_set());
         let buckets = || {
             chain
                 .iter()

@@ -875,7 +875,7 @@ pub(crate) fn section_groups(
                 .into_iter()
                 .map(|(name, group)| {
                     let configured = ConfiguredSectionGroup {
-                        group: group.pool,
+                        group: group.member_set,
                         tiers: group.tiers,
                         breaker: breakers.remove(&name),
                     };
@@ -1282,7 +1282,7 @@ fn extend_catalog(
                 busbar_kernel_egress::OnExhausted::Queue { max_ms: *max_ms }
             }
             Some(busbar_kernel::config::OnExhaustedCfg::FallbackPool(fallback)) => {
-                let (actual, _) = catalog.groups.iter().find(|(_, group)| matches!(&group.kind, RouteKind::NamedPool(logical) if logical == fallback))
+                let (actual, _) = catalog.groups.iter().find(|(_, group)| matches!(&group.kind, RouteKind::NamedMemberSet(logical) if logical == fallback))
                     .ok_or("catalog fallback has no member group in this plane")?;
                 busbar_kernel_egress::OnExhausted::FallbackPool(actual.clone())
             }
@@ -1381,9 +1381,9 @@ fn lifetime_budgets(
             .associations
             .get(pair)
             .ok_or("a member's max_requests has no sealed destination to cap")?;
-        let budget = by_member
-            .entry(target.model.as_str())
-            .or_insert_with(|| retained.carried_budget(target.model.as_str(), target.max_requests));
+        let budget = by_member.entry(target.member.as_str()).or_insert_with(|| {
+            retained.carried_budget(target.member.as_str(), target.max_requests)
+        });
         budgets.push((association.destination, Arc::clone(budget)));
     }
     retained.keep_budgets_of(&by_member.keys().copied().collect());

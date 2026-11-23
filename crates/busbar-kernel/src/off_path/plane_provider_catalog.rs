@@ -680,7 +680,7 @@ pub(crate) fn resolve_advised(
         let mut plan = CatalogPlan {
             instance: plane.instance.clone(),
             image: plane.image.clone(),
-            pools: BTreeMap::new(),
+            member_sets: BTreeMap::new(),
             selectors: BTreeMap::new(),
             targets: BTreeMap::new(),
         };
@@ -693,7 +693,7 @@ pub(crate) fn resolve_advised(
             add_member_set(
                 &mut plan,
                 name,
-                RouteKind::NamedPool(name.clone()),
+                RouteKind::NamedMemberSet(name.clone()),
                 group.clone(),
                 &members,
                 &inputs,
@@ -712,7 +712,7 @@ pub(crate) fn resolve_advised(
             add_member_set(
                 &mut plan,
                 name,
-                RouteKind::DirectModel(name.clone()),
+                RouteKind::DirectMember(name.clone()),
                 PoolCfg {
                     members: vec![member],
                     ..PoolCfg::default()
@@ -754,8 +754,8 @@ fn add_member_set(
         projections,
     } = *inputs;
     let domain = match kind {
-        RouteKind::NamedPool(_) => "pool",
-        RouteKind::DirectModel(_) => "model",
+        RouteKind::NamedMemberSet(_) => "pool",
+        RouteKind::DirectMember(_) => "model",
     };
     let key = walk_key(&plan.instance, domain, name);
     for member in &group.members {
@@ -794,12 +794,12 @@ fn add_member_set(
         plan.targets.insert(
             (key.clone(), qualify(&plan.instance, member.name())),
             ResolvedMember {
-                model: member.model.clone(),
+                member: member.model.clone(),
                 provider: member_cfg.provider.clone(),
                 auth_selection,
                 // The entry's word: a member restating another was refused in `resolve`.
                 dialect: provider.dialect().to_owned(),
-                wire_model: member_cfg
+                wire_name: member_cfg
                     .upstream_model
                     .clone()
                     .unwrap_or_else(|| member.model.clone()),
@@ -827,7 +827,7 @@ fn add_member_set(
         );
     }
     plan.selectors.insert(name.to_owned(), key.clone());
-    plan.pools.insert(
+    plan.member_sets.insert(
         key,
         CatalogMemberSet {
             kind,

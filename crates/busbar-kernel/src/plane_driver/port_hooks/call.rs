@@ -433,7 +433,7 @@ async fn invoke(
                 }
                 CandidateIn {
                     rec,
-                    model: &facts.model,
+                    model: &facts.wire_name,
                     provider: &facts.provider,
                     tier: facts.tier.as_deref(),
                     tags: &tags[index],

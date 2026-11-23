@@ -277,7 +277,7 @@ impl PlaneMoney {
                 },
             )
             .collect::<Result<Vec<_>, _>>()?;
-        let (_, pool) = busbar_kernel_ledger::cost::split_plane_lane(&money.pool);
+        let (_, pool) = busbar_kernel_ledger::cost::split_plane_lane(&money.member_set);
         let chain = money
             .cost
             .chain_for(&money.key)

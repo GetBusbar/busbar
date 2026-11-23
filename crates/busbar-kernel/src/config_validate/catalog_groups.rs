@@ -34,16 +34,16 @@ fn groups(cfg: &RootCfg) -> Vec<Group<'_>> {
     let mut out = Vec::new();
     for plan in catalogs.values() {
         let mut named: Vec<Group<'_>> = plan
-            .pools()
+            .member_sets()
             .iter()
             .filter_map(|(walk, pool)| match &pool.kind {
-                RouteKind::NamedPool(name) => Some(Group {
+                RouteKind::NamedMemberSet(name) => Some(Group {
                     plan,
                     walk,
                     name,
                     pool: &pool.config,
                 }),
-                RouteKind::DirectModel(_) => None,
+                RouteKind::DirectMember(_) => None,
             })
             .collect();
         named.sort_by(|a, b| a.name.cmp(b.name));
@@ -54,8 +54,8 @@ fn groups(cfg: &RootCfg) -> Vec<Group<'_>> {
 
 /// The named group `name` of `plan`, if it holds one.
 fn named_group<'a>(plan: &'a CatalogPlan, name: &str) -> Option<&'a PoolCfg> {
-    let pool = plan.pools().get(plan.select(name)?)?;
-    matches!(pool.kind, RouteKind::NamedPool(_)).then_some(&pool.config)
+    let pool = plan.member_sets().get(plan.select(name)?)?;
+    matches!(pool.kind, RouteKind::NamedMemberSet(_)).then_some(&pool.config)
 }
 
 /// Whether any plane holds a named group `name`: what a `groups:` budget's `pool:` may name.

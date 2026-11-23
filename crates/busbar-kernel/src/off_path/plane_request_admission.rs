@@ -39,7 +39,7 @@ fn lanes_of<'m>(instance: &str, members: impl Iterator<Item = &'m str>) -> Arc<[
 }
 
 /// THE SEAT'S ROUTE LANES, checked and made once per generation for `RequestRoutes::new`: the
-/// catalog's walks in `catalog.pools()` order, the registration walk, and each registered
+/// catalog's walks in `catalog.member_sets()` order, the registration walk, and each registered
 /// member's own one-lane walk, each with its members' qualified names. An empty or control-bearing
 /// instance, a catalog or registration of another instance, a registration member set its own member sets do
 /// not hold, or a registration member set the catalog also selects refuses.
@@ -62,7 +62,7 @@ pub(crate) fn route_lanes(
         }
     }
     let catalog_lanes = catalog.map_or_else(Vec::new, |plan| {
-        plan.pools()
+        plan.member_sets()
             .iter()
             .map(|(walk, set)| {
                 let members = set.config.members.iter().map(|member| member.name());
@@ -100,7 +100,7 @@ impl RequestRoutes {
         // A consuming builder cannot preserve a seal that was previously minted from this object.
         self.identity = Arc::new(());
         self.section_lanes = section_lanes;
-        self.section_pools = sets;
+        self.section_member_sets = sets;
         Ok(self)
     }
 }
@@ -374,7 +374,7 @@ fn declared_group(entry: &busbar_contract::yaml::Value) -> Result<DeclaredGroup,
         .and_then(Value::as_bool)
         .unwrap_or(false);
     Ok(DeclaredGroup {
-        pool: SectionMemberSet {
+        member_set: SectionMemberSet {
             members,
             fallback,
             member_granted,
