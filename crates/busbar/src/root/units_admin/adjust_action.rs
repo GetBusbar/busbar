@@ -27,7 +27,7 @@ fn answer(receipt: &Receipt) -> Result<AdminAnswer, GovernanceError> {
 }
 
 /// The action's answer. `receipt_durable` is false when the effect is known in this process but the
-/// final receipt write was not confirmed (ADMIN-API-1.6-ONE-MODEL §10.2: the outcome is in the body).
+/// final receipt write was not confirmed (the ADMIN-API-1.6 single-surface design §10.2: the outcome is in the body).
 fn answer_settled(
     receipt: &Receipt,
     receipt_durable: bool,
