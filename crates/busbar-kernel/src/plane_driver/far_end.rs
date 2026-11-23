@@ -1882,7 +1882,7 @@ impl EgressFarEnd<'_> {
     }
 
     /// A caller-mode member's credential for this attempt: the walk's verified subject's own grant,
-    /// presented through the upstream's auth instance ([`crate::connections::CallerGrants`]). The
+    /// presented through the upstream's auth instance ([`crate::connections::SeatGrants::present`]). The
     /// request's lines and the transport's defaults are lent as a native binding's are.
     async fn caller_credential(
         &self,
@@ -3238,14 +3238,20 @@ impl FarEnd for EgressFarEnd<'_> {
 
     /// The plane's wait joins the answer's own (the longer one holds) before the verdict is recorded, so the
     /// breaker's classification and the walk's exhaustion wait read it (IF §12.3).
-    fn judged_waiting(&self, token: &Pass<Route>, fault: u8, retry_after_s: Option<u64>) {
+    fn judged_waiting(
+        &self,
+        token: &Pass<Route>,
+        fault: u8,
+        retry_after_s: Option<u64>,
+        reason: Option<&str>,
+    ) {
         if let Some(wait) = retry_after_s {
             let mut w = self.lock();
             if let Some(held) = w.live.as_mut().and_then(|live| live.unjudged.as_mut()) {
                 held.retry_after = Some(held.retry_after.map_or(wait, |stated| stated.max(wait)));
             }
         }
-        self.judged_stating(token, fault, None);
+        self.judged_stating(token, fault, reason);
     }
 
     fn taken(&self, _token: &Pass<Route>) {

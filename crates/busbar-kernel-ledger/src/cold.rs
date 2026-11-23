@@ -12,28 +12,28 @@ pub(crate) fn refusal(text: std::fmt::Arguments<'_>) -> String {
     std::fmt::format(text)
 }
 
-/// The tally's refusal of a lane the card in force does not name; its text names the lane.
+/// The tally's refusal of a lane the rate card in force does not name; its text names the lane.
 #[cold]
 pub(crate) fn tally_lane_unpriced(
-    card_seq: Option<EntryKey>,
+    rate_card_seq: Option<EntryKey>,
     lane: &dyn std::fmt::Display,
 ) -> MoneyError {
     MoneyError::LaneUnpriced {
-        card_seq,
+        rate_card_seq,
         lane: format!("{lane}"),
     }
 }
 
-/// The tally's refusal of a class the card in force names no price for; its text names the lane
+/// The tally's refusal of a class the rate card in force names no price for; its text names the lane
 /// and the class.
 #[cold]
 pub(crate) fn tally_class_unpriced(
-    card_seq: Option<EntryKey>,
+    rate_card_seq: Option<EntryKey>,
     lane: &dyn std::fmt::Display,
     class: &dyn std::fmt::Display,
 ) -> MoneyError {
     MoneyError::ClassUnpriced {
-        card_seq,
+        rate_card_seq,
         lane: format!("{lane}"),
         class: format!("{class}"),
     }

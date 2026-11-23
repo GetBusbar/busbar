@@ -4,11 +4,11 @@
 //! Clause two, three and five: what a posting stores, how it projects, and the tier multiplier.
 
 use crate::cost::{
-    checked_apply_tier, nanos_of_exact, price_at_card, EntryKey, Posting, Quantity, Tally,
+    checked_apply_tier, nanos_of_exact, price_at_rate_card, EntryKey, Posting, Quantity, Tally,
     STANDARD_TIER_BP,
 };
 
-use super::{card, INPUT};
+use super::{rate_card, INPUT};
 
 /// **THE NEUTRAL TIER IS THE IDENTITY, AT EVERY MAGNITUDE INCLUDING THE CEILING.**
 #[test]
@@ -125,7 +125,7 @@ fn the_neutral_tier_moves_no_ordinary_amount() {
 /// The tier is #44's per-N-units division term and rounds half-to-even, but it rounds at the scale
 #[test]
 fn fifteen_nano_units_at_half_price_bill_seven() {
-    let card = card("m", 0.015, 0.0, 0);
+    let rate_card = rate_card("m", 0.015, 0.0, 0);
     let posting = Posting {
         lane: busbar_contract::kept::Text::fixed("m"),
         quantities: vec![Quantity::new(INPUT, 1)],
@@ -135,8 +135,8 @@ fn fifteen_nano_units_at_half_price_bill_seven() {
         arrived_mono: 0,
         estimated: false,
     };
-    let priced =
-        price_at_card(EntryKey::new(0, [0; 8], 0), &card, &posting).expect("the card prices it");
+    let priced = price_at_rate_card(EntryKey::new(0, [0; 8], 0), &rate_card, &posting)
+        .expect("the rate card prices it");
     assert_eq!(
         priced.pre_tier_nanos, 15,
         "fifteen nano-units before the tier"
@@ -146,7 +146,7 @@ fn fifteen_nano_units_at_half_price_bill_seven() {
         "7.5 is exact at scale 15 and the one truncation bills 7"
     );
 
-    let mut tally = Tally::at_card(&card);
+    let mut tally = Tally::at_rate_card(&rate_card);
     tally
         .row(
             "m",
@@ -155,7 +155,7 @@ fn fifteen_nano_units_at_half_price_bill_seven() {
             [(INPUT, crate::cost::whole(1))],
             crate::cost::whole(0),
         )
-        .expect("the card prices it");
+        .expect("the rate card prices it");
     let exact = tally.exact().expect("inside the range");
     assert_eq!(exact, 7_500_000, "the tier's answer at scale 15 is exact");
     assert_eq!(nanos_of_exact(exact), Ok(7));

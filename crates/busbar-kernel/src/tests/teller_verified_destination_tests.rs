@@ -70,6 +70,9 @@ struct Fixture {
     meter_seen: Mutex<Vec<VerifiedDestination>>,
 
     audited_seen: Mutex<Vec<busbar_contract::caps::AuditFacts>>,
+
+    /// `Some`: the route screen refuses every unit IN_FLIGHT, counting each ask. `None`: no screen.
+    refusing_screen: Option<std::sync::atomic::AtomicUsize>,
 }
 
 impl crate::teller::seats::DoorSeats for Fixture {
@@ -135,6 +138,10 @@ impl crate::teller::UnitEnds for Fixture {
         _ctx: &UnitCtx,
         destinations: &[VerifiedDestination],
     ) -> SeatVerdict<Route> {
+        assert!(
+            self.refusing_screen.is_none(),
+            "refused screen must never route a carrier"
+        );
         self.route_seen
             .lock()
             .unwrap()
@@ -194,6 +201,17 @@ impl crate::teller::UnitEnds for Fixture {
     fn evidence(&self, _ctx: &UnitCtx) -> Evidence {
         Evidence::default()
     }
+
+    fn screen<'a>(&'a self, _ctx: &'a UnitCtx) -> crate::teller::Screen<'a> {
+        let answer = match &self.refusing_screen {
+            Some(asked) => {
+                asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Err(Refusal::new(busbar_contract::caps::ReasonCode::InFlight))
+            }
+            None => Ok(()),
+        };
+        Box::pin(std::future::ready(answer))
+    }
 }
 
 #[test]
@@ -204,6 +222,7 @@ fn route_and_meter_consume_the_destinations_verify_sealed() {
         route_seen: Mutex::new(Vec::new()),
         meter_seen: Mutex::new(Vec::new()),
         audited_seen: Mutex::new(Vec::new()),
+        refusing_screen: None,
     };
     let gauge = ConcurrencyGauge::new();
     let canary = crate::canary::Canary::new();
@@ -276,6 +295,7 @@ fn session_own_is_retained_until_completion_cancellation_or_invalid_finish() {
             route_seen: Mutex::new(Vec::new()),
             meter_seen: Mutex::new(Vec::new()),
             audited_seen: Mutex::new(Vec::new()),
+            refusing_screen: None,
         };
         let gauge = ConcurrencyGauge::new();
         let canary = crate::canary::Canary::new();
@@ -360,34 +380,18 @@ fn session_own_is_retained_until_completion_cancellation_or_invalid_finish() {
 
 #[test]
 fn screened_session_refuses_before_admission_or_carrier_routing() {
-    use crate::teller::{open_unit_screened, RouteAwait, RouteLeg, Screen, SessionOpen};
-    use busbar_contract::caps::{HoldCellState, ReasonCode};
+    use crate::teller::{open_unit_screened, SessionOpen};
+    use busbar_contract::caps::HoldCellState;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    struct Gate(AtomicUsize);
-    impl RouteAwait for Gate {
-        fn screen<'a>(&'a self, _ctx: &'a UnitCtx) -> Screen<'a> {
-            self.0.fetch_add(1, Ordering::Relaxed);
-            Box::pin(std::future::ready(Err(Refusal::new(ReasonCode::InFlight))))
-        }
-        fn route_leg<'a>(
-            &'a self,
-            _token: &'a Pass<Route>,
-            _ctx: &'a UnitCtx,
-            _destinations: &'a [VerifiedDestination],
-        ) -> RouteLeg<'a> {
-            panic!("refused screen must never route a carrier");
-        }
-        fn abandoned(&self, _ctx: &UnitCtx, _ended: Ended) {}
-    }
     let kernel = Kernel::new();
     let fixture = Fixture {
         admissions: AtomicUsize::new(0),
         route_seen: Mutex::new(Vec::new()),
         meter_seen: Mutex::new(Vec::new()),
         audited_seen: Mutex::new(Vec::new()),
+        refusing_screen: Some(AtomicUsize::new(0)),
     };
-    let gate = Gate(AtomicUsize::new(0));
     let gauge = ConcurrencyGauge::new();
     let canary = crate::canary::Canary::new();
     let leases = LeaseCell::new();
@@ -411,10 +415,15 @@ fn screened_session_refuses_before_admission_or_carrier_routing() {
             meter: &meter,
             taps: None,
         },
-        &gate,
     ));
     assert!(matches!(opened, SessionOpen::Refused));
-    assert_eq!(gate.0.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        fixture
+            .refusing_screen
+            .as_ref()
+            .map(|asked| asked.load(Ordering::Relaxed)),
+        Some(1)
+    );
     assert_eq!(
         fixture.admissions.load(Ordering::Relaxed),
         0,
