@@ -79,7 +79,7 @@ impl busbar_contract::persistence::PersistenceBackend for RecordReads {
 /// The admin deployment served over its configured Store, as boot admits it, with that Store's
 /// backend under `controls`.
 async fn serve_recorded(
-    document: serde_json::Value,
+    mut document: serde_json::Value,
     directory: &std::path::Path,
     provider_defs: std::collections::HashMap<String, busbar_kernel::config::ProviderDef>,
     groups: BTreeMap<String, GroupCfg>,
@@ -89,6 +89,11 @@ async fn serve_recorded(
     tokio::task::JoinHandle<()>,
     crate::distribution::rig::native_admin::Kept,
 ) {
+    // Build the groups, their scoped pool and the configured rates in one boot generation.
+    // Replacing only App.cost after publication leaves the selected policy bound to the old
+    // cost model, so publication correctly refuses before either Store read can be exercised.
+    document["groups"] = serde_json::to_value(&groups).expect("usage groups serialize");
+    document["pools"]["frontier"] = serde_json::json!({"members": [{"model": "m"}]});
     let recorded = Arc::clone(controls);
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
@@ -105,17 +110,7 @@ async fn serve_recorded(
         }),
     )
     .await;
-    let served = prepared.serve(app).await;
-    served
-        .edit_app(|app| {
-            // The published selected policy is compiled for the cost model being replaced; a policy
-            // bound to another cost model cannot be published, so this edit retires it with its cost.
-            app.selected_policy = None;
-            app.cost = Arc::new(usage_cost(&groups));
-            app.groups_registry = groups;
-        })
-        .await;
-    served.into_parts()
+    prepared.serve(app).await.into_parts()
 }
 
 fn usage_group_cfg() -> GroupCfg {
@@ -142,22 +137,6 @@ fn usage_group_cfg() -> GroupCfg {
         ],
         ..Default::default()
     }
-}
-
-fn usage_cost(
-    groups: &std::collections::BTreeMap<String, GroupCfg>,
-) -> busbar_kernel::cost::CostModel {
-    let card = std::collections::BTreeMap::from([(
-        "m".to_string(),
-        busbar_kernel::config::RateEntryCfg {
-            input_utok: 10.0,
-            output_utok: 10.0,
-            cache_read_utok: 0.0,
-            cache_write_utok: Some(0.0),
-            ..Default::default()
-        },
-    )]);
-    busbar_kernel::cost::CostModel::resolve_parts(Some(&card), 0, groups)
 }
 
 #[tokio::test(flavor = "current_thread")]

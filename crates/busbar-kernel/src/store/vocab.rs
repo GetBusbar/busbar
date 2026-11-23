@@ -294,12 +294,12 @@ pub struct LaneHealthSnapshot {
     #[serde(default)]
     pub last_trip_at: u64,
     /// Per-(member set) breaker cells for this lane.
-    pub cells: Vec<PoolCellHealthSnapshot>,
+    pub cells: Vec<MemberSetCellHealthSnapshot>,
 }
 
 /// One per-member set breaker cell's portable state (the FSM triple; windows/probe/SWRR stay ephemeral).
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct PoolCellHealthSnapshot {
+pub struct MemberSetCellHealthSnapshot {
     pub pool: String,
     pub breaker_state: u64,
     pub cooldown_until: u64,

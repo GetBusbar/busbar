@@ -22,7 +22,7 @@ pub fn ap(rel: &str) -> String {
 /// SECRETS ARE NEVER PROJECTED, by construction, and that claim covers the `settings:` bag too,
 /// which is why this view carries `settings_keys` and NOT the bag itself. A `token:` is a SECRET
 /// REFERENCE collapsed to a boolean, and the module's opaque settings are a bag an operator
-/// legitimately puts a credential VALUE in (an OIDC `client_secret`, a webhook `auth_header` value),
+/// legitimately puts a credential VALUE in (an identity provider's `client_secret`, a webhook `auth_header` value),
 /// so projecting it verbatim would hand every READ-ONLY admin credential the deployment's secrets
 /// through `GET /identity-providers/{name}` / `GET /export/{name}`. Projecting the KEY NAMES keeps
 /// the introspection the read surface exists for ("what is configured here?") with no field a value
