@@ -12,7 +12,7 @@ use busbar_contract::yaml::{MappingExt as _, ValueExt as _};
 
 use crate::config::plane_sections::{ContainerGateInputs, PlaneCfg};
 use crate::plane_driver::door::{
-    admin_openapi, admission, is_door, provider_dialects, row, wire_formats, DoorSlot,
+    admin_openapi, admission, is_door, provider_protocols, row, wire_formats, DoorSlot,
     OPENAPI_COMPONENTS,
 };
 use crate::plane_driver::registry::{BuildCtx, PlaneDecl, PlaneHooks};
@@ -42,8 +42,8 @@ pub fn fold(reg: PlaneRegistration) -> Result<&'static PlaneDecl, String> {
     }
     let named = busbar_kernel::config::plane_sections::NAMED_MAP_SECTIONS.contains(&reg.section);
     let hooks = door_hooks(named, !reg.owns.is_empty(), !reg.admin_routes.is_empty());
-    let provider_formats: &'static [&'static str] = (reg.dialects.iter())
-        .zip(&reg.dialect_flags)
+    let provider_formats: &'static [&'static str] = (reg.protocols.iter())
+        .zip(&reg.protocol_flags)
         .filter(|(_, f)| *f & busbar_contract::plane::codes::PROVIDER_PROTOCOL != 0)
         .map(|(d, _)| *d)
         .collect::<Vec<_>>()
@@ -191,9 +191,10 @@ impl DoorSection {
         crate::trust::section::registrations(&self.value)
     }
 
+    /// The ledger lanes a price must cover for this section: none when the plane bills only fees;
+    /// else one lane per member at the plane's declared member paths (`D_UPSTREAM_PATH`) when it
+    /// declares any, else one per registration, scoped by its first scope kind.
     pub(crate) fn ledger_lanes_for(&self, decl: &PlaneDeclaration) -> Vec<String> {
-        use busbar_contract::section::{RESERVED_MODELS_KEY, RESERVED_POOLS_KEY};
-
         if !decl
             .billable_classes
             .iter()
@@ -203,22 +204,21 @@ impl DoorSection {
         }
         let sep = crate::governance::PLANE_LANE_SEP;
 
-        if let Some(entries) = self
-            .value
-            .get(RESERVED_MODELS_KEY)
-            .and_then(busbar_contract::yaml::Value::as_mapping)
-        {
-            return entries
-                .keys()
-                .filter_map(busbar_contract::yaml::Value::as_str)
-                .map(|name| format!("{}{sep}{name}", decl.key))
-                .collect();
+        if !decl.member_paths.is_empty() {
+            return crate::off_path::plane_request_admission::member_entries(
+                &self.value,
+                decl.member_paths,
+            )
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(name, _, _)| format!("{}{sep}{name}", decl.key))
+            .collect();
         }
         let Some(kind) = decl.scope_kinds.first() else {
             return Vec::new();
         };
         self.registrations()
-            .filter(|(name, _)| ![RESERVED_MODELS_KEY, RESERVED_POOLS_KEY].contains(name))
+            .filter(|(_, entry)| entry.is_mapping())
             .map(|(name, _)| format!("{}{sep}{kind}:{name}", decl.key))
             .collect()
     }
@@ -311,32 +311,38 @@ impl PlaneCfg for DoorSection {
     }
 
     fn member_provider_refs(&self) -> Vec<(String, String)> {
-        use busbar_contract::section::{MODEL_PROVIDER_KEY, RESERVED_MODELS_KEY};
-        self.value
-            .get(RESERVED_MODELS_KEY)
-            .and_then(busbar_contract::yaml::Value::as_mapping)
-            .into_iter()
-            .flat_map(|m| m.iter())
-            .filter_map(|(name, entry)| {
-                let provider = entry.get(MODEL_PROVIDER_KEY)?.as_str()?;
-                Some((
-                    format!(
-                        "{}.{RESERVED_MODELS_KEY}.{}.{MODEL_PROVIDER_KEY}",
-                        self.section,
-                        name.as_str()?
-                    ),
-                    provider.to_string(),
-                ))
-            })
-            .collect()
+        use busbar_contract::member_set::MEMBER_PROVIDER_KEY;
+        let Some(decl) = crate::plane_driver::registry::plane_decl_for_config_section(self.section)
+            .filter(|d| is_door(d))
+        else {
+            return Vec::new();
+        };
+        crate::off_path::plane_request_admission::member_entries(
+            &self.value,
+            decl.declaration.member_paths,
+        )
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(_, at, entry)| {
+            let provider = entry.get(MEMBER_PROVIDER_KEY)?.as_str()?;
+            Some((
+                format!(
+                    "{}{}.{MEMBER_PROVIDER_KEY}",
+                    self.section,
+                    at.replace('/', ".")
+                ),
+                provider.to_string(),
+            ))
+        })
+        .collect()
     }
 
-    fn known_dialects(&self) -> Option<&'static [&'static str]> {
+    fn known_protocols(&self) -> Option<&'static [&'static str]> {
         let connections = busbar_contract::plugin::Kind::Transport.root();
         self.door
             .filter(|d| d.reg.section == self.section)
             .filter(|d| d.reg.consumes.contains(&connections))
-            .map(|d| d.reg.dialects.as_slice())
+            .map(|d| d.reg.protocols.as_slice())
     }
 
     fn is_present(&self) -> bool {
@@ -623,10 +629,10 @@ pub(crate) fn build(
         .map(DoorOwned::bytes)
         .unwrap_or_else(|| Ok(Vec::new()));
 
-    let formats = busbar_contract::plane_calls::dialect_facts(&section.value, |name| {
+    let formats = busbar_contract::plane_calls::protocol_facts(&section.value, |name| {
         ctx.providers?.get(name).map(|p| {
             (
-                p.dialect().to_string(),
+                p.protocol().to_string(),
                 p.error_map()
                     .map(|(k, v)| (k.to_string(), v.to_string()))
                     .collect(),
@@ -865,7 +871,7 @@ pub(crate) fn openapi(decl: &PlaneDecl) -> serde_json::Value {
 pub(crate) fn door_hooks(named: bool, owns: bool, admin: bool) -> PlaneHooks {
     PlaneHooks {
         wire_format_names: wire_formats,
-        provider_dialects,
+        provider_protocols,
         claims,
         admission,
         build,
