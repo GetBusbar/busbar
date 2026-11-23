@@ -467,6 +467,7 @@ pub struct RequestAllocation {
     /// The unit's route charges a money unit (DESIGN-REFINE MONEY-DECLARED-UNITS): its one
     /// admission judges a price and a budget. `false` only by [`Self::counted`].
     charges: bool,
+    fleet_admission: Option<tokio::sync::OwnedMutexGuard<()>>,
     armed: bool,
 }
 impl RequestAllocation {
@@ -491,6 +492,7 @@ impl RequestAllocation {
             selection: None,
             downgrades: None,
             charges: true,
+            fleet_admission: None,
             armed: true,
         })
     }
@@ -514,11 +516,20 @@ impl RequestAllocation {
     }
     /// BUDGET-FLEET-CAP: before the plane's admission callback runs, top up this node's fleet
     /// credit on every capped bucket of the unit's key, so the synchronous admission finds it.
-    /// Off the admission path and never a refusal by itself: the admission still decides.
-    pub async fn prepare_fleet_caps(&self) {
+    /// The allocation carries the claim lock until its monetary admission completes or it is
+    /// cancelled, so concurrent preparations cannot promise the same available credit.
+    pub async fn prepare_fleet_caps(&mut self) {
+        if self.fleet_admission.is_some() {
+            return;
+        }
         if let Some(governance) = &self.downgrades {
-            governance
-                .prepare_fleet_caps(&self.cost, &self.key, self.context.instance(), self.arrived)
+            self.fleet_admission = governance
+                .prepare_fleet_admission(
+                    &self.cost,
+                    &self.key,
+                    self.context.instance(),
+                    self.arrived,
+                )
                 .await;
         }
     }
@@ -592,6 +603,7 @@ impl RequestAllocation {
             command: None,
             selection: self.selection.clone(),
             charges: self.charges,
+            _fleet_admission: self.fleet_admission.take(),
             armed: true,
         })
     }
@@ -674,6 +686,8 @@ pub struct RequestPoolReceipt {
     selection: Option<Arc<SelectedResources>>,
     /// The unit's route charges a money unit ([`RequestAllocation::counted`]).
     charges: bool,
+    // Released with CommittingRequest after synchronous admission, before provider work.
+    _fleet_admission: Option<tokio::sync::OwnedMutexGuard<()>>,
     armed: bool,
 }
 impl RequestPoolReceipt {
