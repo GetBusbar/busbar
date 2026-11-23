@@ -16,8 +16,9 @@ const TARGETS_TYPE: &str = "targets";
 /// integers and printable ASCII. Objects are written with keys in byte order; `\` and `"` are the
 /// only escapes the subset needs. Keys holding a space, `!` or `"` are refused by
 /// `in_canonical_subset`, so raw byte order equals the Python (securesystemslib) order.
+/// Array and object nesting is bounded by [`json::MAX_JSON_DEPTH`], as on read.
 pub fn canonical(v: &Value) -> Result<Vec<u8>, String> {
-    in_canonical_subset(v)?;
+    in_canonical_subset(v, 0)?;
     let mut out = Vec::new();
     write_canonical(v, &mut out)?;
     Ok(out)
@@ -69,12 +70,18 @@ fn write_string(s: &str, out: &mut Vec<u8>) {
     out.push(b'"');
 }
 
-fn in_canonical_subset(v: &Value) -> Result<(), String> {
+fn in_canonical_subset(v: &Value, enclosing_containers: usize) -> Result<(), String> {
+    if enclosing_containers >= json::MAX_JSON_DEPTH && (v.is_array() || v.is_object()) {
+        return Err(format!("JSON nesting exceeds {}", json::MAX_JSON_DEPTH));
+    }
     if let Some(items) = v.as_array() {
-        return items.iter().try_for_each(in_canonical_subset);
+        for item in items {
+            in_canonical_subset(item, enclosing_containers + 1)?;
+        }
+        return Ok(());
     }
     if let Some(map) = v.as_object() {
-        return map.iter().try_for_each(|(k, v)| {
+        for (k, member) in map {
             printable_ascii(k)?;
             // Keys are written in raw byte order; these are the only keys for which escaped-byte order
             // would differ from the Python (securesystemslib) order.
@@ -83,8 +90,9 @@ fn in_canonical_subset(v: &Value) -> Result<(), String> {
                     "key {k:?} holds a space, '!' or '\"', outside the canonical key set"
                 ));
             }
-            in_canonical_subset(v)
-        });
+            in_canonical_subset(member, enclosing_containers + 1)?;
+        }
+        return Ok(());
     }
     if let Some(s) = v.as_str() {
         return printable_ascii(s);
@@ -216,7 +224,8 @@ fn read_envelope(bytes: &[u8], what: &str) -> Result<(Value, Vec<u8>, KeyedSigs)
 }
 
 pub fn write_envelope(signed: &Value, sigs: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
-    canonical(signed)?;
+    // Count the envelope's object before cloning the signed value.
+    in_canonical_subset(signed, 1)?;
     let signatures: Vec<Value> = sigs
         .iter()
         .map(|(id, s)| json::json!({"keyid": id, "sig": hex::encode(s)}))
@@ -621,4 +630,70 @@ fn word(s: &str, max: usize) -> bool {
     (1..=max).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn nested(wrappers: usize, mut value: Value) -> Value {
+        for index in 0..wrappers {
+            value = if index % 2 == 0 {
+                let mut array = json::Array::new();
+                array.push(value);
+                array.into_value()
+            } else {
+                let mut object = Map::new();
+                object.insert("value", value);
+                object.into_value()
+            };
+        }
+        value
+    }
+
+    #[test]
+    fn canonical_counts_arrays_and_objects_but_not_scalars() {
+        let limit = json::MAX_JSON_DEPTH;
+        assert_eq!(canonical(&json::json!(null)).unwrap(), b"null");
+
+        for leaf in [json::json!(true), json::json!([]), json::json!({})] {
+            let leaf_depth = usize::from(leaf.is_array() || leaf.is_object());
+            let at_limit = nested(limit - leaf_depth, leaf.clone());
+            let bytes = canonical(&at_limit).unwrap();
+            assert!(json::exceeds_max_depth(&bytes, limit - 1));
+            assert!(!json::exceeds_max_depth(&bytes, limit));
+
+            let over_limit = nested(limit + 1 - leaf_depth, leaf);
+            assert_eq!(
+                canonical(&over_limit).unwrap_err(),
+                format!("JSON nesting exceeds {limit}")
+            );
+        }
+    }
+
+    #[test]
+    fn write_envelope_reserves_one_container_for_the_envelope() {
+        let limit = json::MAX_JSON_DEPTH;
+        let signed = nested(limit - 1, json::json!(true));
+        let signatures = [("key".to_owned(), vec![0])];
+        let bytes = write_envelope(&signed, &signatures).unwrap();
+        assert!(json::exceeds_max_depth(&bytes, limit - 1));
+        assert!(!json::exceeds_max_depth(&bytes, limit));
+        let signed_bytes = canonical(&signed).unwrap();
+        assert_eq!(
+            bytes,
+            [
+                br#"{"signatures":[{"keyid":"key","sig":"00"}],"signed":"#.as_slice(),
+                &signed_bytes,
+                b"}",
+            ]
+            .concat()
+        );
+
+        let at_limit = nested(limit, json::json!(true));
+        assert_eq!(
+            write_envelope(&at_limit, &[]).unwrap_err(),
+            format!("JSON nesting exceeds {limit}")
+        );
+    }
 }
