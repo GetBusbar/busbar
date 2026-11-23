@@ -291,7 +291,7 @@ fn provider_protocols_each_word_once_door_words_after_the_image() {
 }
 
 #[test]
-fn provider_protocols_core_alone_serves_no_list() {
+fn core_instances_omit_plane_provider_members() {
     let core = Instance {
         category: "core",
         kind: "core".to_owned(),
@@ -300,14 +300,52 @@ fn provider_protocols_core_alone_serves_no_list() {
         config: Value::from(Map::new()),
         plane: None,
     };
-    assert!(
-        provider_protocols(&[], &core).is_none(),
-        "an instance that is not a plane carries no provider_protocols member"
-    );
+    let mut members = Map::new();
+    add_provider_members(&mut members, &[], &core);
+    assert!(members.get(&"provider_protocols").is_none());
+    assert!(members.get(&"provider_schema").is_none());
     assert!(
         plane_protocols("models", std::iter::empty(), &[]).is_empty(),
         "with no plane loaded no word is served"
     );
+}
+
+#[test]
+fn provider_schema_serves_only_the_selected_instances_declaration() {
+    let schema =
+        r#"{"type":"object","properties":{"mode":{"enum":["auto","manual"]}},"required":["mode"]}"#;
+    let seats = [
+        ("first", Some("{}")),
+        ("silent", None),
+        ("second", Some(schema)),
+    ];
+    assert_eq!(
+        plane_provider_schema("second", seats.into_iter()),
+        Some(
+            json!({"type":"object","properties":{"mode":{"enum":["auto","manual"]}},"required":["mode"]})
+        )
+    );
+    assert_eq!(
+        plane_provider_schema("first", seats.into_iter()),
+        Some(json!({}))
+    );
+    assert!(plane_provider_schema("silent", seats.into_iter()).is_none());
+    assert!(plane_provider_schema("unseated", seats.into_iter()).is_none());
+}
+
+#[cfg(feature = "openapi-schema")]
+#[test]
+fn describe_documents_the_provider_schema_as_an_optional_object() {
+    let schema = <doc::Describe as schemars::JsonSchema>::json_schema(
+        &mut schemars::SchemaGenerator::default(),
+    );
+    let schema = serde_json::to_value(schema).expect("describe schema");
+    assert_eq!(schema["properties"]["provider_schema"]["type"], "object");
+    assert!(!schema["required"]
+        .as_array()
+        .expect("required describe members")
+        .iter()
+        .any(|member| member == "provider_schema"));
 }
 
 #[test]

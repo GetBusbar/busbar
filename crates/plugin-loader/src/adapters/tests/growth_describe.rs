@@ -37,6 +37,26 @@ fn describe(r: &Reply) -> Result<PlaneDescribe, DescribeInvalid> {
 }
 
 #[test]
+fn provider_schema_is_kept_from_the_planes_own_record() {
+    let mut reply = Reply::new();
+    route(&mut reply, p::AUTH_PRINCIPAL);
+    assert!(describe(&reply).unwrap().provider_schema.is_none());
+
+    let schema = r#"{"type":"object","properties":{"mode":{"type":"string"}}}"#;
+    reply.put_text(t::D_PROVIDER_SCHEMA, schema).unwrap();
+    assert_eq!(
+        describe(&reply).unwrap().provider_schema.as_deref(),
+        Some(schema)
+    );
+
+    reply.put_text(t::D_PROVIDER_SCHEMA, "{}").unwrap();
+    assert_eq!(
+        describe(&reply).unwrap_err(),
+        DescribeInvalid("describe.provider_schema")
+    );
+}
+
+#[test]
 fn every_new_plane_item_is_accepted_and_kept() {
     let mut r = Reply::new();
     route(&mut r, 0);
