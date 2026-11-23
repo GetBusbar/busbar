@@ -146,7 +146,7 @@ fn export_named_map_allows_two_instances_of_one_module() {
     assert!(
         errors
             .iter()
-            .any(|e| e.starts_with("export.x.module: unknown exporter 'nope'")),
+            .any(|e| e.starts_with("BUSBAR-3131: export.x.module: unknown exporter 'nope'")),
         "an unknown export module is refused by name, never with an empty list; got {errors:?}"
     );
     println!("{WITNESS}");
