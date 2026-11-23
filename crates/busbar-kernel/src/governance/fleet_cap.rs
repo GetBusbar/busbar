@@ -441,8 +441,13 @@ fn figures(
     };
     let accepted = cell.correction.as_ref().map(|branch| &branch.accepted);
     let requests = accepted.map_or(cell.requests, |a| cell.requests.max(a.requests));
+    // A bucket with no named count cap keeps the figure it always held (the bridged total), so
+    // a record opened before a count cap appears already holds the window's ledgered count.
     let count = match caps.tokens_micros {
-        None => busbar_contract::count::Count::ZERO,
+        None => {
+            let own = cell.total_tokens();
+            accepted.map_or(own, |a| own.max(a.total_tokens()))
+        }
         Some(_) => {
             let own = cell.unit_total(unit);
             accepted.map_or(own, |a| own.max(a.unit_total(unit)))
