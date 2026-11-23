@@ -400,7 +400,7 @@ struct RawMember {
     #[serde(default = "unlimited_requests")]
     max_requests: i64,
     provider: String,
-    #[serde(default, alias = "dialect")]
+    #[serde(default)]
     protocol: Option<String>,
     #[serde(default)]
     max_concurrent: Option<usize>,
@@ -843,7 +843,7 @@ mod tests {
     fn registrations_read_core_keys_and_keep_the_plane_s_as_params() {
         let members = read_members(
             &block(
-                "trucks:\n  t1: { provider: depot, axles: 4 }\n  t2: { provider: depot, dialect: diesel, max_requests: 9 }\n",
+                "trucks:\n  t1: { provider: depot, axles: 4 }\n  t2: { provider: depot, protocol: diesel, max_requests: 9 }\n",
             ),
             &CONVOYS,
             &axles,
@@ -858,7 +858,7 @@ mod tests {
         assert_eq!(
             t2.protocol.as_deref(),
             Some("diesel"),
-            "`dialect` is the alias"
+            "`protocol` is a core key"
         );
         assert_eq!(t2.max_requests, 9);
         assert!(t2.params.is_empty());
