@@ -4,12 +4,12 @@
 //! Where an opened instance's METRIC observations go (IF §12.17, DES-NATIVE-HOOKS-PARITY §B.2(5)).
 //!
 //! The loader opens an instance and decodes the METRIC records of its answers, but it does not own the recorder:
-//! core does. These two traits are the seam. Core installs one process [`MetricSinks`] at boot ([`install`]); the
-//! loader asks it for an instance's [`MetricSink`] at open with the instance's admitted D_METRIC declarations, and
-//! hands every decoded observation to that sink. A process that installed none (a test harness) records nothing,
+//! core does, and the loader cannot name it. These two traits are that boundary. Boot hands the loader's registry the
+//! process [`MetricSinks`] when it builds it (`Registry::recording`); the loader asks it for an instance's [`MetricSink`] at open with the instance's admitted D_METRIC declarations, and
+//! hands every decoded observation to that sink. A registry built without one (a test harness) records nothing,
 //! and an instance that declared no metric gets no sink, so it pays nothing per call.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use busbar_plugin_abi::types::KindCode;
 
@@ -42,18 +42,4 @@ pub trait MetricSinks: Send + Sync {
         instance: &str,
         decls: &[MetricDecl<'_>],
     ) -> Result<Option<Arc<dyn MetricSink>>, DeclareRefused>;
-}
-
-static SINKS: OnceLock<Arc<dyn MetricSinks>> = OnceLock::new();
-
-/// Installs the process recorder (once, at boot). A second install keeps the first: there is one recorder per
-/// process.
-pub fn install(sinks: Arc<dyn MetricSinks>) {
-    let _ = SINKS.set(sinks);
-}
-
-/// The installed process recorder, if core installed one.
-#[must_use]
-pub fn sinks() -> Option<&'static Arc<dyn MetricSinks>> {
-    SINKS.get()
 }

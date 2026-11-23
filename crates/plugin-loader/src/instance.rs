@@ -482,6 +482,9 @@ pub struct Registry {
     settled: Mutex<HashMap<Box<str>, Settled>>,
     /// LEGACY-KEYFILE-MARKER r2 section 3: the marked D_SECRET_PATH pointers of an instance's next converting open.
     legacy: Mutex<HashMap<Box<str>, Vec<Box<str>>>>,
+    /// The process recorder an opened hook's METRIC observations go to (IF §12.17), handed over by boot
+    /// ([`Self::recording`]); `None` records nothing.
+    metrics: Option<Arc<dyn busbar_ports::metric::MetricSinks>>,
 }
 
 /// One admitted image as `add` left it: the verified identity, its `former_names` words, whether it is
@@ -632,6 +635,7 @@ impl Registry {
             applied: Mutex::new(HashMap::new()),
             settled: Mutex::new(HashMap::new()),
             legacy: Mutex::new(HashMap::new()),
+            metrics: None,
         }
     }
 
@@ -639,6 +643,14 @@ impl Registry {
     #[must_use]
     pub fn with_plane_max_out(mut self, bytes: usize) -> Self {
         self.ceilings.max_out_plane = bytes;
+        self
+    }
+
+    /// Every hook opened from this registry records its declared METRIC observations into `sinks`, the
+    /// process recorder core owns (IF §12.17, DES-NATIVE-HOOKS-PARITY §B.2(5)).
+    #[must_use]
+    pub fn recording(mut self, sinks: Arc<dyn busbar_ports::metric::MetricSinks>) -> Self {
+        self.metrics = Some(sinks);
         self
     }
 
@@ -1054,7 +1066,12 @@ impl Registry {
                         .ok()
                 })
                 .map_or(0, |p| p.mask);
-            let metrics = metric_sink(KindCode::Hook, spec.name, &opened.described.metrics)?;
+            let metrics = metric_sink(
+                self.metrics.as_deref(),
+                KindCode::Hook,
+                spec.name,
+                &opened.described.metrics,
+            )?;
             self.remember(&spec, KindCode::Hook, &needs, &refs, None);
             let port: Arc<dyn HookPort> = Arc::new(
                 crate::adapters::hook::HookAdapter::new(
@@ -2738,15 +2755,16 @@ fn not_this_kind() -> OpenError {
 }
 
 /// The sink an opened instance's METRIC observations go to (IF §12.17, DES-NATIVE-HOOKS-PARITY §B.2(5)): the
-/// process recorder core installed, asked with the instance's admitted D_METRIC declarations under its configured
-/// name. `None` when core installed no recorder or the image declared no metric, so such an instance pays nothing
+/// process recorder boot handed the registry (`sinks`), asked with the instance's admitted D_METRIC declarations under its configured
+/// name. `None` when the registry holds no recorder or the image declared no metric, so such an instance pays nothing
 /// per call. A recorder that refuses declarations admission accepted fails the open.
 fn metric_sink(
+    sinks: Option<&dyn busbar_ports::metric::MetricSinks>,
     kind: KindCode,
     name: &str,
     metrics: &[MetricInfo],
 ) -> Result<Option<Arc<dyn busbar_ports::metric::MetricSink>>, OpenError> {
-    let Some(sinks) = busbar_ports::metric::sinks() else {
+    let Some(sinks) = sinks else {
         return Ok(None);
     };
     if metrics.is_empty() {
