@@ -214,6 +214,10 @@ pub const STRATEGY_FASTEST: &str = "fastest";
 pub const STRATEGY_LEAST_BUSY: &str = "least_busy";
 pub const STRATEGY_USAGE: &str = "usage";
 
+/// The kind-level name of [`PoolPolicy`], read by the member-set reader (`config::member_sets`)
+/// until the type moves there.
+pub type MemberSetPolicy = PoolPolicy;
+
 #[derive(Debug, Clone)]
 pub struct PoolMember {
     /// The member's REFERENCED NAME: a registration key at the plane's declared upstream path

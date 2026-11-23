@@ -30,6 +30,10 @@ fn decl(key: &'static str, served: &'static [ServedOpClass]) -> PlaneDeclaration
         trust_keys: &[],
         caller_credential_refusal: None,
         metric_labels: &[],
+        member_paths: &[],
+        member_set_paths: &[],
+        words: crate::member_set::MemberSetWords::CORE,
+        want_keys: &[],
         served_op_classes: served,
         record_attributes: &[],
     }

@@ -24,6 +24,9 @@ fn stub<'a>(instance: &'a str, dialects: &'a [&'a str]) -> DescribedPlane<'a> {
         required_sections: &[],
         record_attributes: &[],
         metric_labels: &[],
+        member_paths: &[],
+        set_paths: &[],
+        want_keys: &[],
         dialects,
     }
 }
