@@ -69,7 +69,10 @@ identity-providers:
     module: admin-tokens
     settings: {{sha256: "{sha}"}}
 auth:
-  chain: [keys]
+  chain: [keys, anonymous]
+  role_bindings:
+    anonymous:
+      "*": {{allowed_credentialproof: ["read"], allowed_pools: []}}
   admin_auth: [admin-tokens]
   signing_key: {{file: "{signing}"}}
   policy:
@@ -99,10 +102,13 @@ credentialproof: {{}}
             &providers,
             data,
             admin,
-            &[(
-                common::credentials::HARNESS_FIRST_PARTY_KEY_ENV,
-                &common::credentials::harness_release_key_hex(),
-            )],
+            &[
+                ("RUST_LOG", "info"),
+                (
+                    common::credentials::HARNESS_FIRST_PARTY_KEY_ENV,
+                    &common::credentials::harness_release_key_hex(),
+                ),
+            ],
         );
         gateway.ready().expect("credential fixture node boots");
         let (status, json) = gateway.admin("POST", "/api/v1/admin/keys", Some(r#"{"name":"parent","allowed_credentialproof":["read","write"],"allowed_pools":["*"],"labels":{"team":"fixture"}}"#));
@@ -117,6 +123,12 @@ credentialproof: {{}}
     }
     fn call(&self, path: &str, bearer: Option<&str>, body: &str) -> (u16, String) {
         http(self.gateway.data, "POST", path, bearer, Some(body))
+    }
+
+    fn expect_denied(&self, path: &str, bearer: Option<&str>, argument: &str) {
+        let (status, body) = self.call(path, bearer, argument);
+        assert_eq!(status, 403);
+        assert_eq!(body, "credential denied");
     }
 }
 
@@ -146,44 +158,42 @@ fn loaded_plane_mints_narrows_and_revokes() {
         node.call("/proof/read", Some(token), ""),
         (200, "admitted".into())
     );
+    assert_eq!(
+        node.call("/proof/write", Some(token), ""),
+        (403, "scope denied".into())
+    );
+    assert_eq!(node.call("/proof/write", parent, "").0, 200);
     let widened = r#"{"scopes":{"entry":["write"]},"ttl_secs":60}"#;
-    assert_eq!(
-        node.call("/proof/mint", Some(token), widened),
-        (403, "credential denied".into())
-    );
+    node.expect_denied("/proof/mint", Some(token), widened);
     let foreign_kind = r#"{"scopes":{"pool":["one"]},"ttl_secs":60}"#;
-    assert_eq!(
-        node.call("/proof/mint", parent, foreign_kind),
-        (403, "credential denied".into())
-    );
+    node.expect_denied("/proof/mint", parent, foreign_kind);
+    let (status, sibling) = node.call("/proof/mint", parent, REQUEST);
+    assert_eq!(status, 200);
+    let (sibling_id, sibling_token) = sibling.split_once('\n').expect("sibling mint");
+    assert_eq!(node.call("/proof/revoke", Some(token), sibling_id).0, 404);
     assert_eq!(node.call("/proof/revoke", parent, id).0, 204);
     assert_eq!(node.call("/proof/read", Some(token), "").0, 401);
+    assert_eq!(node.call("/proof/read", Some(sibling_token), "").0, 200);
     assert_eq!(node.call("/proof/read", parent, "").0, 200);
 }
 
 #[test]
 fn unlisted_instance_is_denied() {
     let node = Node::start(false);
-    assert_eq!(
-        node.call("/proof/mint", Some(&node.parent), REQUEST),
-        (403, "credential denied".into())
-    );
+    node.expect_denied("/proof/mint", Some(&node.parent), REQUEST);
+    node.expect_denied("/proof/revoke", Some(&node.parent), "unknown");
 }
 
 #[test]
 fn unbound_unit_is_denied_even_with_a_verified_parent() {
     let node = Node::start(true);
-    assert_eq!(
-        node.call("/proof/unbound", Some(&node.parent), REQUEST),
-        (403, "credential denied".into())
-    );
+    node.expect_denied("/proof/unbound", Some(&node.parent), REQUEST);
 }
 
 #[test]
 fn anonymous_request_is_denied() {
     let node = Node::start(true);
-    assert_eq!(
-        node.call("/proof/unbound", None, REQUEST),
-        (403, "credential denied".into())
-    );
+    assert_eq!(node.call("/proof/read", None, ""), (200, "admitted".into()));
+    node.expect_denied("/proof/mint", None, REQUEST);
+    node.expect_denied("/proof/revoke", None, "unknown");
 }
