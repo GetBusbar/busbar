@@ -184,6 +184,17 @@ mod tests {
     }
 
     #[test]
+    fn plane_route_unread_output_permission_schema_requires_a_boolean() {
+        let route = compiled("PlaneRoute");
+        for value in [json!({}), json!({"allow_unread_output":false}), json!({"allow_unread_output":true})] {
+            assert!(route.is_valid(&value), "{value}");
+        }
+        for value in [json!({"allow_unread_output":null}), json!({"allow_unread_output":"true"}), json!({"allow_unread_output":1})] {
+            assert!(!route.is_valid(&value), "{value}");
+        }
+    }
+
+    #[test]
     fn compact_group_and_limit_forms_match_owning_parser() {
         let groups = compiled("Group");
         for case in [
