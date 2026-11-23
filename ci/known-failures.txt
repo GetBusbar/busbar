@@ -1,9 +1,8 @@
-# Ratchet (FLOW v2): failing test ids. Baseline 405 (run 37494, 2026-11-22 23:56); now the ids still failing in run 38004 (integration 732c14cd, 2026-11-23 02:03): 133.
-# Green-for-merge = compiles and nothing outside this list fails. The list only shrinks (a renamed test keeps its row under the new name). Empty = true green.
+# Ratchet (FLOW v2, D-RC-WAIVER): failing test ids. Baseline 405 (run 37494, 2026-11-22 23:56); now exactly the ids failing in run 38189 (integration 88ba1ac4, 2026-11-23 03:21): 123.
+# Green-for-merge = compiles, nothing outside this list fails, and nothing on this list passes. The list only shrinks. Empty = true green.
 busbar-ci-checks::bin/busbar-ci-checks::no_serde_json::no_serde_json_tests::no_first_party_code_names_serde_json_outside_the_wave_3_list
 busbar-ci-checks::real_tree::core_tree_has_zero_boundary_findings
 busbar-core-connector::conns::framed_stream::session::tests::an_accepted_connection_waiting_for_its_first_byte_has_made_nothing
-busbar-default::bin/busbar::distribution::admin_application_admin_custody_outcomes::committed_mint_publishes_without_refresh_and_same_idempotency_cannot_mint_again
 busbar-default::bin/busbar::distribution::admin_application_admin_hook_attachments::attach_is_idempotent
 busbar-default::bin/busbar::distribution::admin_application_admin_hook_attachments::detach_observable
 busbar-default::bin/busbar::distribution::admin_application_admin_hook_settings_ack::test_admin_v1_hook_settings_patch_commit_on_ack_and_schema
@@ -22,7 +21,6 @@ busbar-default::bin/busbar::distribution::config_validation_application::deferre
 busbar-default::bin/busbar::distribution::config_validation_application::endpoint_userinfo_is_refused_without_echoing_credentials
 busbar-default::bin/busbar::distribution::config_validation_application::test_validate_rejects_model_named_admin_with_legacy_message
 busbar-default::bin/busbar::distribution::config_validation_application::test_validate_rejects_pool_named_admin_with_legacy_message
-busbar-default::bin/busbar::distribution::config_validation_application::test_validate_runs_on_resolved_root_cfg_collects_new_surface_faults
 busbar-default::bin/busbar::distribution::every_write_audited::every_refused_write_is_audited_once_1
 busbar-default::bin/busbar::distribution::every_write_audited::every_refused_write_is_audited_once_2
 busbar-default::bin/busbar::distribution::every_write_audited::every_refused_write_is_audited_once_3
@@ -58,19 +56,16 @@ busbar-default::bin/busbar::root::units_admin::admin_mount::admin_path_without_p
 busbar-default::bin/busbar::root::units_admin::admin_mount::admin_path_without_plane_face::the_served_audit_body_is_byte_identical_with_and_without_the_root
 busbar-default::bin/busbar::root::units_admin::admin_mount::admin_path_without_plane_face::the_trust_verbs_decide_over_the_kernels_trust_book
 busbar-default::bin/busbar::root::units_admin::admin_mount::admin_path_without_plane_face::unauthorized_trust_mutation_changes_nothing_and_is_audited
-busbar-default::bind_refusal_audited::a_loopback_webhook_refusal_at_boot_is_one_audit_record
 busbar-default::boot_lines_neutrality::boot_lines_match_1_5_5_shape
 busbar-default::c_a2a_push_url_set_time::push_urls_are_judged_at_set_time
 busbar-default::cli_validate::the_documented_library_examples_validate
 busbar-default::cli_validate::validate_accepts_a_reference_at_a_planes_declared_wildcard_path
 busbar-default::cli_validate::validate_refuses_a_decisions_block_its_door_does_not_accept
 busbar-default::default_distribution_serves_from_min3_images::the_documented_mcp_canonical_uri_is_the_planes_audience_and_binds_it
-busbar-default::e2e_agents_library_reference::a_cert_spki_agent_rooted_by_its_providers_pin_validates_and_boots
 busbar-default::e2e_apply_keeps_priced_pools::e2e_apply_keeps_priced_pools_served_and_priced_as_booted
 busbar-default::e2e_caller_connection::e2e_caller_connection_a_call_with_no_connection_answers_core_s_connect_url_and_only_its_caller_begins_the_login
 busbar-default::e2e_caller_connection::e2e_caller_connection_a_key_bound_to_another_audience_cannot_visit_the_connect_address
 busbar-default::e2e_idle_connection_memory::e2e_idle_connection_memory_plain_idle_connection_holds_what_v155_held
-busbar-default::e2e_idle_connection_memory::e2e_idle_connection_memory_tls_idle_connections_are_held_and_answer
 busbar-default::e2e_live_dialects::gemini_budget_cut_renders_go_away_and_settles_the_report
 busbar-default::e2e_live_dialects::realtime_budget_cut_renders_quota_and_settles_the_report
 busbar-default::e2e_live_dialects::twilio_budget_cut_closes_the_leg_and_settles_the_provider_report
@@ -78,10 +73,7 @@ busbar-default::e2e_mcp_tool_drift::e2e_mcp_tool_drift_a_changed_contract_is_ref
 busbar-default::e2e_no_phone_home::air_gap_boots_serves_every_plane_and_stops_clean
 busbar-default::e2e_no_phone_home::no_unasked_dial_through_boot_sixty_requests_and_an_idle_minute
 busbar-default::e2e_one_library_five_planes::a_library_of_five_entries_boots_and_each_governed_request_reaches_its_own_mock_with_its_own_credential
-busbar-default::e2e_one_library_five_planes::a_library_of_five_entries_with_one_registration_per_plane_validates
-busbar-default::e2e_one_library_five_planes::a_registration_restating_the_connection_beside_provider_is_refused
 busbar-default::e2e_one_library_five_planes::an_entry_no_admitted_plane_declares_warns_when_unreferenced
-busbar-default::e2e_one_library_five_planes::the_plane_visible_settings_of_every_plane_hold_no_url_credential_reference_or_tls_key
 busbar-default::e2e_one_library_five_planes::the_same_five_connections_written_inline_serve_each_request_from_its_own_mock
 busbar-default::e2e_one_library_five_planes::the_same_five_connections_written_inline_validate_without_a_library
 busbar-default::e2e_open_body_hmac::marked_caller_message_resets_without_a_terminator_or_end_stream
@@ -106,7 +98,6 @@ busbar-default::native_open_body_h2::a_whole_body_states_its_length_and_ends_wit
 busbar-default::native_open_body_h2::an_open_body_outlives_a_finished_answer_and_its_cut_still_resets
 busbar-default::no_data_dir_neutrality::no_ledger_series_and_no_keyset_lines_without_data_dir
 busbar-default::no_state_persist::a_running_busbar_writes_no_state_file
-busbar-default::one_path::admit_audit_same_row_every_plane
 busbar-default::one_path::route_one_walk_every_plane
 busbar-default::one_path::verify_every_plane
 busbar-default::plugin_matrix::a2a_only_keys
@@ -127,7 +118,6 @@ busbar-default::secret_source_scan::every_linked_door_plane_is_driven
 busbar-default::upgrade_1_5_5_rewritten_fixtures::a_1_5_5_mcp_block_boots_migrated_and_its_endpoint_serves
 busbar-kernel::architecture::arch::escapes::unsafe_lives_only_in_busbar_ffi_and_never_rises
 busbar-kernel::architecture::arch::lints::single_impl_traits_late_binding_and_capability_minting_stay_frozen
-busbar-kernel::plane_driver::port_upstream::tests::gated_unit_follow_exchange_after_end_screens_its_reply
 busbar-plugin-abi::kinds::tests::growth_items::every_replaced_tag_is_retired
 busbar-plugin-loader::adapters::tests::retired_items::a_describe_stating_a_retired_route_credential_header_is_refused
 busbar-plugin-loader::adapters::tests::retired_items::a_describe_stating_any_retired_plane_tag_is_refused
