@@ -1242,11 +1242,11 @@ async fn a_node_clock_ahead_replays_a_held_answer_and_never_adjusts_again() {
             None,
             super::ReplayContext::None,
             || async {
-                ran.fetch_add(1, Ordering::SeqCst);
+                let applied = ran.fetch_add(1, Ordering::SeqCst) + 1;
                 Ok(super::EffectAnswer::applied(AdminAnswer {
                     status: 200,
                     headers: Vec::new(),
-                    body: br#"{"adjusted":5}"#.to_vec(),
+                    body: applied.to_string().into_bytes(),
                 }))
             },
         )
@@ -1255,13 +1255,17 @@ async fn a_node_clock_ahead_replays_a_held_answer_and_never_adjusts_again() {
     };
 
     // The first node is in step with the store.
-    let first = ask(&super::ReplayCache::new(), &request(STORE_S)).await;
+    let writer = super::ReplayCache::new();
+    let peer = super::ReplayCache::new();
+    let first = ask(&writer, &request(STORE_S)).await;
     assert_eq!(first.status, 200);
     assert_eq!(ran.load(Ordering::SeqCst), 1);
 
     // A second node (its own cache) whose clock runs a whole replay window ahead of the store.
     let skewed = request(STORE_S + IDEMPOTENCY_TTL_SECS + 100);
-    let again = ask(&super::ReplayCache::new(), &skewed).await;
+    let expires = STORE_S + IDEMPOTENCY_TTL_SECS;
+    backend.now.store(expires - 1, Ordering::SeqCst);
+    let again = ask(&peer, &skewed).await;
     assert_eq!(
         ran.load(Ordering::SeqCst),
         1,
@@ -1269,12 +1273,12 @@ async fn a_node_clock_ahead_replays_a_held_answer_and_never_adjusts_again() {
     );
     assert_eq!(again, as_replayed(&first));
 
-    // Past the window on the store's clock the key is free again.
-    backend
-        .now
-        .store(STORE_S + IDEMPOTENCY_TTL_SECS + 1, Ordering::SeqCst);
-    let later = ask(&super::ReplayCache::new(), &request(STORE_S)).await;
+    // The peer's replay did not renew the window. Neither request clock advances.
+    backend.now.store(expires, Ordering::SeqCst);
+    let later = ask(&peer, &skewed).await;
     assert_eq!(later.status, 200);
+    assert_ne!(later.body, first.body);
+    assert_eq!(ask(&writer, &request(STORE_S)).await, as_replayed(&later));
     assert_eq!(
         ran.load(Ordering::SeqCst),
         2,
