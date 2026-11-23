@@ -205,11 +205,15 @@ impl Shared {
 
     /// The exchange on `stream` is over for its caller: ended and read to its end (`reset` =
     /// false), or left before that (`reset` = true: its stream is reset, the others finish).
+    /// `body_open` = its request body is open and was never ended: the stream is reset whether or
+    /// not its answer was read to its end (only the body's own end ends it cleanly).
     /// One waiting reader is woken to take over the driving, because the socket's wake may have
     /// been this caller's.
-    pub(crate) fn leave(&self, stream: u64, reset: bool) {
+    pub(crate) fn leave(&self, stream: u64, reset: bool, body_open: bool) {
         self.with(|conn| {
-            if reset {
+            if body_open {
+                conn.cut(stream);
+            } else if reset {
                 conn.reset(stream);
             } else {
                 conn.finish(stream);
@@ -330,12 +334,30 @@ impl Riding<'_> {
         }
     }
 
+    /// Drive the handshake and session before reading its multiplexing statement. A fresh dial has no
+    /// statement yet; it must not be mistaken for a session that refuses multiplexing.
+    pub(super) fn poll_multiplexes(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<bool, NativeFailure>> {
+        match self {
+            Self::Alone(conn) => {
+                std::task::ready!(conn.poll_session(cx))?;
+                Poll::Ready(Ok(conn.multiplexes()))
+            }
+            Self::Shared(shared) => shared.with(|conn| {
+                std::task::ready!(conn.poll_session(cx))?;
+                Poll::Ready(Ok(conn.multiplexes()))
+            }),
+        }
+    }
+
     /// The exchange's answer was read to its end: its stream is forgotten. Shared, the connection
     /// stays for the others and one waiting reader takes over the driving.
     pub(super) fn finish(&mut self, stream: u64) {
         match self {
             Self::Alone(conn) => conn.finish(stream),
-            Self::Shared(shared) => shared.leave(stream, false),
+            Self::Shared(shared) => shared.leave(stream, false, false),
         }
     }
 }

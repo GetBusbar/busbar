@@ -150,6 +150,9 @@ pub struct OutboundRequest {
     /// The exchange waives its member's credential (`OUTBOUND_NONE`): no member credential is sent.
     /// The default, `false`, sends the member's credential.
     pub no_member_auth: bool,
+    /// The exchange opened its body (UP_OPEN): the head states no body length, the body is sent without
+    /// its end, and only an orderly close ends it ([`busbar_contract::conn::OpenDesc::open_body`]).
+    pub open_body: bool,
 }
 
 /// THE ROUTE THE KERNEL RESOLVED FOR A UNIT, as its in-session hooks are scoped: the member set label its

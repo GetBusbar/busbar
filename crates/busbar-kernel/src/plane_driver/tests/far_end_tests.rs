@@ -1162,6 +1162,7 @@ fn request() -> OutboundRequest {
         need: 0,
         scope: None,
         no_member_auth: false,
+        open_body: false,
     }
 }
 
@@ -3796,6 +3797,7 @@ async fn a_waived_member_sends_no_credential_and_the_same_head_the_waiver_field_
         .push((NO_MEMBER_AUTH_FIELD.as_bytes().to_vec(), b"1".to_vec()));
     let by_member = OutboundRequest {
         no_member_auth: true,
+        open_body: false,
         ..request()
     };
     for req in [by_field, by_member, request()] {
