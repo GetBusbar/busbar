@@ -65,6 +65,7 @@ pub const CONFIG_SECTION: Option<&'static str> = b::CONFIG_SECTION;
 /// configuration is read and before any listener binds, on `--validate` and on each reload
 /// candidate. `Err` refuses that boot, validation or reload; a `SelfTest` code is shown verbatim.
 pub fn accept_section(block: Option<&str>) -> Result<(), Error> {
+    crate::power_on::gate();
     b::accept_section(block).map_err(map)
 }
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
 //! E18-TURNON: the core boundary scan (rules S1-S11, no allowlist) run over the engine tree itself, with the
 //! words taken from `plugins.yaml`. Every finding is printed as rule, file:line, word. It stays red until every
 //! ARCH package has landed; a finding is a NEEDS row for the package that owns the file, never an allowlist entry.

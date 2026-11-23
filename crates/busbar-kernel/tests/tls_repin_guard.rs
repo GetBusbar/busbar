@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
 //! TLSFUND-REPIN-GUARD (audit P2-C16, DECISIONS-LOG L1260): the funded-TLS design leans on an
 //! assumption about the forked rustls (output and ticket storage, wire provenance). That
 //! assumption is re-checked by hand on every repin. This test fails when the rustls revision in

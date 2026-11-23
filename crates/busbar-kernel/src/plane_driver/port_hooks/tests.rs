@@ -1212,28 +1212,23 @@ impl HookPort for Failing {
 /// call point, and one that produced no answer is also counted as a failure with its reason.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn every_hook_call_is_counted_and_timed_and_a_failure_is_named() {
-    let handle = tokio::runtime::Handle::current();
-    let meter = tokio::task::spawn_blocking(move || {
-        let meter = Meter::default();
-        metrics::with_local_recorder(&meter, || {
-            handle.block_on(async {
-                let fixture = Fixture::new();
-                let spy = Arc::new(Spy {
-                    facts: 0,
-                    seen: Mutex::default(),
-                });
-                let fine = configured(spy, PromptAccess::No, UserAccess::No);
-                let failing = configured(Arc::new(Failing), PromptAccess::No, UserAccess::No);
-                for _ in 0..3 {
-                    assert!(fixture.invoke(&fine, &projection()).await.is_ok());
-                }
-                assert!(fixture.invoke(&failing, &projection()).await.is_err());
-            });
+    // The test body runs on the test's own thread and each call is awaited inline on it, so the
+    // series a call resolves are resolved against the recorder that thread holds.
+    let meter = Meter::default();
+    {
+        let _recorder = metrics::set_default_local_recorder(&meter);
+        let fixture = Fixture::new();
+        let spy = Arc::new(Spy {
+            facts: 0,
+            seen: Mutex::default(),
         });
-        meter
-    })
-    .await
-    .unwrap();
+        let fine = configured(spy, PromptAccess::No, UserAccess::No);
+        let failing = configured(Arc::new(Failing), PromptAccess::No, UserAccess::No);
+        for _ in 0..3 {
+            assert!(fixture.invoke(&fine, &projection()).await.is_ok());
+        }
+        assert!(fixture.invoke(&failing, &projection()).await.is_err());
+    }
     let route = "{hook=configured-name,point=route}";
     assert_eq!(meter.get(&format!("busbar_hook_calls_total{route}")), 4);
     assert_eq!(
