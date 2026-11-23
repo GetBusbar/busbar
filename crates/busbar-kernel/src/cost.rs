@@ -386,7 +386,7 @@ impl CostModel {
 
     pub fn request_fee_on(&self, plane: &str) -> i64 {
         // The plane's fee lane is priced by the card its key names: no lane is spelled to ask.
-        self.card.plane_fee_card(plane).fee()
+        self.card.plane_fee_rate_card(plane).fee()
     }
 
     #[must_use]
@@ -408,7 +408,7 @@ impl CostModel {
 
     pub fn routing_price(&self, lane: &str, class: &str) -> Option<f64> {
         let pricing = self.card.lane_pricing(lane);
-        if !pricing.card.pricing_enabled()
+        if !pricing.rate_card.pricing_enabled()
             || !matches!(
                 pricing.class_price(class),
                 busbar_kernel_ledger::cost::ClassPrice::Nanos(_)
@@ -436,7 +436,7 @@ impl CostModel {
         model: &str,
         usage: &busbar_contract::billing::Usage,
     ) -> Option<u128> {
-        let mut tally = busbar_kernel_ledger::cost::Tally::at_card(&self.card);
+        let mut tally = busbar_kernel_ledger::cost::Tally::at_rate_card(&self.card);
         tally
             .row(
                 model,
@@ -455,7 +455,7 @@ impl CostModel {
         model: &str,
         counts: &BTreeMap<String, busbar_contract::Count>,
     ) -> Option<u128> {
-        let mut tally = busbar_kernel_ledger::cost::Tally::at_card(&self.card);
+        let mut tally = busbar_kernel_ledger::cost::Tally::at_rate_card(&self.card);
         tally
             .row(
                 model,

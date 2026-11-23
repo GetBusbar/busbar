@@ -52,7 +52,7 @@ impl Posting {
 }
 
 impl Priced {
-    /// Every class the card was present for but silent about. The flat fee is never among them.
+    /// Every class the rate card was present for but silent about. The flat fee is never among them.
     pub fn unpriced_classes(&self) -> Vec<&str> {
         self.lines
             .iter()

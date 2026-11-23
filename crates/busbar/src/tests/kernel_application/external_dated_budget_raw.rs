@@ -68,7 +68,7 @@ fn confirm(holder: &Holder, at: u64, rate: f64, fee: i64, epoch: u64) -> RawRate
     history.append(PriceEntryDraft {
         effective_from: at,
         effective_until: None,
-        card: raw_card(rate, fee),
+        rate_card: raw_card(rate, fee),
         appended_at: at,
         author: Author::Config {
             policy_epoch: epoch,
@@ -190,13 +190,13 @@ async fn exact_opening_and_same_timestamp_cards_survive_later_day_and_restart() 
         model: RAW_MODEL,
         entry_era: shared_start,
         entry_id: None,
-        card_epoch_ms: later * 1_000,
+        rate_card_epoch_ms: later * 1_000,
         delta: &delta,
         now: later,
     };
     let future_epoch_ms = busbar_kernel::store::now_ms() + SECS_PER_DAY * 1_000;
     let future = busbar_kernel::governance::Adjustment {
-        card_epoch_ms: future_epoch_ms,
+        rate_card_epoch_ms: future_epoch_ms,
         ..ambiguous
     };
     assert!(matches!(
@@ -580,7 +580,7 @@ async fn scoped_pool_and_ancestor_buckets_keep_exact_raw_counts_and_partial_corr
             model: RAW_MODEL,
             entry_era: era.effective_from,
             entry_id: None,
-            card_epoch_ms: now * 1_000,
+            rate_card_epoch_ms: now * 1_000,
             delta: &delta,
             now,
         },
