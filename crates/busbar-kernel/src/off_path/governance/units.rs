@@ -66,11 +66,19 @@ fn judge(sum: &UnitSum) -> Result<(), SumFault> {
     Ok(())
 }
 
+/// Serialises [`install_unit_sums`].
+static INSTALLING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Add `sums` to the installed list. Every sum is judged first and nothing is installed
 /// unless all pass. A sum equal to one already installed changes nothing (a second start-stage
 /// publication, two tests installing the same fixture); the same (plane, name) with different
 /// content is refused, so a declaration never changes under a running limit.
 pub fn install_unit_sums(sums: Vec<UnitSum>) -> Result<(), SumFault> {
+    // One installer at a time: the list is read, extended and published as one step, so two
+    // installations racing (two start stages, two tests in one process) never lose a sum.
+    let _installing = INSTALLING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut list: Vec<UnitSum> = declared_sums().to_vec();
     for sum in sums {
         judge(&sum)?;
