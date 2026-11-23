@@ -4,8 +4,10 @@
 //! Where an opened instance's METRIC observations go (IF §12.17, DES-NATIVE-HOOKS-PARITY §B.2(5)).
 //!
 //! The loader opens an instance and decodes the METRIC records of its answers, but it does not own the recorder:
-//! core does, and the loader cannot name it. These two traits are that boundary. Boot hands the loader's registry the
-//! process [`MetricSinks`] when it builds it (`Registry::recording`); the loader asks it for an instance's [`MetricSink`] at open with the instance's admitted D_METRIC declarations, and
+//! core does, and the loader cannot name it. These two traits are that boundary (DESIGN-REFINE §22: the
+//! implementation belongs to a crate the consumer cannot name). Boot hands the loader's registry the process
+//! [`MetricSinks`] when it builds it (`Registry::recording`); the loader asks it for an instance's [`MetricSink`]
+//! at open with the instance's admitted D_METRIC declarations, and
 //! hands every decoded observation to that sink. A registry built without one (a test harness) records nothing,
 //! and an instance that declared no metric gets no sink, so it pays nothing per call.
 
