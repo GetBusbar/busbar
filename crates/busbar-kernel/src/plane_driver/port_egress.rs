@@ -963,6 +963,7 @@ fn request_of(
         scope,
         headers: fields,
         body,
+        open: open_body,
         ..
     } = exchange;
     if websocket && !body.is_empty() {
@@ -985,6 +986,7 @@ fn request_of(
         text: false,
         scope: scope.map(|scope| scope.into_boxed_bytes().into_vec()),
         no_member_auth: outbound == OUTBOUND_NONE,
+        open_body,
     })
 }
 
