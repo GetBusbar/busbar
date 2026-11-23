@@ -878,7 +878,9 @@ async fn committed_mint_publishes_without_refresh_and_same_idempotency_cannot_mi
     let id = answer["id"].as_str().unwrap().to_string();
     assert!(answer["token"].is_str());
     // Applied carries the exact committed rows into governance's cache. A failed
-    // full refresh cannot erase confirmation or manufacture an unknown outcome.
+    // full refresh cannot erase confirmation or manufacture an unknown outcome. The key read
+    // itself lists the key's credential index from the Store, which still refuses every identity
+    // scan here: it answers the retryable 503 `unavailable`, never an internal error.
     let listed = request(
         router.clone(),
         "GET",
@@ -888,7 +890,10 @@ async fn committed_mint_publishes_without_refresh_and_same_idempotency_cannot_mi
         Value::new(),
     )
     .await;
-    assert_eq!(listed.status(), StatusCode::OK);
+    assert_eq!(listed.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let unavailable = body(listed).await;
+    assert_eq!(unavailable["error"]["code"], "unavailable");
+    assert_eq!(unavailable["error"]["retryable"], true);
     assert_eq!(
         audit_rows("custody:applied-refresh", "key.create", "applied"),
         1

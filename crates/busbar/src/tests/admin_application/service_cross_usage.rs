@@ -245,6 +245,9 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
     let key = enforcement_key();
     let units = BTreeMap::from([(busbar_contract::records::UNIT_INPUT.into(), TOKENS)]);
     for _ in 0..2 {
+        // The actual Store enforces caps across the fleet: as the serving path does, the node
+        // tops up its lease on the key's capped buckets before the synchronous admission.
+        gov.prepare_fleet_caps(&cost, &key, "", now).await;
         let _admitted = gov
             .try_admit(&cost, &key, "", now)
             .expect("the actual enforcement book admits the posting");

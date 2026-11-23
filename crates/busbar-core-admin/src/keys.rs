@@ -342,6 +342,16 @@ fn internal_error(op: &str, e: &busbar_kernel::governance::RecordStoreError) -> 
     crate::v1::json::err_json(&AdminError::Internal)
 }
 
+/// A key whose row was read but whose credential index or denylist the Store cannot answer: the
+/// read is retryable (503, `unavailable`), never an internal error. Its credentials are not
+/// guessed from a partial read.
+fn index_unavailable(op: &str, e: &busbar_kernel::governance::RecordStoreError) -> Response {
+    diag_error!(ADMIN_STORE_OPERATION_FAILED, operation = op, error = %e, "admin store operation failed");
+    crate::v1::json::err_json(&AdminError::Unavailable(
+        "the store could not read this key's credential index; retry".into(),
+    ))
+}
+
 #[cfg(test)]
 #[path = "tests/internal_error_tests.rs"]
 mod internal_error_tests;
@@ -2503,10 +2513,17 @@ pub(crate) async fn get_key(
         let Some(k) = gov.core_store()?.identity().get_key(&id2).await? else {
             return Ok(None);
         };
-        let view = key_view(&gov, &k, None).await?;
+        // The key row was read; its credential index and the denylist are separate reads.
+        let view = key_view(&gov, &k, None).await;
         Ok(Some((k, view)))
     }
     .await;
+    let res = match res {
+        Ok(Some((_, Err(e)))) => return index_unavailable("get_key", &e),
+        Ok(Some((k, Ok(meta)))) => Ok(Some((k, meta))),
+        Ok(None) => Ok(None),
+        Err(e) => Err(e),
+    };
     match res {
         Ok(Some((k, meta))) => {
             let etag = key_etag(&k);
