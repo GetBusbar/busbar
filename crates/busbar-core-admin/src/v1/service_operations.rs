@@ -711,10 +711,8 @@ impl AdminService {
                 .into_iter()
                 .filter(|row| Some(row.kind.as_str()) == kind)
             {
-                if !plugins
-                    .iter()
-                    .any(|row| row.loader == "compiled-in" && row.name == stated.name)
-                {
+                // Each instance is listed once, by identity, however it arrived.
+                if !plugins.iter().any(|row| row.name == stated.name) {
                     plugins.push(linked_configuration_view(stated));
                 }
             }
