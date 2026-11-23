@@ -115,3 +115,21 @@ fn an_example_target_path_compiles_a_test_fixture() {
     write(&root, "crates/c/tests/fixtures/probe.rs", "");
     assert_eq!(no_uncompiled_tests(&root), Ok(Vec::new()));
 }
+
+#[test]
+fn an_example_target_root_declares_its_modules_beside_it() {
+    let root = scratch("example-mod");
+    write(
+        &root,
+        "crates/c/Cargo.toml",
+        &format!("{AUTO}\n[[example]]\nname = \"probe_image\"\npath = \"tests/fixtures/probe_image.rs\"\n"),
+    );
+    write(&root, "crates/c/tests/a.rs", "");
+    write(
+        &root,
+        "crates/c/tests/fixtures/probe_image.rs",
+        "mod probe;\n",
+    );
+    write(&root, "crates/c/tests/fixtures/probe.rs", "");
+    assert_eq!(no_uncompiled_tests(&root), Ok(Vec::new()));
+}
