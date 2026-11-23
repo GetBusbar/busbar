@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Auth: `verify` (plain, the request view by position), and four async methods. `verify_io` is not in
-//! auth 3.0 (no image implemented it): a verifier that must do I/O does it in `login` or `outbound`.
+//! Auth: `verify` (plain, the request view by position), and six async methods: `login`, `outbound`,
+//! `refresh`, `serve`, `frame` and `verify_io` (D-AUTH-VERIFY-IO: the verifier that must do I/O, restored in
+//! the next free slot so no other slot moves).
 
 use busbar_plugin_abi::auth::AuthReq;
 use busbar_plugin_abi::fail::CallError;
@@ -23,6 +24,8 @@ pub const REFRESH: u8 = 3;
 pub const SERVE: u8 = 4;
 /// 1.6 growth (A1): the optional per-message slot of a STYLE_FRAME style (M_FRAME).
 pub const FRAME: u8 = 5;
+/// D-AUTH-VERIFY-IO: the I/O verify (M_VERIFY_IO), appended after `frame`.
+pub const VERIFY_IO: u8 = 6;
 
 /// The head of `verify`: `flags:u32, _r:u32, now_s:u64`.
 #[repr(C)]
@@ -124,5 +127,15 @@ impl Proxy {
         req: HostOut,
     ) -> impl std::future::Future<Output = Result<OwnedAnswer, CallError>> + Send + 'a {
         call::chain(&self.to, drv, FRAME, at, (), req, true)
+    }
+
+    /// `blobs[0]` = `req` (the Q_* request records, PAIR* headers, FACT(F_NOW_S)).
+    pub fn verify_io<'a, N: Needs>(
+        &'a self,
+        drv: &'a mut Driver<'a, N>,
+        at: Mono,
+        req: HostOut,
+    ) -> impl std::future::Future<Output = Result<OwnedAnswer, CallError>> + Send + 'a {
+        call::chain(&self.to, drv, VERIFY_IO, at, (), req, true)
     }
 }
