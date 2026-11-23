@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The MONEY-PATH DURABLE RECORD SHAPES — the data types a `db` plugin (SQLite built-in, Postgres,
+//! The MONEY-PATH DURABLE RECORD SHAPES — the data types a `db` plugin (the file-backed built-in, a server DB,
 
 /// Atomic correction vocabulary for the existing raw usage ledger.
 pub mod correction;
@@ -328,7 +328,7 @@ pub struct VirtualKey {
     /// `None` for every key minted before this field existed and for app/service tokens (which are
     /// not tied to a live human). This is the honest, buildable half of "user-bound": it records WHO
     /// minted the personal token so per-user budget/audit can attribute to a named person. It is NOT
-    /// a per-use IdP introspection floor (standard OIDC cannot provide that; see the auth design
+    /// a per-use IdP introspection floor (standard IdP flows cannot provide that; see the auth design
     /// review C1) — busbar never re-checks this subject against the IdP on use. Trailing `Option` for
     /// backward-compatible deserialize (existing keys read `None`).
     pub idp_subject: Option<String>,

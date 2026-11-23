@@ -199,7 +199,7 @@ pub struct SecretModuleCfg {
     /// Admitted image identity or declared former name. Required in canonical 1.6 configuration.
     pub module: String,
     /// The module's own opaque module-level settings, delivered to the plugin's `open()` as its config
-    /// JSON. Any `SecretRef`-typed value (e.g. `token: { env: VAULT_TOKEN }`) is resolved via the
+    /// JSON. Any `SecretRef`-typed value (e.g. `token: { env: STORE_TOKEN }`) is resolved via the
     /// built-in env/file modules before it crosses the ABI.
     #[serde(default)]
     pub settings: busbar_contract::plugin_settings::Settings,
@@ -922,15 +922,15 @@ pub fn rate_entry_per_mtok(r: &RateEntryCfg) -> f64 {
 /// may back MULTIPLE named instances: two `request-log-webhook`s shipping to two different URLs is a
 /// real deployment (app logs + SIEM) that the type-keyed shape could not express at all.
 ///
-/// The four modules map onto the export-ABI flows: `prometheus` → Metrics (PULL
-/// `/metrics`), `request-log-webhook` / `request-log-file` → Logs (PUSH per request), `otlp` →
-/// Traces. `otlp` ABSORBS the DELETED `observability:` block's only remaining field (`otlp_url`), so
+/// The four modules map onto the export-ABI flows: the pull exporter → Metrics (PULL
+/// `/metrics`), `request-log-webhook` / `request-log-file` → Logs (PUSH per request), the trace exporter →
+/// Traces. The trace exporter ABSORBS the DELETED `observability:` block's only remaining field (its URL), so
 /// `export:` is now the single telemetry-egress surface.
 #[derive(Debug, Deserialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ExportDefCfg {
-    /// The built-in exporter module backing this instance: `prometheus` | `request-log-webhook` |
-    /// `request-log-file` | `otlp` (see [`EXPORT_MODULES`]). An unknown module is a boot error.
+    /// The built-in exporter module backing this instance: the pull exporter | `request-log-webhook` |
+    /// `request-log-file` | the trace exporter (see [`EXPORT_MODULES`]). An unknown module is a boot error.
     pub module: String,
     /// `streams:` — WHAT this sink subscribes to, as tokens of the frozen
     /// `busbar_contract::export_stream::ExportStream` vocabulary. Each stream carries DOCUMENTED
