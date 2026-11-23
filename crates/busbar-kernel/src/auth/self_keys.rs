@@ -53,7 +53,7 @@ pub(crate) trait SelfServeKeys: Send + Sync {
 /// against each other, no lost update).
 ///
 /// THIS IS THE 1.5.2 TOKEN-EXCHANGE BUG FIX. Before it, a self-serve exchange minted a key bound to
-/// `user:<sub>` but NEVER materialised that group in the cost model, so the very first request on the
+/// `user:<sub>` but NEVER materialised that group in the cost tables, so the very first request on the
 /// minted key failed CLOSED with `429 group '<user:sub>' is not configured` (`MissingGroup`) —
 /// contradicting the documented "budget auto-provisioned … created on first exchange". The mint now
 /// provisions the `user:<sub>` LEAF under the resolved team (limits stamped from the team's
@@ -158,9 +158,9 @@ pub(crate) enum ExchangeError {
     /// The mint itself failed (no signing key, store error) → 500. The detail is a fixed text, or
     /// the failing store's or provision's own message.
     MintFailed(std::borrow::Cow<'static, str>),
-    /// The presented credential's sender constraint (RFC 9449 DPoP) was not met or cannot be
+    /// The presented credential's sender constraint (proof of possession) was not met or cannot be
     /// verified here → 401 `sender_constrained`. No key is minted.
-    SenderConstraint(super::dpop::Refusal),
+    SenderConstraint(super::sender::Refusal),
 }
 
 fn sanitize_self_sub(sub: &str) -> Result<(), ExchangeError> {

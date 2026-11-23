@@ -382,12 +382,12 @@ fn ledger_of(cell: &records::UsageCell) -> UsageLedger {
         requests: cell.head.requests,
         billable_requests: cell.head.billable_requests,
         models: cell
-            .models
+            .lanes
             .iter()
             .zip(cell.classes.iter().map(Some).chain(std::iter::repeat(None)))
-            .map(|((model, units), classes)| ModelTokens {
+            .map(|((member, units), classes)| ModelTokens {
                 scale: busbar_contract::COUNT_SCALE,
-                model: model.clone(),
+                model: member.clone(),
                 usage_units: with_classes(tokens(units), classes.map(Vec::as_slice)),
             })
             .collect(),
@@ -415,7 +415,7 @@ fn metering_of(row: &records::Metering) -> MeteringRow {
         pricing: None,
         scale: busbar_contract::COUNT_SCALE,
         key_id: row.key_id.clone(),
-        model: row.model.clone(),
+        model: row.lane.clone(),
         provider: row.provider.clone(),
         tokens_input,
         tokens_output,
@@ -588,7 +588,7 @@ pub(crate) fn run_blocking(
 }
 
 /// [`run_blocking`] with the groups the planes' answers renamed (`busbar_migrate::check_settled`):
-/// each stored key's pool grant is rewritten as the document's role bindings are (MIG-RENAME-GRANTS).
+/// each stored key's member-group grant is rewritten as the document's role bindings are (MIG-RENAME-GRANTS).
 #[cold]
 #[inline(never)]
 fn run_blocking_renamed(
