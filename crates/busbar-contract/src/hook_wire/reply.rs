@@ -379,7 +379,10 @@ pub fn parse_rewrite(value: &serde_json::Value) -> Option<RewriteReply> {
         None | Some(serde_json::Value::Null) => Vec::new(),
         Some(t) => t.as_array()?.clone(),
     };
-    Some(RewriteReply { messages, tools })
+    Some(RewriteReply {
+        messages,
+        functions: tools,
+    })
 }
 
 /// Reject-status clamp range + fallback: any status outside 400..=499 becomes 403.
