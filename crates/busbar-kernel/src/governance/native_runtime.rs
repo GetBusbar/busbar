@@ -77,7 +77,7 @@ impl GovState {
 /// folded from the same cell and observation total.
 pub struct KeyScrape {
     pub usage: DerivedUsage,
-    pub models: Vec<(String, std::collections::BTreeMap<String, Count>)>,
+    pub lanes: Vec<(String, std::collections::BTreeMap<String, Count>)>,
 }
 
 /// Per-member lane totals of one bucket: the cell's member counts plus the
@@ -87,7 +87,7 @@ pub(crate) fn lanes(
     observed: &crate::persistence::observations::BudgetTotal,
 ) -> RecordStoreResult<Vec<(String, std::collections::BTreeMap<String, Count>)>> {
     crate::off_path::governance::runtime::native_runtime_lanes(
-        cell.models.iter().map(|m| (&*m.model, &m.cur)),
+        cell.lanes.iter().map(|m| (&*m.lane, &m.cur)),
         observed,
     )
 }

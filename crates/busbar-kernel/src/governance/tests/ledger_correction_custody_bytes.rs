@@ -71,7 +71,7 @@ fn accepted() -> BudgetCell {
         billable_requests: 20,
         flushed_requests: 10,
         flushed_billable_requests: 6,
-        models: [
+        lanes: [
             model(
                 "m",
                 dated(900),
@@ -110,7 +110,7 @@ fn before() -> BudgetCell {
         billable_requests: 9,
         flushed_requests: 10,
         flushed_billable_requests: 2,
-        models: [
+        lanes: [
             model("m", dated(900), &[("input", 50)], &[("input", 30)]),
             model("m", RawRateEra::legacy(0), &[("input", 6)], &[("input", 2)]),
             model("n", entry(300, 7), &[("input", 1)], &[]),

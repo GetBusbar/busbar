@@ -171,7 +171,7 @@ pub(crate) fn mod_prune_dead_lanes(cell: &mut BudgetCell) {
     if cell.correction.is_some() {
         return;
     }
-    cell.models.retain(|m| {
+    cell.lanes.retain(|m| {
         crate::governance::has_units(&m.cur)
             || crate::governance::has_units(&m.flushed)
             || crate::governance::has_units(&m.flushed_era)
@@ -453,7 +453,7 @@ pub(crate) fn state_durable_cell(
     cell.billable_requests = row.billable_requests;
     cell.flushed_requests = row.requests;
     cell.flushed_billable_requests = row.billable_requests;
-    cell.models = state_durable_segments(bucket_id, row.models)?;
+    cell.lanes = state_durable_segments(bucket_id, row.models)?;
     let (mut fees, mut undated_fees) = (Vec::new(), row.billable_requests);
     for e in eras.models {
         for raw in e.usage_units.values() {
@@ -490,7 +490,7 @@ pub(crate) fn state_durable_cell(
             continue;
         };
         let rest =
-            (cell.models.iter_mut()).find(|m| m.era == RawRateEra::legacy(0) && *m.model == *lane);
+            (cell.lanes.iter_mut()).find(|m| m.era == RawRateEra::legacy(0) && *m.lane == *lane);
         let Some(rest) = rest else {
             continue;
         };
@@ -514,8 +514,8 @@ pub(crate) fn state_durable_cell(
             }
             cur.insert(unit, n);
         }
-        let held_lane = rest.model.clone();
-        cell.models.extend(LaneCell::new(
+        let held_lane = rest.lane.clone();
+        cell.lanes.extend(LaneCell::new(
             held_lane,
             era,
             cur,
@@ -523,7 +523,7 @@ pub(crate) fn state_durable_cell(
             BTreeMap::new(),
         ));
     }
-    for m in &mut cell.models {
+    for m in &mut cell.lanes {
         m.flushed = m.cur.clone();
         m.flushed_era = m.cur.clone();
     }

@@ -220,8 +220,8 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
                 &cost,
                 &Adjustment {
                     key_id,
-                    pool: "",
-                    model: &lane,
+                    set: "",
+                    lane: &lane,
                     entry_era: 0,
                     entry_id: None,
                     rate_card_epoch_ms: served_at * 1_000,
