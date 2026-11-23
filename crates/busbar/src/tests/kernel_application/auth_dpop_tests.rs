@@ -17,8 +17,39 @@ const UNVERIFIABLE: &str = "This deployment does not verify DPoP proofs, so a DP
                             DPoP-scheme presentation cannot be accepted (RFC 9449). Present an \
                             unbound bearer token.";
 
+/// The public origin of the deployment that also serves as an authorization server.
+const AUTHORIZATION_SERVER: &str = "https://as.auth-dpop.example";
+
 /// The actual product, with an actual OIDC chain and Store, and no authorization server.
 async fn no_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, NativeAuth) {
+    let (app, auth) = deployment(tag, None).await;
+    // The linked owner builds a handle on every boot, dormant or serving: with no `oauth_as`
+    // configured its settled generation serves nothing.
+    assert!(
+        !busbar_kernel::issuer::seam::serves(app.issuer()),
+        "precondition: no actual authorization server is configured"
+    );
+    (app, auth)
+}
+
+/// The same deployment serving as an authorization server at [`AUTHORIZATION_SERVER`]: its
+/// `oauth_as`, and the MCP plane instance (`tools:`) whose routes name that origin as their
+/// audience, the protected resource the boot settles the issuer with (`root::min3_boot`).
+async fn with_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, NativeAuth) {
+    let (app, auth) = deployment(tag, Some(AUTHORIZATION_SERVER)).await;
+    assert!(
+        busbar_kernel::issuer::seam::serves(app.issuer()),
+        "precondition: the configured authorization server serves"
+    );
+    (app, auth)
+}
+
+/// The actual product, with an actual OIDC chain and Store, serving as an authorization server at
+/// `authorization_server` when one is named.
+async fn deployment(
+    tag: &str,
+    authorization_server: Option<&str>,
+) -> (Arc<busbar_kernel::state::App>, NativeAuth) {
     crate::dist_root_install::install();
     let library_path = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&library_path).name;
@@ -56,7 +87,7 @@ async fn no_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, 
     );
     let operator_secret = directory.join("operator-token");
     std::fs::write(&operator_secret, "admintok").expect("write the actual operator secret");
-    let document = busbar_contract::json::json!({
+    let mut document = busbar_contract::json::json!({
         "providers": {},
         // The battery's identity provider is a loopback JWKS (docs/configuration.md
         // `outbound.block_private_addresses`).
@@ -80,6 +111,23 @@ async fn no_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, 
         "store": { "module": module, "settings": settings },
         "advanced": {  },
     });
+    if let Some(origin) = authorization_server {
+        document["public_url"] = busbar_contract::json::json!(origin);
+        document["oauth_as"] = busbar_contract::json::to_value(
+            &busbar_core_oauth2::config::OauthAsCfg::default()
+                .authoring(&busbar_kernel::seal::acquire()),
+        )
+        .expect("the OAuth config serializes");
+        // Core protects only the settled `routes.<id>.audience` (CC-53), on the MCP routes.
+        document["tools"] = busbar_contract::json::json!({
+            "canonical_uri": origin,
+            "routes": {
+                "2": { "audience": origin },
+                "3": { "audience": origin },
+                "4": { "audience": origin },
+            },
+        });
+    }
     // The deployment booted in the production order (`native_admin`): its Store opened once, the
     // OIDC instance opened by `finish`, and the data chain installed as `App::native_data` by the
     // native admin authority (BA-F-9). A line session is judged by it.
@@ -94,10 +142,6 @@ async fn no_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, 
     assert!(
         app.native_data.is_some(),
         "the configured data chain judges every line session"
-    );
-    assert!(
-        app.issuer.is_none(),
-        "precondition: no actual authorization server is configured"
     );
     (app, NativeAuth { _served: served })
 }
@@ -416,47 +460,58 @@ async fn without_an_authorization_server_a_dpop_bound_token_is_never_exchanged()
 #[tokio::test]
 async fn a_dpop_bound_line_session_credential_is_refused_and_explained() {
     let (app, _auth) = no_authorization_server("session").await;
-    let mut with_as = (*app).clone();
-    with_as.issuer = Some(Arc::new(()));
+    a_bound_line_session_credential_is_refused(app).await;
+}
+
+/// The same refusal where the deployment serves as an authorization server: a line session
+/// carries no proof, so a bound credential is refused whether or not the deployment could
+/// verify one. A deployment boots once per process (`native_admin`), so this one is its own.
+#[tokio::test]
+async fn a_dpop_bound_line_session_credential_is_refused_where_an_authorization_server_serves() {
+    let (app, _auth) = with_authorization_server("session-as").await;
+    a_bound_line_session_credential_is_refused(app).await;
+}
+
+/// `app` refuses a DPoP-bound line session credential, names the binding and the carrier's
+/// variable, records it, and still admits an unbound audience-bound credential.
+async fn a_bound_line_session_credential_is_refused(app: Arc<busbar_kernel::state::App>) {
     let env = crate::root::serve::lines::env_credential("mcp", "stdio");
     let bound = bound_token(serde_json::json!(
         "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I"
     ));
     let unbound = common::credentials::token_for("alice", &["eng"], AUDIENCE);
-    for app in [app, Arc::new(with_as)] {
-        let configured = app.issuer.is_some();
-        let (buf, guard) = capture();
-        let refused = crate::root::serve::lines::session(
+    let configured = busbar_kernel::issuer::seam::serves(app.issuer());
+    let (buf, guard) = capture();
+    let refused = crate::root::serve::lines::session(
+        app.clone(),
+        super::auth_admit_tests::lease(),
+        "mcp",
+        "stdio",
+        Some(AUDIENCE),
+        Some(bound.as_str().into()),
+    )
+    .await;
+    drop(guard);
+    let sentence = refused.err().unwrap_or_else(|| {
+        panic!("a bound session credential is refused (oauth_as configured: {configured})")
+    });
+    assert!(
+        sentence.contains("DPoP-bound") && sentence.contains(&env),
+        "the refusal names the binding and {env}: {sentence}"
+    );
+    assert_refused_record(&buf.take(), "session", "unverifiable", "line session");
+    assert!(
+        crate::root::serve::lines::session(
             app.clone(),
             super::auth_admit_tests::lease(),
             "mcp",
             "stdio",
             Some(AUDIENCE),
-            Some(bound.as_str().into()),
+            Some(unbound.as_str().into()),
         )
-        .await;
-        drop(guard);
-        let sentence = refused.err().unwrap_or_else(|| {
-            panic!("a bound session credential is refused (oauth_as configured: {configured})")
-        });
-        assert!(
-            sentence.contains("DPoP-bound") && sentence.contains(&env),
-            "the refusal names the binding and {env}: {sentence}"
-        );
-        assert_refused_record(&buf.take(), "session", "unverifiable", "line session");
-        assert!(
-            crate::root::serve::lines::session(
-                app.clone(),
-                super::auth_admit_tests::lease(),
-                "mcp",
-                "stdio",
-                Some(AUDIENCE),
-                Some(unbound.as_str().into()),
-            )
-            .await
-            .is_ok(),
-            "an unbound audience-bound credential still reaches the chain and is admitted \
-             (oauth_as configured: {configured})"
-        );
-    }
+        .await
+        .is_ok(),
+        "an unbound audience-bound credential still reaches the chain and is admitted \
+         (oauth_as configured: {configured})"
+    );
 }
