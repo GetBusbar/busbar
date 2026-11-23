@@ -290,6 +290,11 @@ code-execution foothold. **Mitigation:**
   it requires https for public hosts, refuses redirects and metadata hosts, caps the download, checks
   an optional sha256 pin before writing, and the result still passes the signature check above
   (`crates/plugin-loader/src/fetch.rs`).
+- **Plane isolation on nested calls.** A plane cannot reach another plane's routes by nesting,
+  not even an unauthenticated one: a nested unit is served only on a route its own plane instance
+  claims. A cross-plane nest is refused before anything runs or is charged, logged as BUSBAR-7113
+  and audited as `nest_refused`. Only an operator `child_dispatch` grant crosses planes, confined
+  to the grant's plane, operation, target and member (`crates/busbar/src/root/native_nests.rs`).
 
 **Limits:** compiled-in plugins are not signature-checked; they are first party by the choice of
 whoever built the binary. Panics are caught at the boundary only for plugins built with the SDK's
