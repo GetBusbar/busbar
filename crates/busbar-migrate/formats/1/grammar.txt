@@ -26,6 +26,8 @@ auth: struct, closed
 auth.unknown_key_refresh_s: integer
 auth.require_if_match: bool
 auth.signing_key: any
+auth.signing_keys_verify_only: list
+auth.signing_keys_verify_only[]: any
 auth.chain: list
 auth.chain[]: string
 auth.admin_auth: list
@@ -43,6 +45,24 @@ auth.policy.max_ttl: string
 auth.policy.mint_ceilings: map
 auth.policy.mint_ceilings.*: map
 auth.policy.mint_ceilings.*.*: any
+auth.policy.delegated_mint: struct, closed
+auth.policy.delegated_mint.enabled: bool
+auth.policy.delegated_mint.principals: struct, closed
+auth.policy.delegated_mint.principals.groups: list
+auth.policy.delegated_mint.principals.groups[]: string
+auth.policy.delegated_mint.principals.labels: map
+auth.policy.delegated_mint.principals.labels.*: string
+auth.policy.delegated_mint.principals.ids: list
+auth.policy.delegated_mint.principals.ids[]: string
+auth.policy.delegated_mint.max_ttl: string
+auth.policy.delegated_mint.max_depth: integer
+auth.policy.delegated_mint.require_ceiling: bool
+auth.policy.delegated_mint.max_ceiling_micros: integer
+auth.policy.delegated_mint.rate: struct, closed
+auth.policy.delegated_mint.rate.max: integer
+auth.policy.delegated_mint.rate.window: string
+auth.policy.delegated_mint.instances: map
+auth.policy.delegated_mint.instances.*: struct, closed
 auth.login_limits: struct, closed
 auth.login_limits.per_account: struct, closed
 auth.login_limits.per_account.max_failures: integer
@@ -201,6 +221,9 @@ export.*.fields[]: string
 export.*.durable: bool
 export.*.settings: any
 export.*.insecure_transport: any
+export.*.uninstalled: struct, closed
+export.*.uninstalled.accept: one of skip
+export.*.uninstalled.reason: string
 plugins: struct, closed
 plugins.enabled: bool
 plugins.dir: string

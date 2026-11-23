@@ -3,6 +3,14 @@
 # prices each such unit at 0. Driven by tests/config_migrate_1_5_5.rs.
 config_version: 1
 listen: "127.0.0.1:0"
+auth:
+  chain:
+  - anonymous
+  role_bindings:
+    anonymous:
+      "*":
+        allowed_pools:
+        - "*"
 store: { module: memory }
 providers:
   mock:
