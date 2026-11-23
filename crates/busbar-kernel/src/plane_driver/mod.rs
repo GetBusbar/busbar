@@ -5,6 +5,7 @@ mod answer;
 mod cancel;
 pub mod dispatch;
 pub mod door;
+pub mod egress_conns;
 mod far_end;
 pub(crate) mod hooks;
 pub mod host;
@@ -63,6 +64,7 @@ use busbar_contract::plane::codes::{class_of, RefusalClass};
 
 pub use answer::PlaneAnswer;
 pub use cancel::{CancelBill, Checkpoint, MoneySeam, OpenUnitEvidence};
+pub use egress_conns::EgressConns;
 pub use far_end::{
     fixed_breaker, AuthBinding, Bound, BreakerSource, ConfiguredAuthBinding, Egress, EgressFarEnd,
     MemberFacts, MemberRoute, MemberSignals, MemberStanding, ResponseKeep, Ride, UnitRoute,
@@ -147,7 +149,7 @@ pub struct Decoded {
     pub op_class: u32,
     /// `PRINCIPAL_*`.
     pub principal_need: u32,
-    /// Index into the plane's dialects.
+    /// Index into the plane's wire formats.
     pub dialect: u32,
     /// The expected units (the admission estimate).
     pub expected: Vec<UnitCount>,

@@ -12,7 +12,7 @@
 //! [`Durability::Ephemeral`], never a plugin and never offered to an operator as a store.
 //!
 //! What it never holds is an operator's durable record. Every feature that keeps records past a
-//! request (keys minted by the admin API, group budgets and spend, priced usage, the core OAuth
+//! request (keys minted by the admin API, group budgets and spend, priced usage, the core token
 //! issuer, the admin config overlay) is refused by name at `--validate` and at boot when no store is
 //! named (`config_validate::storeless_refusals`), and the admin verbs that would persist answer their
 //! refusal naming `store:`, so no such record ever reaches this table.
