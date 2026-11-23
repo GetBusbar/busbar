@@ -154,6 +154,30 @@ pub(crate) fn request_finished(
     );
 }
 
+/// One request the native data listener answered for plane `plane`, as the mounted ingress
+/// middleware (`ingress::observe`) records a request it serves: the request counter by
+/// outcome and the request duration distribution (`busbar_plane_requests_total` and
+/// `busbar_plane_request_duration_seconds`; `busbar_requests_total` and
+/// `busbar_request_duration_seconds` for the fallback plane). The native listener runs no axum
+/// middleware, so without this call a served request recorded neither series.
+pub fn native_request_finished(
+    app: &App,
+    plane: &str,
+    ingress_protocol: &str,
+    member_set: &str,
+    status: u16,
+    seconds: f64,
+) {
+    request_finished(
+        app,
+        plane,
+        ingress_protocol,
+        member_set,
+        outcome_of(status),
+        seconds,
+    );
+}
+
 fn request_finished_in(
     slots: &AppSlots,
     plane: &str,
