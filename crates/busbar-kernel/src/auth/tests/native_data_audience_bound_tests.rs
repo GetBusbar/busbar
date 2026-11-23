@@ -110,7 +110,7 @@ fn bound_route() -> (Fixture, Arc<CarrierKeys>) {
     });
     let chain = Arc::new(NativeChain::data(7, vec![member], chain_owners()).unwrap());
     let route = Arc::get_mut(&mut f.route).unwrap();
-    route.withheld = withheld_carriers(&chain, None);
+    route.withheld = withheld_carriers(&chain);
     route.owners.chain = chain;
     route.audience = Some(Arc::from(PLANE_A));
     route.challenge = Some(Box::from(CHALLENGE));
@@ -345,7 +345,7 @@ fn facts_route(port: StatesFacts) -> Fixture {
     });
     let chain = Arc::new(NativeChain::data(7, vec![member], chain_owners()).unwrap());
     let route = Arc::get_mut(&mut f.route).unwrap();
-    route.withheld = withheld_carriers(&chain, None);
+    route.withheld = withheld_carriers(&chain);
     route.owners.chain = chain;
     route.audience = Some(Arc::from(PLANE_A));
     route.challenge = Some(Box::from(CHALLENGE));

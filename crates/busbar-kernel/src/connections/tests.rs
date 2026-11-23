@@ -18,7 +18,7 @@ use busbar_ports::auth::{
 use busbar_ports::{CallCx, PortError};
 
 use super::*;
-use crate::connections::store::ConnStatus;
+use crate::connections::ConnStatus;
 use crate::plugin_records::{RecordsDenied, StoreRecords};
 use crate::upstreams::{UpstreamAuth, UpstreamDef, UpstreamTls, Upstreams};
 

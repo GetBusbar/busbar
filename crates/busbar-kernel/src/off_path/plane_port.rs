@@ -66,6 +66,7 @@ impl PortDriver {
             mounted,
             tickets: Arc::new(NoTickets),
             ticket_desk: None,
+            root_term: None,
             usage,
             fee_units,
             classes: declared,

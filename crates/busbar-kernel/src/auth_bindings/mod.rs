@@ -377,8 +377,7 @@ pub fn bind_providers(plan: &ProviderPlan<'_>) -> Result<ProviderBindings, Vec<S
     // One fill per explicit binding: one provider, one value.
     for (instance, reached) in explicit {
         let providers: BTreeSet<&str> = reached.iter().map(|(p, _)| *p).collect();
-        let fills: BTreeSet<&Vec<(&'static str, String)>> =
-            reached.iter().map(|(_, f)| f).collect();
+        let fills: BTreeSet<&Fills> = reached.iter().map(|(_, f)| f).collect();
         let any_fill = fills.iter().any(|f| !f.is_empty());
         if any_fill && (providers.len() > 1 || fills.len() > 1) {
             refused.push(fill_text(instance));

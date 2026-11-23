@@ -307,7 +307,9 @@ impl Deployment {
         self.seen.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// The production intent host of plane instance (`PLANE_PLUGIN`, `PLANE_NAME`) over K10's services: X
+    /// The production intent host of plane instance (`PLANE_PLUGIN`, `PLANE_NAME`) over K10's services: ENTITLE
+    /// grants `chat` and `realtime:calls`, I_ISSUE_FOR_RESOURCE seals with a host key, SIGN uses an Ed25519 host
+    /// signer, and `connections` is the caller-connection store.
     pub fn intents(
         &self,
         connections: Arc<StoreConnections<Arc<StoreRecords>>>,

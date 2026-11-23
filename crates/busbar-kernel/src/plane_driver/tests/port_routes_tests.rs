@@ -8,8 +8,8 @@ use std::sync::Mutex;
 
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_abi::plane::{
-    ADMIN_HYDRATE, CALLER_HOLDER, ROUTE_ADMIN, ROUTE_CATALOG, ROUTE_LINE, ROUTE_RECOVERY,
-    ROUTE_UPGRADE, RQ_RECOVERY,
+    ADMIN_HYDRATE, ROUTE_ADMIN, ROUTE_CATALOG, ROUTE_LINE, ROUTE_RECOVERY, ROUTE_UPGRADE,
+    RQ_RECOVERY,
 };
 use busbar_ports::plane::{
     route_who, PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
@@ -249,13 +249,16 @@ fn routes_are_mounted_where_their_flags_say_and_line_and_recovery_are_never_moun
 fn a_mounted_route_carries_its_effective_classes_and_the_operators_choice_wins_inside_the_mask() {
     // A key or a ticket: the one pair of callers the route record lets share a route.
     let routes = [route(1, 0, route_who::PRINCIPAL | route_who::TICKET, "/x")];
+    // By default the lowest bit: no class adds TICKET (an issued credential is a step of the HOLDER chain).
     let by_default = plan(&routes, None, &none).unwrap();
-    assert_eq!(
-        by_default.data[0].effective,
-        route_who::PRINCIPAL | route_who::TICKET
-    );
+    assert_eq!(by_default.data[0].effective, route_who::PRINCIPAL);
     let chosen = plan(&routes, None, &|r| (r == 1).then_some(route_who::PRINCIPAL)).unwrap();
     assert_eq!(chosen.data[0].effective, route_who::PRINCIPAL);
+    let chosen = plan(&routes, None, &|r| (r == 1).then_some(route_who::TICKET)).unwrap();
+    assert_eq!(chosen.data[0].effective, route_who::TICKET);
+    let both = route_who::PRINCIPAL | route_who::TICKET;
+    let chosen = plan(&routes, None, &|r| (r == 1).then_some(both)).unwrap();
+    assert_eq!(chosen.data[0].effective, both);
     // A mask that mixes an optional caller with a key is not a record: the plane is refused.
     let mixed = [route(
         1,
@@ -531,7 +534,7 @@ fn the_recovery_request_is_a_principal_request_on_the_recovery_route_carrying_th
     assert_eq!(req.route, 6);
     assert_eq!(req.flags & RQ_RECOVERY, RQ_RECOVERY);
     assert_eq!(req.work, "ref-1");
-    assert_eq!(req.auth, CALLER_HOLDER);
+    assert_eq!(req.auth, route_who::PRINCIPAL);
     assert_eq!(req.identity, identity);
     assert_eq!(
         (req.method, req.path, req.request_id, req.carrier),
