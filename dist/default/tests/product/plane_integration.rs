@@ -143,14 +143,10 @@ async fn plane_slot_is_none_when_the_plane_is_not_configured() {
     let plugin_config = plugins::trusted_config(&directory);
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (app, rotate, limits) = crate::root::real_store::build_app(
+    // This is the first generation: boot opens its secrets before building the App.
+    let (app, rotate, limits) = crate::root::real_store::build_boot_generation(
         crate::root::test_plugins::plaintext_listeners(cfg),
         plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
         &rules,
     )
     .await
