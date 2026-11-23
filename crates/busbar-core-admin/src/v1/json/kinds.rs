@@ -951,29 +951,45 @@ fn runtime_of(app: &App, instance: &Instance) -> Value {
     Value::from(runtime)
 }
 
-/// `provider_protocols` (DD-5): for a plane instance, the words a provider entry's `protocol` names
-/// it by, as the plane itself stated them, so a client can group the provider library by plane
-/// with no type field. Core names no word and reads none: it serves the `D_DIALECT` items of the
-/// image the instance's seat runs, in describe order, then any word its door row flags for
-/// providers, each once. A word two planes state is served on both. An image that states none
-/// serves `[]`; an instance that is not a plane carries no member (`None`).
-fn provider_protocols(
+/// A plane's provider protocols (DD-5) and the provider-entry schema its seated image declares.
+/// The door can supply additional protocol words. Only the opened image supplies the schema.
+fn add_provider_members(
+    members: &mut Map,
     seats: &[busbar_kernel::plane_driver::port::PortSeat],
     instance: &Instance,
-) -> Option<Value> {
-    let decl = instance.plane?;
+) {
+    let Some(decl) = instance.plane else { return };
     let ports: Vec<_> = seats
         .iter()
         .map(|seat| (seat.instance.as_str(), seat.driver.port()))
         .collect();
     let words = plane_protocols(
-        decl.key,
+        &instance.id,
         ports.iter().map(|(name, port)| (*name, port.dialects())),
         (decl.provider_dialects)(decl),
     );
-    Some(Value::from(
-        words.into_iter().map(Value::from).collect::<Vec<_>>(),
-    ))
+    members.insert(
+        "provider_protocols",
+        Value::from(words.into_iter().map(Value::from).collect::<Vec<_>>()),
+    );
+    if let Some(schema) = plane_provider_schema(
+        &instance.id,
+        ports
+            .iter()
+            .map(|(name, port)| (*name, port.provider_schema())),
+    ) {
+        members.insert("provider_schema", schema);
+    }
+}
+
+fn plane_provider_schema<'a>(
+    key: &str,
+    mut seats: impl Iterator<Item = (&'a str, Option<&'a str>)>,
+) -> Option<Value> {
+    let (_, schema) = seats.find(|(instance, _)| *instance == key)?;
+    busbar_contract::json::parse_value(schema?.as_bytes())
+        .ok()
+        .filter(|value| value.is_object())
 }
 
 /// The words of plane instance `key`: what every seat of `key` states, in its order, then `door`;
@@ -1134,9 +1150,7 @@ pub(crate) fn describe_of(app: &App, trust: Option<&TrustReadout>, instance: &In
         members.insert("state_schema", Value::new_null());
     }
     members.insert("runtime", runtime_of(app, instance));
-    if let Some(words) = provider_protocols(&app.port_seats, instance) {
-        members.insert("provider_protocols", words);
-    }
+    add_provider_members(&mut members, &app.port_seats, instance);
     members.insert("health", Value::from(health_of(app, trust, instance)));
     members.insert(
         "views",
@@ -1768,6 +1782,7 @@ pub(crate) mod doc {
             "state_schema": {"type": ["object", "null"]},
             "runtime": runtime_schema(),
             "provider_protocols": {"type": "array", "items": {"type": "string"}, "description": "A plane instance only: the words a provider entry's `protocol` names this plane by, as the plane's image states them (its dialects, in describe order), each once; empty when it states none. A word two planes state is listed on both. Absent on any other instance"},
+            "provider_schema": {"type": "object", "additionalProperties": true, "description": "The JSON schema the running plane image declares for its keys in a provider entry. Omitted when the instance has no such declaration."},
             "health": health_schema(),
             "links": {"type": "array", "items": {"type": "object", "required": ["kind", "id"], "properties": {"kind": {"type": "string"}, "id": {"type": "string"}}}},
             "views": {"type": "array", "items": {"type": "object"}},
