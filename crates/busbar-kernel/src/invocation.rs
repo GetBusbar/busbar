@@ -334,7 +334,11 @@ impl InvocationContext {
     }
 
     fn run_hook(&self, job: Box<dyn FnOnce() + Send>) -> Result<(), &'static str> {
-        self.generation.core.pool().ok_or(super::NO_WORKERS)?.run(job);
+        self.generation
+            .core
+            .pool()
+            .ok_or(super::NO_WORKERS)?
+            .run(job);
         Ok(())
     }
 

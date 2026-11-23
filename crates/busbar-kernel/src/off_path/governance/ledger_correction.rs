@@ -22,8 +22,8 @@ use crate::governance::state::ledger_adjust::{
     AdjustRefused, Adjustment, ADJUST_DOWN_BUCKET, ADJUST_UP_BUCKET,
 };
 use crate::governance::{
-    budget_window, era_bucket, era_lane, era_tag, BudgetCell, CorrectionBranch, GovState,
-    MeteringRow, LaneCell, RecordStoreError, RecordStoreResult, ERA_FEE_UNIT,
+    budget_window, era_bucket, era_lane, era_tag, BudgetCell, CorrectionBranch, GovState, LaneCell,
+    MeteringRow, RecordStoreError, RecordStoreResult, ERA_FEE_UNIT,
 };
 use crate::off_path::governance::ledger as ledger_off_path;
 use busbar_contract::count::{Count, COUNT_SCALE};
