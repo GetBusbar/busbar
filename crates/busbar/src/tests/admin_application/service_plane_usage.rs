@@ -330,7 +330,7 @@ async fn read(
             .expect("the actual Store binds the rate-card history");
         // Bound is not loaded: the boot opens the bound history over the boot card (staged by the
         // App's own limits), and the served limits are confirmed against that open history.
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .boot_bound_store()
             .await
             .expect("the bound rate-card history opens over the boot card");
@@ -443,7 +443,16 @@ async fn with_no_history_source_the_read_is_the_previous_release_to_the_byte() {
         gov.record_metering(KEY, LANE, PROVIDER, Some(&usage), now);
     }
     gov.flush_metering().await;
+    // This case exercises a deployment with no history source for reads. The native listener
+    // still opens its money book normally; only the optional dated-read source is absent.
+    let rows = busbar_kernel::preflight::root_rows();
+    busbar_kernel::preflight::publish_root_rows(busbar_kernel::preflight::RootInstall {
+        rate_epoch: None,
+        ..rows
+    });
+    assert!(busbar_kernel::rate_apply::dated_history().is_none());
     let view = read(app, prepared, None).await;
+    busbar_kernel::preflight::publish_root_rows(rows);
     assert_eq!(
         view.total.spend_micros, 750_090_000,
         "with no history installed the read is the published 1.5.5 figure"
@@ -467,16 +476,17 @@ async fn an_old_served_entry_prices_both_the_row_and_its_itemized_classes() {
     let day = busbar_kernel::governance::METERING_BUCKET_SECS;
     let old_era = (bucket - day) * 1_000;
     let activated = (bucket - day / 2) * 1_000;
-    let old_cost = carded_cost(OLD_CALL_MICROS, OLD_REQUEST_MINOR, 0);
-    let new_cost = carded_cost(NEW_CALL_MICROS, NEW_REQUEST_MINOR, 0);
+    let (_, old_fields) = carded_cost(OLD_CALL_MICROS, OLD_REQUEST_MINOR, 0);
+    let (new_cost, new_fields) = carded_cost(NEW_CALL_MICROS, NEW_REQUEST_MINOR, 0);
     let (app, prepared) = app_unbooked(new_cost).await;
     assert!(crate::root::kernel::ROOT_RATE_CARD.history().is_none());
-    crate::root::kernel::ROOT_RATE_CARD.apply(app.cost.card().clone(), 0);
-    crate::root::kernel::ROOT_RATE_CARD.apply(old_cost.card().clone(), old_era);
-    let history = crate::root::kernel::ROOT_RATE_CARD.history().unwrap();
-    let old_seq = history.head_key().expect("the appended entry has a key");
-    let old_version = history.entries()[1].id().metering_version();
-    crate::root::kernel::ROOT_RATE_CARD.apply(app.cost.card().clone(), activated);
+    // The serving history is Store-owned. Stage the dated entries through the native price
+    // protocol before boot reads them, rather than appending to the unbound in-memory holder.
+    let core = prepared.core();
+    seed_price(&core, new_fields.clone(), 0).await;
+    let old_seq = seed_price(&core, old_fields, old_era).await;
+    let old_version = busbar_kernel::cost::EntryId::of(&old_seq).metering_version();
+    seed_price(&core, new_fields, activated).await;
     app.governance
         .as_ref()
         .unwrap()
@@ -553,11 +563,72 @@ async fn serve(pool_calls: usize, plane: &str, calls: usize) -> (i64, i64) {
     (book, view.total.spend_micros)
 }
 
+async fn seed_price(
+    core: &busbar_kernel::persistence::facade::CoreStore,
+    card: busbar_kernel::config::card::CardFields,
+    at: u64,
+) -> busbar_kernel::cost::EntryKey {
+    use busbar_kernel::governance::persistence::prices::{
+        Activation, EntryAuthor, Outcome, StoredEntry,
+    };
+    let prices = core.prices();
+    let snapshot = prices.snapshot().await.unwrap();
+    let opening = snapshot.entries.is_empty();
+    let writer = busbar_kernel::door::op_id().counter();
+    let key = busbar_kernel::cost::EntryKey::new(
+        at,
+        writer.to_be_bytes(),
+        u32::try_from(snapshot.entries.len()).unwrap(),
+    );
+    let effective_from = if opening { 0 } else { at };
+    let mut prepare = prices
+        .prepare(
+            StoredEntry {
+                key,
+                effective_from,
+                effective_until: None,
+                appended_at: at,
+                author: if opening {
+                    EntryAuthor::Opening {}
+                } else {
+                    EntryAuthor::Change
+                },
+                actor: "admin usage fixture".into(),
+                base: snapshot.head,
+                writer,
+                set_fields: Vec::new(),
+                card,
+                correction: None,
+            },
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(prices.submit(&mut prepare).await.unwrap(), Outcome::Applied);
+    let mut authorize = prices
+        .authorize_activation(key, Activation { effective_from })
+        .await
+        .unwrap();
+    assert_eq!(
+        prices.submit(&mut authorize).await.unwrap(),
+        Outcome::Applied
+    );
+    let mut activate = prices.activate(key).await.unwrap();
+    assert_eq!(
+        prices.submit(&mut activate).await.unwrap(),
+        Outcome::Applied
+    );
+    key
+}
+
 fn carded_cost(
     per_call_micros: u64,
     per_request: i64,
     per_session: i64,
-) -> busbar_kernel::cost::CostModel {
+) -> (
+    busbar_kernel::cost::CostModel,
+    busbar_kernel::config::card::CardFields,
+) {
     let fee_plane = planes().fee;
 
     let entry = |units: &[(&str, u64)]| -> busbar_kernel::config::RateEntryCfg {
@@ -595,12 +666,14 @@ fn carded_cost(
             })
             .per_session = per_session;
     }
-    busbar_kernel::cost::CostModel::resolve_parts(
+    let cost = busbar_kernel::cost::CostModel::resolve_parts(
         Some(&card),
         5,
         &std::collections::BTreeMap::new(),
     )
-    .with_plane_fees(&fees)
+    .with_plane_fees(&fees);
+    let fields = busbar_kernel::config::card::CardFields::from_composed(Some(&card), 5, fees);
+    (cost, fields)
 }
 
 enum Call {
