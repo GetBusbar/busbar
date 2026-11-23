@@ -767,7 +767,7 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
         while !relay.done() {
             let answer = match relay.wait().await {
                 Event::Core(ending) => {
-                    relay.close_up().await;
+                    relay.close_up(false).await;
                     if let Some(last) =
                         task.ending_with_drain(ending.reason, ending.remaining, effects)
                     {
