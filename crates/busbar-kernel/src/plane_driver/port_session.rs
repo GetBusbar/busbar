@@ -370,6 +370,9 @@ pub enum SessionError {
     Over,
     /// The answer carries an item a later slice drives.
     NotDriven,
+    /// A DATA unit's answer appends to the caller's own chain (`LK_CALLER | LK_CHAIN`) for a caller
+    /// with no verified subject (the anonymous caller): refused, the session is cancelled.
+    UnverifiedCallerChain,
     /// Core could not encode the call's argument.
     Encode,
 }
@@ -2498,6 +2501,24 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             if let Some(why) = refused {
                 self.session = None;
                 return Err(not_driven(why));
+            }
+            // An append to the caller's own chain is driven for a verified subject only: the
+            // anonymous caller's scope is a session handle, shared by whoever presents it.
+            let verified = self.data.as_ref().is_some_and(|data| {
+                data.identity().subject() != crate::auth::native_chain::ANONYMOUS
+            });
+            if !verified
+                && answer
+                    .intents
+                    .iter()
+                    .any(super::port_intents::caller_chain_append)
+            {
+                self.session = None;
+                tracing::warn!(
+                    audit = "caller_chain_unverified",
+                    "a DATA unit's caller chain append was refused: the caller has no verified subject"
+                );
+                return Err(SessionError::UnverifiedCallerChain);
             }
         }
         if let (Some(forward), Some((admitted, routes))) = (&answer.forward, &self.admitted) {
