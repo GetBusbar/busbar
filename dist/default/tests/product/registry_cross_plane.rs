@@ -366,7 +366,7 @@ fn dup_claim_guard_fires_when_two_planes_claim_the_same_section() {
     let decls: Vec<&PlaneDeclaration> = vec![&ALPHA_CLAIMS_FOO, &BETA_CLAIMS_FOO];
     let err = busbar_kernel::plane_driver::registry::check_owned_config_claims(
         &decls,
-        busbar_kernel::plane_driver::registry::CORE_OWNED_CONCRETE_SECTIONS,
+        &busbar_kernel::plane_driver::registry::core_owned_sections(),
     )
     .expect_err("two planes claiming section `foo` MUST be refused — one plane's grammar would answer for the other's");
     assert!(
@@ -380,7 +380,7 @@ fn dup_claim_guard_fires_when_a_plane_claims_a_core_owned_section() {
     let decls: Vec<&PlaneDeclaration> = vec![&GAMMA_CLAIMS_LIMITS];
     let err = busbar_kernel::plane_driver::registry::check_owned_config_claims(
         &decls,
-        busbar_kernel::plane_driver::registry::CORE_OWNED_CONCRETE_SECTIONS,
+        &busbar_kernel::plane_driver::registry::core_owned_sections(),
     )
     .expect_err("claiming `limits` while core owns it MUST be refused — the grammar would be declared twice");
     assert!(
@@ -413,13 +413,13 @@ static TWO_CLAIMS_GIZMOS: PlaneDecl = PlaneDecl {
 fn dup_claim_guard_admits_a_lone_claim_and_refuses_a_section_collision() {
     busbar_kernel::plane_driver::registry::check_owned_config_claims(
         &[&ONE_CLAIMS_GIZMOS],
-        busbar_kernel::plane_driver::registry::CORE_OWNED_CONCRETE_SECTIONS,
+        &busbar_kernel::plane_driver::registry::core_owned_sections(),
     )
     .expect("`gizmos` is not core-owned and has one claimant — the lone claim must be admitted");
 
     let err = busbar_kernel::plane_driver::registry::check_owned_config_claims(
         &[&ONE_CLAIMS_GIZMOS, &TWO_CLAIMS_GIZMOS],
-        busbar_kernel::plane_driver::registry::CORE_OWNED_CONCRETE_SECTIONS,
+        &busbar_kernel::plane_driver::registry::core_owned_sections(),
     )
     .expect_err("two planes claiming `gizmos` MUST be refused — one plane's grammar would answer for the other's");
     assert!(
@@ -435,7 +435,7 @@ fn dup_claim_guard_passes_for_the_shipped_registry() {
     let decls = merged_boot_plane_decls(&[], builtin_plane_decls());
     busbar_kernel::plane_driver::registry::check_owned_config_claims(
         &decls.iter().map(|d| &d.declaration).collect::<Vec<_>>(),
-        busbar_kernel::plane_driver::registry::CORE_OWNED_CONCRETE_SECTIONS,
+        &busbar_kernel::plane_driver::registry::core_owned_sections(),
     )
     .expect("the shipped roster's owned-config claims must pass the dup-claim guard");
 

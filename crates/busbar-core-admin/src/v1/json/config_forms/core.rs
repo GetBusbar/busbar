@@ -40,7 +40,7 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
         "x-busbar-runtime-validation":["route ids fit u32; audiences are absolute http(s) resource indicators without fragments"]
     }));
     // The compact limit scope key is the kind of core's own member set table, never a literal here.
-    let scope = busbar_kernel::endpoints::CORE_TABLE_KIND;
+    let scope = busbar_kernel::endpoints::core_table_kind();
     let mut branches = Vec::new();
 
     for metric in ["requests", "tokens", "budget", "concurrent"] {

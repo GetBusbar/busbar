@@ -145,9 +145,9 @@ impl SharedListings {
 }
 
 /// Whether `route`'s record walks the kind core's own table is judged under
-/// (`endpoints::CORE_TABLE_KIND`): the declarer of a shared listing that core's own table lists for.
+/// (`endpoints::core_table_kind()`): the declarer of a shared listing that core's own table lists for.
 fn walks_core_table(route: &Mounted) -> bool {
-    route.record.scope.walk.as_deref() == Some(busbar_kernel::endpoints::CORE_TABLE_KIND)
+    route.record.scope.walk.as_deref() == Some(busbar_kernel::endpoints::core_table_kind())
 }
 
 /// The same native route table admitted by the driver seals physical listener claims. The

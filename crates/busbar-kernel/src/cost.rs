@@ -264,7 +264,7 @@ impl ChainBucket<'_> {
 
     pub fn applies_to_set(&self, member_set: &str) -> bool {
         self.scope
-            .is_none_or(|s| s.kind == crate::endpoints::CORE_TABLE_KIND && s.value == member_set)
+            .is_none_or(|s| s.kind == crate::endpoints::core_table_kind() && s.value == member_set)
     }
 }
 
