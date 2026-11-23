@@ -163,19 +163,39 @@ struct Deployment {
     admin: u16,
 }
 
-/// The `identity-providers:` instance that holds the MCP entry's static credential. A registration's
-/// connection never presents an entry's own `api_key` (declared.rs fails closed on it): the documented form
-/// binds it by `providers.<name>.auth: <instance>`, an `auth-header` bearer instance holding the secret.
-const MCP_CREDENTIAL_INSTANCE: &str = "lib-mcp-key";
+/// The entries whose plane reaches them through a registration's connection (the MCP server, the A2A
+/// agent). Such a connection never presents an entry's own `api_key` (declared.rs fails closed on it): the
+/// documented form binds the static credential by `providers.<name>.auth: <instance>`, an `auth-header`
+/// bearer instance under `identity-providers:` holding the secret, named [`credential_instance`].
+const REGISTRATION_ENTRIES: [&str; 2] = ["lib-mcp", "lib-a2a"];
+
+/// The `identity-providers:` instance that holds a registration entry's static credential.
+fn credential_instance(name: &str) -> String {
+    format!("{name}-key")
+}
 
 /// The credential lines of one entry's connection, each indented by `field`: the bearer `api_key` for an
-/// entry its provider binding presents, the bound [`MCP_CREDENTIAL_INSTANCE`] for the MCP entry.
+/// entry its provider binding presents, the bound [`credential_instance`] for a registration entry.
 fn entry_credential(name: &str, variable: &str, field: &str) -> String {
-    if name == "lib-mcp" {
-        format!("{field}auth: {MCP_CREDENTIAL_INSTANCE}\n")
+    if REGISTRATION_ENTRIES.contains(&name) {
+        format!("{field}auth: {}\n", credential_instance(name))
     } else {
         format!("{field}api_key: {{ env: {variable} }}\n{field}auth: bearer\n")
     }
+}
+
+/// The `identity-providers:` instances the registration entries bind, each holding its entry's variable.
+fn credential_instances() -> String {
+    ENTRIES
+        .iter()
+        .filter(|(name, _, _)| REGISTRATION_ENTRIES.contains(name))
+        .map(|(name, _, variable)| {
+            format!(
+                "  {}:\n    module: auth-header\n    settings:\n      style: bearer\n      credential: {{ env: {variable} }}\n",
+                credential_instance(name)
+            )
+        })
+        .collect()
 }
 
 /// One deployment's directory, each entry's connection pointing at its `upstreams` URL.
@@ -255,6 +275,7 @@ fn written(tag: &str, variant: &Variant, upstreams: &Upstreams) -> Deployment {
     } else {
         format!("providers:\n{credentials}")
     };
+    let instances = credential_instances();
     let config = dir.join("config.yaml");
     std::fs::write(
         &config,
@@ -271,12 +292,7 @@ identity-providers:
   admin-tokens:
     module: admin-tokens
     settings: {{ sha256: "{ADMIN_TOKEN_SHA256}" }}
-  {MCP_CREDENTIAL_INSTANCE}:
-    module: auth-header
-    settings:
-      style: bearer
-      credential: {{ env: KEY_MCP }}
-auth:
+{instances}auth:
   chain: [keys]
   signing_key: {{ file: "{signing}" }}
   admin_auth: [admin-tokens]
