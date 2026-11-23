@@ -112,6 +112,8 @@ pub struct UpstreamAuth {
     pub caller: bool,
     pub scoped: bool,
     pub per_request: bool,
+    /// STYLE_FRAME: a held member exchange carries a per-attempt auth chain.
+    pub framed: bool,
 }
 /// Round 6: `cwd` = the child's working directory (absolute, no NUL; None = inherit busbar's, exactly what 1.5.5
 /// does for a member with no `cwd:`; a plane's `migrate` copies a member's `cwd:` into this field verbatim); `pin` = how the operator authenticated this program
