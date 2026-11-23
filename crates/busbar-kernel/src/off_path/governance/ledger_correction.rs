@@ -40,8 +40,8 @@ mod recovery;
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Intent {
-    pool: String,
-    model: String,
+    set: String,
+    lane: String,
     era: u64,
     entry_id: Option<[u8; 12]>,
     epoch: u64,
@@ -52,8 +52,8 @@ struct Intent {
 impl Intent {
     fn of(adj: &Adjustment<'_, Count>, action_id: Option<&str>) -> Self {
         Self {
-            pool: adj.pool.into(),
-            model: adj.model.into(),
+            set: adj.pool.into(),
+            lane: adj.model.into(),
             era: adj.entry_era,
             entry_id: adj.entry_id.map(|id| id.0),
             epoch: adj.rate_card_epoch_ms,
@@ -820,8 +820,8 @@ impl GovState {
             let intent = &pending.intent;
             let adj = Adjustment {
                 key_id: &pending.request.key_id,
-                pool: &intent.pool,
-                model: &intent.model,
+                pool: &intent.set,
+                model: &intent.lane,
                 entry_era: intent.era,
                 entry_id: intent.entry_id.map(EntryId),
                 rate_card_epoch_ms: intent.epoch,
@@ -1993,9 +1993,9 @@ fn capture_target(
             false,
         ))?;
         let plain_debt = ExactUsageDelta::of(&local, false);
-        for lane in &plain_debt.models {
+        for lane in &plain_debt.lanes {
             for (unit, change) in &lane.usage_units {
-                exact(move_unit(&mut combined, &lane.model, unit, *change))?;
+                exact(move_unit(&mut combined, &lane.lane, unit, *change))?;
             }
         }
         for lane in &local.models {
@@ -2215,9 +2215,9 @@ fn apply_delta(row: &mut UsageLedger, delta: &ExactUsageDelta) -> Result<(), &'s
     candidate.requests = checked_move(candidate.requests, delta.requests)?;
     candidate.billable_requests =
         checked_move(candidate.billable_requests, delta.billable_requests)?;
-    for lane in &delta.models {
+    for lane in &delta.lanes {
         for (unit, count) in &lane.usage_units {
-            move_unit(&mut candidate, &lane.model, unit, *count)?;
+            move_unit(&mut candidate, &lane.lane, unit, *count)?;
         }
     }
     *row = candidate;
