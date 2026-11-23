@@ -305,8 +305,24 @@ impl DurableWork for StoreWork {
                 (self.wall_ms)(),
             ) {
                 Ok(settled) => settled,
-                // Settling twice answers the same (idempotent).
-                Err(refusal::SETTLED) => return Ok(()),
+                // The book uses this refusal for both committed and in-flight settlements.
+                // Only a retained, durable terminal row confirms a duplicate.
+                Err(refusal::SETTLED) => {
+                    let key = work.reference;
+                    let row = rows
+                        .get(WORK_SCHEMA.as_str(), &key)
+                        .await
+                        .map_err(|_| R_UNSUPPORTED)?
+                        .ok_or(R_NOT_FOUND)?;
+                    let current = Work::read(&instance, key, row.expose(&crate::seal::lend()))
+                        .ok_or(R_UNSUPPORTED)?;
+                    self.visible(&current, &owner)?;
+                    return if current.live {
+                        Err(R_UNSUPPORTED)
+                    } else {
+                        Ok(())
+                    };
+                }
                 Err(_) => return Err(R_NOT_FOUND),
             };
             let Some(row) = settled.row() else {
