@@ -130,7 +130,7 @@ pub fn validate_provider_destinations(
                 }
             };
             if !destination.secure && !host_is_private_or_loopback(&host) {
-                errors.push(coded::config_destination_refused(format!("{prefix} must use a secure connection for a public host; plaintext is permitted only for a private/loopback local-model upstream")).into());
+                errors.push(coded::config_destination_refused(format!("{prefix} must use a secure connection for a public host; plaintext is permitted only for a private/loopback local upstream")).into());
                 continue;
             }
             // Shared authority normalization retains the existing metadata override ordering.
