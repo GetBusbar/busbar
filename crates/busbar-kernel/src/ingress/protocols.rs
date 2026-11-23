@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-pub fn residual_dialect_for_path(path: &str) -> Option<&'static str> {
+pub fn residual_wire_format_for_path(path: &str) -> Option<&'static str> {
     let _ = path;
     None
 }
 
-pub fn residual_default_dialect() -> Option<&'static str> {
+pub fn residual_default_wire_format() -> Option<&'static str> {
     None
 }
 

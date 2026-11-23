@@ -1131,6 +1131,13 @@ pub struct AuditRequest {
     confirmations: Mutex<Vec<Arc<AtomicBool>>>,
     context: Mutex<RequestAudit>,
     failed: AtomicBool,
+    /// The request has written an audit row (or tried to: an enqueue that failed fails the request).
+    recorded: AtomicBool,
+    /// The admin request id in scope when the request began: a row written on a task the request
+    /// handed its work to (a spawned key mutation, a config transaction) carries it too.
+    request_id: Option<String>,
+    /// The caller's correlation in scope when the request began, carried the same way.
+    correlation: Option<crate::admin::gate::Correlation>,
 }
 
 tokio::task_local! {
@@ -1158,6 +1165,39 @@ pub fn scope_request_sync<T>(request: Option<Arc<AuditRequest>>, work: impl FnOn
     match request {
         Some(request) => AUDIT_REQUEST.sync_scope(request, work),
         None => work(),
+    }
+}
+
+/// What the rows of the admin request in flight read from its task: its id, its correlation and its
+/// [`AuditRequest`]. Captured before the request's work moves onto a blocking worker, where task-locals
+/// do not follow, so a row written there carries its request id and key and counts as the request's row.
+pub struct RowScope {
+    request_id: Option<String>,
+    correlation: Option<crate::admin::gate::Correlation>,
+    request: Option<Arc<AuditRequest>>,
+}
+
+impl RowScope {
+    /// The scope of the request in flight (each part `None` outside one).
+    #[must_use]
+    pub fn current() -> Self {
+        Self {
+            request_id: crate::admin::gate::request_id_in_scope(),
+            correlation: crate::admin::gate::correlation_in_scope(),
+            request: current_request(),
+        }
+    }
+
+    /// Run `work` inside this scope.
+    pub fn enter<T>(self, work: impl FnOnce() -> T) -> T {
+        let Self {
+            request_id,
+            correlation,
+            request,
+        } = self;
+        crate::admin::gate::in_request_scope_sync(request_id, correlation, move || {
+            scope_request_sync(request, work)
+        })
     }
 }
 
@@ -1222,10 +1262,14 @@ pub fn note_sections_changed(sections: Vec<String>) {
 /// Fill what `row` leaves unset from the request in flight: its id, the caller's own id and trace id, its
 /// `Idempotency-Key` and the operation it created, whether it was admitted on `If-Match: *`, and, on an applied row only (a rejected one changed nothing), the generation and sections it changed.
 pub(crate) fn stamp_request_context(row: &mut AuditRowInput) {
+    let request = current_request();
     if row.request_id.is_none() {
-        row.request_id = crate::admin::gate::request_id_in_scope();
+        row.request_id = crate::admin::gate::request_id_in_scope()
+            .or_else(|| request.as_ref().and_then(|r| r.request_id.clone()));
     }
-    if let Some(correlation) = crate::admin::gate::correlation_in_scope() {
+    let correlation = crate::admin::gate::correlation_in_scope()
+        .or_else(|| request.as_ref().and_then(|r| r.correlation.clone()));
+    if let Some(correlation) = correlation {
         if row.client_request_id.is_none() {
             row.client_request_id = correlation.client_request_id;
         }
@@ -1233,7 +1277,7 @@ pub(crate) fn stamp_request_context(row: &mut AuditRowInput) {
             row.trace_id = correlation.trace.map(|trace| trace.trace_id);
         }
     }
-    let Some(request) = current_request() else {
+    let Some(request) = request else {
         return;
     };
     let (key, operation, unconditional, generation, sections) = {
@@ -1277,6 +1321,18 @@ pub fn emit_row_at(mut row: AuditRowInput, at_ms: u64) {
     drain_pending_audit();
 }
 
+fn note_request_row() {
+    if let Some(request) = current_request() {
+        request.recorded.store(true, Ordering::Release);
+    }
+}
+
+/// Whether the request in flight has written an admin audit row: a write that wrote none records
+/// its one row before it answers (one row per authorized write, docs/admin-api.md "Audit").
+pub fn request_recorded_row() -> bool {
+    current_request().is_some_and(|request| request.recorded.load(Ordering::Acquire))
+}
+
 fn request_failed() {
     if let Some(request) = current_request() {
         request.failed.store(true, Ordering::Release);
@@ -1303,7 +1359,11 @@ fn request_confirmation() -> Option<Arc<AtomicBool>> {
 pub async fn confirmed_request<F: std::future::Future>(
     future: F,
 ) -> (F::Output, RecordStoreResult<()>) {
-    let request = Arc::new(AuditRequest::default());
+    let request = Arc::new(AuditRequest {
+        request_id: crate::admin::gate::request_id_in_scope(),
+        correlation: crate::admin::gate::correlation_in_scope(),
+        ..AuditRequest::default()
+    });
     let result = scope_request(Some(request.clone()), future).await;
     let confirmations = request
         .confirmations
@@ -1587,6 +1647,7 @@ fn pending_audit(
     suffix: Vec<u8>,
     origin: EventOrigin,
 ) -> RecordStoreResult<PendingAudit> {
+    note_request_row();
     let mut operation = [0; 16];
     busbar_contract::crypto::fill(&mut operation).map_err(|error| {
         request_failed();

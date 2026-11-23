@@ -240,7 +240,7 @@ pub(crate) fn prepare(
         }
         let key = SelectedRouteKey {
             plane: plan.instance.as_str().into(),
-            pool: pair.0.as_str().into(),
+            member_set: pair.0.as_str().into(),
             member: pair.1.as_str().into(),
         };
         let required = !provider.api_key.is_none()
@@ -294,6 +294,8 @@ pub(crate) fn prepare(
                 resource: target.resource.clone(),
                 ..UpstreamCfg::default()
             },
+            // A URL and nothing else: no secret reference to read, so no shorthand grammar.
+            &busbar_contract::secret_ref::Sugars::default(),
             &busbar_kernel::plugin_config::upstream_anchor,
         )
         .map_err(|why| {

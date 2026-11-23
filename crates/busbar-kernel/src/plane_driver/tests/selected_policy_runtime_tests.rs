@@ -229,8 +229,8 @@ impl FarEnd for NoSend {
     // onto a far end scoped to the receipt's walk).
     fn scope(&self, _: &Pass<Route>) -> Option<crate::plane_driver::RoutedScope> {
         Some(crate::plane_driver::RoutedScope {
-            pool: "seat".into(),
-            container: String::new(),
+            pool: busbar_contract::kept::Text::fixed("seat"),
+            container: busbar_contract::kept::Text::EMPTY,
         })
     }
     async fn send_selected(
@@ -671,8 +671,10 @@ struct CatalogNoSend {
 impl FarEnd for CatalogNoSend {
     fn scope(&self, _: &Pass<Route>) -> Option<crate::plane_driver::RoutedScope> {
         Some(crate::plane_driver::RoutedScope {
-            pool: self.walk.clone(),
-            container: String::new(),
+            pool: busbar_contract::kept::Text::from(std::sync::Arc::<str>::from(
+                self.walk.as_str(),
+            )),
+            container: busbar_contract::kept::Text::EMPTY,
         })
     }
     async fn send_selected(

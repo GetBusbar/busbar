@@ -20,19 +20,6 @@ pub(crate) fn services_demotion_key(instance: &str, counterparty: &str) -> Strin
     )
 }
 
-// --- host_records: first-sight paths of crate::host_records ---
-
-/// `host_records::PendingRecords::enqueue`: a key's first unacknowledged write, keyed once (a
-/// later write to the same key replaces its queued bytes in place).
-#[cold]
-pub(crate) fn records_first_queued(
-    keys: &mut std::collections::BTreeMap<Vec<u8>, crate::host_records::Queued>,
-    key: &[u8],
-    queued: crate::host_records::Queued,
-) {
-    keys.insert(key.to_vec(), queued);
-}
-
 // --- export::delivery: first-sight paths of crate::export::delivery ---
 
 /// `export::delivery::count_custody`: the first custody answer of `level` an instance's `stream`
@@ -162,16 +149,16 @@ pub(crate) fn telemetry_keep_counter(
 
 /// The first unbanked breaker trip for `(pool, lane)`: register its counter and keep the handle.
 #[cold]
-pub(crate) fn telemetry_breaker_trip_first(pool_label: &str, lane_label: &str) {
+pub(crate) fn telemetry_breaker_trip_first(set_label: &str, lane_label: &str) {
     let counter = metrics::counter!(
         crate::snapshot::BREAKER_TRIPS_TOTAL,
-        "pool" => pool_label.to_owned(),
+        "pool" => set_label.to_owned(),
         "lane" => lane_label.to_owned()
     );
     counter.increment(1);
     telemetry_keep_counter(
         &crate::telemetry::UNBANKED_BREAKER_TRIPS,
-        pool_label,
+        set_label,
         lane_label,
         counter,
     );
@@ -197,10 +184,10 @@ pub(crate) fn telemetry_unit_refusal_first(instance: &str, reason: &str) {
 
 /// The first unbanked failover for `(pool, reason)`: register its counter and keep the handle.
 #[cold]
-pub(crate) fn telemetry_failover_first(pool_label: &str, reason: &'static str) {
+pub(crate) fn telemetry_failover_first(set_label: &str, reason: &'static str) {
     let counter = metrics::counter!(
         crate::snapshot::FAILOVERS_TOTAL,
-        "pool" => pool_label.to_owned(),
+        "pool" => set_label.to_owned(),
         "reason" => reason
     );
     counter.increment(1);
@@ -208,26 +195,26 @@ pub(crate) fn telemetry_failover_first(pool_label: &str, reason: &'static str) {
         crate::telemetry::UNBANKED_FAILOVERS
             .write()
             .unwrap_or_else(|p| p.into_inner())
-            .entry(Box::from(pool_label))
+            .entry(Box::from(set_label))
             .or_default()
             .insert(reason, counter);
     }
 }
 
-/// The pool-depth gauge's first sight of a pool label: intern it once (another thread may have
+/// The member set-depth gauge's first sight of a member set label: intern it once (another thread may have
 /// interned it since the caller looked), release the intern table, then set the gauge.
 #[cold]
-pub(crate) fn telemetry_pool_queued_first(pool_label: &str, depth: i64) {
-    let pool = {
+pub(crate) fn telemetry_member_set_queued_first(set_label: &str, depth: i64) {
+    let set = {
         let mut held = crate::telemetry::POOL_LABELS
             .write()
             .unwrap_or_else(|p| p.into_inner());
         std::sync::Arc::clone(
-            held.entry(Box::from(pool_label))
-                .or_insert_with(|| std::sync::Arc::from(pool_label)),
+            held.entry(Box::from(set_label))
+                .or_insert_with(|| std::sync::Arc::from(set_label)),
         )
     };
-    metrics::gauge!(crate::snapshot::POOL_QUEUED, "pool" => pool).set(depth as f64);
+    metrics::gauge!(crate::snapshot::POOL_QUEUED, "pool" => set).set(depth as f64);
 }
 
 /// The first unbanked translation for `(from, to)`: register its counter and keep the handle.
@@ -245,16 +232,16 @@ pub(crate) fn telemetry_translation_first(from: &str, to: &str) {
 /// The first unbanked upstream attempt for `(pool, lane)`: register its counter and keep the
 /// handle.
 #[cold]
-pub(crate) fn telemetry_upstream_attempt_first(pool_label: &str, lane_label: &str) {
+pub(crate) fn telemetry_upstream_attempt_first(set_label: &str, lane_label: &str) {
     let counter = metrics::counter!(
         crate::telemetry::UPSTREAM_ATTEMPTS_TOTAL,
-        "pool" => pool_label.to_owned(),
+        "pool" => set_label.to_owned(),
         "lane" => lane_label.to_owned()
     );
     counter.increment(1);
     telemetry_keep_counter(
         &crate::telemetry::UNBANKED_ATTEMPTS,
-        pool_label,
+        set_label,
         lane_label,
         counter,
     );
@@ -264,13 +251,13 @@ pub(crate) fn telemetry_upstream_attempt_first(pool_label: &str, lane_label: &st
 /// keep the handle.
 #[cold]
 pub(crate) fn telemetry_upstream_failure_first(
-    pool_label: &str,
+    set_label: &str,
     lane_label: &str,
     disposition: &'static str,
 ) {
     let counter = metrics::counter!(
         crate::telemetry::UPSTREAM_FAILURES_TOTAL,
-        "pool" => pool_label.to_owned(),
+        "pool" => set_label.to_owned(),
         "lane" => lane_label.to_owned(),
         "disposition" => disposition
     );
@@ -279,7 +266,7 @@ pub(crate) fn telemetry_upstream_failure_first(
         crate::telemetry::UNBANKED_FAILURES
             .write()
             .unwrap_or_else(|p| p.into_inner())
-            .entry(Box::from(pool_label))
+            .entry(Box::from(set_label))
             .or_default()
             .entry(Box::from(lane_label))
             .or_default()

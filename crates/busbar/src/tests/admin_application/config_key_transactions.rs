@@ -5,8 +5,6 @@ use axum::http::StatusCode;
 use busbar_contract::json;
 use busbar_contract::json::JsonValueTrait as _;
 use busbar_contract::persistence::*;
-use busbar_core_admin::v1::contract::AdminError;
-use busbar_kernel::config::transaction::{config_transaction, Outcome};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
@@ -35,7 +33,9 @@ async fn slow_store_read_does_not_stall_the_executor() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = crate::root::test_plugins::bind_operator();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = serde_json::json!({
         "providers": {},
         "groups": {"team": {}},
@@ -48,59 +48,22 @@ async fn slow_store_read_does_not_stall_the_executor() {
     std::fs::write(&signing_path, [7_u8; 32]).unwrap();
     document["auth"]["signing_key"] = serde_json::json!({"file": signing_path});
     let (config_path, providers_path) = disk_base(&directory, &document);
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document.clone(),
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let crate::root::min3_boot::fixture::Fixture {
-        backend,
-        rules,
-        owners: _owners,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("configured native backend");
+    // The delayed Store enters at the Store open, so the served deployment (its native admin
+    // authority, the operator credential, the configuration lock) reads keys through it.
     let delay = Duration::from_millis(400);
-    let probe_store = SlowStore::new(backend, delay);
-    let core = crate::root::real_store::core_over(probe_store.clone()).await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(core.clone()).unwrap();
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        Default::default(),
-        Default::default(),
-        (Some(config_path), Some(providers_path)),
-        None,
-        &rules,
-        Some(core),
-        false,
+    let reads = Arc::new(AtomicU64::new(0));
+    let layer_reads = Arc::clone(&reads);
+    let served = crate::distribution::rig::native_admin::serve(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .config_paths(Some(config_path), Some(providers_path))
+        .decorate_store(move |backend| SlowStore::new(backend, delay, Arc::clone(&layer_reads))),
     )
-    .await
-    .expect("actual composition over native delayed backend");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("actual rate history boots");
-    limits.keep().await.expect("limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let (_data, admin, _handle) = busbar_kernel::build_split_routers_with_limits(
-        crate::root::real_store::hydrated(Arc::new(app)).await,
-        1 << 20,
-        0,
-        false,
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, admin).await });
-    let reads_before = probe_store.reads.load(Ordering::SeqCst);
+    .await;
+    let (addr, server, _kept) = served.into_parts();
+    let reads_before = reads.load(Ordering::SeqCst);
     let (stop, worst, probe) = spawn_liveness_probe();
 
     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -116,7 +79,7 @@ async fn slow_store_read_does_not_stall_the_executor() {
         "no keys are bound, so the delete succeeds"
     );
     assert!(
-        probe_store.reads.load(Ordering::SeqCst) >= 1,
+        reads.load(Ordering::SeqCst) >= 1,
         "the test must actually have gone through the slow `list_keys` it is measuring"
     );
     assert!(ticks > 0, "the probe must have run");
@@ -129,7 +92,7 @@ async fn slow_store_read_does_not_stall_the_executor() {
         delay.as_millis()
     );
     assert!(
-        probe_store.reads.load(Ordering::SeqCst) > reads_before,
+        reads.load(Ordering::SeqCst) > reads_before,
         "the measured delete actually reached the delayed Store"
     );
     server.abort();
@@ -191,30 +154,21 @@ async fn cap_is_read_from_the_post_lock_snapshot() {
     let served = prepared.serve(app).await;
     let app = served.current();
     let handle = std::sync::Arc::clone(served.handle());
-    let (addr, server, _book) = served.into_parts();
+    let (addr, server, kept) = served.into_parts();
     assert_eq!(mint(addr, "first", Some("team")).await, StatusCode::CREATED);
 
-    let lowering = {
-        let handle = handle.clone();
-        tokio::spawn(async move {
-            config_transaction::<_, _, AdminError>(&handle, |txn| {
-                let current = txn.app().clone();
-                Ok(txn.read_store(move || {
-                    std::thread::sleep(Duration::from_millis(300));
-                    let mut next = (*current).clone();
-                    next.config_version = current.config_version.wrapping_add(1);
-                    next.max_keys_per_principal = 1;
-                    let installed = Arc::new(next);
-                    Ok(Outcome::swap(installed.clone(), installed))
-                }))
-            })
-            .await
-        })
-    };
-
-    tokio::time::sleep(Duration::from_millis(80)).await;
-    let status = mint(addr, "second", Some("team")).await;
-    lowering.await.expect("join").expect("cap change commits");
+    // The mint arrives while the cap change holds the configuration lock; the change is a real
+    // fresh generation (built through the native candidate factory), lowering the cap to 1.
+    let minting = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        mint(addr, "second", Some("team")).await
+    });
+    kept.publish_variant(|next| {
+        std::thread::sleep(Duration::from_millis(300));
+        next.max_keys_per_principal = 1;
+    })
+    .await;
+    let status = minting.await.expect("mint joins");
 
     assert_eq!(
         handle.load().max_keys_per_principal,
@@ -612,14 +566,19 @@ fn spawn_liveness_probe() -> (
 struct SlowStore {
     inner: Arc<dyn PersistenceBackend>,
     delay: Duration,
-    reads: AtomicU64,
+    reads: Arc<AtomicU64>,
 }
 impl SlowStore {
-    fn new(inner: Arc<dyn PersistenceBackend>, delay: Duration) -> Arc<Self> {
+    /// `inner` with every key scan of the identity namespace delayed by `delay`, counted in `reads`.
+    fn new(
+        inner: Arc<dyn PersistenceBackend>,
+        delay: Duration,
+        reads: Arc<AtomicU64>,
+    ) -> Arc<dyn PersistenceBackend> {
         Arc::new(Self {
             inner,
             delay,
-            reads: AtomicU64::new(0),
+            reads,
         })
     }
 }
@@ -663,6 +622,11 @@ fn disk_base(
     ))
     .unwrap();
     on_disk["plugins"] = serde_json::from_slice(&plugins).unwrap();
+    // The listeners serve plaintext as the served fixture does (`plaintext_listeners`): a
+    // configuration generation built from this file must state that acceptance itself.
+    let plaintext = serde_json::json!({"accept": ["plaintext"], "reason": "test fixture listener"});
+    on_disk["listen_insecure_transport"] = plaintext.clone();
+    on_disk["admin_listen_insecure_transport"] = plaintext;
     let config_path = directory.join("config.json");
     let providers_path = directory.join("providers.json");
     std::fs::write(&config_path, serde_json::to_vec_pretty(&on_disk).unwrap()).unwrap();

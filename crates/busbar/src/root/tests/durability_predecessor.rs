@@ -296,6 +296,9 @@ async fn a_successor_rereads_the_journal_after_fencing_a_different_owner() {
             })
         })
         .unwrap();
+    id.writer_epoch = authority_c.writer_epoch;
+    id.writer = authority_c.writer;
+    id.execution_epoch = authority_c.execution_epoch;
     id.operation = busbar_kernel::door::op_id().0;
     let owner = [
         b"BBJOWN01".as_slice(),
@@ -315,8 +318,9 @@ async fn a_successor_rereads_the_journal_after_fencing_a_different_owner() {
         result: busbar_contract::Secret::default(),
     })
     .unwrap();
+    // Slot 0 is the facade's own lease, already past sequence 1 (`Stale`); the top slot is unleased.
     let commit_key = busbar_contract::persistence::CommitKey::slotted(
-        0,
+        busbar_contract::persistence::MAX_SLOTS - 1,
         1,
         &busbar_contract::caps::SlotSeal::acquire_for_tests(),
     )

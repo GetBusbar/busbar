@@ -72,17 +72,7 @@ async fn boot_refuses_a_provider_api_key_that_does_not_resolve() {
 
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let result = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(cfg),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await;
+    let result = crate::root::real_store::build_boot_generation(cfg, plugin_config, &rules).await;
     let err = result
         .err()
         .expect("an api_key that does not resolve must refuse boot, not degrade to an empty key");
@@ -152,21 +142,11 @@ async fn boot_starts_a_keyless_lane_declared_none() {
 
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let result = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(cfg),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await;
+    let result = crate::root::real_store::build_boot_generation(cfg, plugin_config, &rules).await;
     let (app, rotate, limits) = result.expect("`api_key: none` starts the lane");
     limits.stage_boot();
-    if !crate::root::kernel::ROOT_CARD.keeps_store() {
-        crate::root::kernel::ROOT_CARD
+    if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
+        crate::root::kernel::ROOT_RATE_CARD
             .keep_in_store(
                 app.governance
                     .as_ref()
@@ -177,7 +157,7 @@ async fn boot_starts_a_keyless_lane_declared_none() {
             )
             .expect("the native rate-card Store binds");
     };
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("actual rate history boots");

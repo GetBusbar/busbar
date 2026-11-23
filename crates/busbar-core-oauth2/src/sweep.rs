@@ -14,9 +14,9 @@ use serde::de::DeserializeOwned;
 
 use crate::shared::{
     atomic_schema, authority_body, bucket_holds, decode, digest, digest_key, encode, failed, kind,
-    now_secs, secs_of, tombstone, Bucket, Cell, FamilyBar, IndexRow, Indexed, Predicate, ReplayRow,
-    SessionRow, Shared, StakeRow, SubjectIndex, Swap, INDEX_GRACE_SECS, LOST_REPLAY, LOST_ROW,
-    RETIRE_AFTER_SECS, SUBJECT_INDEX, SWAP_ATTEMPTS,
+    now_secs, secs_of, tombstone, Bucket, Cell, FamilyBar, IndexRow, Indexed, Predicate, Record,
+    Records, ReplayRow, SessionRow, Shared, StakeRow, SubjectIndex, Swap, INDEX_GRACE_SECS,
+    LOST_REPLAY, LOST_ROW, RETIRE_AFTER_SECS, SUBJECT_INDEX, SWAP_ATTEMPTS,
 };
 
 impl Shared {
@@ -116,9 +116,9 @@ impl Shared {
 }
 
 fn sweep_bucket(b: &mut Bucket, at: u64, now: SystemTime) -> Swap<u64> {
-    fn lapse<V>(map: &mut BTreeMap<String, V>, mut live: impl FnMut(&V) -> bool) -> u64 {
+    fn lapse<V: Record>(map: &mut Records<V>, live: impl FnMut(&V) -> bool) -> u64 {
         let before = map.len();
-        map.retain(|_, v| live(v));
+        map.retain(live);
         (before - map.len()) as u64
     }
     let mut n = lapse(&mut b.devices, |g| now < g.expires_at);
@@ -130,7 +130,9 @@ fn sweep_bucket(b: &mut Bucket, at: u64, now: SystemTime) -> Swap<u64> {
         b.client_barrier = None;
         n += 1;
     }
-    n += lapse(&mut b.consent_barriers, |t| now < t.until);
+    let barriers = b.consent_barriers.len();
+    b.consent_barriers.retain(|_, t| now < t.until);
+    n += (barriers - b.consent_barriers.len()) as u64;
 
     if b.client.as_ref().is_some_and(|c| c.registration.is_some())
         && b.idle()

@@ -366,9 +366,20 @@ impl Doc {
 
     /// A provider entry `name` of `protocol` at `base_url`, keyed by the unset variable `API_KEY`,
     /// with the fixture catalog's one error-map row (as [`make_provider`] writes it).
-    pub(crate) fn provider(mut self, name: &str, protocol: &str, base_url: &str) -> Self {
+    pub(crate) fn provider(self, name: &str, protocol: &str, base_url: &str) -> Self {
+        self.provider_mapping(name, protocol, base_url, ("400", "client_error"))
+    }
+
+    /// As [`Doc::provider`], with the catalog's one error-map row `(code, class)` as given.
+    pub(crate) fn provider_mapping(
+        mut self,
+        name: &str,
+        protocol: &str,
+        base_url: &str,
+        (code, class): (&str, &str),
+    ) -> Self {
         let def: config::ProviderDef = busbar_contract::yaml::from_str(&format!(
-            "protocol: {protocol}\nbase_url: \"{base_url}\"\nerror_map:\n  \"400\": client_error\n"
+            "protocol: {protocol}\nbase_url: \"{base_url}\"\nerror_map:\n  \"{code}\": {class}\n"
         ))
         .expect("the fixture provider definition parses");
         self.defs.insert(name.to_string(), def);
@@ -397,6 +408,12 @@ impl Doc {
     /// Any other key of the block (`rate_card`, `fees`, `hooks`, `upstream_credentials`, ...).
     pub(crate) fn block(mut self, key: &str, value: serde_json::Value) -> Self {
         self.block.insert(key.to_string(), value);
+        self
+    }
+
+    /// A core section of the document (`hooks`, `groups`, ...), beside the llm plane's block.
+    pub(crate) fn section(mut self, key: &str, value: serde_json::Value) -> Self {
+        self.root.insert(key.to_string(), value);
         self
     }
 
@@ -507,8 +524,14 @@ fn test_validate_rejects_non_https_base_url() {
             "http://api.example.com",
             "must use a secure connection for a public host",
         ),
-        ("file:///etc/shadow", "no admitted transport claims"),
-        ("", "absolute registered transport claim"),
+        (
+            "file:///etc/shadow",
+            "BUSBAR-3132: provider 'p' base_url claim 'file': scheme `file` is not one core dials: the accepted schemes are `http` and `https`. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3132",
+        ),
+        (
+            "",
+            "BUSBAR-3132: provider 'p' base_url claim '<missing>': the destination has no scheme: it must begin with one of `http` and `https`. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3132",
+        ),
     ] {
         let mut providers = HashMap::new();
         providers.insert("p".to_string(), make_provider(proto_a(), bad, "API_KEY"));
@@ -783,7 +806,7 @@ fn test_validate_rejects_provider_named_admin_with_legacy_message() {
     );
     let cfg = make_root_cfg(providers);
     let errs = validate(&cfg).expect_err("a provider named 'admin' must fail validation");
-    let want = "provider name 'admin' is reserved: 'admin' is a built-in management prefix (the auth middleware routes /admin and /admin/* to the operator admin surface), so a provider reachable via the adhoc /admin/<model> route is unreachable to clients; rename it";
+    let want = "BUSBAR-3103: provider name 'admin' is reserved: 'admin' is a built-in management prefix (the auth middleware routes /admin and /admin/* to the operator admin surface), so a provider reachable via the adhoc /admin/<model> route is unreachable to clients; rename it. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3103";
     assert!(
         errs.iter().any(|e| e == want),
         "expected the exact legacy reserved-name error for the provider; got: {errs:?}"
@@ -1454,8 +1477,9 @@ fn test_validate_token_on_non_operator_entry_rejected() {
     assert!(
         errs.iter().any(|e| *e
             == format!(
-                "auth chain entry 'keys' sets `token:`, which belongs to the built-in \
-                 `{op}` module only; move it, e.g.:\n\n    admin_auth:\n      - \
+                "BUSBAR-3115: auth chain entry 'keys' sets `token:`, which belongs to the \
+                 built-in `{op}` module only; move it, e.g. See \
+                 https://getbusbar.com/docs/1.6/errors/BUSBAR-3115\n\n    admin_auth:\n      - \
                  {op}: {{ token: {{ env: BUSBAR_ADMIN_TOKEN }} }}\n"
             )),
         "expected the misplaced-token error with its relocation hint; got: {errs:?}"
@@ -4064,11 +4088,11 @@ fn test_validate_refuses_per_lane_durations_past_the_runtime_horizon() {
         .refusals()
         .expect_err("over-horizon per-lane durations must fail validation");
     for needle in [
-        "model 'm' has attempt_timeout_ms: 18446744073709551615, above the maximum",
-        "member 'm' has attempt_timeout_ms: 946080000001, above the maximum",
+        "BUSBAR-3105: model 'm' has attempt_timeout_ms: 18446744073709551615, above the maximum of 946080000000 ms",
+        "BUSBAR-3105: pool 'p' member 'm' has attempt_timeout_ms: 946080000001, above the maximum of 946080000000 ms",
     ] {
         assert!(
-            errs.iter().any(|e| e.contains(needle)),
+            errs.iter().any(|e| e.starts_with(needle)),
             "expected a named refusal containing {needle:?}; got: {errs:?}"
         );
     }
@@ -4107,10 +4131,18 @@ fn an_empty_error_map_is_valid_and_an_unknown_class_word_is_not() {
         validate(&cfg_with(HashMap::new())).is_ok(),
         "an empty error_map relies on the HTTP status and is valid"
     );
-    let errs = validate(&cfg_with(
-        [("1234".to_string(), "not_a_status_class".to_string())].into(),
-    ))
-    .expect_err("an unknown class word is refused");
+    // KA-F34 (D62): the class word is judged at resolve, for a provider a model reaches.
+    let errs = Doc::new()
+        .provider_mapping(
+            "p",
+            proto_a(),
+            "https://api.example.com",
+            ("1234", "not_a_status_class"),
+        )
+        .model("m", make_model("p", 10))
+        .read()
+        .err()
+        .expect("an unknown class word is refused");
     assert!(errs.join(" | ").contains("invalid StatusClass"), "{errs:?}");
 }
 
