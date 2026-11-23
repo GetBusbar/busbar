@@ -446,7 +446,7 @@ pub trait UpChunks: Send {
     /// deadline). Awaited on the session's task.
     fn next(&mut self) -> impl Future<Output = Result<Option<Chunk>, SendFailed>> + Send;
 
-    /// The next message piece of a far end that answered a WebSocket handshake with 101 (the relay's read,
+    /// The next message piece of a far end that answered a framed handshake with 101 (the relay's read,
     /// [`super::port_duplex`]); `Ok(None)` = the far end closed. Cancel-safe: dropped while it waits, it has
     /// taken nothing. A carrier with no messages (the default) hands each body chunk up as one binary message.
     fn next_message(
@@ -857,6 +857,21 @@ async fn step<K: Calls + ?Sized>(
 }
 
 /// Feeds the reply to exchange 0 as `piece(FROM_UPSTREAM)`: HEAD, then BODY and TRAILERS as they arrive, END.
+/// DIAGNOSTIC (e2e_session_drain, the in-flight half): which exit of [`feed_on`] ended an upstream
+/// reply after the client's response began (its head handed out), so a body that ends with no END
+/// names the branch that let the far end go.
+fn diag_after_head(fed: &Fed, exit: &'static str) {
+    if fed.began {
+        tracing::warn!(
+            exit,
+            gone = fed.gone,
+            failing = failing(fed.attempt.as_ref()),
+            held = fed.client.len(),
+            "DIAG an upstream reply ended after the client's head"
+        );
+    }
+}
+
 /// Stops at the first failing verdict. A reply cut after the client's response began is `P_ERROR` (one REFUSAL
 /// to render in-stream); cut before, the member fails over.
 async fn feed<K: Calls + ?Sized, R: UpChunks>(
@@ -915,6 +930,7 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
                         hand_out(effects, &mut fed.client).await;
                     }
                 }
+                diag_after_head(&fed, "core ending");
                 fed.gone = true;
                 return Ok(fed);
             }
@@ -924,6 +940,7 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
                     None => std::future::pending().await,
                 }
             } => {
+                diag_after_head(&fed, "the request's cut fired");
                 fed.gone = true;
                 return Ok(fed);
             }
@@ -934,6 +951,7 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
                 if !bytes.is_empty()
                     && !step(task, &mut fed, P_BODY, &bytes, resolver, effects).await?
                 {
+                    diag_after_head(&fed, "a body piece stopped the reading");
                     return Ok(fed);
                 }
                 within_budget(effects)?;
@@ -950,6 +968,7 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
                 )
                 .await?
                 {
+                    diag_after_head(&fed, "the trailers stopped the reading");
                     return Ok(fed);
                 }
                 within_budget(effects)?;
@@ -959,6 +978,7 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
                 return Ok(fed);
             }
             Err(SendFailed) => {
+                diag_after_head(&fed, "the upstream reply failed");
                 if fed.began {
                     let mut refusal = Reply::new();
                     encode_refusal(

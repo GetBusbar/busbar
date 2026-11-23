@@ -99,7 +99,7 @@ impl SeatMemberSet {
                 url: url.into(),
             });
         }
-        // Each member's WebSocket spelling rides a need of its own, numbered after every member's own
+        // Each member's framed-transport spelling rides a need of its own, numbered after every member's own
         // need so no two needs of the seat are the same.
         let mut next = u32::try_from(members.len()).map_err(|_| "too many upstreams".to_owned())?;
         for member in &members {

@@ -18,7 +18,7 @@ fn an_omitted_tls_block_is_the_bundled_roots_alone() {
 #[test]
 fn the_whole_grammar_parses_under_advanced_tls() {
     let a = advanced(
-        "tls:\n  roots: system\n  trust_anchors:\n    - { file: /etc/busbar/ca/corp.pem }\n    - { env: CORP_CA }\n    - \"-----BEGIN CERTIFICATE-----\\nAA==\\n-----END CERTIFICATE-----\\n\"\n  destinations:\n    - match: ldap.corp.internal\n      trust_anchors: [ { file: /etc/busbar/ca/ldap.pem } ]\n      include_roots: true\n      pin_spki_sha256: sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n      client_identity: { cert: { file: /c.pem }, key: { env: KEY } }\n",
+        "tls:\n  roots: system\n  trust_anchors:\n    - { file: /etc/busbar/ca/corp.pem }\n    - { env: CORP_CA }\n    - \"-----BEGIN CERTIFICATE-----\\nAA==\\n-----END CERTIFICATE-----\\n\"\n  destinations:\n    - match: api.example.com\n      trust_anchors: [ { file: /etc/busbar/ca/svc.pem } ]\n      include_roots: true\n      pin_spki_sha256: sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n      client_identity: { cert: { file: /c.pem }, key: { env: KEY } }\n",
     )
     .expect("the advanced.tls grammar parses");
     assert_eq!(a.tls.roots, TlsRoots::System);
@@ -31,7 +31,7 @@ fn the_whole_grammar_parses_under_advanced_tls() {
     );
     assert!(matches!(a.tls.trust_anchors[2], TlsSource::Inline(_)));
     let d = &a.tls.destinations[0];
-    assert_eq!(d.matches, "ldap.corp.internal");
+    assert_eq!(d.matches, "api.example.com");
     assert!(d.include_roots);
     assert_eq!(d.pin_spki_sha256.len(), 1, "one pin may be written bare");
     assert!(d.client_identity.is_some());
@@ -82,11 +82,11 @@ fn the_resolved_config_carries_the_store_as_written() {
 #[test]
 fn verify_pin_parses_with_a_pin_and_is_refused_without_one() {
     let a = advanced(
-        "tls:\n  destinations:\n    - { match: ldap.corp.internal, verify: pin, pin_spki_sha256: sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= }\n",
+        "tls:\n  destinations:\n    - { match: api.example.com, verify: pin, pin_spki_sha256: sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= }\n",
     )
     .expect("verify: pin with a pin parses");
     assert_eq!(a.tls.destinations[0].verify, Some(TlsVerify::Pin));
-    let err = advanced("tls:\n  destinations:\n    - { match: ldap.corp.internal, verify: pin }\n")
+    let err = advanced("tls:\n  destinations:\n    - { match: api.example.com, verify: pin }\n")
         .expect_err("verify: pin without a pin is refused");
     assert!(err.contains("pin_spki_sha256"), "{err}");
 }

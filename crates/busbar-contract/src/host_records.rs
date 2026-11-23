@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Shared host-record conditions, decisions and retention vocabulary for every plugin kind.
+//! Shared host-record conditions, verdicts and retention vocabulary for every plugin kind.
 
 pub mod shapes;
 

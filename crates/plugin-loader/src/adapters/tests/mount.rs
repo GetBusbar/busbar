@@ -20,7 +20,8 @@ fn route(r: &mut Reply) {
         flags: 0,
         auth: p::AUTH_PRINCIPAL,
     };
-    r.put_pod_tail(t::D_ROUTE, &rec, b"/a2a/{*rest}").unwrap();
+    r.put_pod_tail(t::D_ROUTE, &rec, b"/plane-a/{*rest}")
+        .unwrap();
     let mut admission = Vec::new();
     for word in [1u32, 2, 2, 1] {
         admission.extend_from_slice(&word.to_le_bytes());
@@ -41,7 +42,7 @@ fn describe(mounts: &[&str]) -> Result<PlaneDescribe, DescribeInvalid> {
 #[test]
 fn a_stated_mount_is_kept_as_written() {
     let longest = format!("/{}", "a".repeat(127));
-    for mount in ["/a2a", "/v1/agents", "/A-b_c.d~e", longest.as_str()] {
+    for mount in ["/plane-a", "/v1/agents", "/A-b_c.d~e", longest.as_str()] {
         assert_eq!(
             describe(&[mount])
                 .expect("the mount loads")
@@ -59,8 +60,8 @@ fn a_describe_without_a_mount_loads_with_none() {
 
 #[test]
 fn a_second_mount_is_refused() {
-    assert_eq!(describe(&["/a2a", "/mcp"]).unwrap_err(), BAD);
-    assert_eq!(describe(&["/a2a", "/a2a"]).unwrap_err(), BAD);
+    assert_eq!(describe(&["/plane-a", "/plane-b"]).unwrap_err(), BAD);
+    assert_eq!(describe(&["/plane-a", "/plane-a"]).unwrap_err(), BAD);
 }
 
 #[test]
@@ -69,16 +70,16 @@ fn a_mount_off_the_grammar_is_refused() {
     for mount in [
         "",
         "/",
-        "a2a",
-        "/a2a/",
-        "//a2a",
-        "/a2a//x",
-        "/./a2a",
-        "/a2a/..",
-        "/a2a?x=1",
-        "/a2a#f",
-        "/a 2a",
-        "/a%32a",
+        "plane-a",
+        "/plane-a/",
+        "//plane-a",
+        "/plane-a//x",
+        "/./plane-a",
+        "/plane-a/..",
+        "/plane-a?x=1",
+        "/plane-a#f",
+        "/plane a",
+        "/plane%32a",
         "/{mount}",
         "/ä",
         too_long.as_str(),

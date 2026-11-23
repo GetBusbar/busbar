@@ -190,7 +190,7 @@ fn target(attempt: u32) -> Target<'static> {
     Target {
         attempt,
         flags: 0,
-        dialect: Str::new("openai"),
+        dialect: Str::new("alpha"),
         model: Str::EMPTY,
         base_path: Str::EMPTY,
         upstream: Str::new("member-0"),

@@ -723,9 +723,9 @@ Inside a section that registers named entries (`<kind>s:` — the root term each
 - **Since:** 1.6.0
 - **Slug:** `config-model-invalid`
 
-RETIRED. Core no longer emits this code: it does not judge a model's values. The llm plane refuses its own block (an unknown provider, a `default_max_tokens`, `max_concurrent` or `max_requests` of 0, an `attempt_timeout_ms` of 0 or above the 30-year ceiling, an empty `upstream_model`, or a `context_max` two pools declare differently) and names the model and the field in its own message.
+RETIRED. Core no longer emits this code: it does not judge a model's values. The plane that owns the block refuses it (an unknown provider, a `default_max_tokens`, `max_concurrent` or `max_requests` of 0, an `attempt_timeout_ms` of 0 or above the 30-year ceiling, an empty `upstream_model`, or a `context_max` two pools declare differently) and names the model and the field in its own message.
 
-**What to do:** Fix the model field the llm plane's message names, then run `busbar --validate`.
+**What to do:** Fix the model field the owning plane's message names, then run `busbar --validate`.
 
 <a id="config-name-reserved-route"></a>
 ### BUSBAR-3103 — A model, pool or provider is named after a reserved route prefix
@@ -1339,9 +1339,9 @@ RETIRED. Nothing emits this code: the retired migration command is gone in 1.6.0
 - **Since:** 1.6.0
 - **Slug:** `migrate-refresh-ttl-meaning-changed`
 
-RETIRED. Nothing emits this code: the 1.6 migration in core does not rewrite an MCP server's `refresh_ttl` into `verify_ttl`. MCP tool-listing settings belong to the MCP plane plugin, which reports its own settings under its own `BUSBAR-<plugin>-NNNN` codes.
+RETIRED. Nothing emits this code: the 1.6 migration in core does not rewrite a plane registration's `refresh_ttl` into `verify_ttl`. Those settings belong to the plane that owns the registration, which reports its own settings under its own `BUSBAR-<plugin>-NNNN` codes.
 
-**What to do:** Nothing emits this code. Set the MCP plane's settings as its own documentation describes.
+**What to do:** Nothing emits this code. Set the owning plane's settings as its own documentation describes.
 
 <a id="migrate-admin-scope-widened"></a>
 ### BUSBAR-3406 — Migration widened a retired delegated admin scope to full — RETIRED *(retired)*
@@ -2267,7 +2267,7 @@ During a /metrics scrape, reading a group budget bucket's ledger from the store 
 - **Since:** 1.6.0
 - **Slug:** `plane-breaker-tripped`
 
-A plane target's circuit breaker (a pool member: a model lane, an MCP server, an A2A agent) transitioned Closed→Open because the upstream target is failing, so further dispatches to it in that pool fast-fail or fail over until the half-open probe recovers it. The line names the pool and the target, so the operator learns WHICH server is down. Emitted once per logical trip, not per failure.
+A plane target's circuit breaker (a pool member: an upstream target a plane routes to) transitioned Closed→Open because the upstream target is failing, so further dispatches to it in that pool fast-fail or fail over until the half-open probe recovers it. The line names the pool and the target, so the operator learns WHICH server is down. Emitted once per logical trip, not per failure.
 
 **What to do:** Investigate the named plane target's health (the upstream it fronts). Traffic to it fast-fails until the breaker's half-open probe finds it healthy again.
 
@@ -2278,7 +2278,7 @@ A plane target's circuit breaker (a pool member: a model lane, an MCP server, an
 - **Since:** 1.6.0
 - **Slug:** `plane-breaker-hard-down`
 
-A plane target (a pool member: a model lane, an MCP server, an A2A agent) answered a DEFINITIVE failure (auth/billing) on busbar's own credential, so busbar trips its breaker hard-down in every pool: dispatches fast-fail for a sticky cooldown rather than keep retrying a target that will keep rejecting. Emitted once per logical hard-down (the target was Closed), naming the pool and target; a caller's own rejected credential never trips it.
+A plane target (a pool member: an upstream target a plane routes to) answered a DEFINITIVE failure (auth/billing) on busbar's own credential, so busbar trips its breaker hard-down in every pool: dispatches fast-fail for a sticky cooldown rather than keep retrying a target that will keep rejecting. Emitted once per logical hard-down (the target was Closed), naming the pool and target; a caller's own rejected credential never trips it.
 
 **What to do:** Fix the named target's credentials or billing/quota with its provider — a hard-down is a definitive rejection, not a transient blip. It recovers via the half-open probe once the underlying auth/billing fault is resolved.
 
@@ -2610,7 +2610,7 @@ RETIRED. Nothing emits this code: the 1.6.0 plugin ABI has no `UPGRADE_VERIFY_OF
 - **Since:** 1.6.0
 - **Slug:** `plugin-declares-retired-abi-value`
 
-A plugin declared an operator-infrastructure need over a framed transport (`http`, `grpc`) that names no config-declared target (`target_from`), a shape the 1.6.0 ABI retired. The operator-infrastructure class is a property of a target the operator configured, never a plugin's choice. The need is refused, naming the transport; the first refusal per instance is logged and audited.
+A plugin declared an operator-infrastructure need over a framed transport that names no config-declared target (`target_from`), a shape the 1.6.0 ABI retired. The operator-infrastructure class is a property of a target the operator configured, never a plugin's choice. The need is refused, naming the transport; the first refusal per instance is logged and audited.
 
 **What to do:** Upgrade the plugin to a release built against busbar 1.6.0. A plugin author declares `target_from` on an operator-infrastructure need.
 
