@@ -4,6 +4,9 @@
 //! Host-owned loader input and the installed authorization-server owner's declared grammar.
 use serde_json::{json, Map, Value};
 
+/// The `$defs` name of the installed authorization-server owner's input grammar.
+pub(super) const ISSUER_INPUT_DEF: &str = "IssuerInput";
+
 pub(super) fn definitions(defs: &mut Map<String, Value>) {
     let mut loader = serde_json::to_value(schemars::schema_for!(busbar_kernel::config::PluginsCfg))
         .expect("the loader's derived input schema serializes");
@@ -35,10 +38,10 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
         )
         .expect("the owner's schema is JSON"),
         None => {
-            json!({"not":{},"x-busbar-supported":false,"description":"This build has no installed OAuth authorization-server input owner. Do not invent OAuth fields or send a configured block."})
+            json!({"not":{},"x-busbar-supported":false,"description":"This build has no installed authorization-server input owner. Do not invent its fields or send a configured block."})
         }
     };
-    defs.insert("IssuerInput".into(), issuer);
+    defs.insert(ISSUER_INPUT_DEF.into(), issuer);
 }
 
 fn annotate_integer_tokens(value: &mut Value) {
