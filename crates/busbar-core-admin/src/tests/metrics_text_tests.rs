@@ -4,6 +4,7 @@
 use super::*;
 use busbar_contract::abi::export::{SCRAPE_KIND_HISTOGRAM, SCRAPE_KIND_UNTYPED};
 use busbar_contract::export_calls::codes::{SCRAPE_KIND_COUNTER, SCRAPE_KIND_GAUGE};
+use busbar_contract::plane::metric_labels::MEMBER_SET_LABEL;
 
 fn sample(name: &str, labels: &[(&str, &str)], value: &str) -> Sample {
     Sample {
@@ -77,6 +78,8 @@ fn metrics_text_a_value_that_is_not_a_number_cannot_break_the_line() {
 
 #[test]
 fn metrics_histogram_cumulative_buckets() {
+    // The member set label a scrape carries is the word the bound fallback plane states (D298).
+    let member_set = busbar_kernel::test_hooks::metric_words::stated(MEMBER_SET_LABEL);
     let families = [family(
         "busbar_d_seconds",
         Some("d"),
@@ -84,21 +87,21 @@ fn metrics_histogram_cumulative_buckets() {
         vec![
             sample(
                 "busbar_d_seconds_bucket",
-                &[("pool", "p"), ("le", "0.1")],
+                &[(member_set, "p"), ("le", "0.1")],
                 "1",
             ),
             sample(
                 "busbar_d_seconds_bucket",
-                &[("pool", "p"), ("le", "1")],
+                &[(member_set, "p"), ("le", "1")],
                 "3",
             ),
             sample(
                 "busbar_d_seconds_bucket",
-                &[("pool", "p"), ("le", "+Inf")],
+                &[(member_set, "p"), ("le", "+Inf")],
                 "4",
             ),
-            sample("busbar_d_seconds_sum", &[("pool", "p")], "2.5"),
-            sample("busbar_d_seconds_count", &[("pool", "p")], "4"),
+            sample("busbar_d_seconds_sum", &[(member_set, "p")], "2.5"),
+            sample("busbar_d_seconds_count", &[(member_set, "p")], "4"),
         ],
     )];
     assert_eq!(
@@ -128,12 +131,13 @@ fn metrics_openmetrics_ends_with_eof() {
 
 #[test]
 fn metrics_openmetrics_counter_family_drops_total_and_samples_keep_it() {
+    let member_set = busbar_kernel::test_hooks::metric_words::stated(MEMBER_SET_LABEL);
     let both = [
         family(
             "busbar_requests_total",
             Some("r"),
             SCRAPE_KIND_COUNTER,
-            vec![sample("busbar_requests_total", &[("pool", "p")], "7")],
+            vec![sample("busbar_requests_total", &[(member_set, "p")], "7")],
         ),
         family(
             "busbar_bare",

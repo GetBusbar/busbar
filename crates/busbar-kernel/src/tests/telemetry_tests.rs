@@ -49,6 +49,7 @@ static TELEMETRY_PLANE: crate::plane_driver::registry::PlaneDecl =
             served_op_classes: &[],
             record_attributes: &[],
             caller_credential_refusal: None,
+            metric_labels: crate::test_hooks::metric_words::FALLBACK,
         },
         wire_format_names: |_| &["telemetry-a", "telemetry-b"],
         provider_dialects: |_| &[],
@@ -80,7 +81,7 @@ fn model_plane_key() -> &'static str {
 }
 
 fn shipped_protocols() -> (&'static str, &'static str) {
-    let known = declared_dialects(model_plane_key());
+    let known = declared_wire_formats(model_plane_key());
     assert!(
         known.len() >= 2,
         "the actual slot metadata must declare at least two dialects; got {known:?}"
@@ -883,7 +884,7 @@ fn test_finish_outcome_mapping_503_is_exhausted() {
     let exhausted0 = metric_sum(crate::snapshot::REQUESTS_TOTAL, &exhausted);
     let error0 = metric_sum(crate::snapshot::REQUESTS_TOTAL, &error);
 
-    model_request_finished_in(&app, ingress, "tel-f25-503-pool", 503, 0.001);
+    fallback_request_finished_in(&app, ingress, "tel-f25-503-pool", 503, 0.001);
 
     assert_eq!(
         (metric_sum(crate::snapshot::REQUESTS_TOTAL, &exhausted) - exhausted0).round() as u64,
@@ -935,7 +936,7 @@ fn phase_observations_follow_callsites_and_survive_reload_without_off_metrics_bu
     assert!(!crate::snapshot::retaining());
     // Warm the legacy request counter bank; the new phase observation adds no allocation or
     // histogram-buffer lock/materialization while metrics are off.
-    model_request_finished_in(&first, protocol, "phase-pool", 200, 0.001);
+    fallback_request_finished_in(&first, protocol, "phase-pool", 200, 0.001);
     assert!(!bank_internals::hist_chunk_materialized(producer));
     assert!(!bank_internals::hist_chunk_materialized(mounted));
     #[cfg(not(target_env = "msvc"))]
@@ -943,7 +944,7 @@ fn phase_observations_follow_callsites_and_survive_reload_without_off_metrics_bu
     #[cfg(not(target_env = "msvc"))]
     let before_allocated = allocation.get();
     for _ in 0..1000 {
-        model_request_finished_in(&first, protocol, "phase-pool", 200, 0.001);
+        fallback_request_finished_in(&first, protocol, "phase-pool", 200, 0.001);
     }
     #[cfg(not(target_env = "msvc"))]
     assert_eq!(allocation.get(), before_allocated);
@@ -951,20 +952,20 @@ fn phase_observations_follow_callsites_and_survive_reload_without_off_metrics_bu
 
     crate::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     let generation = crate::snapshot::process_generation().unwrap();
-    model_request_finished_in(&first, protocol, "phase-pool", 200, 0.001);
+    fallback_request_finished_in(&first, protocol, "phase-pool", 200, 0.001);
     // Legacy response-ready fallback events are not mislabeled as producer completion.
     request_finished_in(&first, model_plane_key(), protocol, "phase-pool", "ok", 0.5);
     request_finished_in(
         &first,
         "telemetry-mounted-phase",
         protocol,
-        POOL_LABEL_UNRESOLVED,
+        MEMBER_SET_LABEL_UNRESOLVED,
         "ok",
         0.005,
     );
     let second = build();
-    model_request_finished_in(&second, protocol, "phase-pool", 200, 0.002);
-    model_request_finished_in(
+    fallback_request_finished_in(&second, protocol, "phase-pool", 200, 0.002);
+    fallback_request_finished_in(
         &second,
         "unregistered-secret-wire",
         "secret-unregistered-pool",
@@ -972,14 +973,14 @@ fn phase_observations_follow_callsites_and_survive_reload_without_off_metrics_bu
         0.001,
     );
     for status in [400, 429, 500, 503] {
-        model_request_finished_in(&second, protocol, "phase-pool", status, 0.001);
+        fallback_request_finished_in(&second, protocol, "phase-pool", status, 0.001);
     }
     for status in [400, 429, 500, 503] {
         request_finished_in(
             &second,
             "telemetry-mounted-phase",
             protocol,
-            POOL_LABEL_UNRESOLVED,
+            MEMBER_SET_LABEL_UNRESOLVED,
             outcome_of(status),
             0.001,
         );
@@ -996,7 +997,11 @@ fn phase_observations_follow_callsites_and_survive_reload_without_off_metrics_bu
         .flat_map(|f| &f.samples)
         .filter(|s| s.name.starts_with("busbar_request_phase_duration_"))
         .collect();
-    for (phase, count, sum) in [(PRODUCER_DRIVE, 6u64, 7000u64), (RESPONSE_READY, 5, 9000)] {
+    // The producer phase is named by the word the bound fallback plane states (D298).
+    let producer_drive = crate::test_hooks::metric_words::stated(
+        busbar_contract::plane::metric_labels::PRODUCER_DRIVE,
+    );
+    for (phase, count, sum) in [(producer_drive, 6u64, 7000u64), (RESPONSE_READY, 5, 9000)] {
         let total = |suffix: &str| -> u64 {
             phase_samples
                 .iter()
@@ -1047,6 +1052,7 @@ static TELEMETRY_MOUNTED_PHASE: crate::plane_driver::registry::PlaneDecl =
             served_op_classes: &[],
             record_attributes: &[],
             caller_credential_refusal: None,
+            metric_labels: &[],
         },
         wire_format_names: |_| &["telemetry-a", "telemetry-b"],
         provider_dialects: |_| &[],
@@ -1109,7 +1115,7 @@ fn mounted_plane_request_series_are_banked_and_allocation_free() {
             &app,
             MOUNTED,
             protocol,
-            POOL_LABEL_UNRESOLVED,
+            MEMBER_SET_LABEL_UNRESOLVED,
             outcome,
             seconds,
         );
@@ -1140,7 +1146,7 @@ fn mounted_plane_request_series_are_banked_and_allocation_free() {
         [
             ("plane", MOUNTED),
             ("ingress_protocol", protocol),
-            ("pool", POOL_LABEL_UNRESOLVED),
+            ("pool", MEMBER_SET_LABEL_UNRESOLVED),
             ("outcome", outcome),
         ]
     };
@@ -1149,7 +1155,7 @@ fn mounted_plane_request_series_are_banked_and_allocation_free() {
     let duration_labels = [
         ("plane", MOUNTED),
         ("ingress_protocol", protocol),
-        ("pool", POOL_LABEL_UNRESOLVED),
+        ("pool", MEMBER_SET_LABEL_UNRESOLVED),
     ];
     let count_name = format!("{}_count", crate::snapshot::PLANE_REQUEST_DURATION_SECONDS);
     let count0 = metric_sum(&count_name, &duration_labels);

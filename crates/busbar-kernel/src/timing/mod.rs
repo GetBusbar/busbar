@@ -11,7 +11,7 @@
 //! OPEN set of `&'static str` method names so any crate can instrument a method with one additive
 //! line and no central edit; the timers nest inside the stage profiler rather than replacing it.
 //!
-//! # Enable model — TWO independent gates
+//! # Enable rules — TWO independent gates
 //!
 //! 1. **Compile-time (the `timing` cargo feature) — DEFAULT OFF.** With the feature OFF, `timeit!`
 //!    expands to `()`, [`Timer`] is a zero-sized type with an empty `Drop`, and there is no

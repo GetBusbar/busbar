@@ -125,7 +125,7 @@ impl Rolling {
     }
 }
 
-// Exclusive bins, with one final +Inf bin. These are not Prometheus cumulative buckets.
+// Exclusive bins, with one final +Inf bin. These are not cumulative exposition buckets.
 const REQUEST_BOUNDS_MS: [u64; 15] = [
     1, 5, 10, 25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 30_000, 60_000, 120_000,
 ];
@@ -265,7 +265,7 @@ pub struct RequestSnapshot {
 pub struct RequestIdentity {
     pub plane: String,
     pub phase: String,
-    pub pool: String,
+    pub member_set: String,
     pub ingress_protocol: String,
     pub count: u64,
     /// Existing exhausted/error outcomes; excludes client_error.

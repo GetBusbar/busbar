@@ -74,8 +74,8 @@ impl KernelServices {
 /// ```compile_fail,E0599
 /// use busbar_kernel::host_services::{KernelServices, Offload};
 /// use std::sync::Arc;
-/// fn attach(host: &KernelServices, member set: Arc<dyn Offload>) {
-///     host.attach_pool(member set);
+/// fn attach(host: &KernelServices, executor: Arc<dyn Offload>) {
+///     host.attach_executor(executor);
 /// }
 /// ```
 pub struct ServingGeneration {
