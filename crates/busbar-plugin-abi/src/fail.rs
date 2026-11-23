@@ -388,14 +388,14 @@ pub mod fact {
     pub const FACT_UNSENT: u32 = 5;
     /// Request projection (plane `request` answer when RQ_PROJECT is set; copied by core, unchanged, into the
     /// hook view). Text keys are FACT_TEXT, the rest FACT. Replaces the plane-local hook view (exchange/project.rs).
-    pub const PJ_MODEL: u32 = 0x10; // text: the model the client asked for
+    pub const PJ_MODEL: u32 = 0x10; // text: the member the client asked for
     pub const PJ_TOTAL_CHARS: u32 = 0x11; // screenable text chars, system included
     pub const PJ_MESSAGE_COUNT: u32 = 0x12; // wire turn count
-    pub const PJ_TOOL_COUNT: u32 = 0x13; // declared tools (0 = none)
+    pub const PJ_TOOL_COUNT: u32 = 0x13; // declared callable items (0 = none)
     pub const PJ_SYSTEM_CHARS: u32 = 0x14;
     pub const PJ_STREAM: u32 = 0x15; // 1 = client asked for a stream
     pub const PJ_MAX_TOKENS: u32 = 0x16; // client output cap, saturated
-    pub const PJ_END_USER: u32 = 0x17; // text: end user as the dialect spells it
+    pub const PJ_END_USER: u32 = 0x17; // text: end user as the protocol family spells it
     pub const PJ_TEXT_COMPLETE: u32 = 0x18; // 1 = every prompt item was plain text (CONVERSATION is lossless)
 }
 
