@@ -9,8 +9,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use super::seam::{
-    admission_of, install, judge, Constraint, ConstraintTexts, Issued, IssuerBuild, IssuerHandle,
-    IssuerSeam, IssuerVerdict, Presentation,
+    admission_of, install, judge, Constraint, ConstraintRefusal, ConstraintTexts, Issued,
+    IssuerBuild, IssuerHandle, IssuerSeam, IssuerVerdict, Presentation,
 };
 use crate::auth::native_data::DataRefused;
 use crate::core_routes::CoreRouter;
@@ -83,6 +83,75 @@ fn same(router: CoreRouter) -> CoreRouter {
     router
 }
 
+/// The test owner's sender-constraint reading, as the real owner reads a head
+/// (`busbar-core-oauth2` `sender::seam_constraint`): a key-bound token presented as a bearer on any
+/// carrier the route reads is refused; a `DPoP` presentation must be the head's one credential and
+/// carry exactly one `dpop` proof; anything else is unbound.
+fn owner_constraint<'h>(
+    headers: &mut dyn Iterator<Item = (&'h str, &'h [u8])>,
+    reads: &dyn Fn(&str) -> bool,
+) -> Constraint<'h> {
+    let bound = |token: &str| crate::auth::audience::Bearer::read(token).key_bound();
+    let mut scheme: Option<(&'h str, &'h str)> = None;
+    let mut scheme_lines = 0usize;
+    let mut other_lines = 0usize;
+    let mut bound_bearer = false;
+    let mut proof: Option<&'h str> = None;
+    let mut proof_lines = 0usize;
+    for (name, value) in headers {
+        if name.eq_ignore_ascii_case("dpop") {
+            proof_lines += 1;
+            proof = std::str::from_utf8(value).ok();
+            continue;
+        }
+        let authorization = name.eq_ignore_ascii_case("authorization");
+        if !authorization && !reads(name) {
+            continue;
+        }
+        let Ok(value) = std::str::from_utf8(value) else {
+            other_lines += 1;
+            continue;
+        };
+        if !authorization {
+            other_lines += 1;
+            bound_bearer |= bound(value.trim());
+            continue;
+        }
+        match value.split_once(' ') {
+            Some((name, token)) if name.eq_ignore_ascii_case("DPoP") => {
+                scheme_lines += 1;
+                scheme = Some((value, token.trim()));
+            }
+            Some((name, token)) if name.eq_ignore_ascii_case("Bearer") => {
+                other_lines += 1;
+                bound_bearer |= bound(token.trim());
+            }
+            _ => other_lines += 1,
+        }
+    }
+    if scheme_lines == 0 {
+        return if bound_bearer {
+            Constraint::Refused(ConstraintRefusal::BoundBearer)
+        } else {
+            Constraint::Unbound
+        };
+    }
+    let (authorization, token) = match scheme {
+        Some((line, token)) if scheme_lines == 1 && other_lines == 0 && !token.is_empty() => {
+            (line, token)
+        }
+        _ => return Constraint::Refused(ConstraintRefusal::NotOneCredential),
+    };
+    match proof {
+        Some(proof) if proof_lines == 1 => Constraint::Proof {
+            authorization,
+            token,
+            proof,
+        },
+        _ => Constraint::Refused(ConstraintRefusal::NotOneProof),
+    }
+}
+
 /// The test owner's challenge: it names the resource, so a test can see which route it was written
 /// for.
 pub(crate) fn owner_challenge(audience: &str) -> Option<String> {
@@ -124,7 +193,7 @@ pub(crate) fn owner() -> IssuerHandle {
             challenge: owner_challenge,
             no_route: |_, _| false,
             protects: |_, _| false,
-            constraint: |_, _| Constraint::Unbound,
+            constraint: owner_constraint,
             bound: |token| crate::auth::audience::Bearer::read(token).key_bound(),
             proof_scheme: "DPoP",
             proof_field: "dpop",
