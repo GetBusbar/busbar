@@ -21,9 +21,9 @@ pub struct SocketCaller {
 
 /// One connection on a dedicated host target, driven entirely on the caller's runtime.
 ///
-/// Drop closes the physical connection without a protocol exchange or pool reuse. The caller
+/// Drop closes the physical connection without a protocol exchange or connection reuse. The caller
 /// must keep its runtime alive across open, I/O and drop, then assert [`SocketTargets::finish`]
-/// on the retained [`Self::report`]. This models host-target I/O, not kernel policy coverage.
+/// on the retained [`Self::report`]. This simulates host-target I/O, not kernel policy coverage.
 pub struct SocketSession {
     targets: Arc<SocketTargets>,
     identity: SocketCaller,
@@ -150,7 +150,7 @@ impl SocketSession {
         Arc::clone(&self.targets)
     }
 
-    /// Idempotently close the physical connection, without reset, rollback or pool reuse.
+    /// Idempotently close the physical connection, without reset, rollback or connection reuse.
     pub fn close(&mut self) {
         self.closed = true;
         self.targets.close(&self.caller(), CONNECTION, false);

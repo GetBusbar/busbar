@@ -11,7 +11,7 @@
 use busbar_plugin_abi::host::{alg, key_form, CryptoReq, CryptoRet, Ctx};
 use busbar_plugin_abi::host_side::entry;
 use busbar_plugin_abi::host_side::host_vt::HOST;
-use busbar_plugin_abi::host_side::pool::Pool;
+use busbar_plugin_abi::host_side::out_bufs::BufQueues;
 use busbar_plugin_abi::types::Bytes;
 
 /// The arena's fixed size for one outermost entry: 1 MiB + 64 (r4 H3, §10.7).
@@ -43,7 +43,7 @@ pub fn fresh<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
 /// One entry of `slot` as `entry` through the real guard, over a pooled out buffer of its own: None when the
 /// ACTIVE stack is full.
 pub fn guarded<R>(slot: u32, entry: u8, call: impl FnOnce() -> R) -> Option<R> {
-    let mut out = Pool::global().acquire(4096);
+    let mut out = BufQueues::global().acquire(4096);
     entry::guard(slot, entry, &mut out, |_lease| call())
 }
 

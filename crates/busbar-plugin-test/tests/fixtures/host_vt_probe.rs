@@ -15,7 +15,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use busbar_plugin_abi::host::{CryptoReq, Hash, HostExt, Key, SignAlg, alg, key_form};
 use busbar_plugin_abi::host_side::entry;
 use busbar_plugin_abi::host_side::host_vt::{HOST, HOST_FAULTS};
-use busbar_plugin_abi::host_side::pool::Pool;
+use busbar_plugin_abi::host_side::out_bufs::BufQueues;
 use busbar_plugin_abi::types::Bytes;
 
 /// The slot and entry code the probe's one entry is attributed to (no watch table is installed here).
@@ -217,7 +217,7 @@ fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
     // Outside an entry host_vt answers RNG whatever the backend says.
     println!("outside={}", raw_random(16));
-    let mut out = Pool::global().acquire(4096);
+    let mut out = BufQueues::global().acquire(4096);
     let ran = entry::guard(SLOT, ENTRY, &mut out, |_lease| match mode.as_str() {
         "random" => random(),
         "self-test" => self_test(),

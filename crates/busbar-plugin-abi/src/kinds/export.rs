@@ -211,7 +211,7 @@ crate::kind! {
                 pub fn deliver<'a, N: crate::host_side::needs::Needs>(
                     &'a self,
                     drv: &'a mut crate::host_side::driver::Driver<'a, N>,
-                    req: crate::host_side::pool::PooledOut,
+                    req: crate::host_side::out_bufs::HostOut,
                     stream: u32,
                     delivery: u64,
                     attempt: u32,
@@ -239,7 +239,7 @@ crate::kind! {
 
                 pub fn render<'o>(
                     &self,
-                    buf: &'o mut crate::host_side::pool::PooledOut,
+                    buf: &'o mut crate::host_side::out_bufs::HostOut,
                     scope: u32,
                     snapshot: &[u8],
                 ) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
@@ -254,7 +254,7 @@ crate::kind! {
                 pub fn confirm<'a, N: crate::host_side::needs::Needs>(
                     &'a self,
                     drv: &'a mut crate::host_side::driver::Driver<'a, N>,
-                    req: crate::host_side::pool::PooledOut,
+                    req: crate::host_side::out_bufs::HostOut,
                     delivery: u64,
                 ) -> impl core::future::Future<
                     Output = Result<crate::host_side::answer::OwnedAnswer, crate::fail::CallError>,

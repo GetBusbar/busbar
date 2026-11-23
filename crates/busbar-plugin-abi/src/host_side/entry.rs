@@ -10,7 +10,7 @@
 //! unwatched thread. Outside an entry it is none and the sink drops the line.
 //!
 //! `guard` itself (with `EntryOwner`, `DEPTH`, ACTIVE, the watch word and the outermost-exit arena reset) wraps
-//! the pool's raw out buffer, the watch words and `Instance` (W1-H1, which the WBS orders after this task) and
+//! the buffer queues' raw out buffer, the watch words and `Instance` (W1-H1, which the WBS orders after this task) and
 //! lands with them. Rounds 7-9's `cold`, `cold_detached`, `cold_step`, `ColdStep`/`ColdPhase`/`ImageTail`,
 //! `OwnedEntryOwner` and `set_cold_hop` stay deleted (§16.92): every entry is inline under the guard.
 
@@ -183,7 +183,7 @@ impl Drop for Owning {
 pub fn guard<R>(
     slot: u32,
     entry: u8,
-    out: &mut crate::host_side::pool::PooledOut,
+    out: &mut crate::host_side::out_bufs::HostOut,
     call: impl FnOnce(&mut busbar_ffi::host::OutLease) -> R,
 ) -> Option<R> {
     crate::host_side::driver::step(slot, entry, None, out, call)

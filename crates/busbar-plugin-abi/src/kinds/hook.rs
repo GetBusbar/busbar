@@ -222,7 +222,7 @@ crate::kind! {
                 /// `on`: the thread's sync buffer or the caller's, inside the watchdog word; never allocates.
                 pub fn on<'o>(
                     &self,
-                    buf: &'o mut crate::host_side::pool::PooledOut,
+                    buf: &'o mut crate::host_side::out_bufs::HostOut,
                     point: u32,
                     view: &[u8],
                 ) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
@@ -237,7 +237,7 @@ crate::kind! {
                 pub fn on_io<'a, N: crate::host_side::needs::Needs>(
                     &'a self,
                     drv: &'a mut crate::host_side::driver::Driver<'a, N>,
-                    req: crate::host_side::pool::PooledOut,
+                    req: crate::host_side::out_bufs::HostOut,
                     point: u32,
                 ) -> impl core::future::Future<
                     Output = Result<crate::host_side::answer::OwnedAnswer, crate::fail::CallError>,

@@ -10,7 +10,7 @@ use busbar_plugin_abi::host_side::answer::{Answer, OwnedAnswer};
 use busbar_plugin_abi::host_side::driver::Driver;
 use busbar_plugin_abi::host_side::entry::Pure;
 use busbar_plugin_abi::host_side::needs::Needs;
-use busbar_plugin_abi::host_side::pool::PooledOut;
+use busbar_plugin_abi::host_side::out_bufs::HostOut;
 use busbar_plugin_abi::plane::{PlaneReq, Target};
 use busbar_plugin_abi::records::RecErr;
 use busbar_plugin_abi::types::{Bytes, Str};
@@ -199,7 +199,7 @@ impl Proxy {
     /// Opens the request's session. `blobs[3]` = `body`.
     pub fn request<'o>(
         &self,
-        buf: &'o mut PooledOut,
+        buf: &'o mut HostOut,
         at: Mono,
         req: &PlaneReq<'_>,
         body: &[u8],
@@ -212,7 +212,7 @@ impl Proxy {
     /// `blobs[3]` = `arg`.
     pub fn render<'o>(
         &self,
-        buf: &'o mut PooledOut,
+        buf: &'o mut HostOut,
         at: Mono,
         req: &PlaneReq<'_>,
         what: u32,
@@ -227,7 +227,7 @@ impl Proxy {
         &'a self,
         drv: &'a mut Driver<'a, N>,
         at: Mono,
-        arg: PooledOut,
+        arg: HostOut,
         op: u32,
     ) -> impl std::future::Future<Output = Result<OwnedAnswer, CallError>> + Send + 'a {
         call::chain(&self.to, drv, ADMIN, at, AdminHead { op }, arg, true)
@@ -236,7 +236,7 @@ impl Proxy {
     /// Opens a probe's session.
     pub fn probe<'o>(
         &self,
-        buf: &'o mut PooledOut,
+        buf: &'o mut HostOut,
         at: Mono,
         target: &Target<'_>,
     ) -> Result<(Option<SessionHandle>, Answer<'o>), CallError> {
@@ -248,7 +248,7 @@ impl Proxy {
     /// `blobs[3]` = `body`.
     pub fn select_resources<'o>(
         &self,
-        buf: &'o mut PooledOut,
+        buf: &'o mut HostOut,
         at: Mono,
         mode: u32,
         req: &PlaneReq<'_>,
@@ -277,7 +277,7 @@ impl Proxy {
     /// texts: key. blobs: message.
     pub fn demux<'o>(
         &self,
-        buf: &'o mut PooledOut,
+        buf: &'o mut HostOut,
         at: Mono,
         key: &str,
         message: &[u8],
@@ -298,7 +298,7 @@ impl Proxy {
 
 pub fn upstream<'o>(
     s: &mut SessionHandle,
-    buf: &'o mut PooledOut,
+    buf: &'o mut HostOut,
     at: Mono,
     target: &Target<'_>,
 ) -> Result<Answer<'o>, CallError> {
@@ -308,7 +308,7 @@ pub fn upstream<'o>(
 
 pub fn channel<'o>(
     s: &mut SessionHandle,
-    buf: &'o mut PooledOut,
+    buf: &'o mut HostOut,
     at: Mono,
     target: &Target<'_>,
 ) -> Result<Answer<'o>, CallError> {
@@ -326,7 +326,7 @@ pub fn channel<'o>(
 /// `blobs[0]` = `bytes`.
 pub fn piece<'o>(
     s: &mut SessionHandle,
-    buf: &'o mut PooledOut,
+    buf: &'o mut HostOut,
     at: Mono,
     from: u32,
     exchange: u32,
@@ -368,18 +368,14 @@ pub fn piece_fixed<'o>(
 }
 
 /// Ends the session. The handle is spent whatever the answer.
-pub fn end<'o>(
-    s: SessionHandle,
-    buf: &'o mut PooledOut,
-    at: Mono,
-) -> Result<Answer<'o>, CallError> {
+pub fn end<'o>(s: SessionHandle, buf: &'o mut HostOut, at: Mono) -> Result<Answer<'o>, CallError> {
     call::ends(s, END, at, &Frame::new((), [], []), buf)
 }
 
 /// `blobs[0]` = `conversation`.
 pub fn rewrite<'o>(
     s: &mut SessionHandle,
-    buf: &'o mut PooledOut,
+    buf: &'o mut HostOut,
     at: Mono,
     conversation: &[u8],
 ) -> Result<Answer<'o>, CallError> {

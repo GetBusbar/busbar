@@ -10,7 +10,7 @@
 use busbar_plugin_abi::host::{alg, crypto_status as status, key_form, CryptoReq, CryptoRet, Ctx};
 use busbar_plugin_abi::host_side::entry;
 use busbar_plugin_abi::host_side::host_vt::HOST;
-use busbar_plugin_abi::host_side::pool::Pool;
+use busbar_plugin_abi::host_side::out_bufs::BufQueues;
 use busbar_plugin_abi::types::Bytes;
 use busbar_plugin_test::{Block, Watch};
 
@@ -25,7 +25,7 @@ const KEY: [u8; 32] = [0x42; 32];
 
 /// One entry through the real guard, over a pooled out buffer of its own.
 fn guarded<R>(call: impl FnOnce() -> R) -> R {
-    let mut out = Pool::global().acquire(4096);
+    let mut out = BufQueues::global().acquire(4096);
     entry::guard(0x00D1_0001, 1, &mut out, |_lease| call()).expect("the entry ran")
 }
 

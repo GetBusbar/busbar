@@ -14,7 +14,7 @@ use busbar_contract::plugin::KernelSeal;
 use busbar_contract::secure::SecureVec;
 use busbar_contract::Secret;
 use busbar_plugin_abi::host_side::answer::Answer;
-use busbar_plugin_abi::host_side::pool::PooledOut;
+use busbar_plugin_abi::host_side::out_bufs::HostOut;
 use busbar_plugin_abi::kinds::store::store as wire;
 use busbar_plugin_abi::records::{tag, Full, Pod, Rec, RecErr, Records, Writer};
 
@@ -208,7 +208,7 @@ pub fn encode_candidate(
 /// The `clock` request: the dataset's 16 bytes, as they are (ABI-MIN3-INTERFACE §8.8 "Authoritative UTC for
 /// `dataset` (16 bytes). Answer: CLOCK."). CLOCK is the answer's record only; a request in a CLOCK record is
 /// refused by every MIN-3 store ("a dataset is 16 bytes").
-pub fn encode_dataset(w: &mut PooledOut, d: &DatasetId) -> Result<(), Full> {
+pub fn encode_dataset(w: &mut HostOut, d: &DatasetId) -> Result<(), Full> {
     w.put_bytes(&d.0)
 }
 
