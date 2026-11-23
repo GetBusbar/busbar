@@ -310,7 +310,7 @@ fn stated_rows() -> Vec<ProtocolAuth> {
         .map(|(word, style, settings)| ProtocolAuth {
             word: (*word).into(),
             style: (*style).into(),
-            settings: (*settings).into(),
+            settings: busbar_contract::config::dialect_styles::Settings::Stated((*settings).into()),
         })
         .collect()
 }
@@ -556,7 +556,7 @@ fn every_linked_plane_states_the_spec_binding() {
                 continue;
             };
             assert_eq!(
-                (&*one.style, &*one.settings),
+                (&*one.style, one.settings.to_json().as_str()),
                 (*style, *settings),
                 "{identity}: its D_PROTOCOL_AUTH for `{}` is not the spec binding",
                 one.word

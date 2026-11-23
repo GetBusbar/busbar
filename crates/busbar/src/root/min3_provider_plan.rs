@@ -143,7 +143,9 @@ pub(crate) fn protocol_auth(
                     auth_bindings::ProtocolAuth {
                         word: word.into(),
                         style: style.into(),
-                        settings: settings.into(),
+                        settings: busbar_contract::config::dialect_styles::Settings::Stated(
+                            settings.into(),
+                        ),
                     }
                 }
                 _ => {
