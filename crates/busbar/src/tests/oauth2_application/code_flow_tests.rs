@@ -54,7 +54,7 @@ async fn register_client_with_scope(origin: &str, scope: &str) -> String {
 /// freshly minted token is presented there, as `fapi2_tests::resource` presents one.
 ///
 /// A token that grants a scope is served (200). A token whose grant is empty is verified and
-/// holds no grant: its scopes bind no role under `role_bindings.oauth_as`, so the resource answers
+/// holds no grant: its scopes bind no role under `role_bindings.issuer`, so the resource answers
 /// the verified caller's 403, never the unverified caller's 401 (`native_data::governed_key`,
 /// owner rule 42).
 pub(super) async fn verified_claims(issuer: &super::NativeIssuer, access: &str) -> json::Value {

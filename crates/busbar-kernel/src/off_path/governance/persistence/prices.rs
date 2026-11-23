@@ -153,9 +153,9 @@ pub struct StoredEntry {
     pub correction: Option<Vec<u8>>,
 }
 
-/// The layout version of a stored entry. 2: the whole rate card is stored under `rate_card` (1.6-dev
-/// entries wrote it under `card`, version 1; the migrator moves them, this reader refuses them).
-const ENTRY_VERSION: u32 = 2;
+/// The layout version of a stored entry (born in 1.6.0: no released store carries price entries,
+/// so the `rate_card` field name keeps version 1).
+const ENTRY_VERSION: u32 = 1;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

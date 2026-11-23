@@ -873,18 +873,18 @@ fn anonymous_is_no_admin_member_and_no_identity_provider() {
 }
 
 /// OAUTH-CORE section 3 (OAC-3), under DESIGN-REFINE R22: the scopes of a credential core's issuer
-/// issued are the roles it asserts under the reserved provider name `oauth_as`, bound like any
-/// provider's under `auth.role_bindings.oauth_as.<scope>`. Only the built-in member `keys` admits
+/// issued are the roles it asserts under the reserved provider name `issuer`, bound like any
+/// provider's under `auth.role_bindings.issuer.<scope>`. Only the built-in member `keys` admits
 /// such a credential, so the binding loads where `auth.chain` names `keys` and is refused where it
 /// does not (it would grant nothing). No identity provider may be named, or be a module called,
-/// `oauth_as`: its principals would earn the issued scopes' bindings.
+/// `issuer`: its principals would earn the issued scopes' bindings.
 #[test]
 fn issued_is_a_reserved_provider_name() {
-    const RESERVED: &str = "oauth_as";
+    const RESERVED: &str = "issuer";
     for yaml in [
-        "identity-providers:\n  oauth_as:\n    module: example-plugin\n",
-        "identity-providers:\n  oauth_as:\n    module: example-plugin\nauth:\n  chain: [oauth_as]\n",
-        "identity-providers:\n  sso:\n    module: oauth_as\nauth:\n  chain: [sso]\n",
+        "identity-providers:\n  issuer:\n    module: example-plugin\n",
+        "identity-providers:\n  issuer:\n    module: example-plugin\nauth:\n  chain: [issuer]\n",
+        "identity-providers:\n  sso:\n    module: issuer\nauth:\n  chain: [sso]\n",
     ] {
         let errors = resolve_auth_errors(yaml);
         assert!(
@@ -896,7 +896,7 @@ fn issued_is_a_reserved_provider_name() {
     }
     let bound = |chain: &str| {
         let yaml = format!(
-            "auth:\n  chain: {chain}\n  role_bindings:\n    oauth_as:\n      read: {{ allowed_pools: [chat] }}\n"
+            "auth:\n  chain: {chain}\n  role_bindings:\n    issuer:\n      read: {{ allowed_pools: [chat] }}\n"
         );
         let mut cfg = make_root_cfg(HashMap::new());
         cfg.auth = Some(parse_auth(&yaml));
@@ -910,13 +910,13 @@ fn issued_is_a_reserved_provider_name() {
     assert_eq!(
         bound("[keys]"),
         Vec::<String>::new(),
-        "role_bindings.oauth_as binds the issued scopes where `keys` admits them"
+        "role_bindings.issuer binds the issued scopes where `keys` admits them"
     );
     let refused = bound("[anonymous]");
     assert!(
         refused
             .iter()
-            .any(|e| e.contains("role_bindings.oauth_as") && e.contains("keys")),
+            .any(|e| e.contains("role_bindings.issuer") && e.contains("keys")),
         "a chain without `keys` admits no issued credential, so the binding is refused: {refused:?}"
     );
 }
