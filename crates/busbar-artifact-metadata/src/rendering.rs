@@ -199,7 +199,11 @@ impl In<'_> {
     }
     pub fn strs(&mut self, what: &'static str) -> Result<Vec<String>, Unreadable> {
         let n = self.count(what)?;
-        (0..n).map(|_| self.str(what)).collect()
+        let mut strings = Vec::new();
+        for _ in 0..n {
+            strings.push(self.str(what)?);
+        }
+        Ok(strings)
     }
 }
 
@@ -378,8 +382,9 @@ pub fn read(bytes: &[u8]) -> Result<Read, Unreadable> {
     let max_inflight = i.u32("max_inflight")?;
     let name = i.str("name")?;
     let version = i.str("version")?;
+    // A count only bounds the number of records to try. Grow each list as records decode.
     let n = i.count("families")?;
-    let mut families = Vec::with_capacity(n);
+    let mut families = Vec::new();
     for _ in 0..n {
         families.push(ReadFamily {
             name: i.str("family.name")?,
@@ -397,12 +402,12 @@ pub fn read(bytes: &[u8]) -> Result<Read, Unreadable> {
     let settings_schema = i.blob("settings_schema")?;
     let marks = i.u64("marks")?;
     let n = i.count("mark_words")?;
-    let mut mark_words = Vec::with_capacity(n);
+    let mut mark_words = Vec::new();
     for _ in 0..n {
         mark_words.push((i.u32("mark_word.class")?, i.str("mark_word.word")?));
     }
     let n = i.count("rewrites")?;
-    let mut rewrites = Vec::with_capacity(n);
+    let mut rewrites = Vec::new();
     for _ in 0..n {
         rewrites.push((
             i.u32("rewrite.class")?,
@@ -411,12 +416,12 @@ pub fn read(bytes: &[u8]) -> Result<Read, Unreadable> {
         ));
     }
     let n = i.count("sections")?;
-    let mut sections = Vec::with_capacity(n);
+    let mut sections = Vec::new();
     for _ in 0..n {
         sections.push((i.str("section.name")?, i.u32("section.flags")?));
     }
     let n = i.count("needs")?;
-    let mut needs = Vec::with_capacity(n);
+    let mut needs = Vec::new();
     for _ in 0..n {
         needs.push(ReadNeed {
             direction: i.u32("need.direction")?,
@@ -443,7 +448,7 @@ pub fn read(bytes: &[u8]) -> Result<Read, Unreadable> {
             what: "at most 64 measurement classes",
         });
     }
-    let mut measurement_classes = Vec::with_capacity(n);
+    let mut measurement_classes = Vec::new();
     for _ in 0..n {
         let class = i.str("measurement_class.class")?;
         let family = i.str("measurement_class.family")?;
