@@ -202,6 +202,7 @@ pub(crate) async fn open_port_line_session(
     Ok(busbar_kernel::plane_driver::port::LineCaller {
         principal: Arc::from(principal.as_str()),
         authenticated: gov.key().is_some(),
+        admitted: gov.key,
     })
 }
 
