@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use busbar_plugin_abi::kinds::export::export as x;
-use busbar_plugin_loader::export_pump::AppendDenied;
 use busbar_ports::export::Delivered;
 
 use crate::export_door::{await_custody, next, open, send, Disk, Double};
@@ -36,7 +35,7 @@ fn file_sink_appends() {
         bytes: None,
         accepted: 1,
     }));
-    let disk = Arc::new(Disk::default());
+    let disk = Arc::new(Disk::at(&[1, 2]));
     let door = open("c-append", port, disk.clone());
 
     send(&door, x::STREAM_LOGS, "{\"a\":1}");
@@ -45,13 +44,11 @@ fn file_sink_appends() {
     send(&door, x::STREAM_LOGS, "{\"b\":2}");
     let _ = next(&rx);
     await_custody(&door, x::STREAM_LOGS, x::CUSTODY_ACCEPTED, 2);
-    assert_eq!(
-        *disk.appended.lock().unwrap(),
-        vec![(1, b"{\"a\":1}\n".to_vec()), (2, b"rendered\n".to_vec())]
-    );
+    assert_eq!(disk.appended(1), b"{\"a\":1}\n");
+    assert_eq!(disk.appended(2), b"rendered\n");
     assert_eq!(door.custody_total(x::STREAM_LOGS, x::CUSTODY_DURABLE), 0);
 
-    *disk.deny.lock().unwrap() = Some(AppendDenied::Foreign);
+    // Destination 9 is none of the instance's bindings: the line is dropped and counted, never resent.
     send(&door, x::STREAM_LOGS, "{\"c\":3}");
     let _ = next(&rx);
     assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
