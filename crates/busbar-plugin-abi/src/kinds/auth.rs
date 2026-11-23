@@ -104,13 +104,22 @@ crate::kind! {
             /// Core looks it up under this plugin's D_ISSUED_KIND and calls the same method again with
             /// AuthReq.issued set (sync verify) or Q_ISSUED added (verify_io). At most once per request.
             ISSUED_WANTED = 0x0108;
-            /// `serve` request records (text/bytes, PAIR* for headers). Auth 4.0: `verify_io` is removed
-            /// (E.9: named by no image), and with it the four records only its request used: 0x0113 (Q_PEER),
-            /// 0x0114 (Q_TLS_CERT), 0x0116 (Q_ISSUED) and 0x0117 (Q_AUTHORITY) are retired.
+            /// verify_io request encoding of AuthReq (text/bytes, PAIR* for headers, FACT(F_NOW_S)): Q_METHOD,
+            /// Q_PATH, Q_QUERY, Q_AUTHORITY, PAIR*, Q_PEER, Q_TLS_CERT, Q_BODY, Q_ISSUED? (only after a lookup),
+            /// FACT(F_NOW_S). Q_METHOD, Q_PATH, Q_QUERY, PAIR* and Q_BODY are also `serve` request records.
+            /// D-AUTH-VERIFY-IO: `verify_io` and the four records only its request uses are back at their
+            /// pre-removal numbers (0x0113 Q_PEER, 0x0114 Q_TLS_CERT, 0x0116 Q_ISSUED, 0x0117 Q_AUTHORITY).
+            /// Shipping enterprise images implement it (auth-scim, auth-entra, auth-google-workspace), so it is
+            /// never "named by no image": tests/fleet_consumers.rs holds every fleet consumer to the contract.
             Q_METHOD = 0x0110;
             Q_PATH = 0x0111;
             Q_QUERY = 0x0112;
+            Q_PEER = 0x0113;
+            Q_TLS_CERT = 0x0114;
             Q_BODY = 0x0115;
+            Q_ISSUED = 0x0116;
+            /// verify_io: AuthReq.authority (text).
+            Q_AUTHORITY = 0x0117;
             /// Round 29, `serve` request: the `provisioning.clients` entry name core matched the caller to (text).
             Q_CLIENT = 0x0118;
             /// Round 29, `serve` answer: SV_STATUS (Pod U32Rec, 200..=599), SV_HEADER* (pair shape), SV_BODY? (bytes).
@@ -287,6 +296,10 @@ crate::kind! {
             M_REFRESH: u64 = 1 << 3;
             M_SERVE: u64 = 1 << 4;
             M_FRAME: u64 = 1 << 5;
+        /// D-AUTH-VERIFY-IO: the I/O verify, restored additively in the next free slot (its pre-removal bit,
+        /// 1 << 1, is M_LOGIN's now; no 1.6 slot moves). Declared instead of M_VERIFY by an image whose
+        /// check needs I/O (a provider API, a directory, a JWKS fetched on demand).
+            M_VERIFY_IO: u64 = 1 << 6;
         /// 1.6 growth (A1), FrameRec.flags: the orderly end of the held stream (UP_END).
             FRAME_LAST: u32 = 1;
         /// 1.6 growth, verdict facts of a `verify` answer. VF_AUDIENCE (FACT_TEXT ≤ 512 bytes): the opaque
@@ -303,7 +316,7 @@ crate::kind! {
             CF_PROOF: u32 = 1;
             SP_WELL_KNOWN: u32 = 1;
         }
-        retired { 0x0100, 0x0101, 0x0102, 0x0113, 0x0114, 0x0116, 0x0117
+        retired { 0x0100, 0x0101, 0x0102
         }
         /// Hot, pure compute: no Need, no allocation needed. Answer: ID_SUBJECT, ID_GROUP*, ID_CLAIM*, STRIP*,
         /// FACT(F_CACHE_S)?, FACT(F_EXPIRES_AT_S)?; or ISSUED_WANTED (sigv4-style key lookup; when the second
@@ -362,6 +375,13 @@ crate::kind! {
         /// as body bytes of an open body). A zero-length payload without FRAME_LAST is passed to the style,
         /// which may refuse it. With FRAME_LAST the payload is empty and FR_OUT is the stream's terminator.
         async fn frame(&self, h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> { let _ = (h, req); Err(crate::fail::Fail::unsupported()) }
+        /// D-AUTH-VERIFY-IO (M_VERIFY_IO): the same verdict as `verify` when checking needs I/O (a provider API,
+        /// a directory, an LDAP bind), so it may make Needs. req = Q_METHOD, Q_PATH, Q_QUERY, Q_AUTHORITY, PAIR*
+        /// (headers), Q_PEER, Q_TLS_CERT, Q_BODY, Q_ISSUED? (only on the second call after ISSUED_WANTED), then
+        /// FACT(F_NOW_S): AuthReq's fields in order. The answer grammar is `verify`'s (ID_*, STRIP*, FACT*,
+        /// REPLAY?, or ISSUED_WANTED; REFUSED NOT_MINE / BAD_CREDENTIAL / KEYS_STALE ...). Declare exactly one of
+        /// verify or verify_io; core calls verify when both are declared.
+        async fn verify_io(&self, h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> { let _ = (h, req); Err(crate::fail::Fail::unsupported()) }
 
         extras {
             /// D_CHALLENGE text rule: 1..=256 bytes, and every `{`..`}` word is `{public_url}` or `{mount}`.
@@ -500,6 +520,24 @@ crate::kind! {
                         let (bufs, at) = proxy::staged(req);
                         self.live
                             .start(slot::frame, bufs, |b, cross| pack::frame(crate::host_side::proxy::now(), b.get(at), cross), lease)
+                            .into()
+                    })
+                }
+
+                pub fn verify_io<'a, N: crate::host_side::needs::Needs>(
+                    &'a self,
+                    drv: &'a mut crate::host_side::driver::Driver<'a, N>,
+                    req: crate::host_side::out_bufs::HostOut,
+                ) -> impl core::future::Future<
+                    Output = Result<crate::host_side::answer::OwnedAnswer, crate::fail::CallError>,
+                > + Send
+                + 'a {
+                    use crate::host_side::proxy;
+                    proxy::chain::<Marker, _, _>(&self.inst, drv, proxy::entry(M_VERIFY_IO), req, |req, lease| {
+                        let _ = req;
+                        let (bufs, at) = proxy::staged(req);
+                        self.live
+                            .start(slot::verify_io, bufs, |b, cross| pack::verify_io(crate::host_side::proxy::now(), b.get(at), cross), lease)
                             .into()
                     })
                 }

@@ -79,12 +79,12 @@ pub mod secret {
     }
 }
 
-/// Auth: `verify`, `login`, `outbound`, `refresh`, `serve`.
+/// Auth: `verify`, `login`, `outbound`, `refresh`, `serve`, `frame`, `verify_io`.
 pub mod auth {
     use super::{judged, Answer, FaultReason};
     use crate::adapters::auth as grammar;
 
-    /// `verify`.
+    /// `verify` and `verify_io` share one answer grammar.
     pub fn verify(a: &Answer<'_>) -> Result<(), FaultReason> {
         judged(a, || busbar_ports::auth::decode_verify_ok(a.records()))
     }
