@@ -63,8 +63,8 @@ pub fn enable<Data>(
 }
 
 /// The part of a plan's quote that a session allocates only while it builds or holds output:
-/// its ciphertext and serialization ceilings. The rest of the quote (record descriptors and chunk
-/// slots) is allocated when the session is constructed and held for its life.
+/// its ciphertext and serialization ceilings. The rest of the quote funds record descriptors and
+/// chunk slots, including their reconstruction after empty backing is released at rest.
 #[must_use]
 pub fn output_backing_bytes(plan: &OutputStoragePlan) -> Option<usize> {
     let limits = plan.limits();
@@ -80,7 +80,8 @@ pub fn output_backing_bytes(plan: &OutputStoragePlan) -> Option<usize> {
 /// read queued for the next write; serialization staging never outlives the call that made it. A
 /// zero-length write moves a queued KeyUpdate into the send queue and builds no application record,
 /// so an empty send queue after it is no backing held. A failed or handshaking session answers
-/// false: its backing stays funded until it is dropped.
+/// false: its backing stays funded until it is dropped. Empty session input and output backing is
+/// released at this resting point; partial records and unread plaintext remain owned.
 pub fn output_retired<Data>(connection: &mut rustls::ConnectionCommon<Data>) -> bool {
     use std::io::Write;
     if connection.is_handshaking() {
@@ -89,7 +90,11 @@ pub fn output_retired<Data>(connection: &mut rustls::ConnectionCommon<Data>) -> 
     if connection.writer().write(&[]).is_err() {
         return false;
     }
-    !connection.wants_write()
+    if connection.wants_write() {
+        return false;
+    }
+    connection.release_idle_storage();
+    true
 }
 
 /// Read the crypto-owned monotone output frontiers without granting mutation authority.
