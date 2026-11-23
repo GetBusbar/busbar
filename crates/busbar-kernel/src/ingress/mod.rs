@@ -60,14 +60,15 @@ pub fn fallback_member_sets_authorized(
     }
 }
 
-/// `, scope 'pool:<p>'` when a limit is scoped to one member group, nothing otherwise: the grant grammar's
-/// `<kind>:<value>` form, so the text names a scope and no plane.
+/// `, scope '<kind>:<p>'` when a limit is scoped to one member group, nothing otherwise: the grant grammar's
+/// `<kind>:<value>` form with core's member set table kind ([`crate::endpoints::CORE_TABLE_KIND`]), so the text
+/// names a scope and no plane.
 struct LimitScope<'a>(&'a Option<busbar_contract::kept::Text>);
 
 impl std::fmt::Display for LimitScope<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.0 {
-            Some(p) => write!(f, ", scope 'pool:{p}'"),
+            Some(p) => write!(f, ", scope '{}:{p}'", crate::endpoints::CORE_TABLE_KIND),
             None => Ok(()),
         }
     }
