@@ -928,21 +928,48 @@ impl CacheOrder {
     }
 }
 
+/// The resolved `auth.signing_key` and `auth.signing_keys_verify_only` secrets as one value: the
+/// signer mints and verifies every core credential; the verify-only secrets only widen the delegate
+/// (`bbd_`) keyset while a signing-key rotation is in progress (A2 design s8).
+pub struct SigningKeys {
+    pub signer: crate::governance::signing::TokenSigner,
+    /// The verify-only delegate secrets (config validation bounds them); empty when no rotation is
+    /// in progress.
+    pub verify_only: Vec<[u8; 32]>,
+}
+
+impl From<crate::governance::signing::TokenSigner> for SigningKeys {
+    /// A signer with no rotation in progress.
+    fn from(signer: crate::governance::signing::TokenSigner) -> Self {
+        Self {
+            signer,
+            verify_only: Vec::new(),
+        }
+    }
+}
+
 pub struct SigningMaterial {
     pub(crate) signer: crate::governance::signing::TokenSigner,
     verifier: crate::governance::signing::TokenVerifier,
-    /// The delegate (`bbd_`) keyset derived from the same signing secret, built once with this
-    /// material. `None` only when the derivation failed: every delegated token is then refused.
+    /// The delegate (`bbd_`) keyset of the signing secret and the verify-only secrets, built once
+    /// with this material. `None` only when the derivation failed: every delegated token is then
+    /// refused.
     delegates: Option<crate::governance::delegate_token::DelegateKeyset>,
 }
 
 impl SigningMaterial {
-    fn new(signer: crate::governance::signing::TokenSigner) -> Self {
+    fn new(keys: SigningKeys) -> Self {
+        let SigningKeys {
+            signer,
+            verify_only,
+        } = keys;
         let verifier =
             crate::governance::signing::TokenVerifier::single(signer.kid(), signer.verifying_key());
-        let delegates =
-            crate::governance::delegate_token::DelegateKeyset::new(&signer.secret_bytes(), &[])
-                .ok();
+        let delegates = crate::governance::delegate_token::DelegateKeyset::new(
+            &signer.secret_bytes(),
+            &verify_only,
+        )
+        .ok();
         Self {
             signer,
             verifier,

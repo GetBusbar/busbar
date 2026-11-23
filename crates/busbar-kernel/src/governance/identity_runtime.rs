@@ -41,10 +41,20 @@ impl GovState {
     }
     /// `_admin_token` is unused since ADMIN-TOKEN-MIGRATE: the operator credential lives in the admitted
     /// operator row, never in governance. The parameter is removed after 1.6.0 with the six pinned repos.
-    pub async fn new_with_core(
+    pub fn new_with_core(
         core: Arc<CoreStore>,
         _admin_token: Option<String>,
         signer: Option<crate::governance::signing::TokenSigner>,
+    ) -> impl std::future::Future<Output = RecordStoreResult<Self>> {
+        Self::new_with_signing_keys(core, signer.map(super::SigningKeys::from))
+    }
+
+    /// [`Self::new_with_core`] with the resolved `auth.signing_key` and its
+    /// `auth.signing_keys_verify_only` secrets: the boot path, so a delegate signed under a
+    /// verify-only key verifies from the first request.
+    pub async fn new_with_signing_keys(
+        core: Arc<CoreStore>,
+        keys: Option<super::SigningKeys>,
     ) -> RecordStoreResult<Self> {
         core.register_claim_scope(crate::auth::AUTH_REPLAY_OWNER, crate::auth::AUTH_REPLAY)
             .map_err(|error| {
@@ -82,7 +92,7 @@ impl GovState {
                 + std::time::Duration::from_secs(crate::governance::REVOCATION_SYNC_TTL_SECS),
         )
         .map_err(|why| RecordStoreError(why.into()))?;
-        Self::from_identity_cache(core, signer, caches, order, denylist)
+        Self::from_identity_cache(core, keys, caches, order, denylist)
     }
     pub async fn refresh_async(&self) -> RecordStoreResult<()> {
         crate::off_path::governance::state::reload_native(
