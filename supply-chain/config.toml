@@ -280,6 +280,11 @@ criteria = "safe-to-deploy"
 version = "0.4.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.form_urlencoded]]
+version = "1.2.3"
+criteria = "safe-to-deploy"
+notes = "Exemption for the published crates.io form_urlencoded release that url 2.5.9 requires (form_urlencoded ^1.2.3); url 2.5.9 fixes RUSTSEC-2026-0592, so the lock moved from 1.2.2. The imported mozilla chain ends at 1.2.2 and no import covers 1.2.3 (aranya, bytecode-alliance, google, isrg, mozilla, zcash checked 2026-11-22). No self-audit is claimed."
+
 [[exemptions.fraction]]
 version = "0.15.4"
 criteria = "safe-to-deploy"
@@ -935,7 +940,7 @@ version = "0.2.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.url]]
-version = "2.5.8"
+version = "2.5.9"
 criteria = "safe-to-deploy"
 
 [[exemptions.uuid]]
