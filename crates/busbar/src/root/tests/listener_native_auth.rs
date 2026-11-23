@@ -367,7 +367,19 @@ fn assemble(
     owners_of: &dyn Fn(&App) -> SlotOwners,
     transport: &Arc<dyn TransportPort>,
 ) -> Arc<App> {
-    let owners = owners_of(base);
+    let mut app = base.clone();
+    let mut config = app
+        .config_projection
+        .as_ref()
+        .and_then(|value| value.downcast_ref::<crate::root::door_steps::DoorConfig>())
+        .expect("the fixture has its root configuration projection")
+        .clone();
+    // The listener reads its responders from the candidate's configured data chain,
+    // including for core routes and unmatched paths. Keep that same chain on the
+    // candidate as on the plane mounts below, across every serving generation.
+    config.data_chain = vec![CORS_STUB.to_owned(), "keys".to_owned()];
+    app.config_projection = Some(Arc::new(config));
+    let owners = owners_of(&app);
     // The configured chain (`[cors-stub, keys]`): the opened responder instance `cors-stub`, then
     // the built-in member `keys`.
     let mounts = crate::root::serve::data_mounts(
@@ -384,7 +396,7 @@ fn assemble(
     .expect("the data mounts seal");
     let guests = mounts.data.guests.clone();
     let slot = assemble_slot(
-        base,
+        &app,
         "listen",
         Arc::clone(transport),
         guests,
@@ -393,7 +405,6 @@ fn assemble(
         None,
     )
     .expect("the data slot assembles over the stated routes");
-    let mut app = base.clone();
     crate::root::serve::install_native_slots(
         &mut app,
         BTreeMap::from([("listen".to_owned(), slot)]),
