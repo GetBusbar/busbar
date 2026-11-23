@@ -3153,7 +3153,7 @@ impl<'t> Matrix<'t> {
             "llm" => "allowed_pools",
             "decisions" => "allowed_decisions",
             "a2a" => "allowed_agents",
-            "streaming" => "allowed_streams",
+            "streams" => "allowed_streams",
             other => panic!("XDIALECT {other}: this harness knows no grant field for the plane"),
         }
     }
