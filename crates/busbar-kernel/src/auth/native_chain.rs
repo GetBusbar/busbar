@@ -929,6 +929,22 @@ impl PreparedNativeIdentity {
             Origin::Instance | Origin::Anonymous | Origin::Keys | Origin::Ticket { .. } => None,
         }
     }
+    /// The issued kind of the credential that admitted this identity, when the chain instance
+    /// that verified it declares that kind and the operator grants it to the instance
+    /// (`identity-providers.<name>.issued_kinds`, e.g. `sigv4`): the identity's subject is then
+    /// the public id of a credential core issued to a governed key (the SigV4 AccessKeyId).
+    pub(crate) fn issued_kind(&self) -> Option<&str> {
+        let instance = match (&self.origin, &self.instance) {
+            (Origin::Instance, Some(instance)) => instance,
+            _ => return None,
+        };
+        let kind = instance.opened.port.issued_kind()?;
+        self.chain
+            .owners
+            .issued
+            .granted(instance.opened.who.instance, kind)
+            .then_some(kind)
+    }
     /// When the standing of `key`, the governed key this identity earned, ends (Unix seconds;
     /// `None` = no expiry): the row's `expires_at`, or the expiry of the core-signed token or of
     /// the issued grant that admitted it, whichever is first.
