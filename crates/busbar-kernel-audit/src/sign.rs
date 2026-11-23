@@ -203,7 +203,7 @@ impl AuditSigningKey {
         hex::encode(self.inner.verifying_key().to_bytes())
     }
 
-    /// Sign one record's digest: legacy per-line signing, for fixtures and the verify tool's tests.
+    /// Sign one record's digest: legacy per-line signing, for fixtures and the verifier's tests.
     /// Production signs no line: `keyset::bind` consumes the key into its grants before the request
     /// path exists. The answer is 128 lowercase hex characters.
     #[must_use]

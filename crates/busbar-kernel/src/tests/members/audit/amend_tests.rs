@@ -64,7 +64,7 @@ fn correction(
         authorised_by: authorised_by.to_string(),
         reason: reason.to_string(),
         wall,
-        pool: None,
+        member_group: None,
     }))
 }
 
@@ -442,7 +442,7 @@ fn a_pooled_adjustment_digests_its_pool_and_an_unscoped_one_digests_as_sealed() 
     let pooled = |pool: Option<&str>| {
         let mut body = a_correction();
         if let AmendBody::Adjust(a) = &mut body {
-            a.pool = pool.map(str::to_string);
+            a.member_group = pool.map(str::to_string);
         }
         let mut chain = AmendChain::new();
         chain.append(
@@ -461,7 +461,9 @@ fn a_pooled_adjustment_digests_its_pool_and_an_unscoped_one_digests_as_sealed() 
         sealed.hash, "3117c9fe26e2626ae153742164bb1b7874466e6c0f652b52ea4a35bd3bab64e7",
         "the pooled digest is the independently derived one"
     );
-    assert!(matches!(&sealed.body, AmendBody::Adjust(a) if a.pool.as_deref() == Some("pool-a")));
+    assert!(
+        matches!(&sealed.body, AmendBody::Adjust(a) if a.member_group.as_deref() == Some("pool-a"))
+    );
 }
 
 #[test]
