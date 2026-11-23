@@ -87,7 +87,7 @@ impl SelectedPolicy {
         let mut errors = Vec::new();
         crate::config::groups::validate_groups(groups, &|_| true, &mut errors);
         if groups.len() != cost.groups().len() {
-            errors.push("selected policy and current group model differ".into());
+            errors.push("selected policy and current group structure differ".into());
         }
         for (name, group) in groups {
             let matching = cost.group_named(name).is_some_and(|runtime| {
