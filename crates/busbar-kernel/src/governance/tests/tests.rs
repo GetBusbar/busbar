@@ -255,6 +255,7 @@ fn budget_group_cfg(cap: i64, period: &str, parent: Option<&str>) -> crate::conf
         enabled: true,
         limits: vec![LimitCfg {
             selected: None,
+            of: None,
             metric: LimitMetric::Budget,
             amount: u64::try_from(cap).unwrap_or(0),
             per: Some(per),
@@ -1634,6 +1635,7 @@ async fn test_rate_headroom_reports_fraction_remaining() {
                 enabled: true,
                 limits: vec![LimitCfg {
                     selected: None,
+                    of: None,
                     metric: LimitMetric::Requests,
                     amount: 0,
                     per: Some(LimitWindow::Minute),
@@ -1663,6 +1665,7 @@ async fn test_rate_headroom_reports_fraction_remaining() {
                 limits: vec![
                     LimitCfg {
                         selected: None,
+                        of: None,
                         metric: LimitMetric::Requests,
                         amount: 4,
                         per: Some(LimitWindow::Minute),
@@ -1673,6 +1676,7 @@ async fn test_rate_headroom_reports_fraction_remaining() {
                     },
                     LimitCfg {
                         selected: None,
+                        of: None,
                         metric: LimitMetric::Unit("tokens"),
                         amount: 100_000,
                         per: Some(LimitWindow::Minute),
@@ -4710,6 +4714,7 @@ async fn test_reclaim_group_cells_drops_the_per_group_concurrent_gauge() {
         enabled: true,
         limits: vec![LimitCfg {
             selected: None,
+            of: None,
             metric: LimitMetric::Concurrent,
             amount: 4,
             per: None,

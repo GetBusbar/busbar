@@ -3597,6 +3597,7 @@ fn group(
 fn limit_requests_per_minute(amount: u64) -> busbar_kernel::config::groups::LimitCfg {
     busbar_kernel::config::groups::LimitCfg {
         selected: None,
+        of: None,
         metric: busbar_kernel::config::groups::LimitMetric::Requests,
         amount,
         per: Some(busbar_kernel::config::groups::LimitWindow::Minute),

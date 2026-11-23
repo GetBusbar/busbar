@@ -48,6 +48,7 @@ async fn gov() -> GovState {
 fn rates_with_sum_cap(cap: u64) -> CostModel {
     let limit = LimitCfg {
         selected: None,
+        of: None,
         metric: LimitMetric::Requests,
         amount: 1_000_000_000,
         per: Some(LimitWindow::Minute),

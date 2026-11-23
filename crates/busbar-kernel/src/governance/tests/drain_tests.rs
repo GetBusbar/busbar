@@ -207,6 +207,7 @@ async fn a_refusal_after_the_hold_leaks_no_live_count() {
         .expect("native Store constructs");
     let limit = |metric: LimitMetric, amount: u64, per: Option<LimitWindow>| LimitCfg {
         selected: None,
+        of: None,
         metric,
         amount,
         per,
