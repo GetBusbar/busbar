@@ -466,6 +466,19 @@ impl BudgetCell {
         token_total(self.models.iter().map(|m| &m.cur))
     }
 
+    /// The count of the unit named `total` held in this window: every lane row's counts of the
+    /// classes that count toward it on that row's lane ([`units::counts_toward`]). The generic
+    /// twin of the fixed reader above; a unit's name comes from the declarations, never from core.
+    pub(crate) fn unit_total(&self, total: &str) -> Count {
+        Count::total(self.models.iter().flat_map(|m| {
+            m.cur
+                .iter()
+                .filter(|(class, _)| units::counts_toward(total, &m.model, class))
+                .map(|(_, n)| *n)
+        }))
+        .expect("total raw counts exceed Count range")
+    }
+
     #[cfg(test)]
     fn total_tier(&self, unit: &str) -> Count {
         Count::total(
@@ -623,6 +636,17 @@ pub fn token_series(
     counts: &std::collections::BTreeMap<String, Count>,
 ) -> Vec<(String, Count)> {
     crate::off_path::governance::state::mod_token_series(lane, counts)
+}
+
+/// Per-class reporting views of the classes that count toward the unit named `total` on `lane`,
+/// each with its declared descendants. The generic twin of [`token_series`]: the views overlap, so
+/// a cap or a price reads the disjoint raw counts, never these.
+pub fn unit_series(
+    total: &str,
+    lane: &str,
+    counts: &std::collections::BTreeMap<String, Count>,
+) -> Vec<(String, Count)> {
+    crate::off_path::governance::state::mod_unit_series(total, lane, counts)
 }
 
 fn token_total<'a>(
@@ -2337,6 +2361,10 @@ mod limits_tests;
 #[cfg(test)]
 #[path = "tests/budget_cell_tests.rs"]
 mod budget_cell_tests;
+
+#[cfg(test)]
+#[path = "tests/unit_total_tests.rs"]
+mod unit_total_tests;
 
 #[cfg(test)]
 #[path = "tests/unit_checkpoint_race_tests.rs"]
