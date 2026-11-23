@@ -430,8 +430,10 @@ pub const fn piece_flags(message: u32) -> u32 {
 pub(super) struct Asked {
     /// UP_MSG items for the far end, in answer order.
     pub(super) to_upstream: Vec<(u32, Vec<u8>)>,
-    /// UP_END or UP_CUT: the far end's side is closed after `to_upstream`.
+    /// UP_END: the far end's side is ended in order after `to_upstream` (only this ends an open body).
     pub(super) up_end: bool,
+    /// UP_CUT: the far end's side is cut after `to_upstream` (no end of an open body; it is reset).
+    pub(super) up_cut: bool,
     /// FINISH.
     pub(super) finish: bool,
     /// The last WAKE_AT.
@@ -462,7 +464,8 @@ impl Asked {
                 self.breach = true;
             }
             self.to_upstream.append(&mut exchange.msgs);
-            self.up_end |= exchange.end || exchange.cut;
+            self.up_end |= exchange.end;
+            self.up_cut |= exchange.cut;
         }
         self.finish |= answer.finish;
         if answer.wake_at.is_some() {
@@ -488,8 +491,10 @@ struct Relay<'a, R> {
     rest: &'a mut R,
     client: &'a ClientMessages,
     effects: &'a dyn Effects,
-    /// The far end still takes and gives messages.
+    /// The far end's answer is still read.
     up_open: bool,
+    /// The far end still takes messages (an open body whose end went out is still read, never written).
+    up_writes: bool,
     /// The caller has not closed and is not gone.
     client_open: bool,
     gone: bool,
@@ -511,13 +516,22 @@ impl<R: UpChunks> Relay<'_, R> {
         self.finished || self.gone || (!self.up_open && !self.client_open && self.owed.is_empty())
     }
 
-    /// The far end's side is closed by the engine (its close frame goes out); nothing is read after it.
-    async fn close_up(&mut self) {
-        if self.up_open {
-            self.up_open = false;
+    /// The far end's side is closed by the engine: its close frame goes out, and an open body is ended only
+    /// when `orderly` (UP_END; an unfinished message is dropped first). Nothing is written after it, and
+    /// nothing is read unless the far end says its answer goes on (an open body's request half was ended).
+    async fn close_up(&mut self, orderly: bool) {
+        if self.up_open && self.up_writes {
+            self.up_writes = false;
             self.partial = None;
-            self.rest.close().await;
+            self.up_open = self.rest.close(orderly).await;
         }
+    }
+
+    /// The far end failed or ended: nothing more is read from it or written to it.
+    fn up_gone(&mut self) {
+        self.up_open = false;
+        self.up_writes = false;
+        self.partial = None;
     }
 
     /// One answer's message-exchange items and client items, applied in the plane's order: the caller's
@@ -566,7 +580,7 @@ impl<R: UpChunks> Relay<'_, R> {
             self.client_open = false;
         }
         for (flags, bytes) in asked.to_upstream {
-            if !self.up_open {
+            if !self.up_open || !self.up_writes {
                 // The session is ending: a message for a far end that closed has nowhere to go.
                 continue;
             }
@@ -582,14 +596,16 @@ impl<R: UpChunks> Relay<'_, R> {
             }
             let kind = (kind & (MSG_TEXT | MSG_BINARY)) | MSG_FIN;
             if !self.rest.write_message(kind, whole).await {
-                self.up_open = false;
-                self.partial = None;
+                self.up_gone();
                 self.owed.push_back(Event::Up(Err(SendFailed)));
                 break;
             }
         }
-        if asked.up_end {
-            self.close_up().await;
+        // A cut wins over an end in the same answer: only UP_END alone ends cleanly.
+        if asked.up_cut {
+            self.close_up(false).await;
+        } else if asked.up_end {
+            self.close_up(true).await;
         }
         if asked.wake_at.is_some() {
             self.wake_at = asked.wake_at;
@@ -711,6 +727,7 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
         client,
         effects,
         up_open: true,
+        up_writes: true,
         client_open: true,
         gone: false,
         up_failed: false,
@@ -727,6 +744,7 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
             open.msgs = queued;
             open.msgs.extend(asked.to_upstream);
             open.end = asked.up_end;
+            open.cut = asked.up_cut;
         }
         first.finish = asked.finish;
         first.wake_at = asked.wake_at;
@@ -785,11 +803,11 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
                     effects,
                 )?,
                 Event::Up(Ok(None)) => {
-                    relay.up_open = false;
+                    relay.up_gone();
                     task.piece(FROM_UPSTREAM, 0, P_END, &[], effects)?
                 }
                 Event::Up(Err(SendFailed)) => {
-                    relay.up_open = false;
+                    relay.up_gone();
                     if relay.up_failed {
                         continue;
                     }
@@ -820,7 +838,8 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
     }
     .await;
     // Every exit lets the far end go: its close frame when it is still open, nothing when it already ended.
-    relay.close_up().await;
+    // No exit here is the plane's UP_END (that was applied above): an open body is shut unended and reset.
+    relay.close_up(false).await;
     effects.observed_usage(task.usage());
     outcome.map(|()| Relayed { gone: relay.gone })
 }

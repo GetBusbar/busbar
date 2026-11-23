@@ -266,6 +266,14 @@ pub(super) fn riding(state: &mut State) -> Option<Riding<'_>> {
 }
 
 impl Riding<'_> {
+    /// `NativeConnection::multiplexes`.
+    pub(super) fn multiplexes(&self) -> bool {
+        match self {
+            Self::Alone(conn) => conn.multiplexes(),
+            Self::Shared(shared) => shared.with(|conn| conn.multiplexes()),
+        }
+    }
+
     /// `NativeConnection::offer_sealed`.
     pub(super) fn offer_sealed(&mut self, slots: crate::outbound::seal::Slots) {
         match self {
