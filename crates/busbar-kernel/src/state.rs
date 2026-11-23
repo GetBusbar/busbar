@@ -1121,7 +1121,23 @@ impl AppHandle {
             .push(Arc::from(applier));
     }
 
+    /// Both callback phases of a publication, under the caller's application lock. A synchronous
+    /// applier that panics cannot skip the others or the asynchronous phase (the native root joins
+    /// the generation it retired there): every callback runs, and the first panic resumes after.
     async fn finish_apply(&self, next: &Arc<App>) {
+        let appliers = self
+            .appliers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let mut panicked = None;
+        for applier in appliers {
+            if let Err(payload) =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| applier(next)))
+            {
+                panicked.get_or_insert(payload);
+            }
+        }
         let appliers = self
             .async_appliers
             .lock()
@@ -1131,6 +1147,9 @@ impl AppHandle {
             applier(next.clone()).await;
         }
         next.plane_refresh.finish();
+        if let Some(payload) = panicked {
+            std::panic::resume_unwind(payload);
+        }
     }
 
     pub fn attach_on_swap(&self, attach: fn(&Arc<dyn busbar_kernel::plane_driver::EngineHost>)) {
@@ -1351,15 +1370,7 @@ impl AppHandle {
             attach(&host);
         }
         self.set_snapshot_host(host);
-
-        let appliers = self
-            .appliers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        for applier in appliers {
-            applier(&next);
-        }
+        // The synchronous appliers run in `finish_apply`, which every caller awaits next.
         Ok(next)
     }
 
