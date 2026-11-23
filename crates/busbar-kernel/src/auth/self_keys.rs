@@ -53,7 +53,7 @@ pub(crate) trait SelfServeKeys: Send + Sync {
 /// against each other, no lost update).
 ///
 /// THIS IS THE 1.5.2 TOKEN-EXCHANGE BUG FIX. Before it, a self-serve exchange minted a key bound to
-/// `user:<sub>` but NEVER materialised that group in the cost model, so the very first request on the
+/// `user:<sub>` but NEVER materialised that group in the cost tables, so the very first request on the
 /// minted key failed CLOSED with `429 group '<user:sub>' is not configured` (`MissingGroup`) —
 /// contradicting the documented "budget auto-provisioned … created on first exchange". The mint now
 /// provisions the `user:<sub>` LEAF under the resolved team (limits stamped from the team's

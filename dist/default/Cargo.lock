@@ -345,7 +345,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-header"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-header?rev=67272a60faef3ceebc40426dc7869858b6b64149#67272a60faef3ceebc40426dc7869858b6b64149"
+source = "git+https://github.com/GetBusbar/busbar-auth-header?rev=0b6a1df291722a5434aec833630aa9b76a6cfb0e#0b6a1df291722a5434aec833630aa9b76a6cfb0e"
 dependencies = [
  "busbar-plugin-abi",
  "serde",
@@ -719,6 +719,7 @@ dependencies = [
  "busbar-kernel-breaker",
  "busbar-plugin-abi",
  "foldhash 0.2.0",
+ "tokio",
 ]
 
 [[package]]
@@ -762,7 +763,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-a2a"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-a2a?rev=6e0f1f5efb8083d0bf78fd710ba57416ba4fe7fe#6e0f1f5efb8083d0bf78fd710ba57416ba4fe7fe"
+source = "git+https://github.com/GetBusbar/busbar-plane-a2a?rev=ca9ad123227cd0d95cb6603a29028e9ed8648a9c#ca9ad123227cd0d95cb6603a29028e9ed8648a9c"
 dependencies = [
  "busbar-plugin-abi",
  "pbjson",
@@ -827,7 +828,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-streaming"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-streaming?rev=676dc0e27f018affb1b3683391187d59db988303#676dc0e27f018affb1b3683391187d59db988303"
+source = "git+https://github.com/GetBusbar/busbar-plane-streaming?rev=200281c8b9c79c99400f06b9615d62ef4968b5a5#200281c8b9c79c99400f06b9615d62ef4968b5a5"
 dependencies = [
  "bumpalo",
  "busbar-contract",
