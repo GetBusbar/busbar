@@ -293,12 +293,12 @@ async fn total(store: &CoreStore, unit: &UnitCheckpoint) -> Count {
     ledger
         .models
         .iter()
-        .filter(|model| model.model == unit.lane)
-        .fold(Count::ZERO, |sum, model| {
+        .filter(|lane| lane.model == unit.lane)
+        .fold(Count::ZERO, |sum, lane| {
             sum.checked_add(
                 Count::from_stored(
-                    model.usage_units.get("work").copied().unwrap_or(0),
-                    model.scale,
+                    lane.usage_units.get("work").copied().unwrap_or(0),
+                    lane.scale,
                 )
                 .unwrap(),
             )

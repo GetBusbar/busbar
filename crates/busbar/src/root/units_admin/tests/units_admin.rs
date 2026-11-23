@@ -1932,21 +1932,21 @@ async fn application_over_counts(
         settings.is_object(),
         "the actual Store settings are an object"
     );
-    let dialects: json::Value =
+    let protocols: json::Value =
         json::parse_value(include_str!("../../tests/fixtures/plane_node_dialects.json").as_bytes())
             .expect("the actual model dialects are recorded");
-    let dialect = dialects["body_model"]
+    let protocol = protocols["body_model"]
         .as_object()
         .and_then(|rows| rows.iter().next().map(|(key, _)| key))
         .expect("the distribution links a model dialect");
     let providers = busbar_kernel::config::providers::catalog_from_str(
-        &format!("wire:\n  protocol: {dialect}\n  base_url: http://127.0.0.1:9\n"),
+        &format!("wire:\n  protocol: {protocol}\n  base_url: http://127.0.0.1:9\n"),
         &crate::root::boot::axis_test_grammar(),
     )
     .expect("the actual wire provider has its catalog declaration");
     let operator = crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(&json::json!({
-        "providers": {"wire": {"protocol": dialect, "base_url": "http://127.0.0.1:9", "api_key": "none"}},
+        "providers": {"wire": {"protocol": protocol, "base_url": "http://127.0.0.1:9", "api_key": "none"}},
         // ROOT-TERM-CUT: the model and its card are the llm plane's own, in its block (term `pools`).
         "pools": {"models": {"m": {"provider": "wire"}}, "rate_card": one_lane_plane_card()},
         "auth": {"chain": [], "admin_auth": [operator]},
@@ -2067,13 +2067,13 @@ async fn the_ledger_paths_answer_counts_times_card_and_survive_a_restart() {
         1,
         "the store holds the one model's counts"
     );
-    let model = &stored.models[0];
+    let stored_lane = &stored.models[0];
     assert_eq!(
-        model.model, lane,
+        stored_lane.model, lane,
         "the row is keyed by the plane-qualified lane it was recorded on"
     );
     assert_eq!(
-        model.scale,
+        stored_lane.scale,
         busbar_contract::count::COUNT_SCALE,
         "the persisted envelope declares micro-units"
     );
@@ -2082,7 +2082,9 @@ async fn the_ledger_paths_answer_counts_times_card_and_survive_a_restart() {
         .map(|(unit, quantity)| (unit.clone(), busbar_contract::count::Count::from(*quantity)))
         .collect();
     assert_eq!(
-        model.counts().expect("the stored scale decodes exactly"),
+        stored_lane
+            .counts()
+            .expect("the stored scale decodes exactly"),
         expected_counts,
         "the stored envelope retains the original whole-unit quantity, never spend"
     );

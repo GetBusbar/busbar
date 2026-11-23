@@ -657,12 +657,12 @@ mod native_route_plan {
     struct Plane {
         routes: Vec<RouteInfo>,
         openapi: Option<String>,
-        dialect: &'static [u8],
+        protocol: &'static [u8],
         rendered: Mutex<Vec<(u32, u32, Vec<u8>)>>,
     }
 
     impl Plane {
-        fn new(routes: &[(u32, u32, u32, &str)], dialect: &'static [u8]) -> Arc<Self> {
+        fn new(routes: &[(u32, u32, u32, &str)], protocol: &'static [u8]) -> Arc<Self> {
             let admin = routes.iter().any(|(_, flags, _, _)| *flags == ROUTE_ADMIN);
             Arc::new(Self {
                 routes: routes
@@ -682,18 +682,18 @@ mod native_route_plan {
                     })
                     .collect(),
                 openapi: admin.then(|| "{}".to_owned()),
-                dialect,
+                protocol,
                 rendered: Mutex::default(),
             })
         }
 
         /// A plane of data routes `(route, methods, pattern)`.
-        fn data(routes: &[(u32, u32, &str)], dialect: &'static [u8]) -> Arc<Self> {
+        fn data(routes: &[(u32, u32, &str)], protocol: &'static [u8]) -> Arc<Self> {
             let routes: Vec<_> = routes
                 .iter()
                 .map(|(route, methods, pattern)| (*route, 0, *methods, *pattern))
                 .collect();
-            Self::new(&routes, dialect)
+            Self::new(&routes, protocol)
         }
 
         /// A plane of operator admin routes `(route, methods, pattern)`.
@@ -789,7 +789,7 @@ mod native_route_plan {
                 .push((req.route, what, arg.to_vec()));
             sink(PlaneOut::Respond { status: 413 });
             sink(PlaneOut::Header("content-type", b"application/json"));
-            sink(PlaneOut::Body(self.dialect));
+            sink(PlaneOut::Body(self.protocol));
             sink(PlaneOut::End);
             Ok(())
         }
@@ -1508,13 +1508,13 @@ mod native_route_plan {
     /// The models plane's tables: models `alpha` and `beta`, pool `fast` routing `alpha` and pool
     /// `slow` routing `beta`.
     fn models_plane() -> ConfigTables {
-        let lane = |model: &str| LaneInput {
-            member: model.into(),
+        let lane = |member: &str| LaneInput {
+            member: member.into(),
             provider: "p".into(),
             base_url: "https://127.0.0.1/api".into(),
             max_concurrent: 1,
         };
-        let pool = |name: &str, lane_idx| MemberSetInput {
+        let set = |name: &str, lane_idx| MemberSetInput {
             name: name.into(),
             members: vec![SetMemberInput {
                 lane_idx,
@@ -1526,7 +1526,7 @@ mod native_route_plan {
             std::collections::BTreeMap::from([("alpha".to_owned(), 0), ("beta".to_owned(), 1)]);
         ConfigTables::of(
             &[lane("alpha"), lane("beta")],
-            &[pool("fast", 0), pool("slow", 1)],
+            &[set("fast", 0), set("slow", 1)],
             by_model.iter(),
             busbar_contract::config::UpstreamCreds::Own,
         )
@@ -1619,12 +1619,12 @@ mod native_route_plan {
         }];
         let mut resolved = config::resolve_with_provider_planes(&deploy, &defs, &planes).unwrap();
         let plan = resolved.catalogs.remove("chat").unwrap();
-        let models: std::collections::BTreeSet<&str> = plan
+        let members: std::collections::BTreeSet<&str> = plan
             .targets()
             .values()
             .map(|target| target.member.as_str())
             .collect();
-        assert_eq!(models, std::collections::BTreeSet::from(["m", "n"]));
+        assert_eq!(members, std::collections::BTreeSet::from(["m", "n"]));
         for (entry, other) in [("m", "n"), ("n", "m")] {
             let walk = plan.select(entry).expect("a configured model is an entry");
             assert_eq!(

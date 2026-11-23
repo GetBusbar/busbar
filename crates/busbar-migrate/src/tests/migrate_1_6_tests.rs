@@ -399,7 +399,7 @@ fn billed(
     card: &std::collections::BTreeMap<String, busbar_kernel::config::RateEntryCfg>,
     counts: &[(&str, u64)],
 ) -> u128 {
-    let model = busbar_kernel::cost::CostBasis::resolve_parts(
+    let basis = busbar_kernel::cost::CostBasis::resolve_parts(
         Some(card),
         0,
         &std::collections::BTreeMap::new(),
@@ -408,7 +408,7 @@ fn billed(
         .iter()
         .map(|(class, n)| ((*class).to_owned(), busbar_kernel_ledger::cost::whole(*n)))
         .collect();
-    model
+    basis
         .price_counts_nanos(LANE, &counts)
         .unwrap_or_else(|| panic!("{LANE} prices {counts:?}"))
 }

@@ -2046,7 +2046,7 @@ impl Steps<'_> {
             .services
             .as_ref()
             .and_then(|s| s.installed_dest_judge());
-        let pools = services.plane_sets();
+        let sets = services.plane_sets();
         let intents = KernelIntents::new(
             Arc::new(self.shared.records.clone()),
             self.shared.push.clone(),
@@ -2071,7 +2071,7 @@ impl Steps<'_> {
                 judge,
                 self.trust.clone(),
                 connections,
-                Some(pools),
+                Some(sets),
             ),
             services.standing(),
         ));
