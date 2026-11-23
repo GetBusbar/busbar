@@ -912,7 +912,12 @@ pub(crate) fn cells_onto(
     let mut composed = base.composed().unwrap_or_default();
     for (lane, class, nanos) in cells {
         let entry = composed.entry(lane.clone()).or_default();
-        if busbar_kernel_ledger::cost::split_measurement_lane(lane).is_some() {
+        // A unit lands where the lane prices it: a measurement lane, and a lane that prices its
+        // classes under `units` (`RateEntryCfg::class_rates` reads nothing else there), take the
+        // exact rate under `units`.
+        if busbar_kernel_ledger::cost::split_measurement_lane(lane).is_some()
+            || entry.prices_tokens_by_units()
+        {
             entry.units.insert(
                 class.clone(),
                 busbar_kernel_ledger::cost::UnitRate::from_nanos(*nanos),
