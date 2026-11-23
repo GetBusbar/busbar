@@ -128,7 +128,9 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
         &include_str!("../../../../../dist/default/tests/fixtures/law7_plane_sections.yaml")
             .replace("{data_port}", "0")
             .replace("{admin_port}", "0")
-            .replace("{agent_port}", "0"),
+            // The fronted agent is an egress destination: its target must name a real port (no
+            // request reaches it; port 0 locates no authority to seal its anchors at).
+            .replace("{agent_port}", "1"),
     )
     .expect("the shared plane sections fixture parses");
     let mut fixtures: std::collections::BTreeMap<&'static str, serde_json::Value> = planes
