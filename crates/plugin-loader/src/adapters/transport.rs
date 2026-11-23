@@ -815,7 +815,7 @@ fn walk(
                 }
             }
             tag::RENDEZVOUS => TransportOut::Rendezvous(rec.text()?),
-            tag::ICE_TERMS => ice_terms(&rec)?,
+            tag::ICE_TERMS => connectivity_terms(&rec)?,
             tag::ICE_CANDIDATE => TransportOut::IceCandidate(rec.text()?),
             tag::PATH_BIND => {
                 let p = rec.pod::<t::PathReqRec>()?;
@@ -909,7 +909,7 @@ fn pairs(tail: &[u8]) -> Result<Records<'_>, Bad> {
 }
 
 /// Connectivity terms: the terms record + exactly four nested TEXT (local ufrag, local pwd, remote ufrag, remote pwd).
-fn ice_terms<'o>(rec: &Rec<'o>) -> Result<TransportOut<'o>, Bad> {
+fn connectivity_terms<'o>(rec: &Rec<'o>) -> Result<TransportOut<'o>, Bad> {
     let (r, tail) = rec.pod_tail::<t::IceTermsRec>()?;
     reserved(r._r)?;
     bits(r.flags, ICE_CONTROLLING)?;
