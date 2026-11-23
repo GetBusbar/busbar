@@ -185,7 +185,7 @@ pub struct App {
     /// `base_url` (verbatim, no `/v1`). `None` ⇒ no hosted login (config_validate requires it when
     /// any `browser_login` method is configured). Rebuilt on every apply/reload.
     pub public_url: Option<String>,
-    /// THE ISSUER OF CORE CREDENTIALS (OAUTH-CORE section 2): built on every boot and reload, with
+    /// THE ISSUER OF CORE CREDENTIALS (the core-issuer design, section 2): built on every boot and reload, with
     /// or without an issuer settings block, and serving nothing until its preconditions hold
     /// (`public_url`, a core store, a protected resource). `None` only in a build that links no
     /// owner (`crate::issuer::seam`); the composition root always installs one.
