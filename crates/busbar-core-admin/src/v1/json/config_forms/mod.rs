@@ -206,11 +206,11 @@ pub(super) fn schema_document() -> Value {
 
 fn export_schema() -> Value {
     let capabilities = busbar_kernel::export::configuration_capabilities();
-    let streams = capabilities["streams"]
+    let producers = capabilities["streams"]
         .as_array()
         .expect("owning producer table is an array");
-    let names: Vec<_> = streams.iter().map(|s| s["name"].clone()).collect();
-    let fields: std::collections::BTreeSet<_> = streams
+    let names: Vec<_> = producers.iter().map(|s| s["name"].clone()).collect();
+    let fields: std::collections::BTreeSet<_> = producers
         .iter()
         .flat_map(|s| s["produced_fields"].as_array().unwrap())
         .map(|s| s.as_str().unwrap())
@@ -226,12 +226,12 @@ fn export_schema() -> Value {
     }));
     schema["required"] = json!(["module"]);
     let mut rules = Vec::new();
-    for stream in streams {
-        let present = json!({"required":["streams"],"properties":{"streams":{"type":"array","contains":{"const":stream["name"]}}}});
-        let then = if stream["fields_override"] == false {
+    for producer in producers {
+        let present = json!({"required":["streams"],"properties":{"streams":{"type":"array","contains":{"const":producer["name"]}}}});
+        let then = if producer["fields_override"] == false {
             json!({"properties":{"fields":{"type":"null"}}})
         } else {
-            let required: Vec<_> = stream["pinned_fields"]
+            let required: Vec<_> = producer["pinned_fields"]
                 .as_array()
                 .unwrap()
                 .iter()
@@ -241,10 +241,11 @@ fn export_schema() -> Value {
         };
         rules.push(json!({"if":present,"then":then}));
     }
-    // Enumerate the finite subscribed sets to prevent fields from a different stream. With omitted
-    // streams the module owns the default; runtime admission performs that context-dependent check.
-    for mask in 1..(1usize << streams.len()) {
-        let selected: Vec<_> = streams
+    // Enumerate the finite subscribed sets to prevent fields from a different stream. With
+    // no subscription stated the module owns the default; runtime admission performs that
+    // context-dependent check.
+    for mask in 1..(1usize << producers.len()) {
+        let selected: Vec<_> = producers
             .iter()
             .enumerate()
             .filter(|(i, _)| mask & (1 << i) != 0)
