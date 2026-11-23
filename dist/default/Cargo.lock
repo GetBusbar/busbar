@@ -9,6 +9,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "agui-sdk"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6ffad6bb6842005de954239d032ccf28db995aeadeb349bab4949e49a068d6d"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -551,8 +561,8 @@ dependencies = [
  "busbar-migrate",
  "busbar-plane-a2a",
  "busbar-plane-decisions",
- "busbar-plane-llm",
  "busbar-plane-mcp",
+ "busbar-plane-models",
  "busbar-plane-streaming",
  "busbar-plugin-abi",
  "busbar-plugin-loader",
@@ -789,26 +799,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "busbar-plane-llm"
-version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-llm?rev=409b1da1dfce5f962b59bdee473b067ebc3420b8#409b1da1dfce5f962b59bdee473b067ebc3420b8"
-dependencies = [
- "base64 0.22.1",
- "busbar-contract",
- "busbar-plugin-abi",
- "bytes",
- "crc32fast",
- "foldhash 0.2.0",
- "hex",
- "percent-encoding",
- "serde",
- "serde_json",
- "siphasher",
- "tracing",
- "zeroize",
-]
-
-[[package]]
 name = "busbar-plane-mcp"
 version = "1.6.0"
 source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp?rev=4aa70948a304cfe951d4eba015e7eca8f7d9e9f9#4aa70948a304cfe951d4eba015e7eca8f7d9e9f9"
@@ -823,6 +813,27 @@ dependencies = [
  "serde",
  "tracing",
  "url",
+ "zeroize",
+]
+
+[[package]]
+name = "busbar-plane-models"
+version = "1.6.0"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-llm?rev=f6afc887a09eee67f313d3bb6f02144ceed4a3ba#f6afc887a09eee67f313d3bb6f02144ceed4a3ba"
+dependencies = [
+ "agui-sdk",
+ "base64 0.22.1",
+ "busbar-contract",
+ "busbar-plugin-abi",
+ "bytes",
+ "crc32fast",
+ "foldhash 0.2.0",
+ "hex",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "siphasher",
+ "tracing",
  "zeroize",
 ]
 
