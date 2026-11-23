@@ -121,7 +121,7 @@ impl Proxy {
         &'a self,
         drv: &'a mut Driver<'a, N>,
         at: Mono,
-        req: PooledOut,
+        req: HostOut,
     ) -> impl std::future::Future<Output = Result<OwnedAnswer, CallError>> + Send + 'a {
         call::chain(&self.to, drv, FRAME, at, (), req, true)
     }

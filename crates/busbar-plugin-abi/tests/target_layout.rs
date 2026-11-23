@@ -9,7 +9,7 @@
 
 #![forbid(unsafe_code)]
 
-use busbar_plugin_abi::call::{Packer, Put};
+use busbar_plugin_abi::call::Packer;
 use busbar_plugin_abi::plane::Target;
 use busbar_plugin_abi::types::{Bytes, Slice, Str};
 
@@ -27,7 +27,7 @@ fn target_keeps_its_prefix_and_appends_one_admission_view() {
         admission: Bytes::new(b"admission"),
     };
     let mut packer = Packer::new();
-    (&target).put(&mut packer);
+    target.write(&mut packer);
     assert!(packer.fits());
     // attempt and flags in head; five texts; params, then admission appended last in blobs.
     assert_eq!(packer.counts(), (8, 5, 2));

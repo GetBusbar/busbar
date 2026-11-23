@@ -177,7 +177,7 @@ pub fn price_at_rate_card(
     rate_card: &RateCard,
     posting: &Posting,
 ) -> Result<Priced, Unpriceable> {
-    let pricing = card.lane_pricing(&posting.lane);
+    let pricing = rate_card.lane_pricing(&posting.lane);
     let fee_unit_price_nanos = pricing.rate_card.fee_unit_price_nanos();
     let lines = posting
         .quantities
