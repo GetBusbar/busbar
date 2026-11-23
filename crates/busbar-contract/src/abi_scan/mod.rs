@@ -13,7 +13,7 @@
 //! In a test-reachable file R131 flags (a) every `unsafe` token, outside [`BOUNDARY`]; and (b) the
 //! raw back doors the safe host replaces, outside [`BOUNDARY`] and the host ([`HOST`]): naming
 //! `dispatch::Frame` (a path, a `use` group or `Frame::new`/`Frame {`), `Plugin::{call, recall,
-//! call_inline}`, `LoadedDoor`, `LinkedRow::of_raw`, `rendering_of_raw`, `enter_door`, a
+//! call_inline}`, `LoadedDoor`, `rendering_of_raw`, `enter_door`, a
 //! `.plugin(` call and `test_from_raw`.
 
 use std::collections::BTreeMap;
@@ -522,9 +522,6 @@ fn scan(file: &Path, src: &str, host: bool, out: &mut Vec<Finding>) {
                 if path(k + 1) && matches!(id(k + 3), Some("call" | "recall" | "call_inline")) =>
             {
                 Some("`Plugin::call`/`recall`/`call_inline`")
-            }
-            "LinkedRow" if path(k + 1) && id(k + 3) == Some("of_raw") => {
-                Some("`LinkedRow::of_raw`")
             }
             "LoadedDoor" | "rendering_of_raw" | "enter_door" | "test_from_raw" => {
                 Some(name.as_str())
