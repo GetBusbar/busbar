@@ -147,7 +147,7 @@ pub(crate) fn telemetry_keep_counter(
     }
 }
 
-/// The first unbanked breaker trip for `(pool, lane)`: register its counter and keep the handle.
+/// The first unbanked breaker trip for `(set, lane)`: register its counter and keep the handle.
 #[cold]
 pub(crate) fn telemetry_breaker_trip_first(set_label: &str, lane_label: &str) {
     let words = crate::telemetry::MetricWords::of_fallback();
@@ -185,7 +185,7 @@ pub(crate) fn telemetry_unit_refusal_first(instance: &str, reason: &str) {
     );
 }
 
-/// The first unbanked failover for `(pool, reason)`: register its counter and keep the handle.
+/// The first unbanked failover for `(set, reason)`: register its counter and keep the handle.
 #[cold]
 pub(crate) fn telemetry_failover_first(set_label: &str, reason: &'static str) {
     let words = crate::telemetry::MetricWords::of_fallback();
@@ -235,7 +235,7 @@ pub(crate) fn telemetry_translation_first(from: &str, to: &str) {
     telemetry_keep_counter(&crate::telemetry::UNBANKED_TRANSLATIONS, from, to, counter);
 }
 
-/// The first unbanked upstream attempt for `(pool, lane)`: register its counter and keep the
+/// The first unbanked upstream attempt for `(set, lane)`: register its counter and keep the
 /// handle.
 #[cold]
 pub(crate) fn telemetry_upstream_attempt_first(set_label: &str, lane_label: &str) {
@@ -256,7 +256,7 @@ pub(crate) fn telemetry_upstream_attempt_first(set_label: &str, lane_label: &str
     );
 }
 
-/// The first unbanked upstream failure for `(pool, lane, disposition)`: register its counter and
+/// The first unbanked upstream failure for `(set, lane, disposition)`: register its counter and
 /// keep the handle.
 #[cold]
 pub(crate) fn telemetry_upstream_failure_first(
