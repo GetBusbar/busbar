@@ -115,15 +115,15 @@ pub fn metering_row(
 /// The closed refusal set of this step: two refusals, and there is no third.
 ///
 /// They are kept apart rather than collapsed because they are different answers to different
-/// questions and they carry different statuses. A pool the caller may not reach is settled before
+/// questions and they carry different statuses. A member set the caller may not reach is settled before
 /// pricing is asked about at all; a name with no configured rate is a bad request, not an exhausted
 /// budget. Collapsing them would make two refusals indistinguishable to anything reading the record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerifyRefusal<'n> {
-    /// The caller's key may not reach the pool it named, or a fallback pool reachable from it.
+    /// The caller's key may not reach the member set it named, or a fallback member set reachable from it.
     ///
     /// One refusal for both, on purpose: a denial must be indistinguishable from outside whether it
-    /// tripped on the requested pool or on a pool it would only have reached under exhaustion.
+    /// tripped on the requested member set or on a member set it would only have reached under exhaustion.
     NotAuthorized,
     /// A rate card is present and the name the caller supplied has no configured rate.
     NoRate {
@@ -189,11 +189,14 @@ pub trait PoolView {
     fn is_unpriced(&self, name: &str) -> bool;
 }
 
-fn pool_authorized(view: &dyn PoolView, pool: &str) -> Option<VerifyRefusal<'static>> {
+fn member_set_authorized(view: &dyn PoolView, pool: &str) -> Option<VerifyRefusal<'static>> {
     (view.has_key() && !view.pool_allowed(pool)).then_some(VerifyRefusal::NotAuthorized)
 }
 
-fn fallback_pools_authorized(view: &dyn PoolView, pool: &str) -> Option<VerifyRefusal<'static>> {
+fn fallback_member_sets_authorized(
+    view: &dyn PoolView,
+    pool: &str,
+) -> Option<VerifyRefusal<'static>> {
     if !view.has_key() || !view.key_is_scoped() {
         return None;
     }
@@ -203,7 +206,7 @@ fn fallback_pools_authorized(view: &dyn PoolView, pool: &str) -> Option<VerifyRe
     let mut current: Option<String> = None;
     loop {
         let next = view.on_exhausted_fallback(current.as_deref().unwrap_or(pool))?;
-        if let Some(refusal) = pool_authorized(view, &next) {
+        if let Some(refusal) = member_set_authorized(view, &next) {
             return Some(refusal);
         }
         if let Some(walked) = current.take() {
@@ -224,10 +227,10 @@ fn priced<'n>(view: &dyn PoolView, name: &'n str) -> Option<VerifyRefusal<'n>> {
 }
 
 pub fn destination_guard<'n>(view: &dyn PoolView, pool: &'n str) -> Result<(), VerifyRefusal<'n>> {
-    if let Some(r) = pool_authorized(view, pool) {
+    if let Some(r) = member_set_authorized(view, pool) {
         return Err(r);
     }
-    if let Some(r) = fallback_pools_authorized(view, pool) {
+    if let Some(r) = fallback_member_sets_authorized(view, pool) {
         return Err(r);
     }
     if let Some(r) = priced(view, pool) {
