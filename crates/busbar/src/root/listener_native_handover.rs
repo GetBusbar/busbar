@@ -28,7 +28,7 @@ use busbar_core_connector::framed_stream::session::{self, Feed, Inbound, Transpo
 use busbar_kernel::inbound::native::AcceptedConnection;
 use busbar_kernel::inbound::request_snapshot::ChargedRequestSnapshot;
 use busbar_kernel::plane_driver::port_duplex::{
-    ClientEvent, ClientMessages, Ending, SWITCHING_PROTOCOLS,
+    ClientEvent, ClientMessages, SessionLimit, SWITCHING_PROTOCOLS,
 };
 use busbar_kernel::plane_driver::port_session::{ClientSink, ToClient};
 use busbar_kernel::plane_driver::HeadFields;
@@ -101,24 +101,6 @@ pub(crate) fn bound(owner: &Arc<StreamOwner>, until: tokio::time::Instant) {
     }
 }
 
-/// An upgraded session's limit, held by one side at a time: the caller's side of the session
-/// ([`UpgradePipe`]) until the connection's hand-over, then the connection's supervisor
-/// ([`AdoptedConnection::until`]), which ends the adopted session at it as timed out
-/// (CR_TIMEOUT). One holder, so the session is ended at its limit once and for one reason.
-pub(crate) struct SessionLimit(Mutex<Option<tokio::time::Instant>>);
-
-impl SessionLimit {
-    /// The limit while the caller's side holds it; `None` once handed over (or never stated).
-    fn at(&self) -> Option<tokio::time::Instant> {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// The limit, handed to the connection's supervisor: the caller's side holds it no more.
-    pub(crate) fn hand_over(&self) -> Option<tokio::time::Instant> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
-    }
-}
-
 fn take_bound(owner: &Arc<StreamOwner>) -> Option<tokio::time::Instant> {
     let mut bounds = BOUNDS.lock().unwrap_or_else(PoisonError::into_inner);
     let at = bounds
@@ -128,9 +110,6 @@ fn take_bound(owner: &Arc<StreamOwner>) -> Option<tokio::time::Instant> {
 }
 
 struct PipeState {
-    /// The session reached its limit: the plane session is told the caller is gone, and nothing
-    /// more is written for it.
-    limited: bool,
     /// The plane committed with RESPOND(101).
     switched: bool,
     /// The plane wrote END for the caller.
@@ -140,8 +119,6 @@ struct PipeState {
     /// Where the caller's events are put, until the 101 hands it to the connection's supervisor (the pipe
     /// keeps no sender of its own after that: a supervisor that lets its sender go is a caller gone).
     to_plane: Option<mpsc::Sender<ClientEvent>>,
-    /// Why the session ends, when the end is not the plane's own orderly one.
-    cause: Option<Ending>,
 }
 
 /// THE CALLER'S SIDE OF AN UPGRADE REQUEST'S SESSION.
@@ -170,16 +147,13 @@ struct PipeState {
 /// timed out (CR_TIMEOUT: transport-ws 1013, RFC 6455 §7.4.1), not as a failure (1011), and
 /// cancels its request, so the unit settles the same way, once.
 pub(crate) struct UpgradePipe {
-    /// The session's latest end: its plane's stated ceiling, held here until the hand-over.
-    /// `None`: the plane states none (or no connection stands behind the pipe), or it was handed
-    /// over.
-    limit: Arc<SessionLimit>,
-    /// The limit's timer, made the first time the plane session waits for the caller.
-    alarm: Mutex<Option<std::pin::Pin<Box<tokio::time::Sleep>>>>,
+    /// The caller's messages and the session's latest end (its plane's stated ceiling, held there
+    /// until the hand-over; `None`: the plane states none, or no connection stands behind the
+    /// pipe), and whether the session was cut at it.
+    caller: ClientMessages,
     http: Arc<dyn ClientSink>,
     state: Mutex<PipeState>,
     kinds: Arc<MessageKinds>,
-    from_caller: Mutex<mpsc::Receiver<ClientEvent>>,
     /// The plane's pairs on its RESPOND(101), kept for the adopting transport's `begin`.
     answered: Mutex<Option<HeadFields>>,
     /// Where the connection goes at the 101. `None` only for a pipe no connection stands behind.
@@ -246,19 +220,15 @@ impl UpgradePipe {
     ) -> Arc<Self> {
         let (to_plane, from_caller) = mpsc::channel(CALLER_QUEUE);
         Arc::new(Self {
-            limit: Arc::new(SessionLimit(Mutex::new(until))),
-            alarm: Mutex::new(None),
+            caller: ClientMessages::new(from_caller, until),
             http,
             state: Mutex::new(PipeState {
-                limited: false,
                 switched: false,
                 ended: false,
                 offer: Vec::new(),
-                cause: None,
                 to_plane: Some(to_plane),
             }),
             kinds: Arc::new(MessageKinds::default()),
-            from_caller: Mutex::new(from_caller),
             answered: Mutex::new(None),
             hand,
         })
@@ -276,14 +246,7 @@ impl UpgradePipe {
     /// Whether the session was cut at its limit.
     #[cfg(test)]
     pub(crate) fn limited(&self) -> bool {
-        self.state().limited
-    }
-
-    /// Whether the session's limit has passed.
-    fn past_limit(&self) -> bool {
-        self.limit
-            .at()
-            .is_some_and(|until| tokio::time::Instant::now() >= until)
+        self.caller.limited()
     }
 
     /// The flags of the switched answer's body frames, for the response's piece producer.
@@ -349,10 +312,10 @@ impl ClientSink for UpgradePipe {
         let mut state = self.state();
         // A committed session past its limit is cut: what was offered and not taken, and
         // everything after it, is refused (the relay reads that as the caller gone).
-        if state.switched && !state.limited && self.past_limit() {
-            state.limited = true;
+        if state.switched && !self.caller.limited() && self.caller.past_limit() {
+            self.caller.cut();
         }
-        if state.limited {
+        if self.caller.limited() {
             return Poll::Ready(false);
         }
         loop {
@@ -375,9 +338,9 @@ impl ClientSink for UpgradePipe {
                     if state.switched {
                         return Poll::Ready(false);
                     }
-                    if self.past_limit() {
+                    if self.caller.past_limit() {
                         // A session is not committed past its limit: no 101 is written for it.
-                        state.limited = true;
+                        self.caller.cut();
                         return Poll::Ready(false);
                     }
                     state.switched = true;
@@ -391,7 +354,7 @@ impl ClientSink for UpgradePipe {
                                 hand,
                                 to_plane,
                                 self.adopted_head(hand),
-                                Arc::clone(&self.limit),
+                                Arc::clone(self.caller.limit()),
                             );
                         }
                     }
@@ -420,7 +383,7 @@ impl ClientSink for UpgradePipe {
                 }
                 ToClient::End => {
                     state.ended = true;
-                    if state.switched && state.cause.is_some() {
+                    if state.switched && self.caller.cause().is_some() {
                         // Not the plane's orderly end (the far end failed): the answer is left
                         // without its END, which the adopted transport writes as its close for a
                         // failure (E_REFUSE: 1011), never as a normal close.
@@ -433,47 +396,12 @@ impl ClientSink for UpgradePipe {
         }
     }
 
-    fn messages(&self) -> Option<&dyn ClientMessages> {
-        Some(self)
+    fn messages(&self) -> Option<&ClientMessages> {
+        Some(&self.caller)
     }
 
     fn cut(&self) -> Option<tokio_util::sync::CancellationToken> {
         self.http.cut()
-    }
-}
-
-impl ClientMessages for UpgradePipe {
-    fn poll_message(&self, cx: &mut Context<'_>) -> Poll<ClientEvent> {
-        // The limit first: a caller that is still talking at the limit is cut all the same.
-        // After the hand-over the limit is the connection's supervisor's, not this side's.
-        if let Some(until) = self.limit.at() {
-            if self.state().limited {
-                return Poll::Ready(ClientEvent::Gone);
-            }
-            let reached = {
-                let mut alarm = self.alarm.lock().unwrap_or_else(PoisonError::into_inner);
-                let sleep = alarm.get_or_insert_with(|| Box::pin(tokio::time::sleep_until(until)));
-                std::future::Future::poll(sleep.as_mut(), cx).is_ready()
-            };
-            if reached {
-                self.state().limited = true;
-                return Poll::Ready(ClientEvent::Gone);
-            }
-        }
-        let mut from_caller = self
-            .from_caller
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        match from_caller.poll_recv(cx) {
-            Poll::Pending => Poll::Pending,
-            Poll::Ready(Some(event)) => Poll::Ready(event),
-            // The supervisor let the session's sender go: the connection is over.
-            Poll::Ready(None) => Poll::Ready(ClientEvent::Gone),
-        }
-    }
-
-    fn ending(&self, cause: Ending) {
-        self.state().cause = Some(cause);
     }
 }
 

@@ -5,7 +5,7 @@
 //! the uninterpolated template, so every `${VAR}` is string text to every pass and a value a pass
 //! moves keeps its reference. A scratch copy I, R interpolated exactly as the boot interpolates it
 //! (the kernel's `interpolate_env_lookup`, Strict: an unset variable refuses, as 1.5.5 refused to
-//! boot), is read for exactly two uses: the value decisions 1.5.5 made on resolved values, and proof
+//! boot), is read for exactly two uses: the value judgements 1.5.5 made on resolved values, and proof
 //! two (interpolation parity). I is never written, hashed, reported or logged, and it is wiped on
 //! drop. A pass that must compute a new value from a slot whose template holds `${` refuses
 //! ([`computed`]), so no environment value is ever computed into the file.
@@ -73,7 +73,7 @@ impl Template {
         &self.tree
     }
 
-    /// I: the tree 1.5.5's value decisions are made on.
+    /// I: the tree 1.5.5's value judgements are made on.
     pub(crate) fn resolved(&self) -> &Value {
         &self.resolved
     }

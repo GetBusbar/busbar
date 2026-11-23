@@ -77,6 +77,17 @@ crate::kind! {
             /// atomically, in this instance's namespace before admitting the request; a lost claim refuses the
             /// request R_REPLAYED. An answer carrying REPLAY is never verdict-cached.
             REPLAY = 0x010B;
+            /// 1.6 growth (A4), verify answer of a responder image (D_RESPONDER) only: RSP_FIELD* (pair shape: one
+            /// response field core writes onto the answer of this request; lowercase token name, value without
+            /// CR/LF/NUL; at most 16 fields and 8 KiB; never a pseudo-header, `content-length`,
+            /// `transfer-encoding`, `connection`, `keep-alive`, `upgrade`, `te`, `trailer`, `proxy-*`, `host`,
+            /// `set-cookie`, `www-authenticate`, `retry-after` or `content-type`), then RSP_STATUS? (Pod U32Rec,
+            /// 200..=299; only on a head whose method is in the image's D_RESPONDER mask): core answers that status
+            /// with an empty body and calls no verifier. A responder answers OK with these or REFUSED NOT_MINE.
+            /// Any ID_*, STRIP, FACT, REPLAY or ISSUED_WANTED from a responder, or an RSP_* from any other image,
+            /// is a FAULT.
+            RSP_FIELD = 0x010C;
+            RSP_STATUS = 0x010D;
             /// verify answer instead of a verdict: "look up the core-issued credential with this id" (text).
             /// Core looks it up under this plugin's D_ISSUED_KIND and calls the same method again with
             /// AuthReq.issued set (sync verify) or Q_ISSUED added (verify_io). At most once per request.
@@ -178,6 +189,12 @@ crate::kind! {
             /// credential refusal with the image's text. Core never reads the credential itself; an image
             /// that states no such item is never called this way.
             D_JUDGE_CREDENTIAL = 0x018C;
+            /// 1.6 growth (A4), describe: Pod MaskRec, mask = the route vocabulary's method bits (non-zero, at most
+            /// one item). It marks the image a RESPONDER: core runs it before every verifier on every head of its
+            /// chain (routed, unrouted and wrong-method), never caches its answer, never takes an identity from it
+            /// and lets it answer RSP_STATUS only for a method in `mask`. A responder states no D_CRED_HEADER and no
+            /// D_CARRIER (DescribeInvalid otherwise), so it never sees a credential and core strips nothing for it.
+            D_RESPONDER = 0x018D;
             /// 1.6 growth, verify input in record form: V_METHOD (TEXT), V_URL (TEXT, the absolute URL as the
             /// client addressed it), V_FIELD* (pair shape: each presented carrier this instance declared, proof
             /// fields included, and nothing else).

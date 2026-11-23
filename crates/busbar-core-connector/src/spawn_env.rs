@@ -117,7 +117,7 @@ impl SpawnEnv {
 }
 
 /// THE HOST'S ENVIRONMENT REFRESHER: the host's one refresher (`busbar_kernel::refresh`), the same
-/// bounded pool that keeps every served credential, renewing each held environment once a
+/// bounded reuse set that keeps every served credential, renewing each held environment once a
 /// [`SPAWN_ENV_LEASE`]. Its threads that cannot start stop the process (exit 2).
 pub(crate) use refresher::keep;
 

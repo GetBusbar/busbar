@@ -45,8 +45,13 @@ pub async fn stats(
         })
         .collect();
 
+    // A key granted every pool reaches a lane that sits in no pool as well.
+    let reaches_every_pool = gov
+        .key
+        .as_ref()
+        .is_some_and(|key| crate::plane_grants::grant::Grants::of(key).reaches_every("pool"));
     let lane_visible = |i: usize| -> bool {
-        if !restricted {
+        if !restricted || reaches_every_pool {
             return true;
         }
         view.pools()
@@ -57,7 +62,18 @@ pub async fn stats(
 
     let lanes: Vec<Value> = (0..view.lane_count())
         .filter(|&i| lane_visible(i))
-        .map(|i| lane_body(app.store.snapshot(i, t), t))
+        .map(|i| {
+            let mut snap = app.store.snapshot(i, t);
+            // The served path counts into the walk's breaker, not the Store's own cells.
+            if let Some((ok, err)) = view
+                .lane_view(i)
+                .and_then(|lane| seats_lifetime(&app, lane.model))
+            {
+                snap.ok = ok;
+                snap.err = err;
+            }
+            lane_body(snap, t)
+        })
         .collect();
 
     (
@@ -119,11 +135,11 @@ pub(crate) fn lane_body(snap: busbar_kernel::store::LaneSnapshot, t: u64) -> Val
     })
 }
 
-/// The grant kind of core's own pool table (`allowed_pools`, `governance::pool_allowed`): the kind
+/// The grant kind of core's own member set table (`allowed_pools`, `governance::pool_allowed`): the kind
 /// a catalog judges with where no seat declares a walk kind.
 pub const CORE_TABLE_KIND: &str = "pool";
 
-/// `qualifier` is the door's card qualifier (`DoorFacts.plane`), not a plane key: the catalogue is
+/// `qualifier` is the door's rate card qualifier (`DoorFacts.plane`), not a plane key: the catalogue is
 /// the plane it names ([`LaneQualifier::plane_key`](crate::plane_driver::dispatch::LaneQualifier::plane_key)).
 #[must_use]
 pub fn catalog_names(
@@ -149,7 +165,7 @@ pub fn catalog_names(
     // A name is listed exactly when admission would approve the key's call of it (Approve, ONE
     // PATH step 3: `plane_grants::grant::approves`, deny by default, `["*"]` = every item), so
     // the catalog never shows a name its caller cannot call. No seat declares a walk kind for
-    // core's own table, so core's pool kind judges it (`CORE_TABLE_KIND`).
+    // core's own table, so core's member set kind judges it (`CORE_TABLE_KIND`).
     let visible = |name: &str| -> bool {
         match gov.key.as_deref() {
             Some(key) => crate::plane_grants::grant::approves(key, Some(CORE_TABLE_KIND), name),
@@ -164,7 +180,7 @@ pub fn catalog_names(
         .collect();
     names.sort();
 
-    // A model is listed only when the grant reaches it by its own name: a pool grant does not
+    // A model is listed only when the grant reaches it by its own name: a member set grant does not
     // make the members it routes callable by name.
     let mut models: Vec<&str> = view
         .model_indices()
@@ -356,6 +372,15 @@ fn seats_usable(app: &App, at: u64) -> Option<LaneHealth> {
         }
     }
     down.map(LaneHealth::DownSince)
+}
+
+/// The lifetime `(ok, err)` of the member named `model` over every seat of `app` that walks it:
+/// `None` where no seat does.
+fn seats_lifetime(app: &App, model: &str) -> Option<(u64, u64)> {
+    app.port_seats
+        .iter()
+        .filter_map(|seat| seat.upstream.as_ref()?.lifetime(model))
+        .reduce(|(ok, err), (o, e)| (ok + o, err + e))
 }
 
 /// The first configured plane whose door slot did not open, and the Unix ms its refusal began.

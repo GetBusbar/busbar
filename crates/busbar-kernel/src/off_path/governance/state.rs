@@ -22,7 +22,7 @@ pub(crate) fn mod_era_text(name: &dyn std::fmt::Display) -> String {
     name.to_string()
 }
 
-/// `mod`: a usage delta re-keyed under its card era, built for a budget flush or a failed
+/// `mod`: a usage delta re-keyed under its rate card era, built for a budget flush or a failed
 /// request's refund into a rolled window.
 pub(crate) fn mod_dated_delta(delta: &UsageDelta, era: RawRateEra) -> UsageDelta {
     if era == RawRateEra::legacy(0) {
@@ -88,21 +88,25 @@ pub(crate) fn mod_token_series(
 
 /// `mod`: a key's grant list, built once per key mint or binding load (control plane).
 pub(crate) fn mod_grant_scopes(
-    pools: Option<Vec<String>>,
+    member_sets: Option<Vec<String>>,
     plane: Option<Vec<ScopeRef>>,
 ) -> Option<Vec<ScopeRef>> {
-    if pools.is_none() && plane.is_none() {
+    if member_sets.is_none() && plane.is_none() {
         return None;
     }
-    let mut list: Vec<ScopeRef> = pools.into_iter().flatten().map(ScopeRef::pool).collect();
+    let mut list: Vec<ScopeRef> = member_sets
+        .into_iter()
+        .flatten()
+        .map(ScopeRef::pool)
+        .collect();
     list.extend(plane.into_iter().flatten());
     Some(list)
 }
 
-/// `mod`: a self-serve key's pool grant, built once per self-serve mint or refresh (control
+/// `mod`: a self-serve key's member set grant, built once per self-serve mint or refresh (control
 /// plane: its only callers are in `crate::off_path::governance::self_serve`).
-pub(crate) fn pool_scopes(allowed_pools: Option<Vec<String>>) -> Option<Vec<ScopeRef>> {
-    let list = allowed_pools?;
+pub(crate) fn member_set_scopes(allowed_sets: Option<Vec<String>>) -> Option<Vec<ScopeRef>> {
+    let list = allowed_sets?;
     Some(list.into_iter().map(ScopeRef::pool).collect())
 }
 
@@ -677,7 +681,7 @@ impl crate::governance::revocation::RevocationSync {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(sub);
-        for (cut, _) in watching.into_iter().flat_map(|listed| listed.into_values()) {
+        for (cut, ..) in watching.into_iter().flat_map(|listed| listed.into_values()) {
             if let Some(cut) = cut.upgrade() {
                 cut.fire(sub, crate::governance::revocation::CutReason::Revoked);
             }
@@ -737,7 +741,7 @@ pub(crate) fn tickets_any_unsettled<K, T>(
 
 /// The scope kinds a plane grant field grants: `allowed_<root term>` of a loaded plane grants every
 /// kind that plane declares ([`crate::plane_grants::grant::grant_kinds`]). `allowed_pools` is the
-/// named pool grant, never a plane grant here; any other spelling grants nothing (`None`). Off the
+/// named member set grant, never a plane grant here; any other spelling grants nothing (`None`). Off the
 /// request path: read by configuration parse and validation (`crate::config::auth`,
 /// `crate::config_validate`) and the admin key mint.
 pub fn plane_grant_kinds(field: &str) -> Option<Vec<String>> {
