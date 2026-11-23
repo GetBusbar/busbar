@@ -43,6 +43,10 @@
 //!   (the members under `<path>` are those of another section) or `; <path>=*` (the document leaves
 //!   the members under `<path>` to the sender). A member is a name in backticks opening a table row
 //!   (`` | `start.streamSid` | ``) or a list item (`` * `model` ``); a dotted name is a path.
+//! - `discovery`: Google's discovery schemas, entered at `#/schemas/<Name>`. A pointer
+//!   `<member>=#/schemas/<Name>` wraps the message in an AIP-193 HTTP error envelope.
+//! - `smithy`: botocore rest-json models, entered at `#/shapes/<Name>`. Only body members
+//!   enter a structure; unions hold exactly one member and exceptions admit error discriminators.
 //!
 //! Several rows for one `(dialect, op, kind)` mean any of them (an event is valid when it is an
 //! instance of one of them).
@@ -82,6 +86,9 @@ use busbar_contract::json::{
     self, json, JsonContainerTrait as _, JsonValueMutTrait as _, JsonValueTrait as _, Map,
     SchemaCheck, Value,
 };
+
+#[path = "spec_models.rs"]
+mod models;
 
 /// Why a document, a table or a case was refused. It names the file and what is wrong with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -574,8 +581,9 @@ fn read_shape(reader: &str, name: &str, bytes: &[u8], pointer: &str) -> Result<S
     match reader {
         "schema" => schema(name, bytes, pointer).map(Shape::Schema),
         "members" => members(name, bytes, pointer).map(Shape::Members),
+        "discovery" | "smithy" => models::read(reader, name, bytes, pointer).map(Shape::Schema),
         other => Err(SpecError::new(format!(
-            "{name}: no reader `{other}` in this harness (it reads `schema` and `members`)"
+            "{name}: no reader `{other}` in this harness (it reads `schema`, `members`, `discovery` and `smithy`)"
         ))),
     }
 }
