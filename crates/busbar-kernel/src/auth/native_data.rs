@@ -2350,6 +2350,20 @@ impl NativeDataPending {
             .core_key()
             .is_some_and(super::native_keys::CoreKey::delegated)
     }
+    /// Only the original physical request's verified bearer can delegate. Ticket, anonymous,
+    /// issuer and plugin identities carry no such proof. Nested and hook units own no physical admission.
+    pub(crate) fn credential_key(&self) -> Option<&super::native_keys::CoreKey> {
+        if self.admitted().is_none()
+            || !self.context.effects_allowed()
+            || self.prepared.is_anonymous()
+            || self.prepared.ticket_record().is_some()
+            || !self.binding.connection().permits_credential()
+        {
+            return None;
+        }
+        self.prepared.core_key()
+    }
+
     pub(crate) fn pending(&self) -> &Arc<Pending> {
         &self.pending
     }
