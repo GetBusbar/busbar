@@ -14,6 +14,9 @@ use std::sync::Arc;
 
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const CLIENT: &str = "operator-device-client";
+/// The operator credential the deployment's admin chain admits (1.6 has no open admin posture): the
+/// operator's browser presents it to the approval pages on the admin listener.
+const OPERATOR: &str = crate::root::test_plugins::OPERATOR_TOKEN;
 const ASSERTION_TYPE: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
@@ -186,6 +189,9 @@ async fn submit(
             ("csrf_token", token),
             ("action", action),
         ]);
+    if let Some(bearer) = jar.operator_bearer() {
+        request = request.bearer_auth(bearer);
+    }
     if let Some(cookie) = jar.header_for("/oauth/device") {
         request = request.header(reqwest::header::COOKIE, cookie);
     }
@@ -220,7 +226,7 @@ async fn advertised_device_flow_requires_confirmation_mints_and_revokes() {
         "authorization_pending"
     );
     let grant = start(&subject).await;
-    let mut jar = Jar::new(true);
+    let mut jar = Jar::operator(true, OPERATOR);
     let token = screen(&client, &mut jar, &subject.admin, &grant).await;
     assert!(jar.header_for("/token").is_none());
     assert!(jar.header_for("/revoke").is_none());
@@ -317,7 +323,7 @@ async fn device_forms_refuse_missing_forged_replayed_and_cross_origin_csrf_and_a
     let client = subject.client.clone();
     for attack in ["missing", "forged", "cross-origin", "replay"] {
         let grant = start(&subject).await;
-        let mut jar = Jar::new(true);
+        let mut jar = Jar::operator(true, OPERATOR);
         let token = screen(&client, &mut jar, &subject.admin, &grant).await;
         let submitted = match attack {
             "missing" => "",
@@ -362,7 +368,7 @@ async fn device_forms_refuse_missing_forged_replayed_and_cross_origin_csrf_and_a
         );
     }
     let grant = start(&subject).await;
-    let mut jar = Jar::new(true);
+    let mut jar = Jar::operator(true, OPERATOR);
     let token = screen(&client, &mut jar, &subject.admin, &grant).await;
     let (status, page) = submit(
         &client,
@@ -493,7 +499,7 @@ async fn the_verification_uri_names_the_admin_listener_and_the_page_confirms_bef
         );
     }
 
-    let mut jar = Jar::new(false);
+    let mut jar = Jar::operator(false, OPERATOR);
     let (status, headers, entry) = send(
         &client,
         &mut jar,

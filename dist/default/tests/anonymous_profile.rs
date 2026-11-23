@@ -455,9 +455,11 @@ fn busbar(config: &Path, args: &[&str]) -> Command {
         .env_remove("BUSBAR_PROVIDERS")
         .env("BUSBAR_ADMIN_TOKEN", ADMIN_TOKEN)
         .env("MOCK_KEY", "k")
+        // A fixed loopback-test ed25519 secret, 64 hex characters (32 bytes): `auth.signing_key` must
+        // resolve to a 32-byte key (raw or hex), or the node refuses to boot.
         .env(
             "ANONYMOUS_SIGNING_KEY",
-            "anonymous-profile-signing-key-for-loopback-tests",
+            "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
         )
         .env("RUST_LOG", "info");
     command
