@@ -2428,6 +2428,12 @@ pub(crate) async fn claim(walk: &mut AdminWalk) -> Result<(), ReasonCode> {
                         ));
                     }
                 }
+                // Diagnostic: the completion refusal that ends the unit 503 / 401.
+                tracing::warn!(
+                    ?error,
+                    expected_refusal = ?walk.expected_refusal,
+                    "native admin claim did not complete"
+                );
                 walk.claim_failure = Some(error);
                 return if walk.expected_refusal.is_some() {
                     Err(ReasonCode::Unauthenticated)
