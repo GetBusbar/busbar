@@ -50,7 +50,7 @@ fn post(cell: &mut BudgetCell, lane: &str, rows: &[(&str, u64)]) {
 
 /// A capped bucket whose only cap is the count cap in `unit_caps`, as the resolved cost model
 /// lends a group bucket's named caps to its chain.
-fn bucket(unit_caps: &[(&'static str, u64)]) -> crate::cost::ChainBucket<'_> {
+fn bucket<'a>(unit_caps: &'a [(&'static str, u64)]) -> crate::cost::ChainBucket<'a> {
     crate::cost::ChainBucket {
         bucket_id: BUCKET,
         group_name: Some("s4-fleet"),

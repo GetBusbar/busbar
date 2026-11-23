@@ -17,8 +17,8 @@ use busbar_contract::transport::codes::{
 };
 use busbar_plugin_abi::host_side::caller::Accept;
 use busbar_plugin_abi::plane::{
-    ATT_HARD, ATT_RETRY, CARRIER_GRPC, FC_BILLING, FC_CONTEXT_LENGTH, FC_MEMBER_DOWN,
-    FC_RATE_LIMIT, FC_RETRY_ELSEWHERE, FC_SERVER, OUTBOUND_NONE,
+    ATT_HARD, ATT_RETRY, FC_BILLING, FC_CONTEXT_LENGTH, FC_MEMBER_DOWN, FC_RATE_LIMIT,
+    FC_RETRY_ELSEWHERE, FC_SERVER, OUTBOUND_NONE,
 };
 use busbar_ports::plane::core_carrier;
 
@@ -1396,7 +1396,7 @@ mod staged_attempt_caps {
                 members: "models",
             },
             want_keys: vec!["context_max".into()],
-            settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
+            settings_schema: Some(super::LLM_SETTINGS_SCHEMA.into()),
         }];
         let resolved = crate::config::resolve_with_provider_planes(&deploy, &definitions, &planes)
             .unwrap_or_else(|errors| panic!("{errors:?}"));
@@ -2184,7 +2184,6 @@ const LLM_SETTINGS_SCHEMA: &str = r##"{"$defs":{"set":{"properties":{"members":{
 /// stream, another carrier or a message is never sent.
 #[test]
 fn a_sighting_fetch_sends_a_further_plain_exchange_and_nothing_else() {
-    use busbar_plugin_abi::plane::CARRIER_WEBSOCKET;
     let fake = picking(Fake::default());
     {
         let mut pieces = fake.pieces.lock().unwrap();
@@ -2215,14 +2214,14 @@ fn a_sighting_fetch_sends_a_further_plain_exchange_and_nothing_else() {
     for refused in [
         UpExchange {
             id: 1,
-            carrier: CARRIER_WEBSOCKET,
+            carrier: core_carrier::WEBSOCKET,
             method: Some("GET".into()),
             body: Vec::new(),
             ..exchange()
         },
         UpExchange {
             id: 1,
-            carrier: CARRIER_GRPC,
+            carrier: core_carrier::GRPC,
             ..exchange()
         },
         UpExchange {
