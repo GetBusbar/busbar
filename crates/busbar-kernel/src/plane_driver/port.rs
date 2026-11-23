@@ -2075,6 +2075,7 @@ async fn drive_session(
         None => Resolver::new(intents, None),
     }
     .with_route(route)
+    .with_credential(effects.data.as_deref(), port)
     .with_admission(effects.admission.as_deref())
     // A LOOKUP never waits past the request's own deadline, whatever admitted it.
     .with_deadline(effects.request_deadline())
