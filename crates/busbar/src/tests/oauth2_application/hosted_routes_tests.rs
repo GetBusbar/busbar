@@ -95,6 +95,9 @@ async fn auth_token_absent_from_admin_router() {
     const WITNESS: &str = "actual root case auth_token_absent_from_admin_router completed";
     isolated!(CHILD, WITNESS);
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    // Register through the composition root's Once, shared with the native serving fixture.
+    // The hosted login must be present, and its issuer seam must be installed exactly once.
+    crate::dist_root_install::install();
 
     let (module, directory, settings) =
         crate::distribution::rig::actual_store("auth_token_absent_from_admin_router-actual-store");
