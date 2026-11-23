@@ -873,7 +873,12 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
                         relay.apply(task, last).await?;
                     }
                     notice.answer();
-                    continue;
+                    // The session ends here, as an engine ending does: the far end is let go, so the
+                    // unit settles inside the drain window whether or not the plane states D_ENDING
+                    // (a far end left open would hold the unit, and the drain, to its cut).
+                    relay.close_up(false).await;
+                    relay.gone = true;
+                    break;
                 }
                 Event::Up(Ok(Some(message))) => task.piece(
                     FROM_UPSTREAM,
