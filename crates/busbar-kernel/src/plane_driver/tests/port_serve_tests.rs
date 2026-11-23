@@ -145,6 +145,7 @@ struct Plane {
     end: Vec<It>,
     fault_pieces: bool,
     piece_log: PieceLog,
+    render_log: Mutex<Vec<(u32, Vec<u8>)>>,
     /// The conversations the plane rewrote its request to, one entry per applied rewrite.
     rewrites: Mutex<Vec<Vec<u8>>>,
     /// `rewrite` answers R_INVALID: the hook's rewrite does not fit this request (IF 8.6), and the
@@ -246,10 +247,11 @@ impl Calls for Plane {
     fn render(
         &self,
         _: &PlaneIn<'_>,
-        _: u32,
-        _: &[u8],
+        what: u32,
+        arg: &[u8],
         _: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<(), PortError> {
+        self.render_log.lock().unwrap().push((what, arg.to_vec()));
         Err(nope())
     }
 
@@ -723,6 +725,54 @@ fn gated_unit_local_answer_without_output_never_reaches_the_client() {
         ran.rejected_by_gate,
         Some(busbar_plugin_abi::fail::refused::R_POLICY)
     );
+}
+
+#[test]
+fn a_first_window_refusal_lends_the_renderer_the_original_request_with_its_rpc_id() {
+    use busbar_plugin_abi::plane::{tag, RENDER_REFUSAL};
+    use busbar_plugin_abi::records::Records;
+
+    let body = br#"{"jsonrpc":"2.0","id":"call-42","method":"tools/list"}"#;
+    let local = Plane {
+        request: vec![It::Respond(200), It::Body(b"local answer"), It::End],
+        ..Plane::default()
+    };
+    for plane in [local, forwarding()] {
+        let mut walk = Walk {
+            queue: VecDeque::from([candidate()]),
+            ..Walk::default()
+        };
+        let ran = run_walked(
+            &plane,
+            &req(),
+            body,
+            Drive {
+                resolver: &Resolver::new(&Store, Some([1; 32])),
+                members: Some(&mut walk),
+                send: Some(&mut Far),
+                dialect: "mcp",
+                refusals: &CoreRefusals::new(),
+                effects: &Gated::default(),
+                books: &Log::default(),
+                carrier: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            ran.rejected_by_gate,
+            Some(busbar_plugin_abi::fail::refused::R_POLICY)
+        );
+        let renders = plane.render_log.lock().unwrap();
+        let [(what, arg)] = renders.as_slice() else {
+            panic!("expected one refusal rendering");
+        };
+        assert_eq!(*what, RENDER_REFUSAL);
+        let mut records = Records::new(arg);
+        assert_eq!(records.next().unwrap().unwrap().tag, tag::REFUSAL);
+        let lent = records.next().expect("original request body").unwrap();
+        assert_eq!((lent.tag, lent.body), (tag::BODY, body.as_slice()));
+        assert!(records.next().is_none());
+    }
 }
 
 /// OUTPUT-GATE-COVERAGE: the session's END answer is screened like every other answer: content it hands the
