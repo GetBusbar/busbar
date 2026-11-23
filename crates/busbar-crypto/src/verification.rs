@@ -35,11 +35,9 @@ pub enum Phase {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unavailable;
 
-/// Revocable permission to use the compile-selected cryptographic implementation.
-pub trait Authority {
-    /// Check current authority without performing the cryptographic operation.
-    fn check(&self, operation: Operation, phase: Phase) -> Result<(), Unavailable>;
-}
+/// Revocable permission to use the compile-selected cryptographic implementation: the caller's check
+/// of current authority, called before and after each primitive without performing it.
+pub type Authority<'a> = dyn Fn(Operation, Phase) -> Result<(), Unavailable> + 'a;
 
 /// A primitive failure, preserving provider failure separately from invalid proof.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,18 +66,14 @@ impl core::fmt::Display for Failure {
 }
 impl std::error::Error for Failure {}
 
-struct Unrestricted;
-impl Authority for Unrestricted {
-    fn check(&self, _: Operation, _: Phase) -> Result<(), Unavailable> {
-        Ok(())
-    }
+fn admit_all(_: Operation, _: Phase) -> Result<(), Unavailable> {
+    Ok(())
 }
-static UNRESTRICTED: Unrestricted = Unrestricted;
 
 /// Borrowed authority applied separately to each primitive. It supplies no crypto implementation.
 #[derive(Clone, Copy)]
 pub struct Context<'a> {
-    authority: &'a dyn Authority,
+    authority: &'a Authority<'a>,
 }
 impl core::fmt::Debug for Context<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -90,14 +84,14 @@ impl core::fmt::Debug for Context<'_> {
 impl<'a> Context<'a> {
     /// Bind caller-owned authority; this does not cache an admission decision.
     #[must_use]
-    pub fn new(authority: &'a dyn Authority) -> Self {
+    pub fn new(authority: &'a Authority<'a>) -> Self {
         Self { authority }
     }
 
     /// Explicitly select callers with no additional runtime authority policy.
     #[must_use]
     pub fn unrestricted() -> Self {
-        Self::new(&UNRESTRICTED)
+        Self::new(&admit_all)
     }
 
     fn guarded<T>(
@@ -105,13 +99,9 @@ impl<'a> Context<'a> {
         operation: Operation,
         perform: impl FnOnce() -> Result<T, Error>,
     ) -> Result<T, Failure> {
-        self.authority
-            .check(operation, Phase::Before)
-            .map_err(|_| Failure::AuthorityUnavailable)?;
+        (self.authority)(operation, Phase::Before).map_err(|_| Failure::AuthorityUnavailable)?;
         let result = perform();
-        self.authority
-            .check(operation, Phase::After)
-            .map_err(|_| Failure::AuthorityUnavailable)?;
+        (self.authority)(operation, Phase::After).map_err(|_| Failure::AuthorityUnavailable)?;
         result.map_err(Failure::Provider)
     }
 

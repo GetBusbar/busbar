@@ -216,18 +216,14 @@
     },
     {
       "_pgo_comment": [
-        "The ONE target that does not train a profile, and the reason is written down rather than",
-        "implied. scripts/pgo-build.sh drives the trainer with a POSIX shell pipeline (background",
-        "jobs, `pkill -P`, an argv0 with no `.exe`); it has never been run on a Windows runner and",
-        "an untested trainer in the release path is a red release, not an optimisation. The runner",
-        "is still NATIVE, so this target takes the SAME single build step as the other four and the",
-        "same env block -- `pgo` is a parameter to that one step, not a second code path. Every",
-        "contract row except `pgo_applied` therefore applies here unchanged, and `pgo_floor` above",
-        "means a second target cannot join it without the count floor failing."
+        "Trained like every other binary target (WINDOWS-PGO-TRAIN): `busbar-release build` runs",
+        "release/pgo-workload.args (tools/system-hammer) on the native Windows runner. Windows has no",
+        "SIGTERM, so the hammer spawns each gateway with a console of its own and stops it by closing",
+        "that console (CTRL_CLOSE_EVENT, which the engine drains on), so the profile is written at exit."
       ],
       "target": "x86_64-pc-windows-msvc",
       "runner": "windows-latest",
-      "pgo": false,
+      "pgo": true,
       "archive": "zip",
       "exe": "busbar.exe",
       "arch": "x86_64",
