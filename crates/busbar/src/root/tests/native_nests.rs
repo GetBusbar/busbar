@@ -692,6 +692,7 @@ mod nest_custody {
                 .unwrap(),
             ),
             instance: "seat".into(),
+            lane: PortSeat::instance_lane("seat"),
             request_routes: Arc::new(
                 busbar_kernel::plane_driver::request_admission::RequestRoutes::new(
                     "seat", None, None, None,
@@ -771,9 +772,9 @@ mod nest_custody {
         }
 
         /// An ordinary admission of `key` on the seat, at the rig's cost, in the parent's window.
-        fn admit(&self, key: &Arc<VirtualKey>) -> Admit<'static> {
+        fn admit(&self, key: &Arc<VirtualKey>) -> Admit {
             Admit {
-                instance: "seat",
+                lane: PortSeat::instance_lane("seat"),
                 classes: Arc::from(Vec::<String>::new()),
                 key: Arc::clone(key),
                 cost: Arc::clone(&self.cost),
@@ -838,7 +839,7 @@ mod nest_custody {
                 .child(
                     UnitKey::new(parent.id),
                     key,
-                    "seat",
+                    &PortSeat::instance_lane("seat"),
                     Arc::from(Vec::<String>::new()),
                 )
                 .ok()
@@ -1931,7 +1932,7 @@ mod nest_custody {
             .child(
                 UnitKey::new(parent.id),
                 &key,
-                "seat",
+                &PortSeat::instance_lane("seat"),
                 Arc::from(Vec::<String>::new()),
             )
             .ok()
