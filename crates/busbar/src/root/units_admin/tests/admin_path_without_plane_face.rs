@@ -114,6 +114,11 @@ struct AdminSurface {
     _auth: Option<Arc<crate::root::min3_boot::fixture::auth::AuthFixture>>,
     bare: bool,
     _book: Option<Arc<crate::root::durability::NodeBook>>,
+    /// The mount's door is a test double (a Q71 node's): it holds no native authority, so a
+    /// request the mount serves itself is judged by it alone, while a request the mount hands
+    /// straight to the kernel's router (the audit page, an undeclared path) arrives native, as
+    /// the listener delivers every request, and the kernel's installed admin chain judges it.
+    door_double: bool,
 }
 
 impl AdminSurface {
@@ -124,7 +129,25 @@ impl AdminSurface {
             _auth: None,
             bare: false,
             _book: None,
+            door_double: false,
         }
+    }
+
+    /// Whether a request for `method path` reaches the listener native: always for a surface
+    /// whose door is the live one, and for a door double only when the mount does not serve the
+    /// path itself (the same two questions [`mount`] asks before taking a request into the loop).
+    fn native_for(
+        &self,
+        method: &str,
+        path: &str,
+    ) -> Option<&Arc<busbar_kernel::state::AppHandle>> {
+        let path = path.split('?').next().unwrap_or("");
+        let mount_serves = path.starts_with(busbar_contract::surface::ADMIN_PREFIX)
+            && busbar_core_admin::admin_codec::verbs::resolve(method, path)
+                .is_some_and(|resolved| served_here(&resolved));
+        self.native
+            .as_ref()
+            .filter(|_| self.bare || !self.door_double || !mount_serves)
     }
 
     fn served(
@@ -391,7 +414,7 @@ async fn send(
         .header(axum::http::header::CONTENT_TYPE, "application/json")
         .body(axum::body::Body::from(body))
         .expect("the request builds");
-    let (request, _physical_owners) = match &router.native {
+    let (request, _physical_owners) = match router.native_for(method, path) {
         Some(handle) => {
             let (request, owners) = native_request(handle, request, router.bare).await;
             (request, Some(owners))
@@ -1523,15 +1546,27 @@ async fn a_q71_node_replaying(
         .expect("the real admin deployment resolves");
     let rules = std::sync::Arc::new(crate::root::door_steps::Rules::default())
         as std::sync::Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (built, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        crate::root::test_plugins::trusted_config(&directory),
+    // The kernel's router below the mount judges what the mount hands it straight (the audit
+    // page, an undeclared path) with its installed native admin chain, as the served node does
+    // (`the_real_surface_bare_and_mounted`): 1.6 has no other admin verdict.
+    let config = crate::root::test_plugins::plaintext_listeners(config);
+    let plugins = crate::root::test_plugins::trusted_config(&directory);
+    let (opened, serving) = crate::root::min3_boot::fixture::open(&config, &plugins, rules)
+        .await
+        .expect("the admin fixture opens its native images")
+        .admit_serving()
+        .await;
+    let (mut built, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
+        config.clone(),
+        plugins,
         None,
         Default::default(),
         Default::default(),
         (None, None),
         None,
-        &rules,
+        &opened.rules,
+        Some(opened.core),
+        false,
     )
     .await
     .expect("the product builds the actual admin application");
@@ -1560,13 +1595,19 @@ async fn a_q71_node_replaying(
     if let Some(rotate) = rotate {
         rotate.await;
     }
+    let auth = Arc::new(
+        serving
+            .install_admin(&config, &mut built, &[])
+            .await
+            .expect("the configured native admin chain installs"),
+    );
     let app = std::sync::Arc::new(built);
     busbar_kernel::audit::auditlog::register_test_audit_stream(&app).await;
-    let (_data, bare, _handle) =
+    let (_data, bare, handle) =
         busbar_kernel::build_split_routers_with_limits(app, 1 << 20, 0, false);
     let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
     let sink = Arc::clone(&kept);
-    let mounted = mounted_over(bare, 1 << 20, door, move |units| {
+    let mut mounted = mounted_over(bare, 1 << 20, door, move |units| {
         units.admin.planes =
             Arc::new(|key: &str| (key == A_SERVED_PLANE.key).then_some(A_SERVED_PLANE));
         units.admin.records = Some(Arc::new(
@@ -1579,7 +1620,9 @@ async fn a_q71_node_replaying(
         units.admin.trust = trust;
         units.admin.replay_store = replay;
     })
-    .await;
+    .await
+    .served(handle, auth);
+    mounted.door_double = true;
     (mounted, kept)
 }
 
@@ -2029,47 +2072,47 @@ async fn the_four_q71_verbs_are_served_and_refuse_by_name() {
         );
     }
     assert_eq!(
-        over_as(
-            &node,
-            "POST",
-            "/api/v1/admin/plane-record-write",
-            r#"{"plane":"example","id":"n-1","body":{}}"#,
-            op
-        )
-        .await,
-        (
-            400,
-            r#"{"error":{"code":"invalid_request","message":"kind is required"}}"#.to_string()
-        )
+        refused_as(
+            over_as(
+                &node,
+                "POST",
+                "/api/v1/admin/plane-record-write",
+                r#"{"plane":"example","id":"n-1","body":{}}"#,
+                op
+            )
+            .await
+        ),
+        refusal_of(400, "invalid_request", "kind is required")
     );
     assert_eq!(
-        over_as(
-            &node,
-            "POST",
-            "/api/v1/admin/plane-record-write",
-            r#"{"plane":"nope","kind":"note","id":"n-1","body":{}}"#,
-            op
-        )
-        .await,
-        (
-            404,
-            r#"{"error":{"code":"not_found","message":"plane `nope` not found"}}"#.to_string()
-        )
+        refused_as(
+            over_as(
+                &node,
+                "POST",
+                "/api/v1/admin/plane-record-write",
+                r#"{"plane":"nope","kind":"note","id":"n-1","body":{}}"#,
+                op
+            )
+            .await
+        ),
+        refusal_of(404, "not_found", "plane `nope` not found")
     );
 
     assert_eq!(
-        over_as(
-            &node,
-            "POST",
-            "/api/v1/admin/plane-record-write",
-            r#"{"plane":"example","kind":"task","id":"t-1","body":{}}"#,
-            op
-        )
-        .await,
-        (
+        refused_as(
+            over_as(
+                &node,
+                "POST",
+                "/api/v1/admin/plane-record-write",
+                r#"{"plane":"example","kind":"task","id":"t-1","body":{}}"#,
+                op
+            )
+            .await
+        ),
+        refusal_of(
             403,
-            r#"{"error":{"code":"forbidden","message":"plane `example` may not write record kind `task`"}}"#
-                .to_string()
+            "forbidden",
+            "plane `example` may not write record kind `task`"
         )
     );
     assert_eq!(
@@ -2085,39 +2128,83 @@ async fn the_four_q71_verbs_are_served_and_refuse_by_name() {
     assert_eq!(committed["committed"], super::bound::RUNNING_RELEASE);
     assert_eq!(committed["hash"].as_str().map(str::len), Some(64));
     assert_eq!(
-        over_as(
-            &node,
-            "POST",
-            "/api/v1/admin/commit-upgrade",
-            r#"{"version":"0.0.1"}"#,
-            op
-        )
-        .await,
-        (
+        refused_as(
+            over_as(
+                &node,
+                "POST",
+                "/api/v1/admin/commit-upgrade",
+                r#"{"version":"0.0.1"}"#,
+                op
+            )
+            .await
+        ),
+        refusal_of(
             409,
-            format!(
-                r#"{{"error":{{"code":"conflict","message":"this node runs `{}`; it cannot commit `0.0.1`"}}}}"#,
+            "conflict",
+            &format!(
+                "this node runs `{}`; it cannot commit `0.0.1`",
                 super::bound::RUNNING_RELEASE
             )
         )
     );
 }
 
+/// What a refusal answers, read off the admin error envelope: `(status, error.code,
+/// error.message)`, the pair the 1.5.5 body `{"error":{code, message}}` carried. The 1.6 envelope
+/// (ADMIN-API r5 §1.2; owner decision 2026-11-12) adds the `BUSBAR-81xx` catalog code beside
+/// `error` and the request's id, reason, retryable and details inside it: the catalog code and the
+/// request id are checked here, the rest is the envelope builder's.
+fn refused_as((status, body): (u16, String)) -> (u16, String, String) {
+    let envelope: serde_json::Value = serde_json::from_str(&body)
+        .unwrap_or_else(|_| panic!("the refusal is the admin JSON envelope: {body}"));
+    assert!(
+        envelope["code"]
+            .as_str()
+            .is_some_and(|code| code.starts_with("BUSBAR-81")),
+        "the refusal names its BUSBAR-81xx catalog code: {body}"
+    );
+    assert!(
+        envelope["error"]["request_id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty()),
+        "the refusal names its request: {body}"
+    );
+    let text = |field: &str| {
+        envelope["error"][field]
+            .as_str()
+            .unwrap_or_else(|| panic!("the refusal carries error.{field}: {body}"))
+            .to_string()
+    };
+    (status, text("code"), text("message"))
+}
+
+fn refusal_of(status: u16, code: &str, message: &str) -> (u16, String, String) {
+    (status, code.to_string(), message.to_string())
+}
+
 #[tokio::test]
 async fn the_four_q71_verbs_refuse_an_unauthorized_caller_by_text() {
     crate::root::test_plugins::bind_operator();
-    const DOOR: &str = r#"{"error":{"code":"unauthorized","message":"missing or invalid admin credential (Bearer)"}}"#;
+    let door = || {
+        refusal_of(
+            401,
+            "unauthorized",
+            "missing or invalid admin credential (Bearer)",
+        )
+    };
     let scope = |needed: &str| {
-        format!(
-            r#"{{"error":{{"code":"forbidden","message":"insufficient scope: this endpoint requires `{needed}`"}}}}"#
+        refusal_of(
+            403,
+            "forbidden",
+            &format!("insufficient scope: this endpoint requires `{needed}`"),
         )
     };
 
     let (node, kept) = a_q71_node(a_door_that_identifies_the_operator()).await;
     for (method, path, body) in the_q71_verbs() {
         assert_eq!(
-            over_as(&node, method, path, &body, None).await,
-            (401, DOOR.to_string()),
+            refused_as(over_as(&node, method, path, &body, None).await),
+            door(),
             "{method} {path}: no credential is the door"
         );
     }
@@ -2127,32 +2214,34 @@ async fn the_four_q71_verbs_refuse_an_unauthorized_caller_by_text() {
     for (method, path, body) in the_q71_verbs() {
         let needed = if method == "GET" { "read-only" } else { "full" };
         assert_eq!(
-            over_as(
-                &tenants_node,
-                method,
-                path,
-                &body,
-                Some(THE_OPERATORS_CREDENTIAL)
-            )
-            .await,
-            (403, scope(needed)),
+            refused_as(
+                over_as(
+                    &tenants_node,
+                    method,
+                    path,
+                    &body,
+                    Some(THE_OPERATORS_CREDENTIAL)
+                )
+                .await
+            ),
+            scope(needed),
             "{method} {path}: an identified caller with no grant is told the scope"
         );
     }
 
     let (plain, _) = a_q71_node(a_door_that_identifies_the_operator()).await;
     let (_, _, commit) = the_q71_verbs()[2].clone();
-    assert_ne!(
-        over_as(
-            &plain,
-            "POST",
-            "/api/v1/admin/commit-upgrade",
-            &commit,
-            Some(THE_OPERATORS_CREDENTIAL)
-        )
-        .await,
-        (403, scope("full")),
-        "commit_upgrade under a full grant was refused with no operator key configured"
+    let (status, body) = over_as(
+        &plain,
+        "POST",
+        "/api/v1/admin/commit-upgrade",
+        &commit,
+        Some(THE_OPERATORS_CREDENTIAL),
+    )
+    .await;
+    assert!(
+        status != 403 || refused_as((status, body.clone())) != scope("full"),
+        "commit_upgrade under a full grant was refused with no operator key configured: {body}"
     );
 
     for sink in [kept, tenants_kept] {
