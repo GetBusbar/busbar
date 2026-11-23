@@ -147,9 +147,10 @@ mod layout_tests {
                 auth::LOGIN,
                 auth::OUTBOUND,
                 auth::REFRESH,
-                auth::SERVE
+                auth::SERVE,
+                auth::FRAME
             ],
-            [0, 1, 2, 3, 4]
+            [0, 1, 2, 3, 4, 5]
         );
         assert_eq!([hook::ON, hook::ON_IO], [0, 1]);
         assert_eq!(
@@ -194,6 +195,7 @@ mod layout_tests {
         use busbar_plugin_abi::plane as p;
         use busbar_plugin_abi::transport as t;
         assert_eq!(1u64 << auth::SERVE, a::M_SERVE);
+        assert_eq!(1u64 << auth::FRAME, a::M_FRAME);
         assert_eq!(1u64 << plane::CHANNEL, p::M_CHANNEL);
         assert_eq!(1u64 << plane::DEMUX, p::M_DEMUX);
         assert_eq!(1u64 << transport::EMIT, t::M_EMIT);
@@ -279,14 +281,16 @@ mod against_the_contract {
                 u(auth::LOGIN),
                 u(auth::OUTBOUND),
                 u(auth::REFRESH),
-                u(auth::SERVE)
+                u(auth::SERVE),
+                u(auth::FRAME)
             ],
             [
                 a::slot::verify,
                 a::slot::login,
                 a::slot::outbound,
                 a::slot::refresh,
-                a::slot::serve
+                a::slot::serve,
+                a::slot::frame
             ]
         );
         assert_eq!([u(hook::ON), u(hook::ON_IO)], [h::slot::on, h::slot::on_io]);
@@ -342,7 +346,7 @@ mod against_the_contract {
                 t::slot::offer
             ]
         );
-        // And the loader's own table of the 34 methods names them as the contract does.
+        // And the loader's own table of the 35 methods names them as the contract does.
         for (kind, names) in [
             (busbar_plugin_abi::types::KindCode::Store, &st::METHODS[..]),
             (busbar_plugin_abi::types::KindCode::Secret, &s::METHODS[..]),

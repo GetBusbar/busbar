@@ -547,3 +547,25 @@ fn a_styled_login_binding_takes_the_providers_acceptance_only_with_a_token_url()
         "a token_url (judged loopback at load) takes it"
     );
 }
+
+/// A1-FRAME-ABI: until A1-CORE-FRAME lands core does not frame held streams, so a binding of a STYLE_FRAME style
+/// is refused at boot (fail closed) with one diagnostic naming the upstream. A1-CORE-FRAME replaces this test.
+#[test]
+fn a_frame_style_binding_is_refused_at_boot_until_core_frames_held_streams() {
+    let cfg = connection_form();
+    let views = [UpstreamView {
+        name: "gh",
+        auth: Some(&cfg),
+        upstream_credentials: None,
+        stdio: false,
+    }];
+    let framed = |_: &str, _: &str| {
+        busbar_plugin_abi::auth::STYLE_FRAME | busbar_plugin_abi::auth::STYLE_PER_REQUEST
+    };
+    let refused = bind_upstreams(&views, &styles(), &[], &framed)
+        .err()
+        .expect("refused");
+    assert_eq!(refused.len(), 1);
+    assert!(refused[0].contains("`upstreams.gh.auth`"), "{refused:?}");
+    assert!(refused[0].contains("STYLE_FRAME"), "{refused:?}");
+}

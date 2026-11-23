@@ -523,6 +523,9 @@ pub struct UpstreamIn<'a> {
     pub caller_grant: Option<&'a [u8]>,
     /// core's refresh-ahead margin in seconds (`CredPolicy.refresh_ahead_s`), written as FACT(F_MIN_VALID_S).
     pub min_valid_s: u32,
+    /// 1.6 growth (A1): the binding's style declared STYLE_FRAME, so its answer must carry CHAIN_SEED (and any
+    /// other style's answer must not). Read by the answer decoder only; nothing is written for it.
+    pub framed: bool,
 }
 
 pub struct OutboundAnswer {
@@ -530,6 +533,25 @@ pub struct OutboundAnswer {
     pub query: Vec<(Box<str>, SecureVec)>,
     pub cache_s: u32,
     pub grant_update: Option<SecureVec>,
+    /// 1.6 growth (A1): CHAIN_SEED, present exactly when the binding's style is STYLE_FRAME (1..=1024 bytes).
+    pub chain_seed: Option<SecureVec>,
+}
+
+/// 1.6 growth (A1), one `frame` call (auth `M_FRAME`): wrap one message of a held stream. `chain` = the current
+/// state (CHAIN_SEED, then each [`FrameOut::chain_next`]), `payload` = the message (possibly empty), `last` = the
+/// orderly end (FRAME_LAST; the payload is then empty), `now_s` = core's clock reading for this operation.
+pub struct FrameIn<'a> {
+    pub chain: &'a [u8],
+    pub payload: &'a [u8],
+    pub last: bool,
+    pub now_s: u64,
+}
+
+/// 1.6 growth (A1), a `frame` OK answer: `out` = FR_OUT (the wrapped message, at most the payload length +
+/// 4 KiB), `chain_next` = FR_CHAIN_NEXT (1..=1024 bytes). Core replaces the attempt's state only on OK.
+pub struct FrameOut {
+    pub out: Vec<u8>,
+    pub chain_next: SecureVec,
 }
 
 /// 1.6 growth (E01, D_CARRIER `place`): where a declared credential carrier is presented.
@@ -603,6 +625,19 @@ pub trait AuthPort: Send + Sync + 'static {
         cx: CallCx,
         req: &'a ServeIn<'a>,
     ) -> BoxFut<'a, Result<ServeOut, PortError>>;
+    /// 1.6 growth (A1, `M_FRAME`, a STYLE_FRAME binding only): wrap one message of a held stream. A port that
+    /// does not declare the method answers `NotDeclared` without a call. A malformed answer (an unknown tag, a
+    /// missing or out-of-bounds FR_OUT or FR_CHAIN_NEXT) is a FAULT (`codec::auth::decode_frame`).
+    fn frame<'a>(
+        &'a self,
+        cx: CallCx,
+        req: &'a FrameIn<'a>,
+    ) -> BoxFut<'a, Result<FrameOut, PortError>> {
+        let _ = (cx, req);
+        Box::pin(core::future::ready(Err(PortError::Call(
+            busbar_plugin_abi::fail::CallError::NotDeclared,
+        ))))
+    }
 }
 
 /// Round 29. `path` = the path below the mount; `client` = the matched `provisioning.clients` name.

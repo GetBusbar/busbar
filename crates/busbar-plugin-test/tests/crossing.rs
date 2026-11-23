@@ -389,6 +389,7 @@ fn upstream<'a>(headers: &'a [Pair<'a>], caller_cred: &'a [Pair<'a>]) -> Upstrea
         scope: None,
         caller_grant: None,
         min_valid_s: 0,
+        framed: false,
     }
 }
 
