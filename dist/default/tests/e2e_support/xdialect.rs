@@ -4250,9 +4250,25 @@ pub fn run(plane: &str) {
         .unwrap_or_else(|why| panic!("XDIALECT {plane}: the translation table is refused:\n{why}"));
     let mut matrix = Matrix::boot(plane, &table);
     let mut results: Vec<(&Cell, Vec<Fault>)> = Vec::new();
+    // DIAGNOSTIC: the node's own words for the first failing stream cell, printed once (the test
+    // can end on its time limit, when no panic prints the node's log).
+    let mut stream_log_shown = false;
     for cell in &table.cells {
+        let log_before = matrix.node.log().len();
         let faults = matrix.cell(cell);
         println!("{}", cell_line(plane, cell, &faults));
+        if !stream_log_shown && cell.mode == Mode::Stream && !faults.is_empty() {
+            stream_log_shown = true;
+            let log = matrix.node.log();
+            let during = log.get(log_before..).unwrap_or(&log);
+            println!(
+                "XDIALECT {plane} {} DIAGNOSTIC the node's log during this cell:",
+                cell.label()
+            );
+            for line in during.lines().take(120) {
+                println!("  node| {line}");
+            }
+        }
         results.push((cell, faults));
     }
     // Billing across the pairs of each case.
