@@ -78,10 +78,6 @@ impl Served {
     }
 }
 
-fn shown(path: &std::path::Path) -> String {
-    path.display().to_string()
-}
-
 /// Compose the real root from an operator file on disk over the actual Store, and serve it.
 async fn serve(name: &str) -> Served {
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
@@ -98,8 +94,7 @@ async fn serve(name: &str) -> Served {
     let mut document = json!({
         "providers": {},
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
-        "auth": { "chain": [], "admin_auth": [operator.as_str()],
-                  "signing_key": { "file": shown(&signing_key) } },
+        "auth": crate::distribution::rig::native_admin::operator_auth(operator.as_str(), &signing_key),
         "store": { "module": module.as_str(), "settings": settings },
         "advanced": {  },
         "groups": { "team": { "limits": [{ "budget": 20000, "per": "month" }] } },
