@@ -94,7 +94,7 @@ busbar-contract = { path = "../crates/busbar-contract" }
 busbar-crypto-backend = { path = "../crates/busbar-crypto-backend" }
 
 [patch.crates-io]
-rustls = { git = "https://github.com/MattJackson/rustls", rev = "02181ad51e81f9cb33a0648117b03039274716a3" }
+rustls = { git = "https://github.com/MattJackson/rustls", rev = "2530617844d44178c1cdf68b7e856146d7cd9eef" }
 http = { git = "https://github.com/MattJackson/http", rev = "7e71322105371bae475f8e68d86324e73f4a11c9" }
 h2 = { git = "https://github.com/MattJackson/h2", rev = "345627cc8d7616135be7662cb02dbe020053a0cb" }
 hyper = { git = "https://github.com/MattJackson/hyper", rev = "9847bcc20dd22134cbc288d783ed4844b57a2078" }

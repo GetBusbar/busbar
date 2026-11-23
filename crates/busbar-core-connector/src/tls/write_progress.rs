@@ -107,8 +107,9 @@ fn progress(value: WriteProgress) -> CarrierProgress {
 
 /// Exclusive TLS writer. Neither its mutable session nor its raw carrier can escape.
 ///
-/// Output is funded per phase. The plan's fixed part (record descriptors and chunk slots, made with
-/// the session) is held for life. Its output part (ciphertext and serialization ceilings) is held
+/// Output is funded per phase. The plan's fixed part funds record descriptors and chunk slots for
+/// life, including their reconstruction after an idle release. Its output part (ciphertext and
+/// serialization ceilings) is held
 /// from before every call into the session until the session provably holds none of it again
 /// ([`crypto::output_retired`]), so an idle session holds only what it uses. The session allocates
 /// only inside those calls and never past the plan's limits, so it never allocates unfunded; a call
