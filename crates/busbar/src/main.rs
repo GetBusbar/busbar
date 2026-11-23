@@ -806,7 +806,7 @@ async fn run(
                     root: &offline_rules,
                     fetch: None,
                     resolve_builtins: false,
-                    secret_axis: None,
+                    secret_axis: Some(&root::native_secrets::NATIVE),
                 },
             )
             .map(drop)
@@ -822,6 +822,13 @@ async fn run(
                 bootstrap_ready, &plugin_process, conversion_images, &converting.config,
                 &converting.catalogs, boot_guard,
             ).await.unwrap_or_else(|error| die(error));
+            // Conversion opens auth before the serving build's credential check runs. Judge
+            // every provider through its prepared custody with that same fail-closed check.
+            busbar_kernel::appbuild::provider_credentials_resolve(
+                &converting.config.providers,
+                &conversion.resolver(),
+            )
+            .unwrap_or_else(|error| die(error));
             let observation_reservation = export_observers.reserve(conversion.export_names())
                 .unwrap_or_else(|error| die(error));
             let _ = root::min3_boot::finish(
