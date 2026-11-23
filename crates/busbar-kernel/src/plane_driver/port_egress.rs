@@ -1145,23 +1145,14 @@ async fn whole_body<R: UpChunks>(rest: &mut R) -> Result<Vec<u8>, SendFailed> {
 }
 
 /// Sends `exchange` through `far` and reads the reply's head. `attempt`: the walk's attempt in flight, which
-/// observes the reply (`None` on a probe, which is no request's attempt). `follow`: the exchange is one the plane
-/// opened after the reply in hand ended (UP_NEW): the attempt that carried that reply is over, so the member
-/// that answered it is admitted afresh ([`FarEnd::followup`]: its breaker, budget and authorization judged
-/// again, a dispatch record of its own) rather than sent to on an attempt that no longer exists.
+/// observes the reply (`None` on a probe, which is no request's attempt).
 async fn open_on<'a, F: FarEnd>(
     far: &'a F,
     token: &'a Pass<Route>,
     request: OutboundRequest,
     attempt: Option<&'a Owned<Option<AttemptTiming>>>,
-    follow: bool,
 ) -> Result<UpOpen<Chunks<'a, F>>, SendFailed> {
-    let sent = if follow {
-        far.followup(token, request).await
-    } else {
-        far.send(token, request).await
-    };
-    if !sent {
+    if !far.send(token, request).await {
         failed_over(far, token, attempt);
         return Err(SendFailed);
     }
@@ -1313,12 +1304,9 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
         // before it): the relay writes them first. On every other carrier the list is empty.
         let mut exchange = exchange;
         let queued = std::mem::take(&mut exchange.msgs);
-        // Exchange 0 rides the member the walk picked; any later one (UP_NEW, the call a look cleared) is sent
-        // once the reply before it ended, on that member re-admitted.
-        let follow = exchange.id != 0;
         let request = s.request(exchange).ok_or(SendFailed)?;
         s.open_attempt(far);
-        let mut opened = open_on(far, s.token, request, Some(&s.attempt), follow).await?;
+        let mut opened = open_on(far, s.token, request, Some(&s.attempt)).await?;
         opened.rest.queued = queued;
         Ok(opened)
     }
@@ -1699,7 +1687,7 @@ impl ProbeSender {
             return Err(SendFailed);
         };
         let request = request_of(&name, &pool, 1, exchange).ok_or(SendFailed)?;
-        let mut open = open_on(&far, &token, request, None, false).await?;
+        let mut open = open_on(&far, &token, request, None).await?;
         let reply = UpReply {
             status: open.status,
             body: whole_body(&mut open.rest).await?,
