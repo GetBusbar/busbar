@@ -397,7 +397,7 @@ pub struct RootCfg {
     /// as `(section, value)`: its plane's `build` reads it through the same `BuildCtx::endpoint_slot`.
     pub endpoint_resources:
         std::collections::HashMap<&'static str, std::sync::Arc<dyn std::any::Any + Send + Sync>>,
-    /// The `oauth_as:` block, OPAQUE to the kernel, or `None` when this deployment is not an
+    /// The `issuer:` block, OPAQUE to the kernel, or `None` when this deployment is not an
     /// authorization server. It was handed to its owner (`issuer::seam::IssuerSeam::check`) and
     /// accepted by `resolve`, so a value here is a block the owner has already validated, with the
     /// secret references the owner listed in it.
@@ -735,7 +735,7 @@ pub use busbar_kernel::config::hooks::{
     DEFAULT_POLICY_TIMEOUT_MS, FROZEN_HOOK_NAME_WORD_SPACE, ON_ERROR_FIRST, ON_ERROR_NOTHING,
     ON_ERROR_REJECT, ON_ERROR_WEIGHTED, RESERVED_HOOK_NAMES,
 };
-pub use busbar_kernel::config::pools::{
+pub use busbar_kernel::config::sets::{
     default_consecutive_n, default_cooldown, default_failover_timeout, default_max_cooldown,
     default_max_hops, default_min_requests, default_threshold, default_trip_mode, default_weight,
     default_window_secs, is_strategy_name, parse_strategy, AffinityCfg, AffinityMode, BreakerCfg,
@@ -746,7 +746,7 @@ pub use busbar_kernel::config::pools::{
     STRATEGY_USAGE,
 };
 
-pub use busbar_kernel::config::pools::{
+pub use busbar_kernel::config::sets::{
     DEFAULT_FAILOVER_CAP, DEFAULT_FAILOVER_DEADLINE_SECS, MAX_FAILOVER_DEADLINE_SECS,
 };
 
@@ -909,11 +909,11 @@ pub struct DeployCfg {
     /// keeps the filter in force (`info` at boot); it never refuses the configuration.
     #[serde(default)]
     pub log: Option<String>,
-    /// `oauth_as:` — busbar AS an OAuth 2.1 authorization server, for the deployment that has no
+    /// `issuer:` — busbar AS an OAuth 2.1 authorization server, for the deployment that has no
     /// identity provider (or has one that will not do dynamic registration). ABSENT BY DEFAULT, and
     /// absent means nothing is built: see `crate::issuer`.
     #[serde(default, deserialize_with = "busbar_contract::yaml::untyped_option")]
-    pub oauth_as: Option<busbar_contract::yaml::Value>,
+    pub issuer: Option<busbar_contract::yaml::Value>,
     /// TLS/mTLS for the management-surface listener (only meaningful with `admin_listen`). Its own
     /// cert + optional `client_ca_file`, so the management surface can require client certificates
     /// without forcing them on data-plane clients. A network-exposed `admin_listen` REQUIRES
@@ -2344,15 +2344,15 @@ fn resolve_advised(
         endpoint_resources.insert(section, raw);
     }
 
-    let oauth_as = deploy
-        .oauth_as
+    let issuer = deploy
+        .issuer
         .clone()
         .filter(|block| !block.is_null())
         .and_then(|block| {
             let Some(seam) = crate::issuer::seam::seam() else {
                 errors.push(
                     coded::config_section_invalid(
-                        "oauth_as: configured, but this binary links no issuer of core \
+                        "issuer: configured, but this binary links no issuer of core \
                          credentials (busbar-core-oauth2)",
                     )
                     .into(),
@@ -2444,7 +2444,7 @@ fn resolve_advised(
                 public_url: deploy.public_url.clone(),
                 log: deploy.log.clone(),
                 endpoint_resources,
-                issuer: oauth_as,
+                issuer,
 
                 plane_defs: deploy
                     .declared
@@ -2659,9 +2659,9 @@ pub mod listener_acceptance;
 pub mod member_sets;
 pub mod min3;
 pub mod plane_sections;
-pub mod pools;
 pub mod providers;
 pub mod sections;
+pub mod sets;
 pub mod tls;
 
 /// A resolved on_error/on_empty TERMINAL. `Weighted` (default) is the non-negotiable safety
@@ -2742,7 +2742,7 @@ impl std::fmt::Debug for DeployCfg {
             .field("config", &self.config)
             .field("providers_file", &self.providers_file)
             .field("log", &self.log)
-            .field("oauth_as", &self.oauth_as)
+            .field("issuer", &self.issuer)
             .field("admin_tls", &self.admin_tls)
             .field(
                 "admin_listen_insecure_transport",

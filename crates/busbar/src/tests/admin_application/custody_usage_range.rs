@@ -199,8 +199,8 @@ impl Fixture {
                     &self.cost,
                     &Adjustment {
                         key_id: &self.key.id,
-                        pool: "",
-                        model: &lane,
+                        set: "",
+                        lane: &lane,
                         entry_era: self.era,
                         entry_id: self.entry_id,
                         rate_card_epoch_ms: self.epoch,

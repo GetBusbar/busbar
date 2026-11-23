@@ -183,7 +183,7 @@ pub(crate) fn prepare(
     bindings: &ProviderBindings,
     styles: &BTreeMap<Box<str>, AdmittedStyle>,
 ) -> Result<StagedCatalog, String> {
-    if registered.pool != plan.instance {
+    if registered.member_set != plan.instance {
         return Err("catalog registration reservation belongs to another plane".into());
     }
     if allocations

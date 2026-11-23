@@ -53,7 +53,7 @@ fn ledger_request_fees_refuse_fraction_negative_and_overflow_without_rounding() 
             0,
             &BTreeMap::from([(PER_REQUEST.into(), 1)]),
         );
-        cell.models[0].cur.insert(PER_REQUEST.into(), count);
+        cell.lanes[0].cur.insert(PER_REQUEST.into(), count);
         assert_eq!(billable_request_count(&cell), Err(error));
     }
     let mut cell = BudgetCell::fresh(0);

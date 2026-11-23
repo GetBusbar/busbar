@@ -88,9 +88,9 @@ pub struct Adjustment<'a, T = i64> {
     pub key_id: &'a str,
     /// The member set the unit was dispatched through (Q64/Q67): a group bucket takes the correction only
     /// if its member set participates, as the accrual did.
-    pub pool: &'a str,
+    pub set: &'a str,
     /// The lane (member) the counts were earned on.
-    pub model: &'a str,
+    pub lane: &'a str,
     /// THE ENTRY: the `effective_from` of the rate card entry the counts were priced with. It must be the
     /// entry they were dated with at [`Self::rate_card_epoch_ms`] (the latest era the epoch day's
     /// metering of the key and lane carries at or before it); any other is refused.
@@ -223,10 +223,10 @@ impl std::error::Error for AdjustRefused {}
 // provider usage and session fees are separate facts, even when their class names overlap.
 fn billable_request_count(cell: &BudgetCell) -> Result<u64, busbar_contract::count::CountError> {
     use busbar_kernel_ledger::cost::{split_plane_lane, PER_REQUEST};
-    cell.models
+    cell.lanes
         .iter()
         .filter(|lane_cell| {
-            let (plane, lane) = split_plane_lane(&lane_cell.model);
+            let (plane, lane) = split_plane_lane(&lane_cell.lane);
             !plane.is_empty() && lane.is_empty()
         })
         .try_fold(cell.billable_requests, |total, lane_cell| {
@@ -360,7 +360,7 @@ mod epoch_tests;
 pub(crate) fn segment_at(cells: &[LaneCell], lane: &str, at_ms: u64) -> Option<usize> {
     (cells.iter().enumerate())
         .filter(|(_, m)| {
-            *m.model == *lane && m.era.entry_id.is_none() && m.era.effective_from <= at_ms
+            *m.lane == *lane && m.era.entry_id.is_none() && m.era.effective_from <= at_ms
         })
         .max_by_key(|(_, m)| m.era.effective_from)
         .map(|(i, _)| i)

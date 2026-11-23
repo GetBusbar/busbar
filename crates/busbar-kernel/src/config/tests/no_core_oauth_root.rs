@@ -4,7 +4,7 @@
 //! E03 (KR-I9, KR-B9): a hosted-login method's client credentials are its auth instance's own
 //! settings, never core keys (RED until BrowserLoginCfg loses client_id/client_secret); the `keys`
 //! reader's carriers are the `keys` entry's own settings. DESIGN-REFINE R22 (supersedes OAUTH-CORE
-//! S11): the top-level `oauth_as:` block stays (optional, opaque to the kernel, as docs and site
+//! S11): the top-level `issuer:` block stays (optional, opaque to the kernel, as docs and site
 //! say); `auth.issuance` is no key.
 
 use crate::config::{augment_config_error, BrowserLoginCfg, DeployCfg};
@@ -22,16 +22,16 @@ fn refused<T: serde::de::DeserializeOwned + std::fmt::Debug>(yaml: &str, key: &s
 
 /// RED until `BrowserLoginCfg` loses `client_id`/`client_secret` (KR-I9): the plugin reads its own
 /// client credentials from its settings; core keeps only the generic attempt-limit keys.
-/// R22 (DESIGN-REFINE; docs/configuration.md "Plane sections and `oauth_as`"): a 1.5.5/1.6-dev
-/// top-level `oauth_as:` block loads unchanged, opaque to the kernel; the issuer settings never move
+/// R22 (DESIGN-REFINE; docs/configuration.md "Plane sections and `issuer`"): a 1.5.5/1.6-dev
+/// top-level `issuer:` block loads unchanged, opaque to the kernel; the issuer settings never move
 /// to `auth.issuance`, which is refused as an unknown key, naming it.
 #[test]
 fn a_top_level_oauth_as_block_loads_and_auth_issuance_is_no_key() {
     let deploy =
-        busbar_contract::yaml::from_str::<DeployCfg>("oauth_as:\n  issuer: https://as.example\n")
+        busbar_contract::yaml::from_str::<DeployCfg>("issuer:\n  issuer: https://as.example\n")
             .map_err(augment_config_error)
-            .expect("the documented top-level `oauth_as:` block loads (R22)");
-    assert!(deploy.oauth_as.is_some(), "the block is kept for its owner");
+            .expect("the documented top-level `issuer:` block loads (R22)");
+    assert!(deploy.issuer.is_some(), "the block is kept for its owner");
     let err = match busbar_contract::yaml::from_str::<DeployCfg>("auth:\n  issuance: {}\n")
         .map_err(augment_config_error)
     {
@@ -42,7 +42,7 @@ fn a_top_level_oauth_as_block_loads_and_auth_issuance_is_no_key() {
 }
 
 /// OAUTH-CORE section 2: the issuer of core credentials is always built, on every boot and reload,
-/// with or without an `oauth_as:` block. Without one (and here with no `public_url`, no store and no
+/// with or without an `issuer:` block. Without one (and here with no `public_url`, no store and no
 /// protected resource) the owner is still built and its handle carried; the owner answers with a
 /// handle that serves nothing (busbar-core-oauth2 `always_on_tests::no_public_url_serves_nothing`).
 #[tokio::test]
@@ -61,7 +61,7 @@ async fn boot_without_block_builds_a_dormant_issuer() {
     .expect("an always-present service never refuses a boot that did not configure it");
     assert!(
         built.is_some(),
-        "no `oauth_as:` block must still build the issuer (dormant), not leave it absent"
+        "no `issuer:` block must still build the issuer (dormant), not leave it absent"
     );
 }
 

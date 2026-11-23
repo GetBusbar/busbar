@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE GATING PROOF: with `oauth_as:` absent (and no `public_url`) the issuer of core credentials is
+//! THE GATING PROOF: with `issuer:` absent (and no `public_url`) the issuer of core credentials is
 //! built but dormant: it serves no route.
 //!
 //! This plane ships as three things at once — built in, taken as a published crate,
@@ -125,7 +125,7 @@ async fn without_the_config_block_the_plane_serves_nothing() {
     for path in inventory(&identity(&cfg())) {
         assert!(
             !served.contains(&path),
-            "`oauth_as:` is absent, so `{path}` must not be mounted. A deployment that did not \
+            "`issuer:` is absent, so `{path}` must not be mounted. A deployment that did not \
              ask to be an authorization server is not one, and this is the property the whole \
              built-in placement rests on."
         );
@@ -156,7 +156,7 @@ async fn the_inventory_is_exactly_what_the_mount_registers() {
 
     assert_eq!(
         added, expected,
-        "the routes `oauth_as:` adds must be exactly the inventory this file gates on. A path in \
+        "the routes `issuer:` adds must be exactly the inventory this file gates on. A path in \
          `added` and not `expected` is a route the gating test above never looks for; a path in \
          `expected` and not `added` is a mount that no longer happens."
     );
@@ -172,7 +172,7 @@ async fn the_inventory_is_exactly_what_the_mount_registers() {
     );
     assert!(
         without.is_subset(&with),
-        "turning `oauth_as:` on must ADD routes and remove none: the plane is additive, and a \
+        "turning `issuer:` on must ADD routes and remove none: the plane is additive, and a \
          route it displaced would be an existing surface it silently took over"
     );
 }
@@ -198,7 +198,7 @@ async fn the_fapi2_posture_adds_exactly_the_par_endpoint() {
         inventory(&identity(&block)).into_iter().collect();
     assert_eq!(
         added, expected,
-        "under `fapi2: true` the routes `oauth_as:` adds must still be exactly the inventory"
+        "under `fapi2: true` the routes `issuer:` adds must still be exactly the inventory"
     );
     assert_eq!(
         fapi2.difference(&plain).cloned().collect::<Vec<_>>(),
@@ -229,7 +229,7 @@ async fn the_mounted_surface_and_the_app_state_cannot_disagree() {
 }
 
 /// #140: the operator approval pages are the ADMIN listener's, at fixed paths, declared `Admin`, and
-/// mounted whether or not `oauth_as:` is on (each answers 404 while the server is off); the data
+/// mounted whether or not `issuer:` is on (each answers 404 while the server is off); the data
 /// listener's inventory above names none of them.
 #[tokio::test]
 async fn the_admin_listener_declares_exactly_the_operator_approval_pages() {

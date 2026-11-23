@@ -69,8 +69,8 @@ impl crate::governance::GovState {
             cost,
             &crate::governance::Adjustment {
                 key_id: adj.key_id,
-                pool: adj.pool,
-                model: adj.model,
+                set: adj.set,
+                lane: adj.lane,
                 entry_era: adj.entry_era,
                 entry_id: adj.entry_id,
                 rate_card_epoch_ms: adj.rate_card_epoch_ms,
@@ -315,7 +315,7 @@ impl From<RawEra> for RawRateEra {
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawLane {
-    pub(crate) model: String,
+    pub(crate) lane: String,
     pub(crate) era: RawEra,
     pub(crate) current: BTreeMap<String, Count>,
     pub(crate) flushed: BTreeMap<String, Count>,
@@ -330,7 +330,7 @@ pub(crate) struct RawDebt {
     scale: u32,
     requests: String,
     billable_requests: String,
-    models: BTreeMap<String, BTreeMap<String, String>>,
+    lanes: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl RawDebt {
@@ -355,7 +355,7 @@ impl RawDebt {
             scale: COUNT_SCALE,
             requests: requests.to_string(),
             billable_requests: billable_requests.to_string(),
-            models: rows,
+            lanes: rows,
         })
     }
 
@@ -375,7 +375,7 @@ impl RawDebt {
         let billable_requests = signed(&self.billable_requests)?;
         let scale = self.scale;
         let lanes = self
-            .models
+            .lanes
             .into_iter()
             .map(|(name, units)| {
                 let usage_units = units
@@ -406,7 +406,7 @@ pub(crate) struct RawCell {
     pub(crate) billable_requests: u64,
     pub(crate) flushed_requests: u64,
     pub(crate) flushed_billable_requests: u64,
-    pub(crate) models: Vec<RawLane>,
+    pub(crate) lanes: Vec<RawLane>,
     pub(crate) fee_eras: Vec<(RawEra, u64)>,
     pub(crate) flushed_fee_eras: Vec<(RawEra, u64)>,
     pub(crate) rolled: Vec<(u64, RawDebt)>,

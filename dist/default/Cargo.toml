@@ -26,11 +26,11 @@ async-trait = { workspace = true }
 # The engine (busbar-core absorbed INTO busbar-kernel, W4.a #19/#37) is the merged `busbar-kernel`
 # dep declared below with the loop crate; `default-features = false` there so the binary's OWN
 # feature list stays the single decision point.
-# THE OAUTH 2.1 AUTHORIZATION SERVER (`oauth_as:`), an AUTH-kind component (it is no plane), a
+# THE OAUTH 2.1 AUTHORIZATION SERVER (`issuer:`), an AUTH-kind component (it is no plane), a
 # NORMAL (non-optional) dependency until it moves into its auth plugin (ARCH-DECISIONS §4, D7). It
 # carries no feature flag, unlike the protocol crates below, because `oauth-as` (the underlying
 # crate) was always a normal dependency of the engine and 1.6.0's extraction did not change that:
-# it costs nothing until `oauth_as:` is configured. The composition root (`main`) calls
+# it costs nothing until `issuer:` is configured. The composition root (`main`) calls
 # `busbar_core_oauth2::install()` once, registering this crate's seam implementation into
 # `busbar_core::oauth_as::seam` — core cannot name this crate directly (one-way dependency; core
 # depends on nothing here), so the registration is the one place the binary's own manifest and
@@ -835,7 +835,7 @@ metrics-util = { version = "0.20.4", default-features = false }
 # patch retains these features and adds RFC 8252 loopback-port handling and dependency updates.
 #
 # THE FAPI 2.0 SECURITY PROFILE BUILDING BLOCKS (1.6.0, owner ruling 2026-09-19: the code is built
-# to pass the OIDF suite). Each is used only under `oauth_as.fapi2: true`; none adds a crate to the
+# to pass the OIDF suite). Each is used only under `issuer.fapi2: true`; none adds a crate to the
 # graph (`par = []`, `dpop` and `client-assertion` = `["jwt"]`, already on):
 #
 #   par                RFC 9126 pushed authorization requests: the `/par` endpoint and the
