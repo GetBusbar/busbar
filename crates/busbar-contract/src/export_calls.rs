@@ -366,7 +366,7 @@ pub trait ExportAxis: Send + Sync {
     /// The `module:` words of the export rows this build LINKS, in the order the composition root
     /// Judged under `read` (as [`Self::probe`]): every admitted export image of that generation, linked
     /// or dropped in.
-    fn linked_modules(&self, read: Option<&(dyn core::any::Any + Send + Sync)>) -> Vec<String> {
+    fn installed_modules(&self, read: Option<&(dyn core::any::Any + Send + Sync)>) -> Vec<String> {
         let _ = read;
         Vec::new()
     }
