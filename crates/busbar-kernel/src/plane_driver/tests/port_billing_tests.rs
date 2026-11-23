@@ -572,6 +572,7 @@ mod routed {
             UnitRecord {
                 principal: Some(Arc::clone(key)),
                 depth: 0,
+                delegate: None,
             }
         ));
         let generation = Arc::new(ServingGeneration::try_new(core, Arc::new(NoChildren)).unwrap());

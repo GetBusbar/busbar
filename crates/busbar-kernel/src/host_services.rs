@@ -2109,12 +2109,8 @@ impl KernelServices {
         };
         let now = (self.wall_ms)() / 1000;
 
-        let principal = match (record.principal.as_ref(), self.standing.as_ref()) {
-            (Some(admitted), Some(standing)) => match standing(admitted, now) {
-                Some(live) => Some(live),
-                None => return false,
-            },
-            (admitted, _) => admitted.cloned(),
+        let Some(principal) = self.standing_principal(&record, now) else {
+            return false;
         };
         validate_visibility(principal.as_deref(), now, &[Grant::Scope { kind, name }]).is_ok()
     }
@@ -2123,11 +2119,32 @@ impl KernelServices {
         let Some(record) = unit.and_then(|u| self.units.get(u)) else {
             return false;
         };
+        self.standing_principal(&record, (self.wall_ms)() / 1000)
+            .is_some()
+    }
+
+    /// The unit's principal as it stands at `now` (`Some(None)`: ungoverned), or `None` once it no
+    /// longer stands. The live re-check re-resolves the principal by its key id; for a unit
+    /// admitted on a delegated token that id names the ROOT, so the row it answers is never the
+    /// unit's principal: the effective key is rebuilt over it from the unit's claims, or the unit
+    /// no longer stands ([`crate::governance::current_credential::delegate_standing`]).
+    fn standing_principal(
+        &self,
+        record: &crate::host_units::UnitRecord,
+        now: u64,
+    ) -> Option<Option<Arc<busbar_contract::records::VirtualKey>>> {
         match (record.principal.as_ref(), self.standing.as_ref()) {
             (Some(admitted), Some(standing)) => {
-                standing(admitted, (self.wall_ms)() / 1000).is_some()
+                let live = standing(admitted, now)?;
+                match record.delegate.as_deref() {
+                    None => Some(Some(live)),
+                    Some(claims) => {
+                        crate::governance::current_credential::delegate_standing(&live, claims, now)
+                            .map(|key| Some(Arc::new(key)))
+                    }
+                }
             }
-            _ => true,
+            (admitted, _) => Some(admitted.cloned()),
         }
     }
 

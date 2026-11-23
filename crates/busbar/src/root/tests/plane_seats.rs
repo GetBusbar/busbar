@@ -1162,6 +1162,7 @@ impl CommandAdmission {
                     ..Default::default()
                 })),
                 depth: 0,
+                delegate: None,
             }
         ));
         let context = InvocationContext::new(

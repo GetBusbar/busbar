@@ -56,6 +56,7 @@ fn context_with_key(
         UnitRecord {
             principal: Some(key),
             depth: 0,
+            delegate: None,
         }
     ));
     let generation = Arc::new(ServingGeneration::try_new(core, Arc::new(NoChildren)).unwrap());
@@ -158,6 +159,7 @@ fn retiring_old_context_preserves_a_reused_numeric_allocation() {
                 ..Default::default()
             })),
             depth: 0,
+            delegate: None,
         }
     ));
     let new = InvocationContext::new(old.generation().clone(), caller, old.unit()).unwrap();
@@ -496,6 +498,7 @@ fn real_admission_view_keeps_selected_pool_and_rejects_retired_authority() {
         UnitRecord {
             principal: Some(admitted.key().clone()),
             depth: 1,
+            delegate: None,
         }
     ));
     let child_context = InvocationContext::new(ctx.generation().clone(), child_caller, 18).unwrap();

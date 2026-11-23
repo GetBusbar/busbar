@@ -4504,6 +4504,7 @@ fn delegated_owner(services: &crate::host_services::KernelServices, unit: u64, o
                 ..Default::default()
             })),
             depth: 0,
+            delegate: None,
         },
     );
 }
