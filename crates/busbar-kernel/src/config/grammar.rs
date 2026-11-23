@@ -737,7 +737,14 @@ const UNBOUND: &str = "this configuration was decoded without a grammar: read it
 pub enum GrammarField {
     #[default]
     Unbound,
-    Bound(Arc<Grammar>, Arc<Used>),
+    /// A read under its grammar with no prepared read attached. It still holds the provider catalogs its
+    /// configuration resolved to (the third field), as a prepared read does: validation reads every lane
+    /// (rate-card completeness, member sets, groups) from them, so dropping them would judge no lane.
+    Bound(
+        Arc<Grammar>,
+        Arc<Used>,
+        Option<Arc<crate::plane_driver::provider_catalog::ProviderCatalogs>>,
+    ),
     Prepared {
         grammar: Arc<Grammar>,
         used: Arc<Used>,
@@ -749,18 +756,18 @@ pub enum GrammarField {
 impl GrammarField {
     #[must_use]
     pub fn bound(grammar: Grammar) -> Self {
-        Self::Bound(Arc::new(grammar), Arc::default())
+        Self::Bound(Arc::new(grammar), Arc::default(), None)
     }
 
     /// The read of a document under `grammar` whose parse used `used`.
     #[must_use]
     pub fn bound_used(grammar: Grammar, used: Used) -> Self {
-        Self::Bound(Arc::new(grammar), Arc::new(used))
+        Self::Bound(Arc::new(grammar), Arc::new(used), None)
     }
 
     pub fn get(&self) -> Result<&Grammar, GrammarRefusal> {
         match self {
-            Self::Bound(grammar, _) | Self::Prepared { grammar, .. } => Ok(&**grammar),
+            Self::Bound(grammar, _, _) | Self::Prepared { grammar, .. } => Ok(&**grammar),
             Self::Unbound => Err(GrammarRefusal(UNBOUND.to_owned())),
         }
     }
@@ -768,7 +775,7 @@ impl GrammarField {
     /// What the read used of its grammar: what the grammar pin compares.
     pub fn used(&self) -> Result<&Used, GrammarRefusal> {
         match self {
-            Self::Bound(_, used) | Self::Prepared { used, .. } => Ok(&**used),
+            Self::Bound(_, used, _) | Self::Prepared { used, .. } => Ok(&**used),
             Self::Unbound => Err(GrammarRefusal(UNBOUND.to_owned())),
         }
     }
@@ -777,7 +784,9 @@ impl GrammarField {
     /// typed under its grammar). An unbound read records nothing; reading it refuses anyway.
     pub fn record(&mut self, more: &Used) {
         match self {
-            Self::Bound(_, used) | Self::Prepared { used, .. } => Arc::make_mut(used).extend(more),
+            Self::Bound(_, used, _) | Self::Prepared { used, .. } => {
+                Arc::make_mut(used).extend(more)
+            }
             Self::Unbound => {}
         }
     }
@@ -800,8 +809,11 @@ impl GrammarField {
         mut self,
         catalogs: Arc<crate::plane_driver::provider_catalog::ProviderCatalogs>,
     ) -> Self {
-        if let Self::Prepared { catalogs: held, .. } = &mut self {
-            *held = Some(catalogs);
+        match &mut self {
+            Self::Prepared { catalogs: held, .. } | Self::Bound(_, _, held) => {
+                *held = Some(catalogs)
+            }
+            Self::Unbound => {}
         }
         self
     }
@@ -810,8 +822,8 @@ impl GrammarField {
         &self,
     ) -> Option<&Arc<crate::plane_driver::provider_catalog::ProviderCatalogs>> {
         match self {
-            Self::Prepared { catalogs, .. } => catalogs.as_ref(),
-            _ => None,
+            Self::Prepared { catalogs, .. } | Self::Bound(_, _, catalogs) => catalogs.as_ref(),
+            Self::Unbound => None,
         }
     }
 }
@@ -820,7 +832,7 @@ impl std::fmt::Debug for GrammarField {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unbound => f.write_str("Unbound"),
-            Self::Bound(grammar, _) | Self::Prepared { grammar, .. } => f
+            Self::Bound(grammar, _, _) | Self::Prepared { grammar, .. } => f
                 .debug_tuple("Bound")
                 .field(&grammar.owners.keys().collect::<Vec<_>>())
                 .finish(),
