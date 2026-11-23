@@ -42,6 +42,8 @@ enum Seen {
     Dialled {
         path: String,
         authorization: Option<String>,
+        /// The whole request head, request line and every header, as the provider read it.
+        head: String,
     },
     /// One whole message, and whether it was a text frame.
     Message { text: bool, bytes: Vec<u8> },
@@ -165,6 +167,7 @@ async fn serve(
     let _ = seen.send(Seen::Dialled {
         path: head.split_whitespace().nth(1).unwrap_or("").to_owned(),
         authorization: field("authorization"),
+        head: head.clone(),
     });
     while !*accepted.borrow() {
         if accepted.changed().await.is_err() {
@@ -309,6 +312,7 @@ fn the_caller_is_answered_101_only_after_the_provider_accepts() {
         let Seen::Dialled {
             path,
             authorization,
+            head,
         } = dialled
         else {
             unreachable!("seen_where returned what it was asked for")
@@ -321,6 +325,14 @@ fn the_caller_is_answered_101_only_after_the_provider_accepts() {
             authorization.as_deref(),
             Some("Bearer k"),
             "the provider is given the deployment's key, never the caller's"
+        );
+        assert!(
+            !head.contains(&key.token),
+            "the caller's token reached the provider in the upgrade head: {head}"
+        );
+        assert!(
+            !head.contains("ek_"),
+            "a ticket reached the provider in the upgrade head: {head}"
         );
         let mut answer = [0u8; 1024];
         let early =

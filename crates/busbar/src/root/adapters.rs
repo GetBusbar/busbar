@@ -419,10 +419,14 @@ impl Breaker for BreakerAdapter {
         now: u64,
         token: &Pass<Route>,
     ) -> bool {
-        let Some(cfg) = self.policy.for_group(group) else {
+        let Some(at) = self.at(destination) else {
             return false;
         };
-        let Some(at) = self.at(destination) else {
+        let Some(cfg) = self.policy.for_group(group) else {
+            // No policy for the group: nothing to trip, but a served answer still counts.
+            if matches!(outcome, Outcome::Success) {
+                self.unit.count_ok(at);
+            }
             return false;
         };
         self.recording()
@@ -433,7 +437,7 @@ impl Breaker for BreakerAdapter {
     /// every other outcome is [`Self::observe`].
     fn observe_stated(
         &self,
-        pool: &str,
+        group: &str,
         destination: DestinationId,
         outcome: Outcome,
         reason: Option<&str>,
@@ -441,9 +445,9 @@ impl Breaker for BreakerAdapter {
         token: &Pass<Route>,
     ) -> bool {
         if !matches!(outcome, Outcome::HardDown) {
-            return self.observe(pool, destination, outcome, now, token);
+            return self.observe(group, destination, outcome, now, token);
         }
-        if self.policy.for_pool(pool).is_none() {
+        if self.policy.for_group(group).is_none() {
             return false;
         }
         let Some(at) = self.at(destination) else {
@@ -459,6 +463,10 @@ impl Breaker for BreakerAdapter {
 
     fn hard_down_reason(&self, destination: DestinationId) -> Option<String> {
         self.unit.hard_down_reason(self.at(destination)?)
+    }
+
+    fn lifetime(&self, destination: DestinationId) -> Option<(u64, u64)> {
+        self.at(destination).and_then(|at| self.unit.lifetime(at))
     }
 
     fn probed(&self, destination: DestinationId, outcome: Outcome, now: u64, token: &Pass<Route>) {

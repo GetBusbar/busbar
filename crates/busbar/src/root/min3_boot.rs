@@ -21,7 +21,7 @@ use busbar_core_connector::need::network::{
     BootstrapConnector, NetworkInputs, ServingConnector, SharedResolver,
 };
 use busbar_core_connector::need::{ConnectorIo, HostNeeds, NeedLimits};
-use busbar_kernel::auth::native_ticket::{IssuerBound, Issuers, Redeem, TicketDesk};
+use busbar_kernel::auth::native_ticket::{IssuerBound, Issuers, TicketDesk, TicketDoor};
 use busbar_kernel::channels::signals::SignalRegistry;
 use busbar_kernel::channels::SessionSignals;
 use busbar_kernel::config::{PluginsCfg, RootCfg};
@@ -176,7 +176,7 @@ fn ticket_store<R: PluginRecords + Clone + 'static>(
             ));
             TicketStore {
                 tickets: Arc::clone(&bound) as Arc<dyn Tickets>,
-                door: Some(bound as Arc<dyn Redeem>),
+                door: Some(bound as Arc<TicketDoor>),
             }
         }
         None => {
@@ -192,7 +192,7 @@ struct TicketStore {
     tickets: Arc<dyn Tickets>,
     /// The door the instance's native ticket routes redeem at ([`TicketDesk`]); `None`: the store is shut, and
     /// no ticket route of the instance is mounted.
-    door: Option<Arc<dyn Redeem>>,
+    door: Option<Arc<TicketDoor>>,
 }
 
 impl TicketStore {
@@ -327,6 +327,9 @@ pub(crate) struct Booted {
     /// hands them to its App ([`busbar_kernel::state::App::stage_trust`]), whose publication commits them. `None`
     /// for the initial boot, which committed its own.
     pub(crate) staged_trust: Option<Arc<StagedTrust>>,
+    /// The dispatch journal every seat of this generation walks with: bound to the generation's end post
+    /// once its served planes are composed, so a port unit's dials reach its record-to-be.
+    pub(crate) journal: Arc<super::plane_seats::SeatJournal>,
     /// The metric sinks this generation's opens staged, published once it serves
     /// ([`Self::publish_metrics`]).
     metrics: Mutex<Option<busbar_kernel::recorder::StagedMetrics>>,
@@ -1055,11 +1058,16 @@ impl RegistrationLibrary {
                     format!("{}: the plane image has not been admitted", instance.name)
                 })?;
                 Ok((
-                    section_key(&described, &instance.name),
-                    plane_protocols(&described),
+                    instance.identity.as_str(),
+                    (
+                        section_key(&described, &instance.name),
+                        plane_protocols(&described),
+                    ),
                 ))
             })
             .collect::<Result<Vec<_>, String>>()?;
+        refuse_shared_protocol_words(&planes)?;
+        let planes = planes.into_iter().map(|(_, plane)| plane).collect();
         Self::new(providers, planes).map(|library| Self { sugars, ..library })
     }
 
@@ -1199,7 +1207,42 @@ impl RegistrationLibrary {
     }
 }
 
-/// The upstream protocol words plane image `described` declares, in describe order.
+/// BUSBAR-3412 at admission: no protocol word (D_DIALECT) is declared by two admitted plane images. `planes` pairs
+/// each configured plane instance's image identity with its (block, words); an image run as several instances
+/// declares its words once, so only distinct images can share one. Refused here, where the admitted planes are
+/// joined into the library, so boot, `--validate` and a configuration reload all judge it, and refused even when
+/// no entry or registration names the word (a hook word is refused only on use).
+fn refuse_shared_protocol_words(planes: &[(&str, (String, Vec<String>))]) -> Result<(), String> {
+    let mut seen = std::collections::BTreeSet::new();
+    let once: Vec<&(String, Vec<String>)> = planes
+        .iter()
+        .filter(|(identity, _)| seen.insert(*identity))
+        .map(|(_, plane)| plane)
+        .collect();
+    let words: Vec<Vec<&str>> = once
+        .iter()
+        .map(|(_, protocols)| protocols.iter().map(String::as_str).collect())
+        .collect();
+    let admitted: Vec<busbar_kernel::config::providers::LibraryPlane<'_>> = once
+        .iter()
+        .zip(&words)
+        .map(
+            |((block, _), protocols)| busbar_kernel::config::providers::LibraryPlane {
+                block: block.as_str(),
+                dialects: protocols.as_slice(),
+                schema: None,
+            },
+        )
+        .collect();
+    busbar_kernel::config::providers::refuse_shared_dialect_words(&admitted).map_err(|refused| {
+        format!(
+            "{}: {refused}",
+            busbar_kernel::diagnostics::CONFIG_DIALECT_WORD_SHARED.banner()
+        )
+    })
+}
+
+/// The upstream protocol words plane image `described` declares (D_DIALECT), in describe order.
 fn plane_protocols(described: &busbar_plugin_loader::instance::Described) -> Vec<String> {
     described
         .paths(busbar_plugin_abi::plane::tag::D_DIALECT)
@@ -1857,6 +1900,7 @@ impl Steps<'_> {
             trust: self.seat.trust.clone(),
             registration_auth: self.seat.registration_auth.clone(),
             caller_grants,
+            journal: Arc::clone(&self.seat.journal),
         };
         let wiring = compose_seat(
             &seat,
@@ -2533,7 +2577,7 @@ impl ServingReady {
     }
 
     /// This build's join onto its generation's library view: the admitted planes its registrations
-    /// resolved against (block and dialect words) and each registration naming a `providers:` entry.
+    /// resolved against (block and protocol words) and each registration naming a `providers:` entry.
     pub(crate) fn library_join(&self) -> busbar_kernel::config::library_view::LibraryJoin {
         busbar_kernel::config::library_view::LibraryJoin {
             planes: self.library.planes.clone(),
@@ -3301,6 +3345,8 @@ pub(super) async fn finish_with_store(
              (nothing a plane sights is served on trust)"
         );
     }
+    // The generation's one dial journal, bound to its end post when its served planes are composed.
+    let journal = Arc::new(super::plane_seats::SeatJournal::default());
     let seat = SeatShared {
         upstreams: declared
             .iter()
@@ -3318,6 +3364,7 @@ pub(super) async fn finish_with_store(
         trust: trust.as_ref().map(|book| Arc::clone(book.judge())),
         registration_auth: Default::default(),
         caller_grants: None,
+        journal: Arc::clone(&journal),
     };
     let mut steps = Steps {
         images: &images,
@@ -3931,6 +3978,7 @@ pub(super) async fn finish_with_store(
         work: Arc::clone(&shared.work),
         staged_trust,
         metrics: Mutex::new(Some(staged_metrics)),
+        journal,
     });
     // Retain dormant maintenance until root has published the serving routes.
     let mut workers = super::boot::workers::PreparedWorkers::new();
@@ -4382,7 +4430,7 @@ impl ValidateOpened {
                 plane: "validate",
                 image: "",
                 provider: view.name,
-                dialect: None,
+                wire_format: None,
             })
             .collect();
         let bindings = match auth_bindings::bind_providers(&ProviderPlan {
