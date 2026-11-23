@@ -25,7 +25,7 @@ parent:
     let conflicting: GroupCfg =
         busbar_contract::yaml::from_str("limits: [{ budget: 4, per: day }]").unwrap();
     crate::dist_root_install::install();
-    let library_path = crate::root::test_plugins::application_store_library();
+    let library_path = crate::root::test_plugins::fixture_store_library();
     let module = crate::root::test_plugins::native_image(&library_path).name;
     let manifest = crate::root::test_plugins::native_manifest(
         "store",
@@ -37,7 +37,7 @@ parent:
     let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
     std::fs::write(directory.join("store.tar.gz"), archive)
         .expect("stage the actual store archive");
-    let settings = crate::root::test_plugins::application_store_settings(&directory);
+    let settings = crate::root::test_plugins::fixture_store_settings(&directory);
     assert!(
         settings.is_object(),
         "the actual store settings are an object"

@@ -947,12 +947,18 @@ pub(super) async fn ephemeral_admin_in_directory(directory: std::path::PathBuf) 
     configured_admin_in_directory(directory, |rules| rules, true).await
 }
 
+/// The durable variant: its configured Store is the neutral durable fixture Store
+/// (`plugins::fixture_store_library`, its dataset one file in the fixture directory), so a test
+/// proves core's behaviour over a durable Store, never a vendor's.
 pub(super) async fn durable_admin(tag: &str) -> EphemeralAdmin {
-    configured_admin(tag, |rules| rules, false).await
+    durable_admin_in_directory(plugins::scratch(tag)).await
 }
 
+/// [`durable_admin`] over a caller-prepared `directory`.
 pub(super) async fn durable_admin_in_directory(directory: std::path::PathBuf) -> EphemeralAdmin {
-    configured_admin_in_directory(directory, |rules| rules, false).await
+    let library_path = plugins::fixture_store_library();
+    let settings = plugins::fixture_store_settings(&directory);
+    configured_admin_over(directory, |rules| rules, false, library_path, settings).await
 }
 
 async fn configured_admin(
@@ -974,8 +980,23 @@ async fn configured_admin_in_directory(
         + 'static,
     ephemeral: bool,
 ) -> EphemeralAdmin {
-    crate::dist_root_install::install();
     let library_path = plugins::application_store_library();
+    let settings = plugins::application_store_settings(&directory);
+    configured_admin_over(directory, rules, ephemeral, library_path, settings).await
+}
+
+/// The admin fixture over the Store image at `library_path`, configured with `settings`.
+async fn configured_admin_over(
+    directory: std::path::PathBuf,
+    rules: impl FnOnce(
+            Arc<dyn busbar_kernel::appbuild::RootRules>,
+        ) -> Arc<dyn busbar_kernel::appbuild::RootRules>
+        + 'static,
+    ephemeral: bool,
+    library_path: std::path::PathBuf,
+    settings: busbar_contract::json::Value,
+) -> EphemeralAdmin {
+    crate::dist_root_install::install();
     let module = crate::root::test_plugins::native_image(&library_path).name;
     let manifest = crate::root::test_plugins::native_manifest(
         "store",
@@ -998,7 +1019,7 @@ async fn configured_admin_in_directory(
         "listen_insecure_transport": {"accept": ["plaintext"], "reason": "test fixture data listener"},
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
         "auth": {"chain": ["anonymous"], "admin_auth": [operator]},
-        "store": {"module": module, "settings": plugins::application_store_settings(&directory)},
+        "store": {"module": module, "settings": settings},
         "plugins": plugins::config_document(&plugin_config),
         "limits": {"request_body_max_bytes": BASE_CAP},
         "advanced": {},

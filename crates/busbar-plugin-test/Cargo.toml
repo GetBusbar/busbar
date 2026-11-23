@@ -93,6 +93,20 @@ name = "credential_plane"
 path = "tests/fixtures/credential_plane.rs"
 crate-type = ["cdylib"]
 
+# The fixture store (tests/fixtures/fixture_store.rs) under two distinct identities: the neutral durable `kind: store`
+# images the engine's durability, admin and boot tests configure (BUSBAR_TEST_FIXTURE_STORE_CDYLIB,
+# BUSBAR_TEST_FIXTURE_STORE_SECOND_CDYLIB, built by `scripts/test-libs.sh`). Never a row of dist/default; never in a
+# release build.
+[[example]]
+name = "fixture_store_image"
+path = "tests/fixtures/fixture_store_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "fixture_store_second_image"
+path = "tests/fixtures/fixture_store_second_image.rs"
+crate-type = ["cdylib"]
+
 [[test]]
 name = "canary_scan"
 path = "tests/canary_scan.rs"
@@ -215,3 +229,25 @@ tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time
 
 [lints]
 workspace = true
+
+# The reference I/O auth as a dropped-in cdylib (BUSBAR_TEST_REF_AUTH_IO_CDYLIB): the neutral auth image that declares an
+# issued credential kind with its shape, for the engine's mint tests. Never a row of dist/default; never in a release build.
+[[example]]
+name = "ref_auth_io_image"
+path = "tests/fixtures/ref_auth_io_image.rs"
+crate-type = ["cdylib"]
+
+# The reference pull export (BUSBAR_TEST_REF_EXPORT_PULL_CDYLIB): a metrics sink that declares scopes, a host-recorder
+# need and a one-instance rule, for the engine's export routes, recorder grant and one-instance tests. Never a row of
+# dist/default; never in a release build.
+[[example]]
+name = "ref_export_pull_image"
+path = "tests/fixtures/ref_export_pull_image.rs"
+crate-type = ["cdylib"]
+
+# The reference destination export (BUSBAR_TEST_REF_EXPORT_DEST_CDYLIB): a logs sink whose settings are one core-bound
+# destination, for the engine's file-lane test. Never a row of dist/default; never in a release build.
+[[example]]
+name = "ref_export_dest_image"
+path = "tests/fixtures/ref_export_dest_image.rs"
+crate-type = ["cdylib"]

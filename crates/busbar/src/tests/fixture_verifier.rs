@@ -72,3 +72,53 @@ pub fn token_with_claims(sub: &str, roles: &[&str], aud: &str, extra: serde_json
     }
     format!("fixture.{}", hex::encode(text))
 }
+
+/// The separately built fixture image itself, for a harness that stages the auth image it is handed.
+pub fn cdylib_path() -> std::path::PathBuf {
+    let path = std::path::PathBuf::from(
+        std::env::var_os("BUSBAR_TEST_FIXTURE_VERIFIER_CDYLIB").unwrap_or_else(|| {
+            panic!("BUSBAR_TEST_FIXTURE_VERIFIER_CDYLIB is unset: it names the fixture verifier image (. scripts/test-libs.sh && test_libs); this test never skips")
+        }),
+    );
+    assert!(
+        path.is_absolute() && path.is_file(),
+        "BUSBAR_TEST_FIXTURE_VERIFIER_CDYLIB must name an existing image file, got {}",
+        path.display()
+    );
+    path
+}
+
+/// The structured form of a credential for `sub` holding `roles`, bound to `aud`, valid for an hour: a three-segment
+/// JWS shape (`{"typ":"fixture"}` header, JSON claims, an unchecked third segment), for tests of core's own bearer
+/// readers (the audience pre-filter, the key-binding check), which read that shape and never its signature.
+pub fn structured_token_for(sub: &str, roles: &[&str], aud: &str) -> String {
+    structured_token_with_claims(sub, roles, aud, serde_json::json!({}))
+}
+
+/// As [`structured_token_for`], with `extra` claims merged over the default ones (`iss`, `exp`, or a claim only core
+/// reads, such as `cnf`).
+pub fn structured_token_with_claims(
+    sub: &str,
+    roles: &[&str],
+    aud: &str,
+    extra: serde_json::Value,
+) -> String {
+    use base64::Engine as _;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the clock")
+        .as_secs();
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let mut claims = serde_json::json!({
+        "iss": ISSUER, "aud": aud, "sub": sub, "groups": roles, "exp": now + 3600,
+    });
+    claims.as_object_mut().expect("the claims object").extend(
+        extra
+            .as_object()
+            .expect("additional test claims are an object")
+            .clone(),
+    );
+    let header = b64.encode(br#"{"typ":"fixture"}"#);
+    let claims = b64.encode(serde_json::to_vec(&claims).expect("the claims serialize"));
+    format!("{header}.{claims}.unsigned")
+}

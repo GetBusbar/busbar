@@ -19,7 +19,7 @@ fn trust_document(config: &busbar_kernel::config::PluginsCfg) -> serde_json::Val
 async fn rollback_refuses_the_anchor_below_its_operator_bootstrap_floor_before_any_pin_is_returned()
 {
     crate::dist_root_install::install();
-    let library_path = crate::root::test_plugins::application_store_library();
+    let library_path = crate::root::test_plugins::fixture_store_library();
     let store = crate::root::test_plugins::native_image(&library_path);
     let module = store.name;
     let module_version = store.version;
@@ -42,7 +42,7 @@ async fn rollback_refuses_the_anchor_below_its_operator_bootstrap_floor_before_a
     std::fs::write(directory.join("store.tar.gz"), &archive)
         .expect("stage the actual store archive");
     let settings =
-        serde_json::json!({"db_path":directory.join("bootstrap.db"), "busy_timeout_ms":2000});
+        serde_json::json!({"path":directory.join("bootstrap.store"), "lock_wait_ms":2000});
     assert!(
         settings.is_object(),
         "the actual store settings are an object"
@@ -209,7 +209,7 @@ async fn safe_anchor_and_nonanchor_rollbacks_preserve_the_existing_pin_merge() {
     }
     for anchor_target in [case.as_deref() == Some("anchor")] {
         crate::dist_root_install::install();
-        let library_path = crate::root::test_plugins::application_store_library();
+        let library_path = crate::root::test_plugins::fixture_store_library();
         let store = crate::root::test_plugins::native_image(&library_path);
         let module = store.name;
         let module_version = store.version;
@@ -234,16 +234,14 @@ async fn safe_anchor_and_nonanchor_rollbacks_preserve_the_existing_pin_merge() {
                 manifest.clone(),
             )
         } else {
-            let target_path = std::path::PathBuf::from(
-                std::env::var_os("BUSBAR_TEST_MYSQL_CDYLIB")
-                    .expect("the nonanchor rollback requires the actual built MySQL Store"),
-            );
+            // The nonanchor target is the fixture Store body under its second, distinct identity.
+            let target_path = crate::root::test_plugins::fixture_store_second_library();
             // The native manifest completes only when the image's stamp states a Store.
             let manifest =
                 crate::root::test_plugins::native_manifest("store", &target_path, "acme");
             assert_ne!(
                 manifest.name, module,
-                "anchor and nonanchor are actual distinct Store implementations"
+                "anchor and nonanchor are distinct Store plugins"
             );
             (
                 manifest.name.clone(),
@@ -300,7 +298,7 @@ async fn safe_anchor_and_nonanchor_rollbacks_preserve_the_existing_pin_merge() {
             .min_versions
             .insert(target_name.clone(), target_version.clone());
         let settings =
-            serde_json::json!({"db_path":directory.join("bootstrap.db"), "busy_timeout_ms":2000});
+            serde_json::json!({"path":directory.join("bootstrap.store"), "lock_wait_ms":2000});
         assert!(
             settings.is_object(),
             "the actual store settings are an object"
@@ -393,7 +391,7 @@ async fn safe_anchor_and_nonanchor_rollbacks_preserve_the_existing_pin_merge() {
 #[tokio::test]
 async fn an_upload_cannot_replace_the_anchor_with_a_target_only_the_running_pin_admits() {
     crate::dist_root_install::install();
-    let library_path = crate::root::test_plugins::application_store_library();
+    let library_path = crate::root::test_plugins::fixture_store_library();
     let store = crate::root::test_plugins::native_image(&library_path);
     let module = store.name;
     let module_version = store.version;
@@ -416,7 +414,7 @@ async fn an_upload_cannot_replace_the_anchor_with_a_target_only_the_running_pin_
     std::fs::write(directory.join("store.tar.gz"), &archive)
         .expect("stage the actual store archive");
     let settings =
-        serde_json::json!({"db_path":directory.join("bootstrap.db"), "busy_timeout_ms":2000});
+        serde_json::json!({"path":directory.join("bootstrap.store"), "lock_wait_ms":2000});
     assert!(
         settings.is_object(),
         "the actual store settings are an object"

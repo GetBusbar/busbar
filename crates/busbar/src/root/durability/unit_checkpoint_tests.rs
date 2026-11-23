@@ -26,7 +26,8 @@ use std::sync::{
     OnceLock,
 };
 
-/// Actual product plugin/native storage, with governor restart under ONE already
+/// A real, separately built plugin Store (the neutral durable fixture Store image) on native storage, with
+/// governor restart under ONE already
 /// admitted CoreStore. This does not claim cold writer-handover qualification.
 struct ActualStore {
     path: std::path::PathBuf,
@@ -59,9 +60,9 @@ impl ActualStore {
         }
         #[cfg(distribution_root)]
         crate::dist_root_install::install();
-        // The actual application Store is a native MIN-3 image: stage it signed and open it through the
+        // The fixture Store is a native MIN-3 image: stage it signed and open it through the
         // root's native boot (Registry::open_store), named by its stamp.
-        let library = crate::root::test_plugins::application_store_library();
+        let library = crate::root::test_plugins::fixture_store_library();
         let module = crate::root::test_plugins::native_image(&library).name;
         let release = crate::root::test_plugins::key(0x5a);
         let manifest = crate::root::test_plugins::native_manifest(
@@ -82,7 +83,7 @@ impl ActualStore {
             serde_json::json!({
                 "providers": {}, "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
                 "store": {"module": module, "settings": {
-                    "db_path": self.path.join("application.sqlite"),
+                    "path": self.path.join("application.store"),
                     "input_budget_bytes": 16 * 1024 * 1024,
                 }},
             }),

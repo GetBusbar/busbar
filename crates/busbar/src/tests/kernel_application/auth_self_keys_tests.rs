@@ -4,7 +4,6 @@
 use std::sync::Arc;
 
 use crate::root::test_plugins as plugins;
-use crate::test_common as common;
 
 use busbar_contract::json::{self, JsonValueTrait as _};
 use busbar_contract::persistence::*;
@@ -88,6 +87,14 @@ impl PersistenceBackend for ObservedBackend {
 /// fixture directory.
 const CONFIG_FILE: &str = "config.json";
 
+/// The principal the fixture verifier names the subject `subject` of its default issuer by
+/// (`crate::distribution::fixture_verifier::principal_id`).
+const SUBJECT_PRINCIPAL: &str =
+    "fixture-v1:68747470733a2f2f6973737565722e6532652e696e76616c6964:subject";
+/// The personal group a self-serve exchange provisions for [`SUBJECT_PRINCIPAL`].
+const SUBJECT_GROUP: &str =
+    "user:fixture-v1:68747470733a2f2f6973737565722e6532652e696e76616c6964:subject";
+
 /// `document` as the operator's configuration file states it, written to [`CONFIG_FILE`] in
 /// `directory`, and returned to be parsed as the boot parses it. A self-serve exchange provisions
 /// the caller's personal group by building a fresh generation over that file (8df037790e, T193),
@@ -128,10 +135,7 @@ async fn exchange_provisions_user_leaf_from_child_default_and_key_is_usable() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let oidc_path = common::plugins::token_verifier_cdylib_path()
-        .expect("the freshly built actual OIDC product is required");
-    let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
+    let verifier_module = crate::distribution::fixture_verifier::install(&directory);
     // The admin credential every deployment states (BUSBAR-3115): the first-party operator one.
     let operator = crate::root::test_plugins::bind_operator_with_plugins(
         &crate::root::test_plugins::trusted_config(&directory),
@@ -144,7 +148,7 @@ async fn exchange_provisions_user_leaf_from_child_default_and_key_is_usable() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(on_disk(&directory, serde_json::json!({
         "providers": {},
         "identity-providers": {
-            "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") },
+            "corp": { "module": verifier_module, "settings": crate::distribution::fixture_verifier::settings("api://auth-self-groups") },
             (operator): { "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) } }
         },
         "auth": {
@@ -328,10 +332,7 @@ async fn existing_self_leaf_refuses_a_changed_team_before_issue_or_refresh() {
             settings.is_object(),
             "the actual store settings are an object"
         );
-        let oidc_path = common::plugins::token_verifier_cdylib_path()
-            .expect("the freshly built actual OIDC product is required");
-        let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-        common::credentials::install_auth_plugin(&directory, &oidc_module, true);
+        let verifier_module = crate::distribution::fixture_verifier::install(&directory);
         // The admin credential every deployment states (BUSBAR-3115): the first-party operator one.
         let operator = crate::root::test_plugins::bind_operator_with_plugins(
             &crate::root::test_plugins::trusted_config(&directory),
@@ -344,7 +345,7 @@ async fn existing_self_leaf_refuses_a_changed_team_before_issue_or_refresh() {
         let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
             "providers": {},
             "identity-providers": {
-                "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") },
+                "corp": { "module": verifier_module, "settings": crate::distribution::fixture_verifier::settings("api://auth-self-groups") },
             (operator): { "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) } }
             },
             "auth": {
@@ -487,10 +488,7 @@ async fn existing_self_leaf_with_matching_team_reuses_the_snapshot_without_persi
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let oidc_path = common::plugins::token_verifier_cdylib_path()
-        .expect("the freshly built actual OIDC product is required");
-    let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
+    let verifier_module = crate::distribution::fixture_verifier::install(&directory);
     // The admin credential every deployment states (BUSBAR-3115): the first-party operator one.
     let operator = crate::root::test_plugins::bind_operator_with_plugins(
         &crate::root::test_plugins::trusted_config(&directory),
@@ -503,7 +501,7 @@ async fn existing_self_leaf_with_matching_team_reuses_the_snapshot_without_persi
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
         "identity-providers": {
-            "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") },
+            "corp": { "module": verifier_module, "settings": crate::distribution::fixture_verifier::settings("api://auth-self-groups") },
             (operator): { "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) } }
         },
         "auth": {
@@ -634,10 +632,7 @@ async fn proof_self_mint_disabled_refuses_self_serve() {
             settings.is_object(),
             "the actual store settings are an object"
         );
-        let oidc_path = common::plugins::token_verifier_cdylib_path()
-            .expect("the freshly built actual OIDC product is required");
-        let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-        common::credentials::install_auth_plugin(&directory, &oidc_module, true);
+        let verifier_module = crate::distribution::fixture_verifier::install(&directory);
         // The admin credential every deployment states (BUSBAR-3115): the first-party operator one.
         let operator = crate::root::test_plugins::bind_operator_with_plugins(
             &crate::root::test_plugins::trusted_config(&directory),
@@ -649,9 +644,8 @@ async fn proof_self_mint_disabled_refuses_self_serve() {
             .expect("write the actual configured signing key");
         let deploy = busbar_kernel::config::deploy_from_deserializer(on_disk(&directory, serde_json::json!({
             "providers": {},
-            "outbound": { "block_private_addresses": false },
             "identity-providers": {
-                "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") },
+                "corp": { "module": verifier_module, "settings": crate::distribution::fixture_verifier::settings("api://auth-self-groups") },
             (operator): { "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) } }
             },
             "auth": {
@@ -741,7 +735,11 @@ async fn proof_self_mint_disabled_refuses_self_serve() {
         let transactions_before = observed
             .transactions
             .load(std::sync::atomic::Ordering::SeqCst);
-        let token = common::credentials::token_for("subject", &["eng"], "api://auth-self-groups");
+        let token = crate::distribution::fixture_verifier::structured_token_for(
+            "subject",
+            &["eng"],
+            "api://auth-self-groups",
+        );
         let router = busbar_kernel::build_router(app);
         let request = super::auth_admit_tests::charged(
             axum::http::Request::builder()
@@ -756,7 +754,7 @@ async fn proof_self_mint_disabled_refuses_self_serve() {
             tower::ServiceExt::oneshot(router, request),
         )
         .await
-        .expect("the real OIDC exchange completes within ten seconds")
+        .expect("the real exchange completes within ten seconds")
         .unwrap();
         let status = response.status();
         let body = tokio::time::timeout(
@@ -800,10 +798,7 @@ async fn proof_self_mint_disabled_refuses_self_serve() {
                 .verify_token(token, busbar_kernel::store::now(), None)
                 .expect("the exchange returns a usable signed key");
             assert_eq!(body["key_id"].as_str(), Some(key.id.as_str()));
-            assert_eq!(
-                key.group.as_deref(),
-                Some("user:oidc-v2:aHR0cHM6Ly9pc3N1ZXIuZTJlLmludmFsaWQ:subject")
-            );
+            assert_eq!(key.group.as_deref(), Some(SUBJECT_GROUP));
             assert_eq!(
                 gov.all_keys_async()
                     .await
@@ -811,8 +806,7 @@ async fn proof_self_mint_disabled_refuses_self_serve() {
                     .into_iter()
                     .filter(|key| key.enabled
                         && key.deleted_at.is_none()
-                        && key.group.as_deref()
-                            == Some("user:oidc-v2:aHR0cHM6Ly9pc3N1ZXIuZTJlLmludmFsaWQ:subject"))
+                        && key.group.as_deref() == Some(SUBJECT_GROUP))
                     .count(),
                 1
             );
@@ -882,10 +876,7 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
                 settings.is_object(),
                 "the actual store settings are an object"
             );
-            let oidc_path = common::plugins::token_verifier_cdylib_path()
-                .expect("the freshly built actual OIDC product is required");
-            let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-            common::credentials::install_auth_plugin(&directory, &oidc_module, true);
+            let verifier_module = crate::distribution::fixture_verifier::install(&directory);
             // The admin credential every deployment states (BUSBAR-3115): the first-party operator one.
             let operator = crate::root::test_plugins::bind_operator_with_plugins(
                 &crate::root::test_plugins::trusted_config(&directory),
@@ -898,9 +889,8 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
                 .expect("write the actual configured signing key");
             let deploy = busbar_kernel::config::deploy_from_deserializer(on_disk(&directory, serde_json::json!({
                 "providers": {},
-            "outbound": { "block_private_addresses": false },
                 "identity-providers": {
-                    "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") },
+                    "corp": { "module": verifier_module, "settings": crate::distribution::fixture_verifier::settings("api://auth-self-groups") },
             (operator): { "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) } }
                 },
                 "auth": {
@@ -1026,8 +1016,11 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
                         .load(std::sync::atomic::Ordering::SeqCst),
                     transactions_before
                 );
-                let credential =
-                    common::credentials::token_for("subject", &["eng"], "api://auth-self-groups");
+                let credential = crate::distribution::fixture_verifier::structured_token_for(
+                    "subject",
+                    &["eng"],
+                    "api://auth-self-groups",
+                );
                 let response = tokio::time::timeout(
                     std::time::Duration::from_secs(10),
                     tower::ServiceExt::oneshot(
@@ -1043,7 +1036,7 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
                     ),
                 )
                 .await
-                .expect("the actual OIDC exchange is bounded")
+                .expect("the actual exchange is bounded")
                 .unwrap();
                 let status = response.status();
                 let body = tokio::time::timeout(
@@ -1067,9 +1060,7 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
                     None
                 }
             } else {
-                let mut principal = busbar_kernel::auth::Principal::from_id(
-                    "oidc-v2:aHR0cHM6Ly9pc3N1ZXIuZTJlLmludmFsaWQ:subject",
-                );
+                let mut principal = busbar_kernel::auth::Principal::from_id(SUBJECT_PRINCIPAL);
                 principal.roles = vec!["eng".to_string()];
                 match tokio::time::timeout(
                     std::time::Duration::from_secs(10),
@@ -1100,24 +1091,16 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
                     .verify_token(&token, busbar_kernel::store::now(), None)
                     .unwrap();
                 assert_eq!(key.binding_mode.as_deref(), Some(user));
-                assert_eq!(
-                    key.group.as_deref(),
-                    Some("user:oidc-v2:aHR0cHM6Ly9pc3N1ZXIuZTJlLmludmFsaWQ:subject")
-                );
+                assert_eq!(key.group.as_deref(), Some(SUBJECT_GROUP));
                 assert_eq!(gov.all_keys_async().await.unwrap().len(), 1);
-                assert!(handle
-                    .load()
-                    .groups_registry
-                    .contains_key("user:oidc-v2:aHR0cHM6Ly9pc3N1ZXIuZTJlLmludmFsaWQ:subject"));
+                assert!(handle.load().groups_registry.contains_key(SUBJECT_GROUP));
                 let persisted = overlay
                     .read_required_async()
                     .await
                     .expect("the real Store overlay reads")
                     .expect("the allowed mint persisted an actual overlay generation");
                 assert_eq!(
-                    persisted.groups["user:oidc-v2:aHR0cHM6Ly9pc3N1ZXIuZTJlLmludmFsaWQ:subject"]
-                        .parent
-                        .as_deref(),
+                    persisted.groups[SUBJECT_GROUP].parent.as_deref(),
                     Some("team")
                 );
             } else {
@@ -1129,9 +1112,7 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
                     Arc::ptr_eq(&before, &handle.load()),
                     "no group snapshot swap"
                 );
-                assert!(!before
-                    .groups_registry
-                    .contains_key("user:oidc-v2:aHR0cHM6Ly9pc3N1ZXIuZTJlLmludmFsaWQ:subject"));
+                assert!(!before.groups_registry.contains_key(SUBJECT_GROUP));
                 assert_eq!(
                     overlay.read_bytes_async().await.unwrap(),
                     overlay_before,
