@@ -158,9 +158,9 @@ pub(crate) enum ExchangeError {
     /// The mint itself failed (no signing key, store error) → 500. The detail is a fixed text, or
     /// the failing store's or provision's own message.
     MintFailed(std::borrow::Cow<'static, str>),
-    /// The presented credential's sender constraint (RFC 9449 DPoP) was not met or cannot be
+    /// The presented credential's sender constraint (proof of possession) was not met or cannot be
     /// verified here → 401 `sender_constrained`. No key is minted.
-    SenderConstraint(super::dpop::Refusal),
+    SenderConstraint(super::sender::Refusal),
 }
 
 fn sanitize_self_sub(sub: &str) -> Result<(), ExchangeError> {
