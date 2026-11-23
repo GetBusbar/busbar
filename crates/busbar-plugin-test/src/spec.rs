@@ -1497,8 +1497,66 @@ mod tests {
 
     #[test]
     fn an_unknown_reader_is_refused() {
-        let refused = read_shape("smithy", "x.json", b"{}", "").expect_err("no such reader");
-        assert!(refused.why().contains("no reader `smithy`"), "{refused}");
+        let refused = read_shape("unknown", "x.json", b"{}", "").expect_err("no such reader");
+        assert!(refused.why().contains("no reader `unknown`"), "{refused}");
+    }
+
+    #[test]
+    fn discovery_reader_checks_refs_closed_messages_and_error_envelopes() {
+        let document = br##"{"schemas":{
+            "Text":{"type":"object","properties":{"text":{"type":"string","required":true}}},
+            "Request":{"type":"object","properties":{"inlineData":{"$ref":"Text"}}},
+            "Status":{"type":"object","properties":{"code":{"type":"integer"}}}
+        }}"##;
+        let request = read_shape("discovery", "discovery.json", document, "#/schemas/Request")
+            .expect("discovery reader");
+        assert!(request
+            .check(&json!({"inline_data":{"text":"hello"}}))
+            .is_ok());
+        assert!(request.check(&json!({"inlineData":{}})).is_err());
+        assert!(request.check(&json!({"unknown":true})).is_err());
+        let error = read_shape(
+            "discovery",
+            "discovery.json",
+            document,
+            "error=#/schemas/Status",
+        )
+        .expect("HTTP error envelope");
+        assert!(error
+            .check(&json!({"error":{"code":400,"status":"INVALID_ARGUMENT"}}))
+            .is_ok());
+        assert!(error.check(&json!({"code":400})).is_err());
+        assert!(error.check(&json!({"error":{"code":"400"}})).is_err());
+        assert!(read_shape("discovery", "bad.json", b"{}", "#/schemas/Request").is_err());
+    }
+
+    #[test]
+    fn smithy_reader_checks_body_bindings_unions_and_scalar_bounds() {
+        let document = br##"{"shapes":{
+            "Text":{"type":"string","min":1,"enum":["hello","world"]},
+            "Choice":{"type":"structure","union":true,"members":{"a":{"shape":"Text"},"b":{"shape":"Text"}}},
+            "Request":{"type":"structure","required":["model","choice"],"members":{
+                "model":{"shape":"Text","location":"uri"},"choice":{"shape":"Choice"}}},
+            "Failure":{"type":"structure","exception":true,"members":{"message":{"shape":"Text"}}}
+        }}"##;
+        let request = read_shape("smithy", "model.json", document, "#/shapes/Request")
+            .expect("smithy reader");
+        assert!(request.check(&json!({"choice":{"a":"hello"}})).is_ok());
+        assert!(request
+            .check(&json!({"choice":{"a":"hello","b":"world"}}))
+            .is_err());
+        assert!(request.check(&json!({"choice":{}})).is_err());
+        assert!(request.check(&json!({"choice":{"a":""}})).is_err());
+        assert!(request
+            .check(&json!({"choice":{"a":"hello"},"model":"hello"}))
+            .is_err());
+        let error = read_shape("smithy", "model.json", document, "#/shapes/Failure")
+            .expect("exception shape");
+        assert!(error
+            .check(&json!({"message":"hello","__type":"Failure","code":"Failure"}))
+            .is_ok());
+        assert!(error.check(&json!({"message":9})).is_err());
+        assert!(read_shape("smithy", "bad.json", b"{}", "#/shapes/Request").is_err());
     }
 
     #[test]
