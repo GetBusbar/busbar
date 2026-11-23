@@ -314,7 +314,7 @@ impl From<RawEra> for RawRateEra {
 /// One lane of a custody cell.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct RawModel {
+pub(crate) struct RawLane {
     pub(crate) model: String,
     pub(crate) era: RawEra,
     pub(crate) current: BTreeMap<String, Count>,
@@ -336,7 +336,7 @@ pub(crate) struct RawDebt {
 impl RawDebt {
     /// A debt's custody record from its signed totals and per-lane unit counts (exact micros),
     /// or `None` when a lane repeats.
-    pub(crate) fn of_models<'a>(
+    pub(crate) fn of_lanes<'a>(
         requests: i128,
         billable_requests: i128,
         lanes: impl Iterator<Item = (&'a str, &'a BTreeMap<String, i128>)>,
@@ -406,7 +406,7 @@ pub(crate) struct RawCell {
     pub(crate) billable_requests: u64,
     pub(crate) flushed_requests: u64,
     pub(crate) flushed_billable_requests: u64,
-    pub(crate) models: Vec<RawModel>,
+    pub(crate) models: Vec<RawLane>,
     pub(crate) fee_eras: Vec<(RawEra, u64)>,
     pub(crate) flushed_fee_eras: Vec<(RawEra, u64)>,
     pub(crate) rolled: Vec<(u64, RawDebt)>,
