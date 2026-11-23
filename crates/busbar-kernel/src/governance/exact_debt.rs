@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 pub(crate) struct ExactLaneDelta {
     #[serde(default)]
     pub(crate) scale: u32,
-    pub(crate) model: String,
+    pub(crate) lane: String,
     #[serde(with = "decimal_units")]
     pub(crate) usage_units: BTreeMap<String, i128>,
 }
@@ -18,7 +18,7 @@ impl<'de> serde::Deserialize<'de> for ExactLaneDelta {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Stored {
-            model: String,
+            lane: String,
             #[serde(default)]
             scale: u32,
             #[serde(with = "decimal_units")]
@@ -31,21 +31,21 @@ impl<'de> serde::Deserialize<'de> for ExactLaneDelta {
                 .map_err(serde::de::Error::custom)?
                 .micros();
         }
-        Ok(Self::at(row.model, row.usage_units))
+        Ok(Self::at(row.lane, row.usage_units))
     }
 }
 impl ExactLaneDelta {
-    /// A lane row at the micro-unit scale. The stored field keeps its 1.5.5 wire key.
+    /// A lane row at the micro-unit scale.
     fn at(lane: String, usage_units: BTreeMap<String, i128>) -> Self {
         Self {
-            model: lane,
+            lane,
             scale: COUNT_SCALE,
             usage_units,
         }
     }
     /// The lane this row counts for.
     pub(crate) fn lane(&self) -> &str {
-        &self.model
+        &self.lane
     }
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -55,15 +55,15 @@ pub(crate) struct ExactUsageDelta {
     pub(crate) requests: i128,
     #[serde(with = "decimal_count")]
     pub(crate) billable_requests: i128,
-    pub(crate) models: Vec<ExactLaneDelta>,
+    pub(crate) lanes: Vec<ExactLaneDelta>,
 }
 impl ExactUsageDelta {
-    /// The lane rows, under the stored record's 1.5.5 field.
+    /// The lane rows.
     pub(crate) fn lanes(&self) -> &[ExactLaneDelta] {
-        &self.models
+        &self.lanes
     }
     fn lanes_mut(&mut self) -> &mut Vec<ExactLaneDelta> {
-        &mut self.models
+        &mut self.lanes
     }
     /// Take an acknowledged chunk off this debt, reading the chunk where it lies: its lane and
     /// unit names are not copied into a second delta first.
