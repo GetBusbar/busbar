@@ -199,8 +199,8 @@ impl RateCardFields {
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut planes: BTreeMap<String, PlaneRateCardFields> = BTreeMap::new();
-        for (plane, card) in &self.plane_rate_cards {
-            planes.entry(plane.clone()).or_default().rate_card = Some(card.clone());
+        for (plane, rate_card) in &self.plane_rate_cards {
+            planes.entry(plane.clone()).or_default().rate_card = Some(rate_card.clone());
         }
         for (plane, fees) in &self.plane_fees {
             planes.entry(plane.clone()).or_default().fees = Some((*fees).into());
@@ -217,7 +217,7 @@ impl RateCardFields {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
         let stored: StoredRateCard = busbar_contract::json::parse_foreign(bytes)
             .map_err(|e| format!("not a stored rate card: {e}"))?;
-        let mut card = RateCardFields {
+        let mut rate_card = RateCardFields {
             rate_card: stored.rate_card,
             per_request_fee: stored.per_request_fee,
             plugin_rate_cards: stored.plugin_rate_cards,
@@ -225,14 +225,14 @@ impl RateCardFields {
         };
         for (plane, p) in stored.planes {
             if let Some(rc) = p.rate_card {
-                card.plane_rate_cards.insert(plane.clone(), rc);
+                rate_card.plane_rate_cards.insert(plane.clone(), rc);
             }
             if let Some(fees) = p.fees {
-                card.plane_fees.insert(plane, fees.into());
+                rate_card.plane_fees.insert(plane, fees.into());
             }
         }
-        super::measurement_rates::validate(&card.plugin_rate_cards)?;
-        Ok(card)
+        super::measurement_rates::validate(&rate_card.plugin_rate_cards)?;
+        Ok(rate_card)
     }
 
     #[must_use]
