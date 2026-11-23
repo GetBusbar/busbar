@@ -6,7 +6,9 @@
 use std::cell::Cell;
 use std::future::Future;
 use std::pin::pin;
-use std::task::{Context, Poll, Waker};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 use super::*;
@@ -104,6 +106,29 @@ fn manual_block_until_answers_the_event_that_woke_it() {
 }
 
 #[test]
+fn manual_block_until_never_retries_empty_waits_until_an_event() {
+    for start in [
+        START,
+        Reading {
+            mono_ns: u64::MAX,
+            ..START
+        },
+    ] {
+        let (clock, manual) = HostClock::manual(start);
+        let mut attempts = 0;
+        let blocked = clock.block_until(start, Deadline::NEVER, |left| {
+            assert!(left > Duration::ZERO);
+            assert_eq!(manual.reads(), 0);
+            attempts += 1;
+            (attempts == 2).then_some(9)
+        });
+        assert!(matches!(blocked, Blocked::Woke(9, r) if r == start));
+        assert_eq!(manual.reads(), 1);
+        assert!(!Deadline::NEVER.passed(start));
+    }
+}
+
+#[test]
 fn block_until_past_calls_wait_once_with_zero() {
     let system = HostClock::system(no_sleep);
     let (manual_clock, _manual) = HostClock::manual(START);
@@ -141,6 +166,57 @@ fn a_manual_sleep_finishes_on_the_advance_that_reaches_it() {
     assert!(poll_once(sleep.as_mut()).is_ready());
     manual.set_wall(1);
     assert_eq!(clock.now().wall_ns, 1);
+}
+
+#[derive(Default)]
+struct WakeCount(AtomicUsize);
+
+impl Wake for WakeCount {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn repolling_a_sleep_replaces_its_waker_and_preserves_its_peer() {
+    let (clock, manual) = HostClock::manual(START);
+    let delay = Duration::from_millis(1);
+    let at = Deadline::after(START, delay);
+    let mut first = clock.sleep_until(at);
+    let mut second = clock.sleep_until(at);
+    let original = Arc::new(WakeCount::default());
+    let replacement = Arc::new(WakeCount::default());
+    let original_waker = Waker::from(Arc::clone(&original));
+    let replacement_waker = Waker::from(Arc::clone(&replacement));
+    let mut original_context = Context::from_waker(&original_waker);
+    let mut replacement_context = Context::from_waker(&replacement_waker);
+    assert!(first.as_mut().poll(&mut original_context).is_pending());
+    assert!(second.as_mut().poll(&mut original_context).is_pending());
+    for _ in 0..4 {
+        assert!(first.as_mut().poll(&mut replacement_context).is_pending());
+    }
+    manual.advance(delay);
+    assert_eq!(original.0.load(Ordering::Relaxed), 1);
+    assert_eq!(replacement.0.load(Ordering::Relaxed), 1);
+    assert!(poll_once(first.as_mut()).is_ready());
+    assert!(poll_once(second.as_mut()).is_ready());
+}
+
+#[test]
+fn dropping_a_sleep_releases_its_registered_waker_before_the_deadline() {
+    let (clock, manual) = HostClock::manual(START);
+    let mut sleep = clock.sleep_until(Deadline::after(START, Duration::from_secs(1)));
+    let task = Arc::new(WakeCount::default());
+    let waker = Waker::from(Arc::clone(&task));
+    assert!(sleep
+        .as_mut()
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending());
+    drop(waker);
+    drop(sleep);
+    assert_eq!(Arc::strong_count(&task), 1);
+    manual.advance(Duration::from_secs(1));
+    assert_eq!(task.0.load(Ordering::Relaxed), 0);
 }
 
 #[test]
