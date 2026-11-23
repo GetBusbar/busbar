@@ -177,6 +177,12 @@ fn write_config(dir: &Path, data: u16, admin: u16, base: &Scripted, shape: &Shap
         base.url("")
     );
     let mut keyed = "  mock:\n    api_key: { env: MOCK_KEY }\n".to_owned();
+    // Decisions owns `jev`; it cannot reference the LLM provider's `openai` entry.
+    catalog.push_str(&format!(
+        "mock-decisions:\n  protocol: jev\n  base_url: \"{}\"\n",
+        base.url("")
+    ));
+    keyed.push_str("  mock-decisions:\n    api_key: { env: MOCK_KEY }\n");
     let mut models = "    test-model:\n      provider: mock\n".to_owned();
     let mut pools = "  e2e:\n    members:\n      - { model: test-model }\n  other:\n    members:\n      - { model: test-model }\n".to_owned();
     for d in shape.providers {
@@ -291,7 +297,7 @@ pools:
             },
             // The decisions plane's own section (as decisions_served.rs writes it): the model the walk names
             // (`e2e`), its catalog entry, its rate card and the audited acceptance of the plaintext loopback upstream.
-            decisions = "decisions:\n  insecure_transport: { accept: plaintext, reason: \"loopback test upstream\" }\n  catalog:\n    e2e:\n      description: \"one_path decisions fixture (not a provider model)\"\n      release_date: \"2026-11-09\"\n  models:\n    e2e:\n      provider: mock\n  rate_card:\n    e2e: { units: { decision: 1, request: 0, input_tokens: 0, output_tokens: 0 } }\n",
+            decisions = "decisions:\n  insecure_transport: { accept: plaintext, reason: \"loopback test upstream\" }\n  catalog:\n    e2e:\n      description: \"one_path decisions fixture (not a provider model)\"\n      release_date: \"2026-11-09\"\n  models:\n    e2e:\n      provider: mock-decisions\n  rate_card:\n    e2e: { units: { decision: 1, request: 0, input_tokens: 0, output_tokens: 0 } }\n",
             // `voice-model`: `test-model` is the llm block's (on `mock`), and one model name is one lane.
             streams = streams_section(&["voice-model"], ""),
         ),
