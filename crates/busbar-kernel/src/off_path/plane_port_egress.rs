@@ -86,7 +86,7 @@ impl SeatMemberSet {
                     anchors,
                     ride_anchors: std::collections::BTreeMap::new(),
                     spelled: std::collections::BTreeMap::new(),
-                    websocket: None,
+                    framed_ride: None,
                     // The registration's own acceptance judges every dial to it; one stating none is judged by
                     // its plane section's (the unit's).
                     accept: def.insecure_transport.as_ref().map(|own| own.accept),
@@ -113,11 +113,11 @@ impl SeatMemberSet {
         }
         // The member set is keyed by its own name: one shared text for both.
         let mut sets = foldhash::HashMap::default();
-        let set = busbar_kernel_egress::Pool::new(instance, walked);
+        let set = busbar_kernel_egress::MemberSet::new(instance, walked);
         sets.insert(set.name.clone(), set);
         Ok(Self {
-            pool: instance.to_owned(),
-            pools: sets,
+            member_set: instance.to_owned(),
+            member_sets: sets,
             routes,
             members,
         })
@@ -188,10 +188,10 @@ impl SeatMemberSet {
             .iter()
             .map(|member| ProbeTarget {
                 destination: member.destination,
-                member_set: self.pool.clone(),
+                member_set: self.member_set.clone(),
                 qualified_member: format!(
                     "{}{}{}",
-                    self.pool,
+                    self.member_set,
                     crate::governance::PLANE_LANE_SEP,
                     member.upstream
                 ),
@@ -249,11 +249,11 @@ pub fn upstream_targets(
             return None;
         }
         let name = member.strip_prefix(&prefix)?;
-        let (upstream, dialect) = upstreams.registration(name)?;
+        let (upstream, protocol) = upstreams.registration(name)?;
         let mut target = MemberTarget::bare();
-        if let Some(word) = dialect {
+        if let Some(word) = protocol {
             target.identity =
-                crate::plane_driver::port_upstream::TargetIdentity::RegistrationDialect(
+                crate::plane_driver::port_upstream::TargetIdentity::RegistrationProtocol(
                     word.into(),
                 );
         }
@@ -271,7 +271,7 @@ impl crate::plane_driver::port_egress::PortEgress {
     /// reach: one that does not relay a caller's own credential. An operator egress has no caller,
     /// and busbar never substitutes its own credential for one.
     pub(crate) fn operator_reachable(&self, named: &str) -> bool {
-        self.egress.member_sets.get(self.pool.as_str()).is_some_and(|set| {
+        self.egress.member_sets.get(self.member_set.as_str()).is_some_and(|set| {
             set.members.iter().any(|member| {
                 crate::plane_driver::port_egress::operator_name(member.name.as_bytes()) == named.as_bytes()
                     && !member.passthrough
@@ -297,7 +297,7 @@ impl crate::plane_driver::port_egress::PortEgress {
     ) -> crate::plane_driver::EgressFarEnd<'_> {
         let reachable = !named.is_empty() && self.operator_reachable(named);
         let mut route = crate::plane_driver::port_egress::route_of(
-            self.egress.member_set_name(&self.pool),
+            self.egress.member_set_name(&self.member_set),
             busbar_contract::UnitKey::new(0),
             self.accept,
             wants,
@@ -307,7 +307,7 @@ impl crate::plane_driver::port_egress::PortEgress {
         // A present map denies every member set absent from it, on fallback and retry too: the walk
         // reaches the named member of this instance's own member set, or nothing.
         route.member_grants = Some(if reachable {
-            std::collections::BTreeMap::from([(self.pool.clone(), vec![named.to_owned()])])
+            std::collections::BTreeMap::from([(self.member_set.clone(), vec![named.to_owned()])])
         } else {
             std::collections::BTreeMap::new()
         });
