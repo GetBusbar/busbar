@@ -970,7 +970,7 @@ pub(crate) fn build_without_group(
     let mut errors = Vec::new();
     busbar_kernel::config::groups::validate_groups(
         &groups,
-        &|p| busbar_kernel::governance::group_provision::pool_known(current, p),
+        &|p| busbar_kernel::governance::group_provision::member_set_known(current, p),
         &mut errors,
     );
     if !errors.is_empty() {
@@ -1493,6 +1493,8 @@ pub(crate) struct AdminService {
 
 #[path = "service_operations.rs"]
 mod operations;
+#[cfg(test)]
+pub(crate) use operations::library_entry_views;
 #[cfg(test)]
 pub(crate) use operations::refused as admission_refused;
 pub(crate) use operations::{parse_utc_day, SeriesSpec, UsageDim};

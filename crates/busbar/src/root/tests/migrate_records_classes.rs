@@ -29,7 +29,7 @@ fn metering() -> Metering {
         bucket: "20000".to_owned(),
         key_id: "vk_a".to_owned(),
         provider: "p".to_owned(),
-        model: LANE.to_owned(),
+        lane: LANE.to_owned(),
         key_group_at_use: String::new(),
         pricing_version: String::new(),
         units: Units {
@@ -127,7 +127,7 @@ fn a_migrated_legacy_usage_cell_keeps_every_class_count() {
             billable_requests: 4,
             ..Units::default()
         },
-        models: vec![(LANE.to_owned(), Units::default())],
+        lanes: vec![(LANE.to_owned(), Units::default())],
         classes: vec![classes()],
     };
     let ledger = super::ledger_of(&cell);
