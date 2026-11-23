@@ -4,6 +4,8 @@
 use super::*;
 
 fn labels(pool: &str) -> [(&str, &str); 5] {
+    // The member set label is the bound fallback plane's word (D298).
+    crate::test_hooks::bind_metric_words_plane();
     [
         ("plane", "synthetic"),
         ("phase", "MountedResponseReady"),
