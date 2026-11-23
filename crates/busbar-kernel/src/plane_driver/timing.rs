@@ -30,8 +30,28 @@ use super::route::FarPiece;
 pub(crate) const FORWARD_TARGET: &str = "busbar::proxy::engine::walk";
 /// The target of a route's entry span: the module 1.5.5's entry spans were opened in.
 pub(crate) const ENTRY_TARGET: &str = "busbar::route";
-/// `forward`'s own fields, first in its callsite: a label fact under either name is not copied.
-pub(crate) const FORWARD_FIELDS: [&str; 2] = ["pool", "request_id"];
+/// How many of `forward`'s fields are core's own, first in its callsite ([`forward_fields`]).
+pub(crate) const FORWARD_CORE_FIELDS: usize = 2;
+/// The name of core's correlation field, on `forward` and on the unit's summary.
+const REQUEST_ID_FIELD: &str = "request_id";
+/// The kind-level name core gives its member-set field where the plane states no word for core's
+/// member-set label (`D_METRIC_LABEL`, slot `MEMBER_SET_LABEL`).
+const MEMBER_SET_FIELD: &str = "member_set";
+/// The target of the unit's per-request summary.
+const SUMMARY_TARGET: &str = "busbar::request";
+
+/// `forward`'s own fields, first in its callsite: the member set the walk resolved, named by the
+/// word the plane states for core's member-set label (`member_set_label`, its `D_METRIC_LABEL`
+/// word for `MEMBER_SET_LABEL`; core's kind word where it states none), then the request id. A
+/// label fact under either name is not copied. Core spells no plane's word for the field.
+pub(crate) fn forward_fields(
+    member_set_label: Option<&'static str>,
+) -> [&'static str; FORWARD_CORE_FIELDS] {
+    [
+        member_set_label.unwrap_or(MEMBER_SET_FIELD),
+        REQUEST_ID_FIELD,
+    ]
+}
 /// The spans core opens itself: never a route's entry span.
 pub(crate) const CORE_SPANS: [&str; 2] = ["forward", "forward_once"];
 /// The FK_LABEL facts `forward` carries, at most, in describe order (DESIGN-REFINE section 14).
@@ -123,8 +143,9 @@ pub(crate) struct Spans {
 impl Spans {
     /// The kernel's own `forward` span (docs/observability.md, the request path's spans): one per
     /// session the driver dispatches once admitted, beneath the arrival's entry span where there
-    /// is one; each attempt's `forward_once` opens beneath it. `pool` is recorded once the walk
-    /// has resolved the member group it walked; a session that walked none records none; each
+    /// is one; each attempt's `forward_once` opens beneath it. Its member-set field (the plane's
+    /// word, [`forward_fields`]) is recorded once the walk has resolved the member group it walked
+    /// ([`record_member_set`]); a session that walked none records none; each
     /// label field is recorded from the plane's request answer ([`record_labels`]). Below the
     /// hot-path level it is disabled: no field is built and nothing is recorded.
     pub(super) fn forward(&self, request_id: u64) -> Span {
@@ -184,15 +205,18 @@ pub(super) fn record_labels(keys: &[(u32, u32, Box<str>)], facts: &[(u32, FactVa
         return;
     }
     let span = Span::current();
-    if span
-        .metadata()
-        .is_none_or(|meta| meta.name() != "forward" || meta.target() != FORWARD_TARGET)
-    {
+    let Some(meta) = forward_meta(&span) else {
         return;
-    }
+    };
+    let core_field = |name: &str| {
+        meta.fields()
+            .iter()
+            .take(FORWARD_CORE_FIELDS)
+            .any(|field| field.name() == name)
+    };
     for (key, value) in facts {
         let Some((_, _, name)) = keys.iter().find(|(declared, flags, name)| {
-            declared == key && flags & FK_LABEL != 0 && !FORWARD_FIELDS.contains(&&**name)
+            declared == key && flags & FK_LABEL != 0 && !core_field(&**name)
         }) else {
             continue;
         };
@@ -201,6 +225,22 @@ pub(super) fn record_labels(keys: &[(u32, u32, Box<str>)], facts: &[(u32, FactVa
             FactVal::Text(text) => span.record(&**name, &**text),
         };
     }
+}
+
+/// `span`'s metadata when it is a session's `forward` span.
+fn forward_meta(span: &Span) -> Option<&'static Metadata<'static>> {
+    span.metadata()
+        .filter(|meta| meta.name() == "forward" && meta.target() == FORWARD_TARGET)
+}
+
+/// Records the member set the walk resolved on the session's `forward` span, under its first
+/// field: the word the plane states for core's member-set label ([`forward_fields`]). Core names
+/// no field: the callsite built at bind carries the plane's word. Any other span records nothing.
+pub(super) fn record_member_set(span: &Span, member_set: &str) {
+    let Some(field) = forward_meta(span).and_then(|meta| meta.fields().iter().next()) else {
+        return;
+    };
+    span.record(&field, member_set);
 }
 
 pub(super) fn attempt_span() -> tracing::Span {
@@ -664,32 +704,122 @@ impl UnitSummary {
             0 => end.status,
             streamed => Some(streamed),
         };
-        tracing::debug!(
-            target: "busbar::request",
-            request_id = end.request_id,
-            unit_id = end.unit_id,
-            plane = &*self.plane,
-            requested = end.requested,
-            pool = end.member_set,
-            key_id = end.key_id,
-            governance = end.governance,
-            downgraded_to = end.downgraded_to,
-            lane = last.map(|a| &*a.lane),
-            provider = last.map(|a| &*a.provider),
-            attempts = notes.len(),
-            tried = %Tried(&notes),
-            walk = end.walk,
-            outcome = end.outcome,
-            step = end.reason.and_then(Reason::step),
-            reason = end.reason.map(tracing::field::display),
-            status = status,
-            streamed = self.streamed.load(Ordering::Relaxed),
-            cut = last.is_some_and(|a| a.outcome == "cut"),
-            latency_ms = latency_us / 1000,
-            latency_us = latency_us,
-            "request finished"
-        );
+        // The member set's field is the word this plane states for core's member-set label.
+        let member_set_field = crate::telemetry::MetricWords::of_plane(&self.plane)
+            .member_set
+            .unwrap_or(MEMBER_SET_FIELD);
+        let Some(meta) = summary_site(member_set_field).enabled() else {
+            return;
+        };
+        let message = tracing::field::display("request finished");
+        let plane: &str = &self.plane;
+        let lane = last.map(|a| &*a.lane);
+        let provider = last.map(|a| &*a.provider);
+        let attempts = notes.len();
+        let tried = tracing::field::display(Tried(&notes));
+        let step = end.reason.and_then(Reason::step);
+        let reason = end.reason.map(tracing::field::display);
+        let streamed = self.streamed.load(Ordering::Relaxed);
+        let cut = last.is_some_and(|a| a.outcome == "cut");
+        let latency_ms = latency_us / 1000;
+        fn v(value: &dyn Value) -> Option<&dyn Value> {
+            Some(value)
+        }
+        // In `SUMMARY_HEAD`, member set, `SUMMARY_TAIL` order.
+        let values: [Option<&dyn Value>; SUMMARY_FIELDS] = [
+            v(&message),
+            v(&end.request_id),
+            v(&end.unit_id),
+            v(&plane),
+            v(&end.requested),
+            v(&end.member_set),
+            v(&end.key_id),
+            v(&end.governance),
+            v(&end.downgraded_to),
+            v(&lane),
+            v(&provider),
+            v(&attempts),
+            v(&tried),
+            v(&end.walk),
+            v(&end.outcome),
+            v(&step),
+            v(&reason),
+            v(&status),
+            v(&streamed),
+            v(&cut),
+            v(&latency_ms),
+            v(&latency_us),
+        ];
+        tracing::Event::dispatch(meta, &meta.fields().value_set_all(&values));
     }
+}
+
+/// The summary's fields before the member set's, in order.
+const SUMMARY_HEAD: [&str; 5] = ["message", REQUEST_ID_FIELD, "unit_id", "plane", "requested"];
+/// The summary's fields after the member set's, in order.
+const SUMMARY_TAIL: [&str; 16] = [
+    "key_id",
+    "governance",
+    "downgraded_to",
+    "lane",
+    "provider",
+    "attempts",
+    "tried",
+    "walk",
+    "outcome",
+    "step",
+    "reason",
+    "status",
+    "streamed",
+    "cut",
+    "latency_ms",
+    "latency_us",
+];
+/// Every field of the summary: its head, the member set's, its tail.
+const SUMMARY_FIELDS: usize = SUMMARY_HEAD.len() + 1 + SUMMARY_TAIL.len();
+
+/// The summary event callsites built so far, one per member-set field name.
+static SUMMARY_SITES: Mutex<Vec<&'static Site>> = Mutex::new(Vec::new());
+
+/// The `request finished` event callsite whose member-set field is named `member_set`: the word
+/// the unit's plane states for core's member-set label, so the field reads as the plane names it.
+/// Built the first time a plane's word is seen and kept for the process, as tracing requires of
+/// every callsite; a DEBUG event of [`SUMMARY_TARGET`], as the `debug!` macro would make it.
+fn summary_site(member_set: &'static str) -> &'static Site {
+    use tracing::callsite::Identifier;
+    use tracing::field::FieldSet;
+    use tracing::metadata::Kind;
+    let mut sites = SUMMARY_SITES.lock().unwrap_or_else(PoisonError::into_inner);
+    let same = |site: &&'static Site| {
+        site.meta
+            .get()
+            .and_then(|meta| meta.fields().iter().nth(SUMMARY_HEAD.len()))
+            .is_some_and(|field| field.name() == member_set)
+    };
+    if let Some(site) = sites.iter().copied().find(same) {
+        return site;
+    }
+    let mut names: Vec<&'static str> = Vec::with_capacity(SUMMARY_FIELDS);
+    names.extend(SUMMARY_HEAD);
+    names.push(member_set);
+    names.extend(SUMMARY_TAIL);
+    let names: &'static [&'static str] = names.leak();
+    let site: &'static Site = Box::leak(Box::new(Site::unset()));
+    let meta = Metadata::new(
+        concat!("event ", file!(), ":", line!()),
+        SUMMARY_TARGET,
+        tracing::Level::DEBUG,
+        Some(file!()),
+        Some(line!()),
+        Some(module_path!()),
+        FieldSet::new(names, Identifier(site)),
+        Kind::EVENT,
+    );
+    if site.meta.set(meta).is_ok() {
+        tracing::callsite::register(site);
+    }
+    sites.push(site);
+    site
 }
 
 /// A caller's sink, watched for its unit's summary ([`UnitSummary::watch`]).
