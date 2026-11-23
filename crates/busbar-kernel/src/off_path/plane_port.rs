@@ -71,6 +71,7 @@ impl PortDriver {
             classes: declared,
             hooks: None,
             spans,
+            unmounted: std::sync::RwLock::default(),
         })
     }
 }
