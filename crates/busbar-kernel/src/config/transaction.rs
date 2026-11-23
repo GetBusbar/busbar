@@ -315,8 +315,11 @@ where
     let snapshot = handle.load();
     if mode == TransactionMode::Mutation {
         if let Some(overlay) = &snapshot.overlay_path {
+            // A mutation may rebuild against a reopened Store. Judge the serving
+            // generation's quarantine before any such rebuild can leave it behind.
+            // Pending custody still admits an exact retry; only reload clears quarantine.
             overlay
-                .ensure_published()
+                .ensure_mutable()
                 .map_err(|msg| E::from(TxnError::Validation(msg)))?;
         }
     }
