@@ -209,6 +209,9 @@ pub(crate) struct NotaryProgress {
     pub(crate) sign_failures: AtomicU64,
     /// Whether a journal cut attempt is undecided right now.
     pub(crate) journal_cut_retained: AtomicBool,
+    /// Whether the boot gate is over: every boot original and the live key's certificate line
+    /// are confirmed (or none was owed), so the chain's tail no longer moves for boot work.
+    pub(crate) boot_ready: AtomicBool,
 }
 
 /// What the task hands back when it ends: what the shutdown's final page needs.
@@ -465,9 +468,14 @@ pub(crate) fn spawn_with_boot(
                     }
                 };
                 match outcome {
-                    Ok(key_cert) => notary.cfg.key_cert = key_cert,
+                    Ok(key_cert) => {
+                        notary.cfg.key_cert = key_cert;
+                        notary.progress.boot_ready.store(true, Ordering::Release);
+                    }
                     Err(reason) => notary.halt(reason),
                 }
+            } else {
+                notary.progress.boot_ready.store(true, Ordering::Release);
             }
             notary.run(stop_rx).await
         }),
