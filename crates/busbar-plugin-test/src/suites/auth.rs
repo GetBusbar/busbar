@@ -398,7 +398,7 @@ fn frame_conformance(harness: &Harness, port: &dyn AuthPort, style: &str) {
     let head = UpstreamIn {
         method: "POST",
         url: "https://suite.invalid/stream",
-        headers: &[],
+        headers: busbar_ports::auth::Head::default(),
         body_sha256: None,
         caller_cred: &[],
         scope: None,
