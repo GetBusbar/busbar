@@ -353,6 +353,14 @@ impl CostModel {
                     }
                 }
                 for bucket in &mut buckets {
+                    if bucket.budget_finish {
+                        tracing::info!(
+                            limit = %bucket.bucket_id,
+                            "budget limit is soft (on_exhaustion: finish): a live session or \
+                             stream on it finishes when it runs dry; each overshoot is audited \
+                             (budget_overshoot) and counted (busbar_budget_overshoot_micros_total)"
+                        );
+                    }
                     bucket.id_text = text(&bucket.bucket_id);
                     bucket.scope_text = bucket.scope.as_ref().map(|s| text(&s.value));
                     bucket.downgrade_text = bucket.downgrade_to.as_ref().map(|s| text(&s.value));

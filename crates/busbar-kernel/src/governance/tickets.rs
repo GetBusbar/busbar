@@ -22,6 +22,11 @@ pub(crate) fn expiry_key(id: &str, expiry: u64) -> Vec<u8> {
     crate::cold::governance::state::tickets_expiry_key(id, expiry)
 }
 
+/// The stable reason a unit admitted on a delegated `bbd_` token is refused a ticket, on the
+/// host's `ticket.mint` and on a plane's MINT alike.
+pub const DELEGATED_MINTS_NO_TICKET: &str =
+    "no ticket is minted: a delegated credential mints no ticket";
+
 /// Why a ticket was not minted. Each answer is the refusal's reason, never secret material.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TicketRefusal {
@@ -35,6 +40,10 @@ pub enum TicketRefusal {
     NotKept,
     /// The OS randomness source failed.
     NoRandomness,
+    /// The unit was admitted on a delegated `bbd_` token. A ticket is bound to a stored key and
+    /// redeems as that key's current row: for a delegate that is the root's row, which carries
+    /// more than the delegate was given, so none is minted (A2-DERIVED-UNITS may lift this).
+    Delegated,
     /// The principal's key holds its maximum of unredeemed tickets on this node.
     KeySaturated {
         /// The seconds until that key's earliest ticket expires, plus one sweep cycle.
@@ -56,6 +65,7 @@ impl TicketRefusal {
             Self::NoLifetime => "no ticket is minted: no lifetime is left under the ceilings",
             Self::NotKept => "no ticket is minted: the store did not keep its record",
             Self::NoRandomness => "no ticket is minted: the randomness source failed",
+            Self::Delegated => DELEGATED_MINTS_NO_TICKET,
             Self::KeySaturated { .. } => {
                 "no ticket is minted: this key holds its maximum of unredeemed tickets; \
                  redeem or let them expire"
@@ -76,7 +86,8 @@ impl TicketRefusal {
             | Self::NoStanding
             | Self::NoLifetime
             | Self::NotKept
-            | Self::NoRandomness => svc::TICKET_REFUSED_OTHER,
+            | Self::NoRandomness
+            | Self::Delegated => svc::TICKET_REFUSED_OTHER,
             Self::KeySaturated { .. } => svc::KEY_SATURATED,
             Self::NodeSaturated { .. } => svc::NODE_SATURATED,
         }
@@ -93,7 +104,8 @@ impl TicketRefusal {
             | Self::NoStanding
             | Self::NoLifetime
             | Self::NotKept
-            | Self::NoRandomness => 0,
+            | Self::NoRandomness
+            | Self::Delegated => 0,
         }
     }
 }

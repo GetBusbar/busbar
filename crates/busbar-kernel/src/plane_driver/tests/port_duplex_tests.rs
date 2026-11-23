@@ -56,6 +56,8 @@ enum It {
     WakeAt(u64),
     Usage(&'static str, u64),
     Attempt(u32, u32),
+    /// OUTPUT: what the answer states it hands the caller (its output document).
+    Output(&'static [u8]),
 }
 
 fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
@@ -89,6 +91,10 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 scale: 0,
                 source: SRC_REPORTED,
             },
+            It::Output(bytes) => PlaneOut::Output {
+                content_type: "test.output",
+                bytes,
+            },
             It::Attempt(verdict, class) => PlaneOut::Attempt {
                 verdict: *verdict,
                 class: *class,
@@ -117,6 +123,8 @@ struct Plane {
     inside: AtomicUsize,
     /// The most `piece` calls ever in progress at once.
     most_inside: AtomicUsize,
+    /// The plane states D_ENDING: it answers core's end-with-reason (P_ENDING).
+    ending: bool,
 }
 
 impl Plane {
@@ -135,6 +143,10 @@ fn failed() -> PortError {
 
 impl Calls for Plane {
     type Session = ();
+
+    fn ending(&self) -> bool {
+        self.ending
+    }
 
     /// The usage classes this plane declared at describe: the only ones a session keeps.
     fn usage_metadata(&self) -> crate::plane_driver::port_session::UsageMetadata {
@@ -254,6 +266,8 @@ struct Script {
     steps: Mutex<VecDeque<Step>>,
     to_caller: mpsc::Sender<ClientEvent>,
     from_caller: Mutex<Option<mpsc::Receiver<ClientEvent>>>,
+    /// The session's limit, where the caller's side states one (`None` = no limit).
+    until: Mutex<Option<tokio::time::Instant>>,
 }
 
 impl Script {
@@ -264,6 +278,7 @@ impl Script {
             steps: Mutex::new(steps.into()),
             to_caller,
             from_caller: Mutex::new(Some(from_caller)),
+            until: Mutex::new(None),
         };
         script.hand_caller(&mut script.steps.lock().unwrap());
         Arc::new(script)
@@ -289,7 +304,7 @@ impl Script {
             .unwrap()
             .take()
             .expect("one caller's side per script");
-        ClientMessages::new(from_caller, None)
+        ClientMessages::new(from_caller, *self.until.lock().unwrap())
     }
 
     /// How many of the caller's steps are queued and not read.
@@ -377,6 +392,47 @@ impl ClientSink for Side {
 struct Fx<'a> {
     side: &'a Side,
     shown: Mutex<Vec<Vec<(String, u64)>>>,
+    /// The unit reached its spend ceiling (the money cut it).
+    cut: bool,
+    /// OUTPUT-GATE-SESSIONS: the output gate its selection holds, if any.
+    gate: Option<Arc<Gate>>,
+}
+
+/// OUTPUT-GATE-SESSIONS: an output gate that rejects every window whose output document carries `rejects`,
+/// and a window with no document (as core's gates do: they cannot decide it); one that `times_out` refuses
+/// every window, as core refuses a gate that timed out (fail closed). It keeps each document it was asked
+/// to screen.
+struct Gate {
+    rejects: &'static [u8],
+    times_out: bool,
+    screened: Mutex<Vec<Option<Vec<u8>>>>,
+}
+
+impl Gate {
+    fn rejecting(rejects: &'static [u8]) -> Arc<Self> {
+        Arc::new(Self {
+            rejects,
+            times_out: false,
+            screened: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn timing_out() -> Arc<Self> {
+        Arc::new(Self {
+            rejects: b"",
+            times_out: true,
+            screened: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn screened(&self) -> Vec<Option<Vec<u8>>> {
+        self.screened.lock().unwrap().clone()
+    }
+}
+
+/// The refusal an output gate answers in these tests.
+fn policy_refusal() -> SessionError {
+    SessionError::CoreRefused(busbar_plugin_abi::fail::refused::R_POLICY)
 }
 
 impl<'a> Fx<'a> {
@@ -384,6 +440,8 @@ impl<'a> Fx<'a> {
         Self {
             side,
             shown: Mutex::new(Vec::new()),
+            cut: false,
+            gate: None,
         }
     }
 
@@ -416,6 +474,37 @@ impl Effects for Fx<'_> {
 
     fn observed_usage(&self, usage: &SessionUsage) {
         self.shown.lock().unwrap().push(totals(usage));
+    }
+
+    fn budget_cut(&self) -> bool {
+        self.cut
+    }
+
+    fn screens_output(&self) -> bool {
+        self.gate.is_some()
+    }
+
+    fn screen_output<'s>(
+        &'s self,
+        output: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), SessionError>> + Send + 's>>
+    {
+        let verdict = self.gate.as_ref().map_or(Ok(()), |gate| {
+            let document = output.map(|(_, document)| document.as_slice().to_vec());
+            let rejected = gate.times_out
+                || document.as_deref().is_none_or(|document| {
+                    document
+                        .windows(gate.rejects.len())
+                        .any(|word| word == gate.rejects)
+                });
+            gate.screened.lock().unwrap().push(document);
+            if rejected {
+                Err(policy_refusal())
+            } else {
+                Ok(())
+            }
+        });
+        Box::pin(std::future::ready(verdict))
     }
 }
 
@@ -601,6 +690,10 @@ fn pieces(plane: &Plane, answers: Vec<Vec<It>>) {
 struct Session {
     plane: Plane,
     script: Arc<Script>,
+    /// The unit is over its spend ceiling from the start.
+    cut: bool,
+    /// OUTPUT-GATE-SESSIONS: the output gate the unit's selection holds, if any.
+    gate: Option<Arc<Gate>>,
 }
 
 struct Ran {
@@ -622,6 +715,8 @@ impl Session {
         Self {
             plane,
             script: Script::of(steps),
+            cut: false,
+            gate: None,
         }
     }
 
@@ -630,7 +725,12 @@ impl Session {
     }
 
     fn run_with(self, side: impl FnOnce(&mut Side), wire: impl FnOnce(&mut Wire)) -> Ran {
-        let Self { plane, script } = self;
+        let Self {
+            plane,
+            script,
+            cut,
+            gate,
+        } = self;
         let mut caller = Side::new(&script);
         side(&mut caller);
         let mut far = Far::new(&script, vec![Ok(101)]);
@@ -638,7 +738,9 @@ impl Session {
         wire(&mut shaped);
         far.wire = Arc::new(shaped);
         let wire = Arc::clone(&far.wire);
-        let fx = Fx::new(&caller);
+        let mut fx = Fx::new(&caller);
+        fx.cut = cut;
+        fx.gate = gate;
         let mut members = walk(&["a"]);
         let (result, usage) = {
             let (mut task, _first) = Task::begin(&plane, &req(), b"", &fx).unwrap();
@@ -1416,6 +1518,312 @@ fn c_session_order_timer_and_client_pieces_are_delivered_in_turn() {
             format!("msg {TEXT} woken"),
             "end".to_owned(),
         ]
+    );
+}
+
+/// SESSION-BUDGET-CUT-S2: core ends a held unit with a reason. A message session whose unit is over its
+/// spend ceiling, on a plane that states D_ENDING, hands the plane `piece(FROM_CORE, 0, P_ENDING,
+/// EndingRec { reason: END_BUDGET_EXHAUSTED })` once; the plane's last message reaches the caller in its
+/// dialect, and only then does the session end, refused `R_BUDGET`.
+#[test]
+fn a_cut_session_hands_its_plane_the_reason_and_writes_its_last_message_before_the_end() {
+    let mut session = Session::new(
+        vec![],
+        vec![commit(), vec![It::Msg(TEXT, b"budget exhausted")]],
+    );
+    session.plane.ending = true;
+    session.cut = true;
+    let ran = session.run();
+    assert!(
+        matches!(
+            ran.result,
+            Err(SessionError::CoreRefused(code)) if code == busbar_plugin_abi::fail::refused::R_BUDGET
+        ),
+        "the session ends refused for budget: {:?}",
+        ran.result
+    );
+    let mut reason = vec![0u8; 8];
+    reason[..4].copy_from_slice(&busbar_plugin_abi::plane::END_BUDGET_EXHAUSTED.to_le_bytes());
+    let handed = ran.plane.handed();
+    assert_eq!(
+        handed.last(),
+        Some(&(FROM_CORE, 0, busbar_plugin_abi::plane::P_ENDING, reason)),
+        "the plane is told why core ends the unit, last"
+    );
+    assert_eq!(
+        handed
+            .iter()
+            .filter(|h| h.2 == busbar_plugin_abi::plane::P_ENDING)
+            .count(),
+        1,
+        "once"
+    );
+    assert_eq!(
+        client_view(&ran.side_items),
+        [
+            "head 101".to_owned(),
+            format!("msg {TEXT} budget exhausted")
+        ],
+        "the plane's last message is written before the end"
+    );
+}
+
+/// A plane that does not state D_ENDING is never sent P_ENDING: the cut session ends refused `R_BUDGET`
+/// with no last message, exactly as before.
+#[test]
+fn a_cut_session_on_a_plane_without_d_ending_ends_with_no_last_message() {
+    let mut session = Session::new(vec![], vec![commit()]);
+    session.cut = true;
+    let ran = session.run();
+    assert!(
+        matches!(
+            ran.result,
+            Err(SessionError::CoreRefused(code)) if code == busbar_plugin_abi::fail::refused::R_BUDGET
+        ),
+        "the session ends refused for budget: {:?}",
+        ran.result
+    );
+    assert!(
+        ran.plane
+            .handed()
+            .iter()
+            .all(|h| h.2 != busbar_plugin_abi::plane::P_ENDING),
+        "no P_ENDING is sent"
+    );
+    assert_eq!(client_view(&ran.side_items), ["head 101"]);
+}
+
+/// SESSION-BUDGET-CUT-S1-S1-S1: a finishing session is still bounded by its limit. At the limit the engine
+/// cuts the caller; a plane that states D_ENDING is handed `piece(FROM_CORE, 0, P_ENDING, EndingRec {
+/// reason: END_DEADLINE })` once, instead of being told the caller is gone, and its last message reaches
+/// the caller before the cut stands.
+#[test]
+fn a_session_at_its_limit_hands_its_plane_the_deadline_and_writes_its_last_message_before_the_cut()
+{
+    let mut session = Session::new(vec![], vec![commit(), vec![It::Msg(TEXT, b"time is up")]]);
+    session.plane.ending = true;
+    *session.script.until.lock().unwrap() = Some(tokio::time::Instant::now());
+    let ran = session.run();
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    let mut reason = vec![0u8; 8];
+    reason[..4].copy_from_slice(&busbar_plugin_abi::plane::END_DEADLINE.to_le_bytes());
+    let handed = ran.plane.handed();
+    assert_eq!(
+        handed.last(),
+        Some(&(FROM_CORE, 0, busbar_plugin_abi::plane::P_ENDING, reason)),
+        "the plane is told why core ends the unit, last"
+    );
+    assert_eq!(
+        handed
+            .iter()
+            .filter(|h| h.2 == busbar_plugin_abi::plane::P_ENDING)
+            .count(),
+        1,
+        "once"
+    );
+    assert!(
+        handed.iter().all(|h| h.2 != P_CLIENT_GONE),
+        "nothing else is called on the session but its end"
+    );
+    assert_eq!(
+        client_view(&ran.side_items),
+        ["head 101".to_owned(), format!("msg {TEXT} time is up")],
+        "the plane's last message is written before the cut"
+    );
+}
+
+/// A plane that does not state D_ENDING is never sent P_ENDING at the limit: it is told the caller is
+/// gone, and nothing more is written, exactly as before.
+#[test]
+fn a_session_at_its_limit_on_a_plane_without_d_ending_is_told_the_caller_is_gone() {
+    let mut session = Session::new(vec![], vec![commit(), vec![It::Msg(TEXT, b"late")]]);
+    *session.script.until.lock().unwrap() = Some(tokio::time::Instant::now());
+    let ran = session.run();
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    let handed = ran.plane.handed();
+    assert_eq!(
+        handed.last().map(|h| (h.0, h.2)),
+        Some((FROM_CORE, P_CLIENT_GONE))
+    );
+    assert!(handed
+        .iter()
+        .all(|h| h.2 != busbar_plugin_abi::plane::P_ENDING));
+    assert_eq!(client_view(&ran.side_items), ["head 101"]);
+}
+
+/// The EndingRec core hands a plane it ends for an output gate's refusal (END_POLICY_BLOCKED).
+fn policy_blocked() -> Handed {
+    let mut reason = vec![0u8; 8];
+    reason[..4].copy_from_slice(&busbar_plugin_abi::plane::END_POLICY_BLOCKED.to_le_bytes());
+    (FROM_CORE, 0, busbar_plugin_abi::plane::P_ENDING, reason)
+}
+
+fn ended_policy_blocked(ran: &Ran) {
+    assert!(
+        matches!(
+            ran.result,
+            Err(SessionError::CoreRefused(code)) if code == busbar_plugin_abi::fail::refused::R_POLICY
+        ),
+        "the session ends with the gate's refusal: {:?}",
+        ran.result
+    );
+    let handed = ran.plane.handed();
+    assert_eq!(
+        handed.last(),
+        Some(&policy_blocked()),
+        "the plane is told, last, that core ends the session policy blocked"
+    );
+    assert_eq!(
+        handed
+            .iter()
+            .filter(|h| h.2 == busbar_plugin_abi::plane::P_ENDING)
+            .count(),
+        1,
+        "once"
+    );
+    assert!(
+        ran.wire.closed.load(Ordering::SeqCst) >= 1,
+        "the far end is let go"
+    );
+}
+
+/// OUTPUT-GATE-SESSIONS: a transcript an output gate rejects never reaches the caller. The session ends
+/// policy blocked through the end-with-reason signal (`P_ENDING`, END_POLICY_BLOCKED); the plane's last
+/// message passes the same gate before it is written, no later caller message is relayed, and the usage the
+/// plane stated with the rejected answer is kept for the bill.
+#[test]
+fn a_rejected_transcript_ends_the_session_policy_blocked_and_no_later_message_is_relayed() {
+    let mut session = Session::new(
+        vec![says(TEXT, b"hi"), says(TEXT, b"later")],
+        vec![
+            commit(),
+            vec![
+                It::Msg(TEXT, b"transcript: bad words"),
+                It::Output(b"transcript bad words"),
+                It::Usage("text_tokens_in", 7),
+            ],
+            vec![
+                It::Msg(TEXT, b"session ended"),
+                It::Output(b"session ended"),
+            ],
+        ],
+    );
+    session.plane.ending = true;
+    let gate = Gate::rejecting(b"bad");
+    session.gate = Some(Arc::clone(&gate));
+    let ran = session.run();
+    ended_policy_blocked(&ran);
+    assert_eq!(
+        client_view(&ran.side_items),
+        ["head 101".to_owned(), format!("msg {TEXT} session ended")],
+        "the rejected transcript is dropped; the allowed last message is written"
+    );
+    assert!(
+        ran.plane.handed().iter().all(|h| h.3 != b"later"),
+        "no caller message after the block is relayed"
+    );
+    assert_eq!(
+        gate.screened(),
+        [
+            Some(b"transcript bad words".to_vec()),
+            Some(b"session ended".to_vec())
+        ]
+    );
+    assert!(
+        ran.usage.contains(&("text_tokens_in".to_owned(), 7)),
+        "the far end's usage is settled: {:?}",
+        ran.usage
+    );
+}
+
+/// OUTPUT-GATE-SESSIONS: a tool call is held until its gate answers. Rejected, it never reaches the caller
+/// and the session ends policy blocked.
+#[test]
+fn a_rejected_tool_call_never_reaches_the_caller_and_the_session_ends_policy_blocked() {
+    let mut session = Session::new(
+        vec![answers(TEXT, b"{\"type\":\"function_call\"}")],
+        vec![
+            commit(),
+            vec![
+                It::Msg(TEXT, b"{\"call\":\"delete_all\"}"),
+                It::Output(b"tool_call delete_all"),
+            ],
+        ],
+    );
+    session.plane.ending = true;
+    let gate = Gate::rejecting(b"delete_all");
+    session.gate = Some(Arc::clone(&gate));
+    let ran = session.run();
+    ended_policy_blocked(&ran);
+    assert_eq!(
+        client_view(&ran.side_items),
+        ["head 101"],
+        "the tool call never reaches the caller"
+    );
+    assert_eq!(gate.screened(), [Some(b"tool_call delete_all".to_vec())]);
+}
+
+/// OUTPUT-GATE-SESSIONS: an output gate that times out refuses (fail closed): the session ends policy
+/// blocked, and the plane's last message, which the same gate cannot screen either, is dropped.
+#[test]
+fn a_gate_that_times_out_ends_the_session_fail_closed() {
+    let mut session = Session::new(
+        vec![says(TEXT, b"hi")],
+        vec![
+            commit(),
+            vec![It::Msg(TEXT, b"fine words"), It::Output(b"fine words")],
+            vec![
+                It::Msg(TEXT, b"session ended"),
+                It::Output(b"session ended"),
+            ],
+        ],
+    );
+    session.plane.ending = true;
+    let gate = Gate::timing_out();
+    session.gate = Some(Arc::clone(&gate));
+    let ran = session.run();
+    ended_policy_blocked(&ran);
+    assert_eq!(client_view(&ran.side_items), ["head 101"]);
+    assert_eq!(
+        gate.screened().len(),
+        2,
+        "the message, then the last message"
+    );
+}
+
+/// OUTPUT-GATE-SESSIONS: a session whose selection holds no output gate relays exactly as before: every
+/// message goes out as the plane wrote it, nothing is screened, and its plane is never told it is blocked.
+#[test]
+fn a_session_with_no_gate_relays_every_message_and_is_never_blocked() {
+    let session = Session::new(
+        vec![says(TEXT, b"hi")],
+        vec![
+            commit(),
+            vec![
+                It::Msg(TEXT, b"transcript: bad words"),
+                It::Output(b"transcript bad words"),
+                It::UpEnd,
+                It::End,
+                It::Finish,
+            ],
+        ],
+    );
+    let ran = session.run();
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    assert_eq!(
+        client_view(&ran.side_items),
+        [
+            "head 101".to_owned(),
+            format!("msg {TEXT} transcript: bad words"),
+            "end".to_owned(),
+        ]
+    );
+    assert!(
+        ran.plane
+            .handed()
+            .iter()
+            .all(|h| h.2 != busbar_plugin_abi::plane::P_ENDING),
+        "no P_ENDING is sent"
     );
 }
 

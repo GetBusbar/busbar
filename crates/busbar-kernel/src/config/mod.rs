@@ -2002,7 +2002,7 @@ fn resolve_advised(
             if let Some(refusal) =
                 min3::provider_acceptance_refusal(deploy_name, merged.token_url.as_deref())
             {
-                errors.push(refusal.into());
+                errors.push(refusal);
             }
         }
         resolved_providers.insert(deploy_name.clone(), merged);

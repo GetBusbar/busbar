@@ -708,6 +708,15 @@ async fn screened(fed: &mut Fed, effects: &dyn Effects, ended: bool) -> Result<b
     if fed.window.ended || !effects.screens_output() {
         return Ok(true);
     }
+    // OUTPUT-GATE-SESSIONS: the plane switched an upgrade request's session to its message exchange. The
+    // commit (the 101, its headers) has no END to wait for: it goes on now, its content (if any) screened as
+    // one window, and the relay screens every later message as it is stated (port_duplex).
+    if fed.asked.switched && effects.client().and_then(|sink| sink.messages()).is_some() {
+        if fed.client.iter().any(super::port_session::content) {
+            effects.screen_output(fed.window.cut(false)).await?;
+        }
+        return Ok(true);
+    }
     let end = ended || matches!(fed.client.last(), Some(ToClient::End));
     if !end && fed.window.held(&fed.client) < effects.output_window() {
         return Ok(false);

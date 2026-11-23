@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
-use crate::config::groups::{ExhaustionMode, GroupCfg};
+use crate::config::groups::GroupCfg;
 use crate::plane_driver::money::{EndPost, FeeRefund, PlaneMoney, UsageView};
 use crate::plane_driver::port_session::{Calls, Effects, RequestDeclaration, Task};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn, UsageClass};
@@ -203,7 +203,6 @@ async fn selected_startup_terminal_captures_latest_original_audit_facts() {
             context.generation().routing_generation().unwrap(),
             NonZeroU32::new(1).unwrap(),
             FeeRefund::CallerStatus,
-            ExhaustionMode::FinishUnit,
         )
         .unwrap();
     let rollback = money.admission_rollback(selected.request()).unwrap();
@@ -228,7 +227,6 @@ async fn same_task_declaration_is_installed_before_effects_open() {
             context.generation().routing_generation().unwrap(),
             NonZeroU32::new(1).unwrap(),
             FeeRefund::CallerStatus,
-            ExhaustionMode::FinishUnit,
         )
         .unwrap();
     assert!(context.effects_allowed());
@@ -259,7 +257,6 @@ async fn another_tasks_context_cannot_open_selected_money() {
             context.generation().routing_generation().unwrap(),
             NonZeroU32::new(1).unwrap(),
             FeeRefund::CallerStatus,
-            ExhaustionMode::FinishUnit
         )
         .is_err());
     assert!(!context.effects_allowed());
@@ -278,7 +275,6 @@ async fn missing_initial_audit_custody_refunds_admission_before_return() {
             context.generation().routing_generation().unwrap(),
             NonZeroU32::new(1).unwrap(),
             FeeRefund::CallerStatus,
-            ExhaustionMode::FinishUnit
         )
         .is_err());
     assert!(!context.effects_allowed());
@@ -302,7 +298,6 @@ async fn another_snapshots_generation_cannot_label_selected_custody() {
             other.generation().routing_generation().unwrap(),
             NonZeroU32::new(1).unwrap(),
             FeeRefund::CallerStatus,
-            ExhaustionMode::FinishUnit
         )
         .is_err());
     assert!(!context.effects_allowed());
@@ -315,21 +310,11 @@ async fn retired_receipt_settles_only_its_original_money_open_once() {
     let cost = request.cost().clone();
     let key = request.key().clone();
     let admitted = money
-        .admit_existing(
-            request,
-            Arc::from([]),
-            FeeRefund::CallerStatus,
-            ExhaustionMode::FinishUnit,
-        )
+        .admit_existing(request, Arc::from([]), FeeRefund::CallerStatus)
         .unwrap();
     let (other, _, _, _other_lease, other_request) = selected_fixture(77, true).await;
     let _other_admitted = other
-        .admit_existing(
-            other_request,
-            Arc::from([]),
-            FeeRefund::CallerStatus,
-            ExhaustionMode::FinishUnit,
-        )
+        .admit_existing(other_request, Arc::from([]), FeeRefund::CallerStatus)
         .unwrap();
     let end = crate::plane_driver::UnitEnd {
         caller_status: 500,
@@ -354,21 +339,11 @@ async fn callback_rollback_owns_only_original_admission_until_handoff_commits() 
     let cost = request.cost().clone();
     let key = request.key().clone();
     let admitted = money
-        .admit_existing(
-            request,
-            Arc::from([]),
-            FeeRefund::CallerStatus,
-            ExhaustionMode::FinishUnit,
-        )
+        .admit_existing(request, Arc::from([]), FeeRefund::CallerStatus)
         .unwrap();
     let (foreign, _, _, _foreign_lease, foreign_request) = selected_fixture(79, true).await;
     let other = foreign
-        .admit_existing(
-            foreign_request,
-            Arc::from([]),
-            FeeRefund::CallerStatus,
-            ExhaustionMode::FinishUnit,
-        )
+        .admit_existing(foreign_request, Arc::from([]), FeeRefund::CallerStatus)
         .unwrap();
     assert!(foreign.admission_rollback(&admitted).is_err());
     let guard = money.admission_rollback(&admitted).unwrap();
@@ -386,12 +361,7 @@ async fn callback_rollback_owns_only_original_admission_until_handoff_commits() 
 
     let (money, _, context, _lease, request) = selected_fixture(80, true).await;
     let admitted = money
-        .admit_existing(
-            request,
-            Arc::from([]),
-            FeeRefund::CallerStatus,
-            ExhaustionMode::FinishUnit,
-        )
+        .admit_existing(request, Arc::from([]), FeeRefund::CallerStatus)
         .unwrap();
     money.admission_rollback(&admitted).unwrap().commit();
     assert_eq!(money.open_units(), 1);
@@ -411,7 +381,6 @@ async fn selected_session_reports_keep_source_precedence_and_reject_attempt_clas
             context.generation().routing_generation().unwrap(),
             NonZeroU32::new(1).unwrap(),
             FeeRefund::CallerStatus,
-            ExhaustionMode::FinishUnit,
         )
         .unwrap();
     // The plane described both; the request declaration refuses `tokens.custom` (an attempt class).
@@ -481,7 +450,6 @@ async fn selected_callback_rollback_transfers_fee_finality_before_releasing_open
             context.generation().routing_generation().unwrap(),
             NonZeroU32::new(1).unwrap(),
             FeeRefund::CallerStatus,
-            ExhaustionMode::FinishUnit,
         )
         .unwrap();
     let mut terminal = selected.terminal_receipt().unwrap();
@@ -538,7 +506,6 @@ async fn selected_work_end_survives_late_cancel_and_legacy_settlement_cannot_rem
             context.generation().routing_generation().unwrap(),
             NonZeroU32::new(1).unwrap(),
             FeeRefund::CallerStatus,
-            ExhaustionMode::FinishUnit,
         )
         .unwrap();
     selected.work_ended(Ending::End).unwrap();
@@ -575,7 +542,6 @@ async fn terminal_admission_equality_retains_exact_owner_after_retirement() {
             context.generation().routing_generation().unwrap(),
             NonZeroU32::new(1).unwrap(),
             FeeRefund::CallerStatus,
-            ExhaustionMode::FinishUnit,
         )
         .unwrap();
     let clone = selected.request().clone();
@@ -588,7 +554,6 @@ async fn terminal_admission_equality_retains_exact_owner_after_retirement() {
             other_context.generation().routing_generation().unwrap(),
             NonZeroU32::new(1).unwrap(),
             FeeRefund::CallerStatus,
-            ExhaustionMode::FinishUnit,
         )
         .unwrap();
     context.retire();
@@ -609,7 +574,6 @@ async fn selected_startup_rollback_preserves_original_fee_marker_after_initial_a
             context.generation().routing_generation().unwrap(),
             NonZeroU32::new(1).unwrap(),
             FeeRefund::PlaneFeeUnits(Arc::from([1])),
-            ExhaustionMode::FinishUnit,
         )
         .unwrap();
     let guard = money.admission_rollback(selected.request()).unwrap();

@@ -243,6 +243,11 @@ pub const HOOK_CALL_DURATION_SECONDS: &str = "busbar_hook_call_duration_seconds"
 
 pub const BILLING_TRUNCATED_TOTAL: &str = "busbar_billing_truncated_total";
 
+/// Micros a live session or stream unit ran past an `on_exhaustion: finish` budget limit, by limit
+/// id (`group:<name>@<window>[#<pool>]`, never a key): each checkpoint adds what it overshoots beyond
+/// the last (SESSION-BUDGET-CUT).
+pub const BUDGET_OVERSHOOT_MICROS_TOTAL: &str = "busbar_budget_overshoot_micros_total";
+
 pub const PLUGIN_OBSERVATIONS_DROPPED_TOTAL: &str = "busbar_plugin_observations_dropped_total";
 
 /// DX_OUTSTANDING channel messages with no ask open and no fallback to write them to, dropped.

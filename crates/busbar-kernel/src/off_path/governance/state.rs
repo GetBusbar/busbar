@@ -627,8 +627,11 @@ pub(crate) async fn reload_native(
         let ticket = order.ticket();
         let mut snapshot = core.identity().snapshot_for_refresh().await?;
         let denied = std::mem::take(&mut snapshot.denied);
+        let revoked_tokens = std::mem::take(&mut snapshot.revoked_tokens);
+        let lapsed_tokens = snapshot.revoked_tokens_lapsed;
         // Each attempt reads after its own snapshot: a later attempt sees a later time.
-        let mut fresh = crate::governance::cache_snapshot(snapshot, crate::store::now());
+        let now = crate::store::now();
+        let mut fresh = crate::governance::cache_snapshot(snapshot, now);
         match order.turn(ticket) {
             crate::governance::CacheTurn::Swap(_turn) => {
                 let mut current = caches.write().unwrap_or_else(|p| p.into_inner());
@@ -652,16 +655,42 @@ pub(crate) async fn reload_native(
                 for subject in denied {
                     denylist.insert(&subject);
                 }
+                for id in &revoked_tokens {
+                    denylist.insert_token(id);
+                }
+                denylist.forget_expired_tokens(now);
                 *current = fresh;
                 drop(current);
                 // The store's rows are in the cache and it is released: a live connection
                 // admitted on a row a peer disabled, rotated or deleted is cut.
                 denylist.cut_all_lapsed();
-                return Ok(());
             }
             crate::governance::CacheTurn::Stale => return Ok(()),
             crate::governance::CacheTurn::Reload => continue,
         }
+        // Both the cache write guard and publication turn must leave scope before store I/O.
+        if lapsed_tokens {
+            sweep_revoked_tokens(core).await;
+        }
+        return Ok(());
+    }
+}
+
+/// `revocation`: delete from the store the revoked-token entries past their stated expiry plus
+/// [`crate::governance::revocation::REVOKED_TOKEN_SWEEP_GRACE_SECS`], one bounded pass (one scan
+/// page). Off the request path: run by the re-sync only when its snapshot skipped such an entry. A
+/// failure leaves the entries for the next pass; they deny nothing meanwhile (each is expired).
+async fn sweep_revoked_tokens(core: &crate::persistence::facade::CoreStore) {
+    if let Err(error) = core
+        .identity()
+        .sweep_revoked_tokens(crate::governance::revocation::REVOKED_TOKEN_SWEEP_GRACE_SECS)
+        .await
+    {
+        crate::diagnostics::diag_warn!(
+            crate::diagnostics::REVOCATION_RESYNC_FAILED,
+            error = %error,
+            "revoked-token sweep failed; expired entries stay until the next re-sync"
+        );
     }
 }
 
@@ -680,6 +709,49 @@ impl crate::governance::revocation::RevocationSync {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .insert(sub.to_owned());
+        self.cut_revoked(sub);
+    }
+
+    /// Every revoked delegated-token id this node learns enters here: its own revoke by id, and a
+    /// peer's, read by the re-sync. As [`Self::insert`]: the set is written first and released,
+    /// then every live connection watching the id (a request admitted on that token, or on a
+    /// descendant whose chain names it) is cut. An id already listed cuts nothing again. Off the
+    /// request path.
+    pub(crate) fn insert_token(&self, id: &str) {
+        let listed = self
+            .revoked_tokens
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(id);
+        if listed {
+            return;
+        }
+        self.revoked_tokens
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.to_owned());
+        self.cut_revoked(id);
+    }
+
+    /// Drop the revoked-token ids whose stated expiry has passed by `now`: the verifier refuses
+    /// such a token itself, and its live connections were cut at that expiry. Off the request
+    /// path: the re-sync, at its one reading.
+    pub(crate) fn forget_expired_tokens(&self, now: u64) {
+        let mut revoked = self
+            .revoked_tokens
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        revoked.retain(|id| {
+            crate::governance::delegate_token::token_id_exp(id).is_some_and(|exp| exp > now)
+        });
+        if revoked.is_empty() {
+            // Release the table with the last entry (allocate, use, release).
+            *revoked = foldhash::HashSet::default();
+        }
+    }
+
+    /// Cut every live connection watching `sub`, taking its list.
+    fn cut_revoked(&self, sub: &str) {
         let watching = self
             .watchers
             .lock()

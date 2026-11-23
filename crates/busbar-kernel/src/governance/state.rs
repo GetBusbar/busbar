@@ -235,6 +235,7 @@ impl GovState {
             signing: RwLock::new(keys.map(|k| Arc::new(SigningMaterial::new(k)))),
             at_rest: RwLock::new(at_rest),
             denylist,
+            delegate_rate: Default::default(),
             refresh_order,
             #[cfg(test)]
             identity_wait_observer: std::sync::Mutex::new(None),
@@ -389,9 +390,14 @@ impl GovState {
         &self,
         key: &Arc<VirtualKey>,
         until: Option<u64>,
+        delegate: Option<&super::delegate_token::DelegateClaims>,
         cut: &Arc<super::revocation::RevocationCut>,
     ) -> super::revocation::RevocationWatch {
-        self.denylist.watch(&key.id, Some(key), until, cut)
+        let watch = self.denylist.watch(&key.id, Some(key), until, cut);
+        match delegate {
+            Some(claims) => self.denylist.watch_delegate(watch, claims, cut),
+            None => watch,
+        }
     }
 
     #[must_use]
@@ -1127,7 +1133,7 @@ impl GovState {
         };
         let mut states = self.ordinary_budget_state_buckets(cost, buckets(), now);
         self.apply_observation_liability(&mut states);
-        admitted_view::SessionRemaining::of(&states, buckets().map(|bucket| bucket.budget_finish))
+        self.session_remaining(cost, &states, buckets())
     }
 
     fn apply_observation_liability(
