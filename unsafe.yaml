@@ -97,7 +97,6 @@ interim:
   crates/plugin-loader/src/tests/boot_tests.rs: { tokens: 5, by: "W2 / W3 (old dispatch and doors)" }
   crates/plugin-loader/src/tests/sign_tests.rs: { tokens: 1, by: "W2 / W3 (old dispatch and doors)" }
   crates/plugin-loader/src/tests/stage_tests.rs: { tokens: 0, by: "W2 / W3 (old dispatch and doors)" }
-  dist/default/tests/cli_validate.rs: { tokens: 1, by: "W1-U1" }
   dist/default/tests/product/money_one_function_equivalence.rs: { tokens: 1, by: "W3-D-BINARY" }
   tools/plugin-bench/src/alloc.rs: { tokens: 9, by: "W3-D-CONTRACT (deleted)" }
   tools/plugin-bench/src/stats.rs: { tokens: 7, by: "W3-D-CONTRACT (deleted)" }

@@ -3,6 +3,9 @@
 
 //! `cargo-capture --directory DIR [--] build --locked ...`: see [`busbar_release_tools::cargo_capture`].
 
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 
