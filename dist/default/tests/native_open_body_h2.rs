@@ -24,7 +24,7 @@ use busbar_contract::abi::mechanism::rendering::{ReadBlob, ReadNeed};
 use busbar_contract::conn::{
     ConnError, ConnId, Conns, DeclaredConns, InstanceId, OpenDesc, PieceKind, PollConns,
 };
-#[path = "common/open_body_tls.rs"]
+#[path = "fixtures/open_body_tls.rs"]
 mod open_body_tls;
 use busbar_contract::json::json;
 use busbar_contract::storage::{StorageAccount, StorageDenied, StorageSource};
