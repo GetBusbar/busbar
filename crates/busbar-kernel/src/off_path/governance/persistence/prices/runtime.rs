@@ -3,10 +3,10 @@
 //! inside their original owner across cancellation; configuration commit is the
 //! separate, synchronous publication boundary after Applied activation.
 use super::{
-    Activation, EntryAuthor, Outcome, Phase, PricePlan, Snapshot, StoredEntry, StoredIntent,
-    VoidRecord,
+    Activation, EntryAuthor, Outcome, Phase, PricePlan, RateCardFields, Snapshot, StoredEntry,
+    StoredIntent, VoidRecord,
 };
-use crate::{config::card::RateCardFields, persistence::facade::CoreStore};
+use crate::persistence::facade::CoreStore;
 use busbar_kernel_ledger::cost::{EntryKey, History, RateCard};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -238,7 +238,7 @@ impl PriceTableStore {
         let mut identity = authority.writer.to_vec();
         identity.extend_from_slice(&authority.execution_epoch.to_be_bytes());
         identity.extend_from_slice(&node.to_be_bytes());
-        let digest = crate::config::card::sha256(&identity);
+        let digest = busbar_contract::crypto::sha256(&identity);
         Ok(Arc::new(Self {
             store,
             node,
@@ -361,7 +361,7 @@ impl PriceTableStore {
     }
     fn alarm(&self, state: &mut State, message: String) {
         if !state.alarms.contains(&message) {
-            tracing::error!(alarm = "card_history", "{message}");
+            tracing::error!(alarm = "rate_card_history", "{message}");
             metrics::counter!(RATE_CARD_ALARMS_TOTAL).increment(1);
             state.alarms.insert(message);
         }
@@ -422,7 +422,7 @@ impl PriceTableStore {
         for (index, lower) in changes.iter().enumerate() {
             for higher in &changes[index + 1..] {
                 if lower.base.is_some() && lower.base == higher.base {
-                    messages.push(format!("nodes run different rate cards: entries {} (node {}, {}) and {} (node {}, {}) both extend {}; each node prices its own counts with its own card, and a time-based read takes the later ({}), whose card differs in [{}]. Make the nodes' configuration agree", lower.key, lower.writer, lower.actor, higher.key, higher.writer, higher.actor, lower.base.map(|base| base.hex()).unwrap_or_default(), higher.key, lower.card.differing_fields(&higher.card).join(", ")));
+                    messages.push(format!("nodes run different rate cards: entries {} (node {}, {}) and {} (node {}, {}) both extend {}; each node prices its own counts with its own rate card, and a time-based read takes the later ({}), whose rate card differs in [{}]. Make the nodes' configuration agree", lower.key, lower.writer, lower.actor, higher.key, higher.writer, higher.actor, lower.base.map(|base| base.hex()).unwrap_or_default(), higher.key, lower.card.differing_fields(&higher.card).join(", ")));
                 }
             }
         }
