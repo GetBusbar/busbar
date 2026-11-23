@@ -193,6 +193,12 @@ enum It {
     WakeAt(u64),
     Detach(u64),
     Output(&'static [u8]),
+    Forward,
+    UpNew(u32),
+    UpMethod(&'static str),
+    UpPath(&'static str),
+    UpBody(&'static [u8]),
+    UpEnd,
 }
 
 fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
@@ -226,6 +232,16 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 flags: 0,
                 key: b"k",
             },
+            It::Forward => PlaneOut::Forward { stream: false },
+            It::UpNew(exchange) => PlaneOut::UpNew {
+                exchange: *exchange,
+                carrier: busbar_plugin_abi::plane::CARRIER_DEFAULT,
+                outbound: busbar_plugin_abi::plane::OUTBOUND_DEFAULT,
+            },
+            It::UpMethod(method) => PlaneOut::UpMethod(method),
+            It::UpPath(path) => PlaneOut::UpPath(path),
+            It::UpBody(bytes) => PlaneOut::UpBody(bytes),
+            It::UpEnd => PlaneOut::UpEnd,
         });
     }
 }
@@ -238,10 +254,14 @@ type PieceLog = Mutex<Vec<(u32, u32, u32, Vec<u8>)>>;
 #[derive(Default)]
 struct Plane {
     request: Vec<It>,
+    /// What `upstream` answers (exchange 0); empty = the plane is no upstream's.
+    upstream: Vec<It>,
     pieces: Mutex<VecDeque<Vec<It>>>,
     log: PieceLog,
     /// The plane states D_ENDING: it answers core's end-with-reason (P_ENDING).
     ending: bool,
+    /// Raised once the plane has been handed this many pieces (a money checkpoint that cuts the unit then).
+    cut_on: Option<(usize, Arc<std::sync::atomic::AtomicBool>)>,
 }
 
 fn nope() -> PortError {
@@ -282,6 +302,11 @@ impl Calls for Plane {
             .lock()
             .unwrap()
             .push((from, exchange, flags, bytes.to_vec()));
+        if let Some((at, cut)) = &self.cut_on {
+            if self.log.lock().unwrap().len() == *at {
+                cut.store(true, Ordering::SeqCst);
+            }
+        }
         let items = self.pieces.lock().unwrap().pop_front().unwrap_or_default();
         play(&items, sink);
         Ok(())
@@ -318,9 +343,13 @@ impl Calls for Plane {
         &self,
         _: &mut Live,
         _: &TargetIn<'_>,
-        _: &mut dyn FnMut(PlaneOut<'_>),
+        sink: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<(), PortError> {
-        Err(nope())
+        if self.upstream.is_empty() {
+            return Err(nope());
+        }
+        play(&self.upstream, sink);
+        Ok(())
     }
 }
 
@@ -509,9 +538,11 @@ fn run(rig: &Rig, plane: &Plane, point: Option<&str>) -> Result<Ran, SessionErro
 fn plane(request: Vec<It>, pieces: Vec<Vec<It>>) -> Plane {
     Plane {
         request,
+        upstream: Vec::new(),
         pieces: Mutex::new(VecDeque::from(pieces)),
         log: Mutex::new(Vec::new()),
         ending: false,
+        cut_on: None,
     }
 }
 
@@ -1111,4 +1142,304 @@ fn an_already_exhausted_held_session_ends_before_its_next_delivery() {
         )
     );
     assert_eq!(statuses(&effects.written.lock().unwrap()), ["body ending"]);
+}
+
+// ---- a held session sends the exchanges its plane opens (Follow) ------------------------------------------------
+
+/// The walk's carrier for [`a_held_reply_stays_open_while_a_further_exchange_is_sent_and_answered`]: exchange 0
+/// is refused 405 (the member answers on a held stream instead), every further exchange is taken 202, and each
+/// one sent is recorded with whether the held channel was still attached when it went out.
+struct HeldFar {
+    sent: Vec<(u32, String, Vec<u8>, usize)>,
+    channels: Arc<FakeChannels>,
+}
+
+impl crate::plane_driver::port_upstream::UpSend for HeldFar {
+    type Rest<'a> = crate::plane_driver::port_upstream::Whole;
+
+    async fn open<'a>(
+        &'a mut self,
+        _: &'a Candidate,
+        _: crate::plane_driver::port_session::UpExchange,
+    ) -> Result<
+        crate::plane_driver::port_upstream::UpOpen<Self::Rest<'a>>,
+        crate::plane_driver::port_upstream::SendFailed,
+    > {
+        Ok(crate::plane_driver::port_upstream::UpReply {
+            status: 405,
+            headers: Vec::new(),
+            body: Vec::new(),
+        }
+        .opened())
+    }
+
+    async fn follow<'a>(
+        &'a mut self,
+        _: &'a Candidate,
+        exchange: crate::plane_driver::port_session::UpExchange,
+    ) -> Result<
+        crate::plane_driver::port_upstream::UpOpen<Self::Rest<'a>>,
+        crate::plane_driver::port_upstream::SendFailed,
+    > {
+        let open = self
+            .channels
+            .senders
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|tx| !tx.is_closed())
+            .count();
+        self.sent.push((
+            exchange.id,
+            exchange.path.as_deref().unwrap_or_default().to_owned(),
+            exchange.body.clone(),
+            open,
+        ));
+        Ok(crate::plane_driver::port_upstream::UpReply {
+            status: 202,
+            headers: Vec::new(),
+            body: Vec::new(),
+        }
+        .opened())
+    }
+}
+
+/// The 2024-11-05 shape, kind-generic: the member refuses exchange 0, the plane holds a CARRIER channel on it,
+/// the channel's first message names where requests go, and the plane sends one there as a further exchange
+/// (UP_NEW 2) while the channel stays open. Core sends it to the member the walk served, delivers its reply as
+/// `piece(FROM_UPSTREAM, 2, P_HEAD)` then `P_END`, and the answer the channel carries next reaches the plane on
+/// exchange 1: the further exchange went out and was answered while the held reply was still open.
+#[test]
+fn a_held_reply_stays_open_while_a_further_exchange_is_sent_and_answered() {
+    let rig = rig(
+        FakeChannels {
+            preload: Mutex::new(vec![
+                ChannelMsg::Message(b"event: endpoint\ndata: /messages".to_vec().into()),
+                ChannelMsg::Message(b"answer".to_vec().into()),
+            ]),
+            ..FakeChannels::default()
+        },
+        &["member"],
+    );
+    let mut plane = plane(
+        vec![It::Forward],
+        vec![
+            // 1: exchange 0's head (405): hold a channel on the member.
+            vec![It::Channel],
+            // 2: the CH_ATTACH.
+            vec![],
+            // 3: exchange 0's end.
+            vec![],
+            // 4: the channel's endpoint: one request to it, as exchange 2.
+            vec![
+                It::UpNew(2),
+                It::UpMethod("POST"),
+                It::UpPath("/messages"),
+                It::UpBody(b"request"),
+                It::UpEnd,
+            ],
+            // 5, 6: exchange 2's head (202) and end.
+            vec![],
+            vec![],
+            // 7: the answer on the channel.
+            vec![It::Respond(200), It::Body(b"answered"), It::End, It::Finish],
+        ],
+    );
+    plane.upstream = vec![
+        It::UpMethod("POST"),
+        It::UpPath("/sse"),
+        It::UpBody(b"{}"),
+        It::UpEnd,
+    ];
+    let session = rig.carrier.session_with_budget(Some(rig.budget.unit()));
+    let store = Store;
+    let resolver = Resolver::new(&store, Some([1; 32])).with_channels(&session.host);
+    let refusals = CoreRefusals::new();
+    let mut picks = Picks {
+        queue: VecDeque::from([candidate("member")]),
+        said: Vec::new(),
+    };
+    let mut far = HeldFar {
+        sent: Vec::new(),
+        channels: Arc::clone(&rig.channels),
+    };
+    let drive = Drive {
+        resolver: &resolver,
+        members: Some(&mut picks),
+        send: Some(&mut far),
+        dialect: "x",
+        refusals: &refusals,
+        effects: &Quiet,
+        books: &NoBooks,
+        carrier: Some(&session),
+    };
+    let ran = finish(run_session(&plane, &req(), b"{}", drive)).unwrap();
+    assert_eq!(
+        far.sent,
+        [(2, "/messages".to_owned(), b"request".to_vec(), 1)],
+        "the further exchange went to the served member while the held channel was attached"
+    );
+    let log: Vec<(u32, u32, u32)> = plane
+        .log
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(from, exchange, flags, _)| (*from, *exchange, *flags))
+        .collect();
+    let at = |entry: (u32, u32, u32)| log.iter().position(|e| *e == entry);
+    let head = at((FROM_UPSTREAM, 2, busbar_plugin_abi::plane::P_HEAD)).expect("exchange 2's head");
+    let end = at((FROM_UPSTREAM, 2, busbar_plugin_abi::plane::P_END)).expect("exchange 2's end");
+    let answers: Vec<usize> = log
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| **e == (FROM_UPSTREAM, 1, P_TEXT | P_FIN))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(
+        answers.len(),
+        2,
+        "both channel messages were delivered: {log:?}"
+    );
+    assert!(
+        answers[0] < head && head < end && end < answers[1],
+        "endpoint, then exchange 2's reply, then the answer the held channel carried: {log:?}"
+    );
+    assert_eq!(statuses(&ran.client), ["head 200", "body answered", "end"]);
+    assert_eq!(rig.channels.attached.load(Ordering::SeqCst), 1);
+}
+
+/// Effects that count every far-end dial of the session (`Effects::dialled`, where the unit is booked as run)
+/// and report the unit cut once `cut` is raised (`Effects::budget_cut`, a money checkpoint's `Cut`).
+#[derive(Default)]
+struct Metered {
+    dials: AtomicUsize,
+    cut: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Effects for Metered {
+    fn emit(&self, _: u64, _: &[u8]) {}
+    fn dialled(&self) {
+        self.dials.fetch_add(1, Ordering::SeqCst);
+    }
+    fn budget_cut(&self) -> bool {
+        self.cut.load(Ordering::SeqCst)
+    }
+}
+
+/// The held-reply session of [`a_held_reply_stays_open_while_a_further_exchange_is_sent_and_answered`] under
+/// `effects`, its plane cutting the unit (`effects.cut`) once handed `cut_at` pieces: what it came to, and the
+/// further exchanges the walk's carrier was asked to send.
+fn held_session(
+    effects: &Metered,
+    cut_at: Option<usize>,
+) -> (
+    Result<Ran, SessionError>,
+    Vec<(u32, String, Vec<u8>, usize)>,
+) {
+    let rig = rig(
+        FakeChannels {
+            preload: Mutex::new(vec![
+                ChannelMsg::Message(b"event: endpoint\ndata: /messages".to_vec().into()),
+                ChannelMsg::Message(b"answer".to_vec().into()),
+            ]),
+            ..FakeChannels::default()
+        },
+        &["member"],
+    );
+    let mut plane = plane(
+        vec![It::Forward],
+        vec![
+            vec![It::Channel],
+            vec![],
+            vec![],
+            vec![
+                It::UpNew(2),
+                It::UpMethod("POST"),
+                It::UpPath("/messages"),
+                It::UpBody(b"request"),
+                It::UpEnd,
+            ],
+            vec![],
+            vec![],
+            vec![It::Respond(200), It::Body(b"answered"), It::End, It::Finish],
+        ],
+    );
+    plane.upstream = vec![
+        It::UpMethod("POST"),
+        It::UpPath("/sse"),
+        It::UpBody(b"{}"),
+        It::UpEnd,
+    ];
+    plane.cut_on = cut_at.map(|at| (at, Arc::clone(&effects.cut)));
+    let session = rig.carrier.session_with_budget(Some(rig.budget.unit()));
+    let store = Store;
+    let resolver = Resolver::new(&store, Some([1; 32])).with_channels(&session.host);
+    let refusals = CoreRefusals::new();
+    let mut picks = Picks {
+        queue: VecDeque::from([candidate("member")]),
+        said: Vec::new(),
+    };
+    let mut far = HeldFar {
+        sent: Vec::new(),
+        channels: Arc::clone(&rig.channels),
+    };
+    let drive = Drive {
+        resolver: &resolver,
+        members: Some(&mut picks),
+        send: Some(&mut far),
+        dialect: "x",
+        refusals: &refusals,
+        effects,
+        books: &NoBooks,
+        carrier: Some(&session),
+    };
+    let ran = finish(run_session(&plane, &req(), b"{}", drive));
+    (ran, far.sent)
+}
+
+/// SECURITY-MONEY: an exchange a held session sends is no free upstream call. It goes out through the walk's own
+/// carrier (`UpSend::follow`, the far end's admission of a further exchange on the served member), and the unit is
+/// told of it as of every dial (`Effects::dialled`): exchange 0 and the held session's exchange 2 are two dials, as
+/// a walk with one further exchange is.
+#[test]
+fn an_exchange_a_held_session_sends_is_dialled_through_the_walks_carrier_like_a_further_exchange() {
+    let effects = Metered::default();
+    let (ran, sent) = held_session(&effects, None);
+    let ran = ran.unwrap();
+    assert_eq!(
+        sent.len(),
+        1,
+        "one further exchange, through the walk's carrier"
+    );
+    assert_eq!(
+        effects.dials.load(Ordering::SeqCst),
+        2,
+        "exchange 0 and the held session's exchange are both dials of the unit"
+    );
+    assert_eq!(statuses(&ran.client), ["head 200", "body answered", "end"]);
+}
+
+/// SECURITY-MONEY: a unit its money cut (a checkpoint answered `Cut`) sends nothing more from a held session: the
+/// exchange its plane opens after the cut is never sent, and the session ends `R_BUDGET`, as a walk stops reading
+/// (`within_budget`) once its unit is cut.
+#[test]
+fn a_held_session_whose_unit_was_cut_sends_no_further_exchange() {
+    let effects = Metered::default();
+    // The 4th piece is the channel's endpoint, whose answer opens exchange 2: the unit is cut as it is handed over.
+    let (ran, sent) = held_session(&effects, Some(4));
+    assert!(
+        sent.is_empty(),
+        "nothing is sent once the unit is cut: {sent:?}"
+    );
+    assert_eq!(effects.dials.load(Ordering::SeqCst), 1, "exchange 0 alone");
+    assert!(
+        matches!(
+            ran,
+            Err(SessionError::CoreRefused(
+                busbar_plugin_abi::fail::refused::R_BUDGET
+            ))
+        ),
+        "the session ends on its cut: {:?}",
+        ran.map(|r| statuses(&r.client))
+    );
 }
