@@ -1072,3 +1072,8 @@ fn omitted_cache_write_rate_prices_at_input() {
         None
     );
 }
+
+// Admission against a named count cap written straight into a resolved bucket: a child of this
+// module because the cap reaches the bucket through the private group list.
+#[path = "../governance/tests/unit_cap_admission_tests.rs"]
+mod unit_cap_admission_tests;
