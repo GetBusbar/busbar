@@ -293,6 +293,9 @@ struct Shared<'a, F: FarEnd> {
     /// Picks made so far (the walk's attempt number).
     picks: Owned<u32>,
     preparations: Owned<u32>,
+    /// Whether the member in hand has already carried an exchange. Later exchanges must
+    /// finish its prior admission and open a fresh one through `FarEnd::followup`.
+    member_sent: Owned<bool>,
     /// The member (as the walk names it) and the member set in hand: the pick's own shared names.
     names: Owned<(Text, Text)>,
     /// The Retry-After the walk stated when it found no member left.
@@ -522,6 +525,7 @@ impl<'a, F: FarEnd> EgressWalk<'a, F> {
                 sight: Owned::new(false),
                 picks: Owned::new(0),
                 preparations: Owned::new(0),
+                member_sent: Owned::new(false),
                 names: Owned::new((Text::EMPTY, Text::EMPTY)),
                 exhausted_wait: Owned::new(None),
                 unit: None,
@@ -794,6 +798,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                     }
                     // The names in hand are the pick's own: moved in, nothing copied.
                     s.names.set((name, pool));
+                    s.member_sent.set(false);
                     let preparation = s.preparations.get().checked_add(1)?;
                     s.preparations.set(preparation);
                     s.picked.set(Some(Picked {
@@ -1305,8 +1310,28 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
         let mut exchange = exchange;
         let queued = std::mem::take(&mut exchange.msgs);
         let request = s.request(exchange).ok_or(SendFailed)?;
-        s.open_attempt(far);
-        let mut opened = open_on(far, s.token, request, Some(&s.attempt)).await?;
+        let mut opened = if s.member_sent.get() {
+            // The plane requested this exchange only after the previous reply completed without
+            // a failing verdict. Retire that response before rechecking the same member's
+            // admission; sending on its ended attempt would read the previous completion.
+            far.judged_stating(s.token, FAULT_NONE, None);
+            s.attempt.with(|attempt| {
+                if let Some(attempt) = attempt.as_mut() {
+                    attempt.served();
+                }
+            });
+            let sent = far.followup(s.token, request).await;
+            s.open_attempt(far);
+            if !sent {
+                s.attempt_failed(far);
+                return Err(SendFailed);
+            }
+            read_open(far, s.token, Some(&s.attempt)).await?
+        } else {
+            s.member_sent.set(true);
+            s.open_attempt(far);
+            open_on(far, s.token, request, Some(&s.attempt)).await?
+        };
         opened.rest.queued = queued;
         Ok(opened)
     }
