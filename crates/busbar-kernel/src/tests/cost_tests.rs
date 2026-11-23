@@ -16,7 +16,7 @@ fn bucket_money<'a>(
     rows: impl IntoIterator<Item = (&'a str, &'a BTreeMap<String, u64>)>,
     billable_requests: u64,
 ) -> Result<Money, MoneyError> {
-    let mut tally = Tally::at_rate_card(model.card());
+    let mut tally = Tally::at_rate_card(model.rate_card());
     for (lane, units) in rows {
         tally.row(lane, 0, STANDARD_TIER_BP, unit_counts(units), whole(0))?;
     }

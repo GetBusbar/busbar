@@ -316,7 +316,7 @@ impl PriceTableStore {
             .snapshot
             .entries
             .get(&key)
-            .map(|entry| (key, entry.card.clone()))
+            .map(|entry| (key, entry.rate_card.clone()))
     }
     pub fn rate_card_at(&self, at: u64) -> Option<(EntryKey, RateCardFields)> {
         let state = self.lock();
@@ -326,7 +326,7 @@ impl PriceTableStore {
             .snapshot
             .entries
             .get(&key)
-            .map(|entry| (key, entry.card.clone()))
+            .map(|entry| (key, entry.rate_card.clone()))
     }
     pub fn in_force(&self) -> Option<RateCardFields> {
         self.is_loaded()
@@ -400,13 +400,13 @@ impl PriceTableStore {
                 .entry_at(now)
                 .and_then(|entry| state.snapshot.entries.get(&entry.key()))
             {
-                if own.key != fleet.key && own.card != fleet.card {
+                if own.key != fleet.key && own.rate_card != fleet.rate_card {
                     messages.push(format!(
                         "node {} prices with rate-card entry {}; fleet entry {} differs in [{}]",
                         self.node,
                         own.key,
                         fleet.key,
-                        own.card.differing_fields(&fleet.card).join(", ")
+                        own.rate_card.differing_fields(&fleet.rate_card).join(", ")
                     ));
                 }
             }
@@ -422,7 +422,7 @@ impl PriceTableStore {
         for (index, lower) in changes.iter().enumerate() {
             for higher in &changes[index + 1..] {
                 if lower.base.is_some() && lower.base == higher.base {
-                    messages.push(format!("nodes run different rate cards: entries {} (node {}, {}) and {} (node {}, {}) both extend {}; each node prices its own counts with its own rate card, and a time-based read takes the later ({}), whose rate card differs in [{}]. Make the nodes' configuration agree", lower.key, lower.writer, lower.actor, higher.key, higher.writer, higher.actor, lower.base.map(|base| base.hex()).unwrap_or_default(), higher.key, lower.card.differing_fields(&higher.card).join(", ")));
+                    messages.push(format!("nodes run different rate cards: entries {} (node {}, {}) and {} (node {}, {}) both extend {}; each node prices its own counts with its own rate card, and a time-based read takes the later ({}), whose rate card differs in [{}]. Make the nodes' configuration agree", lower.key, lower.writer, lower.actor, higher.key, higher.writer, higher.actor, lower.base.map(|base| base.hex()).unwrap_or_default(), higher.key, lower.rate_card.differing_fields(&higher.rate_card).join(", ")));
                 }
             }
         }
@@ -790,7 +790,7 @@ impl PriceTableStore {
             let Some(pending) = pending else {
                 break;
             };
-            if pending.entry.card == *rate_card {
+            if pending.entry.rate_card == *rate_card {
                 let mut flow = pending.flow.lock().await;
                 self.resolve_current(&pending, &mut flow).await?;
                 if !matches!(flow.phase, Some(Phase::Retiring | Phase::Retired)) {
@@ -845,10 +845,9 @@ impl PriceTableStore {
                         .entry_at(now_ms())
                         .and_then(|entry| state.snapshot.entries.get(&entry.key()).cloned())
                 });
-            if let Some(previous) = previous
-                .as_ref()
-                .filter(|entry| entry.card == *rate_card && !state.pending.contains_key(&entry.key))
-            {
+            if let Some(previous) = previous.as_ref().filter(|entry| {
+                entry.rate_card == *rate_card && !state.pending.contains_key(&entry.key)
+            }) {
                 prepared.key = Some(previous.key);
                 return Ok(prepared);
             }
@@ -869,9 +868,9 @@ impl PriceTableStore {
                 writer: self.node,
                 set_fields: previous
                     .as_ref()
-                    .map(|entry| entry.card.differing_fields(rate_card))
+                    .map(|entry| entry.rate_card.differing_fields(rate_card))
                     .unwrap_or_default(),
-                card: rate_card.clone(),
+                rate_card: rate_card.clone(),
                 correction: None,
             };
             let pending = Arc::new(Pending::new(entry, true));
@@ -919,7 +918,7 @@ impl PriceTableStore {
                     && entry.effective_from == from
                     && entry.effective_until == Some(until)
                     && entry.base == base
-                    && entry.card == rate_card
+                    && entry.rate_card == rate_card
                     && entry.actor == actor
                     && entry.author == author
             };
@@ -950,7 +949,7 @@ impl PriceTableStore {
                     base,
                     writer: self.node,
                     set_fields: Vec::new(),
-                    card: rate_card,
+                    rate_card: rate_card,
                     correction: None,
                 };
                 let pending = Arc::new(Pending::new(entry, false));

@@ -83,7 +83,7 @@ pub fn derive_spend_micros_row(
         b,
         &std::collections::BTreeMap::<String, Count>::new(),
     )
-    .spend_micros_at_rate_card(cost.card())
+    .spend_micros_at_rate_card(cost.rate_card())
 }
 
 pub fn derive_spend_micros_row_classes<C: Copy + Into<Count>>(
@@ -92,7 +92,7 @@ pub fn derive_spend_micros_row_classes<C: Copy + Into<Count>>(
     b: &UsageBreakdown,
     classes: &std::collections::BTreeMap<String, C>,
 ) -> Result<i64, busbar_kernel::cost::MoneyError> {
-    metered_row(cost, lane, b, classes).spend_micros_at_rate_card(cost.card())
+    metered_row(cost, lane, b, classes).spend_micros_at_rate_card(cost.rate_card())
 }
 
 fn metered_row<'a, C: Copy + Into<Count>>(

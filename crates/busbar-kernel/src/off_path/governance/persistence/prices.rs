@@ -9,7 +9,7 @@
 pub mod runtime;
 
 use crate::{
-    config::card::{sha256, RateCardFields},
+    config::rate_card::{sha256, RateCardFields},
     persistence::{
         commit::SubmitResult,
         facade::{AccessError, CoreStore, PendingId, Submission},

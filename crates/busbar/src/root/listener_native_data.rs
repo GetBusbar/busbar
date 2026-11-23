@@ -169,7 +169,7 @@ impl DataSettlement {
             &log.app,
             &busbar_kernel::export::NativeRequestLog {
                 correlation_id: log.unit_id.as_deref(),
-                pool: group.filter(|group| !group.is_empty()),
+                member_set: group.filter(|group| !group.is_empty()),
                 status: answered.status,
                 latency_ms: answered.total_us / 1_000,
                 labels: &self.labels,
