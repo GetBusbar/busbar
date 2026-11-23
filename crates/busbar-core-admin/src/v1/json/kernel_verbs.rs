@@ -551,11 +551,14 @@ pub(crate) struct AdjustReq {
     /// Why. Required and non-blank.
     #[serde(rename = "reason")]
     _reason: String,
-    /// The member set the corrected unit was dispatched through. Required, and it must name a
-    /// member set this node has configured: a group budget scoped to that member set takes the
-    /// correction as well as the group-wide budgets do.
-    #[serde(rename = "member_set")]
-    _member_set: String,
+    /// The member set the corrected unit was dispatched through, under exactly one key: a scope
+    /// kind a loaded plane declares (the key a set-scoped group limit names). Required, and it must
+    /// name a member set this node has configured: a group budget scoped to that member set takes
+    /// the correction as well as the group-wide budgets do. The key is the plane's declared word,
+    /// not a core name, so the document names no fixed property for it: the runtime refuses a body
+    /// naming no declared scope kind, or more than one.
+    #[serde(flatten)]
+    _scope: BTreeMap<String, String>,
 }
 
 /// `POST /adjust`'s answer: the correction as applied.
@@ -574,8 +577,10 @@ pub(crate) struct AdjustView {
     /// The corrected unit's rate-card epoch, unix milliseconds: where the correction landed.
     #[serde(rename = "rate_card_epoch_ms")]
     rate_card_epoch_ms: u64,
-    /// The member set the correction names.
-    set: String,
+    /// The member set the correction names, under the declared scope kind the request named it
+    /// under (one key, the plane's declared word).
+    #[serde(flatten)]
+    scope: BTreeMap<String, String>,
     /// The signed delta applied, per class.
     delta: BTreeMap<String, i64>,
 }
