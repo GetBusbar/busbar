@@ -636,7 +636,7 @@ impl Series {
             }
             crate::snapshot::FAILOVERS_TOTAL => Series::Failover(label("pool"), label("reason")),
             crate::snapshot::BREAKER_TRIPS_TOTAL => Series::Trip(label("pool"), member()),
-            crate::snapshot::POOL_QUEUED => Series::Queued(label("pool")),
+            crate::snapshot::MEMBER_SET_QUEUED => Series::Queued(label("pool")),
             _ => return None,
         })
     }

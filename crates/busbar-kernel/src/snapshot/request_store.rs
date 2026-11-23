@@ -131,7 +131,7 @@ fn parse<'a>(labels: impl IntoIterator<Item = (&'a str, &'a str)>) -> Option<Par
     if seen & 15 != 15
         || !matches!(
             result.labels.value(1),
-            "LlmProducerDrive" | "MountedResponseReady"
+            crate::telemetry::PRODUCER_DRIVE | crate::telemetry::RESPONSE_READY
         )
     {
         return None;
@@ -458,7 +458,7 @@ impl RequestStore {
                         RequestIdentity {
                             plane: labels.value(0).to_owned(),
                             phase: labels.value(1).to_owned(),
-                            pool: labels.value(2).to_owned(),
+                            member_set: labels.value(2).to_owned(),
                             ingress_protocol: labels.value(3).to_owned(),
                             count: d.count,
                             errors: d.errors,
