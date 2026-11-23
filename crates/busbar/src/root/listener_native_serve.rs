@@ -38,7 +38,7 @@ struct ParkedConnection {
     ingress: super::NativeIngress,
     first_head_due: std::time::Instant,
     session: session::Parked<busbar_core_connector::raw_progress::SessionIo>,
-    had_head: bool,
+    heads: usize,
 }
 
 enum ResponseFinished {
@@ -310,7 +310,8 @@ async fn accepted(
         );
         let park_plain = security.is_none();
         let mut next = Some(Box::new(opened));
-        let mut had_head = false;
+        let mut past_heads = 0;
+        let counters = Arc::default();
         loop {
             let Some(mut parked) = Box::pin(supervise(
                 *next.take().expect("active connection"),
@@ -319,8 +320,9 @@ async fn accepted(
                 connection.clone(),
                 stopped.clone(),
                 holders.clone(),
-                had_head,
+                past_heads,
                 park_plain,
+                Arc::clone(&counters),
             )?)
             .await?
             else {
@@ -342,7 +344,7 @@ async fn accepted(
                     _ = revocation.revoked() => {},
                     _ = stopped.changed() => {},
                     () = async {
-                        if parked.had_head {
+                        if parked.heads != 0 {
                             std::future::pending::<()>().await;
                         } else {
                             tokio::time::sleep_until(parked.first_head_due.into()).await;
@@ -352,7 +354,7 @@ async fn accepted(
             }
             let (conn, io, delivery) = parked.session.into_parts();
             let (delivery, progress) = delivery.into_parts();
-            had_head = parked.had_head;
+            past_heads = parked.heads;
             next = Some(Box::new(OpenedConnection {
                 ingress: parked.ingress,
                 first_head_due: parked.first_head_due,
@@ -475,8 +477,9 @@ fn supervise(
     connection: Arc<ResponseConnection>,
     mut stopped: watch::Receiver<bool>,
     holders: Arc<ReadHolders>,
-    had_head: bool,
+    past_heads: usize,
     park_plain: bool,
+    counters: Arc<session::SessionCounters>,
 ) -> Result<impl Future<Output = Result<Option<Box<ParkedConnection>>, InputError>>, InputError> {
     let OpenedConnection {
         mut ingress,
@@ -506,7 +509,7 @@ fn supervise(
             close: closed,
             write_timeout: native.limits.write_timeout,
             drain_grace: native.limits.drain_grace,
-            counters: Arc::default(),
+            counters,
             // The listener's housekeeping tick takes a read block back once the connection is
             // idle (`serve_admitted`).
             read_holders: Some(holders),
@@ -529,7 +532,7 @@ fn supervise(
         let mut adopted: Option<AdoptedSide> = None;
         // What the connection was asked and what it answered, and how its session ended: a request
         // head that was read and never answered is said (`unanswered`), whatever ended it.
-        let (mut heads, mut answered) = (usize::from(had_head), usize::from(had_head));
+        let (mut heads, mut answered) = (past_heads, past_heads);
         let mut ended = "the supervisor stopped";
         // Fired when a credential or grant a live request of this connection was admitted on is
         // revoked, or its key row is published disabled, rotated or deleted: the governance
@@ -567,7 +570,7 @@ fn supervise(
                     ingress,
                     first_head_due,
                     session: parked_session.take().expect("parked session"),
-                    had_head: heads != 0,
+                    heads,
                 })));
             }
             if driver_done {
