@@ -27,7 +27,7 @@ fn stub<'a>(instance: &'a str, dialects: &'a [&'a str]) -> DescribedPlane<'a> {
         member_paths: &[],
         set_paths: &[],
         want_keys: &[],
-        dialects,
+        protocols: dialects,
     }
 }
 

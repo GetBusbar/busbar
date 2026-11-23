@@ -278,7 +278,6 @@ fn mixed_bound(
                 rung: 0,
             },
             claimant: Claimant::Clean("reader-fallback-fixture".into()),
-            dialect: 0,
             auth: LineAuth::Chain(names, AuthPoints(POINT_HEAD | POINT_HEAD_BODY)),
             upgrade: None,
             offered: AuthPoints(POINT_HEAD | POINT_HEAD_BODY),

@@ -332,7 +332,7 @@ pub(crate) fn prepare(
             definition: Some(TargetDefinition::new(Arc::clone(&definition))),
             resource: definition.resource.clone(),
             identity: TargetIdentity::Catalog {
-                wire_format: target.dialect.as_str().into(),
+                wire_format: target.protocol.as_str().into(),
                 wire_name: target.wire_name.as_str().into(),
             },
             registered_upstream: Some(definition.name.clone()),

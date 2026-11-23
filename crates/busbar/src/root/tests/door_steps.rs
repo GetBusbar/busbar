@@ -188,7 +188,7 @@ fn plane_owned(
             busbar_kernel::plane_driver::provider_catalog::ProviderPlane {
                 instance: "llm".into(),
                 image: "stub-plane".into(),
-                dialects: ["dialect-a".to_owned(), "dialect-b".to_owned()].into(),
+                protocols: ["dialect-a".to_owned(), "dialect-b".to_owned()].into(),
                 schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
                 member_paths: vec!["/models/*".to_owned()],
                 group_paths: Vec::new(),

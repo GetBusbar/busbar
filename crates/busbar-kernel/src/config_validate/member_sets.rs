@@ -124,7 +124,7 @@ fn judge_group(
         .targets()
         .iter()
         .filter(|((walk, _), _)| walk == group.walk)
-        .map(|(_, target)| target.dialect.as_str());
+        .map(|(_, target)| target.protocol.as_str());
     super::advise_heterogeneous(words.set, set_name, member_protocols, advisories);
     judge_member_set(
         words,

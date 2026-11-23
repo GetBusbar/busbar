@@ -310,7 +310,7 @@ impl FileImages {
                 legacy: !describe.legacy_classes.is_empty(),
                 required_sections: &required,
                 record_attributes: &record_attributes,
-                dialects: &dialects,
+                protocols: &dialects,
                 metric_labels: &metric_labels,
                 member_paths: &member_paths,
                 set_paths: &set_paths,

@@ -77,7 +77,7 @@ fn name_ok(name: &str) -> bool {
 /// question 1). A member naming `provider:` states none; one that restates a different word is refused
 /// ([`restated_protocol`]), so the entry's binding is never presented a second way.
 fn wire_format<'a>(member_cfg: &'a MemberCfg, providers: &'a ResolvedProviders) -> Option<&'a str> {
-    providers.get(&member_cfg.provider).map(|p| p.dialect())
+    providers.get(&member_cfg.provider).map(|p| p.protocol())
 }
 
 /// The refusal of a member at `at` that restates a protocol other than its entry's. An equal word is the
@@ -453,7 +453,7 @@ pub(crate) fn resolve_advised(
         }
     }
     for (name, provider) in providers {
-        if provider.dialect().is_empty() {
+        if provider.protocol().is_empty() {
             errors.push(format!(
                 "providers.{name}.protocol: required core field is absent"
             ));
@@ -519,8 +519,8 @@ pub(crate) fn resolve_advised(
             if let Some(refusal) = restated_protocol(&at, member_cfg, wire_format) {
                 errors.push(refusal);
             }
-            if wire_format.is_empty() || !plane.dialects.contains(wire_format) {
-                let spoken: Vec<&str> = plane.dialects.iter().map(String::as_str).collect();
+            if wire_format.is_empty() || !plane.protocols.contains(wire_format) {
+                let spoken: Vec<&str> = plane.protocols.iter().map(String::as_str).collect();
                 errors.push(format!(
                     "{at}.provider '{}' resolves to protocol '{wire_format}', but this plane speaks only: {}. \
                      Point it at a provider whose protocol resolves to one of those, or remove the reference.",
@@ -584,7 +584,7 @@ pub(crate) fn resolve_advised(
                             ))
                             .into(),
                         ),
-                        Some(d) => unserved |= !plane.dialects.contains(d),
+                        Some(d) => unserved |= !plane.protocols.contains(d),
                     },
                 }
                 if !members.insert(member_name) {
@@ -609,10 +609,10 @@ pub(crate) fn resolve_advised(
         // An entry belongs to the admitted plane declaring its protocol (D_PROVIDER_PROTOCOL), and that plane's provider
         // schema judges every plane-owned key of it, referenced or not (DESIGN-REFINE PROVIDERS). Until a word is
         // unique across admitted planes (refused at admission), each plane declaring it is a judge.
-        let protocol = provider.dialect();
+        let protocol = provider.protocol();
         let owners: Vec<&PlaneSchema<'_>> = schemas
             .iter()
-            .filter(|s| s.plane.dialects.contains(protocol))
+            .filter(|s| s.plane.protocols.contains(protocol))
             .collect();
         let mut referenced = false;
         for schema in &schemas {
@@ -624,8 +624,8 @@ pub(crate) fn resolve_advised(
                 // A member whose word its plane does not speak was refused above; one that names its own
                 // plane's word beside `provider:` still reaches only an entry its plane owns.
                 let spoken = wire_format(member_cfg, providers)
-                    .is_some_and(|d| schema.plane.dialects.contains(d));
-                if !spoken || schema.plane.dialects.contains(protocol) {
+                    .is_some_and(|d| schema.plane.protocols.contains(d));
+                if !spoken || schema.plane.protocols.contains(protocol) {
                     continue;
                 }
                 let at =
@@ -887,7 +887,7 @@ fn add_member_set(
                 provider: member_cfg.provider.clone(),
                 auth_selection,
                 // The entry's word: a member restating another was refused in `resolve`.
-                dialect: provider.dialect().to_owned(),
+                protocol: provider.protocol().to_owned(),
                 wire_name: members
                     .wire_key
                     .and_then(|wire| member_cfg.params.get(wire))
@@ -943,7 +943,7 @@ impl CatalogPlan {
         Some((
             self.instance.as_str().into(),
             target.provider.as_str().into(),
-            target.dialect.as_str().into(),
+            target.protocol.as_str().into(),
         ))
     }
 }

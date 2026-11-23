@@ -384,7 +384,6 @@ fn fixture_editing(
             rung: 3,
         },
         claimant: Claimant::Plane("plane/test".into()),
-        dialect: 0,
         auth: LineAuth::Chain(
             vec!["provider-42".into()],
             busbar_contract::route::AuthPoints::EMPTY,

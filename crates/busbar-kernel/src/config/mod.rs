@@ -2249,12 +2249,12 @@ fn resolve_advised(
                 }
                 Some(p) => {
                     if let Some(known) = section.known_protocols() {
-                        if !known.contains(&p.dialect()) {
+                        if !known.contains(&p.protocol()) {
                             errors.push(coded::config_provider_reference_unknown(format!(
                                 "{path} '{provider_name}' resolves to protocol '{}', but this plane \
                                  speaks only: {}. Point it at a provider whose protocol resolves to \
                                  one of those, or remove the reference.",
-                                p.dialect(),
+                                p.protocol(),
                                 known.join(", ")
                             )).into());
                         }
@@ -2413,10 +2413,10 @@ fn resolve_advised(
             }
         }
         // An absent protocol is refused by the catalog as a missing core field.
-        if provider.dialect().is_empty() {
+        if provider.protocol().is_empty() {
             continue;
         }
-        if let Some(refusal) = provider_protocol_refusal(&supported, name, provider.dialect()) {
+        if let Some(refusal) = provider_protocol_refusal(&supported, name, provider.protocol()) {
             errors.push(coded::config_provider_protocol_unknown(refusal).into());
         }
     }
@@ -2562,7 +2562,7 @@ fn supported_provider_protocols(
     let mut supported: Vec<&str> = crate::plane_driver::dispatch::provider_protocols();
     for dialect in planes
         .iter()
-        .flat_map(|plane| plane.dialects.iter().map(String::as_str))
+        .flat_map(|plane| plane.protocols.iter().map(String::as_str))
     {
         if !supported.contains(&dialect) {
             supported.push(dialect);

@@ -112,7 +112,7 @@ fn a_member_naming_provider_speaks_its_entrys_protocol_alone() {
         let target = plan
             .target(plan.select("fast").unwrap(), "chat\u{1f}m1")
             .unwrap();
-        assert_eq!(&*target.dialect, "wire-a", "{key}: the entry's word");
+        assert_eq!(&*target.protocol, "wire-a", "{key}: the entry's word");
 
         let other = DEPLOY.replace(member, &format!("{member}      {key}: wire-b\n"));
         let error = refused(CATALOG, &other, &planes);
@@ -153,7 +153,7 @@ fn plane(instance: &str, dialects: &[&str], schema: &str) -> ProviderPlane {
     ProviderPlane {
         instance: instance.into(),
         image: format!("image-{instance}"),
-        dialects: dialects.iter().map(|d| (*d).to_owned()).collect(),
+        protocols: dialects.iter().map(|d| (*d).to_owned()).collect(),
         schema: schema.into(),
         member_paths: vec!["/models/*".into()],
         group_paths: vec!["/*".into()],
@@ -235,11 +235,11 @@ fn native_catalog_resolves_real_pool_members_and_direct_models_without_a_legacy_
     let a = plan.target(fast, "chat\u{1f}m0").unwrap();
     let b = plan.target(fast, "chat\u{1f}m1").unwrap();
     assert_eq!(
-        (&*a.member, &*a.wire_name, &*a.dialect),
+        (&*a.member, &*a.wire_name, &*a.protocol),
         ("m0", "wire-model-a", "wire-a")
     );
     assert_eq!(
-        (&*b.member, &*b.wire_name, &*b.dialect),
+        (&*b.member, &*b.wire_name, &*b.protocol),
         ("m1", "wire-model-b", "wire-a")
     );
     assert!(plan.target(fast, "m0").is_none());
@@ -340,7 +340,7 @@ fn same_provider_gets_each_reached_images_projection_and_unrelated_images_cannot
         r#"{"beta":"b"}"#
     );
     let unrelated = ProviderPlane {
-        dialects: ["other".to_owned()].into(),
+        protocols: ["other".to_owned()].into(),
         ..b
     };
     assert!(

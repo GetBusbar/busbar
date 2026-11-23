@@ -329,7 +329,7 @@ fn a_member_that_cannot_be_reached_refuses_the_load_naming_it() {
                 busbar_kernel::plane_driver::provider_catalog::ProviderPlane {
                     instance: "widget".into(),
                     image: "busbar-plane-widget".into(),
-                    dialects: ["dialect-a".to_owned()].into(),
+                    protocols: ["dialect-a".to_owned()].into(),
                     schema: r#"{"type":"object","additionalProperties":false}"#.into(),
                     member_paths: vec!["/models/*".into()],
                     group_paths: vec!["/*".into()],

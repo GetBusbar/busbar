@@ -173,8 +173,8 @@ pub(crate) fn guard_for(d: &Destinations) -> Result<Arc<process::GuardJudge>, St
 #[must_use]
 pub(crate) fn idle_posture(settings: &TransportSettings) -> ReusePosture {
     ReusePosture {
-        max_idle_per_host: settings.idle_max_per_host,
-        idle_timeout: std::time::Duration::from_secs(settings.idle_timeout_secs),
+        max_idle_per_host: settings.idle_conns_per_host,
+        idle_timeout: std::time::Duration::from_secs(settings.idle_conn_timeout_secs),
     }
 }
 

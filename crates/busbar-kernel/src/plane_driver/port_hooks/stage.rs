@@ -153,7 +153,7 @@ impl Stage {
             projection: &self.projection,
             selected: &self.selected,
             scope: &self.scope,
-            dialect: &self.protocol,
+            protocol: &self.protocol,
             principal: self.principal.as_ref(),
             request_id: self.request_id,
             grant,

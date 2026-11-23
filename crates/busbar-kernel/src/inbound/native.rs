@@ -127,7 +127,6 @@ impl RouteBinding {
                     rung: 0,
                 },
                 claimant: Claimant::Clean(UNROUTED.into()),
-                protocol: 0,
                 auth: crate::guest::LineAuth::None,
                 upgrade: None,
                 offered: Default::default(),

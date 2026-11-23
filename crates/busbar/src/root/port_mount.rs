@@ -280,7 +280,6 @@ fn plane_lines<'s>(
                             rung: route.route,
                         },
                         claimant: Claimant::Plane(seat.instance.clone()),
-                        dialect: 0,
                         auth: if auth_of(route.effective) == RouteAuth::Key || signed {
                             super::serve::chain_auth(chain)
                         } else {

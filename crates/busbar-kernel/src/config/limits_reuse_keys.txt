@@ -1,2 +1,0 @@
-pool_max_idle_per_host
-pool_idle_timeout_secs

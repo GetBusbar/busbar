@@ -557,7 +557,6 @@ mod upgrade {
                 rung: route,
             },
             claimant: Claimant::Plane("plane/test".into()),
-            dialect: 0,
             auth: LineAuth::Chain(
                 vec!["provider".into()],
                 busbar_contract::route::AuthPoints::EMPTY,
@@ -1605,7 +1604,7 @@ mod native_route_plan {
         let planes = [ProviderPlane {
             instance: "chat".into(),
             image: "actual-image".into(),
-            dialects: ["wire".to_owned()].into(),
+            protocols: ["wire".to_owned()].into(),
             schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
             member_paths: vec!["/models/*".to_owned()],
             group_paths: Vec::new(),

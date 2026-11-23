@@ -1200,7 +1200,7 @@ impl ResolvedProvider {
     }
 
     #[must_use]
-    pub fn dialect(&self) -> &str {
+    pub fn protocol(&self) -> &str {
         self.table
             .get(dialect_key())
             .and_then(Value::as_str)

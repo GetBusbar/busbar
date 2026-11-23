@@ -786,7 +786,7 @@ pub(crate) fn pools_plane(
     crate::plane_driver::provider_catalog::ProviderPlane {
         instance: instance.to_owned(),
         image: format!("stub-{instance}"),
-        dialects: dialects.iter().map(|d| (*d).to_owned()).collect(),
+        protocols: dialects.iter().map(|d| (*d).to_owned()).collect(),
         schema: r#"{"type":"object","additionalProperties":false}"#.into(),
         member_paths: vec!["/models/*".to_owned()],
         group_paths: vec!["/*".to_owned()],

@@ -2256,7 +2256,7 @@ async fn drive_session(
             req,
             body,
             resolver: &resolver,
-            dialect,
+            protocol: dialect,
             refusals,
             effects,
             books,
