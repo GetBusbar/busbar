@@ -33,7 +33,7 @@ use base64::Engine as _;
 use busbar_contract::json::{self, json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{
     bearer, gemini_live, gemini_section, realtime, realtime_section, ws_open, Deployment, Node,
-    WsSession, WAIT, WEBHOOK_SIGNATURE_IMAGE, WS_TRANSPORT_IMAGE,
+    WsSession, REALTIME_PROTOCOL, WAIT, WEBHOOK_SIGNATURE_IMAGE, WS_TRANSPORT_IMAGE,
 };
 use futures::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -495,31 +495,32 @@ async fn serve_telephony(
     let _ = seen.send(Seen::Gone);
 }
 
-fn twilio_deployment(far_end: u16, binding: &str, settings: &str) -> Deployment {
-    realtime(
-        Deployment::new("live-twilio"),
-        &format!("ws://127.0.0.1:{far_end}"),
-    )
-    .staged_image("transport", WS_TRANSPORT_IMAGE)
-    .staged_image("auth", WEBHOOK_SIGNATURE_IMAGE)
-    .identity(
-        "twilio",
-        &format!(
-            "{{ module: webhook-signature, settings: {{ variant: twilio, \
+fn twilio_deployment(deployment: Deployment, binding: &str, settings: &str) -> Deployment {
+    deployment
+        .staged_image("transport", WS_TRANSPORT_IMAGE)
+        .staged_image("auth", WEBHOOK_SIGNATURE_IMAGE)
+        .identity(
+            "twilio",
+            &format!(
+                "{{ module: webhook-signature, settings: {{ variant: twilio, \
              origin: \"{TWILIO_ORIGIN}\", signing_secret: {{ env: {TWILIO_TOKEN_ENV} }} }} }}"
-        ),
-    )
-    .env(TWILIO_TOKEN_ENV, TWILIO_TOKEN)
-    // The telephony door's principal is the verified sender: it is granted the streams the
-    // operator binds it to (key access is deny by default).
-    .role_binding("twilio", binding)
-    .section(&realtime_section(&format!(
+            ),
+        )
+        .env(TWILIO_TOKEN_ENV, TWILIO_TOKEN)
+        // The telephony door's principal is the verified sender: it is granted the streams the
+        // operator binds it to (key access is deny by default).
+        .role_binding("twilio", binding)
+        .section(&realtime_section(&format!(
         "{PLAINTEXT}{settings}  routes:\n    \"{TWILIO_ROUTE}\": {{ auth_instances: [twilio] }}\n"
     )))
 }
 
 fn boot_twilio(far_end: u16) -> Node {
-    twilio_deployment(far_end, "{ allowed_streams: [\"*\"] }", "").boot()
+    let deployment = realtime(
+        Deployment::new("live-twilio"),
+        &format!("ws://127.0.0.1:{far_end}"),
+    );
+    twilio_deployment(deployment, "{ allowed_streams: [\"*\"] }", "").boot()
 }
 
 /// Twilio's `X-Twilio-Signature` for a request to `url`: the base64 of the HMAC-SHA1, keyed by
@@ -813,15 +814,18 @@ fn budget_session(door: BudgetDoor) {
         door.model()
     );
     let settings = format!("{PLAINTEXT}{rates}");
+    let deploy = Deployment::new("budget-session");
     let deploy = match door {
-        BudgetDoor::Realtime => realtime(Deployment::new("budget-realtime"), &url)
+        BudgetDoor::Realtime => deploy
+            .keyless_non_llm_provider("rt", REALTIME_PROTOCOL, &url)
             .staged_image("transport", WS_TRANSPORT_IMAGE)
             .section(&realtime_section(&settings)),
-        BudgetDoor::Gemini => gemini_live(Deployment::new("budget-gemini"), &url)
+        BudgetDoor::Gemini => deploy
+            .keyless_non_llm_provider("gm", "gemini_live", &url)
             .staged_image("transport", WS_TRANSPORT_IMAGE)
             .section(&gemini_section(&settings)),
         BudgetDoor::Twilio => twilio_deployment(
-            far.port,
+            deploy.keyless_non_llm_provider("rt", REALTIME_PROTOCOL, &url),
             "{ group: capped, allowed_streams: [test-model] }",
             &rates,
         ),
@@ -845,7 +849,6 @@ fn budget_session(door: BudgetDoor) {
             .as_array()
             .expect("sealed records")
             .iter()
-            .filter(|record| record["status"] == 101)
             .cloned()
             .collect()
     };
@@ -973,6 +976,7 @@ fn budget_session(door: BudgetDoor) {
         if count("requests").is_some_and(|n| n > 0) {
             assert_eq!(count("requests"), Some(1), "{usage}");
             assert_eq!(count("spend_micros"), Some(12_000), "{usage}");
+            assert_eq!(records(), [record], "only this session was sealed");
             break;
         }
         assert!(
