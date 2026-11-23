@@ -826,17 +826,21 @@ fn trust_replay_audit(
 
 #[must_use]
 pub(crate) fn live_planes(app: Arc<busbar_kernel::state::AppHandle>) -> PlaneLookup {
-    Arc::new(move |key: &str| {
-        let snapshot = app.load();
-        busbar_kernel::plane_driver::registry::plane_decls()
-            .iter()
-            .map(|decl| decl.declaration)
-            // The empty key is an unqualified (1.5.5) lane's: the fallback plane's.
-            .find(|decl| {
-                (decl.key == key || (key.is_empty() && decl.fallback))
-                    && snapshot.plane_configured(decl)
-            })
-    })
+    Arc::new(move |key: &str| configured_plane(&app.load(), key))
+}
+
+/// The plane `key` names, where `app`'s generation configures it: the empty key is an
+/// unqualified (1.5.5) lane's, the fallback plane's.
+pub(crate) fn configured_plane(
+    app: &busbar_kernel::state::App,
+    key: &str,
+) -> Option<busbar_contract::plane::PlaneDeclaration> {
+    busbar_kernel::plane_driver::registry::plane_decls()
+        .iter()
+        .map(|decl| decl.declaration)
+        .find(|decl| {
+            (decl.key == key || (key.is_empty() && decl.fallback)) && app.plane_configured(decl)
+        })
 }
 
 #[must_use]

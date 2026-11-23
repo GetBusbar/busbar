@@ -134,6 +134,8 @@ impl ExportStream {
                 F::Outcome,
                 F::Status,
                 F::LatencyMs,
+                F::Attributes,
+                F::Usage,
             ],
             ExportStream::Traces => &[
                 F::TraceId,
