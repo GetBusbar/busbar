@@ -9,7 +9,7 @@ crate::kind! {
     /// STORE-TRANSACTIONS §2.5 M1 with G1 and G2 (§2.4 N1-N13), which origin/dev f6e2cf05d7 already carries
     /// (contract abi/store/v4.rs:443-458, persistence.rs `Decision` with Fenced/Stale, `commit(candidate, key:
     /// CommitKey)` :625; §16.146). The store converts its own physical format in `open` (§7.2, round 31), with its own driver.
-    pub trait Store: kind = 1, abi = 4 {
+    pub trait Store: kind = 1, abi = 3 {
         views {
         }
         pods {

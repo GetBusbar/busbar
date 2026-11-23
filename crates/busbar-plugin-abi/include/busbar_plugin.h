@@ -13,9 +13,9 @@
 
 /* A version is first.second per contract: the first number moves when something is changed or removed, the
  * second when something is added. An image carries the core's and its kind's (interface revision C.4). */
-#define BB_CORE 3u
+#define BB_CORE 2u
 #define BB_CORE_MINOR 0u
-#define BB_SECRET_ABI 3u
+#define BB_SECRET_ABI 2u
 #define BB_SECRET_MINOR 0u
 #define BB_KIND_SECRET 2u
 #define BB_CORE_FP   0x5cac68832d92579full /* versions::CORE_CONTRACT.wire; C-HEADER asserts == CORE_FP */
@@ -32,7 +32,7 @@ typedef uint32_t bb_status;
 enum { BB_OK = 0, BB_REFUSED = 1, BB_FAILED = 2, BB_NEED = 3, BB_FAULT = 4 };
 typedef uint64_t bb_token;
 
-/* The one call record (core 3.0). Every method of every kind, and describe, open and resume, cross as
+/* The one call record (core 2.0). Every method of every kind, and describe, open and resume, cross as
  * entry(inst, host, &call, &out). Read by prefix and by position: a field added later goes at the end of head,
  * texts or blobs, where an older image never looks. A pair list crosses as ONE blob lending a bb_pair array
  * (len = n * sizeof(bb_pair)). */
@@ -63,7 +63,7 @@ typedef struct { uint32_t alg, key_form; uint64_t param; bb_bytes key, data, aux
 typedef struct { uint32_t status, _r; bb_bytes out; } bb_crypto_ret;
 typedef struct { uint8_t bytes[16]; } bb_deployment_id;            /* round 28, §5 DeploymentId */
 typedef struct bb_host {
-    uint32_t size, count;                      /* core 3.0: this table's size in bytes and its number of entries (9); entries are only appended */
+    uint32_t size, count;                      /* core 2.0: this table's size in bytes and its number of entries (9); entries are only appended */
     const void *ctx;
     uint64_t      (*now)(const void *ctx);
     uint64_t      (*mono)(const void *ctx);
@@ -73,11 +73,11 @@ typedef struct bb_host {
     uint32_t      (*log_level)(const void *ctx);
     bool          (*grow)(const void *ctx, bb_raw_out *out, size_t need);
     bb_deployment_id (*deployment)(const void *ctx);                  /* round 28: all zero until boot has the row */
-    bb_status (*service)(const void *ctx, uint64_t id, const bb_call *call, bb_raw_out *out); /* core 3.0: a kind's own host service; id = kind code << 32 | n (store service 1 = the recoverable gate, head = count u64) */
+    bb_status (*service)(const void *ctx, uint64_t id, const bb_call *call, bb_raw_out *out); /* core 2.0: a kind's own host service; id = kind code << 32 | n (store service 1 = the recoverable gate, head = count u64) */
 } bb_host;
 enum { BB_LOG_ERROR = 1, BB_LOG_WARN = 2, BB_LOG_INFO = 3, BB_LOG_DEBUG = 4, BB_LOG_TRACE = 5 };
 
-/* Core host services (core 3.0): ids with no kind code in the high 32 bits, served through bb_host.service.
+/* Core host services (core 2.0): ids with no kind code in the high 32 bits, served through bb_host.service.
  * BB_SERVICE_HMAC_PARTS: HMAC over parts (E.1). call.head = alg (uint32, a BB_ALG HMAC number: 16 SHA-256);
  * call.blobs[0] = the key, call.blobs[1..] = the message parts in order (0 to BB_HMAC_PARTS_MAX of them); the
  * message is their concatenation and the host copies none. out (at least BB_RAW_OUT_MIN bytes) receives a

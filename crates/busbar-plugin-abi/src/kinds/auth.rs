@@ -8,7 +8,7 @@ crate::kind! {
     /// Core owns sessions, login state custody, verdict caching (§12.28), credential caching with its single-flight,
     /// refresh-ahead and failure window (§12.2), attribution and policy. Round 23: a plugin keeps no cache of
     /// verdicts or minted credentials, no mint scheduler and no backoff of its own.
-    pub trait Auth: kind = 3, abi = 4 {
+    pub trait Auth: kind = 3, abi = 3 {
         views {
         /// One inbound request. Header names are lowercase. body is empty unless FB_NEEDS_BODY.
         /// issued = the core-issued credential core looked up after this plugin answered ISSUED_WANTED (empty
@@ -277,7 +277,7 @@ crate::kind! {
         /// otherwise, and `serve` without it).
         /// E.9: keep, implemented by the enterprise SCIM plugin (auth-scim): FB_PROVISION, `serve`, the SV_*
         /// answers and the DIRECTORY step. If that image does not implement them by the lock they are cut
-        /// and return as auth 4.1.
+        /// and return as auth 3.1.
             FB_PROVISION: u64 = 64;
         /// The identity vocabulary this version of the auth contract uses (in the auth fingerprint).
             USES_IDENTITY: u64 = crate::vocab::identity1::FP;

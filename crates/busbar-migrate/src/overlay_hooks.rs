@@ -187,7 +187,7 @@ fn read<'a>(name: &str, value: &'a json::Value, o: &str) -> Result<Hook<'a>, Ref
     })
 }
 
-/// The signals a 1.5.5 overlay may still name that hook 3.0 retired; the check is `Signal::retired`.
+/// The signals a 1.5.5 overlay may still name that hook 2.0 retired; the check is `Signal::retired`.
 const RETIRED_SIGNALS: [Signal; 2] = [Signal::CandidateErrorRate, Signal::ResponseTokensOut];
 
 fn key(name: &str) -> Value {

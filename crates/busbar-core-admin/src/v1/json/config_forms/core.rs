@@ -20,7 +20,7 @@ fn signals_description() -> String {
         .map(|signal| format!("`{}`", signal.name()))
         .collect();
     format!(
-        "Signals the hook asks for. Retired (hook 3.0 sends them to no hook): {}; a config that still names one loads with a warning and the name is dropped.",
+        "Signals the hook asks for. Retired (hook 2.0 sends them to no hook): {}; a config that still names one loads with a warning and the name is dropped.",
         retired.join(", ")
     )
 }

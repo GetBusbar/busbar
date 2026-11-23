@@ -603,7 +603,7 @@ pub fn decode_carriers(
     Ok(out.into())
 }
 
-/// D_BODY_MAX (auth 4.0): the most body bytes the image's credential covers. At most one, a Pod
+/// D_BODY_MAX (auth 3.0): the most body bytes the image's credential covers. At most one, a Pod
 /// `U64Rec`, and only from an image whose facts hold FB_NEEDS_BODY: a bound stated by an image that
 /// is never handed the body, or stated twice, is a describe the loader refuses (the instance does
 /// not open). `None` = the image states no bound.

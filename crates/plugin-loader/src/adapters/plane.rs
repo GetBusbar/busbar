@@ -84,7 +84,7 @@ pub struct PlaneDescribe {
     pub tick_s: Option<u64>,
     /// D_ADMIN_OPENAPI: the OpenAPI fragment of the ROUTE_ADMIN routes, for K8's admin document merge (round 8).
     pub admin_openapi: Option<Box<str>>,
-    /// D_ROUTE_ADMISSION, exactly one per route (plane 2.0: a route without it is not declared and
+    /// D_ROUTE_ADMISSION, exactly one per route (plane 1.0: a route without it is not declared and
     /// the describe is refused). Each passed the contract's load rules (`vocab::route1::check`) against
     /// this image's methods; the kernel builds the route's record from it (`RouteRecord::from_wire`).
     pub route_admissions: Vec<RouteAdmission>,
@@ -3517,7 +3517,7 @@ mod tests {
             1,
             GET,
             p::ROUTE_CATALOG,
-            // A catalog is listed for a verified key (plane 2.0: a public caller has no scope to walk).
+            // A catalog is listed for a verified key (plane 1.0: a public caller has no scope to walk).
             p::AUTH_PRINCIPAL,
             "/v1/models",
         );
@@ -4127,7 +4127,7 @@ mod tests {
 #[path = "plane_fallback_tests.rs"]
 mod fallback_tests;
 
-/// The two per-route describe items of plane 2.0: the admission is required and judged by the
+/// The two per-route describe items of plane 1.0: the admission is required and judged by the
 /// contract's load rules, the challenge is optional; both are kept as written, refused when malformed.
 #[cfg(test)]
 mod route_item_tests {

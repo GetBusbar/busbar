@@ -765,7 +765,7 @@ fn hmac_parts_body(call: &busbar_ffi::Call<'_>, out: &mut RawOut) -> busbar_ffi:
     }
 }
 
-/// The one entry for every kind's own host services (core 3.0). The host states which ids it serves; an
+/// The one entry for every kind's own host services (core 2.0). The host states which ids it serves; an
 /// unknown id is FAULT. Store service 1 is the store-open recoverable gate: head = the count (`u64`), no
 /// answer records, OK or REFUSED. Core service 1 (`core_service::HMAC_PARTS`) is the HMAC over parts.
 extern "C" fn host_service(

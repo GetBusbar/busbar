@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE REFERENCE HOOK (hook 3.0): the smallest image that names every hook element the revision keeps and none
+//! THE REFERENCE HOOK (hook 2.0): the smallest image that names every hook element the revision keeps and none
 //! it removes. It declares the sync `on` for the three decision points and no `FB_*` fact (it reads no prompt;
 //! `FB_WANTS_BODY` is gone from the contract and `FB_WANTS_IDENTITY` is not asked for).
 //!

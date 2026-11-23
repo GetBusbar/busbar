@@ -5,7 +5,7 @@
 
 crate::kind! {
     /// A secret source. It resolves one reference to bytes. Core owns custody: caching, TTL, zeroizing, audit, cycles.
-    pub trait Secret: kind = 2, abi = 3 {
+    pub trait Secret: kind = 2, abi = 2 {
         views {}
         pods {
             /// Describe: one secret-reference shorthand this source answers to (round 6; replaces the 1.5.5

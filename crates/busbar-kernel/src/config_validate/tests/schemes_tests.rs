@@ -203,7 +203,7 @@ fn the_installed_table_is_fixed_for_the_process() {
     assert!(install(other).is_err());
 }
 
-/// The phase-1 bridge states what the distribution's carriers declared before transport 2.1 (ARCH-E12): the
+/// The phase-1 bridge states what the distribution's carriers declared before transport 1.1 (ARCH-E12): the
 /// process table dials them until the root installs the declared one.
 #[test]
 fn the_bridge_rows_are_the_distributions_declarations() {
