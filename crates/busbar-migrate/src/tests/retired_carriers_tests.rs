@@ -186,3 +186,40 @@ fn an_upgrade_plans_a_config_that_names_the_retired_carriers_and_reports_each_on
     assert_eq!(refused.word(), "CONFIG");
     assert!(refused.to_string().contains("`transport:`"), "{refused}");
 }
+
+/// The retired stdio plugin's `limits.request_body_max_bytes` is not read: one extra report line (never a
+/// refusal) names the 4 MiB cap and does not quote the value; a tcp entry or a stdio entry without the setting
+/// adds nothing.
+#[test]
+fn a_retired_stdio_entry_with_a_body_cap_gets_one_extra_line_naming_the_4_mib_cap() {
+    let (after, report) = dropped(
+        "transport:\n  pipes: {module: stdio, limits: {request_body_max_bytes: 123456}}\n  \
+         more: {module: stdio, limits: {request_body_max_bytes: 654321}}\n",
+    );
+    assert_eq!(after, tree("{}\n"));
+    assert_eq!(report.len(), 2, "{report:?}");
+    assert!(
+        report[0].contains("busbar-transport-stdio"),
+        "{}",
+        report[0]
+    );
+    assert!(
+        report[1].starts_with("transport.pipes: `limits.request_body_max_bytes` is not read"),
+        "{}",
+        report[1]
+    );
+    assert!(report[1].contains("at most 4 MiB"), "{}", report[1]);
+    assert!(!report[1].contains("123456"), "{}", report[1]);
+
+    for source in [
+        "transport:\n  pipes: {module: stdio}\n",
+        "transport:\n  wire: {module: tcp, limits: {request_body_max_bytes: 123456}}\n",
+    ] {
+        let (_, report) = dropped(source);
+        assert_eq!(report.len(), 1, "{source}: {report:?}");
+        assert!(
+            !report[0].contains("request_body_max_bytes"),
+            "{source}: {report:?}"
+        );
+    }
+}
