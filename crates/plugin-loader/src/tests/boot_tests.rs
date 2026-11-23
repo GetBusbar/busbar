@@ -76,6 +76,19 @@ fn rendered(
     unsafe { render(&st) }.unwrap()
 }
 
+/// The Statement rendering of a plane plugin `p` 1.0.0 stating `needs`.
+fn rendered_needs(needs: &'static [busbar_contract::abi::host::conn::connector::Need]) -> Vec<u8> {
+    let st = busbar_contract::abi::mechanism::door::Statement {
+        kind: KindCode::Plane as u32,
+        needs: needs.as_ptr(),
+        needs_len: needs.len(),
+        ..statement("p", "1.0.0", 1)
+    };
+    // SAFETY: the list is a `'static` array of its stated count; any blob a need carries points
+    // at `'static` bytes of its stated length.
+    unsafe { render(&st) }.unwrap()
+}
+
 /// `PluginRows`' slots over admitted dropped-in archives (their renderings are this file's).
 #[path = "rows_tests.rs"]
 mod rows_tests;
@@ -625,16 +638,8 @@ fn a_candidate_carries_its_statements_needs() {
         deny_response_headers: core::ptr::null(),
         deny_response_headers_len: 0,
     }];
-    let st = busbar_contract::abi::mechanism::door::Statement {
-        kind: KindCode::Plane as u32,
-        needs: NEEDS.as_ptr(),
-        needs_len: NEEDS.len(),
-        ..statement("p", "1.0.0", 1)
-    };
-    // SAFETY: the list is a `'static` array of its stated count.
-    let stated = unsafe { render(&st) }.unwrap();
     let c = Candidate::from_rendering(
-        stated,
+        rendered_needs(NEEDS),
         None,
         Origin::Dropped {
             file: "f".into(),
@@ -999,17 +1004,8 @@ fn a_need_that_states_details_is_refused_and_a_zero_one_is_admitted() {
         ..Need::EMPTY
     }];
     let admitted = |needs: &'static [Need]| {
-        let st = busbar_contract::abi::mechanism::door::Statement {
-            kind: KindCode::Plane as u32,
-            needs: needs.as_ptr(),
-            needs_len: needs.len(),
-            ..statement("p", "1.0.0", 1)
-        };
-        // SAFETY: the list is a `'static` array of its stated count; its blob points at
-        // `'static` bytes of its stated length.
-        let stated = unsafe { render(&st) }.unwrap();
         Candidate::from_rendering(
-            stated,
+            rendered_needs(needs),
             None,
             Origin::Dropped {
                 file: "f".into(),
