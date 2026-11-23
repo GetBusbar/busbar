@@ -34,7 +34,7 @@ use crate::root::listener::{ConnBalancer, ConnCountGuard};
 use crate::root::plane_node::Node;
 
 enum ResponseFinished {
-    Delivered(super::delivery::CompletedResponse),
+    Delivered(Box<super::delivery::CompletedResponse>),
 }
 
 /// What a request's preparation is handed: its completed input, and the connection's owners.
@@ -53,17 +53,21 @@ type PrepareEnd = (
 );
 
 /// A request's preparation, as its connection's supervisor drives it (in place).
-async fn prepare_one((ready, native, node, connection, registrations): Preparation) -> PrepareEnd {
+/// The result is owned only when ready: the supervisor's select must not reserve its full
+/// request and settlement storage while waiting on an idle connection.
+async fn prepare_one(
+    (ready, native, node, connection, registrations): Preparation,
+) -> Box<PrepareEnd> {
     let owner = ready.owner.clone();
     let result = super::dispatch::prepare(ready, native, node, connection, registrations).await;
-    (owner, result)
+    Box::new((owner, result))
 }
 
 /// A prepared request's answer, sent to the session's feeds lane.
 async fn deliver(
     (prepared, feeds): (super::dispatch::Prepared, mpsc::Sender<Feed>),
 ) -> ResponseFinished {
-    ResponseFinished::Delivered(prepared.send(&feeds).await)
+    ResponseFinished::Delivered(Box::new(prepared.send(&feeds).await))
 }
 
 /// An empty in-place slot for the future `make` returns (the slot's type is named by `make`). The
@@ -696,7 +700,7 @@ fn supervise(
                 },
                 prepared = poll_fn(|cx| drive_in_place(preparing.as_mut(), cx, "a request's preparation")),
                     if preparing.is_some() => {
-                    match prepared {
+                    match prepared.map(|end| *end) {
                         Ok((owner, Ok(prepared))) => {
                             if let Some(slot) = ingress.slots.iter_mut().find(|slot| Arc::ptr_eq(&slot.owner, &owner)) {
                                 slot.node = prepared.native_node_handle();
@@ -745,6 +749,7 @@ fn supervise(
                     if answering.is_some() || !responses.is_empty() => {
                     match completed {
                         Ok(ResponseFinished::Delivered(completed)) => {
+                            let completed = *completed;
                             if let Err(error) = ingress.retire(&completed.owner) {
                                 let reason = closed_for(&error);
                                 failure.get_or_insert(error);
