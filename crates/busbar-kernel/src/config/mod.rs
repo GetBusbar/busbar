@@ -1846,20 +1846,21 @@ pub fn resolve_export_in(
 }
 
 pub use busbar_kernel::config::limits::{
-    default_hard_down_cooldown_secs, default_key_gauge_limit, default_max_auto_provisioned_groups,
+    default_hard_down_cooldown_secs, default_idle_conn_timeout_secs, default_idle_conns_per_host,
+    default_key_gauge_limit, default_max_auto_provisioned_groups,
     default_max_honored_retry_after_secs, default_max_inbound_concurrent,
-    default_max_keys_per_principal, default_pool_idle_timeout_secs, default_pool_max_idle_per_host,
-    default_probe_interval_secs, default_probe_timeout_secs, default_request_body_max_bytes,
-    default_request_body_read_timeout_secs, default_tls_handshake_timeout_secs,
-    default_upstream_error_body_max_bytes, default_upstream_request_timeout_secs,
-    default_usage_flush_interval_ms, ExportLimits, HealthDefaultsCfg, LimitsCfg, LimitsResolved,
-    RoutingCfg, TelemetryCfg, DEFAULT_HARD_DOWN_COOLDOWN_SECS, DEFAULT_KEY_GAUGE_LIMIT,
-    DEFAULT_MAX_HONORED_RETRY_AFTER_SECS, DEFAULT_MAX_INBOUND_CONCURRENT,
-    DEFAULT_PLUGIN_FETCH_MAX_BYTES, DEFAULT_POOL_IDLE_TIMEOUT_SECS, DEFAULT_POOL_MAX_IDLE_PER_HOST,
-    DEFAULT_PROBE_INTERVAL_SECS, DEFAULT_PROBE_TIMEOUT_SECS, DEFAULT_REQUEST_BODY_MAX_BYTES,
-    DEFAULT_REQUEST_BODY_READ_TIMEOUT_SECS, DEFAULT_TLS_HANDSHAKE_TIMEOUT_SECS,
-    DEFAULT_UPSTREAM_ERROR_BODY_MAX_BYTES, DEFAULT_UPSTREAM_REQUEST_TIMEOUT_SECS,
-    DEFAULT_USAGE_FLUSH_INTERVAL_MS, REQUEST_BODY_MAX_BYTES_CEIL, REQUEST_BODY_MAX_BYTES_FLOOR,
+    default_max_keys_per_principal, default_probe_interval_secs, default_probe_timeout_secs,
+    default_request_body_max_bytes, default_request_body_read_timeout_secs,
+    default_tls_handshake_timeout_secs, default_upstream_error_body_max_bytes,
+    default_upstream_request_timeout_secs, default_usage_flush_interval_ms, ExportLimits,
+    HealthDefaultsCfg, LimitsCfg, LimitsResolved, RoutingCfg, TelemetryCfg,
+    DEFAULT_HARD_DOWN_COOLDOWN_SECS, DEFAULT_IDLE_CONNS_PER_HOST, DEFAULT_IDLE_CONN_TIMEOUT_SECS,
+    DEFAULT_KEY_GAUGE_LIMIT, DEFAULT_MAX_HONORED_RETRY_AFTER_SECS, DEFAULT_MAX_INBOUND_CONCURRENT,
+    DEFAULT_PLUGIN_FETCH_MAX_BYTES, DEFAULT_PROBE_INTERVAL_SECS, DEFAULT_PROBE_TIMEOUT_SECS,
+    DEFAULT_REQUEST_BODY_MAX_BYTES, DEFAULT_REQUEST_BODY_READ_TIMEOUT_SECS,
+    DEFAULT_TLS_HANDSHAKE_TIMEOUT_SECS, DEFAULT_UPSTREAM_ERROR_BODY_MAX_BYTES,
+    DEFAULT_UPSTREAM_REQUEST_TIMEOUT_SECS, DEFAULT_USAGE_FLUSH_INTERVAL_MS,
+    REQUEST_BODY_MAX_BYTES_CEIL, REQUEST_BODY_MAX_BYTES_FLOOR,
 };
 
 fn default_plugins_dir() -> String {
@@ -2247,7 +2248,7 @@ fn resolve_advised(
                     );
                 }
                 Some(p) => {
-                    if let Some(known) = section.known_dialects() {
+                    if let Some(known) = section.known_protocols() {
                         if !known.contains(&p.dialect()) {
                             errors.push(coded::config_provider_reference_unknown(format!(
                                 "{path} '{provider_name}' resolves to protocol '{}', but this plane \
@@ -2388,7 +2389,7 @@ fn resolve_advised(
     // A provider a model reaches names a protocol some admitted plane declares (step E7). Judged
     // here, against the planes this read admitted, because this is the one place every serving
     // configuration is resolved with them; core keeps no list of its own.
-    let supported = supported_provider_dialects(planes);
+    let supported = supported_provider_protocols(planes);
     for name in crate::plane_driver::provider_catalog::reached_providers(deploy, planes) {
         let Some(provider) = resolved_providers.get(name) else {
             continue;
@@ -2555,10 +2556,10 @@ fn resolve_min3(deploy: &DeployCfg, errors: &mut Vec<String>) -> min3::Min3Confi
 /// old-interface plane lists its provider wire formats on its row. Old-interface rows first, in
 /// registration order; then each admitted plane's, in the order given; each wire format once. Built
 /// once per resolve and dropped with it.
-fn supported_provider_dialects(
+fn supported_provider_protocols(
     planes: &[crate::plane_driver::provider_catalog::ProviderPlane],
 ) -> Vec<&str> {
-    let mut supported: Vec<&str> = crate::plane_driver::dispatch::provider_dialects();
+    let mut supported: Vec<&str> = crate::plane_driver::dispatch::provider_protocols();
     for dialect in planes
         .iter()
         .flat_map(|plane| plane.dialects.iter().map(String::as_str))

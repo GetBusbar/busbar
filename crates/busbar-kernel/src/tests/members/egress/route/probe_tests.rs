@@ -223,7 +223,7 @@ fn a_spill_that_sheds_internally_gives_a_won_probe_back() {
     node.pool("primary", vec![member(DestinationId::new(0), "a")]);
     node.pool("overflow", vec![member(DestinationId::new(3), "ghost")]);
     node.tune("primary", |p| {
-        p.on_exhausted = OnExhausted::FallbackPool("overflow".to_string());
+        p.on_exhausted = OnExhausted::FallbackMemberSet("overflow".to_string());
     });
 
     node.breaker.set(

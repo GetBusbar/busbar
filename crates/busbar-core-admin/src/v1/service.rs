@@ -17,8 +17,8 @@ use crate::v1::contract::taxonomy::Cond;
 use crate::v1::contract::{
     AdminAuthView, AdminError, AuthView, BuildInfo, ClassUsage, ConfigValidateView,
     EffectiveConfigView, GroupView, HookHealthView, HookTransportView, HookView, InfoCrypto,
-    InfoReadiness, InfoReadinessReason, InfoView, InfoWarning, KeyUsageView, MemberUsageView,
-    NamedDefView, Page, PluginView, PoolDetailView, PoolMemberStatusView, ProviderView,
+    InfoReadiness, InfoReadinessReason, InfoView, InfoWarning, KeyUsageView, MemberSetDetailView,
+    MemberSetMemberStatusView, MemberUsageView, NamedDefView, Page, PluginView, ProviderView,
     UsageBreakdown, UsageView, UsageWindow,
 };
 use busbar_kernel::config::named_map::NamedMapSection;

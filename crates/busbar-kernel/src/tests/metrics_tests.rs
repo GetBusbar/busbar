@@ -122,7 +122,7 @@ async fn test_scrape_gauges_key_spend_and_remaining() {
             &busbar_contract::records::UsageLedger {
                 requests: 200,
                 billable_requests: 200,
-                models: vec![busbar_contract::records::ModelTokens {
+                models: vec![busbar_contract::records::LaneTokens {
                     scale: 0,
                     model: "m".to_string(),
                     usage_units: std::collections::BTreeMap::from([(
@@ -410,7 +410,7 @@ async fn test_key_gauge_limit_truncation() {
                 &busbar_contract::records::UsageLedger {
                     requests: 1,
                     billable_requests: 1,
-                    models: vec![busbar_contract::records::ModelTokens {
+                    models: vec![busbar_contract::records::LaneTokens {
                         scale: 0,
                         model: "m".to_string(),
                         usage_units: std::collections::BTreeMap::from([(
@@ -481,7 +481,7 @@ async fn gov_with_n_keys(n: usize) -> Arc<GovState> {
                 &busbar_contract::records::UsageLedger {
                     requests: 1,
                     billable_requests: 1,
-                    models: vec![busbar_contract::records::ModelTokens {
+                    models: vec![busbar_contract::records::LaneTokens {
                         scale: 0,
                         model: "m".to_string(),
                         usage_units: std::collections::BTreeMap::from([(
@@ -843,7 +843,7 @@ async fn seed_viewed_key(store: &CoreStore, id: &str, input: u64) -> VirtualKey 
     let ledger = busbar_contract::records::UsageLedger {
         requests: 1,
         billable_requests: 1,
-        models: vec![busbar_contract::records::ModelTokens {
+        models: vec![busbar_contract::records::LaneTokens {
             scale: 0,
             model: "m".to_string(),
             usage_units: std::collections::BTreeMap::from([(
@@ -1024,7 +1024,7 @@ macro_rules! gauge_plane {
                     want_keys: &[],
                 },
                 wire_format_names: |_| &[],
-                provider_dialects: |_| &[],
+                provider_protocols: |_| &[],
                 claims: |_| Vec::new(),
                 admission: |_| None,
                 build: |_, _| None,

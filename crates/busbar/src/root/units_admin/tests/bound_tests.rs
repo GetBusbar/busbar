@@ -309,7 +309,7 @@ pub(crate) async fn bound_kernel() -> busbar_kernel::host_services::KernelServic
         .expect("the native Store keeps trust decisions");
     KernelServices::new()
         .with_demotions(record, "")
-        .with_pool(Arc::new(OffloadWorkers::new(
+        .with_workers(Arc::new(OffloadWorkers::new(
             tokio::runtime::Handle::current(),
             busbar_kernel::host_records::QUEUE_CAP,
         )))
@@ -1014,7 +1014,7 @@ async fn backend_kernel(
     let kernel = Arc::new(
         KernelServices::new()
             .with_demotions(record, "")
-            .with_pool(Arc::new(OffloadWorkers::new(
+            .with_workers(Arc::new(OffloadWorkers::new(
                 tokio::runtime::Handle::current(),
                 busbar_kernel::host_records::QUEUE_CAP,
             ))),

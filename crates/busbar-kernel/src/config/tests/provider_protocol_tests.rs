@@ -76,7 +76,7 @@ fn the_supported_set_is_what_the_admitted_planes_declare() {
     let mut second = plane_declaring(&["alpha", "delta"]);
     second.instance = "models-2".into();
     let planes = [plane_declaring(&["beta", "alpha"]), second];
-    let supported = super::supported_provider_dialects(&planes);
+    let supported = super::supported_provider_protocols(&planes);
     assert_eq!(supported, ["alpha", "beta", "delta"]);
     assert_eq!(
         super::provider_protocol_refusal(&supported, "mock", "alpha"),
@@ -87,7 +87,7 @@ fn the_supported_set_is_what_the_admitted_planes_declare() {
 /// With no admitted plane declaring any protocol, the refusal says why instead of listing nothing.
 #[test]
 fn with_no_declaring_plane_the_refusal_says_none_is_supported() {
-    let supported = super::supported_provider_dialects(&[]);
+    let supported = super::supported_provider_protocols(&[]);
     let refusal = super::provider_protocol_refusal(&supported, "mock", "alpha")
         .expect("no plane declares 'alpha'");
     assert!(

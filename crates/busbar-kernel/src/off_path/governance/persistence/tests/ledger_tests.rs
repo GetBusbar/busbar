@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
-use busbar_contract::records::ModelTokens;
+use busbar_contract::records::LaneTokens;
 
 #[test]
 fn usage_import_preserves_exact_counts_zero_evidence_and_partition_discovery() {
@@ -10,12 +10,12 @@ fn usage_import_preserves_exact_counts_zero_evidence_and_partition_discovery() {
         requests: u64::MAX,
         billable_requests: 0,
         models: vec![
-            ModelTokens {
+            LaneTokens {
                 scale: 6,
                 model: "exact".into(),
                 usage_units: BTreeMap::from([("maximum".into(), i128::MAX), ("zero".into(), 0)]),
             },
-            ModelTokens {
+            LaneTokens {
                 scale: 0,
                 model: "whole".into(),
                 usage_units: BTreeMap::from([("input".into(), 1)]),
@@ -45,7 +45,7 @@ fn usage_import_preserves_exact_counts_zero_evidence_and_partition_discovery() {
 
 #[test]
 fn usage_import_refuses_duplicate_models_and_legacy_overflow() {
-    let model = ModelTokens {
+    let model = LaneTokens {
         scale: 6,
         model: "duplicate".into(),
         usage_units: BTreeMap::new(),

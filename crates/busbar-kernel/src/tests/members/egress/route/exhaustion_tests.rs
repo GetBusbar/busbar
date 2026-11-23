@@ -123,7 +123,7 @@ fn spill_node() -> Node {
     node.pool("primary", vec![member(DestinationId::new(0), "a")]);
     node.pool("overflow", vec![member(DestinationId::new(1), "b")]);
     node.tune("primary", |p| {
-        p.on_exhausted = OnExhausted::FallbackPool("overflow".to_string());
+        p.on_exhausted = OnExhausted::FallbackMemberSet("overflow".to_string());
     });
     node.breaker.set(
         DestinationId::new(0),
@@ -167,7 +167,7 @@ fn a_spill_that_comes_back_round_terminates() {
     let mut node = spill_node();
 
     node.tune("overflow", |p| {
-        p.on_exhausted = OnExhausted::FallbackPool("primary".to_string());
+        p.on_exhausted = OnExhausted::FallbackMemberSet("primary".to_string());
     });
     node.breaker.set(
         DestinationId::new(1),
@@ -185,7 +185,7 @@ fn a_spill_that_comes_back_round_terminates() {
 fn a_spill_at_an_unconfigured_pool_refuses_with_the_floor() {
     let mut node = spill_node();
     node.tune("primary", |p| {
-        p.on_exhausted = OnExhausted::FallbackPool("nowhere".to_string());
+        p.on_exhausted = OnExhausted::FallbackMemberSet("nowhere".to_string());
     });
 
     assert_eq!(
@@ -206,7 +206,7 @@ fn a_spill_applies_the_target_pools_own_blocklist() {
         ],
     );
     node.tune("primary", |p| {
-        p.on_exhausted = OnExhausted::FallbackPool("overflow".to_string());
+        p.on_exhausted = OnExhausted::FallbackMemberSet("overflow".to_string());
     });
 
     node.tune("overflow", |p| {
@@ -584,7 +584,7 @@ fn spill_world(lanes: &[&'static str], primary: usize) -> Node {
     node.pool("primary", members(0..primary));
     node.pool("overflow", members(primary..lanes.len()));
     node.tune("primary", |p| {
-        p.on_exhausted = OnExhausted::FallbackPool("overflow".to_string());
+        p.on_exhausted = OnExhausted::FallbackMemberSet("overflow".to_string());
     });
     for lane in lanes {
         node.conns.script(lane, Script::Frames(answer(200)));
@@ -709,10 +709,10 @@ fn at_capacity_fallback_chain_spills_through_to_third_pool() {
     node.pool("pb", vec![member(b, "b")]);
     node.pool("pc", vec![member(c, "c")]);
     node.tune("pa", |p| {
-        p.on_exhausted = OnExhausted::FallbackPool("pb".to_string());
+        p.on_exhausted = OnExhausted::FallbackMemberSet("pb".to_string());
     });
     node.tune("pb", |p| {
-        p.on_exhausted = OnExhausted::FallbackPool("pc".to_string());
+        p.on_exhausted = OnExhausted::FallbackMemberSet("pc".to_string());
     });
     for lane in ["a", "b", "c"] {
         node.conns.script(lane, Script::Frames(answer(200)));
@@ -739,7 +739,7 @@ fn at_capacity_self_referential_fallback_stays_503() {
     node.timeout_secs = 300;
     node.pool("loop", vec![member(busy, "busy")]);
     node.tune("loop", |p| {
-        p.on_exhausted = OnExhausted::FallbackPool("loop".to_string());
+        p.on_exhausted = OnExhausted::FallbackMemberSet("loop".to_string());
     });
     let _held = saturated(&node, busy);
 
@@ -816,7 +816,7 @@ fn budget_contract_holds_under_full_saturation_for_every_policy() {
         (OnExhausted::Status503, 0_u64),
         (OnExhausted::LeastBad, 0),
         (OnExhausted::Queue { max_ms: 50 }, 50),
-        (OnExhausted::FallbackPool("overflow".to_string()), 0),
+        (OnExhausted::FallbackMemberSet("overflow".to_string()), 0),
     ] {
         let (busy, overflow) = (DestinationId::new(0), DestinationId::new(1));
         let mut node = spill_world(&["a", "b"], 1);
@@ -965,7 +965,7 @@ fn run_world(world: &World) -> &'static str {
         pool.on_exhausted = match world.policy {
             PolicyAt::Reject => OnExhausted::Status503,
             PolicyAt::LeastBad => OnExhausted::LeastBad,
-            PolicyAt::Fallback => OnExhausted::FallbackPool("fallback".to_string()),
+            PolicyAt::Fallback => OnExhausted::FallbackMemberSet("fallback".to_string()),
             PolicyAt::Queue(max_ms) => OnExhausted::Queue { max_ms },
         };
     });
@@ -1382,7 +1382,7 @@ struct Restrict(Vec<DestinationId>);
 impl busbar_kernel_egress::walk::Shape for Restrict {
     fn shape(
         &self,
-        _pool: &str,
+        _set: &str,
         members: &[busbar_kernel_egress::member_set::Member],
         _primary: bool,
         _order: &mut Vec<DestinationId>,

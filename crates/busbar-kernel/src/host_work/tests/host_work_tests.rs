@@ -141,7 +141,7 @@ fn rig_with_core(store: Arc<CoreStore>, bounds: WorkBounds) -> Rig {
     let clock = Arc::new(AtomicU64::new(1_000_000));
     let c = Arc::clone(&clock);
     let mut s = KernelServices::new()
-        .with_pool(Arc::new(Inline))
+        .with_workers(Arc::new(Inline))
         .with_work_bounds(bounds)
         .with_standing(Arc::new(|key, _| Some(key.clone())))
         .with_wall_clock(Arc::new(move || c.load(Ordering::SeqCst)));
@@ -572,7 +572,7 @@ fn a_plane_claiming_lapsed_cannot_settle_a_live_handle() {
 fn a_settle_the_pool_refuses_leaves_the_handle_live_in_the_book_and_the_store() {
     let gate = Arc::new(Gate::default());
     let r = rig();
-    let s = r.s.with_pool(Arc::clone(&gate) as Arc<dyn Offload>);
+    let s = r.s.with_workers(Arc::clone(&gate) as Arc<dyn Offload>);
     let r = Rig { s, ..r };
     let (handle, reference) = open(&r, 1, b"working");
     gate.0.store(true, Ordering::SeqCst);
@@ -1269,7 +1269,7 @@ fn pending_settlement_keeps_capacity_and_survives_sweep_until_store_confirmation
         );
         let (handle, reference) = open(&r, 1, b"working");
         let held = Arc::new(HoldNext::default());
-        let s = r.s.with_pool(held.clone());
+        let s = r.s.with_workers(held.clone());
         held.armed.store(true, Ordering::SeqCst);
         let answer: Arc<Mutex<Option<Stored>>> = Arc::default();
         let put = answer.clone();
@@ -1428,7 +1428,7 @@ fn dropping_a_queued_settlement_retires_ownership_before_its_callback_retries() 
     let r = rig();
     let (handle, _) = open(&r, 1, b"working");
     let held = Arc::new(HoldNext::default());
-    let s = Arc::new(r.s.with_pool(held.clone()));
+    let s = Arc::new(r.s.with_workers(held.clone()));
     held.armed.store(true, Ordering::SeqCst);
     let retry = s.clone();
     let answered = Arc::new(AtomicBool::new(false));
@@ -1542,7 +1542,7 @@ fn work_status_requires_confirmed_settlement_and_preserves_failed_work() {
         );
         let (handle, reference) = open(&r, 1, b"live");
         let held = Arc::new(HoldNext::default());
-        let s = r.s.with_pool(held.clone());
+        let s = r.s.with_workers(held.clone());
         held.armed.store(true, Ordering::SeqCst);
         let result: Arc<Mutex<Option<Stored>>> = Arc::default();
         let delivered = result.clone();

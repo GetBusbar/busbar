@@ -148,7 +148,7 @@ pub fn wire_format_names(key: &str) -> &'static [&'static str] {
     (decl.wire_format_names)(decl)
 }
 
-pub use crate::off_path::plane_dispatch::provider_dialects;
+pub use crate::off_path::plane_dispatch::provider_protocols;
 
 pub fn wire_formats(key: &str) -> usize {
     wire_format_names(key).len()
@@ -376,7 +376,7 @@ pub(crate) const fn neutral_sibling_decl(
             want_keys: &[],
         },
         wire_format_names: |_| &[],
-        provider_dialects: |_| &[],
+        provider_protocols: |_| &[],
         claims: |_| Vec::new(),
         admission: |_| None,
         build: |_, _| None,

@@ -126,7 +126,7 @@ fn rig() -> Rig {
     let clock = Arc::new(AtomicU64::new(now * 1000));
     let c = Arc::clone(&clock);
     let mut s = KernelServices::new()
-        .with_pool(Arc::new(Inline))
+        .with_workers(Arc::new(Inline))
         .with_signer(Arc::new(FixedKey))
         .with_demotions(demotions(&store), SECTION_KEY)
         .with_wall_clock(Arc::new(move || c.load(Ordering::SeqCst)));
@@ -894,7 +894,7 @@ fn restarted(r: &Rig) -> KernelServices {
                 .as_deref()
                 .expect("fixture default owner"),
         )
-        .with_pool(Arc::new(Inline));
+        .with_workers(Arc::new(Inline));
     host = host.with_persistence(Arc::clone(&r.store));
     host
 }
@@ -1082,7 +1082,7 @@ fn pooled(
     backend: Arc<dyn busbar_contract::persistence::PersistenceBackend>,
 ) -> KernelServices {
     let mut host =
-        KernelServices::new().with_pool(Arc::new(OffloadWorkers::new(rt.handle().clone(), 64)));
+        KernelServices::new().with_workers(Arc::new(OffloadWorkers::new(rt.handle().clone(), 64)));
     host = host.with_persistence(attach_backend(backend));
     host.admit_sync(
         "inst",
@@ -1213,7 +1213,7 @@ fn native_record_drain_waits_for_admitted_unpolled_store_housekeeping() {
 fn a_demotion_is_written_on_the_pool_and_the_sighting_answers_after_it() {
     let r = rig();
     let held = Arc::new(Held::default());
-    let s = restarted(&r).with_pool(Arc::new(Arc::clone(&held)));
+    let s = restarted(&r).with_workers(Arc::new(Arc::clone(&held)));
     s.admit_sync("inst", trusting(Some("fp"))).unwrap();
     ready(s.trust_rule_reviewed("inst/cp", crate::trust::book::Ruling::Approve)).unwrap();
     let (slot, later) = recorder();
@@ -1349,7 +1349,7 @@ fn a_flush_the_pool_refuses_leaves_the_writes_readable_and_queued_for_the_next()
         .unwrap();
     let store = native_store();
     let mut s =
-        KernelServices::new().with_pool(Arc::new(OffloadWorkers::new(rt.handle().clone(), 64)));
+        KernelServices::new().with_workers(Arc::new(OffloadWorkers::new(rt.handle().clone(), 64)));
     s = s.with_persistence(store);
     s.admit_sync(
         "inst",
@@ -1497,7 +1497,7 @@ fn a_call_past_the_pools_bound_answers_failed_at_once() {
         .unwrap();
     let gate = Arc::new(Gate::default());
     let mut s =
-        KernelServices::new().with_pool(Arc::new(OffloadWorkers::new(rt.handle().clone(), 2)));
+        KernelServices::new().with_workers(Arc::new(OffloadWorkers::new(rt.handle().clone(), 2)));
     s = s.with_persistence(attach_backend(gate.clone()));
     s.admit_sync(
         "inst",
@@ -1613,7 +1613,7 @@ fn a_write_the_store_refuses_answers_failed_and_leaves_the_overlay() {
         backend: NativeBackend::default(),
     }));
     let held = Arc::new(Held::default());
-    let mut s = KernelServices::new().with_pool(Arc::new(Arc::clone(&held)));
+    let mut s = KernelServices::new().with_workers(Arc::new(Arc::clone(&held)));
     s = s.with_persistence(store);
     s.admit_sync(
         "inst",
@@ -1646,7 +1646,7 @@ fn a_write_dropped_before_any_flush_answers_dropped() {
 }
 
 fn writer(store: &Arc<CoreStore>, pool: Arc<dyn Offload>) -> KernelServices {
-    let mut s = KernelServices::new().with_pool(pool);
+    let mut s = KernelServices::new().with_workers(pool);
     s = s.with_persistence(Arc::clone(store));
     s.admit_sync(
         "inst",

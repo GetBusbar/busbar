@@ -13,7 +13,7 @@ fn synthetic_original_values_keep_exact_submission_order_and_fingerprint() {
     let dated = UsageDelta {
         // Request/fee counters live in the aggregate. The dated sibling
         // preserves the same fee through its existing era-qualified unit.
-        models: vec![busbar_contract::records::ModelTokensDelta {
+        models: vec![busbar_contract::records::LaneTokensDelta {
             scale: COUNT_SCALE,
             model: era_tag(RawRateEra::legacy(7)),
             usage_units: std::collections::BTreeMap::from([(ERA_FEE_UNIT.into(), 1_000_000)]),

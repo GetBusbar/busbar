@@ -529,7 +529,7 @@ fn test_on_exhausted_is_structured_and_rejects_malformed_at_parse() {
     match busbar_contract::yaml::from_str::<config::OnExhaustedCfg>("{ fallback_pool: backup }")
         .unwrap()
     {
-        config::OnExhaustedCfg::FallbackPool(name) => assert_eq!(name, "backup"),
+        config::OnExhaustedCfg::FallbackMemberSet(name) => assert_eq!(name, "backup"),
         other => panic!("expected FallbackPool, got {other:?}"),
     }
 }
@@ -1431,7 +1431,7 @@ fn test_validate_refuses_every_duration_past_the_runtime_horizon() {
     let over_s = MAX_DURATION_SECS + 1;
     let over_ms = MAX_DURATION_MS + 1;
     let mut cfg = make_root_cfg(HashMap::new());
-    cfg.limits.pool_idle_timeout_secs = 1u64 << 63;
+    cfg.limits.idle_conn_timeout_secs = 1u64 << 63;
     cfg.limits.upstream_request_timeout_secs = over_s;
     cfg.limits.hard_down_cooldown_secs = over_s;
     cfg.limits.tls_handshake_timeout_secs = over_s;
@@ -1463,7 +1463,7 @@ fn test_validate_refuses_every_duration_past_the_runtime_horizon() {
     }
 
     let mut cfg = make_root_cfg(HashMap::new());
-    cfg.limits.pool_idle_timeout_secs = MAX_DURATION_SECS;
+    cfg.limits.idle_conn_timeout_secs = MAX_DURATION_SECS;
     cfg.limits.upstream_request_timeout_secs = MAX_DURATION_SECS;
     cfg.limits.default_probe_timeout_secs = MAX_DURATION_SECS;
     cfg.limits.usage_flush_interval_ms = MAX_DURATION_MS;

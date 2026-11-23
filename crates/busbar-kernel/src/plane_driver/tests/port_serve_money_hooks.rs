@@ -63,7 +63,7 @@ fn request(order: &Order) -> Request {
 /// [`request`], whose monetary callback refuses with `refusal`.
 fn request_refused(order: &Order, refusal: fn() -> ClientRefusal) -> Request {
     let core = Arc::new(
-        KernelServices::new().with_pool(Arc::new(OffloadWorkers::new(
+        KernelServices::new().with_workers(Arc::new(OffloadWorkers::new(
             tokio::runtime::Handle::current(),
             16,
         ))),
@@ -875,7 +875,7 @@ struct Unbilled {
 
 fn unbilled_request(unit: u64) -> Unbilled {
     let core = Arc::new(
-        KernelServices::new().with_pool(Arc::new(OffloadWorkers::new(
+        KernelServices::new().with_workers(Arc::new(OffloadWorkers::new(
             tokio::runtime::Handle::current(),
             16,
         ))),

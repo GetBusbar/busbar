@@ -3,7 +3,7 @@
 
 use busbar_contract::count::{Count, CountError};
 use busbar_contract::records::{
-    MeteringDelta, MeteringRow, ModelTokens, ModelTokensDelta, UsageDelta, UsageLedger,
+    LaneTokens, LaneTokensDelta, MeteringDelta, MeteringRow, UsageDelta, UsageLedger,
 };
 use std::collections::BTreeMap;
 
@@ -11,7 +11,7 @@ fn ledger(amount: i128) -> UsageLedger {
     UsageLedger {
         requests: u64::MAX,
         billable_requests: u64::MAX,
-        models: vec![ModelTokens {
+        models: vec![LaneTokens {
             scale: 6,
             model: "m".into(),
             usage_units: BTreeMap::from([("input".into(), amount)]),
@@ -23,7 +23,7 @@ fn delta(amount: i128) -> UsageDelta {
     UsageDelta {
         requests: 0,
         billable_requests: 0,
-        models: vec![ModelTokensDelta {
+        models: vec![LaneTokensDelta {
             scale: 6,
             model: "m".into(),
             usage_units: BTreeMap::from([("input".into(), amount)]),

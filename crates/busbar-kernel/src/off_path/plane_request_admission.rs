@@ -222,7 +222,7 @@ fn section_lanes(
 /// A group's `on_exhausted:` setting and, inside it, the group it falls back to: core's group
 /// settings (`docs/configuration.md` "Reserved settings Busbar owns").
 const ON_EXHAUSTED_KEY: &str = "on_exhausted";
-const FALLBACK_KEY: &str = "fallback_pool";
+const FALLBACK_KEY: &str = "fallback_set";
 
 /// THE ONE READER of a plane's member groups (ONE-PATH step 5, every plane alike; D_GROUP_PATH).
 /// `block` is the plane's whole root block, `group_paths` its D_GROUP_PATH pointers and

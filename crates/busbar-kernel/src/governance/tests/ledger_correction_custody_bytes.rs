@@ -11,7 +11,7 @@
 //! order the requests arrived in.
 
 use super::*;
-use crate::governance::exact_debt::ExactModelDelta;
+use crate::governance::exact_debt::ExactLaneDelta;
 use busbar_kernel_ledger::cost::EntryId;
 
 const WINDOW: u64 = 1_700_000_000;
@@ -130,7 +130,7 @@ fn rolled_cell() -> BudgetCell {
     let debt = |requests: i128, model: &str, unit: &str, micros: i128| ExactUsageDelta {
         requests,
         billable_requests: requests - 1,
-        models: vec![ExactModelDelta {
+        models: vec![ExactLaneDelta {
             model: model.into(),
             scale: COUNT_SCALE,
             usage_units: BTreeMap::from([(unit.to_owned(), micros)]),

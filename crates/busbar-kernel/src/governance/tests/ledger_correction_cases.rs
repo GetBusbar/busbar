@@ -850,7 +850,7 @@ async fn restarted_unlanded_correction_revalidates_foreign_usage_before_repostin
             &UsageDelta {
                 requests: 1,
                 billable_requests: 1,
-                models: vec![busbar_contract::records::ModelTokensDelta {
+                models: vec![busbar_contract::records::LaneTokensDelta {
                     scale: 0,
                     model: MODEL.into(),
                     usage_units: BTreeMap::from([(
@@ -1026,7 +1026,7 @@ async fn restarted_landed_correction_keeps_foreign_basis_and_does_not_reapply_th
             &key.id,
             0,
             &UsageDelta {
-                models: vec![busbar_contract::records::ModelTokensDelta {
+                models: vec![busbar_contract::records::LaneTokensDelta {
                     scale: 0,
                     model: MODEL.into(),
                     usage_units: BTreeMap::from([(
@@ -1213,7 +1213,7 @@ async fn checkpointed_common_positive_survives_lost_handoff_ack_and_posts_once_b
             &key.id,
             0,
             &UsageDelta {
-                models: vec![busbar_contract::records::ModelTokensDelta {
+                models: vec![busbar_contract::records::LaneTokensDelta {
                     scale: 0,
                     model: MODEL.into(),
                     usage_units: BTreeMap::from([(
@@ -1473,7 +1473,7 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
         "independent era-A negative reaches the actual Store while era-B stays quarantined"
     );
     let negative = UsageDelta {
-        models: vec![busbar_contract::records::ModelTokensDelta {
+        models: vec![busbar_contract::records::LaneTokensDelta {
             scale: 0,
             model: lane.clone(),
             usage_units: BTreeMap::from([(PER_SESSION.to_string(), -1)]),

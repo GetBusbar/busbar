@@ -240,7 +240,7 @@ pub fn destination_guard(
             !v.member_sets().iter().any(|(n, _)| *n == member_set)
                 && v.member_index(member_set).is_none()
         }
-        && app.cost.model_unpriced(member_set)
+        && app.cost.lane_unpriced(member_set)
     {
         tracing::info!(name = %member_set, "governance: no configured rate for name; rejecting (rate_card is authoritative and complete)");
         let resp = ingress_error(

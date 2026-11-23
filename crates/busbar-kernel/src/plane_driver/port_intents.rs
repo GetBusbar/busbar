@@ -545,7 +545,7 @@ pub trait IntentHost: Send + Sync {
     /// POOL_HEALTH: the live health of `pool` for the plane's admin view on `route`, or the generic REFUSED code
     /// (`R_NOT_FOUND`: no such member set of this instance; `R_DENIED`: `route` is not an operator's admin route). The
     /// default is the fail-closed `R_UNSUPPORTED`: no member reported usable, no count.
-    fn pool_health(&self, _route: u32, _set: &str) -> Result<PoolHealth, u32> {
+    fn set_health(&self, _route: u32, _set: &str) -> Result<PoolHealth, u32> {
         Err(R_UNSUPPORTED)
     }
     /// Seal a ticket for the verified `m.subject` (I_ISSUE_FOR_RESOURCE): the client-facing ticket text and
@@ -1275,7 +1275,7 @@ impl<'h> Resolver<'h> {
             let Intent::PoolHealth { check, pool } = intent else {
                 continue;
             };
-            let answer = match self.host.pool_health(self.route, lent.text(*pool)) {
+            let answer = match self.host.set_health(self.route, lent.text(*pool)) {
                 Ok(h) => PoolAnswer {
                     check: *check,
                     status: 0,
@@ -2537,7 +2537,7 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
         book.verify(&self.who.caller(), party, payload, signatures, named)
     }
 
-    fn pool_health(&self, route: u32, set: &str) -> Result<PoolHealth, u32> {
+    fn set_health(&self, route: u32, set: &str) -> Result<PoolHealth, u32> {
         if !self.admin_routes.contains(&route) {
             return Err(R_DENIED);
         }
@@ -2545,7 +2545,7 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
             .pools
             .as_ref()
             .ok_or(R_UNSUPPORTED)?
-            .pool_health(set)
+            .set_health(set)
     }
 
     fn rendezvous_accept<'a>(

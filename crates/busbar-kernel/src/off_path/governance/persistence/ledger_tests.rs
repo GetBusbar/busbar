@@ -7,7 +7,7 @@ use busbar_contract::persistence::{
     control, BackendInfo, Call, ClockObservation, DatasetId, Durability, Page, PersistenceBackend,
     Scan,
 };
-use busbar_contract::records::ModelTokensDelta;
+use busbar_contract::records::LaneTokensDelta;
 use std::sync::Mutex;
 
 // Atomic in-memory fixture for this owner's predicates, generations and immutable attempts.
@@ -263,7 +263,7 @@ fn delta(amount: i128) -> UsageDelta {
     UsageDelta {
         requests: 1,
         billable_requests: 1,
-        models: vec![ModelTokensDelta {
+        models: vec![LaneTokensDelta {
             scale: 6,
             model: "model".into(),
             usage_units: BTreeMap::from([("input".into(), amount)]),

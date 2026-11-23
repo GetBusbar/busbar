@@ -7,8 +7,8 @@ use super::*;
 fn the_transport_client_reads_the_operators_limits_and_not_a_default() {
     let limits = LimitsResolved {
         request_body_max_bytes: 1024,
-        pool_max_idle_per_host: 7,
-        pool_idle_timeout_secs: 11,
+        idle_conns_per_host: 7,
+        idle_conn_timeout_secs: 11,
         upstream_http1_only: true,
         upstream_h2_prior_knowledge: false,
         upstream_request_timeout_secs: 13,

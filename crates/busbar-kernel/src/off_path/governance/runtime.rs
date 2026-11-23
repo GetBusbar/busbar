@@ -176,20 +176,20 @@ pub(crate) fn raw_recovery_stamp_origin<E>(
 }
 
 use crate::governance::exact_debt::{
-    BudgetFlushFlight, ExactModelDelta, ExactUsageDelta, SegmentedUsage, UsageSegment,
+    BudgetFlushFlight, ExactLaneDelta, ExactUsageDelta, SegmentedUsage, UsageSegment,
 };
 use busbar_contract::count::{Count, CountError, COUNT_SCALE};
 use busbar_contract::records::UsageDelta;
 
 /// `exact_debt`: whether every lane row of a flush debt is zero (flusher and window roll).
-pub(crate) fn exact_debt_lanes_zero(lanes: &[ExactModelDelta]) -> bool {
+pub(crate) fn exact_debt_lanes_zero(lanes: &[ExactLaneDelta]) -> bool {
     lanes
         .iter()
         .all(|lane| lane.usage_units.values().all(|count| *count == 0))
 }
 
 /// `exact_debt`: the row of a flush debt that names this lane (flusher and window roll).
-pub(crate) fn exact_debt_lane_index(lanes: &[ExactModelDelta], lane: &str) -> Option<usize> {
+pub(crate) fn exact_debt_lane_index(lanes: &[ExactLaneDelta], lane: &str) -> Option<usize> {
     lanes.iter().position(|row| row.model == lane)
 }
 
@@ -218,7 +218,7 @@ pub(crate) fn exact_debt_unit_in_era(
     let row = match position {
         Some(position) => &mut debt.models[position],
         None => {
-            debt.models.push(ExactModelDelta {
+            debt.models.push(ExactLaneDelta {
                 model: format!("{era}{separator}{lane}"),
                 scale: COUNT_SCALE,
                 usage_units: std::collections::BTreeMap::new(),
@@ -249,7 +249,7 @@ impl ExactUsageDelta {
                 .models
                 .iter()
                 .map(|row| {
-                    Ok(ExactModelDelta {
+                    Ok(ExactLaneDelta {
                         model: row.model.clone(),
                         scale: COUNT_SCALE,
                         usage_units: row
@@ -278,7 +278,7 @@ impl ExactUsageDelta {
                 .into_iter()
                 .map(|row| {
                     let scale = row.scale;
-                    Some(busbar_contract::records::ModelTokensDelta {
+                    Some(busbar_contract::records::LaneTokensDelta {
                         model: row.model,
                         scale: COUNT_SCALE,
                         usage_units: row
@@ -1215,7 +1215,7 @@ impl crate::governance::GovState {
             .zip(cells)
             .zip(observed)
             .map(|((&(id, period), cell), observed)| {
-                let lanes = crate::governance::model_lanes(&cell, &observed)?;
+                let lanes = crate::governance::lanes(&cell, &observed)?;
                 let usage = self.viewed_usage(cost, id, period, true, &cell, &observed, now_ms)?;
                 Ok::<_, RecordStoreError>(crate::governance::KeyScrape {
                     usage,

@@ -559,7 +559,7 @@ pub struct MemberStatusView {
 pub struct ProviderView {
     #[serde(rename = "provider")]
     pub upstream: String,
-    pub model_count: usize,
+    pub member_count: usize,
 }
 
 /// One entry of the effective connection library (the `library` member of `GET /api/v1/admin/config`,

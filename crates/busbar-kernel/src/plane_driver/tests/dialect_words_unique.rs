@@ -11,7 +11,7 @@ use busbar_plugin_abi::plane::{self as p, tag as t};
 use busbar_plugin_abi::records::{Records, Reply, Writer};
 use busbar_plugin_loader::adapters::plane::{decode_describe, DescribeInvalid};
 
-use super::{DescribedPlane, DialectWords};
+use super::{DescribedPlane, ProtocolWords};
 
 /// A stub plane image admitted as `instance`, declaring `dialects` and nothing else.
 fn stub<'a>(instance: &'a str, dialects: &'a [&'a str]) -> DescribedPlane<'a> {
@@ -33,7 +33,7 @@ fn stub<'a>(instance: &'a str, dialects: &'a [&'a str]) -> DescribedPlane<'a> {
 
 #[test]
 fn a_second_plane_declaring_an_admitted_dialect_word_is_refused_naming_both_and_the_word() {
-    let mut words = DialectWords::default();
+    let mut words = ProtocolWords::default();
     words
         .admit(&stub("stub-a", &["x", "a-only"]))
         .expect("the first plane declaring `x` is admitted");
@@ -54,7 +54,7 @@ fn a_second_plane_declaring_an_admitted_dialect_word_is_refused_naming_both_and_
 
 #[test]
 fn planes_with_disjoint_dialect_words_are_all_admitted() {
-    let mut words = DialectWords::default();
+    let mut words = ProtocolWords::default();
     words
         .admit(&stub("stub-a", &["x", "y"]))
         .expect("the first plane is admitted");

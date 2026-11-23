@@ -2082,7 +2082,7 @@ fn test_validate_rejects_https_internal_base_url() {
 /// A pool of the block whose `on_exhausted` falls back to `target`.
 fn falling_back_to(target: &str) -> serde_json::Value {
     let mut pool = make_pool(vec![make_member("mymodel")]);
-    pool["on_exhausted"] = serde_json::json!({ "fallback_pool": target });
+    pool["on_exhausted"] = serde_json::json!({ "fallback_set": target });
     pool
 }
 

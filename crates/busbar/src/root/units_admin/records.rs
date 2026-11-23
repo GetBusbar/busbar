@@ -693,7 +693,7 @@ fn billing_projection(facts: &signed::BillingFacts) -> wire::UnitBilling {
                 instance: p.instance.clone(),
                 lane: p.lane.clone(),
                 provider: p.provider.clone(),
-                selected_pool: p.selected_member_group.clone(),
+                selected_set: p.selected_member_group.clone(),
                 resource: p.resource.clone(),
                 transport: p.transport.map(signed::Transport::as_str),
                 finality: p.finality.as_str(),
@@ -721,7 +721,7 @@ fn billing_projection(facts: &signed::BillingFacts) -> wire::UnitBilling {
     wire::UnitBilling {
         version: 1,
         revision: facts.revision.to_string(),
-        request_pool: facts.request_member_group.clone(),
+        request_set: facts.request_member_group.clone(),
         routing_generation: facts.routing_generation.to_string(),
         era: billing_era(facts.era),
         session_instance: facts.session_origin.instance.clone(),

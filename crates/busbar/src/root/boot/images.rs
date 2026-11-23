@@ -241,13 +241,13 @@ impl FileImages {
     /// before it declares (`DialectWords`: a provider's `protocol` names exactly one plane).
     pub(crate) fn publish_planes(&self) -> Result<(), String> {
         use busbar_kernel::plane_driver::registry::{
-            described_plane, install_described_planes, DescribedPlane, DialectWords,
+            described_plane, install_described_planes, DescribedPlane, ProtocolWords,
         };
         let mut decls = Vec::new();
         let mut legacy_names = Vec::new();
         // The sums each image declares over its own usage classes (`D_UNIT_SUM`), by its instance.
         let mut sums = Vec::new();
-        let mut words = DialectWords::default();
+        let mut words = ProtocolWords::default();
         for (identity, alias) in &self.aliases {
             let Some(described) = self.images.described(identity) else {
                 continue;

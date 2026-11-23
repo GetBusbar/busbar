@@ -128,7 +128,7 @@ fn full_history_prices_original_fee_without_winner_or_arrival_card() {
     assert_eq!(projected.billing.as_ref().unwrap().partitions.len(), 6);
     assert_eq!(projected.provider.as_deref(), Some("actual-provider"));
     assert_eq!(
-        projected.billing.as_ref().map(|b| b.request_pool.as_str()),
+        projected.billing.as_ref().map(|b| b.request_set.as_str()),
         Some("p\u{1f}original"),
         "the request's pool stays on the signed billing evidence"
     );

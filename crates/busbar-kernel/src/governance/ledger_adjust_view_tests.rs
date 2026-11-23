@@ -5,7 +5,7 @@ use super::*;
 use crate::persistence::facade::CoreStore;
 use busbar_contract::records::correction::{Decision, Request, UsageAddress, UsageChange};
 use busbar_contract::records::OpId;
-use busbar_contract::records::{ModelTokens, UsageLedger, UNIT_INPUT};
+use busbar_contract::records::{LaneTokens, UsageLedger, UNIT_INPUT};
 
 const KEY: &str = "adjustment-view-key";
 const LANE: &str = "adjustment-view-lane";
@@ -16,7 +16,7 @@ fn raw(slot: &str, count: u64) -> UsageLedger {
         models: if count == 0 {
             Vec::new()
         } else {
-            vec![ModelTokens {
+            vec![LaneTokens {
                 scale: 0,
                 model: slot.into(),
                 usage_units: BTreeMap::from([(UNIT_INPUT.into(), i128::from(count))]),
