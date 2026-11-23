@@ -84,8 +84,8 @@ fn a_catalog_key_1_5_5_ignored_is_dropped_into_a_new_catalog() {
     assert_eq!(
         std::fs::read_to_string(scratch.dir().join("config.yaml")).unwrap(),
         format!(
-            "config_version: 1\nlisten: x\nproviders_file: providers.busbar-1.6.yaml\nstore: \
-             {{module: sqlite}}\n{}",
+            "config_version: 1\nlisten: x\nproviders_file: providers.busbar-1.6.yaml\n{}store: \
+             {{module: sqlite}}\n",
             crate::scratch::OPEN_CHAIN_1_5_5
         )
     );
@@ -140,8 +140,8 @@ fn providers_file_selects_the_catalog_and_is_pointed_at_the_new_one() {
     assert_eq!(
         std::fs::read_to_string(scratch.dir().join("config.yaml")).unwrap(),
         format!(
-            "config_version: 1\n{}providers_file: providers.busbar-1.6.yaml # the fleet's\nstore: \
-             {{module: sqlite}}\n{}",
+            "config_version: 1\n{}providers_file: providers.busbar-1.6.yaml # the fleet's\n{}store: \
+             {{module: sqlite}}\n",
             crate::scratch::CARRIED_LISTEN,
             crate::scratch::OPEN_CHAIN_1_5_5
         )

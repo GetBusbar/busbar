@@ -74,8 +74,8 @@ fn a_1_5_5_config_is_stamped_once_in_place_with_its_backup() {
         written,
         format!(
             "# production gateway\nconfig_version: 1\nlisten: 0.0.0.0:8080   # data plane\n\
-             {CARRIED_LISTEN}admin_listen: '127.0.0.1:8081'\n\nmodels:\n  sonnet:\n    \
-             provider: anthropic\nstore:\n  module: sqlite\n{OPEN_CHAIN_1_5_5}"
+             {CARRIED_LISTEN}admin_listen: '127.0.0.1:8081'\n{OPEN_CHAIN_1_5_5}\nmodels:\n  \
+             sonnet:\n    provider: anthropic\nstore:\n  module: sqlite\n"
         )
     );
     assert_eq!(
@@ -271,11 +271,18 @@ fn two_gateways_race_and_the_second_finds_the_peer_stamp() {
     assert_eq!(stamped, plan_a.planned());
     assert_eq!(
         stamped,
-        patch::stamp(CONFIG_1_5_5, CONFIG_FORMAT).unwrap().replacen(
-            "# data plane\n",
-            &format!("# data plane\n{CARRIED_LISTEN}"),
-            1
-        ) + OPEN_CHAIN_1_5_5
+        patch::stamp(CONFIG_1_5_5, CONFIG_FORMAT)
+            .unwrap()
+            .replacen(
+                "# data plane\n",
+                &format!("# data plane\n{CARRIED_LISTEN}"),
+                1
+            )
+            .replacen(
+                "'127.0.0.1:8081'\n",
+                &format!("'127.0.0.1:8081'\n{OPEN_CHAIN_1_5_5}"),
+                1
+            )
     );
     assert_eq!(stamped.matches("config_version").count(), 1);
     assert_eq!(
