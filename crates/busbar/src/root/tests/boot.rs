@@ -701,7 +701,7 @@ async fn the_admin_catalog_row_for_a_harness_signed_plugin(
     .await
     .expect("the product builds the admin trust deployment");
     limits.stage_boot();
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .keep_in_store(
             app.governance
                 .as_ref()
@@ -711,7 +711,7 @@ async fn the_admin_catalog_row_for_a_harness_signed_plugin(
             121,
         )
         .expect("the fixture binds its actual admitted Store once");
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("the actual configured Store boots its rate history");
