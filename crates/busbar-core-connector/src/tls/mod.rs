@@ -118,7 +118,7 @@ impl<S: futures::io::AsyncWrite + Unpin> futures::io::AsyncWrite for Preface<S> 
 /// The stream a connection's security hands to its session, over the raw carrier `C`: the carrier
 /// itself when served in plaintext, or a TLS session over it. A closed set, so every read and write
 /// dispatches by `match`, never through a vtable.
-pub struct Secured<C>(Layer<C>);
+pub struct Secured<C>(Layer<C>, Option<u8>);
 
 /// A TLS session as its connection reads and writes it.
 type Tracked<C> = IoCompat<write_progress::TrackedTls<IoCompat<C>>>;
@@ -137,7 +137,7 @@ impl<C> Secured<C> {
     /// A connection served in plaintext: its carrier, with no security layer.
     pub fn plain(io: ConnectionIo<C>) -> SecuredIo<Self> {
         SecuredIo::anonymous(ConnectionIo {
-            io: Self(Layer::Plain(io.io)),
+            io: Self(Layer::Plain(io.io), None),
             progress: io.progress,
             storage: io.storage,
         })
@@ -145,7 +145,31 @@ impl<C> Secured<C> {
 
     /// A TLS session over the carrier, as either side completed it.
     fn tls(io: Tracked<C>) -> Self {
-        Self(Layer::Tls(Box::new(io)))
+        Self(Layer::Tls(Box::new(io)), None)
+    }
+}
+
+impl<C> Secured<C>
+where
+    C: futures::io::AsyncRead + futures::io::AsyncWrite + Unpin,
+{
+    /// Wait for application bytes, including bytes the handshake already buffered. The first
+    /// byte stays in this stream and is returned by its next nonempty read. `false` means EOF.
+    /// No transport session is needed while an accepted secured connection waits here.
+    ///
+    /// # Errors
+    /// Returns the secured stream's read error.
+    pub async fn readable(&mut self) -> std::io::Result<bool> {
+        if self.1.is_some() {
+            return Ok(true);
+        }
+        let mut byte = [0];
+        let read = futures::io::AsyncReadExt::read(&mut *self, &mut byte).await?;
+        if read == 0 {
+            return Ok(false);
+        }
+        self.1 = Some(byte[0]);
+        Ok(true)
     }
 }
 
@@ -158,7 +182,15 @@ where
         cx: &mut std::task::Context<'_>,
         buf: &mut [u8],
     ) -> std::task::Poll<std::io::Result<usize>> {
-        match &mut self.get_mut().0 {
+        let this = self.get_mut();
+        if buf.is_empty() {
+            return std::task::Poll::Ready(Ok(0));
+        }
+        if let Some(byte) = this.1.take() {
+            buf[0] = byte;
+            return std::task::Poll::Ready(Ok(1));
+        }
+        match &mut this.0 {
             Layer::Plain(io) => futures::io::AsyncRead::poll_read(std::pin::Pin::new(io), cx, buf),
             Layer::Tls(io) => {
                 futures::io::AsyncRead::poll_read(std::pin::Pin::new(&mut **io), cx, buf)
@@ -309,7 +341,7 @@ where
             }
             expect_h2_preface(&mut io).await?;
             Ok(SecuredIo {
-                io: Secured(Layer::H2(Box::new(Preface { io, replayed: 0 }))),
+                io: Secured(Layer::H2(Box::new(Preface { io, replayed: 0 })), None),
                 peer_certificate,
                 progress,
                 storage,
