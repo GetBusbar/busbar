@@ -163,6 +163,10 @@ pub struct RootInstall {
     /// module's chains are built natively by the root (its admin chains in `root::min3_admin_auth`), never opened through
     /// the door auth axis. `None` = no native auth image is admitted.
     pub native_auth: Option<fn(&str) -> bool>,
+    /// The settings paths the admitted native (MIN-3) image answering `module` (its identity, its alias or a former
+    /// name) declares in its describe: what config validation polices a reference in its settings by when no registry
+    /// row resolves `module` (a linked image has none). `None` = no native image is admitted.
+    pub native_slots: Option<fn(&str) -> Option<DeclaredSlots>>,
     /// The shapes core mints issued credentials with (IF §12.8): per issued kind an admitted native auth image
     /// declares (`D_ISSUED_KIND`), the shape its `D_ISSUED_SHAPE` states, as the root's image prepare decoded them
     /// at admission. `None` = no admitted image declares an issued kind, and every mint naming one is refused.
@@ -359,30 +363,30 @@ impl Default for HookImageFacts {
 }
 
 /// Whether `name` is an ordering strategy: a D_WORD some admitted native hook image declares.
-pub(crate) fn builtin_ranking_known(name: &str) -> bool {
+pub(crate) fn builtin_ordering_known(name: &str) -> bool {
     hook_facts().is_some_and(|facts| facts.declares_word(name))
 }
 
 /// Every member set ordering strategy is a D_WORD of an admitted native hook image: each named member set of
 /// every plane's provider catalog (the plane's own member sets, ROOT-TERM-CUT G4).
-pub(crate) fn validate_pool_strategies(cfg: &config::RootCfg) -> Result<(), String> {
+pub(crate) fn validate_member_set_strategies(cfg: &config::RootCfg) -> Result<(), String> {
     let named = cfg
         .grammar
         .provider_catalogs()
         .into_iter()
         .flat_map(|catalogs| catalogs.values())
         .flat_map(|plan| plan.pools().values())
-        .filter_map(|pool| match &pool.kind {
+        .filter_map(|member_set| match &member_set.kind {
             crate::plane_driver::provider_catalog::RouteKind::NamedPool(name) => {
-                Some((name, &pool.config))
+                Some((name, &member_set.config))
             }
             crate::plane_driver::provider_catalog::RouteKind::DirectModel(_) => None,
         });
-    for (pool_name, pool) in named {
-        if let Some(name) = pool.policy.native_name() {
-            if !builtin_ranking_known(name) {
+    for (set_name, member_set) in named {
+        if let Some(name) = member_set.policy.native_name() {
+            if !builtin_ordering_known(name) {
                 return Err(format!(
-                    "pool '{pool_name}': ranking strategy '{name}' has no admitted hook plugin"
+                    "pool '{set_name}': ranking strategy '{name}' has no admitted hook plugin"
                 ));
             }
         }
@@ -409,6 +413,31 @@ pub fn native_auth_answers(module: &str) -> bool {
     root_rows()
         .native_auth
         .is_some_and(|answers| answers(module))
+}
+
+/// The settings paths one image declares (`.`-joined, as a Statement's slots): where its settings hold a secret
+/// (D_SECRET_PATH) and where they may hold a reference that is not secret (D_REF_PATH).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeclaredSlots {
+    pub secret: Vec<String>,
+    pub reference: Vec<String>,
+}
+
+/// The declared settings paths of the image `module` names: its registry row's (a dropped-in image), else the
+/// admitted native image's that answers it ([`RootInstall::native_slots`]; a linked image has no registry row),
+/// else none, so every reference in its settings is refused.
+#[must_use]
+pub fn declared_slots(registry: &dyn PluginRows, module: &str) -> DeclaredSlots {
+    if registry.resolve(module).is_some() {
+        return DeclaredSlots {
+            secret: registry.secret_slots(module),
+            reference: registry.reference_slots(module),
+        };
+    }
+    root_rows()
+        .native_slots
+        .and_then(|slots| slots(module))
+        .unwrap_or_default()
 }
 
 /// The issued shapes the admitted native auth images declare ([`RootInstall::native_issued`]); empty when the root

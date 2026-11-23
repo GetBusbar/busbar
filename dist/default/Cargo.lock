@@ -345,7 +345,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-header"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-header?rev=85b050f77084cd9f808c98d5082afcd231f86090#85b050f77084cd9f808c98d5082afcd231f86090"
+source = "git+https://github.com/GetBusbar/busbar-auth-header?rev=d7606ffc84405362091a760ed85b6d68f22e3194#d7606ffc84405362091a760ed85b6d68f22e3194"
 dependencies = [
  "busbar-plugin-abi",
  "serde",

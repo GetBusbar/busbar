@@ -14,15 +14,15 @@ struct View {
     unpriced: Vec<&'static str>,
 }
 
-impl PoolView for View {
+impl MemberSetView for View {
     fn has_key(&self) -> bool {
         self.key
     }
     fn key_is_scoped(&self) -> bool {
         self.scoped
     }
-    fn pool_allowed(&self, pool: &str) -> bool {
-        self.allowed.contains(&pool)
+    fn member_set_allowed(&self, member_set: &str) -> bool {
+        self.allowed.contains(&member_set)
     }
     fn on_exhausted_fallback(&self, pool: &str) -> Option<String> {
         self.fallback.get(pool).map(|p| (*p).to_owned())

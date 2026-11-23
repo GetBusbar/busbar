@@ -53,11 +53,11 @@ fn fact(value: &str, descriptor: u32) -> ResourceFact {
         },
         forwards: vec![ForwardFact {
             descriptor,
-            pool: value.into(),
+            member_set: value.into(),
             member: "plane/test\u{1f}shared".into(),
             upstream: "shared".into(),
-            dialect: "".into(),
-            model: "".into(),
+            wire_format: "".into(),
+            wire_name: "".into(),
             method: "POST".into(),
             target: "/generate".into(),
         }],
@@ -264,8 +264,8 @@ fn valid_chat_reference_cannot_authorize_secret_at_the_same_endpoint() {
         chat.validate(
             echo(&chat),
             &candidate,
-            secret.dialect(),
-            secret.model(),
+            secret.wire_format(),
+            secret.wire_name(),
             secret.upstream(),
             exchange(),
         ),
@@ -285,8 +285,8 @@ fn permitted_descriptor_moves_exact_exchange_into_validated_custody() {
         .validate(
             echo(&forward),
             &candidate,
-            descriptor.dialect(),
-            descriptor.model(),
+            descriptor.wire_format(),
+            descriptor.wire_name(),
             descriptor.upstream(),
             exchange(),
         )
@@ -307,8 +307,8 @@ fn echo_is_bound_to_invocation_and_inventory_not_just_numeric_descriptor() {
         forward.validate(
             echo(&other.forward(1).unwrap()),
             &descriptor.candidate(),
-            descriptor.dialect(),
-            descriptor.model(),
+            descriptor.wire_format(),
+            descriptor.wire_name(),
             descriptor.upstream(),
             exchange(),
         ),
@@ -345,8 +345,8 @@ fn actual_method_path_upstream_or_secondary_exchange_cannot_override_descriptor(
             forward.validate(
                 echo(&forward),
                 &descriptor.candidate(),
-                descriptor.dialect(),
-                descriptor.model(),
+                descriptor.wire_format(),
+                descriptor.wire_name(),
                 descriptor.upstream(),
                 changed,
             ),
@@ -358,8 +358,8 @@ fn actual_method_path_upstream_or_secondary_exchange_cannot_override_descriptor(
             forward.validate(
                 echo(&forward),
                 &descriptor.candidate(),
-                descriptor.dialect(),
-                descriptor.model(),
+                descriptor.wire_format(),
+                descriptor.wire_name(),
                 &upstream(),
                 exchange(),
             ),
@@ -430,7 +430,7 @@ fn unknown_upstreams_duplicate_descriptors_and_undeclared_kinds_refuse_inventory
 fn exact_pool_member_projection_refuses_unknown_or_model_like_resource_facts() {
     let owner = caller();
     let mut wrong_pool = fact("chat", 1);
-    wrong_pool.forwards[0].pool = "unconfigured".into();
+    wrong_pool.forwards[0].member_set = "unconfigured".into();
     assert!(matches!(
         build(&owner, vec![wrong_pool]),
         Err(ResourceError::Upstream)
