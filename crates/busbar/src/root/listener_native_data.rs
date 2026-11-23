@@ -29,6 +29,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::{InputError, RegisteredDelivery};
 use crate::root::min3_physical::NativeSlot;
 use crate::root::plane_node::{NativeNodeHandle, Node};
+use crate::root::units_admin::records::SealedFacts;
 
 pub(super) enum DataPrepareError {
     Input(InputError),
@@ -123,9 +124,14 @@ impl DataSettlement {
         Some(self.node.clone())
     }
 
-    /// The unit's request-log record, to the generation's `logs` sinks, as its answer ends: its
-    /// id, the member group it walked, how it was answered and its label facts.
-    fn export_log(&self, answered: crate::root::plane_node::Measured, group: Option<&str>) {
+    /// The unit request-log record, delivered as its line seals, with its member group,
+    /// answer, labels and sealed facts (`None` where no line was staged).
+    fn export_log(
+        &self,
+        answered: crate::root::plane_node::Measured,
+        group: Option<&str>,
+        sealed: Option<&SealedFacts>,
+    ) {
         let Some(log) = &self.log else {
             return;
         };
@@ -137,28 +143,48 @@ impl DataSettlement {
                 status: answered.status,
                 latency_ms: answered.total_us / 1_000,
                 labels: &self.labels,
+                sealed: sealed.map(|sealed| busbar_kernel::export::SealedLine {
+                    attributes: &sealed.attributes,
+                    classes: &sealed.classes,
+                }),
             },
         );
+    }
+
+    /// What the line `inputs` seals states, read only where a `logs` sink takes the unit's
+    /// record: its attributes, by the declarations of the planes the generation configures.
+    fn sealed_facts(&self, inputs: &busbar_kernel_audit::AuditInputs) -> Option<SealedFacts> {
+        let app = &self.log.as_ref()?.app;
+        Some(SealedFacts::of(inputs, &|key: &str| {
+            crate::root::units_admin::bound::configured_plane(app, key)
+        }))
     }
 
     /// Elect the original terminal intent in the Node-owned slot, then attempt its one
     /// transfer and seal the unit's one audit line with it, under the Node entry, so its
     /// checkpoint is never judged before the line exists (MONEY-CKPT-SEAL). A failed transfer or
     /// stage retains the intent and Open; the Node pulse retries it. Neither step is a receipt:
-    /// the Node entry stays until the checkpoint R confirms.
+    /// the Node entry stays until the checkpoint R confirms. What the staged line states, where
+    /// a `logs` sink takes the unit's record.
     fn ordinary_terminal(
         &self,
         request: &busbar_kernel::plane_driver::request_admission::AdmittedRequest,
         end: busbar_kernel::plane_driver::UnitEnd,
-    ) -> Result<(), InputError> {
+    ) -> Result<Option<SealedFacts>, InputError> {
         self.ordinary
             .request_terminal(request, end)
             .map_err(|_| InputError::Invalid)?;
         // A refused stage fails the finish; the Node entry keeps its custody for the pulse.
-        if !self.node.seal_ended()? {
-            let _ = self.billing.drive_ordinary_terminal(&self.ordinary);
+        match self
+            .node
+            .seal_ended_reading(|inputs| self.sealed_facts(inputs))?
+        {
+            Some(sealed) => Ok(sealed),
+            None => {
+                let _ = self.billing.drive_ordinary_terminal(&self.ordinary);
+                Ok(None)
+            }
         }
-        Ok(())
     }
 
     /// Registration never exposed a response feed. The caller first drops the unpublished
@@ -259,10 +285,13 @@ impl DataSettlement {
             );
             self.node
                 .refused(delivery.key().unit, snapshot, sealed, answered, outcome)?;
-            self.export_log(answered, None);
             // Staged now, as an admitted unit's end is: a refused stage fails the finish, and the
-            // Node pulse retries the same step.
-            self.node.seal_ended()?;
+            // Node pulse retries the same step. The record carries what the staged line states.
+            let line = self
+                .node
+                .seal_ended_reading(|inputs| self.sealed_facts(inputs))?;
+            let facts = line.as_ref().and_then(Option::as_ref);
+            self.export_log(answered, None, facts);
             return Ok(());
         }
         let admitted = self.authority.admitted().ok_or(InputError::Invalid)?;
@@ -301,13 +330,16 @@ impl DataSettlement {
             self.ran,
             work_failed,
         )?;
-        self.export_log(answered, Some(admitted.request.pool()));
+        let pool = Some(admitted.request.pool());
         // This first cohort uses the adopted ordinary DATA callback. Selected activation
         // requires its finite route ceiling and actual Node audit admission producer.
         if admitted.selected.is_some() {
+            self.export_log(answered, pool, None);
             return Err(InputError::Invalid);
         }
-        self.ordinary_terminal(original, end)?;
+        // The record is delivered as the unit's line seals, carrying what that line states.
+        let line = self.ordinary_terminal(original, end)?;
+        self.export_log(answered, pool, line.as_ref());
         if work_failed {
             Err(InputError::Invalid)
         } else {
