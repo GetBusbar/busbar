@@ -346,6 +346,9 @@ impl Schemas {
     }
 }
 
+/// A message's JSON-RPC envelope members, as [`Schemas::undeclared`] names them.
+const ENVELOPE: [&str; 2] = ["/jsonrpc", "/id"];
+
 impl Schemas {
     /// The members of `instance` the caller revision's `def` does not declare and a LATER revision's
     /// same definition does: a member the plane carried up from a later revision instead of lowering.
@@ -357,6 +360,9 @@ impl Schemas {
             .filter(|r| *r > caller && self.definition(r, def).is_some())
             .collect();
         mine.into_iter()
+            // The JSON-RPC envelope is every revision's (`JSONRPCRequest`, `JSONRPCNotification`):
+            // 2024-11-05 and 2025-06-18 define a method's request without it, 2025-11-25 inlines it.
+            .filter(|path| !ENVELOPE.contains(&path.as_str()))
             .filter(|path| {
                 later
                     .iter()
