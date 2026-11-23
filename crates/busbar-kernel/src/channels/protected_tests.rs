@@ -13,7 +13,7 @@ fn general_reclassification_keeps_the_fixed_backing_charged() {
     let general = inspection.into_general().unwrap();
     assert_eq!(general.output()[0], 42);
     assert_eq!(unit.used().bytes, OUTPUT_BYTES);
-    assert_eq!(unit.used().completions, 1);
+    assert_eq!(unit.used().replies, 1);
     // Returning unused staging entitlement permits another protected entry, but keeps the
     // original general backing charged until its actual owner retires.
     let second = ReplyStorage::new(&unit).unwrap();
@@ -37,7 +37,7 @@ fn saturated_general_reclassification_discards_the_whole_answer() {
         .unwrap();
     assert!(ReplyStorage::new(&unit).unwrap().into_general().is_err());
     assert_eq!(unit.used().bytes, UNIT_BYTES - REPLY_BYTES);
-    assert_eq!(unit.used().completions, 0);
+    assert_eq!(unit.used().replies, 0);
     drop(full);
     assert_eq!(process.used(), Claim::default());
 }

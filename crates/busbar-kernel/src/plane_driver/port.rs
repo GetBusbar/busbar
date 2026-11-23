@@ -2294,7 +2294,7 @@ async fn drive_session(
                 .split_once(crate::telemetry::KEY_SEP)
                 .map_or(qualified, |(_, member_set)| member_set);
             if !member_set.is_empty() {
-                forward.record("pool", member_set);
+                super::timing::record_member_set(&forward, member_set);
             }
         }
     }
