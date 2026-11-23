@@ -9,7 +9,7 @@ crate::kind! {
     /// owns sockets or keeps state across replicas: core does. Per-request protocol state lives in `Session`
     /// (owned by the shim slots, §6.5); cross-request state lives in core records via LOOKUP/STORE/DELETE.
     /// Every intent names a protocol, a grant, a configured upstream name or a key, never a plugin (236).
-    pub trait Plane: kind = 6, abi = 2, session {
+    pub trait Plane: kind = 6, abi = 1, session {
         views {
         /// One client request. route = the D_ROUTE id core matched. auth = the one AUTH_* class core applied
         /// to **this request** (from the route's mask and operator config; round 15: on a route whose
@@ -91,7 +91,7 @@ crate::kind! {
         /// AUTH_* classes this route may run under; core picks the effective set per operator config
         /// (default: the lowest bit, **plus AUTH_TICKET when the mask holds both AUTH_PRINCIPAL and
         /// AUTH_TICKET**: such a route accepts a core ticket in place of a principal, §12.11).
-        /// Round 23, D_ROUTE_CRED_HEADER and (plane 2.0) D_ROUTE_CHALLENGE: the D_ROUTE id the item applies
+        /// Round 23, D_ROUTE_CRED_HEADER and (plane 1.0) D_ROUTE_CHALLENGE: the D_ROUTE id the item applies
         /// to (`_r` = 0). Tail = the header name, or the challenge text.
         pub struct RouteHeaderRec {
             pub route: u32,
@@ -859,7 +859,7 @@ crate::kind! {
             /// The pool-health intent (PoolRec + pool name) and its core-built answer (PoolAns, P_POOL).
             POOL_HEALTH = 0x0174;
             POOL_HEALTH_ANS = 0x0175;
-            /// A1 open request body (plane 2.0, additive): an empty record, allowed only in exchange 0's `upstream`
+            /// A1 open request body (plane 1.0, additive): an empty record, allowed only in exchange 0's `upstream`
             /// answer of a message session whose far-end carrier has no messages (not CARRIER_WEBSOCKET); anywhere
             /// else FAULT BadRecords. Core opens that exchange's body and does not end it: the head states no
             /// body length, the opening UP_BODY goes out without an end, each later UP_MSG is sent as body bytes,
@@ -1239,7 +1239,7 @@ crate::kind! {
         /// 0x100 (round 3's kind code CONNECT_REQUIRED) is retired: it is the generic R_CONNECT_REQUIRED now.
         /// describe fact bits: FB_PROBES = core may call `probe` per member (today's TAIL_PROBES).
             FB_PROBES: u64 = 1;
-        /// Fact bit 3 was FB_RESOURCE_ADMISSION: retired (plane 2.0). It restated "some route's scope is
+        /// Fact bit 3 was FB_RESOURCE_ADMISSION: retired (plane 1.0). It restated "some route's scope is
         /// selected", which the route record says itself.
             FB_RETIRED: u64 = 1 << 3;
         /// The image serves `channel`: the pure preparation of one admitted selected command channel on a

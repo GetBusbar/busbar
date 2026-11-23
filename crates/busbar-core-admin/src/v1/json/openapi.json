@@ -2330,7 +2330,7 @@
           },
           "signals": {
             "default": [],
-            "description": "Signals the hook asks for. Retired (hook 3.0 sends them to no hook): `response_tokens_out`; a config that still names one loads with a warning and the name is dropped.",
+            "description": "Signals the hook asks for. Retired (hook 2.0 sends them to no hook): `response_tokens_out`; a config that still names one loads with a warning and the name is dropped.",
             "items": {
               "enum": [
                 "requested_model",
@@ -49613,7 +49613,7 @@
             },
             "signals": {
               "default": [],
-              "description": "Signals the hook asks for. Retired (hook 3.0 sends them to no hook): `response_tokens_out`; a config that still names one loads with a warning and the name is dropped.",
+              "description": "Signals the hook asks for. Retired (hook 2.0 sends them to no hook): `response_tokens_out`; a config that still names one loads with a warning and the name is dropped.",
               "items": {
                 "enum": [
                   "requested_model",

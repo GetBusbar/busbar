@@ -207,7 +207,7 @@ impl Script {
     }
 }
 
-/// A call as the pieces it carries: an emit of a set (transport 2.0) is one [`Seen::Emit`] per piece,
+/// A call as the pieces it carries: an emit of a set (transport 1.0) is one [`Seen::Emit`] per piece,
 /// in the contract's order, each with its own entry and the argument that is its own (the set's
 /// `arg` is E_BODY's when a body is in it, else E_HEAD's).
 fn seen_of(call: Call<'_>) -> Vec<Seen> {
@@ -1417,7 +1417,7 @@ fn a_transport_2_answer_is_kept_as_the_drivers_items_in_order() {
         code: 7,
         not_processed: true,
     });
-    answers.finish().expect("a transport 2.0 answer");
+    answers.finish().expect("a transport 1.0 answer");
     let acts = &answers.acts;
     assert!(
         matches!(&acts[0], Act::WirePart { stream: 3, class: WIRE_PAYLOAD, bytes } if acts.bytes(*bytes) == b"body")
@@ -2042,7 +2042,7 @@ async fn a_small_answer_ready_whole_leaves_in_one_socket_write() {
 
 /// ONE CROSSING PER SMALL ANSWER: a small answer core has ready whole (head, body, end, all queued
 /// before the session takes any of it) crosses to the transport in ONE `emit`, the set
-/// E_HEAD | E_BODY | E_END with one entry per piece (transport 2.0: `pieces` is a set), not one call
+/// E_HEAD | E_BODY | E_END with one entry per piece (transport 1.0: `pieces` is a set), not one call
 /// per piece. Its bytes still leave in one socket write and its record is `whole`.
 #[tokio::test]
 async fn a_small_answer_ready_whole_crosses_to_the_transport_in_one_emit() {

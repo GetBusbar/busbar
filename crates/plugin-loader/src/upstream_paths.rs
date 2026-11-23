@@ -117,7 +117,7 @@ mod tests {
     use busbar_plugin_abi::records::{tag, MaskRec, Records, Reply, Writer};
     use busbar_plugin_abi::types::KindCode;
 
-    /// The plane's own registration-map item (plane 2.0); the generic 0x004D is retired.
+    /// The plane's own registration-map item (plane 1.0); the generic 0x004D is retired.
     const UP: u16 = busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH;
 
     #[test]

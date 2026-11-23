@@ -22,7 +22,7 @@ use busbar_ports::{CallCx, PortError};
 
 use super::{session_ceiling_secs, session_ends};
 
-/// One upgrade route with its admission, as every plane 2.0 describe states it.
+/// One upgrade route with its admission, as every plane 1.0 describe states it.
 fn upgrade_route(r: &mut Reply) {
     let route = p::RouteRec {
         route: 1,

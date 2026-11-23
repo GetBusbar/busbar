@@ -374,7 +374,7 @@ fn verify(port: &dyn AuthPort, headers: &[Pair<'_>]) -> Result<VerifyAnswer, Por
     };
     match port.verify(cx(), &req, None) {
         Verify::Done(answer) => answer,
-        Verify::Io(_) => panic!("auth 4.0 verifies synchronously"),
+        Verify::Io(_) => panic!("auth 3.0 verifies synchronously"),
     }
 }
 

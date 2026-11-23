@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE REFERENCE AUTH (auth 4.0): the smallest image that uses what the revision changes for an auth plugin:
+//! THE REFERENCE AUTH (auth 3.0): the smallest image that uses what the revision changes for an auth plugin:
 //! the sync `verify` over the one call shape (head `flags, _r, now_s`; texts `method, path, query, authority,
-//! peer`; blobs `headers[pairs], tls_peer_cert, body, issued`) and the host's HMAC OVER PARTS (core 3.0), which
+//! peer`; blobs `headers[pairs], tls_peer_cert, body, issued`) and the host's HMAC OVER PARTS (core 2.0), which
 //! `busbar-auth-webhook-signature` uses so that a signed body is MACed where it lies and never copied.
 //!
 //! The scheme, chosen so the boundary test needs no second MAC implementation: the signed message is the value

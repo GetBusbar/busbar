@@ -37,7 +37,7 @@ pub struct Slice<'a, T: View> { ptr: Shared<T>, len: usize, _l: PhantomData<&'a 
 #[derive(Clone, Copy)]
 pub struct Pair<'a> { pub name: Str<'a>, pub value: Bytes<'a> }
 
-/// The answer block (core 3.0). It is the caller's: any storage of at least `RawOut::MIN` bytes, not
+/// The answer block (core 2.0). It is the caller's: any storage of at least `RawOut::MIN` bytes, not
 /// pre-filled; `grow` (on demand, through the host) rewrites `ptr`/`cap` through the `&mut RawOut` it is
 /// handed. The callee writes only `[len, cap)` and states what it wrote in `len`; the caller reads only
 /// `[0, len)`. No `Default`, no `Clone`, private fields.
@@ -91,7 +91,7 @@ pub struct CryptoReq<'a> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct DeploymentId(pub [u8; 16]);
 
-/// The host table's nine entries (IF §5; core 3.0: the ninth is `service`), as safe higher-ranked fn pointers; every one is nullable in
+/// The host table's nine entries (IF §5; core 2.0: the ninth is `service`), as safe higher-ranked fn pointers; every one is nullable in
 /// C, and a `None` reads as the entry's panic fallback.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -112,14 +112,14 @@ pub struct HostFns {
     pub grow: Option<for<'e, 'o> extern "C" fn(Ctx<'e>, &'o mut RawOut, usize) -> bool>,
     /// The 16-byte install identity, all zero until known.
     pub deployment: Option<for<'e> extern "C" fn(Ctx<'e>) -> DeploymentId>,
-    /// A kind's own host service (core 3.0): `id` is allotted by that kind's contract (kind code in the
+    /// A kind's own host service (core 2.0): `id` is allotted by that kind's contract (kind code in the
     /// high 32 bits, the kind's service number in the low 32), so a kind gains a service without a new
     /// table entry. The answer is records in the caller-owned `out`; an unknown id is FAULT.
     pub service: Option<for<'e, 'a, 'o> extern "C" fn(Ctx<'e>, u64, &'a crate::vt::Call<'a>, &'o mut RawOut) -> Status>,
 }
 
 /// The host table (`bb_host`). One process-wide static; plugins get `&'static Host`. It begins with its own
-/// size in bytes and its number of entries (core 3.0): entries are only ever appended, and an image reads
+/// size in bytes and its number of entries (core 2.0): entries are only ever appended, and an image reads
 /// the prefix it was built for (an image newer than its host is never loaded). It holds only numbers and
 /// safe fn pointers, so it is `Sync` without an `unsafe impl`.
 #[repr(C)]
@@ -454,7 +454,7 @@ impl<'call> Out<'call> {
         // storage of `cap` bytes that the caller keeps alive and does not touch while the entry runs
         // (`grow` repoints it only to another such block), so `[len, len + n)` is inside it and `ptr` is
         // non-null; `bytes` is a separate borrow. The spare part is written, never read: it need not be
-        // initialised (core 3.0: the answer block is not pre-filled).
+        // initialised (core 2.0: the answer block is not pre-filled).
         unsafe {
             core::ptr::copy_nonoverlapping(
                 bytes.as_ptr(),

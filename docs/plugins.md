@@ -72,7 +72,7 @@ One plugin is one `.tar.gz` per (plugin, target) containing exactly two members:
   "kind": "store",
   "version": "1.6.0",
   "publisher": "acme",
-  "abi_version": 4,
+  "abi_version": 3,
   "sha256": "<64-hex sha256 of the cdylib bytes>",
   "signature": "<128-hex ed25519 signature over the canonical manifest>",
   "description": "example store plugin",
@@ -120,9 +120,9 @@ you can name the tarball anything.
 config name (`example`). `store.module:` accepts either. `kind` is one of the seven plugin kinds:
 `store`, `secret`, `auth`, `hook`, `export`, `plane` or `transport`. `version` is strict semver.
 `abi_version` declares which version of its kind's memory ABI the cdylib was built against. It is
-set **per kind**: store `4`, secret `3`, auth `4`, hook `3`, export `4`, plane `2`, transport `2`
+set **per kind**: store `3`, secret `2`, auth `3`, hook `2`, export `3`, plane `1`, transport `1`
 (`busbar_plugin_abi::versions` is authoritative), and must equal the kind version in the library's
-stamp. The core contract has its own version too (`3`), stamped in every image. The loader admits a
+stamp. The core contract has its own version too (`2`), stamped in every image. The loader admits a
 library only when, for core and its kind, the first number equals this engine's and the second is not
 above it; anything else is refused at boot, naming the plugin, rather than mis-called.
 
