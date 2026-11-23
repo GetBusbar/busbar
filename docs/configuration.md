@@ -835,14 +835,7 @@ access key (the secret shown once). Busbar verifies the inbound SigV4 signature 
 
 #### Browser origins and auth responders
 
-A responder installed as `cors` can run on the data chain alongside the key verifier. The following fragment assumes that such a responder has been installed and configured to allow the application's exact origin:
-
-```yaml
-auth:
-  chain: [cors, keys]
-```
-
-The responder supplies headers or answers the browser's OPTIONS preflight. It confers no identity or grant. On a plane route, the actual response needs the allowed origin even for a missing key (401) or a rate refusal (429), so browser JavaScript can read the status. An origin outside the allowlist gets no CORS permission. Core's reserved credential routes are outside this response handling: mint a browser delegate on the application backend. The integration build provides this interface for installed responders. It does not bundle a CORS plugin.
+Define a data-chain instance named `cors` using `module: busbar-auth-cors` and set `auth.chain: [cors, keys]`. The responder answers allowed preflights and adds CORS headers to plane responses and authentication or rate-limit refusals. The application backend mints the delegate that `keys` verifies. For MCP, configure the page's origin in both the responder and the tools plane. [Browser deployment](browser-deployment.md)
 
 #### `auth.policy.delegated_mint`: delegated credentials
 
