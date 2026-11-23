@@ -16,6 +16,9 @@ const REDIRECT_URI: &str = "http://127.0.0.1:9999/cb";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 const SCOPE: &str = "read";
+/// The operator credential the deployment's admin chain admits (1.6 has no open admin posture): the
+/// operator's browser presents it to the consent page on the admin listener.
+const OPERATOR: &str = crate::root::test_plugins::OPERATOR_TOKEN;
 
 async fn serve() -> (String, Arc<busbar_kernel::state::App>) {
     serve_with_scopes(&[SCOPE]).await
@@ -93,7 +96,7 @@ async fn the_authorization_code_flow_mints_and_exchanges_a_code() {
     let client_id = register_client(&origin).await;
     let client = super::client();
 
-    let mut jar = Jar::new(true);
+    let mut jar = Jar::operator(true, OPERATOR);
 
     let authorize = format!(
         "{origin}/authorize?response_type=code&client_id={client_id}\
@@ -209,7 +212,7 @@ async fn the_authorization_code_flow_mints_and_exchanges_a_code() {
 
 async fn mint_access_token(origin: &str, client_id: &str) -> String {
     let client = super::client();
-    let mut jar = Jar::new(true);
+    let mut jar = Jar::operator(true, OPERATOR);
 
     let authorize = format!(
         "{origin}/authorize?response_type=code&client_id={}\
@@ -313,7 +316,7 @@ async fn shown_and_granted(
     scope_param: &str,
 ) -> (String, String) {
     let client = super::client();
-    let mut jar = Jar::new(true);
+    let mut jar = Jar::operator(true, OPERATOR);
     let authorize = format!(
         "{origin}/authorize?response_type=code&client_id={}\
          &redirect_uri=http%3A%2F%2F127.0.0.1%3A9999%2Fcb&state=s1{scope_param}\
@@ -388,7 +391,7 @@ async fn the_consent_screen_names_a_requested_scope_and_an_empty_grant() {
 
 async fn public_client_code(origin: &str, client_id: &str) -> String {
     let client = super::client();
-    let mut jar = Jar::new(true);
+    let mut jar = Jar::operator(true, OPERATOR);
     let authorize = format!(
         "{origin}/authorize?response_type=code&client_id={client_id}&redirect_uri={}&scope={SCOPE}&code_challenge={CHALLENGE}&code_challenge_method=S256",
         encode_component(REDIRECT_URI),
