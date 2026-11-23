@@ -119,7 +119,7 @@ fn request_blobs<'a>(req: &PlaneReq<'a>, last: &'a [u8]) -> [Bytes<'a>; 4] {
     ]
 }
 
-/// The frame of a target (`upstream`, `probe`, `channel`). texts: dialect, model, base_path, upstream,
+/// The frame of a target (`upstream`, `probe`, `channel`). texts: protocol family, member, base_path, upstream,
 /// provider. blobs: params (a pair list), admission.
 pub(crate) fn target_frame<'a>(target: &Target<'a>) -> Frame<'a, TargetHead, 5, 2> {
     Frame::raw(
