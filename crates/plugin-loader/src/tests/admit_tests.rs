@@ -14,7 +14,7 @@ use busbar_plugin_abi::types::Str;
 
 busbar_plugin_abi::kind! {
     /// A secret-shaped kind for the admit tests.
-    pub trait Source: kind = 2, abi = 3 {
+    pub trait Source: kind = 2, abi = 2 {
         views {}
         pods {}
         tags { VALUE = 0x0100; }
