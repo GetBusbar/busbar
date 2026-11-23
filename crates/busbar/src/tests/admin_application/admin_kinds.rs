@@ -182,6 +182,7 @@ async fn kinds_list_every_category_and_core() {
         );
     }
     for row in items(&kinds) {
+        // Plane rows carry their registry key (D110) as well as the ARCH-PLAN D4 terms.
         // A plane kind's row also states its plane (ARCH-PLAN D4): the root term its image
         // declared, the key member that grants it, and whether the document writes its section.
         let plane = row["category"] == "plane";
