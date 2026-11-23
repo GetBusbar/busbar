@@ -1164,6 +1164,12 @@ async fn every_root_only_mutating_verb_seals_one_durable_row_and_a_read_seals_no
 
 #[tokio::test]
 async fn a_booted_nodes_recovery_verbs_reach_its_configured_store_through_the_book() {
+    // Test-only diagnostic: the store and the admin unit state why a recovery verb was refused on
+    // their own log (`durability::recovery::refused`, the unit's 503 paths); show it on stderr.
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .try_init();
     crate::dist_root_install::install();
     busbar_core_admin::install();
 
@@ -1291,11 +1297,13 @@ async fn a_booted_nodes_recovery_verbs_reach_its_configured_store_through_the_bo
             503,
         ),
     ] {
-        let (status, _, _) = over(&mounted, "POST", path, body.as_bytes().to_vec()).await;
+        let (status, answer, _) = over(&mounted, "POST", path, body.as_bytes().to_vec()).await;
         assert_eq!(
-            status, answered,
+            status,
+            answered,
             "{verb} reached the configured store: applied, or refused where the store has no such \
-             operation"
+             operation; the answer: {}",
+            String::from_utf8_lossy(&answer)
         );
     }
 }
