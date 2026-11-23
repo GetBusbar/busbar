@@ -1492,7 +1492,7 @@ impl ProtoShape {
                 continue;
             }
             if let Some(key_ty) = &field.map_key {
-                for (key, entry) in value.as_object_mut().ok_or("expected map")?.iter_mut() {
+                for (key, entry) in value.as_object().ok_or("expected map")?.iter() {
                     let key = if key_ty == "bool" {
                         Value::from(key == "true")
                     } else {
@@ -1506,11 +1506,7 @@ impl ProtoShape {
                     out.extend_from_slice(&wire);
                 }
             } else if field.repeated {
-                for entry in value
-                    .as_array_mut()
-                    .ok_or("expected repeated values")?
-                    .iter_mut()
-                {
+                for entry in value.as_array().ok_or("expected repeated values")?.iter() {
                     self.encode_field(field.number, &field.ty, entry, out)?;
                 }
             } else {
@@ -1708,7 +1704,11 @@ impl ProtoShape {
             let value = match old.remove(name) {
                 None => value.take(),
                 Some(mut prior) if field.repeated => {
-                    for entry in value.as_array().ok_or("expected repeated values")?.iter() {
+                    for entry in value
+                        .as_array_mut()
+                        .ok_or("expected repeated values")?
+                        .iter_mut()
+                    {
                         prior
                             .as_array_mut()
                             .ok_or("expected repeated values")?
@@ -1717,7 +1717,7 @@ impl ProtoShape {
                     prior
                 }
                 Some(mut prior) if field.map_key.is_some() => {
-                    for (key, entry) in value.as_object().ok_or("expected map")?.iter() {
+                    for (key, entry) in value.as_object_mut().ok_or("expected map")?.iter_mut() {
                         prior
                             .as_object_mut()
                             .ok_or("expected map")?
@@ -2935,6 +2935,118 @@ mod tests {
                 "accepted {invalid}"
             );
         }
+    }
+
+    #[test]
+    fn proto_wire_primitives_use_document_numbers_and_reject_bad_wire() {
+        let shape = proto(
+            "wire.proto",
+            br#"syntax = "proto3";
+            message Wire { string text = 1; sint32 delta = 2; repeated int32 counts = 3;
+                map<string, int32> labels = 4; oneof choice { bool yes = 5; int32 no = 6; } }
+        "#,
+            "Wire",
+        )
+        .expect("shape");
+        let value =
+            tree_of(r#"{"text":"x","delta":-2,"counts":[1,2],"labels":{"a":3},"yes":true}"#);
+        let bytes = [
+            10, 1, b'x', 16, 3, 24, 1, 24, 2, 34, 5, 10, 1, b'a', 16, 3, 40, 1,
+        ];
+        assert_eq!(shape.encode(&value).expect("encode"), bytes);
+        assert_eq!(shape.decode(&bytes).expect("decode"), value);
+        assert_eq!(
+            shape.decode(&[26, 2, 1, 2]).expect("packed"),
+            tree_of(r#"{"counts":[1,2]}"#)
+        );
+        assert_eq!(
+            shape.decode(&[40, 1, 48, 2]).expect("last oneof"),
+            tree_of(r#"{"no":2}"#)
+        );
+        for bytes in [&[10, 2, b'x'][..], &[56, 0], &[15], &[128]] {
+            assert!(shape.decode(bytes).is_err(), "accepted {bytes:?}");
+        }
+    }
+
+    #[test]
+    fn proto_wire_well_known_values_match_the_standard_wire() {
+        let document = br#"syntax = "proto3"; message Wire {
+            google.protobuf.Struct metadata = 1; google.protobuf.Value value = 2;
+            google.protobuf.Empty empty = 3; google.protobuf.Timestamp time = 4; }"#;
+        let shape = proto("wkt.proto", document, "Wire").expect("shape");
+        let value = tree_of(
+            r#"{"metadata":{"a":null},"value":true,"empty":{},"time":"1970-01-01T00:00:00Z"}"#,
+        );
+        let bytes = [
+            10, 9, 10, 7, 10, 1, b'a', 18, 2, 8, 0, 18, 2, 32, 1, 26, 0, 34, 0,
+        ];
+        assert_eq!(shape.encode(&value).expect("WKT encode"), bytes);
+        assert_eq!(shape.decode(&bytes).expect("WKT decode"), value);
+        assert_eq!(
+            shape
+                .decode(&[34, 2, 8, 1, 34, 2, 16, 1])
+                .expect("merge Timestamp fields"),
+            tree_of(r#"{"time":"1970-01-01T00:00:01.000000001Z"}"#)
+        );
+        assert!(shape.decode(&[18, 5, 50, 3, 10, 1, 0]).is_err());
+        assert_eq!(
+            shape
+                .decode(&[18, 6, 50, 4, 10, 2, 8, 0, 18, 6, 50, 4, 10, 2, 32, 1])
+                .expect("merge ListValue"),
+            tree_of(r#"{"value":[null,true]}"#)
+        );
+        let nested =
+            tree_of(r#"{"metadata":{"list":[null,false,1.5,"text",{"a":[]}]},"value":[{},[]]}"#);
+        assert_eq!(
+            shape
+                .decode(&shape.encode(&nested).expect("nested encode"))
+                .expect("nested decode"),
+            nested
+        );
+        for bytes in [
+            &[18, 0][..],
+            &[18, 2, 8, 1],
+            &[26, 2, 8, 0],
+            &[18, 2, 56, 0],
+        ] {
+            assert!(shape.decode(bytes).is_err(), "accepted {bytes:?}");
+        }
+    }
+
+    #[test]
+    fn proto_wire_timestamp_normalizes_offsets_and_checks_bounds() {
+        let shape = proto(
+            "time.proto",
+            br#"message Wire { google.protobuf.Timestamp time = 1; }"#,
+            "Wire",
+        )
+        .expect("shape");
+        for (input, canonical) in [
+            ("1970-01-01T01:00:00+01:00", "1970-01-01T00:00:00Z"),
+            (
+                "1969-12-31T23:59:59.123456789Z",
+                "1969-12-31T23:59:59.123456789Z",
+            ),
+            ("2000-02-29T23:59:59.1Z", "2000-02-29T23:59:59.100Z"),
+            ("0001-01-01T00:00:00Z", "0001-01-01T00:00:00Z"),
+            (
+                "9999-12-31T23:59:59.999999999Z",
+                "9999-12-31T23:59:59.999999999Z",
+            ),
+        ] {
+            let value = json::json!({"time":input});
+            assert_eq!(
+                shape
+                    .decode(&shape.encode(&value).expect("timestamp encode"))
+                    .expect("timestamp decode"),
+                json::json!({"time":canonical})
+            );
+        }
+        // Nanos must be nonnegative and less than one billion.
+        assert!(shape.decode(&[10, 6, 16, 128, 148, 235, 220, 3]).is_err());
+        assert!(shape
+            .encode(&json::json!({"time":"0001-01-01T00:00:00+01:00"}))
+            .is_err());
     }
 
     #[test]
