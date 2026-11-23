@@ -2653,8 +2653,7 @@ pub(crate) struct ServingReady {
     /// Each plane instance's audience its written route audiences bind, by instance name
     /// ([`with_route_audiences`]); the settled ones are folded in before any seat is composed.
     audiences: std::collections::BTreeMap<String, String>,
-    /// The route auth facts written at each declaring plane instance's D_ROUTE_AUTH_PATH ([`route_auth`]).
-    route_auth: std::collections::BTreeMap<String, busbar_contract::json::Value>,
+    plane_facts: PlaneConfigFacts,
     _bootstrap_registry: Arc<MinRegistry>,
 }
 
@@ -2674,6 +2673,11 @@ impl ServingReady {
                 .cloned()
                 .collect(),
             public_url: self.public_url.clone(),
+            // Narration reads no route auth instances. Registration bindings are already resolved.
+            facts: PlaneConfigFacts {
+                caller_upstreams: self.plane_facts.caller_upstreams.clone(),
+                ..Default::default()
+            },
             converting: self.converting,
         }
     }
@@ -2708,6 +2712,7 @@ pub(crate) struct PlaneNarration {
     registry: Arc<MinRegistry>,
     planes: Vec<Configured>,
     public_url: Option<String>,
+    facts: PlaneConfigFacts,
     converting: bool,
 }
 
@@ -2719,13 +2724,11 @@ impl busbar_kernel::appbuild::BootNarrator for PlaneNarration {
         use busbar_kernel::appbuild::BootLine;
         use busbar_plugin_loader::instance::BootLineKind;
         Box::pin(async move {
-            // The route auth facts name the auth instances a serving open reads; a narration reads none.
-            let route_auth = std::collections::BTreeMap::new();
             let mut lines = Vec::new();
             for (_, spec) in specifications(
                 &self.planes,
                 self.public_url.as_deref(),
-                &route_auth,
+                &self.facts,
                 self.converting,
             ) {
                 let narrated = self
@@ -2830,12 +2833,12 @@ pub(crate) async fn prepare_bootstrap_over(
             &transport_images,
         )?);
     }
-    // Bootstrap opens no plane: no route auth facts are written here.
-    let no_route_auth = std::collections::BTreeMap::new();
+    // Bootstrap opens no planes. Their facts are collected from the resolved serving configuration.
+    let no_plane_facts = PlaneConfigFacts::default();
     let specs = specifications(
         &instances,
         cfg.public_url.as_deref(),
-        &no_route_auth,
+        &no_plane_facts,
         converting,
     );
     let mut core_modules = busbar_kernel::appbuild::core_secret_modules(cfg);
@@ -2907,10 +2910,25 @@ pub(crate) async fn prepare_bootstrap_over(
     )))
 }
 
+#[derive(Default)]
+struct PlaneConfigFacts {
+    route_auth: std::collections::BTreeMap<String, busbar_contract::json::Value>,
+    caller_upstreams: std::collections::BTreeMap<String, Vec<Box<str>>>,
+}
+
+fn caller_upstreams(
+    declared: &std::collections::BTreeMap<String, busbar_kernel::upstreams::Declared>,
+) -> std::collections::BTreeMap<String, Vec<Box<str>>> {
+    declared
+        .iter()
+        .map(|(name, split)| (name.clone(), split.caller_upstreams()))
+        .collect()
+}
+
 fn specifications<'a>(
     instances: &'a [Configured],
     public_url: Option<&'a str>,
-    route_auth: &'a std::collections::BTreeMap<String, busbar_contract::json::Value>,
+    facts: &'a PlaneConfigFacts,
     converting: bool,
 ) -> Vec<(KindCode, InstanceSpec<'a>)> {
     instances
@@ -2930,8 +2948,13 @@ fn specifications<'a>(
                     config_json: &one.config,
                     limits: one.limits,
                     public_url,
-                    caller_upstreams: &[],
-                    route_auth: route_auth
+                    caller_upstreams: facts
+                        .caller_upstreams
+                        .get(&one.name)
+                        .filter(|_| one.kind == KindCode::Plane)
+                        .map_or(&[], Vec::as_slice),
+                    route_auth: facts
+                        .route_auth
                         .get(&one.name)
                         .filter(|_| one.kind == KindCode::Plane),
                 },
@@ -3154,11 +3177,14 @@ fn prepare_serving_owned(
         .filter(|one| one.kind == KindCode::Secret)
         .map(|one| one.name.as_str())
         .collect();
-    let route_facts = route_auth(cfg, &registry, &instances)?;
+    let plane_facts = PlaneConfigFacts {
+        route_auth: route_auth(cfg, &registry, &instances)?,
+        caller_upstreams: caller_upstreams(&declared),
+    };
     let specs = specifications(
         &instances,
         cfg.public_url.as_deref(),
-        &route_facts,
+        &plane_facts,
         converting,
     );
     let plan = registry
@@ -3299,7 +3325,7 @@ fn prepare_serving_owned(
         section_groups,
         work_bounds,
         audiences: with_route_audiences(Default::default(), &cfg.min3.route_audiences)?,
-        route_auth: route_facts,
+        plane_facts,
         _bootstrap_registry: Arc::clone(&sources.registry),
     })
 }
@@ -3429,7 +3455,7 @@ pub(super) async fn finish_with_store(
         section_groups,
         work_bounds,
         audiences,
-        route_auth,
+        plane_facts,
     } = ready;
     let selected_policy = match (selected_policy, environment.as_ref()) {
         (Some(policy), Some(environment)) => Some(
@@ -3451,7 +3477,7 @@ pub(super) async fn finish_with_store(
     if let Some(hooks) = hooks {
         hooks.check_groups(&instances)?;
     }
-    let specs = specifications(&instances, public_url.as_deref(), &route_auth, converting);
+    let specs = specifications(&instances, public_url.as_deref(), &plane_facts, converting);
     let records = Arc::new(StoreRecords::new(Arc::clone(&core)));
     let super::provisioning::PreparedProvisioning {
         directory,
@@ -4417,15 +4443,16 @@ impl ValidateOpened {
     /// Each admitted plane instance's own dry-run check (`Registry::check`,
     /// the plane's `check`) over exactly the bag a stamped boot opens it with: its section as
     /// [`plane_instances`] carries it, the registrations' core-owned fields lifted ([`declared_planes`]) and
-    /// core's `public_url` written. What the plane refuses at boot it refuses here, in its own words, so
+    /// core's public URL and the instance's caller-mode registration names written. What the plane refuses at boot it refuses here, in its own words, so
     /// `--validate` and boot accept the same documents. Nothing opens and nothing serves.
     pub(crate) async fn plane_refusals(
         &self,
         cfg: &RootCfg,
-        aliases: &[(String, String)],
+        files: &super::boot::images::FileImages,
     ) -> Vec<String> {
         let registry = &self.built.registry;
-        let planes: Vec<PlaneImage> = aliases
+        let planes: Vec<PlaneImage> = files
+            .aliases
             .iter()
             .filter(|(identity, _)| {
                 registry
@@ -4487,22 +4514,16 @@ impl ValidateOpened {
                 &busbar_kernel::config::secret::SecretResolver::builtins_only(),
             ));
         }
-        for one in &instances {
-            let spec = InstanceSpec {
-                store_migration: None,
-                purpose: busbar_plugin_loader::instance::OpenPurpose::Canonical,
-                identity: &one.identity,
-                name: &one.name,
-                config_json: &one.config,
-                limits: one.limits,
-                public_url: cfg.public_url.as_deref(),
-                caller_upstreams: &[],
-                // The route auth facts name the auth instances a boot opens, which this plane-only
-                // dry run does not read: the plane is checked with its D_ROUTE_AUTH_PATH unwritten.
-                route_auth: None,
-            };
+        let facts = match self.validation_plane_facts(cfg, files, &instances, declared) {
+            Ok(facts) => facts,
+            Err(refused) => {
+                refusals.push(refused);
+                return refusals;
+            }
+        };
+        for (_, spec) in specifications(&instances, cfg.public_url.as_deref(), &facts, false) {
             if let Err(error) = registry.check(&spec).await {
-                let section = section_of(&one.name);
+                let section = section_of(spec.name);
                 refusals.push(format!(
                     "`{section}`: {}",
                     super::boot::walk::OpenText(&error)
@@ -4510,6 +4531,46 @@ impl ValidateOpened {
             }
         }
         refusals
+    }
+
+    /// Resolve registration auth only for the planes that consume the result in their dry-run bag.
+    fn validation_plane_facts(
+        &self,
+        cfg: &RootCfg,
+        files: &super::boot::images::FileImages,
+        instances: &[Configured],
+        mut declared: std::collections::BTreeMap<String, busbar_kernel::upstreams::Declared>,
+    ) -> Result<PlaneConfigFacts, String> {
+        use busbar_plugin_abi::plane::tag::D_CALLER_UPSTREAMS_PATH;
+        let registry = &self.built.registry;
+        for one in instances {
+            if registry.described(&one.identity).is_none_or(|description| {
+                description.paths(D_CALLER_UPSTREAMS_PATH).next().is_none()
+            }) {
+                declared.remove(&one.name);
+            }
+        }
+        if declared.values().any(|split| !split.parsed.is_empty()) {
+            // As at serving boot, registration auth sees the admitted module identity and the
+            // provider catalog's filled style, and may name only an authored auth instance.
+            let catalogs = cfg
+                .grammar
+                .provider_catalogs()
+                .ok_or("validation has no resolved provider catalogs")?;
+            let plan = super::min3_provider_plan::capture(files, cfg, catalogs)?;
+            let authored = cfg
+                .identity_providers
+                .iter()
+                .filter(|(_, provider)| super::min3_auth::opens_instance(provider))
+                .map(|(name, _)| name.clone())
+                .collect();
+            registration_bindings(registry, &plan.auth, &authored, &mut declared)?;
+        }
+        Ok(PlaneConfigFacts {
+            caller_upstreams: caller_upstreams(&declared),
+            // Route auth facts describe the auth instances opened by serving.
+            ..Default::default()
+        })
     }
 
     /// Each configured export instance's own dry-run check (`Registry::check`, the exporter's `open` with
