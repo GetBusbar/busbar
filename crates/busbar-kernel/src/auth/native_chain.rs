@@ -236,8 +236,7 @@ pub const ISSUED: &str = "oauth_as";
 
 /// The load refusal of an explicitly empty chain. An empty list is what a templating slip
 /// produces, and everywhere else an empty list means none: here it would mean everyone.
-pub const EMPTY_CHAIN_REFUSED: &str =
-    "auth.chain is empty: no verifier, so nobody could be admitted. To run an open relay, name it: \
+pub const EMPTY_CHAIN_REFUSED: &str = "auth.chain is empty: no verifier, so nobody could be admitted. To run an open relay, name it: \
      `chain: [anonymous]`, and grant it under `role_bindings.anonymous`";
 
 /// The boot line when the chain admits `anonymous` and its binding places it in no group.
@@ -673,7 +672,7 @@ impl NativeChain {
                 }
                 Verdict::Held => return Ok(NativePreparedAnswer::Held),
                 Verdict::Rejected { .. } | Verdict::PolicyRejected { .. } => {
-                    return Ok(NativePreparedAnswer::Rejected)
+                    return Ok(NativePreparedAnswer::Rejected);
                 }
             }
         }
