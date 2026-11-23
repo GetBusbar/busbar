@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use crate::config::card::RateCardFields;
+use crate::config::card::{origin, RateCardFields};
 use busbar_contract::billing::RawTierRates;
 
 pub struct RawRates<'r> {
@@ -69,7 +69,7 @@ pub fn prepare<'a>(
     rate_card: &'a RateCardFields,
     rates: &'a RawRates<'_>,
 ) -> RateFuture<'a, Result<Box<dyn PreparedRates>, String>> {
-    let origin = crate::config::card::origin::current();
+    let origin = origin::current();
     Box::pin(async move { prepare_with_origin(rate_card, rates, &origin).await })
 }
 pub async fn prepare_with_origin(
@@ -132,7 +132,7 @@ pub fn dated_history() -> Option<std::sync::Arc<busbar_kernel_ledger::cost::Hist
 }
 
 pub fn rate_card_was_applied(rate_card: &RateCardFields) {
-    let origin = crate::config::card::origin::current();
+    let origin = origin::current();
     holder()
         .into_iter()
         .for_each(|h| h.rate_card_was_applied(rate_card, &origin));
