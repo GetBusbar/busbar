@@ -4304,6 +4304,48 @@
               "plane": {
                 "description": "A plane instance: what core holds about it; null on any other instance",
                 "properties": {
+                  "data_routes": {
+                    "description": "The data and upgrade routes it declares for the data listeners: the route id, its surface, the methods it declares, its path pattern as declared and the auth classes it runs under; empty when no seat of the instance is served",
+                    "items": {
+                      "properties": {
+                        "auth": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "methods": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "path": {
+                          "type": "string"
+                        },
+                        "route": {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "surface": {
+                          "enum": [
+                            "data",
+                            "upgrade"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "route",
+                        "surface",
+                        "methods",
+                        "path",
+                        "auth"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
                   "facts": {
                     "description": "The plane's declaration",
                     "properties": {
@@ -4463,6 +4505,7 @@
                 "required": [
                   "facts",
                   "routes",
+                  "data_routes",
                   "last_refresh"
                 ],
                 "type": [

@@ -1688,10 +1688,11 @@ pub(crate) mod doc {
                 "plane": {
                     "type": ["object", "null"],
                     "description": "A plane instance: what core holds about it; null on any other instance",
-                    "required": ["facts", "routes", "last_refresh"],
+                    "required": ["facts", "routes", "data_routes", "last_refresh"],
                     "properties": {
                         "facts": plane_facts_schema(),
                         "routes": plane_routes_schema(),
+                        "data_routes": plane_data_routes_schema(),
                         "last_refresh": {"type": ["object", "null"], "description": "Its last provider-catalog refresh report; null before one"}
                     }
                 }
@@ -1711,6 +1712,25 @@ pub(crate) mod doc {
                     "route": {"type": "integer", "minimum": 0},
                     "path": {"type": "string"},
                     "methods": {"type": "array", "items": {"type": "string"}}
+                }
+            }
+        })
+    }
+
+    /// `runtime.plane.data_routes`: the rows [`super::plane_runtime`] serves (`declared_routes`).
+    fn plane_data_routes_schema() -> busbar_contract::json::Value {
+        busbar_contract::json::json!({
+            "type": "array",
+            "description": "The data and upgrade routes it declares for the data listeners: the route id, its surface, the methods it declares, its path pattern as declared and the auth classes it runs under; empty when no seat of the instance is served",
+            "items": {
+                "type": "object",
+                "required": ["route", "surface", "methods", "path", "auth"],
+                "properties": {
+                    "route": {"type": "integer", "minimum": 0},
+                    "surface": {"type": "string", "enum": ["data", "upgrade"]},
+                    "methods": {"type": "array", "items": {"type": "string"}},
+                    "path": {"type": "string"},
+                    "auth": {"type": "array", "items": {"type": "string"}}
                 }
             }
         })

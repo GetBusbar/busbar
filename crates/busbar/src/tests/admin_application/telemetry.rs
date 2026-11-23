@@ -87,6 +87,9 @@ async fn served_admin(
     let mut file_document = document.clone();
     file_document["listen_insecure_transport"] =
         json::json!({ "accept": ["plaintext"], "reason": "test fixture listener" });
+    // The fixture serves the empty data chain as the anonymous caller with no grant (the boot
+    // refuses an empty chain); the file a rebuild reads states that same posture.
+    file_document["auth"]["chain"] = json::json!(["anonymous"]);
     let config_path = directory.join("config.yaml");
     std::fs::write(
         &config_path,
@@ -179,10 +182,12 @@ async fn info_process_generation_is_available_without_metrics_and_changes_on_res
         .send()
         .await
         .unwrap();
+    let reload_status = reload.status();
     assert_eq!(
-        reload.status(),
+        reload_status,
         200,
-        "a real reload publishes the next generation"
+        "a real reload publishes the next generation: {:?}",
+        reload.text().await
     );
     assert!(
         !Arc::ptr_eq(&before, &handle.load()),
