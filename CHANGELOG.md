@@ -7,6 +7,17 @@ All notable changes to Busbar are documented here. The format is based on
 
 ## [1.6.0], unreleased
 
+- **A budget is a hard ceiling for a live session or stream; `on_exhaustion: finish` opts a limit out.**
+  1.6.0 Added: a session or stream unit (realtime voice, a WebSocket session, a held stream; 1.5.5
+  had none) is cut at the usage report whose priced usage dries a budget limit in the key's group
+  chain, overshooting by at most that one report, and what it used is metered and settled. A request
+  unit, streamed or not, is not cut: it was admitted exactly and finishes, as in 1.5.5. A `budget`
+  limit may declare `on_exhaustion: finish` to let the live sessions on it run on (still bounded by
+  `session_max_secs`); `finish` is the only value, and any other value, `null`, or the key on a
+  non-budget limit fails validation. 1.5.5 had no `on_exhaustion`, so a 1.5.5 config is unchanged.
+  The admin group read (`GET /api/v1/admin/groups`, `GET /groups/{name}`) gains `on_exhaustion` on a
+  limit that sets it, and the admin config form's budget limit accepts it.
+
 - **Planes are named by their noun: `models`, `tools`, `agents`, `streams`, `decisions`.**
   1.6.0 Changed: the plane keys (and aliases) `llm`, `mcp`, `a2a`, `streaming` and `decision` are now `models`, `tools`, `agents`, `streams` and `decisions`, and the plane repositories and crates follow (`busbar-plane-models`, `busbar-plane-tools`, `busbar-plane-agents`, `busbar-plane-streams`). The key is the value of the `plane` label on `busbar_plane_requests_total` / `busbar_plane_request_duration_seconds`. Unchanged: every config section (`pools:` and `models:` stay the models plane's, `tools:`, `mcp:`, `agents:`, `agent_push:`, `streams:`, `decisions:`), the dialect labels (`mcp`, `a2a`, `ag-ui`, `openai_realtime`), the mount paths (`/mcp`, `/a2a`, `/v1/realtime`) and the diagnostic codes. **Upgrading from 1.5.5 needs nothing:** 1.5.5 had only the models plane, and its lanes and metering rows never carried the plane key. **1.6.0-dev testers wipe their stores:** the tools, agents, streams and decisions planes' lanes, fee lanes, plane rate cards, metering rows and plane-owned records carry the plane key, so a store written by an earlier 1.6.0-dev build holds them under the old key; there is no migration for 1.6.0-dev data.
 
