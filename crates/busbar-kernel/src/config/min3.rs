@@ -48,6 +48,8 @@ pub struct Min3Config {
     /// bound to, by (plane instance, route id); the only place core reads a plane's audience from. A
     /// plane's migrate states an older audience word here (a legacy root it adopts).
     pub route_audiences: RouteAudiences,
+    /// Explicit unread-output permissions per configured plane instance and route; absent means deny.
+    pub route_unread_output: RouteUnreadOutput,
     /// The top-level `trust:` approvals (IF §12.10 TRUST_APPROVAL, §12.14), each read by the one reader of an
     /// approval ([`crate::trust::plane_book::approval_entry`]): by plane section key, then configured upstream.
     /// What the boot admits each plane instance's counterparties with. Public material, never logged.
@@ -104,7 +106,10 @@ pub type RouteAuthInstances = BTreeMap<(Box<str>, u32), Vec<Box<str>>>;
 /// `routes.<id>.audience` by (plane instance name, route id).
 pub type RouteAudiences = BTreeMap<(Box<str>, u32), Box<str>>;
 
-/// One `routes.<id>` entry as written: core's two route keys, each optional.
+/// Explicit unread-output grants, keyed by configured plane instance, then route id.
+pub type RouteUnreadOutput = BTreeMap<Box<str>, BTreeSet<u32>>;
+
+/// One `routes.<id>` entry as written: core's route keys, each optional.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RouteKeys {
@@ -112,6 +117,8 @@ struct RouteKeys {
     auth_instances: Option<Vec<String>>,
     #[serde(default)]
     audience: Option<String>,
+    #[serde(default)]
+    allow_unread_output: bool,
 }
 
 /// The top-level key plane instance `instance`'s section is written under (its root term, DESIGN-REFINE
@@ -124,17 +131,18 @@ fn section_key<'a>(deploy: &'a DeployCfg, instance: &'a str) -> &'a str {
 }
 
 /// Parses every plane section's lifted `routes` ([`super::DeployCfg::plane_routes`]): a map of route id
-/// (a decimal route number) to `{ auth_instances: [<auth instance name>, ...], audience: <uri> }`, each
+/// (a decimal route number) to `{ auth_instances: [<auth instance name>, ...], audience: <uri>, allow_unread_output: <bool> }`, each
 /// key optional. A written `auth_instances` names at least one instance, no repeats; whether each name is
 /// an opened auth instance that reads the route's credential header is judged where the routes are
 /// assembled, against the instances actually opened. A written `audience` is an RFC 8707 resource
 /// indicator ([`super::prepass::is_resource_indicator`]): an audience no token can name is refused, never
-/// served unbound.
+/// served unbound. Unread output is denied unless the route explicitly writes `allow_unread_output: true`.
 fn parse_plane_routes(
     deploy: &DeployCfg,
-) -> Result<(RouteAuthInstances, RouteAudiences), Vec<String>> {
+) -> Result<(RouteAuthInstances, RouteAudiences, RouteUnreadOutput), Vec<String>> {
     let mut out = RouteAuthInstances::new();
     let mut audiences = RouteAudiences::new();
+    let mut unread_output = RouteUnreadOutput::new();
     let mut refused = Vec::new();
     for (plane, written) in &deploy.plane_routes {
         // A refusal names the path the operator wrote: the plane's section key.
@@ -152,6 +160,12 @@ fn parse_plane_routes(
                 refused.push(format!("{key}.routes.{id}: a route id is a route number"));
                 continue;
             };
+            if keys.allow_unread_output {
+                unread_output
+                    .entry(plane.as_str().into())
+                    .or_default()
+                    .insert(route);
+            }
             if let Some(audience) = keys.audience {
                 if super::prepass::is_resource_indicator(&audience) {
                     audiences.insert((plane.as_str().into(), route), audience.into_boxed_str());
@@ -183,7 +197,7 @@ fn parse_plane_routes(
         }
     }
     if refused.is_empty() {
-        Ok((out, audiences))
+        Ok((out, audiences, unread_output))
     } else {
         Err(refused)
     }
@@ -201,6 +215,7 @@ impl Default for Min3Config {
             insecure_transport: BTreeMap::new(),
             route_auth_instances: BTreeMap::new(),
             route_audiences: BTreeMap::new(),
+            route_unread_output: BTreeMap::new(),
             trust: BTreeMap::new(),
         }
     }
@@ -305,7 +320,8 @@ pub fn parse_min3(deploy: &DeployCfg) -> Result<Min3Config, Vec<String>> {
     let insecure_transport = kept(parse_insecure_transport(deploy), &mut refused);
     let provisioning = kept(parse_provisioning(deploy), &mut refused);
     let issued_kinds = kept(parse_issued_kinds(deploy), &mut refused);
-    let (route_auth_instances, route_audiences) = kept(parse_plane_routes(deploy), &mut refused);
+    let (route_auth_instances, route_audiences, route_unread_output) =
+        kept(parse_plane_routes(deploy), &mut refused);
     let trust = kept(parse_trust(deploy), &mut refused);
     let outbound = kept(
         deploy
@@ -351,6 +367,7 @@ pub fn parse_min3(deploy: &DeployCfg) -> Result<Min3Config, Vec<String>> {
         insecure_transport,
         route_auth_instances,
         route_audiences,
+        route_unread_output,
         trust,
     })
 }
