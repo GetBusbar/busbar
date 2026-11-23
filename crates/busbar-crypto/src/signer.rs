@@ -63,7 +63,7 @@ impl PublicKey {
 pub enum Boundary {
     /// In this process, under the linked backend.
     ThisModule,
-    /// Outside it (KMS, HSM, Vault); `attested` when the operator attests the external module.
+    /// Outside it (KMS, HSM, an external key manager); `attested` when the operator attests the external module.
     External {
         /// Whether the operator attested the external module.
         attested: bool,

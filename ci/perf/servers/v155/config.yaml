@@ -3,7 +3,7 @@
 listen: "0.0.0.0:18155"
 providers_file: @RUN@/providers.yaml
 identity-providers:
-  admin-tokens: { module: admin-tokens, token: { env: BUSBAR_ADMIN_TOKEN } }
+  admin-tokens: { module: admin-tokens, token: { env: BUSBAR_PERF_ADMIN_SECRET } }
 auth:
   chain: []
   admin_auth: [admin-tokens]
