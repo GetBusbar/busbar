@@ -56,7 +56,7 @@ fn body(amendment: &Amendment) -> Vec<u8> {
             }
             body.text(&a.authorised_by).text(&a.reason).num(a.wall);
 
-            if let Some(member_group) = &a.pool {
+            if let Some(member_group) = &a.member_group {
                 body.text(member_group);
             }
         }
@@ -118,7 +118,7 @@ fn from_record(record: &JournalRecord) -> Option<Amendment> {
                 reason: body.text()?.to_string(),
                 wall: body.num()?,
 
-                pool: body.text().map(str::to_string),
+                member_group: body.text().map(str::to_string),
             })
         }
     };

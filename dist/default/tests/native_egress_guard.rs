@@ -968,7 +968,7 @@ impl AuthRig {
             let ask = UpstreamIn {
                 method: "POST",
                 url: "https://upstream.example/v1/chat",
-                headers: &[],
+                headers: busbar_ports::auth::Head::default(),
                 body_sha256: None,
                 caller_cred: &[],
                 scope: None,

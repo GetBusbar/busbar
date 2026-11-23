@@ -11,8 +11,11 @@
 //! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
 //! the arm's body and un-ignores it in its own MR (red first, then green).
 
-use busbar_kernel::auth::upstream_binding::{authority, framer_owned, upstream_head};
+use std::ops::ControlFlow;
+
+use busbar_kernel::auth::upstream_binding::{authority, framer_owned, UpstreamHead};
 use busbar_plugin_abi::types::{Bytes, Pair, Str};
+use busbar_ports::auth::Lines as _;
 
 fn pair<'a>(name: &'a str, value: &'a str) -> Pair<'a> {
     Pair {
@@ -21,14 +24,20 @@ fn pair<'a>(name: &'a str, value: &'a str) -> Pair<'a> {
     }
 }
 
-fn lines<'a>(head: &[Pair<'a>]) -> Vec<(&'a str, &'a [u8])> {
-    head.iter().map(|p| (p.name.get(), p.value.get())).collect()
+fn lines(head: &[(String, Vec<u8>)]) -> Vec<(&str, &[u8])> {
+    head.iter()
+        .map(|(name, value)| (name.as_str(), value.as_slice()))
+        .collect()
 }
 
-/// The head `upstream_head` writes for `plane` and `defaults`.
-fn merged<'a>(plane: &[Pair<'a>], defaults: &[Pair<'a>]) -> Vec<Pair<'a>> {
+/// The head `UpstreamHead` lends for `plane` and `defaults`, as the binding reads it.
+fn merged(plane: &[Pair<'_>], defaults: &[Pair<'_>]) -> Vec<(String, Vec<u8>)> {
     let mut head = Vec::new();
-    upstream_head(&mut head, plane.iter().copied(), defaults.iter().copied());
+    let read = UpstreamHead { plane, defaults }.each(&mut |p| {
+        head.push((p.name.get().to_owned(), p.value.get().to_vec()));
+        ControlFlow::Continue(())
+    });
+    assert!(read.is_continue(), "the whole head is read");
     head
 }
 

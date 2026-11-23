@@ -715,11 +715,17 @@ impl Exchange {
                 }
                 // An open body rides only a session that multiplexes: its stream stays open while the answer is
                 // read. On any other the open is refused before a byte of it is sent.
-                if self.open_body && !conn.multiplexes() {
-                    tracing::warn!(
-                        "an open request body was refused: the far end's session does not multiplex"
-                    );
-                    return Poll::Ready(Err(ConnError::Refused));
+                if self.open_body {
+                    match std::task::ready!(conn.poll_multiplexes(cx)) {
+                        Err(failure) => return self.attempt_ended(&failure),
+                        Ok(false) => {
+                            tracing::warn!(
+                                "an open request body was refused: the far end's session does not multiplex"
+                            );
+                            return Poll::Ready(Err(ConnError::Refused));
+                        }
+                        Ok(true) => {}
+                    }
                 }
                 let follows = self.open_body || !sending.body.is_empty();
                 match conn.poll_send_head(cx, &mut sending.head, follows) {
@@ -787,8 +793,11 @@ impl Exchange {
                 self.message_read(&piece);
                 if piece.kind == PieceKind::Completion {
                     self.ended = true;
-                    if let Some(mut conn) = shared::riding(&mut self.state) {
-                        conn.finish(stream);
+                    // An open body not yet ended keeps its stream: the body goes on (or is cut) after the answer.
+                    if !self.open_body {
+                        if let Some(mut conn) = shared::riding(&mut self.state) {
+                            conn.finish(stream);
+                        }
                     }
                 }
                 // An answer has begun: nothing of this request is ever sent again.
@@ -839,6 +848,10 @@ impl Exchange {
             Poll::Ready(Ok(n)) => {
                 if end {
                     self.open_body = false;
+                    // The answer was already read to its end: the stream is over both ways now.
+                    if self.ended {
+                        conn.finish(stream);
+                    }
                 }
                 Ok(n)
             }
@@ -870,22 +883,30 @@ impl Exchange {
         // is reset (no end of it is ever sent), and its connection is not kept.
         let ended = ended && !open_body;
         // A stream on a shared connection: only the stream is given up (reset when its answer was not read
-        // to its end; the others finish). The connection stays in its core's set for the opens that follow.
+        // to its end, or its open body never got its end; the others finish). The connection stays in its
+        // core's set for the opens that follow.
         if let State::Shared(shared) = &state {
             if let Some(stream) = stream {
-                shared.leave(stream, !ended);
+                shared.leave(stream, !ended, open_body);
             }
             return Err(None);
         }
         let State::Dialled(mut conn) = state else {
             return Err(None);
         };
-        // A message-framing connection is never kept (`conn.reusable()` answers no for its carrier).
-        if let Some(key) = key.filter(|_| ended && failed.is_none() && conn.reusable()) {
+        // A message-framing connection is never kept (`conn.reusable()` answers no for its carrier), nor one
+        // whose open body was cut.
+        if let Some(key) =
+            key.filter(|_| ended && !open_body && failed.is_none() && conn.reusable())
+        {
             return Ok((key, conn));
         }
-        if let Some(stream) = stream.filter(|_| !ended) {
-            conn.reset(stream);
+        if let Some(stream) = stream {
+            if open_body {
+                conn.cut(stream);
+            } else if !ended {
+                conn.reset(stream);
+            }
         }
         Err(Some(conn))
     }
