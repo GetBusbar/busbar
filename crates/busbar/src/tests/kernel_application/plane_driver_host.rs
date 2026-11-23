@@ -73,7 +73,7 @@ async fn a_role_bound_standing_is_rechecked_against_the_live_snapshot_bindings()
     .await
     .expect("the actual product builds the host deployment");
     limits.stage_boot();
-    let _ = crate::root::kernel::ROOT_CARD.keep_in_store(
+    let _ = crate::root::kernel::ROOT_RATE_CARD.keep_in_store(
         app.governance
             .as_ref()
             .expect("the application has its configured governance Store")
@@ -81,7 +81,7 @@ async fn a_role_bound_standing_is_rechecked_against_the_live_snapshot_bindings()
             .expect("the configured product Store exposes actual calls"),
         busbar_kernel::door::op_id().counter(),
     );
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("the configured product Store boots its rate-card history");
@@ -230,16 +230,16 @@ async fn the_host_hook_read_port_seals_one_access_amendment_on_the_node_journal(
         crate::root::durability::bind_amendments(&durability, &app.amendments)
             .await
             .expect("the application binds its own native amendment sink");
-        if let Some(bound) = crate::root::kernel::ROOT_CARD.card_store() {
+        if let Some(bound) = crate::root::kernel::ROOT_RATE_CARD.rate_card_store() {
             assert!(
                 bound.is_bound_to(&core),
                 "both node journals share the configured price Store"
             );
         } else {
-            crate::root::kernel::ROOT_CARD
+            crate::root::kernel::ROOT_RATE_CARD
                 .keep_in_store(core.clone(), node)
                 .expect("the first node binds native price history");
-            crate::root::kernel::ROOT_CARD
+            crate::root::kernel::ROOT_RATE_CARD
                 .boot_in_store(None)
                 .await
                 .expect("the first node boots native price history");
