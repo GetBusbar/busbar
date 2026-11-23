@@ -305,9 +305,7 @@ fn bearer_of(value: &[u8]) -> Option<&str> {
     std::str::from_utf8(value).ok().filter(|value| {
         value.split_once(' ').is_some_and(|(scheme, token)| {
             let token = token.trim();
-            scheme.eq_ignore_ascii_case("Bearer")
-                && !token.is_empty()
-                && !is_core_signed(token)
+            scheme.eq_ignore_ascii_case("Bearer") && !token.is_empty() && !is_core_signed(token)
         })
     })
 }
