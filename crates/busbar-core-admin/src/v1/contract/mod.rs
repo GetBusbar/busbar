@@ -539,6 +539,63 @@ pub struct ProviderView {
     pub model_count: usize,
 }
 
+/// One entry of the effective connection library (the `library` member of `GET /api/v1/admin/config`,
+/// PV-12): how the operator reads a `providers:` entry, deployed or shipped only. The protocol is the
+/// opaque word; which plane declares it is NOT repeated here (join it to the `provider_protocols` each
+/// plane's describe states). Never a credential reference or a resolved secret, never a URL path or
+/// query, no plane vocabulary.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
+pub struct LibraryEntryView {
+    pub name: String,
+    /// The dialect word the entry speaks.
+    pub protocol: String,
+    /// Stated in the operator's document (`true`), or shipped in the catalog only (`false`).
+    pub deployed: bool,
+    /// How the entry's credential is bound: never the reference itself.
+    pub credential: LibraryCredentialView,
+    /// The operator's private-reach consent for this entry.
+    pub allow_private: bool,
+    /// The operator's acceptance of an insecure transport for this entry; null when none.
+    pub insecure_transport: Option<InsecureTransportView>,
+    /// `scheme://host` of the entry's destination: no userinfo, port, path or query. Null for a
+    /// command entry.
+    pub host: Option<String>,
+    /// The registrations of the owning plane that name this entry.
+    pub references: LibraryReferencesView,
+}
+
+/// The registrations naming a library entry: how many, and their paths under the owning plane's
+/// config block.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
+pub struct LibraryReferencesView {
+    pub count: usize,
+    pub paths: Vec<String>,
+}
+
+/// How a library entry's credential is bound (D25).
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
+#[serde(tag = "binding", rename_all = "snake_case")]
+pub enum LibraryCredentialView {
+    /// No instance and no reference stated in the entry.
+    None,
+    /// The entry states its key as a secret reference (never printed).
+    Inline,
+    /// The entry's `auth` names this configured auth instance.
+    Instance { instance: String },
+}
+
+/// An operator's insecure-transport acceptance: the accepted words and the stated reason.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
+pub struct InsecureTransportView {
+    /// `plaintext` and/or `unverified_tls`.
+    pub accept: Vec<&'static str>,
+    pub reason: String,
+}
+
 /// A hook definition in the registry read (`GET /api/v1/admin/hooks`, `GET /api/v1/admin/hooks/{name}`): the
 /// plugin catalog read. Projects the DEFINITION (kind, transport, grants, ordering, stage), never a
 /// secret, INCLUDING the `settings:` bag, which is projected as KEY NAMES only (see
@@ -1132,6 +1189,9 @@ pub struct EffectiveConfigView {
     /// sections it owns, under the secret rule). Core does not read inside it.
     pub planes: std::collections::BTreeMap<String, serde_json::Value>,
     pub providers: Vec<ProviderView>,
+    /// The effective connection library, one row per entry, by name: the deployed entries and the
+    /// shipped-only catalog entries. Empty when the generation captured no configured view.
+    pub library: Vec<LibraryEntryView>,
     pub hooks: Vec<HookView>,
     /// Names fired on EVERY request: the hooks attached at the reserved all-pools key `pools.hooks:`
     /// in `config.yaml` (the 1.5.3 replacement for the DELETED `global_hooks:` key; that key no
