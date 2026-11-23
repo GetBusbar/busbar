@@ -22,7 +22,7 @@ pub(crate) const RESERVED_SUB_KEYS: [&str; 9] = [
 pub fn is_reserved(key: &str) -> bool {
     RESERVED_SUB_KEYS.contains(&key)
         || busbar_contract::section::RESERVED_SECTION_KEYS.contains(&key)
-        || crate::config::prepass::PLANE_CARD_KEYS.contains(&key)
+        || crate::config::prepass::PLANE_RATE_CARD_KEYS.contains(&key)
 }
 
 /// Whether a depth-1 entry of the block written under `section` may not take the name `key`. A
@@ -34,7 +34,7 @@ pub fn is_reserved(key: &str) -> bool {
 pub fn is_reserved_in(section: &str, key: &str) -> bool {
     if section == busbar_contract::section::RESERVED_POOLS_KEY {
         crate::config::prepass::section_core_words(section).contains(&key)
-            || crate::config::prepass::PLANE_CARD_KEYS.contains(&key)
+            || crate::config::prepass::PLANE_RATE_CARD_KEYS.contains(&key)
     } else {
         is_reserved(key)
     }
@@ -72,7 +72,7 @@ fn shape(key: &str) -> Option<Shape> {
         ENTRY_TIMEOUT_KEY, RESERVED_POOLS_KEY, RESERVED_SECTION_KEYS, RESERVED_WORK_KEY,
         UPSTREAM_CREDENTIALS_KEY, USAGE_OBSERVATIONS_KEY, WORK_MAX_LIVE_KEY, WORK_RETAIN_S_KEY,
     };
-    let [card, fees] = crate::config::prepass::PLANE_CARD_KEYS;
+    let [card, fees] = crate::config::prepass::PLANE_RATE_CARD_KEYS;
     Some(match key {
         UPSTREAM_CREDENTIALS_KEY | "tier" | ENTRY_TIMEOUT_KEY => Shape::Scalar,
         USAGE_OBSERVATIONS_KEY => Shape::Observations,

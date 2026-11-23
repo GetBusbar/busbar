@@ -178,7 +178,7 @@ impl RootSettings {
     /// The plane a stored root rate card and fee belong to: the one plane declaring the 1.5.5 classes
     /// (`D_LEGACY_CLASS`, the registry's fallback plane), `None` when this root stores neither.
     /// A stored fee below 0, or a rate card or fee with no such plane, is refused naming the setting.
-    fn legacy_card_plane(&self) -> Result<Option<&'static str>, String> {
+    fn legacy_rate_card_plane(&self) -> Result<Option<&'static str>, String> {
         if self.rate_card.is_none() && self.per_request_fee.is_none() {
             return Ok(None);
         }
@@ -205,7 +205,7 @@ impl RootSettings {
 /// at the exact nano-unit rate the rate card holds them by (a lane already pricing its token classes by
 /// `units` is kept). A rate the rate card cannot hold is refused naming its lane and tier, never
 /// rounded.
-fn units_card(
+fn units_rate_card(
     card: &BTreeMap<String, RateEntryCfg>,
 ) -> Result<BTreeMap<String, RateEntryCfg>, String> {
     card.iter()
@@ -322,9 +322,9 @@ impl RootSettings {
         }
         // The stored 1.5.5 rate card and fee land on the plane declaring the 1.5.5 classes; with no such
         // plane they stay unapplied here and [`apply_root_to_deploy`] refuses them.
-        if let Ok(Some(plane)) = self.legacy_card_plane() {
+        if let Ok(Some(plane)) = self.legacy_rate_card_plane() {
             if let Some(card) = rate_card {
-                if let Ok(card) = units_card(card) {
+                if let Ok(card) = units_rate_card(card) {
                     deploy.plane_rate_cards.insert(plane.to_owned(), card);
                 }
             }
@@ -646,9 +646,9 @@ pub fn apply_root_to_deploy(deploy: &mut DeployCfg, doc: &OverlayDoc) -> Result<
     if let Some(root) = &doc.root {
         // A stored root rate card or fee that no plane can carry, or a rate card rate it cannot hold, is
         // refused, never dropped (migrate never refuses what it can carry; this it cannot).
-        root.legacy_card_plane()?;
+        root.legacy_rate_card_plane()?;
         if let Some(card) = &root.rate_card {
-            units_card(card)?;
+            units_rate_card(card)?;
         }
         root.apply_to_deploy(deploy);
         // The stored root's settings bags are read under this read's grammar: record their words.

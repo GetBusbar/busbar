@@ -129,7 +129,7 @@ fn admin_row_at_card(
     requests: u64,
 ) -> Result<i64, MoneyError> {
     let only = History::opening(card.clone(), 0);
-    admin::derive_spend_micros_row_at_card(
+    admin::derive_spend_micros_row_at_rate_card(
         &only.current(),
         0,
         card,
@@ -200,7 +200,7 @@ impl Case {
                 .map(i128::from),
             ),
             (
-                "admin   derive_spend_micros_row_at_card (dated, #79)",
+                "admin   derive_spend_micros_row_at_rate_card (dated, #79)",
                 Some(OPENING_ENTRY),
                 admin_row_at_card(&card, &kernel, self.lane, self.counts, self.fee_count)
                     .map(i128::from),
