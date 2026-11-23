@@ -43,3 +43,8 @@ pub(crate) fn record_admin_rate_limited(class: &str, path: &str, actor: &str) {
         actor,
     );
 }
+
+/// `host` with its stated `port`: `host:port`, written once in the one buffer returned.
+pub(crate) fn authority_with_port(host: &str, port: u16) -> String {
+    format!("{host}:{port}")
+}

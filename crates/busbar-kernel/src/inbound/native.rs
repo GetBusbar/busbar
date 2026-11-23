@@ -394,14 +394,10 @@ fn text_bytes(peer: &str, local: &str, alpn: &str, sni: &str) -> Result<usize, S
 }
 
 fn accepted_text(text: &str) -> Result<String, StorageDenied> {
-    let mut owned = String::new();
-    owned
-        .try_reserve_exact(text.len())
-        .map_err(|_| StorageDenied)?;
+    let owned = crate::fallible::string_exact(text).map_err(|_| StorageDenied)?;
     if owned.capacity() > text.len() {
         return Err(StorageDenied);
     }
-    owned.push_str(text);
     Ok(owned)
 }
 
