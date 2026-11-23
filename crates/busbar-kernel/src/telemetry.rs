@@ -376,7 +376,7 @@ pub fn pool_queued_on(pool_label: &str, depth: i64) {
         Some(pool) => {
             metrics::gauge!(crate::snapshot::POOL_QUEUED, "pool" => pool).set(depth as f64);
         }
-        None => crate::cold::host::telemetry_pool_queued_first(pool_label, depth),
+        None => crate::cold::host::telemetry_member_set_queued_first(pool_label, depth),
     }
 }
 

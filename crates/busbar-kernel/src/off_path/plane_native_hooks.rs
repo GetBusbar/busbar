@@ -33,7 +33,7 @@ use crate::plane_driver::port_hooks::{Call, RouteCounters, Taps};
 pub fn implicit_strategies(
     hooks: &HookRegistry,
     attachments: &[String],
-    pools: &[&crate::config::PoolCfg],
+    sets: &[&crate::config::PoolCfg],
     configured: &BTreeMap<String, String>,
     words: &BTreeMap<String, Vec<Box<str>>>,
 ) -> Result<BTreeMap<String, String>, String> {
@@ -58,11 +58,11 @@ pub fn implicit_strategies(
         .map(String::as_str)
         .collect::<BTreeSet<_>>();
     let mut strategies = BTreeSet::new();
-    for pool in pools {
-        roots.extend(pool.gates.iter().map(String::as_str));
-        if let Some((name, _)) = inherited_ordering(pool, hooks, default) {
+    for set in sets {
+        roots.extend(set.gates.iter().map(String::as_str));
+        if let Some((name, _)) = inherited_ordering(set, hooks, default) {
             roots.insert(name);
-        } else if let Some(word) = pool.policy.native_name() {
+        } else if let Some(word) = set.policy.native_name() {
             strategies.insert(word);
         }
     }
@@ -175,7 +175,7 @@ impl WalkBinding {
         }
     }
 
-    fn pool(&self) -> Option<&crate::config::PoolCfg> {
+    fn member_set(&self) -> Option<&crate::config::PoolCfg> {
         match self {
             Self::Registration { config, .. } | Self::NamedMemberSet { config, .. } => Some(config),
             Self::Walk { config, .. } => config.as_ref(),
@@ -265,12 +265,12 @@ impl WalkPlan {
             .chain(&self.section)
             .cloned()
             .collect::<Vec<_>>();
-        let pools = self
+        let sets = self
             .walks
             .iter()
-            .filter_map(WalkBinding::pool)
+            .filter_map(WalkBinding::member_set)
             .collect::<Vec<_>>();
-        implicit_strategies(hooks, &attachments, &pools, configured, words)
+        implicit_strategies(hooks, &attachments, &sets, configured, words)
     }
 
     /// Freeze only attachment policy. Expanded runtime use additionally requires the sealed
@@ -295,7 +295,7 @@ impl WalkPlan {
             let table = MemberSetTable::build(
                 &calls,
                 walk.label(),
-                walk.pool(),
+                walk.member_set(),
                 default,
                 [&global, &section],
             )
@@ -308,10 +308,10 @@ impl WalkPlan {
                 .insert(container.to_owned(), table);
         }
         // What every request asks of the frozen tables, decided once here.
-        let pools = || walks.values().flat_map(BTreeMap::values);
-        let active = global.active() || section.active() || pools().any(MemberSetTable::active);
+        let sets = || walks.values().flat_map(BTreeMap::values);
+        let active = global.active() || section.active() || sets().any(MemberSetTable::active);
         let enforcing =
-            global.enforcing() || section.enforcing() || pools().any(MemberSetTable::enforcing);
+            global.enforcing() || section.enforcing() || sets().any(MemberSetTable::enforcing);
         Ok(WalkTables {
             global,
             section,
@@ -354,7 +354,7 @@ impl Inputs {
         }
         if section.is_empty() || member_set.as_ref().is_some_and(String::is_empty) {
             return Err(
-                "native hook seat requires nonempty configured section and pool names".into(),
+                "native hook seat requires nonempty configured section and member set names".into(),
             );
         }
         let section_cfg = cfg
@@ -704,18 +704,18 @@ impl MemberSetTable {
     fn build(
         calls: &Calls<'_>,
         label: &str,
-        pool: Option<&crate::config::PoolCfg>,
+        set: Option<&crate::config::PoolCfg>,
         default: Option<&str>,
         outer: [&Attached; 2],
     ) -> Result<Self, String> {
-        let policy = if let Some(pool) = pool {
-            if let Some((name, hook)) = inherited_ordering(pool, calls.hooks, default) {
+        let policy = if let Some(set) = set {
+            if let Some((name, hook)) = inherited_ordering(set, calls.hooks, default) {
                 Some(Bound::new(
                     calls.named(name, POINT_ROUTE)?,
                     Some(hook),
                     calls.hooks,
                 ))
-            } else if let Some(word) = pool.policy.native_name() {
+            } else if let Some(word) = set.policy.native_name() {
                 Some(Bound::new(calls.strategy(word)?, None, calls.hooks))
             } else {
                 None
@@ -723,8 +723,8 @@ impl MemberSetTable {
         } else {
             None
         };
-        let attached = Attached::build(calls, pool.map_or(&[][..], |p| p.gates.as_slice()))?;
-        let counters = pool.map(|_| {
+        let attached = Attached::build(calls, set.map_or(&[][..], |p| p.gates.as_slice()))?;
+        let counters = set.map(|_| {
             let deciding = outer
                 .into_iter()
                 .chain([&attached])
@@ -911,7 +911,7 @@ impl WalkTables {
         let mut response = Vec::new();
         for attached in [&self.global, &self.section]
             .into_iter()
-            .chain(selected.map(|pool| &pool.attached))
+            .chain(selected.map(|set| &set.attached))
         {
             rewrites.extend(
                 attached
@@ -949,9 +949,9 @@ impl WalkTables {
                 response: response.into(),
             },
             policy: selected
-                .and_then(|pool| pool.policy.as_ref())
+                .and_then(|set| set.policy.as_ref())
                 .and_then(|b| b.select(group, tree)),
-            counters: selected.and_then(|pool| pool.counters.clone()),
+            counters: selected.and_then(|set| set.counters.clone()),
         })
     }
 

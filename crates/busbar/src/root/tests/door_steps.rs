@@ -13,14 +13,14 @@ pub(crate) async fn boot_fixture_prices(app: &busbar_kernel::state::App) {
         .expect("native fixture governance")
         .core_store_handle()
         .expect("native fixture authority");
-    if let Some(previous) = crate::root::kernel::ROOT_CARD.card_store() {
+    if let Some(previous) = crate::root::kernel::ROOT_RATE_CARD.rate_card_store() {
         assert!(previous.is_bound_to(&store), "independent native deployments require separate fixture processes; never reuse another Store's price holder");
         return;
     }
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .keep_in_store(store, busbar_kernel::door::op_id().counter())
         .expect("bind this deployment's actual native price Store");
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("confirm native opening prices before committing limits");
@@ -274,7 +274,7 @@ fn pool_member_map_without_a_name_is_refused() {
     let read = |section: &str| {
         let value: busbar_contract::yaml::Value =
             busbar_contract::yaml::from_str(section).expect("the section parses");
-        crate::root::plane_seats::section_pools(
+        crate::root::plane_seats::section_groups(
             &std::collections::BTreeMap::from([("llm", value)]),
             &std::collections::BTreeMap::new(),
         )

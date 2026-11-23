@@ -290,7 +290,9 @@ impl PlaneDispatch {
         match self.mounted_plane_of(path) {
             Some(key) => Ingress::Mounted(key),
 
-            None => Ingress::Fallback(crate::ingress::protocols::residual_dialect_for_path(path)),
+            None => Ingress::Fallback(crate::ingress::protocols::residual_wire_format_for_path(
+                path,
+            )),
         }
     }
 
