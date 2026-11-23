@@ -296,6 +296,7 @@ impl PhysicalListener {
 
 /// Root-owned socket facts, frozen before the framer receives any application bytes.
 pub struct AcceptedConnection {
+    tls: bool,
     peer: String,
     local: String,
     alpn: String,
@@ -360,6 +361,7 @@ impl AcceptedConnection {
         let alpn = accepted_text(alpn)?;
         let sni = accepted_text(sni)?;
         Ok(Self {
+            tls: tls_sni.is_some(),
             peer,
             local,
             alpn,
@@ -367,6 +369,18 @@ impl AcceptedConnection {
             peer_certificate,
             _credit: credit,
         })
+    }
+    /// Whether a caller-facing bearer can be returned on this accepted socket.
+    pub(crate) fn permits_credential(&self) -> bool {
+        self.tls
+            || self
+                .peer
+                .parse::<std::net::SocketAddr>()
+                .is_ok_and(|addr| addr.ip().is_loopback())
+            || self
+                .peer
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
     }
     pub fn peer(&self) -> &str {
         &self.peer
