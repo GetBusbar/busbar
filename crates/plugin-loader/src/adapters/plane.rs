@@ -83,7 +83,7 @@ pub struct PlaneDescribe {
     /// its D_ROUTE_CALLER class (`route_who_of`), never a plugin's mask.
     pub routes: Vec<RouteInfo>,
     /// D_PROVIDER_PROTOCOL*: the provider-entry protocol words this plane serves, opaque to core.
-    pub dialects: Vec<Box<str>>,
+    pub protocols: Vec<Box<str>>,
     /// D_PROVIDER_SCHEMA as declared by the image that opened this port.
     pub provider_schema: Option<Box<str>>,
     /// The declared usage classes and attempt classes: shared lists, made once when the describe
@@ -354,10 +354,10 @@ pub fn decode_describe(
             t::D_PROVIDER_PROTOCOL => {
                 let bad = DescribeInvalid("describe.provider_protocol");
                 let word = rec.text().map_err(|_| bad)?;
-                if !word_ok(word, 128) || d.dialects.iter().any(|x| **x == *word) {
+                if !word_ok(word, 128) || d.protocols.iter().any(|x| **x == *word) {
                     return Err(bad);
                 }
-                d.dialects.push(word.into());
+                d.protocols.push(word.into());
             }
             t::D_PROTOCOL_AUTH => protocol_auth_words.push(protocol_auth(rec.body)?),
             t::D_REGISTRATION_DEFAULT_PROTOCOL => {
@@ -744,12 +744,12 @@ pub fn decode_describe(
     {
         return Err(DescribeInvalid("describe.refusal_envelope"));
     }
-    if registration_default.is_some_and(|word| !d.dialects.iter().any(|d| d.as_ref() == word)) {
+    if registration_default.is_some_and(|word| !d.protocols.iter().any(|d| d.as_ref() == word)) {
         return Err(DescribeInvalid("describe.registration_default_protocol"));
     }
     // D_PROTOCOL_AUTH: each names one of this image's D_PROVIDER_PROTOCOL words, at most once.
     for (at, word) in protocol_auth_words.iter().enumerate() {
-        if !d.dialects.iter().any(|d| d.as_ref() == *word)
+        if !d.protocols.iter().any(|d| d.as_ref() == *word)
             || protocol_auth_words[..at].contains(word)
         {
             return Err(DescribeInvalid("describe.protocol_auth"));
@@ -2475,7 +2475,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
     }
 
     fn dialects(&self) -> &[Box<str>] {
-        &self.describe.dialects
+        &self.describe.protocols
     }
 
     fn provider_schema(&self) -> Option<&str> {
@@ -3527,7 +3527,7 @@ mod tests {
         assert_eq!(d.routes[0].cred_header, None);
         assert_eq!(d.routes[1].flags, p::ROUTE_RECOVERY);
         assert_eq!(d.routes[1].auth, route_who::PRINCIPAL);
-        assert_eq!(&*d.dialects[0], "word-a");
+        assert_eq!(&*d.protocols[0], "word-a");
         assert_eq!(d.usage_classes[0].expected_units, None);
         assert_eq!(d.tick_s, Some(30));
         assert_eq!(d.admin_openapi, None);

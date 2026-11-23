@@ -606,7 +606,7 @@ mod records_step {
         )
     }
 
-    fn usage_row(bucket: &str, window: i64, model: &str) -> (Vec<u8>, Vec<u8>) {
+    fn usage_row(bucket: &str, window: i64, lane: &str) -> (Vec<u8>, Vec<u8>) {
         (
             cells::key(table::USAGE, &[Cell::Text(bucket), Cell::Int(window)]),
             cells::value(&[
@@ -615,7 +615,7 @@ mod records_step {
                 Cell::Int(window),
                 Cell::Int(3),
                 Cell::Int(2),
-                Cell::Text(model),
+                Cell::Text(lane),
                 Cell::Int(3),
                 Cell::Int(2),
                 Cell::Int(100),
@@ -626,12 +626,12 @@ mod records_step {
         )
     }
 
-    fn metering_row(model: &str) -> (Vec<u8>, Vec<u8>) {
+    fn metering_row(lane: &str) -> (Vec<u8>, Vec<u8>) {
         let key = [
             Cell::Text("1767225600"),
             Cell::Text("vk_1"),
             Cell::Text("openai"),
-            Cell::Text(model),
+            Cell::Text(lane),
         ];
         let mut value = key.to_vec();
         value.extend([
@@ -957,14 +957,14 @@ mod records_step {
         );
     }
     /// A 1.5.5 key row whose `allowed_pools` column holds `pools` (a JSON array of names).
-    fn granting_key_row(id: &str, pools: &str) -> (Vec<u8>, Vec<u8>) {
+    fn granting_key_row(id: &str, sets: &str) -> (Vec<u8>, Vec<u8>) {
         (
             cells::key(table::KEY, &[Cell::Text(id)]),
             cells::value(&[
                 Cell::Text(id),
                 Cell::Text(id),
                 Cell::Null,
-                Cell::Text(pools),
+                Cell::Text(sets),
                 Cell::Text("{}"),
                 Cell::Int(1),
                 Cell::Text("gh1"),
