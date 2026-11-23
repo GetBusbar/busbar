@@ -164,19 +164,19 @@ fn negative_fee(fees: &busbar_contract::yaml::Value) -> Option<String> {
 /// A plane's `rate_card:`, each lane read under its model: a lane the rate card cannot hold is refused
 /// naming the model it prices (`model '<name>': ...`).
 fn read_rate_card(
-    card: busbar_contract::yaml::Value,
+    rate_card: busbar_contract::yaml::Value,
 ) -> Result<std::collections::BTreeMap<String, super::RateEntryCfg>, String> {
     use busbar_contract::yaml::{from_value, Value};
-    let Value::Map(lanes) = card else {
-        return from_value(card).map_err(|e| e.to_string());
+    let Value::Map(lanes) = rate_card else {
+        return from_value(rate_card).map_err(|e| e.to_string());
     };
-    let mut card = std::collections::BTreeMap::new();
+    let mut sheet = std::collections::BTreeMap::new();
     for (model, lane) in lanes {
         let model: String = from_value(model).map_err(|e| e.to_string())?;
         let lane = from_value(lane).map_err(|e| format!("model '{model}': {e}"))?;
-        card.insert(model, lane);
+        sheet.insert(model, lane);
     }
-    Ok(card)
+    Ok(sheet)
 }
 
 fn plane_remainder_in<'de, D: Deserializer<'de>>(
@@ -198,10 +198,10 @@ fn plane_remainder_in<'de, D: Deserializer<'de>>(
     let fail = |key: &str, e: busbar_contract::yaml::Error| {
         D::Error::custom(format!("{section_key}.{key}: {e}"))
     };
-    if let Some(card) = take(rate_card_key) {
-        let card = read_rate_card(card)
+    if let Some(rate_card) = take(rate_card_key) {
+        let rate_card = read_rate_card(rate_card)
             .map_err(|why| D::Error::custom(format!("{section_key}.{rate_card_key}: {why}")))?;
-        lifted.plane_rate_cards.insert(plane.to_string(), card);
+        lifted.plane_rate_cards.insert(plane.to_string(), rate_card);
     }
     if let Some(fees) = take(fees_key) {
         if let Some(why) = negative_fee(&fees) {

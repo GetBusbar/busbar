@@ -145,7 +145,7 @@ S2:concept-words	crates/busbar-kernel/src/config/overlay.rs	9
 S2:concept-words	crates/busbar-kernel/src/config/patch.rs	2
 S2:concept-words	crates/busbar-kernel/src/config/plane_sections.rs	9
 S2:concept-words	crates/busbar-kernel/src/config/pools.rs	81
-S2:concept-words	crates/busbar-kernel/src/config/prepass.rs	19
+S2:concept-words	crates/busbar-kernel/src/config/prepass.rs	10
 S2:concept-words	crates/busbar-kernel/src/config/providers.rs	61
 S2:concept-words	crates/busbar-kernel/src/config/readback.rs	29
 S2:concept-words	crates/busbar-kernel/src/config/recognizer.rs	1
