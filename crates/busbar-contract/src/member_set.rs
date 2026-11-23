@@ -62,8 +62,8 @@ pub const MEMBER_ATTEMPT_TIMEOUT_KEY: &str = "attempt_timeout_ms";
 /// The key a registration names the `providers:` entry it is served through by.
 pub const MEMBER_PROVIDER_KEY: &str = "provider";
 
-/// The keys a registration names its wire protocol by: the canonical key first, then its alias.
-pub const MEMBER_PROTOCOL_KEYS: &[&str] = &["protocol", "dialect"];
+/// The keys a registration names its wire protocol by (the one 1.5.5 key; no 1.6-dev alias is kept).
+pub const MEMBER_PROTOCOL_KEYS: &[&str] = &["protocol"];
 
 /// The key a member set states that each member admits on its own grant.
 pub const SET_MEMBER_GRANTED_KEY: &str = "member_granted";
