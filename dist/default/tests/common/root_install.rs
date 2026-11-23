@@ -100,6 +100,44 @@ pub fn provider_planes() -> &'static [busbar_kernel::plane_driver::provider_cata
     })
 }
 
+/// Every linked plane image's instance and the protocol words it declares (`D_DIALECT`), read from the
+/// start stage's prepare as [`provider_planes`] reads them, but including the planes that state no
+/// provider schema (a plane declaring a word owns the library entries speaking it whether or not it
+/// owns provider keys: such a plane takes none). Image order.
+pub fn plane_words() -> &'static [(String, Vec<String>)] {
+    static WORDS: std::sync::OnceLock<Vec<(String, Vec<String>)>> = std::sync::OnceLock::new();
+    WORDS.get_or_init(|| {
+        install();
+        let process = crate::root::boot::images::process().expect("the process plugin resources");
+        let plugins = busbar_kernel::config::PluginsCfg {
+            enabled: false,
+            ..Default::default()
+        };
+        let files = crate::root::boot::images::prepare(
+            &process,
+            &busbar_kernel::config::grammar::PhaseOneIn::of(&plugins),
+        )
+        .map_err(|refusal| refusal.0)
+        .expect("the linked images prepare as the start stage prepares them");
+        files
+            .aliases
+            .iter()
+            .filter_map(|(identity, alias)| {
+                let described = files.images.described(identity)?;
+                if described.kind != busbar_plugin_abi::types::KindCode::Plane {
+                    return None;
+                }
+                let instance = if alias.is_empty() { identity } else { alias };
+                let words: Vec<String> = described
+                    .paths(busbar_plugin_abi::plane::tag::D_DIALECT)
+                    .map(str::to_owned)
+                    .collect();
+                Some((instance.clone(), words))
+            })
+            .collect()
+    })
+}
+
 fn plane_dialects() -> impl Iterator<Item = &'static std::collections::BTreeSet<String>> {
     provider_planes().iter().map(|plane| &plane.dialects)
 }
