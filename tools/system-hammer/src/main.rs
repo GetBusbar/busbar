@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 //! busbar-system-hammer: drive a real busbar binary through every plane and plugin kind and
-//! report what it costs. A report, not a gate.
+//! report what it costs. A report, not a gate, except for the exit status: any FAILED case exits
+//! [`EXIT_CASE_FAILED`] after the report is written (the PGO/BOLT training workload must not pass on a
+//! binary that refuses every scenario; rehearsal 38643 job 142203 trained on 16 boot refusals and went green).
 //!
 //! ```text
 //! cargo run -p busbar-system-hammer --release -- --bin <busbar> --suite default
@@ -25,6 +27,26 @@ mod search;
 use driver::{Plan, Proto, Req, Shape};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+/// The exit status of a run in which any case FAILED (its report is still written first). 1 is a report that could
+/// not be written, 2 a usage or input error.
+const EXIT_CASE_FAILED: i32 = 3;
+
+/// The cases of a run that FAILED (not ok, not skipped for a missing input), as `scenario/case: note` lines.
+fn failed_cases(results: &[run::CaseResult]) -> Vec<String> {
+    results
+        .iter()
+        .filter(|r| r.status == "failed")
+        .map(|r| {
+            format!(
+                "{}/{}: {}",
+                r.scenario,
+                r.case,
+                r.note.as_deref().unwrap_or("")
+            )
+        })
+        .collect()
+}
 
 const USAGE: &str = "\
 busbar-system-hammer: load the whole busbar gateway (real binary, real plugins) and report.
@@ -409,6 +431,18 @@ fn main() {
             std::process::exit(1);
         }
     }
+    let failed = failed_cases(&rep.results);
+    if !failed.is_empty() {
+        eprintln!(
+            "busbar-system-hammer: {} of {} cases FAILED (exit {EXIT_CASE_FAILED}):",
+            failed.len(),
+            rep.results.len()
+        );
+        for f in &failed {
+            eprintln!("  {}", f.chars().take(300).collect::<String>());
+        }
+        std::process::exit(EXIT_CASE_FAILED);
+    }
 }
 
 #[cfg(test)]
@@ -422,6 +456,35 @@ mod tests {
             assert!(parse_seconds(bad).is_err(), "{bad}");
         }
         assert_eq!(parse_seconds("2.5"), Ok(2.5));
+    }
+
+    /// RELBIN: a FAILED case makes the run fail (exit 3 after the report); ok and skipped (a missing --plugins-dir)
+    /// cases do not. Rehearsal 38643 job 142203: every pgo scenario failed at boot and the run exited 0.
+    #[test]
+    fn a_failed_case_fails_the_run_and_a_skipped_one_does_not() {
+        let case = |scenario: &str, status: &str, note: Option<&str>| run::CaseResult {
+            scenario: scenario.into(),
+            case: "-".into(),
+            status: status.into(),
+            note: note.map(str::to_owned),
+            ..Default::default()
+        };
+        let green = [
+            case("llm-core", "ok", None),
+            case("store-plugins", "skipped", Some("no --plugins-dir")),
+        ];
+        assert!(failed_cases(&green).is_empty());
+        let red = [
+            case("llm-core", "ok", None),
+            case("auth", "failed", Some("boot: busbar exited during boot")),
+        ];
+        assert_eq!(
+            failed_cases(&red),
+            ["auth/-: boot: busbar exited during boot"]
+        );
+        assert_ne!(EXIT_CASE_FAILED, 0);
+        assert_ne!(EXIT_CASE_FAILED, 1);
+        assert_ne!(EXIT_CASE_FAILED, 2);
     }
 
     /// A report that cannot be written is an error (and a non-zero exit), never "report: <path>".
