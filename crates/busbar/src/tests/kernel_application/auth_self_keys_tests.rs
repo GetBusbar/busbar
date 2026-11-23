@@ -84,6 +84,30 @@ impl PersistenceBackend for ObservedBackend {
     }
 }
 
+/// The configuration file a deployment that provisions a personal group is booted from, in its
+/// fixture directory.
+const CONFIG_FILE: &str = "config.json";
+
+/// `document` as the operator's configuration file states it, written to [`CONFIG_FILE`] in
+/// `directory`, and returned to be parsed as the boot parses it. A self-serve exchange provisions
+/// the caller's personal group by building a fresh generation over that file (8df037790e, T193),
+/// so a deployment with no file provisions nothing ("could not issue a key"). The file states the
+/// deployment's plugin policy and the plaintext test listener's acceptance, so the generation
+/// rebuilt from it is the one served.
+fn on_disk(directory: &std::path::Path, mut document: serde_json::Value) -> serde_json::Value {
+    let plugins = json::to_string(&plugins::trusted_config_document(directory))
+        .expect("the plugin policy serializes");
+    document["plugins"] = serde_json::from_str(&plugins).expect("the plugin policy is JSON");
+    document["listen_insecure_transport"] =
+        serde_json::json!({ "accept": ["plaintext"], "reason": "test fixture data listener" });
+    std::fs::write(
+        directory.join(CONFIG_FILE),
+        serde_json::to_vec_pretty(&document).expect("the document serializes"),
+    )
+    .expect("write the configuration file");
+    document
+}
+
 #[tokio::test]
 async fn exchange_provisions_user_leaf_from_child_default_and_key_is_usable() {
     crate::dist_root_install::install();
@@ -117,7 +141,7 @@ async fn exchange_provisions_user_leaf_from_child_default_and_key_is_usable() {
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32]))
         .expect("write the actual configured signing key");
-    let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
+    let deploy = busbar_kernel::config::deploy_from_deserializer(on_disk(&directory, serde_json::json!({
         "providers": {},
         "identity-providers": {
             "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") },
@@ -131,7 +155,7 @@ async fn exchange_provisions_user_leaf_from_child_default_and_key_is_usable() {
         "groups": { "team": { "child_default": { "limits": [{ "budget": 500, "per": "month" }] } } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
-    }), &crate::root::boot::axis_test_grammar())
+    })), &crate::root::boot::axis_test_grammar())
     .expect("the product deployment parses");
     let config = busbar_kernel::config::resolve(&deploy, &Default::default())
         .expect("the product deployment resolves");
@@ -150,7 +174,7 @@ async fn exchange_provisions_user_leaf_from_child_default_and_key_is_usable() {
         Some(overlay.clone()),
         Default::default(),
         Default::default(),
-        (None, None),
+        (Some(directory.join(CONFIG_FILE)), None),
         None,
         &rules,
         Some(anchor),
@@ -623,7 +647,7 @@ async fn proof_self_mint_disabled_refuses_self_serve() {
         let signing = directory.join("signing-key");
         std::fs::write(&signing, hex::encode([9u8; 32]))
             .expect("write the actual configured signing key");
-        let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
+        let deploy = busbar_kernel::config::deploy_from_deserializer(on_disk(&directory, serde_json::json!({
             "providers": {},
             "outbound": { "block_private_addresses": false },
             "identity-providers": {
@@ -638,7 +662,7 @@ async fn proof_self_mint_disabled_refuses_self_serve() {
             "groups": { "team": { "child_default": { "limits": [{ "budget": 500, "per": "month" }] } } },
             "store": { "module": module, "settings": settings },
             "advanced": {  },
-        }), &crate::root::boot::axis_test_grammar())
+        })), &crate::root::boot::axis_test_grammar())
         .expect("the product deployment parses");
         let config = busbar_kernel::config::resolve(&deploy, &Default::default())
             .expect("the product deployment resolves");
@@ -678,7 +702,7 @@ async fn proof_self_mint_disabled_refuses_self_serve() {
             Some(overlay.clone()),
             Default::default(),
             Default::default(),
-            (None, None),
+            (Some(directory.join(CONFIG_FILE)), None),
             None,
             &rules,
             Some(anchor),
@@ -872,7 +896,7 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
             let signing = directory.join("signing-key");
             std::fs::write(&signing, hex::encode([9u8; 32]))
                 .expect("write the actual configured signing key");
-            let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
+            let deploy = busbar_kernel::config::deploy_from_deserializer(on_disk(&directory, serde_json::json!({
                 "providers": {},
             "outbound": { "block_private_addresses": false },
                 "identity-providers": {
@@ -887,7 +911,7 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
                 "groups": { "team": { "child_default": { "limits": [{ "budget": 500, "per": "month" }] } } },
                 "store": { "module": module, "settings": settings },
                 "advanced": {  },
-            }), &crate::root::boot::axis_test_grammar())
+            })), &crate::root::boot::axis_test_grammar())
             .expect("the product deployment parses");
             let config = busbar_kernel::config::resolve(&deploy, &Default::default())
                 .expect("the product deployment resolves");
@@ -927,7 +951,7 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
                 Some(overlay.clone()),
                 Default::default(),
                 Default::default(),
-                (None, None),
+                (Some(directory.join(CONFIG_FILE)), None),
                 None,
                 &rules,
                 Some(anchor),
