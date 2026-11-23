@@ -63,8 +63,8 @@ busbar-plane-models = { workspace = true }
 # (`plane-tools-door`, see that feature).
 busbar-plane-tools = { workspace = true }
 # THE A2A PLANE, through its memory-ABI door: the edge `plane-a2a` carries through its door row
-# (`plane-a2a-door`, see that feature).
-busbar-plane-a2a = { workspace = true }
+# (`plane-agents-door`, see that feature).
+busbar-plane-agents = { workspace = true }
 # Boot-time plugin listing (`--plugins`) reads the registry the loader builds.
 busbar-plugin-loader = { path = "../../crates/plugin-loader" }
 busbar-plugin-abi = { path = "../../crates/busbar-plugin-abi", features = ["host"] }
@@ -221,7 +221,7 @@ store-memory = "busbar-store-memory"
 secret-env = "busbar-secret-env"
 secret-file = "busbar-secret-file"
 plane-tools-door = "busbar-plane-tools"
-plane-a2a-door = "busbar-plane-a2a"
+plane-agents-door = "busbar-plane-agents"
 plane-streaming = "busbar-plane-streaming"
 plane-decisions = "busbar-plane-decisions"
 auth-admin-tokens = "busbar-auth-admin-tokens"
@@ -274,7 +274,7 @@ plane-decisions = "busbar-plane-decisions"
 plane-models-door = "busbar-plane-models"
 plane-tools-door = "busbar-plane-tools"
 plane-streaming = "busbar-plane-streaming"
-plane-a2a-door = "busbar-plane-a2a"
+plane-agents-door = "busbar-plane-agents"
 # THE RANKING STRATEGIES (`cheapest`, `fastest`, `least_busy`, `usage`): the ranking hook, a MIN-3 image (its logic
 # crate's `PLUGIN` header) linked in every build on `min3-images`, the same image a dropped-in hook-ranking admits.
 # 044034749a dropped its door-era row with the `hooks` axis and nothing replaced it, so the default binary admitted
@@ -304,7 +304,7 @@ plane-decisions = "min3-images"
 plane-models-door = "min3-images"
 plane-tools-door = "min3-images"
 plane-streaming = "min3-images"
-plane-a2a-door = "min3-images"
+plane-agents-door = "min3-images"
 # MIN-3 secret sources register their PLUGIN header; describe declares their source shorthand.
 secret-env = "min3-images"
 secret-file = "min3-images"
@@ -321,7 +321,7 @@ busbar-auth-oauth = "busbar_auth_oauth"
 plane-decisions = "busbar_plane_decisions"
 plane-models-door = "busbar_plane_models"
 plane-tools-door = "busbar_plane_tools"
-plane-a2a-door = "busbar_plane_a2a"
+plane-agents-door = "busbar_plane_agents"
 plane-streaming = "busbar_plane_streaming"
 
 # Each linked plane's DECLARING section (the one its Statement flags `SECTION_DECLARING`): the
@@ -331,7 +331,7 @@ plane-streaming = "busbar_plane_streaming"
 [package.metadata.busbar.linked-section]
 plane-models-door = "pools"
 plane-tools-door = "tools"
-plane-a2a-door = "agents"
+plane-agents-door = "agents"
 plane-decisions = "decisions"
 plane-streaming = "streams"
 
@@ -341,7 +341,7 @@ plane-streaming = "streams"
 [package.metadata.busbar.linked-name]
 plane-models-door = "llm"
 plane-tools-door = "mcp"
-plane-a2a-door = "a2a"
+plane-agents-door = "a2a"
 plane-decisions = "decisions"
 plane-streaming = "streaming"
 store-memory = "memory"
@@ -494,7 +494,7 @@ async-trait = { workspace = true }
 # The planes, linked in every build's tests whatever plane features the build enables.
 busbar-plane-models = { workspace = true }
 busbar-plane-tools = { workspace = true }
-busbar-plane-a2a = { workspace = true }
+busbar-plane-agents = { workspace = true }
 # The bin's own unit tests (src/tests/tests.rs, the ~14 boot/CLI helpers) build App fixtures
 # through the kernel's test_support, exposed to dependents only behind this feature.
 busbar-kernel = { path = "../../crates/busbar-kernel", features = ["test-support"] }
@@ -735,10 +735,11 @@ busbar-plane-tools = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-m
 # 580aefa (integration head) refuses an unknown section member by name and renders the unverified 401 in the
 # route's dialect (D311).
 busbar-plane-decisions = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions", rev = "20f92153c71646ef8f004d1fcc218c75b9d57379" }
-# Published MIN-3 A2A implementation, linked through its PLUGIN header. 0332e5b combines ca9ad12's
-# D_DIALECT a2a and W_SIGHT connect FORWARD with 2b4edad's authored provider-reference schema: an agent
-# may name its providers: entry without a url, and core judges its trust against that entry's TLS policy.
-busbar-plane-a2a = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a", rev = "c83fd753709d02c57bae5acec08223fed38de76f" }
+# Published MIN-3 A2A implementation, linked through its PLUGIN header. c83fd75 (ARCH-E01 phase 2 over 31815b9),
+# 128 commits over 0332e5b (which it contains): its logic crate is busbar-plane-agents (PLANE-RENAME-NOUNS; the
+# alias a2a and identity busbar-plane-a2a stay former_names). It names busbar-contract and busbar-plugin-abi by
+# the github URL, which the [patch] below resolves to this tree's crates. The instance name stays `a2a`.
+busbar-plane-agents = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a", rev = "c83fd753709d02c57bae5acec08223fed38de76f" }
 # Published MIN-3 streaming implementation and its matching dropped-in artifact. 632c0a4 adds the
 # xdialect deploy correction (upstream_model) to 8f49dba: its far-end words (openai_realtime, gemini_live:
 # A3-STREAMS-OWN-WORDS) and session.model membership refusal (PV-7) are unchanged.
