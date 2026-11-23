@@ -21,7 +21,7 @@ use busbar_core_connector::need::network::{
     BootstrapConnector, NetworkInputs, ServingConnector, SharedResolver,
 };
 use busbar_core_connector::need::{ConnectorIo, HostNeeds, NeedLimits};
-use busbar_kernel::auth::native_ticket::{IssuerBound, Issuers, Redeem, TicketDesk};
+use busbar_kernel::auth::native_ticket::{IssuerBound, Issuers, TicketDesk, TicketDoor};
 use busbar_kernel::channels::signals::SignalRegistry;
 use busbar_kernel::channels::SessionSignals;
 use busbar_kernel::config::{PluginsCfg, RootCfg};
@@ -29,6 +29,7 @@ use busbar_kernel::connections::{ConnectLogins, StoreConnections};
 use busbar_kernel::directory::{KernelDirectory, LogEvents};
 use busbar_kernel::host_services::Standing;
 use busbar_kernel::host_services::{DestJudge, KernelServices};
+use busbar_kernel::host_work::WorkBounds;
 use busbar_kernel::persistence::boot_identity::BootIdentity;
 use busbar_kernel::persistence::startup::Startup;
 use busbar_kernel::plane_driver::plane_judge::PlaneJudge;
@@ -175,7 +176,7 @@ fn ticket_store<R: PluginRecords + Clone + 'static>(
             ));
             TicketStore {
                 tickets: Arc::clone(&bound) as Arc<dyn Tickets>,
-                door: Some(bound as Arc<dyn Redeem>),
+                door: Some(bound as Arc<TicketDoor>),
             }
         }
         None => {
@@ -191,7 +192,7 @@ struct TicketStore {
     tickets: Arc<dyn Tickets>,
     /// The door the instance's native ticket routes redeem at ([`TicketDesk`]); `None`: the store is shut, and
     /// no ticket route of the instance is mounted.
-    door: Option<Arc<dyn Redeem>>,
+    door: Option<Arc<TicketDoor>>,
 }
 
 impl TicketStore {
@@ -244,12 +245,41 @@ fn recovery_matcher(patterns: Vec<Box<str>>) -> Box<dyn Fn(&str) -> bool + Send 
     })
 }
 
+/// Each plane instance's own WORK bounds, by instance name: only the instances whose section writes a `work:`
+/// block (the rest keep [`WorkBounds::DEFAULT`]).
+type WorkBoundsByInstance = Vec<(Arc<str>, WorkBounds)>;
+
+/// Each plane section's `work:` bounds (`max_live`, `retain_s`), read once when its generation is admitted
+/// ([`WorkBounds::of_section`]) and held by that generation's own [`StoreWork`]: a reload that is dropped,
+/// rejected or refused at commit builds a custody that never serves, so the live bounds stay as they were.
+/// `section_key`: where the instance's block is written, named in a refusal.
+///
+/// # Errors
+/// A `work:` block that is no map, names a key that is no work bound, or holds a value that is not a whole
+/// number (`max_live` above zero): the generation is refused.
+fn work_bounds<'a>(
+    sections: &'a std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>,
+    section_key: impl Fn(&'a str) -> &'a str,
+) -> Result<WorkBoundsByInstance, String> {
+    use busbar_contract::section::RESERVED_WORK_KEY;
+    use busbar_contract::yaml::ValueExt as _;
+    sections
+        .iter()
+        .filter(|(_, section)| section.get(RESERVED_WORK_KEY).is_some())
+        .map(|(instance, section)| {
+            WorkBounds::of_section(section_key(*instance), section, WorkBounds::DEFAULT)
+                .map(|bounds| (Arc::from(*instance), bounds))
+        })
+        .collect()
+}
+
 impl Shared {
     fn new(
         records: Records,
         push: Arc<StorePushQueue>,
         store: Arc<busbar_kernel::persistence::facade::CoreStore>,
         binder: Arc<WorkBinder>,
+        work_bounds: WorkBoundsByInstance,
         ticket_caps: busbar_kernel::auth::native_ticket::TicketCaps,
     ) -> Self {
         Self {
@@ -257,11 +287,11 @@ impl Shared {
             push,
             signals: SignalRegistry::new(),
             observations: ObsCustody::new(Arc::new(busbar_kernel::store::now_ms)),
-            work: Arc::new(StoreWork::new(
-                store,
-                binder,
-                Arc::new(busbar_kernel::store::now_ms),
-            )),
+            // This generation's own custody, held to the bounds its sections wrote.
+            work: Arc::new(
+                StoreWork::new(store, binder, Arc::new(busbar_kernel::store::now_ms))
+                    .with_instance_bounds(work_bounds),
+            ),
             // `auth.tickets`, checked at load: a reload builds a new generation and so a new book.
             issuers: Issuers::with_caps(ticket_caps),
         }
@@ -297,6 +327,9 @@ pub(crate) struct Booted {
     /// hands them to its App ([`busbar_kernel::state::App::stage_trust`]), whose publication commits them. `None`
     /// for the initial boot, which committed its own.
     pub(crate) staged_trust: Option<Arc<StagedTrust>>,
+    /// The dispatch journal every seat of this generation walks with: bound to the generation's end post
+    /// once its served planes are composed, so a port unit's dials reach its record-to-be.
+    pub(crate) journal: Arc<super::plane_seats::SeatJournal>,
     /// The metric sinks this generation's opens staged, published once it serves
     /// ([`Self::publish_metrics`]).
     metrics: Mutex<Option<busbar_kernel::recorder::StagedMetrics>>,
@@ -805,6 +838,14 @@ fn configured_after_store(
         });
     }
     for (name, def) in &cfg.export_defs {
+        // An instance no installed plugin answers to that its `uninstalled` acceptance lets the configuration
+        // skip was left out of `cfg.export.plugins` where the configuration resolved (`resolve_export_in`): it
+        // is not opened and exports nothing.
+        if def.uninstalled.is_some()
+            && !cfg.export.plugins.iter().any(|opened| opened.name == *name)
+        {
+            continue;
+        }
         out.push(Configured {
             kind: KindCode::Export,
             identity: def.module.clone(),
@@ -994,14 +1035,19 @@ pub(crate) struct RegistrationLibrary {
     deployed: busbar_contract::json::Map,
     /// Every admitted plane instance: (its config block, its D_DIALECT words).
     planes: Vec<(String, Vec<String>)>,
+    /// The grammar of the read the registrations belong to: each one's `auth:` secret reference is read under it,
+    /// so a shorthand an admitted secret module declares reads there as it reads in the rest of the document.
+    sugars: Sugars,
 }
 
 impl RegistrationLibrary {
-    /// The library over the load's resolved providers and the admitted plane `instances` of `registry`.
+    /// The library over the load's resolved providers and the admitted plane `instances` of `registry`, its
+    /// registrations read under `sugars` (the load's grammar).
     pub(crate) fn of(
         registry: &MinRegistry,
         instances: &[Configured],
         providers: &busbar_kernel::config::ResolvedProviders,
+        sugars: Sugars,
     ) -> Result<Self, String> {
         let planes = instances
             .iter()
@@ -1011,18 +1057,25 @@ impl RegistrationLibrary {
                     format!("{}: the plane image has not been admitted", instance.name)
                 })?;
                 Ok((
-                    section_key(&described, &instance.name),
-                    plane_dialects(&described),
+                    instance.identity.as_str(),
+                    (
+                        section_key(&described, &instance.name),
+                        plane_dialects(&described),
+                    ),
                 ))
             })
             .collect::<Result<Vec<_>, String>>()?;
-        Self::new(providers, planes)
+        refuse_shared_dialect_words(&planes)?;
+        let planes = planes.into_iter().map(|(_, plane)| plane).collect();
+        Self::new(providers, planes).map(|library| Self { sugars, ..library })
     }
 
     /// The library over `providers` (the operator's entries merged with the catalog's) and `planes` (each admitted
     /// plane's block and dialect words). The entry is written in the library's grammar: `url` (the resolved
     /// `base_url`), the credential reference only when the operator wrote one (`api_key: none` states none), the
     /// auth style word, and every other key the entry carries, opaque, for the owning plane to judge.
+    /// Its registrations are read under no shorthand grammar (canonical references only); [`Self::of`] carries the
+    /// load's.
     pub(crate) fn new(
         providers: &busbar_kernel::config::ResolvedProviders,
         planes: Vec<(String, Vec<String>)>,
@@ -1080,7 +1133,11 @@ impl RegistrationLibrary {
             }
             deployed.insert(name, Value::from(entry));
         }
-        Ok(Self { deployed, planes })
+        Ok(Self {
+            deployed,
+            planes,
+            sugars: Sugars::default(),
+        })
     }
 
     /// Plane instance `instance`'s registrations at `pointers` in its `authored` block (written under `block`),
@@ -1112,14 +1169,25 @@ impl RegistrationLibrary {
             })
             .collect();
         let anchor = &busbar_kernel::plugin_config::upstream_anchor;
+        let shipped = busbar_contract::json::Map::new();
         let Some(plane) = admitted
             .iter()
             .find(|one| one.block == block && !one.dialects.is_empty())
             .copied()
         else {
-            return busbar_kernel::upstreams::declared(instance, authored, pointers, anchor);
+            return busbar_kernel::upstreams::declared_with_library(
+                instance,
+                authored,
+                pointers,
+                &Library {
+                    shipped: &shipped,
+                    deployed: &shipped,
+                },
+                None,
+                &self.sugars,
+                anchor,
+            );
         };
-        let shipped = busbar_contract::json::Map::new();
         busbar_kernel::upstreams::declared_with_library(
             instance,
             authored,
@@ -1132,9 +1200,45 @@ impl RegistrationLibrary {
                 plane,
                 admitted: &admitted,
             }),
+            &self.sugars,
             anchor,
         )
     }
+}
+
+/// BUSBAR-3412 at admission: no dialect word (D_DIALECT) is declared by two admitted plane images. `planes` pairs
+/// each configured plane instance's image identity with its (block, words); an image run as several instances
+/// declares its words once, so only distinct images can share one. Refused here, where the admitted planes are
+/// joined into the library, so boot, `--validate` and a configuration reload all judge it, and refused even when
+/// no entry or registration names the word (a hook word is refused only on use).
+fn refuse_shared_dialect_words(planes: &[(&str, (String, Vec<String>))]) -> Result<(), String> {
+    let mut seen = std::collections::BTreeSet::new();
+    let once: Vec<&(String, Vec<String>)> = planes
+        .iter()
+        .filter(|(identity, _)| seen.insert(*identity))
+        .map(|(_, plane)| plane)
+        .collect();
+    let words: Vec<Vec<&str>> = once
+        .iter()
+        .map(|(_, dialects)| dialects.iter().map(String::as_str).collect())
+        .collect();
+    let admitted: Vec<busbar_kernel::config::providers::LibraryPlane<'_>> = once
+        .iter()
+        .zip(&words)
+        .map(
+            |((block, _), dialects)| busbar_kernel::config::providers::LibraryPlane {
+                block: block.as_str(),
+                dialects: dialects.as_slice(),
+                schema: None,
+            },
+        )
+        .collect();
+    busbar_kernel::config::providers::refuse_shared_dialect_words(&admitted).map_err(|refused| {
+        format!(
+            "{}: {refused}",
+            busbar_kernel::diagnostics::CONFIG_DIALECT_WORD_SHARED.banner()
+        )
+    })
 }
 
 /// The upstream dialect words plane image `described` declares (D_DIALECT), in describe order.
@@ -1249,7 +1353,7 @@ pub(crate) fn registration_bindings(
 
 /// Each plane instance's declared group and registration paths (D_GROUP_PATH, D_UPSTREAM_PATH), read
 /// off its admitted image's description: where the one group reader finds the instance's member
-/// groups ([`super::plane_seats::section_pools`]).
+/// groups ([`super::plane_seats::section_groups`]).
 ///
 /// # Errors
 /// A plane instance whose image has no admitted description.
@@ -1791,10 +1895,11 @@ impl Steps<'_> {
             secrets: Arc::new(SpawnCustody(prefix)),
             kernel: Arc::clone(&self.seat.kernel),
             table: self.seat.table.clone(),
-            section_pools: self.seat.section_pools.clone(),
+            section_groups: self.seat.section_groups.clone(),
             trust: self.seat.trust.clone(),
             registration_auth: self.seat.registration_auth.clone(),
             caller_grants,
+            journal: Arc::clone(&self.seat.journal),
         };
         let wiring = compose_seat(
             &seat,
@@ -2164,10 +2269,24 @@ impl Steps<'_> {
 }
 
 /// S6 attaches the Store and establishes its deployment identity without constructing serving dependencies.
+#[cfg(test)]
 fn deployment_read(startup: Arc<Mutex<Option<Startup>>>) -> Box<DeploymentRead> {
+    deployment_read_over(startup, |backend| backend)
+}
+
+/// The Store's deployment read admitting the Store over the backend `decorate` returns for the opened one.
+fn deployment_read_over(
+    startup: Arc<Mutex<Option<Startup>>>,
+    decorate: impl Fn(
+            busbar_contract::persistence::axis::OpenedBackend,
+        ) -> busbar_contract::persistence::axis::OpenedBackend
+        + Send
+        + Sync
+        + 'static,
+) -> Box<DeploymentRead> {
     Box::new(
         move |handle: &StoreHandle| -> BoxFut<'static, Result<[u8; 16], String>> {
-            let backend = handle.backend.clone();
+            let backend = decorate(handle.backend.clone());
             let startup = Arc::clone(&startup);
             Box::pin(async move {
                 let admitted = super::boot::admit_format(backend, true).await?;
@@ -2370,10 +2489,22 @@ impl TransportSources {
             .filter(|one| one.kind == KindCode::Transport)
             .cloned()
             .collect();
-        if self.images != images.transport_images() || self.configured != transports {
-            return Err(
-                "native physical transport images or settings changed; restart required".into(),
-            );
+        let changed =
+            || "native physical transport images or settings changed; restart required".to_owned();
+        if self.images != images.transport_images() || self.configured.len() != transports.len() {
+            return Err(changed());
+        }
+        for (boot, next) in self.configured.iter().zip(&transports) {
+            let same = boot.kind == next.kind
+                && boot.identity == next.identity
+                && boot.name == next.name
+                && boot.limits == next.limits
+                && (boot.config == next.config
+                    || transports::restart_only(&boot.config)?
+                        == transports::restart_only(&next.config)?);
+            if !same {
+                return Err(changed());
+            }
         }
         Ok(())
     }
@@ -2419,7 +2550,9 @@ pub(crate) struct ServingReady {
     storeless: bool,
     normalization_source: Option<(std::path::PathBuf, busbar_contract::secure::SecureString)>,
     /// Each plane section's `pools:`, walked natively (#108, route-classes K2 amendment).
-    section_pools: super::plane_seats::SectionPoolsByInstance,
+    section_groups: super::plane_seats::SectionGroupsByInstance,
+    /// Each plane section's `work:` bounds ([`work_bounds`]): the custody this generation builds holds them.
+    work_bounds: WorkBoundsByInstance,
     /// Each plane instance's audience its written route audiences bind, by instance name
     /// ([`with_route_audiences`]); the settled ones are folded in before any seat is composed.
     audiences: std::collections::BTreeMap<String, String>,
@@ -2441,6 +2574,19 @@ impl ServingReady {
             .filter(|(_, prepared)| prepared.kind() == KindCode::Export)
             .map(|(_, prepared)| prepared.name().to_owned())
     }
+
+    /// This build's join onto its generation's library view: the admitted planes its registrations
+    /// resolved against (block and dialect words) and each registration naming a `providers:` entry.
+    pub(crate) fn library_join(&self) -> busbar_kernel::config::library_view::LibraryJoin {
+        busbar_kernel::config::library_view::LibraryJoin {
+            planes: self.library.planes.clone(),
+            references: self
+                .declared
+                .values()
+                .flat_map(|declared| declared.references.iter().cloned())
+                .collect(),
+        }
+    }
 }
 
 impl BootstrapReady {
@@ -2459,7 +2605,35 @@ pub(crate) async fn prepare_bootstrap(
     file_images: super::boot::images::FileImages,
     cfg: &RootCfg,
     guard: Guard,
-    stdio: bool,
+    stdio: Option<&std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>>,
+) -> Result<Option<(BootstrapReady, Startup)>, String> {
+    prepare_bootstrap_over(
+        runtime,
+        process,
+        file_images,
+        cfg,
+        guard,
+        stdio,
+        |backend| backend,
+    )
+    .await
+}
+
+/// [`prepare_bootstrap`] admitting the configured Store over the backend `decorate` returns for
+/// the opened one (a test observes or shapes the Store's persistence calls).
+pub(crate) async fn prepare_bootstrap_over(
+    runtime: tokio::runtime::Handle,
+    process: &busbar_plugin_loader::process::ProcessResources,
+    file_images: super::boot::images::FileImages,
+    cfg: &RootCfg,
+    guard: Guard,
+    stdio: Option<&std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>>,
+    decorate: impl Fn(
+            busbar_contract::persistence::axis::OpenedBackend,
+        ) -> busbar_contract::persistence::axis::OpenedBackend
+        + Send
+        + Sync
+        + 'static,
 ) -> Result<Option<(BootstrapReady, Startup)>, String> {
     let protected_images = Arc::new(file_images.protect(cfg)?);
     let protected_instances = Arc::new(super::boot::inputs::BootInstances::capture(cfg));
@@ -2484,9 +2658,11 @@ pub(crate) async fn prepare_bootstrap(
         .map(|(identity, alias)| PlaneImage { identity, alias })
         .collect();
     // WP1-GAP r3 §1.3, A-C4, B1: `--stdio` is judged over the admitted planes' describe here, before
-    // `build` and the boot plan open any instance, so a refusal leaves the Store untouched.
-    if stdio {
-        stdio_line_plane(&images, &planes, &cfg.instance_sections())?;
+    // `build` and the boot plan open any instance, so a refusal leaves the Store untouched. The
+    // planes it chooses among are the ones the document writes (LAW 7): `cfg` is the Store bootstrap
+    // projection, which carries no plane section, so the caller hands the document's own.
+    if let Some(sections) = stdio {
+        stdio_line_plane(&images, &planes, sections)?;
     }
     let built = build(process, guard, cfg, images)?;
     if let Some(store) = cfg.store.as_ref() {
@@ -2524,7 +2700,7 @@ pub(crate) async fn prepare_bootstrap(
     core_modules.dedup();
     let core_refs: Vec<&str> = core_modules.iter().map(String::as_str).collect();
     let startup: Arc<Mutex<Option<Startup>>> = Arc::default();
-    let reader = deployment_read(Arc::clone(&startup));
+    let reader = deployment_read_over(Arc::clone(&startup), decorate);
     let storeless = match cfg.store {
         Some(_) => None,
         None => Some(storeless_startup(&startup).await?),
@@ -2702,12 +2878,28 @@ fn prepare_serving_owned(
     if !converting {
         instances.extend(transports::configured(cfg, &registry, &transports)?);
     }
-    let library = RegistrationLibrary::of(&registry, &instances, &cfg.providers)?;
+    let library = RegistrationLibrary::of(&registry, &instances, &cfg.providers, sugars.clone())?;
     let mut declared = if converting {
         Default::default()
     } else {
         declared_planes(&registry, &mut instances, &library)?
     };
+    // The registrations' secret references resolve before anything serves, as `--validate` judges them
+    // (`plane_refusals`): an unset `env:`, a missing `file:` or an undeclared secret instance refuses
+    // the boot, never a member served with a credential it cannot read.
+    for split in declared.values() {
+        let owned = split.secret_refs();
+        let unresolved = busbar_kernel::config_validate::unresolved_refs(
+            owned.iter().map(|(what, r)| (what.clone(), r)),
+            &super::native_secrets::NATIVE,
+        );
+        if !unresolved.is_empty() {
+            return Err(format!(
+                "a registration's secret reference did not resolve: {}",
+                unresolved.join("; ")
+            ));
+        }
+    }
     // Each registration's `auth:` is bound before any seat composes over its table, and the
     // implicit instance its form needs is opened with the operator's: its credential stays a
     // reference the instance resolves through custody; the plane's bag never held it.
@@ -2885,10 +3077,13 @@ fn prepare_serving_owned(
         .collect::<Result<Vec<_>, String>>()?;
     let provisioning = super::provisioning::specifications(&cfg.min3, &auth)
         .map_err(|refusals| refusals.join("\n"))?;
-    let section_pools = super::plane_seats::section_pools(
+    let section_groups = super::plane_seats::section_groups(
         &cfg.instance_sections(),
         &declared_paths(&registry, &instances)?,
     )?;
+    let work_bounds = work_bounds(&cfg.instance_sections(), |instance| {
+        effective_images.grammar.section_key_of(instance)
+    })?;
     let registration_rows = declared
         .iter()
         .filter_map(|(name, split)| {
@@ -2897,7 +3092,7 @@ fn prepare_serving_owned(
                     name,
                     split,
                     pool,
-                    section_pools.get(name).map(|pools| pools.as_ref()),
+                    section_groups.get(name).map(|pools| pools.as_ref()),
                 )
             })
         })
@@ -2951,7 +3146,8 @@ fn prepare_serving_owned(
         converting,
         storeless: cfg.store.is_none(),
         normalization_source,
-        section_pools,
+        section_groups,
+        work_bounds,
         audiences: with_route_audiences(Default::default(), &cfg.min3.route_audiences)?,
         route_auth: route_facts,
         _bootstrap_registry: Arc::clone(&sources.registry),
@@ -3080,7 +3276,8 @@ pub(super) async fn finish_with_store(
         converting,
         storeless,
         normalization_source,
-        section_pools,
+        section_groups,
+        work_bounds,
         audiences,
         route_auth,
     } = ready;
@@ -3121,6 +3318,7 @@ pub(super) async fn finish_with_store(
         push,
         core,
         work_binder,
+        work_bounds,
         auth_policy.ticket_caps,
     ));
     // One trust book for every seat of this generation: the serving kernel's own judge over its durable
@@ -3146,6 +3344,8 @@ pub(super) async fn finish_with_store(
              (nothing a plane sights is served on trust)"
         );
     }
+    // The generation's one dial journal, bound to its end post when its served planes are composed.
+    let journal = Arc::new(super::plane_seats::SeatJournal::default());
     let seat = SeatShared {
         upstreams: declared
             .iter()
@@ -3158,11 +3358,12 @@ pub(super) async fn finish_with_store(
         secrets: Arc::new(SpawnCustody(Arc::clone(&prefix))),
         kernel: Arc::new(Kernel::new()),
         table: ConnTable::installed(),
-        section_pools,
+        section_groups,
         // Every seat's walk verifies its members against the same judge (ONE-PATH step 2).
         trust: trust.as_ref().map(|book| Arc::clone(book.judge())),
         registration_auth: Default::default(),
         caller_grants: None,
+        journal: Arc::clone(&journal),
     };
     let mut steps = Steps {
         images: &images,
@@ -3288,12 +3489,12 @@ pub(super) async fn finish_with_store(
                 let instance = instances
                     .get(index as usize)
                     .ok_or("opened export has no configured owner")?;
-                let disk = Arc::new(super::exports::ports::BoundDisk::new(
+                let disk = Arc::new(busbar_kernel::export::pump::BoundDisk::new(
                     instance_id,
                     Arc::clone(&built.binder),
                     super::linked::disk_lane(),
                 ));
-                let door = busbar_plugin_loader::export_pump::PortDoor::prepare(
+                let door = busbar_kernel::export::pump::PortDoor::prepare(
                     &instance.name,
                     Arc::clone(port),
                     disk,
@@ -3563,6 +3764,19 @@ pub(super) async fn finish_with_store(
         }
     }
     let environment = environment.ok_or("serving composition has no candidate authority")?;
+    // The issuer of core credentials is settled once, now the planes have settled theirs: its
+    // protected resources are the audiences, written and settled, of the plane instances that
+    // serve HTTP routes, the same audiences their seats are bound to. Initial boot and every
+    // reload pass here; until it is settled the generation's issuer fails closed.
+    let mut protected_resources: Vec<String> = steps
+        .audiences
+        .iter()
+        .filter(|(instance, _)| steps.images.grammar.serves_http(instance))
+        .map(|(_, audience)| audience.clone())
+        .collect();
+    protected_resources.sort_unstable();
+    protected_resources.dedup();
+    busbar_kernel::issuer::seam::settle(environment.app.issuer(), protected_resources).await?;
     let generation = generation.ok_or("serving composition has no generation authority")?;
     let selected_policy =
         selected_policy.ok_or("serving composition lost its captured selected policy")?;
@@ -3641,7 +3855,7 @@ pub(super) async fn finish_with_store(
                     .ok_or("staged catalog lost its exact resolved plan")?,
             ),
             sealed: staged.seal(&outbound)?,
-            pools,
+            groups: pools,
         };
         steps.seat.catalogs.insert(name, Arc::new(catalog));
     }
@@ -3763,6 +3977,7 @@ pub(super) async fn finish_with_store(
         work: Arc::clone(&shared.work),
         staged_trust,
         metrics: Mutex::new(Some(staged_metrics)),
+        journal,
     });
     // Retain dormant maintenance until root has published the serving routes.
     let mut workers = super::boot::workers::PreparedWorkers::new();
@@ -4056,7 +4271,12 @@ impl ValidateOpened {
             Ok(instances) => instances,
             Err(refused) => return vec![refused],
         };
-        let library = match RegistrationLibrary::of(registry, &instances, &cfg.providers) {
+        let library = match RegistrationLibrary::of(
+            registry,
+            &instances,
+            &cfg.providers,
+            grammar.sugars.clone(),
+        ) {
             Ok(library) => library,
             Err(refused) => return vec![refused],
         };
@@ -4209,7 +4429,7 @@ impl ValidateOpened {
                 plane: "validate",
                 image: "",
                 provider: view.name,
-                dialect: None,
+                wire_format: None,
             })
             .collect();
         let bindings = match auth_bindings::bind_providers(&ProviderPlan {

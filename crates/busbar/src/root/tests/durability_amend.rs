@@ -121,6 +121,7 @@ async fn application(core: Arc<CoreStore>) -> Arc<busbar_kernel::state::App> {
     let plugins = crate::root::test_plugins::trusted_config(&directory.0);
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
+    let rules = crate::root::real_store::owned_rules(&config, &plugins, rules).await;
     let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
         crate::root::test_plugins::plaintext_listeners(config),
         plugins,
@@ -136,10 +137,10 @@ async fn application(core: Arc<CoreStore>) -> Arc<busbar_kernel::state::App> {
     .await
     .expect("the product builds the amendment deployment over its actual store");
     limits.stage_boot();
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .keep_in_store(core, STORE_NODE)
         .expect("native price authority");
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("the amendment Store boots its rate-card history");

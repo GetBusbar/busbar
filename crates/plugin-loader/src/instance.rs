@@ -172,7 +172,7 @@ impl ImagesBuilder {
             })
             .collect();
         let blocking = described.kind == KindCode::Store
-            && described.facts & busbar_plugin_abi::store::F_BLOCKING_FILE != 0;
+            && described.facts & busbar_plugin_abi::kinds::store::store::F_BLOCKING_FILE != 0;
         let row = crate::watchdog::ceiling_row(&declared, blocking).map_err(|have| Refusal {
             code: RefusalCode::DescribeInvalid,
             field: "describe.ceiling",
@@ -345,14 +345,14 @@ impl Images {
             .filter(|e| {
                 matches!(e.signer, crate::admit::Signer::Linked)
                     && e.described.kind == KindCode::Store
-                    && e.described.facts & busbar_plugin_abi::store::FB_EPHEMERAL != 0
+                    && e.described.facts & busbar_plugin_abi::kinds::store::store::FB_EPHEMERAL != 0
             })
             .map(|e| &*e.identity)
             .collect()
     }
 
     /// Round 12: per admitted hook image, its identity and its D_WORD words (§8.4), in admission order. Read
-    /// only by the kernel's pool strategy resolution (§12.25).
+    /// only by the kernel's strategy resolution (§12.25).
     pub fn hook_words(&self) -> Vec<(&str, Vec<&str>)> {
         self.texts(KindCode::Hook, busbar_plugin_abi::hook::tag::D_WORD)
     }
@@ -554,7 +554,7 @@ impl PreparedInstance {
 /// `config_json` is the operator's config for this instance as core holds it (secret references with their
 /// `module`, PEM CAs inline). The registry never passes it to the plugin: the binder rewrites it first.
 /// identity = which admitted plugin (verified stamp name); name = the operator's instance name (the config
-/// key, e.g. `planes.mcp-main`, `auth.openai-outbound`), stable across restart, reconfigure and replicas, unique
+/// key, e.g. `planes.main`, `auth.outbound`), stable across restart, reconfigure and replicas, unique
 /// per kind; every durable core state for the instance is keyed by (identity, name) (§10.3).
 /// Trusted host intent, never inferred from plugin data or represented as an ABI flag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -677,6 +677,16 @@ impl Registry {
         self.slots.scrub_of(slot)
     }
 
+    /// M3: whether the image `module` names states `FMT_CHECK_SETTLES` in its D_FORMATS.
+    fn check_settles(&self, module: &str) -> bool {
+        self.images
+            .entries
+            .iter()
+            .find(|e| &*e.identity == module)
+            .and_then(|e| e.described.formats())
+            .is_some_and(|f| f.flags & busbar_plugin_abi::records::FMT_CHECK_SETTLES != 0)
+    }
+
     /// The image entry the generic `module:` match resolves: identity first, then `former_names` words.
     pub(crate) fn resolve_module(
         &self,
@@ -715,6 +725,9 @@ impl Registry {
         let module = self
             .resolve_module(s.identity)
             .map_or(s.identity, |(identity, _, _)| identity);
+        if !self.check_settles(module) {
+            refuse_unstated_settles(answer, s.name)?;
+        }
         judge_endpoints(s.name, module, s.limits.accept, &declared)?;
         Ok(declared)
     }
@@ -776,14 +789,14 @@ impl Registry {
             .filter(|e| {
                 matches!(e.signer, crate::admit::Signer::Linked)
                     && e.described.kind == KindCode::Store
-                    && e.described.facts & busbar_plugin_abi::store::FB_EPHEMERAL != 0
+                    && e.described.facts & busbar_plugin_abi::kinds::store::store::FB_EPHEMERAL != 0
             })
             .map(|e| &*e.identity)
             .collect()
     }
 
     /// Round 12: per admitted hook image, its identity and its D_WORD words (§8.4), in admission order. Read
-    /// only by the kernel's pool strategy resolution (§12.25).
+    /// only by the kernel's strategy resolution (§12.25).
     pub fn hook_words(&self) -> Vec<(&str, Vec<&str>)> {
         self.texts(KindCode::Hook, busbar_plugin_abi::hook::tag::D_WORD)
     }
@@ -1352,7 +1365,7 @@ impl Registry {
     /// with its kind; `deps` = the kernel's existing edges, `appbuild::bootstrap_dependency_names` (appbuild.rs:770),
     /// fed with every SecretRef the binder finds in the store's bag at **any** position (`bind_any` semantics,
     /// because a 1.x bag's older positions are undeclared on an unstamped boot) and in core's own sections that the store
-    /// boot needs (admin token, signing key), each resolved to a configured secret instance through
+    /// boot needs (the admin credential, signing key), each resolved to a configured secret instance through
     /// `Sugars`. 2a = those secret instances, then transitively the secret instances their own bags reference
     /// (depth ≤ 4; a cycle refuses CONFIG naming the instance indices), dependencies first; 2b = the store;
     /// 2c = every remaining instance kind by kind (secret, auth, hook, export, plane, transport), config order
@@ -1365,7 +1378,7 @@ impl Registry {
         self.boot_plan_with_core(instances, sugars, &[])
     }
 
-    /// `boot_plan` fed, as §11.2 says, with core's own sections the store boot needs (admin token, signing key,
+    /// `boot_plan` fed, as §11.2 says, with core's own sections the store boot needs (the admin credential, signing key,
     /// at-rest keys): `core_modules` is the `module` each of those references names (a configured secret
     /// instance's exact name, already bound under the read grammar). Each opens
     /// in 2a after the store's own, dependencies first; a missing instance refuses before the walk.
@@ -1661,6 +1674,13 @@ pub struct Described {
 }
 
 impl Described {
+    /// MIGRATE-INTERFACE M3: the image's D_FORMATS as it wrote it (`None` when the describe has none). Kept for the
+    /// report and `--list-plugins`; core never judges a bag by it.
+    pub fn formats(&self) -> Option<busbar_plugin_abi::records::FormatsRec> {
+        let (t, body) = self.items.iter().find(|(t, _)| *t == tag::D_FORMATS)?;
+        busbar_plugin_abi::records::Rec { tag: *t, body }.pod().ok()
+    }
+
     /// Exact describe texts, in image order. Admission validates D_UPSTREAM_PATH before exposing it.
     pub fn paths(&self, wanted: u16) -> impl Iterator<Item = &str> {
         self.items.iter().filter_map(move |(tag, body)| {
@@ -1673,7 +1693,7 @@ impl Described {
     /// Where this image's registration-walk members sit in its block: its D_UPSTREAM_PATH pointers,
     /// unless they are provider-backed catalog members ([`Self::member_paths`]: a plane stating
     /// dialects AND the provider schema the catalog judges them by, ROOT-TERM-CUT G4). A plane that
-    /// states dialects without a provider schema (the MCP and A2A planes) keeps its inline entries
+    /// states dialects without a provider schema keeps its inline entries
     /// as registrations, so core strips its own keys (url, tls, allow_private, auth) from each
     /// before the plane reads it, as from an unnamed library entry (LINE-INLINE-CORE-KEYS).
     pub fn registration_paths(&self) -> impl Iterator<Item = &str> {
@@ -1987,6 +2007,26 @@ pub struct DeclaredEndpoint {
 /// §3: the ENDPOINT records of a CHECK answer, in answer order. More than 16, a dest over 2,048 bytes or not
 /// UTF-8, an op other than OPEN/FETCH, an egress above `LOOPBACK_ALLOWED`, the retired 0x200 or any other
 /// stray flag bit is INVALID, which refuses CONFIG naming the instance.
+/// MIGRATE-INTERFACE M3: CONFIG and CORE_CFG records in a check answer are accepted only from an image whose
+/// D_FORMATS states `FMT_CHECK_SETTLES`; from any other they are refused (R_CONFIG).
+pub(crate) fn refuse_unstated_settles(answer: &[u8], name: &str) -> Result<(), OpenError> {
+    let refuse = |text: String| OpenError::Config {
+        code: refused::R_CONFIG,
+        text,
+        error: None,
+    };
+    for rec in Records::new(answer) {
+        let rec =
+            rec.map_err(|_| refuse(format!("{name}: the check answer holds a malformed record")))?;
+        if rec.tag == tag::CONFIG || rec.tag == tag::CORE_CFG {
+            return Err(refuse(format!(
+                "{name}: the check answer holds settled records, but the image does not state FMT_CHECK_SETTLES"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn decode_endpoints(answer: &[u8], name: &str) -> Result<Vec<DeclaredEndpoint>, OpenError> {
     let invalid = |why: &str| OpenError::Config {
         code: refused::R_CONFIG,
@@ -2970,7 +3010,7 @@ pub(crate) fn inspect_checks(identity: &str, described: &Described) -> Result<()
         })
         .collect();
     let blocking = described.kind == KindCode::Store
-        && described.facts & busbar_plugin_abi::store::F_BLOCKING_FILE != 0;
+        && described.facts & busbar_plugin_abi::kinds::store::store::F_BLOCKING_FILE != 0;
     crate::watchdog::ceiling_row(&declared, blocking)
         .map(drop)
         .map_err(|have| Refusal {
