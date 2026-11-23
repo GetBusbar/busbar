@@ -7,7 +7,6 @@ use busbar_contract::crypto::ecdsa_p256;
 use busbar_contract::json::{self, JsonValueTrait as _, Value};
 use busbar_core_oauth2::config::{OauthAsCfg, StaticClientCfg, StaticClientJwk, StaticClientJwks};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
 
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const CLIENT: &str = "operator-device-client";
@@ -59,11 +58,10 @@ struct Subject {
     origin: String,
     /// The admin listener's origin, where the operator's approval page lives.
     admin: String,
-    app: Arc<busbar_kernel::state::App>,
     client: super::Client,
     key: Key,
     /// The deployment, served for as long as the subject is used.
-    _issuer: super::NativeIssuer,
+    issuer: super::NativeIssuer,
 }
 
 async fn setup() -> Subject {
@@ -86,10 +84,9 @@ async fn setup() -> Subject {
     Subject {
         origin: issuer.origin.clone(),
         admin: issuer.admin.clone(),
-        app: Arc::clone(&issuer.app),
         client: super::client(),
         key,
-        _issuer: issuer,
+        issuer,
     }
 }
 
@@ -239,7 +236,7 @@ async fn advertised_device_flow_requires_confirmation_mints_and_revokes() {
     assert_eq!(status, 200, "{tokens}");
     let access = tokens["access_token"].as_str().unwrap();
     let refresh = tokens["refresh_token"].as_str().unwrap();
-    super::code_flow_tests::verified_claims(&subject.app, access).await;
+    super::code_flow_tests::verified_claims(&subject.issuer, access).await;
     assert!(!refresh.is_empty());
     let wrong_key = Key::new();
     let mut wrong = credentials(&subject, &wrong_key);
