@@ -867,6 +867,8 @@ pub fn build_with_hook(current: &App, name: &str, cfg: HookCfg) -> Result<HookSu
     validate_hook_settings_size(&cfg.settings)?;
     busbar_kernel::config_validate::validate_hook_timeout(name, cfg.timeout_ms)
         .map_err(AdminError::Validation)?;
+    busbar_kernel::config_validate::validate_output_gate(name, &cfg)
+        .map_err(AdminError::Validation)?;
 
     if cfg.plugin.trim().is_empty() {
         return Err(AdminError::Validation(
