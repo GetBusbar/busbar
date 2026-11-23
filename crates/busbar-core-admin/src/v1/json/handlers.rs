@@ -5805,8 +5805,6 @@ fn capitalize(s: &str) -> String {
     }
 }
 
-static OPENAPI_JSON_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/openapi.json.gz"));
-
 /// The gzip-compressed bytes of the document `GET /openapi.json` serves, installed once by the
 /// composition that owns the document ([`install_openapi_document_gz`]).
 static INSTALLED_OPENAPI_GZ: std::sync::OnceLock<&'static [u8]> = std::sync::OnceLock::new();
@@ -5823,17 +5821,41 @@ pub(crate) fn install_openapi_document_gz(gz: &'static [u8]) -> bool {
     std::ptr::eq(installed.as_ptr(), gz.as_ptr()) || *installed == gz
 }
 
+/// Whether a composition installed the served document.
+pub(crate) fn openapi_installed() -> bool {
+    INSTALLED_OPENAPI_GZ.get().is_some()
+}
+
+/// The document `GET /openapi.json` serves before any seated fragment is folded in: the installed
+/// one, inflated byte for byte; with none installed, the kind-level document
+/// ([`kind_level_openapi_json`]).
 pub(crate) fn openapi_json() -> String {
     use std::io::Read;
-    let gz = INSTALLED_OPENAPI_GZ
-        .get()
-        .copied()
-        .unwrap_or(OPENAPI_JSON_GZ);
+    let Some(gz) = INSTALLED_OPENAPI_GZ.get() else {
+        return kind_level_openapi_json();
+    };
     let mut out = String::new();
-    flate2::read::GzDecoder::new(gz)
+    flate2::read::GzDecoder::new(*gz)
         .read_to_string(&mut out)
-        .expect("the served openapi.json.gz inflates (pinned by the drift tests)");
+        .expect("the installed openapi.json.gz inflates (embedded by the build that installs it)");
     out
+}
+
+/// The document core-admin answers by itself, when no composition installed one: a valid OpenAPI
+/// 3.1 document stating only core's own `info` block, with no operation and no schema of its own. A
+/// seated fragment's paths and schemas are still folded into it ([`openapi_json_for`]). It needs no
+/// generated golden: it names nothing a composition adds.
+fn kind_level_openapi_json() -> String {
+    json!({
+        "openapi": "3.1.0",
+        "info": {
+            "title": "Busbar Admin API",
+            "version": env!("CARGO_PKG_VERSION"),
+        },
+        "paths": {},
+        "components": {"schemas": {}},
+    })
+    .to_string()
 }
 
 /// The OpenAPI extension on each operation a seated plane's D_ADMIN_OPENAPI fragment adds to the

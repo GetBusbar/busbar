@@ -27,7 +27,8 @@ use std::path::{Path, PathBuf};
 use busbar_contract::json::JsonContainerTrait as _;
 use busbar_contract::json::{self, JsonValueTrait as _};
 
-const ADMIN_DOCUMENT: &str = include_str!("../../../busbar-core-admin/src/v1/json/openapi.json");
+/// The admin API document the default distribution publishes (dist/default/openapi.json).
+const ADMIN_DOCUMENT: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/openapi.json"));
 const PLUGINS_YAML: &str = include_str!("../../../../plugins.yaml");
 const SHIPPED_CONFIG: &str = include_str!("../../../../config.yaml");
 const OWED: &str = include_str!("docs_terms_owed.tsv");

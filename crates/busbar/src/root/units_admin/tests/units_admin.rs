@@ -3094,6 +3094,7 @@ fn every_1_6_0_row_names_a_kernel_verb_and_no_name_is_empty() {
 #[tokio::test]
 async fn the_one_document_describes_the_ledger_views() {
     // The ledger no longer has a document path of its own (#304): the one document is `GET /openapi.json`.
+    crate::install_admin_openapi();
     let served = busbar_core_admin::v1::json::openapi_document();
     let document: json::Value = json::parse_value(served.as_bytes()).expect("it is JSON");
     let paths = document["paths"].as_object().expect("it declares paths");
