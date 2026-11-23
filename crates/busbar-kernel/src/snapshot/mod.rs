@@ -471,7 +471,7 @@ pub const LANE_AVAILABLE_PERMITS: &str = "busbar_lane_available_permits";
 /// every emitter (`cold::host`, the scrape above) and every test matching on it moves to
 /// [`member_set_queued`] in one change, so one process never emits the gauge under two names, and
 /// this constant goes with them.
-pub const MEMBER_SET_QUEUED: &str = "busbar_pool_queued";
+pub const MEMBER_SET_QUEUED: &str = "busbar_member_set_queued";
 
 /// The member-set queue-depth gauge's family name for the fallback plane: `busbar_<set>_queued`,
 /// `<set>` the word it states for one member set (`noun.member_set`, else its member-set label

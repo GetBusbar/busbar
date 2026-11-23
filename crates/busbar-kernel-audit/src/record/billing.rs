@@ -382,7 +382,7 @@ impl PartitionedBillingV1 {
 fn visit_facts(b: &BillingFacts, classes: u64, f: &mut impl FieldSink) {
     f.num("billing_version", 1);
     f.num("billing_revision", b.revision);
-    f.text("billing_request_pool", &b.request_member_group);
+    f.text("billing_request_set", &b.request_member_group);
     f.num("billing_routing_generation", b.routing_generation);
     era(
         f,
