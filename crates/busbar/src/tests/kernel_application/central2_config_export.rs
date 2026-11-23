@@ -4,16 +4,16 @@ use busbar_kernel::config::*;
 
 /// `document` read as the boot reads config.yaml with the export images installed: the exporters a
 /// configuration names are separately built plugins, so the read is admitted over a plugins
-/// directory that holds them, and exporters answer from that read's admitted images.
+/// directory that holds them, and exporters answer from that read's admitted images. The prometheus
+/// exporter is staged as the release ships it (first-party): only a first-party image is granted the
+/// host recorder (#65), whose marked settings the limits read.
 fn read_with_exporters(tag: &str, document: serde_json::Value) -> Result<DeployCfg, Vec<String>> {
     let directory = crate::root::test_plugins::scratch(tag);
-    crate::root::test_plugins::stage(
+    crate::root::test_plugins::stage_release(
         &directory,
-        &[
-            crate::root::test_plugins::PROMETHEUS_IMAGE,
-            crate::root::test_plugins::WEBHOOK_IMAGE,
-        ],
+        &[crate::root::test_plugins::PROMETHEUS_IMAGE],
     );
+    crate::root::test_plugins::stage(&directory, &[crate::root::test_plugins::WEBHOOK_IMAGE]);
     crate::distribution::config_validation_application::boot_read_under(
         document,
         &crate::root::test_plugins::trusted_config(&directory),
@@ -44,15 +44,27 @@ fn test_limits_set_value_overrides_default() {
         }),
     )
     .expect("limits override must parse");
+    // The export section resolves with no refusal, and the first-party prometheus image is the host
+    // recorder's sink: its marked `key_gauge_limit` setting is what the recorder applies.
+    let mut export_errors = Vec::new();
+    let export = busbar_kernel::config::resolve_export_in(
+        &deploy.export,
+        &mut export_errors,
+        ExportRead(deploy.grammar.read_context()),
+    );
+    assert!(
+        export_errors.is_empty(),
+        "the export section resolves: {export_errors:?}"
+    );
+    assert!(
+        export.recorder.is_some(),
+        "the prometheus instance is granted the host recorder: {export:?}"
+    );
     let l = LimitsResolved::from_sections(
         &deploy.limits,
         &deploy.advanced,
         &deploy.outbound,
-        &busbar_kernel::config::resolve_export_in(
-            &deploy.export,
-            &mut Vec::new(),
-            ExportRead(deploy.grammar.read_context()),
-        ),
+        &export,
         &deploy.health,
         &deploy.routing,
     );
