@@ -22,7 +22,7 @@ impl ReadHolders {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
-        let mut asked = 0;
+        let mut asked: usize = 0;
         held.retain(|keep| {
             if Arc::strong_count(keep) == 1 {
                 return false;
@@ -50,10 +50,8 @@ impl ReadHolders {
                 .quiet
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let asked = std::mem::replace(
-                &mut quiet.before_last,
-                std::mem::take(&mut quiet.since_last),
-            );
+            let since_last = std::mem::take(&mut quiet.since_last);
+            let asked = std::mem::replace(&mut quiet.before_last, since_last);
             quiet.tick = quiet.tick.wrapping_add(1);
             asked
         };
