@@ -97,7 +97,7 @@ pub(crate) fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> 
         listen_explicit: false,
 
         endpoint_resources: Default::default(),
-        oauth_as: None,
+        issuer: None,
         public_url: None,
         log: None,
         tls: None,

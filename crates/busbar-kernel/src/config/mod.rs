@@ -401,7 +401,7 @@ pub struct RootCfg {
     /// authorization server. It was handed to its owner (`issuer::seam::IssuerSeam::check`) and
     /// accepted by `resolve`, so a value here is a block the owner has already validated, with the
     /// secret references the owner listed in it.
-    pub oauth_as: Option<CheckedIssuance>,
+    pub issuer: Option<CheckedIssuance>,
     /// EVERY REGISTERED PLANE'S DECLARED SECTION this document writes, by config section, carried
     /// through `resolve` VERBATIM.
     ///
@@ -2444,7 +2444,7 @@ fn resolve_advised(
                 public_url: deploy.public_url.clone(),
                 log: deploy.log.clone(),
                 endpoint_resources,
-                oauth_as,
+                issuer: oauth_as,
 
                 plane_defs: deploy
                     .declared
@@ -2696,7 +2696,7 @@ impl std::fmt::Debug for RootCfg {
             .field("public_url", &"<redacted>")
             .field("log", &self.log)
             .field("endpoint_resources", &self.endpoint_resources)
-            .field("oauth_as", &self.oauth_as)
+            .field("issuer", &self.issuer)
             .field("plane_defs", &self.plane_defs)
             .field("tls", &self.tls)
             .field("admin_listen", &self.admin_listen)

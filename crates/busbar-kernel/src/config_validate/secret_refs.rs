@@ -264,7 +264,7 @@ fn walk_secret_refs_with_boot_token<'a>(
 
         endpoint_resources: _,
 
-        issuance,
+        issuer,
 
         plane_defs,
 
@@ -276,7 +276,7 @@ fn walk_secret_refs_with_boot_token<'a>(
     if let Some(crate::config::CheckedIssuance {
         block: _,
         secret_refs,
-    }) = issuance
+    }) = issuer
     {
         refs.extend(secret_refs.iter().map(|(path, key)| (path.clone(), key)));
     }
