@@ -1174,6 +1174,116 @@ fn proto_timestamp(text: &str) -> bool {
         && number(parts[2]).is_some_and(|n| n < 60)
 }
 
+// Gregorian days before January 1; the protobuf Timestamp epoch is January 1, 1970.
+fn proto_year_days(year: i64) -> i64 {
+    let prior = year - 1;
+    prior * 365 + prior / 4 - prior / 100 + prior / 400
+}
+
+fn proto_month_days(year: i64, month: i64) -> i64 {
+    match month {
+        4 | 6 | 9 | 11 => 30,
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        _ => 31,
+    }
+}
+
+fn proto_timestamp_parts(text: &str) -> Result<(i64, u64), String> {
+    if !proto_timestamp(text) {
+        return Err("invalid Timestamp".into());
+    }
+    let number = |s: &str| {
+        s.parse::<i64>()
+            .map_err(|_| "invalid Timestamp number".to_owned())
+    };
+    let year = number(&text[..4])?;
+    let month = number(&text[5..7])?;
+    let day = number(&text[8..10])?;
+    let mut days = proto_year_days(year) - proto_year_days(1970) + day - 1;
+    for prior in 1..month {
+        days += proto_month_days(year, prior);
+    }
+    let mut seconds = days * 86400
+        + number(&text[11..13])? * 3600
+        + number(&text[14..16])? * 60
+        + number(&text[17..19])?;
+    let tail = &text[19..];
+    let (clock_tail, offset) = if let Some(at) = tail.find(['+', '-']) {
+        (&tail[..at], Some(&tail[at..]))
+    } else {
+        (tail.trim_end_matches(['Z', 'z']), None)
+    };
+    let nanos = if let Some(fraction) = clock_tail.strip_prefix('.') {
+        fraction
+            .parse::<u64>()
+            .map_err(|_| "invalid Timestamp fraction")?
+            * 10u64.pow(9 - fraction.len() as u32)
+    } else {
+        0
+    };
+    if let Some(offset) = offset {
+        let magnitude = number(&offset[1..3])? * 3600 + number(&offset[4..6])? * 60;
+        seconds -= if offset.starts_with('+') {
+            magnitude
+        } else {
+            -magnitude
+        };
+    }
+    proto_timestamp_bounds(seconds, nanos)?;
+    Ok((seconds, nanos))
+}
+
+fn proto_timestamp_bounds(seconds: i64, nanos: u64) -> Result<(), String> {
+    let epoch = proto_year_days(1970);
+    if seconds < (proto_year_days(1) - epoch) * 86400
+        || seconds >= (proto_year_days(10000) - epoch) * 86400
+        || nanos >= 1_000_000_000
+    {
+        return Err("Timestamp outside protobuf range".into());
+    }
+    Ok(())
+}
+
+fn proto_timestamp_text(seconds: i64, nanos: u64) -> Result<String, String> {
+    proto_timestamp_bounds(seconds, nanos)?;
+    let days = seconds.div_euclid(86400) + proto_year_days(1970);
+    let mut low = 1;
+    let mut high = 10000;
+    while low + 1 < high {
+        let middle = (low + high) / 2;
+        if proto_year_days(middle) <= days {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    let year = low;
+    let mut day = days - proto_year_days(year);
+    let mut month = 1;
+    while day >= proto_month_days(year, month) {
+        day -= proto_month_days(year, month);
+        month += 1;
+    }
+    let clock = seconds.rem_euclid(86400);
+    let fraction = if nanos == 0 {
+        String::new()
+    } else if nanos % 1_000_000 == 0 {
+        format!(".{:03}", nanos / 1_000_000)
+    } else if nanos % 1000 == 0 {
+        format!(".{:06}", nanos / 1000)
+    } else {
+        format!(".{nanos:09}")
+    };
+    Ok(format!(
+        "{year:04}-{month:02}-{:02}T{:02}:{:02}:{:02}{fraction}Z",
+        day + 1,
+        clock / 3600,
+        clock % 3600 / 60,
+        clock % 60
+    ))
+}
+
 impl ProtoShape {
     /// The document and qualified message name.
     #[must_use]
@@ -1361,7 +1471,7 @@ impl ProtoShape {
     /// JSON-RPC envelope shapes must first be read as plain message shapes for gRPC.
     ///
     /// # Errors
-    /// Invalid ProtoJSON, a JSON-RPC shape, or an imported well-known wire type.
+    /// Invalid ProtoJSON, a JSON-RPC shape, or a number not representable as a Value double.
     pub fn encode(&self, value: &Value) -> Result<Vec<u8>, String> {
         if self.envelope.is_some() {
             return Err("protobuf wire encoding requires a plain message shape".into());
@@ -1375,7 +1485,7 @@ impl ProtoShape {
     /// Decode wire fields into ProtoJSON, refusing undocumented fields before checking the shape.
     ///
     /// # Errors
-    /// Malformed wire data, undocumented fields, unsupported imported wire types or invalid messages.
+    /// Malformed wire data, undocumented fields, or invalid messages.
     pub fn decode(&self, bytes: &[u8]) -> Result<Value, String> {
         if self.envelope.is_some() {
             return Err("protobuf wire decoding requires a plain message shape".into());
@@ -1477,6 +1587,9 @@ impl ProtoShape {
     }
 
     fn encode_message(&self, ty: &str, value: &Value, out: &mut Vec<u8>) -> Result<(), String> {
+        if ty.starts_with("google.protobuf.") {
+            return self.encode_well_known(ty, value, out);
+        }
         let Some(ProtoType::Message { fields, .. }) = self.types.get(ty) else {
             return Err(format!("no document-defined wire message for {ty}"));
         };
@@ -1592,6 +1705,9 @@ impl ProtoShape {
     }
 
     fn decode_message(&self, ty: &str, mut input: &[u8]) -> Result<Value, String> {
+        if ty.starts_with("google.protobuf.") {
+            return self.decode_well_known(ty, input);
+        }
         let Some(ProtoType::Message {
             fields, numbers, ..
         }) = self.types.get(ty)
@@ -1599,6 +1715,8 @@ impl ProtoShape {
             return Err(format!("no document-defined wire message for {ty}"));
         };
         let mut object = Map::new();
+        // Keep message field presence until repeated wire occurrences have merged.
+        let mut messages: BTreeMap<u32, Vec<&[u8]>> = BTreeMap::new();
         while !input.is_empty() {
             let tag = proto_take_varint(&mut input)?;
             let number = u32::try_from(tag >> 3).map_err(|_| "protobuf field number overflow")?;
@@ -1671,65 +1789,36 @@ impl ProtoShape {
                             other.oneof.as_ref() == Some(group) && other.number != field.number
                         }) {
                             object.remove(&other.json_name);
+                            messages.remove(&other.number);
                         }
                     }
+                    if kind == 2
+                        && (matches!(self.types.get(&field.ty), Some(ProtoType::Message { .. }))
+                            || field.ty.starts_with("google.protobuf."))
+                    {
+                        let count = usize::try_from(proto_take_varint(&mut input)?)
+                            .map_err(|_| "protobuf length overflow")?;
+                        messages
+                            .entry(field.number)
+                            .or_default()
+                            .push(proto_take(&mut input, count)?);
+                        continue;
+                    }
                     let value = self.decode_field(&field.ty, kind, &mut input)?;
-                    let value = if let Some(old) = object.remove(&field.json_name) {
-                        self.merge_wire(&field.ty, old, value)?
-                    } else {
-                        value
-                    };
                     object.insert(field.json_name.clone(), value);
                 }
             }
         }
-        Ok(Value::from(object))
-    }
-
-    fn merge_wire(&self, ty: &str, old: Value, new: Value) -> Result<Value, String> {
-        let Some(ProtoType::Message { fields, names, .. }) = self.types.get(ty) else {
-            return Ok(new);
-        };
-        let mut old = old.into_object().ok_or("expected message")?;
-        let mut new = new.into_object().ok_or("expected message")?;
-        for (name, value) in new.iter_mut() {
-            let field = &fields[*names.get(name).ok_or("undocumented member")?];
-            if let Some(group) = &field.oneof {
-                for other in fields.iter().filter(|other| {
-                    other.oneof.as_ref() == Some(group) && other.number != field.number
-                }) {
-                    old.remove(&other.json_name);
-                }
-            }
-            let value = match old.remove(name) {
-                None => value.take(),
-                Some(mut prior) if field.repeated => {
-                    for entry in value
-                        .as_array_mut()
-                        .ok_or("expected repeated values")?
-                        .iter_mut()
-                    {
-                        prior
-                            .as_array_mut()
-                            .ok_or("expected repeated values")?
-                            .push(entry.take());
-                    }
-                    prior
-                }
-                Some(mut prior) if field.map_key.is_some() => {
-                    for (key, entry) in value.as_object_mut().ok_or("expected map")?.iter_mut() {
-                        prior
-                            .as_object_mut()
-                            .ok_or("expected map")?
-                            .insert(key.to_owned(), entry.take());
-                    }
-                    prior
-                }
-                Some(prior) => self.merge_wire(&field.ty, prior, value.take())?,
+        for (number, parts) in messages {
+            let field = &fields[*numbers.get(&number).ok_or("undocumented message")?];
+            let value = if parts.len() == 1 {
+                self.decode_message(&field.ty, parts[0])?
+            } else {
+                self.decode_message(&field.ty, &parts.concat())?
             };
-            old.insert(name.to_owned(), value);
+            object.insert(field.json_name.clone(), value);
         }
-        Ok(Value::from(old))
+        Ok(Value::from(object))
     }
 
     fn wire_defaults(&self, ty: &str, value: &mut Value) -> Result<(), String> {
@@ -1770,6 +1859,168 @@ impl ProtoShape {
         Ok(())
     }
 
+    fn encode_well_known(&self, ty: &str, value: &Value, out: &mut Vec<u8>) -> Result<(), String> {
+        match ty {
+            "google.protobuf.Empty" => {
+                if !value.as_object().is_some_and(|object| object.is_empty()) {
+                    return Err("expected Empty object".into());
+                }
+            }
+            "google.protobuf.Struct" => {
+                for (key, value) in value.as_object().ok_or("expected Struct object")?.iter() {
+                    let mut entry = Vec::new();
+                    self.encode_field(1, "string", &Value::from(key), &mut entry)?;
+                    self.encode_field(2, "google.protobuf.Value", value, &mut entry)?;
+                    proto_varint(10, out); // Struct.fields: map<string, Value>, field 1.
+                    proto_varint(entry.len() as u64, out);
+                    out.extend_from_slice(&entry);
+                }
+            }
+            "google.protobuf.Value" => {
+                if value.is_null() {
+                    self.encode_field(1, "int32", &Value::from(0), out)?;
+                } else if value.is_number() {
+                    let number = value
+                        .as_f64()
+                        .filter(|n| n.is_finite())
+                        .ok_or("Value number is not finite")?;
+                    self.encode_field(2, "double", &Value::from(number), out)?;
+                } else if value.is_string() {
+                    self.encode_field(3, "string", value, out)?;
+                } else if value.as_bool().is_some() {
+                    self.encode_field(4, "bool", value, out)?;
+                } else if value.is_object() {
+                    self.encode_field(5, "google.protobuf.Struct", value, out)?;
+                } else {
+                    let mut list = Vec::new();
+                    for entry in value.as_array().ok_or("expected Value array")?.iter() {
+                        self.encode_field(1, "google.protobuf.Value", entry, &mut list)?;
+                    }
+                    proto_varint(50, out); // Value.list_value: ListValue, field 6.
+                    proto_varint(list.len() as u64, out);
+                    out.extend_from_slice(&list);
+                }
+            }
+            "google.protobuf.Timestamp" => {
+                let (seconds, nanos) =
+                    proto_timestamp_parts(value.as_str().ok_or("expected Timestamp string")?)?;
+                if seconds != 0 {
+                    self.encode_field(1, "int64", &Value::from(seconds.to_string().as_str()), out)?;
+                }
+                if nanos != 0 {
+                    self.encode_field(2, "int32", &Value::from(nanos), out)?;
+                }
+            }
+            _ => return Err(format!("unsupported well-known type {ty}")),
+        }
+        Ok(())
+    }
+
+    fn decode_well_known(&self, ty: &str, mut input: &[u8]) -> Result<Value, String> {
+        match ty {
+            "google.protobuf.Empty" if input.is_empty() => Ok(Value::from(Map::new())),
+            "google.protobuf.Struct" => {
+                let mut object = Map::new();
+                while !input.is_empty() {
+                    if proto_take_varint(&mut input)? != 10 {
+                        return Err("undocumented Struct field".into());
+                    }
+                    let count = usize::try_from(proto_take_varint(&mut input)?)
+                        .map_err(|_| "protobuf length overflow")?;
+                    let mut entry = proto_take(&mut input, count)?;
+                    let mut key = Value::from("");
+                    let mut value = Value::default();
+                    while !entry.is_empty() {
+                        match proto_take_varint(&mut entry)? {
+                            10 => key = self.decode_field("string", 2, &mut entry)?,
+                            18 => {
+                                value = self.decode_field("google.protobuf.Value", 2, &mut entry)?
+                            }
+                            _ => return Err("undocumented Struct map entry field".into()),
+                        }
+                    }
+                    object.insert(key.as_str().ok_or("expected Struct key")?.to_owned(), value);
+                }
+                Ok(Value::from(object))
+            }
+            "google.protobuf.Value" => {
+                let mut value = None;
+                while !input.is_empty() {
+                    value = Some(match proto_take_varint(&mut input)? {
+                        8 => {
+                            if proto_take_varint(&mut input)? != 0 {
+                                return Err("unknown NullValue enum".into());
+                            }
+                            Value::default()
+                        }
+                        17 => {
+                            let number = self.decode_field("double", 1, &mut input)?;
+                            if !number.is_number() {
+                                return Err("Value number is not finite".into());
+                            }
+                            number
+                        }
+                        26 => self.decode_field("string", 2, &mut input)?,
+                        32 => self.decode_field("bool", 0, &mut input)?,
+                        42 => {
+                            let mut next =
+                                self.decode_field("google.protobuf.Struct", 2, &mut input)?;
+                            if let Some(mut previous) = value.take().filter(Value::is_object) {
+                                for (key, entry) in
+                                    next.as_object_mut().ok_or("expected Struct")?.iter_mut()
+                                {
+                                    previous
+                                        .as_object_mut()
+                                        .ok_or("expected Struct")?
+                                        .insert(key.to_owned(), entry.take());
+                                }
+                                previous
+                            } else {
+                                next
+                            }
+                        }
+                        50 => {
+                            let count = usize::try_from(proto_take_varint(&mut input)?)
+                                .map_err(|_| "protobuf length overflow")?;
+                            let mut list = proto_take(&mut input, count)?;
+                            let mut entries = value
+                                .take()
+                                .filter(Value::is_array)
+                                .and_then(Value::into_array)
+                                .unwrap_or_default();
+                            while !list.is_empty() {
+                                if proto_take_varint(&mut list)? != 10 {
+                                    return Err("undocumented ListValue field".into());
+                                }
+                                entries.push(self.decode_field(
+                                    "google.protobuf.Value",
+                                    2,
+                                    &mut list,
+                                )?);
+                            }
+                            Value::from(entries)
+                        }
+                        _ => return Err("undocumented Value field".into()),
+                    });
+                }
+                value.ok_or_else(|| "Value has no kind".into())
+            }
+            "google.protobuf.Timestamp" => {
+                let mut seconds = 0;
+                let mut nanos = 0;
+                while !input.is_empty() {
+                    match proto_take_varint(&mut input)? {
+                        8 => seconds = proto_take_varint(&mut input)? as i64,
+                        16 => nanos = proto_take_varint(&mut input)?,
+                        _ => return Err("undocumented Timestamp field".into()),
+                    }
+                }
+                Ok(Value::from(proto_timestamp_text(seconds, nanos)?.as_str()))
+            }
+            _ => Err(format!("invalid well-known wire message {ty}")),
+        }
+    }
+
     fn wire_default(&self, ty: &str) -> Result<Value, String> {
         Ok(match self.types.get(ty) {
             Some(ProtoType::Message { .. }) => Value::from(Map::new()),
@@ -1778,6 +2029,9 @@ impl ProtoShape {
                 .find(|(_, number)| **number == 0)
                 .map_or_else(|| Value::from(0), |(name, _)| Value::from(name.as_str())),
             None => match ty {
+                "google.protobuf.Struct" | "google.protobuf.Empty" => Value::from(Map::new()),
+                "google.protobuf.Value" => Value::default(),
+                "google.protobuf.Timestamp" => Value::from("1970-01-01T00:00:00Z"),
                 "string" | "bytes" => Value::from(""),
                 "bool" => Value::from(false),
                 "int64" | "uint64" | "sint64" | "fixed64" | "sfixed64" => Value::from("0"),
