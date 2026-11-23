@@ -7,7 +7,6 @@ use super::browser::{
 use base64::Engine as _;
 use busbar_contract::json::{self, JsonValueTrait as _};
 use busbar_core_oauth2::config::OauthAsCfg;
-use std::sync::Arc;
 
 const REDIRECT_URI: &str = "http://127.0.0.1:9999/cb";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
@@ -17,22 +16,20 @@ const SCOPE: &str = "read";
 /// operator's browser presents it to the consent page on the admin listener.
 const OPERATOR: &str = super::NATIVE_OPERATOR;
 
-async fn serve() -> (String, Arc<busbar_kernel::state::App>, super::NativeIssuer) {
+async fn serve() -> (String, super::NativeIssuer) {
     serve_with_scopes(&[SCOPE]).await
 }
 
 /// The issuer and its protected resource, booted as the binary boots them: the consent page is
 /// an admin page the native admin listener judges with the operator credential (D135). Returns
-/// the issuer's origin, its published App, and the deployment, held for as long as the test runs.
-async fn serve_with_scopes(
-    scopes: &[&str],
-) -> (String, Arc<busbar_kernel::state::App>, super::NativeIssuer) {
+/// the issuer's origin and the deployment, held for as long as the test runs.
+async fn serve_with_scopes(scopes: &[&str]) -> (String, super::NativeIssuer) {
     let config = OauthAsCfg {
         default_grant: scopes.iter().map(|scope| (*scope).into()).collect(),
         ..Default::default()
     };
     let issuer = super::serve_native_issuer("oauth-code-flow", &config).await;
-    (issuer.origin.clone(), Arc::clone(&issuer.app), issuer)
+    (issuer.origin.clone(), issuer)
 }
 
 async fn register_client(origin: &str) -> String {
@@ -53,26 +50,23 @@ async fn register_client_with_scope(origin: &str, scope: &str) -> String {
         .to_owned()
 }
 
-pub(super) async fn verified_claims(app: &busbar_kernel::state::App, access: &str) -> json::Value {
-    let calls = app
-        .auth
-        .position_calls("oauth-resource")
-        .expect("the actual OIDC product is configured");
-    let mut request = busbar_contract::auth_calls::VerifyRequest::default();
-    request.credential = Some(busbar_contract::redacted::Secret::new(
-        access.as_bytes().to_vec(),
-    ));
-    request.timestamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    let answer = calls.verify(request).await;
-    assert!(
-        matches!(
-            answer.verified,
-            busbar_contract::auth_calls::Verified::Identity(_)
-        ),
-        "the actual verifier admits the freshly minted token: {answer:?}"
+/// The claims of `access`, once the deployment's protected resource has admitted it: on the native
+/// data path a token this deployment's issuer minted is admitted by core alone, at a route bound
+/// to the audience it names (`native_keys::admit_issued`; no chain instance is handed it), so the
+/// freshly minted token is presented there, as `fapi2_tests::resource` presents one.
+pub(super) async fn verified_claims(issuer: &super::NativeIssuer, access: &str) -> json::Value {
+    let response = super::client()
+        .post(format!("{}/mcp", issuer.base))
+        .json(super::RESOURCE_REQUEST)
+        .header("authorization", format!("Bearer {access}"))
+        .send()
+        .await
+        .expect("the protected resource answers");
+    let status = response.status().as_u16();
+    let body = response.text().await.expect("the resource answer reads");
+    assert_eq!(
+        status, 200,
+        "the protected resource admits the freshly minted token: {body}"
     );
     let encoded = access.split('.').nth(1).expect("actual JWT claims");
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -83,7 +77,7 @@ pub(super) async fn verified_claims(app: &busbar_kernel::state::App, access: &st
 
 #[tokio::test]
 async fn the_authorization_code_flow_mints_and_exchanges_a_code() {
-    let (origin, app, _issuer) = serve().await;
+    let (origin, app) = serve().await;
     let client_id = register_client(&origin).await;
     let client = super::client();
 
@@ -260,7 +254,7 @@ async fn mint_access_token(origin: &str, client_id: &str) -> String {
 
 #[tokio::test]
 async fn dynamic_client_registration_admits_a_client_end_to_end() {
-    let (origin, app, _issuer) = serve().await;
+    let (origin, app) = serve().await;
 
     let resp = super::client()
         .post(format!("{origin}/register"))
@@ -302,7 +296,7 @@ fn requesting(page: &str) -> String {
 
 async fn shown_and_granted(
     origin: &str,
-    app: &busbar_kernel::state::App,
+    app: &super::NativeIssuer,
     client_id: &str,
     scope_param: &str,
 ) -> (String, String) {
@@ -357,7 +351,7 @@ async fn shown_and_granted(
 
 #[tokio::test]
 async fn a_request_naming_no_scope_is_shown_the_default_it_is_granted() {
-    let (origin, app, _issuer) = serve_with_scopes(&["read", "write"]).await;
+    let (origin, app) = serve_with_scopes(&["read", "write"]).await;
     let defaulted = register_client_with_scope(&origin, "read write").await;
     let (shown, granted) = shown_and_granted(&origin, &app, &defaulted, "").await;
     assert_eq!(granted, "read write", "the registered default is granted");
@@ -369,7 +363,7 @@ async fn a_request_naming_no_scope_is_shown_the_default_it_is_granted() {
 
 #[tokio::test]
 async fn the_consent_screen_names_a_requested_scope_and_an_empty_grant() {
-    let (origin, app, _issuer) = serve().await;
+    let (origin, app) = serve().await;
     let client_id = register_client(&origin).await;
     let (shown, granted) = shown_and_granted(&origin, &app, &client_id, "&scope=read").await;
     assert_eq!((shown.as_str(), granted.as_str()), (SCOPE, SCOPE));
@@ -416,7 +410,7 @@ async fn public_client_code(origin: &str, client_id: &str) -> String {
 async fn the_default_profile_binds_public_codes_to_client_redirect_and_pkce() {
     use busbar_contract::json::JsonValueTrait as _;
 
-    let (origin, _, _issuer) = serve().await;
+    let (origin, _issuer) = serve().await;
     let owner = register_client(&origin).await;
     let other = register_client(&origin).await;
     for (case, verifier, redirect, client_id, expected) in [
@@ -477,7 +471,7 @@ async fn the_default_profile_binds_public_codes_to_client_redirect_and_pkce() {
 async fn default_profile_code_reuse_revokes_the_previously_admitted_token() {
     use busbar_contract::json::JsonValueTrait as _;
 
-    let (origin, _, _issuer) = serve().await;
+    let (origin, _issuer) = serve().await;
     let client_id = register_client(&origin).await;
     let code = public_client_code(&origin, &client_id).await;
     let form = [
