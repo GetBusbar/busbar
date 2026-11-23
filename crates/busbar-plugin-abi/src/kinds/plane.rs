@@ -1450,8 +1450,8 @@ crate::kind! {
             FACT_KEY_LAST: u32 = 0x3FF;
         /// 1.6 growth, wants. W_MEMBER (FACT_TEXT): the member of the route's walk kind the request names.
         /// W_NEEDS (FACT_TEXT `<want-key>=<decimal u64>`, repeatable): the member must carry the tag
-        /// `capacity.<want-key>` at or above the value; with FORWARD the first need, with an ATTEMPT of
-        /// FC_RETRY_ELSEWHERE the raised need for later members. W_STICKY (FACT_TEXT ≤ 256 bytes): the
+        /// `capacity.<want-key>` at or above the value; with FORWARD the first need; with an ATTEMPT that
+        /// continues the walk (ATT_RETRY or ATT_HARD, whatever its class) the raised need for later members. W_STICKY (FACT_TEXT ≤ 256 bytes): the
         /// sticky-routing key, stated only with RQ_AFFINITY.
             W_MEMBER: u32 = 0x106;
             W_NEEDS: u32 = 0x107;
