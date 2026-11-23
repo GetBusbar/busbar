@@ -21,7 +21,7 @@ pub(crate) const RESCAN_INTERVAL: Duration = Duration::from_secs(5);
 /// The generation probe failing is reported once per process; every such
 /// rescan still runs the full scan and never assumes "unchanged".
 static GUARD_FALLBACK_REPORTED: AtomicBool = AtomicBool::new(false);
-pub(crate) const CARD_ALARMS_TOTAL: &str = "busbar_card_history_alarms_total";
+pub(crate) const RATE_CARD_ALARMS_TOTAL: &str = "busbar_card_history_alarms_total";
 const SKEW_MS: u64 = 5 * 60 * 1000;
 fn now_ms() -> u64 {
     crate::store::now_ms()
@@ -124,23 +124,23 @@ impl Pending {
     }
 }
 
-pub struct PreparedCard {
+pub struct PreparedRateCard {
     book: Arc<PriceTableStore>,
     key: Option<EntryKey>,
     owns_lease: bool,
 }
-impl Drop for PreparedCard {
+impl Drop for PreparedRateCard {
     fn drop(&mut self) {
         if self.owns_lease {
             self.book.lock().preparing = false;
         }
     }
 }
-pub struct ConfirmedCard {
-    prepared: PreparedCard,
+pub struct ConfirmedRateCard {
+    prepared: PreparedRateCard,
 }
-impl PreparedCard {
-    pub async fn confirm_activation(self) -> Result<ConfirmedCard, String> {
+impl PreparedRateCard {
+    pub async fn confirm_activation(self) -> Result<ConfirmedRateCard, String> {
         let key = self.key.ok_or("prepared price entry has no identity")?;
         let pending = self.book.lock().pending.get(&key).cloned();
         if let Some(pending) = pending {
@@ -174,10 +174,10 @@ impl PreparedCard {
                     .await?;
             }
         }
-        Ok(ConfirmedCard { prepared: self })
+        Ok(ConfirmedRateCard { prepared: self })
     }
 }
-impl ConfirmedCard {
+impl ConfirmedRateCard {
     pub fn commit(mut self) -> EntryKey {
         let key = self.prepared.key.take().expect("confirmed price identity");
         let mut state = self.prepared.book.lock();
@@ -306,7 +306,7 @@ impl PriceTableStore {
             .get(&key)
             .map(|entry| (key, entry.card.clone()))
     }
-    pub fn card_at(&self, at: u64) -> Option<(EntryKey, CardFields)> {
+    pub fn rate_card_at(&self, at: u64) -> Option<(EntryKey, CardFields)> {
         let state = self.lock();
         let history = state.snapshot.history(self.rates);
         let key = history.current().entry_at(at)?.key();
@@ -318,7 +318,7 @@ impl PriceTableStore {
     }
     pub fn in_force(&self) -> Option<CardFields> {
         self.is_loaded()
-            .then(|| self.card_at(now_ms()).map(|(_, card)| card))
+            .then(|| self.rate_card_at(now_ms()).map(|(_, rate_card)| rate_card))
             .flatten()
     }
     fn publish(&self, state: &State) {
@@ -350,7 +350,7 @@ impl PriceTableStore {
     fn alarm(&self, state: &mut State, message: String) {
         if !state.alarms.contains(&message) {
             tracing::error!(alarm = "card_history", "{message}");
-            metrics::counter!(CARD_ALARMS_TOTAL).increment(1);
+            metrics::counter!(RATE_CARD_ALARMS_TOTAL).increment(1);
             state.alarms.insert(message);
         }
     }
@@ -599,7 +599,7 @@ impl PriceTableStore {
             }
         }
         // A canonical read cannot confirm a local pending operation or publish a
-        // generation whose configuration has not crossed ConfirmedCard::commit.
+        // generation whose configuration has not crossed ConfirmedRateCard::commit.
         if !state.pending.is_empty() || !state.voiding.is_empty() {
             snapshot.generation = None;
         }
@@ -622,7 +622,7 @@ impl PriceTableStore {
     }
     pub async fn boot(
         self: &Arc<Self>,
-        card: &CardFields,
+        rate_card: &CardFields,
         origin: &str,
         migrated: Vec<StoredEntry>,
     ) -> Result<(), String> {
@@ -667,7 +667,7 @@ impl PriceTableStore {
         }
         self.loaded.store(true, Ordering::Release);
         loop {
-            let confirmed = match self.prepare_recovery(card, origin).await {
+            let confirmed = match self.prepare_recovery(rate_card, origin).await {
                 Ok(prepared) => prepared.confirm_activation().await,
                 Err(error) => Err(error),
             };
@@ -703,9 +703,9 @@ impl PriceTableStore {
         self.start_background()?;
         Ok(())
     }
-    pub async fn apply(self: &Arc<Self>, card: &CardFields, origin: &str) -> Option<EntryKey> {
+    pub async fn apply(self: &Arc<Self>, rate_card: &CardFields, origin: &str) -> Option<EntryKey> {
         Some(
-            self.prepare(card, origin)
+            self.prepare(rate_card, origin)
                 .await
                 .ok()?
                 .confirm_activation()
@@ -716,24 +716,24 @@ impl PriceTableStore {
     }
     pub async fn prepare(
         self: &Arc<Self>,
-        card: &CardFields,
+        rate_card: &CardFields,
         origin: &str,
-    ) -> Result<PreparedCard, String> {
-        self.prepare_with(card, origin, false).await
+    ) -> Result<PreparedRateCard, String> {
+        self.prepare_with(rate_card, origin, false).await
     }
     pub async fn prepare_recovery(
         self: &Arc<Self>,
-        card: &CardFields,
+        rate_card: &CardFields,
         origin: &str,
-    ) -> Result<PreparedCard, String> {
-        self.prepare_with(card, origin, true).await
+    ) -> Result<PreparedRateCard, String> {
+        self.prepare_with(rate_card, origin, true).await
     }
     async fn prepare_with(
         self: &Arc<Self>,
-        card: &CardFields,
+        rate_card: &CardFields,
         origin: &str,
         recovery: bool,
-    ) -> Result<PreparedCard, String> {
+    ) -> Result<PreparedRateCard, String> {
         if !self.is_loaded() {
             return Err("the rate-card history is not loaded".into());
         }
@@ -744,7 +744,7 @@ impl PriceTableStore {
             }
             state.preparing = true;
         }
-        let mut prepared = PreparedCard {
+        let mut prepared = PreparedRateCard {
             book: self.clone(),
             key: None,
             owns_lease: true,
@@ -760,7 +760,7 @@ impl PriceTableStore {
             let Some(pending) = pending else {
                 break;
             };
-            if pending.entry.card == *card {
+            if pending.entry.card == *rate_card {
                 let mut flow = pending.flow.lock().await;
                 self.resolve_current(&pending, &mut flow).await?;
                 if !matches!(flow.phase, Some(Phase::Retiring | Phase::Retired)) {
@@ -817,7 +817,7 @@ impl PriceTableStore {
                 });
             if let Some(previous) = previous
                 .as_ref()
-                .filter(|entry| entry.card == *card && !state.pending.contains_key(&entry.key))
+                .filter(|entry| entry.card == *rate_card && !state.pending.contains_key(&entry.key))
             {
                 prepared.key = Some(previous.key);
                 return Ok(prepared);
@@ -839,9 +839,9 @@ impl PriceTableStore {
                 writer: self.node,
                 set_fields: previous
                     .as_ref()
-                    .map(|entry| entry.card.differing_fields(card))
+                    .map(|entry| entry.card.differing_fields(rate_card))
                     .unwrap_or_default(),
-                card: card.clone(),
+                card: rate_card.clone(),
                 correction: None,
             };
             let pending = Arc::new(Pending::new(entry, true));
@@ -859,19 +859,19 @@ impl PriceTableStore {
         self: &Arc<Self>,
         from: u64,
         until: u64,
-        card: CardFields,
+        rate_card: CardFields,
         reason_hash: [u8; 32],
         actor: &str,
     ) -> Result<EntryKey, String> {
-        let base = self.card_at(from).map(|(key, _)| key);
-        self.amend_from((from, until), base, card, reason_hash, actor)
+        let base = self.rate_card_at(from).map(|(key, _)| key);
+        self.amend_from((from, until), base, rate_card, reason_hash, actor)
             .await
     }
     pub async fn amend_from(
         self: &Arc<Self>,
         window: (u64, u64),
         base: Option<EntryKey>,
-        card: CardFields,
+        rate_card: CardFields,
         reason_hash: [u8; 32],
         actor: &str,
     ) -> Result<EntryKey, String> {
@@ -889,7 +889,7 @@ impl PriceTableStore {
                     && entry.effective_from == from
                     && entry.effective_until == Some(until)
                     && entry.base == base
-                    && entry.card == card
+                    && entry.card == rate_card
                     && entry.actor == actor
                     && entry.author == author
             };
@@ -920,7 +920,7 @@ impl PriceTableStore {
                     base,
                     writer: self.node,
                     set_fields: Vec::new(),
-                    card,
+                    card: rate_card,
                     correction: None,
                 };
                 let pending = Arc::new(Pending::new(entry, false));
@@ -1081,7 +1081,7 @@ impl PriceTableStore {
     }
 }
 
-impl crate::rate_apply::PreparedRates for PreparedCard {
+impl crate::rate_apply::PreparedRates for PreparedRateCard {
     fn confirm_activation(
         self: Box<Self>,
     ) -> crate::rate_apply::RateFuture<
@@ -1096,8 +1096,8 @@ impl crate::rate_apply::PreparedRates for PreparedCard {
         })
     }
 }
-impl crate::rate_apply::RateCommit for ConfirmedCard {
+impl crate::rate_apply::RateCommit for ConfirmedRateCard {
     fn commit(self: Box<Self>) {
-        ConfirmedCard::commit(*self);
+        ConfirmedRateCard::commit(*self);
     }
 }

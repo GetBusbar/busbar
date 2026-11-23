@@ -4,7 +4,7 @@
 use std::sync::{Arc, OnceLock};
 
 use busbar_contract::transport::TransportSettings;
-use busbar_core_connector::pool::PoolPosture;
+use busbar_core_connector::reuse::ReusePosture;
 use busbar_core_connector::{process, Connector};
 use busbar_kernel::config::{Destinations, RootCfg};
 use busbar_kernel::host_services::DestJudge;
@@ -33,6 +33,66 @@ impl busbar_core_oauth2::Connections for AuthServerConns {
             conns: Arc::clone(one) as Arc<dyn busbar_contract::conn::PollConns>,
         })
     }
+}
+
+/// THE EGRESS WALK'S CONNECTION CALLS over `table` (the kernel's
+/// [`busbar_kernel::plane_driver::EgressConns`]): each closure is `table`'s call of that name. In
+/// production `table` is the one connector (`ConnTable::installed`).
+/// Built once per composed walk, never on the request path.
+pub(crate) fn egress_conns<C>(table: &Arc<C>) -> Arc<busbar_kernel::plane_driver::EgressConns>
+where
+    C: busbar_contract::conn::PollConns + ?Sized + 'static,
+{
+    use busbar_contract::conn::{ConnId, InstanceId, LocatedTarget, NeedId, OpenDesc, OwnedHead};
+    use std::task::Context;
+
+    let (locate, open, write, read) = (
+        Arc::clone(table),
+        Arc::clone(table),
+        Arc::clone(table),
+        Arc::clone(table),
+    );
+    let (cause, text, code, close) = (
+        Arc::clone(table),
+        Arc::clone(table),
+        Arc::clone(table),
+        Arc::clone(table),
+    );
+    Arc::new(busbar_kernel::plane_driver::EgressConns {
+        locate_head: Box::new(
+            move |owner: InstanceId, need: NeedId, target: &str, timeout_ms: u64| {
+                locate.locate_head(owner, need, target, timeout_ms)
+            },
+        ),
+        open_owned: Box::new(
+            move |caller: InstanceId,
+                  need: NeedId,
+                  desc: &OpenDesc<'_>,
+                  head: OwnedHead,
+                  require_secure: bool,
+                  located: Option<&Arc<LocatedTarget>>| {
+                open.open_owned(caller, need, desc, head, require_secure, located)
+            },
+        ),
+        write: Box::new(
+            move |caller: InstanceId, conn: ConnId, bytes: &[u8], end: bool, text: bool| {
+                write.write(caller, conn, bytes, end, text)
+            },
+        ),
+        poll_read: Box::new(
+            move |caller: InstanceId, conn: ConnId, cx: &mut Context<'_>, buf: &mut [u8]| {
+                read.poll_read(caller, conn, cx, buf)
+            },
+        ),
+        failure_cause: Box::new(move |caller: InstanceId, conn: ConnId| {
+            cause.failure_cause(caller, conn)
+        }),
+        message_text: Box::new(move |caller: InstanceId, conn: ConnId| {
+            text.message_text(caller, conn)
+        }),
+        close_code: Box::new(move |caller: InstanceId, conn: ConnId| code.close_code(caller, conn)),
+        close: Box::new(move |caller: InstanceId, conn: ConnId| close.close(caller, conn)),
+    })
 }
 
 pub fn install(connector: Arc<Connector>) -> Result<&'static Arc<Connector>, Arc<Connector>> {
@@ -112,8 +172,8 @@ pub(crate) fn guard_for(d: &Destinations) -> Result<Arc<process::GuardJudge>, St
 }
 
 #[must_use]
-pub(crate) fn pool_posture(settings: &TransportSettings) -> PoolPosture {
-    PoolPosture {
+pub(crate) fn pool_posture(settings: &TransportSettings) -> ReusePosture {
+    ReusePosture {
         max_idle_per_host: settings.pool_max_idle_per_host,
         idle_timeout: std::time::Duration::from_secs(settings.pool_idle_timeout_secs),
     }
