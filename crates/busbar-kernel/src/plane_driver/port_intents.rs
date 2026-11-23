@@ -1863,7 +1863,7 @@ impl<K: Calls + ?Sized> Task<'_, K> {
     /// write the plane awaits before it says anything more (a record it redeems, then answers) is
     /// held too, since no hook waits between the walk and the money to be shown the request. A read
     /// beside a held write is answered ahead of it only when it cannot see it ([`HeldWrites`]): an
-    /// MCP session request renews its session record beside the grants and records it reads. The
+    /// plane session request renews its session record beside the grants and records it reads. The
     /// walk is then resolved from what the plane stated: no FORWARD is a local admission, and a
     /// local admission never acquires a route later.
     pub async fn resolve_before_admission(
@@ -2007,12 +2007,19 @@ impl<K: Calls + ?Sized> Task<'_, K> {
 }
 
 /// Whether a write or wake is bound to the verified caller by its own flags: a STORE or DELETE in the
-/// caller's scope (`LK_CALLER`, never the instance-wide host chain `LK_CHAIN`), a SIGNAL that wakes
-/// only the caller's own held stream (`LK_CALLER`), a COMMIT whose every record is the caller's
-/// (`REC_CALLER`). A DATA unit drives no other write: its records are the caller's by the kernel's
-/// rule, not by the plane's choice. `None` for an intent that is no record write or caller wake.
+/// caller's scope (`LK_CALLER`, never the instance-wide host chain `LK_CHAIN` alone), an append to
+/// the caller's own host chain (a STORE whose flags are exactly `LK_CALLER | LK_CHAIN`: the A2A
+/// plane's per-task event chain; the resolver keys it by the verified caller's scope as it keys the
+/// caller's records, `Resolver::scope`, so a plane can never name another caller's chain), a SIGNAL
+/// that wakes only the caller's own held stream (`LK_CALLER`), a COMMIT whose every record is the
+/// caller's (`REC_CALLER`). A DATA unit drives no other write: its records are the caller's by the
+/// kernel's rule, not by the plane's choice. A chain DELETE, and a chain STORE with any further flag,
+/// stay refused. `None` for an intent that is no record write or caller wake. The caller chain append
+/// is judged here by its shape alone; it is the caller's own only for a verified subject, which the
+/// DATA guard checks beside this ([`caller_chain_append`]).
 pub(crate) fn caller_scoped_write(intent: &Intent, lent: &Lent) -> Option<bool> {
     match intent {
+        Intent::Store { .. } if caller_chain_append(intent) => Some(true),
         Intent::Store { flags, .. } | Intent::Delete { flags, .. } => {
             Some(flags & LK_CALLER != 0 && flags & LK_CHAIN == 0)
         }
@@ -2038,6 +2045,14 @@ pub(crate) fn caller_scoped_write(intent: &Intent, lent: &Lent) -> Option<bool> 
         }
         _ => None,
     }
+}
+
+/// Whether `intent` appends to the caller's own chain: a STORE whose flags are exactly
+/// `LK_CALLER | LK_CHAIN`. A DATA unit drives it only for a verified subject: the anonymous caller's
+/// scope is a session handle that whoever presents it shares, so it keeps no caller chain
+/// (`SessionError::UnverifiedCallerChain`).
+pub(crate) fn caller_chain_append(intent: &Intent) -> bool {
+    matches!(intent, Intent::Store { flags, .. } if *flags == LK_CALLER | LK_CHAIN)
 }
 
 /// Which screen a stage of a session's intents runs under.

@@ -71,7 +71,7 @@ impl SourceReader {
     }
 }
 
-/// Separate explicit limits for streaming output and retained group/index work.
+/// Separate explicit limits for incremental output and retained group/index work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InterpretationBounds {
     /// Maximum owned working bytes while interpreting one complete logical group.

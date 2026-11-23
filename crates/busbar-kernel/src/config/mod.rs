@@ -600,7 +600,7 @@ pub fn resolve_auth(
             );
         }
         // The issued credentials' reserved provider name: a provider answering to it would earn
-        // the scopes bound under `role_bindings.oauth_as`.
+        // the scopes bound under `role_bindings.<issuer>`.
         let issued = crate::auth::native_chain::ISSUED;
         if name == issued || def.module.trim() == issued {
             errors.push(

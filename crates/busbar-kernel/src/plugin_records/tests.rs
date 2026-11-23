@@ -712,6 +712,28 @@ async fn two_instances_chains_with_one_name_are_separate() {
     assert_eq!(hits, vec![(1, b"b1".to_vec())]);
 }
 
+/// The DATA-unit guard takes a caller chain append (`LK_CALLER | LK_CHAIN`) because the chain is keyed
+/// by the caller's scope: one caller's chain is never another's, though both name it alike, and
+/// neither touches the instance-wide chain of that name.
+#[tokio::test]
+async fn two_callers_chains_with_one_name_are_separate() {
+    let r = records().await;
+    let who = caller("plane-a2a", "agents");
+    let chain: &[u8] = b"task_event/7";
+    assert_eq!(r.append(&who, subject(1), chain, b"a1").await, Ok(1));
+    assert_eq!(r.append(&who, subject(2), chain, b"b1").await, Ok(1));
+    assert_eq!(r.append(&who, subject(1), chain, b"a2").await, Ok(2));
+    let (read, hits) = read_chain(&r, &who, subject(2), chain, 0, 10).await;
+    assert_eq!((read.len, read.broken_at), (1, 0));
+    assert_eq!(hits, vec![(1, b"b1".to_vec())]);
+    let (read, _) = read_chain(&r, &who, Scope::default(), chain, 0, 10).await;
+    assert_eq!(
+        read,
+        ChainRead::default(),
+        "the instance-wide chain is untouched"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_appends_take_distinct_sequences() {
     let r = Arc::new(records().await);
