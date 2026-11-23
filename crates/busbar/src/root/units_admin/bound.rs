@@ -604,7 +604,7 @@ fn trust_refusal_message(key: &str, refused: &TrustRefused) -> String {
             "an earlier decision on trust key `{key}` is still settling; nothing was submitted"
         ),
         TrustRefused::Unavailable => {
-            "native trust custody cannot keep decisions on this node; nothing was decided"
+            "native trust custody cannot keep a trust ruling on this node; nothing was decided"
                 .to_string()
         }
         TrustRefused::Store(_) => {
@@ -724,7 +724,7 @@ pub(crate) async fn trust_rule_effect(
             "applied",
         ))),
         Err(TrustRefused::Unknown { op_id, decided_at }) => {
-            tracing::error!(key = %key, "a trust decision's durable write has an unknown outcome; its attempt is retained");
+            tracing::error!(key = %key, "the durable write of a trust decision has an unknown outcome; its attempt is retained");
             let answer = refused_reason(
                 "service_unavailable",
                 "outcome unknown; do not re-submit with this key; needs operator investigation \
