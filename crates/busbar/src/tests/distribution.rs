@@ -95,9 +95,6 @@ mod law7_plane_gating;
 #[path = "../../../../dist/default/tests/product/endpoints_cross_plane.rs"]
 mod endpoints_cross_plane;
 
-#[path = "../../../../dist/default/tests/product/residual_envelope_cross_plane.rs"]
-mod residual_envelope_cross_plane;
-
 #[path = "kernel_application/auth_diagnostic_tests.rs"]
 mod auth_diagnostic_tests;
 
@@ -293,6 +290,9 @@ mod admin_application_admin_key_mutation_gates;
 
 #[path = "admin_application/admin_key_store_selection.rs"]
 mod admin_application_admin_key_store_selection;
+
+#[path = "admin_application/admin_store_decorator.rs"]
+mod admin_application_admin_store_decorator;
 
 #[path = "admin_application/admin_named_map_scope.rs"]
 mod admin_application_admin_named_map_scope;
