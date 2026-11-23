@@ -25,6 +25,8 @@ use crate::upstreams::{UpstreamAuth, UpstreamDef, UpstreamTls, Upstreams};
 const AT_REST: [u8; 32] = [9u8; 32];
 const PUBLIC: &str = "https://busbar.example";
 const CALLBACK: &str = "/connect/cb";
+/// The fake plugin's STATE prefix; its PKCE verifier follows.
+const ISSUER_STATE: &str = "issuer=as.example;v=";
 
 /// What the fake authorization plugin saw.
 #[derive(Default)]
@@ -42,8 +44,9 @@ struct Seen {
     begin_mono_ns: Option<u64>,
 }
 
-/// An `oauth-connection`-style auth instance: BEGIN redirects, COMPLETE answers a GRANT, or SECURITY_CHECK when
-/// the callback's `iss` is wrong.
+/// An `oauth-connection`-style auth instance: BEGIN mints its own PKCE pair, keeps the verifier in its STATE and
+/// redirects; COMPLETE reads the verifier back from that STATE and answers a GRANT, or SECURITY_CHECK when the
+/// callback's `iss` is wrong.
 struct FakeOauth {
     facts: u64,
     seen: Arc<Mutex<Seen>>,
@@ -88,13 +91,15 @@ impl AuthPort for FakeOauth {
             LoginIn::Begin {
                 redirect_uri,
                 state_key,
-                code_challenge,
                 nonce,
                 connect,
                 ..
             } => {
+                // The plugin's own PKCE (core sends none): the verifier rides in its STATE.
+                let verifier = pkce::random_b64url(pkce::VERIFIER_BYTES).expect("randomness");
+                let code_challenge = pkce::code_challenge_s256(&verifier);
                 seen.begin_mono_ns = Some(cx.mono_ns);
-                seen.challenge = Some(code_challenge.to_owned());
+                seen.challenge = Some(code_challenge.clone());
                 seen.begin_nonce = Some(nonce.to_owned());
                 seen.state_key = Some(state_key.to_owned());
                 seen.redirect_uri = Some(redirect_uri.to_owned());
@@ -104,17 +109,19 @@ impl AuthPort for FakeOauth {
                         "https://as.example/authorize?code_challenge={code_challenge}&code_challenge_method=S256&state={state_key}"
                     )
                     .into(),
-                    state: SecureVec::from(b"issuer=as.example".as_slice()),
+                    state: SecureVec::from(format!("{ISSUER_STATE}{verifier}").into_bytes()),
                 })
             }
             LoginIn::Complete {
                 callback_query,
                 state,
-                code_verifier,
                 nonce,
                 ..
             } => {
-                seen.verifier = Some(code_verifier.to_owned());
+                seen.verifier = std::str::from_utf8(state)
+                    .ok()
+                    .and_then(|s| s.strip_prefix(ISSUER_STATE))
+                    .map(str::to_owned);
                 seen.complete_nonce = Some(nonce.to_owned());
                 seen.complete_state = Some(state.to_vec());
                 if callback_query.contains("iss=evil") {
@@ -296,7 +303,7 @@ impl Rig {
 }
 
 #[tokio::test]
-async fn begin_mints_pkce_once_and_the_callback_stores_the_grant() {
+async fn begin_hands_the_plugin_no_pkce_and_the_callback_stores_the_grant() {
     let rig = Rig::new().await;
     let conns = rig.replica();
     let who = plane();
@@ -307,7 +314,10 @@ async fn begin_mints_pkce_once_and_the_callback_stores_the_grant() {
     let state_key = rig.state_key();
     {
         let seen = rig.seen.lock().unwrap_or_else(|e| e.into_inner());
-        let challenge = seen.challenge.clone().expect("L_CODE_CHALLENGE");
+        let challenge = seen
+            .challenge
+            .clone()
+            .expect("the plugin minted a challenge");
         assert!(url.contains(&format!("code_challenge={challenge}")));
         assert_eq!(
             seen.redirect_uri.as_deref(),
@@ -329,7 +339,10 @@ async fn begin_mints_pkce_once_and_the_callback_stores_the_grant() {
     );
     {
         let seen = rig.seen.lock().unwrap_or_else(|e| e.into_inner());
-        let verifier = seen.verifier.clone().expect("L_CODE_VERIFIER");
+        let verifier = seen
+            .verifier
+            .clone()
+            .expect("COMPLETE got the plugin's STATE, with its verifier, back");
         assert_eq!(
             pkce::code_challenge_s256(&verifier),
             seen.challenge.clone().unwrap_or_default(),
@@ -339,9 +352,10 @@ async fn begin_mints_pkce_once_and_the_callback_stores_the_grant() {
             seen.complete_nonce, seen.begin_nonce,
             "one nonce, BEGIN to COMPLETE"
         );
-        assert_eq!(
-            seen.complete_state.as_deref(),
-            Some(b"issuer=as.example".as_slice()),
+        assert!(
+            seen.complete_state
+                .as_deref()
+                .is_some_and(|state| state.starts_with(ISSUER_STATE.as_bytes())),
             "COMPLETE gets the plugin's own STATE back"
         );
     }

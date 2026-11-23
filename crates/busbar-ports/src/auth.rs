@@ -475,12 +475,13 @@ pub enum Verify<'a> {
 }
 
 pub enum LoginIn<'a> {
-    /// Round 22: code_challenge, nonce and code_verifier are core-minted (L_CODE_CHALLENGE, L_NONCE, L_CODE_VERIFIER).
+    /// `nonce` is core-minted (L_NONCE), bound to the login's sealed state row and passed on BEGIN and COMPLETE.
+    /// Core mints no protocol proof: a plugin that needs PKCE mints it itself (host `random` and digest) and keeps
+    /// the verifier in its own STATE, which core seals.
     Begin {
         return_to: &'a str,
         redirect_uri: &'a str,
         state_key: &'a str,
-        code_challenge: &'a str,
         nonce: &'a str,
         connect: Option<&'a str>,
         scope: Option<&'a str>,
@@ -489,7 +490,6 @@ pub enum LoginIn<'a> {
         callback_query: &'a str,
         state: &'a [u8],
         redirect_uri: &'a str,
-        code_verifier: &'a str,
         nonce: &'a str,
         connect: Option<&'a str>,
     },
