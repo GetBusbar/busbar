@@ -1682,3 +1682,44 @@ async fn native_price_backend() -> (
         backend,
     )
 }
+
+/// The class list the applied form and `register_classes` read off a default entry's price view is,
+/// position for position, the class each 1.5.5 rate field resolves to (the class a plane declared for
+/// its earlier name, else the constant the old list held at that position), at the zero rates the old
+/// default lane carried; and `register_classes` interns every one of them beside the card's open
+/// class.
+#[test]
+fn the_legacy_class_list_is_each_fields_resolved_class_and_every_one_is_registered() {
+    use busbar_kernel::config::RateEntryCfg;
+    let classes: Vec<(String, Option<u64>)> = super::legacy_field_classes()
+        .iter()
+        .map(|(class, rate)| (class.to_string(), rate))
+        .collect();
+    let old = busbar_contract::billing::RawTierRates::default().units();
+    let expected: Vec<(String, Option<u64>)> = RateEntryCfg::LEGACY_RATE_FIELDS
+        .iter()
+        .zip(old)
+        .map(|(field, (fallback, rate))| {
+            let class = busbar_kernel::governance::units::legacy_class(field).unwrap_or(fallback);
+            (class.to_string(), rate)
+        })
+        .collect();
+    assert_eq!(classes, expected, "one class per field, in field order");
+
+    let units = [("lane_a".to_string(), "widgets".to_string(), 7_000)];
+    let no_fees = busbar_kernel::config::PlaneFeesMap::new();
+    super::register_classes(&busbar_kernel::rate_apply::RawRates {
+        lanes: &[],
+        units: &units,
+        flat_minor: 0,
+        present: true,
+        plane_fees: &no_fees,
+    });
+    for (class, _) in &classes {
+        assert!(
+            busbar_kernel::Registration::resolve(class).is_some(),
+            "{class} is registered"
+        );
+    }
+    assert!(busbar_kernel::Registration::resolve("widgets").is_some());
+}
