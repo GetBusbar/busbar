@@ -83,21 +83,21 @@ async fn mint_failure_after_the_provision_commit_still_records_the_committed_gro
     std::fs::write(&signing_key, [7u8; 32]).expect("write the configured signing key");
     let operator = crate::root::test_plugins::bind_operator();
     let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let document = serde_json::json!({
+    let mut document = serde_json::json!({
         "providers": {},
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "groups": { "team": {} },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
     });
     // A group-provisioning mint builds its next generation over the files the root was started
     // from: this document, with the plaintext acceptance every fixture listener carries and the
-    // `plugins:` block it booted with.
-    let mut file_document = document.clone();
-    file_document["listen_insecure_transport"] =
+    // `plugins:` block it booted with. The explicit anonymous data chain grants no access and
+    // stays identical at boot and on the subsequent disk read.
+    document["listen_insecure_transport"] =
         serde_json::json!({ "accept": ["plaintext"], "reason": "test fixture listener" });
-    file_document["plugins"] = serde_json::from_str(
+    document["plugins"] = serde_json::from_str(
         &crate::root::test_plugins::config_document(&plugin_config).to_string(),
     )
     .expect("the plugins block is JSON");
@@ -105,7 +105,7 @@ async fn mint_failure_after_the_provision_commit_still_records_the_committed_gro
     let providers_path = directory.join("providers.json");
     std::fs::write(
         &config_path,
-        serde_json::to_vec_pretty(&file_document).expect("the file document renders"),
+        serde_json::to_vec_pretty(&document).expect("the file document renders"),
     )
     .expect("write the configuration file the root starts from");
     std::fs::write(&providers_path, b"{}").expect("write the providers file");
@@ -244,14 +244,15 @@ async fn auto_provision_stops_at_the_group_ceiling() {
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32]))
         .expect("write the actual configured signing key");
-    let document = serde_json::json!({
+    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    let mut document = serde_json::json!({
         "providers": {},
         "outbound": { "block_private_addresses": false },
         "identity-providers": {
             "test-scope-module": { "module": oidc_module, "max_admin_scope": "full", "settings": common::credentials::settings("api://admin-group-ceiling") }
         },
         "auth": {
-            "chain": [], "admin_auth": ["test-scope-module"], "signing_key": { "file": signing },
+            "chain": ["anonymous"], "admin_auth": ["test-scope-module"], "signing_key": { "file": signing },
             "key_ttl": "1h",
             "role_bindings": { "test-scope-module": { "minters": { "admin_scope": "full" } } }
         },
@@ -262,24 +263,21 @@ async fn auto_provision_stops_at_the_group_ceiling() {
     });
     // A group-provisioning mint builds its next generation over the files the root was started
     // from: those files are this whole document (with the deliberate plaintext acceptance every
-    // fixture listener carries), and they define exactly the `groups` it names.
-    let mut file_document = document.clone();
-    file_document["listen_insecure_transport"] =
+    // fixture listener carries), and they define exactly the `groups` it names. The explicit
+    // anonymous data chain is the same at boot and on the subsequent disk read.
+    document["listen_insecure_transport"] =
         serde_json::json!({ "accept": ["plaintext"], "reason": "test fixture listener" });
     // The files state the `plugins:` block the root booted with, so the generation a group change
     // rebuilds keeps every protected boot image.
-    file_document["plugins"] = serde_json::from_str(
-        &crate::root::test_plugins::config_document(&crate::root::test_plugins::trusted_config(
-            &directory,
-        ))
-        .to_string(),
+    document["plugins"] = serde_json::from_str(
+        &crate::root::test_plugins::config_document(&plugin_config).to_string(),
     )
     .expect("the plugins block is JSON");
     let config_path = directory.join("config.json");
     let providers_path = directory.join("providers.json");
     std::fs::write(
         &config_path,
-        serde_json::to_vec_pretty(&file_document).expect("the file document renders"),
+        serde_json::to_vec_pretty(&document).expect("the file document renders"),
     )
     .expect("write the configuration file the root starts from");
     std::fs::write(&providers_path, b"{}").expect("write the providers file");
@@ -294,12 +292,9 @@ async fn auto_provision_stops_at_the_group_ceiling() {
     // any configuration is read: the dropped-in OIDC image is published as a native auth image, so
     // its module word answers the admin chain.
     let served = crate::distribution::rig::native_admin::serve(
-        crate::distribution::rig::native_admin::AdminServing::new(
-            document,
-            crate::root::test_plugins::trusted_config(&directory),
-        )
-        .base_groups(["team".to_owned()].into_iter().collect())
-        .config_paths(Some(config_path), Some(providers_path)),
+        crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config)
+            .base_groups(["team".to_owned()].into_iter().collect())
+            .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
 
