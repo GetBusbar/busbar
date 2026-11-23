@@ -5,13 +5,13 @@
 
 use crate::Count;
 
-/// Token usage — the SUPERSET of chat's cache-aware accounting AND other operations' modality
+/// Token usage — the SUPERSET of turn-based cache-aware accounting AND other operations' modality
 /// breakdown.
 ///
 /// Subsumes the former `ir::IrUsage`: `input` is UNCACHED input (readers normalize to this), the
 /// cache fields stay ADDITIVE across protocols, and the optional per-modality fields carry
 /// audio/text/image usage detail (as some transcription-style operations report) — without losing
-/// the chat cache convention. So one `Tokens` variant is lossless for chat (cache) and other
+/// the turn-based cache convention. So one `Tokens` variant is lossless for turn-based requests (cache) and other
 /// modality-reporting operations alike.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TokenUsage {
@@ -47,7 +47,7 @@ pub struct TokenUsage {
 /// The billable item produced for one response. Priced by the 1.3 engine via an exhaustive match.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Billing {
-    /// Token-metered (the common case: chat, embeddings, and most other token-based operations).
+    /// Token-metered (the common case: text generation, vector encoding, and most other token-based operations).
     Tokens(TokenUsage),
     /// Audio duration in seconds (an operation whose upstream usage reports elapsed audio time
     /// rather than a token count).

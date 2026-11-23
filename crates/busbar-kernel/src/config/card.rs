@@ -67,7 +67,7 @@ impl From<PlaneFeesForm> for busbar_kernel_ledger::cost::PlaneFees {
     }
 }
 
-/// The stored spelling of a [`CardFields`]: JSON, every map ordered, so equal rate cards are equal bytes.
+/// The stored spelling of a rate card's fields: JSON, every map ordered, so equal rate cards are equal bytes.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StoredCard {

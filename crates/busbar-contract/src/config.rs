@@ -71,7 +71,7 @@ pub struct ModelCfg {
 
 /// `upstream_credentials:` — the OTHER reserved member every model-serving section carries next to
 /// [`ModelCfg`], and it arrived here for the same reason and by the same route. It lived in
-/// `busbar-api`, which meant the one pure plane that reused it (the jev decisions
+/// `busbar-api`, which meant the one pure plane that reused it (the jev verdicts
 /// plane) had to name `busbar-api` in its manifest — the only pure plane that did — and
 /// that edge dragged `sha2 -> cpufeatures -> libc` into a plane's dependency closure, which the
 /// transitive source denylist bans outright. The type itself needs none of that: two unit variants

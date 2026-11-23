@@ -1532,7 +1532,7 @@ fn a_local_billing_lane_keeps_only_a_unique_verified_route_destination() {
 }
 
 /// AUDIT-MCP-NULL-TARGET: a native unit whose walk dialled nothing (an MCP `initialize` its plane
-/// answers alone, a `tools/call` refused before its dial) seals the walk its admission resolved,
+/// answers alone, a call request refused before its dial) seals the walk its admission resolved,
 /// so its record names the plane instance and the target; a dial still wins over it, and a unit
 /// never admitted names nothing it was not routed to.
 #[cfg(test)]

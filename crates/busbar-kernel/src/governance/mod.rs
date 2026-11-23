@@ -2060,7 +2060,7 @@ where
 
 /// The SHA-256 of `tag` followed by `value`'s JSON. The JSON is fed to the digest in fixed
 /// stack chunks ([`DigestChunks`]), never held whole in a per-call buffer. The bytes hashed
-/// are exactly those the streaming writer produces (the same serializer and formatter, only the
+/// are exactly those the incremental writer produces (the same serializer and formatter, only the
 /// sink differs): a byte array is written element by element, and feeding each element to the
 /// digest as an update of its own cost more than the hashing itself (SPEED-USAGECUST).
 pub(crate) fn json_digest<T: serde::Serialize + ?Sized>(

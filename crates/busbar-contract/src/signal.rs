@@ -37,7 +37,7 @@ pub enum Signal {
     RequestTotalChars,
     /// Conversation-turn count. Catalog form of `RoutingRequest::message_count` (still CORE today).
     RequestMessageCount,
-    /// Tool-definition count. Catalog form of the RESERVED `RoutingRequest::tool_count` core field.
+    /// Function-definition count. Catalog form of the RESERVED `RoutingRequest` function-count core field.
     RequestToolCount,
     /// System-prompt-only chars. Catalog form of the RESERVED `RoutingRequest::system_chars` field.
     RequestSystemChars,

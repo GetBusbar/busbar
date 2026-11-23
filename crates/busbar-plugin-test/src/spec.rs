@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE CROSS-DIALECT TABLE READERS (DESIGN-REFINE §24.3, card XD-1): the pinned-document readers and
+//! THE CROSS-FORMAT TABLE READERS (DESIGN-REFINE §24.3, item XD-1): the pinned-document readers and
 //! the readers of a plane's translation table. OUR OWN TEST, never called conformance: a third-party
 //! suite judges one side of one dialect; this table holds both sides of every translated pair.
 //!
@@ -16,7 +16,7 @@
 //! header, exactly `caller upstream op mode case expect refusal audit`:
 //!
 //! - `caller`, `upstream`: dialect names, as the plane declares them;
-//! - `op`: the operation (`chat`, `embeddings`, ...); it is the case's `op`;
+//! - `op`: the operation (a generation op, an encoding op, ...); it is the case's `op`;
 //! - `mode`: `whole` or `stream`;
 //! - `case`: the case file's id (`cases/<case>.json`);
 //! - `expect`: `served` or `refused`;

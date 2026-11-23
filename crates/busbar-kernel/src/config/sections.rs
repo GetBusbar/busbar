@@ -883,7 +883,7 @@ impl RateEntryCfg {
 
 /// The models of a root `rate_card:` mapping whose `cache_write_utok` is the number 0 (`0` or
 /// `0.0`). In a root `rate_card:` that spelling is 1.5.5's "no separate write tariff" (1.5.5 billed
-/// Chat cache writes inside the input and wrote `0` into every rate card), never a free write class. The
+/// Text-generation cache writes inside the input and wrote `0` into every rate card), never a free write class. The
 /// one predicate both the startup/migration unfold and the reload refusal use, so they cover the
 /// same keys: root entries only (plane `rate_card:` blocks are not 1.5.5 shapes), and only a
 /// number (a non-number is refused downstream as written).

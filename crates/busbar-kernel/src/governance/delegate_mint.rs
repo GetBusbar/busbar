@@ -98,7 +98,7 @@ pub enum CallerOrigin {
     Direct,
     /// A ticket redemption.
     Ticket,
-    /// A nested unit (a sub-agent child).
+    /// A nested unit (a child unit spawned by a parent unit).
     NestedChild,
     /// A hook's child unit.
     HookChild,
