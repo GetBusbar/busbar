@@ -152,9 +152,14 @@ async fn test_admin_v1_scope_ladder_e2e_with_group_mapped_principals() {
     });
     // A file-backed busbar publishes a hook write as a fresh configuration generation built from
     // the disk document; without the files the write would be a copy of the serving generation.
+    // The files are the whole configuration a hook write rebuilds from, so they carry the
+    // deliberate plaintext acceptance every fixture listener carries.
+    let mut file_document = document.clone();
+    file_document["listen_insecure_transport"] =
+        json::json!({ "accept": ["plaintext"], "reason": "test fixture listener" });
     let config_path = directory.join("config.json");
     let providers_path = directory.join("providers.json");
-    std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
+    std::fs::write(&config_path, json::to_vec_pretty(&file_document).unwrap()).unwrap();
     std::fs::write(&providers_path, b"{}").unwrap();
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(

@@ -218,7 +218,7 @@ fn node(tag: &str, tls: &Pki, members: &[&Member], head_budget: Option<Duration>
 type Caller = JoinHandle<(Duration, Result<WsSession, u16>)>;
 
 fn caller(node: &Node) -> Caller {
-    let key = node.mint(&json::json!({"name": "frame-caller", "allowed_framings": ["session"]}));
+    let key = node.mint(&json::json!({"name": "frame-caller", "allowed_framing": ["session"]}));
     let port = node.data;
     tokio::spawn(async move {
         let started = Instant::now();

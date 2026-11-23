@@ -87,17 +87,26 @@ fn refusing_upstream() -> String {
 
 /// The llm plane's card for the one lane `m0` the deployment serves: a served call is priced.
 fn priced_m0() -> Value {
+    priced(&["m0"])
+}
+
+/// The llm plane's card pricing every one of `models`. A present card is AUTHORITATIVE and
+/// COMPLETE (config_validate: a configured model with no rate entry is refused), so a
+/// configuration that adds a model prices it too.
+fn priced(models: &[&str]) -> Value {
     let rate = busbar_kernel::config::RateEntryCfg {
         input_utok: 1.0,
         output_utok: 1.0,
         cache_write_utok: Some(1.0),
         ..Default::default()
     };
-    json::to_value(&std::collections::BTreeMap::from([(
-        "m0".to_string(),
-        rate,
-    )]))
-    .expect("serialize the m0 card")
+    json::to_value(
+        &models
+            .iter()
+            .map(|model| ((*model).to_string(), rate.clone()))
+            .collect::<std::collections::BTreeMap<_, _>>(),
+    )
+    .expect("serialize the card")
 }
 
 /// One served chat call on `pool` through the deployment's data listener, as a key granted `pool`
@@ -251,7 +260,7 @@ async fn test_admin_v1_config_apply_body_swaps_and_carries_health() {
             "identity-providers": identity_providers,
             "providers": {"test-provider": {"api_key": {"file": upstream_key}}},
             "pools": {
-                "rate_card": priced_m0(),
+                "rate_card": priced(&["m0", "m-applied"]),
                 "models": {
                     "m0": {"provider": "test-provider", "max_concurrent": 4},
                     "m-applied": {"provider": "test-provider", "max_concurrent": 4}
@@ -389,7 +398,7 @@ async fn test_admin_v1_config_reload_swaps_disk_truth_and_carries_health() {
     let mut models = document["pools"]["models"].clone();
     models["m-new"] = json::json!({"provider":"test-provider","max_concurrent":4});
     disk["pools"] = json::json!({"models": models, "reload-pool":{"members":[{"model":"m0"},{"model":"m-new"}]}});
-    disk["pools"]["rate_card"] = priced_m0();
+    disk["pools"]["rate_card"] = priced(&["m0", "m-new"]);
     std::fs::write(&config_path, json::to_vec_pretty(&disk).unwrap()).unwrap();
     let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(

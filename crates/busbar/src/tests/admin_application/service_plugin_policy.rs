@@ -93,7 +93,7 @@ async fn inspect_bounds_pathological_schema_nesting_depth() {
     });
     let bomb = crate::root::test_plugins::native_image(&bomb_path).name;
     let (addr, server, _, _kept) = admin_api(&directory, &[bomb.as_str()]).await;
-    let candidate = crate::root::test_plugins::native_manifest(
+    let candidate = crate::root::test_plugins::native_manifest_pack_refuses(
         "store",
         &bomb_path,
         crate::root::test_plugins::FIXTURE_PUBLISHER,
