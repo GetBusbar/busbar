@@ -286,7 +286,7 @@ where
     let (out, mut lines_out) = mpsc::channel::<Vec<u8>>(LINE_OUTPUT_QUEUE_CAPACITY);
     let failure = Arc::new(IoFailure::default());
     let write_failure = Arc::clone(&failure);
-    let mut written = tokio::spawn(async move {
+    let mut output = std::pin::pin!(async move {
         let mut writer = writer;
         // Each line is freed here, once it has been written.
         while let Some(line) = lines_out.recv().await {
@@ -304,6 +304,20 @@ where
             write_failure.record("output", error);
         }
     });
+    // Poll output in the session itself. After a held unit consumes the drain grace,
+    // closing the last sender must let an idle writer observe EOF immediately,
+    // without waiting for another task to be scheduled past the shared deadline.
+    let mut written = std::pin::pin!(std::future::poll_fn(|cx| {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            std::future::Future::poll(output.as_mut(), cx)
+        })) {
+            Ok(polled) => polled,
+            Err(_) => {
+                failure.record("output", std::io::Error::other("line writer panicked"));
+                std::task::Poll::Ready(())
+            }
+        }
+    }));
     let caller = Arc::new(LineCaller {
         lines: AsyncMutex::new(tokio::io::BufReader::new(reader)),
         max_line,
@@ -322,11 +336,8 @@ where
             biased;
             () = &mut stop => break,
             () = failure.1.notified() => break,
-            result = &mut written => {
+            () = &mut written => {
                 writer_ended = true;
-                if let Err(error) = result {
-                    failure.record("output", std::io::Error::other(error));
-                }
                 break;
             }
             request = admission.enter(AdmissionClass::Data) => match request {
@@ -340,11 +351,8 @@ where
         let line = tokio::select! {
             biased;
             () = failure.1.notified() => break,
-            result = &mut written => {
+            () = &mut written => {
                 writer_ended = true;
-                if let Err(error) = result {
-                    failure.record("output", std::io::Error::other(error));
-                }
                 break;
             }
             line = next_line(&*caller, request, stop.as_mut()) => line,
@@ -361,13 +369,24 @@ where
     }
 
     let deadline = crate::root::off_path::serve_lines::drain_deadline();
-    let ended = if writer_ended {
+    let drained = if writer_ended {
+        None
+    } else {
+        tokio::select! {
+            () = &mut written => {
+                writer_ended = true;
+                None
+            }
+            ended = drain_units(&mut units, deadline) => Some(ended),
+        }
+    };
+    let ended = if let Some(ended) = drained {
+        ended
+    } else {
         let ended = units.len();
         units.abort_all();
         while units.join_next().await.is_some() {}
         ended
-    } else {
-        drain_units(&mut units, deadline).await
     };
     if ended > 0 {
         tracing::warn!(
@@ -379,25 +398,18 @@ where
     close();
     drop(answer);
     drop(caller);
-    if !writer_ended {
-        match tokio::time::timeout_at(deadline, &mut written).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => failure.record("output", std::io::Error::other(error)),
-            Err(_) => {
-                written.abort();
-                match written.await {
-                    Ok(()) => {}
-                    Err(error) if error.is_cancelled() => failure.record(
-                        "output",
-                        std::io::Error::new(
-                            std::io::ErrorKind::TimedOut,
-                            "output did not drain within the shutdown grace",
-                        ),
-                    ),
-                    Err(error) => failure.record("output", std::io::Error::other(error)),
-                }
-            }
-        }
+    if !writer_ended
+        && tokio::time::timeout_at(deadline, &mut written)
+            .await
+            .is_err()
+    {
+        failure.record(
+            "output",
+            std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "output did not drain within the shutdown grace",
+            ),
+        );
     }
     i32::from(failure.report())
 }
