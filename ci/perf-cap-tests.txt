@@ -1,13 +1,17 @@
-# D-PERF-TESTS-GATE: the wall-clock / heap / resident-size cap tests that run in the nextest test group
-# `perf-cap` with `retries = 2` (dist/default/.config/nextest.toml): a cap measured on a shared Spot
-# runner that passes on a retry is a pass, reported FLAKY by nextest. Only the ids listed here are
-# retried; no wildcard over correctness tests.
+# D-PERF-TESTS-GATE + owner decision 3a: the wall-clock / heap / resident-size cap tests. They run ONLY in the
+# non-gating CI job `perf-caps` (`cargo nextest run --profile perf`), never in the gating test jobs: every gating
+# nextest profile excludes them (`[profile.default] default-filter`, which `loop` inherits) and the `perf` profile runs
+# exactly them, in .config/nextest.toml (root workspace ids) and dist/default/.config/nextest.toml (busbar-default::
+# ids). In the perf profile the dist/default ones run one at a time in the test group `perf-cap` with `retries = 2`.
+# A test that mixes a correctness check with a cap is split: the correctness half stays a gating test, only the cap
+# half is listed here. The list's ids are never in ci/known-failures.txt (the gating ratchet never sees them).
 #
 # One test per line: <nextest binary id> TAB <test name> TAB <source file, from the repo root>.
 # Each test is either named `cap_perf_*` or carries a `// PERF-CAP: <what it caps>` line among the
-# attributes and comments directly above its `fn`. The override filter in
-# dist/default/.config/nextest.toml is generated from this list (busbar-ci-checks
-# `perf_cap_tests_tests`, which checks both).
+# attributes and comments directly above its `fn`. The filters in both nextest configs are generated from this list
+# (busbar-ci-checks `perf_cap_tests_tests`, which checks both).
 busbar-default::cap_perf_streams_2000	cap_perf_streams_2000	dist/default/tests/cap_perf_streams_2000.rs
 busbar-default::e2e_idle_connection_memory	e2e_idle_connection_memory_plain_idle_connection_holds_what_v155_held	dist/default/tests/e2e_idle_connection_memory.rs
 busbar-default::bin/busbar	native_retained_memory::a_served_priced_call_leaves_no_memory_behind	crates/busbar/src/tests/native_retained_memory.rs
+busbar-default::bin/busbar	native_listener_fixture::native_listener_fixture_gives_back_every_finished_calls_admission_promptly	crates/busbar/src/tests/native_listener_fixture.rs
+busbar-core-connector	conns::framed_stream::session::tests::an_accepted_connection_waiting_for_its_first_byte_has_made_nothing	crates/busbar-core-connector/src/tests/transport_session_tests.rs

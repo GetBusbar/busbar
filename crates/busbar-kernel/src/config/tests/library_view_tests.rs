@@ -138,13 +138,13 @@ fn library_view_never_prints_a_reference() {
     }
 }
 
-/// One build's join: `llm` declares the fixture's `proto-a`, `mcp` declares `proto-b`, and its
+/// One build's join: `llm` declares the fixture's `proto-a`, `plane-b` declares `proto-b`, and its
 /// registrations name `inline` twice and `vault-bound` once, plus one name the library does not hold.
 fn join_of(references: &[(&str, &str)]) -> LibraryJoin {
     LibraryJoin {
         planes: vec![
             ("llm".to_owned(), vec!["proto-a".to_owned()]),
-            ("mcp".to_owned(), vec!["proto-b".to_owned()]),
+            ("plane-b".to_owned(), vec!["proto-b".to_owned()]),
             ("quiet".to_owned(), Vec::new()),
         ],
         references: references
@@ -162,7 +162,7 @@ fn library_view_joins_each_entry_to_the_plane_declaring_its_protocol() {
     for name in ["inline", "keyless", "vault-bound"] {
         assert_eq!(view.entries[name].plane.as_deref(), Some("llm"), "{name}");
     }
-    assert_eq!(view.entries["shipped"].plane.as_deref(), Some("mcp"));
+    assert_eq!(view.entries["shipped"].plane.as_deref(), Some("plane-b"));
     let mut unowned = fixture().0;
     unowned.join(&LibraryJoin::default());
     assert!(unowned.entries.values().all(|entry| entry.plane.is_none()));

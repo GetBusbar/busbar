@@ -6,7 +6,7 @@
 //!
 //! W1-K8B's arms read the kind from `Described.facts` (`busbar_kernel::auth::login_facts`) and gate the steps a
 //! kind offers. The `browser_login.client_secret` rules are unchanged code with their own kernel tests
-//! (auth/tests/login_tests.rs); the arm that boots ldap/oidc/github images is the auth switch-over's.
+//! (auth/tests/login_tests.rs); the arm that boots the auth plugin images is the auth switch-over's.
 //!
 //! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
 //! the arm's body and un-ignores it in its own MR (red first, then green).

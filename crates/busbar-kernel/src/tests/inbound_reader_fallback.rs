@@ -355,7 +355,7 @@ async fn reader_pass_resumes_head_identity_on_the_same_unit_without_lending_the_
     let head = probe(
         "head",
         AuthPoints::HEAD,
-        identity("oidc", "credential"),
+        identity("example", "credential"),
         &seen,
     );
     let body = probe("body", AuthPoints::HEAD_BODY, Verified::Reject, &seen);
@@ -364,7 +364,7 @@ async fn reader_pass_resumes_head_identity_on_the_same_unit_without_lending_the_
     assert_eq!(answer.flow, FLOW_CONTINUE);
     assert_eq!(
         k.inbound.admitted(answer.unit.id).unwrap().identity.subject,
-        "oidc"
+        "example"
     );
     assert_eq!(
         *seen.lock().unwrap(),

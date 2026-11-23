@@ -1243,7 +1243,7 @@ fn validate_admin_auth_plugin_name_no_longer_rejected() {
     let mut cfg = make_root_cfg(valid_providers());
     cfg.admin_auth = vec![
         busbar_kernel::config::operator_provider().to_string(),
-        "oidc-admin".to_string(),
+        "example-admin".to_string(),
     ];
     let res = validate(&cfg);
     if let Err(errs) = res {
@@ -1467,7 +1467,7 @@ fn test_1_5_2_oidc_chain_needs_no_mint_path() {
     let r = validate(&cfg);
     assert!(
         r.is_ok(),
-        "an oidc (externally-issued) chain must need no mint path; got: {r:?}"
+        "an external-idp (externally-issued) chain must need no mint path; got: {r:?}"
     );
 }
 
@@ -1491,7 +1491,7 @@ fn test_1_5_2_keys_chain_external_admin_needs_full_scope_to_mint() {
     assert!(
         errs.iter()
             .any(|e| e.contains("no admin credential can mint")),
-        "expected the mint-path boot error for the github/ldap gap; got: {errs:?}"
+        "expected the mint-path boot error for the external-idp gap; got: {errs:?}"
     );
 
     let mut auth_ok = busbar_kernel::config::AuthCfg::default_none();
@@ -3483,10 +3483,10 @@ fn test_validate_allows_a_flat_card_beside_a_plane_with_no_card_of_its_own() {
         serde_json::json!({ "claude-sonnet": priced_entry() }),
     );
     let mut cfg = doc.cfg();
-    cfg.plane_sections.insert("mcp");
+    cfg.plane_sections.insert("plane-a");
     cfg.endpoint_resources.insert(
-        "mcp",
-        std::sync::Arc::new(("mcp", busbar_contract::yaml::Value::Null)),
+        "plane-a",
+        std::sync::Arc::new(("plane-a", busbar_contract::yaml::Value::Null)),
     );
     assert!(
         validate(&cfg).is_ok(),
@@ -3522,10 +3522,10 @@ fn test_validate_allows_a_non_fallback_plane_when_billing_is_off() {
         "the fixture starts billing-off"
     );
     let mut cfg = doc.cfg();
-    cfg.plane_sections.insert("mcp");
+    cfg.plane_sections.insert("plane-a");
     cfg.endpoint_resources.insert(
-        "mcp",
-        std::sync::Arc::new(("mcp", busbar_contract::yaml::Value::Null)),
+        "plane-a",
+        std::sync::Arc::new(("plane-a", busbar_contract::yaml::Value::Null)),
     );
     assert!(
         validate(&cfg).is_ok(),
@@ -4011,7 +4011,7 @@ auth:
   chain:
     - keys
   role_bindings:
-    oidc:
+    example-idp:
       platform:
         group: ghost-group
 providers:
@@ -4048,11 +4048,11 @@ advanced:
     );
 
     assert!(
-        joined.contains("role_bindings names module 'oidc'"),
+        joined.contains("role_bindings names module 'example-idp'"),
         "{joined}"
     );
     assert!(
-        joined.contains("role_bindings.oidc.platform names group 'ghost-group'"),
+        joined.contains("role_bindings.example-idp.platform names group 'ghost-group'"),
         "{joined}"
     );
 
@@ -4256,9 +4256,9 @@ fn base_url_verdict(base: &str) -> Result<(), Vec<String>> {
 #[test]
 fn test_http_container_name_base_url_is_rejected() {
     for base in [
-        "http://ollama:11434",
-        "http://ollama",
-        "http://vllm-server:8000/v1",
+        "http://example:11434",
+        "http://example",
+        "http://example-server:8000/v1",
         "http://host.docker.internal:11434",
         "http://localhost.example.com:11434",
         "http://notlocalhost:11434",
@@ -4273,17 +4273,17 @@ fn test_http_container_name_base_url_is_rejected() {
         );
     }
 
-    assert!(base_url_verdict("https://ollama:11434").is_ok());
+    assert!(base_url_verdict("https://example:11434").is_ok());
 }
 
 #[test]
 fn test_http_localhost_subdomain_base_url_is_accepted() {
     for base in [
         "http://localhost:11434",
-        "http://ollama.localhost:11434",
-        "http://api.ollama.localhost/v1",
+        "http://example.localhost:11434",
+        "http://api.example.localhost/v1",
         "http://LOCALHOST:11434",
-        "http://Ollama.LocalHost:11434",
+        "http://Example.LocalHost:11434",
     ] {
         assert!(
             base_url_verdict(base).is_ok(),
@@ -4295,7 +4295,7 @@ fn test_http_localhost_subdomain_base_url_is_accepted() {
 
 #[test]
 fn an_env_placeholder_base_url_skips_the_scheme_check_under_validate_only() {
-    let unset = vec!["OLLAMA_BASE".to_string()];
+    let unset = vec!["EXAMPLE_BASE".to_string()];
     let with_unset = |base: &str| {
         let mut providers = HashMap::new();
         providers.insert("p".to_string(), make_provider(proto_b(), base, "API_KEY"));
@@ -4303,14 +4303,14 @@ fn an_env_placeholder_base_url_skips_the_scheme_check_under_validate_only() {
     };
 
     assert!(
-        with_unset("OLLAMA_BASE").is_ok(),
+        with_unset("EXAMPLE_BASE").is_ok(),
         "an unset-var placeholder skips the scheme check: {:?}",
-        with_unset("OLLAMA_BASE")
+        with_unset("EXAMPLE_BASE")
     );
 
-    assert!(base_url_verdict("OLLAMA_BASE").is_err());
+    assert!(base_url_verdict("EXAMPLE_BASE").is_err());
 
-    assert!(with_unset("http://OLLAMA_BASE.example.com").is_err());
+    assert!(with_unset("http://EXAMPLE_BASE.example.com").is_err());
     assert!(with_unset("http://api.example.com").is_err());
 }
 

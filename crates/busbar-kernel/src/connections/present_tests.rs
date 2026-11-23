@@ -9,12 +9,12 @@ use super::*;
 use crate::auth::native_chain::ANONYMOUS;
 use crate::plane_driver::port_intents::Namespace;
 
-/// The plane instance `plane()` names: `tools` of `plane-mcp`.
+/// The plane instance `plane()` names: `tools` of `plane-a`.
 fn seat(rig: &Rig) -> SeatGrants<StoreRecords> {
     SeatGrants::new(
         Arc::new(rig.replica()),
         Namespace {
-            plugin: Arc::from("plane-mcp"),
+            plugin: Arc::from("plane-a"),
             name: Arc::from("tools"),
             instance: 3,
             slot: 0,
@@ -34,7 +34,7 @@ fn cx() -> CallCx {
 async fn present(grants: &SeatGrants<StoreRecords>, subject: Option<&str>) -> CallerPresented {
     let request = UpstreamIn {
         method: "POST",
-        url: "https://github.example/mcp",
+        url: "https://upstream-x.example/api",
         headers: busbar_ports::auth::Head::default(),
         body_sha256: None,
         caller_cred: &[],
@@ -43,7 +43,7 @@ async fn present(grants: &SeatGrants<StoreRecords>, subject: Option<&str>) -> Ca
         min_valid_s: 0,
         framed: false,
     };
-    grants.present(cx(), subject, "github", &request).await
+    grants.present(cx(), subject, "upstream-x", &request).await
 }
 
 fn authorization(presented: &CallerPresented) -> Option<String> {
@@ -135,7 +135,10 @@ async fn the_callers_own_grant_is_presented_and_its_update_is_stored_first() {
         "the stored grant is passed as O_CALLER_GRANT"
     );
     assert_eq!(
-        conns.grant(&plane(), "alice", "github").await.as_deref(),
+        conns
+            .grant(&plane(), "alice", "upstream-x")
+            .await
+            .as_deref(),
         Some(b"refresh-token-2".as_slice()),
         "the GRANT_UPDATE replaced the stored grant"
     );
@@ -158,7 +161,7 @@ async fn a_grant_the_server_revoked_is_deleted_and_the_caller_is_asked_to_connec
     let conns = rig.replica();
     connected(&rig, &conns, "alice").await;
     conns
-        .update(&plane(), "alice", "github", b"revoked")
+        .update(&plane(), "alice", "upstream-x", b"revoked")
         .await
         .expect("a grant the server will refuse");
 
@@ -167,7 +170,7 @@ async fn a_grant_the_server_revoked_is_deleted_and_the_caller_is_asked_to_connec
         CallerPresented::ConnectRequired(Some(_))
     ));
     assert_eq!(
-        conns.status(&plane(), "alice", "github").await,
+        conns.status(&plane(), "alice", "upstream-x").await,
         crate::connections::ConnStatus::None,
         "the revoked grant is deleted"
     );
@@ -179,7 +182,7 @@ async fn an_upstream_without_a_caller_connection_is_never_presented() {
     let grants = seat(&rig);
     let request = UpstreamIn {
         method: "POST",
-        url: "https://plain.example/mcp",
+        url: "https://plain.example/api",
         headers: busbar_ports::auth::Head::default(),
         body_sha256: None,
         caller_cred: &[],

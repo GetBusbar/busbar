@@ -1166,7 +1166,7 @@ impl<T> Page<T> {
 /// Composed from the same REDACTED reads as the individual endpoints (auth chain names, provider
 /// library, hook definitions, global-hook wiring, each plane's own section), so it carries NO
 /// secret: no client tokens, no provider keys, no hook payloads. Core speaks the seven kinds only:
-/// what a plane configures (an LLM plane's pools and models, say) rides opaque under `planes`.
+/// what a plane configures (a plane's own pools and models, say) rides opaque under `planes`.
 /// Additive-only; the source-layer annotation (base vs overlay) lands with the config overlay
 /// substrate.
 #[derive(Debug, Clone, Serialize)]

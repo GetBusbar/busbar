@@ -50,7 +50,7 @@ impl Open for Fx {
     fn describe(d: &mut Describe<'_>) {
         d.item_parts(
             auth::tag::D_STYLE_FLAGS,
-            &[&auth::STYLE_PER_REQUEST.to_le_bytes(), b"sigv4"],
+            &[&auth::STYLE_PER_REQUEST.to_le_bytes(), b"alpha"],
         );
         let prefix = auth::IssuedShapeRec {
             id_len: 20,
@@ -113,7 +113,7 @@ fn describe_parts_and_pod_nested_preserve_whole_answer_limit_failure() {
         let records = Records::new(bytes).map(Result::unwrap).collect::<Vec<_>>();
         assert_eq!(
             records[0].body,
-            [auth::STYLE_PER_REQUEST.to_le_bytes().as_slice(), b"sigv4"].concat()
+            [auth::STYLE_PER_REQUEST.to_le_bytes().as_slice(), b"alpha"].concat()
         );
         let (shape, tail) = records[1].pod_tail::<auth::IssuedShapeRec>().unwrap();
         assert_eq!((shape.id_len, shape.secret_len), (20, 40));

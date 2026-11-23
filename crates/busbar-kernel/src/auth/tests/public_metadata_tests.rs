@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The public metadata routes (COMPLIANCE M2, A2): the MCP plane's protected-resource metadata
-//! (RFC 9728 section 3: `/.well-known/oauth-protected-resource` with the resource's path appended)
-//! and the A2A plane's agent cards (`/.well-known/agent-card.json`, and one per agent). Each is a
-//! plane route whose record states the public caller class (`CALLER_PUBLIC`, core bits
+//! The public metadata routes (COMPLIANCE M2, A2): discovery documents served ahead of any credential
+//! (a protected-resource document with the resource path appended, and a document per named unit).
+//! Each is a plane route whose record states the public caller class (`CALLER_PUBLIC`, core bits
 //! `route_who::PUBLIC`), names no scope and moves no money. Such a route is mounted with no
 //! verifier configured at all, is served under the public authority alone (no chain, no key, no
 //! unit), and cannot reach a data route: its record cannot carry scope, money, a credential
@@ -27,19 +26,16 @@ use crate::auth::route_record::{
     CallerState, Money, RecordRefused, RouteClass, RouteRecord, Scope, Who,
 };
 
-/// The metadata routes the MCP and A2A planes declare, by pattern, each with a path it serves.
+/// The metadata routes a plane declares, by pattern, each with a path it serves.
 const METADATA: [(&str, &str); 3] = [
     (
-        "/.well-known/oauth-protected-resource/mcp",
-        "/.well-known/oauth-protected-resource/mcp",
+        "/.well-known/resource-meta/svc",
+        "/.well-known/resource-meta/svc",
     ),
+    ("/.well-known/unit-card.json", "/.well-known/unit-card.json"),
     (
-        "/.well-known/agent-card.json",
-        "/.well-known/agent-card.json",
-    ),
-    (
-        "/agents/{id}/.well-known/agent-card.json",
-        "/agents/billing/.well-known/agent-card.json",
+        "/units/{id}/.well-known/unit-card.json",
+        "/units/alpha/.well-known/unit-card.json",
     ),
 ];
 
@@ -90,7 +86,7 @@ fn public_metadata_routes_mount_with_no_verifier_and_serve_under_the_public_auth
     assert_eq!(admission_of(&record), Admission::Public);
     assert_eq!(record.mounted_challenge(None), Ok(None));
     // Mounted where nothing at all is configured to verify a caller: discovery precedes any
-    // credential (RFC 9728 section 3; A2A agent card discovery).
+    // credential (RFC 9728 section 3).
     assert_eq!(mounted(&record, NOTHING_OFFERED), Ok(Admission::Public));
     // The whole sequence: nobody is verified, no key policy, no scope, no limits, no money, and
     // the request is served under the public authority, never a data one.
@@ -182,21 +178,21 @@ fn public_metadata_route_cannot_reach_a_data_route() {
         Authority::Billed | Authority::Walk | Authority::Unbilled | Authority::Catalog
     ));
     // A metadata pattern matches its document and no path beside, under or above it: not the
-    // planes' data routes, not a second segment where the agent id stands, not a traversal past
+    // the data routes, not a second segment where the unit id stands, not a traversal past
     // the document.
     let data_paths = [
-        "/mcp",
-        "/mcp/tools",
-        "/.well-known/oauth-protected-resource",
-        "/.well-known/oauth-protected-resource/mcp/tools",
-        "/.well-known/oauth-protected-resource/mcp/../../mcp",
-        "/.well-known/agent-card.json/extra",
-        "/agents/billing",
-        "/agents/billing/v1/message:send",
-        "/agents/billing/.well-known/agent-card.json/../../v1/message:send",
-        "/agents/billing/tasks/.well-known/agent-card.json",
-        "/agents/.well-known/agent-card.json",
-        "/v1/message:send",
+        "/svc",
+        "/svc/tools",
+        "/.well-known/resource-meta",
+        "/.well-known/resource-meta/svc/tools",
+        "/.well-known/resource-meta/svc/../../svc",
+        "/.well-known/unit-card.json/extra",
+        "/units/alpha",
+        "/units/alpha/v1/item:send",
+        "/units/alpha/.well-known/unit-card.json/../../v1/item:send",
+        "/units/alpha/items/.well-known/unit-card.json",
+        "/units/.well-known/unit-card.json",
+        "/v1/item:send",
     ];
     for (pattern, _) in METADATA {
         for path in data_paths {

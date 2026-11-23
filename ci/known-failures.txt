@@ -1,11 +1,9 @@
-# Ratchet (FLOW v2, D-RC-WAIVER): failing test ids. Baseline 405 (run 37494, 2026-11-22 23:56); now exactly the ids failing in run 38331 (integration fccfd567): 93.
+# Ratchet (FLOW v2, D-RC-WAIVER): failing test ids. Baseline 405 (run 37494, 2026-11-22 23:56); now exactly the ids failing in run 38331 (integration fccfd567): 93; less the three perf caps that moved to the non-gating perf-caps job (ci/perf-cap-tests.txt): 90.
 # Green-for-merge = compiles, nothing outside this list fails, and nothing on this list passes. The list only shrinks. Empty = true green.
 busbar-ci-checks::bin/busbar-ci-checks::no_serde_json::no_serde_json_tests::no_first_party_code_names_serde_json_outside_the_wave_3_list
 busbar-ci-checks::real_tree::core_tree_has_zero_boundary_findings
-busbar-core-connector::conns::framed_stream::session::tests::an_accepted_connection_waiting_for_its_first_byte_has_made_nothing
 busbar-default::bin/busbar::distribution::admin_application_admin_hook_attachments::attach_is_idempotent
 busbar-default::bin/busbar::distribution::admin_application_admin_hook_attachments::detach_observable
-busbar-default::bin/busbar::distribution::admin_application_admin_hook_settings_ack::test_admin_v1_hook_settings_patch_commit_on_ack_and_schema
 busbar-default::bin/busbar::distribution::admin_application_admin_named_map_scope::test_admin_v1_named_map_rejects_an_under_scoped_caller
 busbar-default::bin/busbar::distribution::admin_application_admin_openapi_route_parity::test_admin_v1_openapi_paths_all_resolve
 busbar-default::bin/busbar::distribution::admin_configuration_health::info_readiness_equals_readyz_with_the_upstream_down
@@ -14,7 +12,6 @@ busbar-default::bin/busbar::distribution::admin_configuration_health::test_admin
 busbar-default::bin/busbar::distribution::admin_effect_authority::actual_store_queued_effect_rechecks_revoked_provider_and_preserves_committed_receipt
 busbar-default::bin/busbar::distribution::admin_response_consistency::admin_responses_are_private_and_snapshot_consistent
 busbar-default::bin/busbar::distribution::admin_routing_contracts::test_api_root_unmatched_paths_speak_the_admin_envelope
-busbar-default::bin/busbar::distribution::admin_telemetry::info_process_generation_is_available_without_metrics_and_changes_on_restart
 busbar-default::bin/busbar::distribution::config_document_patch::document_patch_is_durable_conditional_and_preserves_hidden_base_configuration
 busbar-default::bin/busbar::distribution::config_validation_application::deferred_oauth_credential_does_not_hide_invalid_endpoint_settings
 busbar-default::bin/busbar::distribution::config_validation_application::endpoint_userinfo_is_refused_without_echoing_credentials
@@ -24,14 +21,10 @@ busbar-default::bin/busbar::distribution::every_write_audited::every_refused_wri
 busbar-default::bin/busbar::distribution::every_write_audited::every_refused_write_is_audited_once_2
 busbar-default::bin/busbar::distribution::every_write_audited::every_refused_write_is_audited_once_3
 busbar-default::bin/busbar::distribution::every_write_audited::every_refused_write_is_audited_once_4
-busbar-default::bin/busbar::distribution::kernel_application_auth_linked_contracts::actual_operator_and_signing_file_reload_preserves_governance_and_fails_closed
 busbar-default::bin/busbar::distribution::misc_ingress_terminal::the_refused_terminal_labels_a_configured_pool_with_its_name
-busbar-default::bin/busbar::distribution::oauth2_application::code_flow_tests::default_profile_code_reuse_revokes_the_previously_admitted_token
-busbar-default::bin/busbar::distribution::oauth2_application::code_flow_tests::the_consent_screen_names_a_requested_scope_and_an_empty_grant
 busbar-default::bin/busbar::distribution::plane_pool_health::pool_health_reads_the_serving_generations_live_lanes
 busbar-default::bin/busbar::distribution::service_plane_usage::mixed_traffic_agrees_with_the_budget_book
 busbar-default::bin/busbar::distribution::service_plane_usage::two_sessions_price_their_session_fee_on_admin_usage
-busbar-default::bin/busbar::native_listener_fixture::native_listener_fixture_gives_back_every_finished_calls_admission_promptly
 busbar-default::bin/busbar::native_stats_lanes::stats_states_the_hard_down_reason_of_a_lane_its_upstream_refused_without_the_dead_latch
 busbar-default::bin/busbar::native_stats_lanes::test_admin_v1_pool_detail_reports_the_per_pool_breaker_cell
 busbar-default::bin/busbar::native_stats_lanes::the_scrape_states_a_lane_its_upstream_refused_unavailable
@@ -39,16 +32,13 @@ busbar-default::bin/busbar::root::durability::unit_checkpoint::tests::actual_sto
 busbar-default::bin/busbar::root::listener_native::framed_tests::eof_errors_an_unfinished_body_without_invalidating_a_piece_end_body
 busbar-default::bin/busbar::root::units_admin::admin_mount::admin_path_without_plane_face::a_booted_nodes_recovery_verbs_reach_its_configured_store_through_the_book
 busbar-default::bin/busbar::root::units_admin::admin_mount::admin_path_without_plane_face::unauthorized_trust_mutation_changes_nothing_and_is_audited
-busbar-default::boot_lines_neutrality::boot_lines_match_1_5_5_shape
 busbar-default::c_a2a_push_url_set_time::push_urls_are_judged_at_set_time
-busbar-default::cli_validate::the_documented_library_examples_validate
 busbar-default::cli_validate::validate_accepts_a_reference_at_a_planes_declared_wildcard_path
 busbar-default::cli_validate::validate_refuses_a_decisions_block_its_door_does_not_accept
 busbar-default::default_distribution_serves_from_min3_images::the_documented_mcp_canonical_uri_is_the_planes_audience_and_binds_it
 busbar-default::e2e_apply_keeps_priced_pools::e2e_apply_keeps_priced_pools_served_and_priced_as_booted
 busbar-default::e2e_caller_connection::e2e_caller_connection_a_call_with_no_connection_answers_core_s_connect_url_and_only_its_caller_begins_the_login
 busbar-default::e2e_caller_connection::e2e_caller_connection_a_key_bound_to_another_audience_cannot_visit_the_connect_address
-busbar-default::e2e_idle_connection_memory::e2e_idle_connection_memory_plain_idle_connection_holds_what_v155_held
 busbar-default::e2e_live_dialects::gemini_budget_cut_renders_go_away_and_settles_the_report
 busbar-default::e2e_live_dialects::realtime_budget_cut_renders_quota_and_settles_the_report
 busbar-default::e2e_live_dialects::twilio_budget_cut_closes_the_leg_and_settles_the_provider_report
@@ -62,7 +52,6 @@ busbar-default::e2e_one_library_five_planes::the_same_five_connections_written_i
 busbar-default::e2e_open_body_hmac::marked_caller_message_resets_without_a_terminator_or_end_stream
 busbar-default::e2e_open_body_hmac::queued_and_live_frames_then_a_signed_terminator_and_end_stream
 busbar-default::e2e_open_body_hmac::refused_member_replays_the_opening_from_the_next_members_seed
-busbar-default::e2e_open_body_hmac::unanswered_head_fails_the_upgrade_at_its_budget
 busbar-default::e2e_plane_facts_wire::e2e_plane_facts_wire::case4_two_callers_a2a_tasks_sit_on_the_nodes_one_chain
 busbar-default::e2e_push_delivery::e2e_push_delivery_a_503_is_retried_at_most_three_attempts_in_all
 busbar-default::e2e_push_delivery::e2e_push_delivery_a_refused_delivery_is_not_retried
@@ -87,7 +76,6 @@ busbar-default::plugin_matrix::all_five_keys
 busbar-default::plugin_matrix::llm_only_keys
 busbar-default::secret_source_scan::every_linked_door_plane_is_driven
 busbar-default::upgrade_1_5_5_rewritten_fixtures::a_1_5_5_mcp_block_boots_migrated_and_its_endpoint_serves
-busbar-kernel::architecture::arch::escapes::unsafe_lives_only_in_busbar_ffi_and_never_rises
 busbar-plugin-abi::kinds::tests::growth_items::every_replaced_tag_is_retired
 busbar-plugin-loader::adapters::tests::retired_items::a_describe_stating_a_retired_route_credential_header_is_refused
 busbar-plugin-loader::adapters::tests::retired_items::a_describe_stating_any_retired_plane_tag_is_refused

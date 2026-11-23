@@ -254,7 +254,7 @@ impl Calls for Plane {
 fn handshake() -> Vec<It> {
     vec![
         It::UpCarrier(core_carrier::WEBSOCKET),
-        It::UpPath("/v1/realtime"),
+        It::UpPath("/v1/duplex"),
     ]
 }
 
@@ -620,7 +620,7 @@ impl UpSend for Far {
         let status = self.answers.pop_front().unwrap_or(Err(SendFailed))?;
         Ok(UpOpen {
             status,
-            headers: vec![(b"sec-websocket-protocol".to_vec(), b"realtime".to_vec())],
+            headers: vec![(b"sec-websocket-protocol".to_vec(), b"duplex-proto".to_vec())],
             rest: Rest {
                 script: Arc::clone(&self.script),
                 wire: Arc::clone(&self.wire),
@@ -681,7 +681,7 @@ fn req() -> PlaneIn<'static> {
         flags: 0,
         auth: 1,
         method: "GET",
-        path: "/v1/realtime",
+        path: "/v1/duplex",
         query: "",
         headers: &[],
         identity: &[],
@@ -757,7 +757,7 @@ impl Session {
             let result = finish(run_attempts(
                 &mut task,
                 &Wants::default(),
-                "realtime",
+                "duplex-proto",
                 "model",
                 &mut members,
                 &mut far,
@@ -784,7 +784,7 @@ impl Session {
 fn commit() -> Vec<It> {
     vec![
         It::Respond(101),
-        It::Header("sec-websocket-protocol", b"realtime"),
+        It::Header("sec-websocket-protocol", b"duplex-proto"),
     ]
 }
 
@@ -883,7 +883,7 @@ fn the_101_carries_the_planes_own_pairs() {
     assert_eq!(*status, 101);
     assert_eq!(
         fields,
-        &vec![(b"sec-websocket-protocol".to_vec(), b"realtime".to_vec())],
+        &vec![(b"sec-websocket-protocol".to_vec(), b"duplex-proto".to_vec())],
         "the subprotocol the plane chose is what the caller is answered"
     );
 }
@@ -903,7 +903,7 @@ fn a_far_end_that_refuses_the_handshake_is_answered_before_any_101() {
     let result = finish(run_attempts(
         &mut task,
         &Wants::default(),
-        "realtime",
+        "duplex-proto",
         "model",
         &mut members,
         &mut far,
@@ -920,12 +920,12 @@ fn a_far_end_that_refuses_the_handshake_is_answered_before_any_101() {
             (
                 "a".to_owned(),
                 core_carrier::WEBSOCKET,
-                "/v1/realtime".to_owned()
+                "/v1/duplex".to_owned()
             ),
             (
                 "b".to_owned(),
                 core_carrier::WEBSOCKET,
-                "/v1/realtime".to_owned()
+                "/v1/duplex".to_owned()
             ),
         ]
     );
@@ -1600,7 +1600,7 @@ fn a_cut_beside_an_end_in_one_answer_is_a_cut() {
     assert_eq!(closes(&ran), [false], "a cut wins over an end");
 }
 
-/// STREAMS-P3 §2.6 (a bridging plane opens its caller with events of its own): the answer that commits
+/// P3 §2.6 (a bridging plane opens its caller with events of its own): the answer that commits
 /// with RESPOND(101) may also carry MSG items. The caller gets the 101 first, then those messages in the
 /// order the plane wrote them, and only then anything the relay hands on.
 #[test]
@@ -1644,7 +1644,7 @@ fn the_messages_of_the_committing_answer_follow_the_101_in_the_order_written() {
     );
 }
 
-/// STREAMS-P3 §2.6 (one WAKE_AT for two deadlines): a session holds one wake time, the plane's last
+/// P3 §2.6 (one WAKE_AT for two deadlines): a session holds one wake time, the plane's last
 /// stated. A WAKE_AT replaces the one before it (an earlier deadline is armed over a later one), and the
 /// plane re-arms on every P_TIMER for its next deadline. A replaced wake time never fires: there is no
 /// second timer.
@@ -2111,7 +2111,7 @@ fn gated_unit_duplex_message_without_output_never_reaches_the_caller() {
         finish(run_attempts(
             &mut task,
             &Wants::default(),
-            "realtime",
+            "duplex-proto",
             "model",
             &mut members,
             &mut far,

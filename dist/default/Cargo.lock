@@ -355,7 +355,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-oauth"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-oauth?rev=9bcf5a7c3aeb5d308d99112ee2f8f1ef2958309c#9bcf5a7c3aeb5d308d99112ee2f8f1ef2958309c"
+source = "git+https://github.com/GetBusbar/busbar-auth-oauth?rev=12faf157c1bda300d7f0d58805626c5853f5012b#12faf157c1bda300d7f0d58805626c5853f5012b"
 dependencies = [
  "base64 0.22.1",
  "busbar-plugin-abi",
@@ -367,7 +367,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-sigv4"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-sigv4?rev=b5b12e34152fc75460f16227f2059d549ac74b11#b5b12e34152fc75460f16227f2059d549ac74b11"
+source = "git+https://github.com/GetBusbar/busbar-auth-sigv4?rev=710ccc4183305302e24f43e8ce3fd3cd04e992e9#710ccc4183305302e24f43e8ce3fd3cd04e992e9"
 dependencies = [
  "busbar-plugin-abi",
  "serde",
@@ -552,8 +552,8 @@ dependencies = [
  "busbar-plane-a2a",
  "busbar-plane-decisions",
  "busbar-plane-llm",
- "busbar-plane-mcp",
  "busbar-plane-streaming",
+ "busbar-plane-tools",
  "busbar-plugin-abi",
  "busbar-plugin-loader",
  "busbar-plugin-test",
@@ -764,7 +764,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-a2a"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-a2a?rev=63808aa1044e21ff6654e2b4f86d7a8ccffd27fd#63808aa1044e21ff6654e2b4f86d7a8ccffd27fd"
+source = "git+https://github.com/GetBusbar/busbar-plane-a2a?rev=4abca7aedbe3552555b39370ef77875d3b1e363e#4abca7aedbe3552555b39370ef77875d3b1e363e"
 dependencies = [
  "busbar-plugin-abi",
  "pbjson",
@@ -779,7 +779,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-decisions"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-decisions?rev=03e98baa373e6a0bfe637d73f39f1a7cff8bc6b6#03e98baa373e6a0bfe637d73f39f1a7cff8bc6b6"
+source = "git+https://github.com/GetBusbar/busbar-plane-decisions?rev=09ae2e3a80fe50485296c096707d3d14e75a0a72#09ae2e3a80fe50485296c096707d3d14e75a0a72"
 dependencies = [
  "base64 0.22.1",
  "busbar-plugin-abi",
@@ -791,7 +791,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-llm"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=409b1da1dfce5f962b59bdee473b067ebc3420b8#409b1da1dfce5f962b59bdee473b067ebc3420b8"
+source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=4477f11f331ae183bf5d185cae29f6e22c6512f2#4477f11f331ae183bf5d185cae29f6e22c6512f2"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
@@ -809,9 +809,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "busbar-plane-mcp"
+name = "busbar-plane-streaming"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-mcp?rev=4aa70948a304cfe951d4eba015e7eca8f7d9e9f9#4aa70948a304cfe951d4eba015e7eca8f7d9e9f9"
+source = "git+https://github.com/GetBusbar/busbar-plane-streaming?rev=03147fb92714540caf099a57bd3ce6f96d29c86b#03147fb92714540caf099a57bd3ce6f96d29c86b"
+dependencies = [
+ "bumpalo",
+ "busbar-contract",
+ "busbar-plugin-abi",
+ "bytes",
+ "foldhash 0.2.0",
+ "serde",
+ "serde_json",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "busbar-plane-tools"
+version = "1.6.0"
+source = "git+https://github.com/GetBusbar/busbar-plane-mcp?rev=13846b55733840bc108f194dc92392281df61684#13846b55733840bc108f194dc92392281df61684"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
@@ -824,22 +840,6 @@ dependencies = [
  "tracing",
  "url",
  "zeroize",
-]
-
-[[package]]
-name = "busbar-plane-streaming"
-version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-streaming?rev=cef90537e6db47afb3af42ecf82d2bea3bb37971#cef90537e6db47afb3af42ecf82d2bea3bb37971"
-dependencies = [
- "bumpalo",
- "busbar-contract",
- "busbar-plugin-abi",
- "bytes",
- "foldhash 0.2.0",
- "serde",
- "serde_json",
- "tracing",
- "url",
 ]
 
 [[package]]
@@ -984,7 +984,7 @@ dependencies = [
 [[package]]
 name = "busbar-transport-http"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-http?rev=81647276cc76cedad09b7a5309db4b24946d49c6#81647276cc76cedad09b7a5309db4b24946d49c6"
+source = "git+https://github.com/GetBusbar/busbar-transport-http?rev=9f38add1535d6e162a8e862c938a4f7a07ec4c73#9f38add1535d6e162a8e862c938a4f7a07ec4c73"
 dependencies = [
  "busbar-plugin-abi",
  "bytes",
@@ -993,9 +993,9 @@ dependencies = [
  "http-body",
  "httparse",
  "hyper",
- "hyper-util",
  "serde",
  "sonic-rs",
+ "zeroize",
 ]
 
 [[package]]

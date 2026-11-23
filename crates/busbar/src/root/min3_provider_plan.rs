@@ -497,16 +497,16 @@ mod tests {
 
     #[test]
     fn refusal_text_unadmitted_auth_module_with_plugins_off_is_the_v155_text() {
-        let text = unadmitted_auth_refusal(false, "plugins", "corp-sso", "oidc-sso");
+        let text = unadmitted_auth_refusal(false, "plugins", "corp-sso", "example-sso");
         assert_eq!(
             text,
             busbar_kernel::preflight::identity_providers_need_plugins(
-                &[("corp-sso", "oidc-sso")],
+                &[("corp-sso", "example-sso")],
                 "plugins"
             )
         );
         assert!(text.starts_with(
-            "identity-providers.corp-sso (module 'oidc-sso') require(s) the plugin subsystem, \
+            "identity-providers.corp-sso (module 'example-sso') require(s) the plugin subsystem, \
              but plugins.enabled is false (the default). With plugins off, a provider's \
              `module:` must be one of the built-ins: keys"
         ));
@@ -531,7 +531,7 @@ mod tests {
     #[test]
     fn refusal_text_unadmitted_auth_module_with_plugins_on_stays_the_admission_refusal() {
         assert_eq!(
-            unadmitted_auth_refusal(true, "plugins", "corp-sso", "oidc-sso"),
+            unadmitted_auth_refusal(true, "plugins", "corp-sso", "example-sso"),
             "configured auth image is not admitted"
         );
     }
