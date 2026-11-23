@@ -56,7 +56,7 @@ pub mod exhaustion;
         clippy::allow_attributes_without_reason
     )
 )]
-pub mod pool;
+pub mod member_set;
 // busbar:request-path
 #[cfg_attr(
     not(test),
@@ -168,8 +168,8 @@ mod cold;
 // request.
 mod off_path;
 
-pub use pool::{
-    Failover, Member, OnExhausted, Pool, DEFAULT_FAILOVER_CAP, DEFAULT_FAILOVER_DEADLINE_SECS,
+pub use member_set::{
+    Failover, Member, MemberSet, OnExhausted, DEFAULT_FAILOVER_CAP, DEFAULT_FAILOVER_DEADLINE_SECS,
 };
 pub use select::{RequestCtx, WeightedFloor};
 pub use walk::{Shape, Shaped, Step, Taken, Walk, WalkPorts};
