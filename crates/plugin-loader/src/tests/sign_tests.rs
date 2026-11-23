@@ -829,8 +829,59 @@ fn malformed_floor_reason_says_the_floor_is_malformed() {
     assert_eq!(floor_note("1.6.0"), "");
     assert_eq!(floor_note(""), "");
     let note = floor_note("v1.6.0");
-    assert!(!note.is_empty());
     assert!(note.contains("MAJOR.MINOR.PATCH"));
+    assert!(note.contains("nothing can satisfy it"));
+}
+
+#[test]
+fn a_stored_legacy_floor_only_has_a_malformed_floor_note_when_unreadable() {
+    let release = test_key(1);
+    let artifact = b"first-party build";
+    let mut old = manifest("busbar-store-gamma-plugin", "gamma", FIRST_PARTY_PUBLISHER);
+    old.version = "1.5.0".into();
+    let old = seal_test_artifact(&release, old, artifact);
+
+    let mut pol = policy(Some(&release), &[], false);
+    pol.first_party_high_water
+        .insert(old.name.clone(), "1.6.0-rc_1".into());
+    let err = evaluate(artifact, &old, &pol).unwrap_err();
+    assert_eq!(err.kind, RejectKind::AntiDowngrade);
+    assert!(err.reason.contains("1.6.0-rc_1"));
+    assert!(!err.reason.contains("nothing can satisfy it"));
+
+    pol.first_party_high_water
+        .insert(old.name.clone(), "v1.6.0".into());
+    let err = evaluate(artifact, &old, &pol).unwrap_err();
+    assert_eq!(err.kind, RejectKind::AntiDowngrade);
+    assert!(err.reason.contains("nothing can satisfy it"));
+}
+
+#[test]
+fn authored_floors_keep_the_malformed_floor_note_for_legacy_spellings() {
+    let release = test_key(1);
+    let artifact = b"first-party build";
+    let mut current = manifest("busbar-store-gamma-plugin", "gamma", FIRST_PARTY_PUBLISHER);
+    current.version = "1.6.0".into();
+    let current = seal_test_artifact(&release, current, artifact);
+    let legacy_floor = "1.6.0-rc_1";
+
+    let mut pol = policy(Some(&release), &[], false);
+    pol.first_party_high_water
+        .insert(current.name.clone(), legacy_floor.into());
+    assert!(evaluate(artifact, &current, &pol).is_ok());
+
+    pol.first_party_floors
+        .insert(current.name.clone(), legacy_floor.into());
+    let err = evaluate(artifact, &current, &pol).unwrap_err();
+    assert_eq!(err.kind, RejectKind::AntiDowngrade);
+    assert!(err.reason.contains("nothing can satisfy it"));
+
+    pol.first_party_floors.clear();
+    pol.min_versions
+        .insert(current.name.clone(), legacy_floor.into());
+    let err = evaluate(artifact, &current, &pol).unwrap_err();
+    assert_eq!(err.kind, RejectKind::AntiDowngrade);
+    assert!(err.reason.contains("nothing can satisfy it"));
 }
 
 #[test]
