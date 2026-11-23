@@ -386,7 +386,7 @@ impl WatchingCounters {
             crate::telemetry::UPSTREAM_FAILURES_TOTAL => Some("failure"),
             crate::snapshot::FAILOVERS_TOTAL => Some("failover"),
             crate::snapshot::BREAKER_TRIPS_TOTAL => Some("trip"),
-            crate::snapshot::POOL_QUEUED => Some("queued"),
+            crate::snapshot::MEMBER_SET_QUEUED => Some("queued"),
             _ => None,
         }
     }

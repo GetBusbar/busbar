@@ -42,7 +42,7 @@ pub async fn stats(
                 n,
                 members
                     .iter()
-                    .map(|&idx| view.lane_view(idx).map(|l| l.model).unwrap_or(""))
+                    .map(|&idx| view.lane_view(idx).map(|l| l.member).unwrap_or(""))
                     .collect(),
             )
         })
@@ -68,11 +68,11 @@ pub async fn stats(
         .map(|i| {
             let mut snap = app.store.snapshot(i, t);
             // The served path counts into the walk's breaker, not the Store's own cells: read
-            // through the handle the root registered with the seats (D5008), by the lane's model.
+            // through the handle the root registered with the seats (D5008), by the lane's member.
             if let Some(reading) = app
                 .breaker_readout
                 .as_ref()
-                .and_then(|readout| readout.lane(view.lane_view(i)?.model))
+                .and_then(|readout| readout.lane(view.lane_view(i)?.member))
             {
                 snap.ok = reading.ok;
                 snap.err = reading.err;

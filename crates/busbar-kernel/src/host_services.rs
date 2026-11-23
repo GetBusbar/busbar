@@ -1048,7 +1048,7 @@ pub struct KernelServices {
     bounds_of: Mutex<HashMap<Arc<str>, WorkBounds>>,
 
     standing: Option<Standing>,
-    nested: Arc<crate::pump::NestedPool>,
+    nested: Arc<crate::pump::NestedWorkerSet>,
 
     disk: Arc<crate::host_disk::DiskLane>,
 
@@ -1288,7 +1288,7 @@ impl KernelServices {
             work_bounds: WorkBounds::default(),
             bounds_of: Mutex::default(),
             standing: Some(inputs.standing),
-            nested: Arc::new(crate::pump::NestedPool::new(
+            nested: Arc::new(crate::pump::NestedWorkerSet::new(
                 NEST_CONCURRENCY,
                 NEST_DEPTH_MAX as usize + 1,
             )),
@@ -1332,7 +1332,7 @@ impl KernelServices {
             work_bounds: WorkBounds::default(),
             bounds_of: Mutex::default(),
             standing: None,
-            nested: Arc::new(crate::pump::NestedPool::new(
+            nested: Arc::new(crate::pump::NestedWorkerSet::new(
                 NEST_CONCURRENCY,
                 NEST_DEPTH_MAX as usize + 1,
             )),
@@ -1507,16 +1507,16 @@ impl KernelServices {
                 return;
             }
         };
-        let pool = self.nested.clone();
+        let workers = self.nested.clone();
         struct Held {
-            pool: Arc<crate::pump::NestedPool>,
+            workers: Arc<crate::pump::NestedWorkerSet>,
             permit: Option<crate::pump::NestedPermit>,
             done: Option<NestDone>,
         }
         impl Drop for Held {
             fn drop(&mut self) {
                 if let Some(permit) = self.permit.take() {
-                    self.pool.leave(permit);
+                    self.workers.leave(permit);
                 }
                 if let Some(done) = self.done.take() {
                     done(NestReply::Failed(NEST_DROPPED));
@@ -1531,7 +1531,7 @@ impl KernelServices {
             }
         }
         let held = Held {
-            pool,
+            workers,
             permit: Some(permit),
             done: Some(done),
         };
@@ -1547,7 +1547,7 @@ impl KernelServices {
     }
 
     #[must_use]
-    pub fn nested(&self) -> &Arc<crate::pump::NestedPool> {
+    pub fn nested(&self) -> &Arc<crate::pump::NestedWorkerSet> {
         &self.nested
     }
 
