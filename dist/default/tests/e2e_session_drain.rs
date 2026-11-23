@@ -295,7 +295,11 @@ fn sigterm_closes_a_held_session_with_1012_finishes_a_request_in_flight_and_exit
         signalled.elapsed() < DEREGISTER,
         "the probes were read while the listeners still served"
     );
-    assert_eq!(ready, Some(503), "/readyz reports a draining node not ready");
+    assert_eq!(
+        ready,
+        Some(503),
+        "/readyz reports a draining node not ready"
+    );
     assert_eq!(
         health,
         Some((503, "draining".to_owned())),

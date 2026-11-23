@@ -16,6 +16,8 @@ const ADMIN_TOKEN: &str = "root-listeners-admin-token";
 /// SHA-256 of `ADMIN_TOKEN`: 1.6 takes the operator credential as a digest in `settings`.
 const ADMIN_TOKEN_SHA256: &str = "098f904f680eeab2ec57f60496615a048436be7e45e212caddd7ec6ad1064fea";
 
+/// `advanced.worker_threads` as the fixture states it. T160-S1: the key is accepted and validated and sizes
+/// nothing; the node runs one data worker per usable core and states the count in its start line.
 const WORKERS: usize = 2;
 
 fn fixture_dir(tag: &str) -> PathBuf {
@@ -101,6 +103,18 @@ fn log(dir: &Path) -> String {
     std::fs::read_to_string(dir.join("out.log")).unwrap_or_default()
 }
 
+/// The data workers the node states it runs (`busbar starting ... data_workers=<n>`), once it said so.
+fn data_workers(dir: &Path) -> Option<usize> {
+    log(dir)
+        .lines()
+        .filter(|l| l.contains("busbar starting"))
+        .find_map(|l| {
+            l.split_whitespace()
+                .find_map(|w| w.strip_prefix("data_workers="))
+        })
+        .and_then(|n| n.parse().ok())
+}
+
 fn wait_for(budget: Duration, mut cond: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + budget;
     while Instant::now() < deadline {
@@ -162,9 +176,13 @@ fn the_data_door_and_the_admin_surface_are_the_connectors_and_answer_only_their_
     let through = |line: &str| log(&dir).lines().filter(|l| l.contains(line)).count();
     assert!(
         wait_for(Duration::from_secs(10), || {
-            through("data door listening through the connector") == WORKERS
+            data_workers(&dir).is_some_and(|workers| {
+                through("data door listening through the connector") == workers
+            })
         }),
-        "each of the {WORKERS} data workers listens through the connector; log:\n{}",
+        "each of the node's {:?} data workers listens through the connector (worker_threads: {WORKERS} sizes \
+         nothing); log:\n{}",
+        data_workers(&dir),
         log(&dir)
     );
     assert_eq!(
@@ -239,7 +257,7 @@ fn a_silent_client_on_the_tls_data_door_is_dropped_at_the_handshake_bound() {
             .lines()
             .filter(|l| l.contains("data door listening through the connector"))
             .count()
-            == WORKERS
+            == data_workers(&dir).unwrap_or(usize::MAX)
             && TcpStream::connect(("127.0.0.1", data)).is_ok()
     });
     assert!(up, "the TLS data door did not come up; log:\n{}", log(&dir));
