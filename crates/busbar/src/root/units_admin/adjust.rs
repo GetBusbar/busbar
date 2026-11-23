@@ -74,7 +74,7 @@ pub(crate) fn live_adjuster(app: Arc<busbar_kernel::state::AppHandle>) -> UsageA
                 model: &c.lane,
                 entry_era: era,
                 entry_id: Some(c.entry.id()),
-                card_epoch_ms: c.rate_card_epoch_ms,
+                rate_card_epoch_ms: c.rate_card_epoch_ms,
                 delta: &c.delta,
                 now: busbar_kernel::store::now(),
             };

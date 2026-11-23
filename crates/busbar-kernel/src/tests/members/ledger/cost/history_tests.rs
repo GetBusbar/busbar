@@ -16,14 +16,14 @@ fn overlapping_history() -> History {
     history.append(PriceEntryDraft {
         effective_from: 100,
         effective_until: None,
-        card: card_at(2.0),
+        rate_card: card_at(2.0),
         appended_at: 100,
         author: Author::Config { policy_epoch: 1 },
     });
     history.append(PriceEntryDraft {
         effective_from: 50,
         effective_until: Some(150),
-        card: card_at(3.0),
+        rate_card: card_at(3.0),
         appended_at: 900,
         author: Author::Amend {
             reason_hash: [7u8; 32],
@@ -51,7 +51,7 @@ fn appending_assigns_the_next_seq_and_rewrites_nothing() {
     let seq = history.append(PriceEntryDraft {
         effective_from: 100,
         effective_until: None,
-        card: card_at(2.0),
+        rate_card: card_at(2.0),
         appended_at: 100,
         author: Author::Config { policy_epoch: 1 },
     });
@@ -93,7 +93,7 @@ fn an_empty_history_has_no_head_and_prices_nothing() {
     let posting = posting_at("m", 1_000, &[(INPUT, 1)]);
     assert_eq!(
         price(&history.current(), &posting),
-        Err(Unpriceable::NoCardInForce { at: 1_000 })
+        Err(Unpriceable::NoRateCardInForce { at: 1_000 })
     );
 }
 
@@ -114,11 +114,11 @@ fn a_snapshot_answers_the_same_way_forever() {
     let older = price(&at_one, &posting).expect("covered");
     let newer = price(&at_two, &posting).expect("covered");
     assert_eq!(
-        (older.card_seq, older.pre_tier_nanos),
+        (older.rate_card_seq, older.pre_tier_nanos),
         (history.entries()[1].key(), 2_000_000)
     );
     assert_eq!(
-        (newer.card_seq, newer.pre_tier_nanos),
+        (newer.rate_card_seq, newer.pre_tier_nanos),
         (history.entries()[2].key(), 3_000_000)
     );
 
@@ -131,19 +131,19 @@ fn an_instant_no_entry_covers_is_a_refusal() {
     history.append(PriceEntryDraft {
         effective_from: 100,
         effective_until: Some(200),
-        card: card_at(1.0),
+        rate_card: card_at(1.0),
         appended_at: 100,
         author: Author::Config { policy_epoch: 0 },
     });
     let view = history.current();
-    assert!(view.card_at(99).is_none());
-    assert!(view.card_at(200).is_none());
-    assert!(view.card_at(150).is_some());
+    assert!(view.rate_card_at(99).is_none());
+    assert!(view.rate_card_at(200).is_none());
+    assert!(view.rate_card_at(150).is_some());
 
     let posting = posting_at("m", 99, &[(INPUT, 1_000_000)]);
     assert_eq!(
         price(&view, &posting),
-        Err(Unpriceable::NoCardInForce { at: 99 })
+        Err(Unpriceable::NoRateCardInForce { at: 99 })
     );
 }
 
@@ -182,7 +182,7 @@ fn the_fail_closed_posture_refuses_an_unpriced_lane_without_a_second_arithmetic(
     assert_eq!(
         price_fail_closed(&view, &posting),
         Err(Unpriceable::LaneUnpriced {
-            card_seq: history.entries()[0].key(),
+            rate_card_seq: history.entries()[0].key(),
             lane: busbar_contract::kept::Text::fixed("mystery"),
         })
     );

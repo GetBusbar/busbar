@@ -3,12 +3,12 @@
 
 //! B-LEDGER: what one pricing lookup in the rate-card history costs, at 1, 16 and 512 entries.
 //!
-//! - `HistoryView::card_at` (which entry prices an instant), at an instant the NEWEST entry prices
+//! - `HistoryView::rate_card_at` (which entry prices an instant), at an instant the NEWEST entry prices
 //!   (the present: the request-path case), one an entry half-way through prices, and one the
 //!   OPENING entry prices (a walk from the newest entry visits every entry before it finds it).
 //! - `FeeEras::charge` then `refund` of an era already recorded, at 1, 3 and 16 eras, and the first
 //!   charge of an era on an empty split (the budget bucket's per-request fee count).
-//! - `HistoryView::card_for_raw_era` (the card counts accrued under one entry are priced with, any
+//! - `HistoryView::rate_card_for_raw_era` (the rate card counts accrued under one entry are priced with, any
 //!   later amendment applied), for the opening entry's era.
 //!
 //! The history is the opening entry, then configuration edits each effective from its own later
@@ -88,7 +88,7 @@ fn history(n: u64) -> History {
         history.append(PriceEntryDraft {
             effective_from,
             effective_until,
-            card: RateCard::absent(0),
+            rate_card: RateCard::absent(0),
             appended_at: from,
             author,
         });
@@ -134,22 +134,22 @@ fn main() {
         // An instant an entry half-way through the history prices (the opening one at size 1).
         let middle = 500 * n + 10;
         assert!(
-            view.card_at(early).is_some()
-                && view.card_at(late).is_some()
-                && view.card_at(middle).is_some()
+            view.rate_card_at(early).is_some()
+                && view.rate_card_at(late).is_some()
+                && view.rate_card_at(middle).is_some()
         );
-        assert!(view.card_for_raw_era(era, early).is_some());
-        measure(&plan, &format!("card_at oldest entries={n}"), || {
-            black_box(view.card_at(black_box(early)));
+        assert!(view.rate_card_for_raw_era(era, early).is_some());
+        measure(&plan, &format!("rate_card_at oldest entries={n}"), || {
+            black_box(view.rate_card_at(black_box(early)));
         });
-        measure(&plan, &format!("card_at newest entries={n}"), || {
-            black_box(view.card_at(black_box(late)));
+        measure(&plan, &format!("rate_card_at newest entries={n}"), || {
+            black_box(view.rate_card_at(black_box(late)));
         });
-        measure(&plan, &format!("card_at middle entries={n}"), || {
-            black_box(view.card_at(black_box(middle)));
+        measure(&plan, &format!("rate_card_at middle entries={n}"), || {
+            black_box(view.rate_card_at(black_box(middle)));
         });
-        measure(&plan, &format!("card_for_raw_era entries={n}"), || {
-            black_box(view.card_for_raw_era(black_box(era), black_box(early)));
+        measure(&plan, &format!("rate_card_for_raw_era entries={n}"), || {
+            black_box(view.rate_card_for_raw_era(black_box(era), black_box(early)));
         });
     }
 }

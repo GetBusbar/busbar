@@ -226,7 +226,7 @@ fn history_of(entries: &[(u64, f64)]) -> crate::root::kernel::PinnedHistory {
         history.append(busbar_kernel_ledger::cost::PriceEntryDraft {
             effective_from: if n == 0 { 0 } else { *from },
             effective_until: None,
-            card,
+            rate_card: card,
             appended_at: *from,
             author: busbar_kernel_ledger::cost::Author::Config {
                 policy_epoch: n as u64,
@@ -471,7 +471,7 @@ fn fee_history_of(
         history.append(busbar_kernel_ledger::cost::PriceEntryDraft {
             effective_from: if n == 0 { 0 } else { *from },
             effective_until: None,
-            card,
+            rate_card: card,
             appended_at: *from,
             author: busbar_kernel_ledger::cost::Author::Config {
                 policy_epoch: n as u64,
@@ -518,7 +518,7 @@ fn invoice_micros(
         .map_or(0, busbar_kernel_ledger::cost::PriceEntry::effective_from);
     let bucket_start_secs = arrived_ms / 1_000 / 86_400 * 86_400;
     let at = invoice::row_priced_at_ms(bucket_start_secs, era);
-    let (_, card) = view.card_at(at).expect("a card covers every instant");
+    let (_, card) = view.rate_card_at(at).expect("a card covers every instant");
     let unit = |k: &str| {
         report
             .usage
@@ -740,7 +740,7 @@ async fn an_unpriced_class_on_a_present_card_keeps_its_counts_row_and_the_read_r
 
     use busbar_core_admin::v1::service::read_path_money as invoice;
     let view = history.view();
-    let (_, card) = view.card_at(at.ms()).expect("the card is in force");
+    let (_, card) = view.rate_card_at(at.ms()).expect("the card is in force");
     let row = invoice::UsageBreakdown {
         tokens_input: 1_000u64.into(),
         tokens_output: 250u64.into(),
