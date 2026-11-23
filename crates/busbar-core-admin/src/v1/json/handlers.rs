@@ -3689,10 +3689,9 @@ pub(crate) async fn plugin_schema(
                     Cond::InvalidQueryValue,
                 );
             }
-            return match cached_linked_plugin_schema(&handle.load(), &name) {
-                Some(view) => ok_json(StatusCode::OK, &view),
-                None => err_json(&AdminError::not_found(format!("linked plugin `{name}`"))),
-            };
+            // No admitted image is held in a startup statement cache: every image, however it
+            // arrived, is read from the registry below. This explicit lookup finds nothing.
+            return err_json(&AdminError::not_found(format!("linked plugin `{name}`")));
         }
         if source != "installed_archive" {
             return err_json_cond(
@@ -3763,9 +3762,6 @@ pub(crate) async fn plugin_schema(
         return ok_json(StatusCode::OK, &selection);
     }
     let Some(loadable) = current.plugin_registry.resolve(&name) else {
-        if let Some(view) = cached_linked_plugin_schema(&current, &name) {
-            return ok_json(StatusCode::OK, &view);
-        }
         return err_json(&AdminError::not_found(format!("plugin `{name}`")));
     };
     let trust = loaded_image_trust(&current, &loadable);
@@ -3783,32 +3779,6 @@ pub(crate) async fn plugin_schema(
             "restart_required_default": kind_restart_default(&current, &loadable.kind),
         }),
     )
-}
-
-fn cached_linked_plugin_schema(
-    app: &busbar_kernel::state::App,
-    name: &str,
-) -> Option<serde_json::Value> {
-    let stated = app
-        .plugin_admission?
-        .linked_configuration()
-        .into_iter()
-        .find(|row| row.name == name || row.alias == name)?;
-    let configuration = crate::v1::plugin_configuration::configuration(
-        &stated.kind,
-        stated.configuration.as_ref(),
-        "linked_statement",
-        true,
-    );
-    let publisher = stated.publisher.clone();
-    let mut view = crate::v1::service::inspect_plugin_view(
-        stated,
-        busbar_kernel::admission::Judged::Trusted { publisher },
-        |kind| kind_restart_default(app, kind),
-    );
-    view["source"] = json!("statement");
-    view["configuration"] = json!(configuration);
-    Some(view)
 }
 
 fn loaded_plugin_configuration(
