@@ -2810,13 +2810,14 @@ async fn a_unit_admitted_on_a_delegated_token_is_refused_a_ticket() {
         })
         .expect("delegate")
         .token;
-    let authority = match crate::auth::keys_arm_verdict(Some(&gov), Some(&token), 1_000, None) {
-        crate::auth::ChainVerdict::Identified {
-            signed_authority: Some(authority),
-            ..
-        } => authority,
-        _ => panic!("the delegate verifies on the data plane"),
-    };
+    let authority =
+        match crate::auth::keys_arm_verdict(Some(&gov), Some(token.as_str()), 1_000, None) {
+            crate::auth::ChainVerdict::Identified {
+                signed_authority: Some(authority),
+                ..
+            } => authority,
+            _ => panic!("the delegate verifies on the data plane"),
+        };
     let mut r = rig();
     r.s.admit(
         &"minter".into(),
@@ -3061,13 +3062,14 @@ async fn a_delegated_unit_is_judged_as_its_effective_key_never_the_root_row() {
         })
         .expect("delegate")
         .token;
-    let authority = match crate::auth::keys_arm_verdict(Some(&*gov), Some(&token), now, None) {
-        crate::auth::ChainVerdict::Identified {
-            signed_authority: Some(authority),
-            ..
-        } => authority,
-        _ => panic!("the delegate verifies on the data plane"),
-    };
+    let authority =
+        match crate::auth::keys_arm_verdict(Some(&*gov), Some(token.as_str()), now, None) {
+            crate::auth::ChainVerdict::Identified {
+                signed_authority: Some(authority),
+                ..
+            } => authority,
+            _ => panic!("the delegate verifies on the data plane"),
+        };
     assert!(r
         .s
         .units()
