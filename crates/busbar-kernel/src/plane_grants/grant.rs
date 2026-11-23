@@ -5,7 +5,7 @@
 //! The admission walk and the ENTITLE answer both judge through [`Grants::permits`], so the
 //! two cannot disagree. Core names no kind: a kind is whatever the route or the plane declares.
 //!
-//! The rule: KEY ACCESS IS DENY BY DEFAULT (ARCH-DECISIONS 7). A key or role binding reaches only
+//! The rule: KEY ACCESS IS DENY BY DEFAULT (architecture rule 7). A key or role binding reaches only
 //! the kinds it is granted. Per plane (`allowed_<root term>`, the root term as the plane declares it,
 //! never pluralised by core; it grants every kind that plane declares): a list is those items, `["*"]` is every
 //! item of that kind, `[]` or absent is none. A grant that states no list at all reaches nothing,
@@ -57,6 +57,13 @@ impl<'k> Grants<'k> {
             Reach::Listed => self.of_kind(kind).any(|stated| stated == item),
             Reach::None => false,
         }
+    }
+
+    /// Whether the grant reaches every item of `kind` (`["*"]` alone): what an item outside any
+    /// named group, such as a lane in no pool, is judged by.
+    #[must_use]
+    pub fn reaches_every(&self, kind: &str) -> bool {
+        !self.admin && !kind.is_empty() && matches!(self.kind(kind), Reach::All)
     }
 
     /// Whether the grant reaches any item of `kind` at all: what is judged before the plane
@@ -193,8 +200,8 @@ pub fn grant_field_in<'d>(
 }
 
 /// The kinds a grant field grants: every scope kind of the plane whose root term the field names
-/// after `allowed_`, exactly (a plane granting at more than one granularity, as a tool plane's
-/// server and tool, is granted at each by its one list). Anything else (another spelling, an
+/// after `allowed_`, exactly (a plane granting at more than one granularity, as a plane granting a
+/// server and each of its entries, is granted at each by its one list). Anything else (another spelling, an
 /// unknown term, an empty term) names no kind.
 #[must_use]
 pub fn grant_kinds_in<'d>(
@@ -217,7 +224,7 @@ pub fn grant_kind_in<'d>(
     grant_kinds_in(planes, field).and_then(|kinds| kinds.first().copied())
 }
 
-/// The pool grant every build reads (`allowed_pools`, kind `pool`): the one grant 1.5.5 had, held
+/// The member set grant every build reads (`allowed_pools`, kind `pool`): the one grant 1.5.5 had, held
 /// by the contract's own record shapes ([`ScopeRef::pool`]), so it is named whatever plane is
 /// loaded.
 const POOL_PLANE: (&str, &[&str]) = ("pools", &["pool"]);
@@ -268,7 +275,7 @@ pub fn declare_root_term<'a>(term: &str, kinds: impl IntoIterator<Item = &'a str
     }
 }
 
-/// The loaded planes' declarations, `(root term, scope kinds)`: the pool grant, the registered
+/// The loaded planes' declarations, `(root term, scope kinds)`: the member set grant, the registered
 /// planes, then the planes the loaded images describe.
 fn declared_planes() -> impl Iterator<Item = (&'static str, &'static [&'static str])> {
     let described = DESCRIBED

@@ -19,17 +19,16 @@ use super::loader::boot::{BindOwner, InboundBind};
 use super::min3_boot::transports::ServedTransport;
 use super::min3_framers::NativeFramers;
 use super::min3_physical::{assemble_admin_slot, assemble_slot, NativeSlots, SlotOwners};
-use super::serve::{ChainAuth, Served};
+use super::serve::{ChainAuth, CoreMount, Served};
 
 pub(crate) struct NativeListenerPlan {
     needs: ListenerNeeds,
     suppliers: BTreeMap<String, ServedTransport>,
-    /// The admitted instance declaring D_PROTOCOL `websocket` (§12.27's upgrade target), if any.
+    /// The admitted instance declaring an HTTP upgrade word (D_UPGRADE_WORD; §12.27's upgrade target), if any.
     websocket: Option<ServedTransport>,
+    /// The routes served beside core's own on every data slot ([`CoreMount`]); none in production.
+    core_mounts: Vec<CoreMount>,
 }
-
-/// The protocol a ROUTE_UPGRADE route is handed to (§12.27).
-const UPGRADE_PROTOCOL: &str = "websocket";
 
 impl std::fmt::Debug for NativeListenerPlan {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -68,8 +67,17 @@ impl NativeListenerPlan {
         Ok(Self {
             needs,
             suppliers,
-            websocket: framers.for_protocol(UPGRADE_PROTOCOL),
+            websocket: framers.for_upgrade()?,
+            core_mounts: Vec::new(),
         })
+    }
+
+    /// Serve `mounts` beside core's own routes on every data slot, as core lines: a test's own
+    /// handlers, admitted, routed and answered by the real listener.
+    #[cfg(test)]
+    pub(crate) fn with_core_mounts(mut self, mounts: Vec<CoreMount>) -> Self {
+        self.core_mounts = mounts;
+        self
     }
 
     pub(crate) fn binds(&self) -> &[InboundBind] {
@@ -123,7 +131,21 @@ impl NativeListenerPlan {
                     }
                 }
                 let core = core_lines(app, served);
-                if owners.core.as_ref() != core.as_slice() {
+                // The owners declare core's own lines, then the routes served beside them.
+                let planned = core
+                    .iter()
+                    .map(|(path, method, auth)| (path, method, auth))
+                    .chain(
+                        self.core_mounts
+                            .iter()
+                            .map(|(path, method, auth, _)| (path, method, auth)),
+                    );
+                if !owners
+                    .core
+                    .iter()
+                    .map(|(path, method, auth)| (path, method, auth))
+                    .eq(planned)
+                {
                     return Err(
                         "native listener core policy differs from the actual candidate mounts"
                             .into(),
@@ -151,6 +173,7 @@ impl NativeListenerPlan {
                     &built_in,
                     &route_chains,
                     &served_core,
+                    &self.core_mounts,
                 )?;
                 // A hook's child_dispatch grant names a plane, route and member this generation
                 // serves, or the generation is refused (DESIGN-REFINE section 23).
