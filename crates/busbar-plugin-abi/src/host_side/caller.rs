@@ -159,7 +159,7 @@ pub enum Verdict {
 }
 
 /// Round 32 (TRANSPORT-SECURITY-POLICY §3): the one transport-security decision, called by the connector's
-/// OPEN/STARTTLS/FETCH handlers (C1, before the pool lookup and DNS) and by the registry over a `check`'s
+/// OPEN/STARTTLS/FETCH handlers (C1, before the connection lookup and DNS) and by the registry over a `check`'s
 /// ENDPOINTs (L2) and K7 over a transport instance's core-known client endpoints. No kind, module or loopback
 /// parameter, no DNS, no allocation. TLS_* → Verify (WaiveVerify only under UNVERIFIED_TLS); TLS_NONE, `unix:`
 /// and `http://` → Plain only under PLAINTEXT, else Refuse. It lives here (host side, H1) and not in the connector
