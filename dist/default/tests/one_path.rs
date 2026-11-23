@@ -16,8 +16,9 @@
 //!   approval.
 //! - `approve_same_grammar_every_plane`: one grant grammar, `allowed_<root term>` over the terms the
 //!   planes declare (read from their describe); absent grants nothing, on every plane alike.
-//! - `admit_audit_same_row_every_plane`: one unit record shape, usage as (unit, count).
-//! - `route_one_walk_every_plane`: one member walk; the lane is `<plane>/<member>`, a direct
+//! - `admit_audit_same_row_every_plane`: one unit record shape, usage as `{classes, fee_count}`; the
+//!   anonymous streaming mint is refused by design (core issues no credential to an anonymous caller).
+//! - `route_one_walk_every_plane`: one member walk; the lane is `<plane>\u{1f}<member>`, a direct
 //!   member request and a named-group request alike.
 //! - `empty_chain_same_refusal_every_plane`: `auth.chain: []` is refused at load with one text,
 //!   whichever planes are configured.
@@ -1129,20 +1130,50 @@ fn keys(record: &Value) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
+/// The planes that seal a unit for an anonymous caller. Streaming is not one of them: its mint asks
+/// core to issue the caller a credential, and core never issues one to an anonymous caller
+/// (`port_intents` `issues()`), so the anonymous mint is refused before any unit opens (RULED by
+/// design, integrator PM).
+const SEALING: [&str; 4] = ["llm", "decisions", "a2a", "mcp"];
+
+/// The anonymous streaming mint is refused, by design: core issues no credential to an anonymous
+/// caller. `None` when it was; else the failure line.
+fn streaming_refused(reply: &Reply) -> Option<String> {
+    (succeeded(reply)).then(|| {
+        format!(
+            "streaming: the anonymous mint was served, yet core issues no credential to an \
+             anonymous caller: {} {}",
+            reply.status,
+            reply.text()
+        )
+    })
+}
+
+/// Whether `value` is an exact whole count as the record states one: decimal text.
+fn decimal(value: &Value) -> bool {
+    value
+        .as_str()
+        .is_some_and(|text| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// ADMIT and AUDIT: one served request per plane leaves one unit record per plane, every record
-/// of one shape: the plane instance, its usage as (unit, count) pairs the plane declared, and no
-/// column of one plane's vocabulary (`model`, token counts).
+/// of one shape: the plane instance, its usage as the product states it (`UnitUsage`: `classes`,
+/// the plane-declared class -> exact decimal count, and `fee_count`), and no column of one plane's
+/// vocabulary (`model`, token counts).
 #[test]
 fn admit_audit_same_row_every_plane() {
     let base = Scripted::start(200, &chat_answer(1, 1));
     let (node, _far) = standard("admit", &base, FULL_BINDING);
-    for plane in PLANES {
-        let _ = request(&node, plane, target(plane));
-    }
-    let items = records(&node, &PLANES).unwrap_or_else(|why| panic!("{why}"));
     let mut failures = Vec::new();
-    let mut shapes = BTreeSet::new();
     for plane in PLANES {
+        let reply = request(&node, plane, target(plane));
+        if plane == "streaming" {
+            failures.extend(streaming_refused(&reply));
+        }
+    }
+    let items = records(&node, &SEALING).unwrap_or_else(|why| panic!("{why}"));
+    let mut shapes = BTreeSet::new();
+    for plane in SEALING {
         for record in items
             .iter()
             .filter(|r| r["instance"].as_str() == Some(plane))
@@ -1153,21 +1184,17 @@ fn admit_audit_same_row_every_plane() {
                     "{plane}: the record has a `model` column: {record}"
                 ));
             }
-            let pairs = record["usage"]
-                .as_array()
-                .map(|pairs| pairs.to_vec())
-                .unwrap_or_default();
-            let unit_count = |u: &Value| {
-                u.as_object().is_some_and(|m| {
-                    m.len() == 2
-                        && m.get(&"unit").is_some_and(Value::is_str)
-                        && m.get(&"count").is_some_and(Value::is_u64)
-                })
-            };
-            if record["usage"].as_array().is_none() || !pairs.iter().all(unit_count) {
+            let usage = &record["usage"];
+            let shaped = usage.as_object().is_some_and(|m| {
+                m.len() == 2
+                    && m.get(&"classes")
+                        .and_then(Value::as_object)
+                        .is_some_and(|classes| classes.iter().all(|(_, count)| decimal(count)))
+                    && m.get(&"fee_count").is_some_and(Value::is_u64)
+            });
+            if !shaped {
                 failures.push(format!(
-                    "{plane}: the record's usage is not (unit, count) pairs: {}",
-                    record["usage"]
+                    "{plane}: the record's usage is not {{classes: {{class: count}}, fee_count}}: {usage}"
                 ));
             }
         }
@@ -1181,29 +1208,32 @@ fn admit_audit_same_row_every_plane() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// ROUTE: one member walk. Every plane's record names its lane `<plane>/<member>`; on the plane
-/// that walks member groups, a request naming the member directly and one naming its group walk to
-/// the same lane.
+/// ROUTE: one member walk. Every plane's record names its lane `<plane>\u{1f}<member>` (the
+/// product's target: plane and member joined by the unit separator); on the plane that walks member
+/// groups, a request naming the member directly and one naming its group walk to the same lane.
 #[test]
 fn route_one_walk_every_plane() {
     let base = Scripted::start(200, &chat_answer(1, 1));
     let (node, _far) = standard("route", &base, FULL_BINDING);
-    for plane in PLANES {
-        let _ = request(&node, plane, target(plane));
-    }
-    let direct = request(&node, "llm", "test-model");
-    let items = records(&node, &PLANES).unwrap_or_else(|why| panic!("{why}"));
     let mut failures = Vec::new();
     for plane in PLANES {
+        let reply = request(&node, plane, target(plane));
+        if plane == "streaming" {
+            failures.extend(streaming_refused(&reply));
+        }
+    }
+    let direct = request(&node, "llm", "test-model");
+    let items = records(&node, &SEALING).unwrap_or_else(|why| panic!("{why}"));
+    for plane in SEALING {
         for record in items
             .iter()
             .filter(|r| r["instance"].as_str() == Some(plane))
         {
             let lane = record["target"].as_str().unwrap_or("");
-            let member = lane.strip_prefix(&format!("{plane}/")).unwrap_or("");
+            let member = lane.strip_prefix(&format!("{plane}\u{1f}")).unwrap_or("");
             if member.is_empty() {
                 failures.push(format!(
-                    "{plane}: the lane is not `{plane}/<member>`: {:?}",
+                    "{plane}: the lane is not `{plane}\\u{{1f}}<member>`: {:?}",
                     record["target"]
                 ));
             }
