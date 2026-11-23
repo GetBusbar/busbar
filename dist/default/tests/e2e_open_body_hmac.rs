@@ -212,7 +212,27 @@ fn node(tag: &str, tls: &Pki, members: &[&Member], head_budget: Option<Duration>
         "  groups:\n    session:\n      members: [{}]\n",
         order.join(", ")
     ));
+    // Every configured member is a trust-book counterparty, as every plane's is: the operator
+    // approves each one in `trust.framing`, item-wise as the tools tests approve their servers,
+    // and the member's `tls.trust` is the root that approval stands on.
+    section.push_str("trust:\n  framing:\n");
+    let digest = exchange_digest();
+    for name in &order {
+        section.push_str(&format!(
+            "    {name}:\n      items:\n        {EXCHANGE}: \"{digest}\"\n"
+        ));
+    }
     deployment.section(&section).boot()
+}
+
+/// The one exchange the plane opens on a member, as the operator's approval names it.
+const EXCHANGE: &str = "stream";
+
+/// The approved digest of [`EXCHANGE`]: the request line the plane opens it with, under SHA-256.
+fn exchange_digest() -> String {
+    let mut h = busbar_contract::crypto::Sha256::new();
+    h.update(b"POST /stream");
+    format!("sha256:{}", hex::encode(h.finish()))
 }
 
 type Caller = JoinHandle<(Duration, Result<WsSession, u16>)>;
