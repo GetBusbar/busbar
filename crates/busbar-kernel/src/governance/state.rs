@@ -1700,20 +1700,20 @@ impl GovState {
             }
             // FLEET-EXACT (BUDGET-FLEET-CAP): on a shared store this node also spends only the
             // credit the fleet granted it. A lease short of fleet credit waits out the window; a
-            // lease this node could not top up (the store failed) carries no retry time.
+            // lease this node could not top up (the store failed) carries no retry time. A
+            // shortfall on a budget of a unit is that budget's refusal, as on one node.
             if let Err(short) =
                 self.fleet
                     .check(bucket, map.get(bucket.bucket_id), window, cost, fee)
             {
                 drop(guards);
                 drop(grant);
+                let block = fleet_block(bucket, short.metric);
                 return Err(bucket_refusal(
                     bucket,
-                    short.metric,
-                    None,
-                    bucket
-                        .downgrade_text
-                        .filter(|_| short.metric == "budget" && short.exhausted),
+                    block.metric,
+                    block.of,
+                    block.downgrade(bucket).filter(|_| short.exhausted),
                     if short.exhausted {
                         super::window_end(bucket.window, now)
                             .map(|end| end.saturating_sub(now).max(1))
@@ -2684,6 +2684,37 @@ impl Block {
                 .find(|budget| budget.unit == unit)
                 .and_then(|budget| budget.downgrade_text.as_ref()),
         }
+    }
+}
+
+/// The block a fleet shortfall on `bucket` names ([`super::fleet_cap::Short`]). The fleet record
+/// holds one entry per unit, at the smaller of the unit's named caps and its budget, and is short
+/// under the unit's name; that shortfall is the unit's BUDGET (metric `budget`, `of` the unit, its
+/// downgrade) when the budget's cap is the one that binds: the bucket names no cap of the unit, or
+/// only larger ones. At an equal named cap the named cap refuses, as [`bucket_blocked`] judges
+/// named caps before budgets. Every other metric (requests, money, a plain count cap) is itself.
+fn fleet_block(bucket: &crate::cost::ChainBucket<'_>, metric: &'static str) -> Block {
+    let budget = bucket
+        .unit_budgets
+        .iter()
+        .find(|budget| budget.unit == metric)
+        .filter(|budget| {
+            bucket
+                .unit_caps
+                .iter()
+                .all(|&(name, cap)| name != metric || budget.cap < cap)
+        });
+    match budget {
+        Some(budget) => Block {
+            metric: "budget",
+            of: Some(budget.unit),
+            refused: false,
+        },
+        None => Block {
+            metric,
+            of: None,
+            refused: false,
+        },
     }
 }
 
