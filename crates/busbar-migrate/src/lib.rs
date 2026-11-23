@@ -460,7 +460,7 @@ impl Plan {
     }
 
     /// For the converting boot: what [`Plan::held`] answers for config.yaml carries each 1.5.5
-    /// admin token reference in the settings shape the write gives it, without resolving it (the
+    /// admin credential reference in the settings shape the write gives it, without resolving it (the
     /// converting boot judges the document before the write can resolve the reference), so the
     /// strict read takes the operator definition. [`Plan::planned`] and the write are unchanged:
     /// the write resolves the reference once the instances opened and writes its digest.

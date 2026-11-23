@@ -195,7 +195,7 @@ pub struct App {
     /// any `browser_login` method is configured). Rebuilt on every apply/reload.
     pub public_url: Option<String>,
     /// THE ISSUER OF CORE CREDENTIALS (OAUTH-CORE section 2): built on every boot and reload, with
-    /// or without an `oauth_as:` settings block, and serving nothing until its preconditions hold
+    /// or without an issuer settings block, and serving nothing until its preconditions hold
     /// (`public_url`, a core store, a protected resource). `None` only in a build that links no
     /// owner (`crate::issuer::seam`); the composition root always installs one.
     ///

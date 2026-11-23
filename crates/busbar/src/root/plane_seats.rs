@@ -1317,7 +1317,7 @@ fn probe_targets(seat: &SeatMemberSet) -> Vec<ProbeTarget> {
 /// The breaker cell of each group the seat walks: a catalog group's configured block, a section group's
 /// configured block, else the default cell. A plane stating `FB_TRIP_ONLY` in `facts` holds every one
 /// of them to refuse on a trip and nothing less (docs/circuit-breaker.md, "The breaker on the MCP and
-/// A2A planes"): a failure below the trip threshold benches no cell of its seat.
+/// peer planes"): a failure below the trip threshold benches no cell of its seat.
 fn breaker_policy(
     seat: &SeatMemberSet,
     catalog: Option<&CatalogSeat>,

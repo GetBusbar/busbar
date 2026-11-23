@@ -251,7 +251,7 @@ pub(crate) fn admin_routes(
             endpoints::readyz_route,
         );
     // The authorization server's operator approval pages (#140, OAUTH-APPROVAL-LISTENER r2): admin pages,
-    // mounted on every admin listener whether or not `oauth_as:` is on (each answers 404 while it is off).
+    // mounted on every admin listener whether or not the issuer is on (each answers 404 while it is off).
     let admin = crate::issuer::seam::mount_operator(admin);
     let (admin, routes) = crate::admin::seam::mount_admin(admin).into_parts();
     (
