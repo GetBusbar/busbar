@@ -113,11 +113,7 @@ impl Node {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
-            .map_or(0, |book| {
-                book.values()
-                    .filter(|entry| matches!(entry.state, RetainedState::Native(_)))
-                    .count()
-            })
+            .map_or(0, super::terminal_book::TerminalBook::native_len)
     }
 
     /// Install original physical/audit ownership before opening the monetary callback gate.
