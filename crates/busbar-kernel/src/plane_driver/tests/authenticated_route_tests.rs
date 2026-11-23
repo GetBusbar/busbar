@@ -343,6 +343,7 @@ fn request(unit: u64, key: VirtualKey) -> Request {
         crate::host_units::UnitRecord {
             principal: Some(Arc::new(key)),
             depth: 0,
+            delegate: None,
         }
     ));
     let context = InvocationContext::new(

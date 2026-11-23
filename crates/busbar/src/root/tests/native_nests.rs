@@ -201,6 +201,7 @@ async fn nested_child_of_a_keyed_parent_is_refused_on_a_principal_route() {
     let parent = UnitRecord {
         principal: Some(Arc::clone(&key)),
         depth: 0,
+        delegate: None,
     };
     let (money, creds) =
         child_admission(&parent, &nest_of(&parent, Some(Arc::clone(&key)))).expect("admitted");
@@ -236,6 +237,7 @@ fn nested_child_with_a_forged_principal_is_refused() {
     let parent = UnitRecord {
         principal: Some(Arc::clone(&key)),
         depth: 0,
+        delegate: None,
     };
     for claimed in [Some(parent_key()), None] {
         assert_eq!(
@@ -246,6 +248,7 @@ fn nested_child_with_a_forged_principal_is_refused() {
     let anonymous = UnitRecord {
         principal: None,
         depth: 0,
+        delegate: None,
     };
     assert_eq!(
         child_admission(&anonymous, &nest_of(&anonymous, None)).err(),
@@ -788,6 +791,7 @@ mod nest_custody {
                 UnitRecord {
                     principal: key.cloned(),
                     depth: 0,
+                    delegate: None,
                 },
             );
             let lease = self.budget.try_enter(AdmissionClass::Data).unwrap();
@@ -846,6 +850,7 @@ mod nest_custody {
                 UnitRecord {
                     principal: Some(Arc::clone(key)),
                     depth: 1,
+                    delegate: None,
                 },
             );
             self.snapshot.frames.lock().unwrap().insert(
@@ -1375,6 +1380,7 @@ mod nest_custody {
         let record = UnitRecord {
             principal: Some(Arc::clone(&key)),
             depth: 0,
+            delegate: None,
         };
         let child = bound_nest(1, &key, grant_of("m-anthropic", 1_000_000), Arc::default());
         let (money, creds) = child_admission(&record, &child).expect("admitted");
@@ -1937,6 +1943,7 @@ mod nest_custody {
             UnitRecord {
                 principal: Some(Arc::clone(&key)),
                 depth: 1,
+                delegate: None,
             },
         );
         rig.snapshot.frames.lock().unwrap().insert(
