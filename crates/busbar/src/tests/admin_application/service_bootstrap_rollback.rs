@@ -117,8 +117,10 @@ async fn rollback_refuses_the_anchor_below_its_operator_bootstrap_floor_before_a
     std::fs::write(
         &config_path,
         busbar_contract::yaml::to_string(
-            &busbar_contract::json::to_yaml(&busbar_contract::json::to_value(&document).unwrap())
-                .unwrap(),
+            &busbar_contract::json::to_yaml(
+                &crate::distribution::rig::native_admin::exact_document(&document),
+            )
+            .unwrap(),
         )
         .unwrap(),
     )
@@ -332,8 +334,13 @@ async fn safe_anchor_and_nonanchor_rollbacks_preserve_the_existing_pin_merge() {
         let providers_path = directory.join("providers.yaml");
         std::fs::write(
             &config_path,
-            busbar_contract::yaml::to_string(&busbar_contract::json::to_yaml(&document).unwrap())
+            busbar_contract::yaml::to_string(
+                &busbar_contract::json::to_yaml(
+                    &crate::distribution::rig::native_admin::exact_document(&document),
+                )
                 .unwrap(),
+            )
+            .unwrap(),
         )
         .unwrap();
         std::fs::write(&providers_path, "{}\n").unwrap();
@@ -483,8 +490,10 @@ async fn an_upload_cannot_replace_the_anchor_with_a_target_only_the_running_pin_
     std::fs::write(
         &config_path,
         busbar_contract::yaml::to_string(
-            &busbar_contract::json::to_yaml(&busbar_contract::json::to_value(&document).unwrap())
-                .unwrap(),
+            &busbar_contract::json::to_yaml(
+                &crate::distribution::rig::native_admin::exact_document(&document),
+            )
+            .unwrap(),
         )
         .unwrap(),
     )
@@ -515,8 +524,10 @@ async fn an_upload_cannot_replace_the_anchor_with_a_target_only_the_running_pin_
         .build()
         .unwrap();
     let response = client.post(format!("http://{addr}/api/v1/admin/plugins")).header("authorization", "Bearer admintok").json(&json::json!({"file":"target.tar.gz", "tarball_b64":base64::engine::general_purpose::STANDARD.encode(&target)})).send().await.unwrap();
-    assert_eq!(response.status().as_u16(), 409);
-    let error = json::parse_value(&response.bytes().await.unwrap()).unwrap();
+    let status = response.status().as_u16();
+    let body = response.bytes().await.unwrap();
+    assert_eq!(status, 409, "{}", String::from_utf8_lossy(&body));
+    let error = json::parse_value(&body).unwrap();
     let message = error["error"]["message"].as_str().unwrap();
     assert!(
         message.contains("bootstrap dependency") && message.contains("install"),
