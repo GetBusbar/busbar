@@ -2334,7 +2334,17 @@ where
         let mut registrations_open = true;
 
         let mut clock = None;
-        match applied(&mut task, &mut conn, &mut io, write_timeout, &mut clock).await {
+        // A write turn's future exists only while the turn runs. Keeping it inline reserves its
+        // largest frame in the connection's driver even while the connection is idle.
+        match Box::pin(applied(
+            &mut task,
+            &mut conn,
+            &mut io,
+            write_timeout,
+            &mut clock,
+        ))
+        .await
+        {
             Flow::Go => {}
             flow => return finished(flow, conn, io),
         }
@@ -2570,21 +2580,25 @@ where
                     if io.ledger().takes_pieces(stream) {
                         // The piece and every piece of the stream already queued behind it: one turn,
                         // one write.
-                        let flow = match task
-                            .feed(
-                                &mut conn,
-                                &mut io,
-                                (stream, piece),
-                                write_timeout,
-                                &mut clock,
-                            )
-                            .await
-                        {
-                            Flow::Go => {
-                                owed(&mut task, &mut conn, &mut io, write_timeout, &mut clock).await
+                        let flow = Box::pin(async {
+                            match task
+                                .feed(
+                                    &mut conn,
+                                    &mut io,
+                                    (stream, piece),
+                                    write_timeout,
+                                    &mut clock,
+                                )
+                                .await
+                            {
+                                Flow::Go => {
+                                    owed(&mut task, &mut conn, &mut io, write_timeout, &mut clock)
+                                        .await
+                                }
+                                flow => flow,
                             }
-                            flow => flow,
-                        };
+                        })
+                        .await;
                         match flow {
                             Flow::Go => continue,
                             flow => return finished(flow, conn, io),
@@ -2619,7 +2633,15 @@ where
             if let Err(ended) = answered {
                 return over(&mut io, ended);
             }
-            match applied(&mut task, &mut conn, &mut io, write_timeout, &mut clock).await {
+            match Box::pin(applied(
+                &mut task,
+                &mut conn,
+                &mut io,
+                write_timeout,
+                &mut clock,
+            ))
+            .await
+            {
                 Flow::Go => {}
                 flow => return finished(flow, conn, io),
             }
