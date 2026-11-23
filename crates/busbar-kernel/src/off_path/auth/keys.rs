@@ -217,12 +217,36 @@ pub(crate) mod self_keys {
                     return Ok(txn.done(()));
                 };
 
-                let persist = crate::governance::group_provision::persist_provisioned_group_async(
-                    installed.clone(),
-                    leaf,
-                    actor.to_owned(),
-                );
-                Ok(txn.commit_async(installed, persist, ()))
+                let current = Arc::clone(current);
+                let groups = installed.groups_registry.clone();
+                let actor = actor.to_owned();
+                Ok(txn.store_write_async(async move {
+                    use crate::config::transaction::Outcome;
+                    let (next, rotation, limits) =
+                        crate::off_path::governance::runtime::group_provision_generation(
+                            &current, groups,
+                        )
+                        .await?;
+                    let installed = Arc::new(next);
+                    let persist =
+                        crate::governance::group_provision::persist_provisioned_group_async(
+                            installed.clone(),
+                            leaf,
+                            actor,
+                        );
+                    Ok(Outcome::commit_rates_async_then(
+                        installed,
+                        persist,
+                        limits,
+                        "self-serve group.provision".to_owned(),
+                        async move {
+                            if let Some(rotation) = rotation {
+                                rotation.await;
+                            }
+                            Ok(Outcome::Value(()))
+                        },
+                    ))
+                }))
             })
             .await
             .map_err(|e: crate::config::transaction::TxnError| e.message())
