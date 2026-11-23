@@ -342,18 +342,15 @@ impl CostModel {
                     .into_iter()
                     .flatten()
                     .map(|(lane, entry)| {
-                        // The token classes as the lane prices them: by `units` on a 1.6.0 lane
-                        // (a class it leaves out has no price), else by the 1.5.5 fields.
-                        let prices = busbar_contract::records::RESERVED_UNITS
+                        // Every class the lane prices, as its generic price view names it, in
+                        // micro-units per unit. A rate the rate card cannot hold has no entry: it
+                        // refuses that class, so `routing_price` answers None for it either way.
+                        let prices = entry
+                            .class_rates()
                             .iter()
-                            .filter_map(|class| {
-                                entry
-                                    .token_micro_rate(class)
-                                    .map(|price| ((*class).to_owned(), price))
+                            .filter_map(|(class, nanos)| {
+                                nanos.map(|nanos| (class.to_owned(), nanos as f64 / 1_000.0))
                             })
-                            .chain(entry.units.iter().map(|(class, price)| {
-                                (class.clone(), price.nanos_per_unit() as f64 / 1_000.0)
-                            }))
                             .collect();
                         (lane.clone(), prices)
                     })
