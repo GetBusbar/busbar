@@ -77,6 +77,7 @@ fn boot_with(operator: &str) -> Node {
         dir.join("providers.yaml"),
         "mock:\n  protocol: openai\n  base_url: \"http://127.0.0.1:9\"\n  error_map: {}\n\
          decide:\n  protocol: jev\n  base_url: \"http://127.0.0.1:9\"\n\
+         nano:\n  protocol: nanojev\n  base_url: \"http://127.0.0.1:9\"\n\
          rt:\n  protocol: openai_realtime\n  base_url: \"http://127.0.0.1:9\"\n",
     )
     .expect("providers.yaml");
@@ -98,6 +99,9 @@ store: {{ module: memory }}
   mock:
     api_key: none
   decide:
+    api_key: none
+    auth: bearer
+  nano:
     api_key: none
     auth: bearer
   rt:
