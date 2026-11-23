@@ -199,8 +199,8 @@ fn inventory_fixture() -> (PortDriver, Arc<InventoryPlane>, InventoryInputs) {
             "shared".into(),
             upstream,
         )]))),
-        targets: Arc::new(|pool, member| {
-            if pool != "chat" || member != "plane/test\u{1f}shared" {
+        targets: Arc::new(|set, member| {
+            if set != "chat" || member != "plane/test\u{1f}shared" {
                 return None;
             }
             let mut target = MemberTarget::bare();

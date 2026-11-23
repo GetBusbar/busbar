@@ -241,8 +241,8 @@ fn a_slow_ladder() -> BreakerCfg {
     }
 }
 
-fn adapter_for(pool: &str) -> BreakerAdapter {
-    adapter(BreakerPolicy::new().with_group(pool, a_slow_ladder()))
+fn adapter_for(set: &str) -> BreakerAdapter {
+    adapter(BreakerPolicy::new().with_group(set, a_slow_ladder()))
 }
 
 fn adapter(policy: BreakerPolicy) -> BreakerAdapter {
