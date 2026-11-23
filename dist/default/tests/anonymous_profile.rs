@@ -265,8 +265,7 @@ const SPKI_HEAD: [u8; 12] = [
 /// Serves for the life of the test process; returns its port and the root the card is pinned to.
 fn a2a_agent() -> (u16, String) {
     let signer = SigningKey::from_seed(&[1; 32]).expect("an Ed25519 seed");
-    let root =
-        STANDARD.encode([&SPKI_HEAD[..], &signer.verifying_key().to_bytes()[..]].concat());
+    let root = STANDARD.encode([&SPKI_HEAD[..], &signer.verifying_key().to_bytes()[..]].concat());
     let mut card = json!({
         "name": "conformance agent",
         "description": "answers the conformance run",
@@ -390,8 +389,8 @@ fn write_config(
     std::fs::write(
         dir.join("providers.yaml"),
         format!(
-            "mock:\n  protocol: openai\n  base_url: \"{}\"\n  error_map: {{}}\n{realtime_entry}",
-            upstream.url("")
+            "mock:\n  protocol: openai\n  base_url: \"{base}\"\n  error_map: {{}}\ndecider:\n  protocol: jev\n  base_url: \"{base}\"\n{realtime_entry}",
+            base = upstream.url("")
         ),
     )
     .expect("write providers.yaml");
@@ -411,6 +410,7 @@ store: {{module: memory}}
     module: admin-tokens
     settings: {{ sha256: "{ADMIN_TOKEN_SHA256}" }}
 auth:
+  signing_key: {{ env: ANONYMOUS_SIGNING_KEY }}
   chain: [anonymous]
   admin_auth: [admin-tokens]
   role_bindings:
@@ -419,6 +419,8 @@ auth:
 providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
+  decider:
+    api_key: none
 {realtime_keyed}pools:
   models:
     test-model:
@@ -430,6 +432,11 @@ providers:
     members:
       - {{ model: test-model }}
   # The upstream is plaintext loopback: only the llm plane's own audited acceptance admits that dial.
+  insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
+decisions:
+  models:
+    e2e: {{ provider: decider }}
+    other: {{ provider: decider }}
   insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
 {streams}{extra}"#,
             // `voice-model`: `test-model` is the llm block's (on `mock`), and one model name is one lane.
@@ -448,6 +455,10 @@ fn busbar(config: &Path, args: &[&str]) -> Command {
         .env_remove("BUSBAR_PROVIDERS")
         .env("BUSBAR_ADMIN_TOKEN", ADMIN_TOKEN)
         .env("MOCK_KEY", "k")
+        .env(
+            "ANONYMOUS_SIGNING_KEY",
+            "anonymous-profile-signing-key-for-loopback-tests",
+        )
         .env("RUST_LOG", "info");
     command
 }
