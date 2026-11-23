@@ -1984,7 +1984,11 @@ limits:
     use crate::config::groups::{LimitMetric, LimitWindow};
     let expect = [
         (LimitMetric::Requests, 500, Some(LimitWindow::Minute)),
-        (LimitMetric::Tokens, 100_000, Some(LimitWindow::Hour)),
+        (
+            LimitMetric::Unit("tokens"),
+            100_000,
+            Some(LimitWindow::Hour),
+        ),
         (LimitMetric::Budget, 1_000_000, Some(LimitWindow::Month)),
         (LimitMetric::Concurrent, 5, None),
         (LimitMetric::Requests, 9, Some(LimitWindow::Total)),
