@@ -6,7 +6,8 @@
 //! core needs to give it weighted order, failover, the breaker, affinity, exhaustion, capacity, group limits,
 //! grants, hook targets, metric labels and diagnostics: no core line names `fleet`, `truck`, `convoy` or `axles`.
 //!
-//! - Root term `fleet`: the operator's block is `fleet:`. Members (one registration each) sit at `/trucks/*`, member
+//! - Root term `fleet`: the operator's block is `fleet:`, and the instance name is the same word (its alias, the
+//!   image's one former name). Members (one registration each) sit at `/trucks/*`, member
 //!   sets at `/convoys/*`. The scope kind a group limit names is `convoy`; a caller is granted convoys under
 //!   `allowed_fleet` (the route's walk kind is the root term).
 //! - Its words on core's surfaces (`D_METRIC_LABEL`): `member_set_label=convoy`, `member_label=truck`, and the noun
@@ -313,5 +314,5 @@ impl Plane for WitnessPlane {
     }
 }
 
-busbar_plugin_abi::plugin!(Plane, WitnessPlane, name: "witness-plane");
+busbar_plugin_abi::plugin!(Plane, WitnessPlane, former_names: "fleet", name: "witness-plane");
 busbar_plugin_abi::export!(PLUGIN);
