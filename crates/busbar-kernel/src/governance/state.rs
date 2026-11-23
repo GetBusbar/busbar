@@ -1338,6 +1338,9 @@ impl GovState {
                 remaining_micros,
                 window_start: window,
                 budget_period: bucket.window.to_string(),
+                unit: None,
+                used: None,
+                remaining: None,
             });
         }
         out
