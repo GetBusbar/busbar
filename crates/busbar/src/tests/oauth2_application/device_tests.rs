@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use super::{
-    application_with_resource_auth_at,
-    browser::{send, Jar},
-};
+use super::browser::{send, Jar};
 use base64::Engine as _;
 use busbar_contract::crypto::ecdsa_p256;
 use busbar_contract::json::{self, JsonValueTrait as _, Value};
@@ -16,7 +13,7 @@ const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const CLIENT: &str = "operator-device-client";
 /// The operator credential the deployment's admin chain admits (1.6 has no open admin posture): the
 /// operator's browser presents it to the approval pages on the admin listener.
-const OPERATOR: &str = crate::root::test_plugins::OPERATOR_TOKEN;
+const OPERATOR: &str = super::NATIVE_OPERATOR;
 const ASSERTION_TYPE: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
@@ -65,13 +62,11 @@ struct Subject {
     app: Arc<busbar_kernel::state::App>,
     client: super::Client,
     key: Key,
+    /// The deployment, served for as long as the subject is used.
+    _issuer: super::NativeIssuer,
 }
 
 async fn setup() -> Subject {
-    busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let (admin_listener, admin_listen) = super::bind_admin().await;
-    let origin = format!("https://{}", listener.local_addr().unwrap());
     let key = Key::new();
     let config = OauthAsCfg {
         default_grant: vec!["read".into()],
@@ -85,18 +80,16 @@ async fn setup() -> Subject {
         }],
         ..Default::default()
     };
-    let deployment = super::AsDeployment {
-        public_url: &origin,
-        block: &config,
-    };
-    let app = application_with_resource_auth_at(Some(deployment), true, &admin_listen).await;
-    super::serve_split(Arc::clone(&app), listener, admin_listener, true);
+    // Booted as the binary boots it: the device page is an admin page the native admin listener
+    // judges with the operator credential (D135).
+    let issuer = super::serve_native_issuer("oauth-device", &config).await;
     Subject {
-        origin,
-        admin: format!("http://{admin_listen}"),
-        app,
+        origin: issuer.origin.clone(),
+        admin: issuer.admin.clone(),
+        app: Arc::clone(&issuer.app),
         client: super::client(),
         key,
+        _issuer: issuer,
     }
 }
 
