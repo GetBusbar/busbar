@@ -162,9 +162,9 @@ pub enum LaneHealth {
 #[derive(Clone, PartialEq, Eq)]
 pub struct LaneBreaker<'s> {
     /// The member set whose walk reaches the member: the breaker cell the reading is of.
-    pub pool: &'s str,
+    pub set: &'s str,
     /// The lane's configured member: the member's operator name.
-    pub model: &'s str,
+    pub lane: &'s str,
     /// The configured provider the member is served by.
     pub provider: &'s str,
     /// The provider's base URL, as the member's route dials it.
@@ -186,8 +186,8 @@ pub struct LaneBreaker<'s> {
 impl std::fmt::Debug for LaneBreaker<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LaneBreaker")
-            .field("pool", &self.pool)
-            .field("model", &self.model)
+            .field("set", &self.set)
+            .field("lane", &self.lane)
             .field("provider", &self.provider)
             .field("base_url", &"<redacted>")
             .field("suppressed_since", &self.suppressed_since)
@@ -1745,8 +1745,8 @@ impl PortUpstream for PortEgress {
                 };
                 let suppressed_since = breaker.suppressed_since(member.destination, now);
                 visit(LaneBreaker {
-                    pool: set.as_str(),
-                    model: std::str::from_utf8(operator_name(member.name.as_str().as_bytes()))
+                    set: set.as_str(),
+                    lane: std::str::from_utf8(operator_name(member.name.as_str().as_bytes()))
                         .expect("a qualified UTF-8 member has a UTF-8 operator name"),
                     provider: route.provider.as_str(),
                     base_url: &route.base_url,

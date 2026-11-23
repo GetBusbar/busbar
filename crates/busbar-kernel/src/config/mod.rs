@@ -735,7 +735,7 @@ pub use busbar_kernel::config::hooks::{
     DEFAULT_POLICY_TIMEOUT_MS, FROZEN_HOOK_NAME_WORD_SPACE, ON_ERROR_FIRST, ON_ERROR_NOTHING,
     ON_ERROR_REJECT, ON_ERROR_WEIGHTED, RESERVED_HOOK_NAMES,
 };
-pub use busbar_kernel::config::pools::{
+pub use busbar_kernel::config::sets::{
     default_consecutive_n, default_cooldown, default_failover_timeout, default_max_cooldown,
     default_max_hops, default_min_requests, default_threshold, default_trip_mode, default_weight,
     default_window_secs, is_strategy_name, parse_strategy, AffinityCfg, AffinityMode, BreakerCfg,
@@ -746,7 +746,7 @@ pub use busbar_kernel::config::pools::{
     STRATEGY_USAGE,
 };
 
-pub use busbar_kernel::config::pools::{
+pub use busbar_kernel::config::sets::{
     DEFAULT_FAILOVER_CAP, DEFAULT_FAILOVER_DEADLINE_SECS, MAX_FAILOVER_DEADLINE_SECS,
 };
 
@@ -2659,9 +2659,9 @@ pub mod listener_acceptance;
 pub mod member_sets;
 pub mod min3;
 pub mod plane_sections;
-pub mod pools;
 pub mod providers;
 pub mod sections;
+pub mod sets;
 pub mod tls;
 
 /// A resolved on_error/on_empty TERMINAL. `Weighted` (default) is the non-negotiable safety

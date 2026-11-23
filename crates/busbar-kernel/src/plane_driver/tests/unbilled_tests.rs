@@ -1077,7 +1077,7 @@ use std::sync::atomic::AtomicBool;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-use crate::config::pools::DEFAULT_FAILOVER_DEADLINE_SECS;
+use crate::config::sets::DEFAULT_FAILOVER_DEADLINE_SECS;
 use crate::plane_driver::port_session::{SessionError, UpExchange};
 use crate::plane_driver::port_upstream::{Chunk, UpChunks};
 
