@@ -33,7 +33,7 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
         // The bounded child budget must grow with the complete document, not stop a
         // progressing census over the actual Store halfway.
         let document = json::parse_value(
-            include_str!("../../../../busbar-core-admin/src/v1/json/openapi.json").as_bytes(),
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/openapi.json")).as_bytes(),
         )
         .expect("the committed administrative document parses");
         let path_count = document["paths"].as_object().expect("document paths").len();

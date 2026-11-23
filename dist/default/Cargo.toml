@@ -212,7 +212,7 @@ crossing-witness = ["busbar-plugin-loader/crossing-witness"]
 # binary and `main` installs it into the admin service before the admin listener serves; core alone
 # declares none and serves only its kind-level document. Path relative to this manifest.
 [package.metadata.busbar.admin-openapi]
-document = "../../crates/busbar-core-admin/src/v1/json/openapi.json"
+document = "openapi.json"
 
 [package.metadata.busbar.always-on]
 transport-webrtc = "busbar-transport-webrtc"

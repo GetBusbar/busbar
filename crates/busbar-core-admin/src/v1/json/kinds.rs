@@ -1113,11 +1113,14 @@ fn durability_state(app: &App) -> Value {
     Value::from(state)
 }
 
-/// One component schema of the embedded `openapi.json`, with its `$ref`s to other components
-/// inlined so a Describe `state_schema` stands alone (r5 §5.5); `null` when the embedded document
-/// does not carry it.
+/// One component schema of the installed `openapi.json`, with its `$ref`s to other components
+/// inlined so a Describe `state_schema` stands alone (r5 §5.5); `null` when no document is
+/// installed or the installed document does not carry it.
 fn embedded_schema(name: &str) -> Value {
     static COMPONENTS: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    if !super::handlers::openapi_installed() {
+        return Value::new_null();
+    }
     let components = COMPONENTS.get_or_init(|| {
         busbar_contract::json::parse_value(super::handlers::openapi_json().as_bytes())
             .ok()
