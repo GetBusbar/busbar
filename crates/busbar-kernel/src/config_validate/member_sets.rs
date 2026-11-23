@@ -84,7 +84,7 @@ pub(super) fn any_passthrough(cfg: &RootCfg) -> bool {
     })
 }
 
-/// The member set `set` falls back to, when it names one by `on_exhausted: { fallback_pool }`.
+/// The member set `set` falls back to, when its `on_exhausted` names one to fall back to.
 fn fallback_target(set: &MemberSetCfg) -> Option<&str> {
     match set.on_exhausted.as_ref()? {
         crate::config::OnExhaustedCfg::FallbackPool(target) => Some(target),
@@ -330,10 +330,10 @@ fn judge_set_hooks(
     {
         errors.push(
             coded::member_set_hooks_invalid(format!(
-                "{set_word} '{set_name}' names the {:?} ranking strategy but this binary was built \
-                 WITHOUT the `hooks-ranking` feature — the built-in ranking strategies are absent. \
-                 Rebuild with default features, use `hooks: [weighted]` (or name no strategy), or \
-                 reference an external ranking hook.",
+                "{set_word} '{set_name}' names the {:?} ordering strategy but this binary was built \
+                 WITHOUT the built-in ordering hooks — the built-in ordering strategies are absent. \
+                 Rebuild with the default composition, use `hooks: [weighted]` (or name no \
+                 strategy), or reference an external ordering hook.",
                 set_cfg.policy
             ))
             .into(),
@@ -348,7 +348,7 @@ fn fallback_cycles(groups: &[Group<'_>], errors: &mut Vec<String>) {
         let set_word = group.plan.words().set;
         let mut path: Vec<&str> = Vec::new();
         let mut cursor: &str = group.name;
-        let mut pool = group.set;
+        let mut current = group.set;
         loop {
             if path.contains(&cursor) {
                 let start = path.iter().position(|p| *p == cursor).unwrap_or(0);
@@ -364,15 +364,15 @@ fn fallback_cycles(groups: &[Group<'_>], errors: &mut Vec<String>) {
                 }
                 break;
             }
-            let Some(next) = fallback_target(pool) else {
+            let Some(next) = fallback_target(current) else {
                 break;
             };
             path.push(cursor);
-            let Some(next_pool) = named_group(group.plan, next) else {
+            let Some(next_set) = named_group(group.plan, next) else {
                 break;
             };
             cursor = next;
-            pool = next_pool;
+            current = next_set;
         }
     }
 }
