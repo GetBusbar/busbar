@@ -33,7 +33,9 @@ field is framed. The exact sequence is:
 4. The billing fields below, as emitted by `PartitionedBillingV1::visit`.
 5. The optional delivery tail of link.v1, framed exactly when the line carries
    `delivery_state`.
-6. Existing trailer: `linked_ms`, `seq`, raw `prev_hash`.
+6. The optional minted-via tail, then the optional delegate tail, in the same
+   order and framing as link.v1.
+7. Existing trailer: `linked_ms`, `seq`, raw `prev_hash`.
 
 A field named `group[].member` repeats once per element of the published array `group`, framed
 element by element, in order; the element count is the field `group_count` before it, and a
@@ -171,9 +173,20 @@ reached its caller:
 | 122 | `delivery_reason` | text | delivery tail |
 | 123 | `delivery_body_bytes` | number | delivery tail |
 
+### The minted-via tail
+
+When the unit was admitted on an issuer-minted credential, the minted-via tail follows any
+delivery tail. Frame both fields exactly when the published line carries `minted_via_issuer`;
+a line without it keeps its original digest.
+
+| Position | Field | Kind | Present |
+| --- | --- | --- | --- |
+| 124 | `minted_via_issuer` | text | minted-via tail |
+| 125 | `minted_via_client` | text | minted-via tail |
+
 ### The delegate tail
 
-Positions 124 to 133 follow the line's other content, after any minted-via tail, ONLY when
+Positions 126 to 135 follow the line's other content, after any minted-via tail, ONLY when
 the unit was admitted on a delegated `bbd_` token (A2 v2 section 9). A line without it has no
 delegate tail and keeps its digest byte for byte; a verifier frames the tail exactly when the
 published line carries `delegate`, whose value is always the text `delegate`. The subject stays
@@ -187,26 +200,26 @@ scopes: the same digest the token's `credential.delegate` mint row carries as `s
 
 | Position | Field | Kind | Present |
 | --- | --- | --- | --- |
-| 124 | `delegate` | text | delegate tail |
-| 125 | `delegate_id` | text | delegate tail |
-| 126 | `delegate_chain_count` | number | delegate tail |
-| 127 | `delegate_chain[]` | text | delegate tail |
-| 128 | `delegate_exp` | number | delegate tail |
-| 129 | `delegate_audience_present` | number | delegate tail |
-| 130 | `delegate_audience` | text | delegate tail |
-| 131 | `delegate_ceiling_present` | number | delegate tail |
-| 132 | `delegate_ceiling` | number | delegate tail |
-| 133 | `delegate_scope_digest` | text | delegate tail |
+| 126 | `delegate` | text | delegate tail |
+| 127 | `delegate_id` | text | delegate tail |
+| 128 | `delegate_chain_count` | number | delegate tail |
+| 129 | `delegate_chain[]` | text | delegate tail |
+| 130 | `delegate_exp` | number | delegate tail |
+| 131 | `delegate_audience_present` | number | delegate tail |
+| 132 | `delegate_audience` | text | delegate tail |
+| 133 | `delegate_ceiling_present` | number | delegate tail |
+| 134 | `delegate_ceiling` | number | delegate tail |
+| 135 | `delegate_scope_digest` | text | delegate tail |
 
 The link, absorbed last:
 
 | Position | Field | Kind |
 | --- | --- | --- |
-| 134 | `linked_ms` | number |
-| 135 | `seq` | number |
-| 136 | `prev_hash` | bytes32 |
+| 136 | `linked_ms` | number |
+| 137 | `seq` | number |
+| 138 | `prev_hash` | bytes32 |
 
-Positions 2 to 56, 121 to 133 and 134 to 136 hold what the same fields hold in
+Positions 2 to 56 and 121 to 138 hold what the same fields hold in
 [audit-link-v1.md](audit-link-v1.md) ("What the fields hold"); `rate_card_key_present` and
 `rate_card_version` keep its spelling rules.
 
