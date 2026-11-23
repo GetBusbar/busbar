@@ -36,6 +36,9 @@ pub(crate) struct LaneState {
     pub(crate) route: String,
     pub(crate) max: usize,
     pub(crate) sem: Arc<Semaphore>,
+    /// Live calls on an unbounded lane (no `max_concurrent`): its semaphore takes no slot, so
+    /// its in-flight number is counted here.
+    pub(crate) unbounded_live: Arc<std::sync::atomic::AtomicUsize>,
 
     pub(crate) budget: Arc<LifetimeBudget>,
 
@@ -97,6 +100,7 @@ impl HealthState {
                     route: ld.route,
                     max: ld.max,
                     sem: ld.sem,
+                    unbounded_live: Arc::default(),
                     budget: unit
                         .budget(dest)
                         .unwrap_or_else(|| Arc::new(LifetimeBudget::unlimited())),
