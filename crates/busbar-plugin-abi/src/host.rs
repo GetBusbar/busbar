@@ -87,6 +87,16 @@ fn aes_key(key: &[u8]) -> Result<(), CryptoErr> {
     }
 }
 
+/// AES-CBC's arguments (§5 `alg::AES_CBC_*`): a 32-byte key (AES-256 only) and data that is a non-zero multiple
+/// of 16 bytes, checked before any call.
+fn cbc_args(key: &[u8], data: &[u8]) -> Result<(), CryptoErr> {
+    if key.len() == 32 && !data.is_empty() && data.len().is_multiple_of(16) {
+        Ok(())
+    } else {
+        Err(CryptoErr::Invalid)
+    }
+}
+
 /// Appends `bytes` to `out` as I11 requires (§5.1): in place when `out` has room, else into a fresh block, the old
 /// one wiped before it is freed; never `reserve` on `out`. No room for the new block is Err(Limit).
 fn append(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), CryptoErr> {
@@ -139,6 +149,9 @@ pub mod alg {
     pub const HMAC_SHA1: u32 = 19;
     /// key = password, data = salt, param = iterations (1..=10_000_000). Out = 32 bytes.
     pub const PBKDF2_HMAC_SHA256: u32 = 32;
+    /// PBKDF2-HMAC-SHA512 (RFC 8018 §5.2; Oracle O5LOGON): key = password, data = salt, param = iterations
+    /// (1..=limit::PBKDF2_MAX_ITERATIONS). Out = 64 bytes: T1, the first PRF block; a shorter DK is its prefix.
+    pub const PBKDF2_HMAC_SHA512: u32 = 33;
     // Verify: key in key_form (allowed forms per alg in §5.2), data = message, aux = signature. status OK or BAD.
     pub const VERIFY_RS256: u32 = 48;
     pub const VERIFY_RS384: u32 = 49;
@@ -167,9 +180,22 @@ pub mod alg {
     /// AES-CTR keystream XOR (SRTP AES-CM): key = 16 or 32 bytes, aux = 16-byte initial counter block,
     /// data = in. Out = same length.
     pub const AES_CTR: u32 = 99;
+    /// AES-256-CBC encrypt with no padding (SP 800-38A §6.2; Oracle O5LOGON): key = 32 bytes, aux = 16-byte IV,
+    /// data = plaintext, a non-zero multiple of 16 bytes. Out = ciphertext, same length. Unauthenticated and
+    /// malleable: protocol interop only; prefer AEAD_SEAL for any new design.
+    pub const AES_CBC_ENCRYPT: u32 = 100;
+    /// AES-256-CBC decrypt with no padding: the same key, aux and length rules as AES_CBC_ENCRYPT. Out = plaintext,
+    /// same length; no padding is checked or removed. The caller authenticates what it decrypts (O5LOGON: the
+    /// server proof); prefer AEAD_OPEN for any new design.
+    pub const AES_CBC_DECRYPT: u32 = 101;
     /// RSA-OAEP with SHA-1 and MGF1-SHA1, encrypt only (MySQL caching_sha2_password full auth over plaintext
     /// TCP): key = SPKI_DER public key, data = plaintext. Out = ciphertext. Facade `legacy::rsa_oaep_sha1_encrypt`.
     pub const RSA_OAEP_SHA1_ENCRYPT: u32 = 112;
+}
+/// One source of truth for the host's bounds and the safe layer's.
+pub mod limit {
+    /// The most PBKDF2 iterations one call computes, for every PRF.
+    pub const PBKDF2_MAX_ITERATIONS: u32 = 10_000_000;
 }
 pub mod key_form {
     pub const RAW: u32 = 0; // MAC key, AEAD key, AES-CTR key, Ed25519 32-byte public key
@@ -344,9 +370,10 @@ impl fmt::Debug for SecretBytes {
     }
 }
 
-/// Owned plaintext returned by `aead_open`, copied before the host scratch can be reused.
-/// The shared secure byte owner wipes its allocation; this public wrapper remains read-only
-/// and Debug prints only the length.
+/// Owned secret output, copied before the host scratch can be reused: the plaintext of `aead_open` and
+/// `aes_cbc_decrypt`, and the derived key of `pbkdf2_sha512`. The shared secure byte owner wipes its allocation;
+/// this public wrapper remains read-only (copy out of it into your own wiping buffer) and Debug prints only the
+/// length.
 pub struct Plaintext(crate::secure::SecureVec);
 
 impl Plaintext {
@@ -459,6 +486,33 @@ pub trait HostExt {
         public: Key<'_>,
         plaintext: &[u8],
     ) -> Result<Vec<u8>, CryptoErr>;
+    /// PBKDF2-HMAC-SHA512 (Oracle O5LOGON): the first `out_len` bytes of its first PRF block, in wiping custody.
+    /// out_len 1..=64 and iterations 1..=limit::PBKDF2_MAX_ITERATIONS, else Err(Invalid) before any call. A module
+    /// that refuses the parameters (a FIPS module outside SP 800-132, e.g. 3 iterations) is Err(Unavailable).
+    fn pbkdf2_sha512(
+        &self,
+        password: &[u8],
+        salt: &[u8],
+        iterations: u32,
+        out_len: usize,
+    ) -> Result<Plaintext, CryptoErr>;
+    /// Appends data.len() bytes of AES-256-CBC ciphertext (no padding) to `out`. key.len() is 32 and data a non-zero
+    /// multiple of 16, else Err(Invalid) before any call. Nothing is appended on Err.
+    fn aes_cbc_encrypt_into(
+        &self,
+        key: &[u8],
+        iv: &[u8; 16],
+        data: &[u8],
+        out: &mut Vec<u8>,
+    ) -> Result<(), CryptoErr>;
+    /// The AES-256-CBC plaintext of `data` in wiping custody; no padding is checked or removed. The same
+    /// preconditions as `aes_cbc_encrypt_into`. Authenticate what is decrypted (O5LOGON: the server proof).
+    fn aes_cbc_decrypt(
+        &self,
+        key: &[u8],
+        iv: &[u8; 16],
+        data: &[u8],
+    ) -> Result<Plaintext, CryptoErr>;
     /// Round 34: passes `error` = 0, so no existing call site changes.
     fn log(&self, level: u32, msg: &str);
     /// Round 34 (PLUGIN-ERROR-CODES): the same entry with one declared error number (D_ERRORS; 0 = none).
@@ -750,6 +804,57 @@ impl HostExt for Host {
             plaintext,
         );
         call(self, &r, |out| Ok(out.to_vec()))
+    }
+    fn pbkdf2_sha512(
+        &self,
+        password: &[u8],
+        salt: &[u8],
+        iterations: u32,
+        out_len: usize,
+    ) -> Result<Plaintext, CryptoErr> {
+        if !(1..=64).contains(&out_len) || !(1..=limit::PBKDF2_MAX_ITERATIONS).contains(&iterations)
+        {
+            return Err(CryptoErr::Invalid);
+        }
+        let r = CryptoReq {
+            param: u64::from(iterations),
+            ..req(alg::PBKDF2_HMAC_SHA512, key_form::RAW, password, salt)
+        };
+        call(self, &r, |lent| {
+            sized(lent, 64)?
+                .get(..out_len)
+                .map(Plaintext::copied)
+                .ok_or(CryptoErr::Rng)
+        })
+    }
+    fn aes_cbc_encrypt_into(
+        &self,
+        key: &[u8],
+        iv: &[u8; 16],
+        data: &[u8],
+        out: &mut Vec<u8>,
+    ) -> Result<(), CryptoErr> {
+        cbc_args(key, data)?;
+        let r = CryptoReq {
+            aux: Bytes::new(iv),
+            ..req(alg::AES_CBC_ENCRYPT, key_form::RAW, key, data)
+        };
+        call(self, &r, |lent| append(out, sized(lent, data.len())?))
+    }
+    fn aes_cbc_decrypt(
+        &self,
+        key: &[u8],
+        iv: &[u8; 16],
+        data: &[u8],
+    ) -> Result<Plaintext, CryptoErr> {
+        cbc_args(key, data)?;
+        let r = CryptoReq {
+            aux: Bytes::new(iv),
+            ..req(alg::AES_CBC_DECRYPT, key_form::RAW, key, data)
+        };
+        call(self, &r, |lent| {
+            sized(lent, data.len()).map(Plaintext::copied)
+        })
     }
     fn log(&self, level: u32, msg: &str) {
         self.log_error(level, 0, msg);
@@ -1466,5 +1571,150 @@ mod tests {
         assert_eq!(&*secret, b"callback-secret");
         assert_eq!(format!("{secret:?}"), "SecretBytes(15 bytes)");
         assert!(!format!("{secret:?}").contains("callback"));
+    }
+
+    /// PBKDF2-HMAC-SHA512 and AES-256-CBC in the safe layer: an out-of-range parameter is Err(Invalid) with no host
+    /// call; each request is marshalled in the shape §5 defines; a wrong-length answer is Err(Rng); nothing is
+    /// appended on Err; Debug prints no secret byte.
+    #[test]
+    fn pbkdf2_sha512_and_aes_cbc_refuse_before_calling_and_marshal() {
+        let max = limit::PBKDF2_MAX_ITERATIONS;
+        for (iterations, out_len) in [(1, 0), (1, 65), (0, 32), (max + 1, 32), (u32::MAX, 64)] {
+            assert_eq!(
+                HOST.pbkdf2_sha512(b"pw", b"salt", iterations, out_len)
+                    .err(),
+                Some(CryptoErr::Invalid),
+                "{iterations} iterations, out_len {out_len}"
+            );
+        }
+        let mut out = vec![9_u8];
+        for (key, data) in [
+            (&[1_u8; 32][..], &[][..]),
+            (&[1; 32][..], &[2; 15][..]),
+            (&[1; 32][..], &[2; 17][..]),
+            (&[1; 16][..], &[2; 16][..]),
+            (&[1; 24][..], &[2; 16][..]),
+            (&[1; 33][..], &[2; 16][..]),
+            (&[][..], &[2; 16][..]),
+        ] {
+            assert_eq!(
+                HOST.aes_cbc_encrypt_into(key, &[0; 16], data, &mut out),
+                Err(CryptoErr::Invalid),
+                "key {}, data {}",
+                key.len(),
+                data.len()
+            );
+            assert_eq!(
+                HOST.aes_cbc_decrypt(key, &[0; 16], data).err(),
+                Some(CryptoErr::Invalid),
+                "key {}, data {}",
+                key.len(),
+                data.len()
+            );
+        }
+        assert_eq!(out, [9], "out is unchanged");
+        assert!(seen().is_empty(), "no refused request reaches the host");
+
+        reply(crypto_status::OK, &[0x5a; 64]);
+        let dk = HOST
+            .pbkdf2_sha512(b"pw", b"salt", 3, 32)
+            .expect("the derived key");
+        let req = one();
+        assert_eq!(
+            (req.alg, req.key_form, req.param, req.key, req.data, req.aux),
+            (
+                alg::PBKDF2_HMAC_SHA512,
+                key_form::RAW,
+                3,
+                b"pw".to_vec(),
+                b"salt".to_vec(),
+                vec![]
+            )
+        );
+        assert_eq!(&dk[..], &[0x5a; 32][..], "the 32-byte prefix of the block");
+        assert_eq!(format!("{dk:?}"), "Plaintext(32 bytes)");
+        reply(crypto_status::OK, &[0x5a; 64]);
+        let dk = HOST
+            .pbkdf2_sha512(b"pw", b"salt", max, 64)
+            .expect("the whole block");
+        assert_eq!(one().param, u64::from(max));
+        assert_eq!(&dk[..], &[0x5a; 64][..]);
+        for lent in [63, 65] {
+            reply(crypto_status::OK, &vec![0x5a; lent]);
+            assert_eq!(
+                HOST.pbkdf2_sha512(b"pw", b"salt", 1000, 32).err(),
+                Some(CryptoErr::Rng),
+                "a lent length of {lent}"
+            );
+            one();
+        }
+        reply(crypto_status::UNAVAILABLE, &[]);
+        assert_eq!(
+            HOST.pbkdf2_sha512(b"pw", b"salt", 3, 32).err(),
+            Some(CryptoErr::Unavailable),
+            "the module's refusal is a verdict"
+        );
+        one();
+
+        reply(crypto_status::OK, &[3; 32]);
+        let mut out = vec![1];
+        HOST.aes_cbc_encrypt_into(&[1; 32], &[4; 16], &[2; 32], &mut out)
+            .expect("encrypt");
+        let req = one();
+        assert_eq!(
+            (req.alg, req.key_form, req.key, req.aux, req.data),
+            (
+                alg::AES_CBC_ENCRYPT,
+                key_form::RAW,
+                vec![1; 32],
+                vec![4; 16],
+                vec![2; 32]
+            )
+        );
+        assert_eq!(out.len(), 33, "appended after what out held");
+        assert_eq!(&out[1..], &[3; 32][..]);
+        reply(crypto_status::OK, &[3; 32]);
+        let plain = HOST
+            .aes_cbc_decrypt(&[1; 32], &[4; 16], &[2; 32])
+            .expect("decrypt");
+        let req = one();
+        assert_eq!(
+            (req.alg, req.key_form, req.aux, req.data),
+            (
+                alg::AES_CBC_DECRYPT,
+                key_form::RAW,
+                vec![4; 16],
+                vec![2; 32]
+            )
+        );
+        assert_eq!(&plain[..], &[3; 32][..]);
+        assert_eq!(format!("{plain:?}"), "Plaintext(32 bytes)");
+        reply(crypto_status::OK, &[3; 16]);
+        let mut out = vec![1];
+        assert_eq!(
+            HOST.aes_cbc_encrypt_into(&[1; 32], &[4; 16], &[2; 32], &mut out),
+            Err(CryptoErr::Rng),
+            "a short answer"
+        );
+        assert_eq!(out, [1], "nothing is appended on Err");
+        one();
+        reply(crypto_status::OK, &[3; 48]);
+        assert_eq!(
+            HOST.aes_cbc_decrypt(&[1; 32], &[4; 16], &[2; 32]).err(),
+            Some(CryptoErr::Rng),
+            "a long answer"
+        );
+        one();
+
+        assert_eq!(
+            NO_CRYPTO.pbkdf2_sha512(b"pw", b"salt", 1000, 64).err(),
+            Some(CryptoErr::Rng)
+        );
+        assert_eq!(
+            NO_CRYPTO
+                .aes_cbc_decrypt(&[1; 32], &[0; 16], &[2; 16])
+                .err(),
+            Some(CryptoErr::Rng)
+        );
     }
 }
