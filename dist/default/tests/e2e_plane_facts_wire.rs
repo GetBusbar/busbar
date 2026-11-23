@@ -41,8 +41,10 @@
 //!    plane-declared class map or fact map;
 //! 3. one export record a dropped-in file exporter writes carries the same facts and class counts,
 //!    as opaque attributes, as the unit's ledger line (its sealed record);
-//! 4. two callers' tool calls sit on two audit chains, and two callers' A2A tasks on two, each
-//!    verifying alone;
+//! 4. two callers' tool calls, and two callers' A2A tasks, sit on the node's ONE audit chain, interleaved,
+//!    and that chain verifies line by line. RULED (integrator PM, P084 out): the product and
+//!    `docs/operations.md` ("Every node writes the durable admin audit log, each to its own chain")
+//!    keep one chain per node, not one per caller; promise (c) above is the site's, not the product's;
 //! 5. `openapi.json` lists the audit event stream and the records event stream the relay pulls.
 //!
 //! Every fact asserted here crossed a socket of the real binary.
@@ -558,14 +560,14 @@ fn callers_lines(node: &Node, keys: &[&Key], each: usize) -> Vec<Vec<Value>> {
     }
 }
 
-/// A caller's run verifies alone: each of its lines links to its own previous line, and its first
-/// line links to no other caller's line. Lines of one chain shared by every caller cannot.
-fn verifies_alone(mine: &[Value], others: &[Value]) -> Result<(), String> {
+/// The node's one chain verifies line by line: every line after the first links to the line
+/// before it (`prev_hash` is its `hash`), whichever caller each line is of.
+fn verifies_as_one(lines: &[Value]) -> Result<(), String> {
     let hash = |line: &Value| line["hash"].as_str().unwrap_or_default().to_owned();
-    for pair in mine.windows(2) {
+    for pair in lines.windows(2) {
         if pair[1]["prev_hash"].as_str() != Some(hash(&pair[0]).as_str()) {
             return Err(format!(
-                "line {} links to {}, not to the caller's own previous line {} ({})",
+                "line {} links to {}, not to the chain's previous line {} ({})",
                 pair[1]["seq"],
                 pair[1]["prev_hash"],
                 pair[0]["seq"],
@@ -573,31 +575,28 @@ fn verifies_alone(mine: &[Value], others: &[Value]) -> Result<(), String> {
             ));
         }
     }
-    if let Some(first) = mine.first() {
-        if let Some(theirs) = others
-            .iter()
-            .find(|line| first["prev_hash"].as_str() == Some(hash(line).as_str()))
-        {
-            return Err(format!(
-                "the caller's first line {} links to another caller's line {}",
-                first["seq"], theirs["seq"]
-            ));
-        }
-    }
     Ok(())
 }
 
-/// Two callers' lines, each run verifying alone.
-fn two_runs(node: &Node, a: &Key, b: &Key, what: &str) {
-    let lines = callers_lines(node, &[a, b], 2);
-    for (mine, others, who) in [(&lines[0], &lines[1], "a"), (&lines[1], &lines[0], "b")] {
-        if let Err(why) = verifies_alone(mine, others) {
-            panic!(
-                "{what}: caller {who}'s calls are not their own chain (one chain for every caller: \
-                 P084): {why}\ncaller a: {:?}\ncaller b: {:?}",
-                lines[0], lines[1]
+/// Two callers' lines (two each) sit on the node's one chain, and that chain verifies as one run.
+fn one_chain(node: &Node, a: &Key, b: &Key, what: &str) {
+    let of = callers_lines(node, &[a, b], 2);
+    let lines = chain_lines(node);
+    for (mine, who) in [(&of[0], "a"), (&of[1], "b")] {
+        for line in mine.iter() {
+            assert!(
+                lines.iter().any(|on| on["hash"] == line["hash"]),
+                "{what}: caller {who}'s line {} is not on the node's chain",
+                line["seq"]
             );
         }
+    }
+    if let Err(why) = verifies_as_one(&lines) {
+        panic!(
+            "{what}: the node's one chain does not verify (one chain per node, \
+             docs/operations.md): {why}\ncaller a: {:?}\ncaller b: {:?}",
+            of[0], of[1]
+        );
     }
 }
 
@@ -1277,9 +1276,9 @@ mod e2e_plane_facts_wire {
         );
     }
 
-    /// Case 4, MCP: two callers' tool calls sit on two audit chains, each verifying alone.
+    /// Case 4, MCP: two callers' tool calls sit on the node's one audit chain, which verifies.
     #[test]
-    fn case4_two_callers_tool_calls_sit_on_two_chains() {
+    fn case4_two_callers_tool_calls_sit_on_the_nodes_one_chain() {
         let server = ToolServer::start();
         let node = Deployment::new("facts-mcp")
             .section(&mcp_section(&server))
@@ -1308,12 +1307,12 @@ mod e2e_plane_facts_wire {
             4,
             "each call reached the tool server once"
         );
-        two_runs(&node, &a, &b, "MCP tool calls");
+        one_chain(&node, &a, &b, "MCP tool calls");
     }
 
-    /// Case 4, A2A: two callers' tasks sit on two audit chains, each verifying alone.
+    /// Case 4, A2A: two callers' tasks sit on the node's one audit chain, which verifies.
     #[test]
-    fn case4_two_callers_a2a_tasks_sit_on_two_chains() {
+    fn case4_two_callers_a2a_tasks_sit_on_the_nodes_one_chain() {
         let agent = Agent::start();
         let node = Deployment::new("facts-a2a")
             .section(&format!(
@@ -1365,7 +1364,7 @@ mod e2e_plane_facts_wire {
             4,
             "each message made one task"
         );
-        two_runs(&node, &a, &b, "A2A tasks");
+        one_chain(&node, &a, &b, "A2A tasks");
     }
 
     /// Case 5: the admin document lists the audit and the records event streams the relay pulls.

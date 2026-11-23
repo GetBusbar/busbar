@@ -101,14 +101,18 @@ fn check_past_semantic(cfg: &RootCfg, c: Check<'_>) -> Result<Arc<dyn PluginRows
     if let Some(fetch) = c.fetch {
         fetch().map_err(Refusal::Plugins)?;
     }
-    let registry = crate::preflight::plugins_preflight(
-        cfg.store.as_ref(),
-        cfg.auth.as_ref(),
-        &cfg.identity_providers,
-        &cfg.hooks,
-        c.plugins,
-        &cfg.export,
-    )
+    // A judgement of the document, not the serving App's build: it leaves `plugins: disabled`
+    // to that build.
+    let registry = crate::preflight::without_off_note(|| {
+        crate::preflight::plugins_preflight(
+            cfg.store.as_ref(),
+            cfg.auth.as_ref(),
+            &cfg.identity_providers,
+            &cfg.hooks,
+            c.plugins,
+            &cfg.export,
+        )
+    })
     .map_err(Refusal::Plugins)?;
     super::validate_provider_destinations(cfg, c.unset_env_vars, &|target| {
         crate::preflight::root_rows()
@@ -140,13 +144,17 @@ pub fn no_root_rules(_: &RootCfg) -> Result<(), String> {
 #[cold]
 #[inline(never)]
 pub fn check_undeclared_references(cfg: &RootCfg, plugins: &PluginsCfg) -> Result<(), String> {
-    let registry = crate::preflight::plugins_preflight(
-        cfg.store.as_ref(),
-        cfg.auth.as_ref(),
-        &cfg.identity_providers,
-        &cfg.hooks,
-        plugins,
-        &cfg.export,
-    )?;
+    // A judgement of the document, not the serving App's build: it leaves `plugins: disabled`
+    // to that build.
+    let registry = crate::preflight::without_off_note(|| {
+        crate::preflight::plugins_preflight(
+            cfg.store.as_ref(),
+            cfg.auth.as_ref(),
+            &cfg.identity_providers,
+            &cfg.hooks,
+            plugins,
+            &cfg.export,
+        )
+    })?;
     super::undeclared_secret_refs(registry.as_ref(), cfg)
 }
