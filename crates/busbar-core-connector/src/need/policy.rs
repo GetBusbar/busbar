@@ -3,7 +3,7 @@
 
 //! THE TRANSPORT-SECURITY GATE of every OPEN, STARTTLS and FETCH Need (TRANSPORT-SECURITY-POLICY
 //! 3, IF 13). One call to [`busbar_plugin_abi::host_side::caller::transport_verdict`] with the
-//! caller's core-held `Accept`, made before the pool lookup and before any DNS. It reads no kind,
+//! caller's core-held `Accept`, made before the reuse set lookup and before any DNS. It reads no kind,
 //! module, loopback name, `destinations[].plaintext`, `plaintext_admitted`, `limits.plaintext` or
 //! `kind_default`: the verdict is a function of the acceptance, the TLS mode and the destination
 //! text alone. A refusal reaches the plugin as `NeedErr::Denied` with no text (I2) and is audited
@@ -30,14 +30,14 @@ pub enum Admit {
     /// A TLS dial verified against the roots and anchors in force (the default).
     Verified,
     /// A TLS dial the instance accepted unverified (`accept: unverified_tls`): the connector's
-    /// unverified client config, and the PoolKey `verify` bit set.
+    /// unverified client config, and the ReuseKey `verify` bit set.
     Waived,
     /// A plaintext dial the instance accepted (`accept: plaintext`).
     Plain,
 }
 
 impl Admit {
-    /// The PoolKey `verify` bit: set exactly for a waived dial, so a waived conn never serves an
+    /// The ReuseKey `verify` bit: set exactly for a waived dial, so a waived conn never serves an
     /// instance that did not accept the waiver.
     #[must_use]
     pub fn waived(self) -> bool {

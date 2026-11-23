@@ -13,7 +13,7 @@ static FROZEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::ne
 ///
 /// Every identifier on this surface is a borrowed static string, because the declarations that
 /// carry them are associated constants and a constant cannot own a heap allocation. But lanes,
-/// hosts, dialects and other plugin-declared identifiers are CONFIGURED: they are read at boot,
+/// hosts, wire formats and other plugin-declared identifiers are CONFIGURED: they are read at boot,
 /// and a value read at boot is not static on its own. Something has to bridge those two facts, and
 /// until now nothing named what — so every plane coped with a const table the composition root was
 /// expected to seal somehow, and one transport leaked a fresh string on every dial, which is a leak
