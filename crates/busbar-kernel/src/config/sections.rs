@@ -741,7 +741,7 @@ impl TryFrom<RecordsDoc> for RecordsCfg {
 /// explicit `0` is a configured free class; it reaches this type only through the admin API or a
 /// version-2 overlay, because a root `rate_card:` YAML `0` is the 1.5.5 spelling of "no separate
 /// tariff" and is removed before parse ([`zero_cache_write_lanes`]). Any other tier omitted in YAML
-/// prices at 0 for that tier (e.g. a model with no cache-read pricing simply omits that rate).
+/// prices at 0 for that tier (e.g. a lane with no cache-read pricing simply omits that rate).
 /// Values must be finite and >= 0 (validated at boot). Floats exist ONLY here at the config
 /// boundary: [`RateEntryCfg::raw_tier_rates`] converts them ONCE, exactly, to integer nano-units per
 /// token, and nothing past it carries a float.
@@ -875,7 +875,7 @@ impl RateEntryCfg {
     ///   the rate card parsed). A class it leaves out is absent, so unpriced.
     /// - A 1.5.5 lane: each of the four rate fields under the class a plane declared for the field's
     ///   serde key ([`crate::governance::units::legacy_class`]), converted once by the same exact
-    ///   conversion [`Self::raw_tier_rates`] uses (`None` when the card cannot hold it), with the
+    ///   conversion [`Self::raw_tier_rates`] uses (`None` when the rate card cannot hold it), with the
     ///   1.5.5 rule that an absent `cache_write_utok` prices at the input rate
     ///   ([`Self::cache_write_rate`]); PLUS the entry's open `units`. If a declared class collides
     ///   with an open `units` class at a different rate, the class is recorded unrepresentable
@@ -940,7 +940,7 @@ impl RateEntryCfg {
     }
 }
 
-/// The models of a root `rate_card:` mapping whose `cache_write_utok` is the number 0 (`0` or
+/// The lanes of a root `rate_card:` mapping whose `cache_write_utok` is the number 0 (`0` or
 /// `0.0`). In a root `rate_card:` that spelling is 1.5.5's "no separate write tariff" (1.5.5 billed
 /// Text-generation cache writes inside the input and wrote `0` into every rate card), never a free write class. The
 /// one predicate both the startup/migration unfold and the reload refusal use, so they cover the
@@ -959,8 +959,8 @@ pub fn zero_cache_write_lanes(root: &busbar_contract::yaml::Pairs) -> Vec<String
                 .and_then(Value::as_f64)
                 .is_some_and(|rate| rate == 0.0)
         })
-        .filter_map(|(model, _)| model.as_str())
-        .filter(|model| !model.contains(busbar_kernel_ledger::cost::PLANE_LANE_SEP))
+        .filter_map(|(lane, _)| lane.as_str())
+        .filter(|lane| !lane.contains(busbar_kernel_ledger::cost::PLANE_LANE_SEP))
         .map(str::to_owned)
         .collect()
 }
