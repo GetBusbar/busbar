@@ -38,6 +38,21 @@ pub fn path(audience: &str, public_url: &str) -> Option<String> {
     Some(format!("{WELL_KNOWN}{rest}"))
 }
 
+/// The origin (`scheme://authority`) of the http(s) resource identifier `resource`: what a seat
+/// bound to that resource and given no public URL publishes under, so the document's URL is the
+/// resource's own with [`WELL_KNOWN`] inserted between its authority and its path (RFC 9728
+/// section 3.1). `None` for a resource that is not http(s) or names no authority.
+pub fn origin(resource: &str) -> Option<&str> {
+    let scheme = ["https://", "http://"]
+        .into_iter()
+        .find(|scheme| resource.starts_with(scheme))?
+        .len();
+    let end = resource[scheme..]
+        .find(['/', '?', '#'])
+        .map_or(resource.len(), |at| scheme + at);
+    (end > scheme).then(|| &resource[..end])
+}
+
 /// Whether every byte of `text` is a visible ASCII byte a quoted header parameter carries and a
 /// URL path keeps: no space, control, quote, backslash, query or fragment.
 fn quotable(text: &str) -> bool {
