@@ -229,7 +229,8 @@ impl Table {
 }
 
 /// The seat's connection table whose declaring calls record into `table` and whose connections ride
-/// `conns`.
+/// `conns`, built into the walk's connection calls once, as `ConnTable::installed` builds the
+/// connector's.
 fn table_over(table: &Arc<Table>, conns: Arc<dyn PollConns>) -> ConnTable {
     let (declaring, anchoring) = (Arc::clone(table), Arc::clone(table));
     ConnTable {
@@ -251,7 +252,7 @@ fn table_over(table: &Arc<Table>, conns: Arc<dyn PollConns>) -> ConnTable {
                 anchoring.anchor(owner, need, member, target, anchors)
             },
         ),
-        conns,
+        conns: crate::root::connector::egress_conns(&conns),
     }
 }
 
