@@ -3,7 +3,7 @@
 
 use super::*;
 
-use crate::diagnostics::{diag_warn, LANE_HARD_DOWN_ALL_CELLS};
+use busbar_kernel::store::{LaneHealthSnapshot, PoolCellHealthSnapshot};
 
 impl HealthState {
     fn lane_gates(&self, lane: usize) -> Result<(), Unavailable> {
@@ -338,26 +338,6 @@ impl LaneRuntime for HealthState {
         retry_after: Option<u64>,
     ) -> bool {
         self.record_failure_for(pool, lane, now_time, cfg, retry_after)
-    }
-
-    fn record_hard_down_all_cells(&self, lane: usize, reason: &str, now: u64) -> bool {
-        let ls = self.get_lane(lane);
-
-        *lock_recover(&ls.dead_reason) = reason.to_string();
-        let hard_down_cooldown_secs = self.unit.hard_down_cooldown_secs();
-        diag_warn!(
-            LANE_HARD_DOWN_ALL_CELLS,
-            member = %ls.member,
-            reason,
-            cooldown_secs = hard_down_cooldown_secs,
-            "lane hard-down (all cells); sticky cooldown (recovers via half-open probe)"
-        );
-
-        let default_was_closed = self.unit.hard_down_all(lane_destination(lane), now);
-        if default_was_closed {
-            self.count_trip(ls, now);
-        }
-        default_was_closed
     }
 
     fn recover_lane(&self, lane: usize, now: u64) {
