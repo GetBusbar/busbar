@@ -1127,8 +1127,8 @@ impl crate::governance::money_view::Inputs {
                 requests: cell.requests,
                 billable_requests: cell.billable_requests,
                 fee_eras: cell.fee_eras.clone(),
-                lanes: (cell.models.iter())
-                    .map(|m| (m.model.clone(), m.era, m.cur.clone()))
+                lanes: (cell.lanes.iter())
+                    .map(|m| (m.lane.clone(), m.era, m.cur.clone()))
                     .collect(),
             },
             cost_generation: cost.generation(),
@@ -1217,10 +1217,7 @@ impl crate::governance::GovState {
             .map(|((&(id, period), cell), observed)| {
                 let lanes = crate::governance::lanes(&cell, &observed)?;
                 let usage = self.viewed_usage(cost, id, period, true, &cell, &observed, now_ms)?;
-                Ok::<_, RecordStoreError>(crate::governance::KeyScrape {
-                    usage,
-                    members: lanes,
-                })
+                Ok::<_, RecordStoreError>(crate::governance::KeyScrape { usage, lanes })
             })
             .collect()
     }

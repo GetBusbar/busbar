@@ -551,7 +551,7 @@ async fn ordinary_large_negative_debt_uses_the_full_signed_range() {
     {
         let mut cells = gov.budget.write(&key.id);
         let cell = cells.get_mut(key.id.as_str()).unwrap();
-        for model in &mut cell.models {
+        for model in &mut cell.lanes {
             model.cur.clear();
         }
         cell.dirty = true;
@@ -711,8 +711,8 @@ async fn in_flight_flush_preserves_roll_refund_and_independent_window_correction
                         &cm,
                         &super::super::Adjustment {
                             key_id: &mutated_key.id,
-                            pool: "",
-                            model: MODEL,
+                            set: "",
+                            lane: MODEL,
                             entry_era: era_now(),
                             entry_id: None,
                             rate_card_epoch_ms: epoch(now),
@@ -729,8 +729,8 @@ async fn in_flight_flush_preserves_roll_refund_and_independent_window_correction
                     &cm,
                     &super::super::Adjustment {
                         key_id: &independent.id,
-                        pool: "",
-                        model: MODEL,
+                        set: "",
+                        lane: MODEL,
                         entry_era: era_now(),
                         entry_id: None,
                         rate_card_epoch_ms: epoch(next),
