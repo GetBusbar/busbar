@@ -95,7 +95,7 @@
     {
       "repo": "busbar-plane-llm",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm",
-      "commit": "5276cbfc77ab76f74f8637d6cdc0dd98141092a0",
+      "commit": "7632dece53692da8cf15eca2acbc135b6fcc6b33",
       "package": "busbar-plane-llm-plugin",
       "kind": "plane",
       "alias": "llm",
@@ -272,7 +272,7 @@
     {
       "repo": "busbar-plane-a2a",
       "url": "https://github.com/GetBusbar/busbar-plane-a2a",
-      "commit": "b4453811fb00fe929195b0e7efe1dd4477e6e977",
+      "commit": "67411b91f04399d819a5cf72fceab1f4d2cb9a6c",
       "package": "busbar-plane-a2a-plugin",
       "kind": "plane",
       "alias": "a2a",
@@ -294,7 +294,7 @@
     {
       "repo": "busbar-plane-mcp",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp",
-      "commit": "87017f4cf086ab242bb6685860175fdf75dafe57",
+      "commit": "33e05f02dc2601e2d4d04813553144922314082d",
       "package": "busbar-plane-mcp-plugin",
       "kind": "plane",
       "alias": "mcp",
