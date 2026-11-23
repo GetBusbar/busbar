@@ -80,7 +80,7 @@ async fn mint_failure_after_the_provision_commit_still_records_the_committed_gro
         "the actual store settings are an object"
     );
     let signing_key = directory.join("signing.key");
-    std::fs::write(&signing_key, [7u8; 32]).expect("write the configured signing key");
+    std::fs::write(&signing_key, hex::encode([7u8; 32])).expect("write the configured signing key");
     let operator = crate::root::test_plugins::bind_operator();
     let plugin_config = crate::root::test_plugins::trusted_config(&directory);
     let document = serde_json::json!({
@@ -91,11 +91,31 @@ async fn mint_failure_after_the_provision_commit_still_records_the_committed_gro
         "store": { "module": module, "settings": settings },
         "advanced": {  },
     });
+    // Provision builds its next generation from the same configuration the deployment boots.
+    let mut file_document = document.clone();
+    file_document["plugins"] =
+        serde_json::to_value(crate::root::test_plugins::config_document(&plugin_config))
+            .expect("render the deployment plugin policy");
+    file_document["auth"]["chain"] = serde_json::json!(["anonymous"]);
+    file_document["listen_insecure_transport"] =
+        serde_json::json!({"accept":["plaintext"],"reason":"test fixture listener"});
+    file_document["admin_listen_insecure_transport"] =
+        serde_json::json!({"accept":["plaintext"],"reason":"test fixture listener"});
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(
+        &config_path,
+        serde_json::to_vec_pretty(&file_document).expect("render the deployment configuration"),
+    )
+    .expect("write the deployment configuration");
+    std::fs::write(&providers_path, b"{}").expect("write the provider catalog");
     // The deployment boots and serves in the production order, on its native listeners (the
     // native admin authority judges a request only on the admission the native listener gave
     // it), over a Store that refuses every identity write: the provision commits, the mint fails.
     let served = crate::distribution::rig::native_admin::serve(
-        crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config)
+        crate::distribution::rig::native_admin::AdminServing::new(file_document, plugin_config)
+            .base_groups(["team".to_owned()].into_iter().collect())
+            .config_paths(Some(config_path), Some(providers_path))
             .decorate_store(|store| Arc::new(RefusesKeyWrites(store))),
     )
     .await;
