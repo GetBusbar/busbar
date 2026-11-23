@@ -316,7 +316,7 @@ impl AdminService {
                     ),
                 };
                 MemberStatusView {
-                    model: lane
+                    member: lane
                         .as_ref()
                         .map(|l| l.member.to_string())
                         .unwrap_or_default(),
@@ -535,7 +535,7 @@ impl AdminService {
             };
             buckets.push(GroupBucketUsageView {
                 window: b.window,
-                scope: b.scope.as_ref().map(|s| s.value.clone()),
+                member_set: b.scope.as_ref().map(|s| s.value.clone()),
                 requests: usage.requests,
                 tokens: usage.tokens,
                 spend_cents: usage.spend_cents,
