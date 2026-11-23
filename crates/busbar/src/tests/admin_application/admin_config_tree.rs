@@ -52,8 +52,8 @@ impl Served {
     }
 
     /// A live feed (`GET /audit/stream`, `GET /records/stream`) never ends by design: read what it
-    /// serves for a bounded window, then drop the connection. The frames it opened with are checked
-    /// like any other body.
+    /// serves for a bounded window, then drop the connection. Check every received byte, including
+    /// frames split across HTTP chunks. A broken response is a failure, not an empty clean body.
     async fn get_stream(&self, path: &str) -> Read {
         let mut response = self
             .client
@@ -63,13 +63,21 @@ impl Served {
             .await
             .unwrap();
         let status = response.status().as_u16();
+        assert_eq!(status, 200, "GET {path}: expected a live feed");
+        assert_eq!(
+            response.headers().get("content-type").unwrap(),
+            "text/event-stream",
+            "GET {path}: expected SSE framing"
+        );
         let mut bytes = Vec::new();
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), async {
-            while let Ok(Some(chunk)) = response.chunk().await {
-                bytes.extend_from_slice(&chunk);
+        let until = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            match tokio::time::timeout_at(until, response.chunk()).await {
+                Ok(Ok(Some(chunk))) => bytes.extend_from_slice(&chunk),
+                Ok(Ok(None)) | Err(_) => break,
+                Ok(Err(error)) => panic!("GET {path}: failed to read the live feed: {error}"),
             }
-        })
-        .await;
+        }
         Read {
             status,
             etag: None,
