@@ -47,3 +47,49 @@ fn fips_backend_guard_is_local_to_the_thread_that_links_it() {
     drop(parent);
     assert!(!fips_backend_linked());
 }
+
+#[test]
+fn native_former_names_enforce_alias_and_count() {
+    let mut manifest = Manifest {
+        name: "fixture-store".into(),
+        alias: "fixture".into(),
+        kind: "store".into(),
+        version: "1.6.0".into(),
+        publisher: "fixture-publisher".into(),
+        former_names: vec![
+            "old-fixture".into(),
+            "fixture".into(),
+            "first-fixture".into(),
+        ],
+        ..Manifest::default()
+    };
+    validate_identity_for(&manifest, "busbar", true).expect("distinct names include the alias");
+
+    manifest.former_names.retain(|name| name != "fixture");
+    let error = validate_identity_for(&manifest, "busbar", true).unwrap_err();
+    assert!(
+        error.contains("must contain the alias exactly once"),
+        "{error}"
+    );
+
+    manifest
+        .former_names
+        .extend(["fixture", "fixture"].map(str::to_owned));
+    assert_eq!(
+        validate_identity_for(&manifest, "busbar", true).unwrap_err(),
+        "manifest former name 'fixture' repeats another name of the plugin"
+    );
+
+    manifest.former_names.extend(
+        [
+            "second-fixture",
+            "third-fixture",
+            "fourth-fixture",
+            "fifth-fixture",
+            "sixth-fixture",
+        ]
+        .map(str::to_owned),
+    );
+    let error = validate_identity_for(&manifest, "busbar", true).unwrap_err();
+    assert!(error.contains("at most eight words"), "{error}");
+}

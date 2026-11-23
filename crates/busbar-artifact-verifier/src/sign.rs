@@ -1488,6 +1488,8 @@ pub fn native_statement(
 }
 
 fn validate_identity_for(m: &Manifest, host_identity: &str, native: bool) -> Result<(), String> {
+    const NATIVE_FORMER_NAMES_ERROR: &str = "native former_names must contain the alias exactly once and at most eight words of at most 64 bytes";
+
     if !valid_name(&m.name) {
         return Err(format!(
             "manifest name '{}' is not a valid plugin name (lowercase [a-z0-9-]+)",
@@ -1500,7 +1502,11 @@ fn validate_identity_for(m: &Manifest, host_identity: &str, native: bool) -> Res
             m.alias
         ));
     }
-    for (i, former) in m.former_names.iter().enumerate() {
+    if native && m.former_names.len() > 8 {
+        return Err(NATIVE_FORMER_NAMES_ERROR.into());
+    }
+    let mut former_names = BTreeSet::new();
+    for former in &m.former_names {
         if !valid_name(former) {
             return Err(format!(
                 "manifest former name '{former}' is not a valid plugin name (lowercase [a-z0-9-]+)"
@@ -1508,7 +1514,7 @@ fn validate_identity_for(m: &Manifest, host_identity: &str, native: bool) -> Res
         }
         if *former == m.name
             || (!native && *former == m.alias)
-            || m.former_names[..i].contains(former)
+            || !former_names.insert(former.as_str())
         {
             return Err(format!(
                 "manifest former name '{former}' repeats another name of the plugin"
@@ -1516,15 +1522,10 @@ fn validate_identity_for(m: &Manifest, host_identity: &str, native: bool) -> Res
         }
     }
     if native
-        && (m.former_names.len() > 8
-            || m.former_names.iter().any(|name| name.len() > 64)
-            || m.former_names
-                .iter()
-                .filter(|name| **name == m.alias)
-                .count()
-                != 1)
+        && (m.former_names.iter().any(|name| name.len() > 64)
+            || !former_names.contains(m.alias.as_str()))
     {
-        return Err("native former_names must contain the alias exactly once and at most eight words of at most 64 bytes".into());
+        return Err(NATIVE_FORMER_NAMES_ERROR.into());
     }
     if !KNOWN_KINDS.contains(&m.kind.as_str()) {
         return Err(format!(
