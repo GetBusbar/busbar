@@ -144,6 +144,7 @@ fn target_compatibility_compares_retained_destination_policy_across_reopen() {
                 caller: true,
                 scoped: false,
                 per_request: false,
+                framed: false,
             });
             value
         },

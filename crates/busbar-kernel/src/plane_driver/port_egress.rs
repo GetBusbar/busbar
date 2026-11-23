@@ -925,6 +925,7 @@ fn request_of(
         headers: fields,
         body,
         open: open_body,
+        msgs: opening_messages,
         ..
     } = exchange;
     if websocket && !body.is_empty() {
@@ -948,6 +949,7 @@ fn request_of(
         scope: scope.map(|scope| scope.into_boxed_bytes().into_vec()),
         no_member_auth: outbound == OUTBOUND_NONE,
         open_body,
+        opening_messages,
     })
 }
 
@@ -984,6 +986,8 @@ pub(super) fn is_request_of(
         && !request.text
         && request.scope.as_deref() == exchange.scope.as_deref().map(str::as_bytes)
         && request.no_member_auth == (exchange.outbound == OUTBOUND_NONE)
+        && request.open_body == exchange.open
+        && request.opening_messages == exchange.msgs
 }
 
 /// The rest of a reply, read from the far end as the plane takes it, on the session's task.
@@ -1119,6 +1123,13 @@ impl<F: FarEnd> UpChunks for Chunks<'_, F> {
         if !self.done {
             self.done = true;
             let _ = self.far.close(self.token).await;
+        }
+    }
+
+    async fn cut(&mut self) {
+        if !self.done {
+            self.done = true;
+            let _ = self.far.cut(self.token).await;
         }
     }
 
@@ -1303,9 +1314,13 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
             return Err(SendFailed);
         }
         // Messages the plane wrote beside a WebSocket handshake head wait for the 101 (no message is sent
-        // before it): the relay writes them first. On every other carrier the list is empty.
+        // before it): the relay writes them first. An open request body sends its messages before the head.
         let mut exchange = exchange;
-        let queued = std::mem::take(&mut exchange.msgs);
+        let queued = if exchange.open {
+            Vec::new()
+        } else {
+            std::mem::take(&mut exchange.msgs)
+        };
         let request = s.request(exchange).ok_or(SendFailed)?;
         s.open_attempt(far);
         let mut opened = open_on(far, s.token, request, Some(&s.attempt)).await?;

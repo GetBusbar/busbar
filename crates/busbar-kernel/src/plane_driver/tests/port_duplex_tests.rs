@@ -481,6 +481,10 @@ impl UpChunks for Rest {
         self.wire.closed.fetch_add(1, Ordering::SeqCst);
     }
 
+    async fn cut(&mut self) {
+        self.wire.closed.fetch_add(1, Ordering::SeqCst);
+    }
+
     fn take_queued(&mut self) -> Vec<(u32, Vec<u8>)> {
         std::mem::take(&mut self.queued)
     }
