@@ -67,7 +67,7 @@ impl OverlayStore {
     }
 
     /// The refusal a mutation meets while the Store awaits a successful reload, or `Ok`.
-    pub fn ensure_mutable(&self) -> Result<(), String> {
+    pub(crate) fn ensure_mutable(&self) -> Result<(), String> {
         if self.native.refuses_mutation() {
             return Err("config overlay recovery requires a successful config reload before further mutation".into());
         }
