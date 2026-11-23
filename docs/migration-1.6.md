@@ -232,7 +232,7 @@ credential. To close it, narrow the binding, or configure a chain
 An empty chain (`auth: { chain: [] }`) is refused at boot. `auth: { chain: [anonymous] }` with a
 scoped `auth.role_bindings.anonymous` is the one explicit open acknowledgement. It is bannered on
 stderr and logged at ERROR at every boot, and audited as `open_relay` in the `node.boot` event.
-The MCP plane refuses to boot behind it.
+The tools plane refuses to boot behind it.
 
 ### Grants and hooks
 
@@ -399,7 +399,7 @@ upstream request. Deliberately declared named-pool and provider/model paths rema
 their path parameters do not establish a general catch-all. A missing model or price on a
 declared route remains a separate request error.
 
-When an operator-configured monetary spend cap is exhausted, the LLM plane uses the caller's
+When an operator-configured monetary spend cap is exhausted, the models plane uses the caller's
 native error contract:
 
 | Caller API | HTTP status | Error body |
@@ -725,6 +725,19 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   carrying an old key loads and behaves the same: the value is carried to the new home (a new key
   also written wins), one warning line names the move, and the old key is never written back.
 
+### Plane names in integrations
+
+Use **models, tools, agents, streams and decisions** for the five planes. Match plugin diagnostics on the implementation identity as well as the number. For example, the tools catalog contains `BUSBAR-busbar-plane-tools-7108`. Model, tool and agent diagnostic catalogs use the corresponding `busbar-plane-models`, `busbar-plane-tools` and `busbar-plane-agents` prefixes. The streams diagnostic catalog in this build still contains `BUSBAR-busbar-plane-streaming-7110`. Keep that spelling in alert rules for this build.
+
+| Former plugin identity | Current identity |
+| --- | --- |
+| `busbar-plane-llm` | `busbar-plane-models` |
+| `busbar-plane-mcp` | `busbar-plane-tools` |
+| `busbar-plane-a2a` | `busbar-plane-agents` |
+| `busbar-plane-streaming` | `busbar-plane-streams` |
+
+A client that starts Busbar with `--stdio` supplies `BUSBAR_<INSTANCE>_STDIO_CREDENTIAL`. Use the served instance name in uppercase, replacing punctuation with underscores. For the `busbar-plane-tools` instance this is `BUSBAR_BUSBAR_PLANE_TOOLS_STDIO_CREDENTIAL`. Keep the protocol words (`mcp`, `a2a`) in connection entries and use the existing wire paths. The models plane still declares `pools:` and grants pools through `allowed_pools`.
+
 ### Plugins and diagnostics
 
 - **1.5.5 plugins are refused.** Each plugin ABI version is its 1.5.5 value plus one and must
@@ -756,7 +769,7 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
 
 ### Requests and callers
 
-- **A request that repeats a key Busbar decides on is refused.** The LLM plane answers `400`
+- **A request that repeats a key Busbar decides on is refused.** The models plane answers `400`
   with an audited refusal when the top-level JSON repeats `model`, `stream`, `max_tokens` or
   another routing or budget key, rather than forwarding the shadowed value.
 - **A malformed rewrite under fallback forwards the original request unmodified** to the named
