@@ -14,10 +14,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use busbar_contract::kept::Text;
-use busbar_contract::section::{
-    POOL_MEMBERS_KEY as MEMBERS_KEY, POOL_MEMBER_GRANTED_KEY as GRANTED_KEY,
-    POOL_MEMBER_NAME_KEY as NAME_KEY, POOL_MEMBER_TIER_KEY as TIER_KEY,
-    RESERVED_POOLS_KEY as RESERVED_SETS_KEY,
+use busbar_contract::member_set::{
+    MEMBER_NAME_KEY as NAME_KEY, MEMBER_TIER_KEY as TIER_KEY, SET_MEMBERS_KEY as MEMBERS_KEY,
+    SET_MEMBER_GRANTED_KEY as GRANTED_KEY,
 };
 
 use crate::governance::PLANE_LANE_SEP;
@@ -227,8 +226,7 @@ const FALLBACK_KEY: &str = "fallback_set";
 /// THE ONE READER of a plane's member groups (ONE-PATH step 5, every plane alike; D_GROUP_PATH).
 /// `block` is the plane's whole root block, `group_paths` its D_GROUP_PATH pointers and
 /// `upstream_paths` its D_UPSTREAM_PATH pointers (RFC 6901, each ending in its only `*`). A plane
-/// that declares no group path keeps its groups under the block's reserved member-set word
-/// ([`RESERVED_SETS_KEY`]).
+/// that declares no group path keeps no groups: core reserves no member-set word of its own.
 ///
 /// At each path, an entry that writes `members` is a group; any other entry is the plane's own
 /// setting, as is the key leading to the plane's registrations and, at the block's top level, each
@@ -266,7 +264,7 @@ pub fn declared_groups_in(
 }
 
 /// THE ONE LOCATOR of a plane's member groups: every group entry at the plane's D_GROUP_PATH
-/// pointers (the block's reserved member-set word, [`RESERVED_SETS_KEY`], when it states none),
+/// pointers (none when it states none: core reserves no member-set word),
 /// as `(name, where, entry)`, in written order. [`declared_groups`] reads each with the section
 /// walk's reader; a plane whose members the provider catalog resolves has each read with core's
 /// group grammar (ROOT-TERM-CUT G4). Which entries are groups is decided here once for both.
@@ -290,9 +288,7 @@ pub fn group_entries<'b>(
             || crate::config::prepass::PLANE_RATE_CARD_KEYS.contains(&name)
             || [PLANE_ROUTES_KEY, PLANE_INSECURE_TRANSPORT_KEY].contains(&name)
     };
-    let parents = if group_paths.is_empty() {
-        vec![vec![RESERVED_SETS_KEY.to_owned()]]
-    } else {
+    let parents = {
         group_paths
             .iter()
             .map(|pointer| {

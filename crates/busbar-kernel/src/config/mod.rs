@@ -2089,26 +2089,30 @@ fn resolve_advised(
     // The section `hooks` is core's word, lifted off the plane's bag: judged from core's view.
     let core_sections = deploy.core_sections();
     for (instance, written) in &core_sections {
-        // `models` is the uniform member map (name -> entry) every plane's catalog and door read
-        // as a mapping: any other shape would be silently read as "no members", never refused.
-        if busbar_contract::yaml::ValueExt::get(
-            written,
-            busbar_contract::section::RESERVED_MODELS_KEY,
-        )
-        .is_some_and(|models| {
-            !models.is_null() && !busbar_contract::yaml::ValueExt::is_mapping(models)
-        }) {
-            let section = deploy
-                .grammar
-                .get()
-                .map_or(*instance, |grammar| grammar.section_key_of(instance));
-            errors.push(
-                coded::config_section_invalid(format!(
-                    "`{section}.{}:` must be a map of member name to entry",
-                    busbar_contract::section::RESERVED_MODELS_KEY
-                ))
-                .into(),
-            );
+        // The key a plane declares its members under (`D_UPSTREAM_PATH` `/<key>/*`) is the uniform
+        // member map (name -> entry) its catalog and door read as a mapping: any other shape would be
+        // silently read as "no members", never refused.
+        let member_keys: Vec<&str> = crate::plane_driver::registry::plane_decl_for(instance)
+            .map_or_else(Vec::new, |decl| {
+                (decl.member_paths.iter())
+                    .filter_map(|path| busbar_contract::section::declared_path_key(path))
+                    .collect()
+            });
+        for member_key in member_keys {
+            if busbar_contract::yaml::ValueExt::get(written, member_key).is_some_and(|members| {
+                !members.is_null() && !busbar_contract::yaml::ValueExt::is_mapping(members)
+            }) {
+                let section = deploy
+                    .grammar
+                    .get()
+                    .map_or(*instance, |grammar| grammar.section_key_of(instance));
+                errors.push(
+                    coded::config_section_invalid(format!(
+                        "`{section}.{member_key}:` must be a map of member name to entry"
+                    ))
+                    .into(),
+                );
+            }
         }
         let Some(listed) = busbar_contract::yaml::ValueExt::get(written, "hooks") else {
             continue;
