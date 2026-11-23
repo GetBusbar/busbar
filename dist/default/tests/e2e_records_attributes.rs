@@ -26,7 +26,7 @@ mod e2e_support;
 
 use std::collections::BTreeSet;
 
-use busbar_contract::json::{json, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{chat_answer, post_json, Deployment, Key, Node, Scripted};
 
 /// The model `e2e_support::llm` configures, and the pool over it.
