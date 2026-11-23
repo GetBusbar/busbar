@@ -47,6 +47,14 @@ impl LifetimeBudget {
         }
     }
 
+    /// Lower a live finite balance to the new cap in one operation with respect to spends and refunds.
+    pub fn cap_remaining(&self, max_requests: i64) {
+        if self.limited {
+            self.remaining
+                .fetch_min(max_requests.max(0), Ordering::Relaxed);
+        }
+    }
+
     /// Atomically consume one unit. Returns `false` when the budget was already exhausted (the
     #[must_use]
     pub fn spend(&self) -> bool {
@@ -75,6 +83,8 @@ impl LifetimeBudget {
         if !self.limited {
             return;
         }
-        self.remaining.fetch_add(1, Ordering::Relaxed);
+        let _ = self
+            .remaining
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1));
     }
 }
