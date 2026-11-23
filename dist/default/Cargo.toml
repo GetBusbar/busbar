@@ -668,7 +668,7 @@ busbar-auth-header = { git = "https://github.com/GetBusbar/busbar-auth-header", 
 # advanced.allow_destinations names it, as BUSBAR-3025 says. Its `open` judges the credential as the
 # mint reads it (P077, LEDGER S-R38, line/all 89aabbb5c8): a malformed `client_id:client_secret` pair or
 # service account is refused at boot and at `--validate`, as 1.5.5 refused it.
-busbar-auth-oauth = { git = "https://github.com/GetBusbar/busbar-auth-oauth", rev = "9bcf5a7c3aeb5d308d99112ee2f8f1ef2958309c" }
+busbar-auth-oauth = { git = "https://github.com/GetBusbar/busbar-auth-oauth", rev = "e589dcbcdecb3cf4b2b7d29d77ef8f560e89c70a" }
 # THE SIGV4 STYLE (kind: auth): outbound signing and the inbound SigV4 verify, linked on the root's
 # `auths` axis (row `auth-sigv4`; P2 D1: the kernel's own SigV4 copies are deleted). One pin. The
 # pin carries the sealed-Secret port (#1021, Part 2 #54): its signing secret and session token are a
