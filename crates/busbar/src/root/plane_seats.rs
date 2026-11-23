@@ -1021,7 +1021,8 @@ fn reserved_groups_judged(
     instance: &str,
     section: &busbar_contract::yaml::Value,
 ) -> Result<(), String> {
-    use busbar_contract::section::{POOL_MEMBERS_KEY, POOL_MEMBER_GRANTED_KEY, RESERVED_POOLS_KEY};
+    use busbar_contract::member_set::{SET_MEMBERS_KEY, SET_MEMBER_GRANTED_KEY};
+    use busbar_contract::section::RESERVED_POOLS_KEY;
     use busbar_contract::yaml::{MappingExt as _, Value, ValueExt as _};
     let key = section_key(instance);
     let at = format!("{key}: /{RESERVED_POOLS_KEY}");
@@ -1033,7 +1034,7 @@ fn reserved_groups_judged(
         Some(Value::Map(declared)) => declared,
         Some(_) => {
             return Err(plane_group_invalid(format!(
-            "{at}: must be a map of named member groups (`<name>: {{ {POOL_MEMBERS_KEY}: [..] }}`)"
+            "{at}: must be a map of named member groups (`<name>: {{ {SET_MEMBERS_KEY}: [..] }}`)"
         )))
         }
     };
@@ -1047,21 +1048,21 @@ fn reserved_groups_judged(
         let here = format!("{at}/{}", name.replace('~', "~0").replace('/', "~1"));
         if group.as_mapping().is_none() {
             return Err(plane_group_invalid(format!(
-                "{here}: a member group must be a map (`{POOL_MEMBERS_KEY}: [..]`)"
+                "{here}: a member group must be a map (`{SET_MEMBERS_KEY}: [..]`)"
             )));
         }
         // A `members` that is no list is the group reader's to refuse, in its words.
-        if group.get(POOL_MEMBERS_KEY).is_none() {
+        if group.get(SET_MEMBERS_KEY).is_none() {
             return Err(plane_group_invalid(format!(
-                "{here}: `{POOL_MEMBERS_KEY}:` is no list of member names"
+                "{here}: `{SET_MEMBERS_KEY}:` is no list of member names"
             )));
         }
         if group
-            .get(POOL_MEMBER_GRANTED_KEY)
+            .get(SET_MEMBER_GRANTED_KEY)
             .is_some_and(|written| written.as_bool().is_none())
         {
             return Err(plane_group_invalid(format!(
-                "{here}: `{POOL_MEMBER_GRANTED_KEY}` must be true or false"
+                "{here}: `{SET_MEMBER_GRANTED_KEY}` must be true or false"
             )));
         }
         if let Some(block) = group.get(SET_BREAKER_KEY) {
