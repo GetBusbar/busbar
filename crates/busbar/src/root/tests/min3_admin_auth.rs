@@ -141,9 +141,9 @@ async fn booted_with(
     .expect("the boot builds");
     // The rate-card history is the process's: it binds to the first boot's Store once. A second
     // boot in the same test process (a simulated restart) keeps it, as units_admin's boots do.
-    if !crate::root::kernel::ROOT_CARD.keeps_store() {
+    if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
         limits.stage_boot();
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .keep_in_store(
                 app.governance
                     .as_ref()
@@ -153,7 +153,7 @@ async fn booted_with(
                 123,
             )
             .expect("native rate history attaches");
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .boot_in_store(None)
             .await
             .expect("the configured Store boots its rate history");
