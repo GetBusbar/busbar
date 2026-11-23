@@ -2758,6 +2758,8 @@ pub mod self_keys;
 
 pub mod exchange;
 
+pub mod delegate;
+
 pub mod login;
 
 pub mod instances;
