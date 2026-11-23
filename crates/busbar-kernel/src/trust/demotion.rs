@@ -120,7 +120,7 @@ impl DemotionRecord {
         self.owner.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// Whether a Store is attached: decisions are kept durably only when it is (r3 §6).
+    /// Whether a Store is attached: rulings are kept durably only when it is (r3 §6).
     #[must_use]
     pub fn bound(&self) -> bool {
         self.owner().is_some()
