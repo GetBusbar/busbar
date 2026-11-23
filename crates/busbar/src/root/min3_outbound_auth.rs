@@ -102,7 +102,7 @@ pub(crate) fn prepare(
     let mut selected = BTreeMap::new();
     for row in rows {
         if selected.insert(row.key.clone(), row).is_some() {
-            return Err("duplicate native outbound pool/member selection".into());
+            return Err("duplicate native outbound group/member selection".into());
         }
     }
     let mut completed = BTreeMap::new();

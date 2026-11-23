@@ -410,6 +410,12 @@ impl Inputs {
             .chain(catalog.map(WalkBinding::catalog).unwrap_or_default())
             .collect();
         Ok(Self {
+            unread_output: cfg
+                .min3
+                .route_unread_output
+                .get(section.as_str())
+                .cloned()
+                .unwrap_or_default(),
             section,
             pool: registration,
             plan: WalkPlan::new(cfg.global_hooks.clone(), section_names, walks)?,
@@ -456,6 +462,7 @@ impl Inputs {
         }
         let selections = tables.freeze(&self.groups).map_err(str::to_owned)?;
         Ok(Bindings {
+            unread_output: self.unread_output.clone(),
             billing_pool: format!("{}{}", self.section, crate::governance::PLANE_LANE_SEP),
             scope: SeatScope {
                 section: self.section.clone(),

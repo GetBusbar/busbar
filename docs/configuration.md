@@ -980,7 +980,7 @@ groups:
 |---|---|---|---|
 | `parent` | string | none | The parent group; must exist; the chain must be acyclic (validated with paste-ready fixes). Any depth. |
 | `enabled` | bool | `true` | `false` FREEZES the group: every request charging through it (its own keys and every descendant's) is rejected with a 403 naming the group, while its usage history is kept. |
-| `limits` | list | `[]` | Each entry has exactly ONE metric key: `requests`, `tokens`, or `budget` with a required `per:` window (`minute` \| `hour` \| `day` \| `month` \| `total`), or `concurrent` with NO `per:` (instantaneous). An optional `pool: <name>` on a windowed metric scopes the limit to that pool's traffic (see below); the pool must exist. A metric repeated for the same window + pool scope keeps the most restrictive amount. |
+| `limits` | list | `[]` | Each entry has exactly ONE metric key: `requests`, `tokens`, or `budget` with a required `per:` window (`minute` \| `hour` \| `day` \| `month` \| `total`), or `concurrent` with NO `per:` (instantaneous). An optional `pool: <name>` on a windowed metric scopes the limit to that pool's traffic (see below); the pool must exist. A metric repeated for the same window + pool scope keeps the most restrictive amount. A `budget` limit also takes `on_exhaust`/`downgrade_to` and `on_exhaustion: finish` (see below). |
 | `child_default` | `{ limits: [...] }` | none | The limit template stamped onto any CHILD group auto-provisioned under this one (see below). Provisioning-time only: it never affects THIS group's own enforcement. |
 
 **Metric semantics:**
@@ -1036,6 +1036,30 @@ to the plain quota rejection), and cascades are cycle-bounded. Absent (or `on_ex
 exhaustion rejects with the vendor's quota status, today's default. `downgrade` requires
 `downgrade_to:` naming a different existing pool, a `pool:` scope, and the `budget` metric (all
 validated at the door).
+
+**Live sessions and streams (`on_exhaustion`).** A budget is a hard ceiling for a SESSION or
+STREAM unit: a realtime voice session, a WebSocket session, a held stream. At each usage report
+the unit's priced usage is checked against every budget limit of every group in the key's chain
+(a pool-scoped limit only for that pool's traffic); when the usage dries one, the unit is cut at
+that checkpoint, so it overshoots by at most one usage report, and what it used is metered and
+settled. A request unit (a plain request, a streamed completion) is never cut this way: it was
+admitted exactly and finishes, as in 1.5.5. A budget limit may opt its sessions out:
+
+```yaml
+groups:
+  support:
+    limits:
+      - { budget: 20000, per: month }                          # dry → live sessions are cut
+      - { budget: 5000, per: day, on_exhaustion: finish }      # dry → live sessions finish
+```
+
+`on_exhaustion: finish` lets a live session or stream unit on that limit run on after it dries
+(still bounded by `session_max_secs`); a session is cut only when a limit WITHOUT `finish` runs
+dry. Admission is unchanged: a new session on a dry budget is refused either way. The only value
+is `finish` (omit the key to cut, the default); any other value, `null`, or the key on a
+`requests`, `tokens` or `concurrent` limit fails validation, and `on_exhaust: finish` is refused
+with a hint naming `on_exhaustion`. 1.5.5 had no `on_exhaustion` key and no session units. The
+admin group read (`GET /api/v1/admin/groups/{name}`) returns the key on the limits that set it.
 
 **Auto-provisioned children (`child_default`).** A group may carry a limit template for children
 created under it at runtime (e.g. a per-user `user:<sub>` leaf provisioned on first self-mint):

@@ -1,0 +1,15 @@
+# The A2A documents this plane is held to, each kept verbatim beside this file (Apache-2.0, notice in
+# A2A-LICENSE.txt). Source: https://github.com/a2aproject/A2A at the tag's commit; fetched 20 Nov 2026 from
+# https://raw.githubusercontent.com/a2aproject/A2A/<commit>/<source path>. xdialect_table.rs checks every digest
+# and that plane-a2a/proto/a2a.proto (the file the plane builds from) is a2a-1.0.0.proto byte for byte.
+# A2A 1.0 publishes no committed JSON Schema: specification/json/README.md at v1.0.0 calls a2a.json a
+# non-normative build artifact, and the bundle the site serves (a2a-protocol.org/v1.0.0/spec/a2a.json) refers
+# to lf.a2a.v1.*.jsonschema.json files it does not contain, so it does not compile offline. The 1.0 shapes are
+# a2a.proto's, read by a `proto` reader the engine's spec.rs does not have yet (PLUGIN-NEEDS, card XD-5).
+file	sha256	tag	commit	source_path	fetched
+a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	v1.0.0	173695755607e884aa9acf8ce4feed90e32727a1	specification/a2a.proto	2026-11-20
+specification-1.0.0.md	087c6f6272ec08a7fcd90eb16843bf97e25e0dcd155afa5779033d23d5ac377d	v1.0.0	173695755607e884aa9acf8ce4feed90e32727a1	docs/specification.md	2026-11-20
+a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	v0.3.0	8d57eba286de756176892518a8fc39b0ac2ccefb	specification/json/a2a.json	2026-11-20
+a2a-0.3.0-grpc.proto	012d8072227377f7e0d2dbafc13f85359c566bcb3bb5c2621d72e667b1eb3f40	v0.3.0	8d57eba286de756176892518a8fc39b0ac2ccefb	specification/grpc/a2a.proto	2026-11-20
+specification-0.3.0.md	ce35a9f331ef3e679bc7834c98149d42129ab0b87d552bcb7446faa941d81329	v0.3.0	8d57eba286de756176892518a8fc39b0ac2ccefb	docs/specification.md	2026-11-20
+A2A-LICENSE.txt	cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30	v1.0.0	173695755607e884aa9acf8ce4feed90e32727a1	LICENSE	2026-11-20
