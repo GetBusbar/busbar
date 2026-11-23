@@ -760,10 +760,10 @@ pub fn apply_settled(
             ));
         }
         let shown = answer.path.join(".");
-        if answer.placement == BagPlacement::Block
+        let inserted = answer.placement == BagPlacement::Block
             && answer.path.len() == 1
-            && root.get_key(answer.path[0].as_str()).is_none()
-        {
+            && root.get_key(answer.path[0].as_str()).is_none();
+        if inserted {
             schema_insert(root, &answer.path[0], Value::Map(Vec::new()));
         }
         let block = block_mut(root, &answer.path).ok_or_else(|| {
@@ -775,6 +775,9 @@ pub fn apply_settled(
         let before = (stamped && !answer.core_cfg.is_empty()).then(|| block.clone());
         let handed = (answer.placement == BagPlacement::Block).then(|| block.clone());
         settle_block(block, answer, &dir, &mut report, &mut secrets)?;
+        // A block this answer opened and left empty settles nothing: it is not written, so a document
+        // the answers do not change is written back as it was read.
+        let emptied = inserted && block.is_empty();
         if let Some(handed) = handed {
             renamed.extend(crate::renamed_groups::renamed(&handed, block));
         }
@@ -790,6 +793,9 @@ pub fn apply_settled(
                      conversion of the older section that held it",
                 ));
             }
+        }
+        if emptied {
+            root.retain(|(key, _)| key.as_text() != Some(answer.path[0].as_str()));
         }
         for frag in &answer.core_cfg {
             match frag.section {
