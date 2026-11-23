@@ -262,6 +262,7 @@ admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test 
 admin_require_mtls: false
 store: {{ module: memory }}
 public_url: "http://127.0.0.1:{data}"
+providers: {{}}
 identity-providers:
   admin-tokens:
     module: admin-tokens
