@@ -117,7 +117,7 @@ pub mod route1 {
 
     vocab! {
     /// The body of a route describe item (the plane's D_ROUTE). Tail = the path pattern text
-    /// (`/v1/chat/completions`, `/mcp`, `{*rest}` wildcard). `flags` = the route's class: no bit (a data
+    /// (`/v1/items`, `/events`, `{*rest}` wildcard). `flags` = the route's class: no bit (a data
     /// route) or exactly one ROUTE_* bit. `auth` = who may call: a non-empty set of WHO_* (the plane's
     /// AUTH_* numbers).
     #[repr(C)]
@@ -129,7 +129,7 @@ pub mod route1 {
         pub auth: u32,
     }
     /// The body of a route admission item (the plane's D_ROUTE_ADMISSION): exactly one per route item,
-    /// keyed by `route`. Tail = the kind the walk is judged under (`pool`, `mcp_server`, `agent`), present
+    /// keyed by `route`. Tail = the kind the walk is judged under (`pool`, `agent`), present
     /// exactly when `scope` holds SCOPE_WALK. The kinds of SCOPE_SELECTED are the route's resource item.
     /// A record never grows: a new field is a new vocabulary version.
     #[repr(C)]

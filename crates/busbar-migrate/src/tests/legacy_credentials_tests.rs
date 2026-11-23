@@ -27,14 +27,14 @@ fn run(document: &str, catalog: &str) -> (Value, Vec<String>, Vec<Mark>) {
     (after, report, marks)
 }
 
-const CATALOG: &str = "vertex:\n  auth: jwt-bearer\n  scope: catalog-scope\n  token_url: https://t\nopenai:\n  protocol: openai\n";
+const CATALOG: &str = "example:\n  auth: jwt-bearer\n  scope: catalog-scope\n  token_url: https://t\nexample-b:\n  protocol: alpha\n";
 
 /// (a) catalog-inherited style, env path: the provider stays as written (its `api_key` and its
 /// catalog style), no `auth.<p>-outbound` block is written, and the implicit binding's slot is marked.
 #[test]
 fn a_catalog_inherited_jwt_bearer_provider_is_bound_and_marked() {
     let document =
-        "providers:\n  vertex:\n    api_key: {env: SA}\nmodels:\n  m:\n    provider: vertex\n";
+        "providers:\n  example:\n    api_key: {env: SA}\nmodels:\n  m:\n    provider: example\n";
     let (after, report, marks) = run(document, CATALOG);
     assert_eq!(
         after,
@@ -45,7 +45,7 @@ fn a_catalog_inherited_jwt_bearer_provider_is_bound_and_marked() {
     assert_eq!(
         marks,
         [Mark {
-            instance: vec!["auth".into(), "vertex-outbound".into()],
+            instance: vec!["auth".into(), "example-outbound".into()],
             pointer: "/credential".into(),
         }]
     );
@@ -87,11 +87,11 @@ fn an_authored_jwt_bearer_provider_is_bound_whatever_its_value() {
 /// `subject`); the catalog's stay in the catalog.
 #[test]
 fn forwarded_keys_stay_on_the_provider() {
-    let document = "providers:\n  vertex:\n    api_key: {env: SA}\n    subject: me@x\nmodels:\n  m:\n    provider: vertex\n";
+    let document = "providers:\n  example:\n    api_key: {env: SA}\n    subject: me@x\nmodels:\n  m:\n    provider: example\n";
     let (after, _, _) = run(document, CATALOG);
     let provider = after
         .get("providers")
-        .and_then(|p| p.get("vertex"))
+        .and_then(|p| p.get("example"))
         .unwrap();
     assert_eq!(
         provider.get("subject").and_then(Value::as_str),
@@ -104,7 +104,7 @@ fn forwarded_keys_stay_on_the_provider() {
 /// (d) other providers are untouched.
 #[test]
 fn other_providers_are_byte_identical() {
-    let document = "providers:\n  openai:\n    api_key: {env: K}\n  b:\n    api_key: {env: B}\n    auth: oauth-client-credentials\nmodels:\n  m:\n    provider: openai\n";
+    let document = "providers:\n  example-b:\n    api_key: {env: K}\n  b:\n    api_key: {env: B}\n    auth: oauth-client-credentials\nmodels:\n  m:\n    provider: example-b\n";
     let (after, report, marks) = run(document, CATALOG);
     assert_eq!(after, yaml(document));
     assert!(report.is_empty() && marks.is_empty());
@@ -144,7 +144,7 @@ fn a_marker_in_the_input_is_refused() {
 #[test]
 fn a_taken_instance_name_is_refused() {
     let resolved = yaml(
-        "identity-providers:\n  vertex-outbound: {module: x}\nproviders:\n  vertex:\n    api_key: {env: SA}\nmodels:\n  m:\n    provider: vertex\n",
+        "identity-providers:\n  example-outbound: {module: x}\nproviders:\n  example:\n    api_key: {env: SA}\nmodels:\n  m:\n    provider: example\n",
     );
     let mut after = resolved.clone();
     let refused = bind_jwt_bearer(
@@ -158,8 +158,8 @@ fn a_taken_instance_name_is_refused() {
     assert!(
         refused
             .to_string()
-            .contains("identity-providers.vertex-outbound")
-            && refused.to_string().contains("`vertex`"),
+            .contains("identity-providers.example-outbound")
+            && refused.to_string().contains("`example`"),
         "both names: {refused}"
     );
 }

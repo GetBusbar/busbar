@@ -30,8 +30,8 @@
 //! dead (revoked, expired, never held, a constraint unmet), the one 401; unable to answer, 503;
 //! live, it is admitted only where the chain names `keys` and the grant names exactly the route's
 //! audience. Its subject is the one the issuer names, attributed to the reserved provider
-//! `oauth_as` (`native_chain::ISSUED`); its scopes are the roles it asserts there, granted through
-//! `auth.role_bindings.oauth_as.<scope>` exactly as a provider's roles are. A scope nothing binds
+//! the issuer name (`native_chain::ISSUED`); its scopes are the roles it asserts there, granted through
+//! `auth.role_bindings.<issuer>.<scope>` exactly as a provider's roles are. A scope nothing binds
 //! confers nothing.
 
 use std::sync::Arc;

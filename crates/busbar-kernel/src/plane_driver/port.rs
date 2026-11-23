@@ -1434,7 +1434,7 @@ pub struct HttpIn {
 
 /// The head fields core withholds whatever is admitted: the generic three (`authorization`, `proxy-authorization`,
 /// `cookie`), and, until each is declared by the reader that takes it ([`declare_carriers`]), the fields of core's
-/// `keys` reader (`x-api-key`, `x-goog-api-key`: its configured `issued::KeyCarriers`), the vendor key fields a
+/// `keys` reader (a vendor key header: its configured `issued::KeyCarriers`), the vendor key fields a
 /// client may present (`api-key`, `x-amz-security-token`), the 1.5 admin carrier an old client may still send its
 /// secret in (`x-admin-token`). Core names no proof of possession here: the field one travels in is the issuer
 /// owner's ([`crate::issuer::seam::proof_field`]), withheld beside these when a build links one
@@ -2853,18 +2853,18 @@ mod forward_span {
     }
 
     /// OBS-HEADER-ENTRY (docs/observability.md, the request path's spans: "the entry is chosen by
-    /// head fields first, then the path"; PROOF-093 E:42, an `x-goog-api-key` chat arrival): a head
+    /// head fields first, then the path"; PROOF-093 E:42, a key-header chat arrival): a head
     /// field the plane's rule names opens that rule's span on a route that states none, with no
     /// field and `forward` beneath it; the same arrival without the field opens none.
     #[test]
     fn a_head_field_opens_its_rules_span_on_a_route_that_states_none() {
-        let mut stub = Stub::on("/v1/chat/completions");
-        stub.heads = vec![head("x-goog-api-key", None, Some("gemini_ingress"), false)];
+        let mut stub = Stub::on("/v1/alpha/chat");
+        stub.heads = vec![head("x-goog-api-key", None, Some("alpha_ingress"), false)];
         let plane: Arc<dyn PlanePort> = Arc::new(stub);
         let seen = Seen::default();
         serve_headed(
             Arc::clone(&plane),
-            "/v1/chat/completions",
+            "/v1/alpha/chat",
             &[("X-Goog-Api-Key", "k")],
             &seen,
         );
@@ -2873,38 +2873,38 @@ mod forward_span {
             assert_eq!(
                 entry_and_parent(&closed),
                 (
-                    vec!["gemini_ingress".to_owned()],
-                    Some("gemini_ingress".into())
+                    vec!["alpha_ingress".to_owned()],
+                    Some("alpha_ingress".into())
                 ),
                 "the head field decides the entry span, and forward opens beneath it"
             );
-            let (_, _, fields, declared) = named(&closed, "gemini_ingress")[0];
+            let (_, _, fields, declared) = named(&closed, "alpha_ingress")[0];
             assert!(
                 declared.is_empty() && fields.is_empty(),
                 "a head rule's span records no field: {closed:?}"
             );
         }
         let seen = Seen::default();
-        serve_seen(plane, "/v1/chat/completions", &seen);
+        serve_seen(plane, "/v1/alpha/chat", &seen);
         let closed = seen.0.lock().unwrap();
         assert_eq!(entry_and_parent(&closed), (Vec::new(), None));
     }
 
-    /// OBS-HEADER-ENTRY (PROOF-093 E:42, an `anthropic-version` arrival on a Gemini path): a head
+    /// OBS-HEADER-ENTRY (PROOF-093 E:42, an `x-example-version` arrival on another route's path): a head
     /// field whose rule names no span opens none, over the span the route states; without the
     /// field the route's own span opens.
     #[test]
     fn a_head_field_whose_rule_names_no_span_opens_none_over_the_routes_own() {
         let mut stub = Stub::on("/v1beta/models/{*rest}");
-        stub.span = Some("gemini_ingress".into());
-        stub.heads = vec![head("anthropic-version", None, None, false)];
+        stub.span = Some("alpha_ingress".into());
+        stub.heads = vec![head("x-example-version", None, None, false)];
         let plane: Arc<dyn PlanePort> = Arc::new(stub);
         let path = "/v1beta/models/m:generateContent";
         let seen = Seen::default();
         serve_headed(
             Arc::clone(&plane),
             path,
-            &[("anthropic-version", "2023-06-01")],
+            &[("x-example-version", "2023-06-01")],
             &seen,
         );
         assert_eq!(
@@ -2917,41 +2917,38 @@ mod forward_span {
         let closed = seen.0.lock().unwrap();
         assert_eq!(
             entry_and_parent(&closed).0,
-            ["gemini_ingress"],
+            ["alpha_ingress"],
             "no head rule deciding, the route's own span: {closed:?}"
         );
     }
 
     /// OBS-HEADER-ENTRY: the rules are read in order and the first whose field the arrival carries,
     /// its value starting with the rule's prefix, decides; a rule that keeps the route's own span
-    /// decides that span (a SigV4 `authorization` on a Converse route before `anthropic-version`),
+    /// decides that span (a signed `authorization` on a chat route before `x-example-version`),
     /// and a value off the prefix leaves the next rule to decide.
     #[test]
     fn the_first_rule_whose_field_and_prefix_match_decides_and_may_keep_the_routes_own() {
-        let mut stub = Stub::on("/model/{model}/converse");
-        stub.span = Some("bedrock_converse".into());
+        let mut stub = Stub::on("/model/{model}/alpha-chat");
+        stub.span = Some("alpha_chat".into());
         stub.heads = vec![
-            head("authorization", Some("AWS4-HMAC-SHA256"), None, true),
-            head("anthropic-version", None, None, false),
+            head("authorization", Some("alpha-sig"), None, true),
+            head("x-example-version", None, None, false),
         ];
         let plane: Arc<dyn PlanePort> = Arc::new(stub);
-        let path = "/model/m/converse";
+        let path = "/model/m/alpha-chat";
         let seen = Seen::default();
         serve_headed(
             Arc::clone(&plane),
             path,
             &[
-                ("anthropic-version", "2023-06-01"),
-                ("authorization", "AWS4-HMAC-SHA256 Credential=x"),
+                ("x-example-version", "2023-06-01"),
+                ("authorization", "alpha-sig Credential=x"),
             ],
             &seen,
         );
         assert_eq!(
             entry_and_parent(&seen.0.lock().unwrap()),
-            (
-                vec!["bedrock_converse".to_owned()],
-                Some("bedrock_converse".into())
-            ),
+            (vec!["alpha_chat".to_owned()], Some("alpha_chat".into())),
             "the first rule decides, keeping the route's own span"
         );
         let seen = Seen::default();
@@ -2960,7 +2957,7 @@ mod forward_span {
             path,
             &[
                 ("authorization", "Bearer k"),
-                ("anthropic-version", "2023-06-01"),
+                ("x-example-version", "2023-06-01"),
             ],
             &seen,
         );
@@ -3040,7 +3037,7 @@ mod forward_span {
             super::super::timing::record_labels(
                 &keys,
                 &[
-                    (0x300, FactVal::Text("anthropic".into())),
+                    (0x300, FactVal::Text("alpha".into())),
                     (0x301, FactVal::Text("unlabelled-value".into())),
                     (0x302, FactVal::U(3)),
                     (0x303, FactVal::Text("not-the-walk".into())),
@@ -3052,7 +3049,7 @@ mod forward_span {
         assert_eq!(forward.len(), 1, "one forward span: {closed:?}");
         let (_, _, fields, declared) = forward[0];
         assert_eq!(declared, &["pool", "request_id", "ingress", "op"]);
-        assert_eq!(fields.get("ingress").map(String::as_str), Some("anthropic"));
+        assert_eq!(fields.get("ingress").map(String::as_str), Some("alpha"));
         assert_eq!(fields.get("op").map(String::as_str), Some("3"));
         assert_eq!(
             fields.get("pool"),

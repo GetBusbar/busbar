@@ -38,7 +38,7 @@ fn three() -> Arc<ConfiguredUpstreams> {
     upstreams(json!({
         "beta": {"url": "https://beta.test"},
         "alpha": {"url": "https://alpha.test/base"},
-        "files": {"command": {"argv": ["/opt/mcp/files"]}},
+        "files": {"command": {"argv": ["/opt/tool/files"]}},
     }))
 }
 
@@ -294,8 +294,8 @@ fn a_bound_walk_reaches_only_its_member_and_no_plane_want_widens_it() {
     );
 }
 
-/// The base URL a member's WebSocket request dials: the need `message_ride` names, as `ride` reads it.
-fn websocket_base(route: &MemberRoute) -> Option<(NeedId, String)> {
+/// The base URL a member's message-transport request dials: the need `message_ride` names, as `ride` reads it.
+fn transport_base(route: &MemberRoute) -> Option<(NeedId, String)> {
     let named = route.message_ride()?;
     let ride = route.ride(named)?;
     Some((ride.need, ride.base_url.to_owned()))
@@ -321,10 +321,11 @@ fn a_need_over_an_upgrade_framer_spells_the_base_url_in_its_scheme() {
         pool.routes.get(&member.destination).expect("its route")
     };
     let secure = route("secure");
-    let (need, base) = websocket_base(secure).expect("an https member has a WebSocket ride");
+    let (need, base) =
+        transport_base(secure).expect("an https member has a message-transport ride");
     assert_ne!(
         need, secure.need,
-        "the WebSocket spelling rides its own need"
+        "the message-transport spelling rides its own need"
     );
     assert_eq!(base, "wss://secure.test/v1", "https is spelled wss");
     assert_eq!(
@@ -334,7 +335,7 @@ fn a_need_over_an_upgrade_framer_spells_the_base_url_in_its_scheme() {
     );
     let plain = route("plain");
     assert_eq!(
-        websocket_base(plain).map(|(_, base)| base).as_deref(),
+        transport_base(plain).map(|(_, base)| base).as_deref(),
         Some("ws://plain.test:9/v1"),
         "http is spelled ws"
     );
@@ -342,7 +343,7 @@ fn a_need_over_an_upgrade_framer_spells_the_base_url_in_its_scheme() {
     assert_eq!(
         socket.message_ride(),
         Some(0),
-        "a base URL already in a WebSocket scheme is the member's own ride"
+        "a base URL already in a message-transport scheme is the member's own ride"
     );
     assert!(
         socket.rides.is_empty() && socket.spelled.is_empty(),
@@ -364,7 +365,7 @@ fn a_registration_member_rides_every_member_target_need() {
         assert_eq!(
             route.rides.len(),
             1,
-            "{}: an http(s) registration rides one more need, its WebSocket spelling",
+            "{}: an http(s) registration rides one more need, its message-transport spelling",
             member.upstream
         );
         let (ride, keep) = route.rides.first_key_value().expect("the one ride");
@@ -379,7 +380,7 @@ fn a_registration_member_rides_every_member_target_need() {
         );
         let named = ride.0 + 1;
         assert_eq!(route.ride(named).map(|r| r.need), Some(*ride));
-        assert_eq!(websocket_base(route).map(|(need, _)| need), Some(*ride));
+        assert_eq!(transport_base(route).map(|(need, _)| need), Some(*ride));
         let base = route.ride(named).expect("the ride").base_url;
         assert_eq!(
             base.split_once("://").map(|(_, rest)| rest),
@@ -416,7 +417,7 @@ fn connection_route_binds_nested_declared_exchange_without_shared_auth_or_peer_i
     assert_eq!(
         route.rides.len(),
         1,
-        "the registration rides its WebSocket spelling"
+        "the registration rides its message-transport spelling"
     );
     for (need, _) in &route.rides {
         let base = route.ride(need.0 + 1).expect("the ride").base_url;

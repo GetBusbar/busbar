@@ -1061,7 +1061,7 @@ async fn each_catalog_walk_selects_its_own_pool_gates_and_an_unwalked_pool_refus
             route: 17,
             member_set: pool,
             container: "",
-            dialect: "openai",
+            dialect: "alpha",
             principal: None,
             key: None,
             request_id: 1,
@@ -1087,7 +1087,7 @@ async fn each_catalog_walk_selects_its_own_pool_gates_and_an_unwalked_pool_refus
     );
 }
 
-/// DES-a2a-rq C1 (PRD-5): a `prompt: rw` hook that names no `on_error` fails closed; every other grant keeps
+/// DES-plane-rq C1 (PRD-5): a `prompt: rw` hook that names no `on_error` fails closed; every other grant keeps
 /// `nothing`, and an explicit `on_error` always wins.
 #[test]
 fn a_prompt_rw_hook_without_on_error_fails_closed() {

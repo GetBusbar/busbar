@@ -43,7 +43,7 @@ fn printable_url(url: &str) -> std::borrow::Cow<'_, str> {
 
 /// A fully-resolved fetch: the URL to GET, an optional lowercase-hex sha256 pin (cache key +
 /// verify-before-write gate), and the target filename inside `plugins.dir`. Produced by the engine's
-/// `PluginsCfg::fetch_specs()` (github/url/env → this).
+/// `PluginsCfg::fetch_specs()` (git-host/url/env → this).
 #[derive(Clone, PartialEq)]
 pub struct FetchSpec {
     /// Absolute URL of the signed tarball.

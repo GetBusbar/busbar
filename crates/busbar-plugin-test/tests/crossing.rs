@@ -9,13 +9,13 @@
 //! byte a plugin is let read. Secrets are planted with the instances allowed to read them; a planted
 //! secret (as given, hex or base64) found in any crossing toward another instance is a leak.
 //!
-//! The run: an inbound caller is verified by `auth-header` (the caller credential is LENT to its verifier,
+//! The run: an inbound caller is verified by `auth-first` (the caller credential is LENT to its verifier,
 //! nobody else); the kernel's native outbound binding (`auth_bindings::native::NativeBinding`, the engine's
-//! own policy) mints the upstream credentials through `auth-header` (a provider key it was configured with)
-//! and `auth-oidc` (its own key material and the access token it presents); the engine refuses to hand the
+//! own policy) mints the upstream credentials through `auth-first` (a provider key it was configured with)
+//! and `auth-second` (its own key material and the access token it presents); the engine refuses to hand the
 //! caller's credential to an own-credential binding; and the HTTP transport is handed the request head in
 //! the engine's SEALED form, a name and a length per credential, never the value. The verdict: no
-//! provider credential, caller credential or key material crossed toward `auth-header`, `auth-oidc` or
+//! provider credential, caller credential or key material crossed toward `auth-first`, `auth-second` or
 //! `http` outside its sealed or lent form.
 //!
 //! The self-test: a credential deliberately handed in the clear to a transport, and a caller credential
@@ -48,14 +48,14 @@ use busbar_ports::auth::{AuthIn, AuthPort, UpstreamIn, Verify, VerifyAnswer};
 use busbar_ports::transport::{ConnIn, EmitParts, TransportOut, TransportPort};
 use busbar_ports::{CallCx, PortError};
 
-/// The provider key `auth-header` presents upstream (configured on it; the transport may never hold it).
+/// The provider key `auth-first` presents upstream (configured on it; the transport may never hold it).
 const PROVIDER_KEY: &[u8] = b"sk-canary-provider-3f9a1c7e5b2d4086-upstream-key";
-/// The inbound caller's bearer token, lent to its verifier `auth-header` only.
+/// The inbound caller's bearer token, lent to its verifier `auth-first` only.
 const CALLER_TOKEN: &[u8] = b"caller-canary-8d2e6f1a9c3b5074-bearer-token";
-/// `auth-oidc`'s own key material (what it verifies with), never shown to another instance.
-const OIDC_KEY: &[u8] = b"oidc-canary-key-material-41c7a9e2f05d6b38";
-/// The access token `auth-oidc` presents upstream.
-const OIDC_TOKEN: &[u8] = b"oidc-canary-access-token-6b0e3d9f2a7c1548";
+/// `auth-second`'s own key material (what it verifies with), never shown to another instance.
+const SECOND_KEY: &[u8] = b"second-canary-key-material-41c7a9e2f05d6b38";
+/// The access token `auth-second` presents upstream.
+const SECOND_TOKEN: &[u8] = b"second-canary-access-token-6b0e3d9f2a7c1548";
 
 /// The self-test's credential, handed to a transport in the clear on purpose.
 const PLANTED_IN_CLEAR: &[u8] = b"sk-selftest-planted-9e4b17c0d3a5f286-in-the-clear";
@@ -510,10 +510,10 @@ fn crossing_canary_no_credential_reaches_auth_or_the_transport_outside_its_seale
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let recorder = armed();
     for (label, secret, owners) in [
-        ("provider-key", PROVIDER_KEY, ["auth-header"]),
-        ("caller-credential", CALLER_TOKEN, ["auth-header"]),
-        ("oidc-key-material", OIDC_KEY, ["auth-oidc"]),
-        ("oidc-access-token", OIDC_TOKEN, ["auth-oidc"]),
+        ("provider-key", PROVIDER_KEY, ["auth-first"]),
+        ("caller-credential", CALLER_TOKEN, ["auth-first"]),
+        ("second-key-material", SECOND_KEY, ["auth-second"]),
+        ("second-access-token", SECOND_TOKEN, ["auth-second"]),
     ] {
         assert!(
             recorder.plant(label, secret, &owners),
@@ -527,17 +527,17 @@ fn crossing_canary_no_credential_reaches_auth_or_the_transport_outside_its_seale
         .unwrap_or_else(|r| panic!("admit the auth image: {r:?}"));
     let header = auths
         .open_auth(
-            "auth-header",
+            "auth-first",
             &auth_config(CALLER_TOKEN, "x-api-key", PROVIDER_KEY),
         )
-        .unwrap_or_else(|e| panic!("open auth-header: {e:?}"));
-    let oidc_token = bearer(OIDC_TOKEN);
-    let oidc = auths
+        .unwrap_or_else(|e| panic!("open auth-first: {e:?}"));
+    let second_token = bearer(SECOND_TOKEN);
+    let second = auths
         .open_auth(
-            "auth-oidc",
-            &auth_config(OIDC_KEY, "authorization", &oidc_token),
+            "auth-second",
+            &auth_config(SECOND_KEY, "authorization", &second_token),
         )
-        .unwrap_or_else(|e| panic!("open auth-oidc: {e:?}"));
+        .unwrap_or_else(|e| panic!("open auth-second: {e:?}"));
 
     // Inbound: the caller's credential is lent to its verifier.
     let caller = bearer(CALLER_TOKEN);
@@ -555,7 +555,7 @@ fn crossing_canary_no_credential_reaches_auth_or_the_transport_outside_its_seale
         Ok(VerifyAnswer::Identity(identity)) => {
             assert_eq!(identity.subject(), canary_auth::SUBJECT)
         }
-        other => panic!("auth-header verifies its caller: {other:?}"),
+        other => panic!("auth-first verifies its caller: {other:?}"),
     }
 
     // Outbound: the kernel's own-credential bindings mint through each auth instance.
@@ -564,12 +564,12 @@ fn crossing_canary_no_credential_reaches_auth_or_the_transport_outside_its_seale
         value: Bytes::new(b"application/json"),
     }];
     let header_binding = binding(Arc::clone(&header), 1, "header-member");
-    let oidc_binding = binding(Arc::clone(&oidc), 2, "oidc-member");
+    let second_binding = binding(Arc::clone(&second), 2, "second-member");
 
     // The caller's credential offered to an own-credential binding is refused before it crosses.
     let caller_cred = [inbound[0]];
     let refused =
-        auths.block_on(oidc_binding.credential(cx(), &upstream(&upstream_headers, &caller_cred)));
+        auths.block_on(second_binding.credential(cx(), &upstream(&upstream_headers, &caller_cred)));
     assert!(
         matches!(refused, Err(PortError::Refused { .. })),
         "the engine never hands a caller credential to an own-credential binding"
@@ -578,8 +578,8 @@ fn crossing_canary_no_credential_reaches_auth_or_the_transport_outside_its_seale
     let mut sealed: Vec<(String, u32)> = Vec::new();
     let mut held: Vec<Vec<u8>> = Vec::new();
     for (name, binding) in [
-        ("auth-header", &header_binding),
-        ("auth-oidc", &oidc_binding),
+        ("auth-first", &header_binding),
+        ("auth-second", &second_binding),
     ] {
         let credential =
             match auths.block_on(binding.credential(cx(), &upstream(&upstream_headers, &[]))) {
@@ -600,7 +600,7 @@ fn crossing_canary_no_credential_reaches_auth_or_the_transport_outside_its_seale
     }
     assert_eq!(
         held,
-        [PROVIDER_KEY.to_vec(), oidc_token.clone()],
+        [PROVIDER_KEY.to_vec(), second_token.clone()],
         "each binding presents the credential of the instance it was opened on"
     );
 
@@ -617,7 +617,7 @@ fn crossing_canary_no_credential_reaches_auth_or_the_transport_outside_its_seale
         "every credential is a sealed mark the engine fills"
     );
     for part in &written.parts {
-        for secret in [PROVIDER_KEY, CALLER_TOKEN, OIDC_KEY, OIDC_TOKEN] {
+        for secret in [PROVIDER_KEY, CALLER_TOKEN, SECOND_KEY, SECOND_TOKEN] {
             assert!(
                 !contains(part, secret),
                 "the transport wrote a credential it was never given"
@@ -666,11 +666,11 @@ fn crossing_canary_no_credential_reaches_auth_or_the_transport_outside_its_seale
 fn crossing_recorder_self_test_records_a_planted_crossing() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let recorder = armed();
-    assert!(recorder.plant("self-test-provider-key", PLANTED_IN_CLEAR, &["auth-header"]));
+    assert!(recorder.plant("self-test-provider-key", PLANTED_IN_CLEAR, &["auth-first"]));
     assert!(recorder.plant(
         "self-test-caller-credential",
         PLANTED_CALLER,
-        &["auth-header"]
+        &["auth-first"]
     ));
     let before = snapshot();
 
@@ -689,21 +689,21 @@ fn crossing_recorder_self_test_records_a_planted_crossing() {
     // An auth instance that is not the caller's verifier, lent the caller's credential.
     let auths = Harness::admit(canary_auth::PLUGIN.plugin(), FakeNeeds::default())
         .unwrap_or_else(|r| panic!("admit the auth image: {r:?}"));
-    let oidc = auths
+    let second = auths
         .open_auth(
-            "auth-oidc-witness",
+            "auth-witness",
             // Its own values, planted nowhere: the only planted bytes this run crosses are the two below.
             &auth_config(b"witness-verifier", "authorization", b"witness-presented"),
         )
-        .unwrap_or_else(|e| panic!("open auth-oidc-witness: {e:?}"));
+        .unwrap_or_else(|e| panic!("open auth-witness: {e:?}"));
     let caller = bearer(PLANTED_CALLER);
     let lent = [Pair {
         name: Str::new("authorization"),
         value: Bytes::new(&caller),
     }];
     assert!(
-        !matches!(verify(&*oidc, &lent), Ok(VerifyAnswer::Identity(_))),
-        "a token auth-oidc does not hold is not its caller"
+        !matches!(verify(&*second, &lent), Ok(VerifyAnswer::Identity(_))),
+        "a token auth-second does not hold is not its caller"
     );
 
     let after = snapshot();
@@ -728,7 +728,7 @@ fn crossing_recorder_self_test_records_a_planted_crossing() {
     assert!(
         !to_auth.is_empty()
             && to_auth.iter().all(|leak| leak.kind == KindCode::Auth
-                && &*leak.name == "auth-oidc-witness"
+                && &*leak.name == "auth-witness"
                 && matches!(
                     leak.place,
                     Place::PairValue(_) | Place::Blob(_) | Place::Text(_)
@@ -747,7 +747,7 @@ fn crossing_recorder_self_test_records_a_planted_crossing() {
         "LEAK: secret 'self-test-provider-key' crossed toward transport instance 'http-witness'"
     )));
     assert!(failures.iter().any(|line| line.starts_with(
-        "LEAK: secret 'self-test-caller-credential' crossed toward auth instance 'auth-oidc-witness'"
+        "LEAK: secret 'self-test-caller-credential' crossed toward auth instance 'auth-witness'"
     )));
     for line in &failures {
         assert!(!line.contains(text(PLANTED_IN_CLEAR)) && !line.contains(text(PLANTED_CALLER)));

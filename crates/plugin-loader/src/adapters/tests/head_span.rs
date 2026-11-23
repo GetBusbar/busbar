@@ -75,7 +75,7 @@ fn stated_head_rules_are_kept_in_describe_order() {
         &mut r,
         &[
             Part::Text(t::HS_FIELD, "authorization"),
-            Part::Text(t::HS_PREFIX, "AWS4-HMAC-SHA256"),
+            Part::Text(t::HS_PREFIX, "example-prefix"),
             Part::Route(1, 0),
             Part::Route(2, 1),
         ],
@@ -84,7 +84,7 @@ fn stated_head_rules_are_kept_in_describe_order() {
         &mut r,
         &[
             Part::Text(t::HS_FIELD, "x-goog-api-key"),
-            Part::Text(t::HS_SPAN, "gemini_ingress"),
+            Part::Text(t::HS_SPAN, "example_ingress"),
             Part::Route(1, 0),
         ],
     );
@@ -94,14 +94,14 @@ fn stated_head_rules_are_kept_in_describe_order() {
         [
             HeadSpan {
                 field: "authorization".into(),
-                prefix: Some("AWS4-HMAC-SHA256".into()),
+                prefix: Some("example-prefix".into()),
                 span: None,
                 routes: vec![(1, false), (2, true)].into(),
             },
             HeadSpan {
                 field: "x-goog-api-key".into(),
                 prefix: None,
-                span: Some("gemini_ingress".into()),
+                span: Some("example_ingress".into()),
                 routes: vec![(1, false)].into(),
             },
         ]
@@ -122,7 +122,7 @@ fn a_rule_off_its_grammar_is_refused() {
     let refused: [&[Part<'_>]; 9] = [
         &[Part::Text(t::HS_FIELD, ""), Part::Route(1, 0)],
         &[Part::Text(t::HS_FIELD, "X-Goog-Api-Key"), Part::Route(1, 0)],
-        &[Part::Text(t::HS_FIELD, "x_goog"), Part::Route(1, 0)],
+        &[Part::Text(t::HS_FIELD, "x_example"), Part::Route(1, 0)],
         &[Part::Text(t::HS_FIELD, &long_field), Part::Route(1, 0)],
         &[
             Part::Text(t::HS_FIELD, "authorization"),

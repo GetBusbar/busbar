@@ -148,7 +148,7 @@ crate::kind! {
         consts {
             REQUIRED: u64 = 0b11111;
         /// Round 11, describe fact bit (D_FACTS): this store does blocking local-file I/O (fsync, file locks,
-        /// SQLite `busy_timeout` sleeps) inside its polls and never NEEDs. Core makes every entry of such an
+        /// a database busy-timeout sleeps) inside its polls and never NEEDs. Core makes every entry of such an
         /// instance on its store lane (a blocking-pool thread, never a tokio worker) under the store-lane
         /// ceilings (§10.6, §11.3), and refuses any NEED from it (FAULT NeedNotAllowed, §6.1).
             F_BLOCKING_FILE: u64 = 0b1;
@@ -208,7 +208,7 @@ crate::kind! {
         /// R0 table tags. SUMMARY (one row): physical from-version; per tag 1..=LAST (LAST = R0_ROW; R0_HEAD
         /// rows are not counted) `source_rows`, `emitted`, `consumed` (0; core-maintained); `headless_cells`;
         /// source digest. KEY / CREDENTIAL / METERING: the
-        /// sqlite v1.0.6 column order of `keys` / `credentials` / `usage_metering`. REVISION: store revision
+        /// local-database v1.0.6 column order of `keys` / `credentials` / `usage_metering`. REVISION: store revision
         /// (i64). DENY: sub, reason, created_at. USAGE: one cell per 1.5.5 bucket key: flags (bit 0 =
         /// R0_HEADLESS), bucket key cells, window_start, requests, billable_requests, then per model: model,
         /// requests, billable_requests, tokens_input, tokens_output, tokens_cache_read, tokens_cache_write.
@@ -259,7 +259,7 @@ crate::kind! {
         /// instance's life (`PersistenceBackend::info`). Answer: exactly one INFO. An instance whose facts
         /// change (a different dataset after failover) is a new instance: core reopens it.
         /// E.9: keep, implemented by every store image (the method has no default body, so each of
-        /// store-memory, -sqlite, -postgres, -mysql and -valkey states it). The candidate head (CAND_HEAD,
+        /// store plugin states it). The candidate head (CAND_HEAD,
         /// `CandHead`) is kept too: it is the first record of every `commit` request, written and read
         /// through this module's helpers, which is why a word search of the images does not find it.
         sync fn info(&self, h: &Host, out: &mut Out<'_>) -> Result<(), Fail>;

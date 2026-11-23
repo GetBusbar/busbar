@@ -562,8 +562,8 @@ dependencies = [
  "busbar-plane-agents",
  "busbar-plane-decisions",
  "busbar-plane-llm",
- "busbar-plane-mcp",
  "busbar-plane-streaming",
+ "busbar-plane-tools",
  "busbar-plugin-abi",
  "busbar-plugin-loader",
  "busbar-plugin-test",
@@ -792,7 +792,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-decisions"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions?rev=6ff67db7813d9edcd0d38a2740b654c4b853ce89#6ff67db7813d9edcd0d38a2740b654c4b853ce89"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions?rev=580aefa7fa664ad8aad3b2845f9c8bdc732b5231#580aefa7fa664ad8aad3b2845f9c8bdc732b5231"
 dependencies = [
  "base64 0.22.1",
  "busbar-plugin-abi",
@@ -822,24 +822,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "busbar-plane-mcp"
-version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp?rev=4aa70948a304cfe951d4eba015e7eca8f7d9e9f9#4aa70948a304cfe951d4eba015e7eca8f7d9e9f9"
-dependencies = [
- "base64 0.22.1",
- "busbar-contract",
- "busbar-plugin-abi",
- "foldhash 0.2.0",
- "indexmap",
- "jsonschema",
- "percent-encoding",
- "serde",
- "tracing",
- "url",
- "zeroize",
-]
-
-[[package]]
 name = "busbar-plane-streaming"
 version = "1.6.0"
 source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming?rev=632c0a4c15ce8dee454b5aa8275d138c8603afb0#632c0a4c15ce8dee454b5aa8275d138c8603afb0"
@@ -853,6 +835,24 @@ dependencies = [
  "serde_json",
  "tracing",
  "url",
+]
+
+[[package]]
+name = "busbar-plane-tools"
+version = "1.6.0"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp?rev=6e52b0f0569feb0d7f26d6f359885375f3c4b892#6e52b0f0569feb0d7f26d6f359885375f3c4b892"
+dependencies = [
+ "base64 0.22.1",
+ "busbar-contract",
+ "busbar-plugin-abi",
+ "foldhash 0.2.0",
+ "indexmap",
+ "jsonschema",
+ "percent-encoding",
+ "serde",
+ "tracing",
+ "url",
+ "zeroize",
 ]
 
 [[package]]
@@ -997,7 +997,7 @@ dependencies = [
 [[package]]
 name = "busbar-transport-http"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-transport-http?rev=55661d5b94735225c4f9d31db10ed209309be328#55661d5b94735225c4f9d31db10ed209309be328"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-transport-http?rev=9f38add1535d6e162a8e862c938a4f7a07ec4c73#9f38add1535d6e162a8e862c938a4f7a07ec4c73"
 dependencies = [
  "busbar-plugin-abi",
  "bytes",
@@ -1006,9 +1006,9 @@ dependencies = [
  "http-body",
  "httparse",
  "hyper",
- "hyper-util",
  "serde",
  "sonic-rs",
+ "zeroize",
 ]
 
 [[package]]

@@ -1295,7 +1295,7 @@ async fn a_1_5_5_audit_table_reads_back_whole_and_the_next_record_continues_its_
         (
             1_699_000_999,
             "plugin.install",
-            "plugin:store-sqlite",
+            "plugin:store-example",
             "applied",
             "anonymous",
         ),
@@ -1480,8 +1480,8 @@ fn a_refusal_resource_is_clamped_to_host_words() {
         "plugin:export/hook#need.0.refused"
     );
     assert_eq!(
-        plugin_refusal_resource("auth", "oidc|x\ny", "JWKS URL/plain http"),
-        "plugin:auth/oidc_x_y#JWKS_URL_plain_http"
+        plugin_refusal_resource("auth", "example|x\ny", "JWKS URL/plain http"),
+        "plugin:auth/example_x_y#JWKS_URL_plain_http"
     );
     assert_eq!(plugin_refusal_resource("", "", ""), "plugin:_/_#_");
     let long = "a".repeat(200);

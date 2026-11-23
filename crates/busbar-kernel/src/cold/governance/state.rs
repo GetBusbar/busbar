@@ -43,7 +43,7 @@ pub(crate) fn state_per_request_one() -> BTreeMap<String, Count> {
 }
 
 /// `state`: the key's own budget bucket named by the key's id, made shared text: the one name a
-/// refusal or a first charge names that the cost model does not hold (a key's id is the key's own
+/// refusal or a first charge names that the cost scheme does not hold (a key's id is the key's own
 /// plain string).
 #[cold]
 pub(crate) fn state_key_bucket_name(id: &str) -> Text {

@@ -8,7 +8,7 @@
 //!
 //! The connect cap at the dial (`connect_timeout_ms`) runs in busbar-core-connector over a scripted `NeedIo`:
 //! `busbar_core_connector::need::need_host::connect_timeout_ms_at_the_dial` (the dial's budget is the least of the class default, the
-//! cap and the chain's deadline; a black-holed dial ends TIMEOUT at the cap). store-valkey's black-holed dial is
+//! cap and the chain's deadline; a black-holed dial ends TIMEOUT at the cap). a store plugin's black-holed dial is
 //! its repo's P arm.
 
 use std::sync::{Arc, Mutex};
