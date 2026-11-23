@@ -32,7 +32,7 @@ fn presented() -> Vec<(String, Vec<u8>)> {
 }
 
 /// [`presented`] with the client's DPoP proof beside it (RFC 9449): core verifies the proof from the
-/// request itself (`native_dpop`, the gate's `ConsumedCredentials`); the plane is never lent it.
+/// request itself (`native_sender`, the gate's `ConsumedCredentials`); the plane is never lent it.
 fn proved() -> Vec<(String, Vec<u8>)> {
     let mut fields = presented();
     fields.insert(
@@ -148,16 +148,38 @@ async fn a_selector_on_an_anonymous_chain_is_lent_no_client_credential() {
 }
 
 /// Every field withheld as a client credential is one the specification already names: the
-/// connector's caller-side strip (`NEVER_KEPT`) or the 1.5 admin carrier.
+/// connector's caller-side strip (`NEVER_KEPT`), the 1.5 admin carrier, or the owner's proof field.
 #[test]
 fn every_client_credential_field_is_one_the_specification_names() {
+    crate::issuer::issuer_seam_tests::owner();
     use busbar_contract::abi::host::conn::connector::NEVER_KEPT;
     for field in crate::plane_driver::port::CLIENT_CREDENTIAL_FIELDS {
         assert!(
             NEVER_KEPT.contains(&field)
                 || field == "x-admin-token"
-                || field == crate::auth::dpop::DPOP_HEADER.as_str(),
+                || crate::issuer::seam::proof_field() == Some(field),
             "{field}"
+        );
+    }
+}
+
+/// Core names no proof of possession of its own: the field a proof travels in is the issuer
+/// owner's (`issuer::seam::proof_field`), never a literal in core's list, and it is withheld from
+/// every plane as a client credential because the owner names it, whatever its case.
+#[test]
+fn the_proof_field_core_withholds_is_the_owners() {
+    crate::issuer::issuer_seam_tests::owner();
+    let proof = crate::issuer::seam::proof_field().expect("the test owner names its proof field");
+    assert!(
+        !crate::plane_driver::port::CLIENT_CREDENTIAL_FIELDS
+            .iter()
+            .any(|field| field.eq_ignore_ascii_case(proof)),
+        "`{proof}` is the owner's word, not a field in core's own list"
+    );
+    for name in [proof.to_owned(), proof.to_ascii_uppercase()] {
+        assert!(
+            crate::plane_driver::port::is_client_credential(&name),
+            "`{name}` is withheld from every plane"
         );
     }
 }

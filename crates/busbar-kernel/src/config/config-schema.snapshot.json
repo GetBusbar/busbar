@@ -556,6 +556,10 @@
           "optional": true,
           "type": "String"
         },
+        "output_window_bytes": {
+          "optional": true,
+          "type": "u64"
+        },
         "phase": {
           "optional": true,
           "type": "Vec<HookStage>"
@@ -611,6 +615,10 @@
           "optional": true,
           "type": "OnErrorCfg"
         },
+        "output_window_bytes": {
+          "optional": true,
+          "type": "u64"
+        },
         "phase": {
           "optional": true,
           "type": "Vec<HookStage>"
@@ -665,6 +673,7 @@
       "transparent": false,
       "variants": [
         "candidate",
+        "output",
         "request",
         "response",
         "routing"
