@@ -1,0 +1,193 @@
+# THE A2A CROSS-DIALECT TABLE (card XD-5): OUR OWN TEST, never called conformance. Read by busbar_plugin_test::spec and
+# run by the engine's dist/default/tests/e2e_support/xdialect.rs against the plane revision the engine pins.
+# Dialect = binding-version: jsonrpc, http_json, grpc x v03 (A2A 0.3.0), v10 (A2A 1.0). A caller dialect is how the
+# caller speaks to Busbar; an upstream dialect is an agent whose verified card declares ONLY that one interface
+# (deploy.yaml). Every caller x upstream x operation is a row (xdialect_table.rs guards it): 6 x 5 x 5 = 150.
+# A2A 0.3.0 did publish a gRPC binding (specification/grpc/a2a.proto, package a2a.v1, pinned as a2a-0.3.0-grpc.proto);
+# Busbar serves lf.a2a.v1 only, so a grpc-v03 caller is refused, never translated (docs/a2a.md's former "there is no v0.3
+# protobuf" is corrected by card A2A-DIALECT-LEGS).
+# The `# ...` line above each group is what the code at the plane's dev head is expected to do, read from the code. It
+# is NOT a run result: only the XDIALECT lines of a real run say PASS or FAIL. A FAIL caused by a runner gap (the
+# PLUGIN-NEEDS rows of XD-5) is the harness's, not the plane's; it stays FAIL until the gap is closed.
+# Local verbs (ListTasks, the four push-config verbs) dial nothing: see local.tsv.
+caller	upstream	op	mode	case	expect	refusal	audit
+# jsonrpc-v03 -> jsonrpc-v03: RELAYED today (same binding and version, task ids rewritten)
+jsonrpc-v03	jsonrpc-v03	SendMessage	whole	send	served	-	-
+jsonrpc-v03	jsonrpc-v03	SendStreamingMessage	stream	stream	served	-	-
+jsonrpc-v03	jsonrpc-v03	GetTask	whole	get	served	-	-
+jsonrpc-v03	jsonrpc-v03	CancelTask	whole	cancel	served	-	-
+jsonrpc-v03	jsonrpc-v03	SubscribeToTask	stream	subscribe	served	-	-
+# jsonrpc-v03 -> jsonrpc-v10: MAPPED (card A2A-DIALECT-LEGS): the call is sent in the version the agent's verified card declares and the answer read back in the caller's (leg.rs)
+jsonrpc-v03	jsonrpc-v10	SendMessage	whole	send	served	-	-
+jsonrpc-v03	jsonrpc-v10	SendStreamingMessage	stream	stream	served	-	-
+jsonrpc-v03	jsonrpc-v10	GetTask	whole	get	served	-	-
+jsonrpc-v03	jsonrpc-v10	CancelTask	whole	cancel	served	-	-
+jsonrpc-v03	jsonrpc-v10	SubscribeToTask	stream	subscribe	served	-	-
+# jsonrpc-v03 -> http_json-v03: MAPPED (card A2A-DIALECT-LEGS): the call is spelled on the binding the agent's verified card declares and the answer read back on the caller's (leg.rs)
+jsonrpc-v03	http_json-v03	SendMessage	whole	send	served	-	-
+jsonrpc-v03	http_json-v03	SendStreamingMessage	stream	stream	served	-	-
+jsonrpc-v03	http_json-v03	GetTask	whole	get	served	-	-
+jsonrpc-v03	http_json-v03	CancelTask	whole	cancel	served	-	-
+jsonrpc-v03	http_json-v03	SubscribeToTask	stream	subscribe	served	-	-
+# jsonrpc-v03 -> http_json-v10: MAPPED (card A2A-DIALECT-LEGS): the call is spelled on the binding the agent's verified card declares and the answer read back on the caller's (leg.rs)
+jsonrpc-v03	http_json-v10	SendMessage	whole	send	served	-	-
+jsonrpc-v03	http_json-v10	SendStreamingMessage	stream	stream	served	-	-
+jsonrpc-v03	http_json-v10	GetTask	whole	get	served	-	-
+jsonrpc-v03	http_json-v10	CancelTask	whole	cancel	served	-	-
+jsonrpc-v03	http_json-v10	SubscribeToTask	stream	subscribe	served	-	-
+# jsonrpc-v03 -> grpc-v10: MAPPED (card A2A-DIALECT-LEGS): the call is spelled on the binding the agent's verified card declares and the answer read back on the caller's (leg.rs)
+jsonrpc-v03	grpc-v10	SendMessage	whole	send	served	-	-
+jsonrpc-v03	grpc-v10	SendStreamingMessage	stream	stream	served	-	-
+jsonrpc-v03	grpc-v10	GetTask	whole	get	served	-	-
+jsonrpc-v03	grpc-v10	CancelTask	whole	cancel	served	-	-
+jsonrpc-v03	grpc-v10	SubscribeToTask	stream	subscribe	served	-	-
+# jsonrpc-v10 -> jsonrpc-v03: MAPPED (card A2A-DIALECT-LEGS): the call is sent in the version the agent's verified card declares and the answer read back in the caller's (leg.rs)
+jsonrpc-v10	jsonrpc-v03	SendMessage	whole	send	served	-	-
+jsonrpc-v10	jsonrpc-v03	SendStreamingMessage	stream	stream	served	-	-
+jsonrpc-v10	jsonrpc-v03	GetTask	whole	get	served	-	-
+jsonrpc-v10	jsonrpc-v03	CancelTask	whole	cancel	served	-	-
+jsonrpc-v10	jsonrpc-v03	SubscribeToTask	stream	subscribe	served	-	-
+# jsonrpc-v10 -> jsonrpc-v10: RELAYED today (same binding and version, task ids rewritten)
+jsonrpc-v10	jsonrpc-v10	SendMessage	whole	send	served	-	-
+jsonrpc-v10	jsonrpc-v10	SendStreamingMessage	stream	stream	served	-	-
+jsonrpc-v10	jsonrpc-v10	GetTask	whole	get	served	-	-
+jsonrpc-v10	jsonrpc-v10	CancelTask	whole	cancel	served	-	-
+jsonrpc-v10	jsonrpc-v10	SubscribeToTask	stream	subscribe	served	-	-
+# jsonrpc-v10 -> http_json-v03: MAPPED (card A2A-DIALECT-LEGS): the call is spelled on the binding the agent's verified card declares and the answer read back on the caller's (leg.rs)
+jsonrpc-v10	http_json-v03	SendMessage	whole	send	served	-	-
+jsonrpc-v10	http_json-v03	SendStreamingMessage	stream	stream	served	-	-
+jsonrpc-v10	http_json-v03	GetTask	whole	get	served	-	-
+jsonrpc-v10	http_json-v03	CancelTask	whole	cancel	served	-	-
+jsonrpc-v10	http_json-v03	SubscribeToTask	stream	subscribe	served	-	-
+# jsonrpc-v10 -> http_json-v10: MAPPED (card A2A-DIALECT-LEGS): the call is spelled on the binding the agent's verified card declares and the answer read back on the caller's (leg.rs)
+jsonrpc-v10	http_json-v10	SendMessage	whole	send	served	-	-
+jsonrpc-v10	http_json-v10	SendStreamingMessage	stream	stream	served	-	-
+jsonrpc-v10	http_json-v10	GetTask	whole	get	served	-	-
+jsonrpc-v10	http_json-v10	CancelTask	whole	cancel	served	-	-
+jsonrpc-v10	http_json-v10	SubscribeToTask	stream	subscribe	served	-	-
+# jsonrpc-v10 -> grpc-v10: MAPPED (card A2A-DIALECT-LEGS): the call is spelled on the binding the agent's verified card declares and the answer read back on the caller's (leg.rs)
+jsonrpc-v10	grpc-v10	SendMessage	whole	send	served	-	-
+jsonrpc-v10	grpc-v10	SendStreamingMessage	stream	stream	served	-	-
+jsonrpc-v10	grpc-v10	GetTask	whole	get	served	-	-
+jsonrpc-v10	grpc-v10	CancelTask	whole	cancel	served	-	-
+jsonrpc-v10	grpc-v10	SubscribeToTask	stream	subscribe	served	-	-
+# http_json-v03 -> jsonrpc-v03: MAPPED (card A2A-DIALECT-LEGS): the call is spelled on the binding the agent's verified card declares and the answer read back on the caller's (leg.rs)
+http_json-v03	jsonrpc-v03	SendMessage	whole	send	served	-	-
+http_json-v03	jsonrpc-v03	SendStreamingMessage	stream	stream	served	-	-
+http_json-v03	jsonrpc-v03	GetTask	whole	get	served	-	-
+http_json-v03	jsonrpc-v03	CancelTask	whole	cancel	served	-	-
+http_json-v03	jsonrpc-v03	SubscribeToTask	stream	subscribe	served	-	-
+# http_json-v03 -> jsonrpc-v10: MAPPED (card A2A-DIALECT-LEGS): the call is spelled on the binding the agent's verified card declares and the answer read back on the caller's (leg.rs)
+http_json-v03	jsonrpc-v10	SendMessage	whole	send	served	-	-
+http_json-v03	jsonrpc-v10	SendStreamingMessage	stream	stream	served	-	-
+http_json-v03	jsonrpc-v10	GetTask	whole	get	served	-	-
+http_json-v03	jsonrpc-v10	CancelTask	whole	cancel	served	-	-
+http_json-v03	jsonrpc-v10	SubscribeToTask	stream	subscribe	served	-	-
+# http_json-v03 -> http_json-v03: RELAYED (card A2A-DIALECT-LEGS): proto.rs parse_rest serves A2A 0.3.0 section 3.2's /v1/... paths; same binding and version, task ids rewritten
+http_json-v03	http_json-v03	SendMessage	whole	send	served	-	-
+http_json-v03	http_json-v03	SendStreamingMessage	stream	stream	served	-	-
+http_json-v03	http_json-v03	GetTask	whole	get	served	-	-
+http_json-v03	http_json-v03	CancelTask	whole	cancel	served	-	-
+http_json-v03	http_json-v03	SubscribeToTask	stream	subscribe	served	-	-
+# http_json-v03 -> http_json-v10: MAPPED (card A2A-DIALECT-LEGS): the call is sent in the version the agent's verified card declares and the answer read back in the caller's (leg.rs)
+http_json-v03	http_json-v10	SendMessage	whole	send	served	-	-
+http_json-v03	http_json-v10	SendStreamingMessage	stream	stream	served	-	-
+http_json-v03	http_json-v10	GetTask	whole	get	served	-	-
+http_json-v03	http_json-v10	CancelTask	whole	cancel	served	-	-
+http_json-v03	http_json-v10	SubscribeToTask	stream	subscribe	served	-	-
+# http_json-v03 -> grpc-v10: MAPPED (card A2A-DIALECT-LEGS): the call is spelled on the binding the agent's verified card declares and the answer read back on the caller's (leg.rs)
+http_json-v03	grpc-v10	SendMessage	whole	send	served	-	-
+http_json-v03	grpc-v10	SendStreamingMessage	stream	stream	served	-	-
+http_json-v03	grpc-v10	GetTask	whole	get	served	-	-
+http_json-v03	grpc-v10	CancelTask	whole	cancel	served	-	-
+http_json-v03	grpc-v10	SubscribeToTask	stream	subscribe	served	-	-
+# http_json-v10 -> jsonrpc-v03: MAPPED (card A2A-DIALECT-LEGS): the call is spelled on the binding the agent's verified card declares and the answer read back on the caller's (leg.rs)
+http_json-v10	jsonrpc-v03	SendMessage	whole	send	served	-	-
+http_json-v10	jsonrpc-v03	SendStreamingMessage	stream	stream	served	-	-
+http_json-v10	jsonrpc-v03	GetTask	whole	get	served	-	-
+http_json-v10	jsonrpc-v03	CancelTask	whole	cancel	served	-	-
+http_json-v10	jsonrpc-v03	SubscribeToTask	stream	subscribe	served	-	-
+# http_json-v10 -> jsonrpc-v10: MAPPED (card A2A-DIALECT-LEGS): the call is spelled on the binding the agent's verified card declares and the answer read back on the caller's (leg.rs)
+http_json-v10	jsonrpc-v10	SendMessage	whole	send	served	-	-
+http_json-v10	jsonrpc-v10	SendStreamingMessage	stream	stream	served	-	-
+http_json-v10	jsonrpc-v10	GetTask	whole	get	served	-	-
+http_json-v10	jsonrpc-v10	CancelTask	whole	cancel	served	-	-
+http_json-v10	jsonrpc-v10	SubscribeToTask	stream	subscribe	served	-	-
+# http_json-v10 -> http_json-v03: MAPPED (card A2A-DIALECT-LEGS): the call is sent in the version the agent's verified card declares and the answer read back in the caller's (leg.rs)
+http_json-v10	http_json-v03	SendMessage	whole	send	served	-	-
+http_json-v10	http_json-v03	SendStreamingMessage	stream	stream	served	-	-
+http_json-v10	http_json-v03	GetTask	whole	get	served	-	-
+http_json-v10	http_json-v03	CancelTask	whole	cancel	served	-	-
+http_json-v10	http_json-v03	SubscribeToTask	stream	subscribe	served	-	-
+# http_json-v10 -> http_json-v10: RELAYED today (same binding and version, task ids rewritten)
+http_json-v10	http_json-v10	SendMessage	whole	send	served	-	-
+http_json-v10	http_json-v10	SendStreamingMessage	stream	stream	served	-	-
+http_json-v10	http_json-v10	GetTask	whole	get	served	-	-
+http_json-v10	http_json-v10	CancelTask	whole	cancel	served	-	-
+http_json-v10	http_json-v10	SubscribeToTask	stream	subscribe	served	-	-
+# http_json-v10 -> grpc-v10: MAPPED (card A2A-DIALECT-LEGS): the call is spelled on the binding the agent's verified card declares and the answer read back on the caller's (leg.rs)
+http_json-v10	grpc-v10	SendMessage	whole	send	served	-	-
+http_json-v10	grpc-v10	SendStreamingMessage	stream	stream	served	-	-
+http_json-v10	grpc-v10	GetTask	whole	get	served	-	-
+http_json-v10	grpc-v10	CancelTask	whole	cancel	served	-	-
+http_json-v10	grpc-v10	SubscribeToTask	stream	subscribe	served	-	-
+# grpc-v10 -> jsonrpc-v03: MAPPED (card A2A-DIALECT-LEGS): the composed v1.0 request is sent in the 0.3 the card declares and the answer read back to gRPC (leg.rs)
+grpc-v10	jsonrpc-v03	SendMessage	whole	send	served	-	-
+grpc-v10	jsonrpc-v03	SendStreamingMessage	stream	stream	served	-	-
+grpc-v10	jsonrpc-v03	GetTask	whole	get	served	-	-
+grpc-v10	jsonrpc-v03	CancelTask	whole	cancel	served	-	-
+grpc-v10	jsonrpc-v03	SubscribeToTask	stream	subscribe	served	-	-
+# grpc-v10 -> jsonrpc-v10: TRANSLATED today (grpc.rs compose -> v1.0 JSON-RPC, answer transcoded back); fails check 1/3 until the engine's spec.rs has reader proto (NEEDS spec-proto-reader)
+grpc-v10	jsonrpc-v10	SendMessage	whole	send	served	-	-
+grpc-v10	jsonrpc-v10	SendStreamingMessage	stream	stream	served	-	-
+grpc-v10	jsonrpc-v10	GetTask	whole	get	served	-	-
+grpc-v10	jsonrpc-v10	CancelTask	whole	cancel	served	-	-
+grpc-v10	jsonrpc-v10	SubscribeToTask	stream	subscribe	served	-	-
+# grpc-v10 -> http_json-v03: MAPPED (card A2A-DIALECT-LEGS): the call is spelled on the binding the agent's verified card declares (gRPC: lf.a2a.v1 over the grpc carrier) and the answer read back (leg.rs)
+grpc-v10	http_json-v03	SendMessage	whole	send	served	-	-
+grpc-v10	http_json-v03	SendStreamingMessage	stream	stream	served	-	-
+grpc-v10	http_json-v03	GetTask	whole	get	served	-	-
+grpc-v10	http_json-v03	CancelTask	whole	cancel	served	-	-
+grpc-v10	http_json-v03	SubscribeToTask	stream	subscribe	served	-	-
+# grpc-v10 -> http_json-v10: MAPPED (card A2A-DIALECT-LEGS): the call is spelled on the binding the agent's verified card declares (gRPC: lf.a2a.v1 over the grpc carrier) and the answer read back (leg.rs)
+grpc-v10	http_json-v10	SendMessage	whole	send	served	-	-
+grpc-v10	http_json-v10	SendStreamingMessage	stream	stream	served	-	-
+grpc-v10	http_json-v10	GetTask	whole	get	served	-	-
+grpc-v10	http_json-v10	CancelTask	whole	cancel	served	-	-
+grpc-v10	http_json-v10	SubscribeToTask	stream	subscribe	served	-	-
+# grpc-v10 -> grpc-v10: MAPPED (card A2A-DIALECT-LEGS): the call is spelled on the binding the agent's verified card declares (gRPC: lf.a2a.v1 over the grpc carrier) and the answer read back (leg.rs)
+grpc-v10	grpc-v10	SendMessage	whole	send	served	-	-
+grpc-v10	grpc-v10	SendStreamingMessage	stream	stream	served	-	-
+grpc-v10	grpc-v10	GetTask	whole	get	served	-	-
+grpc-v10	grpc-v10	CancelTask	whole	cancel	served	-	-
+grpc-v10	grpc-v10	SubscribeToTask	stream	subscribe	served	-	-
+# grpc-v03 -> jsonrpc-v03: REFUSED by design (docs/a2a.md: the gRPC line is 1.0): session.rs grpc_version answers VersionNotSupported before anything is asked of core (card A2A-DIALECT-LEGS)
+grpc-v03	jsonrpc-v03	SendMessage	whole	send	refused	400 VERSION_NOT_SUPPORTED A2A version 0.3 is not served on the gRPC binding	agent.call
+grpc-v03	jsonrpc-v03	SendStreamingMessage	stream	stream	refused	400 VERSION_NOT_SUPPORTED A2A version 0.3 is not served on the gRPC binding	agent.call
+grpc-v03	jsonrpc-v03	GetTask	whole	get	refused	400 VERSION_NOT_SUPPORTED A2A version 0.3 is not served on the gRPC binding	agent.call
+grpc-v03	jsonrpc-v03	CancelTask	whole	cancel	refused	400 VERSION_NOT_SUPPORTED A2A version 0.3 is not served on the gRPC binding	agent.call
+grpc-v03	jsonrpc-v03	SubscribeToTask	stream	subscribe	refused	400 VERSION_NOT_SUPPORTED A2A version 0.3 is not served on the gRPC binding	agent.call
+# grpc-v03 -> jsonrpc-v10: REFUSED by design (docs/a2a.md: the gRPC line is 1.0): session.rs grpc_version answers VersionNotSupported before anything is asked of core (card A2A-DIALECT-LEGS)
+grpc-v03	jsonrpc-v10	SendMessage	whole	send	refused	400 VERSION_NOT_SUPPORTED A2A version 0.3 is not served on the gRPC binding	agent.call
+grpc-v03	jsonrpc-v10	SendStreamingMessage	stream	stream	refused	400 VERSION_NOT_SUPPORTED A2A version 0.3 is not served on the gRPC binding	agent.call
+grpc-v03	jsonrpc-v10	GetTask	whole	get	refused	400 VERSION_NOT_SUPPORTED A2A version 0.3 is not served on the gRPC binding	agent.call
+grpc-v03	jsonrpc-v10	CancelTask	whole	cancel	refused	400 VERSION_NOT_SUPPORTED A2A version 0.3 is not served on the gRPC binding	agent.call
+grpc-v03	jsonrpc-v10	SubscribeToTask	stream	subscribe	refused	400 VERSION_NOT_SUPPORTED A2A version 0.3 is not served on the gRPC binding	agent.call
+# grpc-v03 -> http_json-v03: REFUSED by design (docs/a2a.md: the gRPC line is 1.0): session.rs grpc_version answers VersionNotSupported before anything is asked of core (card A2A-DIALECT-LEGS)
+grpc-v03	http_json-v03	SendMessage	whole	send	refused	400 VERSION_NOT_SUPPORTED A2A version 0.3 is not served on the gRPC binding	agent.call
+grpc-v03	http_json-v03	SendStreamingMessage	stream	stream	refused	400 VERSION_NOT_SUPPORTED A2A version 0.3 is not served on the gRPC binding	agent.call
+grpc-v03	http_json-v03	GetTask	whole	get	refused	400 VERSION_NOT_SUPPORTED A2A version 0.3 is not served on the gRPC binding	agent.call
+grpc-v03	http_json-v03	CancelTask	whole	cancel	refused	400 VERSION_NOT_SUPPORTED A2A version 0.3 is not served on the gRPC binding	agent.call
+grpc-v03	http_json-v03	SubscribeToTask	stream	subscribe	refused	400 VERSION_NOT_SUPPORTED A2A version 0.3 is not served on the gRPC binding	agent.call
+# grpc-v03 -> http_json-v10: REFUSED by design (docs/a2a.md: the gRPC line is 1.0): session.rs grpc_version answers VersionNotSupported before anything is asked of core (card A2A-DIALECT-LEGS)
+grpc-v03	http_json-v10	SendMessage	whole	send	refused	400 VERSION_NOT_SUPPORTED A2A version 0.3 is not served on the gRPC binding	agent.call
+grpc-v03	http_json-v10	SendStreamingMessage	stream	stream	refused	400 VERSION_NOT_SUPPORTED A2A version 0.3 is not served on the gRPC binding	agent.call
+grpc-v03	http_json-v10	GetTask	whole	get	refused	400 VERSION_NOT_SUPPORTED A2A version 0.3 is not served on the gRPC binding	agent.call
+grpc-v03	http_json-v10	CancelTask	whole	cancel	refused	400 VERSION_NOT_SUPPORTED A2A version 0.3 is not served on the gRPC binding	agent.call
+grpc-v03	http_json-v10	SubscribeToTask	stream	subscribe	refused	400 VERSION_NOT_SUPPORTED A2A version 0.3 is not served on the gRPC binding	agent.call
+# grpc-v03 -> grpc-v10: REFUSED by design (docs/a2a.md: the gRPC line is 1.0): session.rs grpc_version answers VersionNotSupported before anything is asked of core (card A2A-DIALECT-LEGS)
+grpc-v03	grpc-v10	SendMessage	whole	send	refused	400 VERSION_NOT_SUPPORTED A2A version 0.3 is not served on the gRPC binding	agent.call
+grpc-v03	grpc-v10	SendStreamingMessage	stream	stream	refused	400 VERSION_NOT_SUPPORTED A2A version 0.3 is not served on the gRPC binding	agent.call
+grpc-v03	grpc-v10	GetTask	whole	get	refused	400 VERSION_NOT_SUPPORTED A2A version 0.3 is not served on the gRPC binding	agent.call
+grpc-v03	grpc-v10	CancelTask	whole	cancel	refused	400 VERSION_NOT_SUPPORTED A2A version 0.3 is not served on the gRPC binding	agent.call
+grpc-v03	grpc-v10	SubscribeToTask	stream	subscribe	refused	400 VERSION_NOT_SUPPORTED A2A version 0.3 is not served on the gRPC binding	agent.call

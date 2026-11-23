@@ -1,0 +1,71 @@
+# The A2A plane's cross-dialect deployment (card XD-5): one registered agent per upstream dialect, each named as its
+# dialect, each a far end whose verified card declares ONLY that dialect's one interface. Read by the engine's
+# dist/default/tests/e2e_support/xdialect.rs (far_ends, stage, providers, config). The registration shape is the
+# one dist/default/tests/e2e_a2a_served.rs boots (format 2, audited loopback plaintext acceptance, pin: unpinned).
+#
+# `cards`, `trust` and `mint` below are what this table needs the runner to do and the runner does not do yet
+# (PLUGIN-NEEDS rows of XD-5); the runner ignores keys it does not read. Until they land every cell fails: the far
+# end answers the card fetch with the cell's script, connect never approves the agent, and the minted key carries no
+# audience and no `agent:` grant. Those FAILs are the harness's, never the plane's.
+#
+# grpc-v10 is an agent whose card declares GRPC only. The harness's far ends speak HTTP/1.1 (http or ws); a gRPC far
+# end is PLUGIN-NEEDS row runner-grpc-far-end, so its far end is written `http` here and every cell to it fails at the
+# case's upstream transport `grpc`.
+far_ends:
+  jsonrpc-v03: {transport: http}
+  jsonrpc-v10: {transport: http}
+  http_json-v03: {transport: http}
+  http_json-v10: {transport: http}
+  grpc-v10: {transport: http}
+
+# Each far end serves this card at /.well-known/agent-card.json (and the 0.3 path /.well-known/agent.json) beside the
+# cell's scripted route. `{far_end:<dialect>}` is the far end's base URL. 1.0 cards name supportedInterfaces
+# (A2A 1.0 section 8.3); 0.3 cards name url + preferredTransport (A2A 0.3.0 section 5.5).
+cards:
+  jsonrpc-v03: {"name": "jsonrpc-v03", "description": "an A2A 0.3 agent on JSON-RPC only", "version": "1", "protocolVersion": "0.3.0", "url": "{far_end:jsonrpc-v03}/agent", "preferredTransport": "JSONRPC", "capabilities": {"streaming": true}, "defaultInputModes": ["text/plain"], "defaultOutputModes": ["text/plain"], "skills": []}
+  jsonrpc-v10: {"name": "jsonrpc-v10", "description": "an A2A 1.0 agent on JSON-RPC only", "version": "1", "capabilities": {"streaming": true}, "defaultInputModes": ["text/plain"], "defaultOutputModes": ["text/plain"], "skills": [], "supportedInterfaces": [{"url": "{far_end:jsonrpc-v10}/agent", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}]}
+  http_json-v03: {"name": "http_json-v03", "description": "an A2A 0.3 agent on HTTP+JSON only", "version": "1", "protocolVersion": "0.3.0", "url": "{far_end:http_json-v03}/agent", "preferredTransport": "HTTP+JSON", "capabilities": {"streaming": true}, "defaultInputModes": ["text/plain"], "defaultOutputModes": ["text/plain"], "skills": []}
+  http_json-v10: {"name": "http_json-v10", "description": "an A2A 1.0 agent on HTTP+JSON only", "version": "1", "capabilities": {"streaming": true}, "defaultInputModes": ["text/plain"], "defaultOutputModes": ["text/plain"], "skills": [], "supportedInterfaces": [{"url": "{far_end:http_json-v10}/agent", "protocolBinding": "HTTP+JSON", "protocolVersion": "1.0"}]}
+  grpc-v10: {"name": "grpc-v10", "description": "an A2A 1.0 agent on gRPC only", "version": "1", "capabilities": {"streaming": true}, "defaultInputModes": ["text/plain"], "defaultOutputModes": ["text/plain"], "skills": [], "supportedInterfaces": [{"url": "{far_end:grpc-v10}", "protocolBinding": "GRPC", "protocolVersion": "1.0"}]}
+
+# After boot and before the first cell: `connect` each agent, then `approve` the fingerprint connect reported
+# (docs/a2a.md "Operator surfaces"; the generic kind-instance admin mount).
+trust:
+  approve: [jsonrpc-v03, jsonrpc-v10, http_json-v03, http_json-v10, grpc-v10]
+
+# Each cell's key: a Busbar-minted token whose audience is <public_url>/a2a (docs/a2a.md "The audience") granting
+# exactly `agent:{upstream}`, so the gRPC line and POST /a2a resolve the one agent of the cell.
+mint:
+  audience: "/a2a"
+  grants: ["agent:{upstream}"]
+
+config: |
+  agents:
+    format: 2
+    insecure_transport: { accept: plaintext, reason: "loopback cross-dialect far ends" }
+    agents:
+      jsonrpc-v03:
+        url: "{far_end:jsonrpc-v03}/agent"
+        allow_private: true
+        reverify_ttl: 0s
+        pin: unpinned
+      jsonrpc-v10:
+        url: "{far_end:jsonrpc-v10}/agent"
+        allow_private: true
+        reverify_ttl: 0s
+        pin: unpinned
+      http_json-v03:
+        url: "{far_end:http_json-v03}/agent"
+        allow_private: true
+        reverify_ttl: 0s
+        pin: unpinned
+      http_json-v10:
+        url: "{far_end:http_json-v10}/agent"
+        allow_private: true
+        reverify_ttl: 0s
+        pin: unpinned
+      grpc-v10:
+        url: "{far_end:grpc-v10}"
+        allow_private: true
+        reverify_ttl: 0s
+        pin: unpinned
