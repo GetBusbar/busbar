@@ -26,11 +26,9 @@ pub struct AuthServerConns;
 
 impl busbar_core_oauth2::Connections for AuthServerConns {
     fn table() -> Option<busbar_core_oauth2::Table> {
-        let one = the();
         Some(busbar_core_oauth2::Table {
             owner: ROOT_OWNER,
-            declared: Arc::clone(one) as Arc<dyn busbar_contract::conn::DeclaredConns>,
-            conns: Arc::clone(one) as Arc<dyn busbar_contract::conn::PollConns>,
+            connector: Arc::clone(the()),
         })
     }
 }
