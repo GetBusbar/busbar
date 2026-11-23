@@ -623,7 +623,7 @@ mod native_route_plan {
     use busbar_kernel::plane_driver::port::{PortDriver, PortSeat};
     use busbar_kernel::plane_driver::port_intents::{IntentHost, Looked, Namespace};
     use busbar_kernel::plane_driver::route_input::{
-        LaneInput, OnExhaustedInput, PoolInput, PoolMemberInput,
+        LaneInput, MemberSetInput, OnExhaustedInput, SetMemberInput,
     };
     use busbar_kernel::plane_driver::route_tables::ConfigTables;
     use busbar_kernel::plane_routes::KernelRefusal;
@@ -1484,14 +1484,14 @@ mod native_route_plan {
     /// `slow` routing `beta`.
     fn models_plane() -> ConfigTables {
         let lane = |model: &str| LaneInput {
-            model: model.into(),
+            member: model.into(),
             provider: "p".into(),
             base_url: "https://127.0.0.1/api".into(),
             max_concurrent: 1,
         };
-        let pool = |name: &str, lane_idx| PoolInput {
+        let pool = |name: &str, lane_idx| MemberSetInput {
             name: name.into(),
-            members: vec![PoolMemberInput {
+            members: vec![SetMemberInput {
                 lane_idx,
                 weight: 1,
             }],
@@ -1589,14 +1589,14 @@ mod native_route_plan {
         let models: std::collections::BTreeSet<&str> = plan
             .targets()
             .values()
-            .map(|target| target.model.as_str())
+            .map(|target| target.member.as_str())
             .collect();
         assert_eq!(models, std::collections::BTreeSet::from(["m", "n"]));
         for (entry, other) in [("m", "n"), ("n", "m")] {
             let walk = plan.select(entry).expect("a configured model is an entry");
             assert_eq!(
                 plan.target(walk, &format!("chat\u{1f}{entry}"))
-                    .map(|target| target.model.as_str()),
+                    .map(|target| target.member.as_str()),
                 Some(entry)
             );
             assert!(plan.target(walk, &format!("chat\u{1f}{other}")).is_none());

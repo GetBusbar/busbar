@@ -22,7 +22,9 @@ use busbar_plugin_abi::plane::{
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::PortError;
 
-use super::{caller_close_code, piece_flags, ClientEvent, ClientMessages, Ending, UpMessage};
+use super::{
+    caller_close_code, piece_flags, ClientEvent, ClientMessages, DrainNotice, Ending, UpMessage,
+};
 use crate::plane_driver::port_intents::Resolver;
 use crate::plane_driver::port_session::{
     finish, Calls, ClientSink, Effects, SessionError, Task, ToClient, UpExchange, Violation,
@@ -53,6 +55,7 @@ enum It {
     UpMsg(u32, &'static [u8]),
     UpBody(&'static [u8]),
     UpEnd,
+    UpCut,
     WakeAt(u64),
     Usage(&'static str, u64),
     Attempt(u32, u32),
@@ -84,6 +87,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
             },
             It::UpBody(bytes) => PlaneOut::UpBody(bytes),
             It::UpEnd => PlaneOut::UpEnd,
+            It::UpCut => PlaneOut::UpCut,
             It::WakeAt(at) => PlaneOut::WakeAt(*at),
             It::Usage(class, amount) => PlaneOut::Usage {
                 class,
@@ -513,6 +517,8 @@ impl Effects for Fx<'_> {
 struct Wire {
     written: Mutex<Vec<(u32, Vec<u8>)>>,
     closed: AtomicUsize,
+    /// Each close the engine asked for, in order: `true` = orderly (the plane's UP_END), `false` = a cut.
+    closes: Mutex<Vec<bool>>,
     /// How many messages the far end takes before a write fails (`None` = all).
     takes: Option<usize>,
     /// The code the far end closed with, where its failure is its own close with a code.
@@ -562,8 +568,10 @@ impl UpChunks for Rest {
         true
     }
 
-    async fn close(&mut self) {
+    async fn close(&mut self, orderly: bool) -> bool {
         self.wire.closed.fetch_add(1, Ordering::SeqCst);
+        self.wire.closes.lock().unwrap().push(orderly);
+        false
     }
 
     fn take_queued(&mut self) -> Vec<(u32, Vec<u8>)> {
@@ -650,7 +658,7 @@ fn walk(names: &[&str]) -> Walk {
         queue: names
             .iter()
             .map(|name| Candidate {
-                pool: "pool".into(),
+                member_set: "pool".into(),
                 qualified_member: "fixture-member".into(),
                 identity: TargetIdentity::Registration,
                 resource: None,
@@ -1521,6 +1529,170 @@ fn c_session_order_timer_and_client_pieces_are_delivered_in_turn() {
     );
 }
 
+/// The closes the engine asked of the far end in one run: `true` = orderly.
+fn closes(ran: &Ran) -> Vec<bool> {
+    ran.wire.closes.lock().unwrap().clone()
+}
+
+#[test]
+fn only_up_end_closes_the_far_end_in_order() {
+    let ran = Session::new(
+        vec![Step::Caller(ClientEvent::Closed)],
+        vec![commit(), over()],
+    )
+    .run();
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    assert_eq!(
+        closes(&ran),
+        [true],
+        "UP_END is the plane's orderly end: the far end is closed once, in order"
+    );
+}
+
+#[test]
+fn up_cut_closes_the_far_end_as_a_cut() {
+    let ran = Session::new(
+        vec![Step::Caller(ClientEvent::Closed)],
+        vec![commit(), vec![It::UpCut, It::End, It::Finish]],
+    )
+    .run();
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    assert_eq!(
+        closes(&ran),
+        [false],
+        "UP_CUT is not an orderly end: an open body is reset, never ended"
+    );
+}
+
+#[test]
+fn a_finish_without_up_end_closes_the_far_end_as_a_cut() {
+    let ran = Session::new(
+        vec![Step::Caller(ClientEvent::Closed)],
+        vec![commit(), vec![It::End, It::Finish]],
+    )
+    .run();
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    assert_eq!(
+        closes(&ran),
+        [false],
+        "only UP_END ends cleanly: a FINISH without it lets the far end go as a cut"
+    );
+}
+
+#[test]
+fn a_cut_beside_an_end_in_one_answer_is_a_cut() {
+    let ran = Session::new(
+        vec![Step::Caller(ClientEvent::Closed)],
+        vec![commit(), vec![It::UpEnd, It::UpCut, It::End, It::Finish]],
+    )
+    .run();
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    assert_eq!(closes(&ran), [false], "a cut wins over an end");
+}
+
+/// STREAMS-P3 §2.6 (a bridging plane opens its caller with events of its own): the answer that commits
+/// with RESPOND(101) may also carry MSG items. The caller gets the 101 first, then those messages in the
+/// order the plane wrote them, and only then anything the relay hands on.
+#[test]
+fn the_messages_of_the_committing_answer_follow_the_101_in_the_order_written() {
+    let ran = Session::new(
+        vec![says(TEXT, b"c"), Step::Caller(ClientEvent::Closed)],
+        vec![
+            [
+                commit(),
+                vec![
+                    It::Msg(TEXT, b"session.created"),
+                    It::Msg(BINARY, &[7]),
+                    It::Msg(TEXT, b"third"),
+                ],
+            ]
+            .concat(),
+            vec![It::Msg(TEXT, b"after")],
+            over(),
+        ],
+    )
+    .run();
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    assert_eq!(
+        client_view(&ran.side_items),
+        [
+            "head 101".to_owned(),
+            format!("msg {TEXT} session.created"),
+            format!("msg {BINARY} \u{7}"),
+            format!("msg {TEXT} third"),
+            format!("msg {TEXT} after"),
+            "end".to_owned(),
+        ],
+        "the committing answer's messages follow its 101, in the plane's order"
+    );
+    assert_eq!(
+        ran.plane.handed()[1..],
+        [
+            (FROM_CLIENT, 0, P_TEXT | P_FIN, b"c".to_vec()),
+            (FROM_CLIENT, 0, P_END, Vec::new()),
+        ]
+    );
+}
+
+/// STREAMS-P3 §2.6 (one WAKE_AT for two deadlines): a session holds one wake time, the plane's last
+/// stated. A WAKE_AT replaces the one before it (an earlier deadline is armed over a later one), and the
+/// plane re-arms on every P_TIMER for its next deadline. A replaced wake time never fires: there is no
+/// second timer.
+#[test]
+fn one_wake_time_serves_two_deadlines_rearmed_on_each_timer_piece() {
+    let start = Instant::now();
+    let now = crate::store::monotonic_ns();
+    let ms = |n: u64| now + n * 1_000_000;
+    let (replaced, near, next) = (250, 50, 600);
+    let ran = Session::new(
+        vec![says(TEXT, b"c")],
+        vec![
+            [commit(), vec![It::WakeAt(ms(replaced))]].concat(),
+            // The caller's message brings an earlier deadline: it replaces the wake time.
+            vec![It::WakeAt(ms(near))],
+            // The earlier deadline is due: the plane re-arms for its next one.
+            vec![It::Msg(TEXT, b"near"), It::WakeAt(ms(next))],
+            [vec![It::Msg(TEXT, b"next")], over()].concat(),
+        ],
+    )
+    .run();
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    let handed = ran.plane.handed();
+    let order: Vec<(u32, u32)> = handed[1..]
+        .iter()
+        .map(|(from, _, flags, _)| (*from, *flags))
+        .collect();
+    assert_eq!(
+        order,
+        [
+            (FROM_CLIENT, P_TEXT | P_FIN),
+            (FROM_CORE, P_TIMER),
+            (FROM_CORE, P_TIMER)
+        ],
+        "one timer piece per deadline the plane armed last"
+    );
+    let spans = ran.plane.spans.lock().unwrap().clone();
+    let first = spans[2].0.duration_since(start);
+    let second = spans[3].0.duration_since(start);
+    assert!(
+        first >= Duration::from_millis(near) && first < Duration::from_millis(replaced),
+        "the earlier deadline fired first and the replaced one did not: {first:?}"
+    );
+    assert!(
+        second >= Duration::from_millis(next),
+        "the re-armed deadline fired at its time, not at the replaced one: {second:?}"
+    );
+    assert_eq!(
+        client_view(&ran.side_items),
+        [
+            "head 101".to_owned(),
+            format!("msg {TEXT} near"),
+            format!("msg {TEXT} next"),
+            "end".to_owned(),
+        ]
+    );
+}
+
 /// SESSION-BUDGET-CUT-S2: core ends a held unit with a reason. A message session whose unit is over its
 /// spend ceiling, on a plane that states D_ENDING, hands the plane `piece(FROM_CORE, 0, P_ENDING,
 /// EndingRec { reason: END_BUDGET_EXHAUSTED })` once; the plane's last message reaches the caller in its
@@ -1827,105 +1999,130 @@ fn a_session_with_no_gate_relays_every_message_and_is_never_blocked() {
     );
 }
 
-/// STREAMS-P3 §2.6 (a bridging plane opens its caller with events of its own): the answer that commits
-/// with RESPOND(101) may also carry MSG items. The caller gets the 101 first, then those messages in the
-/// order the plane wrote them, and only then anything the relay hands on.
+/// SESSION-DRAIN-S2: the engine drains. A held session on a plane that states D_ENDING is handed
+/// `piece(FROM_CORE, 0, P_ENDING, EndingRec { reason: END_DRAINING })` once, its last message reaches the
+/// caller, the caller's side is told the end is the restart's (CR_DRAIN, written by the connection) and the
+/// drain notice is answered, so the connection closes only after that last message.
 #[test]
-fn the_messages_of_the_committing_answer_follow_the_101_in_the_order_written() {
-    let ran = Session::new(
-        vec![says(TEXT, b"c"), Step::Caller(ClientEvent::Closed)],
+fn a_draining_engine_hands_a_held_sessions_plane_the_reason_and_answers_after_its_last_message() {
+    let (notice, mut answered) = DrainNotice::new();
+    let mut session = Session::new(
         vec![
-            [
-                commit(),
-                vec![
-                    It::Msg(TEXT, b"session.created"),
-                    It::Msg(BINARY, &[7]),
-                    It::Msg(TEXT, b"third"),
-                ],
-            ]
-            .concat(),
-            vec![It::Msg(TEXT, b"after")],
-            over(),
+            Step::Caller(ClientEvent::Draining(notice)),
+            Step::Far(Ok(None)),
         ],
-    )
-    .run();
+        vec![
+            commit(),
+            vec![It::Msg(TEXT, b"restarting")],
+            vec![It::End, It::Finish],
+        ],
+    );
+    session.plane.ending = true;
+    let ran = session.run();
     assert!(ran.result.is_ok(), "{:?}", ran.result);
+    let mut reason = vec![0u8; 8];
+    reason[..4].copy_from_slice(&busbar_plugin_abi::plane::END_DRAINING.to_le_bytes());
+    let handed = ran.plane.handed();
     assert_eq!(
-        client_view(&ran.side_items),
-        [
-            "head 101".to_owned(),
-            format!("msg {TEXT} session.created"),
-            format!("msg {BINARY} \u{7}"),
-            format!("msg {TEXT} third"),
-            format!("msg {TEXT} after"),
-            "end".to_owned(),
-        ],
-        "the committing answer's messages follow its 101, in the plane's order"
+        handed
+            .iter()
+            .filter(|h| h.2 == busbar_plugin_abi::plane::P_ENDING)
+            .collect::<Vec<_>>(),
+        [&(FROM_CORE, 0, busbar_plugin_abi::plane::P_ENDING, reason)],
+        "the plane is told once that core ends the unit for a drain"
     );
     assert_eq!(
-        ran.plane.handed()[1..],
-        [
-            (FROM_CLIENT, 0, P_TEXT | P_FIN, b"c".to_vec()),
-            (FROM_CLIENT, 0, P_END, Vec::new()),
-        ]
+        client_view(&ran.side_items)[..2],
+        ["head 101".to_owned(), format!("msg {TEXT} restarting")],
+        "the plane's last message is handed out for the caller"
     );
+    assert_eq!(
+        ran.endings,
+        [Ending::Draining],
+        "the caller's close is the restart's"
+    );
+    assert_eq!(answered.try_recv(), Ok(()), "the drain notice is answered");
 }
 
-/// STREAMS-P3 §2.6 (one WAKE_AT for two deadlines): a session holds one wake time, the plane's last
-/// stated. A WAKE_AT replaces the one before it (an earlier deadline is armed over a later one), and the
-/// plane re-arms on every P_TIMER for its next deadline. A replaced wake time never fires: there is no
-/// second timer.
+/// A plane that does not state D_ENDING is never sent P_ENDING on a drain: the notice is answered at once
+/// and the connection closes the caller's side as a restart.
 #[test]
-fn one_wake_time_serves_two_deadlines_rearmed_on_each_timer_piece() {
-    let start = Instant::now();
-    let now = crate::store::monotonic_ns();
-    let ms = |n: u64| now + n * 1_000_000;
-    let (replaced, near, next) = (250, 50, 600);
+fn a_draining_engine_answers_at_once_for_a_plane_without_d_ending() {
+    let (notice, mut answered) = DrainNotice::new();
     let ran = Session::new(
-        vec![says(TEXT, b"c")],
         vec![
-            [commit(), vec![It::WakeAt(ms(replaced))]].concat(),
-            // The caller's message brings an earlier deadline: it replaces the wake time.
-            vec![It::WakeAt(ms(near))],
-            // The earlier deadline is due: the plane re-arms for its next one.
-            vec![It::Msg(TEXT, b"near"), It::WakeAt(ms(next))],
-            [vec![It::Msg(TEXT, b"next")], over()].concat(),
+            Step::Caller(ClientEvent::Draining(notice)),
+            Step::Far(Ok(None)),
         ],
+        vec![commit(), vec![It::End, It::Finish]],
     )
     .run();
     assert!(ran.result.is_ok(), "{:?}", ran.result);
-    let handed = ran.plane.handed();
-    let order: Vec<(u32, u32)> = handed[1..]
-        .iter()
-        .map(|(from, _, flags, _)| (*from, *flags))
-        .collect();
-    assert_eq!(
-        order,
-        [
-            (FROM_CLIENT, P_TEXT | P_FIN),
-            (FROM_CORE, P_TIMER),
-            (FROM_CORE, P_TIMER)
-        ],
-        "one timer piece per deadline the plane armed last"
-    );
-    let spans = ran.plane.spans.lock().unwrap().clone();
-    let first = spans[2].0.duration_since(start);
-    let second = spans[3].0.duration_since(start);
     assert!(
-        first >= Duration::from_millis(near) && first < Duration::from_millis(replaced),
-        "the earlier deadline fired first and the replaced one did not: {first:?}"
+        ran.plane
+            .handed()
+            .iter()
+            .all(|h| h.2 != busbar_plugin_abi::plane::P_ENDING),
+        "no P_ENDING is sent"
+    );
+    assert_eq!(ran.endings, [Ending::Draining]);
+    assert_eq!(answered.try_recv(), Ok(()), "the drain notice is answered");
+}
+
+/// OUTPUT-GATE-COVERAGE (pm/OUTPUT-GATE-DESIGN.md sections 3, 4, fail closed): on a unit whose selection holds an
+/// output gate, a message the plane hands the caller in the relay (`apply`) is content like an upstream's: it
+/// reaches the caller only through its output gates. One the plane stated no OUTPUT for is refused, never handed
+/// on, and the session ends with the refusal.
+#[test]
+fn gated_unit_duplex_message_without_output_never_reaches_the_caller() {
+    use crate::plane_driver::port_upstream::tests::Gated;
+    let plane = Plane::default();
+    pieces(&plane, vec![commit(), vec![It::Msg(TEXT, b"yo")], over()]);
+    let script = Script::of(vec![
+        answers(TEXT, b"yo"),
+        Step::Caller(ClientEvent::Closed),
+    ]);
+    let caller = Side::new(&script);
+    let mut far = Far::new(&script, vec![Ok(101)]);
+    let gate = Gated::new(
+        Some(&caller as &dyn ClientSink),
+        crate::config::DEFAULT_OUTPUT_WINDOW_BYTES,
+    );
+    let mut members = walk(&["a"]);
+    let result = {
+        let (mut task, _first) = Task::begin(&plane, &req(), b"", &gate).unwrap();
+        finish(run_attempts(
+            &mut task,
+            &Wants::default(),
+            "realtime",
+            "model",
+            &mut members,
+            &mut far,
+            &Resolver::new(&NoIntents, None),
+            &gate,
+        ))
+    };
+    assert!(
+        plane
+            .handed()
+            .contains(&(FROM_UPSTREAM, 0, P_TEXT | P_FIN, b"yo".to_vec())),
+        "the far end's message reached the plane"
+    );
+    let items = caller.items();
+    assert!(
+        !items
+            .iter()
+            .any(|item| matches!(item, ToClient::Msg { .. })),
+        "a refused message never reaches the caller: {:?}",
+        client_view(&items)
     );
     assert!(
-        second >= Duration::from_millis(next),
-        "the re-armed deadline fired at its time, not at the replaced one: {second:?}"
+        gate.screened() == [None],
+        "the message went to the gate, with no document stated: {:?}",
+        gate.screened()
     );
-    assert_eq!(
-        client_view(&ran.side_items),
-        [
-            "head 101".to_owned(),
-            format!("msg {TEXT} near"),
-            format!("msg {TEXT} next"),
-            "end".to_owned(),
-        ]
+    assert!(
+        matches!(result, Err(SessionError::HookRefused(_))),
+        "the refused message ends the session with the refusal: {result:?}"
     );
 }

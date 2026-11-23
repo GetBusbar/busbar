@@ -239,7 +239,7 @@ impl PlaneMoney {
         let instance = request.context().instance_name();
         let lane = super::instance_lane(&instance);
         let session_lane = shared(&lane);
-        let request_pool = shared(request.pool());
+        let request_pool = shared(request.member_set());
         let plan = request
             .cost()
             .plan_chain(request.key())
@@ -247,7 +247,7 @@ impl PlaneMoney {
         let money = UnitMoney {
             key: request.key().clone(),
             cost: request.cost().clone(),
-            pool: request.pool().to_owned(),
+            member_set: request.member_set().to_owned(),
             lane,
             classes,
             arrived: request.arrived(),
@@ -259,7 +259,7 @@ impl PlaneMoney {
             .try_admit_planned(
                 &money.cost,
                 &money.key,
-                &money.pool,
+                &money.member_set,
                 money.arrived,
                 Some(&plan),
             )
@@ -397,7 +397,7 @@ impl PlaneMoney {
         let money = UnitMoney {
             key: request.key().clone(),
             cost: request.cost().clone(),
-            pool: request.pool().to_owned(),
+            member_set: request.member_set().to_owned(),
             lane: super::instance_lane(request.context().instance()),
             classes,
             arrived: request.arrived(),
@@ -422,7 +422,7 @@ impl PlaneMoney {
                 .try_admit_observed_as(
                     &money.cost,
                     &money.key,
-                    &money.pool,
+                    &money.member_set,
                     money.arrived,
                     Some(&plan),
                     observer,
@@ -441,7 +441,7 @@ impl PlaneMoney {
                 .try_admit_planned(
                     &money.cost,
                     &money.key,
-                    &money.pool,
+                    &money.member_set,
                     money.arrived,
                     Some(&plan),
                 )
@@ -451,7 +451,7 @@ impl PlaneMoney {
                 .try_admit_counted(
                     &money.cost,
                     &money.key,
-                    &money.pool,
+                    &money.member_set,
                     money.arrived,
                     Some(&plan),
                 )

@@ -1082,10 +1082,16 @@ fn test_permit_lifetime_during_stream() {
     let token = Pass::<busbar_contract::caps::Route>::mint(&crate::seal::acquire());
     let far = egress.unit(node.unit_route("default"));
     node.run(async {
-        let Pick::Member { name, pool, .. } = far.member(&token, 1).await else {
+        let Pick::Member {
+            name, member_set, ..
+        } = far.member(&token, 1).await
+        else {
             panic!("a member to send to");
         };
-        assert!(far.send(&token, super::request(&name, &pool, 1)).await);
+        assert!(
+            far.send(&token, super::request(&name, &member_set, 1))
+                .await
+        );
         let head = far.next(&token).await.expect("the stream's first piece");
         far.judged(&token, FAULT_NONE);
         assert_eq!(head.status, ok_200());

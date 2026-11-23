@@ -11,7 +11,7 @@ use busbar_contract::records::VirtualKey;
 use busbar_contract::UnitKey;
 
 use super::money::UnitMoney;
-use super::port_egress::SeatPool;
+use super::port_egress::SeatMemberSet;
 use super::provider_catalog::{CatalogPlan, RouteKind};
 use crate::cost::CostModel;
 use crate::governance::{AdmitGrant, GovState, PLANE_LANE_SEP};
@@ -22,12 +22,12 @@ use crate::resource_admission::SelectedResources;
 #[path = "request_registration.rs"]
 mod registration;
 use registration::SelectedCommand;
-#[path = "request_section_pools.rs"]
+#[path = "request_member_sets.rs"]
 mod sections;
 pub use crate::off_path::plane_request_admission::{
     declared_groups, group_entries, member_entries,
 };
-pub use sections::{DeclaredGroup, SectionPool};
+pub use sections::{DeclaredGroup, SectionMemberSet};
 #[path = "request_current.rs"]
 mod current;
 pub(crate) use current::AdmittedScope;
@@ -97,7 +97,7 @@ pub enum AdmissionError {
 /// Operator domain is distinct from the internal walk key and the pricing lane. Core knows one
 /// kind of routed domain (ONE-PATH, Route): the name the plane forwarded, whichever walk holds it
 /// (a member group, the seat's whole registration walk, one member on its own) or the registered
-/// command it names. What the name means to the plane (a member set, a model, a server) core never learns.
+/// command it names. What the name means to the plane (a member set, a member, a server) core never learns.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RequestDomain {
     Named(String),
@@ -139,7 +139,7 @@ fn granted(lanes: &Arc<[Text]>, keep: impl Fn(usize, &Text) -> bool) -> Arc<[Tex
 /// The operator name a provider-catalog walk is granted and priced under.
 pub(crate) fn catalog_name(kind: &RouteKind) -> &str {
     match kind {
-        RouteKind::NamedPool(name) | RouteKind::DirectModel(name) => name,
+        RouteKind::NamedMemberSet(name) | RouteKind::DirectMember(name) => name,
     }
 }
 
@@ -147,7 +147,7 @@ pub(crate) fn catalog_name(kind: &RouteKind) -> &str {
 #[derive(Clone, Copy)]
 enum Held<'r> {
     /// A provider-catalog walk: its key and its member set.
-    Catalog(&'r str, &'r super::provider_catalog::CatalogPool),
+    Catalog(&'r str, &'r super::provider_catalog::CatalogMemberSet),
     /// The seat's whole registration walk.
     Registration,
     /// A member group of the plane's own section.
@@ -162,10 +162,10 @@ pub struct RequestRoutes {
     pub(crate) instance: String,
     scope_kind: Option<Arc<str>>,
     pub(crate) catalog: Option<Arc<CatalogPlan>>,
-    pub(crate) registration: Option<Arc<SeatPool>>,
+    pub(crate) registration: Option<Arc<SeatMemberSet>>,
     registrations: Option<Arc<crate::upstreams::ConfiguredUpstreams>>,
-    pub(crate) section_pools: BTreeMap<String, SectionPool>,
-    /// The catalog's walks, in `catalog.pools()` order, each with its members' qualified names.
+    pub(crate) section_member_sets: BTreeMap<String, SectionMemberSet>,
+    /// The catalog's walks, in `catalog.member_sets()` order, each with its members' qualified names.
     pub(crate) catalog_lanes: Vec<WalkLanes>,
     /// The registration member set with its members' qualified names.
     pub(crate) registration_lanes: Option<WalkLanes>,
@@ -175,7 +175,7 @@ pub struct RequestRoutes {
     /// Each registered member's index in the registration member set's `members`, by its operator name
     /// (the first member holding a name), made with the lanes: [`Self::held`] looks a member up.
     member_at: BTreeMap<Text, usize>,
-    /// The section member sets, in `section_pools` order, each with its members' qualified names
+    /// The section member sets, in `section_member_sets` order, each with its members' qualified names
     /// (index for index with the member set's `members`).
     pub(crate) section_lanes: Vec<WalkLanes>,
     /// Every operator name a model listing can show, sorted and once each, with the judgement each
@@ -199,7 +199,7 @@ impl RequestRoutes {
         instance: &str,
         scope_kind: Option<Arc<str>>,
         catalog: Option<Arc<CatalogPlan>>,
-        registration: Option<Arc<SeatPool>>,
+        registration: Option<Arc<SeatMemberSet>>,
     ) -> Result<Self, AdmissionError> {
         let crate::off_path::plane_request_admission::RouteLanes {
             catalog_lanes,
@@ -218,7 +218,7 @@ impl RequestRoutes {
             catalog,
             registration,
             registrations: None,
-            section_pools: BTreeMap::new(),
+            section_member_sets: BTreeMap::new(),
             catalog_lanes,
             registration_lanes,
             member_lanes,
@@ -240,15 +240,15 @@ impl RequestRoutes {
     fn held(&self, name: &str) -> Option<Held<'_>> {
         if let Some(catalog) = &self.catalog {
             if let Some(walk) = catalog.select(name) {
-                let pool = catalog.pools().get_key_value(walk)?;
-                return Some(Held::Catalog(pool.0, pool.1));
+                let set = catalog.member_sets().get_key_value(walk)?;
+                return Some(Held::Catalog(set.0, set.1));
             }
         }
         let registration = self.registration.as_ref();
         if registration.is_some_and(|registration| registration.pool == name) {
             return Some(Held::Registration);
         }
-        if self.section_pools.contains_key(name) {
+        if self.section_member_sets.contains_key(name) {
             return Some(Held::Section);
         }
         // Empty with no registration walk: no member is held then.
@@ -304,7 +304,7 @@ impl RequestRoutes {
         grants
     }
 
-    /// The operator names of this seat a model listing shows `key`: exactly the names admission
+    /// The operator names of this seat a member listing shows `key`: exactly the names admission
     /// approves the key's call of (the same Approve judgement as [`Self::scope_admits`]), never
     /// more. A catalog walk, the registration walk, a member group and a registered member on its
     /// own are each judged on their own name: a member set grant lists the member set and not the members it
@@ -317,7 +317,7 @@ impl RequestRoutes {
             .iter()
             .filter(move |listed| {
                 (listed.scoped && self.key_admits(key, &listed.name))
-                    || (listed.group && self.section_pool_admits(key, None, &listed.name))
+                    || (listed.group && self.section_member_set_admits(key, None, &listed.name))
             })
             .map(|listed| listed.name.as_str().to_owned())
     }
@@ -345,7 +345,7 @@ impl RequestRoutes {
             .iter()
             .filter(|scope| scope.kind == kind)
             .any(|scope| match self.held(&scope.value) {
-                Some(Held::Section) => self.section_pool_admits(key, None, &scope.value),
+                Some(Held::Section) => self.section_member_set_admits(key, None, &scope.value),
                 Some(Held::Catalog(..) | Held::Registration | Held::Member(_)) => true,
                 None => false,
             })
@@ -420,8 +420,8 @@ impl RequestRoutes {
         let mut grants = MemberGrants::new();
         if let Some(catalog) = &self.catalog {
             // `catalog_lanes` was read off this same immutable catalog, walk for walk.
-            for (pool, (walk, lanes)) in catalog.pools().values().zip(&self.catalog_lanes) {
-                if !allowed(catalog_name(&pool.kind)) {
+            for (set, (walk, lanes)) in catalog.member_sets().values().zip(&self.catalog_lanes) {
+                if !allowed(catalog_name(&set.kind)) {
                     continue;
                 }
                 let members = granted(lanes, |_, lane| selected(walk.as_str(), lane.as_str()));
@@ -430,13 +430,13 @@ impl RequestRoutes {
                 }
             }
         }
-        if let (Some(registration), Some((pool, lanes))) =
+        if let (Some(registration), Some((set, lanes))) =
             (&self.registration, &self.registration_lanes)
         {
             if allowed(&registration.pool) {
-                let members = granted(lanes, |_, lane| selected(pool.as_str(), lane.as_str()));
+                let members = granted(lanes, |_, lane| selected(set.as_str(), lane.as_str()));
                 if !members.is_empty() {
-                    grants.insert(pool.clone(), members);
+                    grants.insert(set.clone(), members);
                 }
             }
         }
@@ -451,9 +451,9 @@ impl RequestRoutes {
             return self.unnamed();
         };
         let walk = match self.held(name).ok_or(AdmissionError::Route)? {
-            Held::Catalog(walk, pool) => {
+            Held::Catalog(walk, set) => {
                 return Ok((
-                    RequestDomain::Named(catalog_name(&pool.kind).into()),
+                    RequestDomain::Named(catalog_name(&set.kind).into()),
                     walk.into(),
                 ));
             }
@@ -610,14 +610,14 @@ impl RequestAllocation {
         routes: &RequestRoutes,
         walk: &RequestWalk,
         selector: Option<&str>,
-    ) -> Result<RequestPoolReceipt, AdmissionError> {
+    ) -> Result<RequestMemberSetReceipt, AdmissionError> {
         if !walk.accepts(&self.context) {
             return Err(AdmissionError::Stale);
         }
         let (domain, key) = routes.resolve(selector)?;
         self.resolve(routes, domain, Some((walk.clone(), key)))
     }
-    pub fn local(self, routes: &RequestRoutes) -> Result<RequestPoolReceipt, AdmissionError> {
+    pub fn local(self, routes: &RequestRoutes) -> Result<RequestMemberSetReceipt, AdmissionError> {
         self.resolve(routes, RequestDomain::Local, None)
     }
     fn resolve(
@@ -625,7 +625,7 @@ impl RequestAllocation {
         routes: &RequestRoutes,
         domain: RequestDomain,
         walk: Option<(RequestWalk, String)>,
-    ) -> Result<RequestPoolReceipt, AdmissionError> {
+    ) -> Result<RequestMemberSetReceipt, AdmissionError> {
         if !self.context.is_live() || self.context.instance() != routes.instance {
             return Err(AdmissionError::Stale);
         }
@@ -652,17 +652,17 @@ impl RequestAllocation {
             },
             None => (domain, None, None, grants),
         };
-        let pool = format!("{}{PLANE_LANE_SEP}{}", routes.instance, domain.name());
+        let member_set = format!("{}{PLANE_LANE_SEP}{}", routes.instance, domain.name());
         self.context.admission_phase().change(RESOLVING, READY)?;
         self.armed = false;
-        Ok(RequestPoolReceipt {
+        Ok(RequestMemberSetReceipt {
             context: self.context.clone(),
             key: self.key.clone(),
             routes: routes.identity.clone(),
             grants: Arc::new(grants),
             cost: self.cost.clone(),
             arrived: self.arrived,
-            pool,
+            member_set,
             domain,
             walk,
             asked,
@@ -737,14 +737,14 @@ impl Drop for RequestAllocation {
 }
 
 /// Route resolution on the live allocation, consumed before acquiring any monetary grant.
-pub struct RequestPoolReceipt {
+pub struct RequestMemberSetReceipt {
     context: InvocationContext,
     key: Arc<VirtualKey>,
     routes: Arc<()>,
     grants: Arc<MemberGrants>,
     cost: Arc<CostModel>,
     arrived: u64,
-    pool: String,
+    member_set: String,
     domain: RequestDomain,
     walk: Option<(RequestWalk, String)>,
     /// The route the FORWARD asked for, when a budget downgrade moved the walk off it.
@@ -757,9 +757,9 @@ pub struct RequestPoolReceipt {
     _fleet_admission: Option<tokio::sync::OwnedMutexGuard<()>>,
     armed: bool,
 }
-impl RequestPoolReceipt {
-    pub fn pool(&self) -> &str {
-        &self.pool
+impl RequestMemberSetReceipt {
+    pub fn member_set(&self) -> &str {
+        &self.member_set
     }
     pub fn domain(&self) -> &RequestDomain {
         &self.domain
@@ -791,7 +791,7 @@ impl RequestPoolReceipt {
         })
     }
 }
-impl Drop for RequestPoolReceipt {
+impl Drop for RequestMemberSetReceipt {
     fn drop(&mut self) {
         if self.armed {
             self.context.admission_phase().end();
@@ -801,7 +801,7 @@ impl Drop for RequestPoolReceipt {
 
 /// The sole winner may acquire and install a grant. Drop keeps host effects closed.
 pub struct CommittingRequest {
-    route: RequestPoolReceipt,
+    route: RequestMemberSetReceipt,
     armed: bool,
 }
 impl CommittingRequest {
@@ -814,8 +814,8 @@ impl CommittingRequest {
     pub fn cost(&self) -> &Arc<CostModel> {
         &self.route.cost
     }
-    pub fn pool(&self) -> &str {
-        &self.route.pool
+    pub fn member_set(&self) -> &str {
+        &self.route.member_set
     }
     pub fn arrived(&self) -> u64 {
         self.route.arrived
@@ -849,7 +849,7 @@ impl CommittingRequest {
         }
         if !Arc::ptr_eq(&money.key, self.key())
             || !Arc::ptr_eq(&money.cost, self.cost())
-            || money.pool != self.pool()
+            || money.member_set != self.member_set()
             || money.arrived != self.arrived()
             || money.charge != *grant.charge()
             || money.charge.chain().is_none()
@@ -981,8 +981,8 @@ impl AdmittedRequest {
     pub fn cost(&self) -> &Arc<CostModel> {
         &self.money.cost
     }
-    pub fn pool(&self) -> &str {
-        &self.money.pool
+    pub fn member_set(&self) -> &str {
+        &self.money.member_set
     }
     pub fn arrived(&self) -> u64 {
         self.money.arrived

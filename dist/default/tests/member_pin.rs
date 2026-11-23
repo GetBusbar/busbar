@@ -4,7 +4,7 @@
 //! A PINNED MEMBER'S CLIENT IDENTITY, END TO END THROUGH THE LINKED HTTP IMAGE (PROOF-072, LEDGER S-R6): a plane's
 //! member registrations are split from its config by core (`busbar_kernel::upstreams::declared`), composed into the
 //! seat's pool with each registration's `tls.client_identity` (a secret reference) resolved through the process's
-//! secret custody (`SeatPool::presenting`, as the root composes a seat), and each member's anchors, exactly as
+//! secret custody (`SeatMemberSet::presenting`, as the root composes a seat), and each member's anchors, exactly as
 //! composed, are sealed on the connector for its need as the root's seat egress does
 //! (`PollConns::anchor(owner, need, provider, base_url, anchors)`). The connector's HTTP carrier is the default
 //! distribution's own http image, and the far end is a real mutual-TLS server that asks every client for a
@@ -35,7 +35,7 @@ use busbar_contract::storage::{StorageAccount, StorageDenied, StorageSource};
 use busbar_contract::transport::trust::EgressTrust;
 use busbar_core_connector::native_dial::NativeCarrier;
 use busbar_core_connector::{Connector, Judged, Verdict};
-use busbar_kernel::plane_driver::port_egress::SeatPool;
+use busbar_kernel::plane_driver::port_egress::SeatMemberSet;
 use busbar_plugin_abi::plane::CARRIER_HTTP;
 use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
@@ -139,7 +139,7 @@ fn custody(leaf: Option<&Issued>) -> busbar_kernel::config::secret::SecretResolv
 fn compose(
     members: Value,
     custody: &dyn busbar_contract::secret::SecretResolve,
-) -> Result<SeatPool, String> {
+) -> Result<SeatMemberSet, String> {
     let split = busbar_kernel::upstreams::declared(
         INSTANCE,
         &json!({ "members": members }),
@@ -147,7 +147,7 @@ fn compose(
         &busbar_kernel::plugin_config::upstream_anchor,
     )
     .map_err(|refused| refused.join("\n"))?;
-    SeatPool::presenting(INSTANCE, &split.definitions, custody)
+    SeatMemberSet::presenting(INSTANCE, &split.definitions, custody)
 }
 
 /// What one connection to the mutual far end saw: whether its handshake completed, the client leaf presented in it,
@@ -278,7 +278,7 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 struct Seat {
     owner: InstanceId,
     connector: Connector,
-    pool: SeatPool,
+    pool: SeatMemberSet,
     _harness: Harness,
 }
 
