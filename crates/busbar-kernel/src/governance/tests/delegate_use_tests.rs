@@ -87,7 +87,10 @@ impl<'a> Delegate<'a> {
     }
 
     fn mint(&self, root: &VirtualKey) -> String {
-        self.try_mint(root).expect("mint delegate").token
+        self.try_mint(root)
+            .expect("mint delegate")
+            .token
+            .into_string()
     }
 
     fn try_mint(&self, root: &VirtualKey) -> Result<MintedDelegate, DelegateMintError> {
