@@ -160,6 +160,40 @@ impl PluginRouteTable {
         build_route_table(declarations)
     }
 
+    /// Add this (prior) generation's boot-lifetime routes to a rebuilt generation's declarations:
+    /// a persistent route retains its boot dispatcher for the life of the process, so a
+    /// configuration generation built from the disk documents keeps it unless it declares that
+    /// exact path and method itself.
+    pub fn retain_persistent(&self, declarations: &mut Vec<RouteDecl>) {
+        for path in &self.persistent {
+            let Some(entries) = self.by_path.get(path) else {
+                continue;
+            };
+            for (method, registered) in entries.iter().filter(|(_, route)| route.persistent) {
+                if declarations
+                    .iter()
+                    .any(|decl| decl.route.path == *path && decl.route.method == *method)
+                {
+                    continue;
+                }
+                declarations.push(RouteDecl {
+                    owner: registered.owner.clone(),
+                    source_instance: registered.source_instance.clone(),
+                    dispatch_available: registered.dispatch_available,
+                    kind: registered.kind,
+                    route: Route {
+                        path: path.clone(),
+                        method: *method,
+                        auth: registered.auth,
+                    },
+                    scrape: registered.scrape,
+                    persistent: true,
+                    dispatch: registered.dispatch.clone(),
+                });
+            }
+        }
+    }
+
     pub fn for_listener(&self, guests: &crate::guest::GuestList) -> Self {
         let mut by_path = HashMap::new();
         for (path, entries) in &self.by_path {
