@@ -272,7 +272,7 @@
     {
       "repo": "busbar-plane-a2a",
       "url": "https://github.com/GetBusbar/busbar-plane-a2a",
-      "commit": "a9ad2ae4fa6b0507b30e914391a49cadcf8a84a9",
+      "commit": "7231b1ffa92c01fe24448f228f631dfcd7c263d7",
       "package": "busbar-plane-a2a-plugin",
       "kind": "plane",
       "alias": "a2a",
