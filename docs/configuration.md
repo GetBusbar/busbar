@@ -1,3 +1,4 @@
+| `output_window_bytes` | integer | `4194304` | Output gates only: how many bytes of a streamed answer are held back and screened at a time (1 to 4194304). Several output gates on one request hold the smallest. Stated on any other hook, it is refused at startup. See [output gates](hooks.md#output-gates). |
 # Configuration reference
 
 Busbar reads **two YAML files** at startup:

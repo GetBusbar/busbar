@@ -544,12 +544,8 @@ struct Fed {
     /// The exchanges the answers opened beyond exchange 0 (UP_NEW), in the order they began: each is sent
     /// once the reply in hand has ended, and its reply is fed on its own id.
     follow: std::collections::VecDeque<UpExchange>,
-    /// OUTPUT-GATE: the output document the plane stated with the attempt's END (under RQ_OUTPUT), until the
-    /// unit's output gates read it.
-    output: Option<(std::sync::Arc<str>, busbar_contract::secure::SecureVec)>,
-    /// OUTPUT-GATE: the unit's output gates allowed the held items ([`screened`]); from here on they go out
-    /// as they come.
-    screened: bool,
+    /// OUTPUT-GATE: the window of client items held for the unit's output gates ([`screened`]).
+    window: OutputWindow,
 }
 
 fn failing(attempt: Option<&AttemptItem>) -> bool {
@@ -586,25 +582,102 @@ fn take<K: Calls + ?Sized>(
     if answer.attempt.is_some() {
         fed.attempt = answer.attempt;
     }
-    if answer.output.is_some() {
-        fed.output = answer.output;
+    if let Some((content_type, bytes)) = answer.output {
+        fed.window.state(content_type, bytes);
     }
 }
 
-/// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 3, request/response): a unit whose selection holds an
-/// output gate keeps the answered attempt's client items until their END (or, `ended`, until the attempt is
-/// served without one), then hands them on only once its output gates allowed the output document the plane
-/// stated with them. `Ok(false)` = still held. A refusal (`Err`) drops what was held: nothing of the answer
-/// reaches the client. A unit without an output gate holds nothing.
+/// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 3): what a unit whose selection holds an output gate holds
+/// back of its answered attempt, one window at a time. Allocated per attempt only when a plane states OUTPUT;
+/// a unit without an output gate never touches it.
+#[derive(Default)]
+struct OutputWindow {
+    /// The window's output document: the previous window's last OUTPUT (the overlap), then every OUTPUT the
+    /// plane stated with the held items, concatenated in order (busbar-plugin-abi `kinds/plane.rs` OUTPUT).
+    document: Option<(std::sync::Arc<str>, busbar_contract::secure::SecureVec)>,
+    /// The length of the last OUTPUT appended (the tail of `document`): the next window's overlap.
+    last: usize,
+    /// The plane stated an OUTPUT in this window; a window without one is screened as no document (refused).
+    stated: bool,
+    /// The client bytes (BODY, MSG) held in this window, over the held items up to `counted`.
+    held: u64,
+    counted: usize,
+    /// The END was screened: what is left goes out as it comes.
+    ended: bool,
+}
+
+impl OutputWindow {
+    /// One OUTPUT the plane stated with the client records of its answer.
+    fn state(
+        &mut self,
+        content_type: std::sync::Arc<str>,
+        bytes: busbar_contract::secure::SecureVec,
+    ) {
+        self.stated = true;
+        self.last = bytes.len();
+        match &mut self.document {
+            Some((_, document)) => document.extend_from_slice(bytes.as_slice()),
+            None => self.document = Some((content_type, bytes)),
+        }
+    }
+
+    /// The client bytes this window holds, counting only the items held since the last count.
+    fn held(&mut self, client: &[ToClient]) -> u64 {
+        for item in client.get(self.counted..).unwrap_or_default() {
+            let bytes = match item {
+                ToClient::Body(bytes) | ToClient::Msg { bytes, .. } => bytes.len(),
+                _ => 0,
+            };
+            self.held = self
+                .held
+                .saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX));
+        }
+        self.counted = client.len();
+        self.held
+    }
+
+    /// What is left of the client items once the released ones were handed on: counted already.
+    fn handed(&mut self, client: &[ToClient]) {
+        self.counted = client.len();
+    }
+
+    /// Close the window for its gates: its document (`None` when the plane stated no OUTPUT in it, which the
+    /// gates refuse), the last OUTPUT kept to lead the next window unless this one ends the attempt.
+    fn cut(
+        &mut self,
+        end: bool,
+    ) -> Option<(std::sync::Arc<str>, busbar_contract::secure::SecureVec)> {
+        self.held = 0;
+        self.ended = end;
+        let stated = std::mem::take(&mut self.stated);
+        let document = self.document.take();
+        if !end {
+            if let Some((content_type, document)) = &document {
+                let tail = &document.as_slice()[document.len().saturating_sub(self.last)..];
+                if !tail.is_empty() {
+                    self.document = Some((content_type.clone(), tail.into()));
+                }
+            }
+        }
+        document.filter(|_| stated)
+    }
+}
+
+/// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 3): a unit whose selection holds an output gate keeps the
+/// answered attempt's client items until its window is full (the smallest `output_window_bytes` of its gates,
+/// in client bytes), their END, or (`ended`) the attempt is served without one; it then hands them on only
+/// once its output gates allowed the window's output document. A whole answer is one window. `Ok(false)` =
+/// still held. A refusal (`Err`) drops what is held; what an earlier window released stays released. A unit
+/// without an output gate holds nothing.
 async fn screened(fed: &mut Fed, effects: &dyn Effects, ended: bool) -> Result<bool, SessionError> {
-    if fed.screened || !effects.screens_output() {
+    if fed.window.ended || !effects.screens_output() {
         return Ok(true);
     }
-    if !ended && !matches!(fed.client.last(), Some(ToClient::End)) {
+    let end = ended || matches!(fed.client.last(), Some(ToClient::End));
+    if !end && fed.window.held(&fed.client) < effects.output_window() {
         return Ok(false);
     }
-    fed.screened = true;
-    effects.screen_output(fed.output.take()).await?;
+    effects.screen_output(fed.window.cut(end)).await?;
     Ok(true)
 }
 
@@ -642,6 +715,7 @@ async fn step<K: Calls + ?Sized>(
         fed.gone = true;
         return Ok(false);
     }
+    fed.window.handed(&fed.client);
     Ok(true)
 }
 

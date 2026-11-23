@@ -412,6 +412,15 @@ impl Effects for Observed<'_> {
     fn screens_output(&self) -> bool {
         !self.stage.selected.output.is_empty()
     }
+    fn output_window(&self) -> u64 {
+        self.stage
+            .selected
+            .output
+            .iter()
+            .map(|gate| gate.output_window)
+            .min()
+            .unwrap_or(crate::config::DEFAULT_OUTPUT_WINDOW_BYTES)
+    }
     fn screen_output<'s>(
         &'s self,
         output: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,

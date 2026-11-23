@@ -583,6 +583,13 @@ pub trait Effects: Sync {
         false
     }
 
+    /// OUTPUT-GATE: the client bytes a screened unit holds back of a streamed answer before its output gates
+    /// screen them (the smallest `output_window_bytes` of its output gates). Read only when
+    /// [`Effects::screens_output`]; default: the most one output document carries.
+    fn output_window(&self) -> u64 {
+        crate::config::DEFAULT_OUTPUT_WINDOW_BYTES
+    }
+
     /// OUTPUT-GATE: runs this unit's output gates on the output document its plane stated with the answered
     /// attempt's END (`None`: it stated none, and a gate granted the content cannot decide, so it refuses).
     /// `Err` = refused: the held items are discarded and the refusal is served in their place. Default: allowed.

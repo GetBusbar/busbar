@@ -326,6 +326,9 @@ pub struct Call {
     pub name: Arc<str>,
     pub port: Arc<dyn HookPort>,
     pub timeout: Duration,
+    /// OUTPUT-GATE: the streamed hold-back window in client bytes when this call is an output gate
+    /// (its definition's `output_window_bytes`, validated at load); a unit holds its gates' smallest.
+    pub output_window: u64,
     pub prompt: PromptAccess,
     pub user: UserAccess,
     pub signals: RequestedSignals,

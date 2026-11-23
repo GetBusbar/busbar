@@ -46,6 +46,9 @@ pub struct HookDefCfg {
     /// Gate decision deadline in ms (default 1).
     #[serde(default)]
     pub timeout_ms: Option<u64>,
+    /// Output gate only: the streamed hold-back window in bytes ([`HookCfg::output_window_bytes`]).
+    #[serde(default)]
+    pub output_window_bytes: Option<u64>,
     /// Gate failure posture (`reject` | `nothing` | named fallback chain). Default `reject` for a
     /// `prompt: rw` hook and an output gate, `nothing` otherwise ([`HookCfg::on_error`]).
     #[serde(default)]
@@ -322,6 +325,14 @@ pub struct HookCfg {
     /// On timeout the decision is coerced to `on_error` and the request proceeds.
     #[serde(default = "default_policy_timeout_ms")]
     pub timeout_ms: u64,
+    /// OUTPUT gate only (`phase: [output]`): the hold-back window of a STREAMED answer, in bytes the
+    /// client is handed. Core holds a stream's pieces until this many bytes are held (or the stream
+    /// ends), screens their output, then releases them; what a window released stays released if a
+    /// later window is refused. A unit screened by several output gates holds the smallest window.
+    /// Absent: [`DEFAULT_OUTPUT_WINDOW_BYTES`], the most one output document may carry. 1 to that bound;
+    /// any other value, or the key on a hook that is not an output gate, is refused at load.
+    #[serde(default)]
+    pub output_window_bytes: Option<u64>,
     /// Fallback when a GATE times out/errors/saturates, or its rewrite cannot be applied — a NAME
     /// resolved against the same registry as any hook. Absent: `reject` for an output gate, else
     /// [`default_on_error`] for this hook's `prompt` grant (`reject` for `rw`, `nothing` otherwise); read it through
@@ -473,6 +484,13 @@ impl HookCfg {
         self.phase.contains(&HookStage::Output)
     }
 
+    /// This output gate's streamed hold-back window in bytes (its `output_window_bytes`, else
+    /// [`DEFAULT_OUTPUT_WINDOW_BYTES`]); load refuses any value outside 1 to that bound.
+    pub fn output_window(&self) -> u64 {
+        self.output_window_bytes
+            .unwrap_or(DEFAULT_OUTPUT_WINDOW_BYTES)
+    }
+
     /// Whether this is a gate that runs fail-open on defaults alone: no `on_error` of its own, a
     /// prompt grant that does not fail closed, and the default deadline. Such a gate silently drops
     /// out when it is slow (BUSBAR-3173).
@@ -529,6 +547,11 @@ pub const DEFAULT_POLICY_TIMEOUT_MS: u64 = 1;
 pub fn default_policy_timeout_ms() -> u64 {
     DEFAULT_POLICY_TIMEOUT_MS
 }
+
+/// An output gate's streamed hold-back window when its definition states none: the most one output
+/// document may carry (the plane ABI bounds OUTPUT, like CONTENT, to 4 MiB: busbar-plugin-abi
+/// `kinds/plane.rs` OUTPUT), so a window's document can always be handed to its gates.
+pub const DEFAULT_OUTPUT_WINDOW_BYTES: u64 = 4 * 1024 * 1024;
 
 #[cfg(test)]
 #[path = "tests/hooks.rs"]

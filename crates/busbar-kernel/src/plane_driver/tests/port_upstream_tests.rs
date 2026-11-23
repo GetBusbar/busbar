@@ -1824,3 +1824,89 @@ async fn a_caller_owned_auth_hard_never_benches_the_member() {
         }
     }
 }
+
+/// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 3, streamed text): a screened unit holds a streamed answer
+/// back one window at a time (`output_window_bytes`, in client bytes), screens the window's OUTPUT deltas as
+/// one document led by the previous window's last delta (the overlap), and releases it; the END closes the
+/// last window. A window the plane stated no OUTPUT for is screened as no document (its gates refuse it). A
+/// unit without an output gate holds nothing and screens nothing.
+#[tokio::test]
+async fn a_streamed_answer_is_screened_one_window_at_a_time() {
+    struct Screening {
+        gates: bool,
+        seen: Mutex<Vec<Option<Vec<u8>>>>,
+    }
+    impl Effects for Screening {
+        fn emit(&self, _: u64, _: &[u8]) {}
+        fn screens_output(&self) -> bool {
+            self.gates
+        }
+        fn output_window(&self) -> u64 {
+            10
+        }
+        fn screen_output<'s>(
+            &'s self,
+            output: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<(), SessionError>> + Send + 's>,
+        > {
+            self.seen
+                .lock()
+                .unwrap()
+                .push(output.map(|(_, document)| document.as_slice().to_vec()));
+            Box::pin(std::future::ready(Ok(())))
+        }
+    }
+    let delta = |text: &str| busbar_contract::secure::SecureVec::from(text.as_bytes());
+    let kind = || Arc::<str>::from("chat1.out");
+    let effects = Screening {
+        gates: true,
+        seen: Mutex::default(),
+    };
+    let mut fed = super::Fed::default();
+
+    // Six bytes of a ten byte window: held, nothing screened.
+    fed.client.push(ToClient::Body(b"data:a".to_vec()));
+    fed.window.state(kind(), delta("a\n"));
+    assert!(!super::screened(&mut fed, &effects, false).await.unwrap());
+    assert!(effects.seen.lock().unwrap().is_empty());
+
+    // Twelve: the window is full, screened as its deltas in order, then released.
+    fed.client.push(ToClient::Body(b"data:b".to_vec()));
+    fed.window.state(kind(), delta("b\n"));
+    assert!(super::screened(&mut fed, &effects, false).await.unwrap());
+    assert_eq!(*effects.seen.lock().unwrap(), [Some(b"a\nb\n".to_vec())]);
+    fed.client.clear(); // handed to the client
+    fed.window.handed(&fed.client);
+
+    // The END closes the last window, led by the previous window's last delta.
+    fed.client.push(ToClient::Body(b"c".to_vec()));
+    fed.client.push(ToClient::End);
+    fed.window.state(kind(), delta("c\n"));
+    assert!(super::screened(&mut fed, &effects, false).await.unwrap());
+    assert_eq!(
+        effects.seen.lock().unwrap().last(),
+        Some(&Some(b"b\nc\n".to_vec()))
+    );
+    // Served: the END was screened already, nothing is screened twice.
+    assert!(super::screened(&mut fed, &effects, true).await.unwrap());
+    assert_eq!(effects.seen.lock().unwrap().len(), 2);
+
+    // A full window the plane stated no OUTPUT for: no document reaches the gates (they refuse it).
+    let mut silent = super::Fed::default();
+    silent.client.push(ToClient::Body(vec![b'x'; 10]));
+    assert!(super::screened(&mut silent, &effects, false).await.unwrap());
+    assert_eq!(effects.seen.lock().unwrap().last(), Some(&None));
+
+    // Zero cost: a unit without an output gate holds nothing and screens nothing.
+    let bare = Screening {
+        gates: false,
+        seen: Mutex::default(),
+    };
+    let mut unscreened = super::Fed::default();
+    unscreened.client.push(ToClient::Body(b"data:a".to_vec()));
+    assert!(super::screened(&mut unscreened, &bare, false)
+        .await
+        .unwrap());
+    assert!(bare.seen.lock().unwrap().is_empty());
+}

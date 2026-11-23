@@ -1,3 +1,4 @@
+| `output_window_bytes`, when stated, is 1 to 4194304 and only on an output gate | a window must fit one output document; on any other hook it would do nothing |
 # Hooks: your logic on the request path
 
 Hooks let your policy inspect, steer, or rewrite a request before it reaches an upstream. A **gate** can affect execution; a **tap** observes without deciding. Busbar bounds hook execution and applies the configured `on_error` behavior when a gate fails. Use `on_error: reject` when a request must not continue without its required check. A `prompt: rw` hook that names no `on_error` gets `reject`: a rewrite that fails, or that the plane cannot apply to the request, refuses the request rather than letting the content the hook was meant to change go on unchanged.
@@ -184,6 +185,7 @@ hooks:
     prompt: ro               # without it the gate sees shapes only, never the output text
     user: ro                 # optional: the caller and the request's end user
     timeout_ms: 300          # REQUIRED: a missed deadline blocks the response
+    # output_window_bytes: 4096  # a stream is held back and screened this many bytes at a time
     # on_error: reject       # the default and the only accepted value
 ```
 
@@ -216,8 +218,13 @@ on its own page when it ships it. How a block lands then depends on the kind of 
   was granted blocks. Nothing of a blocked answer reaches the caller; the usage the upstream stated
   is still billed (the upstream cost was incurred), and the response stage reports
   `rejected_by_gate`.
-- **A streamed answer** is released in bounded windows, each screened before it is sent; a block
-  ends the stream with the dialect's error event. What was released before the block stays released.
+- **A streamed answer** is released in bounded windows, each screened before it is sent: the stream
+  is held until `output_window_bytes` bytes for the caller are waiting (default 4194304, the most one
+  output document carries; with several output gates the smallest window) or the stream ends. The
+  window's gates see the output stated for it, led by the last part of the previous window, so text
+  split across two windows is still seen whole. A smaller window streams sooner and screens more
+  often. A block ends the stream with the dialect's error event. What was released before the block
+  stays released.
 - **A realtime voice session** is screened on its text: text deltas, transcripts and tool calls (a
   tool call is held until screened, so it never runs unscreened). A block ends the session with a
   reason. **Audio itself is not screened before playback**: it plays before its transcript exists.
