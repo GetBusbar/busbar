@@ -98,6 +98,21 @@ async fn a_door_route_installed_at_construction_is_answered_ahead_of_the_fallbac
         busbar_kernel::config::DEFAULT_RESPONSE_HEADERS_SERVER_TIMING,
     )
     .0;
+    // A listener admits each request and hands its lease down as an extension; this plain axum
+    // server has no listener, so one admission layer does what the listener does.
+    let budget = busbar_kernel::limits::process_admission::ProcessAdmission::new(
+        busbar_kernel::config::DEFAULT_MAX_INBOUND_CONCURRENT,
+    );
+    let router = router.layer(axum::middleware::from_fn(
+        move |mut request: axum::extract::Request, next: axum::middleware::Next| {
+            let lease = budget.try_enter(busbar_kernel::limits::process_admission::AdmissionClass::Data);
+            async move {
+                let lease = lease.expect("the test gateway has room for its one request");
+                request.extensions_mut().insert(lease);
+                next.run(request).await
+            }
+        },
+    ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
