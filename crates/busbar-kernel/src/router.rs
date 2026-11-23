@@ -39,6 +39,20 @@ pub(crate) fn record_upstream_rtt(slot: &std::sync::atomic::AtomicU64, rtt: std:
     slot.store(us, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Run one upstream exchange (its dial through its answer's head) and record its round trip when
+/// `Server-Timing` is measuring this request. Off, or outside a measured request, it reads no
+/// clock and adds nothing around `exchange`.
+pub(crate) async fn timed_upstream<F: std::future::Future>(exchange: F) -> F::Output {
+    let Some(slot) = upstream_rtt_slot() else {
+        return exchange.await;
+    };
+    let started = crate::store::monotonic_ns();
+    let out = exchange.await;
+    let rtt_ns = crate::store::monotonic_ns().saturating_sub(started);
+    record_upstream_rtt(&slot, std::time::Duration::from_nanos(rtt_ns));
+    out
+}
+
 static SERVER_TIMING_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 /// Set once at boot from `advanced.response_headers.server_timing` (restart-to-apply), for the
@@ -53,7 +67,7 @@ pub fn configure_server_timing(enabled: bool) {
 /// [`ServerTiming::measure`] (`PlaneUnits::attempts`). A request that dispatched no upstream call
 /// reports its full processing time. W3C `dur` is milliseconds, written at µs precision.
 #[derive(Debug, Clone)]
-struct ServerTiming {
+pub struct ServerTiming {
     /// The request's one start reading of the node's monotonic clock, in nanoseconds.
     start_ns: u64,
     upstream_us: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -61,9 +75,32 @@ struct ServerTiming {
 
 impl ServerTiming {
     fn now() -> Self {
+        Self::arrived_at(crate::store::monotonic_ns())
+    }
+
+    fn arrived_at(start_ns: u64) -> Self {
         Self {
-            start_ns: crate::store::monotonic_ns(),
+            start_ns,
             upstream_us: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(NO_UPSTREAM_RTT)),
+        }
+    }
+
+    /// The measurement of a request a listener serves straight to its plane (no router of this
+    /// module in front of it), started from the arrival reading the request already carries.
+    /// `None` when `Server-Timing` is off: such a request records nothing and stamps nothing.
+    #[must_use]
+    pub fn for_arrival(arrived_ns: u64) -> Option<Self> {
+        SERVER_TIMING_ENABLED
+            .get()
+            .copied()
+            .unwrap_or(false)
+            .then(|| Self::arrived_at(arrived_ns))
+    }
+
+    /// Stamp `Server-Timing: busbar;dur=<ms>` as of now on a response head.
+    pub fn stamp(&self, headers: &mut axum::http::HeaderMap) {
+        if let Ok(v) = axum::http::HeaderValue::from_str(self.value().as_str()) {
+            headers.insert(axum::http::HeaderName::from_static(HEADER_SERVER_TIMING), v);
         }
     }
 
@@ -199,7 +236,6 @@ pub fn fallback_error_response(
 }
 
 pub(crate) fn kernel_refusal_response(
-    handle: &state::AppHandle,
     planes: &crate::plane_driver::dispatch::PlaneDispatch,
     reason: busbar_contract::caps::ReasonCode,
     path: &str,
@@ -220,7 +256,8 @@ pub(crate) fn kernel_refusal_response(
         };
         let rendered = PHYSICAL_REFUSER
             .try_with(|(_, render)| render.as_ref().and_then(|render| render(&refusal)))
-            .unwrap_or_else(|_| handle.door_refusal(&refusal));
+            .ok()
+            .flatten();
         if let Some(rendered) = rendered {
             return rendered;
         }
@@ -240,12 +277,10 @@ fn target_of(uri: &axum::http::Uri) -> &str {
 }
 
 pub(crate) async fn method_not_allowed_handler(
-    axum::extract::State(handle): axum::extract::State<std::sync::Arc<state::AppHandle>>,
     state::CurrentApp(app): state::CurrentApp,
     uri: axum::http::Uri,
 ) -> axum::response::Response {
     kernel_refusal_response(
-        &handle,
         &app.planes,
         busbar_contract::caps::ReasonCode::MethodNotAllowed,
         uri.path(),
@@ -257,12 +292,10 @@ pub(crate) async fn method_not_allowed_handler(
 }
 
 pub(crate) async fn private_not_found(
-    axum::extract::State(handle): axum::extract::State<std::sync::Arc<state::AppHandle>>,
     state::CurrentApp(app): state::CurrentApp,
     uri: axum::http::Uri,
 ) -> axum::response::Response {
     kernel_refusal_response(
-        &handle,
         &app.planes,
         busbar_contract::caps::ReasonCode::NoDestination,
         uri.path(),
@@ -276,7 +309,6 @@ pub(crate) async fn private_not_found(
 pub(crate) const AXUM_BODY_LIMIT_413_MARKER: &[u8] = b"length limit exceeded";
 
 pub(crate) async fn reshape_body_limit_413(
-    axum::extract::State(handle): axum::extract::State<std::sync::Arc<state::AppHandle>>,
     state::CurrentApp(app): state::CurrentApp,
     req: axum::http::Request<axum::body::Body>,
     next: axum::middleware::Next,
@@ -292,7 +324,6 @@ pub(crate) async fn reshape_body_limit_413(
 
     let render = || {
         kernel_refusal_response(
-            &handle,
             &app.planes,
             busbar_contract::caps::ReasonCode::BodyTooLarge,
             uri.path(),
@@ -337,10 +368,7 @@ pub(crate) async fn server_timing(
 ) -> axum::response::Response {
     let timing = ServerTiming::now();
     let mut resp = timing.measure(next.run(req)).await;
-    if let Ok(v) = axum::http::HeaderValue::from_str(timing.value().as_str()) {
-        resp.headers_mut()
-            .insert(axum::http::HeaderName::from_static(HEADER_SERVER_TIMING), v);
-    }
+    timing.stamp(resp.headers_mut());
     resp
 }
 
@@ -507,7 +535,6 @@ pub(crate) fn mount_plane_route(
                             ),
                         };
                         return kernel_refusal_response(
-                            &handle,
                             &app.planes,
                             reason,
                             uri.path(),
@@ -714,7 +741,6 @@ where
         use std::task::Poll;
 
         let mut inner = self.inner.clone();
-        let handle = self.handle.clone();
         let selected = req
             .extensions()
             .get::<crate::inbound::RequestAdmission>()
@@ -724,7 +750,7 @@ where
                     .get::<std::sync::Arc<state::App>>()
                     .cloned()
             })
-            .unwrap_or_else(|| handle.load());
+            .unwrap_or_else(|| self.handle.load());
         let uri = req.uri().clone();
         let method = req.method().clone();
         Box::pin(async move {
@@ -751,20 +777,13 @@ where
             };
             match outcome {
                 Ok(r) => r,
-                Err(payload) => Ok(request_panicked(
-                    &handle,
-                    &selected,
-                    &method,
-                    &uri,
-                    payload.as_ref(),
-                )),
+                Err(payload) => Ok(request_panicked(&selected, &method, &uri, payload.as_ref())),
             }
         })
     }
 }
 
 fn request_panicked(
-    handle: &std::sync::Arc<state::AppHandle>,
     selected: &state::App,
     method: &axum::http::Method,
     uri: &axum::http::Uri,
@@ -787,7 +806,6 @@ fn request_panicked(
         "a request handler panicked; that request was answered 500 and the connection kept serving"
     );
     kernel_refusal_response(
-        handle,
         &selected.planes,
         busbar_contract::caps::ReasonCode::Internal,
         uri.path(),
