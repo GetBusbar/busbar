@@ -5,7 +5,7 @@
 //! the whole security digest and `plugins.fetch` before any fetch or scan of `plugins.dir`, and
 //! admin validate answers `needs full operator` exactly where apply answers forbidden.
 //!
-//! The deployment admits two delegated callers through the actual OIDC verifier: `editors` may
+//! The deployment admits two delegated callers through the fixture verifier: `editors` may
 //! call `post_config_apply` (a named verb, never full-operator authority) and `viewers` hold the
 //! read-only rung (which admits the stateless `config/validate`).
 
@@ -13,8 +13,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use busbar_contract::json;
-
-use crate::test_common as common;
 
 const AUDIENCE: &str = "api://admin-grammar-precheck";
 
@@ -35,12 +33,11 @@ struct Served {
 async fn served(tag: &str) -> Served {
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     let (module, directory, settings) = crate::distribution::rig::actual_store(tag);
-    let oidc_path = common::plugins::token_verifier_cdylib_path()
-        .expect("the freshly built actual OIDC product is required");
-    let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
-    let editor = common::credentials::token_for("editors", &["editors"], AUDIENCE);
-    let viewer = common::credentials::token_for("viewers", &["viewers"], AUDIENCE);
+    let verifier_module = crate::distribution::fixture_verifier::install(&directory);
+    let editor =
+        crate::distribution::fixture_verifier::token_for("editors", &["editors"], AUDIENCE);
+    let viewer =
+        crate::distribution::fixture_verifier::token_for("viewers", &["viewers"], AUDIENCE);
     let signing_key = directory.join("signing-key");
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
@@ -62,8 +59,8 @@ async fn served(tag: &str) -> Served {
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
     document["identity-providers"]["test-scope-module"] = json::json!({
-        "module": oidc_module,
-        "settings": common::credentials::settings(AUDIENCE),
+        "module": verifier_module,
+        "settings": crate::distribution::fixture_verifier::settings(AUDIENCE),
         "max_admin_scope": "full",
     });
     document["auth"]["admin_auth"] = json::json!(["test-scope-module", operator]);

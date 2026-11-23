@@ -5,6 +5,9 @@
 #[path = "rig.rs"]
 pub(crate) mod rig;
 
+#[path = "fixture_verifier.rs"]
+pub(crate) mod fixture_verifier;
+
 #[path = "stdio_boot.rs"]
 mod stdio_boot;
 

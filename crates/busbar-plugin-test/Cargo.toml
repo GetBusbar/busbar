@@ -48,6 +48,22 @@ name = "ref_auth_image"
 path = "tests/fixtures/ref_auth_image.rs"
 crate-type = ["cdylib"]
 
+# The fixture verifier image: a neutral token-verifying `kind: auth` stand-in for the engine's admin, custody and mint
+# tests (BUSBAR_TEST_FIXTURE_VERIFIER_CDYLIB, built by `scripts/test-libs.sh`). Never a row of dist/default; never in a
+# release build.
+[[example]]
+name = "fixture_verifier_image"
+path = "tests/fixtures/fixture_verifier_image.rs"
+crate-type = ["cdylib"]
+
+# The reference export as a dropped-in cdylib (BUSBAR_TEST_REF_EXPORT_CDYLIB, built by `scripts/test-libs.sh`): the
+# neutral export module the engine's admin tests define an export instance with. Never a row of dist/default; never in
+# a release build.
+[[example]]
+name = "ref_export_image"
+path = "tests/fixtures/ref_export_image.rs"
+crate-type = ["cdylib"]
+
 # The issuer-squat plane image (ISSUER-PATH-RESERVE, OAUTH-CORE S12) as a dropped-in cdylib: its one route claims the
 # issuer's `POST /token`. `scripts/test-libs.sh` builds it for dist/default's tests
 # (BUSBAR_TEST_PLANE_ISSUER_SQUAT_CDYLIB). Never a row of dist/default; never in a release build.

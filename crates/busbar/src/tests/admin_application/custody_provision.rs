@@ -9,8 +9,6 @@ use busbar_kernel::audit_ring;
 use std::sync::Arc;
 
 use crate::root::test_plugins as plugins;
-use crate::test_common as common;
-
 use busbar_contract::persistence::*;
 struct RefusesKeyWrites(Arc<dyn PersistenceBackend>);
 impl PersistenceBackend for RefusesKeyWrites {
@@ -220,7 +218,7 @@ async fn mint_failure_after_the_provision_commit_still_records_the_committed_gro
 async fn auto_provision_stops_at_the_group_ceiling() {
     use std::time::Duration;
     const CHILD: &str = "BUSBAR_ADMIN_GROUP_CEILING_CHILD";
-    const WITNESS: &str = "actual OIDC group ceiling assertions completed";
+    const WITNESS: &str = "fixture verifier group ceiling assertions completed";
     isolated!(CHILD, WITNESS, witness = "usage");
 
     crate::dist_root_install::install();
@@ -241,10 +239,7 @@ async fn auto_provision_stops_at_the_group_ceiling() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let oidc_path = common::plugins::token_verifier_cdylib_path()
-        .expect("the freshly built actual OIDC product is required");
-    let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
+    let verifier_module = crate::distribution::fixture_verifier::install(&directory);
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32]))
         .expect("write the actual configured signing key");
@@ -259,7 +254,7 @@ async fn auto_provision_stops_at_the_group_ceiling() {
         "providers": {},
         "outbound": { "block_private_addresses": false },
         "identity-providers": {
-            "test-scope-module": { "module": oidc_module, "max_admin_scope": "full", "settings": common::credentials::settings("api://admin-group-ceiling") }
+            "test-scope-module": { "module": verifier_module, "max_admin_scope": "full", "settings": crate::distribution::fixture_verifier::settings("api://admin-group-ceiling") }
         },
         "auth": {
             "chain": ["keys"], "admin_auth": ["test-scope-module"], "signing_key": { "file": signing },
@@ -293,7 +288,7 @@ async fn auto_provision_stops_at_the_group_ceiling() {
     )
     .expect("the deployment document is JSON");
     // The start stage over this plugins: block runs inside the served boot, as main runs it before
-    // any configuration is read: the dropped-in OIDC image is published as a native auth image, so
+    // any configuration is read: the dropped-in fixture verifier image is published as a native auth image, so
     // its module word answers the admin chain.
     let served = crate::distribution::rig::native_admin::serve(
         crate::distribution::rig::native_admin::AdminServing::new(
@@ -312,14 +307,14 @@ async fn auto_provision_stops_at_the_group_ceiling() {
     fn accepted(entry: &audit_ring::AuditEntry) {
         if entry.action == "key.create"
             && entry.resource == "key:-"
-            && entry.principal == common::credentials::principal_id(SUBJECT)
+            && entry.principal == crate::distribution::fixture_verifier::principal_id(SUBJECT)
         {
             if let Some(sender) = ACCEPTED.get().and_then(|slot| slot.lock().unwrap().take()) {
                 let _ = sender.send(entry.clone());
             }
         }
     }
-    let token = common::credentials::token_for(
+    let token = crate::distribution::fixture_verifier::token_for(
         "test:ceiling-audit",
         &["minters"],
         "api://admin-group-ceiling",

@@ -151,10 +151,12 @@ test_open_body_fixtures() {
   root=${CI_PROJECT_DIR:-$(git rev-parse --show-toplevel)} || return 1
   out=${TEST_LIBS_OUT:-$root/target/test-libs}/recording-plane
   cargo build --locked --manifest-path "$root/Cargo.toml" -p busbar-plugin-test \
-    --example open_body_plane --example ref_auth_image --target-dir "$out" || return 1
+    --example open_body_plane --example ref_auth_image --example fixture_verifier_image --example ref_export_image --target-dir "$out" || return 1
   export BUSBAR_TEST_OPEN_BODY_PLANE_CDYLIB=$out/debug/examples/libopen_body_plane.so
   export BUSBAR_TEST_REF_AUTH_CDYLIB=$out/debug/examples/libref_auth_image.so
-  test -f "$BUSBAR_TEST_OPEN_BODY_PLANE_CDYLIB" && test -f "$BUSBAR_TEST_REF_AUTH_CDYLIB"
+  export BUSBAR_TEST_FIXTURE_VERIFIER_CDYLIB=$out/debug/examples/libfixture_verifier_image.so
+  export BUSBAR_TEST_REF_EXPORT_CDYLIB=$out/debug/examples/libref_export_image.so
+  test -f "$BUSBAR_TEST_OPEN_BODY_PLANE_CDYLIB" && test -f "$BUSBAR_TEST_REF_AUTH_CDYLIB" && test -f "$BUSBAR_TEST_FIXTURE_VERIFIER_CDYLIB" && test -f "$BUSBAR_TEST_REF_EXPORT_CDYLIB"
 }
 
 # The SDK test kit's replacement hook image (crates/busbar-plugin-test/tests/fixtures/replacement_hook.rs; P095-25):

@@ -4,8 +4,6 @@
 use busbar_contract::json::{self, JsonValueTrait as _};
 
 use crate::root::test_plugins as plugins;
-use crate::test_common as common;
-
 const AUDIENCE: &str = "api://admin-scope-ladder";
 
 #[tokio::test]
@@ -85,31 +83,31 @@ async fn test_admin_v1_scope_ladder_e2e_with_group_mapped_principals() {
         settings.is_object(),
         "the actual Store settings are an object"
     );
-    let oidc_path = common::plugins::token_verifier_cdylib_path()
-        .expect("the freshly built actual OIDC product is required");
-    // A native MIN-3 image: its stamp names it (the door statement reader is gone with the door path).
-    let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
-    let viewers_token = common::credentials::token_for("viewers", &["viewers"], AUDIENCE);
-    let admins_token = common::credentials::token_for("admins", &["admins"], AUDIENCE);
-    let strangers_token = common::credentials::token_for("strangers", &["strangers"], AUDIENCE);
-    let sneaky_token = common::credentials::token_for("sneaky", &["sneaky"], AUDIENCE);
+    let verifier_module = crate::distribution::fixture_verifier::install(&directory);
+    let viewers_token =
+        crate::distribution::fixture_verifier::token_for("viewers", &["viewers"], AUDIENCE);
+    let admins_token =
+        crate::distribution::fixture_verifier::token_for("admins", &["admins"], AUDIENCE);
+    let strangers_token =
+        crate::distribution::fixture_verifier::token_for("strangers", &["strangers"], AUDIENCE);
+    let sneaky_token =
+        crate::distribution::fixture_verifier::token_for("sneaky", &["sneaky"], AUDIENCE);
     let hook_path = std::path::PathBuf::from(
-        std::env::var_os("BUSBAR_TEST_HOOK_WEBREQUEST_CDYLIB")
-            .expect("BUSBAR_TEST_HOOK_WEBREQUEST_CDYLIB names the actual webrequest hook image"),
+        std::env::var_os("BUSBAR_TEST_HOOK_REPLACEMENT_CDYLIB")
+            .expect("BUSBAR_TEST_HOOK_REPLACEMENT_CDYLIB names the fixture hook image"),
     );
     let hook_manifest = crate::root::test_plugins::native_manifest(
         "hook",
         &hook_path,
         crate::root::test_plugins::FIXTURE_PUBLISHER,
     );
+    let hook_module = hook_manifest.alias.clone();
     let archive = plugins::signed(
         &crate::dist_root_install::release_key(),
         hook_manifest,
         &std::fs::read(hook_path).unwrap(),
     );
-    std::fs::write(directory.join("hook.tar.gz"), archive)
-        .expect("stage actual signed hook product");
+    std::fs::write(directory.join("hook.tar.gz"), archive).expect("stage the signed fixture hook");
     let signing_key = directory.join("signing-key");
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
@@ -132,13 +130,13 @@ async fn test_admin_v1_scope_ladder_e2e_with_group_mapped_principals() {
         "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
     });
     document["identity-providers"]["test-scope-module"] = json::json!({
-        "module": oidc_module,
-        "settings": common::credentials::settings(AUDIENCE),
+        "module": verifier_module,
+        "settings": crate::distribution::fixture_verifier::settings(AUDIENCE),
         "max_admin_scope": "full",
     });
     document["identity-providers"]["other-module"] = json::json!({
-        "module": oidc_module,
-        "settings": common::credentials::settings("api://other-provider"),
+        "module": verifier_module,
+        "settings": crate::distribution::fixture_verifier::settings("api://other-provider"),
         "max_admin_scope": "full",
     });
     document["auth"]["chain"] = json::json!(["other-module"]);
@@ -170,8 +168,8 @@ async fn test_admin_v1_scope_ladder_e2e_with_group_mapped_principals() {
     )
     .await;
     assert!(
-        app.plugin_registry.resolve("webrequest").is_some(),
-        "the actual signed hook product is admitted before any registration request"
+        app.plugin_registry.resolve(&hook_module).is_some(),
+        "the signed fixture hook is admitted before any registration request"
     );
     let served = prepared.serve(app).await;
     let (addr, handle, _book) = served.into_parts();
@@ -182,7 +180,7 @@ async fn test_admin_v1_scope_ladder_e2e_with_group_mapped_principals() {
     };
     let hook_body = json::json!({
         "name": "scoped-hook",
-        "config": {"kind": "tap", "module": "webrequest", "settings": {"url": "https://127.0.0.1:1/"}}
+        "config": {"kind": "tap", "module": hook_module, "settings": {"url": "https://127.0.0.1:1/"}}
     })
     .to_string();
     let key_body = json::json!({"name": "k"}).to_string();
