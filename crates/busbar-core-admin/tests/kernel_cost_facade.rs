@@ -39,7 +39,7 @@ fn the_usage_read_signatures_name_the_kernel_cost_facade() {
 
     let _: fn() -> Option<Arc<cost::History>> = busbar_kernel::rate_apply::dated_history;
 
-    let _: fn(&CostBasis) -> &cost::RateCard = CostBasis::card;
+    let _: fn(&CostBasis) -> &cost::RateCard = CostBasis::rate_card;
 }
 
 #[test]
