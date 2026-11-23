@@ -85,8 +85,8 @@ fn unreported_no_send_class_remains_unknown_in_signed_projection() {
     assert_eq!(class.selected, None);
     assert_eq!(class.billed, None);
     assert_eq!(part.lane, "seat\u{1f}model");
-    assert_eq!(part.selected_pool.as_deref(), Some("seat\u{1f}q"));
-    assert_eq!(billing.facts().request_pool, "seat\u{1f}p");
+    assert_eq!(part.selected_member_group.as_deref(), Some("seat\u{1f}q"));
+    assert_eq!(billing.facts().request_member_group, "seat\u{1f}p");
     assert_eq!(billing.fee_count(), 0);
 }
 
