@@ -1794,6 +1794,19 @@ impl Described {
             .filter(move |_| walks_members)
     }
 
+    /// Where this image keeps its member sets in its block: its D_GROUP_PATH pointers, in image
+    /// order, whatever else it states.
+    pub fn set_paths(&self) -> impl Iterator<Item = &str> {
+        self.paths(busbar_plugin_abi::plane::tag::D_GROUP_PATH)
+    }
+
+    /// Where this image keeps its members in its block: its D_UPSTREAM_PATH pointers, in image
+    /// order, whatever else it states (unlike [`Self::member_paths`], which asks two more
+    /// statements of it).
+    pub fn all_member_paths(&self) -> impl Iterator<Item = &str> {
+        self.paths(busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH)
+    }
+
     /// The catalog reads this plane's members: it states dialect words (D_DIALECT) and the provider
     /// schema (D_PROVIDER_SCHEMA) the catalog judges a member's plane-owned keys by.
     fn walks_provider_members(&self) -> bool {
