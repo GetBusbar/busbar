@@ -876,6 +876,40 @@ pub(crate) fn resolve_signing_key(
     Ok(Some(TokenSigner::from_secret_bytes(&secret, DEFAULT_KID)))
 }
 
+/// [`resolve_signing_key`] with its `auth.signing_keys_verify_only` secrets (A2 design s8): what
+/// governance installs at boot and on reload, so the delegate keyset holds the current key and every
+/// verify-only one. A verify-only reference that does not resolve, or is not a 32-byte secret, fails
+/// the boot or the reload by name, as `auth.signing_key` does.
+pub(crate) fn resolve_signing_keys(
+    auth: Option<&config::AuthCfg>,
+    resolver: &config::secret::SecretResolver,
+) -> Result<Option<governance::SigningKeys>, String> {
+    let Some(signer) = resolve_signing_key(auth, resolver)? else {
+        return Ok(None);
+    };
+    let refs = auth.map_or(&[][..], |a| &a.signing_keys_verify_only[..]);
+    let mut verify_only = Vec::with_capacity(refs.len());
+    for (index, reference) in refs.iter().enumerate() {
+        let bytes = resolver
+            .resolve_at_config(
+                reference,
+                &busbar_contract::config_time::ConfigScope::config_time(),
+            )
+            .map_err(|e| format!("auth.signing_keys_verify_only[{index}] did not resolve: {e}"))?;
+        let secret = parse_signing_secret(bytes.expose(&crate::seal::lend())).map_err(|_| {
+            format!(
+                "auth.signing_keys_verify_only[{index}] must resolve to a 32-byte ed25519 secret \
+                 key (raw 32 bytes or 64 hex characters)"
+            )
+        })?;
+        verify_only.push(secret);
+    }
+    Ok(Some(governance::SigningKeys {
+        signer,
+        verify_only,
+    }))
+}
+
 /// Whether an `auth.chain` module names a plugin the plugins directory must supply. `keys` and `anonymous` are the
 /// chain's built-in members, and a linked auth image is present (compiled in, admitted at process start): neither
 /// names a plugin. Any other module does, whatever a linked image of another kind answers to.
