@@ -14,7 +14,7 @@ use busbar_contract::secret_ref::SecretRef;
 use busbar_contract::secure::SecureVec;
 use busbar_kernel::custody::{
     Custody, CustodyDenied, CustodyEvent, CustodyHost, CustodyKey, HeldView, Leased, RoundValues,
-    SecretCustody, SecretSource, SourceRefusal, ROTATION_POLL,
+    SecretCustody, SecretSource, SourceRefusal, CONFIRM_AFTER, ROTATION_POLL,
 };
 use busbar_kernel::plugin_config::{ConfigBinder, RefSource};
 use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
@@ -151,14 +151,15 @@ impl busbar_kernel::refresh::Refreshable for BootSecrets {
             if !self.rotating.swap(true, Ordering::Acquire) {
                 let rotation = Rotating(prefix);
                 runtime.spawn(async move {
-                    rotation
-                        .0
-                        .custody
-                        .rotate(
-                            super::min3_boot::CORE_SECRET_DEADLINE,
-                            &busbar_kernel::refresh::HOST_REPORT,
-                        )
-                        .await;
+                    // A first not-found or denied answer is confirmed (or cleared) by one more read
+                    // CONFIRM_AFTER later, not a whole ROTATION_POLL later.
+                    let custody = &rotation.0.custody;
+                    let report = &busbar_kernel::refresh::HOST_REPORT;
+                    let deadline = super::min3_boot::CORE_SECRET_DEADLINE;
+                    if custody.rotate(deadline, report).await {
+                        tokio::time::sleep(CONFIRM_AFTER).await;
+                        custody.rotate(deadline, report).await;
+                    }
                 });
             }
         }

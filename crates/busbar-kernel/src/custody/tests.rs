@@ -826,6 +826,97 @@ fn a_failed_re_read_keeps_the_old_secret_and_reports_8028_degraded_once_a_window
     );
 }
 
+/// The revocation rule on the poll: a source that answers not-found keeps the value once (8028 unresolvable,
+/// and the driver is asked for a confirming read), then, at least CONFIRM_AFTER later, the same answer drops it:
+/// the next resolve reads the source and is refused NotFound, the dropped value stays masked, and 8028 says
+/// revoked. A source that answers again before the confirming read clears the pending revocation.
+#[test]
+fn a_secret_its_source_answers_not_found_twice_a_second_apart_is_dropped() {
+    let fx = Fixture::new();
+    let file = Vault::new(&[("db", "alpha-7Q2x-gone")], None);
+    fx.source("file", 50, Arc::clone(&file));
+    let scrub = fx.instance(1);
+    fx.bind(1, 1, source("file", "db"));
+    let who = caller(1);
+    fx.resolve(&who, 1).expect("A");
+    let rotate = |report: &Rotations| {
+        fx.custody
+            .rotate(ROTATION_POLL, report)
+            .now_or_never()
+            .expect("every fixture answers at once")
+    };
+
+    // Gone, then back before the confirming read: nothing is dropped and the pending revocation clears.
+    file.values.lock().expect("values").clear();
+    let report = Rotations::default();
+    assert!(
+        rotate(&report),
+        "a first not-found asks for a confirming read"
+    );
+    file.set("db", "alpha-7Q2x-gone");
+    fx.advance(CONFIRM_AFTER.as_secs());
+    assert!(!rotate(&report));
+    assert_eq!(
+        value(&fx.resolve(&who, 1).expect("A kept")),
+        "alpha-7Q2x-gone"
+    );
+
+    // Gone for good: kept at the first answer, dropped at the confirming one.
+    file.values.lock().expect("values").clear();
+    let report = Rotations::default();
+    assert!(rotate(&report));
+    assert_eq!(
+        value(&fx.resolve(&who, 1).expect("A still held")),
+        "alpha-7Q2x-gone"
+    );
+    fx.advance(CONFIRM_AFTER.as_secs());
+    assert!(
+        !rotate(&report),
+        "a confirmed revocation asks for nothing more"
+    );
+    assert_eq!(fx.resolve(&who, 1).err(), Some(CustodyDenied::NotFound));
+    assert_eq!(fx.custody.held(1, 1), None, "nothing is published");
+    assert!(
+        masked(&scrub, "alpha-7Q2x-gone"),
+        "the dropped value stays masked"
+    );
+    let causes: Vec<String> = report
+        .diags
+        .lock()
+        .expect("diags")
+        .iter()
+        .map(|(code, _, fields)| {
+            assert_eq!(*code, 8028);
+            fields
+                .iter()
+                .find(|(key, _)| *key == "cause")
+                .map(|(_, value)| value.clone())
+                .unwrap_or_default()
+        })
+        .collect();
+    assert_eq!(causes, ["unresolvable", "revoked"]);
+
+    // A failure that is not a definitive answer never drops anything.
+    file.set("db", "bravo-9K4m-back");
+    fx.resolve(&who, 1).expect("B");
+    let report = Rotations::default();
+    for _ in 0..2 {
+        *file.fail.lock().expect("fail") = Some(PortError::Failed {
+            code: F_UNAVAILABLE,
+            text: Box::from("the file is unreadable"),
+            retry_after_s: None,
+            backend_status: None,
+            error: None,
+        });
+        assert!(!rotate(&report), "an outage asks for no confirming read");
+        fx.advance(CONFIRM_AFTER.as_secs());
+    }
+    assert_eq!(
+        value(&fx.resolve(&who, 1).expect("B kept")),
+        "bravo-9K4m-back"
+    );
+}
+
 /// A leased value renews at its lease end through the lease path: the poll never reads its source.
 #[test]
 fn a_leased_secret_is_not_polled() {
