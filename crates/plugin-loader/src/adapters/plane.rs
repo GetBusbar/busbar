@@ -955,7 +955,7 @@ struct Seen {
     demux: bool,
     resource_echo: bool,
     attempt_end: bool,
-    /// OUTPUT stated (once per answer, with the to-client END).
+    /// OUTPUT stated (once per answer, with its client records or the to-client END).
     output: bool,
     selected: bool,
     prepared: bool,
@@ -1083,8 +1083,9 @@ fn walk(
     if s.trailers && s.render != 4 {
         return Err(misplaced(t::TRAILERS));
     }
-    // The output document is the whole answered attempt: it rides the answer that ends it to the client.
-    if s.output && s.render != 4 {
+    // The output document states the facts of the client records it rides with (a streamed answer's
+    // delta, or a whole answer with its END): an OUTPUT with neither is a fault.
+    if s.output && !s.client {
         return Err(misplaced(t::OUTPUT));
     }
     if call == Call::Render && s.render != 4 {
@@ -1153,7 +1154,7 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         g::PAIR => upstream || flow,
         t::UP_BODY | t::UP_MSG | t::UP_END | t::UP_NEW | t::EX_MSG | t::UP_CUT => upstream || flow,
         g::CONVERSATION | t::PROJECT_FIELD | t::CONTENT => call == Call::Request,
-        // OUTPUT-GATE: once, in the upstream reply's answer that ends the attempt to the client.
+        // OUTPUT-GATE: once per answer, in the upstream reply's answers that carry client records or the END.
         t::OUTPUT => {
             call == Call::Piece(p::FROM_UPSTREAM) && !core::mem::replace(&mut s.output, true)
         }
@@ -2925,9 +2926,9 @@ mod tests {
     }
 
     /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 2.4): the output document reaches core typed by the plane's
-    /// D_OUTPUT_CONTENT_TYPE, once, only in the upstream reply's answer that ends the attempt to the client. A
-    /// plane that declared no output type, a second OUTPUT, one without the END or one in any other answer is a
-    /// fault, delivered to nobody.
+    /// D_OUTPUT_CONTENT_TYPE, once per answer, only in the upstream reply's answers, with the client records or
+    /// the END it states the facts of. A plane that declared no output type, a second OUTPUT, one with neither or
+    /// one in any other answer is a fault, delivered to nobody.
     #[test]
     fn a_piece_answer_hands_on_the_declared_output_document_with_the_end() {
         let bare = Declaration::new(0, &[], &[]).unwrap();
@@ -2982,9 +2983,12 @@ mod tests {
         );
         // A plane that declared no output type states none.
         assert!(decode(bare, up, &answer(1, true)).is_err());
-        // Once, and only with the END of the attempt.
+        // Once per answer, and only with what it hands the client (a streamed answer's delta: see
+        // a_streamed_piece_answer_hands_on_its_output_delta_with_its_client_records).
         assert!(decode(declaration, up, &answer(2, true)).is_err());
-        assert!(decode(declaration, up, &answer(1, false)).is_err());
+        let mut unhanded = Reply::new();
+        unhanded.put(t::OUTPUT, b"{\"text\":\"hi\"}").unwrap();
+        assert!(decode(declaration, up, &unhanded).is_err());
         // Only in the upstream reply's answer.
         assert!(decode(declaration, Call::Request, &answer(1, true)).is_err());
         assert!(decode(declaration, Call::Piece(p::FROM_CORE), &answer(1, true)).is_err());
@@ -2994,6 +2998,61 @@ mod tests {
         long.put(t::OUTPUT, &vec![b'o'; MAX_CONTENT + 1]).unwrap();
         long.put(t::END, b"").unwrap();
         assert!(decode(declaration, up, &long).is_err());
+    }
+
+    /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 3, streamed text): a streamed answer states the output
+    /// facts of the client records each piece answer carries (its delta), so core can screen a hold-back
+    /// window before the END. An OUTPUT riding no client record and no END is a fault; still once per answer.
+    #[test]
+    fn a_streamed_piece_answer_hands_on_its_output_delta_with_its_client_records() {
+        let bare_declaration = Declaration::new(0, &[], &[]).unwrap();
+        let declaration = bare_declaration.with_output(Some("chat1.out"));
+        let decode = |out: &Reply| -> Result<Vec<String>, FaultReason> {
+            let mut got = Vec::new();
+            decode_answer(
+                Call::Piece(p::FROM_UPSTREAM),
+                false,
+                declaration,
+                None,
+                None,
+                Records::new(out.as_bytes()),
+                &mut |item| {
+                    got.push(match item {
+                        PlaneOut::Output {
+                            content_type,
+                            bytes,
+                        } => format!("output {content_type} {}", bytes.len()),
+                        PlaneOut::End => "end".to_owned(),
+                        _ => "other".to_owned(),
+                    });
+                },
+            )
+            .map(|()| got)
+        };
+        // The first piece: the head and the first event, with the facts that event carries.
+        let mut first = Reply::new();
+        respond(&mut first, 200);
+        first.put(t::BODY, b"data: hi\n\n").unwrap();
+        first.put(t::OUTPUT, b"{\"text\":\"hi\"}\n").unwrap();
+        assert_eq!(
+            decode(&first).expect("a streamed piece states its delta"),
+            ["other", "other", "output chat1.out 14"]
+        );
+        // A later piece: one more event and its delta, no END.
+        let mut later = Reply::new();
+        later.put(t::BODY, b"data: there\n\n").unwrap();
+        later.put(t::OUTPUT, b"{\"text\":\" there\"}\n").unwrap();
+        assert_eq!(
+            decode(&later).expect("every piece with client records states its delta"),
+            ["other", "output chat1.out 18"]
+        );
+        // Facts of nothing the client is handed: a fault.
+        let mut bare = Reply::new();
+        bare.put(t::OUTPUT, b"{\"text\":\"\"}\n").unwrap();
+        assert!(decode(&bare).is_err());
+        // Still once per answer.
+        later.put(t::OUTPUT, b"{\"text\":\"\"}\n").unwrap();
+        assert!(decode(&later).is_err());
     }
 
     fn route(r: &mut Reply, route: u32, methods: u32, flags: u32, auth: u32, pattern: &str) {
