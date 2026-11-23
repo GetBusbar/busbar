@@ -2653,8 +2653,6 @@ async fn delete_key_owned(
                     }
                 }
 
-                gov.revoke_claimed_async(&id_for_task, "key deleted", &identity_guard)
-                    .await?;
                 match gov
                     .delete_key_outcome_claimed_async(&id_for_task, &identity_guard)
                     .await

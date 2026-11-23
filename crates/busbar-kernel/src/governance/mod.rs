@@ -826,6 +826,9 @@ pub struct GovState {
     /// FEE-DEBT r1 original producer identity, cell incarnations and the bound Node callback.
     fee_debt: fee_debt::FeeDebtProducer,
 
+    /// Wake deleting keys once a native observer releases its final cell obligation.
+    fee_obligations_released: tokio::sync::Notify,
+
     /// The config names no `store:` (UD-09): [`Self::core`] is this process's table, so a verb that
     /// would keep a record past the process answers its refusal naming `store:`.
     storeless: bool,
