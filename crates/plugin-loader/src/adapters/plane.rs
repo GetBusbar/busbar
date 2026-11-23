@@ -2874,7 +2874,7 @@ mod tests {
         assert!(push(0, 1, true).is_err(), "a reference after the headers");
     }
 
-    /// A1 open request body (design 4.3): the open-body tag (0x0177) is an empty record of the `upstream`
+    /// A1 open request body (design 4.3): the open-body tag (0x0178) is an empty record of the `upstream`
     /// answer only, at most once; in any other call, twice, or with a payload it is FAULT.
     #[test]
     fn the_open_body_tag_is_one_empty_record_of_the_upstream_answer_only() {
@@ -2886,7 +2886,7 @@ mod tests {
             out.put(g::H_METHOD, b"POST").unwrap();
             out.put(g::H_PATH, b"/stream").unwrap();
             for open in opens {
-                out.put(0x0177, open).unwrap();
+                out.put(0x0178, open).unwrap();
             }
             out.put(t::UP_BODY, b"{\"opening\":1}").unwrap();
             out

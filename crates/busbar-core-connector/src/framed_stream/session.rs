@@ -2260,7 +2260,7 @@ pub fn drive<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    drive_inner(conn, io, progress, wiring, None)
+    drive_inner(conn, io, progress, wiring, None, None)
 }
 
 /// A quiet session without its active driver. Dropping it still retires the genuine writer.
@@ -2298,7 +2298,41 @@ pub fn drive_parking<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    drive_inner(conn, io, progress, wiring, parked)
+    drive_inner(conn, io, progress, wiring, parked, None)
+}
+
+/// Core's policy for closing a connection when a truncated feed has drained. It is
+/// consulted only at feed EOF, after earlier pieces and their transport output flushed.
+pub type FeedEnd = Arc<dyn Fn(u64) -> Option<u32> + Send + Sync>;
+
+/// Drive with a core-owned feed completion policy, for an adopted connection whose
+/// deadline ending must be delivered before core closes it. No plugin wire changes.
+pub fn drive_with_feed_end<S>(
+    conn: TransportConn,
+    io: S,
+    progress: Arc<dyn CarrierProgressReader>,
+    wiring: Wiring,
+    feed_end: Option<FeedEnd>,
+) -> impl std::future::Future<Output = Outcome<S>>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    drive_inner(conn, io, progress, wiring, None, feed_end)
+}
+
+/// [`drive_parking`] with a core-owned feed completion policy ([`drive_with_feed_end`]).
+pub fn drive_parking_with_feed_end<S>(
+    conn: TransportConn,
+    io: S,
+    progress: Arc<dyn CarrierProgressReader>,
+    wiring: Wiring,
+    parked: Option<oneshot::Sender<Parked<S>>>,
+    feed_end: Option<FeedEnd>,
+) -> impl std::future::Future<Output = Outcome<S>>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    drive_inner(conn, io, progress, wiring, parked, feed_end)
 }
 
 fn drive_inner<S>(
@@ -2307,6 +2341,7 @@ fn drive_inner<S>(
     progress: Arc<dyn CarrierProgressReader>,
     wiring: Wiring,
     mut parked: Option<oneshot::Sender<Parked<S>>>,
+    feed_end: Option<FeedEnd>,
 ) -> impl std::future::Future<Output = Outcome<S>>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -2611,6 +2646,18 @@ where
                     }
                 }
                 Step::Feed(Next::Piece(stream, None)) => {
+                    if let Some(reason) = feed_end.as_ref().and_then(|policy| policy(stream)) {
+                        return Box::pin(close_by_core(
+                            conn,
+                            io,
+                            reason,
+                            write_timeout,
+                            drain_grace,
+                            &counters,
+                            &mut clock,
+                        ))
+                        .await;
+                    }
                     // Core's feed ended before the stream did: end it refused, in core's words. The
                     // owner's answer was cut: its record is what stood, never `whole`.
                     let head_sent = task

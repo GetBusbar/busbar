@@ -34,13 +34,13 @@ use crate::plane_driver::port::{PortDriver, PortSeat};
 use crate::plane_driver::port_admission::{AdmittedUnit, Pending};
 use crate::plane_driver::port_billing::PortBilling;
 use crate::plane_driver::port_egress::{
-    prepare_fixture, upstream_targets, EgressWalk, MemberTarget, PortUpstream, SeatPool,
+    prepare_fixture, upstream_targets, EgressWalk, MemberTarget, PortUpstream, SeatMemberSet,
     SessionFacts, Targets,
 };
 use crate::plane_driver::port_intents::{IntentHost, Looked, Namespace};
 use crate::plane_driver::port_upstream::Wants;
 use crate::plane_driver::request_admission::{
-    RequestAllocation, RequestPoolReceipt, RequestRoutes,
+    RequestAllocation, RequestMemberSetReceipt, RequestRoutes,
 };
 use crate::plane_driver::route::{FarEnd, FarPiece, OutboundRequest, Pick};
 use crate::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope};
@@ -229,7 +229,7 @@ impl FarEnd for NoSend {
     // onto a far end scoped to the receipt's walk).
     fn scope(&self, _: &Pass<Route>) -> Option<crate::plane_driver::RoutedScope> {
         Some(crate::plane_driver::RoutedScope {
-            pool: busbar_contract::kept::Text::fixed("seat"),
+            member_set: busbar_contract::kept::Text::fixed("seat"),
             container: busbar_contract::kept::Text::EMPTY,
         })
     }
@@ -244,7 +244,7 @@ impl FarEnd for NoSend {
     async fn member(&self, _: &Pass<Route>, _: u32) -> Pick {
         Pick::Member {
             name: "seat\u{1f}up".into(),
-            pool: "seat".into(),
+            member_set: "seat".into(),
             passthrough: false,
             provider: "up".into(),
         }
@@ -430,7 +430,7 @@ fn signed_selected_preparation_rechecks_current_policy_and_revocation_before_han
             "seat",
             Some(Arc::from("pool")),
             None,
-            Some(Arc::new(SeatPool::of("seat", &upstreams).unwrap())),
+            Some(Arc::new(SeatMemberSet::of("seat", &upstreams).unwrap())),
         )
         .unwrap(),
     );
@@ -531,7 +531,7 @@ fn signed_selected_preparation_rechecks_current_policy_and_revocation_before_han
     request.auth = AUTH_PRINCIPAL;
     let kernel = crate::teller::Kernel::new();
     let route = Pass::mint(kernel.seal());
-    let make = |_: &Wants, _: Option<&RequestPoolReceipt>| NoSend;
+    let make = |_: &Wants, _: Option<&RequestMemberSetReceipt>| NoSend;
     let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
     let walk = EgressWalk::new(&make, &route, &*targets, &verify);
     let (mut task, prepared, _walk) = rt
@@ -670,7 +670,7 @@ struct CatalogNoSend {
 impl FarEnd for CatalogNoSend {
     fn scope(&self, _: &Pass<Route>) -> Option<crate::plane_driver::RoutedScope> {
         Some(crate::plane_driver::RoutedScope {
-            pool: busbar_contract::kept::Text::from(std::sync::Arc::<str>::from(
+            member_set: busbar_contract::kept::Text::from(std::sync::Arc::<str>::from(
                 self.walk.as_str(),
             )),
             container: busbar_contract::kept::Text::EMPTY,
@@ -687,7 +687,7 @@ impl FarEnd for CatalogNoSend {
     async fn member(&self, _: &Pass<Route>, _: u32) -> Pick {
         Pick::Member {
             name: "seat\u{1f}m".into(),
-            pool: self.walk.as_str().into(),
+            member_set: self.walk.as_str().into(),
             passthrough: false,
             provider: "provider".into(),
         }
@@ -800,9 +800,9 @@ fn a_selected_catalog_attempt_records_its_instance_qualified_pool() {
         let (walk, definition) = (walk_key.clone(), definition.clone());
         Arc::new(move |pool: &str, qualified: &str| {
             (pool == walk && qualified == "seat\u{1f}m").then(|| MemberTarget {
-                identity: crate::plane_driver::port_upstream::TargetIdentity::Model {
-                    dialect: member.dialect.as_str().into(),
-                    model: member.wire_model.as_str().into(),
+                identity: crate::plane_driver::port_upstream::TargetIdentity::Catalog {
+                    wire_format: member.dialect.as_str().into(),
+                    wire_name: member.wire_name.as_str().into(),
                 },
                 definition: Some(crate::plane_driver::port_egress::TargetDefinition::new(
                     definition.clone(),
@@ -929,7 +929,7 @@ fn a_selected_catalog_attempt_records_its_instance_qualified_pool() {
     let route = Pass::mint(kernel.seal());
     let make = {
         let walk = walk_key.clone();
-        move |_: &Wants, _: Option<&RequestPoolReceipt>| CatalogNoSend { walk: walk.clone() }
+        move |_: &Wants, _: Option<&RequestMemberSetReceipt>| CatalogNoSend { walk: walk.clone() }
     };
     let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
     let walk = EgressWalk::new(&make, &route, &*targets, &verify);

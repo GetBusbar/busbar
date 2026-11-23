@@ -375,12 +375,12 @@ pub(crate) fn validate_member_set_strategies(cfg: &config::RootCfg) -> Result<()
         .provider_catalogs()
         .into_iter()
         .flat_map(|catalogs| catalogs.values())
-        .flat_map(|plan| plan.pools().values())
-        .filter_map(|member_set| match &member_set.kind {
-            crate::plane_driver::provider_catalog::RouteKind::NamedPool(name) => {
-                Some((name, &member_set.config))
+        .flat_map(|plan| plan.member_sets().values())
+        .filter_map(|pool| match &pool.kind {
+            crate::plane_driver::provider_catalog::RouteKind::NamedMemberSet(name) => {
+                Some((name, &pool.config))
             }
-            crate::plane_driver::provider_catalog::RouteKind::DirectModel(_) => None,
+            crate::plane_driver::provider_catalog::RouteKind::DirectMember(_) => None,
         });
     for (set_name, member_set) in named {
         if let Some(name) = member_set.policy.native_name() {

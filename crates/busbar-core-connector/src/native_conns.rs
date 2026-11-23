@@ -879,6 +879,9 @@ impl Exchange {
             open_body,
             ..
         } = self;
+        // An open request body that was never ended is unfinished whatever was read of the answer: its stream
+        // is reset (no end of it is ever sent), and its connection is not kept.
+        let ended = ended && !open_body;
         // A stream on a shared connection: only the stream is given up (reset when its answer was not read
         // to its end, or its open body never got its end; the others finish). The connection stays in its
         // core's set for the opens that follow.

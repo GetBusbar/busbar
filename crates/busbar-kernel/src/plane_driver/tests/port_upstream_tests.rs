@@ -130,6 +130,8 @@ enum It {
     Attempt(u32, u32, u64),
     /// A USAGE the far end reported for `class` (SRC_REPORTED, scale 0): kept only for a declared class.
     Usage(&'static str, u64),
+    /// OUTPUT-GATE: the output document (`chat1.out`) stated of the answer's client records.
+    Output(&'static [u8]),
 }
 
 fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
@@ -174,6 +176,10 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 amount: *amount,
                 scale: 0,
                 source: busbar_plugin_abi::plane::SRC_REPORTED,
+            },
+            It::Output(bytes) => PlaneOut::Output {
+                content_type: "chat1.out",
+                bytes,
             },
         });
     }
@@ -362,7 +368,7 @@ fn req() -> PlaneIn<'static> {
 
 fn candidate(name: &str) -> Candidate {
     Candidate {
-        pool: "pool".into(),
+        member_set: "pool".into(),
         qualified_member: "fixture-member".into(),
         identity: crate::plane_driver::port_upstream::TargetIdentity::Registration,
         resource: None,
@@ -1674,7 +1680,7 @@ mod caller_rig {
     /// `upstream_credentials: passthrough`; otherwise it presents its own configured credential.
     pub(super) fn egress(rig: &ProbeEgress, caller_owned: bool) -> Egress {
         let e = &rig.egress;
-        let mut pools = e.pools.clone();
+        let mut pools = e.member_sets.clone();
         pools.get_mut(POOL).unwrap().members[0].passthrough = caller_owned;
         Egress {
             caller: e.caller,
@@ -1687,18 +1693,19 @@ mod caller_rig {
             clock: e.clock.clone(),
             journal: Arc::clone(&e.journal),
             telemetry: Arc::clone(&e.telemetry),
-            pools,
+            member_sets: pools,
             routes: e.routes.clone(),
             stream_ceiling_secs: e.stream_ceiling_secs,
             stated_ceiling_secs: e.stated_ceiling_secs,
             error_body_max: e.error_body_max,
+            request_body_max: e.request_body_max,
         }
     }
 
     /// One unit's route over the pool, carrying the caller's verified key.
     pub(super) fn route() -> UnitRoute {
         UnitRoute {
-            pool: POOL.into(),
+            member_set: POOL.into(),
             caller_credential: Some(crate::auth::CallerCredential::adopted(
                 busbar_contract::Secret::new(b"caller-key".to_vec()),
             )),
@@ -1726,9 +1733,9 @@ async fn request_once(
     plane: &Plane,
 ) -> Result<Attempted, SessionError> {
     use crate::plane_driver::port_egress::{EgressWalk, MemberTarget};
-    use crate::plane_driver::request_admission::RequestPoolReceipt;
+    use crate::plane_driver::request_admission::RequestMemberSetReceipt;
     let token = caller_rig::token();
-    let make = |_: &Wants, _: Option<&RequestPoolReceipt>| egress.unit(caller_rig::route());
+    let make = |_: &Wants, _: Option<&RequestMemberSetReceipt>| egress.unit(caller_rig::route());
     let targets = |_: &str, _: &str| -> Option<MemberTarget> { Some(caller_rig::stating(0)) };
     let verify = crate::plane_driver::verify_step::SeatVerify::new(None, caller_rig::POOL);
     let walk = EgressWalk::new(&make, &token, &targets, &verify);
@@ -1753,7 +1760,7 @@ async fn request_once(
 async fn caller_owned_target_is_flagged() {
     use crate::plane_driver::far_end::tests::ProbeEgress;
     use crate::plane_driver::port_egress::{EgressWalk, MemberTarget};
-    use crate::plane_driver::request_admission::RequestPoolReceipt;
+    use crate::plane_driver::request_admission::RequestMemberSetReceipt;
     use busbar_plugin_abi::plane::TGT_CALLER_OWNED;
     for (case, caller_owned, stated, expected) in [
         ("a passthrough member", true, 0, TGT_CALLER_OWNED),
@@ -1768,7 +1775,8 @@ async fn caller_owned_target_is_flagged() {
         let rig = ProbeEgress::answering(401);
         let egress = caller_rig::egress(&rig, caller_owned);
         let token = caller_rig::token();
-        let make = |_: &Wants, _: Option<&RequestPoolReceipt>| egress.unit(caller_rig::route());
+        let make =
+            |_: &Wants, _: Option<&RequestMemberSetReceipt>| egress.unit(caller_rig::route());
         let targets =
             move |_: &str, _: &str| -> Option<MemberTarget> { Some(caller_rig::stating(stated)) };
         let verify = crate::plane_driver::verify_step::SeatVerify::new(None, caller_rig::POOL);
@@ -2198,4 +2206,219 @@ fn a_stream_blocked_in_its_first_window_bills_the_usage_observed_so_far() {
         ),
         "the usage reported with the refused window is what the money was shown"
     );
+}
+
+/// OUTPUT-GATE-COVERAGE: a unit whose selection holds an output gate, shared with the carrier's and the duplex
+/// relay's tests. Its gate allows a window whose output document was stated and refuses one with none (as a gate
+/// granted the content that cannot be lent it does); every screen is logged (`None` = no document). `client` is
+/// the caller's side where the test has one; `window` the gate's `output_window_bytes`.
+pub(crate) struct Gated<'a> {
+    client: Option<&'a dyn ClientSink>,
+    window: u64,
+    screened: Mutex<Vec<Option<Vec<u8>>>>,
+}
+
+impl<'a> Gated<'a> {
+    pub(crate) fn new(client: Option<&'a dyn ClientSink>, window: u64) -> Self {
+        Self {
+            client,
+            window,
+            screened: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Every output document the gate was shown, in order (`None` = none stated).
+    pub(crate) fn screened(&self) -> Vec<Option<Vec<u8>>> {
+        self.screened.lock().unwrap().clone()
+    }
+}
+
+impl Effects for Gated<'_> {
+    fn emit(&self, _: u64, _: &[u8]) {}
+    fn client(&self) -> Option<&dyn ClientSink> {
+        self.client
+    }
+    fn screens_output(&self) -> bool {
+        true
+    }
+    fn output_window(&self) -> u64 {
+        self.window
+    }
+    fn screen_output<'s>(
+        &'s self,
+        output: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), SessionError>> + Send + 's>>
+    {
+        let stated = output.map(|(_, document)| document.as_slice().to_vec());
+        let verdict = match stated {
+            Some(_) => Ok(()),
+            None => Err(SessionError::HookRefused(crate::refusal::ClientRefusal {
+                status: 503,
+                code: busbar_plugin_abi::fail::refused::R_POLICY,
+                text: std::borrow::Cow::Borrowed("the output gate is unavailable"),
+            })),
+        };
+        self.screened.lock().unwrap().push(stated);
+        Box::pin(std::future::ready(verdict))
+    }
+}
+
+/// OUTPUT-GATE-COVERAGE (pm/OUTPUT-GATE-DESIGN.md sections 3, 4, fail closed): the reply to an exchange the plane
+/// opened while it read the first (UP_NEW, a follow exchange) is content of the same answer. Once a window was
+/// refused in-stream (an earlier one released, the plane's error event handed on), the unit's screening has not
+/// ended: no follow exchange is opened and nothing of its reply reaches the client past the output gate.
+#[test]
+fn gated_unit_follow_exchange_reply_never_reaches_the_client_past_the_gate() {
+    let plane = forwarding();
+    queue(&plane, vec![head("one")]);
+    pieces(
+        &plane,
+        vec![
+            vec![
+                It::Respond(200),
+                It::Header("content-type", b"text/event-stream"),
+            ],
+            // The first window, stated, and a follow exchange opened beside it.
+            vec![
+                It::Body(b"data: safe\n\n"),
+                It::Output(b"safe"),
+                It::UpNew(1, 0, 0),
+                It::UpMethod("POST"),
+                It::UpPath("/more"),
+            ],
+            // The second window, stated not at all: refused in-stream.
+            vec![It::Body(b"data: secret\n\n")],
+            // The plane's in-dialect error event for the refusal.
+            vec![It::Body(b"event: error\n\n")],
+            // The follow exchange's reply, were it opened: head, body, end.
+            vec![],
+            vec![It::Body(b"data: follow\n\n")],
+            vec![It::End],
+        ],
+    );
+    let mut members = walk(&["a"]);
+    let (mut far, tap, _) = streamer(vec![
+        (
+            200,
+            vec![
+                Ok(Chunk::Body(b"1".to_vec())),
+                Ok(Chunk::Body(b"2".to_vec())),
+            ],
+        ),
+        (200, vec![Ok(Chunk::Body(b"3".to_vec()))]),
+    ]);
+    let gate = Gated::new(Some(&*tap as &dyn ClientSink), 1);
+    let mut task = begin(&plane);
+    let out = run_attempts(
+        &mut task,
+        &Wants::default(),
+        "chat",
+        "m",
+        &mut members,
+        &mut far,
+        &gate,
+    );
+    assert_eq!(
+        gate.screened(),
+        [Some(b"safe".to_vec()), None],
+        "the first window allowed, the second refused"
+    );
+    let got = tap.got.lock().unwrap().clone();
+    assert!(
+        !got.contains(&ToClient::Body(b"data: follow\n\n".to_vec())),
+        "the follow exchange's reply never reaches the client past the gate: {got:?}"
+    );
+    assert!(!got.contains(&ToClient::Body(b"data: secret\n\n".to_vec())));
+    assert_eq!(
+        flags_fed(&plane),
+        vec![P_HEAD, P_BODY, P_BODY, P_ERROR],
+        "no follow exchange is opened once a window was refused"
+    );
+    assert!(matches!(out, Ok(Attempted::Served { .. })), "{out:?}");
+}
+
+/// An END closes one reply's output window, not screening for the unit: a follow exchange's
+/// reply must get its own gate call before any of its content reaches the client.
+#[test]
+fn gated_unit_follow_exchange_after_end_screens_its_reply() {
+    let plane = forwarding();
+    queue(&plane, vec![head("one")]);
+    pieces(
+        &plane,
+        vec![
+            vec![It::Respond(200)],
+            vec![
+                It::Body(b"safe"),
+                It::Output(b"safe"),
+                It::UpNew(1, 0, 0),
+                It::UpMethod("POST"),
+                It::UpPath("/more"),
+            ],
+            vec![It::End],
+            // Follow exchange HEAD, then its content with no OUTPUT stated.
+            vec![],
+            vec![It::Body(b"secret"), It::End],
+            // The plane renders the gate's refusal in the already-started answer.
+            vec![It::Body(b"event: error\n\n"), It::End],
+        ],
+    );
+    let mut members = walk(&["a"]);
+    let (mut far, tap, _) = streamer(vec![
+        (200, vec![Ok(Chunk::Body(b"first".to_vec()))]),
+        (200, vec![Ok(Chunk::Body(b"follow".to_vec()))]),
+    ]);
+    let gate = Gated::new(
+        Some(&*tap as &dyn ClientSink),
+        crate::config::DEFAULT_OUTPUT_WINDOW_BYTES,
+    );
+    let mut task = begin(&plane);
+    let out = run_attempts(
+        &mut task,
+        &Wants::default(),
+        "chat",
+        "m",
+        &mut members,
+        &mut far,
+        &gate,
+    );
+    assert_eq!(far.replies.len(), 0, "both exchanges were opened");
+    assert_eq!(
+        gate.screened(),
+        [Some(b"safe".to_vec()), None],
+        "the first END must not bypass screening of the follow reply"
+    );
+    assert_eq!(
+        *tap.got.lock().unwrap(),
+        vec![
+            ToClient::Head {
+                status: 200,
+                fields: vec![]
+            },
+            ToClient::Body(b"safe".to_vec()),
+            ToClient::End,
+            ToClient::Body(b"event: error\n\n".to_vec()),
+            ToClient::End,
+        ],
+        "only the allowed first reply and the rendered refusal reach the client"
+    );
+    let fed: Vec<_> = plane
+        .piece_log
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(from, exchange, flags, _)| (*from, *exchange, *flags))
+        .collect();
+    assert_eq!(
+        fed,
+        vec![
+            (FROM_UPSTREAM, 0, P_HEAD),
+            (FROM_UPSTREAM, 0, P_BODY),
+            (FROM_UPSTREAM, 0, P_END),
+            (FROM_UPSTREAM, 1, P_HEAD),
+            (FROM_UPSTREAM, 1, P_BODY),
+            (FROM_UPSTREAM, 1, P_ERROR),
+        ],
+        "the refused body belongs to the follow exchange after the first END"
+    );
+    assert!(matches!(out, Ok(Attempted::Served { .. })), "{out:?}");
 }

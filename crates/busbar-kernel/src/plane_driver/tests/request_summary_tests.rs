@@ -121,7 +121,7 @@ fn request_summary_a_served_unit_states_every_core_fact_once() {
             request_id: 99,
             unit_id: Some(7),
             requested: Some("big"),
-            pool: Some("small"),
+            member_set: Some("small"),
             key_id: Some("key-1"),
             governance: "downgraded",
             downgraded_to: Some("small"),

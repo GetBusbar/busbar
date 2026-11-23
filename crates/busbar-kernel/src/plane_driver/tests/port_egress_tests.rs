@@ -37,7 +37,7 @@ fn token() -> Pass<Route> {
 fn member(name: &str) -> Pick {
     Pick::Member {
         name: name.into(),
-        pool: "pool".into(),
+        member_set: "pool".into(),
         passthrough: false,
         provider: "p".into(),
     }
@@ -126,7 +126,7 @@ fn exchange() -> UpExchange {
 
 fn candidate() -> Candidate {
     Candidate {
-        pool: "pool".into(),
+        member_set: "pool".into(),
         qualified_member: "fixture-member".into(),
         identity: crate::plane_driver::port_upstream::TargetIdentity::Registration,
         resource: None,
@@ -179,8 +179,9 @@ fn target_lookup_preserves_the_selected_member_qualification() {
         .push_back(member("seat\u{1f}model"));
     let tok = token();
     let cell = Mutex::new(Some(fake));
-    let make =
-        |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
+    let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
+        cell.lock().unwrap().take().unwrap()
+    };
     let targets = |pool: &str, name: &str| {
         (pool == "pool" && name == "seat\u{1f}model").then(MemberTarget::bare)
     };
@@ -200,23 +201,24 @@ fn the_same_member_in_two_pools_uses_each_pools_resolved_target() {
     for pool in ["fast", "careful"] {
         fake.picks.lock().unwrap().push_back(Pick::Member {
             name: "seat\u{1f}model".into(),
-            pool: pool.into(),
+            member_set: pool.into(),
             passthrough: false,
             provider: "configured".into(),
         });
     }
     let tok = token();
     let cell = Mutex::new(Some(fake));
-    let make =
-        |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
+    let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
+        cell.lock().unwrap().take().unwrap()
+    };
     let targets = |pool: &str, member: &str| {
         if member != "seat\u{1f}model" {
             return None;
         }
         let mut target = MemberTarget::bare();
-        target.identity = crate::plane_driver::port_upstream::TargetIdentity::Model {
-            dialect: format!("{pool}-dialect").into(),
-            model: format!("{pool}-wire").into(),
+        target.identity = crate::plane_driver::port_upstream::TargetIdentity::Catalog {
+            wire_format: format!("{pool}-dialect").into(),
+            wire_name: format!("{pool}-wire").into(),
         };
         target.resource = Some(format!("{pool}-resource").into());
         Some(target)
@@ -225,7 +227,7 @@ fn the_same_member_in_two_pools_uses_each_pools_resolved_target() {
     let walk = EgressWalk::new(&make, &tok, &targets, &verify);
     for pool in ["fast", "careful"] {
         let picked = finish(walk.members().next(&Wants::default())).unwrap();
-        assert_eq!(&*picked.pool, pool);
+        assert_eq!(&*picked.member_set, pool);
         assert_eq!(&*picked.qualified_member, "seat\u{1f}model");
         assert_eq!(
             picked.resource.as_deref(),
@@ -245,7 +247,7 @@ fn a_pick_becomes_a_candidate_named_as_the_operator_and_stated_as_its_target() {
     let tok = token();
     let made = AtomicUsize::new(0);
     let cell = Mutex::new(Some(fake));
-    let make = |_: &Wants, _: Option<&super::RequestPoolReceipt>| {
+    let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
         made.fetch_add(1, Ordering::Relaxed);
         cell.lock().unwrap().take().unwrap()
     };
@@ -273,7 +275,7 @@ fn a_pick_becomes_a_candidate_named_as_the_operator_and_stated_as_its_target() {
 fn the_far_end_is_built_from_the_wants_the_plane_forwarded_with() {
     let tok = token();
     let seen = Mutex::new(None);
-    let make = |w: &Wants, _: Option<&super::RequestPoolReceipt>| {
+    let make = |w: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
         *seen.lock().unwrap() = Some(w.clone());
         Fake::default()
     };
@@ -296,8 +298,9 @@ fn a_member_the_plane_has_no_upstream_for_is_passed_over() {
     fake.picks.lock().unwrap().push_back(member("b"));
     let tok = token();
     let cell = Mutex::new(Some(fake));
-    let make =
-        |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
+    let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
+        cell.lock().unwrap().take().unwrap()
+    };
     let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
     let walk = EgressWalk::new(&make, &tok, &target_for, &verify);
     let got = finish(walk.members().next(&Wants::default())).unwrap();
@@ -311,8 +314,9 @@ fn with_walk<R>(
 ) -> R {
     let tok = token();
     let cell = Mutex::new(Some(fake));
-    let make =
-        |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
+    let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
+        cell.lock().unwrap().take().unwrap()
+    };
     let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
     let walk = EgressWalk::new(&make, &tok, &target_for, &verify);
     let mut members = walk.members();
@@ -328,8 +332,9 @@ fn picking(fake: Fake) -> Fake {
 fn judged_of(fake: Fake, run: impl FnOnce(&mut WalkMembers<'_, '_, Fake>)) -> Vec<u8> {
     let tok = token();
     let cell = Mutex::new(Some(picking(fake)));
-    let make =
-        |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
+    let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
+        cell.lock().unwrap().take().unwrap()
+    };
     let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
     let walk = EgressWalk::new(&make, &tok, &target_for, &verify);
     let mut members = walk.members();
@@ -432,7 +437,7 @@ fn an_exchange_is_sent_as_the_far_end_s_request_and_its_reply_is_read_piece_by_p
 fn the_request_carries_the_exchange_the_member_and_the_pool() {
     let request = request_of(&"lane:a".into(), &"pool".into(), 3, exchange()).unwrap();
     assert_eq!(request.member, "lane:a");
-    assert_eq!(request.pool, "pool");
+    assert_eq!(request.member_set, "pool");
     assert_eq!(request.attempt_no, 3);
     assert_eq!(request.verb, b"POST".to_vec());
     assert_eq!(request.target, b"/v1/chat".to_vec());
@@ -518,7 +523,7 @@ fn is_request_of_agrees_with_building_the_request_and_comparing_it() {
         for edit in [
             (|r: &mut OutboundRequest| r.member = format!("{}x", r.member).as_str().into())
                 as fn(&mut OutboundRequest),
-            |r| r.pool = format!("{}x", r.pool).as_str().into(),
+            |r| r.member_set = format!("{}x", r.member_set).as_str().into(),
             |r| r.verb.push(b'x'),
             |r| r.target.push(b'x'),
             |r| r.fields.push((b"x".to_vec(), b"y".to_vec())),
@@ -727,7 +732,7 @@ fn the_route_a_session_walks_under_states_the_wants_and_the_acceptance() {
     };
     let key = busbar_contract::UnitKey::new(7);
     let route = route_of("pool".into(), key, Accept(Accept::PLAINTEXT), &wants);
-    assert_eq!(route.pool, "pool");
+    assert_eq!(route.member_set, "pool");
     assert_eq!(route.unit, key);
     assert!(route.wants_stream);
     assert_eq!(route.allowed_member.as_deref(), Some("pinned"));
@@ -748,8 +753,9 @@ fn the_plane_s_wait_rides_with_its_verdict_into_the_breaker() {
     let fake = Fake::default();
     let tok = token();
     let cell = Mutex::new(Some(picking(fake)));
-    let make =
-        |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
+    let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
+        cell.lock().unwrap().take().unwrap()
+    };
     let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
     let walk = EgressWalk::new(&make, &tok, &target_for, &verify);
     let mut members = walk.members();
@@ -810,8 +816,9 @@ fn an_exhausted_walk_whose_last_member_refused_its_credential_states_no_wait() {
         });
         let tok = token();
         let cell = Mutex::new(Some(Refused(fake, refused)));
-        let make =
-            |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
+        let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
+            cell.lock().unwrap().take().unwrap()
+        };
         let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
         let walk = EgressWalk::new(&make, &tok, &target_for, &verify);
         let mut members = walk.members();
@@ -830,8 +837,9 @@ fn an_exhausted_walk_keeps_the_wait_it_stated_for_the_client() {
     });
     let tok = token();
     let cell = Mutex::new(Some(fake));
-    let make =
-        |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
+    let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
+        cell.lock().unwrap().take().unwrap()
+    };
     let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
     let walk = EgressWalk::new(&make, &tok, &target_for, &verify);
     let mut members = walk.members();
@@ -981,7 +989,7 @@ fn probe_walk(rig: &crate::plane_driver::far_end::tests::ProbeEgress) -> super::
     )
     .probes(vec![super::ProbeTarget {
         destination: busbar_kernel_egress::ports::DestinationId::new(1),
-        pool: "p".into(),
+        member_set: "p".into(),
         qualified_member: "m0".into(),
     }])
 }
@@ -1196,9 +1204,9 @@ fn a_provider_model_is_billed_under_its_model_name_and_a_model_the_card_does_not
 ) {
     use crate::plane_driver::port_upstream::TargetIdentity;
     let model = |name: &str| Candidate {
-        identity: TargetIdentity::Model {
-            dialect: "openai".into(),
-            model: "wire-model".into(),
+        identity: TargetIdentity::Catalog {
+            wire_format: "openai".into(),
+            wire_name: "wire-model".into(),
         },
         qualified_member: format!("models{}{name}", crate::governance::PLANE_LANE_SEP).into(),
         upstream: name.into(),
@@ -1279,7 +1287,7 @@ async fn an_operator_egress_reaches_only_the_one_named_member_an_operator_may_re
         OutboundRequest {
             text: false,
             member: busbar_contract::kept::Text::EMPTY,
-            pool: busbar_contract::kept::Text::EMPTY,
+            member_set: busbar_contract::kept::Text::EMPTY,
             attempt_no: 1,
             verb: b"POST".to_vec(),
             target: b"/connect".to_vec(),
@@ -1337,7 +1345,7 @@ async fn an_operator_egress_reaches_only_the_one_named_member_an_operator_may_re
     let mut rig = ProbeEgress::pair();
     Arc::get_mut(&mut rig.egress)
         .expect("the rig's walk is not shared yet")
-        .pools
+        .member_sets
         .get_mut("p")
         .unwrap()
         .members[0]
@@ -1666,11 +1674,12 @@ mod walked_breaker {
             clock,
             journal: Arc::clone(&e.journal),
             telemetry: Arc::clone(&e.telemetry),
-            pools: e.pools.clone(),
+            member_sets: e.member_sets.clone(),
             routes: e.routes.clone(),
             stream_ceiling_secs: e.stream_ceiling_secs,
             stated_ceiling_secs: e.stated_ceiling_secs,
             error_body_max: e.error_body_max,
+            request_body_max: e.request_body_max,
         })
     }
 
@@ -1699,7 +1708,7 @@ mod walked_breaker {
                 .iter()
                 .map(|pool| super::super::ProbeTarget {
                     destination: DEST,
-                    pool: (*pool).into(),
+                    member_set: (*pool).into(),
                     qualified_member: "m0".into(),
                 })
                 .collect(),
@@ -1710,7 +1719,7 @@ mod walked_breaker {
         OutboundRequest {
             text: false,
             member: busbar_contract::kept::Text::EMPTY,
-            pool: busbar_contract::kept::Text::EMPTY,
+            member_set: busbar_contract::kept::Text::EMPTY,
             attempt_no: 1,
             verb: b"POST".to_vec(),
             target: b"/chat".to_vec(),
@@ -1725,7 +1734,7 @@ mod walked_breaker {
 
     fn route() -> UnitRoute {
         UnitRoute {
-            pool: POOL.into(),
+            member_set: POOL.into(),
             ..UnitRoute::default()
         }
     }
@@ -2018,8 +2027,9 @@ fn an_operator_sighting_fetch_reaches_a_member_the_book_holds_unapproved_as_a_si
     use busbar_plugin_abi::plane::TGT_SIGHT;
     let tok = token();
     let cell = Mutex::new(Some(picking(Fake::default())));
-    let make =
-        |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
+    let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
+        cell.lock().unwrap().take().unwrap()
+    };
     let verify = holding_unsighted("a");
     let walk = EgressWalk::new(&make, &tok, &target_for, &verify).operator_sighting();
     let mut members = walk.members();
@@ -2044,8 +2054,9 @@ fn an_operator_sighting_fetch_reaches_a_member_the_book_holds_unapproved_as_a_si
 fn an_operator_forward_without_the_sighting_want_is_never_a_sighting() {
     let tok = token();
     let cell = Mutex::new(Some(picking(Fake::default())));
-    let make =
-        |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
+    let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
+        cell.lock().unwrap().take().unwrap()
+    };
     let verify = holding_unsighted("a");
     let walk = EgressWalk::new(&make, &tok, &target_for, &verify).operator_sighting();
     let mut members = walk.members();
@@ -2062,8 +2073,9 @@ fn an_operator_forward_without_the_sighting_want_is_never_a_sighting() {
 fn a_sighting_fetch_stated_outside_an_operator_egress_reaches_no_member() {
     let tok = token();
     let cell = Mutex::new(Some(picking(Fake::default())));
-    let make =
-        |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
+    let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
+        cell.lock().unwrap().take().unwrap()
+    };
     let verify = holding_unsighted("a");
     let walk = EgressWalk::new(&make, &tok, &target_for, &verify);
     let mut members = walk.members();
@@ -2092,8 +2104,9 @@ fn a_sighting_fetch_sends_only_plain_http_exchanges() {
     }
     let tok = token();
     let cell = Mutex::new(Some(fake));
-    let make =
-        |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
+    let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
+        cell.lock().unwrap().take().unwrap()
+    };
     let verify = holding_unsighted("a");
     let walk = EgressWalk::new(&make, &tok, &target_for, &verify).operator_sighting();
     let mut members = walk.members();

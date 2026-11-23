@@ -572,7 +572,7 @@ pub trait Effects: Sync {
     fn routing(
         &self,
         _attempt: u32,
-        _model: &str,
+        _member: &str,
         _remaining: Option<usize>,
         _failed: Option<&str>,
     ) {
@@ -2387,7 +2387,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             } else if answer
                 .exchanges
                 .iter()
-                .any(|exchange| !messages && !exchange.msgs.is_empty())
+                .any(|exchange| !exchange.msgs.is_empty() && (!messages || exchange.id != 0))
             {
                 // An exchange beyond exchange 0 (UP_NEW) is driven by the attempt walk: it is sent once the
                 // reply in hand has ended (`port_upstream::run_attempts`).
@@ -2437,6 +2437,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             self.session = None;
             return Err(SessionError::Violation(v));
         }
+        self.translation(&answer)
+            .inspect_err(|_| self.session = None)?;
         // An open request body (UP_OPEN) rides only a message session's exchange 0 whose far-end carrier has no
         // messages: the caller's messages become the body's bytes. Anywhere else it is a broken answer.
         if answer.exchanges.iter().any(|exchange| {
@@ -2446,8 +2448,6 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             self.session = None;
             return Err(SessionError::Violation(Violation::BadRecords));
         }
-        self.translation(&answer)
-            .inspect_err(|_| self.session = None)?;
         let validate = |class: &str| {
             self.declaration
                 .declaration()
