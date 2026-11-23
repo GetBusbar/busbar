@@ -510,6 +510,7 @@ async fn answered_under(
     door: busbar_kernel::auth::AdminDoor,
     request: AdminRequest,
 ) -> AdminAnswer {
+    busbar_kernel::audit::auditlog::ensure_global_audit_stream_registered().await;
     let units = crate::root::kernel::ProductionUnits::admin_only(
         Arc::new(AnsweringDispatch),
         a_door_answering(door),
