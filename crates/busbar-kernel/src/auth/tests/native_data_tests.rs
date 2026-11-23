@@ -2216,7 +2216,7 @@ async fn native_data_record_writes_must_be_caller_scoped() {
     }
 }
 
-/// What a plane's forwarded request answer opens beside exchange 0: a further exchange (UP_NEW), and
+/// What a forwarded plane's piece answer opens beside exchange 0: a further exchange (UP_NEW), and
 /// the messages a DATA unit does not drive, on it or on exchange 0.
 #[derive(Clone, Copy, Debug)]
 enum Opening {
@@ -2243,9 +2243,23 @@ impl crate::plane_driver::port_session::Calls for OpeningCalls {
         body: &[u8],
         sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
     ) -> Result<(), PortError> {
-        use busbar_ports::plane::PlaneOut;
         self.0.request(request, body, sink)?;
-        sink(PlaneOut::Forward { stream: false });
+        sink(busbar_ports::plane::PlaneOut::Forward { stream: false });
+        Ok(())
+    }
+    fn piece(
+        &self,
+        session: &mut (),
+        exchange: u32,
+        flags: u32,
+        from: u32,
+        bytes: &[u8],
+        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        // Upstream items come in piece answers only (`port_session::upstream_placed`): the
+        // plane opens its further exchange as it goes on from a piece.
+        use busbar_ports::plane::PlaneOut;
+        self.0.piece(session, exchange, flags, from, bytes, sink)?;
         let new = PlaneOut::UpNew {
             exchange: 1,
             carrier: 0,
@@ -2280,17 +2294,6 @@ impl crate::plane_driver::port_session::Calls for OpeningCalls {
             Opening::MessageOnExchangeZero => sink(message),
         }
         Ok(())
-    }
-    fn piece(
-        &self,
-        session: &mut (),
-        exchange: u32,
-        flags: u32,
-        from: u32,
-        bytes: &[u8],
-        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
-    ) -> Result<(), PortError> {
-        self.0.piece(session, exchange, flags, from, bytes, sink)
     }
     fn rewrite(
         &self,
@@ -2394,9 +2397,12 @@ async fn native_data_further_exchange_is_driven_and_its_messages_stay_refused() 
                     request.body,
                     &effects,
                 )
-                .map(|(_, first)| {
-                    first
-                        .exchanges
+                .and_then(|(mut task, _)| {
+                    // The plane goes on from a piece: its answer opens the further exchange.
+                    task.piece(busbar_plugin_abi::plane::FROM_CLIENT, 0, 0, b"", &effects)
+                })
+                .map(|next| {
+                    next.exchanges
                         .iter()
                         .map(|exchange| exchange.id)
                         .collect::<Vec<_>>()
