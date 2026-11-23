@@ -9,9 +9,8 @@ use http::header::CONTENT_TYPE;
 use http::{HeaderValue, StatusCode};
 use serde::Serialize;
 
-/// An axum answer whose body is `T` as JSON, with `content-type: application/json`, as axum's
-/// `Json` answers. A value the writer refuses answers 500 with the refusal as plain text (it
-/// holds no input).
+/// An axum response with `T` serialized as JSON and `content-type: application/json`.
+/// Serialization failures return 500 with the plain-text body `Internal Server Error`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Body<T>(pub T);
 
@@ -23,7 +22,7 @@ impl<T: Serialize> IntoResponse for Body<T> {
                 bytes,
             )
                 .into_response(),
-            Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
+            Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response(),
         }
     }
 }
