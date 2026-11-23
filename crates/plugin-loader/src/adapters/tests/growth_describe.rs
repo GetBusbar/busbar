@@ -362,3 +362,41 @@ fn record_attribute_fact_keys_load_once_per_source() {
         );
     }
 }
+
+/// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 2.4): a plane states the type of its output document
+/// once, as a content document name; core keeps it, so an output gate can be attached where it serves.
+/// The number is the frozen ABI value of `D_OUTPUT_CONTENT_TYPE`.
+#[test]
+fn output_gate_describe_states_the_output_document_type_once() {
+    const D_OUTPUT_CONTENT_TYPE: u16 = 0x01B5;
+    let stated = |names: &[&str]| {
+        let mut r = Reply::new();
+        route(&mut r, p::AUTH_PRINCIPAL);
+        for name in names {
+            r.put_text(D_OUTPUT_CONTENT_TYPE, name).unwrap();
+        }
+        describe(&r)
+    };
+    let d = stated(&["busbar.output.v1"]).expect("a plane may state its output document type");
+    assert_eq!(
+        format!("{d:?}").matches("busbar.output.v1").count(),
+        1,
+        "the stated output type is kept as written"
+    );
+    for refused in [
+        &["busbar.output.v1", "busbar.output.v2"][..],
+        &[""],
+        &["Output"],
+        &["busbar output"],
+    ] {
+        assert_eq!(
+            stated(refused).unwrap_err(),
+            DescribeInvalid("describe.output_content_type"),
+            "{refused:?}"
+        );
+    }
+    // A describe written without it still loads, and states no output.
+    let mut r = Reply::new();
+    route(&mut r, p::AUTH_PRINCIPAL);
+    assert!(!format!("{:?}", describe(&r).expect("loads")).contains("busbar.output"));
+}
