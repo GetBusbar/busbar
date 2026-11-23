@@ -500,7 +500,7 @@ async fn invoke(
 
 /// The record of one call's answer. A REWRITE is only a request until the plane applies it, so it
 /// is recorded `pass` here; `stage::enforce` marks it `modify` once the plane has applied it, and
-/// failed when the plane could not (DES-a2a-rq C2).
+/// failed when the plane could not.
 pub(super) fn record(call: &Call, answer: Option<&HookAnswer>) -> HookApplied {
     let head = match answer.map(|answer| answer.verb) {
         Some(abi::VERB_REJECT) => HookHead::Veto,
