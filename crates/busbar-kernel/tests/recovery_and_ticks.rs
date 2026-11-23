@@ -209,7 +209,7 @@ fn the_sweep_gives_back_the_lease_the_door_drew_on_a_lost_task() {
     let unit = ctx(9);
     let mut running = Box::pin(busbar_kernel::teller::run_unit_async(
         &kernel,
-        &units,
+        &route,
         &unit,
         busbar_kernel::teller::Run {
             cell: slot.cell(),
@@ -220,7 +220,6 @@ fn the_sweep_gives_back_the_lease_the_door_drew_on_a_lost_task() {
             meter: &meter,
             taps: None,
         },
-        &route,
     ));
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     assert!(std::future::Future::poll(running.as_mut(), &mut cx).is_pending());
@@ -289,7 +288,7 @@ fn the_sweep_gives_back_the_group_leases_of_a_lost_task_too() {
     let unit = ctx(11);
     let mut running = Box::pin(busbar_kernel::teller::run_unit_async(
         &kernel,
-        &units,
+        &route,
         &unit,
         busbar_kernel::teller::Run {
             cell: slot.cell(),
@@ -300,7 +299,6 @@ fn the_sweep_gives_back_the_group_leases_of_a_lost_task_too() {
             meter: &meter,
             taps: None,
         },
-        &route,
     ));
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     assert!(std::future::Future::poll(running.as_mut(), &mut cx).is_pending());
@@ -357,7 +355,7 @@ fn the_sweep_gives_back_the_door_count_a_lost_task_was_holding() {
     let unit = ctx(12);
     let mut running = Box::pin(busbar_kernel::teller::run_unit_async(
         &kernel,
-        &units,
+        &route,
         &unit,
         busbar_kernel::teller::Run {
             cell: slot.cell(),
@@ -368,7 +366,6 @@ fn the_sweep_gives_back_the_door_count_a_lost_task_was_holding() {
             meter: &meter,
             taps: None,
         },
-        &route,
     ));
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     assert!(std::future::Future::poll(running.as_mut(), &mut cx).is_pending());
