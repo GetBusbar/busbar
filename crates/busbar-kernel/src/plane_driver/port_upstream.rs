@@ -617,7 +617,7 @@ async fn screened(fed: &mut Fed, effects: &dyn Effects, ended: bool) -> Result<b
     if !end && fed.window.held(&fed.client) < effects.output_window() {
         return Ok(false);
     }
-    effects.screen_output(fed.window.cut(end)).await?;
+    fed.window.screen(effects, end).await?;
     Ok(true)
 }
 
