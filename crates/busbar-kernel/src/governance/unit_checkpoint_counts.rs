@@ -397,7 +397,7 @@ impl GovState {
             ) -> Result<(), CountError> {
                 // Totals used for caps must also remain representable; refuse before any bucket changes.
                 Count::total(
-                    cell.models
+                    cell.lanes
                         .iter()
                         .flat_map(|m| m.cur.iter())
                         .filter(|(k, _)| is_token_class(k))
@@ -412,15 +412,15 @@ impl GovState {
                         .flat_map(|owner| owner.class_parents.iter().map(|edge| edge.parent)),
                 );
                 for class in classes {
-                    cell.models.iter().try_fold(Count::ZERO, |total, row| {
-                        total.checked_add(class_total(&row.model, &row.cur, class)?)
+                    cell.lanes.iter().try_fold(Count::ZERO, |total, row| {
+                        total.checked_add(class_total(&row.lane, &row.cur, class)?)
                     })?;
                 }
                 if durable {
                     match cell
-                        .models
+                        .lanes
                         .iter_mut()
-                        .find(|m| m.model.as_ref() == lane && m.era == era)
+                        .find(|m| m.lane.as_ref() == lane && m.era == era)
                     {
                         Some(row) => {
                             for (unit, n) in units {

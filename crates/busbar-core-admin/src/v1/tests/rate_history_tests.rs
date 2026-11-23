@@ -129,8 +129,8 @@ fn one_configuration_entry_is_one_open_row_in_force_from_instant_zero() {
     assert_eq!(row.writer_node, "000000000000002a");
     assert_eq!(row.appended_at_ms, 1_000);
     assert_eq!(row.correction, None);
-    assert_eq!(row.card.per_request_fee_minor, "7");
-    assert!(row.card.cards.is_empty(), "no rate_card is configured");
+    assert_eq!(row.rate_card.per_request_fee_minor, "7");
+    assert!(row.rate_card.cards.is_empty(), "no rate_card is configured");
 
     let text = wire(&page);
     assert!(
@@ -370,15 +370,15 @@ fn every_rate_and_fee_is_exact_decimal_text_that_reads_back_to_the_stored_figure
         None,
         fields.clone(),
     )]));
-    let card = &page.items[0].card;
-    assert_eq!(card.per_request_fee_minor, "9007199254740993");
+    let rate_card = &page.items[0].rate_card;
+    assert_eq!(rate_card.per_request_fee_minor, "9007199254740993");
     assert_eq!(
-        card.per_request_fee_minor.parse::<i64>().unwrap(),
+        rate_card.per_request_fee_minor.parse::<i64>().unwrap(),
         fields.per_request_fee
     );
 
-    let flat = card.cards.iter().find(|c| c.plane.is_none()).unwrap();
-    let voice = card
+    let flat = rate_card.cards.iter().find(|c| c.plane.is_none()).unwrap();
+    let voice = rate_card
         .cards
         .iter()
         .find(|c| c.plane.as_deref() == Some("voice"))
@@ -466,7 +466,7 @@ fn every_rate_and_fee_is_exact_decimal_text_that_reads_back_to_the_stored_figure
     );
     assert_eq!(big.rates[0].nanos_per_unit.as_deref(), Some("123456789123"));
     assert_eq!(
-        card.plane_fees,
+        rate_card.plane_fees,
         vec![RateHistoryPlaneFees {
             plane: "voice".into(),
             per_request_minor: "3".into(),

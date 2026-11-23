@@ -17,31 +17,27 @@ fn prune_dead_models_drops_only_zero_token_fully_flushed_entries() {
     cell.accrue("live-model", 0, &tok(10));
     cell.accrue("dead-model", 0, &tok(0));
     assert!(
-        !cell.models.iter().any(|m| &*m.model == "dead-model"),
+        !cell.lanes.iter().any(|m| &*m.lane == "dead-model"),
         "an all-zero accrual interns no row (UPG-H2)"
     );
     // A row whose counts were all taken back (e.g. a refund) is the dead entry prune removes.
     cell.accrue("dead-model", 0, &tok(2));
-    cell.models
+    cell.lanes
         .iter_mut()
-        .find(|m| &*m.model == "dead-model")
+        .find(|m| &*m.lane == "dead-model")
         .expect("a counted accrual interns its row")
         .cur
         .clear();
 
     cell.accrue("flushed-model", 0, &tok(5));
-    if let Some(m) = cell
-        .models
-        .iter_mut()
-        .find(|m| &*m.model == "flushed-model")
-    {
+    if let Some(m) = cell.lanes.iter_mut().find(|m| &*m.lane == "flushed-model") {
         m.flushed = m.cur.clone();
     }
-    assert_eq!(cell.models.len(), 3, "all three interned before the prune");
+    assert_eq!(cell.lanes.len(), 3, "all three interned before the prune");
 
     cell.prune_dead_models();
 
-    let names: Vec<&str> = cell.models.iter().map(|m| &*m.model).collect();
+    let names: Vec<&str> = cell.lanes.iter().map(|m| &*m.lane).collect();
     assert!(names.contains(&"live-model"), "live tokens kept: {names:?}");
     assert!(
         names.contains(&"flushed-model"),
@@ -51,10 +47,10 @@ fn prune_dead_models_drops_only_zero_token_fully_flushed_entries() {
         !names.contains(&"dead-model"),
         "zero-token dead entry pruned: {names:?}"
     );
-    assert_eq!(cell.models.len(), 2);
+    assert_eq!(cell.lanes.len(), 2);
 
     cell.accrue("dead-model", 0, &tok(3));
-    assert!(cell.models.iter().any(|m| &*m.model == "dead-model"));
+    assert!(cell.lanes.iter().any(|m| &*m.lane == "dead-model"));
 }
 
 #[test]
@@ -64,18 +60,18 @@ fn a_segment_pruned_mid_flush_still_flushes_its_refund() {
     let mut cell = BudgetCell::fresh(0);
     cell.accrue("fee-lane-double", 7, &one);
 
-    let snapshot = cell.models.clone();
+    let snapshot = cell.lanes.clone();
     cell.dirty = false;
 
     if let Some(m) = cell
-        .models
+        .lanes
         .iter_mut()
-        .find(|m| &*m.model == "fee-lane-double")
+        .find(|m| &*m.lane == "fee-lane-double")
     {
         m.cur.remove(unit);
     }
     cell.prune_dead_models();
-    assert!(cell.models.is_empty(), "the refunded segment looked dead");
+    assert!(cell.lanes.is_empty(), "the refunded segment looked dead");
 
     cell.advance_model_baselines(&snapshot, false);
     cell.advance_model_baselines(&snapshot, true);
@@ -95,11 +91,11 @@ fn a_segment_pruned_mid_flush_still_flushes_its_refund() {
         .expect("the dated segment also keeps its refund");
     assert_eq!(dated_lane.usage_units.get(unit), Some(&-1_000_000));
 
-    let settled = cell.models.clone();
+    let settled = cell.lanes.clone();
     cell.advance_model_baselines(&settled, false);
     cell.advance_model_baselines(&settled, true);
     cell.prune_dead_models();
-    assert!(cell.models.is_empty());
+    assert!(cell.lanes.is_empty());
 }
 
 #[test]
@@ -148,7 +144,7 @@ fn fractional_counts_remain_exact_through_debt_and_mixed_scale_hydration() {
     assert_eq!(hydrated.billable_requests, 3);
     assert_eq!(hydrated.fee_eras.dated(), &[(era, 3)]);
     assert_eq!(
-        hydrated.models.iter().find(|m| m.era == era).unwrap().cur["input"],
+        hydrated.lanes.iter().find(|m| m.era == era).unwrap().cur["input"],
         Count::parse("2.000002").unwrap()
     );
     assert!(ExactUsageDelta::of(&hydrated, false).is_zero());
@@ -171,8 +167,8 @@ fn exact_count_overflow_refuses_without_partial_model_update() {
         cell.accrue_raw("model", era, &rejected),
         Err(CountError::Overflow)
     );
-    assert_eq!(cell.models[0].cur.len(), 1);
-    assert_eq!(cell.models[0].cur["z"], busbar_contract::count::MAX);
+    assert_eq!(cell.lanes[0].cur.len(), 1);
+    assert_eq!(cell.lanes[0].cur["z"], busbar_contract::count::MAX);
 }
 
 #[test]
@@ -215,7 +211,7 @@ fn durable_usage_hydration_preserves_full_range_and_refuses_negative_totals() {
         if raw < 0 {
             assert!(hydrated.is_err());
         } else {
-            assert_eq!(hydrated.unwrap().models[0].cur["input"].micros(), raw);
+            assert_eq!(hydrated.unwrap().lanes[0].cur["input"].micros(), raw);
         }
     }
 }
@@ -277,7 +273,7 @@ fn an_all_zero_accrual_interns_no_row() {
     cell.accrue_raw("", RawRateEra::legacy(0), &Default::default())
         .unwrap();
     cell.accrue_raw("m", RawRateEra::legacy(0), &zero).unwrap();
-    assert!(cell.models.is_empty());
+    assert!(cell.lanes.is_empty());
 }
 
 /// LINT-RULES R35 `row-from-no-counts` (LR-129): a lane row in a budget cell is a hit on that
@@ -294,15 +290,15 @@ fn a_zero_only_accrual_creates_no_lane_row() {
     cell.accrue_raw("m", era, &BTreeMap::from([("input".into(), Count::ZERO)]))
         .unwrap();
     assert!(
-        cell.models.is_empty(),
+        cell.lanes.is_empty(),
         "no counts, no row: {:?}",
-        cell.models.iter().map(|m| &*m.model).collect::<Vec<_>>()
+        cell.lanes.iter().map(|m| &*m.lane).collect::<Vec<_>>()
     );
 
     cell.accrue_raw("m", era, &BTreeMap::from([("input".into(), Count::ONE)]))
         .unwrap();
     cell.accrue_raw("m", era, &BTreeMap::from([("input".into(), Count::ZERO)]))
         .unwrap();
-    assert_eq!(cell.models.len(), 1, "a counted lane keeps its one row");
-    assert_eq!(cell.models[0].cur["input"], Count::ONE);
+    assert_eq!(cell.lanes.len(), 1, "a counted lane keeps its one row");
+    assert_eq!(cell.lanes[0].cur["input"], Count::ONE);
 }

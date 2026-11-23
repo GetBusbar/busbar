@@ -4,16 +4,16 @@
 use super::*;
 use busbar_contract::json;
 
-fn unit(model: &str, input: i128) -> ExactUsageDelta {
+fn unit(lane: &str, input: i128) -> ExactUsageDelta {
     let mut delta = ExactUsageDelta::default();
-    delta.unit(model, "input", input);
+    delta.unit(lane, "input", input);
     delta
 }
-fn input(delta: &ExactUsageDelta, model: &str) -> i128 {
+fn input(delta: &ExactUsageDelta, lane: &str) -> i128 {
     delta
-        .models
+        .lanes
         .iter()
-        .find(|row| row.model == model)
+        .find(|row| row.lane == lane)
         .and_then(|row| row.usage_units.get("input"))
         .copied()
         .unwrap_or(0)

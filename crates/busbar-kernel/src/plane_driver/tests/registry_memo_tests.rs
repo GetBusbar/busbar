@@ -86,7 +86,7 @@ fn a_re_read_of_one_set_returns_the_one_leaked_fold() {
 
 #[test]
 fn current_core_sections_cannot_be_claimed_by_a_plane() {
-    const CLAIMS: &[&[&str]] = &[&["oauth_as"], &["credentials"]];
+    const CLAIMS: &[&[&str]] = &[&["issuer"], &["credentials"]];
     for &owned in CLAIMS {
         let mut declaration = ONE.declaration;
         declaration.owned_config_sections = owned;

@@ -273,7 +273,7 @@ async fn serve_native_issuer(tag: &str, cfg: &OauthAsCfg) -> NativeIssuer {
         "listen": listen,
         "admin_listen": admin_listen,
         "public_url": origin,
-        "oauth_as": busbar_contract::json::to_value(&cfg.authoring(&busbar_kernel::seal::acquire()))
+        "issuer": busbar_contract::json::to_value(&cfg.authoring(&busbar_kernel::seal::acquire()))
             .expect("the OAuth config serializes"),
         // The protected resource the issuer issues for: the MCP plane instance at the issuer's
         // origin, its routes bound to it (CC-53), as `fapi2_tests::serve` states it.
@@ -341,7 +341,7 @@ async fn serve_native_issuer(tag: &str, cfg: &OauthAsCfg) -> NativeIssuer {
 }
 
 /// The issuer a test deploys: the deployment's `public_url`, the issuer's only identity, and the
-/// `oauth_as:` settings it serves under.
+/// `issuer:` settings it serves under.
 #[derive(Clone, Copy)]
 struct AsDeployment<'a> {
     public_url: &'a str,
@@ -510,7 +510,7 @@ async fn try_build_application(
                 .expect("write the test signing input");
             document["auth"]["signing_key"] = serde_json::json!({ "file": root });
         }
-        document["oauth_as"] =
+        document["issuer"] =
             serde_json::to_value(deployment.block.authoring(&busbar_kernel::seal::acquire()))
                 .expect("the OAuth config serializes");
     }
