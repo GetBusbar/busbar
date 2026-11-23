@@ -81,9 +81,15 @@ impl FarEnd for Fake {
         self.judged.lock().unwrap().push(fault);
     }
 
-    fn judged_waiting(&self, token: &Pass<Route>, fault: u8, retry_after_s: Option<u64>) {
+    fn judged_waiting(
+        &self,
+        token: &Pass<Route>,
+        fault: u8,
+        retry_after_s: Option<u64>,
+        reason: Option<&str>,
+    ) {
         self.waits.lock().unwrap().push(retry_after_s);
-        self.judged_stating(token, fault, None);
+        self.judged_stating(token, fault, reason);
     }
 
     async fn write(&self, _: &Pass<Route>, _: OutboundRequest) -> bool {
@@ -1216,7 +1222,7 @@ fn a_provider_model_is_billed_under_its_model_name_and_a_model_the_card_does_not
         },
     )]
     .into();
-    let card = busbar_kernel_ledger::cost::compose_plane_cards(
+    let card = busbar_kernel_ledger::cost::compose_plane_rate_cards(
         None,
         &std::collections::BTreeMap::from([("models".to_string(), plane_card)]),
     );

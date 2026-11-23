@@ -77,9 +77,9 @@ pub enum PlaneOut<'o> {
         content_type: &'o str,
         bytes: &'o [u8],
     },
-    /// OUTPUT-GATE, OUTPUT (`piece` answer from upstream of a unit whose request carried RQ_OUTPUT): the plane's
+    /// OUTPUT-GATE, OUTPUT (request or piece answer of a unit whose request carried RQ_OUTPUT): the plane's
     /// output document, of the type it declared (D_OUTPUT_CONTENT_TYPE, `output_content_type`), stated once with
-    /// the to-client END of the answered attempt.
+    /// client records or END of the answer, on every client-delivery path.
     Output {
         content_type: &'o str,
         bytes: &'o [u8],
@@ -429,6 +429,12 @@ pub trait PlanePort: Send + Sync + 'static {
     fn route_charges(&self, route: u32) -> Option<&[Box<str>]> {
         let _ = route;
         None
+    }
+    /// D_ROUTE_EMPTY_WALK: this Walk route serves even without a configured member. This affects
+    /// mounting alone; the route's caller verification and admission still apply in full.
+    fn route_serves_empty_walk(&self, route: u32) -> bool {
+        let _ = route;
+        false
     }
     /// The `WWW-Authenticate` text `route` states for its refusal (D_ROUTE_CHALLENGE), if any.
     fn route_challenge(&self, route: u32) -> Option<&str> {

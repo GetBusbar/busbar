@@ -57,6 +57,7 @@ fn ok_generic(t: u16) -> bool {
             | tag::METRIC
             | tag::REC_PRED..=tag::REC_DEL
             | tag::ENDPOINT
+            | tag::BOOT_LINE
     )
 }
 

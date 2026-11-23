@@ -56,7 +56,7 @@ impl Intent {
             model: adj.model.into(),
             era: adj.entry_era,
             entry_id: adj.entry_id.map(|id| id.0),
-            epoch: adj.card_epoch_ms,
+            epoch: adj.rate_card_epoch_ms,
             delta: adj.delta.clone(),
             action_id: action_id.map(Into::into),
         }
@@ -824,7 +824,7 @@ impl GovState {
                 model: &intent.model,
                 entry_era: intent.era,
                 entry_id: intent.entry_id.map(EntryId),
-                card_epoch_ms: intent.epoch,
+                rate_card_epoch_ms: intent.epoch,
                 delta: &intent.delta,
                 now: crate::store::now(),
             };
@@ -1540,20 +1540,20 @@ impl GovState {
         action_id: Option<&str>,
     ) -> RecordStoreResult<Result<(), AdjustRefused>> {
         if parent_operation_id.is_some() {
-            if let Err(refused) = check_epoch(adj.card_epoch_ms, crate::store::now_ms()) {
+            if let Err(refused) = check_epoch(adj.rate_card_epoch_ms, crate::store::now_ms()) {
                 return Ok(Err(refused));
             }
             if let Some(history) = crate::rate_apply::dated_history() {
-                if history.current().entry_at(adj.card_epoch_ms).is_none() {
+                if history.current().entry_at(adj.rate_card_epoch_ms).is_none() {
                     return Ok(Err(AdjustRefused::NoCardInForce {
-                        at: adj.card_epoch_ms,
+                        at: adj.rate_card_epoch_ms,
                     }));
                 }
             }
-            if adj.entry_era > adj.card_epoch_ms {
+            if adj.entry_era > adj.rate_card_epoch_ms {
                 return Ok(Err(AdjustRefused::NotInForce {
                     named: adj.entry_era,
-                    in_force: crate::rate_apply::effective_from_at(adj.card_epoch_ms),
+                    in_force: crate::rate_apply::effective_from_at(adj.rate_card_epoch_ms),
                 }));
             }
         }
@@ -1583,7 +1583,7 @@ impl GovState {
                 return Ok(Err(AdjustRefused::UnknownKey));
             }
             let mut owners: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
-            let epoch = adj.card_epoch_ms / 1_000;
+            let epoch = adj.rate_card_epoch_ms / 1_000;
             let targets = match cost.chain_for(&key) {
                 Ok(chain) => ledger_off_path::ledger_correction_targets(
                     chain
@@ -1632,11 +1632,11 @@ impl GovState {
                 if metered_era.entry_id.is_some()
                     && history
                         .current()
-                        .card_for_raw_era(metered_era, adj.card_epoch_ms)
+                        .rate_card_for_raw_era(metered_era, adj.rate_card_epoch_ms)
                         .is_none()
                 {
                     return Ok(Err(AdjustRefused::NoCardInForce {
-                        at: adj.card_epoch_ms,
+                        at: adj.rate_card_epoch_ms,
                     }));
                 }
             }
@@ -1694,7 +1694,7 @@ impl GovState {
                             .iter()
                             .position(|m| &*m.model == adj.model && m.era == metered_era)
                     } else {
-                        segment_at(&target.models, adj.model, adj.card_epoch_ms)
+                        segment_at(&target.models, adj.model, adj.rate_card_epoch_ms)
                     };
                     if segment.is_none() {
                         // The first downward class, in class order, has nowhere to land.
@@ -1900,7 +1900,7 @@ fn check_metered(
         .iter()
         .filter(|row| in_lane(row))
         .map(|row| row.priced_from_ms)
-        .filter(|era| *era > adj.entry_era && *era <= adj.card_epoch_ms)
+        .filter(|era| *era > adj.entry_era && *era <= adj.rate_card_epoch_ms)
         .max()
     {
         return Err(AdjustRefused::NotInForce {

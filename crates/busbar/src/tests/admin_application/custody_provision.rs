@@ -80,7 +80,7 @@ async fn mint_failure_after_the_provision_commit_still_records_the_committed_gro
         "the actual store settings are an object"
     );
     let signing_key = directory.join("signing.key");
-    std::fs::write(&signing_key, [7u8; 32]).expect("write the configured signing key");
+    std::fs::write(&signing_key, hex::encode([7u8; 32])).expect("write the configured signing key");
     let operator = crate::root::test_plugins::bind_operator();
     let plugin_config = crate::root::test_plugins::trusted_config(&directory);
     let mut document = serde_json::json!({
@@ -120,6 +120,10 @@ async fn mint_failure_after_the_provision_commit_still_records_the_committed_gro
     )
     .await;
     let handle = Arc::clone(served.handle());
+    assert!(
+        handle.load().config_path.is_some(),
+        "provisioning runs over the deployment's configuration file"
+    );
     let (address, serving_task, _served) = served.into_parts();
     let client = crate::root::test_plugins::operator_client();
     let versions_before = handle

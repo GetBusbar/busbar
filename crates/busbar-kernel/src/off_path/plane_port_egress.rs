@@ -57,28 +57,7 @@ impl SeatMemberSet {
             let Some(url) = def.url.as_deref() else {
                 continue;
             };
-            let client_identity = def
-                .tls
-                .client_identity
-                .as_ref()
-                .map(|reference| {
-                    client_identity(custody, reference).map_err(|why| {
-                        format!(
-                            "`upstreams.{name}.tls.client_identity` of plane `{instance}` {why}"
-                        )
-                    })
-                })
-                .transpose()?;
-            let key_pin = match def.tls.pin_spki.as_slice() {
-                [] => None,
-                [one] => Some(busbar_contract::abi::sdk::digest::tagged(one)),
-                _ => {
-                    return Err(format!(
-                        "`upstreams.{name}.tls.pin_spki` names more than one key, and plane `{instance}` can hold \
-                         an upstream to one pinned key only: keep the key the server presents now"
-                    ));
-                }
-            };
+            let anchors = Self::anchors(&format!("upstreams.{name}"), instance, def, custody)?;
             let index =
                 u32::try_from(members.len()).map_err(|_| "too many upstreams".to_owned())?;
             let destination = DestinationId::new(u64::from(index));
@@ -104,17 +83,7 @@ impl SeatMemberSet {
                         denied: Vec::new(),
                     },
                     rides: Vec::new(),
-                    anchors: busbar_contract::transport::trust::Anchors {
-                        extra_anchors: def
-                            .tls
-                            .trust
-                            .as_ref()
-                            .map(|anchor| anchor.der.clone())
-                            .unwrap_or_default(),
-                        key_pin,
-                        client_identity,
-                        private_reach: def.allow_private,
-                    },
+                    anchors,
                     ride_anchors: Vec::new(),
                     spelled: Vec::new(),
                     // The registration's own acceptance judges every dial to it; one stating none is judged by
@@ -150,6 +119,54 @@ impl SeatMemberSet {
             pools: sets,
             routes,
             members,
+        })
+    }
+
+    /// THE ONE READER of the trust a route to `def` dials under, for a plane registration and a providers-library
+    /// entry alike (ARCH-PLAN D2): its `tls.trust` anchors, its `tls.pin_spki` key, its `tls.client_identity`
+    /// resolved through `custody`, and its private reach. `at` is the entry's key path (`upstreams.<name>`,
+    /// `providers.<name>`), named in a refusal.
+    ///
+    /// # Errors
+    /// More than one `pin_spki` (this path holds one pinned key), or a `client_identity` that does not resolve, is
+    /// not a certificate chain and its key, or holds a key that is not its leaf certificate's. The refusal names the
+    /// key path, never the reference's source nor any byte of what it holds.
+    pub fn anchors(
+        at: &str,
+        instance: &str,
+        def: &crate::upstreams::UpstreamDef,
+        custody: &dyn busbar_contract::secret::SecretResolve,
+    ) -> Result<busbar_contract::transport::trust::Anchors, String> {
+        let client_identity = def
+            .tls
+            .client_identity
+            .as_ref()
+            .map(|reference| {
+                client_identity(custody, reference).map_err(|why| {
+                    format!("`{at}.tls.client_identity` of plane `{instance}` {why}")
+                })
+            })
+            .transpose()?;
+        let key_pin = match def.tls.pin_spki.as_slice() {
+            [] => None,
+            [one] => Some(busbar_contract::abi::sdk::digest::tagged(one)),
+            _ => {
+                return Err(format!(
+                    "`{at}.tls.pin_spki` names more than one key, and plane `{instance}` can hold \
+                     an upstream to one pinned key only: keep the key the server presents now"
+                ));
+            }
+        };
+        Ok(busbar_contract::transport::trust::Anchors {
+            extra_anchors: def
+                .tls
+                .trust
+                .as_ref()
+                .map(|anchor| anchor.der.clone())
+                .unwrap_or_default(),
+            key_pin,
+            client_identity,
+            private_reach: def.allow_private,
         })
     }
 

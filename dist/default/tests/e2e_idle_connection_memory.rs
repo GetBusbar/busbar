@@ -67,7 +67,22 @@ const WARM_REQUESTS: usize = 200;
 const OPEN_FILES: u64 = 16_384;
 
 /// The node's allocator configuration (jemalloc, prefixed `_RJEM_`): freed pages go back at once.
-const ALLOCATOR_CONF: (&str, &str) = ("_RJEM_MALLOC_CONF", "dirty_decay_ms:0,muzzy_decay_ms:0");
+/// At its exit the allocator states what it allocated (`stats_print`): its totals (allocated,
+/// active, resident, the threads' caches) and each size class it served (how many allocations, how
+/// many still held), merged over its arenas (`stats_print_opts`: no configuration dump, no
+/// per-arena, destroyed, mutex, extent or hpa tables). A failing reading is said with it, so the
+/// size class an accepted connection takes is read, not guessed.
+const ALLOCATOR_CONF: (&str, &str) = (
+    "_RJEM_MALLOC_CONF",
+    "dirty_decay_ms:0,muzzy_decay_ms:0,stats_print:true,stats_print_opts:gdaxeh",
+);
+
+/// Where the allocator's exit statement begins in the node's log (jemalloc's own heading).
+const ALLOCATOR_STATS: &str = "___ Begin jemalloc statistics ___";
+
+/// How long the node is given to stop on SIGTERM (and state its allocator at exit) before it is
+/// killed: the drain wait `boot_lines_neutrality` gives the same binary.
+const STOP_GRACE: Duration = Duration::from_secs(60);
 
 /// Set in the child: the name of the case it runs.
 const CHILD: &str = "BUSBAR_E2E_IDLE_CONNECTION_MEMORY_CHILD";
@@ -142,6 +157,7 @@ fn plain_idle_connections() {
     node.warm();
     std::thread::sleep(Duration::from_millis(500));
     let before = node.resident();
+    let before_split = node.split();
     let mut held = Vec::new();
     for _ in 0..PLAIN_CONNECTIONS {
         held.push(client(node.data));
@@ -149,6 +165,7 @@ fn plain_idle_connections() {
     // The node accepts and begins each connection on its own time: give it that before reading.
     std::thread::sleep(Duration::from_millis(500));
     let accepted = node.resident();
+    let accepted_split = node.split();
     for (n, conn) in held.iter_mut().enumerate() {
         conn.write_all(HEALTHZ).expect("send the request");
         let status = answer(conn);
@@ -156,28 +173,50 @@ fn plain_idle_connections() {
     }
     std::thread::sleep(PLAIN_IDLE);
     let after = node.resident();
+    let after_split = node.split();
+    // Two more readings, said with the others (no bound is read from them): a second request on
+    // each connection, idle again, says whether what the first left is a one-time growth or grows
+    // with each request; the connections closed says whether the growth is held by them or left
+    // in the node when they are gone.
+    for (n, conn) in held.iter_mut().enumerate() {
+        conn.write_all(HEALTHZ).expect("send the second request");
+        let status = answer(conn);
+        assert_eq!(status, 200, "connection {n} is answered 200 again");
+    }
+    std::thread::sleep(PLAIN_IDLE);
+    let again = node.resident();
+    let again_split = node.split();
+    drop(held);
+    std::thread::sleep(PLAIN_IDLE);
+    let closed = node.resident();
+    let closed_split = node.split();
     let per_accepted = accepted.saturating_sub(before) / PLAIN_CONNECTIONS;
     let per_idle = after.saturating_sub(before) / PLAIN_CONNECTIONS;
+    let readings = format!(
+        "resident before {before} B ({before_split}), after accepting {PLAIN_CONNECTIONS} \
+         connections {accepted} B ({accepted_split}), after one request on each, idle \
+         {PLAIN_IDLE:?}, {after} B ({after_split}), after a second request on each, idle \
+         {PLAIN_IDLE:?}, {again} B ({again_split}), {PLAIN_IDLE:?} after all closed {closed} B \
+         ({closed_split})"
+    );
     let _ = writeln!(
         std::io::stderr(),
-        "e2e_idle_connection_memory plain: resident before {before} B, after accepting \
-         {PLAIN_CONNECTIONS} connections {accepted} B ({per_accepted} B per connection), after one \
-         request on each, idle {PLAIN_IDLE:?}, {after} B ({per_idle} B per idle connection; bound \
-         {PER_IDLE_CONNECTION_BOUND} B, v1.5.5 {V155_PLAIN_IDLE} B)"
+        "e2e_idle_connection_memory plain: {readings}: {per_accepted} B per accepted connection, \
+         {per_idle} B per idle connection; bound {PER_IDLE_CONNECTION_BOUND} B, v1.5.5 \
+         {V155_PLAIN_IDLE} B"
     );
     assert!(
         per_accepted <= PER_IDLE_CONNECTION_BOUND,
         "an accepted connection with no request adds {per_accepted} B to the node's resident size, \
          over {PER_IDLE_CONNECTION_BOUND} B (v1.5.5: {V155_PLAIN_IDLE} B): it reserves storage at \
-         accept"
+         accept; {readings}"
     );
     assert!(
         per_idle <= PER_IDLE_CONNECTION_BOUND,
         "an idle kept-alive connection adds {per_idle} B to the node's resident size, over \
          {PER_IDLE_CONNECTION_BOUND} B (v1.5.5: {V155_PLAIN_IDLE} B): it keeps request or answer \
-         storage while idle (at accept, before any request: {per_accepted} B)"
+         storage while idle (at accept, before any request: {per_accepted} B); {readings}"
     );
-    drop(held);
 }
 
 /// 2,000 TLS connections, handshaken and left idle for 2 s: every one is still open and answers one
@@ -191,6 +230,7 @@ fn tls_idle_connections() {
     node.warm();
     std::thread::sleep(Duration::from_millis(500));
     let before = node.resident();
+    let before_split = node.split();
     let mut held = Vec::with_capacity(TLS_CONNECTIONS);
     let mut refused = Vec::new();
     for n in 0..TLS_CONNECTIONS {
@@ -209,6 +249,7 @@ fn tls_idle_connections() {
     }
     std::thread::sleep(TLS_IDLE);
     let idle = node.resident();
+    let idle_split = node.split();
     let mut unanswered = Vec::new();
     for (n, conn) in &mut held {
         let asked = conn.write_all(HEALTHZ).and_then(|()| conn.flush());
@@ -220,6 +261,17 @@ fn tls_idle_connections() {
     }
     let answered = held.len() - unanswered.len();
     let per_idle = idle.saturating_sub(before) / held.len().max(1) as u64;
+    let handshaken = held.len();
+    // Two more readings, said with the others (no bound is read from them): the connections idle
+    // again after their request, and the connections closed (whether the growth is held by them or
+    // left in the node when they are gone).
+    std::thread::sleep(PLAIN_IDLE);
+    let served = node.resident();
+    let served_split = node.split();
+    drop(held);
+    std::thread::sleep(PLAIN_IDLE);
+    let closed = node.resident();
+    let closed_split = node.split();
     let log = node.log();
     let ended: Vec<&str> = log
         .lines()
@@ -229,12 +281,11 @@ fn tls_idle_connections() {
         .collect();
     let _ = writeln!(
         std::io::stderr(),
-        "e2e_idle_connection_memory tls: {TLS_CONNECTIONS} connections, {} handshaken, {} refused \
-         at the handshake, {answered} answered 200 after {TLS_IDLE:?} idle; resident before {before} \
-         B, idle {idle} B ({per_idle} B per idle connection; bound {PER_IDLE_TLS_CONNECTION_BOUND} B, \
-         v1.5.5 {V155_TLS_IDLE} B)\nfirst refusals: \
+        "e2e_idle_connection_memory tls: {TLS_CONNECTIONS} connections, {handshaken} handshaken, {} \
+         refused at the handshake, {answered} answered 200 after {TLS_IDLE:?} idle; resident before \
+         {before} B, idle {idle} B ({per_idle} B per idle connection; bound \
+         {PER_IDLE_TLS_CONNECTION_BOUND} B, v1.5.5 {V155_TLS_IDLE} B)\nfirst refusals: \
          {:?}\nfirst unanswered: {:?}\nthe node's warning lines ({} in all, the first 20):\n{}",
-        held.len(),
         refused.len(),
         refused.iter().take(5).collect::<Vec<_>>(),
         unanswered.iter().take(5).collect::<Vec<_>>(),
@@ -251,7 +302,10 @@ fn tls_idle_connections() {
     assert!(
         per_idle <= PER_IDLE_TLS_CONNECTION_BOUND,
         "an idle TLS connection adds {per_idle} B to the node's resident size, over \
-         {PER_IDLE_TLS_CONNECTION_BOUND} B (v1.5.5: {V155_TLS_IDLE} B)"
+         {PER_IDLE_TLS_CONNECTION_BOUND} B (v1.5.5: {V155_TLS_IDLE} B); resident before {before} B \
+         ({before_split}), with {handshaken} idle TLS connections {idle} B ({idle_split}), after \
+         one request on each, idle {PLAIN_IDLE:?}, {served} B ({served_split}), {PLAIN_IDLE:?} \
+         after all closed {closed} B ({closed_split})"
     );
 }
 
@@ -347,10 +401,27 @@ struct Node {
 
 impl Drop for Node {
     fn drop(&mut self) {
+        // Asked to stop, the node ends through its own exit, where its allocator states what it
+        // allocated ([`ALLOCATOR_CONF`]); one that does not stop in time is killed.
+        let _ = Command::new("kill")
+            .arg("-TERM")
+            .arg(self.node.id().to_string())
+            .status();
+        let until = Instant::now() + STOP_GRACE;
+        while Instant::now() < until && matches!(self.node.try_wait(), Ok(None)) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         let _ = self.node.kill();
         let _ = self.node.wait();
         if std::thread::panicking() {
-            eprintln!("--- the node's log:\n{}", self.log());
+            // The allocator's statement first, said short: it is what the failing reading is made
+            // of, and a failing test's saved output keeps only its first lines.
+            let log = self.log();
+            let (log, stats) = log.split_at(log.find(ALLOCATOR_STATS).unwrap_or(log.len()));
+            eprintln!(
+                "--- the node's allocator at exit: {}\n--- the node's log:\n{log}",
+                allocator_summary(stats)
+            );
         }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
@@ -519,6 +590,25 @@ providers: {{}}
             .expect("VmRSS in the node's /proc status")
     }
 
+    /// What the resident size is made of, as `/proc/<pid>/status` states it (`RssAnon`: the heap and
+    /// the thread stacks; `RssFile`: the mapped binary's pages; `Threads`): which kind of storage a
+    /// reading's growth is, said with the reading.
+    fn split(&self) -> String {
+        let status =
+            std::fs::read_to_string(format!("/proc/{}/status", self.node.id())).unwrap_or_default();
+        ["RssAnon:", "RssFile:", "RssShmem:", "Threads:"]
+            .into_iter()
+            .map(|field| {
+                let value = status
+                    .lines()
+                    .find_map(|line| line.strip_prefix(field))
+                    .map_or("?", str::trim);
+                format!("{field} {value}")
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     fn log(&self) -> String {
         log(&self.dir)
     }
@@ -526,6 +616,88 @@ providers: {{}}
 
 fn log(dir: &Path) -> String {
     std::fs::read_to_string(dir.join("node.log")).unwrap_or_default()
+}
+
+/// The merged arenas' totals jemalloc's statement states (bytes), said with the per-class table.
+const ALLOCATOR_TOTALS: [&str; 8] = [
+    "small:",
+    "large:",
+    "active:",
+    "resident:",
+    "retained:",
+    "metadata:",
+    "tcache_bytes:",
+    "tcache_stashed_bytes:",
+];
+
+/// jemalloc's exit statement ([`ALLOCATOR_CONF`]) in a few lines: its `Allocated:` line, the merged
+/// arenas' totals ([`ALLOCATOR_TOTALS`]), and one `size:allocated/nmalloc/held` per size class that
+/// served anything (small classes: `curregs` held; large: `curlextents`). A class whose `nmalloc`
+/// is about the connections' count times k is what each connection takes; one still `held` about
+/// the connections' count at exit is kept after they are gone.
+fn allocator_summary(stats: &str) -> String {
+    if stats.is_empty() {
+        return "no statement (the node did not exit through its own exit)".to_owned();
+    }
+    let mut totals: Vec<String> = Vec::new();
+    let mut classes: Vec<String> = Vec::new();
+    // Where size, allocated, nmalloc and held sit in a table's row (its header names them).
+    let mut columns: Option<[usize; 4]> = None;
+    for line in stats.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let Some(&first) = words.first() else {
+            columns = None;
+            continue;
+        };
+        if first == "Allocated:" {
+            totals.push(line.trim().to_owned());
+            continue;
+        }
+        let table = match (first, words.get(1)) {
+            ("bins:", Some(&"size")) => Some("curregs"),
+            ("large:", Some(&"size")) => Some("curlextents"),
+            _ => None,
+        };
+        if let Some(held) = table {
+            // A row has no heading word: each column sits one to the left of its name.
+            let at = |name: &str| {
+                words
+                    .iter()
+                    .position(|word| *word == name)
+                    .and_then(|i| i.checked_sub(1))
+            };
+            columns = match (at("size"), at("allocated"), at("nmalloc"), at(held)) {
+                (Some(size), Some(allocated), Some(nmalloc), Some(held)) => {
+                    Some([size, allocated, nmalloc, held])
+                }
+                _ => None,
+            };
+            continue;
+        }
+        if let Some(row) = columns {
+            if first.parse::<u64>().is_ok() {
+                let [size, allocated, nmalloc, held] = row.map(|i| *words.get(i).unwrap_or(&"?"));
+                if nmalloc != "0" {
+                    classes.push(format!("{size}:{allocated}/{nmalloc}/{held}"));
+                }
+                continue;
+            }
+            if first == "---" {
+                continue;
+            }
+            columns = None;
+        }
+        if ALLOCATOR_TOTALS.contains(&first)
+            && words.get(1).is_some_and(|word| word.parse::<u64>().is_ok())
+        {
+            totals.push(format!("{first} {}", words.get(1).unwrap_or(&"?")));
+        }
+    }
+    format!(
+        "{}\nsize classes served (size:allocated/nmalloc/held): {}",
+        totals.join(", "),
+        classes.join(" ")
+    )
 }
 
 /// A CA and a leaf for 127.0.0.1 it signed: (CA PEM, leaf PEM, leaf key PEM).

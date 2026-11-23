@@ -33,7 +33,7 @@ fn registration_capture_uses_actual_walk_members_and_optional_labels() {
     let pool = SeatMemberSet::of("seat", &definitions).unwrap();
     let targets = registration_targets("seat", &pool, &definitions, false).unwrap();
     assert_eq!(targets.len(), 2);
-    assert_eq!(targets[0].pool, "seat");
+    assert_eq!(targets[0].group, "seat");
     assert_eq!(targets[0].member, "seat\u{1f}one");
     assert_eq!(targets[0].resource.as_deref(), Some("shared"));
     assert_eq!(targets[1].member, "seat\u{1f}two");

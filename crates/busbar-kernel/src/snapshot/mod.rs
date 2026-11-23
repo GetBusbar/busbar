@@ -97,6 +97,9 @@ pub async fn refresh_scrape_gauges(app: &App) -> Result<(), &'static str> {
     // The member set label is the word the fallback plane states (D287), read once per scrape.
     let words = crate::telemetry::MetricWords::of_fallback();
     let view = app.engine_tables_view();
+    // The breaker serving records into, folded once per scrape by pool cell: a lane a seat walks
+    // is read there, a lane no seat walks from the lane store.
+    let served = crate::served_lanes::ServedLanes::by_cell(app, now);
     for (pool_name, member_idxs) in view.member_sets() {
         metrics::gauge!(
             MEMBER_SET_QUEUED,
@@ -108,25 +111,21 @@ pub async fn refresh_scrape_gauges(app: &App) -> Result<(), &'static str> {
                 .entry(lane_idx)
                 .or_insert_with(|| app.store.snapshot(lane_idx, now));
 
-            let state_val = lane_state_value(
-                app.store.breaker_state_snapshot_in(pool_name, lane_idx),
-                app.store.cooldown_remaining_in(pool_name, lane_idx, now),
-                now,
-            );
-
-            let lane_label = view
+            let lane = view
                 .lane_view(lane_idx)
-                .expect("pool member lane index is in range")
-                .member
-                .to_string();
+                .expect("pool member lane index is in range");
+            let reading = match served.cell(pool_name, lane.member, lane.route) {
+                Some(breaker) => LaneReading::served(breaker, now),
+                None => LaneReading::stored(app, pool_name, lane_idx, now),
+            };
+            let lane_label = lane.member.to_string();
             let labels = crate::telemetry::stated_labels([
                 (words.member_set, pool_name),
                 (Some("lane"), &lane_label),
             ]);
-            metrics::gauge!(LANE_STATE, labels.clone()).set(state_val);
+            metrics::gauge!(LANE_STATE, labels.clone()).set(reading.state);
 
-            let avail = app.store.classify(pool_name, lane_idx, now);
-            emit_lane_gauges(labels, snap, &avail, now);
+            emit_lane_gauges(labels, snap, &reading);
         }
     }
 
@@ -134,26 +133,65 @@ pub async fn refresh_scrape_gauges(app: &App) -> Result<(), &'static str> {
         let snap = snap_cache
             .entry(lane_idx)
             .or_insert_with(|| app.store.snapshot(lane_idx, now));
-        let state_val = lane_state_value(
-            app.store.breaker_state_snapshot_in("", lane_idx),
-            app.store.cooldown_remaining_in("", lane_idx, now),
-            now,
-        );
-        let lane_model = view
+        let lane = view
             .lane_view(lane_idx)
-            .expect("the routed lane index is in range")
-            .member
-            .to_string();
+            .expect("the routed lane index is in range");
+        let reading = match served.lane(lane.member, lane.route) {
+            Some(breaker) => LaneReading::served(breaker, now),
+            None => LaneReading::stored(app, "", lane_idx, now),
+        };
+        let lane_model = lane.member.to_string();
         let labels = crate::telemetry::stated_labels([
             (words.member_set, model),
             (Some("lane"), &lane_model),
         ]);
-        metrics::gauge!(LANE_STATE, labels.clone()).set(state_val);
+        metrics::gauge!(LANE_STATE, labels.clone()).set(reading.state);
 
-        let avail = app.store.classify("", lane_idx, now);
-        emit_lane_gauges(labels, snap, &avail, now);
+        emit_lane_gauges(labels, snap, &reading);
     }
     money_result
+}
+
+/// One lane cell's breaker gauges: the state (0 closed, 1 half-open, 2 open), whether it is
+/// available, and when it may recover (ms, 0 = no hint).
+struct LaneReading {
+    state: f64,
+    available: bool,
+    recovery_hint_ms: u64,
+}
+
+impl LaneReading {
+    /// The cell as the breaker serving records into holds it.
+    fn served(breaker: crate::served_lanes::ServedBreaker, now: u64) -> Self {
+        Self {
+            state: lane_state_value(breaker.state(now), breaker.cooldown_remaining_s, now),
+            available: breaker.usable,
+            recovery_hint_ms: if breaker.usable {
+                0
+            } else {
+                breaker.cooldown_remaining_s.saturating_mul(1000)
+            },
+        }
+    }
+
+    /// The cell `pool` (`""` = the lane's default cell) of a lane no seat walks, from the lane
+    /// store.
+    fn stored(app: &App, pool: &str, lane_idx: usize, now: u64) -> Self {
+        let avail = app.store.classify(pool, lane_idx, now);
+        Self {
+            state: lane_state_value(
+                app.store.breaker_state_snapshot_in(pool, lane_idx),
+                app.store.cooldown_remaining_in(pool, lane_idx, now),
+                now,
+            ),
+            available: avail.is_ok(),
+            recovery_hint_ms: avail
+                .as_ref()
+                .err()
+                .and_then(|u| u.recovery_hint_ms(now))
+                .unwrap_or(0),
+        }
+    }
 }
 
 fn lane_state_value(
@@ -174,17 +212,10 @@ fn lane_state_value(
 fn emit_lane_gauges(
     labels: Vec<metrics::Label>,
     snap: &busbar_kernel::store::LaneSnapshot,
-    avail: &Result<(), busbar_kernel::store::Unavailable>,
-    now: u64,
+    reading: &LaneReading,
 ) {
-    metrics::gauge!(LANE_AVAILABLE, labels.clone()).set(if avail.is_ok() { 1.0 } else { 0.0 });
-
-    let hint_ms = avail
-        .as_ref()
-        .err()
-        .and_then(|u| u.recovery_hint_ms(now))
-        .unwrap_or(0);
-    metrics::gauge!(LANE_RECOVERY_HINT_MS, labels.clone()).set(hint_ms as f64);
+    metrics::gauge!(LANE_AVAILABLE, labels.clone()).set(if reading.available { 1.0 } else { 0.0 });
+    metrics::gauge!(LANE_RECOVERY_HINT_MS, labels.clone()).set(reading.recovery_hint_ms as f64);
     metrics::gauge!(LANE_INFLIGHT, labels.clone()).set(snap.inflight as f64);
     if let Some(available) = snap.available {
         metrics::gauge!(LANE_AVAILABLE_PERMITS, labels).set(available as f64);

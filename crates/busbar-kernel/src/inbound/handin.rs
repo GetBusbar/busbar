@@ -22,16 +22,13 @@ impl Head {
             query: self.query.clone(),
             fields: Vec::with_capacity(self.fields.len()),
         };
-        head.fields.extend(
-            self.fields
-                .iter()
-                .filter(|(name, _)| {
-                    !strips.iter().any(|strip| {
-                        strip.place == StripPlace::Field && strip.name.eq_ignore_ascii_case(name)
-                    })
-                })
-                .cloned(),
-        );
+        for field in &self.fields {
+            if !strips.iter().any(|strip| {
+                strip.place == StripPlace::Field && strip.name.eq_ignore_ascii_case(&field.0)
+            }) {
+                head.fields.push(field.clone());
+            }
+        }
         let is_key = |key: &str| {
             strips
                 .iter()

@@ -334,11 +334,12 @@ fn plane_retain_max() {
     );
 }
 
-/// DESIGN-REFINE MONEY-DECLARED-UNITS: a route's money units, the next free number after D_RETAIN_MAX.
+/// DESIGN-REFINE MONEY-DECLARED-UNITS: a route's money units, the next free number after D_REQUIRES_SECTION
+/// (first landed keeps its number; the batch numbering was not taken: numbers are never renumbered).
 #[test]
 fn plane_route_charges() {
     use plane::tag as p;
-    assert_eq!(p::D_ROUTE_CHARGES, 0x01AD);
+    assert_eq!(p::D_ROUTE_CHARGES, 0x01B3);
     assert!(is_describe(p::D_ROUTE_CHARGES) && p::LIST.contains(&p::D_ROUTE_CHARGES));
     assert!(!plane::RETIRED_TAGS.contains(&p::D_ROUTE_CHARGES));
     assert_ne!(p::D_ROUTE_CHARGES, p::D_ROUTE_SPAN);
@@ -346,11 +347,11 @@ fn plane_route_charges() {
 }
 
 /// D6: the plane's mount, the path of the one protected resource it is, the next free number after
-/// D_ROUTE_CHARGES (ABI batch 1 numbering: money first).
+/// D_ROUTE_CHARGES.
 #[test]
 fn plane_mount() {
     use plane::tag as p;
-    assert_eq!(p::D_MOUNT, 0x01AE);
+    assert_eq!(p::D_MOUNT, 0x01B4);
     assert!(is_describe(p::D_MOUNT) && p::LIST.contains(&p::D_MOUNT));
     assert!(!plane::RETIRED_TAGS.contains(&p::D_MOUNT));
     assert_ne!(p::D_MOUNT, p::D_RETAIN_MAX);
@@ -358,16 +359,16 @@ fn plane_mount() {
 }
 
 /// OBS-HEADER-ENTRY: the head-field rules of the entry-span choice, the next free numbers after
-/// D_MOUNT (ABI batch 1 numbering).
+/// D_ROUTE_SPAN and D_RETAIN_MAX, as landed first (numbers are never renumbered).
 #[test]
 fn plane_head_span() {
     use plane::tag as p;
     for (name, got, frozen) in [
-        ("D_HEAD_SPAN", p::D_HEAD_SPAN, 0x01AF),
-        ("HS_FIELD", p::HS_FIELD, 0x01B0),
-        ("HS_PREFIX", p::HS_PREFIX, 0x01B1),
-        ("HS_SPAN", p::HS_SPAN, 0x01B2),
-        ("HS_ROUTE", p::HS_ROUTE, 0x01B3),
+        ("D_HEAD_SPAN", p::D_HEAD_SPAN, 0x01AD),
+        ("HS_FIELD", p::HS_FIELD, 0x01AE),
+        ("HS_PREFIX", p::HS_PREFIX, 0x01AF),
+        ("HS_SPAN", p::HS_SPAN, 0x01B0),
+        ("HS_ROUTE", p::HS_ROUTE, 0x01B1),
     ] {
         assert_eq!(got, frozen, "plane::{name}");
         assert!(is_describe(got) && p::LIST.contains(&got), "plane::{name}");
@@ -527,7 +528,50 @@ fn common_formats() {
     assert!(!tag::RETIRED.contains(&tag::D_FORMATS));
     assert_eq!(size_of::<FormatsRec>(), 24);
     assert_eq!(FMT_CHECK_SETTLES, 2);
-    assert_eq!(FMT_KNOWN, FMT_CHECK_SETTLES);
+    assert_eq!(FMT_KNOWN, FMT_CHECK_SETTLES | crate::records::FMT_NARRATES);
+}
+
+/// D295: `BOOT_LINE` is a common answer tag with its frozen number, distinct from every other common tag and
+/// from every retired one; its body is the 8-byte BootLineRec; `FMT_NARRATES` is flags bit 2 and `OPEN_NARRATE`
+/// is open flag bit 1, beside `OPEN_DRY_RUN`.
+#[test]
+fn common_boot_line() {
+    use crate::plugin::{OPEN_DRY_RUN, OPEN_NARRATE};
+    use crate::records::{
+        BOOT_LINE_INFO, BOOT_LINE_STDERR, BootLineRec, FMT_CHECK_SETTLES, FMT_KNOWN, FMT_NARRATES,
+        tag,
+    };
+    assert_eq!(tag::BOOT_LINE, 0x0076);
+    for other in [
+        tag::TEXT,
+        tag::FAIL,
+        tag::TOKEN,
+        tag::NEED,
+        tag::NEED_RES,
+        tag::FACT,
+        tag::FACT_TEXT,
+        tag::PAIR,
+        tag::INSTANCE,
+        tag::CONFIG,
+        tag::CORE_CFG,
+        tag::ERROR,
+        tag::D_FORMATS,
+        tag::METRIC,
+        tag::REC_PRED,
+        tag::REC_PUT,
+        tag::REC_DEL,
+        tag::ENDPOINT,
+    ] {
+        assert_ne!(other, tag::BOOT_LINE, "{other:#06x} is not BOOT_LINE");
+    }
+    assert!(!tag::RETIRED.contains(&tag::BOOT_LINE));
+    assert_eq!(size_of::<BootLineRec>(), 8);
+    assert_eq!((BOOT_LINE_STDERR, BOOT_LINE_INFO), (1, 2));
+    assert_eq!(FMT_NARRATES, 4);
+    assert_eq!(FMT_KNOWN & FMT_NARRATES, FMT_NARRATES);
+    assert_eq!(FMT_NARRATES & FMT_CHECK_SETTLES, 0);
+    assert_eq!(OPEN_NARRATE, 2);
+    assert_eq!(OPEN_NARRATE & OPEN_DRY_RUN, 0);
 }
 
 /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 2): the plane's output document type (describe), the

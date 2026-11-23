@@ -11,7 +11,7 @@
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 
-use busbar_kernel_ledger::cost::{flat_card_present, split_plane_lane};
+use busbar_kernel_ledger::cost::{flat_rate_card_present, split_plane_lane};
 
 use crate::config::{RateEntryCfg, RootCfg};
 use crate::diagnostics::coded;
@@ -108,7 +108,7 @@ fn judge_owner(
     errors: &mut Vec<String>,
 ) {
     let present = if own.is_empty() {
-        flat_card_present(card.keys().map(|key| split_plane_lane(key).0))
+        flat_rate_card_present(card.keys().map(|key| split_plane_lane(key).0))
     } else {
         card.keys().any(|key| split_plane_lane(key).0 == own)
     };

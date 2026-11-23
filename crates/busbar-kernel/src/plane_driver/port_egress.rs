@@ -156,6 +156,31 @@ pub enum LaneHealth {
     DownSince(u64),
 }
 
+/// One pool member's breaker as the live generation holds it ([`PortUpstream::lane_breakers`]):
+/// the configured lane it serves and what the breaker serving records into says of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaneBreaker<'s> {
+    /// The pool whose walk reaches the member: the breaker cell the reading is of.
+    pub pool: &'s str,
+    /// The lane's configured model: the member's operator name.
+    pub model: &'s str,
+    /// The configured provider the member is served by.
+    pub provider: &'s str,
+    /// The provider's base URL, as the member's route dials it.
+    pub base_url: &'s str,
+    /// The Unix second the breaker began suppressing the member (0 = unknown start); `None`
+    /// while no cell of it suppresses.
+    pub suppressed_since: Option<u64>,
+    /// The member's cell in this pool admits a request now: not suppressed, no peer holding its
+    /// recovery probe, its lifetime budget not spent.
+    pub ready: bool,
+    /// Whole seconds of cooldown the member's cell in this pool has left, or zero.
+    pub cooldown_remaining_s: u64,
+    /// While suppressed: the reason the member's last stated hard-down gave, in the plane's own
+    /// words; `None` while not suppressed or when no hard-down stated one.
+    pub reason: Option<String>,
+}
+
 /// The production seam of `PortDriver::serve`: runs one session's walk. The seat holds it as a trait object, so this
 /// is where a session crosses from dynamic to static dispatch, once: `walk` makes the walk's members and carrier
 /// (concrete types) and awaits `run` over them, monomorphised for them. Its future is boxed: one allocation per
@@ -173,6 +198,11 @@ pub trait PortUpstream: Send + Sync {
     fn usable(&self, _now: u64) -> Option<LaneHealth> {
         None
     }
+    /// THE SEAT'S LANES AS ITS BREAKER HOLDS THEM at `now` (whole wall seconds): `visit` is handed
+    /// every member of every pool this walk reaches, once per pool, read from the breaker the live
+    /// generation's traffic and probes record into (the source of [`Self::usable`]). Reads only;
+    /// admits nothing. Default: no member.
+    fn lane_breakers<'s>(&'s self, _now: u64, _visit: &mut dyn FnMut(LaneBreaker<'s>)) {}
     fn walk<'a>(
         &'a self,
         facts: SessionFacts,
@@ -363,6 +393,7 @@ impl<F: FarEnd> Shared<'_, F> {
     fn far(&self, wants: &Wants) -> Option<&F> {
         if self.request_walk.is_some() && !self.admitted.get().is_some_and(AdmittedRequest::is_live)
         {
+            tracing::warn!("the request's egress walk has no live admission; no member is picked");
             return None;
         }
         Some(self.far.get_or_init(|| (self.make)(wants, None)))
@@ -748,6 +779,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                     provider,
                 } => {
                     let Some(target) = (s.targets)(&member_set, &name) else {
+                        tracing::warn!(member_set = %member_set, member = %name, "the picked member has no target in this seat; the walk passes it over");
                         continue;
                     };
                     // The plane's candidate states its member set and member as its own text, and whether
@@ -810,6 +842,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                     return Some(candidate);
                 }
                 Pick::Exhausted { retry_after, .. } => {
+                    tracing::warn!(picks = n, failure = ?far.failure(s.token), unsent = ?far.unsent(s.token), "the egress walk exhausted its members");
                     s.exhausted_wait.set(retry_after);
                     return None;
                 }
@@ -824,11 +857,17 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         // Never dialled and nothing to charge: the next pick settles the attempt and frees its permit.
     }
 
-    fn failed(&mut self, _member: &Candidate, failure: &Failure) {
+    fn failed(&mut self, member: &Candidate, failure: &Failure) {
+        self.failed_stating(member, failure, "");
+    }
+
+    fn failed_stating(&mut self, _member: &Candidate, failure: &Failure, reason: &str) {
         if let Some(far) = self.0.far.get() {
-            // The plane's own wait (a body Retry-After it read) rides with its verdict into the breaker (§12.3).
+            // The plane's own wait (a body Retry-After it read) and its words for why ride with its verdict into
+            // the breaker (§12.3): a hard-down keeps the reason for the operator's `/stats`.
             let wait = (failure.retry_after_s > 0).then_some(failure.retry_after_s);
-            far.judged_waiting(self.0.token, fault_of(failure), wait);
+            let reason = (!reason.is_empty()).then_some(reason);
+            far.judged_waiting(self.0.token, fault_of(failure), wait, reason);
             // The walk fails over from the attempt the plane judged.
             self.0.attempt_failed(far);
         }
@@ -1659,6 +1698,36 @@ impl PortUpstream for PortEgress {
             }
         }
         down.map(LaneHealth::DownSince)
+    }
+
+    fn lane_breakers<'s>(&'s self, now: u64, visit: &mut dyn FnMut(LaneBreaker<'s>)) {
+        let breaker = (self.egress.breaker)();
+        let token = self.token();
+        for (pool, walked) in &self.egress.member_sets {
+            for member in &walked.members {
+                let Some(route) = self.egress.routes.get(&member.destination) else {
+                    continue;
+                };
+                let suppressed_since = breaker.suppressed_since(member.destination, now);
+                visit(LaneBreaker {
+                    pool: pool.as_str(),
+                    model: std::str::from_utf8(operator_name(member.name.as_str().as_bytes()))
+                        .expect("a qualified UTF-8 member has a UTF-8 operator name"),
+                    provider: route.provider.as_str(),
+                    base_url: &route.base_url,
+                    suppressed_since,
+                    ready: breaker.ready(pool.as_str(), member.destination, now, &token),
+                    cooldown_remaining_s: breaker.cooldown_remaining(
+                        pool.as_str(),
+                        member.destination,
+                        now,
+                        &token,
+                    ),
+                    reason: suppressed_since
+                        .and_then(|_| breaker.hard_down_reason(member.destination)),
+                });
+            }
+        }
     }
 
     fn walk<'a>(

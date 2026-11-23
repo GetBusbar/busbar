@@ -717,6 +717,11 @@ async fn run(
             ),
         ))
     });
+    // Bootstrap opens the Store before the full converting configuration is resolved. Judge its
+    // authored references now: opening may settle away an unused setting, so neither the later
+    // conversion check nor the restarted boot can recover an undeclared reference it held.
+    config_validate::check_undeclared_references(&base_cfg, &deploy.plugins)
+        .unwrap_or_else(|error| die(error));
     let authoring_seal = busbar_kernel::seal::acquire();
     let base_store_settings = serde_json::to_value(
         base_cfg
@@ -1306,6 +1311,7 @@ async fn run(
         deploy,
         definitions: defs,
         library_join: serving_ready.library_join(),
+        narration: serving_ready.narration(),
         base_hook_names,
         base_group_names,
         config_path: config_path.clone(),
@@ -2294,6 +2300,11 @@ mod work_budget;
 #[cfg(all(test, distribution_root, unix))]
 #[path = "tests/native_local_money.rs"]
 mod native_local_money;
+
+/// D228 STATS-LANES-FROM-SEATS: `/stats` states a lane its upstream refused dead, with the reason, on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/native_stats_lanes.rs"]
+mod native_stats_lanes;
 
 /// MONEY, UD-90: a migrated 1.5.5 LLM config is charged exactly as 1.5.5 charged it, on the fixture.
 #[cfg(all(test, distribution_root, unix, linked_section_pools))]

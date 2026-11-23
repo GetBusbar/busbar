@@ -18,7 +18,7 @@ fn nano_rate_refuses_a_rate_that_is_not_a_whole_number_of_nano_units() {
         assert_eq!(
             crate::cost::representable_nano_rate(refused),
             None,
-            "{refused} µ/unit is a rate the card cannot hold — never rounded to one it can"
+            "{refused} µ/unit is a rate the rate card cannot hold — never rounded to one it can"
         );
     }
     for (micro, nanos) in [
@@ -73,10 +73,10 @@ fn nano_rate_ceiling_is_a_checked_integer_multiply() {
     );
 }
 
-/// The card carries the integer rates straight through, per class, with no swapping between them.
+/// The rate card carries the integer rates straight through, per class, with no swapping between them.
 #[test]
 fn card_carries_integer_rates_per_class() {
-    let c = card4("quad", [1.0, 2.0, 0.5, 4.0], 0);
+    let c = rate_card4("quad", [1.0, 2.0, 0.5, 4.0], 0);
     let r = c.lane_rates("quad").expect("the lane is priced");
     assert_eq!(
         (
@@ -89,19 +89,19 @@ fn card_carries_integer_rates_per_class() {
     );
 }
 
-/// The three outcomes of a rate lookup, which are the whole pricing posture: no card is a
+/// The three outcomes of a rate lookup, which are the whole pricing posture: no rate card is a
 #[test]
 fn lane_lookup_has_exactly_three_outcomes() {
     let none = RateCard::absent(3);
     assert!(!none.pricing_enabled());
     assert!(
         !none.lane_unpriced("anything"),
-        "with no card there is nothing to be missing from"
+        "with no rate card there is nothing to be missing from"
     );
     let view = none.lane_rates("anything").expect("a zero-rate view");
     assert_eq!(view.nanos_per_unit(INPUT), 0);
 
-    let present = card("known", 1.0, 1.0, 0);
+    let present = rate_card("known", 1.0, 1.0, 0);
     assert!(present.pricing_enabled());
     assert!(!present.lane_unpriced("known"));
     assert!(present.lane_unpriced("mystery"));
@@ -116,11 +116,11 @@ fn fee_line_unit_price_is_cents_lifted_to_nano_units() {
     assert_eq!(c.fee_unit_price_nanos() % crate::cost::NANOS_PER_CENT, 0);
 }
 
-/// ITEM 22: A RATE THE CARD CANNOT HOLD IS NOT A RATE OF ZERO.
+/// ITEM 22: A RATE THE RATE CARD CANNOT HOLD IS NOT A RATE OF ZERO.
 #[test]
 fn a_sub_quantum_rate_is_unpriced_on_the_card_and_refuses_never_priced_at_zero() {
     let per_byte = 0.10 * 1_000_000.0 / 1_073_741_824.0;
-    let card = RateCard::from_micro_rates(
+    let rate_card = RateCard::from_micro_rates(
         [
             (LaneClass::new("m", "bytes"), per_byte),
             (LaneClass::new("m", "tiny"), 0.0004),
@@ -129,7 +129,7 @@ fn a_sub_quantum_rate_is_unpriced_on_the_card_and_refuses_never_priced_at_zero()
         ],
         0,
     );
-    let rates = card.lane_rates("m").expect("the lane is named");
+    let rates = rate_card.lane_rates("m").expect("the lane is named");
     assert!(
         !rates.class_priced("bytes"),
         "never priced-at-zero while claiming priced"
@@ -141,11 +141,11 @@ fn a_sub_quantum_rate_is_unpriced_on_the_card_and_refuses_never_priced_at_zero()
         "a rate CONFIGURED at zero is the explicit zero row (#77(5)), not a refusal"
     );
     assert_eq!(
-        card.refused_cells(),
+        rate_card.refused_cells(),
         &[LaneClass::new("m", "bytes"), LaneClass::new("m", "tiny")]
     );
 
-    let history = History::opening(card, 0);
+    let history = History::opening(rate_card, 0);
     let one = crate::cost::price_ledger(
         &[crate::cost::LedgerEntry::new("m", 0)
             .with_whole("output", 10)
@@ -154,7 +154,7 @@ fn a_sub_quantum_rate_is_unpriced_on_the_card_and_refuses_never_priced_at_zero()
     );
     assert!(
         matches!(one, Err(crate::cost::MoneyError::ClassUnpriced { ref class, .. }) if class == "bytes"),
-        "#42: a hit class the card cannot price REFUSES; got {one:?}"
+        "#42: a hit class the rate card cannot price REFUSES; got {one:?}"
     );
 
     assert_eq!(crate::cost::representable_nano_rate(0.001), Some(1));
@@ -169,8 +169,8 @@ fn a_sub_quantum_rate_is_unpriced_on_the_card_and_refuses_never_priced_at_zero()
 /// A LANE'S RATES PRICE NO USAGE REPORT: a report is a spend, and every spend is `Tally`'s.
 #[test]
 fn a_report_is_priced_by_the_spend_fold_and_a_silent_class_refuses() {
-    let card = RateCard::from_micro_rates([(LaneClass::new("m", "input"), 2.5)], 0);
-    let mut priced = crate::cost::Tally::at_card(&card);
+    let rate_card = RateCard::from_micro_rates([(LaneClass::new("m", "input"), 2.5)], 0);
+    let mut priced = crate::cost::Tally::at_rate_card(&rate_card);
     priced
         .row(
             "m",
@@ -186,7 +186,7 @@ fn a_report_is_priced_by_the_spend_fold_and_a_silent_class_refuses() {
         "1,000 units at 2.5 micro-units is 2,500,000 nano-units"
     );
 
-    let mut silent = crate::cost::Tally::at_card(&card);
+    let mut silent = crate::cost::Tally::at_rate_card(&rate_card);
     assert!(
         matches!(
             silent.row(
@@ -198,16 +198,16 @@ fn a_report_is_priced_by_the_spend_fold_and_a_silent_class_refuses() {
             ),
             Err(crate::cost::MoneyError::ClassUnpriced { ref class, .. }) if class == "output"
         ),
-        "a class the present card is silent about refuses; it is never sized at nothing"
+        "a class the present rate card is silent about refuses; it is never sized at nothing"
     );
 }
 
-/// **A CORRECTED CARD IS THE CARD WITH THE NAMED CELLS SET** (#79): every other lane,
+/// **A CORRECTED RATE CARD IS THE RATE CARD WITH THE NAMED CELLS SET** (#79): every other lane,
 #[test]
 fn a_corrected_card_keeps_everything_it_does_not_name() {
     let tiers =
         |input: u64, output: u64| super::units4(Some(input), Some(output), Some(0), Some(0));
-    let card = RateCard::from_config(
+    let rate_card = RateCard::from_config(
         Some([
             ("lane-g", tiers(2_000, 8_000)),
             ("lane-c", tiers(3_000, 15_000)),
@@ -215,15 +215,16 @@ fn a_corrected_card_keeps_everything_it_does_not_name() {
         ]),
         3,
     );
-    let nanos = |card: &RateCard, lane: &str, class: &str| {
-        card.lane_rates(lane)
+    let nanos = |rate_card: &RateCard, lane: &str, class: &str| {
+        rate_card
+            .lane_rates(lane)
             .filter(|r| r.class_priced(class))
             .map(|r| r.nanos_per_unit(class))
     };
 
-    let corrected = card
+    let corrected = rate_card
         .corrected([(LaneClass::new("lane-g", "input"), 1_000)], None)
-        .expect("the flat card is present");
+        .expect("the flat rate card is present");
     assert_eq!(nanos(&corrected, "lane-g", "input"), Some(1_000));
     assert_eq!(nanos(&corrected, "lane-g", "output"), Some(8_000));
     assert_eq!(nanos(&corrected, "lane-c", "output"), Some(15_000));
@@ -233,12 +234,12 @@ fn a_corrected_card_keeps_everything_it_does_not_name() {
     );
     assert_eq!(corrected.fee(), 3, "a fee it does not name is kept");
 
-    let corrected = card
+    let corrected = rate_card
         .corrected(
             [(LaneClass::new("plane-b\u{1f}search", "input"), 9_000)],
             Some(7),
         )
-        .expect("plane-b's card is present");
+        .expect("plane-b's rate card is present");
     assert_eq!(
         nanos(&corrected, "plane-b\u{1f}search", "input"),
         Some(9_000)
@@ -250,23 +251,25 @@ fn a_corrected_card_keeps_everything_it_does_not_name() {
     assert_eq!(
         nanos(&corrected, "lane-g", "input"),
         Some(2_000),
-        "the flat card is untouched"
+        "the flat rate card is untouched"
     );
     assert_eq!(corrected.fee(), 7, "a named fee replaces the fee");
 
     assert!(
-        card.corrected([(LaneClass::new("plane-c\u{1f}hop", "bytes"), 1)], None)
+        rate_card
+            .corrected([(LaneClass::new("plane-c\u{1f}hop", "bytes"), 1)], None)
             .is_none(),
-        "a plane with no card of its own has billing off; a correction cannot switch it on"
+        "a plane with no rate card of its own has billing off; a correction cannot switch it on"
     );
     assert!(
         RateCard::absent(3)
             .corrected([(LaneClass::new("lane-g", "input"), 1)], None)
             .is_none(),
-        "an absent flat card has nowhere for a cell to land"
+        "an absent flat rate card has nowhere for a cell to land"
     );
     assert!(
-        card.corrected([(LaneClass::new("plane-b\u{1f}", "input"), 1)], None)
+        rate_card
+            .corrected([(LaneClass::new("plane-b\u{1f}", "input"), 1)], None)
             .is_none(),
         "a cell naming no lane"
     );
@@ -275,15 +278,15 @@ fn a_corrected_card_keeps_everything_it_does_not_name() {
             .corrected(std::iter::empty(), Some(5))
             .map(|c| (c.fee(), c.pricing_enabled())),
         Some((5, false)),
-        "a fee alone corrects an absent card's fee and leaves billing off"
+        "a fee alone corrects an absent rate card's fee and leaves billing off"
     );
 }
 
-/// **A CORRECTED CELL IS NO LONGER A REFUSED ONE** (#79, #42). A card that could not represent
+/// **A CORRECTED CELL IS NO LONGER A REFUSED ONE** (#79, #42). A rate card that could not represent
 #[test]
 fn a_correction_that_prices_a_refused_cell_takes_it_off_the_refused_list() {
     let unrepresentable = crate::cost::representable_nano_rate(0.0001);
-    let card = RateCard::from_config(
+    let rate_card = RateCard::from_config(
         Some([
             (
                 "lane-g",
@@ -296,22 +299,26 @@ fn a_correction_that_prices_a_refused_cell_takes_it_off_the_refused_list() {
         ]),
         0,
     );
-    let plane_refused = |card: &RateCard| {
-        card.plane_lane("plane-b\u{1f}search")
+    let plane_refused = |rate_card: &RateCard| {
+        rate_card
+            .plane_lane("plane-b\u{1f}search")
             .0
             .refused_cells()
             .to_vec()
     };
     assert_eq!(
-        card.refused_cells(),
+        rate_card.refused_cells(),
         [
             LaneClass::new("lane-g", "input"),
             LaneClass::new("lane-g", "output")
         ]
     );
-    assert_eq!(plane_refused(&card), [LaneClass::new("search", "input")]);
+    assert_eq!(
+        plane_refused(&rate_card),
+        [LaneClass::new("search", "input")]
+    );
 
-    let corrected = card
+    let corrected = rate_card
         .corrected(
             [
                 (LaneClass::new("lane-g", "input"), 1_000),
@@ -319,7 +326,7 @@ fn a_correction_that_prices_a_refused_cell_takes_it_off_the_refused_list() {
             ],
             None,
         )
-        .expect("both cards are present");
+        .expect("both rate cards are present");
     assert_eq!(
         corrected.refused_cells(),
         [LaneClass::new("lane-g", "output")],
