@@ -241,7 +241,7 @@ impl PlaneMoney {
         // origin read that same text.
         let session_lane = request.context().instance_lane().clone();
         let lane = super::Lane::shared(session_lane.clone());
-        let request_pool = shared(request.member_set());
+        let request_set = shared(request.member_set());
         let plan = request
             .cost()
             .plan_chain(request.key())
@@ -271,7 +271,7 @@ impl PlaneMoney {
         self.install_native_pending_with(key, pending, |open| {
             let parts = PartitionedUsageV1 {
                 version: 1,
-                request_pool,
+                request_pool: request_set,
                 routing_generation: routing_generation.get(),
                 attempt_limit: attempt_limit.get(),
                 declared_classes,

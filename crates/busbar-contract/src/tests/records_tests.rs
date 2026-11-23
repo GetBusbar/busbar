@@ -686,3 +686,7 @@ fn key_fields_name_every_emitted_field() {
         "KEY_FIELDS lists a field twice or lists a scope-kind field other than allowed_pools"
     );
 }
+
+/// The stored-key scope wire guard (GENERIC-MEMBERS section 5.3): green today, must stay green.
+#[path = "key_scope_wire.rs"]
+mod key_scope_wire;

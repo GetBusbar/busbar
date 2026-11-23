@@ -13,7 +13,6 @@ fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> RootCfg {
     config::RootCfg {
         login_limits: Default::default(),
         plane_defs: Default::default(),
-        plane_pools: Default::default(),
         plane_sections: Default::default(),
         grammar: crate::config::GrammarField::bound(crate::config::Grammar::empty()),
         min3: Default::default(),
@@ -226,7 +225,10 @@ fn test_validate_rejects_oversized_inbound_and_webhook_concurrency_limits() {
 
 #[test]
 fn test_minimal_model_config_without_max_concurrent_deserializes() {
-    let m: config::ModelCfg = busbar_contract::yaml::from_str("provider: myprovider\n")
+    let deploy: busbar_contract::yaml::Value =
+        busbar_contract::yaml::from_str("models:\n  m:\n    provider: myprovider\n").unwrap();
+    let m = config::member_sets::read_members(&deploy, &crate::tests::LLM_SETS, &|_: &str| false)
+        .map(|mut members| members.remove("m").expect("the member is read"))
         .expect("a model config with only `provider` must load (max_concurrent is optional)");
     assert_eq!(m.provider, "myprovider");
     assert_eq!(
@@ -587,7 +589,7 @@ fn test_allow_override_matches_obfuscated_spellings() {
 fn test_removed_member_keys_rejected_at_parse() {
     let legacy_cost =
         "members:\n  - model: m\n    cost_per_mtok: { input_utok: 1.0, output_utok: 2.0 }\n";
-    let err = busbar_contract::yaml::from_str::<config::PoolCfg>(legacy_cost)
+    let err = crate::tests::read_pool(legacy_cost)
         .expect_err("the removed cost_per_mtok member key must fail to parse");
     assert!(
         err.to_string().contains("unknown field"),
@@ -595,16 +597,15 @@ fn test_removed_member_keys_rejected_at_parse() {
     );
 
     let legacy_target = "members:\n  - target: m\n";
-    let err = busbar_contract::yaml::from_str::<config::PoolCfg>(legacy_target)
+    let err = crate::tests::read_pool(legacy_target)
         .expect_err("the retired target: member key must fail to parse");
     assert!(
         err.to_string().contains("unknown field"),
         "expected an unknown-field error for target; got: {err}"
     );
 
-    let ok =
-        busbar_contract::yaml::from_str::<config::PoolCfg>("members:\n  - model: m\n").unwrap();
-    assert_eq!(ok.members[0].model, "m");
+    let ok = crate::tests::read_pool("members:\n  - model: m\n").unwrap();
+    assert_eq!(ok.members[0].name, "m");
 }
 
 #[test]

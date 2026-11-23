@@ -53,10 +53,26 @@ fn provider_tables_match_owned_input_deserializers() {
     );
 }
 
+/// One model entry read by the one member reader (`config::member_sets::read_members`), as a serde
+/// type. Only core's member keys are judged here: the plane's own (`default_max_tokens`, `reasoning`,
+/// `prompt_caching`, `upstream_model`) are its schema's and its check's, so no case states one.
+struct OneModel;
+
+impl<'de> serde::Deserialize<'de> for OneModel {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use busbar_contract::yaml::Value;
+        let entry = busbar_contract::yaml::untyped(deserializer)?;
+        let models = Value::Map(vec![(Value::from("m"), entry)]);
+        let block = Value::Map(vec![(Value::from("models"), models)]);
+        busbar_kernel::config::member_sets::read_members(&block, &LLM, &|_: &str| false)
+            .map(|_| OneModel)
+            .map_err(|why| serde::de::Error::custom(why.join("; ")))
+    }
+}
+
 #[test]
 fn model_table_preserves_nullable_defaults_and_integer_tokens() {
-    use busbar_contract::config::ModelCfg;
-    agrees::<ModelCfg>(
+    agrees::<OneModel>(
         "Model",
         &[
             json!({"provider":"p"}),
@@ -66,22 +82,78 @@ fn model_table_preserves_nullable_defaults_and_integer_tokens() {
             json!({"provider":"p","max_requests":i64::MIN}),
             json!({"provider":"p","max_requests":u64::MAX}),
             json!({"provider":"p","max_requests":1.0}),
-            json!({"provider":"p","max_concurrent":null,"reasoning":null}),
-            json!({"provider":"p","max_concurrent":0,"default_max_tokens":0}),
+            json!({"provider":"p","max_concurrent":null}),
+            json!({"provider":"p","max_concurrent":0}),
             json!({"provider":"p","max_concurrent":-1}),
-            json!({"provider":"p","default_max_tokens":u64::from(u32::MAX)+1}),
             json!({"provider":"p","attempt_timeout_ms":u64::MAX}),
-            json!({"provider":"p","prompt_caching":true}),
             json!({"provider":"p","unexpected":true}),
         ],
     );
 }
 
+/// The llm plane's member-set facts, as its describe states them: what the `Pool` and `PoolMember`
+/// tables are generated for.
+const LLM: busbar_kernel::config::member_sets::MemberSetDecl<'static> =
+    busbar_kernel::config::member_sets::MemberSetDecl {
+        instance: "llm",
+        root_term: "pools",
+        member_paths: &["/models/*"],
+        set_paths: &["/*"],
+        scope_kinds: &["pool"],
+        words: busbar_contract::member_set::MemberSetWords {
+            set: "pool",
+            sets: "pools",
+            member: "model",
+            members: "models",
+        },
+        want_keys: &["context_max"],
+    };
+
+/// One member set entry read by the one reader (`config::member_sets::read_sets`) in the llm plane's
+/// words, as a serde type: null reads as an empty set (the document grammar), any other entry that
+/// is no mapping is refused.
+struct OneSet;
+
+impl<'de> serde::Deserialize<'de> for OneSet {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use busbar_contract::yaml::{Value, ValueExt as _};
+        let mut entry = busbar_contract::yaml::untyped(deserializer)?;
+        if entry.is_null() {
+            entry = Value::Map(Vec::new());
+        }
+        let Some(pairs) = entry.as_mapping_mut() else {
+            return Err(serde::de::Error::custom("a member set is a mapping"));
+        };
+        if !pairs.iter().any(|(key, _)| key.as_str() == Some("members")) {
+            pairs.push((Value::from("members"), Value::Null));
+        }
+        let block = Value::Map(vec![(Value::from("s"), entry)]);
+        busbar_kernel::config::member_sets::read_sets(&block, &LLM, &|key: &str| key == "reasoning")
+            .map(|_| OneSet)
+            .map_err(|why| serde::de::Error::custom(why.join("; ")))
+    }
+}
+
+/// One member of a set read by the one reader in the llm plane's words, as a serde type.
+struct OneMember;
+
+impl<'de> serde::Deserialize<'de> for OneMember {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use busbar_contract::yaml::Value;
+        let member = busbar_contract::yaml::untyped(deserializer)?;
+        let set = Value::Map(vec![(Value::from("members"), Value::Array(vec![member]))]);
+        let block = Value::Map(vec![(Value::from("s"), set)]);
+        busbar_kernel::config::member_sets::read_sets(&block, &LLM, &|key: &str| key == "reasoning")
+            .map(|_| OneMember)
+            .map_err(|why| serde::de::Error::custom(why.join("; ")))
+    }
+}
+
 #[test]
 fn pool_table_preserves_shorthand_reserved_keys_and_custom_serde() {
-    use busbar_kernel::config::pools::{PoolCfg, PoolMember};
-    agrees::<PoolMember>(
-        "PoolMember",
+    // The one reader reads a set through the YAML value tree, so it is held to the document grammar.
+    agrees::<OneMember>(
+        "PoolDocumentMember",
         &[
             json!("a"),
             json!(""),
@@ -95,8 +167,8 @@ fn pool_table_preserves_shorthand_reserved_keys_and_custom_serde() {
             json!({"model":"a","cost_per_mtok":1}),
         ],
     );
-    agrees::<PoolCfg>(
-        "Pool",
+    agrees::<OneSet>(
+        "PoolDocument",
         &[
             json!({}),
             json!({"members":["a",{"model":"b","tier":null}]}),
@@ -126,11 +198,11 @@ fn pool_table_preserves_shorthand_reserved_keys_and_custom_serde() {
     // which is callable without installing a plane and owns reserved-key extraction.
     #[derive(serde::Deserialize)]
     struct PoolsInput(
-        #[serde(deserialize_with = "pools_input")] busbar_contract::section::Section<PoolCfg>,
+        #[serde(deserialize_with = "pools_input")] busbar_contract::section::Section<OneSet>,
     );
     fn pools_input<'de, D: serde::Deserializer<'de>>(
         deserializer: D,
-    ) -> Result<busbar_contract::section::Section<PoolCfg>, D::Error> {
+    ) -> Result<busbar_contract::section::Section<OneSet>, D::Error> {
         busbar_contract::section::split_section(deserializer, "pools", "pool", |_, _| Ok(()))
     }
     agrees::<PoolsInput>(

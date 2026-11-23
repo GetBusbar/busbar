@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! What the pool does AFTER the walk finds nowhere to send.
+//! What the member set does AFTER the walk finds nowhere to send.
 
 use busbar_contract::caps::{Pass, Route};
 
@@ -12,18 +12,18 @@ use crate::walk::WalkPorts;
 /// The wait a shed advertises when nothing else justifies a longer one, in whole seconds.
 pub const AT_CAPACITY_RETRY_AFTER_SECS: u64 = 2;
 
-/// The wait a shed advertises, reflecting the actual reason the pool had nowhere to send.
+/// The wait a shed advertises, reflecting the actual reason the member set had nowhere to send.
 pub fn retry_after_secs(
     breaker: &dyn Breaker,
     members: &[Member],
-    pool: &str,
+    set: &str,
     now: u64,
     token: &Pass<Route>,
 ) -> u64 {
     members
         .iter()
         .filter(|m| breaker.admissible(m.destination))
-        .map(|m| breaker.cooldown_remaining(pool, m.destination, now, token))
+        .map(|m| breaker.cooldown_remaining(set, m.destination, now, token))
         .filter(|remaining| *remaining > 0)
         .min()
         .unwrap_or(AT_CAPACITY_RETRY_AFTER_SECS)
@@ -33,7 +33,7 @@ pub fn retry_after_secs(
 /// THE LAST RESORT: the member with the soonest cooldown and a free slot, even though it is
 pub fn least_bad(
     ports: &WalkPorts<'_>,
-    pool: &Pool,
+    set: &Pool,
     members: &[Member],
     now: u64,
     token: &Pass<Route>,
@@ -50,7 +50,7 @@ pub fn least_bad(
                 let cooldown =
                     ports
                         .breaker
-                        .cooldown_remaining(&pool.name, m.destination, now, token);
+                        .cooldown_remaining(&set.name, m.destination, now, token);
                 ((cooldown, position), m)
             })
             .filter(|(rank, _)| tried.is_none_or(|last| *rank > last))

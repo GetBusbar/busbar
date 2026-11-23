@@ -117,8 +117,9 @@ fn catalog_lanes(
 /// name are refused rather than merged.
 fn catalog_member_sets(
     catalogs: &ProviderCatalogs,
-) -> Result<Vec<(&str, &config::PoolCfg)>, String> {
-    let mut sets = std::collections::BTreeMap::<&str, (&str, &config::PoolCfg)>::new();
+) -> Result<Vec<(&str, &config::member_sets::MemberSetCfg)>, String> {
+    let mut sets =
+        std::collections::BTreeMap::<&str, (&str, &config::member_sets::MemberSetCfg)>::new();
     for (instance, plan) in catalogs {
         for set in plan.member_sets().values() {
             let RouteKind::NamedMemberSet(name) = &set.kind else {
@@ -2253,10 +2254,10 @@ async fn build_app_native(
     for &(name, set) in &named_sets {
         let mut members: Vec<SetMemberInput> = Vec::with_capacity(set.members.len());
         for m in set.members.iter() {
-            let Some(&lane_idx) = by_member.get(&m.model) else {
+            let Some(&lane_idx) = by_member.get(&m.name) else {
                 return Err(format!(
                     "member set '{name}' names member '{}', which no lane holds",
-                    m.model
+                    m.name
                 ));
             };
             members.push(SetMemberInput {
@@ -2369,8 +2370,7 @@ async fn build_app_native(
         // was refused by name at validation (`config_validate::storeless_refusals`).
         let storeless = cfg.store.is_none();
 
-        let stateful = cfg.plane_defs.values().any(|d| !d.def_names().is_empty())
-            || cfg.plane_pools.values().any(|p| !p.is_empty());
+        let stateful = cfg.plane_defs.values().any(|d| !d.def_names().is_empty());
 
         let core = boot_store.ok_or_else(|| {
             "normal app boot requires the admitted CoreStore from Startup".to_string()
@@ -2629,14 +2629,6 @@ async fn build_app_native(
     let incremental_scan =
         std::env::var_os("BUSBAR_INCREMENTAL_SCAN").is_some_and(|v| !v.is_empty() && v != "0");
 
-    let plane_member_sets = cfg
-        .plane_pools
-        .iter()
-        .filter_map(|(section, sets)| {
-            crate::plane_driver::registry::plane_decl_for_config_section(section)
-                .map(|decl| (decl.key, sets.clone()))
-        })
-        .collect();
     let auth = auth_mw.clone();
 
     let plugin_registry = plugin_registry.clone();
@@ -2758,7 +2750,6 @@ async fn build_app_native(
             store,
             session_store,
             incremental_scan,
-            plane_pools: plane_member_sets,
             auth,
             plugin_registry,
             hook_registry,

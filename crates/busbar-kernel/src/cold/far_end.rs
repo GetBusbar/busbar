@@ -5,6 +5,6 @@
 /// The audit resource of an upstream dial no `insecure_transport` acceptance covers
 /// (`dest:<host>:<instance>`, as the connector writes for a Need), spelled only on that refusal.
 #[cold]
-pub(crate) fn insecure_dial_resource(destination: &str, pool: &str) -> String {
-    format!("dest:{destination}:{pool}")
+pub(crate) fn insecure_dial_resource(destination: &str, member_set: &str) -> String {
+    format!("dest:{destination}:{member_set}")
 }

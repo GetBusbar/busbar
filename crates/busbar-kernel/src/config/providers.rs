@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-pub use busbar_contract::config::ModelCfg;
-
 use std::collections::{BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
@@ -1133,7 +1131,7 @@ pub fn merge_tables(mut catalog: ProviderTable, deployment: ProviderTable) -> Pr
 }
 
 fn dialect_key() -> &'static str {
-    busbar_contract::section::MODEL_PROTOCOL_KEYS[0]
+    busbar_contract::member_set::MEMBER_PROTOCOL_KEYS[0]
 }
 
 const ERROR_MAP_KEY: &str = "error_map";

@@ -196,13 +196,13 @@ pub enum ClassDirection {
 
 /// How wide a bucket's cap reaches.
 ///
-/// A scope-limited bucket draws only when its scope equals the effective pool name, and a draw on
+/// A scope-limited bucket draws only when its scope equals the effective member-set name, and a draw on
 /// a scope the unit did not route through is released at the routing step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize)]
 pub enum BucketScope {
-    /// Every pool.
+    /// Every member set.
     All,
-    /// One named pool, validated against the configured pools.
+    /// One named member set, validated against the configured member sets.
     Pool(&'static str),
 }
 

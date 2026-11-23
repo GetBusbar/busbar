@@ -153,7 +153,7 @@ impl DocumentCommit {
                 "config_version": self.installed.config_version,
                 "configuration": self.configuration,
                 "reload_to_apply": self.reload_to_apply,
-                "note": "stored and installed as configuration; reload_to_apply paths require a process restart. plane_refresh observes only synchronous ordinary door callbacks; it does not acknowledge listener, model, credential, fallback, transport, or asynchronous plugin activation",
+                "note": format!("stored and installed as configuration; reload_to_apply paths require a process restart. plane_refresh observes only synchronous ordinary door callbacks; it does not acknowledge listener, {}, credential, fallback, transport, or asynchronous plugin activation", super::handlers::fallback_words().member),
             }),
         ))
     }
@@ -558,7 +558,11 @@ fn shadowed_path(doc: &OverlayDoc, patch: &DocumentPatch) -> Result<Option<Strin
         paths.push(format!("/hooks{}", pointer(name)));
     }
     if !doc.global_hooks.is_empty() {
-        paths.push("/pools/hooks".into());
+        // Core's one every-walk list is written under the fallback plane's root term (where the
+        // 1.5.5 all-sets `hooks` list sat), the same place its attach target edits.
+        if let Some(root) = super::hook_attachments::global_root() {
+            paths.push(format!("{}/hooks", pointer(root)));
+        }
     }
     for name in doc.groups.keys().chain(doc.deleted_groups.iter()) {
         paths.push(format!("/groups{}", pointer(name)));
@@ -715,6 +719,43 @@ mod tests {
             .is_err());
         }
         assert!(serde_json::from_value::<DocumentRequest>(json!({"document_patch": {}})).is_ok());
+    }
+
+    /// Core's one every-walk list shadows a document edit only under the fallback plane's root
+    /// term (where the llm plane's image keeps it, `pools`), never under another plane's.
+    #[test]
+    fn the_every_walk_list_shadows_only_the_fallback_plane_s_hooks() {
+        use busbar_kernel::test_hooks::member_sets::{bind, Described};
+        let plane = |key, fallback, root_term| Described {
+            key,
+            fallback,
+            root_term,
+            words: busbar_contract::member_set::MemberSetWords::CORE,
+            scope_kinds: &[],
+            member_paths: &[],
+            member_set_paths: &["/*"],
+        };
+        bind(&[
+            plane("shadow-pools", true, "pools"),
+            plane("shadow-fleet", false, "fleet"),
+        ]);
+        let doc = OverlayDoc {
+            global_hooks: vec!["h".to_owned()],
+            ..OverlayDoc::default()
+        };
+        let set = |path: &str| DocumentPatch::from_value(json!({"set": {path: ["x"]}})).unwrap();
+        assert_eq!(
+            shadowed_path(&doc, &set("/pools/hooks"))
+                .unwrap()
+                .as_deref(),
+            Some("/pools/hooks")
+        );
+        assert_eq!(shadowed_path(&doc, &set("/fleet/hooks")).unwrap(), None);
+        assert_eq!(
+            shadowed_path(&OverlayDoc::default(), &set("/pools/hooks")).unwrap(),
+            None,
+            "an empty every-walk list shadows nothing"
+        );
     }
 
     #[test]

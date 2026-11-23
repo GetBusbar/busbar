@@ -190,7 +190,9 @@ fn snapshot(cfg: &super::RootCfg, deploy: &DeployCfg) -> String {
     for name in model_names {
         let m = crate::tests::pools_model(deploy, &name);
         let dmt = m
-            .default_max_tokens
+            .params
+            .get("default_max_tokens")
+            .and_then(busbar_contract::yaml::ValueExt::as_u64)
             .map_or_else(|| "-".to_string(), |v| v.to_string());
         let mc = m
             .max_concurrent

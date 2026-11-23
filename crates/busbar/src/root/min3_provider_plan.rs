@@ -88,6 +88,19 @@ pub(crate) fn descriptors(files: &FileImages) -> Result<Vec<ProviderPlane>, Stri
                 .paths(busbar_plugin_abi::plane::tag::D_GROUP_PATH)
                 .map(str::to_owned)
                 .collect(),
+            // The words the start stage read off this plane's row (its `noun.*` slots).
+            words: busbar_kernel::plane_driver::registry::words_of(instance),
+            want_keys: described
+                .plane_describe()
+                .map(|describe| {
+                    describe
+                        .want_keys
+                        .iter()
+                        .map(|key| key.to_string())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            settings_schema: described.schema.as_deref().map(str::to_owned),
         });
     }
     Ok(out)

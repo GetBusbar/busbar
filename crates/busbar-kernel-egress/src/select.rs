@@ -17,21 +17,21 @@ use crate::ports::{Admit, Breaker, DestinationId, MemberPermits, Permit, Unavail
 mod test_support;
 
 /// The request's own state across the whole walk: the deadline, everything it has already tried,
-/// the pools it has already been through, and why the last pick found nothing.
+/// the member sets it has already been through, and why the last pick found nothing.
 #[derive(Debug, Clone)]
 pub struct RequestCtx {
     /// The walk's deadline in whole seconds since the epoch, computed once at the start.
     deadline_secs: u64,
     /// The same deadline in milliseconds, for the one wait that needs sub-second precision.
     deadline_millis: u128,
-    /// Every member this request has already dispatched to, across every hop and every pool.
+    /// Every member this request has already dispatched to, across every hop and every member set.
     excluded: HashSet<DestinationId>,
     /// Why each member was passed over on the LAST pick. Replaced wholesale each pick, so a spill
-    /// into another pool reports that pool's own exhaustion and never a stale earlier one.
+    /// into another member set reports that set's own exhaustion and never a stale earlier one.
     excluded_reasons: Vec<(DestinationId, Unavailable)>,
-    /// Every pool this request has already routed through, for the spill loop guard: the pools'
+    /// Every member set this request has already routed through, for the spill loop guard: the member sets'
     /// own shared names.
-    visited_pools: HashSet<busbar_contract::kept::Text>,
+    visited_sets: HashSet<busbar_contract::kept::Text>,
     /// The pick's working lists, kept from one pick to the next so a pick allocates nothing.
     scratch: PickScratch,
 }
@@ -58,7 +58,7 @@ impl RequestCtx {
             deadline_millis: now_millis.saturating_add(u128::from(timeout_secs) * 1000),
             excluded: HashSet::default(),
             excluded_reasons: Vec::new(),
-            visited_pools: HashSet::default(),
+            visited_sets: HashSet::default(),
             scratch: PickScratch::default(),
         }
     }
@@ -109,40 +109,40 @@ impl RequestCtx {
         &self.excluded_reasons
     }
 
-    /// Mark a pool as routed through, for the spill loop guard.
-    pub fn mark_pool_visited(&mut self, pool: &busbar_contract::kept::Text) {
-        if !self.visited_pools.contains(pool.as_str()) {
-            self.visited_pools.insert(pool.clone());
+    /// Mark a member set as routed through, for the spill loop guard.
+    pub fn mark_pool_visited(&mut self, set: &busbar_contract::kept::Text) {
+        if !self.visited_sets.contains(set.as_str()) {
+            self.visited_sets.insert(set.clone());
         }
     }
 
-    /// Whether this request has already routed through a pool.
+    /// Whether this request has already routed through a member set.
     #[must_use]
-    pub fn is_pool_visited(&self, pool: &str) -> bool {
-        self.visited_pools.contains(pool)
+    pub fn is_pool_visited(&self, set: &str) -> bool {
+        self.visited_sets.contains(set)
     }
 }
 
-/// The weighted floor's own memory over one pool: one running credit per member.
+/// The weighted floor's own memory over one member set: one running credit per member.
 ///
 /// This is the smooth weighted round robin every deployment gets when it names no ordering of its
 /// own. It is stateful by nature — the smoothness IS the memory — so it belongs to the unit and
-/// not to a request. Each pool carries its own ([`crate::pool::Pool::floor`]), because the same
-/// destination in two pools is two independent rotations: a turn locks only its own pool's
-/// credits and looks no pool name up.
+/// not to a request. Each member set carries its own ([`crate::pool::Pool::floor`]), because the same
+/// destination in two member sets is two independent rotations: a turn locks only its own set's
+/// credits and looks no set name up.
 #[derive(Debug, Default)]
 pub struct WeightedFloor {
     credits: Mutex<HashMap<DestinationId, i64>>,
 }
 
-/// A copy of a pool is a copy of its configuration; the rotation memory starts afresh.
+/// A copy of a member set is a copy of its configuration; the rotation memory starts afresh.
 impl Clone for WeightedFloor {
     fn clone(&self) -> Self {
         Self::default()
     }
 }
 
-/// The rotation memory is not part of what a pool is: two pools configured alike are equal.
+/// The rotation memory is not part of what a member set is: two sets configured alike are equal.
 impl PartialEq for WeightedFloor {
     fn eq(&self, _: &Self) -> bool {
         true
@@ -163,7 +163,7 @@ impl WeightedFloor {
         if offered.is_empty() {
             return None;
         }
-        let mut pool_credits = self.credits.lock().unwrap_or_else(|e| e.into_inner());
+        let mut set_credits = self.credits.lock().unwrap_or_else(|e| e.into_inner());
         let total: i64 = offered
             .iter()
             .map(|(_, w)| i64::from(*w))
@@ -173,7 +173,7 @@ impl WeightedFloor {
         }
         let mut best: Option<(DestinationId, i64)> = None;
         for (destination, weight) in offered {
-            let entry = pool_credits.entry(*destination).or_insert(0_i64);
+            let entry = set_credits.entry(*destination).or_insert(0_i64);
             *entry = entry.saturating_add(i64::from(*weight));
             let current = *entry;
 
@@ -182,7 +182,7 @@ impl WeightedFloor {
             }
         }
         let (winner, _) = best?;
-        if let Some(entry) = pool_credits.get_mut(&winner) {
+        if let Some(entry) = set_credits.get_mut(&winner) {
             *entry = entry.saturating_sub(total);
         }
         Some(winner)
@@ -192,7 +192,7 @@ impl WeightedFloor {
 /// A won recovery probe, released if the dispatch that won it never records an outcome.
 pub struct ProbeGuard<'a> {
     breaker: &'a dyn Breaker,
-    pool: &'a str,
+    set: &'a str,
     destination: DestinationId,
     epoch: u64,
     now: u64,
@@ -204,14 +204,14 @@ impl<'a> ProbeGuard<'a> {
     #[must_use]
     pub fn new(
         breaker: &'a dyn Breaker,
-        pool: &'a str,
+        set: &'a str,
         destination: DestinationId,
         epoch: u64,
         now: u64,
     ) -> Self {
         Self {
             breaker,
-            pool,
+            set,
             destination,
             epoch,
             now,
@@ -236,7 +236,7 @@ impl Drop for ProbeGuard<'_> {
     fn drop(&mut self) {
         if self.armed {
             self.breaker
-                .release_probe(self.pool, self.destination, self.epoch, self.now);
+                .release_probe(self.set, self.destination, self.epoch, self.now);
         }
     }
 }
@@ -266,14 +266,14 @@ impl Picked<'_> {
 pub struct PickInput<'a, 't> {
     /// The breaker unit.
     pub breaker: &'a dyn Breaker,
-    /// The pool's permit store, read only for the pick: a won slot is an owned `Permit`, so the
+    /// The member set's permit store, read only for the pick: a won slot is an owned `Permit`, so the
     /// pick keeps no borrow of the store.
     pub capacity: &'t MemberPermits,
-    /// The pool's weighted floor.
+    /// The member set's weighted floor.
     pub floor: &'a WeightedFloor,
-    /// Which pool cell this pick is against.
+    /// Which member-set cell this pick is against.
     pub pool: &'a str,
-    /// The pool's membership, with its blocklist already applied.
+    /// The member set's membership, with its blocklist already applied.
     pub members: &'a [Member],
     /// The session-affinity hash, where the request carries one.
     pub affinity: Option<u64>,
@@ -285,7 +285,7 @@ pub struct PickInput<'a, 't> {
     pub token: &'t Pass<Route>,
 }
 
-/// Pick one member of the pool for this hop, or find that there is nowhere to send it.
+/// Pick one member of the set for this hop, or find that there is nowhere to send it.
 pub fn pick_among<'a>(input: &PickInput<'a, '_>, ctx: &mut RequestCtx) -> Option<Picked<'a>> {
     let mut scratch = std::mem::take(&mut ctx.scratch);
     scratch.local_excluded.clear();
@@ -340,7 +340,7 @@ struct Admitted<'a> {
     probe: Option<ProbeGuard<'a>>,
 }
 
-/// The single mutating admission: the breaker, then the pool's own capacity.
+/// The single mutating admission: the breaker, then the set's own capacity.
 fn try_admit<'a>(
     input: &PickInput<'a, '_>,
     destination: DestinationId,

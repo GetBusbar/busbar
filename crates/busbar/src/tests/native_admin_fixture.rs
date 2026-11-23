@@ -1147,6 +1147,9 @@ impl Prepared {
             Some(wrap) => wrap(admin_router),
             None => admin_router,
         };
+        // main's install of this build's admin API document (the mount below installs it too; a
+        // deployment without a money book serves its admin router unmounted).
+        crate::install_admin_openapi();
         // The node routes mount over the money book, as at boot (none without one).
         let admin_router = match &book {
             Some(book) => crate::root::units_admin::mount_node(

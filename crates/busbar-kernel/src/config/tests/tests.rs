@@ -33,13 +33,13 @@ fn require_if_match_belongs_directly_to_auth_and_survives_resolution() {
 
 #[test]
 fn new_pool_strategy_is_structured_and_does_not_rebind_a_bare_hook() {
-    let named: PoolCfg = busbar_contract::yaml::from_str("hooks: [operator-order]").unwrap();
-    assert_eq!(named.policy, PoolPolicy::Weighted);
+    let named = crate::tests::read_pool("hooks: [operator-order]").unwrap();
+    assert_eq!(named.policy, MemberSetPolicy::Weighted);
     assert!(!named.base_named);
     assert_eq!(named.gates, vec!["operator-order"]);
 
-    let strategy: PoolCfg =
-        busbar_contract::yaml::from_str("hooks: [{strategy: operator-order}, compliance]").unwrap();
+    let strategy =
+        crate::tests::read_pool("hooks: [{strategy: operator-order}, compliance]").unwrap();
     assert_eq!(strategy.policy.native_name(), Some("operator-order"));
     assert!(strategy.base_named);
     assert_eq!(strategy.gates, vec!["compliance"]);
@@ -54,14 +54,10 @@ fn structured_pool_strategy_keeps_the_existing_single_base_rule() {
         "hooks: [{strategy: ''}]",
         "hooks: [{strategy: operator-order, typo: true}]",
     ] {
-        assert!(
-            busbar_contract::yaml::from_str::<PoolCfg>(yaml).is_err(),
-            "{yaml}"
-        );
+        assert!(crate::tests::read_pool(yaml).is_err(), "{yaml}");
     }
-    let weighted: PoolCfg =
-        busbar_contract::yaml::from_str("hooks: [{strategy: weighted}]").unwrap();
-    assert_eq!(weighted.policy, PoolPolicy::Weighted);
+    let weighted = crate::tests::read_pool("hooks: [{strategy: weighted}]").unwrap();
+    assert_eq!(weighted.policy, MemberSetPolicy::Weighted);
     assert!(weighted.base_named);
 }
 
@@ -665,15 +661,14 @@ fn test_interpolation_reads_replaced_and_removed_values() {
 #[test]
 fn test_pool_policy_strategies_parse() {
     for (name, expected) in [
-        ("cheapest", PoolPolicy::Cheapest),
-        ("fastest", PoolPolicy::Fastest),
-        ("least_busy", PoolPolicy::LeastBusy),
-        ("usage", PoolPolicy::Usage),
-        ("weighted", PoolPolicy::Weighted),
+        ("cheapest", MemberSetPolicy::Cheapest),
+        ("fastest", MemberSetPolicy::Fastest),
+        ("least_busy", MemberSetPolicy::LeastBusy),
+        ("usage", MemberSetPolicy::Usage),
+        ("weighted", MemberSetPolicy::Weighted),
     ] {
         let yaml = format!("hooks: [{name}]\nmembers: []\n");
-        let pool: PoolCfg =
-            busbar_contract::yaml::from_str(&yaml).expect("strategy name must parse");
+        let pool = crate::tests::read_pool(&yaml).expect("strategy name must parse");
         assert_eq!(pool.policy, expected, "{name} must parse to its strategy");
         assert!(
             pool.gates.is_empty(),
@@ -682,8 +677,8 @@ fn test_pool_policy_strategies_parse() {
         assert!(pool.base_named, "a named strategy names the base");
     }
 
-    let absent: PoolCfg = busbar_contract::yaml::from_str("members: []\n").expect("absent parses");
-    assert_eq!(absent.policy, PoolPolicy::Weighted);
+    let absent = crate::tests::read_pool("members: []\n").expect("absent parses");
+    assert_eq!(absent.policy, MemberSetPolicy::Weighted);
     assert!(absent.gates.is_empty());
     assert!(!absent.base_named, "an absent hooks: did not name the base");
 }
@@ -696,8 +691,8 @@ fn test_pool_retired_keys_rejected() {
         ("route: cheapest\nmembers: []\n", "route"),
         ("members: []\npolicy:\n  socket: /s\n", "policy"),
     ] {
-        let e = busbar_contract::yaml::from_str::<PoolCfg>(yaml)
-            .expect_err("a retired pool key must be a parse error");
+        let e =
+            crate::tests::read_pool(yaml).expect_err("a retired pool key must be a parse error");
         let msg = e.to_string();
         assert!(
             msg.contains("unknown field") && msg.contains(key),
@@ -705,40 +700,36 @@ fn test_pool_retired_keys_rejected() {
         );
     }
 
-    let e = busbar_contract::yaml::from_str::<PoolCfg>(
-        "hooks: [cheapest]\npolicy: fastest\nmembers: []\n",
-    )
-    .expect_err("a retired key alongside hooks: must error");
+    let e = crate::tests::read_pool("hooks: [cheapest]\npolicy: fastest\nmembers: []\n")
+        .expect_err("a retired key alongside hooks: must error");
     assert!(e.to_string().contains("unknown field"), "{e}");
 }
 
 #[test]
 fn test_pool_hooks_list_desugars() {
-    let pool: PoolCfg = busbar_contract::yaml::from_str("hooks: [cheapest, pii]\nmembers: []\n")
+    let pool = crate::tests::read_pool("hooks: [cheapest, pii]\nmembers: []\n")
         .expect("hooks list must parse");
-    assert_eq!(pool.policy, PoolPolicy::Cheapest);
+    assert_eq!(pool.policy, MemberSetPolicy::Cheapest);
     assert!(pool.base_named, "a named strategy sets base_named");
     assert_eq!(pool.gates, vec!["pii".to_string()]);
 
-    let g: PoolCfg = busbar_contract::yaml::from_str("hooks: [pii]\nmembers: []\n")
-        .expect("name-only list parses");
-    assert_eq!(g.policy, PoolPolicy::Weighted);
+    let g = crate::tests::read_pool("hooks: [pii]\nmembers: []\n").expect("name-only list parses");
+    assert_eq!(g.policy, MemberSetPolicy::Weighted);
     assert_eq!(g.gates, vec!["pii".to_string()]);
     assert!(
         !g.base_named,
         "a name-only pool did not name its base ordering"
     );
 
-    let multi: PoolCfg =
-        busbar_contract::yaml::from_str("hooks: [cheapest, pii, dlp]\nmembers: []\n")
-            .expect("multi-name list parses");
-    assert_eq!(multi.policy, PoolPolicy::Cheapest);
+    let multi = crate::tests::read_pool("hooks: [cheapest, pii, dlp]\nmembers: []\n")
+        .expect("multi-name list parses");
+    assert_eq!(multi.policy, MemberSetPolicy::Cheapest);
     assert_eq!(multi.gates, vec!["pii".to_string(), "dlp".to_string()]);
 }
 
 #[test]
 fn test_pool_hooks_two_strategies_error() {
-    let e = busbar_contract::yaml::from_str::<PoolCfg>("hooks: [cheapest, fastest]\nmembers: []\n")
+    let e = crate::tests::read_pool("hooks: [cheapest, fastest]\nmembers: []\n")
         .expect_err("two strategies must error");
     assert!(
         e.to_string().contains("more than one ordering strategy"),
@@ -748,10 +739,10 @@ fn test_pool_hooks_two_strategies_error() {
 
 #[test]
 fn test_pool_hooks_bare_name_is_a_reference() {
-    let pool: PoolCfg = busbar_contract::yaml::from_str("hooks: [pii-guard]\nmembers: []\n")
+    let pool = crate::tests::read_pool("hooks: [pii-guard]\nmembers: []\n")
         .expect("a bare hook name is a reference, not an error");
     assert_eq!(pool.gates, vec!["pii-guard".to_string()]);
-    assert_eq!(pool.policy, PoolPolicy::Weighted);
+    assert_eq!(pool.policy, MemberSetPolicy::Weighted);
     assert!(!pool.base_named);
 }
 
@@ -766,10 +757,9 @@ fn test_hook_definition_unknown_key_rejected() {
 
 #[test]
 fn test_pool_member_model_key_and_removed_keys() {
-    let m: PoolMember =
-        busbar_contract::yaml::from_str("model: widget\nweight: 3\ntier: large\ntags: [opus]\n")
-            .expect("member with model: parses");
-    assert_eq!(m.model, "widget");
+    let m = crate::tests::read_pool_member("model: widget\nweight: 3\ntier: large\ntags: [opus]\n")
+        .expect("member with model: parses");
+    assert_eq!(m.name, "widget");
     assert_eq!(m.weight, 3);
     assert_eq!(m.tier.as_deref(), Some("large"));
     assert_eq!(m.tags, ["opus"]);
@@ -778,7 +768,7 @@ fn test_pool_member_model_key_and_removed_keys() {
         ("target: widget\n", "target"),
         ("model: widget\ncost_per_mtok: 15\n", "cost_per_mtok"),
     ] {
-        let e = busbar_contract::yaml::from_str::<PoolMember>(yaml)
+        let e = crate::tests::read_pool_member(yaml)
             .expect_err("a removed member key must be rejected");
         let msg = e.to_string();
         assert!(
@@ -1472,9 +1462,8 @@ fn test_on_exhausted_parses_keywords_and_fallback_pool() {
         OnExhausted::FallbackPool("drain".to_string())
     );
 
-    let pool: PoolCfg =
-        busbar_contract::yaml::from_str("members: []\non_exhausted: { fallback_pool: cold }\n")
-            .expect("pool with structured on_exhausted parses");
+    let pool = crate::tests::read_pool("members: []\non_exhausted: { fallback_pool: cold }\n")
+        .expect("pool with structured on_exhausted parses");
     assert_eq!(
         pool.on_exhausted,
         Some(OnExhaustedCfg::FallbackPool("cold".to_string()))
@@ -2282,7 +2271,7 @@ fn test_resolve_builds_registry_from_named_defs() {
     assert!(!cfg.hooks["audit"].fires_at_stage(crate::config::HookStage::Request));
 
     assert_eq!(pool("a").gates, ["pii-eng"]);
-    assert_eq!(pool("a").policy, PoolPolicy::Cheapest);
+    assert_eq!(pool("a").policy, MemberSetPolicy::Cheapest);
     assert_eq!(pool("b").gates, ["pii-all"]);
     // The block's `hooks:` is a plane's section hooks, kept exactly as written; core's
     // every-walk attach is the admin overlay's alone (ARCH-E07 ruling).
@@ -2841,16 +2830,6 @@ fn omitted_phase_is_exactly_the_four_core_stages() {
     assert!(!cfg.fires_at_stage(HookStage::Request));
     assert!(!cfg.fires_at_stage(HookStage::Candidate));
     assert!(!cfg.fires_at_stage(HookStage::Routing));
-}
-
-#[test]
-fn failover_pools_are_absent_by_default() {
-    let deploy = base_deploy();
-    let cfg = resolve(&deploy, &HashMap::new()).expect("resolve");
-    assert!(
-        cfg.plane_pools.is_empty(),
-        "no plane failover unless asked for"
-    );
 }
 
 #[test]
