@@ -40,7 +40,23 @@ async fn boot_builds_a_pool_of_nine_unbounded_lanes_without_overflowing_its_bann
     let mut models = serde_json::Map::new();
     for name in &members {
         let model = serde_json::json!({"provider":"acme"});
-        let read: busbar_kernel::config::ModelCfg = serde_json::from_value(model.clone()).unwrap();
+        let block =
+            busbar_contract::yaml::to_value(serde_json::json!({ "models": { "m": model } }))
+                .expect("the block is YAML");
+        let decl = busbar_kernel::config::member_sets::MemberSetDecl {
+            instance: "llm",
+            root_term: "pools",
+            member_paths: &["/models/*"],
+            set_paths: &["/*"],
+            scope_kinds: &[],
+            words: busbar_contract::member_set::MemberSetWords::CORE,
+            want_keys: &[],
+        };
+        let read =
+            busbar_kernel::config::member_sets::read_members(&block, &decl, &|_: &str| false)
+                .expect("the one member reader reads it")
+                .remove("m")
+                .expect("the member is read");
         assert_eq!(
             read.max_concurrent, None,
             "the ordinary omitted concurrency limit"
