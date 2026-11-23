@@ -94,7 +94,12 @@ async fn actual_operator_and_signing_file_reload_preserves_governance_and_fails_
         .map_err(|error| error.to_string())?;
         let config = busbar_kernel::config::resolve(&deploy, &Default::default())
             .map_err(|errors| errors.join("; "))?;
-        let (anchor, rules) = if let Some(prior) = prior {
+        // The configuration the native admin chain is installed for (`RootCfg` is not `Clone`).
+        let admin_config = crate::root::test_plugins::plaintext_listeners(
+            busbar_kernel::config::resolve(&deploy, &Default::default())
+                .map_err(|errors| errors.join("; "))?,
+        );
+        let (anchor, rules, serving) = if let Some(prior) = prior {
             (
                 prior
                     .governance
@@ -103,17 +108,18 @@ async fn actual_operator_and_signing_file_reload_preserves_governance_and_fails_
                     .core_store_handle()
                     .map_err(|error| error.to_string())?,
                 crate::root::min3_boot::fixture::carry(prior.root_rules.clone(), rules.clone()),
+                None,
             )
         } else {
-            let opened =
+            let (opened, serving) =
                 crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
                     .await?
-                    .admit()
+                    .admit_serving()
                     .await;
-            (opened.core, opened.rules)
+            (opened.core, opened.rules, Some(serving))
         };
         let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())?;
-        busbar_kernel::appbuild::build_app_from_config_with_store(
+        let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
             crate::root::test_plugins::plaintext_listeners(config),
             plugin_config.clone(),
             Some(overlay),
@@ -125,11 +131,13 @@ async fn actual_operator_and_signing_file_reload_preserves_governance_and_fails_
             Some(anchor),
             prior.is_none(),
         )
-        .await
+        .await?;
+        Ok::<_, String>((app, rotate, limits, serving, admin_config))
     };
-    let (prior, rotate, limits) = build(None, &sha("tok-v1"))
+    let (prior, rotate, limits, serving, _) = build(None, &sha("tok-v1"))
         .await
         .expect("normal cold root builds");
+    let serving = serving.expect("a cold build admits its serving fixture");
     limits.stage_boot();
     let _book = crate::root::boot::book(&prior, &store)
         .await
@@ -163,7 +171,7 @@ async fn actual_operator_and_signing_file_reload_preserves_governance_and_fails_
         operator_change.contains("bound at process start"),
         "{operator_change}"
     );
-    let (next, rotate, limits) = build(Some(&prior), &sha("tok-v1"))
+    let (mut next, rotate, limits, _, next_config) = build(Some(&prior), &sha("tok-v1"))
         .await
         .expect("actual reload resolves the rotated signing file");
     assert!(
@@ -192,7 +200,14 @@ async fn actual_operator_and_signing_file_reload_preserves_governance_and_fails_
         .verify_token(fresh.expose(&busbar_kernel::seal::lend()), now, None)
         .is_some());
     // A native admin node judges only a request it was handed: each credential is presented as
-    // the original charged request of an admission on the reloaded generation.
+    // the original charged request of an admission on the reloaded generation. Serving installs
+    // the generation's native admin chain over its opened auth instances (and settles its issuer
+    // of core credentials) before any admin request is judged; the reloaded generation is given
+    // the same here, so the verdict below is the native node's and not a generation without one.
+    let _admin = serving
+        .install_admin(&next_config, &mut next, &[])
+        .await
+        .expect("the reloaded generation installs its native admin chain");
     for (credential, want) in [("tok-v1", true), ("tok-v2", false)] {
         use busbar_kernel::inbound::request_snapshot::{ChargedRequestSnapshot, SnapshotInput};
         use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
