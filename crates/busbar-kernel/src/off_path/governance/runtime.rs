@@ -1219,7 +1219,7 @@ impl crate::governance::GovState {
                 let usage = self.viewed_usage(cost, id, period, true, &cell, &observed, now_ms)?;
                 Ok::<_, RecordStoreError>(crate::governance::KeyScrape {
                     usage,
-                    models: lanes,
+                    members: lanes,
                 })
             })
             .collect()
