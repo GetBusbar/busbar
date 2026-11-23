@@ -887,6 +887,9 @@ pub(super) async fn policy_end<K: Calls + ?Sized>(
     let Some(mut last) = task.ending(busbar_plugin_abi::plane::END_POLICY_BLOCKED, effects) else {
         return Vec::new();
     };
+    // The refused window never reached the client. Its overlap must not become part of the
+    // plane's final message: that message is a new output unit screened on its own facts.
+    *window = OutputWindow::default();
     window.take(&mut last);
     match screen_out(effects, window, &last.client).await {
         Ok(()) => last.client,
