@@ -1701,7 +1701,10 @@ fn one_wake_time_serves_two_deadlines_rearmed_on_each_timer_piece() {
 fn a_cut_session_hands_its_plane_the_reason_and_writes_its_last_message_before_the_end() {
     let mut session = Session::new(
         vec![],
-        vec![commit(), vec![It::Msg(TEXT, b"budget exhausted")]],
+        vec![
+            [commit(), vec![It::UpMsg(TEXT, b"after budget")]].concat(),
+            vec![It::Msg(TEXT, b"budget exhausted")],
+        ],
     );
     session.plane.ending = true;
     session.cut = true;
@@ -1713,6 +1716,10 @@ fn a_cut_session_hands_its_plane_the_reason_and_writes_its_last_message_before_t
         ),
         "the session ends refused for budget: {:?}",
         ran.result
+    );
+    assert!(
+        ran.wire.written().is_empty(),
+        "nothing more goes to the provider"
     );
     let mut reason = vec![0u8; 16];
     reason[..4].copy_from_slice(&busbar_plugin_abi::plane::END_BUDGET_EXHAUSTED.to_le_bytes());
@@ -2020,7 +2027,7 @@ fn a_draining_engine_hands_a_held_sessions_plane_the_reason_and_answers_after_it
     session.plane.ending = true;
     let ran = session.run();
     assert!(ran.result.is_ok(), "{:?}", ran.result);
-    let mut reason = vec![0u8; 8];
+    let mut reason = vec![0u8; std::mem::size_of::<busbar_plugin_abi::plane::EndingRec>()];
     reason[..4].copy_from_slice(&busbar_plugin_abi::plane::END_DRAINING.to_le_bytes());
     let handed = ran.plane.handed();
     assert_eq!(

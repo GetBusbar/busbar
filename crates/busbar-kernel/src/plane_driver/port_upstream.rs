@@ -877,8 +877,6 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
         // away as its 101 was handed over. Nothing was relayed; the far end is closed by its drop.
         return Ok(fed);
     }
-    // The unit reached its spend ceiling with the HEAD piece: nothing more is relayed or fed.
-    within_budget(effects)?;
     if let (Some(caller), true) = (caller, fed.asked.switched) {
         // The caller has its 101 (handed out by the step above): the rest of this attempt is the session.
         let asked = std::mem::take(&mut fed.asked);
@@ -888,6 +886,8 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
         fed.gone = relayed.gone;
         return Ok(fed);
     }
+    // A committed upgrade handles the cut in the relay, where its last message can be written.
+    within_budget(effects)?;
     // The client side's core-decided end (its key revoked, disabled, rotated or expired, a drain):
     // a far end that holds its reply open is let go at the cut, as for a client gone, and not only
     // when it next speaks; the unit then settles once, billed what its plane stated before it.
