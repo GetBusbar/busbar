@@ -87,6 +87,11 @@ fn key() -> Arc<VirtualKey> {
 #[derive(Default)]
 struct Posted(AtomicU64);
 impl EndPost for Posted {
+    fn checkpoint_facts(&self, _key: busbar_contract::caps::UnitKey, out: &mut Vec<u8>) -> bool {
+        // Root audit facts are opaque to the kernel; supply a capture for signed custody.
+        out.extend_from_slice(b"{}");
+        true
+    }
     fn post(&self, _: &UnitCtx, _: Ended) {
         self.0.fetch_add(1, Ordering::SeqCst);
     }
@@ -2690,36 +2695,6 @@ async fn host_measurement_request_cancellation_and_scope_drop_revoke_pending_aut
 
 /// Durable unit custody for the UPG-H2 case: the checkpoint path, not the ordinary bill.
 #[derive(Default)]
-struct HeldCheckpoints(std::sync::Mutex<Vec<crate::governance::unit_checkpoint::UnitCheckpoint>>);
-#[async_trait::async_trait]
-impl crate::governance::unit_checkpoint::UnitCheckpointSink for HeldCheckpoints {
-    async fn persist(
-        &self,
-        snapshot: &crate::governance::unit_checkpoint::UnitCheckpoint,
-    ) -> busbar_contract::records::RecordStoreResult<()> {
-        snapshot.validate()?;
-        let mut held = self.0.lock().unwrap();
-        held.retain(|kept| kept.id != snapshot.id);
-        held.push(snapshot.clone());
-        Ok(())
-    }
-    async fn remove(
-        &self,
-        snapshot: &crate::governance::unit_checkpoint::UnitCheckpoint,
-    ) -> busbar_contract::records::RecordStoreResult<()> {
-        self.0.lock().unwrap().retain(|kept| kept.id != snapshot.id);
-        Ok(())
-    }
-    async fn replay(
-        &self,
-    ) -> busbar_contract::records::RecordStoreResult<
-        Vec<crate::governance::unit_checkpoint::UnitCheckpoint>,
-    > {
-        Ok(self.0.lock().unwrap().clone())
-    }
-}
-
-#[derive(Default)]
 struct HeldRecovery(std::sync::Mutex<Vec<crate::governance::recovery::RecoveryEvent>>);
 #[async_trait::async_trait]
 impl crate::governance::recovery::RecoverySink for HeldRecovery {
@@ -2753,7 +2728,9 @@ async fn a_laneless_failed_unit_checkpoint_leaves_the_key_and_group_priced() {
         .await
         .unwrap();
     r.gov
-        .attach_unit_checkpoint_sink(Arc::new(HeldCheckpoints::default()))
+        .attach_unit_checkpoint_sink(
+            crate::governance::unit_checkpoint_store::fixture::sink().await,
+        )
         .await
         .unwrap();
     assert!(r.gov.unit_checkpoints_enabled());
@@ -2960,7 +2937,9 @@ async fn the_live_count_falls_only_after_the_terminal_stage() {
         .await
         .unwrap();
     r.gov
-        .attach_unit_checkpoint_sink(Arc::new(HeldCheckpoints::default()))
+        .attach_unit_checkpoint_sink(
+            crate::governance::unit_checkpoint_store::fixture::sink().await,
+        )
         .await
         .unwrap();
     assert!(r.gov.unit_checkpoints_enabled());
