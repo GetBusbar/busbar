@@ -872,13 +872,13 @@ mod tests {
         let mut w = Reply::new();
         w.put_text(tag::ID_SUBJECT, "ada").unwrap();
         w.put_text(t::STRIP, "authorization").unwrap();
-        w.put_fact_text(abi::VF_AUDIENCE, "https://mcp.example.com/tools")
+        w.put_fact_text(abi::VF_AUDIENCE, "https://api.example.com/tools")
             .unwrap();
         w.put_fact(abi::VF_BOUND, 1).unwrap();
         w.put_fact(abi::VF_LIVE_UNTIL, 1_700_000_900).unwrap();
         w.put_fact(abi::F_CACHE_S, 60).unwrap();
         let id = identity(&w);
-        assert_eq!(id.audience(), Some("https://mcp.example.com/tools"));
+        assert_eq!(id.audience(), Some("https://api.example.com/tools"));
         assert!(id.bound());
         assert_eq!(id.live_until_s(), Some(1_700_000_900));
         assert_eq!(id.strip().collect::<Vec<_>>(), ["authorization"]);

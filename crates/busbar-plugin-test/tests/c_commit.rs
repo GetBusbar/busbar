@@ -50,7 +50,7 @@ async fn store() -> Arc<CoreStore> {
 
 fn plane() -> Caller<'static> {
     Caller {
-        plugin: "plane-a2a",
+        plugin: "plane-a",
         kind: KindCode::Plane,
         name: "agents",
         instance: 1,

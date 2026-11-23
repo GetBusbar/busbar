@@ -363,7 +363,7 @@ fn a_settled_bag_is_written_back_on_a_stamped_boot() {
     );
     let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
     assert_eq!(mode, 0o640);
-    assert_eq!(scratch.names(), ["config.yaml", "config.yaml.busbar-lock"]);
+    assert_eq!(scratch.names(), ["config.yaml"]);
 }
 
 /// 5W: config.yaml changed since step 1 read it (an operator edit): nothing is written.

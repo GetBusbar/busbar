@@ -14,7 +14,7 @@
 //! resolution.
 //!
 //! Driven on the shared native-listener fixture (`native_listener_fixture.rs`): a real socket, the
-//! linked LLM plane, and the transport the build assigns, opened through the admitted registry.
+//! linked plane, and the transport the build assigns, opened through the admitted registry.
 
 use super::*;
 
@@ -72,7 +72,7 @@ impl Log {
     }
 }
 
-/// One instance of the linked LLM plane (OpenAI dialect) serving [`MODEL`] from the refused
+/// One instance of the linked plane (the protocol the catalog declares) serving [`MODEL`] from the refused
 /// upstream, the pool [`POOL`], and the anonymous caller granted exactly that pool.
 fn deployment() -> Deployment {
     Deployment {

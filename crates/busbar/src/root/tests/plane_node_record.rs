@@ -21,7 +21,7 @@ const ARRIVED_MS: u64 = 1_700_000_000_250;
 /// The arrival's reading on the drive's monotonic clock (nanoseconds).
 const ARRIVED_NS: u64 = 1_000_000_000;
 /// The lane of the verified destination a unit is routed to.
-const DESTINATION: &str = "llm\u{1f}seal-dest";
+const DESTINATION: &str = "plane-a\u{1f}seal-dest";
 
 struct Rig {
     node: Arc<Node>,
@@ -538,8 +538,8 @@ fn admitted_report(lane: &str) -> Report {
 }
 
 /// AUDIT-MCP-NULL-TARGET (one_path `admit_audit_same_row_every_plane`,
-/// `route_one_walk_every_plane`): an admitted native unit whose walk dialled nothing (an MCP
-/// `initialize` its plane answers alone, a `tools/call` answered before any dial) sealed no
+/// `route_one_walk_every_plane`): an admitted native unit whose walk dialled nothing (a handshake
+/// request its plane answers alone, a call answered before any dial) sealed no
 /// destination, so its `/records` row named neither the plane instance nor the target. It seals
 /// the walk its admission resolved; a dial still names the lane it went to; a unit never admitted
 /// and never routed still names nothing.

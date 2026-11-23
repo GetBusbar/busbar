@@ -166,7 +166,7 @@ fn read(path: &Path) -> String {
 fn table_dir() -> PathBuf {
     common::pinned_planes::resolve(
         Path::new(env!("CARGO_MANIFEST_DIR")),
-        "crates/busbar-plane-mcp-plugin/tests/vendor_spec/xdialect",
+        "crates/busbar-plane-tools-plugin/tests/vendor_spec/xdialect",
     )
 }
 
@@ -2428,7 +2428,7 @@ pub fn run() {
     let dir = table_dir();
     assert!(
         dir.join("cells.tsv").is_file(),
-        "no translation table at the pinned revision: busbar-plane-mcp holds no {}",
+        "no translation table at the pinned revision: busbar-plane-tools holds no {}",
         dir.join("cells.tsv").display()
     );
     let rows: Vec<Row> = tsv(&read(&dir.join("cells.tsv")))

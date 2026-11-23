@@ -1041,7 +1041,7 @@ mod tests {
         busbar_ports::auth::AuthIn {
             method,
             headers,
-            ..request("/mcp")
+            ..request("/plane-a")
         }
     }
 
@@ -1067,7 +1067,7 @@ mod tests {
                 },
             },
             AuthCase {
-                req: request("/mcp"),
+                req: request("/plane-a"),
                 expect: Expect::NotMine,
             },
         ];

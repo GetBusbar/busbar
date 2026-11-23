@@ -95,11 +95,11 @@ fn map(value: Value) -> Map {
 fn shipped() -> Map {
     map(json::json!({
         "anthropic": {
-            "base_url": "https://api.anthropic.example",
+            "base_url": "https://api.example.com",
             "protocol": "anthropic",
             "error_map": {"529": "overloaded"},
         },
-        "anthropic-mcp": {"protocol": "mcp", "url": "https://mcp.anthropic.example/mcp"},
+        "example-b": {"protocol": "mcp", "url": "https://tools.example.com/mcp"},
         "typesafe": {"protocol": "jev", "base_url": "https://typesafe.example", "stray": 1},
     }))
 }
@@ -107,8 +107,8 @@ fn shipped() -> Map {
 /// The operator's document: the entries it deploys, each with its binding.
 fn deployed() -> Map {
     map(json::json!({
-        "anthropic": {"auth": "anthropic-outbound"},
-        "anthropic-mcp": {"auth": "anthropic-mcp-outbound", "allow_private": false},
+        "anthropic": {"auth": "example-outbound"},
+        "example-b": {"auth": "example-b-outbound", "allow_private": false},
     }))
 }
 
@@ -150,18 +150,18 @@ fn provider_library_generic_two_planes_one_resolver() {
         &planes,
         "tools",
         "tools.search",
-        &json::json!({"provider": "anthropic-mcp"}),
+        &json::json!({"provider": "example-b"}),
     )
     .expect("a tool registration naming a library entry resolves");
-    assert_eq!(tool.provider.as_deref(), Some("anthropic-mcp"));
+    assert_eq!(tool.provider.as_deref(), Some("example-b"));
     assert_eq!(tool.protocol.as_deref(), Some("mcp"));
     assert_eq!(
         text(&tool, "core", "url").as_deref(),
-        Some("https://mcp.anthropic.example/mcp")
+        Some("https://tools.example.com/mcp")
     );
     assert_eq!(
         text(&tool, "core", "auth").as_deref(),
-        Some("anthropic-mcp-outbound")
+        Some("example-b-outbound")
     );
     assert!(tool.plane.is_empty(), "the tool plane owns no key here");
 
@@ -177,7 +177,7 @@ fn provider_library_generic_two_planes_one_resolver() {
     // `base_url` is the library's spelling of the one destination key: core hands `url` on.
     assert_eq!(
         text(&model, "core", "url").as_deref(),
-        Some("https://api.anthropic.example")
+        Some("https://api.example.com")
     );
     assert!(model.core.get(&"base_url").is_none());
     // `protocol` is read by core (it names the owning plane) and handed over as the dialect, in neither map.
@@ -288,7 +288,7 @@ fn a_cross_plane_reference_is_refused_naming_both() {
         shipped: &shipped,
         deployed: &deployed,
     };
-    // `anthropic` speaks `anthropic`, the model plane's word: a tool registration cannot reference it.
+    // A provider entry speaking the model plane's word: a tool registration cannot reference it.
     let refused = resolve_in(
         &lib,
         &planes,
@@ -304,7 +304,7 @@ fn a_cross_plane_reference_is_refused_naming_both() {
             && e.contains("`pools`")),
         "{refused:?}"
     );
-    assert!(!refused.iter().any(|e| e.contains("api.anthropic.example")));
+    assert!(!refused.iter().any(|e| e.contains("api.example.com")));
 
     // The other way round, and inline: an unnamed entry speaking another plane's word is refused too.
     let back = resolve_in(
@@ -312,11 +312,11 @@ fn a_cross_plane_reference_is_refused_naming_both() {
         &planes,
         "pools",
         "pools.models.m",
-        &json::json!({"provider": "anthropic-mcp"}),
+        &json::json!({"provider": "example-b"}),
     )
     .expect_err("a model cannot reference a tool server's entry");
     assert!(
-        back.iter().any(|e| e.contains("providers.anthropic-mcp")
+        back.iter().any(|e| e.contains("providers.example-b")
             && e.contains("`mcp`")
             && e.contains("`pools`")
             && e.contains("`tools`")),
@@ -456,7 +456,7 @@ fn a_shipped_default_alone_is_not_referencable() {
             .any(|e| e.contains("providers.anthropic") && e.contains("Add `providers.anthropic:`")),
         "{refused:?}"
     );
-    assert!(!refused.iter().any(|e| e.contains("api.anthropic.example")));
+    assert!(!refused.iter().any(|e| e.contains("api.example.com")));
     // The overlay holds only what the operator states: a catalog update adds no destination by itself.
     assert!(overlay_library(&shipped, &nothing).is_empty());
 
@@ -472,11 +472,11 @@ fn a_shipped_default_alone_is_not_referencable() {
             .expect("an entry the operator states is referencable");
         assert_eq!(
             text(&c, "core", "url").as_deref(),
-            Some("https://api.anthropic.example")
+            Some("https://api.example.com")
         );
         let merged = overlay_library(&shipped, &deployed);
         assert!(merged.get(&"anthropic").is_some());
-        assert!(merged.get(&"anthropic-mcp").is_none());
+        assert!(merged.get(&"example-b").is_none());
     }
 }
 
@@ -522,7 +522,7 @@ fn a_catalog_file_states_no_consent_key() {
 
 #[test]
 fn an_undeployed_default_for_an_absent_plane_is_not_judged() {
-    // `typesafe` speaks `jev` and holds a key no plane here owns; no admitted plane declares `jev`.
+    // A provider entry speaks a word no admitted plane declares, and holds a key no plane here owns.
     let shipped = shipped();
     let planes = Planes::new();
     let nothing = Map::new();
@@ -863,7 +863,7 @@ fn shipped_catalog_text() -> String {
     .expect("the shipped providers.yaml")
 }
 
-/// The MCP entries the shipped catalog carries, each verified on its owner's own page.
+/// The tool-server entries the shipped catalog carries, each verified on its owner's own page.
 const SHIPPED_MCP: [(&str, &str); 4] = [
     ("microsoft-learn-mcp", "https://learn.microsoft.com/api/mcp"),
     ("cloudflare-docs-mcp", "https://docs.mcp.cloudflare.com/mcp"),
@@ -1075,7 +1075,7 @@ fn plane<'a>(block: &'a str, dialects: &'a [&'a str]) -> LibraryPlane<'a> {
     }
 }
 
-/// A dialect word belongs to one plane: two admitted planes declaring `openai` are refused at admission, naming
+/// A dialect word belongs to one plane: two admitted planes declaring the same word are refused at admission, naming
 /// the word and both planes, whether or not any entry speaks it and whichever plane is admitted first.
 #[test]
 fn a_dialect_word_two_admitted_planes_declare_is_refused_naming_both() {

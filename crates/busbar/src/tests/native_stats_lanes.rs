@@ -3,7 +3,7 @@
 
 //! `/stats` lanes read the breaker serving records into (D228, STATS-LANES-FROM-SEATS), end to
 //! end on the shared native-listener fixture (`native_listener_fixture.rs`): a real socket and the
-//! linked LLM plane serving one model on a loopback upstream that refuses its credential.
+//! linked plane serving one model on a loopback upstream that refuses its credential.
 
 use super::*;
 
@@ -13,7 +13,7 @@ use crate::native_listener_fixture::{
 };
 use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
 
-/// A loopback upstream that refuses every request's credential (401, the OpenAI error body).
+/// A loopback upstream that refuses every request's credential (401, an upstream error body).
 fn refusing_upstream() -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the loopback upstream");
     let url = format!(
@@ -292,36 +292,28 @@ async fn failed_chat(addr: std::net::SocketAddr, bearer: &str, pool: &str) {
 }
 
 /// The admin `core/routing` view `pools` (ADMIN-API-1.6 §5.5) row of `pool`'s one member, read
-/// as the operator from the serving App's admin surface and keyed back by its field names.
+/// as the operator over the served admin listener and keyed back by its field names.
 async fn admin_pool_row(
-    app: std::sync::Arc<busbar_kernel::state::App>,
+    client: &reqwest::Client,
+    admin: std::net::SocketAddr,
     pool: &str,
 ) -> busbar_contract::json::Value {
-    let request = axum::http::Request::builder()
-        .uri(format!(
-            "/api/v1/admin/kinds/core/instances/routing/views/pools?filter=pool:{pool}"
+    let answer = client
+        .get(format!(
+            "http://{admin}/api/v1/admin/kinds/core/instances/routing/views/pools?filter=pool:{pool}"
         ))
-        .header(
-            "authorization",
-            format!("Bearer {}", busbar_kernel::test_hooks::operator::TOKEN),
-        )
-        .body(axum::body::Body::empty())
-        .expect("the admin view request builds");
-    let answer = tokio::time::timeout(
-        Duration::from_secs(10),
-        tower::ServiceExt::oneshot(busbar_core_admin::build_router(app), request),
-    )
-    .await
-    .expect("the admin view answers in time")
-    .expect("the admin router answers");
-    assert_eq!(
-        answer.status().as_u16(),
-        200,
-        "the admin pools view answers"
-    );
-    let body = axum::body::to_bytes(answer.into_body(), usize::MAX)
+        .header("authorization", "Bearer admintok")
+        .send()
         .await
-        .expect("the admin view body reads");
+        .expect("the admin view answers");
+    let status = answer.status().as_u16();
+    let body = answer.bytes().await.expect("the admin view body reads");
+    assert_eq!(
+        status,
+        200,
+        "the admin pools view answers: {}",
+        String::from_utf8_lossy(&body)
+    );
     let view =
         busbar_contract::json::parse_value(&body[..]).expect("the admin view is a JSON document");
     let names: Vec<String> = view["fields"]
@@ -348,81 +340,170 @@ async fn admin_pool_row(
 /// each pool's own cell of its member: a served call whose upstream failed transiently benches
 /// that pool's cell and no other pool's; a served call whose upstream refused the credential
 /// puts the lane hard-down in every pool, dead, with the sticky cooldown.
-// A multi-thread runtime, as `main` boots on (see the tests above).
+///
+/// The deployment is served as the product serves it (`native_admin_fixture`): the operator's
+/// admin request is admitted by the admin listener's native authority, which a request handed to
+/// the router alone never reaches (it answers 503).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_admin_v1_pool_detail_reports_the_per_pool_breaker_cell() {
-    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+    use busbar_contract::json;
+    const CHILD: &str = "BUSBAR_STATS_LANES_POOL_CELL_7C3E91A2D5B4";
+    const WITNESS: &str =
+        "actual root case test_admin_v1_pool_detail_reports_the_per_pool_breaker_cell completed";
+    if std::env::var_os(CHILD).is_none() {
+        crate::distribution::rig::run_isolated(
+            CHILD,
+            WITNESS,
+            crate::distribution::rig::Isolation {
+                thread: "the test runner names its exact test thread",
+                spawn: "start the isolated actual-root case",
+                timeout: Duration::from_secs(90),
+                failed: "the actual-root child failed",
+                timed_out: "the actual-root child timed out",
+            },
+        );
+        return;
+    }
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .try_init();
+    busbar_kernel::snapshot::init_for_test(Duration::from_secs(3600));
+    let (module, directory, settings) = crate::distribution::rig::actual_store(
+        "test_admin_v1_pool_detail_reports_the_per_pool_breaker_cell-actual-store",
+    );
+    let signing_key = directory.join("signing-key");
+    let operator_token = directory.join("operator-token");
+    std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
+    std::fs::write(&operator_token, "admintok").expect("write the test operator input");
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let mut document = json::json!({
+        "providers": {},
+        "auth": crate::distribution::rig::native_admin::operator_auth(operator, &signing_key),
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+        "identity-providers": {},
+    });
+    document["identity-providers"][operator] = json::json!({
+        "module": operator,
+        "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
+    });
+    let upstream_key = directory.join("provider-key");
+    std::fs::write(&upstream_key, "unused-upstream-credential").expect("write provider input");
+    let protocol = crate::dist_root_install::llm_dialects()
+        .into_iter()
+        .find(|protocol| *protocol == "openai")
+        .expect("the distribution declares its actual linked OpenAI provider dialect");
     let refuse = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let url = failing_then_refusing_upstream(std::sync::Arc::clone(&refuse));
-    let card = RateCard {
-        lanes: busbar_contract::json::json!({ MODEL: { "units": llm_lane_units(1, 1, 0, 1) } }),
-        per_request_fee: 0,
+    let definitions = std::collections::HashMap::from([(
+        "test-provider".to_string(),
+        json::from_value::<busbar_kernel::config::ProviderDef>(&json::json!({
+            "protocol": protocol, "base_url": url,
+        }))
+        .expect("the actual provider definition parses"),
+    )]);
+    document["providers"] =
+        json::json!({ "test-provider": { "api_key": { "file": upstream_key } } });
+    let rate = busbar_kernel::config::RateEntryCfg {
+        input_utok: 1.0,
+        output_utok: 1.0,
+        cache_write_utok: Some(1.0),
+        ..Default::default()
     };
-    with_native_fixture_serving(card, MODEL, &url, |fixture| async move {
-        let bearer = fixture
-            .mint("pool-rows", &[SERVING_POOL, SECOND_SERVING_POOL])
-            .await;
-        let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
-        let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
-
-        failed_chat(addr, &bearer, SERVING_POOL).await;
-        retired(&fixture.node).await;
-
-        let benched = admin_pool_row(fixture.app.load(), SERVING_POOL).await;
-        assert_eq!(
-            benched["usable"], false,
-            "the failed pool's OWN cell must report unusable: {benched}"
-        );
-        assert!(
-            benched["cooldown_remaining_seconds"]
-                .as_u64()
-                .is_some_and(|left| left > 0),
-            "the failed pool must report its own cell's cooldown: {benched}"
-        );
-        assert_eq!(
-            benched["dead"], false,
-            "a transient failure is no hard-down: {benched}"
-        );
-        let apart = admin_pool_row(fixture.app.load(), SECOND_SERVING_POOL).await;
-        assert_eq!(
-            apart["usable"], true,
-            "an untouched pool's own cell must still be usable, not the any-cell aggregate: {apart}"
-        );
-        assert_eq!(
-            apart["cooldown_remaining_seconds"], 0,
-            "an untouched pool must not inherit another pool's cell cooldown: {apart}"
-        );
-
-        refuse.store(true, std::sync::atomic::Ordering::SeqCst);
-        failed_chat(addr, &bearer, SECOND_SERVING_POOL).await;
-        retired(&fixture.node).await;
-
-        let sticky = busbar_kernel::config::default_hard_down_cooldown_secs();
-        for pool in [SERVING_POOL, SECOND_SERVING_POOL] {
-            let row = admin_pool_row(fixture.app.load(), pool).await;
-            assert_eq!(
-                row["usable"], false,
-                "a hard-down benches the lane in every pool: {row}"
-            );
-            assert_eq!(
-                row["dead"], true,
-                "the lane its upstream refused is dead in every pool: {row}"
-            );
-            let left = row["cooldown_remaining_seconds"]
-                .as_u64()
-                .unwrap_or_else(|| panic!("cooldown_remaining_seconds is a number: {row}"));
-            assert!(
-                (sticky - 5..=sticky).contains(&left),
-                "the hard-down's sticky cooldown ({sticky}s, allowing for the wall clock \
-                 advancing between the refusal and the read); got {left}: {row}"
-            );
-        }
-
-        shutdown_tx.send(()).expect("signal the listener to stop");
-        tokio::time::timeout(Duration::from_secs(2), serving)
-            .await
-            .expect("the listener stops once shutdown fires")
-            .expect("the listener task joins");
-    })
+    document["pools"] = json::json!({
+        "models": { "m0": { "provider": "test-provider", "max_concurrent": 4 } },
+        SERVING_POOL: { "members": [{ "model": "m0" }] },
+        SECOND_SERVING_POOL: { "members": [{ "model": "m0" }] },
+        "rate_card": json::to_value(&std::collections::BTreeMap::from([("m0", rate)]))
+            .expect("serialize the card"),
+        // The plaintext loopback upstream is accepted, or the walk refuses the dial before a
+        // byte is sent and the upstream's answer never reaches the breaker.
+        "insecure_transport": { "accept": "plaintext", "reason": "loopback failing upstream" },
+    });
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .providers(definitions),
+    )
     .await;
+    let served = prepared.serve(app).await;
+    let client = reqwest::Client::new();
+
+    let created = client
+        .post(format!("http://{}/api/v1/admin/keys", served.addr))
+        .bearer_auth("admintok")
+        .json(&json::json!({
+            "name": "pool-rows",
+            "allowed_pools": [SERVING_POOL, SECOND_SERVING_POOL],
+        }))
+        .send()
+        .await
+        .expect("the admin surface answers the mint");
+    assert_eq!(created.status().as_u16(), 201, "the admin mint answers 201");
+    let created = json::parse_value(&created.bytes().await.expect("the mint body reads"))
+        .expect("the mint answer is a JSON document");
+    let bearer = created["token"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the mint returns its token once: {created}"))
+        .to_owned();
+
+    failed_chat(served.data_addr, &bearer, SERVING_POOL).await;
+    retired(served.node()).await;
+
+    let benched = admin_pool_row(&client, served.addr, SERVING_POOL).await;
+    assert_eq!(
+        benched["usable"], false,
+        "the failed pool's OWN cell must report unusable: {benched}"
+    );
+    assert!(
+        benched["cooldown_remaining_seconds"]
+            .as_u64()
+            .is_some_and(|left| left > 0),
+        "the failed pool must report its own cell's cooldown: {benched}"
+    );
+    assert_eq!(
+        benched["dead"], false,
+        "a transient failure is no hard-down: {benched}"
+    );
+    let apart = admin_pool_row(&client, served.addr, SECOND_SERVING_POOL).await;
+    assert_eq!(
+        apart["usable"], true,
+        "an untouched pool's own cell must still be usable, not the any-cell aggregate: {apart}"
+    );
+    assert_eq!(
+        apart["cooldown_remaining_seconds"], 0,
+        "an untouched pool must not inherit another pool's cell cooldown: {apart}"
+    );
+
+    refuse.store(true, std::sync::atomic::Ordering::SeqCst);
+    failed_chat(served.data_addr, &bearer, SECOND_SERVING_POOL).await;
+    retired(served.node()).await;
+
+    let sticky = busbar_kernel::config::default_hard_down_cooldown_secs();
+    for pool in [SERVING_POOL, SECOND_SERVING_POOL] {
+        let row = admin_pool_row(&client, served.addr, pool).await;
+        assert_eq!(
+            row["usable"], false,
+            "a hard-down benches the lane in every pool: {row}"
+        );
+        assert_eq!(
+            row["dead"], true,
+            "the lane its upstream refused is dead in every pool: {row}"
+        );
+        let left = row["cooldown_remaining_seconds"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("cooldown_remaining_seconds is a number: {row}"));
+        assert!(
+            (sticky - 5..=sticky).contains(&left),
+            "the hard-down's sticky cooldown ({sticky}s, allowing for the wall clock \
+             advancing between the refusal and the read); got {left}: {row}"
+        );
+    }
+
+    served.handle.abort();
+    println!("{WITNESS}");
 }

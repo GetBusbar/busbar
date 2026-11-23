@@ -239,7 +239,7 @@ fn the_build_assignment_and_its_listing_read_the_generated_table() {
         assert!(line.starts_with(&format!("  {word}")), "{line}");
         // A carrier the build does not assign is carried by the separately installed image the
         // build names for it ([package.metadata.busbar.installed-carriers]; owner ruling: a former
-        // built-in such as the websocket transport is a separate plugin), when installed; else none.
+        // built-in such as a message transport is a separate plugin), when installed; else none.
         match carriers.get(*carrier) {
             Ok(identity) => assert!(
                 line.ends_with(&format!(" {identity} (assigned by the build)")),

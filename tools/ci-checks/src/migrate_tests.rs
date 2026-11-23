@@ -82,7 +82,7 @@ fn a_planted_former_key_is_found_in_a_busbar_metadata_table() {
     let toml = "[package.metadata.busbar.migration]\n\"former.x\" = \"y\"\n\
                 [package.metadata.busbar.linked]\nstore-memory = \"a\"\n\
                 [package.metadata.busbar.other]\n\"name_1_5_5.a\" = \"b\"\n\
-                \"retired.store.redis\" = \"valkey\"\n\
+                \"retired.store.redis\" = \"example\"\n\
                 [dependencies]\n\"former.z\" = \"1\"\n";
     assert_eq!(retired_key_sites(toml), vec![1, 2, 6, 7]);
     assert!(

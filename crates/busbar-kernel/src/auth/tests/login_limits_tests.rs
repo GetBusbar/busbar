@@ -780,7 +780,7 @@ fn invalid_limits_are_refused_with_3133() {
 #[test]
 fn a_provider_override_wins_for_its_method() {
     let providers: crate::config::IdentityProviders = busbar_contract::yaml::from_str(
-        "corp-ad: { module: ldap, browser_login: { max_failures: 2, failure_window: 30m } }",
+        "corp-ad: { module: example-sso, browser_login: { max_failures: 2, failure_window: 30m } }",
     )
     .unwrap();
     let p = policy::resolve(

@@ -277,7 +277,7 @@ fn upstreams() -> Arc<ConfiguredUpstreams> {
     let section = json!({
         "alpha": {"url": "https://alpha.example/v1", "tls": {"pin_spki": [PIN_HEX]}},
         "beta": {"url": "http://beta.internal:8080"},
-        "files": {"command": {"argv": ["/opt/mcp/files"]}},
+        "files": {"command": {"argv": ["/opt/plane-a/files"]}},
     });
     Arc::new(
         ConfiguredUpstreams::from_config(
@@ -362,7 +362,7 @@ async fn catalog_allocated(collision: bool, rotated: bool) -> (CatalogSeat, Stri
         Grammar::new(Default::default(), Default::default(), Vec::new()).with_items(vec![Item {
             kind: ItemKind::Section,
             name: "mcp".to_owned(),
-            module: "stub-mcp".to_owned(),
+            module: "stub-example".to_owned(),
             image: "linked".to_owned(),
             standing: Standing::Counts,
         }]);
@@ -2300,7 +2300,7 @@ mod breaker_across_applies {
             "aardvark": {"url": "https://aardvark.example/v1"},
             "alpha": {"url": "https://alpha.example/v1", "tls": {"pin_spki": [PIN_HEX]}},
             "beta": {"url": "http://beta.internal:8080"},
-            "files": {"command": {"argv": ["/opt/mcp/files"]}},
+            "files": {"command": {"argv": ["/opt/plane-a/files"]}},
         }))
     }
 
@@ -2309,7 +2309,7 @@ mod breaker_across_applies {
         table_of(json!({
             "aardvark": {"url": "https://aardvark.example/v1"},
             "beta": {"url": "http://beta.internal:8080"},
-            "files": {"command": {"argv": ["/opt/mcp/files"]}},
+            "files": {"command": {"argv": ["/opt/plane-a/files"]}},
         }))
     }
 
@@ -2629,11 +2629,11 @@ async fn a_registration_auth_is_selected_by_its_bound_instance_and_never_dialled
     let mut split = busbar_kernel::upstreams::declared(
         "mcp",
         &json!({"servers": {
-            "keyed": {"url": "https://keyed.internal/mcp",
+            "keyed": {"url": "https://keyed.internal/plane-a",
                       "auth": {"bearer": {"module": "env", "settings": {"key": "KEYED_TOKEN"}}}},
-            "named": {"url": "https://named.internal/mcp", "auth": "named-auth"},
-            "mine": {"url": "https://mine.internal/mcp", "auth": "caller-auth"},
-            "open": {"url": "https://open.internal/mcp"}
+            "named": {"url": "https://named.internal/plane-a", "auth": "named-auth"},
+            "mine": {"url": "https://mine.internal/plane-a", "auth": "caller-auth"},
+            "open": {"url": "https://open.internal/plane-a"}
         }}),
         &["/servers/*"],
         &busbar_kernel::plugin_config::upstream_anchor,
@@ -2898,7 +2898,7 @@ mod held_http_credential {
             Box::pin(async move {
                 self.calls.fetch_add(1, Ordering::SeqCst);
                 assert!(
-                    req.url.starts_with("https://named.internal/mcp/"),
+                    req.url.starts_with("https://named.internal/plane-a/"),
                     "the binding is asked for the held request's own target: {}",
                     req.url
                 );
@@ -2927,9 +2927,9 @@ mod held_http_credential {
         let mut split = busbar_kernel::upstreams::declared(
             "mcp",
             &json!({"servers": {
-                "named": {"url": "https://named.internal/mcp", "auth": "named-auth"},
-                "mine": {"url": "https://mine.internal/mcp", "auth": "caller-auth"},
-                "open": {"url": "https://open.internal/mcp"}
+                "named": {"url": "https://named.internal/plane-a", "auth": "named-auth"},
+                "mine": {"url": "https://mine.internal/plane-a", "auth": "caller-auth"},
+                "open": {"url": "https://open.internal/plane-a"}
             }}),
             &["/servers/*"],
             &busbar_kernel::plugin_config::upstream_anchor,

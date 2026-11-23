@@ -492,13 +492,13 @@ fn a_registration_descriptor_must_match_the_configured_backend_protocol() {
             1 << 20,
         )
     };
-    assert!(matches!(inventory("a2a"), Err(ResourceError::Upstream)));
+    assert!(matches!(inventory("alpha"), Err(ResourceError::Upstream)));
     let admitted = inventory("ag-ui").expect("matching backend");
     admitted
         .descriptor(1)
         .unwrap()
         .candidate()
-        .with_target(1, "a2a", "agent", |target| {
+        .with_target(1, "alpha", "agent", |target| {
             assert_eq!(target.dialect, "ag-ui");
             assert_eq!(target.model, "agent");
         });

@@ -77,8 +77,8 @@ impl ReplayGuard for Owners {
 
 /// An auth instance reading one credential header: it identifies `accept` there, refuses any other
 /// value and does not know a request that carries none. The bearer instance reads `authorization`
-/// (no header D_CARRIER of its own); the Twilio-style instance declares the header D_CARRIER
-/// `x-twilio-signature` (its `cred_headers` are that carrier's field, as the loader derives them)
+/// (no header D_CARRIER of its own); the signature instance declares the header D_CARRIER
+/// `x-example-key` (its `cred_headers` are that carrier's field, as the loader derives them)
 /// and asks a replay claim keyed by the signature.
 struct Port {
     calls: AtomicUsize,
@@ -97,22 +97,22 @@ impl Port {
             cred_headers: Box::default(),
         }
     }
-    fn twilio() -> Self {
+    fn example() -> Self {
         Self {
             calls: AtomicUsize::new(0),
-            header: TWILIO,
+            header: EXAMPLE_HEADER,
             accept: b"good-signature",
             carriers: Box::new([DeclaredCarrier {
                 place: CarrierPlace::Header,
-                field: Box::from(TWILIO),
+                field: Box::from(EXAMPLE_HEADER),
                 scheme: None,
                 proof: false,
             }]),
-            cred_headers: Box::new([Box::from(TWILIO)]),
+            cred_headers: Box::new([Box::from(EXAMPLE_HEADER)]),
         }
     }
 }
-const TWILIO: &str = "x-twilio-signature";
+const EXAMPLE_HEADER: &str = "x-example-key";
 fn unsupported<'a, T: Send + 'a>() -> BoxFut<'a, Result<T, PortError>> {
     Box::pin(async {
         Err(PortError::Call(
@@ -210,16 +210,16 @@ fn fixture(bound: bool) -> Fixture {
     fixture_on(bound, false)
 }
 
-/// `twilio`: the route's `routes.<id>.auth_instances` is `[twilio]`, so its effective chain is that
-/// one instance (§12.11), whose image declares the header D_CARRIER `x-twilio-signature`; the route
+/// `signature`: the route's `routes.<id>.auth_instances` is `[example]`, so its effective chain is that
+/// one instance (§12.11), whose image declares the header D_CARRIER `x-example-key`; the route
 /// itself states no credential header. `false` = the data chain: the bearer instance `provider-42`.
-fn fixture_on(bound: bool, twilio: bool) -> Fixture {
-    fixture_with(bound, twilio, |_| {})
+fn fixture_on(bound: bool, signature: bool) -> Fixture {
+    fixture_with(bound, signature, |_| {})
 }
 
 /// [`fixture_on`] on a deployment `deploy` edits first (its public URL, its authorization server).
-fn fixture_with(bound: bool, twilio: bool, deploy: impl FnOnce(&mut App)) -> Fixture {
-    let provider = if twilio { "twilio" } else { "provider-42" };
+fn fixture_with(bound: bool, signature: bool, deploy: impl FnOnce(&mut App)) -> Fixture {
+    let provider = if signature { "example" } else { "provider-42" };
     let caller = Caller::for_test(Arc::from("plane/test"), KindCode::Plane);
     let mut app = (*app()).clone();
     deploy(&mut app);
@@ -305,8 +305,8 @@ fn fixture_with(bound: bool, twilio: bool, deploy: impl FnOnce(&mut App)) -> Fix
     )
     .unwrap();
     let replay = Arc::new(Owners::new());
-    let port = Arc::new(if twilio {
-        Port::twilio()
+    let port = Arc::new(if signature {
+        Port::example()
     } else {
         Port::bearer()
     });
@@ -521,7 +521,7 @@ async fn the_hand_over_consumes_the_authorized_request_once_and_carries_its_head
 }
 
 /// Route-bound auth instances (§12.11, `routes.<id>.auth_instances`): the route's own effective chain, the
-/// instance whose header D_CARRIER is `x-twilio-signature`, judges the request in the kernel before anything
+/// instance whose header D_CARRIER is `x-example-key`, judges the request in the kernel before anything
 /// else. The route states no credential header (D_ROUTE_CRED_HEADER is retired).
 mod route_bound_instances {
     use super::*;
@@ -554,7 +554,9 @@ mod route_bound_instances {
     #[tokio::test]
     async fn a_valid_signature_in_the_bound_instances_carrier_is_admitted_by_its_own_chain() {
         let f = fixture_on(true, true);
-        let authorization = judged(&f, 1, &[(TWILIO, "good-signature")]).await.unwrap();
+        let authorization = judged(&f, 1, &[(EXAMPLE_HEADER, "good-signature")])
+            .await
+            .unwrap();
         assert_eq!(authorization.identity().subject(), "client");
         assert_eq!(f.port.calls.load(Ordering::SeqCst), 1);
     }
@@ -580,7 +582,7 @@ mod route_bound_instances {
     async fn a_wrong_signature_is_denied() {
         let f = fixture_on(true, true);
         assert_eq!(
-            judged(&f, 1, &[(TWILIO, "forged-signature")])
+            judged(&f, 1, &[(EXAMPLE_HEADER, "forged-signature")])
                 .await
                 .unwrap_err(),
             DataRefused::Credential
@@ -591,9 +593,11 @@ mod route_bound_instances {
     #[tokio::test]
     async fn a_replayed_signature_is_denied() {
         let f = fixture_on(true, true);
-        assert!(judged(&f, 1, &[(TWILIO, "good-signature")]).await.is_ok());
+        assert!(judged(&f, 1, &[(EXAMPLE_HEADER, "good-signature")])
+            .await
+            .is_ok());
         assert_eq!(
-            judged(&f, 3, &[(TWILIO, "good-signature")])
+            judged(&f, 3, &[(EXAMPLE_HEADER, "good-signature")])
                 .await
                 .unwrap_err(),
             DataRefused::Replay
@@ -602,29 +606,41 @@ mod route_bound_instances {
 
     #[tokio::test]
     async fn the_header_on_a_route_not_bound_to_its_instance_is_not_honoured() {
-        // The data-chain route: a valid Twilio signature is no credential there.
+        // The data-chain route: a valid signature is no credential there.
         let f = fixture_on(true, false);
         assert_eq!(
-            judged(&f, 1, &[(TWILIO, "good-signature")])
+            judged(&f, 1, &[(EXAMPLE_HEADER, "good-signature")])
                 .await
                 .unwrap_err(),
             DataRefused::Credential
         );
-        assert!(!f.route.withheld().iter().any(|name| &**name == TWILIO));
+        assert!(!f
+            .route
+            .withheld()
+            .iter()
+            .any(|name| &**name == EXAMPLE_HEADER));
     }
 
     #[tokio::test]
     async fn the_header_never_reaches_the_plane() {
         let f = fixture_on(true, true);
-        assert!(f.route.withheld().iter().any(|name| &**name == TWILIO));
+        assert!(f
+            .route
+            .withheld()
+            .iter()
+            .any(|name| &**name == EXAMPLE_HEADER));
         assert!(f
             .route
             .withheld()
             .iter()
             .any(|name| &**name == "authorization"));
-        let authorization = judged(&f, 1, &[(TWILIO, "good-signature"), ("x-other", "kept")])
-            .await
-            .unwrap();
+        let authorization = judged(
+            &f,
+            1,
+            &[(EXAMPLE_HEADER, "good-signature"), ("x-other", "kept")],
+        )
+        .await
+        .unwrap();
         // The head the plane is lent (its request, a refusal render) withholds the carriers.
         let mut http = crate::plane_driver::port::HttpIn::new(
             crate::plane_driver::port::HttpHead::Snapshot(Arc::clone(authorization.snapshot())),
@@ -634,7 +650,9 @@ mod route_bound_instances {
         http.withhold(Arc::clone(authorization.withheld()));
         let mut lent = Vec::new();
         http.each_header(|name, _| lent.push(name.to_owned()));
-        assert!(lent.iter().all(|name| !name.eq_ignore_ascii_case(TWILIO)));
+        assert!(lent
+            .iter()
+            .all(|name| !name.eq_ignore_ascii_case(EXAMPLE_HEADER)));
         assert!(lent.iter().any(|name| name == "x-other"));
         assert!(lent.iter().any(|name| name == "upgrade"));
     }
@@ -715,7 +733,7 @@ mod audience_bound_dpop {
 
         let mut f = fixture(true);
         Arc::get_mut(&mut f.route).unwrap().audience =
-            Some(Arc::from("https://mcp.example.com/mcp"));
+            Some(Arc::from("https://api.example.com/api"));
 
         // The upgrade route.
         let (mut request, cx, _owner) = arrival_at(&f, 1, PATH, &PRESENTED);

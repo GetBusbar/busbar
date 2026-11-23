@@ -115,7 +115,7 @@ fn a_mounted_route_carries_the_record_its_plane_stated() {
     );
 }
 
-/// COMPLIANCE X4: a restricted key of a plane's own kind (MCP `mcp_tool`, A2A `agent`) can be
+/// COMPLIANCE X4: a restricted key of a plane's own kind (a tool kind, an agent kind) can be
 /// granted only once a kind is declared, and a MIN-3 plane declares its kinds in its route
 /// records, nowhere else. A kind a mounted route states is a declared kind, added for the process;
 /// a plane refused at mount declares nothing. No kind is core's: `pool` is declared by the plane
@@ -123,7 +123,7 @@ fn a_mounted_route_carries_the_record_its_plane_stated() {
 #[test]
 fn restricted_key_kinds_are_the_kinds_mounted_route_records_state() {
     use crate::governance::plane_declares_kind;
-    let mut selects = route(1, 0, route_who::PRINCIPAL, "/mcp");
+    let mut selects = route(1, 0, route_who::PRINCIPAL, "/plane-a");
     selects.resource_kinds = vec![Box::<str>::from("x4_mounted_tool")].into();
     assert!(!plane_declares_kind("x4_mounted_tool"));
     plan(&[selects], None, &none).unwrap();
@@ -133,7 +133,7 @@ fn restricted_key_kinds_are_the_kinds_mounted_route_records_state() {
     );
 
     // A plane whose routes cannot all be mounted declares none of its kinds.
-    let mut refused_selects = route(1, 0, route_who::PRINCIPAL, "/a2a");
+    let mut refused_selects = route(1, 0, route_who::PRINCIPAL, "/plane-b");
     refused_selects.resource_kinds = vec![Box::<str>::from("x4_refused_agent")].into();
     assert_eq!(
         plan(
@@ -163,7 +163,7 @@ fn restricted_key_kinds_are_the_kinds_mounted_route_records_state() {
     );
 }
 
-/// MCP-TOOLKIND: the kinds a plane checks grants under that no route states (`D_CHECKED_KIND`)
+/// TOOLKIND: the kinds a plane checks grants under that no route states (`D_CHECKED_KIND`)
 /// are declared when the plane mounts, as its route-stated kinds are; a plane refused at mount
 /// declares none of them.
 #[test]
@@ -186,7 +186,7 @@ fn role_binding_plane_scope_checked_kinds_are_declared_at_mount() {
 
     assert!(!plane_declares_kind("toolkind_mounted_tool"));
     checked(
-        &[route(1, 0, route_who::PRINCIPAL, "/mcp")],
+        &[route(1, 0, route_who::PRINCIPAL, "/plane-a")],
         "toolkind_mounted_tool",
     )
     .unwrap();
@@ -473,7 +473,7 @@ fn a_route_on_the_delegate_surface_refuses_the_plane_naming_route_and_path() {
 }
 
 /// The router (matchit 0.8) normalises parameter names: two parameters at one position conflict
-/// only when the patterns are otherwise one route. plane-llm's named and ad hoc paths
+/// only when the patterns are otherwise one route. A plane's named and ad hoc paths
 /// (`/{pool}/v1/messages`, `/{provider}/{model}/v1/messages`) mount side by side, as matchit's own
 /// insert tests mount `/cmd/{tool}/{sub}` beside `/cmd/{xxx}/names`; patterns that normalise to one
 /// route (a parameter inside a segment included) are refused, naming both.

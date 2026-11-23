@@ -103,7 +103,7 @@ fn native_plan_refuses_need_routes_unknown_slots_and_duplicate_addresses() {
 #[test]
 fn a_plane_with_upgrade_routes_is_assembled_while_no_instance_could_be_handed_one() {
     // E9a: the blanket "native plane upgrades have no complete physical producer" is gone. With
-    // no admitted websocket instance every authorized upgrade request is answered 501.
+    // no admitted message-transport instance every authorized upgrade request is answered 501.
     assert_eq!(upgrades_honoured(true, None), Ok(()));
     assert_eq!(upgrades_honoured(false, None), Ok(()));
     let websocket = ServedTransport {
@@ -249,7 +249,7 @@ mod route_chain_binding {
         let readers = [
             Reader { name: "keys" },
             Reader {
-                name: "openai-webhooks",
+                name: "example-webhooks",
             },
         ];
         let unbound = plan_route_names(
@@ -267,10 +267,10 @@ mod route_chain_binding {
         let bound = plan_route_names(
             [("streaming", &webhook)],
             &readers,
-            &explicit(&["openai-webhooks"]),
+            &explicit(&["example-webhooks"]),
         )
         .unwrap();
-        assert_eq!(bound["streaming"][&5], vec!["openai-webhooks".to_owned()]);
+        assert_eq!(bound["streaming"][&5], vec!["example-webhooks".to_owned()]);
     }
 
     #[test]
@@ -305,7 +305,7 @@ mod route_chain_binding {
     /// by the route's `auth_instances`, it is the operator's explicit choice.
     #[test]
     fn an_instance_opened_only_for_the_admin_chain_never_judges_a_plane_route() {
-        let bedrock = route(7);
+        let seven = route(7);
         let admin = vec!["admin-tokens".to_owned()];
         let opened = || ["admin-tokens"];
         let llm = |names: &[&str]| {
@@ -322,7 +322,7 @@ mod route_chain_binding {
             "an admin-only instance is no route's reader"
         );
         let names =
-            plan_route_names([("llm", &bedrock)], &readers, &RouteAuthInstances::new()).unwrap();
+            plan_route_names([("llm", &seven)], &readers, &RouteAuthInstances::new()).unwrap();
         assert!(
             !names.contains_key("llm"),
             "an admin-only instance does not judge llm/7"
@@ -330,7 +330,7 @@ mod route_chain_binding {
 
         let named = llm(&["admin-tokens"]);
         let readers = route_readers(opened(), &[], &admin, &named);
-        let names = plan_route_names([("llm", &bedrock)], &readers, &named).unwrap();
+        let names = plan_route_names([("llm", &seven)], &readers, &named).unwrap();
         assert_eq!(
             names["llm"][&7],
             vec!["admin-tokens".to_owned()],

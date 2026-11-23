@@ -10,7 +10,8 @@
 //! (`common::pinned_planes::resolve`), except A2A's explicitly pinned engine-owned test corpus:
 //! the binary is judged against the table of the recorded revision
 //! it links. ONE node is booted from the table's `deploy.yaml` with one far end per upstream
-//! dialect; then every row of `cells.tsv` runs under its own minted key and is held to six checks:
+//! dialect; then every row of `cells.tsv` runs under its own minted key (all its runs share it) and
+//! is held to six checks:
 //!
 //! 1. the caller's request is valid against the CALLER's pinned request shape (a failure here is a
 //!    bad case, never a product fault);
@@ -2846,7 +2847,8 @@ enum Run {
 /// A key's AWS credential: its access key id and secret access key.
 type SigV4Key = (String, String);
 
-/// One key shared by a cell's prerequisite operations and measured request.
+/// One key shared by every run of a cell (each with its prerequisite operations and measured
+/// request); `sealed` holds the units its runs have read, so each run reads only its own record.
 struct RunKey<'k> {
     key: &'k Key,
     signer: Option<&'k SigV4Key>,
@@ -2921,7 +2923,7 @@ struct Matrix<'t> {
 }
 
 impl<'t> Matrix<'t> {
-    fn boot(plane: &str, table: &'t Table) -> Matrix<'t> {
+    fn boot(plane: &str, table: &'t Table, first: &Cell) -> Matrix<'t> {
         let plan = deploy(&table.deploy).unwrap_or_else(|why| panic!("XDIALECT {plane}: {why}"));
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -2936,10 +2938,6 @@ impl<'t> Matrix<'t> {
         // The first node is the first cell's: each cell runs on the node whose doors admit the
         // member that cell's caller needs (`deploy.yaml` `entry`); a table with no `entry` rule
         // boots exactly one node.
-        let first = table
-            .cells
-            .first()
-            .unwrap_or_else(|| panic!("XDIALECT {plane}: the table has no cells"));
         let current = door_entries(&plan.config, &plan.entry, first)
             .unwrap_or_else(|why| panic!("XDIALECT {plane}: {why}"));
         let (node, public_url) = Self::boot_node(plane, table, &plan, &far_ends, &current);
@@ -3424,27 +3422,12 @@ impl<'t> Matrix<'t> {
                 runs
             }
         };
-        let mut faults: Vec<Fault> = Vec::new();
-        for run in runs {
-            for fault in self.run(cell, case, &caller, &upstream, run) {
-                if !faults.contains(&fault) {
-                    faults.push(fault);
-                }
-            }
-        }
-        faults
-    }
-
-    fn run(
-        &mut self,
-        cell: &Cell,
-        case: &Case,
-        caller: &Value,
-        upstream: &Value,
-        run: Run,
-    ) -> Vec<Fault> {
-        let table: &'t Table = self.table;
-        let caller_transport = match transport(caller, false) {
+        // ONE key for the whole row: every run of it (a stream row's three cuts and its failing far
+        // end) and every prerequisite presents it. A key mint is an admin mutation, budgeted 60 a
+        // minute per principal (`within_mint_budget`); a key per run would spend four on a stream
+        // row. Each run's sealed record is the one unit the key had not sealed before it
+        // (`RunKey::sealed`, carried across the runs), so CHECK 6 still reads one run's record.
+        let caller_transport = match transport(&caller, false) {
             Ok(transport) => transport,
             Err(why) => return vec![Fault::case(1, why)],
         };
@@ -3459,6 +3442,60 @@ impl<'t> Matrix<'t> {
             sealed: BTreeSet::new(),
             answer: None,
         };
+        let mut faults: Vec<Fault> = Vec::new();
+        for run in runs {
+            for fault in self.run(cell, case, &caller, &upstream, run, &mut context) {
+                if !faults.contains(&fault) {
+                    faults.push(fault);
+                }
+            }
+        }
+        faults.extend(self.unattributed(&key, &context.sealed));
+        faults
+    }
+
+    /// CHECK 6 across the row's runs: every record the row's key sealed is the one record of some
+    /// run. A record no run read (a request's second record, sealed after its run was checked) is
+    /// the fault a key per run would have shown as two records for one request.
+    fn unattributed(&self, key: &Key, sealed: &BTreeSet<String>) -> Vec<Fault> {
+        let late: Vec<String> = self
+            .node
+            .records_of(key)
+            .iter()
+            .filter_map(|record| match record["unit"].as_str() {
+                Some(unit) if sealed.contains(unit) => None,
+                Some(unit) => Some(unit.to_owned()),
+                None => Some("(no unit)".to_owned()),
+            })
+            .collect();
+        if late.is_empty() {
+            Vec::new()
+        } else {
+            vec![Fault::product(
+                6,
+                format!(
+                    "{} unit record(s) sealed that no run of the row read ({}): more than one \
+                     record for a request",
+                    late.len(),
+                    late.join(", ")
+                ),
+            )]
+        }
+    }
+
+    fn run(
+        &mut self,
+        cell: &Cell,
+        case: &Case,
+        caller: &Value,
+        upstream: &Value,
+        run: Run,
+        context: &mut RunKey<'_>,
+    ) -> Vec<Fault> {
+        let table: &'t Table = self.table;
+        // The row's key, its units sealed so far; the prerequisites run as whole exchanges.
+        context.run = Run::Whole;
+        context.answer = None;
         let mut bindings = BTreeMap::new();
         if run != Run::Refused && !caller["before"].is_null() {
             let Some(prerequisites) = caller["before"].as_array() else {
@@ -3503,7 +3540,7 @@ impl<'t> Matrix<'t> {
                         required,
                         &setup_caller,
                         &setup_upstream,
-                        &mut context,
+                        context,
                     )
                 } else {
                     let setup_case = bind_case(required, &cell.caller, &bindings);
@@ -3512,7 +3549,7 @@ impl<'t> Matrix<'t> {
                         &setup_case,
                         &setup_caller,
                         &setup_upstream,
-                        &mut context,
+                        context,
                     )
                 };
                 if !faults.is_empty() {
@@ -3561,11 +3598,11 @@ impl<'t> Matrix<'t> {
         }
         context.run = run;
         if bindings.is_empty() {
-            self.exchange(cell, case, caller, upstream, &mut context)
+            self.exchange(cell, case, caller, upstream, context)
         } else {
             let caller = bind(caller, &bindings);
             let case = bind_case(case, &cell.caller, &bindings);
-            self.exchange(cell, &case, &caller, upstream, &mut context)
+            self.exchange(cell, &case, &caller, upstream, context)
         }
     }
 
@@ -4240,20 +4277,116 @@ async fn ws_session(
 /// A plane whose pinned checkout has no table fails here: the red-first record its plane card
 /// (XD-2 to XD-6) turns green.
 pub fn run(plane: &str) {
+    let table = load(plane);
+    let cells: Vec<&Cell> = table.cells.iter().collect();
+    run_cells(plane, &table, &cells);
+}
+
+/// The most keys one test may mint: the admin API spends at most 60 key mutations per principal
+/// per minute (`ratelimit::MutationClass::Crud`), and a row mints one key. Each part test boots
+/// its own node, so its operator is a principal of its own with a budget of its own.
+pub const MINT_BUDGET: usize = 60;
+
+/// THE RUN of one part of a plane's table that is too big for one key budget: the rows whose
+/// caller dialect is `family`, on the `part`-th (from 1) of the `parts` groups of upstream
+/// dialects `split` gives that family. Every cell of the table is in exactly one part; see
+/// [`family_part`].
+pub fn run_part(plane: &str, split: &[(&str, usize)], family: &str, part: usize) {
+    let table = load(plane);
+    let cells = family_part(&table.cells, split, family, part)
+        .unwrap_or_else(|why| panic!("XDIALECT {plane}: {why}"));
+    println!(
+        "XDIALECT {plane} part {family} {part}: {} of the table's {} rows",
+        cells.len(),
+        table.cells.len()
+    );
+    run_cells(plane, &table, &cells);
+}
+
+/// The rows of one part of a split table. `split` names every caller dialect of the table with
+/// the number of parts its rows are run in; the table's upstream dialects, in the order the
+/// table first names them, are cut into that many consecutive groups, and part `part` (from 1)
+/// holds the family's rows on the `part`-th group. So every row is in exactly one part, every
+/// row of one (caller, upstream) pair in the same part (a stream row is held to its pair's whole
+/// row), and a part never mints more than [`MINT_BUDGET`] keys.
+pub fn family_part<'c>(
+    cells: &'c [Cell],
+    split: &[(&str, usize)],
+    family: &str,
+    part: usize,
+) -> Result<Vec<&'c Cell>, String> {
+    if let Some(cell) = cells
+        .iter()
+        .find(|cell| !split.iter().any(|(name, _)| *name == cell.caller))
+    {
+        return Err(format!(
+            "the table's caller dialect `{}` is in no part of the split, so its rows would never \
+             run: name it in the split",
+            cell.caller
+        ));
+    }
+    let parts = split
+        .iter()
+        .find(|(name, _)| *name == family)
+        .map(|(_, parts)| *parts)
+        .ok_or_else(|| format!("the split names no caller dialect `{family}`"))?;
+    if part == 0 || part > parts {
+        return Err(format!(
+            "`{family}` is run in {parts} part(s), not part {part}"
+        ));
+    }
+    let mut upstreams: Vec<&str> = Vec::new();
+    for cell in cells {
+        if !upstreams.contains(&cell.upstream.as_str()) {
+            upstreams.push(&cell.upstream);
+        }
+    }
+    let group = |upstream: &str| {
+        upstreams
+            .iter()
+            .position(|u| *u == upstream)
+            .map(|at| at * parts / upstreams.len())
+    };
+    let rows: Vec<&Cell> = cells
+        .iter()
+        .filter(|cell| cell.caller == family && group(&cell.upstream) == Some(part - 1))
+        .collect();
+    if rows.is_empty() {
+        return Err(format!("part {part} of `{family}` holds no row"));
+    }
+    if rows.len() > MINT_BUDGET {
+        return Err(format!(
+            "part {part} of `{family}` holds {} rows, a key each, over the {MINT_BUDGET} key \
+             mints a minute one operator may make: run `{family}` in more parts",
+            rows.len()
+        ));
+    }
+    Ok(rows)
+}
+
+/// The plane's pinned table, loaded.
+pub fn load(plane: &str) -> Table {
     let dir = table_dir(plane);
     assert!(
         dir.join("cells.tsv").is_file(),
         "no translation table at the pinned revision: busbar-plane-{plane} holds no {}",
         dir.join("cells.tsv").display()
     );
-    let table = Table::load(&dir)
-        .unwrap_or_else(|why| panic!("XDIALECT {plane}: the translation table is refused:\n{why}"));
-    let mut matrix = Matrix::boot(plane, &table);
+    Table::load(&dir)
+        .unwrap_or_else(|why| panic!("XDIALECT {plane}: the translation table is refused:\n{why}"))
+}
+
+/// Every cell of `cells` (rows of `table`), one line each, then the counts.
+fn run_cells(plane: &str, table: &Table, cells: &[&Cell]) {
+    let first = cells
+        .first()
+        .unwrap_or_else(|| panic!("XDIALECT {plane}: the table has no cells"));
+    let mut matrix = Matrix::boot(plane, table, first);
     let mut results: Vec<(&Cell, Vec<Fault>)> = Vec::new();
     // DIAGNOSTIC: the node's own words for the first failing stream cell, printed once (the test
     // can end on its time limit, when no panic prints the node's log).
     let mut stream_log_shown = false;
-    for cell in &table.cells {
+    for &cell in cells {
         let log_before = matrix.node.log().len();
         let faults = matrix.cell(cell);
         println!("{}", cell_line(plane, cell, &faults));
@@ -4291,15 +4424,17 @@ pub fn run(plane: &str) {
         .count();
     let ran = results.len();
     println!(
-        "XDIALECT {plane} {} passed, {failed} failed, {ran} ran of {} rows; {} documents verified",
+        "XDIALECT {plane} {} passed, {failed} failed, {ran} ran of {} rows; {} keys minted; {} \
+         documents verified",
         ran - failed,
-        table.cells.len(),
+        cells.len(),
+        matrix.keys.load(Ordering::Relaxed),
         table.shapes.documents()
     );
     assert!(
-        ran == table.cells.len(),
+        ran == cells.len(),
         "XDIALECT {plane}: {ran} cells ran of {} rows",
-        table.cells.len()
+        cells.len()
     );
     assert!(
         failed == 0,
@@ -4313,8 +4448,9 @@ pub fn case_of(id: &str, text: &str) -> Case {
 }
 
 /// One key minted the way an operator mints a run of them: the admin API spends at most 60 key
-/// mutations per principal per minute (`ratelimit::MutationClass::Crud`, 1.5.5's budget), and a
-/// table of more cells than that mints past it. A refused mint (429 `rate_limited`) waits the window
+/// mutations per principal per minute (`ratelimit::MutationClass::Crud`, 1.5.5's budget; a row
+/// mints one key, and a table too big for it runs in parts, [`run_part`]), and a table of more
+/// cells than that mints past it. A refused mint (429 `rate_limited`) waits the window
 /// out and is asked again, a few times; any other answer is the mint's own.
 fn within_mint_budget<T>(mut mint: impl FnMut() -> Result<T, String>) -> Result<T, String> {
     let mut tries = 0;

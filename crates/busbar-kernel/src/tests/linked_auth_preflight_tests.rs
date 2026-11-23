@@ -43,23 +43,23 @@ fn assert_present(module: &str) {
 
 #[test]
 fn a_linked_auth_image_is_present_with_plugins_disabled() {
-    publish(vec![linked("busbar-auth-sigv4", "sigv4", AUTH, &[])]);
-    for module in ["sigv4", "busbar-auth-sigv4"] {
+    publish(vec![linked("busbar-auth-alpha", "alpha", AUTH, &[])]);
+    for module in ["alpha", "busbar-auth-alpha"] {
         assert_present(module);
     }
 }
 
-/// The shipped shape: the default distribution links `busbar-auth-sigv4` under its package name, and configuration
-/// names it by the former name its header states (`sigv4`), the word 1.5.5 configuration used.
+/// The shipped shape: the default distribution links `busbar-auth-alpha` under its package name, and configuration
+/// names it by the former name its header states (`alpha`), the word 1.5.5 configuration used.
 #[test]
 fn a_linked_auth_image_is_present_under_its_former_name() {
     publish(vec![linked(
-        "busbar-auth-sigv4",
-        "busbar-auth-sigv4",
+        "busbar-auth-alpha",
+        "busbar-auth-alpha",
         AUTH,
-        &["sigv4"],
+        &["alpha"],
     )]);
-    for module in ["sigv4", "busbar-auth-sigv4"] {
+    for module in ["alpha", "busbar-auth-alpha"] {
         assert_present(module);
     }
 }
@@ -67,15 +67,15 @@ fn a_linked_auth_image_is_present_under_its_former_name() {
 #[test]
 fn a_module_no_linked_auth_image_answers_stays_a_plugin_reference() {
     publish(vec![
-        linked("busbar-auth-sigv4", "busbar-auth-sigv4", AUTH, &["sigv4"]),
-        linked("busbar-store-memory", "oidc", STORE, &["corp-sso"]),
+        linked("busbar-auth-alpha", "busbar-auth-alpha", AUTH, &["alpha"]),
+        linked("busbar-store-delta", "beta", STORE, &["gamma"]),
     ]);
     for module in [
-        "oidc",
-        "corp-sso",
-        "busbar-auth-oidc",
-        "sigv4x",
-        "busbar-store-memory",
+        "beta",
+        "gamma",
+        "busbar-auth-beta",
+        "alphax",
+        "busbar-store-delta",
     ] {
         assert!(
             is_real_auth_plugin_ref(module, NOTHING_IN_PROCESS),

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! An audience-bound plane (MCP's `canonical_uri`, RFC 8707) served on the native DATA path,
+//! An audience-bound plane (a canonical resource URI, RFC 8707) served on the native DATA path,
 //! case by case at the route's own preparation: a token minted for this plane goes on to the
 //! chain, a token minted for another plane or for none is refused, a plain key is refused in
 //! every carrier the chain reads, and every refusal is the one uniform 401 with the route's
@@ -10,10 +10,10 @@
 use super::*;
 use base64::Engine as _;
 
-const PLANE_A: &str = "https://gw.example.com/mcp";
-const PLANE_B: &str = "https://gw.example.com/mcp-staging";
+const PLANE_A: &str = "https://gw.example.com/plane-a";
+const PLANE_B: &str = "https://gw.example.com/plane-b";
 const CHALLENGE: &str =
-    "Bearer resource_metadata=\"https://gw.example.com/.well-known/oauth-protected-resource/mcp\"";
+    "Bearer resource_metadata=\"https://gw.example.com/.well-known/oauth-protected-resource/plane-a\"";
 
 /// A verifier that reads its credential from `authorization` and `x-api-key` and accepts any
 /// value it is handed: the engine, not the plugin, keeps the plane's audience.
@@ -257,7 +257,7 @@ async fn audience_bound_plane_answers_every_unverified_caller_the_one_401() {
         .contains(&(b"www-authenticate".to_vec(), CHALLENGE.as_bytes().to_vec())));
     assert!(refused.fields.contains(&(
         b"www-authenticate".to_vec(),
-        b"Bearer error=\"invalid_token\", resource_metadata=\"https://gw.example.com/.well-known/oauth-protected-resource/mcp\"".to_vec()
+        b"Bearer error=\"invalid_token\", resource_metadata=\"https://gw.example.com/.well-known/oauth-protected-resource/plane-a\"".to_vec()
     )));
 }
 

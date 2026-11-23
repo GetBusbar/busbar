@@ -24,7 +24,7 @@ fn bloat(entries: &[(&str, u64)]) -> Vec<(String, u64)> {
 
 const DIST: &str = r#"
 [package.metadata.busbar.always-on]
-plane-llm-door = "busbar-plane-llm"
+plane-a-door = "busbar-plane-fixture"
 
 [package.metadata.busbar.linked]
 store-memory = "busbar-store-memory"
@@ -37,7 +37,7 @@ dir = "../../crates/busbar"
 
 const DIST_LOCK: &str = r#"
 [[package]]
-name = "busbar-plane-llm"
+name = "busbar-plane-fixture"
 version = "1.6.0"
 
 [[package]]
@@ -116,7 +116,7 @@ fn a_missing_anchor_symbol_is_named_and_a_present_one_is_not() {
 fn linked_plugin_migrate_code_is_counted_from_the_manifest() {
     let with_row = gateway_prefixes(DIST, DIST_LOCK);
     assert!(with_row.contains(&"fixture_plugin::migrate::".to_owned()));
-    assert!(with_row.contains(&"busbar_plane_llm::migrate::".to_owned()));
+    assert!(with_row.contains(&"busbar_plane_fixture::migrate::".to_owned()));
     // busbar-auth-oauth is a row but the release build does not resolve it here.
     assert!(!with_row.iter().any(|p| p.starts_with("busbar_auth_oauth")));
     let fns = bloat(&[
@@ -130,7 +130,7 @@ fn linked_plugin_migrate_code_is_counted_from_the_manifest() {
     );
     assert_eq!(gateway_bytes(&fns, &without_row), 0);
     // A linked crate with no migrate module adds 0.
-    let none = bloat(&[("busbar_plane_llm::lib::f", 50)]);
+    let none = bloat(&[("busbar_plane_fixture::lib::f", 50)]);
     assert_eq!(gateway_bytes(&none, &with_row), 0);
 }
 
@@ -177,10 +177,10 @@ fn a_forbidden_dependency_beneath_the_migrator_fails_separation() {
     assert!(separation_deps(&direct, &forbidden)
         .iter()
         .any(|f| f.contains("busbar-plugin-loader")));
-    let linked = LOCK.replace(" \"extra\",\n", " \"extra\",\n \"busbar-plane-llm\",\n");
+    let linked = LOCK.replace(" \"extra\",\n", " \"extra\",\n \"busbar-plane-fixture\",\n");
     assert!(separation_deps(&linked, &forbidden)
         .iter()
-        .any(|f| f.contains("busbar-plane-llm")));
+        .any(|f| f.contains("busbar-plane-fixture")));
     let clean = LOCK.replace(" \"postcard\",\n", "");
     assert!(separation_deps(&clean, &forbidden).is_empty());
 }

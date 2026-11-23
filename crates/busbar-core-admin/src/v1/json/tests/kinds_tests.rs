@@ -218,11 +218,11 @@ fn a_plane_kind_row_carries_its_registry_key() {
 // the plane's own image stated them (its D_PROVIDER_PROTOCOL items, in describe order). The lists below are
 // the planes' own describe lists (plane-decisions `tail::DIALECTS`, plane-streaming `DIALECTS`, the
 // LLM plane's codec dialects): core names none of them.
-const DECISIONS_WORDS: [&str; 4] = ["jev", "nanojev", "gemini-decisions", "openai-decisions"];
+const DECISIONS_WORDS: [&str; 4] = ["jev", "nanojev", "beta-decisions", "openai-decisions"];
 const STREAMING_WORDS: [&str; 5] = [
     "openai-realtime",
     "gemini-live",
-    "twilio-media-streams",
+    "delta-media-streams",
     "openai",
     "gemini",
 ];

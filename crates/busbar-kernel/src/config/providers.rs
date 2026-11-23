@@ -28,7 +28,7 @@ pub struct ProviderCfg {
     /// Optional upstream request-path override (see ProviderDef::path).
     pub path: Option<String>,
     /// Optional path-BASE override (see ProviderDef::path_base) — replaces a URL-model protocol's
-    /// hardcoded base segment so the per-request `/{model}:verb` suffix is appended to it (Vertex AI).
+    /// hardcoded base segment so the per-request `/{model}:verb` suffix is appended to it.
     pub path_base: Option<String>,
     /// OAuth token endpoint for `auth: oauth-client-credentials` (see ProviderDef::token_url).
     pub token_url: Option<String>,
@@ -48,11 +48,11 @@ pub struct ProviderCfg {
     /// `security.allow_metadata_hosts`; for a full disable use `security.allow_all_metadata`.
     /// Loopback / RFC-1918 / CGNAT / public targets are allowed regardless — a client never chooses a
     /// provider URL (model NAME → operator member set → operator URL), so private upstreams pose no
-    /// client-driven SSRF and local models (Ollama / vLLM) "just work" with no entry. Default empty
+    /// client-driven SSRF and local models "just work" with no entry. Default empty
     /// (all metadata blocked).
     pub allow_metadata_hosts: Vec<String>,
     /// The provider's options: every key of the entry that is not one of
-    /// the keys above, under its far end's own wire name (`OpenAI-Organization`, `api-version`,
+    /// the keys above, under its far end's own wire name (an organization header, an API-version query key,
     /// ...), carried unread into the plane's table. The plane that speaks the provider's wire format
     /// judges each one against that wire format's list ([`judge_options`]); the kernel names none.
     /// Read by [`deployments`] beside the typed keys, so a typed key's refusal keeps its path and
@@ -175,25 +175,25 @@ pub struct ProviderDef {
     #[serde(default)]
     pub health: Option<HealthCfg>,
     /// Optional override of the upstream request path appended to `base_url`. Defaults to the
-    /// protocol's standard path. Use it for OpenAI-compatible providers that embed the API version
+    /// protocol's standard path. Use it for providers that embed the API version
     /// in `base_url` and serve `/chat/completions` (no `/v1`), e.g. `base_url: .../api/paas/v4` +
     /// `path: /chat/completions`.
     #[serde(default)]
     pub path: Option<String>,
-    /// Optional path-BASE override for URL-model protocols (Gemini): replaces the protocol's
-    /// hardcoded base segment (`/v1beta/models`) so the per-request `/{model}:verb` suffix is appended
+    /// Optional path-BASE override for URL-model protocols: replaces the protocol's
+    /// hardcoded base segment so the per-request `/{model}:verb` suffix is appended
     /// to a different layout. Unlike `path` (a static full path that ignores the model), `path_base`
-    /// keeps the model in the URL — e.g. Vertex AI: `path_base:
-    /// /v1/projects/{project}/locations/{location}/publishers/google/models`.
+    /// keeps the model in the URL — e.g. `path_base:
+    /// /v1/projects/{project}/models`.
     #[serde(default)]
     pub path_base: Option<String>,
     /// OAuth token endpoint for `auth: oauth-client-credentials` — the URL busbar POSTs the client
-    /// credentials to for a bearer. Required for that auth style; ignored otherwise. E.g. Azure Entra:
-    /// `https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token`.
+    /// credentials to for a bearer. Required for that auth style; ignored otherwise. E.g.
+    /// `https://login.example.com/{tenant}/oauth2/v2.0/token`.
     #[serde(default)]
     pub token_url: Option<String>,
     /// OAuth scope for `auth: oauth-client-credentials`. Required for that auth style; ignored
-    /// otherwise. E.g. Azure OpenAI: `https://cognitiveservices.azure.com/.default`.
+    /// otherwise. E.g. `https://api.example.com/.default`.
     #[serde(default)]
     pub scope: Option<String>,
     /// JWT-bearer assertion `sub` (subject) claim for `auth: jwt-bearer` (RFC 7523 §3). Optional and
@@ -202,7 +202,7 @@ pub struct ProviderDef {
     /// configured, because for a Google service account the mere PRESENCE of `sub` switches the grant
     /// into domain-wide-delegation/impersonation semantics regardless of its value — so this must stay
     /// opt-in, never defaulted to `iss`, or every plain (non-delegated) service account (e.g. the
-    /// shipped Vertex AI setup) starts failing `unauthorized_client`/`invalid_grant`. Set this only when
+    /// shipped service-account setup) starts failing `unauthorized_client`/`invalid_grant`. Set this only when
     /// impersonating a specific principal (Google domain-wide delegation) or when a non-Google IdP's
     /// jwt-bearer profile requires `sub`. Ignored for every other auth style.
     #[serde(default)]
@@ -267,7 +267,7 @@ pub struct ProviderDeploy {
     /// Optional upstream request-path override (see ProviderDef::path).
     pub path: Option<String>,
     /// Optional path-BASE override (see ProviderDef::path_base) — replaces a URL-model protocol's
-    /// hardcoded base segment so the per-request `/{model}:verb` suffix is appended to it (Vertex AI).
+    /// hardcoded base segment so the per-request `/{model}:verb` suffix is appended to it.
     pub path_base: Option<String>,
     /// OAuth token endpoint for `auth: oauth-client-credentials` (see ProviderDef::token_url).
     pub token_url: Option<String>,
@@ -291,7 +291,7 @@ pub struct ProviderDeploy {
     /// host (TRANSPORT-SECURITY-POLICY §4, docs/configuration.md "The plaintext rule").
     pub insecure_transport: Option<busbar_contract::yaml::Value>,
     /// The provider's options: every key of the entry that is not one of
-    /// the keys above, under its far end's own wire name (`OpenAI-Organization`, `api-version`,
+    /// the keys above, under its far end's own wire name (an organization header, an API-version query key,
     /// ...), carried unread into the plane's table. The plane that speaks the provider's wire format
     /// judges each one against that wire format's list ([`judge_options`]); the kernel names none.
     /// Read by [`deployments`] beside the typed keys, so a typed key's refusal keeps its path and

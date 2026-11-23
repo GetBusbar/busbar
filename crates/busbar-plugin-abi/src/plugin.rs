@@ -86,11 +86,11 @@ pub trait Open: Sized + Send + Sync + 'static {
     /// back), writes nothing when the bytes equal what it holds, and keeps no per-plugin version. Then core (never
     /// a helper session) writes them back uninterpreted, by load path (MIGRATE-ON-BOOT §3 step 5W, §4):
     /// unstamped boot: K9's step 5; stamped boot: step 5W, the seam (`root/migrate.rs`, in-process) after step 4
-    /// and before step 6; reload: the kernel's reload path, after the new instance is swapped in. Those two take
-    /// the config directory lock (`<f>.busbar-lock`, MIGRATE-ON-BOOT §A3 5L), re-read config.yaml (changed since
-    /// the load read it: no write) and write through the patch writer; admin install: the admin config store's
-    /// own write, after the install. A failed or skipped write-back is logged and audited and the instance keeps
-    /// serving; the next load converts again.
+    /// and before step 6; reload: the kernel's reload path, after the new instance is swapped in. Those two lock
+    /// config.yaml itself (no file beside it; only the upgrade boot takes `<f>.busbar-lock`, MIGRATE-ON-BOOT §A3 5L),
+    /// re-read config.yaml (changed since the load read it: no write) and write through the patch writer; admin
+    /// install: the admin config store's own write, after the install. A failed or skipped write-back is logged
+    /// and audited and the instance keeps serving; the next load converts again.
     /// Round 33: an export instance may also write here, last, one `export::tag::CUSTODY` record
     /// (CustodyRec{level, 0}): its custody ceiling (§8.5). No other kind record is admitted after INSTANCE.
     fn settled(&self, w: &mut Out<'_>) -> Result<(), Full> {
@@ -663,8 +663,8 @@ where
 /// busbar_plugin_abi::plugin!(Auth, MyAuth, engine_min: "1.6.2", engine_max: "1.6.4");
 /// busbar_plugin_abi::plugin!(Transport, Rtc, out_of_process);                   // sets STAMP_OUT_OF_PROCESS
 /// busbar_plugin_abi::plugin!(Secret, Fixture, name: "fixture-secret-a");        // fixtures only (r10 D66)
-/// busbar_plugin_abi::plugin!(Store, Sqlite, former_names: "sqlite,busbar-store-sqlite-plugin"); // round 11: alias + former name (§7.1, §12.10 item 2)
-/// busbar_plugin_abi::plugin!(Export, Prometheus, former_names: "prometheus");   // round 9: an alias is a former_names word
+/// busbar_plugin_abi::plugin!(Store, Alpha, former_names: "alpha,busbar-store-alpha-plugin"); // round 11: alias + former name (§7.1, §12.10 item 2)
+/// busbar_plugin_abi::plugin!(Export, Beta, former_names: "beta");                   // round 9: an alias is a former_names word
 /// // Arms may combine, in this order: engine_min, engine_max, out_of_process, former_names, name.
 /// // Round 28: there is no publisher-tier arm. A plugin that binds to this install reads the stable 16-byte install
 /// // identity with Host::deployment_id inside its own `check`, which `open` also calls. It is None during boot steps

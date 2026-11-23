@@ -44,12 +44,12 @@ const CHALLENGE: &str =
 #[test]
 fn each_route_states_its_bound_members_carriers_and_challenge() {
     let configured = [
-        ConfiguredAuth { name: "oidc" },
+        ConfiguredAuth { name: "example" },
         ConfiguredAuth { name: "hooks" },
     ];
     let members = [
         MemberFacts {
-            name: "oidc",
+            name: "example",
             carriers: vec![bearer(), proof()],
             challenge: Some(CHALLENGE),
         },
@@ -95,12 +95,12 @@ fn each_route_states_its_bound_members_carriers_and_challenge() {
         &routes,
         &explicit,
         &configured,
-        &["oidc", "keys", "anonymous"],
+        &["example", "keys", "anonymous"],
         &members,
     )
     .expect("every chain member states its facts");
-    let oidc = format!(
-        "{{\"instance\":\"oidc\",\"carriers\":[{{\"place\":\"header\",\"field\":\"authorization\",\
+    let example = format!(
+        "{{\"instance\":\"example\",\"carriers\":[{{\"place\":\"header\",\"field\":\"authorization\",\
          \"scheme\":\"Bearer\"}},{{\"place\":\"header\",\"field\":\"dpop\",\"proof\":true}}],\
          \"challenge\":{}}}",
         json::to_string(CHALLENGE).expect("text")
@@ -112,7 +112,7 @@ fn each_route_states_its_bound_members_carriers_and_challenge() {
     let hooks =
         "{\"instance\":\"hooks\",\"carriers\":[{\"place\":\"header\",\"field\":\"x-signature\"}]}";
     // Compared as JSON values: the members of an object are unordered (RFC 8259 §4).
-    let data = format!("[{oidc},{keys},{anonymous}]");
+    let data = format!("[{example},{keys},{anonymous}]");
     let expected = format!("{{\"1\":{data},\"2\":[{hooks}],\"5\":{data},\"6\":{data}}}");
     assert_eq!(
         facts,
@@ -127,11 +127,11 @@ fn a_member_with_no_stated_facts_writes_nothing() {
         &[route(1)],
         &RouteAuthInstances::new(),
         &[],
-        &["oidc"],
+        &["example"],
         &[],
     );
     assert!(
-        refused.is_err_and(|why| why.contains("'oidc'")),
+        refused.is_err_and(|why| why.contains("'example'")),
         "a chain member whose facts core does not hold is never written as reading nothing"
     );
 }
