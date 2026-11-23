@@ -49,14 +49,15 @@ fn write_configs(dir: &Path, provider: &str, upstream: u16, pool: &str, data: u1
     std::fs::write(
         dir.join("providers.yaml"),
         format!(
-            "{provider}:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:{upstream}\"\n"
+            "{provider}:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:{upstream}\"\n  error_map: {{}}\n"
         ),
     )
     .unwrap();
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            r#"listen: "127.0.0.1:{data}"
+            r#"config_version: 1
+listen: "127.0.0.1:{data}"
 admin_listen: "127.0.0.1:{admin}"
 store: {{module: memory}}
 admin_require_mtls: false
