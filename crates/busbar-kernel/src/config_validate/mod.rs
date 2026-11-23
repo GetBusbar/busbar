@@ -159,21 +159,23 @@ impl Advisories {
 }
 
 /// Shared by semantic validation and a catalog refusal, which cannot produce a serving config.
+/// `set` is the declaring plane's word for one member set, `name` the set's.
 pub(crate) fn advise_heterogeneous<'a>(
-    pool: &str,
+    set: &'static str,
+    name: &str,
     protocols: impl Iterator<Item = &'a str>,
     advisories: &mut Advisories,
 ) {
     let protocols: std::collections::BTreeSet<&str> = protocols.collect();
     if protocols.len() > 1 {
-        let pool = pool.to_owned();
+        let name = name.to_owned();
         let protocols = protocols.into_iter().collect::<Vec<_>>().join("+");
         advisories.raise(move || {
             diag_warn!(
                 crate::diagnostics::CONFIG_POOL_HETEROGENEOUS,
-                pool = %pool,
+                member_set = %name,
                 protocols = %protocols,
-                "heterogeneous pool: cross-protocol failover translates via the IR and may not preserve all provider features"
+                "heterogeneous {set}: cross-protocol failover translates via the IR and may not preserve all provider features"
             )
         });
     }
@@ -769,7 +771,7 @@ fn judge_with_plugins(
             });
         }
 
-        let any_passthrough = catalog_groups::any_passthrough(cfg);
+        let any_passthrough = member_sets::any_passthrough(cfg);
         if any_passthrough {
             for (provider_name, provider_cfg) in &cfg.providers {
                 let resolved_key = crate::config::secret::resolve_linked_string_at_config(
@@ -807,7 +809,7 @@ fn judge_with_plugins(
 
     // Core's group grammar over every plane's groups (ROOT-TERM-CUT): the provider catalogs this
     // configuration resolved hold each plane's own.
-    catalog_groups::judge(cfg, plugins_enabled, &mut errors, advisories);
+    member_sets::judge(cfg, plugins_enabled, &mut errors, advisories);
 
     judge_cost_model(cfg, &mut errors, advisories);
 
@@ -880,29 +882,39 @@ pub fn validate_hook_timeout(name: &str, timeout_ms: u64) -> Result<(), String> 
     Ok(())
 }
 
-/// The pools' breaker rule (cooldowns and trip thresholds), each refusal under
-/// CONFIG_POOL_BREAKER_INVALID naming `pool_name`. A plane section pool's breaker block is held to
-/// this same rule at boot.
+/// TRANSITIONAL (until the section walk reads its member sets with the one reader): the section
+/// walk's call of [`check_member_set_breaker`], in the word it has always printed.
 pub fn check_pool_breaker(
     pool_name: &str,
     breaker: &crate::config::BreakerCfg,
     errors: &mut Vec<String>,
 ) {
+    check_member_set_breaker("pool", pool_name, breaker, errors);
+}
+
+/// A member set's breaker rule (cooldowns and trip thresholds), each refusal under BUSBAR-3110
+/// naming the set `pool_name` in its plane's word `set`.
+pub fn check_member_set_breaker(
+    set: &str,
+    pool_name: &str,
+    breaker: &crate::config::BreakerCfg,
+    errors: &mut Vec<String>,
+) {
     if breaker.base_cooldown_secs == 0 {
-        errors.push(coded::config_pool_breaker_invalid(format!(
-            "pool '{pool_name}' breaker base_cooldown_secs must be >= 1 (got 0); a zero cooldown re-admits a tripped backend immediately, defeating the breaker's back-off"
+        errors.push(coded::member_set_breaker_invalid(format!(
+            "{set} '{pool_name}' breaker base_cooldown_secs must be >= 1 (got 0); a zero cooldown re-admits a tripped backend immediately, defeating the breaker's back-off"
         )).into());
     }
     if breaker.max_cooldown_secs == 0 {
-        errors.push(coded::config_pool_breaker_invalid(format!(
-            "pool '{pool_name}' breaker max_cooldown_secs must be >= 1 (got 0); a zero cooldown re-admits a tripped backend immediately, defeating the breaker's back-off"
+        errors.push(coded::member_set_breaker_invalid(format!(
+            "{set} '{pool_name}' breaker max_cooldown_secs must be >= 1 (got 0); a zero cooldown re-admits a tripped backend immediately, defeating the breaker's back-off"
         )).into());
     }
 
     if breaker.max_cooldown_secs < breaker.base_cooldown_secs {
         errors.push(
-            coded::config_pool_breaker_invalid(format!(
-                "pool '{}' breaker max_cooldown_secs ({}) must be >= base_cooldown_secs ({})",
+            coded::member_set_breaker_invalid(format!(
+                "{set} '{}' breaker max_cooldown_secs ({}) must be >= base_cooldown_secs ({})",
                 pool_name, breaker.max_cooldown_secs, breaker.base_cooldown_secs
             ))
             .into(),
@@ -911,8 +923,8 @@ pub fn check_pool_breaker(
     if let Some(trip) = &breaker.trip {
         if trip.min_requests == 0 {
             errors.push(
-                coded::config_pool_breaker_invalid(format!(
-                    "pool '{pool_name}' breaker trip.min_requests must be >= 1 (got 0)"
+                coded::member_set_breaker_invalid(format!(
+                    "{set} '{pool_name}' breaker trip.min_requests must be >= 1 (got 0)"
                 ))
                 .into(),
             );
@@ -920,8 +932,8 @@ pub fn check_pool_breaker(
 
         if trip.window_secs == 0 {
             errors.push(
-                coded::config_pool_breaker_invalid(format!(
-                    "pool '{pool_name}' breaker trip.window_secs must be >= 1 (got 0)"
+                coded::member_set_breaker_invalid(format!(
+                    "{set} '{pool_name}' breaker trip.window_secs must be >= 1 (got 0)"
                 ))
                 .into(),
             );
@@ -929,16 +941,16 @@ pub fn check_pool_breaker(
         match trip.mode {
             crate::config::BreakerTripMode::ErrorRate => {
                 if !(trip.threshold > 0.0 && trip.threshold <= 1.0) {
-                    errors.push(coded::config_pool_breaker_invalid(format!(
-                        "pool '{}' breaker trip.threshold must be in (0.0, 1.0] for error_rate mode (got {})",
+                    errors.push(coded::member_set_breaker_invalid(format!(
+                        "{set} '{}' breaker trip.threshold must be in (0.0, 1.0] for error_rate mode (got {})",
                         pool_name, trip.threshold
                     )).into());
                 }
             }
             crate::config::BreakerTripMode::Consecutive => {
                 if trip.consecutive_n == 0 {
-                    errors.push(coded::config_pool_breaker_invalid(format!(
-                        "pool '{pool_name}' breaker trip.consecutive_n must be >= 1 for consecutive mode (got 0)"
+                    errors.push(coded::member_set_breaker_invalid(format!(
+                        "{set} '{pool_name}' breaker trip.consecutive_n must be >= 1 for consecutive mode (got 0)"
                     )).into());
                 }
             }
@@ -1555,7 +1567,7 @@ fn judge_cost_model(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Ad
     }
     // After completeness, as 1.5.5 ordered it: the stub for unnamed models prints first.
     if let Some(card) = cfg.rate_card.as_ref() {
-        catalog_groups::card_lanes_name_members(cfg, card, errors);
+        member_sets::card_lanes_name_members(cfg, card, errors);
     }
 
     let fee_decls = (cfg.plane_fees.iter()).filter_map(|(p, f)| Some((plane_decl_for(p)?, f)));
@@ -1565,7 +1577,7 @@ fn judge_cost_model(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Ad
 
     crate::config::groups::validate_groups(
         &cfg.groups,
-        &|p| catalog_groups::named_group_exists(cfg, p),
+        &|p| member_sets::named_group_exists(cfg, p),
         errors,
     );
     for (name, g) in &cfg.groups {
@@ -1950,11 +1962,11 @@ pub fn metadata_enforced_entries() -> Vec<String> {
     entries
 }
 
-mod catalog_groups;
 pub mod deal;
 mod declared_units;
 mod destinations;
 pub mod instance_ids;
+mod member_sets;
 pub mod schemes;
 pub use declared_units::{install_declared_units, DeclaredUnits, PlaneUnits};
 pub use destinations::{validate_provider_destinations, ProviderDestination};

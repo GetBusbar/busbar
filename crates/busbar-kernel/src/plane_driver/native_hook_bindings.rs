@@ -38,11 +38,11 @@ pub struct OpenedHook {
 pub enum WalkBinding {
     Registration {
         member_set: String,
-        config: crate::config::PoolCfg,
+        config: crate::config::member_sets::MemberSetCfg,
     },
     NamedMemberSet {
         name: String,
-        config: crate::config::PoolCfg,
+        config: crate::config::member_sets::MemberSetCfg,
     },
     DirectMember {
         name: String,
@@ -54,7 +54,7 @@ pub enum WalkBinding {
     Walk {
         key: String,
         label: String,
-        config: Option<crate::config::PoolCfg>,
+        config: Option<crate::config::member_sets::MemberSetCfg>,
     },
 }
 

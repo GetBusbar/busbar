@@ -2177,6 +2177,14 @@ fn an_upgrade_whose_money_is_refused_is_answered_before_any_dial_and_any_101() {
                 schema: r#"{"type":"object","additionalProperties":false}"#.into(),
                 member_paths: vec!["/models/*".into()],
                 group_paths: vec!["/*".into()],
+                words: busbar_contract::member_set::MemberSetWords {
+                    set: "pool",
+                    sets: "pools",
+                    member: "model",
+                    members: "models",
+                },
+                want_keys: vec!["context_max".into()],
+                settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
             }],
         )
         .unwrap();
@@ -2314,3 +2322,8 @@ mod money_hooks;
 
 #[path = "authenticated_route_tests.rs"]
 mod authenticated_route;
+
+/// The llm plane's settings schema, as much of it as says which member keys are the plane's own: a
+/// model owns `upstream_model` (its far-end name), `default_max_tokens`, `reasoning` and
+/// `prompt_caching`; a pool member owns `reasoning`.
+const LLM_SETTINGS_SCHEMA: &str = r##"{"$defs":{"set":{"properties":{"members":{"items":{"properties":{"reasoning":{}}}}}}},"properties":{"models":{"additionalProperties":{"properties":{"upstream_model":{"x-busbar-role":"upstream-name"},"default_max_tokens":{},"reasoning":{},"prompt_caching":{}}}},"pools":{"additionalProperties":{"$ref":"#/$defs/set"}}},"additionalProperties":{"$ref":"#/$defs/set"}}"##;
