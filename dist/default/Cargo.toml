@@ -707,7 +707,9 @@ busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory"
 busbar-plane-tools = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev = "2bf8ebb27d55fc9cf2de52a765f49f87ebeb42d2" }
 # Published MIN-3 decisions implementation, linked through its PLUGIN header. 096aaef states its members
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
-busbar-plane-decisions = { git = "https://github.com/GetBusbar/busbar-plane-decisions", rev = "3a7a14867504b16c999e4eca7c757bb06ebe0059" }
+# 580aefa (integration head) refuses an unknown section member by name and renders the unverified 401 in the
+# route's dialect (D311).
+busbar-plane-decisions = { git = "https://github.com/GetBusbar/busbar-plane-decisions", rev = "ac5cd250d8b6ce769da264705929f4bedca0ef17" }
 # Published MIN-3 A2A implementation, linked through its PLUGIN header. 0332e5b combines ca9ad12's
 # D_DIALECT a2a and W_SIGHT connect FORWARD with 2b4edad's authored provider-reference schema: an agent
 # may name its providers: entry without a url, and core judges its trust against that entry's TLS policy.
