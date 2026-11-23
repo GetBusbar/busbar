@@ -406,6 +406,7 @@ fn request(member: &str, pool: &str, attempt_no: u32) -> OutboundRequest {
         scope: None,
         no_member_auth: false,
         open_body: false,
+        opening_messages: Vec::new(),
     }
 }
 

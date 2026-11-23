@@ -1172,6 +1172,7 @@ fn request() -> OutboundRequest {
         scope: None,
         no_member_auth: false,
         open_body: false,
+        opening_messages: Vec::new(),
     }
 }
 
@@ -3809,6 +3810,7 @@ async fn a_waived_member_sends_no_credential_and_the_same_head_the_waiver_field_
     let by_member = OutboundRequest {
         no_member_auth: true,
         open_body: false,
+        opening_messages: Vec::new(),
         ..request()
     };
     for req in [by_field, by_member, request()] {

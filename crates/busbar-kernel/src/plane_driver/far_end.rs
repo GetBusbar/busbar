@@ -62,6 +62,7 @@ use busbar_contract::conn::{
     ConnCause, ConnError, ConnId, InstanceId, NeedId, OpenDesc, PieceKind,
 };
 use busbar_contract::kept::Text;
+use busbar_contract::secure::SecureVec;
 use busbar_contract::transport::wire::{WireFault, WireStatus, WireStatusClass};
 use busbar_kernel_egress::{
     attempt::attempt_cap_ms,
@@ -82,10 +83,6 @@ use busbar_contract::conn::CONTENT_LENGTH;
 const READ_BYTES: usize = 16 * 1024;
 
 const WRITE_PAUSE_MAX_MS: u64 = 64;
-
-/// How often the engine's close of a WebSocket far end is offered to a connection that is not ready for it
-/// (about two seconds of pauses) before the attempt's end closes the connection without it.
-const CLOSE_TRIES: u32 = 40;
 
 pub const DEFAULT_ERROR_BODY_MAX: usize = 256 * 1024;
 
@@ -686,6 +683,11 @@ struct Live {
     /// The attempt rides the member's WebSocket transport: after its 101 the body pieces are message
     /// pieces ([`FarPiece::message`]) and the engine's close is a frame ([`FarEnd::close`]).
     messages: bool,
+    open_body: bool,
+    opening_partial: Option<(u32, Vec<u8>)>,
+    write_closed: bool,
+    chain: Option<SecureVec>,
+    frame_auth: Option<Arc<crate::auth_bindings::native::NativeBinding>>,
 
     unjudged: Option<Unjudged>,
 
@@ -700,6 +702,21 @@ struct Live {
     kept: bool,
 
     call: CallId,
+}
+
+struct FrameWrite<'a, 'e> {
+    far: &'a EgressFarEnd<'e>,
+    attempt: u32,
+    destination: DestinationId,
+    complete: bool,
+}
+
+impl Drop for FrameWrite<'_, '_> {
+    fn drop(&mut self) {
+        if !self.complete {
+            self.far.cut_attempt(self.attempt, self.destination);
+        }
+    }
 }
 
 /// The transport's reading of a relayed answer, held for the plane's.
@@ -1634,6 +1651,11 @@ impl EgressFarEnd<'_> {
             error_left: None,
             need: None,
             messages: false,
+            open_body: false,
+            opening_partial: None,
+            write_closed: false,
+            chain: None,
+            frame_auth: None,
             unjudged: None,
             failing: None,
             stated: None,
@@ -1868,14 +1890,15 @@ impl EgressFarEnd<'_> {
             method,
             url,
             headers: &headers,
-            body_sha256: binding
-                .needs_body_hash()
+            body_sha256: (binding.needs_body_hash()
+                && !request.open_body
+                && request.need != RIDE_WEBSOCKET)
                 .then(|| busbar_contract::crypto::sha256(&request.body)),
             caller_cred: &[],
             scope,
             caller_grant: None,
             min_valid_s: 0,
-            framed: false,
+            framed: binding.framed() && (request.open_body || request.need == RIDE_WEBSOCKET),
         };
         binding
             .credential(
@@ -2213,6 +2236,16 @@ impl EgressFarEnd<'_> {
         } else {
             delegated.and_then(|bound| bound.present(need.0, member, url, now.secs))
         };
+        if bound
+            && matches!(route.auth.as_ref(), Some(AuthBinding::Native(bindings))
+    if matches!(bindings.select(&selected_pool, &qualified_member, destination),
+        Ok(crate::auth_bindings::native::SelectedCredential::Required(binding)) if binding.framed()))
+        {
+            tracing::warn!(provider = %route.provider, "a frame member cannot use a delegated credential");
+            self.lock().unsent = Some(RefusalCode::UnsentAuthFailed);
+            self.settle_attempt(&record);
+            return false;
+        }
         if bound && presented.is_none() {
             self.lock().refused = Some(ReasonCode::CredentialUnavailable);
             self.settle_attempt(&record);
@@ -2238,6 +2271,11 @@ impl EgressFarEnd<'_> {
             None => (None, smallvec::SmallVec::new()),
         };
         let protected = prepared.is_some();
+        if request.open_body {
+            request
+                .fields
+                .retain(|(name, _)| !name.eq_ignore_ascii_case(CONTENT_LENGTH));
+        }
         let opening: &[u8] = prepared.as_ref().map_or_else(
             || {
                 if request.text {
@@ -2248,12 +2286,15 @@ impl EgressFarEnd<'_> {
             },
             AsRef::as_ref,
         );
-        let defaults = located.completing(
+        let defaults = busbar_contract::conn::HeadDefaults::completing_lines(
+            &located.lines,
+            located.states_length && !request.open_body,
             |name| {
-                request
-                    .fields
-                    .iter()
-                    .any(|(n, _)| n.eq_ignore_ascii_case(name))
+                (request.open_body && name.eq_ignore_ascii_case(CONTENT_LENGTH))
+                    || request
+                        .fields
+                        .iter()
+                        .any(|(n, _)| n.eq_ignore_ascii_case(name))
             },
             opening.len(),
         );
@@ -2287,6 +2328,7 @@ impl EgressFarEnd<'_> {
             }
         }
         let mut native = None;
+        let mut frame_auth = None;
         if let Some(AuthBinding::Native(bindings)) = route.auth.as_ref().filter(|_| !bound) {
             if self.live_passthrough() {
                 self.lock().refused = Some(ReasonCode::CredentialUnavailable);
@@ -2295,10 +2337,30 @@ impl EgressFarEnd<'_> {
             }
             let result = match bindings.select(&selected_pool, &qualified_member, destination) {
                 Ok(crate::auth_bindings::native::SelectedCredential::None) => Ok(None),
-                Ok(crate::auth_bindings::native::SelectedCredential::Required(binding)) => self
-                    .native_credential(binding, &request, url, scope.as_deref(), &defaults, now)
-                    .await
-                    .map(Some),
+                Ok(crate::auth_bindings::native::SelectedCredential::Required(binding)) => {
+                    if binding.framed() && ((!websocket && !request.open_body) || waived) {
+                        tracing::warn!(provider = %route.provider, "a frame credential requires a held exchange and cannot be waived");
+                        Err(busbar_ports::PortError::Refused {
+                            code: busbar_plugin_abi::fail::refused::R_POLICY,
+                            text: "frame credential requires a held exchange".into(),
+                            error: None,
+                        })
+                    } else {
+                        if binding.framed() {
+                            frame_auth = Some(Arc::clone(binding));
+                        }
+                        self.native_credential(
+                            binding,
+                            &request,
+                            url,
+                            scope.as_deref(),
+                            &defaults,
+                            now,
+                        )
+                        .await
+                        .map(Some)
+                    }
+                }
                 Err(error) => Err(error),
             };
             match result {
@@ -2354,6 +2416,47 @@ impl EgressFarEnd<'_> {
         }
         if !self.owns_attempt(record.attempt, destination) {
             return false;
+        }
+
+        if let Some(binding) = frame_auth {
+            let seed = match native.as_mut() {
+                Some(crate::auth_bindings::native::NativeCredential::Direct(answer)) => {
+                    answer.chain_seed.take()
+                }
+                _ => None,
+            };
+            let Some(seed) =
+                seed.filter(|seed| busbar_ports::codec::auth::CHAIN_STATE.contains(&seed.len()))
+            else {
+                self.lock().unsent = Some(RefusalCode::UnsentAuthFailed);
+                self.settle_attempt(&record);
+                return false;
+            };
+            {
+                let mut w = self.lock();
+                let Some(live) = w.live.as_mut() else {
+                    return false;
+                };
+                live.chain = Some(seed);
+                live.frame_auth = Some(binding);
+            }
+            if !request.body.is_empty() {
+                let deadline = now.at + Duration::from_millis(self.attempt_cap(now.millis));
+                let mut guard = FrameWrite {
+                    far: self,
+                    attempt: record.attempt,
+                    destination,
+                    complete: false,
+                };
+                let framed = self.encode_frame(&request.body, false, now, deadline).await;
+                let Some(bytes) = framed else {
+                    self.lock().unsent = Some(RefusalCode::UnsentAuthFailed);
+                    return false;
+                };
+                request.body = bytes;
+                request.text = false;
+                guard.complete = true;
+            }
         }
 
         let native_requires_secure = native
@@ -2538,13 +2641,46 @@ impl EgressFarEnd<'_> {
                     if let Some(live) = w.live.as_mut() {
                         live.need = Some(ride_named.unwrap_or(request.need));
                         live.messages = websocket;
+                        live.open_body = request.open_body;
                         live.conn = Some(conn);
                         live.anchor_ms = now_ms;
                         live.anchor_us = now_us;
                     }
                 }
-                if request.text && !request.body.is_empty() {
-                    return self.write_to(conn, &request.body, true).await;
+                if request.text
+                    && !request.body.is_empty()
+                    && !self
+                        .write_message_bytes(request.body, true, false, true)
+                        .await
+                {
+                    return false;
+                }
+                let mut partial: Option<(u32, Vec<u8>)> = None;
+                for (flags, bytes) in request.opening_messages {
+                    let (kind, mut whole) = partial.take().unwrap_or((flags, Vec::new()));
+                    if whole.is_empty() {
+                        whole = bytes;
+                    } else {
+                        whole.extend_from_slice(&bytes);
+                    }
+                    if flags & busbar_plugin_abi::plane::MSG_FIN == 0 {
+                        partial = Some((kind, whole));
+                        continue;
+                    }
+                    if !self
+                        .write_message_bytes(
+                            whole,
+                            kind & busbar_plugin_abi::plane::MSG_TEXT != 0,
+                            false,
+                            true,
+                        )
+                        .await
+                    {
+                        return false;
+                    }
+                }
+                if let Some(live) = self.lock().live.as_mut() {
+                    live.opening_partial = partial;
                 }
                 true
             }
@@ -2572,49 +2708,203 @@ impl EgressFarEnd<'_> {
         }
     }
 
-    async fn write_frame(&self, body: Vec<u8>, text: bool) -> bool {
+    /// A write failure (including cancellation) permanently cuts this attempt's send side.
+    fn cut_attempt(&self, attempt: u32, destination: DestinationId) -> bool {
         let conn = {
-            let w = self.lock();
-            match w.live.as_ref() {
-                Some(live) if live.answered && !live.ended => live.conn,
-                _ => None,
-            }
+            let mut w = self.lock();
+            let Some(live) = w
+                .live
+                .as_mut()
+                .filter(|l| l.record.attempt == attempt && l.member.destination == destination)
+            else {
+                return false;
+            };
+            live.write_closed = true;
+            live.opening_partial = None;
+            live.chain = None;
+            live.frame_auth = None;
+            live.conn.take()
         };
-        let Some(conn) = conn else {
-            return false;
-        };
-        self.write_to(conn, &body, text).await
+        if let Some(conn) = conn {
+            let _ = self.egress.conns.close(self.egress.caller, conn);
+        }
+        true
     }
 
-    /// The engine's close of a held WebSocket far end: the connection table's empty write that ends (after
-    /// a finished message it is the close frame, `Conns::write`), offered until the connection takes it. The
-    /// reads go on to the far end's own close; the attempt is settled by them as any answer's end is.
+    fn cut_messages(&self) -> bool {
+        let target = self
+            .lock()
+            .live
+            .as_ref()
+            .map(|l| (l.record.attempt, l.member.destination));
+        target.is_some_and(|(attempt, destination)| self.cut_attempt(attempt, destination))
+    }
+
+    async fn encode_frame(
+        &self,
+        payload: &[u8],
+        last: bool,
+        now: Dialing,
+        deadline: std::time::Instant,
+    ) -> Option<Vec<u8>> {
+        let (binding, chain, attempt, destination) = {
+            let mut w = self.lock();
+            let live = w.live.as_mut()?;
+            (
+                Arc::clone(live.frame_auth.as_ref()?),
+                live.chain.take()?,
+                live.record.attempt,
+                live.member.destination,
+            )
+        };
+        let input = busbar_ports::auth::FrameIn {
+            chain: &chain,
+            payload,
+            last,
+            now_s: now.secs,
+        };
+        let answer = tokio::time::timeout_at(
+            deadline.into(),
+            binding.frame(
+                busbar_ports::CallCx {
+                    deadline,
+                    request_id: self.route.unit.get(),
+                    stack: Default::default(),
+                    mono_ns: now.mono_ns,
+                },
+                &input,
+            ),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        let mut w = self.lock();
+        let live = w.live.as_mut().filter(|l| {
+            l.record.attempt == attempt && l.member.destination == destination && !l.write_closed
+        })?;
+        live.chain = Some(answer.chain_next);
+        Some(answer.out)
+    }
+
+    async fn write_frame(&self, body: Vec<u8>, text: bool) -> bool {
+        let partial = self
+            .lock()
+            .live
+            .as_mut()
+            .and_then(|live| live.opening_partial.take());
+        let (body, text) = if let Some((flags, mut partial)) = partial {
+            partial.extend_from_slice(&body);
+            (partial, flags & busbar_plugin_abi::plane::MSG_TEXT != 0)
+        } else {
+            (body, text)
+        };
+        self.write_message_bytes(body, text, false, false).await
+    }
+
     async fn close_messages(&self) -> bool {
-        let conn = {
+        self.write_message_bytes(Vec::new(), false, true, false)
+            .await
+    }
+
+    /// Framing and the whole write share one deadline and one clock reading. On UP_END, the
+    /// terminator and transport end share that deadline too; failure at any step resets the attempt.
+    async fn write_message_bytes(
+        &self,
+        body: Vec<u8>,
+        text: bool,
+        last: bool,
+        opening: bool,
+    ) -> bool {
+        let now = dialing(&self.egress.clock);
+        let (conn, framed, attempt, destination, wait_ms) = {
             let w = self.lock();
-            match w.live.as_ref() {
-                Some(live) if live.messages && live.answered && !live.ended => live.conn,
-                _ => None,
+            let Some(live) = w
+                .live
+                .as_ref()
+                .filter(|l| !l.ended && !l.write_closed && (l.answered || opening))
+            else {
+                return false;
+            };
+            if last && !live.messages && !live.open_body {
+                return false;
             }
+            let Some(conn) = live.conn else {
+                return false;
+            };
+            let remaining = w.walk.ctx().remaining_ms(now.millis);
+            let wait = if live.answered && self.route.wants_stream {
+                self.egress
+                    .send_ceiling_secs()
+                    .max(1)
+                    .saturating_mul(1000)
+                    .saturating_sub(
+                        u64::try_from(now.millis.saturating_sub(live.anchor_ms))
+                            .unwrap_or(u64::MAX),
+                    )
+            } else if let Some(cap) = live.member.attempt_timeout_ms {
+                attempt_cap_ms(cap, remaining)
+            } else {
+                remaining
+            };
+            (
+                conn,
+                live.frame_auth.is_some(),
+                live.record.attempt,
+                live.member.destination,
+                wait,
+            )
         };
-        let Some(conn) = conn else {
+        let mut guard = FrameWrite {
+            far: self,
+            attempt,
+            destination,
+            complete: false,
+        };
+        if wait_ms == 0 {
             return false;
+        }
+        let deadline = now.at + Duration::from_millis(wait_ms);
+        let operation = async {
+            let wire = if framed {
+                let Some(wire) = self.encode_frame(&body, last, now, deadline).await else {
+                    return false;
+                };
+                wire
+            } else {
+                body
+            };
+            if (!last || framed)
+                && (!framed || !wire.is_empty())
+                && !self.write_to(conn, &wire, text && !framed).await
+            {
+                return false;
+            }
+            if last && !self.write_to(conn, &[], false).await {
+                return false;
+            }
+            true
         };
-        let e = self.egress;
-        let mut pause_ms = 1;
-        // Bounded like a frame's write: the pauses double to `WRITE_PAUSE_MAX_MS`, and a connection that
-        // never takes the close within the tries below is closed by the attempt's end instead.
-        for _ in 0..CLOSE_TRIES {
-            match e.conns.write(e.caller, conn, &[], true, false) {
-                Ok(_) => return true,
-                Err(ConnError::Pending) => {
-                    tokio::time::sleep(Duration::from_millis(pause_ms)).await;
-                    pause_ms = (pause_ms * 2).min(WRITE_PAUSE_MAX_MS);
-                }
-                Err(_) => return false,
+        if !tokio::time::timeout_at(deadline.into(), operation)
+            .await
+            .unwrap_or(false)
+        {
+            return false;
+        }
+        if last {
+            let mut w = self.lock();
+            if let Some(live) = w
+                .live
+                .as_mut()
+                .filter(|l| l.record.attempt == attempt && l.member.destination == destination)
+            {
+                live.write_closed = true;
+                live.opening_partial = None;
+                live.chain = None;
+                live.frame_auth = None;
             }
         }
-        false
+        guard.complete = true;
+        true
     }
 
     async fn write_to(&self, conn: ConnId, body: &[u8], text: bool) -> bool {
@@ -2622,14 +2912,14 @@ impl EgressFarEnd<'_> {
         let (mut at, mut pause_ms) = (0, 1);
         loop {
             match e.conns.write(e.caller, conn, &body[at..], true, text) {
-                Ok(n) => {
+                Ok(n) if n != 0 || body.is_empty() => {
                     at += n;
                     if at >= body.len() {
                         return true;
                     }
                     pause_ms = 1;
                 }
-                Err(ConnError::Pending) => {
+                Ok(_) | Err(ConnError::Pending) => {
                     tokio::time::sleep(Duration::from_millis(pause_ms)).await;
                     pause_ms = (pause_ms * 2).min(WRITE_PAUSE_MAX_MS);
                 }
@@ -3533,6 +3823,10 @@ impl FarEnd for EgressFarEnd<'_> {
         request: OutboundRequest,
     ) -> impl Future<Output = bool> + Send + 'a {
         self.write_frame(request.body, request.text)
+    }
+
+    fn cut<'a>(&'a self, _token: &'a Pass<Route>) -> impl Future<Output = bool> + Send + 'a {
+        std::future::ready(self.cut_messages())
     }
 
     fn close<'a>(&'a self, _token: &'a Pass<Route>) -> impl Future<Output = bool> + Send + 'a {
