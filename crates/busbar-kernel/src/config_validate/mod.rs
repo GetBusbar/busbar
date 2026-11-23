@@ -1448,8 +1448,8 @@ pub fn storeless_refusals(cfg: &RootCfg) -> Vec<String> {
     }
     if cfg.issuer.is_some() {
         refusals.push(format!(
-            "oauth_as: the core OAuth issuer keeps its clients, grants and tokens in the store; \
-             {REMEDY}, or remove oauth_as"
+            "issuer: the core OAuth issuer keeps its clients, grants and tokens in the store; \
+             {REMEDY}, or remove issuer"
         ));
     }
     refusals

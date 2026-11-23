@@ -679,7 +679,7 @@ fn work_units(gov: &GovState, principal: &str) -> Count {
     let cells = gov.budget.read(principal);
     Count::total(
         cells[principal]
-            .models
+            .lanes
             .iter()
             .filter_map(|model| model.cur.get("work").copied()),
     )

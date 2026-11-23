@@ -224,7 +224,7 @@ fn plane_services(
     judge: Option<Arc<dyn DestJudge>>,
     trust: Option<Arc<CoreTrustBook>>,
     connections: Option<Arc<StoreConnections<Records>>>,
-    pools: Option<Arc<busbar_kernel::plane_driver::LiveMemberSets>>,
+    sets: Option<Arc<busbar_kernel::plane_driver::LiveMemberSets>>,
 ) -> Services {
     Services {
         judge: Some(judge.map_or_else(PlaneJudge::unavailable, PlaneJudge::new)),
@@ -232,7 +232,7 @@ fn plane_services(
         observations: Some(Arc::new(observations.clone())),
         trust,
         connections,
-        pools,
+        sets,
         ..Services::default()
     }
 }
@@ -1205,7 +1205,7 @@ impl RegistrationLibrary {
             .zip(&words)
             .map(|((plane_block, _), protocols)| LibraryPlane {
                 block: plane_block.as_str(),
-                dialects: protocols.as_slice(),
+                protocols: protocols.as_slice(),
                 schema: None,
             })
             .collect();
@@ -1213,7 +1213,7 @@ impl RegistrationLibrary {
         let shipped = busbar_contract::json::Map::new();
         let Some(plane) = admitted
             .iter()
-            .find(|one| one.block == block && !one.dialects.is_empty())
+            .find(|one| one.block == block && !one.protocols.is_empty())
             .copied()
         else {
             return busbar_kernel::upstreams::declared_with_library(
@@ -1270,7 +1270,7 @@ fn refuse_shared_protocol_words(planes: &[(&str, (String, Vec<String>))]) -> Res
         .map(
             |((block, _), protocols)| busbar_kernel::config::providers::LibraryPlane {
                 block: block.as_str(),
-                dialects: protocols.as_slice(),
+                protocols: protocols.as_slice(),
                 schema: None,
             },
         )

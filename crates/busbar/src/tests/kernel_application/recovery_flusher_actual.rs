@@ -408,8 +408,8 @@ async fn actual_root_flusher_resumes_not_landed_using_the_current_cost_without_b
     let correction_delta = BTreeMap::from([(busbar_contract::records::UNIT_INPUT.into(), -60)]);
     let adjustment = busbar_kernel::governance::Adjustment {
         key_id: &key.id,
-        pool: "",
-        model: MODEL,
+        set: "",
+        lane: MODEL,
         entry_era: era_now(),
         entry_id: None,
         rate_card_epoch_ms,

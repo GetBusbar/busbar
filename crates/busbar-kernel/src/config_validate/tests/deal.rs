@@ -348,9 +348,9 @@ fn the_knob_field_lists_are_the_kernel_types_own() {
             .expect_err(knob)
             .to_string()
     }
-    assert!(expected::<crate::config::pools::BreakerCfg>("breaker")
+    assert!(expected::<crate::config::sets::BreakerCfg>("breaker")
         .contains("expected one of `base_cooldown_secs`, `max_cooldown_secs`, `trip`"));
-    assert!(expected::<crate::config::pools::AffinityCfg>("affinity")
+    assert!(expected::<crate::config::sets::AffinityCfg>("affinity")
         .contains("expected `mode` or `header_name`"));
     assert!(expected::<crate::config::PlaneFeesCfg>("fees")
         .contains("expected `per_request` or `per_session`"));

@@ -1734,7 +1734,7 @@ async fn test_budget_sweep_is_window_agnostic_across_cotenants() {
         billable_requests: requests,
         flushed_requests: 0,
         flushed_billable_requests: 0,
-        models: Vec::new(),
+        lanes: Vec::new(),
         fee_eras: Default::default(),
         flushed_fee_eras: Default::default(),
         rolled: Vec::new(),
@@ -1813,7 +1813,7 @@ async fn test_budget_sweep_staleness_boundary_is_exact() {
         billable_requests: 1,
         flushed_requests: 0,
         flushed_billable_requests: 0,
-        models: Vec::new(),
+        lanes: Vec::new(),
         fee_eras: Default::default(),
         flushed_fee_eras: Default::default(),
         rolled: Vec::new(),
@@ -3394,7 +3394,7 @@ async fn test_budget_sweep_evicts_idle_attribution_cells_but_never_group_caps() 
         billable_requests: requests,
         flushed_requests: requests,
         flushed_billable_requests: requests,
-        models: Vec::new(),
+        lanes: Vec::new(),
         fee_eras: Default::default(),
         flushed_fee_eras: Default::default(),
         rolled: Vec::new(),
@@ -4582,7 +4582,7 @@ async fn test_budget_sweep_only_exempts_group_cells_that_still_enforce_a_cap() {
         billable_requests: 7,
         flushed_requests: 7,
         flushed_billable_requests: 7,
-        models: Vec::new(),
+        lanes: Vec::new(),
         fee_eras: Default::default(),
         flushed_fee_eras: Default::default(),
         rolled: Vec::new(),
@@ -4651,7 +4651,7 @@ async fn test_reclaim_group_cells_drops_every_window_and_scope_of_that_group() {
         billable_requests: 1,
         flushed_requests: 1,
         flushed_billable_requests: 1,
-        models: Vec::new(),
+        lanes: Vec::new(),
         fee_eras: Default::default(),
         flushed_fee_eras: Default::default(),
         rolled: Vec::new(),
@@ -4812,7 +4812,7 @@ async fn test_sweep_exemption_survives_a_group_name_containing_the_id_delimiters
         billable_requests: 7,
         flushed_requests: 7,
         flushed_billable_requests: 7,
-        models: Vec::new(),
+        lanes: Vec::new(),
         fee_eras: Default::default(),
         flushed_fee_eras: Default::default(),
         rolled: Vec::new(),
@@ -4867,7 +4867,7 @@ async fn test_reclaim_group_cells_never_takes_a_longer_name_that_shares_the_at_p
         billable_requests: 1,
         flushed_requests: 1,
         flushed_billable_requests: 1,
-        models: Vec::new(),
+        lanes: Vec::new(),
         fee_eras: Default::default(),
         flushed_fee_eras: Default::default(),
         rolled: Vec::new(),
@@ -6642,7 +6642,7 @@ async fn exhausted_unit_checkpoint_adds_no_lane_row() {
         .cloned()
         .expect("the admitted cell");
     assert!(
-        cell.models.iter().all(|m| !m.model.is_empty()),
+        cell.lanes.iter().all(|m| !m.lane.is_empty()),
         "a unit no lane served and that reported no counts adds no lane row"
     );
 
@@ -6704,10 +6704,10 @@ async fn exhausted_terminal_checkpoint_records_custody() {
             .expect("the admitted cell");
         assert_eq!(cell.requests, 1);
         assert_eq!(cell.last_touch, snapshot.arrived);
-        assert!(cell.models.iter().all(|m| !m.model.is_empty()));
+        assert!(cell.lanes.iter().all(|m| !m.lane.is_empty()));
         if correction_open {
             let branch = cell.correction.as_ref().expect("correction stays open");
-            assert!(branch.accepted.models.iter().all(|m| !m.model.is_empty()));
+            assert!(branch.accepted.lanes.iter().all(|m| !m.lane.is_empty()));
         }
         assert!(gov.unit_checkpoint_pending(&snapshot.id));
         assert!(
