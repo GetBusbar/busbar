@@ -31,7 +31,8 @@ impl Open for OpenBodyPlane {
     fn describe(d: &mut Describe<'_>) {
         d.schema(r#"{"type":"object"}"#)
             .item_text(t::D_ROOT_TERM, "framing")
-            .upstream_path("/members/*");
+            .upstream_path("/members/*")
+            .item_text(t::D_GROUP_PATH, "/groups/*");
         let mut route = Reply::new();
         route1::write_route(
             &mut route,
@@ -156,7 +157,6 @@ impl Plane for OpenBodyPlane {
             p::FROM_CLIENT if flags & p::P_END != 0 => out.put(t::UP_END, &[])?,
             p::FROM_CLIENT if bytes.get() == b"cut" && flags & p::P_FIN != 0 => {
                 out.put(t::UP_CUT, &[])?;
-                out.put(t::FINISH, &[])?;
             }
             p::FROM_CLIENT if flags & (p::P_TEXT | p::P_BINARY) != 0 => {
                 let kind = if flags & p::P_TEXT != 0 {
