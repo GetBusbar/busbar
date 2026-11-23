@@ -69,6 +69,7 @@ fn plane_describe_tags() -> Vec<(&'static str, u16)> {
         ("HS_SPAN", p::HS_SPAN),
         ("HS_ROUTE", p::HS_ROUTE),
         ("D_GROUP_PATH", p::D_GROUP_PATH),
+        ("D_ENDING", p::D_ENDING),
     ]
 }
 

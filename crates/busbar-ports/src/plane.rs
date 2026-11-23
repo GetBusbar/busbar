@@ -82,6 +82,9 @@ pub enum PlaneOut<'o> {
         content_type: &'o str,
         bytes: &'o [u8],
     },
+    /// OUTPUT-GATE, OUTPUT_UNREAD: the answer hands the client content its OUTPUT does not state (an image,
+    /// audio, a block the plane does not model). Core refuses the window it is in (fail closed).
+    OutputUnread,
     /// Selected exchange-zero correlation; host authority is retained separately.
     SelectedResource(busbar_plugin_abi::fallback_usage::SelectedResource<'o>),
     PreparedEstimates(busbar_plugin_abi::fallback_usage::PreparedEstimates<'o>),
@@ -526,6 +529,12 @@ pub trait PlanePort: Send + Sync + 'static {
     /// attached where it serves. Additive: a port that predates the item states none.
     fn output_content_type(&self) -> Option<&str> {
         None
+    }
+    /// D_ENDING: the plane answers core's end-with-reason (`P_ENDING`) and low-balance notice
+    /// (`P_LOW_BALANCE`) on its live sessions. Additive: a port that predates the item states it not,
+    /// and core ends its held units with no last message from it.
+    fn ending(&self) -> bool {
+        false
     }
     /// D_ADMIN_OPENAPI: the OpenAPI fragment of the plane's ROUTE_ADMIN routes (round 8), for the admin document.
     fn admin_openapi(&self) -> Option<&str>;
