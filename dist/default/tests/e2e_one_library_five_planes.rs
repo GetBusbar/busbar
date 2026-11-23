@@ -117,6 +117,8 @@ struct Variant {
 /// them through.
 struct Upstreams {
     urls: [String; 5],
+    /// Each entry's TLS key pin (`tls.pin_spki`), in [`ENTRIES`] order.
+    pins: [String; 5],
     outbound: String,
 }
 
@@ -127,6 +129,7 @@ impl Upstreams {
             urls: std::array::from_fn(|_| {
                 format!("https://127.0.0.1:{}", common::boot::free_port())
             }),
+            pins: std::array::from_fn(|_| UNSERVED_PIN.to_owned()),
             outbound: String::new(),
         }
     }
@@ -142,6 +145,7 @@ impl Upstreams {
             .collect();
         Upstreams {
             urls: std::array::from_fn(|i| mocks[i].url()),
+            pins: std::array::from_fn(|i| mocks[i].spki.clone().expect("a TLS mock's key pin")),
             outbound: format!(
                 "outbound:\n  tls:\n    destinations:\n      - match: \"127.0.0.1\"\n        trust_anchors: [{}]\n",
                 anchors.join(", ")
@@ -149,6 +153,9 @@ impl Upstreams {
         }
     }
 }
+
+/// The key pin an unserved entry states: `--validate` dials nothing, so any well-formed pin roots it.
+const UNSERVED_PIN: &str = "sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae";
 
 /// The credential the node is handed for one entry's variable: its own, unlike every other entry's.
 fn credential(variable: &str) -> String {
@@ -217,6 +224,18 @@ fn written(tag: &str, variant: &Variant, upstreams: &Upstreams) -> Deployment {
             .expect("one of the five entries");
         upstreams.urls[at].as_str()
     };
+    // The MCP entry's key pin: its server's `trust.tools.learn.items` approvals need an authenticity root
+    // core holds (an unpinned upstream approves nothing, min3_trust::unrooted_items).
+    let identity = |name: &str, field: &str| -> String {
+        if name != "lib-mcp" {
+            return String::new();
+        }
+        let at = ENTRIES
+            .iter()
+            .position(|(entry, _, _)| *entry == name)
+            .expect("one of the five entries");
+        format!("{field}tls: {{ pin_spki: [\"{}\"] }}\n", upstreams.pins[at])
+    };
     let tools_provider = if variant.tools_provider.is_empty() {
         "lib-mcp"
     } else {
@@ -231,8 +250,9 @@ fn written(tag: &str, variant: &Variant, upstreams: &Upstreams) -> Deployment {
             url(name)
         ));
         credentials.push_str(&format!(
-            "  {name}:\n{}    allow_private: true\n",
-            entry_credential(name, variable, "    ")
+            "  {name}:\n{}{}    allow_private: true\n",
+            entry_credential(name, variable, "    "),
+            identity(name, "    ")
         ));
     }
     if let Some((entry, credential)) = variant.extra_entry {
@@ -245,9 +265,10 @@ fn written(tag: &str, variant: &Variant, upstreams: &Upstreams) -> Deployment {
     let connection = |name: &str, protocol: &str, variable: &str, field: &str| -> String {
         if variant.inline {
             format!(
-                "{field}protocol: {protocol}\n{field}base_url: \"{}\"\n{}{field}allow_private: true\n",
+                "{field}protocol: {protocol}\n{field}base_url: \"{}\"\n{}{}{field}allow_private: true\n",
                 url(name),
-                entry_credential(name, variable, field)
+                entry_credential(name, variable, field),
+                identity(name, field)
             )
         } else {
             format!("{field}provider: {name}\n")
