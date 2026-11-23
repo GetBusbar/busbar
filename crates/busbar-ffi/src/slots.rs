@@ -243,7 +243,7 @@ pub struct Slots<T> {
     pages: [OnceLock<Box<[Slot<T>]>>; PAGES],
     fresh: AtomicU32,
     free: FreeHead,
-    /// Loom only: `OnceLock` is invisible to loom, so this lock gives the model the happens-before edge
+    /// Loom only: `OnceLock` is invisible to loom, so this lock gives the checker the happens-before edge
     /// `OnceLock` gives real threads between a page's construction and every later `slot_or_alloc`.
     #[cfg(loom)]
     page_edge: loom::sync::Mutex<()>,
