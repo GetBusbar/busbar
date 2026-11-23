@@ -60,8 +60,8 @@ serde = { workspace = true }
 # (`plane-llm-door`, see that feature). Every llm arrival is served through the plane driver.
 busbar-plane-llm = { workspace = true }
 # THE MCP PLANE, through its memory-ABI door: the edge `plane-mcp` carries through its door row
-# (`plane-mcp-door`, see that feature).
-busbar-plane-mcp = { workspace = true }
+# (`plane-tools-door`, see that feature).
+busbar-plane-tools = { workspace = true }
 # THE A2A PLANE, through its memory-ABI door: the edge `plane-a2a` carries through its door row
 # (`plane-a2a-door`, see that feature).
 busbar-plane-a2a = { workspace = true }
@@ -213,7 +213,7 @@ plane-llm-door = "busbar-plane-llm"
 store-memory = "busbar-store-memory"
 secret-env = "busbar-secret-env"
 secret-file = "busbar-secret-file"
-plane-mcp-door = "busbar-plane-mcp"
+plane-tools-door = "busbar-plane-tools"
 plane-a2a-door = "busbar-plane-a2a"
 plane-streaming = "busbar-plane-streaming"
 plane-decisions = "busbar-plane-decisions"
@@ -265,7 +265,7 @@ transport-webrtc = "busbar-transport-webrtc"
 # THE PLANES: MIN-3 images.
 plane-decisions = "busbar-plane-decisions"
 plane-llm-door = "busbar-plane-llm"
-plane-mcp-door = "busbar-plane-mcp"
+plane-tools-door = "busbar-plane-tools"
 plane-streaming = "busbar-plane-streaming"
 plane-a2a-door = "busbar-plane-a2a"
 # THE RANKING STRATEGIES (`cheapest`, `fastest`, `least_busy`, `usage`): the ranking hook, a MIN-3 image (its logic
@@ -295,7 +295,7 @@ transport-webrtc = "min3-images"
 plane-decisions = "min3-images"
 # MIN-3 planes register their PLUGIN header; open describes their dialects and routes.
 plane-llm-door = "min3-images"
-plane-mcp-door = "min3-images"
+plane-tools-door = "min3-images"
 plane-streaming = "min3-images"
 plane-a2a-door = "min3-images"
 # MIN-3 secret sources register their PLUGIN header; describe declares their source shorthand.
@@ -313,7 +313,7 @@ busbar-auth-sigv4 = "busbar_auth_sigv4"
 busbar-auth-oauth = "busbar_auth_oauth"
 plane-decisions = "busbar_plane_decisions"
 plane-llm-door = "busbar_plane_llm"
-plane-mcp-door = "busbar_plane_mcp"
+plane-tools-door = "busbar_plane_tools"
 plane-a2a-door = "busbar_plane_a2a"
 plane-streaming = "busbar_plane_streaming"
 
@@ -323,7 +323,7 @@ plane-streaming = "busbar_plane_streaming"
 # plugin. Held to each door's own Statement by `root::linked`'s tests.
 [package.metadata.busbar.linked-section]
 plane-llm-door = "pools"
-plane-mcp-door = "tools"
+plane-tools-door = "tools"
 plane-a2a-door = "agents"
 plane-decisions = "decisions"
 plane-streaming = "streams"
@@ -333,7 +333,7 @@ plane-streaming = "streams"
 # catalogue): plugins.yaml's alias, the name 1.5.5 printed. The admin crate names no hook.
 [package.metadata.busbar.linked-name]
 plane-llm-door = "llm"
-plane-mcp-door = "mcp"
+plane-tools-door = "mcp"
 plane-a2a-door = "a2a"
 plane-decisions = "decisions"
 plane-streaming = "streaming"
@@ -473,7 +473,7 @@ http = { workspace = true }
 async-trait = { workspace = true }
 # The planes, linked in every build's tests whatever plane features the build enables.
 busbar-plane-llm = { workspace = true }
-busbar-plane-mcp = { workspace = true }
+busbar-plane-tools = { workspace = true }
 busbar-plane-a2a = { workspace = true }
 # The bin's own unit tests (src/tests/tests.rs, the ~14 boot/CLI helpers) build App fixtures
 # through the kernel's test_support, exposed to dependents only behind this feature.
@@ -700,10 +700,11 @@ busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport
 # a parented upserted plane record is keyed on its own id, so get/delete by (kind, id) reach it.
 # Explicit usage cleanup preserves billing; unsigned expiry cells retain permanent node claims.
 busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory", rev = "9325a2fda51411ff2773af17fb89c8981fc0fc6e" }
-# Published MIN-3 MCP implementation, linked through its PLUGIN header. 4aa7094 combines T37 and A3 F1;
-# it retains W_SIGHT on its connect FORWARD and implicit core-upstream; its 1.5.x conversion writes a key pin on an
-# http:// registration as `unpinned` (no key a plaintext connection could present).
-busbar-plane-mcp = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp", rev = "4aa70948a304cfe951d4eba015e7eca8f7d9e9f9" }
+# Published MIN-3 MCP implementation, linked through its PLUGIN header. 6e52b0f is on the plane's integration branch,
+# containing 4aa7094 (with 787d702), D_ROUTE_EMPTY_WALK and drift re-verify-on-call: its logic crate is busbar-plane-tools (PLANE-RENAME-NOUNS; the old alias mcp and
+# identity busbar-plane-mcp stay former_names). It names busbar-contract and busbar-plugin-abi at core ea50447
+# by the github URL, which the [patch] below resolves to this tree's crates. The instance name stays `mcp`.
+busbar-plane-tools = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp", rev = "6e52b0f0569feb0d7f26d6f359885375f3c4b892" }
 # Published MIN-3 decisions implementation, linked through its PLUGIN header. 096aaef states its members
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
 # 580aefa (integration head) refuses an unknown section member by name and renders the unverified 401 in the

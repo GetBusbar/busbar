@@ -552,8 +552,8 @@ dependencies = [
  "busbar-plane-a2a",
  "busbar-plane-decisions",
  "busbar-plane-llm",
- "busbar-plane-mcp",
  "busbar-plane-streaming",
+ "busbar-plane-tools",
  "busbar-plugin-abi",
  "busbar-plugin-loader",
  "busbar-plugin-test",
@@ -809,24 +809,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "busbar-plane-mcp"
-version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp?rev=4aa70948a304cfe951d4eba015e7eca8f7d9e9f9#4aa70948a304cfe951d4eba015e7eca8f7d9e9f9"
-dependencies = [
- "base64 0.22.1",
- "busbar-contract",
- "busbar-plugin-abi",
- "foldhash 0.2.0",
- "indexmap",
- "jsonschema",
- "percent-encoding",
- "serde",
- "tracing",
- "url",
- "zeroize",
-]
-
-[[package]]
 name = "busbar-plane-streaming"
 version = "1.6.0"
 source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming?rev=632c0a4c15ce8dee454b5aa8275d138c8603afb0#632c0a4c15ce8dee454b5aa8275d138c8603afb0"
@@ -840,6 +822,24 @@ dependencies = [
  "serde_json",
  "tracing",
  "url",
+]
+
+[[package]]
+name = "busbar-plane-tools"
+version = "1.6.0"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp?rev=6e52b0f0569feb0d7f26d6f359885375f3c4b892#6e52b0f0569feb0d7f26d6f359885375f3c4b892"
+dependencies = [
+ "base64 0.22.1",
+ "busbar-contract",
+ "busbar-plugin-abi",
+ "foldhash 0.2.0",
+ "indexmap",
+ "jsonschema",
+ "percent-encoding",
+ "serde",
+ "tracing",
+ "url",
+ "zeroize",
 ]
 
 [[package]]
