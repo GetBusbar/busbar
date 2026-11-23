@@ -162,7 +162,9 @@ async fn test_admin_v1_put_auth_dry_run_guard() {
         // The identity providers' key set is a loopback JWKS (docs/configuration.md
         // `outbound.block_private_addresses`).
         "outbound": { "block_private_addresses": false },
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        // Match the admin-only boot's explicit data posture on disk too: no credential and no
+        // data grant. A later admin-auth rebuild reads this file, before fixture normalization.
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
         "identity-providers": {},
