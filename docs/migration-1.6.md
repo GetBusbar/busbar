@@ -1,5 +1,7 @@
 # Upgrade from 1.5.5 to 1.6.0
 
+For the rule every upgrade follows (formats, the window, what is kept, how to go back), see [Upgrading Busbar](upgrading.md).
+
 **On an older version? [Upgrade to 1.5.5](upgrade-to-1.5.5.md) first**, and run it once
 so its own data conversions finish.
 
