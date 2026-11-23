@@ -105,9 +105,12 @@ async fn test_admin_v1_overlay_reset_hooks_reverts_to_base() {
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
     let operator = crate::root::test_plugins::bind_operator();
+    // The data chain is the deliberate anonymous posture (an empty chain is refused: nobody could be
+    // admitted); admin requests are judged by `admin_auth` alone. The document written to disk states
+    // it too, so the candidate the hook create builds reads the very document that serves.
     let mut document = json::json!({
         "providers": {},
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
         "identity-providers": {},
