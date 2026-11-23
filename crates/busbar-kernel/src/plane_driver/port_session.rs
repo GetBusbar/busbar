@@ -2363,7 +2363,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             } else if answer
                 .exchanges
                 .iter()
-                .any(|exchange| !messages && !exchange.msgs.is_empty())
+                .any(|exchange| !exchange.msgs.is_empty() && (!messages || exchange.id != 0))
             {
                 // An exchange beyond exchange 0 (UP_NEW) is driven by the attempt walk: it is sent once the
                 // reply in hand has ended (`port_upstream::run_attempts`).
