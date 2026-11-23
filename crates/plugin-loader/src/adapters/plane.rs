@@ -1224,7 +1224,7 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         t::CHANNEL => flow || call == Call::Probe || call == Call::Channel,
         t::LOOKUP | t::ENTITLE | t::JUDGE | t::MINT | t::SIGN | t::CONNECT | t::TRUST => flow,
         t::WORK | t::RENDEZVOUS | t::OBS_SCOPE | t::CH_READY | t::I_ISSUE_FOR_RESOURCE => flow,
-        t::POOL_HEALTH => flow,
+        t::POOL_HEALTH | t::CREDENTIAL => flow,
         t::DEMUX => call == Call::Demux && !core::mem::replace(&mut s.demux, true),
         _ => return Err(FaultReason::UnknownTag(tag)),
     };
@@ -1292,7 +1292,7 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
             s.intent = true
         }
         t::WORK | t::CHANNEL | t::RENDEZVOUS | t::OBS_SCOPE | t::OBSERVE => s.intent = true,
-        t::I_ISSUE_FOR_RESOURCE | t::POOL_HEALTH => s.intent = true,
+        t::I_ISSUE_FOR_RESOURCE | t::POOL_HEALTH | t::CREDENTIAL => s.intent = true,
         t::ATTEMPT => {
             let a: p::AttemptRec = rec.pod_tail::<p::AttemptRec>().map_err(fault)?.0;
             let decline = a.verdict == p::ATT_DECLINE;
@@ -1619,6 +1619,16 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
                 exchange: r.exchange,
                 flags: r.flags,
                 description: utf8(text)?,
+            }
+        }
+        t::CREDENTIAL => {
+            use busbar_plugin_abi::need::credential::{MINT, REVOKE};
+            let (head, argument) = rec.pod_tail::<p::CredentialRec>()?;
+            check(matches!(head.flags, MINT | REVOKE) && !argument.is_empty())?;
+            PlaneOut::Credential {
+                check: head.check,
+                flags: head.flags,
+                argument,
             }
         }
         t::POOL_HEALTH => {
@@ -3697,13 +3707,23 @@ mod tests {
         use busbar_plugin_abi::need::credential;
         for flags in [credential::MINT, credential::REVOKE] {
             let mut r = Reply::new();
-            r.put_pod_tail(t::CREDENTIAL, &p::CredentialRec { check: 7, flags }, b"argument").unwrap();
+            r.put_pod_tail(
+                t::CREDENTIAL,
+                &p::CredentialRec { check: 7, flags },
+                b"argument",
+            )
+            .unwrap();
             assert!(run(Call::Request, &r).is_ok());
             assert!(run(Call::Piece(p::FROM_CORE), &r).is_ok());
             assert_eq!(run(Call::End, &r), Err(bad(t::CREDENTIAL)));
         }
         let mut r = Reply::new();
-        r.put_pod_tail(t::CREDENTIAL, &p::CredentialRec { check: 7, flags: 0 }, b"argument").unwrap();
+        r.put_pod_tail(
+            t::CREDENTIAL,
+            &p::CredentialRec { check: 7, flags: 0 },
+            b"argument",
+        )
+        .unwrap();
         assert!(run(Call::Request, &r).is_err());
     }
 
