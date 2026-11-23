@@ -415,7 +415,10 @@ pub(crate) fn ready(
     now: u64,
     token: &Pass<Route>,
 ) -> bool {
-    matches!(unit.state(group, destination, now, token), LaneState::Ready)
+    matches!(
+        busbar_kernel_breaker::Breaker::state(unit, group, destination, now, token),
+        LaneState::Ready
+    )
 }
 
 pub(crate) fn admissible(unit: &BreakerUnit, destination: DestinationId) -> bool {
@@ -429,7 +432,7 @@ pub(crate) fn cooldown_remaining(
     now: u64,
     token: &Pass<Route>,
 ) -> u64 {
-    match unit.state(group, destination, now, token) {
+    match busbar_kernel_breaker::Breaker::state(unit, group, destination, now, token) {
         LaneState::Suppressed { until } => until.saturating_sub(now),
         _ => 0,
     }
