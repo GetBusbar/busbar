@@ -29,7 +29,7 @@ use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::{FactRef, PortError};
 
 use super::{Drive, Ran, UnitBooks};
-use crate::config::groups::{ExhaustionMode, GroupCfg};
+use crate::config::groups::GroupCfg;
 use crate::cost::CostModel;
 use crate::governance::{GovState, WINDOW_TOTAL};
 use crate::plane_driver::port_billing::end_of;
@@ -557,7 +557,6 @@ async fn rig() -> Rig {
             lane: "m".into(),
             classes: classes(),
             arrived: NOW,
-            mode: ExhaustionMode::FinishUnit,
             fee: FeeRefund::CallerStatus,
             charge: grant.charge().clone(),
         },
@@ -1501,7 +1500,6 @@ fn open_another(r: &Rig, unit: u64) -> UnitCtx {
             lane: "m".into(),
             classes: classes(),
             arrived: NOW,
-            mode: ExhaustionMode::FinishUnit,
             fee: FeeRefund::CallerStatus,
             charge: grant.charge().clone(),
         },

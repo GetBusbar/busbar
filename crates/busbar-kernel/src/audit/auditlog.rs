@@ -401,6 +401,7 @@ pub const AUDIT_ACTIONS: &[&str] = &[
     "auth.operator.accepted",
     "auth.operator.inert",
     "auth.operator.refused",
+    "budget_overshoot",
     "chain_break",
     "commit_upgrade",
     "config.apply",

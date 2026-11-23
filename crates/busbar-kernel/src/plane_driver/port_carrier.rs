@@ -39,7 +39,9 @@ use tokio::sync::mpsc;
 use super::port_channels::{Channels, UpstreamHost};
 use super::port_intents::{Detach, Namespace, Resolver};
 use super::port_serve::{absorb, Books, Ran};
-use super::port_session::{hand_out, Answer, Calls, Effects, SessionError, Task};
+use super::port_session::{
+    hand_out, policy_end, screen_out, Answer, Calls, Effects, SessionError, Task,
+};
 use super::port_upstream::{Candidate, Failure, Members, Wants};
 use crate::channels::signals::{Registered, SignalRegistry, Signalled};
 use crate::channels::{ChannelMsg, UpstreamChannels};
@@ -388,6 +390,18 @@ impl CarrierSession {
         Ok(())
     }
 
+    /// The last items its plane wrote for the reason core ends a held session (`P_ENDING`): on a unit whose
+    /// selection holds an output gate they go out only once its gates allowed them, else they are dropped
+    /// (OUTPUT-GATE-SESSIONS, fail closed).
+    async fn write_last(ran: &mut Ran, effects: &dyn Effects) {
+        let from = ran.output.counted.min(ran.client.len());
+        let new = ran.client.get(from..).unwrap_or_default();
+        if screen_out(effects, &mut ran.output, new).await.is_err() {
+            ran.client.truncate(from);
+        }
+        hand_out(effects, &mut ran.client).await;
+    }
+
     /// The session loop of a held session (see the module docs), on the session's own task.
     ///
     /// # Errors
@@ -426,7 +440,16 @@ impl CarrierSession {
                 )
                 .await;
             let answer = match event {
-                Event::Expired => return Ok(()),
+                Event::Expired => {
+                    // The held session reached its bound (its DETACH ttl, or HELD_MAX): core ends it,
+                    // after the last messages its plane writes for the reason (D_ENDING, P_ENDING).
+                    if let Some(last) = task.ending(busbar_plugin_abi::plane::END_DEADLINE, effects)
+                    {
+                        Self::apply(task, last, ran, resolver, effects, books).await?;
+                        Self::write_last(ran, effects).await;
+                    }
+                    return Ok(());
+                }
                 Event::Channel(exchange, Some(ChannelMsg::Message(bytes))) => {
                     task.piece(FROM_UPSTREAM, exchange, P_TEXT | P_FIN, &bytes, effects)?
                 }
@@ -454,7 +477,23 @@ impl CarrierSession {
             };
             Self::apply(task, answer, ran, resolver, effects, books).await?;
             effects.observed_usage(task.usage());
-            if !hand_out(effects, &mut ran.client).await {
+            // OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md sections 3, 4): on a unit whose selection holds an output
+            // gate a delivery's items go out only once its gates allowed what the plane stated of them.
+            // Refused (or stated not at all): they never reach the client and the held session ends with the
+            // refusal, policy blocked (OUTPUT-GATE-SESSIONS): its channels and media bridges are let go first,
+            // so no more media flows, then its plane is told why and only its allowed last items are written.
+            let from = ran.output.counted.min(ran.client.len());
+            let new = ran.client.get(from..).unwrap_or_default();
+            if let Err(refused) = screen_out(effects, &mut ran.output, new).await {
+                ran.client.truncate(from);
+                task.held.clear();
+                let mut last = policy_end(task, &mut ran.output, effects).await;
+                hand_out(effects, &mut last).await;
+                return Err(refused);
+            }
+            let handed = hand_out(effects, &mut ran.client).await;
+            ran.output.handed(&ran.client);
+            if !handed {
                 if ran.detach.is_none() {
                     return Ok(());
                 }
@@ -471,7 +510,7 @@ impl CarrierSession {
                     task.ending(busbar_plugin_abi::plane::END_BUDGET_EXHAUSTED, effects)
                 {
                     Self::apply(task, last, ran, resolver, effects, books).await?;
-                    hand_out(effects, &mut ran.client).await;
+                    Self::write_last(ran, effects).await;
                 }
                 super::port_session::within_budget(effects)?;
             }

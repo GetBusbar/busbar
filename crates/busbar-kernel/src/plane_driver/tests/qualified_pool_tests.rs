@@ -277,7 +277,6 @@ fn scoped_headroom(session: bool, pool: &str, lane: &str, other: &str) {
             lane: lane.into(),
             classes: Arc::from(vec!["input".into(), "bytes".into(), "per_request".into()]),
             arrived: NOW,
-            mode: ExhaustionMode::CutStream,
             fee: FeeRefund::PlaneFeeUnits(Arc::from(vec![2])),
             charge: grant.charge().clone(),
         },

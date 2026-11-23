@@ -500,6 +500,9 @@ pub struct Answer {
     /// (D_OUTPUT_CONTENT_TYPE), stated with the to-client END under RQ_OUTPUT; kept in wiping custody until the
     /// unit's output gates have read it.
     pub output: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,
+    /// OUTPUT-GATE: the plane said this answer hands the client content its OUTPUT does not state
+    /// (OUTPUT_UNREAD: an image, audio, a block it does not model). Core refuses the window it is in.
+    pub unread: bool,
     pub finish: bool,
     /// An item a later slice drives (intents, accounting, upstream exchanges, records).
     pub later: bool,
@@ -748,6 +751,163 @@ pub async fn hand_out(effects: &dyn Effects, items: &mut Vec<ToClient>) -> bool 
             taken
         }
         _ => true,
+    }
+}
+
+/// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md sections 3, 4): what a unit whose selection holds an output gate has
+/// stated of what it hands the client, one window at a time: the upstream reply's held items
+/// (`port_upstream`), and every other path's items as they go out ([`screen_out`]). Empty until a plane
+/// states OUTPUT; a unit without an output gate never touches it.
+#[derive(Default)]
+pub struct OutputWindow {
+    /// The window's output document: the previous window's last OUTPUT (the overlap), then every OUTPUT the
+    /// plane stated with the held items, concatenated in order (busbar-plugin-abi `kinds/plane.rs` OUTPUT).
+    document: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,
+    /// The length of the last OUTPUT appended (the tail of `document`): the next window's overlap.
+    last: usize,
+    /// The plane stated an OUTPUT in this window; a window without one is screened as no document (refused).
+    stated: bool,
+    /// The plane said it handed out content in this window that its OUTPUT does not state (OUTPUT_UNREAD):
+    /// the window is screened as no document (refused), whatever it stated.
+    unread: bool,
+    /// The client bytes (BODY, MSG) held in this window, over the held items up to `counted`.
+    held: u64,
+    pub(super) counted: usize,
+    /// The END was screened, or a window was refused in-stream: what is left goes out as it comes.
+    pub(super) ended: bool,
+    /// A window was refused in-stream: nothing more is read or screened.
+    pub(super) refused: bool,
+    /// A screened window went to the client (its head is out): a later refusal can no longer be a fresh
+    /// response.
+    pub(super) released: bool,
+}
+
+impl std::fmt::Debug for OutputWindow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OutputWindow")
+            .field("stated", &self.stated)
+            .field("unread", &self.unread)
+            .field("released", &self.released)
+            .finish_non_exhaustive()
+    }
+}
+
+impl OutputWindow {
+    /// One OUTPUT the plane stated with the client records of its answer.
+    pub(super) fn state(
+        &mut self,
+        content_type: Arc<str>,
+        bytes: busbar_contract::secure::SecureVec,
+    ) {
+        self.stated = true;
+        self.last = bytes.len();
+        match &mut self.document {
+            Some((_, document)) => document.extend_from_slice(bytes.as_slice()),
+            None => self.document = Some((content_type, bytes)),
+        }
+    }
+
+    /// The plane said an answer in this window hands out content its OUTPUT does not state (OUTPUT_UNREAD).
+    pub(super) fn said_unread(&mut self) {
+        self.unread = true;
+    }
+
+    /// What one answer stated of its client content: its OUTPUT, and OUTPUT_UNREAD.
+    pub(super) fn take(&mut self, answer: &mut Answer) {
+        if let Some((content_type, bytes)) = answer.output.take() {
+            self.state(content_type, bytes);
+        }
+        self.unread |= std::mem::take(&mut answer.unread);
+    }
+
+    /// The client bytes this window holds, counting only the items held since the last count.
+    pub(super) fn held(&mut self, client: &[ToClient]) -> u64 {
+        for item in client.get(self.counted..).unwrap_or_default() {
+            let bytes = match item {
+                ToClient::Body(bytes) | ToClient::Msg { bytes, .. } => bytes.len(),
+                _ => 0,
+            };
+            self.held = self
+                .held
+                .saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX));
+        }
+        self.counted = client.len();
+        self.held
+    }
+
+    /// What is left of the client items once the released ones were handed on: counted already.
+    pub(super) fn handed(&mut self, client: &[ToClient]) {
+        self.counted = client.len();
+    }
+
+    /// Close the window for its gates: its document (`None` when the plane stated no OUTPUT in it, or said it
+    /// handed out content it did not state, which the gates refuse), the last OUTPUT kept to lead the next
+    /// window unless this one ends the attempt.
+    pub(super) fn cut(
+        &mut self,
+        end: bool,
+    ) -> Option<(Arc<str>, busbar_contract::secure::SecureVec)> {
+        self.held = 0;
+        self.ended = end;
+        let stated = std::mem::take(&mut self.stated) && !std::mem::take(&mut self.unread);
+        let document = self.document.take();
+        if !end {
+            if let Some((content_type, document)) = &document {
+                let tail = &document.as_slice()[document.len().saturating_sub(self.last)..];
+                if !tail.is_empty() {
+                    self.document = Some((content_type.clone(), tail.into()));
+                }
+            }
+        }
+        document.filter(|_| stated)
+    }
+}
+
+/// Whether a client item is content an output gate screens (BODY, MSG). A head, trailers and the END are
+/// core's framing, not content.
+pub(super) fn content(item: &ToClient) -> bool {
+    matches!(item, ToClient::Body(_) | ToClient::Msg { .. })
+}
+
+/// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 4, fail closed): the client items `new` that a path other than
+/// the upstream reply's window (a local answer, a command, a carrier's message, a duplex message, the END
+/// answer) is about to hand out on a unit whose selection holds an output gate pass its output gates first,
+/// as one window of what `window` was stated for them. Items with no content (heads, trailers, the END)
+/// pass unscreened. Content the plane stated no OUTPUT for, or said it did not state (OUTPUT_UNREAD), is
+/// screened as no document: the gates refuse it. `Err` = refused; the caller drops `new`. A unit without an
+/// output gate screens nothing.
+pub(super) async fn screen_out(
+    effects: &dyn Effects,
+    window: &mut OutputWindow,
+    new: &[ToClient],
+) -> Result<(), SessionError> {
+    if !effects.screens_output() || !new.iter().any(content) {
+        return Ok(());
+    }
+    effects.screen_output(window.cut(false)).await
+}
+
+/// OUTPUT-GATE-SESSIONS (pm/OUTPUT-GATE-DESIGN.md section 3, sessions; section 2.5): a live session (a message
+/// session, a held carrier session) whose output gate refused what it stated ends here, policy blocked. The
+/// refused items were dropped by the caller. A plane that states D_ENDING is told why (`P_ENDING`,
+/// END_POLICY_BLOCKED) once; its last to-client items pass the same gates as one more window and are
+/// returned to be written only when they are allowed (a refusal, a failed or timed-out gate drops them:
+/// fail closed). Empty: nothing more is written before the end.
+pub(super) async fn policy_end<K: Calls + ?Sized>(
+    task: &mut Task<'_, K>,
+    window: &mut OutputWindow,
+    effects: &dyn Effects,
+) -> Vec<ToClient> {
+    let Some(mut last) = task.ending(busbar_plugin_abi::plane::END_POLICY_BLOCKED, effects) else {
+        return Vec::new();
+    };
+    // The refused window never reached the client. Its overlap must not become part of the
+    // plane's final message: that message is a new output unit screened on its own facts.
+    *window = OutputWindow::default();
+    window.take(&mut last);
+    match screen_out(effects, window, &last.client).await {
+        Ok(()) => last.client,
+        Err(_) => Vec::new(),
     }
 }
 
@@ -1025,6 +1185,7 @@ impl Answer {
                     busbar_contract::secure::SecureVec::from(bytes),
                 ));
             }
+            PlaneOut::OutputUnread => self.unread = true,
             PlaneOut::Emit { carrier, bytes } => {
                 self.emitted = true;
                 effects.emit(carrier, bytes);
@@ -1557,6 +1718,8 @@ pub struct Task<'k, K: Calls + ?Sized> {
     /// UP_MSG on exchange 0 and WAKE_AT are driven by the relay ([`super::port_duplex`]). Set once, by the
     /// attempt feed, before the far end's handshake answer is handed to the plane.
     messages: bool,
+    /// Core told the plane why it ends the session (`P_ENDING`): it is told once ([`Task::ending`]).
+    told_ending: bool,
     /// The channels this session holds, by exchange; dropping the task detaches them.
     pub(super) held: Channels,
     /// The answers a resolve stage still has to resolve, reused stage to stage (`Task::resolve`).
@@ -1730,6 +1893,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             once,
             usage,
             messages: false,
+            told_ending: false,
             held: Channels::default(),
             queue: std::collections::VecDeque::new(),
             reads: super::port_intents::Reads::default(),
@@ -1785,6 +1949,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             once,
             usage,
             messages: false,
+            told_ending: false,
             held: Channels::default(),
             queue: std::collections::VecDeque::new(),
             reads: super::port_intents::Reads::default(),
@@ -1940,13 +2105,21 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         Ok(())
     }
 
+    /// Whether this session's plane stated D_ENDING: core tells it why it ends a held unit (`P_ENDING`),
+    /// and then calls nothing else on the session but its end.
+    #[must_use]
+    pub fn told_why_it_ends(&self) -> bool {
+        self.calls.ending()
+    }
+
     /// Core ends this live session itself, for `reason` (END_*): a plane that stated D_ENDING is handed
     /// `piece(FROM_CORE, 0, P_ENDING, EndingRec)` once, and its answer (its last to-client records, in the
     /// client's dialect) is returned for the driver to write before the end. `None`: the plane states no
     /// D_ENDING, refused or failed the piece, or answered a record a last answer may not carry (an upstream
-    /// record, an intent, a FORWARD): the unit ends the same way, with no last message.
+    /// record, an intent, a FORWARD), or was told already (the piece is sent at most once per session): the
+    /// unit ends the same way, with no last message.
     pub fn ending(&mut self, reason: u32, effects: &dyn Effects) -> Option<Answer> {
-        if !self.calls.ending() {
+        if !self.calls.ending() || std::mem::replace(&mut self.told_ending, true) {
             return None;
         }
         // EndingRec, `#[repr(C)]` little-endian: reason, then the reserved word (0).
