@@ -46,6 +46,7 @@ fn write_configs(dir: &Path, data_port: u16, admin_port: u16, extra: &str) {
             r#"listen: "127.0.0.1:{data_port}"
 admin_listen: "127.0.0.1:{admin_port}"
 store: {{module: memory}}
+log: debug
 advanced:
   worker_threads: {WORKERS}
 admin_require_mtls: false
@@ -189,10 +190,18 @@ fn the_data_door_and_the_admin_surface_are_the_connectors_and_answer_only_their_
         200,
         "a data route on the data bind"
     );
+    // D333: a path off the operator table is refused before routing (the
+    // operator slot's unrouted binding answers the one 401), so a data route
+    // on the admin bind answers exactly as an unknown path does: no oracle.
+    let data_route_on_admin = code(admin_status(admin, "/v1/models"));
     assert_eq!(
-        code(admin_status(admin, "/v1/models")),
-        404,
-        "no data route on the admin bind"
+        data_route_on_admin, 401,
+        "no data route on the admin bind: refused before routing"
+    );
+    assert_eq!(
+        data_route_on_admin,
+        code(admin_status(admin, "/v1/no-such-route")),
+        "a data route on the admin bind answers as an unknown path does"
     );
     drop(node);
     let _ = std::fs::remove_dir_all(&dir);
