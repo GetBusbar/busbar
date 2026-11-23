@@ -1702,20 +1702,20 @@ impl GovState {
             }
             // FLEET-EXACT (BUDGET-FLEET-CAP): on a shared store this node also spends only the
             // credit the fleet granted it. A lease short of fleet credit waits out the window; a
-            // lease this node could not top up (the store failed) carries no retry time.
+            // lease this node could not top up (the store failed) carries no retry time. A
+            // shortfall on a budget of a unit is that budget's refusal, as on one node.
             if let Err(short) =
                 self.fleet
                     .check(bucket, map.get(bucket.bucket_id), window, cost, fee)
             {
                 drop(guards);
                 drop(grant);
+                let block = fleet_block(bucket, short.metric);
                 return Err(bucket_refusal(
                     bucket,
-                    short.metric,
-                    None,
-                    bucket
-                        .downgrade_text
-                        .filter(|_| short.metric == "budget" && short.exhausted),
+                    block.metric,
+                    block.of,
+                    block.downgrade(bucket).filter(|_| short.exhausted),
                     if short.exhausted {
                         super::window_end(bucket.window, now)
                             .map(|end| end.saturating_sub(now).max(1))
@@ -2016,8 +2016,9 @@ impl GovState {
     /// qualified `"<plane>\u{1f}<pool>"`, passed apart so no caller joins them) would be re-admitted
     /// through: `Some(downgrade_to)` exactly when admission on `pool` would
     /// refuse it on a budget limit that declared a downgrade, judged by admission's own rule
-    /// ([`bucket_blocked`], the first blocking bucket in chain order, fee included) in the window
-    /// `now` names. It changes nothing: the unit's walk is resolved on the answer before its
+    /// ([`bucket_blocked`], then the fleet check [`super::fleet_cap::FleetCaps::check`] once the
+    /// fleet answered exhausted; the first blocking bucket in chain order, fee included) in the
+    /// window `now` names. It changes nothing: the unit's walk is resolved on the answer before its
     /// hooks and its money, and its one admission (on the pool chosen) still judges every limit.
     /// A block on any other metric, a spend that cannot be derived, a missing group, or no block
     /// at all is `None`: the unit stays on its pool and admission answers it.
@@ -2046,6 +2047,19 @@ impl GovState {
             {
                 return block.downgrade(bucket).cloned();
             }
+            // FLEET-EXACT (BUDGET-FLEET-CAP): admission's own fleet check, read the way
+            // admission reads it: a budget the fleet has spent downgrades here too, so the walk
+            // is re-routed up front instead of refused (nothing re-admits a refusal through the
+            // `downgrade_to` it names).
+            if let Err(short) =
+                self.fleet
+                    .check(bucket, cells.get(bucket.bucket_id), window, cost, fee)
+            {
+                return fleet_block(bucket, short.metric)
+                    .downgrade(bucket)
+                    .filter(|_| short.exhausted)
+                    .cloned();
+            }
         }
         None
     }
@@ -2055,7 +2069,8 @@ impl GovState {
     /// only the budget applies to it. v1.5.5 refused a child nested after its parent's budget was
     /// spent (429 over_budget) and charged it nothing. This reads the same cells by the same rule
     /// as admission (the spend has reached the cap, or cannot be derived) with no fee added, in
-    /// the window `now` names, and changes nothing. `None`: the budget is not spent.
+    /// the window `now` names, and changes nothing. On a shared store a budget whose fleet credit
+    /// this node has spent is spent too, money or a unit's. `None`: the budget is not spent.
     pub fn budget_spent(
         &self,
         cost: &crate::cost::CostModel,
@@ -2077,7 +2092,13 @@ impl GovState {
                 let window = budget_window(bucket.window, now);
                 let cells = self.budget.read(bucket.bucket_id);
                 let live = (cells.get(bucket.bucket_id)).filter(|cell| cell.window_start >= window);
-                if let Some(unit) = dry_unit_budget(bucket, live) {
+                // FLEET-EXACT (BUDGET-FLEET-CAP): or once this node's fleet credit on the budget
+                // is spent, as for the money budget below.
+                let spent = dry_unit_budget(bucket, live).or_else(|| {
+                    self.fleet
+                        .unit_budget_spent(bucket, cells.get(bucket.bucket_id), window, cost)
+                });
+                if let Some(unit) = spent {
                     return Some(bucket_refusal(
                         bucket,
                         "budget",
@@ -2721,6 +2742,37 @@ impl Block {
                 .find(|budget| budget.unit == unit)
                 .and_then(|budget| budget.downgrade_text.as_ref()),
         }
+    }
+}
+
+/// The block a fleet shortfall on `bucket` names ([`super::fleet_cap::Short`]). The fleet record
+/// holds one entry per unit, at the smaller of the unit's named caps and its budget, and is short
+/// under the unit's name; that shortfall is the unit's BUDGET (metric `budget`, `of` the unit, its
+/// downgrade) when the budget's cap is the one that binds: the bucket names no cap of the unit, or
+/// only larger ones. At an equal named cap the named cap refuses, as [`bucket_blocked`] judges
+/// named caps before budgets. Every other metric (requests, money, a plain count cap) is itself.
+fn fleet_block(bucket: &crate::cost::ChainBucket<'_>, metric: &'static str) -> Block {
+    let budget = bucket
+        .unit_budgets
+        .iter()
+        .find(|budget| budget.unit == metric)
+        .filter(|budget| {
+            bucket
+                .unit_caps
+                .iter()
+                .all(|&(name, cap)| name != metric || budget.cap < cap)
+        });
+    match budget {
+        Some(budget) => Block {
+            metric: "budget",
+            of: Some(budget.unit),
+            refused: false,
+        },
+        None => Block {
+            metric,
+            of: None,
+            refused: false,
+        },
     }
 }
 
