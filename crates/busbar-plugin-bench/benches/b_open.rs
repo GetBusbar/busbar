@@ -25,10 +25,11 @@
 //! C-ALLOC (no heap call per pair) is the hard gate.
 
 use std::hint::black_box;
-use std::sync::{Arc, Barrier, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use busbar_plugin_abi::slots::{OwnedSlot, Slots};
+use busbar_plugin_bench::workers::{PhaseBarrier, run_workers};
 
 mod ok_arm;
 
@@ -77,7 +78,6 @@ fn main() {
     let table: Slots<Session> = Slots::new();
     let handoff: Vec<Mutex<Vec<TimedSession<'_>>>> =
         (0..THREADS).map(|_| Mutex::new(Vec::new())).collect();
-    let barrier = Barrier::new(THREADS);
     let [
         open_median,
         open_p99,
@@ -85,19 +85,12 @@ fn main() {
         end_p99,
         pair_median,
         pair_p99,
-    ] = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..THREADS)
-            .map(|thread| {
-                let (table, handoff, barrier) = (&table, &handoff, &barrier);
-                scope.spawn(move || worker(thread, pairs, table, handoff, barrier))
-            })
-            .collect();
-        workers
-            .into_iter()
-            .map(|worker| worker.join().expect("worker"))
-            .reduce(|worst, thread| std::array::from_fn(|i| worst[i].max(thread[i])))
-            .expect("session-table workers")
-    });
+    ] = run_workers(THREADS, |thread, phases| {
+        worker(thread, pairs, &table, &handoff, phases)
+    })
+    .into_iter()
+    .reduce(|worst, thread| std::array::from_fn(|i| worst[i].max(thread[i])))
+    .expect("session-table workers");
     assert_eq!(table.count_live(), 0, "every session ended once");
     let cross_thread = pairs / 2;
     println!(
@@ -114,8 +107,8 @@ fn worker<'table>(
     pairs: usize,
     table: &'table Slots<Session>,
     handoff: &[Mutex<Vec<TimedSession<'table>>>],
-    barrier: &Barrier,
-) -> [u64; 6] {
+    phases: &PhaseBarrier,
+) -> Option<[u64; 6]> {
     let mut opens = Vec::with_capacity(pairs);
     let mut ends = Vec::with_capacity(pairs);
     let mut pair_samples = Vec::with_capacity(pairs);
@@ -124,7 +117,7 @@ fn worker<'table>(
     let mut remaining = pairs;
     while remaining > 0 {
         let count = remaining.min(ROUND);
-        barrier.wait();
+        phases.wait()?;
         for i in 0..count as u64 {
             let start = Instant::now();
             let token = table.insert([seed, i, 0, 0]);
@@ -136,7 +129,7 @@ fn worker<'table>(
         *handoff[thread]
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = given;
-        barrier.wait();
+        phases.wait()?;
         let taken = std::mem::take(
             &mut *handoff[thread ^ 1]
                 .lock()
@@ -156,14 +149,14 @@ fn worker<'table>(
     let (open_median, open_p99) = percentiles(opens);
     let (end_median, end_p99) = percentiles(ends);
     let (pair_median, pair_p99) = percentiles(pair_samples);
-    [
+    Some([
         open_median,
         open_p99,
         end_median,
         end_p99,
         pair_median,
         pair_p99,
-    ]
+    ])
 }
 
 fn nanos(start: Instant) -> u64 {
