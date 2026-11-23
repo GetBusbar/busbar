@@ -705,6 +705,8 @@ async fn a_refresh_failure_emits_8026_once_per_streak_window_and_audits_degraded
     assert_eq!(warned.len(), 1, "one per streak window: {}", report.all());
     assert_eq!(warned[0].level, tracing::Level::WARN);
     assert_eq!(warned[0].field("member"), Some("ta4-member"));
+    // No plane `plane` states a member-set word: the set rides core's kind word, as one key token.
+    assert_eq!(warned[0].field("member_set"), Some("p"));
     assert_eq!(warned[0].field("reference"), Some("auth:21"));
     assert_eq!(
         warned[0].field("error_kind"),

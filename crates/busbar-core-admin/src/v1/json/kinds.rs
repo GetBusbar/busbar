@@ -432,13 +432,47 @@ fn nodes_descriptor() -> Value {
     })
 }
 
+/// The words of the plane whose member sets core's routing subsystem serves (the fallback plane:
+/// its route tables are the ones `list_routing_detailed` reads), as that plane declares them;
+/// core's own when no admitted plane is the fallback.
+fn routing_words() -> busbar_contract::member_set::MemberSetWords {
+    busbar_kernel::plane_driver::registry::plane_decls()
+        .iter()
+        .find(|decl| decl.fallback)
+        .map_or(busbar_contract::member_set::MemberSetWords::CORE, |decl| {
+            decl.declaration.words
+        })
+}
+
+/// The routing view's id and its member-set field name: the routing plane's words (`sets`, `set`),
+/// each folded to an id so a word with a space still names a view. The member field is the routing
+/// row's own key (`PoolMemberStatusView`), so it is not renamed here: the row would not carry it.
+fn routing_ids() -> (String, String) {
+    let words = routing_words();
+    (plane_kind(words.sets), plane_kind(words.set))
+}
+
+/// `word` with its first letter upper-cased: a field label read off a declared word.
+fn capitalized(word: &str) -> String {
+    let mut chars = word.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+/// The `core/routing` member view: every member of every member set of the routing plane, its
+/// view id, title and member-set field read off that plane's declared words.
 fn routing_descriptor() -> Value {
+    let words = routing_words();
+    let (view, set) = routing_ids();
+    let title = format!("{} members", capitalized(words.set));
+    let set_label = capitalized(words.set);
     busbar_contract::json::json!({
-        "view": "pools",
-        "title": "Pool members",
+        "view": view,
+        "title": title,
         "shape": "table",
         "fields": [
-            {"name": "pool", "label": "Pool", "type": "string", "unit": null, "format": null, "role": "dimension"},
+            {"name": set, "label": set_label, "type": "string", "unit": null, "format": null, "role": "dimension"},
             {"name": "model", "label": "Model", "type": "string", "unit": null, "format": null, "role": "id"},
             {"name": "provider", "label": "Provider", "type": "string", "unit": null, "format": null, "role": "dimension"},
             {"name": "weight", "label": "Weight", "type": "int", "unit": "count", "format": null, "role": "measure"},
@@ -453,8 +487,8 @@ fn routing_descriptor() -> Value {
             {"name": "trip_count", "label": "Trips", "type": "int", "unit": "count", "format": null, "role": "measure"},
             {"name": "last_trip_at", "label": "Last trip", "type": "time", "unit": null, "format": null, "role": "time"}
         ],
-        "default_sort": "pool",
-        "filters": ["pool", "model"],
+        "default_sort": set,
+        "filters": [set, "model"],
         "time": null,
         "step_options": []
     })
@@ -504,7 +538,8 @@ async fn view_items(
             })
             .collect());
     }
-    if instance.category == "core" && instance.id == "routing" && view == "pools" {
+    let (routing_view, set_field) = routing_ids();
+    if instance.category == "core" && instance.id == "routing" && view == routing_view {
         let detailed = crate::v1::service::AdminService::new(app)
             .list_routing_detailed()
             .await
@@ -520,7 +555,7 @@ async fn view_items(
                 .unwrap_or_default()
             {
                 let mut row = member.into_object().unwrap_or_default();
-                row.insert("pool", name.clone());
+                row.insert(&set_field, name.clone());
                 if let Some(at) = row.get(&"last_trip_at").and_then(|t| t.as_u64()) {
                     row.insert("last_trip_at", Value::from(at.saturating_mul(1000)));
                 }

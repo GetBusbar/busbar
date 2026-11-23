@@ -475,17 +475,25 @@ fn delivered_partition(
     })
 }
 
+/// The section an unqualified (1.5.5) lane is served under as its `instance`: the block the
+/// admitted fallback plane's members are read from (its declared root term), read off the
+/// registry row that declares itself the fallback, never spelled here. `None` when no admitted
+/// plane is the fallback.
+fn unqualified_instance() -> Option<&'static str> {
+    busbar_kernel::plane_driver::registry::plane_decls()
+        .iter()
+        .map(|decl| decl.declaration)
+        .find(|decl| decl.fallback)
+        .map(|decl| decl.config_section)
+}
+
 /// The lane's subject: its plane, the member that served the unit and the plane that owns the
 /// lane. An unqualified (1.5.5) lane is the fallback plane's, which the lookup answers for the
 /// empty key.
 fn lane_subject(target: Option<&str>) -> (Option<&str>, Option<&str>, &str) {
     match target {
         Some(lane) => match busbar_kernel_ledger::cost::split_plane_lane(lane) {
-            ("", _) => (
-                Some(busbar_contract::section::RESERVED_POOLS_KEY),
-                Some(lane),
-                "",
-            ),
+            ("", _) => (unqualified_instance(), Some(lane), ""),
             (plane, subject) => (Some(plane), (!subject.is_empty()).then_some(subject), plane),
         },
         None => (None, None, ""),
@@ -493,12 +501,12 @@ fn lane_subject(target: Option<&str>) -> (Option<&str>, Option<&str>, &str) {
 }
 
 /// The member of the route's walk kind the request named, as admitted: a partitioned line's
-/// request pool, else the pool its attribution sealed.
+/// request member set, else the set its attribution sealed.
 fn named_walk_member<'r>(
     billing: Option<&'r signed::PartitionedBillingV1>,
-    pool: Option<&'r str>,
+    set: Option<&'r str>,
 ) -> Option<&'r str> {
-    billing.map_or(pool, |billing| {
+    billing.map_or(set, |billing| {
         Some(billing.facts().request_member_group.as_str())
     })
 }
@@ -537,12 +545,12 @@ impl SealedFacts {
         };
         let (instance, served, owner) = lane_subject(target);
         let declared = instance.and_then(planes);
-        let [_, pool, _] = inputs.unit.attributed();
+        let [_, set, _] = inputs.unit.attributed();
         SealedFacts {
             attributes: attributes(
                 attributed_plane(declared, target, owner, planes),
                 served,
-                named_walk_member(billing, pool),
+                named_walk_member(billing, set),
             ),
             classes: inputs
                 .usage
