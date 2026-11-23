@@ -319,7 +319,7 @@ impl Walk {
                     let Some(pool) = ports.pools.get(&name) else {
                         return Step::Shed(Shed::empty_pool());
                     };
-                    if pool.admissible_members().is_empty() {
+                    if pool.members.is_empty() {
                         return Step::Shed(Shed::empty_pool());
                     }
                     if self.hops <= pool.failover().max_hops {
