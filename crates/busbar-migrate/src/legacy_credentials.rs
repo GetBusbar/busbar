@@ -5,7 +5,7 @@
 //! (LEGACY-KEYFILE-MARKER r2, adopted, §3 and §7).
 //!
 //! A provider whose effective 1.5.5 style is `jwt-bearer` (the deployment `auth`, else the catalog's)
-//! and which a model reaches keeps the documented 1.6 shape `providers.<p>: {auth: jwt-bearer,
+//! and which a 1.5.5 routed entry reaches keeps the documented 1.6 shape `providers.<p>: {auth: jwt-bearer,
 //! api_key: <reference>}` (docs/migration-1.6.md, docs/providers.md) as written. Core opens its
 //! implicit binding `auth.<p>-outbound` (`{style, credential, settings}`, the credential being the
 //! provider's `api_key`) from it, and the slot `/credential` of that binding is recorded in the plan's
@@ -23,6 +23,10 @@ pub const MIGRATED: &str = "$migrated";
 
 /// The 1.5.5 style word this pass binds.
 const JWT_BEARER: &str = "jwt-bearer";
+
+/// The 1.5.5 root section of routed entries, each naming the `provider` it reaches (a 1.5.5 config
+/// key, read as written).
+pub(crate) const ROUTED_ENTRIES: &str = "models";
 
 /// One slot in the plan's side table: the auth instance and the pointer, relative to its config bag,
 /// whose value is 1.5.5's.
@@ -98,7 +102,7 @@ pub(crate) fn bind_jwt_bearer(
             entry.remove_key("auth");
             entry.remove_key("api_key");
             report.push(format!(
-                "providers.{name}: no model reaches it, so its jwt-bearer credential was not \
+                "providers.{name}: no routed entry reaches it, so its jwt-bearer credential was not \
                  migrated; its original api_key reference is in config.yaml.1.5.5. Add an auth \
                  binding before routing to it"
             ));
@@ -132,14 +136,14 @@ pub(crate) fn bind_jwt_bearer(
     Ok(())
 }
 
-/// Whether some 1.5.5 model names `provider` (1.5.5 resolved provider keys only for models).
+/// Whether some 1.5.5 routed entry names `provider` (1.5.5 resolved provider keys only for those entries).
 fn reached(resolved: &Value, provider: &str) -> bool {
-    let Some(Value::Map(models)) = resolved.get("models") else {
+    let Some(Value::Map(entries)) = resolved.get(ROUTED_ENTRIES) else {
         return false;
     };
-    models
+    entries
         .iter()
-        .any(|(_, model)| model.get("provider").and_then(Value::as_str) == Some(provider))
+        .any(|(_, entry)| entry.get("provider").and_then(Value::as_str) == Some(provider))
 }
 
 #[cfg(test)]

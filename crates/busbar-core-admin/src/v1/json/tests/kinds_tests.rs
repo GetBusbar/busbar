@@ -138,14 +138,14 @@ fn core_instances_are_the_reserved_ids() {
 
 #[test]
 fn plane_kind_ids_match_the_kind_grammar() {
-    for key in ["llm", "class-parent-plane", "MCP", "9lives", "a2a"] {
+    for key in ["models", "class-parent-plane", "TOOLS", "9lives", "agents"] {
         let kind = plane_kind(key);
         assert!(
             super::super::views::is_id(&kind),
             "{key} folds to {kind}, a kind id"
         );
     }
-    assert_eq!(plane_kind("llm"), "llm");
+    assert_eq!(plane_kind("models"), "models");
     assert_eq!(plane_kind("class-parent-plane"), "class_parent_plane");
 }
 
@@ -193,6 +193,26 @@ fn runtime_plane_facts_match_the_declaration() {
     assert_eq!(facts["fallback"], json!(false));
 }
 
+/// D110: a plane kind's `/kinds` row names its plane by the registry key, exactly as declared: the
+/// row's `kind` is the key folded to the kind grammar, which a client cannot fold back.
+#[test]
+fn a_plane_kind_row_carries_its_registry_key() {
+    for configured in [false, true] {
+        let mut row = Map::new();
+        plane_row_members(&mut row, &FACTS_PLANE, configured);
+        assert_eq!(
+            row.get(&"plane").and_then(|v| v.as_str()),
+            Some("facts-plane"),
+            "the row serves the plane's registry key, not its folded kind"
+        );
+    }
+    assert_eq!(
+        plane_kind(FACTS_PLANE.key),
+        "facts_plane",
+        "the kind id is the folded key, so the key needs its own member"
+    );
+}
+
 // DD-5: a plane instance's describe serves the words a provider entry's `protocol` names it by, as
 // the plane's own image stated them (its D_DIALECT items, in describe order). The lists below are
 // the planes' own describe lists (plane-decisions `tail::DIALECTS`, plane-streaming `DIALECTS`, the
@@ -214,48 +234,57 @@ fn stated(words: &[&str]) -> Vec<Box<str>> {
 #[test]
 fn provider_protocols_serve_the_decisions_plane_words_on_its_instance() {
     let decisions = stated(&DECISIONS_WORDS);
-    let llm = stated(&LLM_WORDS);
-    let seats = [("llm", llm.as_slice()), ("decisions", decisions.as_slice())];
+    let models = stated(&LLM_WORDS);
+    let seats = [
+        ("models", models.as_slice()),
+        ("decisions", decisions.as_slice()),
+    ];
     assert_eq!(
         plane_protocols("decisions", seats.iter().copied(), &[]),
         DECISIONS_WORDS,
         "the decisions instance serves exactly its image's words, in describe order"
     );
     assert!(
-        !plane_protocols("llm", seats.iter().copied(), &[]).contains(&"jev"),
+        !plane_protocols("models", seats.iter().copied(), &[]).contains(&"jev"),
         "a word is served only on the plane that stated it"
     );
 }
 
 #[test]
 fn provider_protocols_a_word_two_planes_state_appears_on_both() {
-    let llm = stated(&LLM_WORDS);
-    let streaming = stated(&STREAMING_WORDS);
-    let seats = [("llm", llm.as_slice()), ("streaming", streaming.as_slice())];
-    let on_llm = plane_protocols("llm", seats.iter().copied(), &[]);
-    let on_streaming = plane_protocols("streaming", seats.iter().copied(), &[]);
+    let models = stated(&LLM_WORDS);
+    let streams = stated(&STREAMING_WORDS);
+    let seats = [
+        ("models", models.as_slice()),
+        ("streams", streams.as_slice()),
+    ];
+    let on_models = plane_protocols("models", seats.iter().copied(), &[]);
+    let on_streams = plane_protocols("streams", seats.iter().copied(), &[]);
     for word in ["openai", "gemini"] {
-        assert!(on_llm.contains(&word), "{word} is on llm: {on_llm:?}");
         assert!(
-            on_streaming.contains(&word),
-            "{word} is on streaming: {on_streaming:?}"
+            on_models.contains(&word),
+            "{word} is on models: {on_models:?}"
+        );
+        assert!(
+            on_streams.contains(&word),
+            "{word} is on streams: {on_streams:?}"
         );
     }
-    assert_eq!(on_streaming, STREAMING_WORDS);
+    assert_eq!(on_streams, STREAMING_WORDS);
 }
 
 #[test]
 fn provider_protocols_each_word_once_door_words_after_the_image() {
     let image = stated(&["openai", "anthropic"]);
-    let seats = [("llm", image.as_slice()), ("llm", image.as_slice())];
+    let seats = [("models", image.as_slice()), ("models", image.as_slice())];
     assert_eq!(
-        plane_protocols("llm", seats.iter().copied(), &["anthropic", "bedrock"]),
+        plane_protocols("models", seats.iter().copied(), &["anthropic", "bedrock"]),
         ["openai", "anthropic", "bedrock"]
     );
     let none: Vec<Box<str>> = Vec::new();
-    let silent = [("mcp", none.as_slice())];
+    let silent = [("tools", none.as_slice())];
     assert!(
-        plane_protocols("mcp", silent.iter().copied(), &[]).is_empty(),
+        plane_protocols("tools", silent.iter().copied(), &[]).is_empty(),
         "an image that states no word serves an empty list"
     );
 }
@@ -275,7 +304,7 @@ fn provider_protocols_core_alone_serves_no_list() {
         "an instance that is not a plane carries no provider_protocols member"
     );
     assert!(
-        plane_protocols("llm", std::iter::empty(), &[]).is_empty(),
+        plane_protocols("models", std::iter::empty(), &[]).is_empty(),
         "with no plane loaded no word is served"
     );
 }
