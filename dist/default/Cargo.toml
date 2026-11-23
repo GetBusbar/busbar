@@ -705,10 +705,8 @@ busbar-plane-mcp = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp
 # Published MIN-3 decisions implementation, linked through its PLUGIN header. 096aaef states its members
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
 busbar-plane-decisions = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions", rev = "2c8bb0839f676c9921c9a5ee802ac026e552b4ba" }
-# Published MIN-3 A2A implementation, linked through its PLUGIN header. 8c69b84 (card/R90) is dev 6e0f1f5,
-# which holds the XD-5 translation table (plane-a2a-plugin/tests/vendor_spec/xdialect), merged with 1cf5f98
-# (card/A2A-CONNECT-SIGHT), which states W_SIGHT on its connect FORWARD: the operator's sighting fetch.
-busbar-plane-a2a = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a", rev = "a9ad2ae4fa6b0507b30e914391a49cadcf8a84a9" }
+# Published MIN-3 A2A implementation with pinned v1 shapes and independently checked task prerequisites.
+busbar-plane-a2a = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a", rev = "fac99d92f448f0b0a343364751c24325f515a8f5" }
 # Published MIN-3 streaming implementation and its matching dropped-in artifact. 8f49dba declares only its
 # far-end words (openai_realtime, gemini_live: A3-STREAMS-OWN-WORDS) and refuses a session.model that is not a
 # streams.models member (PV-7).
