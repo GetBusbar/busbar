@@ -191,6 +191,8 @@ mod tests {
         handle.on_apply(Box::new(move |_| {
             observed.fetch_add(1, Ordering::AcqRel);
         }));
+        let live_budget = Arc::new(busbar_kernel_breaker::budget::LifetimeBudget::limited(4));
+        let staged = Arc::clone(&live_budget);
         let result: Result<(), TxnError> = config_transaction(&handle, |txn| {
             let prior = Arc::clone(txn.app());
             Ok(Outcome::asynchronous(async move {
@@ -200,7 +202,8 @@ mod tests {
                     .unwrap();
                 let mut next = (*prior).clone();
                 next.publication_generation = Some(reserved);
-                assert!(next.prepared_generation().is_some());
+                next.stage_request_budgets(Arc::new(move || staged.cap_remaining(1)))
+                    .map_err(TxnError::Validation)?;
                 Ok(Outcome::commit_async(
                     Arc::new(next),
                     async { Err("persist refused".into()) },
@@ -210,6 +213,7 @@ mod tests {
         })
         .await;
         assert!(result.is_err());
+        assert_eq!(live_budget.remaining(), Some(4));
         assert!(Arc::ptr_eq(&prior, &handle.load()));
         assert_eq!(prior.config_generation.load(Ordering::Acquire), old_epoch);
         assert_eq!(callbacks.load(Ordering::Acquire), 0);
