@@ -306,9 +306,10 @@ fn overlay_groups_and_tombstones_give_1_5_5s_set() {
     assert_tree(
         plan.planned(),
         &format!(
-            "config_version: 1\n{}groups:\n  base: {{}}\n  new:\n    enabled: false\nstore:\n  \
+            "config_version: 1\n{}{}groups:\n  base: {{}}\n  new:\n    enabled: false\nstore:\n  \
              module: memory\n",
-            crate::scratch::CARRIED_LISTEN
+            crate::scratch::CARRIED_LISTEN,
+            crate::scratch::OPEN_CHAIN_1_5_5
         ),
     );
     let scratch = Scratch::new();
@@ -320,7 +321,10 @@ fn overlay_groups_and_tombstones_give_1_5_5s_set() {
     .unwrap();
     assert_tree(
         plan.planned(),
-        "config_version: 1\nlisten: x\nstore:\n  module: memory\n",
+        &format!(
+            "config_version: 1\nlisten: x\n{}store:\n  module: memory\n",
+            crate::scratch::OPEN_CHAIN_1_5_5
+        ),
     );
 }
 
@@ -369,7 +373,7 @@ fn a_default_hook_refuses_only_where_it_ordered_a_pool() {
     assert_eq!(refused.word(), "CONFIG");
     let shown = refused.to_string();
     assert!(
-        shown.contains("`order`") && shown.contains("pools p"),
+        shown.contains("`order`") && shown.contains("groups p"),
         "{shown}"
     );
     assert_eq!(

@@ -26,6 +26,10 @@ pub(crate) struct LineCaller<R> {
     max_line: usize,
     out: mpsc::Sender<Vec<u8>>,
     failure: Arc<IoFailure>,
+    /// Cancelled once core stops reading (EOF, a read or write failure, shutdown): a line already
+    /// answered whose session is still held (a subscription's watcher) then has nothing left that
+    /// the caller reads, and ends at once instead of at the drain's deadline.
+    input_over: tokio_util::sync::CancellationToken,
 }
 
 /// Complete output lines awaiting the writer; individual body sizing is separate.
@@ -205,28 +209,38 @@ where
                 let caller = Arc::clone(&caller);
                 let line_caller = line_caller.clone();
                 async move {
-                    // The answer line goes out at its END; a held session (a subscription's watcher) goes on here.
+                    // The answer line goes out at its END; a held session (a subscription's watcher) goes on here
+                    // until it ends, or until the input is over once its line is answered.
+                    let answered_at = tokio::sync::Notify::new();
+                    let answered_at = &answered_at;
                     let writer = &caller;
                     let answered = move |body: Vec<u8>| async move {
                         let _ = writer.write(body).await;
+                        answered_at.notify_one();
                     };
-                    match seat
-                        .answer_line(
-                            carrier,
-                            request_id,
-                            line.into_session_input(),
-                            &line_caller,
-                            answered,
-                        )
-                        .await
-                    {
-                        Ok(body) if !body.is_empty() => {
-                            let _ = caller.write(body).await;
-                        }
-                        Ok(_) => {}
-                        Err(refused) => {
-                            tracing::warn!(?refused, "a line got no answer from its plane")
-                        }
+                    let held_past_input = async {
+                        answered_at.notified().await;
+                        caller.input_over.cancelled().await;
+                    };
+                    let session = seat.answer_line(
+                        carrier,
+                        request_id,
+                        line.into_session_input(),
+                        &line_caller,
+                        answered,
+                    );
+                    tokio::select! {
+                        biased;
+                        result = session => match result {
+                            Ok(body) if !body.is_empty() => {
+                                let _ = caller.write(body).await;
+                            }
+                            Ok(_) => {}
+                            Err(refused) => {
+                                tracing::warn!(?refused, "a line got no answer from its plane")
+                            }
+                        },
+                        () = held_past_input => {}
                     }
                 }
             };
@@ -309,6 +323,7 @@ where
         max_line,
         out,
         failure: Arc::clone(&failure),
+        input_over: tokio_util::sync::CancellationToken::new(),
     });
     let (answer, close) = open(Arc::clone(&caller));
     let mut units = tokio::task::JoinSet::new();
@@ -359,6 +374,8 @@ where
 
         while units.try_join_next().is_some() {}
     }
+    // Reading has stopped: an answered line's held session ends now; an unanswered line has the grace.
+    caller.input_over.cancel();
 
     let deadline = crate::root::off_path::serve_lines::drain_deadline();
     let ended = if writer_ended {
