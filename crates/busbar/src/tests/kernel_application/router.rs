@@ -105,7 +105,8 @@ async fn a_door_route_installed_at_construction_is_answered_ahead_of_the_fallbac
     );
     let router = router.layer(axum::middleware::from_fn(
         move |mut request: axum::extract::Request, next: axum::middleware::Next| {
-            let lease = budget.try_enter(busbar_kernel::limits::process_admission::AdmissionClass::Data);
+            let lease =
+                budget.try_enter(busbar_kernel::limits::process_admission::AdmissionClass::Data);
             async move {
                 let lease = lease.expect("the test gateway has room for its one request");
                 request.extensions_mut().insert(lease);
