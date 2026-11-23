@@ -126,7 +126,7 @@ async fn test_admin_v1_put_hook_replaces_live_with_guards() {
     let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
     let mut document = json::json!({
         "providers": {},
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
         "identity-providers": {},
@@ -134,8 +134,18 @@ async fn test_admin_v1_put_hook_replaces_live_with_guards() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
     });
+    // A hook write builds a fresh configuration generation over the deployment's config files (a
+    // native root refuses a copy of the serving App), so the deployment is backed by them.
+    // The disk document must also name the data chain the boot uses: the serving fixture's
+    // empty-chain normalization changes only its in-memory document, not this reload source.
+    document["plugins"] = crate::root::test_plugins::config_document(&plugin_config);
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
+    std::fs::write(&providers_path, b"{}").unwrap();
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
-        crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config),
+        crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config)
+            .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
     assert!(
