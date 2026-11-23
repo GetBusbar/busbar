@@ -1654,7 +1654,6 @@ fn auth_settings_of(
     entry: &busbar_contract::json::Map,
     style_keys: &[&str],
 ) -> Result<busbar_contract::plugin_settings::Settings, busbar_contract::json::Error> {
-    use busbar_contract::json::JsonContainerTrait as _;
     let mut bound = busbar_contract::json::Map::new();
     for (key, value) in entry.iter() {
         if style_keys.contains(&key) {

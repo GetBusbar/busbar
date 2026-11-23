@@ -35,7 +35,7 @@ use std::sync::Arc;
 use busbar_contract::secret_ref::{SecretRef, Sugars};
 use busbar_plugin_abi::host_side::scrub::mask_url;
 
-use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _, Map, Value};
+use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _, Map, Value};
 
 use super::{ProgramPin, StdioCommand, UpstreamAuth, UpstreamDef, UpstreamTls};
 use crate::config::min3::{
