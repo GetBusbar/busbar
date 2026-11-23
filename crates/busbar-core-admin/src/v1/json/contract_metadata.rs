@@ -163,7 +163,7 @@ pub(super) fn complete(paths: &mut Map<String, Value>, schemas: &mut Map<String,
             }
         }
     }
-    // Referenced object branches avoid generators processing nested inline models
+    // Referenced object branches avoid generators processing nested inline schemas
     // twice when this union appears as a standalone component.
     let mut hook_settings = hook_settings_schema();
     for (index, name) in ["SettingsReplacement", "SettingsModification"]
