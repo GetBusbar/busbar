@@ -288,6 +288,7 @@ fn document(data: u16, admin: u16, signing: &std::path::Path, tools: &ToolServer
 admin_listen: "127.0.0.1:{admin}"
 listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
 admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
+public_url: "http://127.0.0.1:{data}"
 admin_require_mtls: false
 store: {{ module: memory }}
 identity-providers:
@@ -316,6 +317,7 @@ tools:
     pin:
       mechanism: cert_spki
       key: "{pin}"
+    allow_private: true
     verify_ttl: "0s"
     tools_allow:
       {TOOL}:

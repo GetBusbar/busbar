@@ -3,7 +3,6 @@
 
 use busbar_contract::json::{self, JsonValueTrait as _};
 use busbar_contract::secure::{SecureString, SecureVec, Tail};
-use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -122,14 +121,16 @@ fn receive_handoff() -> SecureString {
     SecureString::from(std::str::from_utf8(&bytes).unwrap())
 }
 
-async fn application(
-    directory: &Path,
-    first: bool,
-) -> (
-    busbar_kernel::state::App,
-    Arc<busbar_kernel::persistence::facade::CoreStore>,
-    crate::root::durability::NodeBook,
-) {
+/// One served process: its admin address, serving task, kept deployment, Store and governance.
+struct Served {
+    addr: std::net::SocketAddr,
+    handle: tokio::task::JoinHandle<()>,
+    kept: crate::distribution::rig::native_admin::Kept,
+    store: Arc<busbar_kernel::persistence::facade::CoreStore>,
+    gov: Arc<busbar_kernel::governance::GovState>,
+}
+
+async fn application(directory: &Path, first: bool) -> Served {
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     crate::dist_root_install::install();
     let store_library = plugins::application_store_library();
@@ -156,84 +157,56 @@ async fn application(
         settings.is_object(),
         "the actual Store settings are an object"
     );
-    let operator = crate::root::test_plugins::bind_operator();
-    let mut document = serde_json::json!({
+    let plugin_config = plugins::trusted_config(directory);
+    let operator = crate::root::test_plugins::bind_operator_with_plugins(&plugin_config);
+    let mut document = json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  }, "identity-providers": {},
     });
-    document["identity-providers"][operator] = serde_json::json!({
+    document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document,
-        &crate::root::boot::axis_test_grammar(),
+    // The deployment boots in the production order through the shared admin fixture: it admits
+    // the Store (provisioning a new namespace once, reopening a retained one), prepares every
+    // configured instance (the operator's native admin authority among them) and serves.
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config),
     )
-    .expect("the same actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the same actual admin deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = plugins::trusted_config(directory);
-    // A new namespace is provisioned once, with its creation witness, as a deployment's first
-    // boot does; the restarted process reopens the retained namespace normally.
-    let (store, rules, _owners) = if first {
-        let crate::root::min3_boot::fixture::Admitted { core, rules } =
-            crate::root::test_plugins::bootstrap_fresh_application_store(
-                &config,
-                &plugin_config,
-                directory,
-            )
-            .await
-            .expect("the actual Store provisions the configuration authority");
-        (core, rules, None)
-    } else {
-        let crate::root::min3_boot::fixture::Fixture {
-            backend,
-            rules,
-            owners,
-        } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-            .await
-            .expect("the actual Store reopens the configuration authority");
-        (
-            crate::root::real_store::core_over(backend).await,
-            rules,
-            Some(owners),
-        )
-    };
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(store.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotation, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(store.clone()),
-        true,
-    )
-    .await
-    .expect("the real root cold-composes the configured Store and admin application");
+    .await;
     assert_eq!(
         app.config_version, 0,
         "each process constructs a cold App, not a retained reload"
     );
-    limits.stage_boot();
-    let book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("each cold process binds its actual Store book and rate history before serving");
-    limits
-        .keep()
-        .await
-        .expect("the actual restarted limits commit");
-    if let Some(rotation) = rotation {
-        rotation.await;
+    let gov = app
+        .governance
+        .as_ref()
+        .expect("the actual governance exists")
+        .clone();
+    let store = prepared.core();
+    // Right after Store admission, as `main` does: a process that owns this namespace's first
+    // start arms the one exit path, so leaving on purpose hands it over (FIRST-START-TAKEOVER
+    // §2.7) and the next process of this namespace takes over at once, not after the stall window.
+    crate::root::exit::arm(&store);
+    let (addr, handle, kept) = prepared.serve(app).await.into_parts();
+    Served {
+        addr,
+        handle,
+        kept,
+        store,
+        gov,
     }
-    (app, store, book)
+}
+
+impl Served {
+    /// Leave the process on purpose, as `main` leaves: the listener stops, the armed first start
+    /// is handed over while the Store is still open, then the deployment stops.
+    async fn leave(self) {
+        self.handle.abort();
+        crate::root::exit::hand_over_before_return();
+        self.kept.stop().await;
+    }
 }
 
 #[tokio::test]
@@ -251,12 +224,8 @@ async fn an_idempotent_mint_retried_after_a_restart_is_refused_not_minted_twice(
     } else {
         receive_handoff()
     };
-    let (app, store, _book) = application(&directory, first).await;
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let serving = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = application(&directory, first).await;
+    let (addr, store) = (served.addr, served.store.clone());
     let response = reqwest::Client::new()
         .post(format!("http://{addr}/api/v1/admin/keys"))
         .header("authorization", "Bearer admintok")
@@ -296,8 +265,7 @@ async fn an_idempotent_mint_retried_after_a_restart_is_refused_not_minted_twice(
             .count();
         assert_eq!(minted, 1, "exactly one key exists for one Idempotency-Key");
     }
-    serving.abort();
-    let _ = serving.await;
+    served.leave().await;
     println!("{WITNESS}");
 }
 
@@ -316,17 +284,8 @@ async fn an_idempotent_rotate_retried_after_a_restart_is_refused_not_rotated_twi
     } else {
         receive_handoff()
     };
-    let (app, _store, _book) = application(&directory, first).await;
-    let gov = app
-        .governance
-        .as_ref()
-        .expect("the fresh actual governance exists")
-        .clone();
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let serving = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = application(&directory, first).await;
+    let (addr, gov) = (served.addr, served.gov.clone());
     let client = reqwest::Client::new();
     let id = if first {
         let response = client
@@ -389,7 +348,6 @@ async fn an_idempotent_rotate_retried_after_a_restart_is_refused_not_rotated_twi
             "the first rotate's token still authenticates: no second rotate ran"
         );
     }
-    serving.abort();
-    let _ = serving.await;
+    served.leave().await;
     println!("{WITNESS}");
 }
