@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! An engine-minted token is good on the plane it was minted for and on no other, and a 1.5.5 `mcp:`
-//! deployment keeps that audience across the upgrade. The fixture is the 1.5.5 flat `mcp:` block (the
-//! audience `canonical_uri`, the issuer, and one tool server beside them, no `config_version`). The first
-//! boot migrates it and writes the document back; the node is then RESTARTED on the written document, the
-//! restart a migrate-once-and-refuse bug would fail. The MCP plane's audience is that `canonical_uri`: it
-//! is bound on the plane's three audience routes (2, 3 and 4) in the written document, a key minted for it
-//! is admitted at `/mcp` and served one tool call, a key minted for no audience or for another resource
-//! is refused there, and the MCP key is refused on the plane that binds no audience. Each refusal is the
-//! one unverified answer.
+//! An engine-minted token is good on the plane it was minted for and on no other. The fixture is a
+//! current 1.6 document (`config_version: 1`; 1.5.5 had no MCP plane, so nothing here is an upgrade):
+//! the `tools:` block in format 2 with its audience settled on the plane's three audience routes (2, 3
+//! and 4), the issuer, and one tool server whose tool core's `trust:` approves. The node is booted and
+//! then RESTARTED on the document as the first boot left it. A key minted for the audience is admitted
+//! at `/mcp` and served one tool call, a key minted for no audience or for another resource is refused
+//! there, and the MCP key is refused on the plane that binds no audience. Each refusal is the one
+//! unverified answer.
 
 #![cfg(unix)]
 #![cfg(all(
@@ -38,7 +37,7 @@ const INITIALIZE: &[u8] = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","par
 const CHAT_BODY: &[u8] = br#"{"model":"test-model","messages":[{"role":"user","content":"hi"}]}"#;
 
 const PROTOCOL: &str = "2026-07-28";
-/// The one tool server of the 1.5.5 block, the tool it approves, and the plane's routes that bind the
+/// The one tool server of the `tools:` block, the tool `trust:` approves, and the plane's routes that bind the
 /// audience (`/mcp`, the task-run route and the line route).
 const SERVER: &str = "t1";
 const TOOL: &str = "ping";
@@ -110,7 +109,12 @@ impl ToolServer {
         .expect("the tool server SAN")
         .signed_by(&key, &issuer)
         .expect("the tool server certificate");
-        let pin = busbar_contract::transport::trust::key_pin(&key.subject_public_key_info());
+        // `tls.pin_spki`: the SHA-256 of the leaf's SubjectPublicKeyInfo, in hex.
+        let pin = {
+            let mut h = busbar_contract::crypto::Sha256::new();
+            h.update(&key.subject_public_key_info());
+            hex::encode(h.finish())
+        };
         let tls = busbar_contract::crypto::tls::server_config(|b| {
             b.with_no_client_auth().with_single_cert(
                 vec![leaf.der().clone()],
@@ -215,13 +219,13 @@ fn serve_one(
     let _ = conn.flush();
 }
 
-/// A node booted from a 1.5.5 document, migrated on its first boot and restarted on what that boot
-/// wrote. It owns its directory and the far ends it serves from.
+/// A node booted from a 1.6 document and restarted on what its first boot left
+/// it. It owns its directory and the far ends it serves from.
 struct Node {
     gateway: Gateway,
     dir: PathBuf,
-    /// The document the first boot wrote back.
-    migrated: String,
+    /// The document as the first boot left it.
+    written: String,
     chat: Scripted,
     tools: ToolServer,
 }
@@ -279,12 +283,19 @@ fn workdir(tag: &str) -> PathBuf {
     dir
 }
 
-/// The 1.5.5 document: no `config_version`, a keyless OpenAI provider, and the flat `mcp:` block with
-/// its audience, its issuer and the one tool server `t1` beside them (the tool approved at its digest,
-/// pinned by `cert_spki`, its CA in `tls.ca_cert_pem`).
+/// The 1.6 document (`config_version: 1`): a keyless OpenAI provider in `pools`, and the `tools:` block
+/// in format 2 with its audience bound on the plane's audience routes (`tools.routes.<id>.audience`, where
+/// core reads it), its issuer, and the one tool server `t1` (pinned by `tls.pin_spki`, its CA in
+/// `tls.trust`), whose tool core's `trust:` approves at its digest.
 fn document(data: u16, admin: u16, signing: &std::path::Path, tools: &ToolServer) -> String {
+    let audience = format!("http://127.0.0.1:{data}/mcp");
+    let routes: String = AUDIENCE_ROUTES
+        .iter()
+        .map(|id| format!("    \"{id}\": {{ audience: \"{audience}\" }}\n"))
+        .collect();
     format!(
-        r#"listen: "127.0.0.1:{data}"
+        r#"config_version: 1
+listen: "127.0.0.1:{data}"
 admin_listen: "127.0.0.1:{admin}"
 listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
 admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
@@ -294,7 +305,7 @@ store: {{ module: memory }}
 identity-providers:
   admin-tokens:
     module: admin-tokens
-    token: {{ env: BUSBAR_ADMIN_TOKEN }}
+    settings: {{ sha256: "{admin_sha256}" }}
 auth:
   chain: [keys]
   signing_key: {{ file: "{signing}" }}
@@ -302,27 +313,38 @@ auth:
 providers:
   mock:
     api_key: none
-models:
-  test-model:
-    provider: mock
-per_request_fee: 0
+pools:
+  insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
+  models:
+    test-model:
+      provider: mock
 tools:
-  canonical_uri: "http://127.0.0.1:{data}/mcp"
-  authorization_servers: ["http://127.0.0.1:{admin}"]
-  {SERVER}:
-    url: "{url}"
-    tls:
-      ca_cert_pem: {ca_pem}
-    pin:
-      mechanism: cert_spki
-      key: "{pin}"
-    allow_private: true
-    verify_ttl: "0s"
-    tools_allow:
-      {TOOL}:
-        schema_hash: "{digest}"
-        description: "{DESCRIPTION}"
+  format: 2
+  resource:
+    authorization_servers: ["http://127.0.0.1:{admin}"]
+  routes:
+{routes}  servers:
+    {SERVER}:
+      url: "{url}"
+      tls:
+        trust: {ca_pem}
+        pin_spki: ["{pin}"]
+      core_upstream: true
+      allow_private: true
+      verify_ttl: "0s"
+      pin:
+        mechanism: cert_spki
+      tools_allow:
+        {TOOL}:
+          description: "{DESCRIPTION}"
+trust:
+  tools:
+    {SERVER}:
+      items:
+        {TOOL}: "{digest}"
 "#,
+        admin_sha256 =
+            busbar_contract::redacted::sha256_hex(common::chat_spend::ADMIN_TOKEN.as_bytes()),
         signing = signing.display(),
         url = tools.url(),
         pin = tools.pin,
@@ -331,7 +353,7 @@ tools:
     )
 }
 
-/// Boot the 1.5.5 deployment, let it migrate, then restart the node on the document it wrote.
+/// Boot the 1.6 deployment, then restart the node on the document as the first boot left it.
 fn boot(tag: &str) -> Node {
     let dir = workdir(tag);
     let chat = Scripted::start(200, &chat_answer(1, 1));
@@ -353,26 +375,26 @@ fn boot(tag: &str) -> Node {
     let mut first = Gateway::spawn(&dir, &config, &providers, data, admin, &[]);
     first
         .ready()
-        .unwrap_or_else(|log| panic!("the 1.5.5 mcp deployment boots migrated; log:\n{log}"));
-    let migrated = std::fs::read_to_string(&config).expect("the migrated config.yaml");
+        .unwrap_or_else(|log| panic!("the stamped mcp deployment boots; log:\n{log}"));
+    let written = std::fs::read_to_string(&config).expect("the config.yaml after the first boot");
     assert!(
-        busbar_contract::yaml::from_str::<Yaml>(&migrated)
-            .expect("the migrated YAML")
+        busbar_contract::yaml::from_str::<Yaml>(&written)
+            .expect("the written YAML")
             .get("config_version")
             .is_some(),
-        "the first boot stamped the migrated document:\n{migrated}"
+        "the document stays stamped after the first boot:\n{written}"
     );
     drop(first);
 
     let mut gateway = Gateway::spawn(&dir, &config, &providers, data, admin, &[]);
     gateway.ready().unwrap_or_else(|log| {
-        panic!("the migrated mcp document restarts; document:\n{migrated}\nlog:\n{log}")
+        panic!("the mcp document restarts; document:\n{written}\nlog:\n{log}")
     });
     admin_accepts(&gateway);
     Node {
         gateway,
         dir,
-        migrated,
+        written,
         chat,
         tools,
     }
@@ -453,15 +475,15 @@ mod e2e_mcp_audience {
     use super::*;
 
     #[test]
-    fn the_migrated_document_binds_the_audience_on_routes_2_3_and_4_and_restarts() {
+    fn the_stamped_document_binds_the_audience_on_routes_2_3_and_4_and_restarts() {
         let node = boot("routes");
-        let doc: Yaml = busbar_contract::yaml::from_str(&node.migrated).expect("the migrated YAML");
+        let doc: Yaml = busbar_contract::yaml::from_str(&node.written).expect("the written YAML");
         for id in AUDIENCE_ROUTES {
             assert_eq!(
                 route_audience(&doc, id),
                 Some(node.audience()),
-                "route {id} carries the 1.5.5 `canonical_uri` as its audience:\n{}",
-                node.migrated
+                "route {id} carries the plane's audience:\n{}",
+                node.written
             );
         }
         // The restart wrote nothing new: the document is the one the first boot settled.
@@ -479,7 +501,7 @@ mod e2e_mcp_audience {
     #[test]
     fn a_key_minted_for_the_mcp_audience_is_admitted_at_mcp_and_served_a_tool_call() {
         let node = boot("mcp-right");
-        let doc: Yaml = busbar_contract::yaml::from_str(&node.migrated).expect("the migrated YAML");
+        let doc: Yaml = busbar_contract::yaml::from_str(&node.written).expect("the written YAML");
         assert_eq!(
             doc.get("trust")
                 .and_then(|trust| trust.get("tools"))
@@ -488,8 +510,8 @@ mod e2e_mcp_audience {
                 .and_then(|items| items.get(TOOL))
                 .and_then(Yaml::as_str),
             Some(ping_digest().as_str()),
-            "the 1.5.5 approval is filed in core's trust:\n{}",
-            node.migrated
+            "the approval is filed in core's trust:\n{}",
+            node.written
         );
         let token = node.mint(&spec("e2e-mcp", Some(node.audience())));
 
@@ -512,7 +534,7 @@ mod e2e_mcp_audience {
             "jsonrpc": "2.0", "id": 2, "method": "tools/call",
             "params": {
                 "name": name,
-                "arguments": { "label": "migrated" },
+                "arguments": { "label": "written" },
                 "_meta": {
                     "io.modelcontextprotocol/protocolVersion": PROTOCOL,
                     "io.modelcontextprotocol/clientCapabilities": {},
@@ -537,12 +559,12 @@ mod e2e_mcp_audience {
         assert_eq!(
             called.status,
             200,
-            "the migrated registration serves a tool call: {}\n{}",
+            "the registration serves a tool call: {}\n{}",
             called.text(),
             node.gateway.log()
         );
         assert!(
-            called.text().contains("ping: migrated"),
+            called.text().contains("ping: written"),
             "the tool server's answer came back: {}",
             called.text()
         );
