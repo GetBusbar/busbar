@@ -1,0 +1,13 @@
+# D-PERF-TESTS-GATE: the wall-clock / heap / resident-size cap tests that run in the nextest test group
+# `perf-cap` with `retries = 2` (dist/default/.config/nextest.toml): a cap measured on a shared Spot
+# runner that passes on a retry is a pass, reported FLAKY by nextest. Only the ids listed here are
+# retried; no wildcard over correctness tests.
+#
+# One test per line: <nextest binary id> TAB <test name> TAB <source file, from the repo root>.
+# Each test is either named `cap_perf_*` or carries a `// PERF-CAP: <what it caps>` line among the
+# attributes and comments directly above its `fn`. The override filter in
+# dist/default/.config/nextest.toml is generated from this list (busbar-ci-checks
+# `perf_cap_tests_tests`, which checks both).
+busbar-default::cap_perf_streams_2000	cap_perf_streams_2000	dist/default/tests/cap_perf_streams_2000.rs
+busbar-default::e2e_idle_connection_memory	e2e_idle_connection_memory_plain_idle_connection_holds_what_v155_held	dist/default/tests/e2e_idle_connection_memory.rs
+busbar-default::bin/busbar	native_retained_memory::a_served_priced_call_leaves_no_memory_behind	crates/busbar/src/tests/native_retained_memory.rs
