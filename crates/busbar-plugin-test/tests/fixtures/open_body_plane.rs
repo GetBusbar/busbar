@@ -156,8 +156,8 @@ impl Plane for OpenBodyPlane {
             }
             p::FROM_CLIENT if flags & p::P_END != 0 => out.put(t::UP_END, &[])?,
             p::FROM_CLIENT if bytes.get() == b"cut" && flags & p::P_FIN != 0 => {
+                // Leave the caller connected so only UP_CUT can cause the observed reset.
                 out.put(t::UP_CUT, &[])?;
-                out.put(t::FINISH, &[])?;
             }
             p::FROM_CLIENT if flags & (p::P_TEXT | p::P_BINARY) != 0 => {
                 let kind = if flags & p::P_TEXT != 0 {
