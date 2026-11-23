@@ -326,8 +326,8 @@ impl AdminDispatch for RefusingDispatch {
     }
 }
 
-/// One row of the one ledger, priced: a bucket's current window, its counts priced at the card each
-/// was earned under (MONEY-DESIGN §3: money is counts x the card, computed in core).
+/// One row of the one ledger, priced: a bucket's current window, its counts priced at the rate card
+/// each was earned under (MONEY-DESIGN §3: money is counts x the rate card, computed in core).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LedgerRow {
     /// The bucket: a key's id.
@@ -340,8 +340,8 @@ pub(crate) struct LedgerRow {
     pub fee_count: u64,
 }
 
-/// A row the card refused to price (#42): it is withheld from the figures and named, never served
-/// as the priced remainder.
+/// A row the rate card refused to price (#42): it is withheld from the figures and named, never
+/// served as the priced remainder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RefusedRow {
     /// The bucket.
@@ -357,7 +357,7 @@ pub(crate) struct RefusedRow {
 pub(crate) struct PricedLedger {
     /// The priced rows, in bucket order. A row nothing was counted in is not a row.
     pub rows: Vec<LedgerRow>,
-    /// The rows the card refused to price.
+    /// The rows the rate card refused to price.
     pub refused: Vec<RefusedRow>,
 }
 
@@ -633,9 +633,9 @@ async fn render_audit_view(
     }
 }
 
-pub(crate) type PoolKnown = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+pub(crate) type GroupKnown = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
-fn no_pools() -> PoolKnown {
+fn no_groups() -> GroupKnown {
     Arc::new(|_| false)
 }
 
@@ -657,7 +657,7 @@ pub(crate) struct CoreGovernance {
 
     granted: VerbScope,
 
-    pools: PoolKnown,
+    groups: GroupKnown,
 
     adjuster: adjust::UsageAdjuster,
 
@@ -674,8 +674,9 @@ pub(crate) struct CoreGovernance {
     /// The resolved principal (`anonymous` only under an open door), never the unresolved
     /// fallback: what a trust decision is stamped with (r3 §4.3).
     resolved_principal: Option<String>,
-    /// Host-only, per request: the kernel wrote this request's typed trust audit row (A-C4b).
-    trust_audited: Arc<std::sync::atomic::AtomicBool>,
+    /// Host-only, per request: the kernel audits this request itself (its typed trust row, A-C4b,
+    /// or the admin router the request was dispatched to), so the root seal writes no second row.
+    kernel_audited: Arc<std::sync::atomic::AtomicBool>,
     effect: Option<(busbar_kernel::auth::effect::Context, EffectAdmission)>,
 }
 
@@ -700,7 +701,7 @@ impl CoreGovernance {
                 principal: String::new(),
             },
             granted: VerbScope::ReadOnly,
-            pools: no_pools(),
+            groups: no_groups(),
             adjuster: adjust::no_ledger(),
             planes: no_planes(),
             records: None,
@@ -708,7 +709,7 @@ impl CoreGovernance {
             replay_store: None,
             trust: None,
             resolved_principal: None,
-            trust_audited: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            kernel_audited: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             effect: None,
         }
     }
@@ -727,10 +728,10 @@ impl CoreGovernance {
     pub(crate) fn attributed(
         mut self,
         resolved_principal: Option<String>,
-        trust_audited: Arc<std::sync::atomic::AtomicBool>,
+        kernel_audited: Arc<std::sync::atomic::AtomicBool>,
     ) -> Self {
         self.resolved_principal = resolved_principal;
-        self.trust_audited = trust_audited;
+        self.kernel_audited = kernel_audited;
         self
     }
 
@@ -762,8 +763,8 @@ impl CoreGovernance {
     }
 
     #[must_use]
-    pub(crate) fn pooled(mut self, pools: PoolKnown) -> Self {
-        self.pools = pools;
+    pub(crate) fn grouped(mut self, groups: GroupKnown) -> Self {
+        self.groups = groups;
         self
     }
 
@@ -814,7 +815,11 @@ impl CoreGovernance {
         }
     }
 
+    /// Hand the request to the kernel's admin router. The router audits every write it serves, in
+    /// the request's own scope, so the root seal writes no second row for it.
     async fn run(&self) -> AdminAnswer {
+        self.kernel_audited
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         self.dispatch.execute(self.verb, &self.request).await
     }
 }
@@ -847,7 +852,7 @@ impl busbar_core_admin::Governance for CoreGovernance {
         };
         if verb == KernelVerb::AmendRateHistory {
             return amend_rate_history_effect(
-                &crate::root::kernel::ROOT_CARD,
+                &crate::root::kernel::ROOT_RATE_CARD,
                 self.amendments.as_deref(),
                 request,
                 self.request.at(),
@@ -867,7 +872,7 @@ impl busbar_core_admin::Governance for CoreGovernance {
                 scope,
                 &self.attribution.principal,
                 self.replay_store.as_ref(),
-                &*self.pools,
+                &*self.groups,
                 &self.adjuster,
             )
             .await;
@@ -905,7 +910,7 @@ impl busbar_core_admin::Governance for CoreGovernance {
                     self.amendments.as_deref(),
                     bound::ReplayContext::Trust {
                         kernel: self.trust.as_deref(),
-                        audited: &self.trust_audited,
+                        audited: &self.kernel_audited,
                     },
                     || async {
                         let _effect = match self.admit_effect().await {
@@ -918,7 +923,7 @@ impl busbar_core_admin::Governance for CoreGovernance {
                             self.trust.as_deref(),
                             actor,
                             bound::idempotency_key(&self.request),
-                            &self.trust_audited,
+                            &self.kernel_audited,
                         )
                         .await
                     },
@@ -940,7 +945,7 @@ impl busbar_core_admin::Governance for CoreGovernance {
                     self.amendments.as_deref(),
                     bound::ReplayContext::Trust {
                         kernel: self.trust.as_deref(),
-                        audited: &self.trust_audited,
+                        audited: &self.kernel_audited,
                     },
                     || async {
                         let _effect = match self.admit_effect().await {
@@ -953,7 +958,7 @@ impl busbar_core_admin::Governance for CoreGovernance {
                             request,
                             actor,
                             bound::idempotency_key(&self.request),
-                            &self.trust_audited,
+                            &self.kernel_audited,
                         )
                         .await
                     },
@@ -1029,7 +1034,8 @@ impl busbar_core_admin::Governance for CoreGovernance {
         _request: &[u8],
     ) -> Result<AdminAnswer, busbar_core_admin::GovernanceError> {
         if verb == KernelVerb::GetLedgerRateHistory {
-            return rate_history_page(self.request.path(), &crate::root::kernel::ROOT_CARD).await;
+            return rate_history_page(self.request.path(), &crate::root::kernel::ROOT_RATE_CARD)
+                .await;
         }
         let body = render_ledger_view(verb, self.ledger.as_ref()).await?;
         Ok(json_answer(body))
@@ -1131,7 +1137,7 @@ async fn refusal_answer(
 /// `GET /ledger/rate-history`: one page of the history AS THE STORE HOLDS IT. Each page reads the
 /// store's history afresh, never this node's copy (which a rescan refreshes only every few
 /// seconds), so every node answers the same rows for the same store state. It writes nothing and
-/// takes no lock the card holder, admission or the flusher takes.
+/// takes no lock the rate card holder, admission or the flusher takes.
 async fn rate_history_page(
     target: &str,
     history: &crate::root::kernel::RootHistory,
@@ -1147,7 +1153,7 @@ async fn rate_history_page(
         Ok(window) => window,
         Err(response) => return refusal_answer(*response).await,
     };
-    let store = history.card_store().ok_or(GovernanceError::Store)?;
+    let store = history.rate_card_store().ok_or(GovernanceError::Store)?;
     let snapshot = store.stored().await.map_err(|why| {
         tracing::warn!(why = %why, "the rate-card history could not be read from the store");
         GovernanceError::Store
@@ -1256,7 +1262,7 @@ async fn amend_rate_history_effect(
     };
     // ROOT-TERM-CUT: a plane's request fee is its own (its block's `fees.per_request`); `plane`
     // names the plane registry key whose fee `per_request_fee` corrects. Absent, the fee is the flat
-    // card's, which only a card with a flat fee holds.
+    // rate card's, which only a rate card with a flat fee holds.
     let fee_plane = match obj.get(&"plane") {
         None => None,
         Some(v) if v.is_null() => None,
@@ -1339,7 +1345,7 @@ async fn amend_rate_history_effect(
         fee_plane,
     };
     let seq = history
-        .amend_by(&correction, &attribution.principal, |card, base| {
+        .amend_by(&correction, &attribution.principal, |rate_card, base| {
             if history
                 .pin()
                 .is_some_and(|pinned| already_applied(pinned.view(), &correction))
@@ -1352,7 +1358,7 @@ async fn amend_rate_history_effect(
                 effective_until,
                 amended_at_ms: appended_at_ms,
                 sealed_over: Some(base),
-                sealed_fee: card.fee(),
+                sealed_fee: rate_card.fee(),
                 rates: correction
                     .cells
                     .iter()
@@ -1360,7 +1366,7 @@ async fn amend_rate_history_effect(
                     .collect::<std::collections::BTreeSet<_>>()
                     .into_iter()
                     .map(|(lane, class)| {
-                        let nanos = card
+                        let nanos = rate_card
                             .lane_rates(&lane)
                             .filter(|rates| rates.class_priced(&class))
                             .map(|rates| rates.nanos_per_unit(&class));
@@ -1392,8 +1398,8 @@ async fn amend_rate_history_effect(
                 busbar_kernel_ledger::cost::FeeRefused::NoFlatFee,
             ) => {
                 tracing::warn!(
-                    "amend_rate_history refused: the card over the window has no flat fee; its \
-                     request fees are its planes' own, so name the plane whose fee \
+                    "amend_rate_history refused: the rate card over the window has no flat fee; \
+                     its request fees are its planes' own, so name the plane whose fee \
                      `per_request_fee` corrects in `plane`"
                 );
                 GovernanceError::Validation
@@ -1402,8 +1408,8 @@ async fn amend_rate_history_effect(
                 busbar_kernel_ledger::cost::FeeRefused::NoPlane,
             ) => {
                 tracing::warn!(
-                    "amend_rate_history refused: the card over the window holds no card or fees \
-                     for the `plane` named"
+                    "amend_rate_history refused: the rate card over the window holds no \
+                     rate card or fees for the `plane` named"
                 );
                 GovernanceError::Validation
             }
@@ -1412,7 +1418,7 @@ async fn amend_rate_history_effect(
                     boundary,
                     "amend_rate_history refused: the correction's boundary falls inside a metering \
                      row (a UTC day per price era) and would reprice all of it or none of it; \
-                     correct from a UTC day boundary or the start of the card in force"
+                     correct from a UTC day boundary or the start of the rate card in force"
                 );
                 GovernanceError::Validation
             }
@@ -1502,16 +1508,16 @@ pub(crate) struct AmendmentRecord {
     pub effective_until: Option<u64>,
     /// When the correction was admitted, milliseconds.
     pub amended_at_ms: u64,
-    /// `Some` on new v4 records: the cells are set over the exact keyed card and digest resolved
-    /// at amend time. Old v3 records retain a distinct original-chain ordinal. A restart rebuilds
-    /// only over the resolved identity holding that card, or refuses it
+    /// `Some` on new v4 records: the cells are set over the exact keyed rate card and digest
+    /// resolved at amend time. Old v3 records retain a distinct original-chain ordinal. A restart
+    /// rebuilds only over the resolved identity holding that rate card, or refuses it
     /// ([`crate::root::kernel::CorrectionRefused`]). `None` for a `v1`/`v2` record, whose cells
-    /// and fee were the whole card it sealed.
+    /// and fee were the whole rate card it sealed.
     pub sealed_over: Option<crate::root::kernel::CorrectionBase>,
-    /// THE SEALED CARD'S FEE, MINOR UNITS — named `sealed_fee` and not the wire spelling.
+    /// THE SEALED RATE CARD'S FEE, MINOR UNITS — named `sealed_fee` and not the wire spelling.
     ///
     /// This is the journal's own internal record shape, not the wire: it stores what the sealed
-    /// [`busbar_kernel_ledger::cost::RateCard`] already resolved (`card.fee()`), never the
+    /// [`busbar_kernel_ledger::cost::RateCard`] already resolved (`rate_card.fee()`), never the
     /// operator's raw JSON field. Kept off the `per_request_fee`/`fee_cents` spellings on purpose —
     /// `[rules.one-pricing-site.fee_allowed.amend-rate-history]` reviews exactly four reads of that
     /// wire name in this file (the parse, the shape refusal, the relay to the `Correction`, and
@@ -1519,9 +1525,9 @@ pub(crate) struct AmendmentRecord {
     /// and giving it the wire's own name would silently spend two of the grant's four slots on a
     /// binary journal format that was never reviewed as a wire reader.
     pub sealed_fee: i64,
-    /// `(lane, class, nanos_per_unit)` for every cell the correction named, as the card sealed it.
-    /// `None` is a cell the card could not represent: UNPRICED, so a hit on it refuses (#42) — never
-    /// a zero.
+    /// `(lane, class, nanos_per_unit)` for every cell the correction named, as the rate card
+    /// sealed it. `None` is a cell the rate card could not represent: UNPRICED, so a hit on it
+    /// refuses (#42) — never a zero.
     pub rates: Vec<(String, String, Option<u64>)>,
     /// Empty on every record this node writes (#77(9): no operator signs a correction); a record
     /// written before that ruling holds `sha256(operator key)`, hex.
@@ -1563,14 +1569,20 @@ pub(crate) fn amendment_body(
     body.num(record.effective_until.unwrap_or(0));
     body.num(record.amended_at_ms);
     match record.sealed_over {
-        Some(CorrectionBase::Key { key, card_digest }) => {
+        Some(CorrectionBase::Key {
+            key,
+            rate_card_digest,
+        }) => {
             body.bytes(key.as_bytes());
-            body.bytes(&card_digest);
+            body.bytes(&rate_card_digest);
         }
         #[cfg(test)]
-        Some(CorrectionBase::LegacyOrdinal { seq, card_digest }) => {
+        Some(CorrectionBase::LegacyOrdinal {
+            seq,
+            rate_card_digest,
+        }) => {
             body.num(seq.get());
-            body.bytes(&card_digest);
+            body.bytes(&rate_card_digest);
         }
         None => {}
     }
@@ -1643,11 +1655,11 @@ pub(crate) fn amendment_from_body(body: &[u8]) -> Option<AmendmentRecord> {
     let sealed_over = match version {
         AmendmentVersion::V4 => Some(crate::root::kernel::CorrectionBase::Key {
             key: busbar_kernel_ledger::cost::EntryKey::from_slice(r.bytes()?)?,
-            card_digest: r.bytes()?.try_into().ok()?,
+            rate_card_digest: r.bytes()?.try_into().ok()?,
         }),
         AmendmentVersion::V3 => Some(crate::root::kernel::CorrectionBase::LegacyOrdinal {
             seq: busbar_kernel_ledger::cost::HistorySeq(r.num()?),
-            card_digest: r.bytes()?.try_into().ok()?,
+            rate_card_digest: r.bytes()?.try_into().ok()?,
         }),
         AmendmentVersion::V1 | AmendmentVersion::V2 => None,
     };
@@ -1987,10 +1999,10 @@ pub(crate) struct AdminWalk {
     expected_refusal: Option<Outcome>,
     claim_failure: Option<busbar_kernel::auth::native_admin::AdminCompletionRefused>,
     answer: Option<AdminAnswer>,
-    /// Host-only: the kernel wrote this request's typed trust audit row, so the generic root row is
-    /// not written too (TRUST-ADMIN-PRODUCER-DESIGN r3 condition A-C4b). Never a header, never
-    /// stored with a replayed answer.
-    trust_audited: Arc<std::sync::atomic::AtomicBool>,
+    /// Host-only: the kernel audits this request itself (its typed trust row, TRUST-ADMIN-PRODUCER-
+    /// DESIGN r3 condition A-C4b, or the admin router the request was dispatched to), so the
+    /// generic root row is not written too. Never a header, never stored with a replayed answer.
+    kernel_audited: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl AdminWalk {
@@ -2010,7 +2022,7 @@ impl AdminWalk {
             expected_refusal: None,
             claim_failure: None,
             answer: None,
-            trust_audited: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            kernel_audited: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 }
@@ -2096,7 +2108,7 @@ pub(crate) struct AdminBinding {
 
     pub replay_store: Option<bound::ReplayStore>,
 
-    pub pools: PoolKnown,
+    pub groups: GroupKnown,
 
     pub adjuster: adjust::UsageAdjuster,
 
@@ -2130,7 +2142,7 @@ impl AdminBinding {
             amendments: None,
             node_amendments: None,
             replay_store: None,
-            pools: no_pools(),
+            groups: no_groups(),
             adjuster: adjust::no_ledger(),
             planes: no_planes(),
             records: None,
@@ -2142,8 +2154,8 @@ impl AdminBinding {
 
     #[cfg(test)]
     #[must_use]
-    pub(crate) fn with_pools(mut self, pools: PoolKnown) -> Self {
-        self.pools = pools;
+    pub(crate) fn with_groups(mut self, groups: GroupKnown) -> Self {
+        self.groups = groups;
         self
     }
 
@@ -2167,6 +2179,29 @@ pub(crate) fn kernel_verb(resolved: &ResolvedVerb) -> Option<KernelVerb> {
     busbar_core_admin::verb::verb_for(resolved.method, resolved.template)
 }
 
+/// An authenticated principal refused for scope is audited once per rate window
+/// (`admin.forbidden`), the rest of that window's refusals are counted by the limiter only.
+fn record_forbidden(binding: &AdminBinding, walk: &AdminWalk) {
+    let Some(actor) = walk.principal.as_ref().map(|p| p.as_str()) else {
+        return;
+    };
+    let path = walk.request.path().split('?').next().unwrap_or("");
+    if let busbar_kernel::ratelimit::RateCheck::Denied {
+        first_in_window: true,
+    } = binding.mutations.check(
+        actor,
+        busbar_kernel::ratelimit::MutationClass::Forbidden,
+        walk.request.at(),
+    ) {
+        busbar_kernel::audit_ring::AUDIT.record_by(
+            "admin.forbidden",
+            path,
+            busbar_kernel::audit_ring::OUTCOME_REJECTED,
+            actor,
+        );
+    }
+}
+
 pub(crate) async fn decide(
     units: &crate::root::kernel::ProductionUnits,
     walk: &mut AdminWalk,
@@ -2180,7 +2215,14 @@ pub(crate) async fn decide(
         Err(ended) => Err(ended),
     }
     .and_then(|principal| verify(walk, &principal).map_err(at(StepName::Verify)))
-    .and_then(|()| approve(walk).map_err(at(StepName::Approve)))
+    .and_then(|()| {
+        approve(walk).map_err(|reason| {
+            if reason == ReasonCode::ScopeDenied {
+                record_forbidden(&units.admin, walk);
+            }
+            Outcome::Refused(StepName::Approve, reason)
+        })
+    })
     .and_then(|()| admit(walk).map_err(at(StepName::Admit)));
     // Every end before the claim is a refusal of this request, a verifier that gave no verdict
     // (`Refused(Authenticate, Internal)`, answered 503) included: it is recorded as this unit's
@@ -2483,11 +2525,11 @@ pub(crate) async fn route(
         )
         .noting(binding.node_amendments.clone())
         .granted(granted)
-        .pooled(Arc::clone(&binding.pools))
+        .grouped(Arc::clone(&binding.groups))
         .adjusting(Arc::clone(&binding.adjuster))
         .planed(Arc::clone(&binding.planes), binding.records.clone())
         .trusting(binding.trust.clone())
-        .attributed(resolved_actor(walk), Arc::clone(&walk.trust_audited))
+        .attributed(resolved_actor(walk), Arc::clone(&walk.kernel_audited))
         .replaying(
             Arc::clone(
                 binding
@@ -2653,13 +2695,21 @@ pub(crate) fn audit(walk: &AdminWalk, ended: &Outcome) -> busbar_contract::Audit
 fn seal_root_only(walk: &AdminWalk, resolved: &ResolvedVerb, applied: bool) {
     let root_only =
         !resolved.read_only && kernel_verb(resolved).is_some_and(|v| NEW_VERBS.contains(&v));
-    // A trust decision the kernel already audited by its typed row keeps one row per request
-    // (TRUST-ADMIN-PRODUCER-DESIGN r3 §5.2). Refusals before the kernel leave the flag unset.
-    let trust_typed = matches!(
-        kernel_verb(resolved),
-        Some(KernelVerb::TrustApprove | KernelVerb::TrustRevoke | KernelVerb::MemberApprove)
-    ) && walk.trust_audited.load(std::sync::atomic::Ordering::SeqCst);
-    if trust_typed {
+    // The row names the action the verb table declares (`x-busbar-audit-action`): the same one
+    // whether the kernel accepted the request or the root refused it before the kernel ran.
+    let Some(action) = kernel_verb(resolved)
+        .and_then(busbar_core_admin::verb::row_of)
+        .and_then(|row| row.audit_action)
+    else {
+        return;
+    };
+    // A request the kernel audits itself keeps one row: a trust decision its typed row recorded
+    // (TRUST-ADMIN-PRODUCER-DESIGN r3 §5.2), or a verb dispatched to the admin router, whose
+    // handler records it. Refusals before the kernel leave the flag unset.
+    if walk
+        .kernel_audited
+        .load(std::sync::atomic::Ordering::SeqCst)
+    {
         return;
     }
     if let (true, Some(actor)) = (root_only, resolved_actor(walk)) {
@@ -2672,12 +2722,7 @@ fn seal_root_only(walk: &AdminWalk, resolved: &ResolvedVerb, applied: bool) {
         } else {
             busbar_kernel::audit_ring::OUTCOME_REJECTED
         };
-        busbar_kernel::audit_ring::AUDIT.record_by(
-            resolved.verb,
-            resolved.template,
-            outcome,
-            &actor,
-        );
+        busbar_kernel::audit_ring::AUDIT.record_by(action, resolved.template, outcome, &actor);
     }
 }
 

@@ -3,7 +3,7 @@
 
 //! What the host still reads of the old SDK: digests, the sealed spool cipher, secret bytes and
 //! their wipe, expiry counting, the recovery and plane record shapes, the
-//! inspection wire, the boundary guard, the store slot row, and the Statement helpers.
+//! inspection wire, the boundary guard, and the Statement helpers.
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
@@ -16,7 +16,6 @@ pub mod inspection_wire;
 pub mod plane;
 pub mod recovery;
 pub(crate) mod secret_bytes;
-pub mod store;
 pub mod wipe;
 
 #[cfg(any(test, feature = "test-support"))]

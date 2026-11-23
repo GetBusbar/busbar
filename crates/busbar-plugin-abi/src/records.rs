@@ -105,6 +105,13 @@ pub mod tag {
     /// still admitted (never DescribeInvalid for this item's content).
 pub const D_ERRORS: u16 = 0x004C;
 
+    /// MIGRATE-INTERFACE M3 (additive, phase 1). Body: Pod FormatsRec. The format this image writes and the oldest
+    /// it converts from, for its settings bag and for its own data (0 = the 1.5.x shape). At most one. Any kind.
+    /// A current below its oldest, an unknown flag bit or a nonzero `_r` is DescribeInvalid. Core never judges a
+    /// bag by it and never reads a block's format: the loader keeps it on the describe for the report and
+    /// `--list-plugins`. `FMT_CHECK_SETTLES` in `flags` lets `check` answer with CONFIG and CORE_CFG records.
+    pub const D_FORMATS: u16 = 0x004E;
+
     /// Describe: one metric this plugin may report (Pod MetricDecl; tail = nested TEXT name, TEXT help,
     /// TEXT label key*). Any kind may declare metrics; core owns the series, retention and exposition (§12.17).
     pub const D_METRIC: u16 = 0x0047;
@@ -186,6 +193,23 @@ pub struct U64Rec {
 pub struct MaskRec {
     pub mask: u64,
 }
+/// D_FORMATS body (all u32): the format this image writes and the oldest it converts from, for its settings bag
+/// and for its own data; `flags` is `FMT_*`; `_r` must be 0.
+#[repr(C)]
+#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
+pub struct FormatsRec {
+    pub settings: u32,
+    pub settings_oldest: u32,
+    pub data: u32,
+    pub data_oldest: u32,
+    pub flags: u32,
+    pub _r: u32,
+}
+/// FormatsRec.flags bit 1: `check` (no I/O) also writes the CONFIG and CORE_CFG records `open` would settle for
+/// the same bag, through the same `settled` writers. A check answer from an image without it holds neither.
+pub const FMT_CHECK_SETTLES: u32 = 1 << 1;
+/// Every FormatsRec.flags bit this interface knows.
+pub const FMT_KNOWN: u32 = FMT_CHECK_SETTLES;
 #[repr(C)]
 #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 /// method = exactly one M_ bit of the kind (the ceiling of a sync call of it, and of the first poll of an async
@@ -308,6 +332,7 @@ impl Pod for InstanceRec {}
 impl Pod for U32Rec {}
 impl Pod for U64Rec {}
 impl Pod for MaskRec {}
+impl Pod for FormatsRec {}
 impl Pod for CeilingRec {}
 impl Pod for MetricDecl {}
 impl Pod for MetricObs {}

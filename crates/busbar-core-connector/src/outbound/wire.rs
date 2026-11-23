@@ -8,7 +8,7 @@
 //! The connection owns the socket, the TLS sessions and the socket queue; it hands every answer
 //! here ([`Wire::answer`]) as its decoded items, and gets back what to do. For one answer:
 //!
-//! 1. Every item is checked, in order, against the output model (L1 to L7, L9), the sealed
+//! 1. Every item is checked, in order, against the output rules (L1 to L7, L9), the sealed
 //!    grammar and the windows. A breach returns a [`Fault`] before a byte of the answer is
 //!    queued: nothing of that answer is written, the session ends, every message still open is
 //!    recorded `transport_fault`.
@@ -32,7 +32,7 @@ use super::tunnel::Dialling;
 /// Why an answer was refused whole. Each is FAULT BadRecords, charged to the plugin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Fault {
-    /// A rule of the output model.
+    /// A rule of the output rules.
     Output(Breach),
     /// The sealed grammar.
     Sealed(SealBreach),
@@ -52,14 +52,14 @@ impl Fault {
     }
 }
 
-/// One stream's slot in the connection.
+/// One stream slot in the connection.
 struct Sent {
     id: u64,
     slots: Slots,
     credit: StreamCredit,
     /// The far end's reset of the stream, if it sent one.
     reset: Option<StreamReset>,
-    /// The stream's sealed values were wiped (the head can no longer be sent again).
+    /// The stream sealed values were wiped (the head can no longer be sent again).
     released: bool,
     /// The far end ended its side.
     ended: bool,
@@ -77,7 +77,7 @@ pub(crate) struct Outcome {
     pub(crate) closing: bool,
     /// The answer queued bytes for the socket.
     pub(crate) wrote: bool,
-    /// CREDIT OWED NOW for inbound body bytes of streams the engine has left, as `(stream, bytes)`
+    /// CREDIT OWED NOW for inbound body bytes of lanes the engine has left, as `(stream, bytes)`
     /// with one entry per stream: `emit(stream, E_CONSUMED)` with `bytes` in the call's `credit`,
     /// once the answer's own items are acted on. Empty on a session that did not state
     /// `S_MULTIPLEX` (it is given no credit: the engine stops reading the socket instead).
@@ -116,7 +116,7 @@ pub(crate) struct Wire {
     ledger: Ledger,
     credit: Option<Credit>,
     in_use: InUse,
-    streams: Vec<Sent>,
+    lanes: Vec<Sent>,
     /// The sealed values of the head being emitted, until `STREAM_OPENED` binds them.
     offered: Option<Slots>,
     /// The connection was handed over on UPGRADE ([`Self::adopt`]): the session that states the
@@ -128,7 +128,7 @@ impl std::fmt::Debug for Wire {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Wire")
             .field("role", &self.role)
-            .field("streams", &self.streams.len())
+            .field("lanes", &self.lanes.len())
             .finish_non_exhaustive()
     }
 }
@@ -141,21 +141,21 @@ impl Wire {
             ledger: Ledger::new(),
             credit: None,
             in_use: InUse::default(),
-            streams: Vec::new(),
+            lanes: Vec::new(),
             offered: None,
             adopted: false,
         }
     }
 
     fn at(&self, stream: u64) -> Option<usize> {
-        self.streams.iter().position(|one| one.id == stream)
+        self.lanes.iter().position(|one| one.id == stream)
     }
 
     /// IDLE RELEASE (owner's ruling: keep while active, release when idle): with no stream left,
     /// the emptied stream array and the ledger's entry array go; the next stream makes them again.
     pub(crate) fn release_idle(&mut self) {
-        if self.streams.is_empty() {
-            self.streams = Vec::new();
+        if self.lanes.is_empty() {
+            self.lanes = Vec::new();
         }
         self.ledger.release_idle();
     }
@@ -175,7 +175,7 @@ impl Wire {
             .open(stream, Role::Answer)
             .map_err(Fault::Output)?;
         self.in_use.opened();
-        self.streams.push(Sent {
+        self.lanes.push(Sent {
             id: stream,
             slots: Slots::default(),
             credit: StreamCredit::default(),
@@ -224,7 +224,7 @@ impl Wire {
     ) -> Result<Outcome, Fault> {
         // Bytes that no answer carries were queued since the last one (a TLS handshake, the CONNECT, a
         // close): the ledger's queue position is brought to where the queue stands before this answer's
-        // parts are placed, so a stream's first byte is never placed before bytes that are not its own.
+        // parts are placed, so a stream first byte is never placed before bytes that are not its own.
         self.ledger.queued(flushed + out.len() as u64);
         let (mut outcome, run) = self.pass_one(items)?;
         if !run.is_empty() {
@@ -288,7 +288,7 @@ impl Wire {
         run.iter()
             .map(|piece| match *piece {
                 Run::Tail(index) => tail(index),
-                Run::Sealed(at, covered) => self.streams[at].slots.bytes(covered),
+                Run::Sealed(at, covered) => self.lanes[at].slots.bytes(covered),
             })
             .collect()
     }
@@ -323,7 +323,7 @@ impl Wire {
                     // A stream open before the statement is open in the session it states: the
                     // upgraded stream of an adopted session, open from `begin`.
                     let mut in_use = InUse::begun(&session);
-                    for _ in &self.streams {
+                    for _ in &self.lanes {
                         in_use.opened();
                     }
                     self.in_use = in_use;
@@ -339,7 +339,7 @@ impl Wire {
                     let mut slots = self.offered.take().unwrap_or_default();
                     slots.bind(stream);
                     self.in_use.opened();
-                    self.streams.push(Sent {
+                    self.lanes.push(Sent {
                         id: stream,
                         slots,
                         credit: StreamCredit::default(),
@@ -358,11 +358,11 @@ impl Wire {
                     slots.rewind();
                     outcome.busy = Some(slots);
                 }
-                Out::NoNewStreams => self.in_use.draining(),
+                Out::NoNewLanes => self.in_use.draining(),
                 Out::Part { part, len } => {
                     if part.stream != 0 && part.class == WIRE_PAYLOAD {
                         let at = self.at(part.stream).ok_or(Fault::Output(Breach::L2))?;
-                        self.streams[at]
+                        self.lanes[at]
                             .slots
                             .before_payload_or_end()
                             .map_err(Fault::Sealed)?;
@@ -374,10 +374,7 @@ impl Wire {
                     let at = self
                         .at(sealed.stream)
                         .ok_or(Fault::Sealed(SealBreach::WrongStream))?;
-                    let covered = self.streams[at]
-                        .slots
-                        .cover(sealed)
-                        .map_err(Fault::Sealed)?;
+                    let covered = self.lanes[at].slots.cover(sealed).map_err(Fault::Sealed)?;
                     self.ledger
                         .sealed(sealed.stream, covered.len())
                         .map_err(Fault::Output)?;
@@ -386,7 +383,7 @@ impl Wire {
                 Out::End(end) => {
                     let at = self.at(end.stream).ok_or(Fault::Output(Breach::L2))?;
                     if end.how != super::records::END_FAILED {
-                        self.streams[at]
+                        self.lanes[at]
                             .slots
                             .before_payload_or_end()
                             .map_err(Fault::Sealed)?;
@@ -401,7 +398,7 @@ impl Wire {
                     // (`E_CONSUMED`), never on its own. So the engine owes that credit at once, for
                     // every such byte: credit is given for every inbound body byte, the tail of a
                     // stream that ended or was left included. Without it the connection's window
-                    // would shrink by each left stream's tail until every request on it stalls.
+                    // would shrink by each left stream tail until every request on it stalls.
                     let Some(at) = self.at(stream) else {
                         if len != 0 && self.credit.as_ref().is_some_and(Credit::multiplexes) {
                             match outcome.left.iter_mut().find(|(left, _)| *left == stream) {
@@ -416,17 +413,17 @@ impl Wire {
                         .as_mut()
                         .ok_or(Fault::Order("STREAM_BODY before SESSION"))?;
                     credit
-                        .received(&mut self.streams[at].credit, len)
+                        .received(&mut self.lanes[at].credit, len)
                         .map_err(Fault::Window)?;
                 }
                 Out::Ended(stream) => {
                     if let Some(at) = self.at(stream) {
-                        self.streams[at].ended = true;
+                        self.lanes[at].ended = true;
                     }
                 }
                 Out::Reset(reset) => {
                     if let Some(at) = self.at(reset.stream) {
-                        self.streams[at].reset = Some(reset);
+                        self.lanes[at].reset = Some(reset);
                     }
                 }
                 Out::Close => {
@@ -436,6 +433,14 @@ impl Wire {
             }
         }
         Ok((outcome, run))
+    }
+
+    /// A head is mid-way: some stream sealed values are not all covered yet (a head may spill into
+    /// a later answer). Until they are, the queue is not given to the socket: a head that never
+    /// covers its values is refused at the first payload part or the end, and nothing of it has
+    /// left the engine (rule L9).
+    pub(crate) fn head_open(&self) -> bool {
+        self.lanes.iter().any(|one| !one.slots.covered())
     }
 
     /// The socket has taken `flushed` bytes in all and the socket queue is empty of them.
@@ -455,12 +460,10 @@ impl Wire {
         self.ledger.shut_down();
     }
 
-    /// The stream's reader took `len` inbound body bytes. `Some(n)` = `emit` `CONSUMED(stream, n)`.
+    /// The stream reader took `len` inbound body bytes. `Some(n)` = `emit` `CONSUMED(stream, n)`.
     pub(crate) fn taken(&mut self, stream: u64, len: u64) -> Option<u64> {
         let at = self.at(stream)?;
-        self.credit
-            .as_mut()?
-            .taken(&mut self.streams[at].credit, len)
+        self.credit.as_mut()?.taken(&mut self.lanes[at].credit, len)
     }
 
     /// Whether the engine reads the socket now.
@@ -481,16 +484,16 @@ impl Wire {
         credit.write_room(stream_unsent, queue_len)
     }
 
-    /// The engine no longer needs to be able to send `stream`'s head again
+    /// The engine no longer needs to be able to send `stream` head again
     /// ([`super::redial::keeps_head`] turned false): its sealed values are wiped now.
     pub(crate) fn release_head(&mut self, stream: u64) {
         if let Some(at) = self.at(stream) {
-            self.streams[at].slots.wipe();
-            self.streams[at].released = true;
+            self.lanes[at].slots.wipe();
+            self.lanes[at].released = true;
         }
     }
 
-    /// How much of `stream`'s request the operating system accepted, as it stands.
+    /// How much of `stream` request the operating system accepted, as it stands.
     pub(crate) fn state_of(&self, stream: u64) -> State {
         self.ledger.state_of(stream)
     }
@@ -498,7 +501,7 @@ impl Wire {
     /// How the attempt on `stream` ended, for [`super::redial::decide`], where the far end said so
     /// itself; `None` = the connection's own failure decides (`Connection`, `Deadline`, ...).
     pub(crate) fn ended_how(&self, stream: u64) -> Option<Ended> {
-        let reset = self.streams[self.at(stream)?].reset?;
+        let reset = self.lanes[self.at(stream)?].reset?;
         Some(if reset.not_processed() {
             Ended::NotProcessed
         } else {
@@ -510,12 +513,12 @@ impl Wire {
     /// Returns the sealed values, rewound, when the request is to be sent again (`resend`), and
     /// the credit to give the transport for what the stream still owed.
     pub(crate) fn over(&mut self, stream: u64, resend: bool) -> (Option<Slots>, Option<u64>) {
-        // Nobody reads the stream's delivery verdict after this: its entry goes once it is final.
+        // Nobody reads the stream delivery verdict after this: its entry goes once it is final.
         self.ledger.leave(stream);
         let Some(at) = self.at(stream) else {
             return (None, None);
         };
-        let mut sent = self.streams.swap_remove(at);
+        let mut sent = self.lanes.swap_remove(at);
         self.in_use.stream_over();
         let credit = self
             .credit
@@ -532,13 +535,13 @@ impl Wire {
         (slots, credit)
     }
 
-    /// The verdict of `stream`'s message, read by its owner: the delivery entry is released.
+    /// The verdict of `stream` message, read by its owner: the delivery entry is released.
     pub(crate) fn take_verdict(&mut self, stream: u64) -> Option<Delivery> {
         self.ledger.take(stream)
     }
 
     /// The connection failed: every open message's verdict is frozen as the socket's progress stands and
-    /// the connection takes no more streams. The sealed values stay in their slots for the exchanges that
+    /// the connection takes no more lanes. The sealed values stay in their slots for the exchanges that
     /// may send their request again ([`Self::over`]); [`Self::gone`] wipes what is left when the connection
     /// is dropped.
     pub(crate) fn failed(&mut self, reason: Reason) {
@@ -550,7 +553,7 @@ impl Wire {
     pub(crate) fn gone(&mut self, reason: Reason) {
         self.ledger.gone(reason);
         self.in_use.gone();
-        for sent in &mut self.streams {
+        for sent in &mut self.lanes {
             sent.slots.wipe();
             sent.released = true;
         }
@@ -561,14 +564,14 @@ impl Wire {
     pub(crate) fn faulted(&mut self) {
         self.ledger.faulted();
         self.in_use.gone();
-        for sent in &mut self.streams {
+        for sent in &mut self.lanes {
             sent.slots.wipe();
             sent.released = true;
         }
         self.offered = None;
     }
 
-    /// What the connection has said about taking streams ([`super::lend::choose`] reads it).
+    /// What the connection has said about taking lanes ([`super::lend::choose`] reads it).
     pub(crate) const fn in_use(&self) -> InUse {
         self.in_use
     }
@@ -578,7 +581,7 @@ impl Wire {
         self.credit.as_ref()
     }
 
-    /// Hand-over on UPGRADE: `stream`'s delivery entry becomes stream 1 of the adopting session,
+    /// Hand-over on UPGRADE: `stream` delivery entry becomes stream 1 of the adopting session,
     /// open from that session's `begin`. The delivery ledger and its counters are not reset.
     ///
     /// THE ONE GRAMMAR OF AN ADOPTED SESSION. `SESSION` is stated exactly once per `begin` answer,
@@ -592,9 +595,9 @@ impl Wire {
     pub(crate) fn adopt(&mut self, stream: u64) {
         self.ledger.adopt(stream);
         if let Some(at) = self.at(stream) {
-            self.streams[at].id = 1;
+            self.lanes[at].id = 1;
         }
-        for sent in &mut self.streams {
+        for sent in &mut self.lanes {
             sent.credit = StreamCredit::default();
         }
         self.credit = None;
@@ -1188,7 +1191,7 @@ mod tests {
             let _ = conn.socket_takes(queued);
             assert_eq!(conn.wire.state_of(stream), State::Whole);
             let _ = conn.wire.over(stream, false);
-            assert_eq!(conn.wire.ledger.open_streams(), 0, "request {stream}");
+            assert_eq!(conn.wire.ledger.open_lanes(), 0, "request {stream}");
         }
     }
 
@@ -1202,9 +1205,9 @@ mod tests {
         conn.answer(&head(1, 0)).unwrap();
         conn.wire.stopping(1, Reason::Cancelled);
         let _ = conn.wire.over(1, false);
-        assert_eq!(conn.wire.ledger.open_streams(), 1, "not final yet");
+        assert_eq!(conn.wire.ledger.open_lanes(), 1, "not final yet");
         conn.wire.failed(Reason::CallerGone);
-        assert_eq!(conn.wire.ledger.open_streams(), 0, "final: released");
+        assert_eq!(conn.wire.ledger.open_lanes(), 0, "final: released");
     }
 
     // ---- hand-over on UPGRADE: the adopting session's SESSION -----------------------------------
@@ -1332,11 +1335,7 @@ mod tests {
         );
         conn.answer(&opening()).unwrap();
         assert_eq!(conn.wire.credit().map(Credit::outstanding), Some(0));
-        assert_eq!(
-            conn.wire.in_use().streams(),
-            1,
-            "stream 1 is open from begin"
-        );
+        assert_eq!(conn.wire.in_use().lanes(), 1, "stream 1 is open from begin");
         assert!(
             !conn.wire.in_use().takes_a_stream(),
             "and it is the session's one stream"

@@ -47,31 +47,23 @@ async fn boot_builds_a_pool_of_nine_unbounded_lanes_without_overflowing_its_bann
         );
         models.insert(name.clone(), model);
     }
-    let deploy = crate::distribution::config_validation_application::boot_read(serde_json::json!({
+    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    let deploy = crate::distribution::config_validation_application::boot_read_under(serde_json::json!({
         "providers": {"acme": {"protocol": dialect, "base_url": "https://api.example.com", "api_key": "none"}},
         "pools": {"models": models, "wide": {"members": members}},
         "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
         "store": { "module": module, "settings": settings },
         "advanced": {  },
-    }))
+    }), &plugin_config)
     .expect("the product deployment parses");
     let cfg = busbar_kernel::config::resolve(&deploy, &provider_defs)
         .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(cfg),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual product builds the swap deployment");
+    let (app, rotate, limits) =
+        crate::root::real_store::build_boot_generation(cfg, plugin_config, &rules)
+            .await
+            .expect("the actual product builds the swap deployment");
     limits.stage_boot();
     let calls = app
         .governance
@@ -79,12 +71,12 @@ async fn boot_builds_a_pool_of_nine_unbounded_lanes_without_overflowing_its_bann
         .expect("actual governance")
         .core_store_handle()
         .expect("actual Store calls");
-    if !crate::root::kernel::ROOT_CARD.keeps_store() {
-        crate::root::kernel::ROOT_CARD
+    if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
+        crate::root::kernel::ROOT_RATE_CARD
             .keep_in_store(calls, 107)
             .expect("the native rate-card Store binds");
     };
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("the actual card history boots");

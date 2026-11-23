@@ -2,7 +2,7 @@
 
 Busbar exposes separate liveness and readiness probes, per-lane topology, and Prometheus metrics. This page documents each, plus the signals worth alerting on.
 
-Cross-references: [Circuit breaker](/docs/circuit-breaker/) · [In-flight failover](/docs/failover/) · [Configuration](/docs/configuration/#export) · [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md) and [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md) (what each of the other two planes emits).
+Cross-references: [Circuit breaker](/docs/circuit-breaker/) · [In-flight failover](/docs/failover/) · [Configuration](/docs/configuration/#export) · [MCP](https://github.com/GetBusbar/busbar-plane-tools/blob/main/docs/mcp.md) and [A2A](https://github.com/GetBusbar/busbar-plane-agents/blob/main/docs/a2a.md) (what each of the other two planes emits).
 
 ## /livez and /readyz
 
@@ -65,20 +65,18 @@ Per-lane fields:
 
 ```
 GET /metrics
-Authorization: Bearer <client-token-or-virtual-key>
+Authorization: Bearer <admin-credential>
 ```
 
-This section covers the **data-listener** `/metrics`, served by a `kind: export` module that serves Prometheus exposition (the admin-listener route is described next). Prometheus text exposition (`text/plain; version=0.0.4`). It goes through the same auth chain as other data routes, because it is an information-disclosure surface (it reveals pool structure, lane names, and failure rates). An empty `auth.chain: []` is refused at boot; under the explicit open posture (`auth: { chain: [anonymous] }`) a caller with no credential reaches `/metrics`, so restrict it at the network layer if that matters for your threat model.
+`/metrics` and `/metrics/hooks` take **admin** auth, as in 1.5.5: only the admin listener serves them. They are an information-disclosure surface (they reveal pool structure, lane names, and failure rates), so they authenticate with the admin credential (the `admin_auth:` chain; read-only scope is enough), never a client token or virtual key. The data listener does not mount either path: a scrape there gets the same 404 as any other unknown path, whatever `export:` names.
 
-### The admin-listener `/metrics`
+`/metrics/hooks` carries the hook-reported families. Core encodes both, except that an export instance which declares an admin-listener scrape route answers the text forms there; the JSON form is always core's. The representation follows `Accept`: Prometheus text exposition by default (also `text/plain`; `text/plain; version=0.0.4`), `application/openmetrics-text` for OpenMetrics, or `application/json` for the same families as JSON. Responses carry `Cache-Control: no-store`.
 
-The admin listener serves its own `GET /metrics` and `GET /metrics/hooks` (`/metrics/hooks` carries the hook-reported families). Core encodes them, except that an export instance which declares an admin-listener scrape route answers the text forms there; the JSON form is always core's. They authenticate with the **admin** credential (the `admin_auth:` chain; read-only scope is enough), not a client token or virtual key. The representation follows `Accept`: Prometheus text by default (also `text/plain`), `application/openmetrics-text` for OpenMetrics, or `application/json` for the same families as JSON. Responses carry `Cache-Control: no-store`.
+These routes are governed by the in-process registry, `telemetry.enabled` (default `true`, independent of any `export:` instance), not by an export instance: removing the export instance on a reload leaves core answering them. With `telemetry.enabled: false` they answer `503 unavailable` with reason `telemetry_disabled`; before the recorder is installed they answer `503 unavailable`.
 
-This route is governed by the in-process registry, `telemetry.enabled` (default `true`, independent of any `export:` instance), not by an export instance. With `telemetry.enabled: false` it answers `503 unavailable` with reason `telemetry_disabled`; before the recorder is installed it answers `503 unavailable`.
+### A Prometheus export instance
 
-### Metrics are opt-in
-
-The data-listener scrape endpoint is **off unless you ask for it.** With no such export instance under `export:`, busbar does not mount `/metrics` or `/metrics/hooks` on the data listener at all, and a scrape of either there gets the same 404 as any other unknown path. (The in-process registry itself is governed by `telemetry.enabled`, and the admin listener serves its own `/metrics`; see above.) Opting in is one `export:` instance of a `kind: export` module that serves Prometheus exposition:
+An export instance of a `kind: export` module that serves Prometheus exposition takes over the admin-listener text forms of `/metrics` and `/metrics/hooks` (the admin chain still authenticates first):
 
 ```yaml
 export:
@@ -97,17 +95,17 @@ Scraping is not required for correctness. A gateway with the instance configured
 the model (LLM) plane `busbar_requests_total` and `busbar_request_duration_seconds` are labelled `ingress_protocol`, `pool`, `outcome` (the counter) and
 `ingress_protocol`, `pool` (the histogram), with **no** `plane` label.
 The MCP and A2A planes emit a parallel pair, `busbar_plane_requests_total` and
-`busbar_plane_request_duration_seconds`, which add a `plane` label (`mcp`, `a2a`) so tool calls and
+`busbar_plane_request_duration_seconds`, which add a `plane` label holding the plane key (`tools`, `agents`) so tool calls and
 agent tasks are compared with `sum by (plane)`. On those planes `pool` currently reads `unresolved`
 (the plane's door counts the request before its routing target is resolved).
 
-`ingress_protocol` reads `jsonrpc` on the `mcp` plane, because JSON-RPC 2.0 is the one wire format
+`ingress_protocol` reads `jsonrpc` on the `tools` (MCP) plane, because JSON-RPC 2.0 is the one wire format
 that plane speaks — a transport is not a wire format, and MCP over streamable HTTP and MCP over
-stdio are the same message shape. **On the `a2a` plane it names the binding leg the request
+stdio are the same message shape. **On the `agents` (A2A) plane it names the binding leg the request
 actually arrived on**: `jsonrpc`, `http+json` or `grpc`. That plane declares three wire formats and
 labels its own requests from inside the reader, because two of the three are spoken at the same
 door and only the reader knows which one spoke, so `sum by (ingress_protocol)
-(rate(busbar_plane_requests_total{plane="a2a"}[5m]))` compares the three bindings against each other
+(rate(busbar_plane_requests_total{plane="agents"}[5m]))` compares the three bindings against each other
 directly. The one exception is a refusal issued *before* any A2A handler runs — an audience-bound
 `401`, a `413`, a `404` — which carries the binding the **door** declares: `jsonrpc` for everything
 under the `/a2a` mount (including the HTTP+JSON rows, which live under it), and `grpc` for the
@@ -115,7 +113,7 @@ under the `/a2a` mount (including the HTTP+JSON rows, which live under it), and 
 label of its own.
 
 A refusal issued before a plane's handler runs is counted too: a `401` on an audience-bound MCP
-endpoint appears as `busbar_plane_requests_total{plane="mcp",outcome="client_error"}`. That is
+endpoint appears as `busbar_plane_requests_total{plane="tools",outcome="client_error"}`. That is
 deliberate, and it is the signal an operator most often has nothing else to see.
 
 > **Note:** `busbar_requests_total` and `busbar_request_duration_seconds` are model-plane-only and have no `plane` label. Per-plane request counts for MCP and A2A
@@ -328,7 +326,7 @@ keeps the type tracing-opentelemetry 0.33 gave it: an `i64`, `bool` or `f64` fie
 `HOTPATH_LEVEL` is `DEBUG`, not the `tracing::Level::TRACE` variant, because it pairs with the
 OTHER half of the one-spot policy: the console filter (`observability::console_filter`) and the
 OTLP floor taken from it when the subscriber is installed. Logs are always written to stderr, never
-stdout, so stdout stays free for a plane serving its protocol there (the core `--stdio` flag, which serves the one configured plane line route; see [mcp.md](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md)). Stderr takes the log filter (default `info`, so hot-path spans are off). OTLP floors at
+stdout, so stdout stays free for a plane serving its protocol there (the core `--stdio` flag, which serves the one configured plane line route; see [mcp.md](https://github.com/GetBusbar/busbar-plane-tools/blob/main/docs/mcp.md)). Stderr takes the log filter (default `info`, so hot-path spans are off). OTLP floors at
 `DEBUG` unconditionally, specifically so pointing an OTLP-exporting `kind: export` instance at a collector gets
 the request-path spans without ALSO having to set `log: debug` and flood stderr with every debug
 line in the process. Both stay off at the default `info` filter either way. Set
@@ -416,4 +414,4 @@ The first loss or failure retains its original timestamp, class and count until 
 
 The reservation bound is the native audit pending-queue bound, currently 256 logical names. Removed instances with unresolved evidence retain their reservation, and a retiring producer keeps its cell alive until it stops. A candidate configuration that cannot reserve all required names is refused atomically while the current generation continues. This can temporarily prevent configuration admission during an audit outage. It does not evict evidence or refuse customer content to obtain a reservation.
 
-Production activation requires the serving generation to inject its reserved observer into every export producer and retain the generation guard. Shutdown must quiesce those producers before closing observer intake, then confirm retained evidence before native writer retirement. The observer API alone does not establish pump quiescence or successful shutdown; unresolved evidence or late callbacks require incomplete-shutdown reporting.
+The serving generation injects its reserved observer into every export producer and retains the generation guard. Shutdown quiesces those producers before closing observer intake, then confirms retained evidence before native writer retirement. Unresolved evidence or late callbacks are reported as an incomplete shutdown.

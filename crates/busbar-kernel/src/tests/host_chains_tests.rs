@@ -154,7 +154,7 @@ fn append(s: &KernelServices, scope: &[u8], bytes: &[u8]) -> Result<(), &'static
     s.record_write(
         &me(),
         EV.as_str(),
-        scope,
+        std::sync::Arc::<[u8]>::from(scope.to_vec()),
         RecordBytes::new(bytes.to_vec()).unwrap(),
         Box::new(move |r| *into.lock().unwrap() = Some(r)),
     )?;
@@ -511,7 +511,7 @@ async fn two_instances_never_share_a_chain_and_an_undeclared_kind_is_not_chained
     s.record_write(
         &other,
         EV.as_str(),
-        b"ref",
+        std::sync::Arc::<[u8]>::from(b"ref".to_vec()),
         RecordBytes::new(b"b".to_vec()).unwrap(),
         Box::new(move |r| *into.lock().unwrap() = Some(r)),
     )
@@ -547,7 +547,7 @@ async fn two_instances_never_share_a_chain_and_an_undeclared_kind_is_not_chained
         .record_write(
             &me(),
             "plain",
-            b"ref",
+            std::sync::Arc::<[u8]>::from(b"ref".to_vec()),
             RecordBytes::new(b"x".to_vec()).unwrap(),
             Box::new(move |r| *into.lock().unwrap() = Some(r)),
         )

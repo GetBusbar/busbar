@@ -139,7 +139,7 @@ identity-providers:
     module: admin-tokens
     token: {{ env: BUSBAR_ADMIN_TOKEN }}
 auth:
-  chain: []
+  chain: [anonymous]
   admin_auth:
     - admin-tokens
 providers:

@@ -139,7 +139,7 @@ const STORE: Fixture = Fixture {
     name: "constructor-store-bootstrap",
     kind_abi: busbar_plugin_abi::versions::STORE,
     kind_minor: busbar_plugin_abi::versions::STORE_MINOR,
-    layout: busbar_plugin_abi::store::FP,
+    layout: busbar_plugin_abi::kinds::store::store::FP,
 };
 
 const PLANE: Fixture = Fixture {

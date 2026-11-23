@@ -19,7 +19,7 @@ const MAX_SEMAPHORE_PERMITS: usize = tokio::sync::Semaphore::MAX_PERMITS;
 
 const MAX_DURATION_SECS: u64 = 30 * 365 * 86_400;
 
-const MAX_DURATION_MS: u64 = MAX_DURATION_SECS * 1_000;
+pub(crate) const MAX_DURATION_MS: u64 = MAX_DURATION_SECS * 1_000;
 
 pub use busbar_contract::net::{extract_normalized_host, host_is_private_or_loopback, scheme_is};
 pub use busbar_kernel_egress::trust::net::ssrf_blocked_host;
@@ -468,6 +468,7 @@ fn judge_with_plugins(
                 }
             }
         }
+        validate_delegated_mint(cfg, policy, &mut errors);
         let issued = crate::auth::native_chain::ISSUED;
         for (module, roles) in &auth.role_bindings {
             // The scopes of a credential core's issuer issued, bound under its reserved name. Only
@@ -695,6 +696,8 @@ fn judge_with_plugins(
                  `{ module: \u{2026}, settings: \u{2026} }`; a SHARED secret across nodes for a fleet)."
                     ).into());
         }
+
+        validate_verify_only_keys(auth, &mut errors);
 
         if verifies_signed_keys && !auth.usable_mint_path() && !operator_token_configured(cfg) {
             errors.push(
@@ -1636,8 +1639,16 @@ fn judge_operator(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Advi
 
     let no_operator = operator_provider().is_empty();
     for (name, def) in &cfg.identity_providers {
-        if def.token.is_none() || !(no_operator || crate::config::names_operator(def.module.trim()))
-        {
+        if def.token.is_none() {
+            continue;
+        }
+        // A `token:` is the operator credential's word: on any other definition it is refused,
+        // naming the definition, whether or not the auth chain references it.
+        if !no_operator && !crate::config::names_operator(def.module.trim()) {
+            refuse(
+                errors,
+                operator::misplaced_definition_token(operator_provider(), name, def.module.trim()),
+            );
             continue;
         }
         crate::audit::auditlog::record_operator(
@@ -1997,6 +2008,128 @@ impl MetadataPosture {
 /// The metadata denylist judged with no carve-out: `url`'s blocked host, if it names one.
 fn metadata_blocked(url: &str, blocked: &[String]) -> Option<String> {
     ssrf_blocked_host(url, &[], false, blocked)
+}
+
+/// `auth.policy.delegated_mint` (A2). Judged whether or not `enabled`, so a disabled block still
+/// carries sane values; the rules that need a working block apply only when it is enabled.
+/// An enabled block with no principals is REFUSED (not warned): it would be a switch that grants
+/// nothing, which is a config mistake and not a posture. The block's `max_ttl` is clamped at use by
+/// `auth.policy.max_ttl`, so it is not refused for exceeding it.
+fn validate_delegated_mint(
+    cfg: &RootCfg,
+    policy: &crate::config::AuthPolicyCfg,
+    errors: &mut Vec<String>,
+) {
+    use crate::config::auth::{DELEGATED_DEPTH_CAP, DELEGATED_TTL_CAP_SECS};
+    let block = &policy.delegated_mint;
+    let mut refusals: Vec<String> = Vec::new();
+    let duration_secs = |label: &str, text: &str, refusals: &mut Vec<String>| {
+        crate::config::parse::parse_duration_secs(text)
+            .map_err(|e| refusals.push(format!("{label} '{text}' is not a valid duration: {e}")))
+            .ok()
+    };
+    if block.max_depth == 0 || block.max_depth > DELEGATED_DEPTH_CAP {
+        refusals.push(format!(
+            "auth.policy.delegated_mint.max_depth {} is outside 1..={DELEGATED_DEPTH_CAP}; 1 means \
+             a delegate cannot delegate",
+            block.max_depth
+        ));
+    }
+    if block.rate.max == 0 {
+        refusals.push("auth.policy.delegated_mint.rate.max must be at least 1".into());
+    }
+    let window = duration_secs(
+        "auth.policy.delegated_mint.rate.window",
+        &block.rate.window,
+        &mut refusals,
+    );
+    if window == Some(0) {
+        refusals.push("auth.policy.delegated_mint.rate.window must be above zero".into());
+    }
+    if let Some(ttl) = block.max_ttl.as_deref() {
+        let secs = duration_secs("auth.policy.delegated_mint.max_ttl", ttl, &mut refusals);
+        if secs == Some(0) {
+            refusals.push("auth.policy.delegated_mint.max_ttl must be above zero".into());
+        } else if secs.is_some_and(|secs| secs > DELEGATED_TTL_CAP_SECS) {
+            refusals.push(format!(
+                "auth.policy.delegated_mint.max_ttl {ttl} is above the 24h hard cap; a delegate \
+                 is short-lived by design"
+            ));
+        }
+    }
+    if block.max_ceiling_micros == Some(0) {
+        refusals.push("auth.policy.delegated_mint.max_ceiling_micros must be above zero".into());
+    }
+    if block.enabled {
+        if block.max_ttl.is_none() {
+            refusals.push(
+                "auth.policy.delegated_mint is enabled with no max_ttl; a delegate must be \
+                 bounded: set auth.policy.delegated_mint.max_ttl"
+                    .into(),
+            );
+        }
+        if block.principals.is_empty() {
+            refusals.push(
+                "auth.policy.delegated_mint is enabled with empty principals, so nobody may \
+                 delegate; list `groups`, `labels` or `ids`, or set `enabled: false`"
+                    .into(),
+            );
+        }
+    }
+    let loaded: std::collections::BTreeSet<&str> = cfg
+        .plane_defs
+        .values()
+        .flat_map(|plane| plane.def_names())
+        .collect();
+    for instance in block.instances.keys() {
+        if !loaded.contains(instance.as_str()) {
+            refusals.push(format!(
+                "auth.policy.delegated_mint.instances.{instance} names no loaded plane instance; \
+                 remove it, or define the instance"
+            ));
+        }
+    }
+    errors.extend(
+        refusals
+            .into_iter()
+            .map(|detail| coded::config_auth_policy_invalid(detail).into()),
+    );
+}
+
+/// `auth.signing_keys_verify_only` (A2 rotation): at most [`VERIFY_ONLY_KEYS_MAX`] references, none equal
+/// to `auth.signing_key`, and none at all when `auth.signing_key` is absent (a verify-only key
+/// is the older half of a rotation, so there must be a current key to rotate to).
+fn validate_verify_only_keys(auth: &crate::config::AuthCfg, errors: &mut Vec<String>) {
+    use crate::config::auth::VERIFY_ONLY_KEYS_MAX;
+    let keys = &auth.signing_keys_verify_only;
+    if keys.is_empty() {
+        return;
+    }
+    let mut refuse = |detail: String| errors.push(coded::config_auth_chain_invalid(detail).into());
+    if keys.len() > VERIFY_ONLY_KEYS_MAX {
+        refuse(format!(
+            "auth.signing_keys_verify_only lists {} keys; at most {VERIFY_ONLY_KEYS_MAX} are \
+             allowed. Remove the keys no live delegate was signed with",
+            keys.len()
+        ));
+    }
+    match &auth.signing_key {
+        None => refuse(
+            "auth.signing_keys_verify_only is set but auth.signing_key is absent; a verify-only \
+             key is the older half of a rotation, so set auth.signing_key to the current key"
+                .into(),
+        ),
+        Some(current) => {
+            for (index, key) in keys.iter().enumerate() {
+                if key == current {
+                    refuse(format!(
+                        "auth.signing_keys_verify_only[{index}] equals auth.signing_key; a \
+                         verify-only key must be a different, older key"
+                    ));
+                }
+            }
+        }
+    }
 }
 
 /// Whether a plane grant field (`allowed_<root term>`, on a role binding or a mint ceiling) names a

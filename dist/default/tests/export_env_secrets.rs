@@ -352,6 +352,7 @@ fn a_1_5_5_config_reading_a_hook_setting_from_the_environment_upgrades_and_serve
 /// images are admitted by `plugins:` (1.6.0 ships the former built-in exporters and hooks as
 /// installed plugins).
 fn write_1_5_5_unedited(dir: &Path, data: u16, extra: &str) {
+    let admin = common::boot::free_port();
     std::fs::write(
         dir.join("providers.yaml"),
         include_str!("fixtures/mock_provider.yaml"),
@@ -362,7 +363,7 @@ fn write_1_5_5_unedited(dir: &Path, data: u16, extra: &str) {
         format!(
             "listen: \"127.0.0.1:{data}\"\nstore: {{module: memory}}\nplugins: {}\n\
              providers:\n  mock:\n    api_key: {{ env: MOCK_KEY }}\nmodels:\n  test-model:\n    \
-             provider: mock\n{extra}",
+             provider: mock\nadmin_listen: \"127.0.0.1:{admin}\"\n{extra}",
             common::plugins::trusted_config_document(&dir.join("plugins"))
         ),
     )

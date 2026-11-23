@@ -6,7 +6,6 @@ const KEY_ID: &str = "distribution-oidc";
 struct Idp {
     jwks_url: String,
     certificate: String,
-    exchanges: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, usize>>>,
 }
 
 fn idp() -> &'static Idp {
@@ -38,8 +37,6 @@ fn idp() -> &'static Idp {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the local IdP port");
         let jwks_url = format!("https://{}/jwks", listener.local_addr().expect("the IdP address"));
         let issuer = jwks_url.trim_end_matches("/jwks").to_owned();
-        let exchanges = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::<String,usize>::new()));
-        let observed = exchanges.clone();
         std::thread::spawn(move || {
             use std::io::{Read as _, Write as _};
             for socket in listener.incoming() {
@@ -68,20 +65,12 @@ fn idp() -> &'static Idp {
                 if stream.read_exact(&mut content).is_err() { continue; }
                 let (status, body) = if request.starts_with(b"GET /jwks HTTP/1.1\r\n") {
                     ("200 OK", jwks.clone())
-                } else if request.starts_with(b"GET /pending/.well-known/openid-configuration HTTP/1.1\r\n") {
-                    std::thread::sleep(std::time::Duration::from_secs(3));
-                    ("200 OK",busbar_contract::json::json!({
-                        "issuer":format!("{issuer}/pending"),"jwks_uri":format!("{issuer}/jwks"),
-                        "authorization_endpoint":format!("{issuer}/authorize"),
-                        "token_endpoint":format!("{issuer}/token"),
-                    }).to_string())
                 } else if request.starts_with(b"POST /token HTTP/1.1\r\n") {
                     let form = String::from_utf8_lossy(&content);
                     let code = form.split('&').filter_map(|pair| pair.split_once('='))
                         .find(|(name,_)| *name=="code")
                         .map(|(_,value)| super::browser::percent_decode(&value.replace('+'," ")))
                         .unwrap_or_default();
-                    *observed.lock().unwrap().entry(code.clone()).or_default() += 1;
                     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
                     let header = b64.encode(busbar_contract::json::json!({"alg":"ES256","typ":"JWT","kid":KEY_ID}).to_string());
                     let claims = b64.encode(busbar_contract::json::json!({
@@ -103,7 +92,7 @@ fn idp() -> &'static Idp {
                 let _ = stream.flush();
             }
         });
-        Idp { jwks_url, certificate: cert_pem, exchanges }
+        Idp { jwks_url, certificate: cert_pem }
     })
 }
 
@@ -124,28 +113,4 @@ pub fn settings(audience: &str) -> serde_json::Map<String, serde_json::Value> {
     .as_object()
     .expect("OIDC settings")
     .clone()
-}
-
-pub(super) fn exchanges_for(code: &str) -> usize {
-    idp()
-        .exchanges
-        .lock()
-        .unwrap()
-        .get(code)
-        .copied()
-        .unwrap_or(0)
-}
-
-pub(super) fn pending_settings() -> serde_json::Map<String, serde_json::Value> {
-    let mut settings = settings("oauth-hosted");
-    settings.insert(
-        "issuer".into(),
-        serde_json::json!(format!(
-            "{}/pending",
-            idp().jwks_url.trim_end_matches("/jwks")
-        )),
-    );
-    settings.remove("authorization_endpoint");
-    settings.remove("token_endpoint");
-    settings
 }

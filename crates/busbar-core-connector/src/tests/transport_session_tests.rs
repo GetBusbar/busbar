@@ -519,7 +519,7 @@ impl PartialEq for Act {
                     arg: q,
                 },
             ) => a == b && x == y && p == q,
-            (Self::Busy, Self::Busy) | (Self::NoNewStreams, Self::NoNewStreams) => true,
+            (Self::Busy, Self::Busy) | (Self::NoNewLanes, Self::NoNewLanes) => true,
             _ => false,
         }
     }
@@ -984,7 +984,7 @@ fn the_stall_deadline_is_armed_once_at_the_first_stream_full() {
     );
 }
 
-// ---- the session: held streams, stall, refuse, close ----
+// ---- the session: held lanes, stall, refuse, close ----
 
 #[test]
 fn a_held_stream_takes_no_emit_but_a_reset_or_a_refusal() {
@@ -1431,7 +1431,7 @@ fn a_transport_2_answer_is_kept_as_the_drivers_items_in_order() {
             arg: 0
         }
     );
-    assert_eq!(acts[3], Act::NoNewStreams);
+    assert_eq!(acts[3], Act::NoNewLanes);
     assert_eq!(
         acts[4],
         Act::Reset {
@@ -1449,7 +1449,7 @@ fn a_transport_2_answer_is_kept_as_the_drivers_items_in_order() {
     assert!(matches!(driven[0], Item::Part { len: 4, .. }));
     assert!(matches!(driven[1], Item::Sealed(_)));
     assert!(matches!(driven[2], Item::End(_)));
-    assert_eq!(driven[3], Item::NoNewStreams);
+    assert_eq!(driven[3], Item::NoNewLanes);
     assert_eq!(
         driven[4],
         Item::Reset(StreamReset::stated(5, 7, true)),
@@ -1750,6 +1750,67 @@ async fn a_registration_for_a_stream_the_transport_never_announced_is_refused() 
             .iter()
             .any(|call| matches!(call, Seen::Emit { .. })),
         "nothing is emitted for it"
+    );
+}
+
+/// D121: the far end's EOF with a request in flight stops its answer within one wake (hyper's
+/// default, no half-close), though its owner stays silent and nothing was ever written to fail.
+#[tokio::test]
+async fn peer_eof_with_a_request_in_flight_cancels_its_answer() {
+    let s = scripted(Box::new(serving), None, false);
+    let mut r = rig();
+    let (registration, registrations) = mpsc::channel(1);
+    r.wiring.lanes.ends.as_mut().expect("made").registrations = registrations;
+    let (mut peer, server) = tokio::io::duplex(64);
+    let mut inbound = r.inbound;
+    let feeds = r.feeds;
+    let close = r.close;
+    let body = async move {
+        peer.write_all(b"open").await.unwrap();
+        assert_eq!(inbound.recv().await, Some(head(1)));
+        let (admitted, acknowledged) = oneshot::channel();
+        registration
+            .send(RegisterResponse {
+                key: response_key(1),
+                admitted,
+            })
+            .await
+            .unwrap();
+        let handles = acknowledged.await.unwrap().unwrap();
+        // The owner holds its feed open and says nothing; the far end goes away.
+        let (pieces, receiver) = mpsc::channel(1);
+        feeds
+            .send(Feed {
+                stream: 1,
+                pieces: receiver,
+                opened: None,
+            })
+            .await
+            .unwrap();
+        drop(peer);
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while handles.watch.cancellation().is_none() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the answer is cancelled when the far end is gone");
+        assert_eq!(handles.watch.cancellation(), Some(ResponseStop::Cancelled));
+        close.send(CR_NORMAL).ok();
+        (inbound, feeds, pieces, handles)
+    };
+    let (_outcome, _kept) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(Box::pin(drive(s.conn, Vec::new(), server, r.wiring)), body)
+    })
+    .await
+    .expect("the session does not wait on a silent owner");
+    assert_eq!(
+        seen(&s.seen)
+            .iter()
+            .filter(|call| matches!(call, Seen::Emit { piece: E_RESET, .. }))
+            .count(),
+        1,
+        "the answer is stopped once"
     );
 }
 
@@ -2326,7 +2387,7 @@ fn head(stream: u64) -> Inbound {
     }
 }
 
-/// The two streams the scripted framer opens on `open`.
+/// The two lanes the scripted framer opens on `open`.
 fn two_streams(call: &Seen) -> Option<Vec<Out>> {
     match call {
         Seen::Ingest(bytes) if bytes == b"open" => Some(vec![Out::Head(1), Out::Head(3)]),
@@ -3301,8 +3362,7 @@ async fn partial_socket_writes_resume_the_run_where_the_socket_stopped() {
         for record in records {
             acts.part(0, WIRE_CONTROL, record).expect("record");
         }
-        acts.push(Act::NoNewStreams)
-            .expect("a non-byte act between");
+        acts.push(Act::NoNewLanes).expect("a non-byte act between");
         acts.part(0, WIRE_CONTROL, b"|after").expect("record");
         let wire = Arc::new(Mutex::new(Vec::new()));
         let carrier = crate::raw_progress::test_carrier(Partial {
@@ -3784,7 +3844,7 @@ fn pool_cost(rounds: usize) -> ((u64, u64), u64, u64, u64) {
                 ((calls, bytes), most, median(times), median(fills))
             })
             .join()
-            .expect("pool thread")
+            .expect("reuse_set thread")
     })
 }
 
@@ -3912,7 +3972,7 @@ static LATE: [u8; 64] = [7; 64];
 
 /// A framer over a far end that keeps to the windows the session stated (64 a stream, 256 the
 /// connection) and reopens them by the engine's credit and by nothing else, as a multiplexing
-/// transport does. Each byte it ingests is one event of the far end: `O` opens streams 1 and 3,
+/// transport does. Each byte it ingests is one event of the far end: `O` opens lanes 1 and 3,
 /// `L` is a late 64-byte body piece on stream 1, `V` is five body bytes on stream 3. A piece the
 /// far end has no window for is never sent: the framer hands nothing up for it.
 fn windowed(credits: Credits) -> Respond {
@@ -4009,7 +4069,7 @@ async fn a_reset_stream_s_late_body_does_not_close_the_window_of_an_accepted_con
         peer.write_all(b"V").await.unwrap();
         let alive = tokio::time::timeout(Duration::from_secs(2), inbound.recv())
             .await
-            .expect("the connection's window is open for its other streams");
+            .expect("the connection's window is open for its other lanes");
         assert_eq!(
             alive,
             Some(Inbound::Body {
@@ -4290,4 +4350,75 @@ async fn the_idle_notice_goes_only_to_an_image_that_stated_d_idle_and_takes_no_r
             assert!(s.charges.lock().unwrap().is_empty());
         }
     }
+}
+
+/// AN ACCEPTED CONNECTION THAT NEVER SENDS A BYTE IS IDLE TOO (SPEED-CONNMEM): it is in the
+/// housekeeping tick's list from accept, so at the idle point (a tick that saw a byte or the
+/// accept, then one that saw none) the transport that stated D_IDLE is told once and lets go of
+/// what it made at `begin`. Before, only the first byte read put a connection in the list, so a
+/// connection held open with no request kept its transport's state (hyper's connection and its
+/// read buffer) for its whole life. Its first request is served as on any connection.
+#[tokio::test]
+async fn an_accepted_connection_that_sends_nothing_is_released_at_the_idle_point() {
+    use busbar_plugin_abi::transport::E_IDLE;
+    let mut s = scripted(Box::new(serving), None, false);
+    if let Some(Backend::Script(script)) = s.conn.backend.as_mut() {
+        script.idle_notice = true;
+    }
+    let (mut core, session_lanes) = lanes();
+    let mut r = rig();
+    r.wiring.lanes = session_lanes;
+    let holders = Arc::new(ReadHolders::default());
+    r.wiring.read_holders = Some(Arc::clone(&holders));
+    let (mut peer, server) = tokio::io::duplex(64);
+    let close = r.close;
+    let log = Arc::clone(&s.seen);
+    let idle_notices = move || {
+        seen(&log)
+            .iter()
+            .filter(|call| {
+                matches!(
+                    call,
+                    Seen::Emit {
+                        stream: 0,
+                        piece: E_IDLE,
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    let body = async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(holders.len(), 1, "in the tick's list from accept");
+        // Two ticks: the first counts the accept, the second saw no byte.
+        assert_eq!(holders.walk(), 0);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(holders.walk(), 1, "a silent connection is asked to let go");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(idle_notices(), 1, "the transport is told once");
+        assert!(holders.is_empty(), "out of the list until it reads again");
+        holders.walk();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(idle_notices(), 1, "once per idle spell");
+        // Its first request is served.
+        peer.write_all(b"open").await.unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), core.next_input())
+                .await
+                .expect("the first request reaches core"),
+            Some(head(1))
+        );
+        close.send(CR_NORMAL).unwrap();
+        (peer, core)
+    };
+    let (outcome, _kept) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(Box::pin(drive(s.conn, Vec::new(), server, r.wiring)), body)
+    })
+    .await
+    .expect("the session runs through its idle point");
+    assert!(
+        matches!(outcome, Outcome::CoreClosed(CR_NORMAL)),
+        "{outcome:?}"
+    );
 }

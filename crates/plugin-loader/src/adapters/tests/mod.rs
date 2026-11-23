@@ -3,6 +3,7 @@
 
 //! The 1.6 interface growth as the loader reads it (ARCH E01).
 
+mod formats;
 mod growth_describe;
 mod head_span;
 mod mount;

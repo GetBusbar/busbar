@@ -519,6 +519,16 @@ units; do not add a currency field. See [the admin API](admin-api.md).
 Card history follows the Store's durability. An ephemeral Store loses it on restart. Do not
 rely on the retired host journal for rate-card recovery.
 
+## Store data upgrade
+
+Each Store upgrades a 1.5.5 dataset into the current format on the first 1.6.0 boot and
+preserves its core records. An interrupted upgrade resumes when you start 1.6.0 again. A Store
+refuses a live 1.5.5 writer and data newer than the running binary. Restoring the pre-upgrade
+backup returns the deployment to 1.5.5 (see [rolling back](#rolling-back)).
+
+A retired launch variable is either carried into the configuration with the same behavior or
+refused with an explanation; worker count and upstream protocol never change silently.
+
 ## Telemetry queries
 
 The OTLP export implementation prefixes bare span and span-event attribute names with
@@ -558,6 +568,28 @@ refused as an unknown key. Released 1.5.5 configurations do not contain them. Th
 budget is fixed at 20 seconds. `advanced.shutdown.deregister_delay` is not refused: it moved to
 `shutdown.deregister_delay` (see [configuration reading](#configuration-reading)).
 
+## Providers
+
+The `providers:` library keeps its 1.5.5 format. No provider name changes, so keys, ledger rows and usage keep
+their `provider` value. What the first 1.6.0 boot writes from a 1.5.5 configuration:
+
+| 1.5.5 | 1.6.0 | Written by |
+|---|---|---|
+| `providers.<p>`: `api_key`, `protocol`, `base_url`, `error_map`, `path`, `path_base`, `auth`, `token_url`, `scope`, `subject`, `health` | The same keys, in the same place, under the same names | Nothing is written |
+| Every provider name, shipped or your own | Unchanged | Nothing |
+| `providers.<p>.allow_metadata_hosts` | Removed, with one report line (BUSBAR-3411) | The upgrade |
+| A provider whose effective `base_url` is `http://` | The plane's `insecure_transport` acceptance, one audit row and one warning. A credentialed provider on a host that is not loopback is reported, not carried: see [transport security](#transport-security) | The upgrade |
+| Root `models:` and its `provider:` references | `pools.models`, references unchanged | The upgrade |
+| The catalog 1.5.5 read (`BUSBAR_PROVIDERS`, `providers_file`, or beside `config.yaml`) | `providers_file:` names it. Your own file is kept; stray keys are removed and reported | The upgrade |
+| A deployment on the shipped catalog | Reads the 1.6.0 shipped file. The other planes' entries are inert until your `providers:` names them | Nothing |
+| MCP, A2A, decisions and streaming | Did not exist in 1.5.5: nothing is written | Nothing |
+
+What changed for a catalog file: it states endpoints only. `api_key`, `allow_private` and `insecure_transport`
+are refused in it, naming the file, the entry and the key; write them under `providers.<name>` in `config.yaml`.
+A reference to an entry never restates `protocol`: the entry owns it, and a reference from another plane's block
+is refused. One host that speaks two dialects is two entries. The full key table and the examples are in
+[The connection library](configuration.md#the-connection-library-providers).
+
 ## Other changes from 1.5.5
 
 These changes were recorded as owner rulings or adopted designs. Each is a difference you can
@@ -571,7 +603,7 @@ Core owns the whole command line; no plugin of any kind defines a flag.
 
 - `busbar --stdio` serves the one configured plane line route on the process's own stdin and
   stdout, for a host that runs Busbar as a child process. There is no `--mcp-stdio`. See
-  [the MCP stdio entry point](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md#inbound-busbar---stdio).
+  [the MCP stdio entry point](https://github.com/GetBusbar/busbar-plane-tools/blob/main/docs/mcp.md#inbound-busbar---stdio).
 - `--migrate-config`, `--migrate-overlay` and `--safe-mode` are gone, as described above.
   `--config-only` replaces `--safe-mode` and `--ignore-overlay`, which are usage errors naming it.
 
@@ -740,10 +772,17 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   history or artifacts (read a task with `GetTask`). A non-empty `contextId`, a set
   `statusTimestampAfter` and `includeArtifacts: true` are refused with `INVALID_PARAMS`. A
   caller holding more than 256 tasks across all agents is refused (`UNSUPPORTED_OPERATION`)
-  rather than given a truncated list. See [`ListTasks`](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md#listtasks).
+  rather than given a truncated list. See [`ListTasks`](https://github.com/GetBusbar/busbar-plane-agents/blob/main/docs/a2a.md#listtasks).
 - **Plane trust approvals are keyed by plane instance name** and their digests are written
   `sha256:<hex>`. A 1.5.5 A2A `fingerprint` in another form reads as drift until you approve the
   agent again.
+- **A loopback browser `Origin` is no longer admitted implicitly.** 1.5.5 admitted
+  `http://localhost`, `http://127.0.0.1` and `http://[::1]` on every listener, so a tunnel
+  (ngrok, cloudflared) that reaches a public listener from loopback bypassed the DNS-rebinding
+  defence. In 1.6.0 an `Origin` is admitted only when it is listed exactly, scheme and port
+  included, in the MCP section's `allowed_origins`. A local inspector or dev UI that drove the
+  deployment from a browser is refused until you list its origin, e.g.
+  `allowed_origins: ["http://localhost:6274"]`. Agents send no `Origin` and are unaffected.
 
 ### Support policy
 

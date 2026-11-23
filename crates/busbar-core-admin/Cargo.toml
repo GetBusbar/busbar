@@ -28,6 +28,9 @@ schemars = { workspace = true, optional = true }
 [features]
 default = []
 test-support = []
+# The cursor codec entry points (`v1::json::cursor::fuzz_entry`) of the engine fuzz harness (`fuzz/`).
+# Never enabled by shipped defaults.
+fuzz = []
 openapi-schema = ["dep:schemars", "busbar-kernel/openapi-schema"]
 
 [build-dependencies]

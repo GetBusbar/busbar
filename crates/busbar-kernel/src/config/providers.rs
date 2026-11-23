@@ -11,8 +11,8 @@ use serde_json::Value;
 use busbar_contract::secret_ref::SecretRef;
 
 pub struct ProviderCfg {
-    /// The dialect the provider speaks, as the catalog (or a deployment override) names it, carried
-    /// as an opaque word. The kernel supplies no dialect of its own (BUSBAR-1.6.0.md #49: the kernel
+    /// The wire format the provider speaks, as the catalog (or a deployment override) names it, carried
+    /// as an opaque word. The kernel supplies no wire format of its own (BUSBAR-1.6.0.md #49: the kernel
     /// contains zero transport-protocol literals), so an omitted key here is EMPTY. A resolved
     /// provider always carries one, because the catalog's `ProviderDef::protocol` is required; the
     /// default for a key omitted elsewhere is the speaking plane's own.
@@ -47,14 +47,14 @@ pub struct ProviderCfg {
     /// (decimal-int, IPv4-mapped IPv6, trailing-dot). For an everywhere-unblock use
     /// `security.allow_metadata_hosts`; for a full disable use `security.allow_all_metadata`.
     /// Loopback / RFC-1918 / CGNAT / public targets are allowed regardless — a client never chooses a
-    /// provider URL (model NAME → operator pool → operator URL), so private upstreams pose no
+    /// provider URL (model NAME → operator member set → operator URL), so private upstreams pose no
     /// client-driven SSRF and local models (Ollama / vLLM) "just work" with no entry. Default empty
     /// (all metadata blocked).
     pub allow_metadata_hosts: Vec<String>,
     /// The provider's options: every key of the entry that is not one of
     /// the keys above, under its far end's own wire name (`OpenAI-Organization`, `api-version`,
-    /// ...), carried unread into the plane's table. The plane that speaks the provider's dialect
-    /// judges each one against that dialect's list ([`judge_options`]); the kernel names none.
+    /// ...), carried unread into the plane's table. The plane that speaks the provider's wire format
+    /// judges each one against that wire format's list ([`judge_options`]); the kernel names none.
     /// Read by [`deployments`] beside the typed keys, so a typed key's refusal keeps its path and
     /// position.
     pub options: ProviderTable,
@@ -217,7 +217,7 @@ pub struct ProviderDef {
     #[serde(default)]
     pub allow_metadata_hosts: Vec<String>,
     /// The entry's OPTIONS: every key that is not one of the keys above, under its far end's own
-    /// wire name, judged at resolve by the plane that speaks its dialect;
+    /// wire name, judged at resolve by the plane that speaks its wire format;
     /// the catalog follows the `config.yaml` rule (see [`ProviderDeploy::options`]).
     #[serde(skip)]
     pub options: ProviderTable,
@@ -292,8 +292,8 @@ pub struct ProviderDeploy {
     pub insecure_transport: Option<busbar_contract::yaml::Value>,
     /// The provider's options: every key of the entry that is not one of
     /// the keys above, under its far end's own wire name (`OpenAI-Organization`, `api-version`,
-    /// ...), carried unread into the plane's table. The plane that speaks the provider's dialect
-    /// judges each one against that dialect's list ([`judge_options`]); the kernel names none.
+    /// ...), carried unread into the plane's table. The plane that speaks the provider's wire format
+    /// judges each one against that wire format's list ([`judge_options`]); the kernel names none.
     /// Read by [`deployments`] beside the typed keys, so a typed key's refusal keeps its path and
     /// position.
     pub options: ProviderTable,
@@ -594,6 +594,16 @@ pub const CATALOG_KEYS: &[&str] = &[
 
 pub fn catalog_grammar_keys() -> &'static [&'static str] {
     super::grammar_fields::struct_keys(ProviderDefCore::deserialize)
+}
+
+/// Every key spelling the catalog reads: the typed grammar's keys and the second spellings it takes
+/// ([`CATALOG_ALIASES`], e.g. `url` for `base_url`). A catalog entry written with a second spelling is
+/// one the grammar reads, so a caller judging which keys the catalog reads must not call it stray.
+pub fn catalog_written_keys() -> impl Iterator<Item = &'static str> {
+    catalog_grammar_keys()
+        .iter()
+        .copied()
+        .chain(CATALOG_ALIASES.iter().map(|(written, _)| *written))
 }
 
 #[cfg(test)]
@@ -1632,6 +1642,47 @@ fn auth_settings_of(
         }
     }
     busbar_contract::json::from_value(&busbar_contract::json::Value::from(bound))
+}
+
+/// Refuses a dialect word (D_DIALECT) that two admitted planes declare, naming the word and both planes' blocks.
+/// A word belongs to one plane (`owned_word`, `judge_library` find the declarer of an entry's `protocol`), so a
+/// shared word would give the entry to whichever plane is admitted first. Unlike a hook word
+/// (`busbar_contract::hook_wire::words`), which is refused only when an entry uses it, this refuses at admission
+/// even if no `providers:` entry or registration names the word. `planes` holds one element per admitted plane
+/// image: a word a plane repeats, or states for several of its own instances, is its own and not shared.
+///
+/// # Errors
+/// The refusal text for the first shared word in word order, its two blocks in block order.
+pub fn refuse_shared_dialect_words(planes: &[LibraryPlane<'_>]) -> Result<(), String> {
+    let mut declarer: std::collections::BTreeMap<&str, &str> = std::collections::BTreeMap::new();
+    let mut shared: Option<(&str, &str, &str)> = None;
+    for plane in planes {
+        for &word in plane.dialects {
+            match declarer.entry(word) {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(plane.block);
+                }
+                std::collections::btree_map::Entry::Occupied(first) => {
+                    if *first.get() != plane.block && shared.is_none_or(|(w, ..)| word < w) {
+                        let (low, high) = if *first.get() < plane.block {
+                            (*first.get(), plane.block)
+                        } else {
+                            (plane.block, *first.get())
+                        };
+                        shared = Some((word, low, high));
+                    }
+                }
+            }
+        }
+    }
+    match shared {
+        Some((word, first, second)) => Err(format!(
+            "the dialect word `{word}` is declared by two admitted planes, the plane of `{first}` and the plane \
+             of `{second}`: a word belongs to one plane, so a `providers:` entry speaking it could not be given \
+             to either. Load only one of the two planes, or use a plane image that does not declare `{word}`"
+        )),
+        None => Ok(()),
+    }
 }
 
 /// The words a plane declares, for a refusal: "`a`, `b`", or "no dialect word".

@@ -60,7 +60,7 @@ fn awkward_snapshot(mut snapshot: UnitCheckpoint) -> UnitCheckpoint {
     snapshot.group = AWKWARD.into();
     snapshot.targets[0].bucket = AWKWARD.into();
     snapshot.targets[0].group = Some(AWKWARD.into());
-    snapshot.unread = Some(AWKWARD.into());
+    snapshot.unread = Some(busbar_contract::kept::Text::fixed(AWKWARD));
     snapshot.audit = Some((0..=255u8).collect::<Vec<_>>().into());
     let parts = snapshot.partitions.as_mut().unwrap();
     parts.request_pool = awkward();

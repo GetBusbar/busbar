@@ -544,7 +544,7 @@ impl PlaneMoney {
         if !Arc::ptr_eq(&self.gov, &pending.gov) {
             return Err(NativeAdmissionError::NotLive);
         }
-        let checkpoint_audit = self.post.checkpoint_facts(key);
+        let checkpoint_audit = super::captured_facts(self.post.as_ref(), key);
         let mut removed = None;
         let result = {
             let mut all = self.shard(key);

@@ -3,9 +3,7 @@
 
 use busbar_artifact_verifier as isolated;
 use busbar_contract::json::{self, JsonValueTrait};
-use isolated::verification::{
-    Authority, Operation, Phase, Unavailable, VerificationError, Verifier,
-};
+use isolated::verification::{Operation, Phase, Unavailable, VerificationError, Verifier};
 use std::cell::Cell;
 
 fn image() -> Vec<u8> {
@@ -97,7 +95,7 @@ struct Current {
     calls: Cell<usize>,
     deny: usize,
 }
-impl Authority for Current {
+impl Current {
     fn check(&self, _: Operation, _: Phase) -> Result<(), Unavailable> {
         let next = self.calls.get() + 1;
         self.calls.set(next);
@@ -118,7 +116,7 @@ fn actual_native_proof_refuses_every_lost_authority_checkpoint() {
         calls: Cell::new(0),
         deny: usize::MAX,
     };
-    Verifier::new(&current)
+    Verifier::new(&|operation, phase| current.check(operation, phase))
         .evaluate(&image, &manifest, &policy)
         .unwrap();
     assert!(current.calls.get() > 2);
@@ -129,7 +127,8 @@ fn actual_native_proof_refuses_every_lost_authority_checkpoint() {
         };
         assert!(
             matches!(
-                Verifier::new(&authority).evaluate(&image, &manifest, &policy),
+                Verifier::new(&|operation, phase| authority.check(operation, phase))
+                    .evaluate(&image, &manifest, &policy),
                 Err(VerificationError::Unavailable(_))
             ),
             "checkpoint {deny}"

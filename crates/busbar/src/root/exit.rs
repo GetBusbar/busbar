@@ -36,8 +36,19 @@ pub fn arm(store: &CoreStore) {
 /// Set by the first hand-over of the armed first start: it runs once per process.
 static HANDED_OVER: AtomicBool = AtomicBool::new(false);
 
-/// Exit with `code`, handing an unpublished first start over first.
+/// Set by the first caller of [`exit`]: the process leaves once, from one thread.
+static EXITING: AtomicBool = AtomicBool::new(false);
+
+/// Exit with `code`, handing an unpublished first start over first. Several threads can refuse the
+/// boot at the same moment (each data worker that fails to bind); `std::process::exit` is not safe
+/// to run from two threads at once, so the first caller exits and the others wait for it to end
+/// the process.
 pub fn exit(code: i32) -> ! {
+    if EXITING.swap(true, Ordering::SeqCst) {
+        loop {
+            std::thread::park();
+        }
+    }
     hand_over_armed();
     std::process::exit(code);
 }
