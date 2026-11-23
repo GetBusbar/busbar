@@ -42,7 +42,7 @@ pub fn admin_conflict(seats: &[PortSeat]) -> Result<(), String> {
                     rung: route.route,
                 },
                 claimant: Claimant::Plane(seat.instance.clone()),
-                dialect: 0,
+                protocol: 0,
                 auth: LineAuth::None,
                 upgrade: None,
                 offered: AuthPoints::EMPTY,
