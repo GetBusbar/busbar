@@ -227,7 +227,7 @@ impl GovState {
         }
         // The unit's member set may be qualified by its plane or not: cover the larger of the two fees.
         let fee = cost.request_fee_on(plane).max(cost.request_fee_on(""));
-        // The capped buckets are read straight off the cost model's chain: their ids are the
+        // The capped buckets are read straight off the cost scheme's chain: their ids are the
         // model's, borrowed for the whole top-up, never copied for it. The walk is a plain slice
         // loop: no closure-typed iterator is held across the awaits below, so the future stays
         // `Send` for every caller's lifetimes.
@@ -256,7 +256,7 @@ impl GovState {
             let (base, granted) = {
                 let mut leases = self.fleet.leases();
                 // A lease is looked up by the borrowed id; only a bucket's first lease keys the
-                // map with its own copy of the id (the map outlives the cost model it came from).
+                // map with its own copy of the id (the map outlives the cost scheme it came from).
                 let (base, granted, exhausted) = match leases.get_mut(bucket_id) {
                     Some(lease) => {
                         if lease.window != window || lease.caps != caps {

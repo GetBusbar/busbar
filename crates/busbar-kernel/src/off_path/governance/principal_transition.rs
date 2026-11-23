@@ -520,7 +520,7 @@ fn witness_address(
     )
 }
 
-/// Enumerate only actual enforcement cells from the resolved cost model; shared ancestors stay put.
+/// Enumerate only actual enforcement cells from the resolved cost scheme; shared ancestors stay put.
 pub fn addresses(
     spec: &Specification,
     groups: &BTreeMap<String, GroupCfg>,

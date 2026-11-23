@@ -446,7 +446,7 @@ pub trait UpChunks: Send {
     /// deadline). Awaited on the session's task.
     fn next(&mut self) -> impl Future<Output = Result<Option<Chunk>, SendFailed>> + Send;
 
-    /// The next message piece of a far end that answered a WebSocket handshake with 101 (the relay's read,
+    /// The next message piece of a far end that answered a framed handshake with 101 (the relay's read,
     /// [`super::port_duplex`]); `Ok(None)` = the far end closed. Cancel-safe: dropped while it waits, it has
     /// taken nothing. A carrier with no messages (the default) hands each body chunk up as one binary message.
     fn next_message(

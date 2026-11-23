@@ -63,7 +63,7 @@
 //!
 //! ```json
 //! { "id": "<id>", "op": "<op>",
-//!   "caller":   { "<dialect>": { "transport": "http|sigv4|ws|grpc", "whole": {...}, "stream": {...} } },
+//!   "caller":   { "<dialect>": { "transport": "http|signed|ws|rpc", "whole": {...}, "stream": {...} } },
 //!   "upstream": { "<dialect>": { "transport": "http|ws",             "whole": {...}, "stream": {...} } },
 //!   "facts":   [ { "id": "prompt", "on": "request|answer", "at": { "<dialect>": "<pointer>" },
 //!                  "value": { "<dialect>": <value> } } ],
@@ -79,7 +79,7 @@
 //! A fact's pointer is into an ENVELOPE: a request is `{"route": {<path parameters>}, "query":
 //! {<query parameters>}, "body": <JSON body>}` (a session's `"frames": [...]` in place of `body`),
 //! an answer `{"body": <JSON body>}` (a session's `{"frames": [...]}`). The pointer `@route` says the
-//! fact is carried by the route itself (`:streamGenerateContent` is the stream fact on Gemini). A
+//! fact is carried by the route itself (`:streamGenerateContent` is the stream fact on one vendor). A
 //! fact with no `value` for a dialect has the same value on both sides.
 //!
 //! ## `deploy.yaml`
@@ -322,7 +322,7 @@ pub fn schema(name: &str, bytes: &[u8], pointer: &str) -> Result<SchemaShape, Sp
 
 /// OpenAPI's `oneOf` with a `discriminator`, said in JSON Schema: the discriminator names the member a
 /// payload is read as, so the members need not exclude one another, and a vendor document whose
-/// members overlap (OpenAI's `InputItem`: `EasyInputMessage` and `Item`'s `InputMessage` both admit a
+/// members overlap (a vendor's `InputItem`: `EasyInputMessage` and `Item`'s `InputMessage` both admit a
 /// message with no `type`) still admits its own documented payload. JSON Schema has no discriminator:
 /// its `oneOf` refuses a payload two members admit. Read as `anyOf`: the payload is still one some
 /// member admits; a `oneOf` with no discriminator keeps its exclusive meaning.
@@ -1509,7 +1509,7 @@ fn proto_take<'a>(input: &mut &'a [u8], count: usize) -> Result<&'a [u8], String
 
 impl ProtoShape {
     /// Encode a checked ProtoJSON message using this document's field and enum numbers.
-    /// JSON-RPC envelope shapes must first be read as plain message shapes for gRPC.
+    /// JSON-RPC envelope shapes must first be read as plain message shapes for a framed RPC transport.
     ///
     /// # Errors
     /// Invalid ProtoJSON, a JSON-RPC shape, or a number not representable as a Value double.
@@ -3126,7 +3126,7 @@ mod tests {
         assert!(schema("o.json", OPENAPI_30.as_bytes(), "").is_err());
     }
 
-    /// Two members that both admit a payload with no `type`: OpenAI's `InputItem` shape.
+    /// Two members that both admit a payload with no `type`: A vendor's `InputItem` shape.
     const OPENAPI_31_OVERLAP: &str = r##"{"openapi":"3.1.0","components":{"schemas":{
         "M":{"type":"object","required":["role"],"properties":{"role":{"type":"string"},"type":{"type":"string","enum":["message"]}}},
         "Picked":{"oneOf":[{"$ref":"#/components/schemas/M"},{"$ref":"#/components/schemas/M"}],"discriminator":{"propertyName":"type"}},

@@ -751,7 +751,7 @@ fn supervise(
                     stop_connection(&ingress, &mut waiting, &mut close, reason);
                 },
                 // The held session's plane handed out its last messages for the drain (or its session
-                // was already over): the caller's side is closed as a restart (CR_DRAIN, WebSocket 1012).
+                // was already over): the caller's side is closed as a restart (CR_DRAIN, close code 1012).
                 _ = async { drain_told.as_mut().expect("guarded").await }, if close.is_some() && drain_told.is_some() => {
                     drain_told = None;
                     input_open = false;
