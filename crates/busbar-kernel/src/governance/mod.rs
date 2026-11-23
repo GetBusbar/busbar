@@ -845,6 +845,8 @@ pub struct GovState {
     at_rest: RwLock<Option<Arc<at_rest::AtRestKeys>>>,
 
     pub(crate) denylist: Arc<revocation::RevocationSync>,
+    /// The delegated-mint rate, per node, in memory (`delegate_mint::MintRate`).
+    pub(crate) delegate_rate: delegate_mint::MintRate,
 
     pub(crate) refresh_order: Arc<CacheOrder>,
 
@@ -2303,6 +2305,8 @@ mod metering_recovery_live_append_tests;
 #[cfg(test)]
 #[path = "../tests/key_expires_at_tests.rs"]
 mod key_expires_at_tests;
+
+pub mod delegate_mint;
 
 pub mod delegate_token;
 

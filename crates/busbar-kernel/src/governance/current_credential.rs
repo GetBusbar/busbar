@@ -96,6 +96,22 @@ impl VerifiedKeyAuthority {
         &self.original
     }
 
+    /// The presented delegate's claims, when the credential is a delegated token.
+    pub(crate) fn delegate(&self) -> Option<&DelegateClaims> {
+        match &self.proof {
+            Proof::Key(_) => None,
+            Proof::Delegate(delegate) => Some(&delegate.claims),
+        }
+    }
+
+    /// The root generation the verified token was signed for.
+    pub(crate) fn generation(&self) -> Option<&str> {
+        match &self.proof {
+            Proof::Key(token) => token.claims().generation.as_deref(),
+            Proof::Delegate(delegate) => delegate.root.generation.as_deref(),
+        }
+    }
+
     /// When the verified standing ends (Unix seconds): a stored key's token `exp`; a delegate's
     /// the earlier of its token `exp` and its root row's expiry, as its effective key states it
     /// (design s5), so a connection watched until then is cut when either lapses.
@@ -112,7 +128,10 @@ impl VerifiedKeyAuthority {
     /// The verified token's audience claim, `None` for a plain data-plane token. The delegate
     /// service reads it to check audience transitions; a unit without this authority has none.
     pub(crate) fn audience(&self) -> Option<&str> {
-        self.token.claims().aud.as_deref()
+        match &self.proof {
+            Proof::Key(token) => token.claims().aud.as_deref(),
+            Proof::Delegate(delegate) => delegate.claims.a.as_deref(),
+        }
     }
 
     pub(super) fn into_original_key(self) -> Arc<VirtualKey> {
