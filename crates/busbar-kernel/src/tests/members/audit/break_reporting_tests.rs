@@ -238,6 +238,6 @@ fn legacy_correction(
         authorised_by: authorised_by.to_string(),
         reason: reason.to_string(),
         wall,
-        pool: None,
+        member_group: None,
     })
 }
