@@ -141,7 +141,7 @@ impl From<u64> for RawRateEra {
 
 impl EntryId {
     /// The versioned metering provenance prefix. Other historical version names remain legacy.
-    pub const METERING_VERSION_PREFIX: &'static str = "busbar.card.entry.v1:";
+    pub const METERING_VERSION_PREFIX: &'static str = "busbar.rate_card.entry.v1:";
 
     /// Parse an exact metering identity. `None` denotes a legacy name; `Some(None)` denotes a
     pub fn parse_metering_version(version: &str) -> Option<Option<Self>> {

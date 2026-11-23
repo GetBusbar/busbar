@@ -300,7 +300,7 @@ fn a_link_v2_line_is_bound_by_its_billing_tables() {
             b["records"][0]["billing_revision"] = json::json!("10")
         }),
         ("pool", |b| {
-            b["records"][0]["billing_request_pool"] = json::json!("p\u{1f}other")
+            b["records"][0]["billing_request_set"] = json::json!("p\u{1f}other")
         }),
         ("resource", |b| {
             b["records"][1]["billing_partitions"][1]["resource"] = json::json!("resource-b")
@@ -416,7 +416,7 @@ fn link_v2_grammar_refuses_lines_the_node_could_never_seal() {
             l["billing_partitions"][1]["lane"] = json::json!("q\u{1f}model")
         }),
         ("pool", |l| {
-            l["billing_partitions"][1]["selected_pool_present"] = json::json!("0")
+            l["billing_partitions"][1]["selected_set_present"] = json::json!("0")
         }),
         ("class name", |l| {
             l["billing_classes"][1]["class"] = json::json!("Input_tokens")
