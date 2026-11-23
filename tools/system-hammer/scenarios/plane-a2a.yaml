@@ -26,7 +26,7 @@ config: |
     probe:
       url: "{MOCK}/"
       allow_private: true
-      pin: { mechanism: jws_issuer_key, key: "{CARD_ISSUER_KEY}" }
+      pin: { mechanism: jws_issuer_key, key: "{SIGNER_KEY}" }
 providers: |
   openai: { protocol: openai, base_url: "{MOCK}" }
 setup:
