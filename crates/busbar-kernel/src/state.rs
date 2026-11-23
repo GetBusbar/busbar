@@ -1264,10 +1264,13 @@ impl AppHandle {
         let confirmed = confirm()?;
         // Copy App fields before the admission gate. Root dispatchers own no App, so the
         // final Arc below retains the identical complete native owners without a history.
-        let selected_candidate = next
-            .pending_selected_policy
-            .as_ref()
-            .map(|_| (*next).clone());
+        // The copy publishes this same generation: it shares the caller's refresh report, so the
+        // candidate the caller answers from reads what the published App observed.
+        let selected_candidate = next.pending_selected_policy.as_ref().map(|_| {
+            let mut candidate = (*next).clone();
+            candidate.plane_refresh = next.plane_refresh.share();
+            candidate
+        });
         // Candidate work and callbacks above finish before the short admission boundary.
         // Final policy either observes the prior App and retains it, or observes this swap.
         let admission = self
