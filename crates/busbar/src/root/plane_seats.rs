@@ -1274,16 +1274,17 @@ fn extend_catalog(
                     .associations
                     .get(&(name.clone(), qualified.clone()))
                     .ok_or("catalog group member has no sealed association")?;
-                // The member's capacities (`capacity.<name>=<decimal>` tags) are what a plane's
-                // needs (W_NEEDS) are met by; a capacity tag core cannot read refuses the group.
-                let mut walked = busbar_kernel_egress::Member::new(
+                // The member's capacities (`capacity.<name>=<decimal>` tags, and each capacity it
+                // carries under one of its plane's want keys) are what a plane's needs (W_NEEDS)
+                // are met by; a capacity tag core cannot read refuses the group.
+                let walked = busbar_kernel_egress::Member::new(
                     association.destination,
                     qualified,
                     member.weight,
                 )
                 .with_capacity_tags(member.tags.iter().map(String::as_str))?;
+                let mut walked = with_written_capacity(walked, member.name(), Some(member))?;
                 walked.attempt_timeout_ms = association.attempt_timeout_ms;
-                walked.context_max = association.context_max.map(|limit| limit as u64);
                 walked.passthrough = association.credential_mode
                     == busbar_contract::config::UpstreamCreds::Passthrough;
                 Ok(walked)
@@ -1354,6 +1355,32 @@ fn member_set_walk(
     Ok(walk)
 }
 
+/// `walked` with each capacity its set member carries under one of its plane's want keys (the
+/// reader's `MemberRef::capacity`) added to the capacities its tags stated: what a plane's needs
+/// (W_NEEDS) are met by, every path alike (a catalog member's window reaches the walk this way).
+///
+/// # Errors
+/// One capacity stated twice (by a tag and a want key).
+fn with_written_capacity(
+    mut walked: busbar_kernel_egress::Member,
+    member: &str,
+    written: Option<&busbar_kernel::config::member_sets::MemberRef>,
+) -> Result<busbar_kernel_egress::Member, String> {
+    let Some(written) = written.filter(|written| !written.capacity.is_empty()) else {
+        return Ok(walked);
+    };
+    let mut capacity = (*walked.capacity).clone();
+    for (name, amount) in &written.capacity {
+        if capacity.insert(name.clone(), *amount).is_some() {
+            return Err(format!(
+                "member `{member}`: capacity `{name}` is stated twice"
+            ));
+        }
+    }
+    walked.capacity = Arc::new(capacity);
+    Ok(walked)
+}
+
 /// THE SECTION MEMBER HALF: registration `member` of a section member set as its walk offers it, at
 /// `destination` and walk rung `tier`, with what its set member writes for it (`written`: its
 /// weight, per-attempt cap, capacity tags and the capacities its plane's want keys name) and its
@@ -1372,7 +1399,7 @@ fn section_member(
     let weight = written.map_or_else(busbar_kernel::config::default_weight, |written| {
         written.weight
     });
-    let mut walked = busbar_kernel_egress::Member::new(
+    let walked = busbar_kernel_egress::Member::new(
         destination,
         busbar_kernel::config::member_sets::lane(instance, member),
         weight,
@@ -1382,18 +1409,8 @@ fn section_member(
             .into_iter()
             .flat_map(|written| written.tags.iter().map(String::as_str)),
     )?;
+    let mut walked = with_written_capacity(walked, member, written)?;
     if let Some(written) = written {
-        if !written.capacity.is_empty() {
-            let mut capacity = (*walked.capacity).clone();
-            for (name, amount) in &written.capacity {
-                if capacity.insert(name.clone(), *amount).is_some() {
-                    return Err(format!(
-                        "member `{member}`: capacity `{name}` is stated twice"
-                    ));
-                }
-            }
-            walked.capacity = Arc::new(capacity);
-        }
         walked.attempt_timeout_ms = written.attempt_timeout_ms;
     }
     walked.tier = tier;

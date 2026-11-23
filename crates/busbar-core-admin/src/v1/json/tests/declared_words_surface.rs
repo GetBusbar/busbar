@@ -13,7 +13,11 @@
 
 use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _, Value};
 
-const COMMITTED_OPENAPI: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/v1/json/openapi.json");
+/// The committed document: the default distribution owns it (`dist/default/openapi.json`).
+const COMMITTED_OPENAPI: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../dist/default/openapi.json"
+);
 
 /// The configuration components the admin document describes the llm plane's block with.
 const CONFIG_COMPONENTS: &[&str] = &[

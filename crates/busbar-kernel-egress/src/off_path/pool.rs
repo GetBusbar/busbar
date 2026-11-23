@@ -22,7 +22,6 @@ impl Member {
             weight,
             tier: 0,
             attempt_timeout_ms: None,
-            context_max: None,
             capacity: std::sync::Arc::default(),
             lane: None,
             passthrough: false,
