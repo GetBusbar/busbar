@@ -20,7 +20,7 @@ async fn issuer(grant: &[&str]) -> Issuer {
         fapi2: false,
         clients: Vec::new(),
     };
-    let identity = AsIdentity::from_cfg(&cfg, PUBLIC_URL).expect("a valid oauth_as block");
+    let identity = AsIdentity::from_cfg(&cfg, PUBLIC_URL).expect("a valid issuer block");
     Issuer::build(
         identity,
         None,

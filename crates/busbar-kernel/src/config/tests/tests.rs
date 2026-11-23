@@ -111,7 +111,7 @@ pub(crate) fn base_deploy() -> DeployCfg {
         operator_overlay_names: Vec::new(),
         grammar: crate::config::GrammarField::bound(crate::config::Grammar::empty()),
 
-        oauth_as: None,
+        issuer: None,
         public_url: None,
         tls: None,
         admin_listen: DEFAULT_ADMIN_LISTEN_ADDR.into(),
@@ -2915,14 +2915,14 @@ fn core_sections_parse_directly_and_are_named_in_unknown_field_errors() {
         )
     };
     let error = parse("bogus_key: true\n").expect_err("unknown field");
-    // `oauth_as` is named among the document's fields, in 1.5.5's spelling
+    // `issuer` is named among the document's fields, in 1.5.5's spelling
     // (serde's backticked list). `config_version` is the 1.6.0 stamp (MIGRATE-ON-BOOT r42 §3, 257c).
     // Rule 3's sentence follows the unknown-field refusal (4a7485fe98, prepass.rs).
     assert_eq!(
         error.to_string(),
         "bogus_key: unknown field `bogus_key`, expected one of `config_version`, `listen`, \
          `public_url`, `tls`, `listen_insecure_transport`, \
-         `admin_listen`, `config`, `providers_file`, `log`, `oauth_as`, `admin_tls`, \
+         `admin_listen`, `config`, `providers_file`, `log`, `issuer`, `admin_tls`, \
          `admin_listen_insecure_transport`, \
          `admin_require_mtls`, `auth`, `identity-providers`, `providers`, \
          `hooks`, `groups`, `store`, \
@@ -2932,7 +2932,7 @@ fn core_sections_parse_directly_and_are_named_in_unknown_field_errors() {
          admitted plane answers to it; plane sections are: (none) at line 2 column 1"
     );
     {
-        let field = "oauth_as";
+        let field = "issuer";
         let duplicate =
             parse(&format!("{field}: {{}}\n{field}: {{}}\n")).expect_err("duplicate core section");
         assert!(
@@ -2940,8 +2940,8 @@ fn core_sections_parse_directly_and_are_named_in_unknown_field_errors() {
             "{duplicate}"
         );
     }
-    let empty = parse("oauth_as: null\n").expect("null optional sections");
-    assert!(empty.oauth_as.is_none());
+    let empty = parse("issuer: null\n").expect("null optional sections");
+    assert!(empty.issuer.is_none());
 }
 
 #[test]

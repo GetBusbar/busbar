@@ -8,7 +8,7 @@ use super::*;
 use busbar_plugin_abi::plane::{tag as t, RouteRec, ROUTE_LINE};
 use busbar_plugin_abi::types::KindCode;
 
-const CORE: [&str; 4] = ["auth", "store", "export", "oauth_as"];
+const CORE: [&str; 4] = ["auth", "store", "export", "issuer"];
 
 fn core(key: &str) -> bool {
     CORE.contains(&key)

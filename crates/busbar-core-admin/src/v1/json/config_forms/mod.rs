@@ -215,10 +215,9 @@ pub(super) fn schema_document() -> Value {
         "x-busbar-partial":true,
         "description":"User-input forms for host-owned fields and installed planes that explicitly declare raw user-configuration schemas. Not a complete boot schema: undeclared top-level blocks remain with their owning parser. The provider catalog is a separate document using ProviderCatalogEntry."
     });
-    // The core issuer's section is keyed by the issuer's reserved name (the kernel's, never
-    // spelled here); its grammar is the installed issuer owner's input schema.
-    document["properties"][busbar_kernel::auth::native_chain::ISSUED] =
-        nullable(reference("OAuthAS"));
+    // The core issuer's section is the kernel config's `issuer` block (`DeployCfg::issuer`); its
+    // grammar is the installed issuer owner's input schema.
+    document["properties"]["issuer"] = nullable(reference("IssuerInput"));
     document
 }
 
@@ -311,7 +310,7 @@ pub(super) fn extension() -> Value {
             "other_plane_sections":"declaring plane owns its user-input grammar; lifecycle settings_schema is not a substitute"
         },
         "validation":"This generated form contract does not certify boot. Resolve plugin and plane capabilities, references, secret material, duration/URL semantics and cross-field policy using the normal configuration validation path. Plugin lifecycle schemas describe the resolved settings crossing, not raw user SecretRef input."});
-    extension["ownership"][busbar_kernel::auth::native_chain::ISSUED] = json!(
+    extension["ownership"]["issuer"] = json!(
         "installed authorization-server owner input_schema; absence is explicitly unsupported"
     );
     extension

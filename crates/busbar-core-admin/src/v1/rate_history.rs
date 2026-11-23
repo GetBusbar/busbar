@@ -117,7 +117,7 @@ pub struct RateHistoryEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub envelope: Option<String>,
     /// The rate card.
-    pub card: RateHistoryRateCard,
+    pub rate_card: RateHistoryRateCard,
 }
 
 /// A span of instants, start inclusive, end exclusive.
@@ -375,7 +375,7 @@ fn row(
         correction,
         migrated_from,
         envelope: stored.correction.as_deref().map(hex::encode),
-        card: rate_card(&stored.rate_card),
+        rate_card: rate_card(&stored.rate_card),
     }
 }
 

@@ -2,11 +2,11 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! OAUTH-CORE S12/S14 on the real binary, as DESIGN-REFINE R22 settles the settings block: the
-//! issuer's settings stay the documented top-level `oauth_as:` block (optional, judged by the
+//! issuer's settings stay the documented top-level `issuer:` block (optional, judged by the
 //! issuer), `auth.issuance` is no key, and the upgrade writes nothing for the block.
 //!
-//! - A 1.6.0 deployment with an `oauth_as:` block boots with no rewrite and serves its metadata; the
-//!   same settings under `auth.issuance` are refused, naming the key. (1.5.5 had no `oauth_as:`
+//! - A 1.6.0 deployment with an `issuer:` block boots with no rewrite and serves its metadata; the
+//!   same settings under `auth.issuance` are refused, naming the key. (1.5.5 had no `issuer:`
 //!   block and no MCP plane, so no 1.5.5 document carries one.)
 //!
 //! Every fact here crossed a socket or the command line of the real binary.
@@ -67,20 +67,20 @@ fn a_1_6_0_config_with_oauth_as_boots_unchanged_and_auth_issuance_is_refused() {
     let deployment = Deployment::new("issuer-1-6-0").section(
         "tools:\n  canonical_uri: \"http://127.0.0.1:{data_port}/mcp\"\n  \
          routes:\n    \"2\": { audience: \"http://127.0.0.1:{data_port}/mcp\" }\n\
-         oauth_as: { default_grant: [read] }\n",
+         issuer: { default_grant: [read] }\n",
     );
     let public_url = deployment.public_url();
     let node = deployment.boot();
     let written = std::fs::read_to_string(node.config_path()).expect("the node's config reads");
     assert!(
-        written.contains("oauth_as: { default_grant: [read] }"),
+        written.contains("issuer: { default_grant: [read] }"),
         "the deployment carries the block: {written}"
     );
     assert_serves_metadata(node.data, &public_url, || node.log());
     assert_eq!(
         std::fs::read_to_string(node.config_path()).expect("the node's config reads"),
         written,
-        "a 1.6.0 document with oauth_as: boots with no rewrite"
+        "a 1.6.0 document with issuer: boots with no rewrite"
     );
     let (valid, out) = validate(&node.config_path());
     assert!(valid, "the served deployment validates: {out}");
@@ -88,7 +88,7 @@ fn a_1_6_0_config_with_oauth_as_boots_unchanged_and_auth_issuance_is_refused() {
     // The same settings under `auth.issuance`: no such key, and the refusal names it.
     let refused = node.config_path().with_file_name("config-issuance.yaml");
     let moved = written
-        .replace("oauth_as: { default_grant: [read] }\n", "")
+        .replace("issuer: { default_grant: [read] }\n", "")
         .replacen(
             "\nauth:\n",
             "\nauth:\n  issuance: { default_grant: [read] }\n",

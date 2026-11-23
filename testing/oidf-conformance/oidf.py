@@ -5,8 +5,8 @@
 
 The suite is SELF-HOSTED at a pinned release (its own published images, pinned by digest) and driven
 headless by its own runner, `scripts/run-test-plan.py`, from the release's own source. The subject is
-busbar built from this checkout, booted as an OAuth 2.0 authorization server (`oauth_as:`) on a TLS
-listener, in the FAPI 2.0 Security Profile posture (`oauth_as.fapi2: true`).
+busbar built from this checkout, booted as an OAuth 2.0 authorization server (`issuer:`) on a TLS
+listener, in the FAPI 2.0 Security Profile posture (`issuer.fapi2: true`).
 
 THE PLAN. The suite at the pin has NO plain-OAuth2 server plan: `openid=plain_oauth` is a variant of
 the FAPI 2.0 Security Profile Final OP plan (`fapi2-security-profile-final-test-plan`), and it is
@@ -686,7 +686,7 @@ def subject_config(*, fapi2, data, admin, issuer, pki, plugins, jwks_url, client
         "providers": {},
         "models": {},
         "tls": {"cert": {"file": os.path.join(pki, "chain.pem")}, "key": {"file": os.path.join(pki, "leaf.key")}},
-        "oauth_as": {
+        "issuer": {
             "issuer": issuer,
             "default_grant": [SCOPE],
             "fapi2": fapi2,

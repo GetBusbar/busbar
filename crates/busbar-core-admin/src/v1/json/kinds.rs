@@ -83,7 +83,7 @@ const CORE_SECTIONS: [(&str, &[&str]); 9] = [
     ("units", &["global_hooks", "records"]),
     ("limits", &["groups", "limits", "export_limits"]),
     ("ledger", &["rate_card"]),
-    ("credentials", &["auth", "credentials", "oauth_as"]),
+    ("credentials", &["auth", "credentials", "issuer"]),
     ("durability", &[]),
     ("connector", &[]),
     ("trust", &[]),

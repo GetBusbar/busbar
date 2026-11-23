@@ -479,20 +479,20 @@ pub(crate) enum AsBuildError {
 impl std::fmt::Display for AsBuildError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            AsBuildError::SigningKey(e) => write!(f, "oauth_as.signing_key: {e}"),
+            AsBuildError::SigningKey(e) => write!(f, "issuer.signing_key: {e}"),
             AsBuildError::SigningKeyMaterial(e) => write!(
                 f,
-                "oauth_as.signing_key: {e}. It must be a base64-encoded PKCS#8 v1 DER P-256 private \
+                "issuer.signing_key: {e}. It must be a base64-encoded PKCS#8 v1 DER P-256 private \
                  key — what `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
                  -outform DER | base64` produces."
             ),
             AsBuildError::NoCustody => f.write_str(
-                "no oauth_as.signing_key is configured and core holds no at-rest key (it is \
+                "no issuer.signing_key is configured and core holds no at-rest key (it is \
                  derived from auth.signing_key) to seal a generated one, and a private key is \
                  never kept in the store in the clear. Set auth.signing_key, or set \
-                 oauth_as.signing_key (a secret reference).",
+                 issuer.signing_key (a secret reference).",
             ),
-            AsBuildError::Service(e) => write!(f, "oauth_as: {e}"),
+            AsBuildError::Service(e) => write!(f, "issuer: {e}"),
             AsBuildError::Crypto(e) => write!(f, "oauth_as.crypto: {e}"),
         }
     }
@@ -805,7 +805,7 @@ pub(crate) fn seam_settle<C: crate::Connections>(
     })
 }
 
-/// The resolved `oauth_as.signing_key`, or why it is missing.
+/// The resolved `issuer.signing_key`, or why it is missing.
 fn signing_key_of(secrets: Vec<(String, SecureString)>) -> Result<SecureString, String> {
     secrets
         .into_iter()
@@ -823,13 +823,13 @@ fn signing_key_of(secrets: Vec<(String, SecureString)>) -> Result<SecureString, 
 enum Dormant {
     /// A precondition is not met: info, it is a deployment that does not issue.
     Unmet(&'static str),
-    /// The configuration cannot be served as it stands. With an `oauth_as:` block written this is
+    /// The configuration cannot be served as it stands. With an `issuer:` block written this is
     /// the operator's ask refused: the build fails, naming the key. With none it is a deployment
     /// that never asked: warn, and serve nothing.
     Refused(String),
 }
 
-/// `oauth_as.signing_key` as written is a base64 PKCS#8 v1 DER P-256 private key, or why not.
+/// `issuer.signing_key` as written is a base64 PKCS#8 v1 DER P-256 private key, or why not.
 /// Judged before any precondition, so a deployment that does not issue yet learns it too.
 fn judge_key_material(b64: &str) -> Result<(), AsBuildError> {
     use base64::Engine as _;
@@ -860,7 +860,7 @@ fn admin_moved(bound: &Result<String, String>, candidate: &Result<String, String
 const NO_RESOURCE: &str =
     "no route admits core-issued credentials, so no token it issued would be admitted";
 
-/// `generation`, serving nothing for `why`, in its one boot line. With an `oauth_as:` block written
+/// `generation`, serving nothing for `why`, in its one boot line. With an `issuer:` block written
 /// a refusal is the operator's ask refused: the build fails, naming the key.
 fn dormant(why: Dormant, written: bool, generation: Generation) -> Result<Generation, String> {
     match why {
@@ -899,7 +899,7 @@ fn unsettled(pending: Pending, publication: Option<Issuer>) -> Settling {
 ///
 /// A missing precondition (no `public_url`, no core store, no route that admits what it issues)
 /// is a dormant generation. What the operator wrote and this owner cannot serve is an `Err` naming
-/// the key, so boot and the apply are refused before any plane opens: an `oauth_as:` block that
+/// the key, so boot and the apply are refused before any plane opens: an `issuer:` block that
 /// cannot be built (its settings, its `signing_key`, an `issuer` other than `public_url`, nothing
 /// to sign with), and a reload that moves the admin origin of an issuer that publishes approval
 /// pages (a block is written, or the running generation serves). What matters only to a generation
@@ -1062,9 +1062,9 @@ async fn serve_over<C: crate::Connections>(
     if generated_key {
         diag_warn!(
             ISSUER_EPHEMERAL_SIGNING_KEY,
-            "core issuer: no oauth_as.signing_key configured; signing with the key generated once \
+            "core issuer: no issuer.signing_key configured; signing with the key generated once \
              for the deployment and kept in the core store sealed under core's at-rest key. Set \
-             `oauth_as.signing_key` (a secret reference) to hold it in your own secret store."
+             `issuer.signing_key` (a secret reference) to hold it in your own secret store."
         );
     }
 

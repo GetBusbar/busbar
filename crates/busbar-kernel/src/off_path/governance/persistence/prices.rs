@@ -153,6 +153,10 @@ pub struct StoredEntry {
     pub correction: Option<Vec<u8>>,
 }
 
+/// The layout version of a stored entry. 2: the whole rate card is stored under `rate_card` (1.6-dev
+/// entries wrote it under `card`, version 1; the migrator moves them, this reader refuses them).
+const ENTRY_VERSION: u32 = 2;
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 /// `C` is the rate card in its canonical JSON form; the codec names that type only inside the
@@ -170,7 +174,7 @@ struct EntryJson<C> {
     writer: u64,
     #[serde(default)]
     set: Vec<String>,
-    card: C,
+    rate_card: C,
     #[serde(default)]
     correction: Option<String>,
 }
@@ -181,7 +185,7 @@ impl StoredEntry {
         let rate_card: json::Value =
             json::parse_value(&self.rate_card.to_bytes()).unwrap_or_default();
         let json = EntryJson {
-            v: 1,
+            v: ENTRY_VERSION,
             from: self.effective_from,
             until: self.effective_until,
             appended_at: self.appended_at,
@@ -190,7 +194,7 @@ impl StoredEntry {
             base: self.base.map(|k| k.hex()),
             writer: self.writer,
             set: self.set_fields.clone(),
-            card: rate_card,
+            rate_card,
             correction: self.correction.as_deref().map(hex::encode),
         };
         json::to_vec(&json).unwrap_or_default()
@@ -199,14 +203,14 @@ impl StoredEntry {
     pub fn from_value(key: EntryKey, value: &[u8]) -> std::result::Result<Self, String> {
         let json: EntryJson<busbar_contract::json::Value> = busbar_contract::json::parse(value)
             .map_err(|e| format!("rate-card entry {key}: not an entry: {e}"))?;
-        if json.v != 1 {
+        if json.v != ENTRY_VERSION {
             return Err(format!(
                 "rate-card entry {key}: version {} is not known",
                 json.v
             ));
         }
         let rate_card = RateCardFields::from_bytes(
-            &busbar_contract::json::to_vec(&json.card)
+            &busbar_contract::json::to_vec(&json.rate_card)
                 .map_err(|e| format!("rate-card entry {key}: {e}"))?,
         )?;
         let base = match json.base {

@@ -37,7 +37,7 @@ use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _, Value}
 use e2e_support::{bearer, send, Deployment, Node, Reply, ADMIN_TOKEN};
 
 const METADATA: &str = "/.well-known/oauth-authorization-server";
-/// The one scope the operator lets a self-registered client ask for (`oauth_as.default_grant`).
+/// The one scope the operator lets a self-registered client ask for (`issuer.default_grant`).
 const SCOPE: &str = "read";
 /// The client's loopback redirect URI (RFC 8252 s7.3). The node only names it in a `Location`;
 /// nothing dials it.
@@ -64,7 +64,7 @@ fn issuing(tag: &str) -> Deployment {
     Deployment::new(tag).section(&format!(
         "tools:\n  canonical_uri: \"http://127.0.0.1:{{data_port}}/mcp\"\n  \
          routes:\n    \"2\":\n      audience: \"http://127.0.0.1:{{data_port}}/mcp\"\n\
-         oauth_as: {{ default_grant: [{SCOPE}] }}\n"
+         issuer: {{ default_grant: [{SCOPE}] }}\n"
     ))
 }
 
