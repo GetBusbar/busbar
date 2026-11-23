@@ -30,6 +30,11 @@ that version's (`crates/plugin-loader/src/admit.rs`). Use the SDK constants rath
 numbers. The new 1.6.0 interface items are listed in
 [plugin interface 1.6 growth](plugin-interface-1.6-growth.md).
 
+Auth: the `Auth` trait gained the optional `frame` method (`M_FRAME`, slot 5). Its SDK default answers
+unsupported, so an auth image without a `STYLE_FRAME` style needs no code change; it only re-packs against
+the new auth fingerprint. A `STYLE_FRAME` style also states `STYLE_PER_REQUEST`, answers `CHAIN_SEED` from
+`outbound`, and implements `frame` (FR_OUT and FR_CHAIN_NEXT).
+
 ## One header, one symbol
 
 A plugin's only busbar dependency is `busbar-plugin-abi`; its one busbar dev-dependency is the test
