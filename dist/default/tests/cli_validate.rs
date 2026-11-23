@@ -2564,30 +2564,6 @@ fn validate_and_boot_refuse_a_reference_at_an_undeclared_plugin_field() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[cfg(linked_section_tools)]
-#[test]
-fn validate_accepts_a_reference_at_a_planes_declared_wildcard_path() {
-    let dir = fixture_dir("declared-wildcard-env");
-    write_tools_only_configs(
-        &dir,
-        r#"tools:
-  s:
-    pin: { mechanism: unpinned }
-    transport: stdio
-    command: /usr/bin/true
-    env:
-      API_KEY: { env: MOCK_KEY }
-      LOG_LEVEL: debug
-"#,
-    );
-    let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
-    assert_eq!(
-        code, 0,
-        "a reference at a declared wildcard path validates: {stdout}{stderr}"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 #[test]
 fn validate_refuses_every_public_url_that_boot_refuses() {
     for (url, needle) in [

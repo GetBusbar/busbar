@@ -204,12 +204,6 @@ fn v0(text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
     crate::moves::run(root, &work.facts.moves, work.report)?;
     catalog::carry_empty_library(root, &work.facts.moves, work.report);
     crate::body_cap::copy_body_cap(root, work.facts.moves.legacy.as_ref(), work.report)?;
-    crate::signed_routes::bind_signed_route(
-        root,
-        template.resolved(),
-        &work.facts.moves.signed_routes,
-        work.report,
-    )?;
     crate::secret_instances::name_modules(root, work.report)?;
     crate::operator_token::report_operator_tokens(
         template.resolved(),
