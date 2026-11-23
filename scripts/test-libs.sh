@@ -214,7 +214,8 @@ test_recording_plane() {
 #                       under the fixture publisher, exactly as root/tests/test_plugins.rs `trusted_config` trusts it;
 #   config.yaml         that Store (its stamped name, settings db_path beside plugins/), the same plugin policy the
 #                       Store is admitted under (BUSBAR-3170), the data listener on loopback at the default port; no
-#                       plane, auth or provisioning consumer (the test refuses one);
+#                       plane, plugin auth or provisioning consumer (the test refuses one); the
+#                       data chain explicitly names core's built-in anonymous member;
 #   transport-identity  the image this distribution assigns the http carrier (dist/default/Cargo.toml
 #                       [package.metadata.busbar.carriers]).
 # Remade on every call (a fresh Store file). Test-key signed: an actual test fixture, never shipping evidence.
@@ -244,7 +245,7 @@ test_native_listener_fixture() {
   sha=$(sha256sum "$archive" | cut -d' ' -f1)
   jq -n --arg store "$repo" --arg db "$dir/application.sqlite" --arg plugins "$dir/plugins" --arg publisher "$TEST_FIXTURE_PUBLISHER" \
     --arg key "$public" --arg url "https://distribution-fixtures.example/$repo.tar.gz" --arg sha "$sha" \
-    '{auth: {chain: []},
+    '{auth: {chain: ["anonymous"], role_bindings: {anonymous: {"*": {}}}},
       store: {module: $store, settings: {db_path: $db}},
       listen: "127.0.0.1:8080",
       plugins: {enabled: true, dir: $plugins,
