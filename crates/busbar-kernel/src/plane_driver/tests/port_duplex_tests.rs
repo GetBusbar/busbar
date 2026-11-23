@@ -53,6 +53,7 @@ enum It {
     UpMsg(u32, &'static [u8]),
     UpBody(&'static [u8]),
     UpEnd,
+    UpCut,
     WakeAt(u64),
     Usage(&'static str, u64),
     Attempt(u32, u32),
@@ -82,6 +83,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
             },
             It::UpBody(bytes) => PlaneOut::UpBody(bytes),
             It::UpEnd => PlaneOut::UpEnd,
+            It::UpCut => PlaneOut::UpCut,
             It::WakeAt(at) => PlaneOut::WakeAt(*at),
             It::Usage(class, amount) => PlaneOut::Usage {
                 class,
@@ -424,6 +426,7 @@ impl Effects for Fx<'_> {
 struct Wire {
     written: Mutex<Vec<(u32, Vec<u8>)>>,
     closed: AtomicUsize,
+    orderly: AtomicUsize,
     /// How many messages the far end takes before a write fails (`None` = all).
     takes: Option<usize>,
     /// The code the far end closed with, where its failure is its own close with a code.
@@ -474,6 +477,7 @@ impl UpChunks for Rest {
     }
 
     async fn close(&mut self) {
+        self.wire.orderly.fetch_add(1, Ordering::SeqCst);
         self.wire.closed.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -1520,4 +1524,30 @@ fn one_wake_time_serves_two_deadlines_rearmed_on_each_timer_piece() {
             "end".to_owned(),
         ]
     );
+}
+
+#[test]
+fn frame_auth_only_up_end_is_an_orderly_session_close() {
+    for (ending, orderly) in [
+        (vec![It::UpEnd, It::End, It::Finish], 1),
+        (vec![It::UpCut, It::End, It::Finish], 0),
+        (vec![It::End, It::Finish], 0),
+    ] {
+        let ran = Session::new(vec![says(TEXT, b"message")], vec![commit(), ending]).run();
+        assert!(ran.result.is_ok(), "{:?}", ran.result);
+        assert_eq!(ran.wire.closed.load(Ordering::SeqCst), 1);
+        assert_eq!(ran.wire.orderly.load(Ordering::SeqCst), orderly);
+    }
+}
+
+#[test]
+fn frame_auth_caller_gone_cannot_trigger_a_terminator() {
+    let ran = Session::new(
+        vec![Step::Caller(ClientEvent::Gone)],
+        vec![commit(), over()],
+    )
+    .run();
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    assert_eq!(ran.wire.closed.load(Ordering::SeqCst), 1);
+    assert_eq!(ran.wire.orderly.load(Ordering::SeqCst), 0);
 }
