@@ -96,11 +96,16 @@ impl VerifiedKeyAuthority {
         &self.original
     }
 
-    /// The verified token's expiry (`exp`, Unix seconds).
+    /// When the verified standing ends (Unix seconds): a stored key's token `exp`; a delegate's
+    /// the earlier of its token `exp` and its root row's expiry, as its effective key states it
+    /// (design s5), so a connection watched until then is cut when either lapses.
     pub(crate) fn expires_at(&self) -> u64 {
         match &self.proof {
             Proof::Key(token) => token.claims().exp,
-            Proof::Delegate(delegate) => delegate.claims.exp,
+            Proof::Delegate(delegate) => self
+                .original
+                .expires_at
+                .map_or(delegate.claims.exp, |row| row.min(delegate.claims.exp)),
         }
     }
 
