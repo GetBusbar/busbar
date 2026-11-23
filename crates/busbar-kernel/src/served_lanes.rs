@@ -126,7 +126,7 @@ impl<'s> ServedLanes<'s> {
 
     /// The lane (`model`, `provider`) as serving holds it, taken out of the read: `None` where
     /// no seat walks it.
-    pub fn take(&mut self, model: &str, provider: &str) -> Option<ServedLane> {
+    pub fn take(&mut self, model: &'s str, provider: &'s str) -> Option<ServedLane> {
         self.lanes.remove(&(model, provider))
     }
 
