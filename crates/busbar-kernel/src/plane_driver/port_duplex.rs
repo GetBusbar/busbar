@@ -28,12 +28,6 @@
 //! an endpoint send it ([`caller_close_code`], [`Ending::UpstreamClosed`]); every other code, and a failure
 //! with none, is the failure's close ([`Ending::UpstreamFailed`]).
 //!
-//! A REFUSED SESSION. A plane that answers REFUSED after its commit (a Gemini caller's `setup` naming a
-//! model the caller may not use, which arrives only after the 101) ends the caller's side refused, not as a
-//! failure: the connection writes core's refusal with the code's neutral status and core's own words
-//! ([`refused_session`], [`Ending::Refused`]; transport-ws: close 1008 with that reason). No plugin text
-//! reaches the caller (I2) and no ABI record changes: REFUSED is already a `piece` answer.
-//!
 //! MONEY. The unit was opened and its money admitted before the plane's FORWARD was walked (the pending
 //! admission of the request, exactly as for a data request), so nothing here admits anything. Every answer's
 //! USAGE is the session's running total ([`Task::usage`]); it is shown to the effects after every answer
@@ -60,7 +54,6 @@ use busbar_plugin_abi::plane::{
 };
 use busbar_plugin_abi::records::Reply;
 use busbar_ports::codec::plane::encode_refusal;
-use busbar_ports::PortError;
 
 use super::port_session::{
     hand_out, policy_end, screen_out, Answer, Calls, Effects, OutputWindow, SessionError, Task,
@@ -133,47 +126,6 @@ pub enum Ending {
     /// The engine is draining: the caller's close is the restart's (CR_DRAIN, WebSocket 1012), written by
     /// the connection, not the plane's orderly end.
     Draining,
-    /// The plane refused the committed session: the caller's side is ended refused, the reason in core's
-    /// words ([`SessionRefusal`]).
-    Refused(SessionRefusal),
-}
-
-/// The plane refused the committed session (a REFUSED answer after the 101): the caller's side is ended
-/// refused, in core's words, with the neutral status of the plane's code (transport-ws: 4xx is close code
-/// 1008 with the text as its reason, RFC 6455 section 7.4.1), never as a failure (1011).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SessionRefusal {
-    /// Neutral status, 400..=599.
-    pub status: u32,
-    /// Core's text for it (never the plane's, I2), short enough for a close frame's reason.
-    pub text: &'static str,
-}
-
-/// The refusal the caller's side is ended with when the plane refused its committed session with `code`
-/// (`busbar_plugin_abi::fail::refused`).
-#[must_use]
-pub const fn refused_session(code: u32) -> SessionRefusal {
-    use busbar_plugin_abi::fail::refused as r;
-    let (status, text) = match code {
-        r::R_INVALID | r::R_UNSUPPORTED | r::R_VERSION => (
-            400,
-            "the plane refused this session: the request is invalid",
-        ),
-        r::R_AUTH_REQUIRED | r::R_BAD_CREDENTIAL | r::R_EXPIRED => {
-            (401, "the plane refused this session: not authenticated")
-        }
-        r::R_DENIED | r::R_POLICY | r::R_NOT_TRUSTED => {
-            (403, "the plane refused this session: not permitted")
-        }
-        r::R_NOT_FOUND => (404, "the plane refused this session: not found"),
-        r::R_NO_ROUTE => (
-            503,
-            "the plane refused this session: no upstream is available",
-        ),
-        r::R_RATE_LIMITED | r::R_BUDGET => (429, "the plane refused this session: limit reached"),
-        _ => (400, "the plane refused this session"),
-    };
-    SessionRefusal { status, text }
 }
 
 /// The close code the caller is written when the far end closed with `upstream` (the transport's own
@@ -222,9 +174,6 @@ struct LimitHold {
     over: bool,
     /// The response producer waits for that.
     supervisor: Option<Waker>,
-    /// The plane refused the committed session: the connection ends the caller's side refused with this,
-    /// once its feed has drained, not as a failure.
-    refused: Option<SessionRefusal>,
 }
 
 /// `waiting` is woken by `cx`'s waker from here on.
@@ -270,13 +219,6 @@ impl SessionLimit {
     #[must_use]
     pub fn reached(&self) -> bool {
         self.hold().reached
-    }
-
-    /// The plane refused the committed session: what the connection ends the caller's side with, when
-    /// its feed ends without the answer's END ([`ClientMessages::ending`] records it).
-    #[must_use]
-    pub fn refused(&self) -> Option<SessionRefusal> {
-        self.hold().refused
     }
 
     /// Whether the supervisor saw the limit pass; if not, `cx` is woken when it does.
@@ -451,9 +393,6 @@ impl ClientMessages {
 
     /// The session is ending for `cause`; told before the END item that follows it is handed over.
     pub fn ending(&self, cause: Ending) {
-        if let Ending::Refused(refusal) = cause {
-            self.limit.hold().refused = Some(refusal);
-        }
         self.end().cause = Some(cause);
     }
 }
@@ -917,14 +856,6 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
         Ok(())
     }
     .await;
-    // The plane refused its committed session (a REFUSED answer after the 101): unless the session is
-    // already ending for a cause of its own, the caller's side is ended refused, in core's words, not as
-    // a failure (transport-ws: close 1008 with the reason, where a failure is 1011).
-    if let Err(SessionError::Port(PortError::Refused { code, .. })) = &outcome {
-        if client.cause().is_none() {
-            client.ending(Ending::Refused(refused_session(*code)));
-        }
-    }
     // Every exit lets the far end go: its close frame when it is still open, nothing when it already ended.
     // No exit here is the plane's UP_END (that was applied above): an open body is shut unended and reset.
     relay.close_up(false).await;

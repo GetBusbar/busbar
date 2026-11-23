@@ -2319,21 +2319,9 @@ where
     drive_inner(conn, io, progress, wiring, parked, None)
 }
 
-/// How core ends a stream whose feed ended without its E_END ([`FeedEnd`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FeedEnding {
-    /// Core closes the connection with this CR_* reason (`emit(0, E_CLOSE, reason)`).
-    Close(u32),
-    /// Core ends the stream refused with this neutral status (400..=599) and core text
-    /// (`emit(stream, E_REFUSE, status | E_REFUSE_HEAD_SENT?, text)`; transport-ws: a close frame,
-    /// 4xx = 1008, with the text as its reason), in place of the failure refusal a cut feed gets.
-    Refuse { status: u32, text: &'static str },
-}
-
-/// Core's policy for ending a stream when a truncated feed has drained. It is
-/// consulted only at feed EOF, after earlier pieces and their transport output flushed;
-/// `None` = the stream is refused as a cut feed (500, core's text).
-pub type FeedEnd = Arc<dyn Fn(u64) -> Option<FeedEnding> + Send + Sync>;
+/// Core's policy for closing a connection when a truncated feed has drained. It is
+/// consulted only at feed EOF, after earlier pieces and their transport output flushed.
+pub type FeedEnd = Arc<dyn Fn(u64) -> Option<u32> + Send + Sync>;
 
 /// Drive with a core-owned feed completion policy, for an adopted connection whose
 /// deadline ending must be delivered before core closes it. No plugin wire changes.
@@ -2667,8 +2655,7 @@ where
                     }
                 }
                 Step::Feed(Next::Piece(stream, None)) => {
-                    let ending = feed_end.as_ref().and_then(|policy| policy(stream));
-                    if let Some(FeedEnding::Close(reason)) = ending {
+                    if let Some(reason) = feed_end.as_ref().and_then(|policy| policy(stream)) {
                         return Box::pin(close_by_core(
                             conn,
                             io,
@@ -2680,13 +2667,8 @@ where
                         ))
                         .await;
                     }
-                    // Core's feed ended before the stream did: end it refused, in core's words (the
-                    // policy's refusal, else the cut feed's). The owner's answer was cut: its record is
-                    // what stood, never `whole`.
-                    let (status, text) = match ending {
-                        Some(FeedEnding::Refuse { status, text }) => (status, text),
-                        _ => (FEED_GONE_STATUS, FEED_GONE_TEXT),
-                    };
+                    // Core's feed ended before the stream did: end it refused, in core's words. The
+                    // owner's answer was cut: its record is what stood, never `whole`.
                     let head_sent = task
                         .slots
                         .by_stream
@@ -2697,7 +2679,7 @@ where
                     }
                     io.ledger().cut(stream);
                     io.ledger().emitting(stream, wire::E_REFUSE, 0);
-                    conn.refuse(stream, status, head_sent, text, now)
+                    conn.refuse(stream, FEED_GONE_STATUS, head_sent, FEED_GONE_TEXT, now)
                         .map(|_| ())
                 }
                 Step::Feed(Next::Opening(piece)) => {
