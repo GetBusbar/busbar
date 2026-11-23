@@ -17,10 +17,12 @@ fn header_row(word: &str, key_header: Option<&str>) -> ProtocolAuth {
     ProtocolAuth {
         word: word.into(),
         style: style.into(),
-        settings: format!(
-            "{{{header}\"own\":{{}},\"passthrough\":{{}},\"families\":[],\"protocol\":\"{word}\"}}"
-        )
-        .into(),
+        settings: Settings::Stated(
+            format!(
+                "{{{header}\"own\":{{}},\"passthrough\":{{}},\"families\":[],\"protocol\":\"{word}\"}}"
+            )
+            .into(),
+        ),
     }
 }
 
@@ -627,7 +629,7 @@ fn a_stated_binding_is_bound_opaque_with_the_providers_own_credential() {
         vec![ProtocolAuth {
             word: "word-core-never-saw".into(),
             style: "style-core-never-saw".into(),
-            settings: settings.into(),
+            settings: Settings::Stated(settings.into()),
         }],
     )];
     let styles = vec![("some-auth-image", vec!["style-core-never-saw"])];
@@ -662,7 +664,7 @@ fn a_stated_style_nobody_declares_refuses_and_a_keyless_provider_binds_nothing()
         vec![ProtocolAuth {
             word: "w".into(),
             style: "undeclared".into(),
-            settings: "{}".into(),
+            settings: Settings::Stated("{}".into()),
         }],
     )];
     let styles = styles();
