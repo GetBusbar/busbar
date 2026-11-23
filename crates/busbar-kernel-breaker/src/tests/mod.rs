@@ -420,6 +420,60 @@ fn applying_a_cap_only_lowers_a_finite_balance() {
 }
 
 #[test]
+fn a_higher_cap_creates_room_for_outstanding_refunds_without_refilling() {
+    let budget = LifetimeBudget::limited(4);
+    assert!(budget.spend());
+    assert!(budget.spend());
+    budget.cap_remaining(1);
+    assert_eq!(budget.remaining(), Some(1));
+    budget.refund();
+    assert_eq!(budget.remaining(), Some(1));
+    budget.cap_remaining(3);
+    assert_eq!(budget.remaining(), Some(1));
+    budget.refund();
+    assert_eq!(budget.remaining(), Some(2));
+}
+
+#[test]
+fn a_zero_cap_or_an_unlimited_budget_ignores_outstanding_refunds() {
+    let finite = LifetimeBudget::limited(1);
+    assert!(finite.spend());
+    finite.cap_remaining(0);
+    finite.refund();
+    assert_eq!(finite.remaining(), Some(0));
+
+    let unlimited = LifetimeBudget::unlimited();
+    assert!(unlimited.spend());
+    unlimited.cap_remaining(1);
+    unlimited.refund();
+    assert_eq!(unlimited.remaining(), None);
+}
+
+#[test]
+fn a_cap_update_racing_a_refund_leaves_the_balance_within_the_new_cap() {
+    let budgets: Vec<_> = (0..64).map(|_| LifetimeBudget::limited(2)).collect();
+    let start = std::sync::Barrier::new(2);
+    for budget in &budgets {
+        assert!(budget.spend());
+    }
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for budget in &budgets {
+                start.wait();
+                budget.refund();
+            }
+        });
+        for budget in &budgets {
+            start.wait();
+            budget.cap_remaining(1);
+        }
+    });
+    for budget in &budgets {
+        assert_eq!(budget.remaining(), Some(1));
+    }
+}
+
+#[test]
 fn refunding_at_the_counter_ceiling_preserves_the_balance() {
     let budget = LifetimeBudget::limited(i64::MAX);
     budget.refund();
@@ -858,6 +912,10 @@ fn a_shared_budget_is_the_units_budget() {
     held.restore(-4);
     assert_eq!(unit.budget_remaining(dest), Some(0));
     assert!(!unit.spend_budget(dest));
+    held.restore(7);
+    assert_eq!(unit.budget_remaining(dest), Some(7));
+    held.cap_remaining(2);
+    assert_eq!(unit.budget_remaining(dest), Some(2));
     let unlimited = LifetimeBudget::unlimited();
     unlimited.restore(7);
     assert_eq!(unlimited.remaining(), None);

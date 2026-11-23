@@ -1934,6 +1934,53 @@ mod walked_breaker {
         assert!(cell.probe_in_flight());
     }
 
+    #[tokio::test]
+    async fn an_unfinished_answer_refunds_under_the_published_lower_cap() {
+        use crate::config::transaction::{config_transaction, Outcome as ConfigOutcome, TxnError};
+        use crate::state::AppHandle;
+
+        let t = super::token();
+        let breaker = Walked::new();
+        breaker.unit.set_budget(DEST, 4);
+        let ledger = breaker.unit.budget(DEST).unwrap();
+        let served = ProbeEgress::answering(200);
+        let egress = walked(&served, fixed(&breaker), walk_clock().0);
+        let far = egress.unit(route());
+        assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+        assert!(far.send(&t, request()).await);
+        assert!(far.next(&t).await.is_some());
+        assert_eq!(
+            ledger.remaining(),
+            Some(3),
+            "the answer's head spent one unit"
+        );
+
+        let handle = Arc::new(AppHandle::new(crate::inbound::native::tests::app()));
+        let staged = Arc::clone(&ledger);
+        config_transaction(&handle, |txn| {
+            let prior = Arc::clone(txn.app());
+            Ok::<_, TxnError>(ConfigOutcome::asynchronous(async move {
+                let mut next = (*prior).clone();
+                next.publication_generation = crate::config::generation::reserve(Some(&prior))
+                    .await
+                    .map_err(TxnError::Validation)?;
+                next.stage_request_budgets(Arc::new(move || staged.cap_remaining(1)))
+                    .map_err(TxnError::Validation)?;
+                Ok(ConfigOutcome::commit(Arc::new(next), || Ok(()), ()))
+            }))
+        })
+        .await
+        .expect("the lower cap is published");
+        assert_eq!(ledger.remaining(), Some(1));
+
+        drop(far);
+        assert_eq!(
+            ledger.remaining(),
+            Some(1),
+            "the unfinished answer's refund"
+        );
+    }
+
     /// v1.5.5 `budget_refunds_and_probe_releases_keep_their_originating_unit` (cut-root/TESTS.tsv:484): a
     /// unit's walk keeps the breaker of the generation it started under. A request-count budget unit
     /// spent under the first generation and refunded after an apply returns to the first generation; a
