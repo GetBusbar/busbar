@@ -20,7 +20,7 @@
 //! The status, then the body (data0), then the headers as PAIR records (data1) go to a [`Reply`]
 //! (`NeedOut` in production), so a body never sits in a buffer of its own.
 //!
-//! A FETCH the plugin flagged "status only" (core 3.0) is the same exchange up to the response head:
+//! A FETCH the plugin flagged "status only" (core 2.0) is the same exchange up to the response head:
 //! the same judgement of its one connection, the same proxy, trust, certificate, header cap and
 //! deadline. It then answers the status and the headers and reads NO body: the body cap is not
 //! applied to bytes nobody keeps, and the connection is dropped with the exchange, as every FETCH

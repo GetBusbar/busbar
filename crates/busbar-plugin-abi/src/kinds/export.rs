@@ -6,7 +6,7 @@
 crate::kind! {
     /// An exporter ships what core hands it. Core owns batching, retries, backoff, drop policy and which streams go where.
     /// Round 33: core also mints every delivery's identity and decides custody; the plugin reports the level it reached.
-    pub trait Export: kind = 5, abi = 4 {
+    pub trait Export: kind = 5, abi = 3 {
         views {
         }
         pods {

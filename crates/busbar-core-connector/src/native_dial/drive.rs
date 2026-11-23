@@ -27,14 +27,14 @@
 //!
 //! `NativeDial` gains `tunnel: Option<Tunnel>`; `NativeHead` gains `sealed_in_clear: bool` (the
 //! destination's own plaintext acceptance, `Connector::sealed_in_clear`), passed to
-//! `seal_and_encode` as `destination_accepts`; `Act` gains the transport 2.0 variants `out_of`
+//! `seal_and_encode` as `destination_accepts`; `Act` gains the transport 1.0 variants `out_of`
 //! reads (`Session`, `Busy`, `NoNewLanes`, `WireSealed`, and `WireEnd { stream, how, arg }`,
 //! `Reset { stream, code, flags }`, `WirePart { class: u32, .. }`), which the session adapter makes
 //! with `crate::outbound::records::decode`; `TransportConn` gains
 //! `consumed(stream, count, now)` = `emit(stream, E_CONSUMED)` with the count in `credit`.
 //!
 //! Fields it loses: `fallback` (the race holds the addresses), `agreed`'s use in `multiplexes()`
-//! (the session states it), `paused` (transport 2.0 has no PAUSE/RESUME), and the two constants
+//! (the session states it), `paused` (transport 1.0 has no PAUSE/RESUME), and the two constants
 //! `WRITE_HELD_MAX` / `INBOX_HELD_MAX` as bounds of a multiplexed session (the windows are).
 
 use std::io;

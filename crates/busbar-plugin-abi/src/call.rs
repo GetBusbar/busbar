@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The positional codec of the one call shape (core 3.0, interface revision C.3).
+//! The positional codec of the one call shape (core 2.0, interface revision C.3).
 //!
 //! Every method of every kind crosses as one `Call { session, mono_ns, head, texts, blobs }`. A method's
 //! typed arguments map onto the three positional fields by one rule, applied to its arguments in

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The plugin-side entries (IF §6.4; core 3.0, interface revision C.3) and the safe `Image` trait `kind!`
+//! The plugin-side entries (IF §6.4; core 2.0, interface revision C.3) and the safe `Image` trait `kind!`
 //! and `plugin!` implement.
 //!
 //! Every entry has the one shape `Entry(inst, host, &Call, &mut RawOut)`. There are five kind shims, one per
@@ -170,7 +170,7 @@ std::thread_local! {
 
 /// The host's one clock reading for the operation whose entry is running on this thread (monotonic
 /// nanoseconds, the WAKE_AT clock), or 0 when the host gave none or no entry is running. A plugin reads the
-/// time here instead of calling back into the host (core 3.0).
+/// time here instead of calling back into the host (core 2.0).
 pub fn mono_ns() -> u64 {
     MONO.try_with(Cell::get).unwrap_or(0)
 }

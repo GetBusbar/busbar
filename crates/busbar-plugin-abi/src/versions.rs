@@ -13,16 +13,19 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 use crate::types::KindCode;
 
-/// The core contract's first number: the old "mechanism" 2 plus one (the one call shape).
-pub const CORE: u32 = 3;
-/// Each kind's first number is its previous value plus one: every kind moves once, with the call shape.
-pub const STORE: u32 = 4;
-pub const SECRET: u32 = 3;
-pub const AUTH: u32 = 4;
-pub const HOOK: u32 = 3;
-pub const EXPORT: u32 = 4;
-pub const PLANE: u32 = 2;
-pub const TRANSPORT: u32 = 2;
+/// The core contract's first number: 1.5.5's `TRANSPORT_VERSION` (1) plus one. A release moves a first number
+/// at most once, however many changes it carries (the owner's ABI-VERSION rule; `tests/abi_1_5_5_freeze.rs`
+/// checks every number here against 1.5.5's, read from `tests/fixtures/abi-1.5.5.tsv`).
+pub const CORE: u32 = 2;
+/// Each kind's first number is its 1.5.5 number plus one (store 2, secret 1, auth 2, hook 1, export 2 in
+/// 1.5.5); a kind 1.5.5 did not have (plane, transport) starts at 1.
+pub const STORE: u32 = 3;
+pub const SECRET: u32 = 2;
+pub const AUTH: u32 = 3;
+pub const HOOK: u32 = 2;
+pub const EXPORT: u32 = 3;
+pub const PLANE: u32 = 1;
+pub const TRANSPORT: u32 = 1;
 
 /// The second number this source speaks, per contract. Until a contract's first line is cut at a qa
 /// promotion this is 0 and unreleased: a dev build stamps `first.0` with the fingerprint of the interface
@@ -44,7 +47,7 @@ pub const ENGINE: EngineVersion = EngineVersion {
     _reserved: 0,
 };
 /// The stamp's engine range is a statement a plugin author makes about a known bad engine. Its default is
-/// "any": these two bounds. (Before core 3.0 the default was the engine's own minor line, which refused a
+/// "any": these two bounds. (Before core 2.0 the default was the engine's own minor line, which refused a
 /// plugin built for 1.6 on 1.7 even when no contract had changed.)
 pub const ENGINE_ANY_MIN: EngineVersion = EngineVersion {
     major: 0,

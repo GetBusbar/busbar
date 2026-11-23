@@ -3,7 +3,7 @@
 
 //! #408 appends the selected descriptor admission bytes to the existing Target prefix.
 //!
-//! Since the one call shape (core 3.0, interface revision C.3) a view crosses field by field through the
+//! Since the one call shape (core 2.0, interface revision C.3) a view crosses field by field through the
 //! positional codec, not as a C struct: the prefix is the view's wire order (`call.rs`), so an image built
 //! before #408 reads every field it knows from the front of each call field and never sees `admission`.
 

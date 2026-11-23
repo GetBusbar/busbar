@@ -91,7 +91,7 @@ pub struct AdminRate {
 /// Why a plane's routes cannot be mounted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RouteRefused {
-    /// The route states no admission (plane 2.0: one D_ROUTE_ADMISSION per route, no default).
+    /// The route states no admission (plane 1.0: one D_ROUTE_ADMISSION per route, no default).
     NoAdmission { route: u32 },
     /// The route's stated record is incomplete or contradicts itself.
     Record { route: u32, why: RecordRefused },
