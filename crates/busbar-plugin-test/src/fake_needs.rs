@@ -8,7 +8,7 @@
 //! Ordinary scripts answer immediately. An explicit [`FakeNeeds::park_fetch`] script suspends until the
 //! owning operation is dropped, with no State lock held while inspecting or pending. Conns are keyed by
 //! `(instance, chain, conn id)` as the connector keys them (§13), so `release` closes only its own chain's conns;
-//! conn ids and pooled-conn ids are minted per instance from 1 and never repeat (C-POOL-STATE (a), round 19).
+//! conn ids and idle-connection ids are minted per instance from 1 and never repeat (the idle-connection state rule (a), round 19).
 //! Every OPEN and FETCH is recorded, so a suite can hold them against the ENDPOINTs a plugin's `check` declared
 //! (TRANSPORT-SECURITY-POLICY §2, [`FakeNeeds::undeclared`]).
 //! RECORD COMMIT evaluates predicates and publishes mutations under that same lock, scoped by plugin and
@@ -1048,7 +1048,7 @@ mod tests {
         assert_eq!(spent.read(0), Err(NeedErr::Invalid));
     }
 
-    /// C-POOL-STATE (a), the FakeNeeds side (round 19): ids per instance start at 1 and never repeat.
+    /// the idle-connection state rule (a), the FakeNeeds side (round 19): ids per instance start at 1 and never repeat.
     #[test]
     fn ids_are_minted_per_instance_from_one_and_never_repeat() {
         let mut ids = BTreeMap::new();
