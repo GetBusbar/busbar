@@ -177,7 +177,7 @@ pub struct HookContext<'a> {
     /// The request's BUDGET-CHAIN state (the caller key's bucket + every ancestor budget group,
     /// innermost first): `{bucket_id, budget_group?, spend_micros_at_current_rate,
     /// remaining_micros?, window_start, budget_period}` per bucket, derived at the current rate
-    /// card. Omitted when empty (governance off / no key) so pre-cost-model payloads are
+    /// rate card. Omitted when empty (governance off / no key) so pre-cost-model payloads are
     /// byte-identical. The budget-aware-routing READ seam: a hook may downshift on it; busbar
     /// never routes on budget itself.
     #[serde(skip_serializing_if = "<[crate::hooks::BudgetBucketState]>::is_empty")]

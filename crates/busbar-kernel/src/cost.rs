@@ -400,7 +400,7 @@ impl CostModel {
     }
 
     pub fn request_fee_on(&self, plane: &str) -> i64 {
-        // The plane's fee lane is priced by the card its key names: no lane is spelled to ask.
+        // The plane's fee lane is priced by the rate card its key names: no lane is spelled to ask.
         self.card.plane_fee_rate_card(plane).fee()
     }
 
