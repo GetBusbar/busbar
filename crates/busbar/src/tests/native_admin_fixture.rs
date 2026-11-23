@@ -998,8 +998,11 @@ impl Prepared {
 
         // The boot's one request admission (`limits.max_inbound_concurrent`): the node's terminal book
         // is funded from it before anything enters, and both listeners admit under it, as at boot.
+        // The node is the process's own (`plane_node::node`), as `main` serves on it: every GovState
+        // the root builds hands its fee captures to that node (`RootRules::fee_debt_owner`), so on a
+        // private node an admitted unit's fee join never completed and the unit never retired.
         let budget = ProcessAdmission::new(cfg.limits.max_inbound_concurrent);
-        let node = Arc::new(crate::root::plane_node::Node::new());
+        let node = crate::root::plane_node::node();
         node.rebind_terminal_storage(&budget);
         if let Some(book) = &book {
             node.bind_book(Arc::clone(&book.durability));
