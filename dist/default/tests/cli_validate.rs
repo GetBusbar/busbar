@@ -2445,9 +2445,11 @@ fn validate_token_url(token_url: &str, stamped: bool, acceptance: bool) -> (i32,
     (code, out)
 }
 
-/// No address is exempt (SEC-2): a plaintext `token_url` without an acceptance is refused (BUSBAR-3160), on a
-/// public host and on loopback. The one carried case is a 1.5.5 document's loopback `token_url`, for which the
-/// upgrade writes the audited acceptance (UD-60, UPG-FIX-5); a public one gets none and stays refused.
+/// No address is exempt (SEC-2): a plaintext `token_url` without an acceptance is refused, on a public host and
+/// on loopback. The one carried case is a 1.5.5 document's loopback `token_url`, for which the upgrade writes the
+/// audited acceptance (UD-60, UPG-FIX-5); a public one gets none and stays refused. Toward a public host the
+/// oauth binding itself refuses it first (busbar-auth-oauth 64ff4fe judges its endpoint before reading any
+/// credential), naming the key and the host; toward loopback the binding admits it and core's BUSBAR-3160 refuses.
 #[cfg(linked_section_pools)]
 #[test]
 fn validate_refuses_an_http_token_url_on_any_host() {
@@ -2456,8 +2458,9 @@ fn validate_refuses_an_http_token_url_on_any_host() {
             validate_token_url("http://token.example.com/oauth2/token", stamped, false);
         assert_ne!(code, 0, "stamped={stamped}: {out}");
         assert!(
-            out.contains("BUSBAR-3160"),
-            "an http token_url on a public host is refused at --validate: {out}"
+            out.contains("provider 'entra' oauth-client-credentials binding")
+                && out.contains("settings.token_url: must use https (host token.example.com)"),
+            "stamped={stamped}: an http token_url on a public host is refused at --validate: {out}"
         );
     }
     let (code, out) = validate_token_url("http://127.0.0.1:9/oauth2/token", true, false);
