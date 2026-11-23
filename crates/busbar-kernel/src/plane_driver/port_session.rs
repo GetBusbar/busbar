@@ -1003,6 +1003,11 @@ pub struct Once {
     translated: bool,
     /// A DATA unit's session accepted its one caller offer (RENDEZVOUS RV_ACCEPT, [`Once::data_rendezvous`]).
     rendezvous_accepted: bool,
+    /// Exchange 0's reply as core fed it to the plane ([`Once::walk_piece`]): what a DATA unit's
+    /// issue after it is judged on.
+    walk: Walk,
+    /// A DATA unit's session issued its one credential ([`Once::data_issue`]).
+    issued: bool,
 }
 
 impl Once {
@@ -1059,28 +1064,122 @@ impl Once {
     }
 }
 
-/// RED-FIRST STAND-IN: who a DATA unit's issue is judged for; integration has no such judgement.
-#[cfg(test)]
+/// Exchange 0's reply as core fed it to the plane ([`Once::walk_piece`]): nothing yet, its head (its
+/// status), its head and then its END, or failed (P_ERROR, or the walk exhausted). A later
+/// attempt's head starts it over.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Walk {
+    #[default]
+    Unanswered,
+    Head(u16),
+    Ended(u16),
+    Failed,
+}
+
+/// The status a far end's head piece states (its H_STATUS); `None` when it states none readable.
+fn head_status(bytes: &[u8]) -> Option<u16> {
+    use busbar_plugin_abi::records::{tag, Records, U32Rec};
+    Records::new(bytes)
+        .filter_map(Result::ok)
+        .find(|rec| rec.tag == tag::H_STATUS)
+        .and_then(|rec| rec.pod::<U32Rec>().ok())
+        .and_then(|status| u16::try_from(status.value).ok())
+}
+
+/// Who a DATA unit's issue is judged for ([`Once::data_issue`]).
 pub(crate) struct IssueCaller<'a> {
+    /// The unit's identity is one its route's chain verified and it holds its own seat at its
+    /// instance's ticket desk: not anonymous, not admitted on a ticket, not delegated
+    /// ([`crate::auth::native_data::NativeDataPending::issues_as_itself`]).
     pub(crate) own_seat: bool,
+    /// The session is a message session (an upgrade request's).
     pub(crate) messages: bool,
+    /// The unit's verified subject: what the audit row names.
     pub(crate) principal: &'a str,
 }
 
-/// RED-FIRST STAND-IN: integration drives every I_ISSUE_FOR_RESOURCE of a DATA unit, at any phase,
-/// any number of times, and records nothing of the walk.
-#[cfg(test)]
 impl Once {
-    fn data_issue(
-        &mut self,
-        _answer: &Answer,
-        _caller: &IssueCaller<'_>,
-        _audit: &dyn super::AuditSink,
-    ) -> bool {
-        true
+    /// What core feeds the plane says of exchange 0's reply ([`Walk`]): its head (its status), its
+    /// END, its failure (P_ERROR); the walk exhausted (P_EXHAUSTED from core) fails it. Pieces of
+    /// any other exchange say nothing of it.
+    fn walk_piece(&mut self, from: u32, exchange: u32, flags: u32, bytes: &[u8]) {
+        use busbar_plugin_abi::plane::{P_END, P_ERROR, P_EXHAUSTED, P_HEAD};
+        if from == FROM_CORE {
+            if flags & P_EXHAUSTED != 0 {
+                self.walk = Walk::Failed;
+            }
+            return;
+        }
+        if from != FROM_UPSTREAM || exchange != 0 {
+            return;
+        }
+        if flags & P_ERROR != 0 {
+            self.walk = Walk::Failed;
+            return;
+        }
+        if flags & P_HEAD != 0 {
+            self.walk = head_status(bytes).map_or(Walk::Failed, Walk::Head);
+        }
+        if let (true, Walk::Head(status)) = (flags & P_END != 0, self.walk) {
+            self.walk = Walk::Ended(status);
+        }
     }
 
-    fn walk_piece(&mut self, _from: u32, _exchange: u32, _flags: u32, _bytes: &[u8]) {}
+    /// Whether a DATA unit drives the I_ISSUE_FOR_RESOURCE of one answer. An answer stating none is
+    /// untouched. Taken: one issue in the whole session, for a caller its route's chain verified
+    /// that holds its own ticket-desk seat ([`IssueCaller::own_seat`]), on a session that is no
+    /// message session, after the session's FORWARD, once exchange 0's reply answered 2xx and
+    /// ended, in an answer that fails no attempt. Anything else is refused: its audit row and its
+    /// count are written to `audit` ([`super::port_intents::record_issue`], outcome
+    /// `not_trusted`), and the caller is answered core's not-trusted refusal. A taken issue is
+    /// still core's own judgement ([`super::port_intents::Resolver`]: the grant of the very
+    /// resource, the requesting unit's own seat, the issuer key and its ticket quota), recorded
+    /// there.
+    fn data_issue(
+        &mut self,
+        answer: &Answer,
+        caller: &IssueCaller<'_>,
+        audit: &dyn super::AuditSink,
+    ) -> bool {
+        let mut issues = answer.intents.iter().filter_map(|intent| match intent {
+            Intent::Issue { resource, .. } => Some(*resource),
+            _ => None,
+        });
+        let Some(first) = issues.next() else {
+            return true;
+        };
+        let refused = if caller.messages {
+            Some("message_session")
+        } else if !caller.own_seat {
+            Some("unverified_caller")
+        } else if self.issued || issues.next().is_some() {
+            Some("second_issue")
+        } else if !self.forwarded {
+            Some("before_forward")
+        } else if answer.attempt_fails() {
+            Some("failed_upstream")
+        } else {
+            match self.walk {
+                Walk::Ended(status) if (200..300).contains(&status) => None,
+                Walk::Unanswered | Walk::Head(_) => Some("before_outcome"),
+                Walk::Ended(_) | Walk::Failed => Some("failed_upstream"),
+            }
+        };
+        let Some(reason) = refused else {
+            self.issued = true;
+            return true;
+        };
+        super::port_intents::record_issue(
+            audit,
+            &super::port_intents::IssueRecord {
+                resource: answer.lent.text(first),
+                principal: caller.principal,
+                outcome: super::port_intents::ISSUE_NOT_TRUSTED,
+                reason,
+            },
+        );
+        false
+    }
 }
 
 impl Answer {
@@ -2280,6 +2379,9 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         let buffered = Buffered::new(effects);
         let origin = Origin::Piece(from);
         let calls = self.calls;
+        // What the piece says of the walk is known before the plane answers it: an issue in the
+        // answer to the far end's END is judged on that END.
+        self.once.walk_piece(from, exchange, flags, bytes);
         let once = &mut self.once;
         let session = self.session.as_mut().ok_or(SessionError::Over)?;
         let mut answer = Answer::for_exchange(exchange);
@@ -2517,10 +2619,10 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                         | Intent::Handle { .. }
                         | Intent::Sight { .. }
                         | Intent::Credential { .. }
-                        // I_ISSUE_FOR_RESOURCE: core judges it itself (`port_intents::issues`: a
-                        // verified, non-anonymous principal granted the very resource, else
-                        // R_DENIED), and the admission screen holds it as a write until the unit
-                        // is open; a unit whose route dials a far end before it issues is a DATA unit.
+                        // I_ISSUE_FOR_RESOURCE: only on the narrow rule of `Once::data_issue`
+                        // below (once, for its own verified seat, after a 2xx walk), then judged
+                        // by core itself (`port_intents::issues`); a unit whose route dials a far
+                        // end before it issues is a DATA unit.
                         | Intent::Issue { .. }
                         // Already judged by `Once::data_rendezvous` above.
                         | Intent::Rendezvous { .. }
@@ -2536,6 +2638,26 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             if let Some(why) = refused {
                 self.session = None;
                 return Err(not_driven(why));
+            }
+            // An issue outside the DATA unit's narrow rule is core's not-trusted refusal (403),
+            // audited and counted; the session is dropped, so nothing it staged is applied.
+            if let Some(data) = self.data.as_ref() {
+                let caller = IssueCaller {
+                    own_seat: data.issues_as_itself(),
+                    messages,
+                    principal: data.identity().subject(),
+                };
+                if !self.once.data_issue(&answer, &caller, &super::CoreAudit) {
+                    self.session = None;
+                    tracing::warn!(
+                        audit = "credential_not_trusted",
+                        route = data.route(),
+                        "a DATA unit's issue was refused: outside its rule"
+                    );
+                    return Err(SessionError::CoreRefused(
+                        busbar_plugin_abi::fail::refused::R_NOT_TRUSTED,
+                    ));
+                }
             }
             // An append to the caller's own chain is driven for a verified subject only: the
             // anonymous caller's scope is a session handle, shared by whoever presents it.
