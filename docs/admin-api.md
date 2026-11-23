@@ -619,13 +619,14 @@ Every money figure in `card` is a decimal string, never a JSON number:
   keys it: `<plane>` U+001F `<lane>` for another plane's, the spelling `amend-rate-history`
   takes) and `rates[]`. A plane with no card in `cards` is not priced by the entry; a card that
   names no lane refuses to price that lane.
-- `rates[]`: `class`, `micro_per_unit` (the rate as stored, in **micro-units of the cost unit per
-  unit of the class**, exact decimal text that reads back to the stored figure exactly) and
+- `rates[]`: `class`, `micro_per_unit` (the stored or inherited rate, in **micro-units of the cost
+  unit per unit of the class**, as exact decimal text) and
   `nanos_per_unit` (the rate the card prices with, in **nano-units of the cost unit per unit of the
   class**; `nanos_per_unit` = `micro_per_unit` x 1000, an integer). `null` means the stored figure
   is finer than one nano-unit (more than three decimal places of micro-units) and the card holds
   that class **unpriced**: it is never rounded and never read as zero. See "A rate finer than one
-  nano-unit" below. A lane with no `cache_write` row prices cache writes at its `input` rate.
+  nano-unit" below. Legacy lanes list their inherited cache-write rate when no separate tariff
+  was configured. An omitted class is unpriced.
 - `plane_fees[]`: each other plane's `per_request_minor` and `per_session_minor`, in **minor
   units**.
 - `measurements[]`: plugin measurement rates by `kind` and `namespace`, with the same `rates[]`.

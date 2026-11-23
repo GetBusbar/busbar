@@ -8760,7 +8760,7 @@
             "type": "string"
           },
           "rates": {
-            "description": "Every class the lane prices. A lane with no `cache_write` row prices cache writes at its\n`input` rate.",
+            "description": "Each lane's rates, including any inherited legacy cache-write rate. An omitted class is\nunpriced.",
             "items": {
               "$ref": "#/components/schemas/RateHistoryRate"
             },
@@ -8915,7 +8915,7 @@
             "type": "string"
           },
           "micro_per_unit": {
-            "description": "The rate as stored, in micro-units of the cost unit per unit of the class, as exact\ndecimal text: it reads back to the stored figure exactly.",
+            "description": "The stored or inherited rate, in micro-units of the cost unit per unit of the class, as\nexact decimal text.",
             "type": "string"
           },
           "nanos_per_unit": {
