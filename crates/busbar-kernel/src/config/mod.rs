@@ -491,7 +491,7 @@ pub struct RootCfg {
     pub limits: LimitsResolved,
     /// The resolved `export:` block — the built-in observability exporters. Default
     /// (all-`None`) ⇒ collection inert. Read at App construction to install the recorder + build the
-    /// `/metrics` plugin route (prometheus) and to configure the request-log sinks.
+    /// `/metrics` plugin route of the metrics exporter and to configure the request-log sinks.
     pub export: ExportCfg,
     /// The `identity-providers:` NAMED-DEFINITION map, carried through resolve VERBATIM (the
     /// EFFECTIVE map: base `config.yaml` + the overlay's API-applied entries, merged pre-resolve).
@@ -1038,7 +1038,7 @@ pub struct DeployCfg {
     /// sink, no tracer).
     ///
     /// 1.5.3 also DELETED the `observability:` block outright: its last remaining field
-    /// (`otlp_url`) is now an `export:` instance with `module: otlp`. A config still carrying
+    /// (`otlp_url`) is now an `export:` instance of the trace exporter (`settings.url`). A config still carrying
     /// `observability:` LOUD-FAILS by name.
     #[serde(default)]
     pub export: ExportDefs,
