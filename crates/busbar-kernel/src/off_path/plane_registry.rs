@@ -299,7 +299,7 @@ pub fn described_plane(plane: &DescribedPlane<'_>) -> &'static PlaneDecl {
     };
     let hooks = PlaneHooks {
         wire_format_names: |_| &[],
-        provider_dialects: |_| &[],
+        provider_protocols: |_| &[],
         claims: |_| Vec::new(),
         admission: |_| None,
         build: |_, _| None,
