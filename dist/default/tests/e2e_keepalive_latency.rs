@@ -71,7 +71,7 @@ fn e2e_keepalive_latency_plain_kept_alive_round_trip_is_fast() {
     let median = median_after_first(&trips);
     report("plain speed", &trips, median);
     let mut sorted = trips[1..].to_vec();
-    sorted.sort_unstable();
+    sorted.sort();
     assert!(
         median < SPEED_BOUND,
         "the median round trip of kept-alive requests 2..{SPEED_REQUESTS} is {median:?}, not under \
@@ -138,7 +138,7 @@ fn round_trips<S: Read + Write>(requests: usize, open: impl FnOnce() -> S) -> Ve
 /// The median of every round trip but the first.
 fn median_after_first(trips: &[Duration]) -> Duration {
     let mut kept = trips[1..].to_vec();
-    kept.sort_unstable();
+    kept.sort();
     kept[kept.len() / 2]
 }
 

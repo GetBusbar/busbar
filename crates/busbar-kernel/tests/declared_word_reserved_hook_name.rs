@@ -13,7 +13,7 @@ static FACTS: HookImageFacts = HookImageFacts::new();
 #[test]
 fn only_terminals_and_declared_words_are_reserved_hook_names() {
     let mut core = RESERVED_HOOK_NAMES.to_vec();
-    core.sort_unstable();
+    core.sort();
     assert_eq!(core, ["first", "nothing", "reject", "weighted"]);
 
     for word in [
