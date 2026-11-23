@@ -599,41 +599,19 @@ pub(super) fn restart_unreachable(endpoint: &str, restart: &[String], msg: Strin
 }
 
 fn restart_paths(paths: &[String]) -> Vec<String> {
-    const BOOT: &[&str] = &[
-        "/records",
-        "/listen",
-        "/tls",
-        "/admin_listen",
-        "/admin_tls",
-        "/admin_require_mtls",
-        "/store",
-        "/secrets",
-        "/plugins",
-        "/limits/upstream_request_timeout_secs",
-        "/limits/pool_max_idle_per_host",
-        "/limits/pool_idle_timeout_secs",
-        "/limits/max_inbound_concurrent",
-        "/telemetry/response_headers",
-        "/shutdown/deregister_delay",
-        "/outbound",
-        "/client_address",
-        // The old homes of the keys above: an edit there is carried to the new home when the
-        // document is read, so it needs the same restart.
-        "/advanced/response_headers",
-        "/advanced/shutdown/deregister_delay",
-        "/advanced/upstream_http1_only",
-        "/advanced/upstream_h2_prior_knowledge",
-        "/advanced/trusted_proxies",
-        "/advanced/forwarded_header",
-        "/advanced/block_private_addresses",
-        "/advanced/proxy_resolution",
-        "/advanced/tls",
-    ];
+    // The boot-bound document paths are operator config keys (wire contract), kept as data beside
+    // this file: one JSON pointer per line, `#` lines and blank lines skipped.
+    const BOOT: &str = include_str!("config_document_restart_paths.txt");
+    let boot = || {
+        BOOT.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+    };
     paths
         .iter()
         .filter(|path| {
-            BOOT.iter().any(|boot| {
-                path == boot
+            boot().any(|boot| {
+                path.as_str() == boot
                     || path
                         .strip_prefix(boot)
                         .is_some_and(|suffix| suffix.starts_with('/'))
