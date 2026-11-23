@@ -323,6 +323,9 @@ pub(crate) struct Booted {
     pub(crate) seats: Vec<PortSeat>,
     pub(crate) core: Arc<CoreSecrets>,
     pub(crate) resolver: Arc<busbar_kernel::config::secret::SecretResolver>,
+    /// Every plane instance's retained breaker, as `/stats` reads the served path (D5008): what the
+    /// root registers on the App with these seats.
+    pub(crate) breakers: Arc<dyn busbar_kernel::breaker_readout::BreakerReadout>,
     pub(crate) deployment: [u8; 16],
     /// Durable WORK of every seat: what the recovery scheduler scans ([`recover_ports`]).
     work: Arc<StoreWork>,
@@ -3380,6 +3383,9 @@ pub(super) async fn finish_with_store(
         caller_grants: None,
         journal: Arc::clone(&journal),
     };
+    // The served path's breakers, as `/stats` reads them: the same retained units the seats record into.
+    let breaker_readout: Arc<dyn busbar_kernel::breaker_readout::BreakerReadout> =
+        Arc::new(super::adapters::SeatBreakers(seat.breakers.clone()));
     let mut steps = Steps {
         images: &images,
         registry: &built.registry,
@@ -3975,6 +3981,7 @@ pub(super) async fn finish_with_store(
     let booted = Arc::new(Booted {
         _channel_accounts: channel_accounts,
         resolver: Arc::clone(candidate_secrets.resolver()),
+        breakers: breaker_readout,
         registry: built.registry,
         _bootstrap_registry,
         framers,

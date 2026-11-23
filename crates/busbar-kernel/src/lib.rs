@@ -191,6 +191,7 @@ pub mod audit_ring;
 pub mod auth;
 
 pub mod boot;
+pub mod breaker_readout;
 // The one cold module (LINT-RULES LR-167): refusal text and rare first-sight paths the request-path
 // modules beside it call out of line.
 pub(crate) mod cold;

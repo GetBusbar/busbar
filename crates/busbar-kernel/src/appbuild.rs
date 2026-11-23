@@ -2801,6 +2801,8 @@ async fn build_app_native(
     );
     if let Some(prior) = prior {
         app.config_generation = Arc::clone(&prior.config_generation);
+        // The served path's breakers are the seats': carried with them.
+        app.breaker_readout = prior.breaker_readout.clone();
     }
     app.publication_generation = publication_generation;
     app.selected_predecessor = prior.and_then(|prior| prior.selected_policy.clone());
