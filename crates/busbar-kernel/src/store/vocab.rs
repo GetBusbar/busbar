@@ -143,7 +143,28 @@ pub fn key_hash_bytes(bytes: &[u8]) -> u64 {
 #[must_use]
 pub enum Permit {
     Bounded(tokio::sync::OwnedSemaphorePermit),
-    Unbounded,
+    /// A call on a member with no `max_concurrent`: no slot is taken, but the call is counted live
+    /// while the permit is held, so the lane's health states it in flight.
+    Unbounded(UnboundedPermit),
+}
+
+/// One live call on an unbounded lane: counted in the lane's in-flight number from its acquire
+/// until it is dropped.
+#[must_use]
+pub struct UnboundedPermit(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl UnboundedPermit {
+    /// Count one more live call on `live`.
+    pub fn enter(live: &std::sync::Arc<std::sync::atomic::AtomicUsize>) -> Self {
+        live.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Self(std::sync::Arc::clone(live))
+    }
+}
+
+impl Drop for UnboundedPermit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
 }
 
 /// Trip configuration mode.
