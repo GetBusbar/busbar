@@ -191,6 +191,8 @@ enum Upstream {
     /// An SSE head and one event, then the rest of the stream (its usage and END) once `gate`
     /// is notified: a unit admitted while the journal still stages, ended after it stopped.
     Gate,
+    /// Repeated cumulative snapshots, held before the final cumulative snapshot and EOF.
+    Cumulative,
 }
 
 /// A loopback OpenAI-shaped upstream answering per the shared mode. `released` counts the held
@@ -233,6 +235,35 @@ async fn upstream(
                     return;
                 }
                 match mode {
+                    Upstream::Cumulative => {
+                        let event = |input, output| {
+                            format!(
+                                "data: {{\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\
+                                 \"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"pong\"}}}}],\
+                                 \"usage\":{{\"prompt_tokens\":{input},\"completion_tokens\":{output},\
+                                 \"total_tokens\":{}}}}}\n\n",
+                                input + output
+                            )
+                        };
+                        let first = event(3, 2).repeat(2);
+                        conn.write_all(
+                            format!(
+                                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+                                 transfer-encoding: chunked\r\n\r\n{:x}\r\n{first}\r\n",
+                                first.len()
+                            )
+                            .as_bytes(),
+                        )
+                        .await
+                        .expect("write repeated intermediate snapshots");
+                        gate.notified().await;
+                        let last = format!("{}data: [DONE]\n\n", event(7, 3).repeat(2));
+                        conn.write_all(
+                            format!("{:x}\r\n{last}\r\n0\r\n\r\n", last.len()).as_bytes(),
+                        )
+                        .await
+                        .expect("write repeated final snapshots and end the session");
+                    }
                     Upstream::Answer => {
                         let body = busbar_contract::json::json!({
                             "id": "chatcmpl-1",
@@ -600,6 +631,96 @@ enum Run {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn seals_exactly_one_record() {
     judge(Run::Ends).await;
+}
+
+/// P:23: a successful session seals its final cumulative counts once, releases custody, and
+/// cannot be sealed again by a pulse. Neither repeated snapshot is an additional usage charge.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_completed_session_seals_its_last_cumulative_counts_once() {
+    let mode = Arc::new(std::sync::Mutex::new(Upstream::Cumulative));
+    let released = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let (url, upstream_task) = upstream(mode, released, Arc::clone(&gate)).await;
+    let card = RateCard {
+        lanes: busbar_contract::json::json!({ MODEL: { "units": the_rest_free(busbar_contract::json::json!({
+            "input": 1, "output": 1, "cache_read": 0, "cache_write": 1
+        })) } }),
+        per_request_fee: PER_REQUEST_FEE,
+    };
+    with_native_fixture_serving(card, MODEL, &url, |fixture| async move {
+        let audit = fixture.book.audit.as_ref().expect("the audit notary runs");
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !audit.boot_ready() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the boot audit line settles before the session");
+        let key = fixture.mint("p110-s7", &[SERVING_POOL]).await;
+        let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
+        let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
+        let before = chain(&fixture).len();
+        let mut response = chat(addr, &key, SERVING_POOL, true)
+            .send()
+            .await
+            .expect("the session opens");
+        assert_eq!(response.status(), 200);
+        let id = request_id(&response).expect("the session names its unit");
+        let first = response.chunk().await.expect("read the initial snapshots");
+        assert!(first.is_some(), "the session delivers before it ends");
+        assert_eq!(fixture.node.native_pending(), 1, "open session has custody");
+        assert_eq!(chain(&fixture).len(), before, "open session is not sealed");
+        gate.notify_one();
+        let rest = tokio::time::timeout(std::time::Duration::from_secs(10), response.bytes())
+            .await
+            .expect("the session reaches EOF")
+            .expect("the complete stream reads");
+        assert!(String::from_utf8_lossy(&rest).contains("[DONE]"));
+        let findings = Findings::default();
+        assert!(retire_all(&fixture, &findings, "completed session").await);
+        let record = exactly_one(&fixture, &findings, before, &id, "completed session")
+            .await
+            .expect("one sealed record names the completed session");
+        assert_eq!(record.outcome.unit_end, Outcome::Completed);
+        assert_eq!(record.unit.status, 200);
+        assert_eq!(record.usage.lines.len(), 2, "only the two reported classes");
+        for (class, count) in [("input", 7u64), ("output", 3u64)] {
+            let line = record
+                .usage
+                .lines
+                .iter()
+                .find(|line| line.class.as_str() == class)
+                .expect("the final snapshot has the reported class");
+            assert_eq!(line.quantity, busbar_contract::Count::from(count));
+            assert!(!line.estimated);
+        }
+        assert_eq!(record.usage.fee_count, 1);
+        assert_eq!(fixture.node.native_pending(), 0, "native custody retires");
+        assert_eq!(
+            fixture.node.terminal_pending(),
+            0,
+            "terminal custody retires"
+        );
+        assert_eq!(
+            fixture.node.native_open_unit_count(),
+            0,
+            "money custody closes"
+        );
+        pulses_after_retirement(&fixture, &findings).await;
+        assert_eq!(
+            chain(&fixture).len(),
+            before + 1,
+            "pulses cannot duplicate the record"
+        );
+        assert!(findings.all().is_empty(), "{:?}", findings.all());
+        shutdown_tx.send(()).expect("stop the listener");
+        tokio::time::timeout(std::time::Duration::from_secs(10), serving)
+            .await
+            .expect("the listener stops")
+            .expect("the listener task joins");
+    })
+    .await;
+    upstream_task.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

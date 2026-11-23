@@ -395,7 +395,7 @@ impl LaneRuntime for HealthState {
         let ls = self.get_lane(lane);
         record(&ls.cell, resolve_cfg(""));
 
-        let cells = read_recover(&self.pool_cells);
+        let cells = read_recover(&self.member_set_cells);
         for (pool_name, cell) in cells.get(&lane).into_iter().flatten() {
             record(cell, resolve_cfg(pool_name));
         }
