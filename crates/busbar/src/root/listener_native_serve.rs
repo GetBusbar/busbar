@@ -485,6 +485,7 @@ fn stop_connection(
 /// (CR_TIMEOUT: transport-ws 1013, RFC 6455 §7.4.1), not as a failure (E_REFUSE: 1011). Its
 /// request is cancelled as for any end core decides (as at a revocation), so its unit settles
 /// once, as a cut answer billed what its plane stated.
+#[cfg(test)]
 fn session_limit_reached(
     ingress: &super::NativeIngress,
     waiting: &mut VecDeque<Waiting>,
