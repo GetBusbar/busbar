@@ -2259,9 +2259,10 @@ where
     let mut task = Task::new();
     // Nothing is made for reading until bytes arrive: see `ReadRoom`.
     let mut room = ReadRoom::new(conn.storage().clone(), wiring.read_holders.take());
-    // In the housekeeping tick's list from accept: a connection that never sends a byte reaches
-    // the idle point like one gone quiet after a request, so what `begin` made goes too.
-    room.register();
+    // Counted in the housekeeping tick's list from accept, nothing made for it: a connection that
+    // never sends a byte reaches the idle point like one gone quiet after a request, so what
+    // `begin` made goes too.
+    room.join();
     let mut eof = false;
     let mut feeds_open = true;
     let mut registrations_open = true;
@@ -2593,13 +2594,27 @@ pub(crate) fn keep_read_block(bytes_since_last_tick: bool) -> bool {
     bytes_since_last_tick
 }
 
-/// The connections of one listener that hold a read block now, for the housekeeping tick to walk
-/// (only those: a connection without a block is not in it). Each entry is the connection's own
-/// [`ReadKeep`]; the connection adds it when it makes a block and the walk removes it when it asks
-/// for the block back, or when the connection is gone.
+/// The connections of one listener in the housekeeping tick's list, for the tick to walk. A
+/// connection that has read bytes is listed by its own [`ReadKeep`], added by its first bytes and
+/// removed by the walk when it asks for what the connection holds, or when the connection is gone.
+/// A connection that has read nothing since accept (owner's allocation ruling: it has made nothing)
+/// is counted, not listed: [`QuietCount`] and the [`Notify`](tokio::sync::Notify) the walk wakes it
+/// by hold no block of its own.
 #[derive(Default)]
 pub struct ReadHolders {
     pub(crate) held: std::sync::Mutex<Vec<Arc<ReadKeep>>>,
+    pub(crate) quiet: std::sync::Mutex<QuietCount>,
+    pub(crate) ticked: tokio::sync::Notify,
+}
+
+/// The accepted connections that have read nothing, by the tick they joined at: those that joined
+/// since the last tick, and those that joined in the spell before it (asked at the next tick).
+#[derive(Default)]
+pub(crate) struct QuietCount {
+    /// Ticks walked so far.
+    pub(crate) tick: u64,
+    pub(crate) since_last: usize,
+    pub(crate) before_last: usize,
 }
 
 /// What the tick and one connection share about its read block.
@@ -2637,16 +2652,51 @@ impl ReadHolders {
             .push(Arc::clone(keep));
     }
 
-    /// How many connections hold a read block now.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.held
+    fn quiet(&self) -> std::sync::MutexGuard<'_, QuietCount> {
+        self.quiet
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .len()
     }
 
-    /// Whether no connection holds a read block.
+    /// A connection that has read nothing joins the count; the tick it joined at.
+    fn join_quiet(&self) -> u64 {
+        let mut quiet = self.quiet();
+        quiet.since_last = quiet.since_last.saturating_add(1);
+        quiet.tick
+    }
+
+    /// The connection that joined at `joined` read bytes, or is gone: out of the count, unless the
+    /// walk already asked it (and so took it out).
+    fn leave_quiet(&self, joined: u64) {
+        let mut quiet = self.quiet();
+        match quiet.tick.wrapping_sub(joined) {
+            0 => quiet.since_last = quiet.since_last.saturating_sub(1),
+            1 => quiet.before_last = quiet.before_last.saturating_sub(1),
+            _ => {}
+        }
+    }
+
+    /// Whether the walk asked the connection that joined at `joined`: a tick counted its accept,
+    /// then one saw no byte.
+    fn quiet_asked(&self, joined: u64) -> bool {
+        self.quiet().tick.wrapping_sub(joined) >= 2
+    }
+
+    /// How many connections are in the tick's list now (listed or counted).
+    #[must_use]
+    pub fn len(&self) -> usize {
+        let listed = self
+            .held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len();
+        let quiet = self.quiet();
+        listed
+            .saturating_add(quiet.since_last)
+            .saturating_add(quiet.before_last)
+    }
+
+    /// Whether no connection is in the tick's list.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -2672,18 +2722,21 @@ impl ReadHolders {
 /// only while it holds a block: what an answer leaves, the session's output buffer and arrays, is
 /// let go at the same point, and what the transport made at `begin` with the idle notice), so a
 /// connection that never filled [`FIRST_READ`], or never sent a byte, is walked and released too.
-/// The walk takes the entry out of its list when it asks, and the next bytes put it back: one list
-/// entry per idle spell, none per request (the entry itself, made at accept, is kept).
+/// Until its first byte it is counted, not listed, so accept makes nothing; the first bytes make
+/// its entry. The walk takes the entry out of its list when it asks, and the next bytes put it
+/// back: one list entry per idle spell, none per request (the entry itself, once made, is kept).
 struct ReadRoom {
     first: [MaybeUninit<u8>; FIRST_READ],
     first_used: usize,
     block: Option<ReadBlock>,
-    /// Where the connection is registered for the tick, and its entry (in the list from accept and
-    /// from the first bytes read after a release, out of it by the release).
+    /// Where the connection is registered for the tick, and its entry (in the list from the first
+    /// bytes read after accept or after a release, out of it by the release).
     holders: Option<Arc<ReadHolders>>,
     keep: Option<Arc<ReadKeep>>,
     /// The entry is in the tick's list now.
     registered: bool,
+    /// Counted in the tick's list from accept, not listed: the tick it joined at.
+    quiet: Option<u64>,
     storage: busbar_contract::storage::StorageSource,
 }
 
@@ -2712,7 +2765,37 @@ impl ReadRoom {
             holders,
             keep: None,
             registered: false,
+            quiet: None,
             storage,
+        }
+    }
+
+    /// At accept: the connection is counted in the tick's list (its accept counts as activity for
+    /// the first tick), and nothing is made for it.
+    fn join(&mut self) {
+        if let Some(holders) = &self.holders {
+            self.quiet = Some(holders.join_quiet());
+        }
+    }
+
+    /// Out of the count: the connection read bytes, or is gone.
+    fn leave_quiet(&mut self) {
+        if let (Some(joined), Some(holders)) = (self.quiet.take(), &self.holders) {
+            holders.leave_quiet(joined);
+        }
+    }
+
+    /// The listener's list, while the connection is counted in it: the walk wakes it by the list's
+    /// notice.
+    fn quiet_holders(&self) -> Option<Arc<ReadHolders>> {
+        self.quiet.and_then(|_| self.holders.clone())
+    }
+
+    /// Whether the walk asked the counted connection to let go.
+    fn quiet_asked(&self) -> bool {
+        match (self.quiet, &self.holders) {
+            (Some(joined), Some(holders)) => holders.quiet_asked(joined),
+            _ => false,
         }
     }
 
@@ -2732,6 +2815,7 @@ impl ReadRoom {
     /// Bytes arrived: the tick keeps what the connection holds. The first bytes after a release
     /// put the connection in the tick's list again.
     fn mark_active(&mut self) {
+        self.leave_quiet();
         if !self.registered {
             self.register();
             return;
@@ -2758,6 +2842,19 @@ impl ReadRoom {
     /// the entry with it, and `true` tells the session to let go of the rest
     /// ([`TransportConn::release_idle`]). `false`: nothing was asked, or something is in flight.
     fn answer_release(&mut self, in_flight: bool) -> bool {
+        if self.quiet.is_some() {
+            if !self.quiet_asked() {
+                return false;
+            }
+            // The walk took the count out of its list when it asked.
+            self.quiet = None;
+            if in_flight {
+                self.join();
+                return false;
+            }
+            self.release();
+            return true;
+        }
         let asked = self
             .keep
             .as_ref()
@@ -2872,6 +2969,7 @@ impl ReadRoom {
 impl Drop for ReadRoom {
     fn drop(&mut self) {
         self.wipe_used();
+        self.leave_quiet();
     }
 }
 
@@ -2884,6 +2982,10 @@ async fn next_io<S: AsyncRead + Unpin>(
     deadline: Option<tokio::time::Instant>,
 ) -> Step {
     let mut sleep = std::pin::pin!(deadline.map(tokio::time::sleep_until));
+    // A connection counted in the tick's list (nothing read yet) is woken by the list's notice; the
+    // notice is taken before the count is asked, so a tick between the two is not missed.
+    let quiet = room.quiet_holders();
+    let mut ticked = std::pin::pin!(quiet.as_deref().map(|holders| holders.ticked.notified()));
     poll_fn(|cx| {
         if let Poll::Ready(control) = io.poll_control(cx) {
             return Poll::Ready(Step::Control(control));
@@ -2895,8 +2997,13 @@ async fn next_io<S: AsyncRead + Unpin>(
         {
             return Poll::Ready(Step::Tick);
         }
-        // The housekeeping tick asked for the read block back: the loop answers it.
-        if room.release_asked(cx) {
+        // The housekeeping tick asked for what the connection holds: the loop answers it. A notice
+        // is spent once taken, so any notice goes back to the loop, which takes the next one.
+        let notice = ticked
+            .as_mut()
+            .as_pin_mut()
+            .is_some_and(|ticked| std::future::Future::poll(ticked, cx).is_ready());
+        if notice || room.release_asked(cx) || room.quiet_asked() {
             return Poll::Ready(Step::Again);
         }
         if can_read {
