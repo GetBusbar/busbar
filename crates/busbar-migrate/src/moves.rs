@@ -595,9 +595,9 @@ fn group_refusal(name: &str, entry: &Value) -> Option<String> {
 /// `members` no list, a member naming no entry, a tier that is neither a word nor a `u32`) is one 1.5.5 skipped
 /// without a word: the upgrade removes it and says so, and the boot is never refused for it.
 fn member_shape(root: &mut Pairs, paths: &GroupPaths, report: &mut Vec<String>) {
+    use busbar_contract::member_set::{MEMBER_NAME_KEY, SET_MEMBERS_KEY};
     use busbar_contract::section::{
-        PLANE_RESERVED_WORDS, POOL_MEMBERS_KEY, POOL_MEMBER_MODEL_KEY, POOL_MEMBER_NAME_KEY,
-        RESERVED_POOLS_KEY,
+        PLANE_RESERVED_WORDS, POOL_MEMBER_MODEL_KEY, RESERVED_POOLS_KEY,
     };
     let term = paths.term.as_str();
     let Some(Value::Map(block)) = root.get_key_mut(term) else {
@@ -633,7 +633,7 @@ fn member_shape(root: &mut Pairs, paths: &GroupPaths, report: &mut Vec<String>) 
             let Some(name) = name.as_str() else { continue };
             if (parent.is_empty() && PLANE_RESERVED_WORDS.contains(&name))
                 || leads_to_registrations(name)
-                || entry.get(POOL_MEMBERS_KEY).is_none()
+                || entry.get(SET_MEMBERS_KEY).is_none()
             {
                 continue;
             }
@@ -642,12 +642,12 @@ fn member_shape(root: &mut Pairs, paths: &GroupPaths, report: &mut Vec<String>) 
             path.push(name);
             let at = shown(&path);
             let mut renamed = false;
-            if let Some(Value::Array(members)) = entry.get_mut(POOL_MEMBERS_KEY) {
+            if let Some(Value::Array(members)) = entry.get_mut(SET_MEMBERS_KEY) {
                 for member in members.iter_mut() {
                     let Some(fields) = member.as_mapping_mut() else {
                         continue;
                     };
-                    if fields.contains_key(POOL_MEMBER_NAME_KEY)
+                    if fields.contains_key(MEMBER_NAME_KEY)
                         || !fields
                             .get_key(POOL_MEMBER_MODEL_KEY)
                             .is_some_and(Value::is_string)
@@ -656,7 +656,7 @@ fn member_shape(root: &mut Pairs, paths: &GroupPaths, report: &mut Vec<String>) 
                     }
                     for (key, _) in fields.iter_mut() {
                         if key.as_str() == Some(POOL_MEMBER_MODEL_KEY) {
-                            *key = Value::from(POOL_MEMBER_NAME_KEY);
+                            *key = Value::from(MEMBER_NAME_KEY);
                         }
                     }
                     renamed = true;
@@ -668,8 +668,8 @@ fn member_shape(root: &mut Pairs, paths: &GroupPaths, report: &mut Vec<String>) 
             }
             if renamed {
                 report.push(format!(
-                    "{at}.{POOL_MEMBERS_KEY}: each `{{{POOL_MEMBER_MODEL_KEY}: <entry>}}` member is \
-                     now `{{{POOL_MEMBER_NAME_KEY}: <entry>}}`, the one member shape every plane's \
+                    "{at}.{SET_MEMBERS_KEY}: each `{{{POOL_MEMBER_MODEL_KEY}: <entry>}}` member is \
+                     now `{{{MEMBER_NAME_KEY}: <entry>}}`, the one member shape every plane's \
                      group is read in; its other settings are as written"
                 ));
             }
@@ -679,7 +679,7 @@ fn member_shape(root: &mut Pairs, paths: &GroupPaths, report: &mut Vec<String>) 
             report.push(format!(
                 "WARNING {why}. The one group reader refuses this group and an upgraded \
                  configuration is never refused for a group 1.5.5 held, so the upgrade removed \
-                 it; nothing else changed. Write it again in the shape `{POOL_MEMBERS_KEY}: [<entry>, {{{POOL_MEMBER_NAME_KEY}: \
+                 it; nothing else changed. Write it again in the shape `{SET_MEMBERS_KEY}: [<entry>, {{{MEMBER_NAME_KEY}: \
                  <entry>, tier: <n>}}]` to route over it"
             ));
         }
