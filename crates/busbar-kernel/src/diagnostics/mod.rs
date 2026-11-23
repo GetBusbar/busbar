@@ -1507,7 +1507,7 @@ diagnostics! {
         "A rate card or fee cannot be priced as written: a rate that is negative, not finite or implausibly large, a unit or class the plane does not declare or count, a reserved class priced by name, a card entry for a model that is not defined, or a negative per-request fee.",
         "Fix the named entry: price only the units and classes the plane declares, keep rates finite and non-negative, and name only defined models."
         => config_rate_card_invalid(detail) "{detail}",
-        example "rate_card:\n  gpt-5: { input_utok: 1.25 }   # no model gpt-5",
+        example "rate_card:\n  gpt-5: { units: { widgets: \"1.25\" } }   # no model gpt-5",
         detail "rate_card names model 'gpt-5', which is not defined under models:";
 
     CONFIG_GROUP_INVALID = 3119, Config, Fatal, "config-group-invalid", "1.6.0", false,
