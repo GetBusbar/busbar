@@ -1401,6 +1401,51 @@ fn work_with_no_verified_subject_is_denied_before_the_host_hears_of_it() {
     assert_eq!(ans.status, R_DENIED);
 }
 
+/// A2-VERIFY-USE (review 2, item 2): a principal admitted on a delegated `bbd_` token opens no
+/// recoverable work. Its subject names the root key: a recovery binding captured for it would be
+/// the root's row, and recovery would restore the root's scopes. The WORK_OPEN is refused before
+/// the host (and so the recovery binder) hears of it; FIND and SETTLE are the host's to judge.
+#[test]
+fn a_work_open_of_a_principal_admitted_on_a_delegated_token_is_denied_before_the_host_hears_of_it()
+{
+    let host = Host {
+        work: Some(WorkOutcome {
+            status: 0,
+            state: busbar_plugin_abi::plane::WORK_LIVE,
+            reference: "ref1".into(),
+            target: "".into(),
+        }),
+        ..Host::default()
+    };
+    let script = Script {
+        request: vec![It::Work {
+            op: WORK_OPEN,
+            target: Some("/poll"),
+        }],
+        ..Script::default()
+    };
+    let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
+    finish(task.resolve(
+        first,
+        &Resolver::new(&host, SUBJECT).with_delegated(true),
+        &Quiet,
+    ))
+    .unwrap();
+    assert!(
+        host.seen().is_empty(),
+        "the host was asked to open work for a delegate: {:?}",
+        host.seen()
+    );
+    let got = script.got();
+    let (ans, _) = Records::new(&got[0].2)
+        .next()
+        .unwrap()
+        .unwrap()
+        .pod_tail::<WorkAns>()
+        .unwrap();
+    assert_eq!((ans.status, ans.state), (R_DENIED, 0));
+}
+
 #[test]
 fn a_push_is_queued_with_its_nested_records_and_answers_nothing() {
     let script = Script {
