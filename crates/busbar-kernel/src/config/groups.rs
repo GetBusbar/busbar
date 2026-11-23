@@ -669,3 +669,7 @@ mod limit_grammar_tests;
 #[cfg(test)]
 #[path = "tests/group_limit_removed_keys.rs"]
 mod group_limit_removed_keys;
+
+#[cfg(test)]
+#[path = "tests/group_limit_docs_truth.rs"]
+mod group_limit_docs_truth;

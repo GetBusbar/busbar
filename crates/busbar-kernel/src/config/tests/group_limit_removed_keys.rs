@@ -7,14 +7,14 @@
 
 use super::*;
 
-const REMOVED_METRICS: [&str; 4] = [
+pub(super) const REMOVED_METRICS: [&str; 4] = [
     "tokens_input",
     "tokens_output",
     "tokens_cache_read",
     "tokens_cache_write",
 ];
 
-const REMOVED_BUDGET_OPTIONS: [(&str, &str); 4] = [
+pub(super) const REMOVED_BUDGET_OPTIONS: [(&str, &str); 4] = [
     ("admission", "exact"),
     ("admission", "estimate"),
     ("on_exhaustion", "finish-unit"),
