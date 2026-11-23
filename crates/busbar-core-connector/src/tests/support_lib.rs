@@ -31,6 +31,70 @@ thread_local! {
     static ALLOCATED_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Bytes this thread holds through this allocator: what it allocated less what it freed.
     static HELD_BYTES: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    /// While set ([`heap_sites_during`]), each counted allocation on this thread records where it
+    /// was made.
+    static SITES_ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set while a site is being recorded: the recording's own allocations are neither counted nor
+    /// recorded.
+    static RECORDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The recorded sites: the allocation's size, then the frames of its backtrace that name this
+    /// workspace.
+    static SITES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// [`heap_during`], and for each allocation counted, where it was made (its size and the
+/// backtrace frames that name a busbar crate, outside this kit): a diagnostic for a failure
+/// message, never part of a verdict.
+pub fn heap_sites_during<T>(run: impl FnOnce() -> T) -> (T, u64, u64, Vec<String>) {
+    let _ = SITES.try_with(|sites| sites.borrow_mut().clear());
+    SITES_ARMED.with(|armed| armed.set(true));
+    let (result, calls, bytes) = heap_during(run);
+    SITES_ARMED.with(|armed| armed.set(false));
+    let sites = SITES
+        .try_with(|sites| std::mem::take(&mut *sites.borrow_mut()))
+        .unwrap_or_default();
+    (result, calls, bytes, sites)
+}
+
+/// Record the site of one allocation of `size` bytes, when armed; the recording's own
+/// allocations go through [`RECORDING`] uncounted.
+fn record_site(size: usize) {
+    if !SITES_ARMED.try_with(std::cell::Cell::get).unwrap_or(false) {
+        return;
+    }
+    let _ = RECORDING.try_with(|recording| recording.set(true));
+    let trace = std::backtrace::Backtrace::force_capture().to_string();
+    let mut site = format!("{size} bytes at:");
+    let mut lines = trace.lines().peekable();
+    let mut kept = 0;
+    while let Some(line) = lines.next() {
+        let line = line.trim();
+        if line.starts_with("at ") {
+            continue;
+        }
+        let named = line.contains("busbar") && !line.contains("support_lib");
+        if named && kept < 16 {
+            site.push_str("\n      ");
+            site.push_str(line);
+            if let Some(at) = lines.peek().map(|next| next.trim()) {
+                if at.starts_with("at ") {
+                    site.push_str(" (");
+                    site.push_str(at);
+                    site.push(')');
+                }
+            }
+            kept += 1;
+        }
+    }
+    if kept == 0 {
+        // No workspace frame (a runtime's or std's own): the top of the trace instead.
+        for line in trace.lines().take(24) {
+            site.push_str("\n      ");
+            site.push_str(line.trim());
+        }
+    }
+    let _ = SITES.try_with(|sites| sites.borrow_mut().push(site));
+    let _ = RECORDING.try_with(|recording| recording.set(false));
 }
 
 /// How many heap allocations `run` makes on the calling thread.
@@ -69,6 +133,17 @@ static OBSERVING_ALLOCATOR: ObservingAllocator = ObservingAllocator;
 // bytes immediately before the matching System deallocation, on the observing test's thread.
 unsafe impl std::alloc::GlobalAlloc for ObservingAllocator {
     unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        if RECORDING.try_with(std::cell::Cell::get).unwrap_or(false) {
+            // The site recorder's own allocation: delegated, neither counted nor recorded.
+            // SAFETY: the caller supplied GlobalAlloc's layout.
+            let pointer = unsafe { std::alloc::GlobalAlloc::alloc(&std::alloc::System, layout) };
+            if !pointer.is_null() {
+                let size = isize::try_from(layout.size()).unwrap_or(isize::MAX);
+                let _ = HELD_BYTES.try_with(|held| held.set(held.get().wrapping_add(size)));
+            }
+            return pointer;
+        }
+        record_site(layout.size());
         let _ = ALLOCATIONS.try_with(|count| count.set(count.get().wrapping_add(1)));
         let _ = ALLOCATED_BYTES.try_with(|bytes| {
             bytes.set(

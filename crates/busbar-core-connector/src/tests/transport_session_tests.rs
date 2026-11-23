@@ -3522,15 +3522,20 @@ fn an_accepted_connection_waiting_for_its_first_byte_has_made_nothing() {
     for counted in [false, true] {
         let parts = accept_parts(answer_nothing);
         let holders = Arc::clone(&parts.holders);
-        let (ledger, ledger_calls, ledger_bytes) = crate::support::heap_during(accepted_ledger);
+        let (ledger, ledger_calls, ledger_bytes, ledger_sites) =
+            crate::support::heap_sites_during(accepted_ledger);
         let (mut driven, mut kept) = parts.task(ledger);
-        let (parked, calls, bytes) = crate::support::heap_during(|| driven.as_mut().poll(&mut cx));
+        let (parked, calls, bytes, sites) =
+            crate::support::heap_sites_during(|| driven.as_mut().poll(&mut cx));
         assert!(parked.is_pending(), "it waits for the first byte");
         if counted {
             assert_eq!(
                 (ledger_calls, ledger_bytes, calls, bytes),
                 (0, 0, 0, 0),
-                "heap calls and bytes of the accepted ledger, then of the session until it waits"
+                "heap calls and bytes of the accepted ledger, then of the session until it waits\n\
+                 accepted ledger's allocations:\n  {}\nsession's allocations until it waits:\n  {}",
+                ledger_sites.join("\n  "),
+                sites.join("\n  ")
             );
         }
         // A burst: more than the task's own room (512 bytes), so the read block is made.
