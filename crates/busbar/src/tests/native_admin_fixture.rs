@@ -1139,6 +1139,14 @@ impl Prepared {
         // The key replay cache the mounted surface answers mints and rotations from, kept with the
         // deployment so a test meets the very cache the served surface reads.
         let replays = Arc::new(busbar_core_admin::keys::KeyReplayCache::new());
+        // A test's wrap goes on the router the admin unit dispatches to: over the money book every
+        // admin request runs as its unit's own spawned task (`units_admin::mount_node`, custody
+        // through client cancellation), so a layer on the outer door ran outside the task the
+        // handlers run in and its task-local scope (a capture-time observer) never reached them.
+        let admin_router = match wrap_admin {
+            Some(wrap) => wrap(admin_router),
+            None => admin_router,
+        };
         // The node routes mount over the money book, as at boot (none without one).
         let admin_router = match &book {
             Some(book) => crate::root::units_admin::mount_node(
@@ -1153,10 +1161,6 @@ impl Prepared {
                 Arc::clone(&replays),
             )
             .expect("admit the admin node routes over the Store"),
-            None => admin_router,
-        };
-        let admin_router = match wrap_admin {
-            Some(wrap) => wrap(admin_router),
             None => admin_router,
         };
 
