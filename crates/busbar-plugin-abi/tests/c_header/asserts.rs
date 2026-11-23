@@ -97,6 +97,10 @@ pub fn generate() -> String {
             "BB_TAG_D_ROUTE_RESOURCES",
             abi::plane::tag::D_ROUTE_RESOURCES,
         ),
+        (
+            "BB_TAG_D_REGISTRATION_DEFAULT_DIALECT",
+            abi::plane::tag::D_REGISTRATION_DEFAULT_DIALECT,
+        ),
     ] {
         eq(name, tag.into());
     }

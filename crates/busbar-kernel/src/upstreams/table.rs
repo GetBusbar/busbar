@@ -16,13 +16,38 @@ use crate::plugin_config::TrustAnchor;
 /// is one ordered-map probe and an `Arc` clone.
 #[derive(Clone, Default)]
 pub struct ConfiguredUpstreams {
-    by_name: BTreeMap<Box<str>, Arc<UpstreamDef>>,
+    by_name: BTreeMap<Box<str>, Registration>,
+}
+
+#[derive(Clone)]
+struct Registration {
+    definition: Arc<UpstreamDef>,
+    dialect: Option<Box<str>>,
 }
 
 impl ConfiguredUpstreams {
     /// A table of definitions already typed by the pure registration splitter.
     pub fn from_definitions(by_name: BTreeMap<Box<str>, Arc<UpstreamDef>>) -> Self {
-        Self { by_name }
+        let mut table = Self::default();
+        for (name, definition) in by_name {
+            table.insert(name, definition, None);
+        }
+        table
+    }
+
+    pub(super) fn insert(
+        &mut self,
+        name: Box<str>,
+        definition: Arc<UpstreamDef>,
+        dialect: Option<Box<str>>,
+    ) {
+        self.by_name.insert(
+            name,
+            Registration {
+                definition,
+                dialect,
+            },
+        );
     }
 
     /// Types the `upstreams:` section `section` (upstream name → entry) over the `auth`/`upstream_credentials`
@@ -35,13 +60,13 @@ impl ConfiguredUpstreams {
         anchor: &dyn Fn(&str) -> Result<Arc<TrustAnchor>, String>,
     ) -> Result<Self, Vec<String>> {
         let unbound = UpstreamCfg::default();
-        let mut by_name = BTreeMap::new();
+        let mut table = Self::default();
         let mut refused = Vec::new();
         for (name, entry) in section {
             let cfg = parsed.get(name).unwrap_or(&unbound);
             match UpstreamDef::from_config(name, entry, cfg, anchor) {
                 Ok(def) => {
-                    by_name.insert(Box::<str>::from(name), Arc::new(def));
+                    table.insert(name.into(), Arc::new(def), None);
                 }
                 Err(mut why) => refused.append(&mut why),
             }
@@ -55,7 +80,7 @@ impl ConfiguredUpstreams {
             }
         }
         if refused.is_empty() {
-            Ok(Self { by_name })
+            Ok(table)
         } else {
             Err(refused)
         }
@@ -77,7 +102,13 @@ impl ConfiguredUpstreams {
 
 impl Upstreams for ConfiguredUpstreams {
     fn get(&self, name: &str) -> Option<Arc<UpstreamDef>> {
-        self.by_name.get(name).cloned()
+        self.by_name.get(name).map(|r| Arc::clone(&r.definition))
+    }
+
+    fn registration(&self, name: &str) -> Option<(Arc<UpstreamDef>, Option<&str>)> {
+        self.by_name
+            .get(name)
+            .map(|r| (Arc::clone(&r.definition), r.dialect.as_deref()))
     }
 }
 
@@ -85,5 +116,9 @@ impl Upstreams for ConfiguredUpstreams {
 impl<U: Upstreams + ?Sized> Upstreams for Arc<U> {
     fn get(&self, name: &str) -> Option<Arc<UpstreamDef>> {
         (**self).get(name)
+    }
+
+    fn registration(&self, name: &str) -> Option<(Arc<UpstreamDef>, Option<&str>)> {
+        (**self).registration(name)
     }
 }
