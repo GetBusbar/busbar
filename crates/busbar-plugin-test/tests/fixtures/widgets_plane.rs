@@ -22,9 +22,8 @@
 //!   end the plane states USAGE [`WIDGETS`] = N (reported) before END. A 5xx head asks core to retry
 //!   (ATTEMPT RETRY, server class); any other status reaches the client with no usage.
 //!
-//! The sum [`WIDGET_POINTS`] = [`WIDGETS`] + [`GADGETS`] is not stated by the image: the interface has no sum item
-//! yet. A test process installs it with `sums::install_widget_points` (test builds only); the image states it
-//! once the describe item is live, and the helper goes.
+//! - One sum (D_UNIT_SUM): [`WIDGET_POINTS`] = [`WIDGETS`] + [`GADGETS`], a unit in the same list as the two
+//!   classes. A booted node's start stage installs it from this describe under the instance's name.
 
 #![forbid(unsafe_code)]
 
@@ -43,7 +42,7 @@ use busbar_plugin_abi::Plane;
 /// The configured root term this plane owns, the walk kind its route is judged under, and the instance name a
 /// test opens it as (an operator's block `widgetry:` names the instance by the same word).
 pub const ROOT_TERM: &str = "widgetry";
-/// The instance name the sum helper declares the sum for: the root term, as a booted node names the instance.
+/// The instance name a booted node installs the sum under: the root term, as a booted node names the instance.
 pub const INSTANCE: &str = ROOT_TERM;
 /// The group of far ends every request names (W_MEMBER).
 pub const GROUP: &str = "assembly";
@@ -55,7 +54,7 @@ pub const COUNT_HEADER: &str = "x-widgets";
 /// The two usage classes.
 pub const WIDGETS: &str = "widgets";
 pub const GADGETS: &str = "gadgets";
-/// The sum of both classes a test installs (`sums::install_widget_points`).
+/// The sum of both classes the describe states (D_UNIT_SUM).
 pub const WIDGET_POINTS: &str = "widget_points";
 /// The amount of [`WIDGETS`] one request is expected to use when the plane states no EXPECT.
 pub const WIDGETS_EXPECTED: f64 = 1.0;
@@ -175,8 +174,11 @@ impl Open for WidgetsPlane {
         );
         let charged = route1::charges_body(ROUTE, &[WIDGETS, GADGETS])
             .map(|body| items.put(t::D_ROUTE_CHARGES, &body).is_ok());
+        // The sum of both classes (D_UNIT_SUM), in the contract's one body form.
+        let summed = busbar_plugin_abi::unit_sum::body(WIDGET_POINTS, &[WIDGETS, GADGETS])
+            .map(|body| items.put(t::D_UNIT_SUM, &body).is_ok());
         // A describe that did not encode whole is left without its route, and the loader then refuses the image.
-        if declared.is_ok() && written.is_ok() && charged == Some(true) {
+        if declared.is_ok() && written.is_ok() && charged == Some(true) && summed == Some(true) {
             for rec in Records::new(items.as_bytes()).flatten() {
                 d.item(rec.tag, rec.body);
             }
@@ -284,22 +286,3 @@ impl Plane for WidgetsPlane {
 
 busbar_plugin_abi::plugin!(Plane, WidgetsPlane, name: "widgets-plane");
 busbar_plugin_abi::export!(PLUGIN);
-
-/// The sum the image cannot state yet, for a test process (never built into the image).
-#[cfg(test)]
-pub mod sums {
-    use busbar_kernel::governance::units::{install_unit_sums, SumFault, UnitSum};
-
-    use super::{GADGETS, INSTANCE, WIDGETS, WIDGET_POINTS};
-
-    /// Install [`WIDGET_POINTS`] = [`WIDGETS`] + [`GADGETS`] as the sum of the plane instance [`INSTANCE`], in this
-    /// process's list of units. Installing it again is a no-op.
-    pub fn install_widget_points() -> Result<(), SumFault> {
-        install_unit_sums(vec![UnitSum {
-            name: WIDGET_POINTS.into(),
-            plane: INSTANCE.into(),
-            fallback: false,
-            classes: Box::new([WIDGETS.into(), GADGETS.into()]),
-        }])
-    }
-}
