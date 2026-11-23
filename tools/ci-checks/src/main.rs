@@ -120,7 +120,7 @@ const SEAM: &str = "busbar-crypto";
 /// The backend inside the seam: a private build swaps it by `[patch]`.
 const BACKEND: &str = "busbar-crypto-backend";
 /// Crypto crates reachable only through the seam. `sha2`, `hmac` and `md-5` are what
-/// a SCRAM client builds itself (#289; the postgres store authenticates through the host).
+/// a SCRAM client builds itself (#289; a database store authenticates through the host).
 const SEAM_ONLY: [&str; 8] = [
     "ring",
     "sha2",
@@ -209,7 +209,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// The repository root: this crate lives at `tools/ci-checks`.
+/// The repository root: two directories above this crate's manifest.
 fn repo_root() -> PathBuf {
     normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
 }
