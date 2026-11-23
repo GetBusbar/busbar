@@ -66,9 +66,8 @@ impl<R> Envelope<R> {
 /// Modeled as an ARRAY of these (not a name→value map) precisely so several entries can share a
 /// `name` and differ by `labels` — the per-dimension breakdown a flat map cannot carry.
 ///
-/// Anti-exfiltration holds STRUCTURALLY on the host side: `name` and label KEYS are charset-enforced,
-/// every string is sanitized and length-bounded, every number must be finite. A plugin granted a
-/// read-only view of request content cannot smuggle it out through a metric name.
+/// The host validates metric names and label keys and sanitizes and truncates label values.
+/// Producers must keep request content and secrets out of metric names, labels and display text.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginMetric {
     /// The series name: `^[a-z][a-z0-9_]{0,63}$` (counters SHOULD end `_total`).
@@ -148,7 +147,8 @@ impl PluginMetric {
         }
     }
 
-    /// Attach one Prometheus-style dimension. The host drops a key outside the metric-name charset
+    /// Attach one Prometheus-style dimension. The host drops invalid keys. Use a bounded set of
+    /// operator-safe values.
     #[must_use]
     pub fn label(mut self, key: impl Into<String>, value: impl Into<String>) -> PluginMetric {
         self.labels
@@ -204,9 +204,9 @@ impl DiagLevel {
 /// through its own diagnostic path. That is the same REPORT/VALIDATE/DECIDE split the metrics half
 /// has, applied to the other kind of operator-facing output.
 ///
-/// `message` and `fields` are for the operator's log. **They must not carry request content** — a
-/// plugin that puts a prompt in a diagnostic field has exfiltrated it into the operator's log, so the
-/// host bounds and sanitizes both exactly as it bounds a metric's strings.
+/// Producers must keep request content and secrets out of the operator-facing message and fields.
+/// For first-party grants, the host forwards the message and selected fields verbatim. For other
+/// grants, it sanitizes and truncates the message and field values and filters invalid keys.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginDiagnostic {
     /// The catalogue code, as the host spells it (`"BUSBAR-1234"`). A code the host's registry does
@@ -216,12 +216,10 @@ pub struct PluginDiagnostic {
     /// of the catalogue sits at, so a minimal entry is `{"code":"BUSBAR-1234"}`.
     #[serde(default = "default_level", deserialize_with = "level_or_default")]
     pub level: DiagLevel,
-    /// The operator-facing line. Bounded and sanitized by the host.
+    /// The operator-facing line.
     #[serde(default)]
     pub message: String,
-    /// Structured fields for the line (`path`, `error`, …). Keys and values are both bounded and
-    /// sanitized by the host; a `BTreeMap` so the rendered order is deterministic and a log line is
-    /// diffable between two runs.
+    /// Structured fields for the line (`path`, `error`, …). Key order is the default display order.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub fields: std::collections::BTreeMap<String, String>,
     /// The order the plugin attached its fields in, when that is NOT key order (K9c, export ABI
@@ -258,7 +256,11 @@ impl PluginDiagnostic {
     #[must_use]
     pub fn field(mut self, key: impl Into<String>, value: impl Into<String>) -> PluginDiagnostic {
         let key = key.into();
-        let sorted = self.order.is_empty() && self.fields.keys().all(|k| *k <= key);
+        let sorted = self.order.is_empty()
+            && self
+                .fields
+                .last_key_value()
+                .is_none_or(|(last, _)| last <= &key);
         if self.fields.contains_key(&key) || sorted {
             self.fields.insert(key, value.into());
             return self;
@@ -271,16 +273,40 @@ impl PluginDiagnostic {
         self
     }
 
-    /// The fields in the order they were attached ([`PluginDiagnostic::order`]), then any the
+    /// Every field in display order. The first occurrence of each existing key in
+    /// [`PluginDiagnostic::order`] comes first, followed by unlisted fields in key order.
     pub fn ordered_fields(&self) -> Vec<(String, String)> {
-        let named = self
-            .order
-            .iter()
-            .filter_map(|k| Some((k.clone(), self.fields.get(k)?.clone())));
-        let rest = self.fields.iter().filter(|(k, _)| !self.order.contains(k));
-        named
-            .chain(rest.map(|(k, v)| (k.clone(), v.clone())))
-            .collect()
+        self.ordered_fields_up_to(self.fields.len())
+    }
+
+    /// Return the first `limit` fields in display order, cloning only those fields.
+    pub fn ordered_fields_up_to(&self, limit: usize) -> Vec<(String, String)> {
+        let limit = limit.min(self.fields.len());
+        let mut fields = Vec::with_capacity(limit);
+        if limit == 0 {
+            return fields;
+        }
+        let mut named = std::collections::BTreeSet::new();
+        for key in &self.order {
+            let Some(value) = self.fields.get(key) else {
+                continue;
+            };
+            if named.insert(key.as_str()) {
+                fields.push((key.clone(), value.clone()));
+                if fields.len() == limit {
+                    return fields;
+                }
+            }
+        }
+        let remaining = limit - fields.len();
+        fields.extend(
+            self.fields
+                .iter()
+                .filter(|(key, _)| !named.contains(key.as_str()))
+                .take(remaining)
+                .map(|(key, value)| (key.clone(), value.clone())),
+        );
+        fields
     }
 }
 
