@@ -1329,6 +1329,11 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
             return Err(SendFailed);
         }
         let far = s.far.get().ok_or(SendFailed)?;
+        // The exchange before this one ended and the plane did not fail it (`run_attempts` follows only
+        // then): its verdict is recorded now, which retires it and names its member as the one whose
+        // response completed. Unjudged, it would still be the far end's live attempt and no further
+        // exchange could go out.
+        far.judged_stating(s.token, FAULT_NONE, None);
         // The far end continues on the member whose response completed, or refuses: it re-checks the
         // member, its breaker and the admission, and derives the credential again (`FarEnd::followup`).
         let request = s.request(exchange).ok_or(SendFailed)?;
