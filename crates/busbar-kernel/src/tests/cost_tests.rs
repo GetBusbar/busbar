@@ -70,6 +70,10 @@ fn selected_resource_limits_never_enter_request_money_buckets() {
     assert_eq!(group.buckets.len(), 1);
     assert_eq!(group.buckets[0].requests_cap, Some(9));
     assert_eq!(group.buckets[0].tokens_cap, None);
+    assert_eq!(
+        group.buckets[0].unit_cap(LimitMetric::Tokens.as_str()),
+        group.buckets[0].tokens_cap
+    );
 }
 
 fn group(parent: Option<&str>, limits: Vec<LimitCfg>) -> GroupCfg {
@@ -266,6 +270,13 @@ fn group_limits_resolve_to_per_window_buckets() {
     assert_eq!(day.requests_cap, Some(1000));
     let month = g.buckets.iter().find(|b| b.window == "month").unwrap();
     assert_eq!(month.budget_cap, Some(200));
+    for b in &g.buckets {
+        assert_eq!(b.unit_cap(LimitMetric::Tokens.as_str()), b.tokens_cap);
+    }
+    let k = key(Some("bob"));
+    for b in cm.chain_for(&k).expect("resolves").iter() {
+        assert_eq!(b.unit_cap(LimitMetric::Tokens.as_str()), b.tokens_cap);
+    }
 }
 
 #[test]
@@ -350,7 +361,54 @@ fn chain_resolves_key_then_group_window_buckets() {
         (b.requests_cap, b.tokens_cap, b.budget_cap),
         (None, None, None)
     );
+    assert_eq!(b.unit_cap(LimitMetric::Tokens.as_str()), b.tokens_cap);
     assert!(chain.group_indices().is_empty());
+}
+
+#[test]
+fn unit_caps_keep_the_minimum_per_name_and_ride_the_chain() {
+    let total = LimitMetric::Tokens.as_str();
+    let groups = BTreeMap::from([(
+        "widgets".to_string(),
+        group(
+            None,
+            vec![
+                limit(LimitMetric::Tokens, 900, Some(LimitWindow::Minute)),
+                limit(LimitMetric::Requests, 4, Some(LimitWindow::Minute)),
+                limit(LimitMetric::Tokens, 300, Some(LimitWindow::Minute)),
+                limit(LimitMetric::Tokens, 600, Some(LimitWindow::Minute)),
+                limit(LimitMetric::Budget, 70, Some(LimitWindow::Day)),
+            ],
+        ),
+    )]);
+    let cm = CostModel::resolve_parts(None, 0, &groups);
+    let g = cm.group_named("widgets").unwrap();
+    let minute = g.buckets.iter().find(|b| b.window == "minute").unwrap();
+    assert_eq!(minute.tokens_cap, Some(300));
+    assert_eq!(minute.unit_cap(total), Some(300));
+    assert_eq!(minute.unit_caps.len(), 1, "one entry per name");
+    assert_eq!(minute.unit_cap("gadgets"), None);
+    let day = g.buckets.iter().find(|b| b.window == "day").unwrap();
+    assert!(
+        day.unit_caps.is_empty(),
+        "requests and budget are not count caps here"
+    );
+    assert_eq!(day.unit_cap(total), day.tokens_cap);
+
+    let k = key(Some("widgets"));
+    let chain = cm.chain_for(&k).expect("resolves");
+    let got: Vec<(String, Option<u64>, Option<u64>)> = chain
+        .iter()
+        .map(|b| (b.bucket_id.to_string(), b.unit_cap(total), b.tokens_cap))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("vk_1".to_string(), None, None),
+            ("group:widgets@minute".to_string(), Some(300), Some(300)),
+            ("group:widgets@day".to_string(), None, None),
+        ]
+    );
 }
 
 #[test]
