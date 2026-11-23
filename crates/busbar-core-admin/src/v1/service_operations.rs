@@ -348,7 +348,7 @@ impl AdminService {
     pub(crate) async fn list_routing_detailed(&self) -> Result<Page<PoolDetailView>, AdminError> {
         let view = self.app.engine_tables_view();
         let now = busbar_kernel::store::now();
-        // The breaker serving records into, folded once per listing by pool cell.
+        // The breaker serving records into, folded once per listing by member-set cell.
         let served = busbar_kernel::served_lanes::ServedLanes::by_cell(&self.app, now);
         let mut details: Vec<PoolDetailView> = view
             .member_sets()
@@ -372,9 +372,9 @@ impl AdminService {
         }
         let providers = counts
             .into_iter()
-            .map(|(provider, model_count)| ProviderView {
+            .map(|(provider, lane_count)| ProviderView {
                 upstream: provider.to_string(),
-                model_count,
+                model_count: lane_count,
             })
             .collect();
         Ok(Page::single(providers))
@@ -1702,9 +1702,9 @@ pub(super) fn project_usage_rows_with_observations(
             &mut total,
             by_member
                 .entry((
-                    row_member(&r.model).to_owned(),
+                    row_member(ledgered_lane(r)).to_owned(),
                     r.provider.clone(),
-                    lane_plane(&r.model),
+                    lane_plane(ledgered_lane(r)),
                 ))
                 .or_default(),
             by_key.entry(r.key_id.clone()).or_default(),
@@ -1854,19 +1854,24 @@ const SERIES_INSTANCE_KIND: &str = "plane";
 /// The instance a metering row belongs to, derived at read from its plane-qualified `provider`
 /// by the rule `metering_lane` prices with: a non-fallback plane key names its own plane, and
 /// every other row belongs to the fallback plane. The accrual key is not touched.
-/// The plane of a metering row whose model is a whole plane lane (`plane SEP member`: a plane
-/// lane served by a named provider, whose provider column is that provider).
-fn row_plane(model: &str) -> Option<&str> {
-    model
-        .split_once(busbar_kernel::cost::PLANE_LANE_SEP)
+/// The plane of a metering row whose ledgered lane is a whole plane lane (`plane SEP member`: a
+/// plane lane served by a named provider, whose provider column is that provider).
+fn row_plane(lane: &str) -> Option<&str> {
+    lane.split_once(busbar_kernel::cost::PLANE_LANE_SEP)
         .map(|(plane, _)| plane)
 }
 
-/// The member a metering row was ledgered under: its model, less the plane of a whole plane lane.
-fn row_member(model: &str) -> &str {
-    model
-        .split_once(busbar_kernel::cost::PLANE_LANE_SEP)
-        .map_or(model, |(_, member)| member)
+/// The member a metering row was ledgered under: its ledgered lane, less the plane of a whole
+/// plane lane.
+fn row_member(lane: &str) -> &str {
+    lane.split_once(busbar_kernel::cost::PLANE_LANE_SEP)
+        .map_or(lane, |(_, member)| member)
+}
+
+/// The lane a metering row was ledgered under. The stored record keeps the frozen 1.5.5 field name
+/// (the record field is wire, read only here).
+fn ledgered_lane(r: &busbar_kernel::governance::MeteringRow) -> &str {
+    &r.model
 }
 
 /// The registry key of the plane a ledgered lane (`<plane><sep><member>`) belongs to; an
@@ -1904,8 +1909,7 @@ fn row_instance(provider: &str) -> String {
         _ => plane_decls()
             .iter()
             .find(|decl| decl.fallback)
-            .map_or("pools", |decl| decl.key)
-            .to_string(),
+            .map_or(String::new(), |decl| decl.key.to_string()),
     }
 }
 
@@ -2017,9 +2021,9 @@ pub(super) fn project_usage_series(
             let dims = DimValues::of(
                 &r.key_id,
                 &r.key_group_at_use,
-                row_member(&r.model),
+                row_member(ledgered_lane(r)),
                 &r.provider,
-                row_instance(row_plane(&r.model).unwrap_or(&r.provider)),
+                row_instance(row_plane(ledgered_lane(r)).unwrap_or(&r.provider)),
             );
             if !dims.admitted(&spec.filters) {
                 continue;
@@ -2134,7 +2138,7 @@ fn price_metering_row(
     if let Some(pricing) = &r.pricing {
         return price_selected_metering_row(view, window_start, r, pricing, lenient);
     }
-    let lane = row_lane(&r.model, &r.provider);
+    let lane = row_lane(ledgered_lane(r), &r.provider);
     let mut row = UsageRollup {
         usage: UsageBreakdown {
             tokens_input: Count::from_micros(r.tokens_input),
@@ -2231,7 +2235,7 @@ fn price_selected_metering_row(
 ) -> Result<PricedRow, AdminError> {
     use busbar_contract::records::MeteringPricingV1 as Pricing;
     use busbar_kernel::cost::{EntryId, MoneyError, Tally, STANDARD_TIER_BP};
-    let lane = row_lane(&r.model, &r.provider);
+    let lane = row_lane(ledgered_lane(r), &r.provider);
     let classes: std::collections::BTreeMap<String, Count> = r
         .usage_units
         .iter()
