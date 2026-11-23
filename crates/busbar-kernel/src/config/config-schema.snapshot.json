@@ -665,6 +665,7 @@
       "transparent": false,
       "variants": [
         "candidate",
+        "output",
         "request",
         "response",
         "routing"
