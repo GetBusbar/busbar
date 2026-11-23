@@ -443,21 +443,6 @@
       "kind": "struct",
       "transparent": false
     },
-    "GithubFetch": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "github": {
-          "optional": false,
-          "type": "String"
-        },
-        "sha256": {
-          "optional": true,
-          "type": "String"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
     "GroupCfg": {
       "deny_unknown_fields": true,
       "fields": {
@@ -965,7 +950,7 @@
       "transparent": false,
       "variants": [
         "Env",
-        "Github",
+        "Release",
         "Url"
       ]
     },
@@ -1320,6 +1305,25 @@
       "deserialize": "manual",
       "fields": {},
       "kind": "struct"
+    },
+    "ReleaseFetch": {
+      "deny_unknown_fields": true,
+      "fields": {
+        "github": {
+          "optional": true,
+          "type": "String"
+        },
+        "release": {
+          "optional": true,
+          "type": "String"
+        },
+        "sha256": {
+          "optional": true,
+          "type": "String"
+        }
+      },
+      "kind": "struct",
+      "transparent": false
     },
     "ResponseHeadersCfg": {
       "deny_unknown_fields": true,
