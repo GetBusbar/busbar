@@ -800,6 +800,11 @@ impl DeliveryLedger {
         self.owed.pop()
     }
 
+    /// Whether any credit is owed ([`Self::take_owed`] would give one).
+    pub(crate) fn owes(&self) -> bool {
+        !self.owed.is_empty()
+    }
+
     /// The connection is gone (failed, closed, dropped): every answer still open has its verdict
     /// frozen as the socket's progress stands and handed to its owner; nothing is held after it.
     pub(crate) fn gone(&mut self, reason: Reason) {
