@@ -1905,7 +1905,7 @@ impl NativeDataAllocation {
     }
 
     /// Top up this node's fleet credit before admission (`RequestAllocation::prepare_fleet_caps`).
-    pub async fn prepare_fleet_caps(&self) {
+    pub async fn prepare_fleet_caps(&mut self) {
         self.allocation.prepare_fleet_caps().await;
     }
 

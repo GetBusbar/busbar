@@ -11,8 +11,9 @@
 //! stays within the cap, so the fleet's admissions stay within the cap however they interleave.
 //!
 //! The check is synchronous and in memory, inside the admission's own shard critical section;
-//! the store round trip that tops a lease up runs before admission, off that path
-//! ([`GovState::prepare_fleet_caps`]). The per-node cap check is kept as it was. A store that
+//! the store round trip that tops a lease up runs before admission. The native allocation
+//! carries the claim lock through that admission, so another request cannot spend its credit
+//! between preparation and the check. The per-node cap check is kept as it was. A store that
 //! is one node's own memory (`Durability::Ephemeral`) never turns this on.
 //!
 //! A lease is topped up only when it cannot cover the next admission, and then asks for that
@@ -25,7 +26,7 @@ use crate::persistence::fleet_caps::{Ask, Caps, Claimed, Figures, FleetCapStore}
 use busbar_kernel_ledger::cost::Money;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// One node's credit on one capped bucket's current window.
 #[derive(Debug, Clone)]
@@ -52,8 +53,9 @@ pub(crate) struct FleetCaps {
     enabled: AtomicBool,
     /// Keyed by the bucket id; one lease per bucket, for the window it last served.
     leases: Mutex<HashMap<String, Lease>>,
-    /// One top-up at a time per node: concurrent admissions share the one claim's credit.
-    claiming: tokio::sync::Mutex<()>,
+    /// One preparation through admission at a time: credit seen by a preparation must still
+    /// cover that request when its synchronous admission runs.
+    claiming: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl FleetCaps {
@@ -161,8 +163,20 @@ impl GovState {
         plane: &str,
         now: u64,
     ) {
+        let _claiming = self.prepare_fleet_admission(cost, key, plane, now).await;
+    }
+
+    /// Carry the existing claim lock through the synchronous admission. Dropping the guard
+    /// after admission (or cancellation) lets the next request prepare against the new usage.
+    pub(crate) async fn prepare_fleet_admission(
+        &self,
+        cost: &crate::cost::CostModel,
+        key: &busbar_contract::records::VirtualKey,
+        plane: &str,
+        now: u64,
+    ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
         if !self.fleet.enabled() {
-            return;
+            return None;
         }
         // The unit's member set may be qualified by its plane or not: cover the larger of the two fees.
         let fee = cost.request_fee_on(plane).max(cost.request_fee_on(""));
@@ -171,12 +185,12 @@ impl GovState {
         // loop: no closure-typed iterator is held across the awaits below, so the future stays
         // `Send` for every caller's lifetimes.
         let Ok(chain) = cost.chain_carried(key, None) else {
-            return;
+            return None;
         };
         if chain.iter().all(|bucket| caps_of(bucket).is_none()) {
-            return;
+            return None;
         }
-        let _claiming = self.fleet.claiming.lock().await;
+        let claiming = Arc::clone(&self.fleet.claiming).lock_owned().await;
         let ledger = FleetCapStore::new(self.core.clone());
         for bucket in chain.iter() {
             let Some(caps) = caps_of(bucket) else {
@@ -260,6 +274,7 @@ impl GovState {
                 }
             }
         }
+        Some(claiming)
     }
 
     /// Return every lease's unspent credit to the fleet ledger (graceful shutdown), so the other
