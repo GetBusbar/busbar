@@ -224,7 +224,7 @@ async fn test_admin_v1_pool_detail_live_status() {
     assert_eq!(rows.len(), 1);
     let m = &rows[0];
     assert_eq!(m["pool"], "mypool");
-    assert_eq!(m["model"], "m1");
+    assert_eq!(m["member"], "m1");
     assert_eq!(m["weight"], 5);
 
     assert_eq!(m["usable"], true);
