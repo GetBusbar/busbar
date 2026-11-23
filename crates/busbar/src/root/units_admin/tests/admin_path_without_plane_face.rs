@@ -562,10 +562,28 @@ async fn native_request(
         let request = AdminRequest::from_binding(pending.binding().clone(), None)
             .expect("the bound reference request");
         let verdict = (live_admin_door(handle.clone()))(&request).await;
+        let Some(claim) = verdict.claim else {
+            // Test-only diagnostic: why the reference read earned no native claim.
+            let selected = handle.load();
+            let presented: Vec<String> = parts
+                .headers
+                .get_all(axum::http::header::AUTHORIZATION)
+                .iter()
+                .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
+                .collect();
+            panic!(
+                "the native operator claim: {} {} presented authorization {presented:?}; \
+                 admin_verdict_for answered door {:?} with no claim; the node's admin chain \
+                 {:?}, native admin authority installed: {}",
+                parts.method,
+                parts.uri,
+                verdict.door,
+                selected.admin_chain,
+                selected.native_admin.is_some(),
+            );
+        };
         let execution = Arc::new(
-            verdict
-                .claim
-                .expect("the native operator claim")
+            claim
                 .complete_admin()
                 .await
                 .expect("the operator execution"),
