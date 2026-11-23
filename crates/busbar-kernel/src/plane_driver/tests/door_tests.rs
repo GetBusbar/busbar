@@ -254,7 +254,7 @@ fn two_folds_under_one_key_are_two_rows_each_reading_its_own_door() {
     let first = fold(registration("door-fold-twice", NAMED)).expect("folds");
     let second = fold(PlaneRegistration {
         dialects: vec!["third"],
-        dialect_flags: vec![busbar_contract::plane::codes::DIALECT_PROVIDER],
+        dialect_flags: vec![busbar_contract::plane::codes::PROVIDER_PROTOCOL],
         ..registration("door-fold-twice", NAMED)
     })
     .expect("folds");
