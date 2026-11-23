@@ -362,7 +362,9 @@ fn a_member_that_cannot_be_reached_refuses_the_load_naming_it() {
         vec![ProtocolAuth {
             word: "dialect-a".into(),
             style: "bearer".into(),
-            settings: r#"{"own":{},"passthrough":{},"families":[],"protocol":"dialect-a"}"#.into(),
+            settings: busbar_contract::config::dialect_styles::Settings::Stated(
+                r#"{"own":{},"passthrough":{},"families":[],"protocol":"dialect-a"}"#.into(),
+            ),
         }],
     )];
     let styles: Vec<(&str, Vec<&str>)> = vec![("hdr", vec!["bearer", "api-key"])];
