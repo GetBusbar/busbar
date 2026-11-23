@@ -53,7 +53,8 @@ const STICKY_MAX: usize = 256;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Wants {
     /// W_MEMBER: the member, or member group, of the route's walk the request names (the selector the one
-    /// walk resolves). Until the interface retires it, a plane that states the older W_MODEL names the same.
+    /// walk resolves). Until the interface retires it, the older member key a plane may state instead
+    /// names the same.
     pub member: Option<Box<str>>,
     pub stream: bool,
     pub capability: Option<Box<str>>,
@@ -233,7 +234,7 @@ impl Need {
 pub enum TargetIdentity {
     /// A declared registration uses the requesting plane's wire format and the request's own wire name.
     Registration,
-    /// A registration with a resolved backend dialect keeps the request's wire name.
+    /// A registration with a resolved backend wire format keeps the request's wire name.
     RegistrationDialect(Box<str>),
     /// A catalogued upstream always uses the wire format and wire name resolved in this generation's catalog.
     Catalog {
@@ -289,23 +290,23 @@ impl Candidate {
     pub fn with_target<R>(
         &self,
         attempt: u32,
-        dialect: &str,
+        wire_format: &str,
         wire_name: &str,
         f: impl FnOnce(&TargetIn<'_>) -> R,
     ) -> R {
-        self.with_admission_target(attempt, dialect, wire_name, &[], f)
+        self.with_admission_target(attempt, wire_format, wire_name, &[], f)
     }
 
     pub(crate) fn with_admission_target<R>(
         &self,
         attempt: u32,
-        dialect: &str,
+        wire_format: &str,
         wire_name: &str,
         admission: &[u8],
         f: impl FnOnce(&TargetIn<'_>) -> R,
     ) -> R {
-        let (dialect, wire_name) = match &self.identity {
-            TargetIdentity::Registration => (dialect, wire_name),
+        let (wire_format, wire_name) = match &self.identity {
+            TargetIdentity::Registration => (wire_format, wire_name),
             TargetIdentity::RegistrationDialect(word) => (word.as_ref(), wire_name),
             TargetIdentity::Catalog {
                 wire_format,
@@ -321,7 +322,7 @@ impl Candidate {
         f(&TargetIn {
             attempt,
             flags: self.flags,
-            dialect,
+            dialect: wire_format,
             model: wire_name,
             base_path: &self.base_path,
             upstream: &self.upstream,
@@ -604,7 +605,7 @@ pub enum Attempted {
     },
     /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 3, request/response): a member served and the unit's
     /// output gates refused what it answered. Nothing of the answer reaches the client; the refusal is the
-    /// unit's answer, rendered by its plane in the caller's dialect, and the money is settled as served
+    /// unit's answer, rendered by its plane in the caller's wire format, and the money is settled as served
     /// (the upstream cost was incurred).
     Blocked {
         refusal: crate::refusal::ClientRefusal,
@@ -746,7 +747,7 @@ enum Screen {
     /// Allowed (or nothing screens this unit): the held items go on.
     Open,
     /// Refused after an earlier window went to the client: the held items were dropped and the client items
-    /// are now the plane's in-dialect error event, which ends the stream.
+    /// are now the plane's error event in the caller's wire format, which ends the stream.
     Ended,
     /// Refused before any window went to the client: the held items were dropped and the refusal
     /// (`Fed::blocked`) is the unit's answer ([`Attempted::Blocked`]); the far end is read no further.
@@ -759,7 +760,7 @@ enum Screen {
 /// for a reply cut after the response began; the plane renders it in-stream and ends the stream. A refusal
 /// before anything was released (pm/OUTPUT-GATE-DESIGN.md section 3, request/response) drops what is held, is
 /// kept as `fed.blocked` and the far end is read no further: the walk answers the client with it as a whole
-/// response in its dialect, after money (the unit was admitted and its upstream answered), never as a refusal
+/// response in its wire format, after money (the unit was admitted and its upstream answered), never as a refusal
 /// before money.
 async fn screen<K: Calls + ?Sized>(
     task: &mut Task<'_, K>,
@@ -819,7 +820,7 @@ async fn answered<K: Calls + ?Sized>(
 }
 
 /// One `piece(FROM_UPSTREAM)`. `false` = stop reading: a failing verdict, the client went away, or an output
-/// gate refused the stream in-dialect ([`screen`]). The intents its answer states are resolved through
+/// gate refused the stream in the wire format ([`screen`]). The intents its answer states are resolved through
 /// `resolver` before the reply goes on ([`answered`]).
 async fn step<K: Calls + ?Sized>(
     task: &mut Task<'_, K>,
@@ -1071,7 +1072,7 @@ pub(crate) fn attempts_driven(data: Option<bool>, selected_attempts: bool) -> bo
 pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
     task: &mut Task<'_, K>,
     wants: &Wants,
-    dialect: &str,
+    wire_format: &str,
     wire_name: &str,
     members: &mut M,
     send: &mut S,
@@ -1114,7 +1115,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
         };
         let mut fed = if task.selected_attempts() {
             let Some(prepared) =
-                task.prepare_selected(&member, attempts, dialect, wire_name, effects)?
+                task.prepare_selected(&member, attempts, wire_format, wire_name, effects)?
             else {
                 tracing::warn!(member = %member.upstream, attempt = attempts, "the plane declined the selected member before sending");
                 members.declined(&member);
@@ -1166,8 +1167,9 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 }
             }
         } else {
-            let answer =
-                member.with_target(attempts, dialect, wire_name, |t| task.upstream(t, effects))?;
+            let answer = member.with_target(attempts, wire_format, wire_name, |t| {
+                task.upstream(t, effects)
+            })?;
             if answer
                 .attempt
                 .as_ref()
@@ -1274,7 +1276,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
         members.served(&member);
         // An answer served without its END to the client is screened whole all the same: refused before any
         // window went out, the refusal is the unit's answer; after, what is left to hand on is the plane's
-        // in-dialect error event.
+        // error event in the caller's wire format.
         screen(task, &mut fed, Some(resolver), effects, true).await?;
         if let Some(refusal) = fed.blocked.take() {
             return Ok(Attempted::Blocked {
@@ -1315,13 +1317,14 @@ pub enum ProbeOutcome {
 pub async fn probe_member<K: Calls + ?Sized, S: UpSend>(
     calls: &K,
     member: &Candidate,
-    dialect: &str,
+    wire_format: &str,
     wire_name: &str,
     send: &mut S,
     effects: &dyn Effects,
 ) -> Result<ProbeOutcome, SessionError> {
-    let (mut task, answer) =
-        member.with_target(1, dialect, wire_name, |t| Task::probe(calls, t, effects))?;
+    let (mut task, answer) = member.with_target(1, wire_format, wire_name, |t| {
+        Task::probe(calls, t, effects)
+    })?;
     if answer
         .attempt
         .as_ref()
