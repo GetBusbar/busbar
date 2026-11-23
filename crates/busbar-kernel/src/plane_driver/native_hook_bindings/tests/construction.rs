@@ -1082,7 +1082,7 @@ async fn each_catalog_walk_selects_its_own_pool_gates_and_an_unwalked_pool_refus
     }
     let counters = pooled.counters.unwrap();
     assert_eq!(
-        &*counters.pool, "e2e",
+        &*counters.member_set, "e2e",
         "a walk's counters carry its operator name"
     );
 }
@@ -1188,7 +1188,7 @@ fn an_output_gate_binds_where_the_plane_states_output_and_costs_nothing_elsewher
     let bind = |global: Vec<String>, pool: Option<&crate::config::PoolCfg>, output| {
         let walks = pool
             .map(|config| WalkBinding::Registration {
-                pool: "fixture-pool".into(),
+                member_set: "fixture-pool".into(),
                 config: config.clone(),
             })
             .into_iter()
