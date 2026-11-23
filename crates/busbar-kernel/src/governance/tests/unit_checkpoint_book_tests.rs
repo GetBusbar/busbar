@@ -32,28 +32,6 @@ impl RecoverySink for Journal {
     }
 }
 
-/// Replays the given units once and refuses removal while `stuck` holds, so recovered custody
-/// stays unresolved.
-struct Sink {
-    replay: Mutex<Vec<UnitCheckpoint>>,
-    stuck: AtomicBool,
-}
-#[async_trait::async_trait]
-impl UnitCheckpointSink for Sink {
-    async fn persist(&self, _: &UnitCheckpoint) -> RecordStoreResult<()> {
-        Ok(())
-    }
-    async fn remove(&self, _: &UnitCheckpoint) -> RecordStoreResult<()> {
-        if self.stuck.load(Ordering::SeqCst) {
-            return Err(error("test sink keeps custody unresolved"));
-        }
-        Ok(())
-    }
-    async fn replay(&self) -> RecordStoreResult<Vec<UnitCheckpoint>> {
-        Ok(std::mem::take(&mut *self.replay.lock().unwrap()))
-    }
-}
-
 fn id(n: u64) -> [u8; 16] {
     let mut id = [0u8; 16];
     id[..8].copy_from_slice(&n.to_be_bytes());
@@ -84,7 +62,7 @@ fn unit(n: u64, unit: u64, targets: &[(&str, u64)], units: &[(&str, Count)]) -> 
         metered: false,
         ended: false,
         terminal: None,
-        audit: None,
+        audit: Some(b"{}".to_vec().into()),
         measurement: None,
         unread: None,
         partitions: None,
@@ -150,19 +128,25 @@ fn budget_refusal(group: &str) -> LimitBlocked {
     }
 }
 
-async fn gov(replay: Vec<UnitCheckpoint>) -> (GovState, Arc<Sink>) {
+async fn gov(
+    replay: Vec<UnitCheckpoint>,
+) -> (
+    GovState,
+    Arc<crate::governance::unit_checkpoint_store::fixture::Audit>,
+) {
     let gov = GovState::new_with_core(crate::real_store::core().await, None, None)
         .await
         .unwrap();
     gov.attach_recovery_sink(Arc::new(Journal::default()))
         .await
         .unwrap();
-    let sink = Arc::new(Sink {
-        replay: Mutex::new(replay),
-        stuck: AtomicBool::new(true),
-    });
-    gov.attach_unit_checkpoint_sink(sink.clone()).await.unwrap();
-    (gov, sink)
+    let fixture = crate::governance::unit_checkpoint_store::fixture::fixture().await;
+    for result in fixture.sink.persist_batch(&replay).await {
+        result.unwrap();
+    }
+    fixture.audit.refuse_remove.store(true, Ordering::SeqCst);
+    gov.attach_unit_checkpoint_sink(fixture.sink).await.unwrap();
+    (gov, fixture.audit)
 }
 
 fn stage_live(gov: &GovState, from: u64, count: usize) {
@@ -351,7 +335,7 @@ async fn recovered_index_matches_book_after_every_mutation() {
     assert_index_matches(&gov);
 
     // Settle: release custody and drain the book through the flusher.
-    sink.stuck.store(false, Ordering::SeqCst);
+    sink.refuse_remove.store(false, Ordering::SeqCst);
     for bucket in ["group:B@total", "group:D@total"] {
         gov.budget.write(bucket).remove(bucket);
     }
@@ -598,7 +582,7 @@ async fn the_terminal_mirror_falls_with_each_removal() {
     stage_live(&gov, 4_000, 2);
     assert_eq!(gov.admissions().terminal(), 3);
     gov.check_unit_checkpoint_book();
-    sink.stuck.store(false, Ordering::SeqCst);
+    sink.refuse_remove.store(false, Ordering::SeqCst);
     gov.flush_unit_checkpoints().await.ok();
     gov.check_unit_checkpoint_book();
     assert!(
@@ -710,7 +694,7 @@ async fn a_replayed_unit_is_counted_once_across_flush_passes_and_its_settlement(
         );
     }
 
-    sink.stuck.store(false, Ordering::SeqCst);
+    sink.refuse_remove.store(false, Ordering::SeqCst);
     gov.flush_unit_checkpoints().await.unwrap();
     assert!(
         !gov.unit_checkpoint_pending(&id(7)),

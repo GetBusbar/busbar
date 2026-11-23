@@ -484,7 +484,7 @@ impl Fixture {
     }
     pub(super) fn checkpoint_sink(
         &self,
-    ) -> Arc<dyn busbar_kernel::governance::unit_checkpoint::UnitCheckpointSink> {
+    ) -> Arc<busbar_kernel::governance::unit_checkpoint_store::StoreUnitCheckpoints> {
         crate::root::durability::unit_checkpoint_sink(
             &self.book.durability,
             self.book.runtime_journal.clone(),

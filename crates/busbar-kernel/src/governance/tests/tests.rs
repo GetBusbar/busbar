@@ -6556,35 +6556,10 @@ fn exhausted_unit(
         metered: true,
         ended: false,
         terminal: None,
-        audit: None,
+        audit: Some(b"{}".to_vec().into()),
         measurement: None,
         unread: None,
         partitions: None,
-    }
-}
-
-/// Keeps every terminal snapshot it is asked to persist and refuses it, so the snapshot stays in
-/// pending custody for inspection.
-#[derive(Default)]
-struct HeldUnitSink(std::sync::Mutex<Vec<super::unit_checkpoint::UnitCheckpoint>>);
-
-#[async_trait::async_trait]
-impl super::unit_checkpoint::UnitCheckpointSink for HeldUnitSink {
-    async fn persist(
-        &self,
-        snapshot: &super::unit_checkpoint::UnitCheckpoint,
-    ) -> RecordStoreResult<()> {
-        self.0.lock().unwrap().push(snapshot.clone());
-        Err(RecordStoreError("held for inspection".into()))
-    }
-    async fn remove(
-        &self,
-        _snapshot: &super::unit_checkpoint::UnitCheckpoint,
-    ) -> RecordStoreResult<()> {
-        Ok(())
-    }
-    async fn replay(&self) -> RecordStoreResult<Vec<super::unit_checkpoint::UnitCheckpoint>> {
-        Ok(Vec::new())
     }
 }
 
@@ -6643,7 +6618,12 @@ async fn exhausted_terminal_checkpoint_records_custody() {
         gov.attach_recovery_sink(Arc::new(super::recovery::tests::Journal::default()))
             .await
             .unwrap();
-        let sink = Arc::new(HeldUnitSink::default());
+        let fixture = crate::governance::unit_checkpoint_store::fixture::fixture().await;
+        fixture
+            .audit
+            .refuse_sign
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let sink = fixture.sink;
         gov.attach_unit_checkpoint_sink(sink.clone()).await.unwrap();
         let key = sample_key(&format!("vk_a04c_terminal_{id}"), "a04c-terminal");
         store.identity().put_key(&key).await.unwrap();
@@ -6687,36 +6667,13 @@ async fn exhausted_terminal_checkpoint_records_custody() {
         );
         assert!(gov.flush_unit_checkpoints().await.is_err());
         assert!(gov.unit_checkpoint_pending(&snapshot.id));
-        assert!(sink
-            .0
+        assert!(fixture
+            .audit
+            .attempted
             .lock()
             .unwrap()
             .iter()
             .any(|held| held.id == snapshot.id && held.ended));
-    }
-}
-
-/// Counts persists; every write succeeds.
-#[derive(Default)]
-struct CountingUnitSink(std::sync::atomic::AtomicUsize);
-
-#[async_trait::async_trait]
-impl super::unit_checkpoint::UnitCheckpointSink for CountingUnitSink {
-    async fn persist(
-        &self,
-        _snapshot: &super::unit_checkpoint::UnitCheckpoint,
-    ) -> RecordStoreResult<()> {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(())
-    }
-    async fn remove(
-        &self,
-        _snapshot: &super::unit_checkpoint::UnitCheckpoint,
-    ) -> RecordStoreResult<()> {
-        Ok(())
-    }
-    async fn replay(&self) -> RecordStoreResult<Vec<super::unit_checkpoint::UnitCheckpoint>> {
-        Ok(Vec::new())
     }
 }
 
@@ -6734,7 +6691,8 @@ async fn flusher_observes_halt_between_batches() {
     gov.attach_recovery_sink(Arc::new(super::recovery::tests::Journal::default()))
         .await
         .unwrap();
-    let sink = Arc::new(CountingUnitSink::default());
+    let fixture = crate::governance::unit_checkpoint_store::fixture::fixture().await;
+    let sink = fixture.sink;
     gov.attach_unit_checkpoint_sink(sink.clone()).await.unwrap();
     let key = sample_key("vk_sh_batches", "sh-batches");
     for id in 1..=200u8 {
@@ -6745,7 +6703,12 @@ async fn flusher_observes_halt_between_batches() {
             id,
         ));
     }
-    let persisted = || sink.0.load(std::sync::atomic::Ordering::SeqCst);
+    let persisted = || {
+        fixture
+            .audit
+            .signed
+            .load(std::sync::atomic::Ordering::SeqCst)
+    };
     gov.flush_unit_checkpoints_until(&|| persisted() > 0)
         .await
         .unwrap();
@@ -6755,7 +6718,9 @@ async fn flusher_observes_halt_between_batches() {
         "exactly the batch in flight completes, and no batch starts after the halt"
     );
     assert!((1..=200u8).all(|id| gov.unit_checkpoint_pending(&[id; 16])));
+    assert_eq!(sink.replay().await.unwrap().len(), 128);
     gov.flush_unit_checkpoints().await.unwrap();
+    assert_eq!(sink.replay().await.unwrap().len(), 200);
     assert_eq!(
         persisted(),
         200,

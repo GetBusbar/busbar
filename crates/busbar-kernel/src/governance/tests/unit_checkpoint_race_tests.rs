@@ -7,7 +7,7 @@
 //! original-frame reads, parks a selection, or rewrites an original frame.
 
 use super::recovery::{RecoveryEvent, RecoveryKind, RecoveryState};
-use super::unit_checkpoint::{UnitCheckpoint, UnitCheckpointSink, UnitRemoval, UnitTarget};
+use super::unit_checkpoint::{UnitCheckpoint, UnitRemoval, UnitTarget};
 use super::unit_checkpoint_store::{
     StoreUnitCheckpoints, UnitCheckpointAudit, UnitCheckpointEvidence,
 };
