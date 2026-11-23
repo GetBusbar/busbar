@@ -2964,7 +2964,11 @@ impl EgressFarEnd<'_> {
                 tracing::warn!(
                     "an open request body was refused: the member's session does not multiplex; the walk moves on"
                 );
-                self.lock().unsent = Some(RefusalCode::UnsentOpenRefused);
+                // The session opened, but not a byte of the request went out: it is unsent.
+                let mut w = self.lock();
+                w.unsent = Some(RefusalCode::UnsentOpenRefused);
+                w.sent = false;
+                drop(w);
                 self.settle();
                 return Some(fail_over());
             }
