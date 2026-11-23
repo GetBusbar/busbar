@@ -13,10 +13,10 @@ use std::sync::{Arc, OnceLock};
 use crate::diag_warn;
 use crate::diagnostics::TELEMETRY_SLOT_TABLE_FULL;
 use crate::telemetry::{
-    bank_key, counter_slot, declared_dialects, histogram_slot, phase_duration_slot, registry,
+    bank_key, counter_slot, declared_wire_formats, histogram_slot, phase_duration_slot, registry,
     AppSlots, CounterSlot, HistogramSlot, LaneFamily, LocalBank, MountedFamily, RequestFamily,
-    SlotDesc, SlotTable, COUNTER_CHUNK, DISPOSITIONS, HIST_CHUNK, HIST_PARKED, KEY_SEP, OUTCOMES,
-    POOL_LABEL_UNRESOLVED, PRODUCER_DRIVE, REASONS, RESPONSE_READY,
+    SlotDesc, SlotTable, COUNTER_CHUNK, DISPOSITIONS, HIST_CHUNK, HIST_PARKED, KEY_SEP,
+    MEMBER_SET_LABEL_UNRESOLVED, OUTCOMES, PRODUCER_DRIVE, REASONS, RESPONSE_READY,
 };
 
 /// The process's translation slot table: one slot per ordered pair of the model plane's declared
@@ -25,7 +25,7 @@ use crate::telemetry::{
 /// own D_DIALECT words (`port_session::Task::translation`).
 pub(crate) fn translation_slots() -> Vec<(&'static str, &'static str, CounterSlot)> {
     let mut v = Vec::new();
-    let formats = declared_dialects(crate::plane_driver::dispatch::fallback_key());
+    let formats = declared_wire_formats(crate::plane_driver::dispatch::fallback_key());
     for f in formats {
         for t in formats {
             if f != t {
@@ -109,14 +109,14 @@ impl AppSlots {
 
         let mut ingress_labels: Vec<&str> = sets.iter().map(|(set, _)| *set).collect();
         ingress_labels.extend(by_member.iter().map(|(member, _)| *member));
-        ingress_labels.push(POOL_LABEL_UNRESOLVED);
+        ingress_labels.push(MEMBER_SET_LABEL_UNRESOLVED);
         ingress_labels.sort();
         ingress_labels.dedup();
 
         let mut request =
             HashMap::with_capacity_and_hasher(ingress_labels.len(), Default::default());
         for set in &ingress_labels {
-            let families: Box<[RequestFamily]> = declared_dialects(plane)
+            let families: Box<[RequestFamily]> = declared_wire_formats(plane)
                 .iter()
                 .map(|proto| RequestFamily {
                     requests: std::array::from_fn(|oi| {
@@ -194,11 +194,11 @@ impl AppSlots {
         // body consumption, with the fixed unresolved member set label. Never infer producer completion.
         // Mounted planes bank the same way: their request series are bounded by the plane's
         // declared wire formats at that one member set label, so the request path never builds a key.
-        let set = POOL_LABEL_UNRESOLVED;
+        let set = MEMBER_SET_LABEL_UNRESOLVED;
         let mounted = crate::plane_driver::dispatch::plane_keys()
             .filter(|key| !crate::plane_driver::dispatch::is_fallback(key))
             .map(|key| {
-                let families = declared_dialects(key)
+                let families = declared_wire_formats(key)
                     .iter()
                     .map(|proto| MountedFamily {
                         requests: std::array::from_fn(|oi| {

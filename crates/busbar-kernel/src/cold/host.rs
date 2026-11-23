@@ -206,7 +206,7 @@ pub(crate) fn telemetry_failover_first(set_label: &str, reason: &'static str) {
 #[cold]
 pub(crate) fn telemetry_member_set_queued_first(set_label: &str, depth: i64) {
     let set = {
-        let mut held = crate::telemetry::POOL_LABELS
+        let mut held = crate::telemetry::MEMBER_SET_LABELS
             .write()
             .unwrap_or_else(|p| p.into_inner());
         std::sync::Arc::clone(
@@ -214,7 +214,7 @@ pub(crate) fn telemetry_member_set_queued_first(set_label: &str, depth: i64) {
                 .or_insert_with(|| std::sync::Arc::from(set_label)),
         )
     };
-    metrics::gauge!(crate::snapshot::POOL_QUEUED, "pool" => set).set(depth as f64);
+    metrics::gauge!(crate::snapshot::MEMBER_SET_QUEUED, "pool" => set).set(depth as f64);
 }
 
 /// The first unbanked translation for `(from, to)`: register its counter and keep the handle.

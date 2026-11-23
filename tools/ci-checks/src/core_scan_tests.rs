@@ -75,12 +75,28 @@ fn core_scan_a_listed_word_spans_whole_words_only() {
         .iter()
         .map(|w| (normalize(w), (*w).to_string()))
         .collect();
-    assert_eq!(listed_in(&words_of("OAuthClient"), &list), ["oauth"]);
-    assert_eq!(listed_in(&words_of("tokenInput"), &list), ["token_input"]);
-    // A word inside a longer word is not the word; the core rate card is core money (D3).
-    assert!(listed_in(&words_of("device service"), &list).is_empty());
-    assert!(listed_in(&words_of("the plane's rate_card and RateCard"), &list).is_empty());
-    assert_eq!(listed_in(&words_of("an agent card"), &list), ["card"]);
+    let compounds = vocab().compounds;
+    assert_eq!(
+        listed_in(&words_of("OAuthClient"), &list, &compounds),
+        ["oauth"]
+    );
+    assert_eq!(
+        listed_in(&words_of("tokenInput"), &list, &compounds),
+        ["token_input"]
+    );
+    // A word inside a longer word is not the word; the core rate card is core money (D3), a
+    // compound the registry's `core_compounds:` names.
+    assert!(listed_in(&words_of("device service"), &list, &compounds).is_empty());
+    assert!(listed_in(
+        &words_of("the plane's rate_card and RateCard"),
+        &list,
+        &compounds
+    )
+    .is_empty());
+    assert_eq!(
+        listed_in(&words_of("an agent card"), &list, &compounds),
+        ["card"]
+    );
 }
 
 #[test]
