@@ -119,7 +119,7 @@ impl HeldOp {
 }
 
 /// A class-D receipt identity: re-derivable from a persisted principal-transition plan.
-/// Constructed only by `principal_transition::operation` (tools/ci-checks `record-op-source`).
+/// Constructed only by `principal_transition::operation` (the ci-checks rule `record-op-source`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DerivedOp([u8; 16]);
 
