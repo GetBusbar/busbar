@@ -78,3 +78,37 @@ fn the_queue_depth_is_the_one_the_walk_reports() {
     super::set_pool_queued_depth("config-tables-q", 0);
     assert_eq!(t.queued_depth("config-tables-q"), 0);
 }
+
+/// Moved from busbar-kernel-egress `queue_depth_tests.rs`: the pool's own `QueueDepth` folded into
+/// the node's one depth per pool, which the walk's counters change as waiters park and leave.
+#[test]
+fn a_pools_depth_follows_its_waiters_and_never_reads_below_empty() {
+    let pool = "config-tables-follows-its-waiters";
+    assert_eq!(super::change_pool_queued_depth(pool, 1), 1);
+    assert_eq!(super::change_pool_queued_depth(pool, 1), 2);
+    assert_eq!(super::change_pool_queued_depth(pool, -1), 1);
+    assert_eq!(
+        super::change_pool_queued_depth(pool, -5),
+        0,
+        "a depth never reads below empty"
+    );
+    assert_eq!(super::change_pool_queued_depth(pool, 1), 1);
+    assert_eq!(super::change_pool_queued_depth(pool, -1), 0);
+}
+
+/// Two pools keep separate depths: a waiter of one is never counted in the other.
+#[test]
+fn each_pool_keeps_its_own_depth() {
+    let (p, q) = ("config-tables-own-depth-p", "config-tables-own-depth-q");
+    let t = ConfigTables::default();
+    assert_eq!(super::change_pool_queued_depth(p, 1), 1);
+    assert_eq!(super::change_pool_queued_depth(q, 1), 1);
+    assert_eq!(super::change_pool_queued_depth(p, 1), 2);
+    assert_eq!(
+        t.queued_depth(q),
+        1,
+        "the other pool's waiters are not this one's"
+    );
+    assert_eq!(super::change_pool_queued_depth(p, -2), 0);
+    assert_eq!(super::change_pool_queued_depth(q, -1), 0);
+}

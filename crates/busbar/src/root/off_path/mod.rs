@@ -9,7 +9,6 @@
 
 pub(crate) mod auth_bindings;
 pub(crate) mod door_steps;
-pub(crate) mod egress_ports;
 pub(crate) mod exports;
 pub(crate) mod hooks;
 pub(crate) mod listener;
