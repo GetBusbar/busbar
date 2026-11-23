@@ -59,8 +59,8 @@ async fn server_timing_header_absent_by_default_present_when_enabled() {
     .await
     .expect("the actual product builds the swap deployment");
     limits.stage_boot();
-    if !crate::root::kernel::ROOT_CARD.keeps_store() {
-        crate::root::kernel::ROOT_CARD
+    if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
+        crate::root::kernel::ROOT_RATE_CARD
             .keep_in_store(
                 app.governance
                     .as_ref()
@@ -71,7 +71,7 @@ async fn server_timing_header_absent_by_default_present_when_enabled() {
             )
             .expect("the native rate-card Store binds");
     };
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("the configured product Store boots its rate-card history");
@@ -146,8 +146,8 @@ async fn server_timing_header_absent_by_default_present_when_enabled() {
     .await
     .expect("the actual product builds the swap deployment");
     limits.stage_boot();
-    if !crate::root::kernel::ROOT_CARD.keeps_store() {
-        crate::root::kernel::ROOT_CARD
+    if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
+        crate::root::kernel::ROOT_RATE_CARD
             .keep_in_store(
                 app.governance
                     .as_ref()
@@ -158,7 +158,7 @@ async fn server_timing_header_absent_by_default_present_when_enabled() {
             )
             .expect("the native rate-card Store binds");
     }
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("the configured product Store boots its rate-card history");
@@ -254,8 +254,8 @@ async fn no_response_carries_x_busbar_route_headers() {
     .await
     .expect("the actual product builds the swap deployment");
     limits.stage_boot();
-    if !crate::root::kernel::ROOT_CARD.keeps_store() {
-        crate::root::kernel::ROOT_CARD
+    if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
+        crate::root::kernel::ROOT_RATE_CARD
             .keep_in_store(
                 app.governance
                     .as_ref()
@@ -266,7 +266,7 @@ async fn no_response_carries_x_busbar_route_headers() {
             )
             .expect("the native rate-card Store binds");
     };
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("the configured product Store boots its rate-card history");

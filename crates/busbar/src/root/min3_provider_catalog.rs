@@ -240,7 +240,7 @@ pub(crate) fn prepare(
         }
         let key = SelectedRouteKey {
             plane: plan.instance.as_str().into(),
-            pool: pair.0.as_str().into(),
+            member_set: pair.0.as_str().into(),
             member: pair.1.as_str().into(),
         };
         let required = !provider.api_key.is_none()

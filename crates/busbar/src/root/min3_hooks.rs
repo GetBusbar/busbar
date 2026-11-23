@@ -61,7 +61,7 @@ impl Plan {
                 if (!group.config.gates.is_empty() || group.config.policy.native_name().is_some())
                     && !inputs
                         .get(instance)
-                        .is_some_and(|seat: &Inputs| seat.walks_pool(name))
+                        .is_some_and(|seat: &Inputs| seat.walks_member_set(name))
                 {
                     return Err(format!(
                         "native hook member group `{name}` of plane `{instance}` has no configured plane walk"
