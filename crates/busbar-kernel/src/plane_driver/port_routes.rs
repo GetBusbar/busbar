@@ -220,6 +220,14 @@ pub fn plan(
     port: &dyn PlanePort,
     configured: &dyn Fn(u32) -> Option<u32>,
 ) -> Result<PortRoutes, RouteRefused> {
+    selected_plan(port, configured, &|_| true)
+}
+
+pub(crate) fn selected_plan(
+    port: &dyn PlanePort,
+    configured: &dyn Fn(u32) -> Option<u32>,
+    selected: &dyn Fn(u32) -> bool,
+) -> Result<PortRoutes, RouteRefused> {
     const SPECIAL: u32 = ROUTE_ADMIN | ROUTE_LINE | ROUTE_RECOVERY | ROUTE_UPGRADE;
     const ALL: u32 = SPECIAL | ROUTE_CATALOG;
     let admin_openapi = port.admin_openapi();
@@ -228,7 +236,7 @@ pub fn plan(
         ..PortRoutes::default()
     };
     let mut any_admin = false;
-    for r in port.routes() {
+    for r in port.routes().iter().filter(|r| selected(r.route)) {
         if !r.resource_kinds.is_empty() {
             let mut kinds = std::collections::BTreeSet::new();
             if r.flags != 0
