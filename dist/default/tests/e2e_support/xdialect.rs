@@ -2960,6 +2960,20 @@ impl<'t> Matrix<'t> {
             *far.card.lock().expect("the far end's card") =
                 Some(json::to_vec(&card).expect("serialize the agent card"));
         }
+        // A case whose caller signs with SigV4 (`transport: sigv4`) is verified by the linked
+        // `sigv4` auth module reading the key's issued AWS credential: the data chain names it beside
+        // `keys` (as `bedrock_bearer_keys_chain`), or a signed caller is never verified and every
+        // such cell reads the dialect's opaque auth refusal.
+        let signs = table.cases.values().any(|case| {
+            case.caller
+                .values()
+                .any(|spelling| spelling["transport"].as_str() == Some("sigv4"))
+        });
+        if signs {
+            deployment = deployment
+                .identity("aws", "{ module: sigv4, issued_kinds: [sigv4] }")
+                .chain("[keys, aws]");
+        }
         let public_url = deployment.public_url();
         let node = deployment.section(&config).boot();
         for agent in &plan.approve {
@@ -3022,8 +3036,9 @@ impl<'t> Matrix<'t> {
                     "deploy.yaml: custom mint fields are not supported for SigV4 keys".to_owned(),
                 );
             }
-            let (key, akid, secret) =
-                super::mint_aws(&self.node, &name, (self.grant_field(), json!(["*"])))?;
+            let (key, akid, secret) = within_mint_budget(|| {
+                super::mint_aws(&self.node, &name, (self.grant_field(), json!(["*"])))
+            })?;
             Ok((key, Some((akid, secret))))
         } else {
             // Key access is deny by default: the key holds every item of the plane under test,
@@ -3067,7 +3082,31 @@ impl<'t> Matrix<'t> {
                     .collect::<Result<Vec<_>, _>>()?;
                 spec["allowed_agents"] = json!(agents);
             }
-            Ok((self.node.mint(&spec), None))
+            let key = within_mint_budget(|| {
+                let reply = self
+                    .node
+                    .operator("POST", "/api/v1/admin/keys", Some(&spec));
+                if reply.status >= 300 {
+                    return Err(format!(
+                        "the operator mints a key: {} {}",
+                        reply.status,
+                        reply.text()
+                    ));
+                }
+                let minted = json::parse_value(&reply.body)
+                    .map_err(|_| "the mint answered non-JSON".to_owned())?;
+                let field = |name: &str| {
+                    minted[name]
+                        .as_str()
+                        .map(str::to_owned)
+                        .ok_or_else(|| format!("the mint states no `{name}`: {minted}"))
+                };
+                Ok(Key {
+                    id: field("id")?,
+                    token: field("token")?,
+                })
+            })?;
+            Ok((key, None))
         }
     }
 
@@ -4077,4 +4116,21 @@ pub fn run(plane: &str) {
 /// Read a case from its text (the self-test's planted cases).
 pub fn case_of(id: &str, text: &str) -> Case {
     spec::case(&format!("{id}.json"), text.as_bytes()).unwrap_or_else(|why| panic!("{why}"))
+}
+
+/// One key minted the way an operator mints a run of them: the admin API spends at most 60 key
+/// mutations per principal per minute (`ratelimit::MutationClass::Crud`, 1.5.5's budget), and a
+/// table of more cells than that mints past it. A refused mint (429 `rate_limited`) waits the window
+/// out and is asked again, a few times; any other answer is the mint's own.
+fn within_mint_budget<T>(mut mint: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    let mut tries = 0;
+    loop {
+        match mint() {
+            Err(why) if why.contains(": 429") && tries < 3 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_secs(61));
+            }
+            answered => return answered,
+        }
+    }
 }
