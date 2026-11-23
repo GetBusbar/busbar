@@ -22,7 +22,7 @@ use busbar_contract::records::RecordStoreError;
 #[derive(Debug)]
 pub enum RevokeRefusal {
     /// The id is not one the caller may revoke: not minted for its root, forged, already past its
-    /// expiry, or (for a delegate caller) not its own. One answer for all, so nothing leaks.
+    /// expiry, or (for a delegate caller) neither its own nor minted by it. One answer for all, so nothing leaks.
     NotFound,
     /// The authority was verified under another governance.
     ForeignAuthority,
@@ -35,9 +35,11 @@ pub enum RevokeRefusal {
 impl GovState {
     /// Revoke the delegated token `id` for `caller` (design section 6).
     ///
-    /// WHO MAY REVOKE: a stored-key caller, any id minted for its root; a delegate caller, only
-    /// its own id. A delegate cannot revoke its parent or a sibling: both ids pass the root's MAC
-    /// check, so the MAC alone never authorises a delegate. Anything else is
+    /// WHO MAY REVOKE: a stored-key caller, any id minted for its root; a delegate caller, its
+    /// own id or an id whose lineage MAC names it as minter
+    /// ([`DelegateKeyset::token_id_minted_by`]). A delegate cannot revoke its parent, a sibling,
+    /// a grandchild or a cousin: all pass the root's MAC check, so the root MAC alone never
+    /// authorises a delegate (a grandchild dies with the child it revokes). Anything else is
     /// [`RevokeRefusal::NotFound`] and writes nothing.
     ///
     /// Each accepted revoke is charged to the root's per-node delegate rate
@@ -57,7 +59,8 @@ impl GovState {
         }
         let root = caller.original_key().id.as_str();
         let own = caller.delegate().map(|claims| claims.j.as_str());
-        if own.is_some_and(|own| own != id)
+        let may = own.is_none_or(|own| own == id || keyset.token_id_minted_by(id, root, Some(own)));
+        if !may
             || !keyset.token_id_belongs_to(id, root)
             || token_id_exp(id).is_none_or(|exp| exp <= now)
         {
