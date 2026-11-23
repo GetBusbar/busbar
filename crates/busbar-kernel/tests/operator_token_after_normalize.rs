@@ -117,7 +117,7 @@ fn provider_plane() -> busbar_kernel::plane_driver::provider_catalog::ProviderPl
     busbar_kernel::plane_driver::provider_catalog::ProviderPlane {
         instance: LLM.into(),
         image: "admitted-plane".into(),
-        dialects: ["proto-a".into()].into(),
+        protocols: ["proto-a".into()].into(),
         schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
         member_paths: vec!["/models/*".into()],
         group_paths: vec!["/*".into()],

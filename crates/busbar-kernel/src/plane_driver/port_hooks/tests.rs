@@ -139,7 +139,7 @@ impl Lent {
             projection,
             selected: &self.selected,
             scope: &self.scope,
-            dialect: &self.dialect,
+            protocol: &self.dialect,
             principal: None,
             request_id: 7,
             grant: None,

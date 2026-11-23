@@ -96,7 +96,6 @@ fn line(path: &str) -> Line {
             rung: 0,
         },
         claimant: Claimant::Clean("fixture".into()),
-        dialect: 0,
         auth: crate::guest::LineAuth::None,
         upgrade: None,
         offered: busbar_contract::route::AuthPoints::EMPTY,

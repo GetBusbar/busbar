@@ -24,7 +24,6 @@ fn line(claimant: &str, route: Route) -> Line {
     Line {
         route,
         claimant: Claimant::Plane(claimant.into()),
-        dialect: 0,
         auth: LineAuth::None,
         upgrade: None,
         offered: AuthPoints(POINT_PEER | POINT_HEAD | POINT_HEAD_BODY),

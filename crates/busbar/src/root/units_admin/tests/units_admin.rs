@@ -2327,7 +2327,6 @@ impl RealAdmin {
                 rung: 0,
             },
             claimant: Claimant::Clean("core".into()),
-            dialect: 0,
             auth: LineAuth::None,
             upgrade: None,
             offered: busbar_contract::route::AuthPoints::EMPTY,

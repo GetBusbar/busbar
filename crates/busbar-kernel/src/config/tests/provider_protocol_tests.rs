@@ -15,7 +15,7 @@ fn plane_declaring(dialects: &[&str]) -> ProviderPlane {
     ProviderPlane {
         instance: "models".into(),
         image: "busbar-plane-models".into(),
-        dialects: dialects.iter().map(|d| (*d).to_owned()).collect(),
+        protocols: dialects.iter().map(|d| (*d).to_owned()).collect(),
         schema: r#"{"type":"object","additionalProperties":false}"#.into(),
         member_paths: vec!["/models/*".into()],
         group_paths: vec!["/*".into()],

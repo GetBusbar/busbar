@@ -14,7 +14,6 @@ fn lines() -> Vec<Line> {
             rung: 0,
         },
         claimant: Claimant::Plane(who.into()),
-        dialect: 0,
         auth: LineAuth::None,
         offered: busbar_contract::route::AuthPoints::EMPTY,
         upgrade: None,

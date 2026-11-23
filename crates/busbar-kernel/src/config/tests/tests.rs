@@ -1296,7 +1296,7 @@ fn test_resolve_provider_from_def() {
         .providers
         .get("example")
         .expect("example should be in resolved providers");
-    assert_eq!(provider_cfg.dialect(), CATALOG_PROTOCOL);
+    assert_eq!(provider_cfg.protocol(), CATALOG_PROTOCOL);
     assert_eq!(provider_cfg.base_url, "https://api.example.com/api/model-1");
     assert_eq!(
         provider_cfg.api_key,
@@ -1409,7 +1409,7 @@ fn test_resolve_override_wins() {
         .get("custom")
         .expect("custom should be in resolved providers");
     assert_eq!(
-        provider_cfg.dialect(),
+        provider_cfg.protocol(),
         "acme",
         "protocol override should win"
     );
