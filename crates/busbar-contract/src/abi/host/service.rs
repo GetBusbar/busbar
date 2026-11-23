@@ -440,11 +440,6 @@ pub const VERIFY_FOLLOW: u64 = 3;
 /// The most bytes one `random.fill` answers.
 pub const MAX_RANDOM_FILL: u64 = 1024;
 
-/// `content.scan`: the content passes.
-pub const CONTENT_PASS: u64 = 0;
-/// `content.scan`: the gate blocked it.
-pub const CONTENT_BLOCK: u64 = 1;
-
 /// Failed snapshot reads with this value mean the recorder is not installed yet.
 /// Other Failed outcomes retain their failure meaning.
 pub const SNAPSHOT_NOT_READY_VALUE: u64 = 1;
