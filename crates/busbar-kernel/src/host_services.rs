@@ -1010,7 +1010,7 @@ pub(crate) struct TrustDecisionGrant<'a> {
 impl Drop for TrustDecisionGrant<'_> {
     fn drop(&mut self) {
         self.services
-            .trust_decisions
+            .trust_rulings
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&self.key);
@@ -1030,7 +1030,7 @@ pub struct KernelServices {
     native_invocations: Mutex<
         foldhash::HashMap<busbar_contract::services::Incarnation, busbar_contract::kept::Text>,
     >,
-    pub(crate) trust_decisions: Mutex<HashMap<TrustDecisionKey, GrantedCounterparty>>,
+    pub(crate) trust_rulings: Mutex<HashMap<TrustDecisionKey, GrantedCounterparty>>,
     record_bootstrap: Mutex<Option<crate::host_record_bootstrap::Bootstrap>>,
     pub(crate) native_record_bootstrap:
         Mutex<HashMap<Arc<str>, crate::host_record_bootstrap::Bootstrap>>,
@@ -1276,7 +1276,7 @@ impl KernelServices {
             mono_ns: None,
             instances: Mutex::default(),
             native_invocations: Mutex::default(),
-            trust_decisions: Mutex::default(),
+            trust_rulings: Mutex::default(),
             record_bootstrap: Mutex::default(),
             native_record_bootstrap: Mutex::default(),
             records: None,
@@ -1323,7 +1323,7 @@ impl KernelServices {
             mono_ns: None,
             instances: Mutex::default(),
             native_invocations: Mutex::default(),
-            trust_decisions: Mutex::default(),
+            trust_rulings: Mutex::default(),
             record_bootstrap: Mutex::default(),
             native_record_bootstrap: Mutex::default(),
             records: None,
@@ -1378,7 +1378,7 @@ impl KernelServices {
             .position(|(name, _)| name == counterparty)?;
         let key = (caller.incarnation().clone(), ticket);
         let mut grants = self
-            .trust_decisions
+            .trust_rulings
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if grants.contains_key(&key) {
@@ -2702,7 +2702,7 @@ impl KernelServices {
                 Err(why) => crate::diagnostics::diag_warn!(
                     crate::diagnostics::REVOCATION_RESYNC_FAILED,
                     error = %why,
-                    "the operator's trust decisions could not be re-read; keeping the decisions \
+                    "the operator's trust rulings could not be re-read; keeping the rulings \
                      already applied (one made through another node may not be in force here \
                      until the next successful re-read)"
                 ),
