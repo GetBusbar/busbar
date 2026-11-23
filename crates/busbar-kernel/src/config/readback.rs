@@ -530,13 +530,35 @@ fn plane_attachments_view(
 #[path = "tests/readback_tests.rs"]
 mod tests;
 
-fn pool_view(pool: &super::PoolCfg) -> Value {
+/// One member set's typed routing, its members named under the declaring plane's member word
+/// `words.member`, each with its capacities and the plane's own keys as written (tags hidden).
+fn pool_view(
+    pool: &super::member_sets::MemberSetCfg,
+    words: busbar_contract::member_set::MemberSetWords,
+) -> Value {
     use super::pools::{AffinityMode, OnExhaustedCfg};
-    let members: Vec<_> = pool.members.iter().map(|m| json!({
-        "model": m.model, "weight": m.weight, "context_max": m.context_max,
-        "tier": m.tier, "attempt_timeout_ms": m.attempt_timeout_ms, "reasoning": m.reasoning,
-        "tags": {"count": m.tags.len(), "values": "hidden"},
-    })).collect();
+    let members: Vec<_> = pool
+        .members
+        .iter()
+        .map(|m| {
+            let mut view = Map::new();
+            view.insert(words.member.to_owned(), json!(m.name));
+            view.insert("weight".to_owned(), json!(m.weight));
+            for (want, capacity) in &m.capacity {
+                view.insert(want.to_string(), json!(capacity));
+            }
+            view.insert("tier".to_owned(), json!(m.tier));
+            view.insert("attempt_timeout_ms".to_owned(), json!(m.attempt_timeout_ms));
+            for (key, value) in &m.attrs {
+                view.insert(key.clone(), json!(value));
+            }
+            view.insert(
+                "tags".to_owned(),
+                json!({"count": m.tags.len(), "values": "hidden"}),
+            );
+            Value::Object(view)
+        })
+        .collect();
     let breaker = pool.breaker.as_ref().map(|b| json!({
         "base_cooldown_secs": b.base_cooldown_secs, "max_cooldown_secs": b.max_cooldown_secs,
         "trip": b.trip.as_ref().map(|t| json!({"mode": t.mode, "window_secs": t.window_secs,
@@ -588,7 +610,7 @@ fn catalog_views(cfg: &RootCfg) -> Vec<(String, Value)> {
             .and_then(|pointer| pointer.strip_suffix("/*"))
             .map(|parent| parent.trim_start_matches('/').replace('/', "."))
             .filter(|parent| !parent.is_empty())
-            .unwrap_or_else(|| busbar_contract::section::RESERVED_MODELS_KEY.to_owned());
+            .unwrap_or_else(|| plan.words().members.to_owned());
         let members: BTreeMap<&str, Value> = plan
             .targets()
             .values()
@@ -622,7 +644,7 @@ fn catalog_views(cfg: &RootCfg) -> Vec<(String, Value)> {
         }
         for pool in plan.member_sets().values() {
             if let RouteKind::NamedMemberSet(name) = &pool.kind {
-                view.insert(name.clone(), pool_view(&pool.config));
+                view.insert(name.clone(), pool_view(&pool.config, plan.words()));
             }
         }
         views.push((key.to_owned(), Value::Object(view)));

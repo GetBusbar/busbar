@@ -121,6 +121,14 @@ fn provider_plane() -> busbar_kernel::plane_driver::provider_catalog::ProviderPl
         schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
         member_paths: vec!["/models/*".into()],
         group_paths: vec!["/*".into()],
+        words: busbar_contract::member_set::MemberSetWords {
+            set: "pool",
+            sets: "pools",
+            member: "model",
+            members: "models",
+        },
+        want_keys: vec!["context_max".into()],
+        settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
     }
 }
 
@@ -154,3 +162,8 @@ fn a_normalized_1_5_5_token_config_is_refused_with_its_named_remedy() {
         "never the generic no-mint-path refusal, never an empty word: {errors:?}"
     );
 }
+
+/// The llm plane's settings schema, as much of it as says which member keys are the plane's own: a
+/// model owns `upstream_model` (its far-end name), `default_max_tokens`, `reasoning` and
+/// `prompt_caching`; a pool member owns `reasoning`.
+const LLM_SETTINGS_SCHEMA: &str = r##"{"$defs":{"set":{"properties":{"members":{"items":{"properties":{"reasoning":{}}}}}}},"properties":{"models":{"additionalProperties":{"properties":{"upstream_model":{"x-busbar-role":"upstream-name"},"default_max_tokens":{},"reasoning":{},"prompt_caching":{}}}},"pools":{"additionalProperties":{"$ref":"#/$defs/set"}}},"additionalProperties":{"$ref":"#/$defs/set"}}"##;

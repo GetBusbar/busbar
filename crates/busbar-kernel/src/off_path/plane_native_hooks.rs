@@ -33,7 +33,7 @@ use crate::plane_driver::port_hooks::{Call, RouteCounters, Taps};
 pub fn implicit_strategies(
     hooks: &HookRegistry,
     attachments: &[String],
-    sets: &[&crate::config::PoolCfg],
+    sets: &[&crate::config::member_sets::MemberSetCfg],
     configured: &BTreeMap<String, String>,
     words: &BTreeMap<String, Vec<Box<str>>>,
 ) -> Result<BTreeMap<String, String>, String> {
@@ -182,7 +182,7 @@ impl WalkBinding {
         }
     }
 
-    fn member_set(&self) -> Option<&crate::config::PoolCfg> {
+    fn member_set(&self) -> Option<&crate::config::member_sets::MemberSetCfg> {
         match self {
             Self::Registration { config, .. } | Self::NamedMemberSet { config, .. } => Some(config),
             Self::Walk { config, .. } => config.as_ref(),
@@ -763,7 +763,7 @@ impl MemberSetTable {
     fn build(
         calls: &Calls<'_>,
         label: &str,
-        set: Option<&crate::config::PoolCfg>,
+        set: Option<&crate::config::member_sets::MemberSetCfg>,
         default: Option<&str>,
         outer: [&Attached; 2],
         output: Option<&str>,
@@ -819,7 +819,7 @@ fn policy_timeout(timeout_ms: u64) -> std::time::Duration {
 }
 
 fn inherited_ordering<'a>(
-    cfg: &crate::config::PoolCfg,
+    cfg: &crate::config::member_sets::MemberSetCfg,
     hooks: &'a crate::config::hooks::HookRegistry,
     default_hook: Option<&'a str>,
 ) -> Option<(&'a str, &'a crate::config::HookCfg)> {

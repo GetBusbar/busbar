@@ -192,6 +192,14 @@ fn plane_owned(
                 schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
                 member_paths: vec!["/models/*".to_owned()],
                 group_paths: Vec::new(),
+                words: busbar_contract::member_set::MemberSetWords {
+                    set: "pool",
+                    sets: "pools",
+                    member: "model",
+                    members: "models",
+                },
+                want_keys: vec!["context_max".into()],
+                settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
             },
         ],
     )
@@ -290,14 +298,38 @@ fn pool_member_map_without_a_name_is_refused() {
         "the refusal names the member: {refused}"
     );
 
-    // The kernel's own read of a pool member holds the same: a mapping with no `model` is no member.
-    let member =
-        busbar_contract::yaml::from_str::<busbar_kernel::config::PoolMember>("weight: 3\n")
-            .expect_err("a member mapping with no `model` is refused");
-    assert!(member.to_string().contains("model"), "{member}");
+    // The kernel's one reader holds the same: a mapping that names no entry is no member.
+    let block: busbar_contract::yaml::Value =
+        busbar_contract::yaml::from_str("p:\n  members: [{weight: 3}]\n")
+            .expect("the block parses");
+    let decl = busbar_kernel::config::member_sets::MemberSetDecl {
+        instance: "llm",
+        root_term: "pools",
+        member_paths: &["/models/*"],
+        set_paths: &["/*"],
+        scope_kinds: &[],
+        words: busbar_contract::member_set::MemberSetWords {
+            set: "pool",
+            sets: "pools",
+            member: "model",
+            members: "models",
+        },
+        want_keys: &[],
+    };
+    let member = busbar_kernel::config::member_sets::read_sets(&block, &decl, &|_: &str| false)
+        .expect_err("a member mapping with no name is refused");
+    assert!(
+        member.join("\n").contains("missing field `name`"),
+        "{member:?}"
+    );
 
     let named =
         read("models:\n  m: {}\n  n: {}\npools:\n  p:\n    members: [{model: m}, {model: n}]\n")
             .expect("named members read");
     assert!(named["llm"].contains_key("p"), "the named pool is read");
 }
+
+/// The llm plane's settings schema, as much of it as says which member keys are the plane's own: a
+/// model owns `upstream_model` (its far-end name), `default_max_tokens`, `reasoning` and
+/// `prompt_caching`; a pool member owns `reasoning`.
+const LLM_SETTINGS_SCHEMA: &str = r##"{"$defs":{"set":{"properties":{"members":{"items":{"properties":{"reasoning":{}}}}}}},"properties":{"models":{"additionalProperties":{"properties":{"upstream_model":{"x-busbar-role":"upstream-name"},"default_max_tokens":{},"reasoning":{},"prompt_caching":{}}}},"pools":{"additionalProperties":{"$ref":"#/$defs/set"}}},"additionalProperties":{"$ref":"#/$defs/set"}}"##;

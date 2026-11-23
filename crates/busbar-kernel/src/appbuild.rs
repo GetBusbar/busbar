@@ -117,8 +117,9 @@ fn catalog_lanes(
 /// name are refused rather than merged.
 fn catalog_member_sets(
     catalogs: &ProviderCatalogs,
-) -> Result<Vec<(&str, &config::PoolCfg)>, String> {
-    let mut sets = std::collections::BTreeMap::<&str, (&str, &config::PoolCfg)>::new();
+) -> Result<Vec<(&str, &config::member_sets::MemberSetCfg)>, String> {
+    let mut sets =
+        std::collections::BTreeMap::<&str, (&str, &config::member_sets::MemberSetCfg)>::new();
     for (instance, plan) in catalogs {
         for set in plan.member_sets().values() {
             let RouteKind::NamedMemberSet(name) = &set.kind else {
@@ -2253,10 +2254,10 @@ async fn build_app_native(
     for &(name, set) in &named_sets {
         let mut members: Vec<SetMemberInput> = Vec::with_capacity(set.members.len());
         for m in set.members.iter() {
-            let Some(&lane_idx) = by_member.get(&m.model) else {
+            let Some(&lane_idx) = by_member.get(&m.name) else {
                 return Err(format!(
                     "member set '{name}' names member '{}', which no lane holds",
-                    m.model
+                    m.name
                 ));
             };
             members.push(SetMemberInput {

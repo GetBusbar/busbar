@@ -5,58 +5,6 @@ use serde::Deserialize;
 
 use super::hooks::ON_ERROR_WEIGHTED;
 
-#[derive(Debug, Clone, Default)]
-pub struct PoolCfg {
-    pub members: Vec<PoolMember>,
-    /// Per-member set OVERRIDE of the all-member sets `pools.upstream_credentials:` default (a
-    /// SCALAR, so the entity value REPLACES the inherited one — it does not union). `None` = inherit
-    /// the `pools:`-level default. Moved here (out of the retired `auth.upstream_credentials:`) in
-    /// 1.5.3: whose credential reaches the upstream is a routing property of the member set, not of the
-    /// inbound auth chain.
-    pub upstream_credentials: Option<busbar_contract::config::UpstreamCreds>,
-    /// Per-member set breaker settings (resolved into `store::BreakerCfg` at startup; drives trip
-    /// thresholds and cooldown backoff for this member set's lanes).
-    pub breaker: Option<BreakerCfg>,
-    pub failover: Option<FailoverCfg>,
-    pub on_exhausted: Option<OnExhaustedCfg>,
-    pub affinity: Option<AffinityCfg>,
-    /// The member set's native ordering STRATEGY (a strategy name in `hooks: [...]`). `weighted`
-    /// (default / absent) is today's SWRR
-    /// with ZERO added cost — no `RoutingPolicy` object, byte-identical hot path. `cheapest`/`fastest`/
-    /// `least_busy`/`usage` resolve a native ordering policy that runs once before the failover loop.
-    /// This is the member set's ordering FLOOR.
-    pub policy: PoolPolicy,
-    /// The member set's GATES (the non-strategy names in `hooks: [...]`). Each names an entry in the
-    /// top-level `hooks:` registry; validated to be `kind: gate` at startup.
-    /// Empty = no per-member set gate (pure native ordering). Config order is preserved — it is the
-    /// phase-2 chain order (order last-wins; reject/restrict commute).
-    pub gates: Vec<String>,
-    /// Whether the member set EXPLICITLY named its base ordering strategy (a strategy name in
-    /// `hooks: [...]`), vs leaving it defaulted. `false` (defaulted) is the member set that INHERITS the
-    /// `default:` hook when one is registered (else the compiled-in `weighted` backstop); `true` means
-    /// the operator picked a base, so the `default:` hook does NOT override it. `policy` alone can't
-    /// carry this — it defaults to `Weighted` indistinguishably from an explicit `weighted`.
-    pub base_named: bool,
-    /// NEUTRAL ROUTING KNOB (1.6.0): member set-level member weights, `{ member-name: weight }`. When
-    /// present, the member set load-balances by these weights; when absent, the member set fails over in member
-    /// order (first = primary). This is the uniform-grammar way to weight members without per-member
-    /// rich objects; a per-member `weight:` written inline still wins, and this
-    /// map refines any member the operator did not weight inline. Empty ⇒ ordered failover.
-    pub weights: std::collections::BTreeMap<String, u32>,
-    /// NEUTRAL ROUTING KNOB (1.6.0): the member set's routing tier label (`large`/`small`/…), a plane-neutral
-    /// hint read by ordering policies. Applies to every member lacking its own inline `tier:`. `None` ⇒
-    /// no member set tier.
-    pub tier: Option<String>,
-    /// NEUTRAL ROUTING KNOB (1.6.0): member set-level per-attempt response-headers cap (ms), applied to every
-    /// member lacking an inline `attempt_timeout_ms:`. `None` ⇒ the model-level default stands.
-    pub attempt_timeout_ms: Option<u64>,
-    /// NEUTRAL ROUTING KNOB: the operations that may be performed TWICE after a dispatch has gone out
-    /// (reads/searches/queries). Plane-neutral field; the values name the plugin's verbs. EMPTY BY
-    /// DEFAULT = fail-safe (reroute-before-first-byte only). Read by a plane whose operations can be
-    /// repeated; inert on a plane that declares none.
-    pub repeatable: Vec<String>,
-}
-
 pub fn is_strategy_name(name: &str) -> bool {
     matches!(
         name,
@@ -68,112 +16,15 @@ pub fn is_strategy_name(name: &str) -> bool {
     )
 }
 
-pub fn parse_strategy(name: &str) -> PoolPolicy {
+pub fn parse_strategy(name: &str) -> MemberSetPolicy {
     match name {
-        STRATEGY_CHEAPEST => PoolPolicy::Cheapest,
-        STRATEGY_FASTEST => PoolPolicy::Fastest,
-        STRATEGY_LEAST_BUSY => PoolPolicy::LeastBusy,
-        STRATEGY_USAGE => PoolPolicy::Usage,
-        ON_ERROR_WEIGHTED => PoolPolicy::Weighted,
-        _ => PoolPolicy::Named(name.to_string()),
+        STRATEGY_CHEAPEST => MemberSetPolicy::Cheapest,
+        STRATEGY_FASTEST => MemberSetPolicy::Fastest,
+        STRATEGY_LEAST_BUSY => MemberSetPolicy::LeastBusy,
+        STRATEGY_USAGE => MemberSetPolicy::Usage,
+        ON_ERROR_WEIGHTED => MemberSetPolicy::Weighted,
+        _ => MemberSetPolicy::Named(name.to_string()),
     }
-}
-
-impl<'de> Deserialize<'de> for PoolCfg {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct RawPoolCfg {
-            #[serde(default)]
-            members: Vec<PoolMember>,
-            #[serde(default)]
-            breaker: Option<BreakerCfg>,
-            #[serde(default)]
-            failover: Option<FailoverCfg>,
-            #[serde(default)]
-            on_exhausted: Option<OnExhaustedCfg>,
-            #[serde(default)]
-            affinity: Option<AffinityCfg>,
-            /// The member set's hooks - an ordering strategy (bare built-in name) and/or hook NAMES
-            /// (bare names referencing the top-level `hooks:` map) - in ONE ordered list.
-            #[serde(default)]
-            hooks: Option<Vec<PoolHook>>,
-            /// Per-member set override of the all-member sets `pools.upstream_credentials:` default.
-            #[serde(default)]
-            upstream_credentials: Option<busbar_contract::config::UpstreamCreds>,
-            /// NEUTRAL 1.6.0 routing knobs. See [`PoolCfg`].
-            #[serde(default)]
-            weights: std::collections::BTreeMap<String, u32>,
-            #[serde(default)]
-            tier: Option<String>,
-            #[serde(default)]
-            attempt_timeout_ms: Option<u64>,
-            #[serde(default)]
-            repeatable: Vec<String>,
-        }
-
-        let raw = RawPoolCfg::deserialize(deserializer)?;
-
-        let (policy, gates, base_named) = if let Some(entries) = raw.hooks {
-            let mut policy: Option<PoolPolicy> = None;
-            let mut gates: Vec<String> = Vec::new();
-            for entry in entries {
-                let (name, strategy) = match entry {
-                    PoolHook::Name(name) => {
-                        let strategy = is_strategy_name(&name);
-                        (name, strategy)
-                    }
-                    PoolHook::Strategy { strategy } => (strategy, true),
-                };
-                if name.trim().is_empty() {
-                    return Err(serde::de::Error::custom(
-                        "a pool `hooks:` entry must be a non-empty strategy keyword or hook name",
-                    ));
-                }
-                if strategy {
-                    if policy.is_some() {
-                        return Err(serde::de::Error::custom(
-                            "a pool `hooks:` list names more than one ordering strategy; a pool \
-                             has one base ordering",
-                        ));
-                    }
-                    policy = Some(parse_strategy(&name));
-                } else {
-                    gates.push(name);
-                }
-            }
-            let base_named = policy.is_some();
-            (policy.unwrap_or_default(), gates, base_named)
-        } else {
-            (PoolPolicy::default(), Vec::new(), false)
-        };
-
-        Ok(PoolCfg {
-            members: raw.members,
-            upstream_credentials: raw.upstream_credentials,
-            breaker: raw.breaker,
-            failover: raw.failover,
-            on_exhausted: raw.on_exhausted,
-            affinity: raw.affinity,
-            policy,
-            gates,
-            base_named,
-            weights: raw.weights,
-            tier: raw.tier,
-            attempt_timeout_ms: raw.attempt_timeout_ms,
-            repeatable: raw.repeatable,
-        })
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
-enum PoolHook {
-    Name(String),
-    Strategy { strategy: String },
 }
 
 /// A member set's native ordering STRATEGY — the base ordering strategy named in a member set's `hooks:` list
@@ -183,7 +34,7 @@ enum PoolHook {
 /// FLOOR; a gate named in the member set's `hooks:` list can override it per-request.
 #[derive(Debug, Deserialize, Clone, Default, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum PoolPolicy {
+pub enum MemberSetPolicy {
     /// Smooth-weighted-round-robin (SWRR). Default and also the absent case. Zero added cost.
     #[default]
     Weighted,
@@ -196,15 +47,15 @@ pub enum PoolPolicy {
     Named(String),
 }
 
-impl PoolPolicy {
+impl MemberSetPolicy {
     pub fn native_name(&self) -> Option<&str> {
         match self {
-            PoolPolicy::Weighted => None,
-            PoolPolicy::Cheapest => Some(STRATEGY_CHEAPEST),
-            PoolPolicy::Fastest => Some(STRATEGY_FASTEST),
-            PoolPolicy::LeastBusy => Some(STRATEGY_LEAST_BUSY),
-            PoolPolicy::Usage => Some(STRATEGY_USAGE),
-            PoolPolicy::Named(name) => Some(name),
+            MemberSetPolicy::Weighted => None,
+            MemberSetPolicy::Cheapest => Some(STRATEGY_CHEAPEST),
+            MemberSetPolicy::Fastest => Some(STRATEGY_FASTEST),
+            MemberSetPolicy::LeastBusy => Some(STRATEGY_LEAST_BUSY),
+            MemberSetPolicy::Usage => Some(STRATEGY_USAGE),
+            MemberSetPolicy::Named(name) => Some(name),
         }
     }
 }
@@ -213,112 +64,6 @@ pub const STRATEGY_CHEAPEST: &str = "cheapest";
 pub const STRATEGY_FASTEST: &str = "fastest";
 pub const STRATEGY_LEAST_BUSY: &str = "least_busy";
 pub const STRATEGY_USAGE: &str = "usage";
-
-/// The kind-level name of [`PoolPolicy`], read by the member-set reader (`config::member_sets`)
-/// until the type moves there.
-pub type MemberSetPolicy = PoolPolicy;
-
-#[derive(Debug, Clone)]
-pub struct PoolMember {
-    /// The member's REFERENCED NAME: a registration key at the plane's declared upstream path
-    /// (`D_UPSTREAM_PATH`). Named `model` for the byte-identity path that reads it; the
-    /// [`PoolMember::name`] accessor is the plane-neutral reader. 1.6.0: a member may be written as a
-    /// BARE NAME (uniform grammar across every plane) or as the rich object
-    /// `{ model, weight, context_max, tier, attempt_timeout_ms, reasoning, tags }`.
-    pub model: String,
-    pub weight: u32,
-    pub context_max: Option<usize>,
-    /// Operator-declared routing tier (e.g. `"large"`/`"small"`/`"primary"`/`"overflow"`). Projected
-    /// into the routing `Candidate` (via `MemberMeta`) and read by hook plugin policies.
-    pub tier: Option<String>,
-    /// Per-ATTEMPT time-to-response-headers cap (ms) for THIS member in THIS member set — overrides the
-    /// model-level `attempt_timeout_ms`, so one model can be patient in an image member set (10000) and
-    /// ruthless in a latency-bound member set (50). See `ModelCfg::attempt_timeout_ms` for semantics.
-    pub attempt_timeout_ms: Option<u64>,
-    /// Per-member set override of the model-level `reasoning` capability flag (member wins), so the same
-    /// lane can allow thinking in a research member set and refuse it in a latency-critical one. See
-    /// `ModelCfg::reasoning` for semantics.
-    pub reasoning: Option<bool>,
-    /// Free-form operator tags (e.g. `["opus"]`) a policy can match on. Projected into the routing
-    /// `Candidate` and read by hook plugin policies.
-    ///
-    /// NOTE: the 1.4.x `cost_per_mtok:` member field is REMOVED: `rate_card` is the ONLY cost
-    /// source, and routing (`cheapest`) derives its scalar from the member's model's rate entry.
-    pub tags: Vec<String>,
-}
-
-impl PoolMember {
-    pub fn name(&self) -> &str {
-        &self.model
-    }
-}
-
-impl<'de> Deserialize<'de> for PoolMember {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct RichMember {
-            /// `name` is the one member shape every plane's group is written in (ROOT-TERM-CUT;
-            /// migrate writes a 1.5.5 `{model: x}` as `{name: x}`); `model` is the 1.5.5 spelling.
-            #[serde(alias = "name")]
-            model: String,
-            #[serde(default = "default_weight")]
-            weight: u32,
-            #[serde(default)]
-            context_max: Option<usize>,
-            #[serde(default)]
-            tier: Option<String>,
-            #[serde(default)]
-            attempt_timeout_ms: Option<u64>,
-            #[serde(default)]
-            reasoning: Option<bool>,
-            #[serde(default)]
-            tags: Vec<String>,
-        }
-
-        struct MemberVisitor;
-        impl<'de> serde::de::Visitor<'de> for MemberVisitor {
-            type Value = PoolMember;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("a bare member name, or a member object `{ model, weight, ... }`")
-            }
-
-            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<PoolMember, E> {
-                Ok(PoolMember {
-                    model: v.to_string(),
-                    weight: default_weight(),
-                    context_max: None,
-                    tier: None,
-                    attempt_timeout_ms: None,
-                    reasoning: None,
-                    tags: Vec::new(),
-                })
-            }
-
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                map: A,
-            ) -> Result<PoolMember, A::Error> {
-                let r = RichMember::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
-                Ok(PoolMember {
-                    model: r.model,
-                    weight: r.weight,
-                    context_max: r.context_max,
-                    tier: r.tier,
-                    attempt_timeout_ms: r.attempt_timeout_ms,
-                    reasoning: r.reasoning,
-                    tags: r.tags,
-                })
-            }
-        }
-
-        deserializer.deserialize_any(MemberVisitor)
-    }
-}
 
 pub fn default_weight() -> u32 {
     1

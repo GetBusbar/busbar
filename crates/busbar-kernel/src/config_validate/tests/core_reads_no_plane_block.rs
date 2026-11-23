@@ -34,10 +34,10 @@ fn core_validation_parses_no_auth_credential_format() {
 /// grammar names no such key, so the refusal is never stated twice.
 #[test]
 fn core_group_grammar_judges_no_member_context_max() {
-    const GROUPS: &str = include_str!("../catalog_groups.rs");
+    const GROUPS: &str = include_str!("../member_sets.rs");
     assert!(
         !GROUPS.contains("context_max"),
-        "config_validate/catalog_groups.rs judges `context_max`; that check is the llm plane's"
+        "config_validate/member_sets.rs judges `context_max`; that check is the llm plane's"
     );
 }
 
