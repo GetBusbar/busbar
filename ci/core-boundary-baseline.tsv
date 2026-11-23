@@ -21,7 +21,6 @@ S11:one-arrival	crates/busbar/src/root/min3_boot.rs	2
 S11:one-arrival	crates/busbar/src/root/native_operator.rs	1
 S11:one-arrival	crates/plugin-loader/src/boot.rs	1
 S11:one-arrival	crates/plugin-loader/src/instance.rs	3
-S12:issuer-plane-blind	crates/busbar-core-oauth2/src/tests/sender_tests.rs	6
 S2:concept-words	crates/busbar-artifact-verifier/src/sign.rs	1
 S2:concept-words	crates/busbar-contract/src/abi/auth/mod.rs	1
 S2:concept-words	crates/busbar-contract/src/abi/export/mod.rs	34
