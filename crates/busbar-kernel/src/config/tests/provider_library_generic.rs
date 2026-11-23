@@ -508,8 +508,7 @@ fn a_catalog_file_states_no_consent_key() {
         "vendor:\n  protocol: openai\n  base_url: https://x.example\n  api_key: DO_NOT_ECHO\n",
         &grammar,
     )
-    .err()
-    .expect("the catalog reader refuses a credential")
+    .expect_err("the catalog reader refuses a credential")
     .to_string();
     assert!(refused.contains("`vendor.api_key`"), "{refused}");
     assert!(!refused.contains("DO_NOT_ECHO"), "{refused}");
