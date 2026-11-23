@@ -155,9 +155,9 @@ pub(crate) struct NativeSlot {
     slot: Box<str>,
     prepared: Arc<PreparedListener>,
     data: Vec<(Arc<RouteBinding>, Arc<NativeDataRoute>)>,
-    /// The ROUTE_UPGRADE routes (§12.27) and their auth completions.
+    /// The ROUTE_UPGRADE routes (§12.27), each with its auth completion.
     upgrades: Vec<(Arc<RouteBinding>, Arc<NativeUpgradeRoute>)>,
-    /// The signed routes and their completions: the route's own chain as its signature verifier,
+    /// The signed routes, each with its completion: the route's own chain as its signature verifier,
     /// under the body bound that chain's instances state. A signed route has no data completion.
     signed: Vec<(Arc<RouteBinding>, Arc<NativeSignedRoute>)>,
     /// The candidate's admitted instance declaring an upgrade word (D_UPGRADE_WORD), the only carrier an
