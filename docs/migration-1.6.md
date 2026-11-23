@@ -646,8 +646,14 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   the operator credential is refused and the running credential keeps serving
   ([operator credential](operations.md#governance-and-the-admin-api)). Edit `config.yaml` and restart to change
   it.
-- **`keys` is still core's.** Virtual keys are minted only by `POST /api/v1/admin/keys` for a
-  principal holding `full` admin scope. No authentication plugin mints keys.
+- **`keys` is still core's.** Busbar mints virtual keys through `POST /api/v1/admin/keys` for an
+  authorized administrator or through `POST /auth/token` for an eligible IdP identity.
+- **Native auth providers require `browser_login` to be absent.** When preparing the 1.6
+  configuration, carry any `client_id` or `client_secret` required by the provider into its
+  `settings`, then remove `browser_login`, including empty blocks. The kernel refuses boot or
+  reload with the block, even for a plugin that declares `M_LOGIN`. For inbound identity and
+  self-serve exchange, use a plugin that verifies IdP bearer tokens and include its provider
+  name in `auth.chain`. [Token exchange](token-exchange.md)
 - **Operator plugins are first-party only.** `plugins.trust.operator` is reserved; a
   configuration that sets it is refused with a named error.
 - **A node with a measured clock skew above 5 seconds refuses virtual-key and stateless-ticket
@@ -658,15 +664,12 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   described under [grants and hooks](#grants-and-hooks), keep existing access; narrow them.
 - **A key whose stored `expires_at` has passed is refused with `401`**, and the refusal is
   audited. 1.5.5 enforced only the signed token's own expiry.
-- **A disabled key stays disabled and a revoked key is permanent.** A login or refresh no longer
-  re-enables a key an administrator disabled, and a revoked key cannot be restored by a login,
-  a refresh or an admin `PATCH`. The refusal answers `403` with `BUSBAR-4043`; the `PATCH` on a
-  revoked key answers `409` with `BUSBAR-4044`. `DELETE` is still the reset.
-- **The key refresh link rotates only from Busbar's own page.** `GET /auth/token?method=<m>&refresh=1`
-  rotates only on a same-origin browser navigation; otherwise it re-shows the current key.
-- **Sign-in is rate limited.** Hosted credential sign-in refuses repeated failures per account
-  and per client source with `429`, and an administrator credential refused repeatedly is
-  throttled. See the changelog for the limits and audit records.
+- **A disabled key stays disabled and a revoked key is permanent.** Token exchange answers
+  `403` with `BUSBAR-4043` for an administratively disabled or revoked key. An admin `PATCH`
+  to re-enable a revoked key answers `409` with `BUSBAR-4044`. Deleting the key lets the user
+  mint a new one on the next exchange.
+- **Admin authentication failures are rate limited.** Repeated failures from a source can
+  trigger `429`. [Login attempt limits](configuration.md#login-attempt-limits)
 - **An identity provider that is unavailable answers `503`, not `401`.** A rejected credential is
   still `401`.
 - **New: delegated credentials (`POST /auth/delegate`, `DELETE /auth/delegate/{id}`).** Off until
@@ -694,10 +697,8 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   `busbar=debug,hyper=warn` work and `off` is honoured.
 - A provider `api_key` reference that does not resolve refuses boot and any apply or reload.
   An upstream that needs no credential declares `api_key: none`; the migration does not insert it.
-- `auth.policy.require_if_match` is spelled `auth.require_if_match`; `auth.policy` refuses it as an
-  unknown field. Sign-in failure ceilings are `auth.login_limits.per_account.max_failures` and
-  `.window`, which an identity provider's `browser_login.max_failures` (1 to 100) and
-  `browser_login.failure_window` override for that provider.
+- `auth.policy.require_if_match` moves to `auth.require_if_match`. The old location is rejected
+  as an unknown field.
 - `advanced.response_headers.route_policy` is kept, still opt-in and off by default: the upgrade
   carries it as you wrote it (from config.yaml or the settings overlay), and its home is now
   `telemetry.response_headers.route_policy` (the old key is read there with one warning line). On,
