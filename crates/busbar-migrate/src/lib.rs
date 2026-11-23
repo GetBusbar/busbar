@@ -946,8 +946,8 @@ pub fn write_back(
     edit: &dyn Fn(&str) -> Result<String, Refusal>,
 ) -> Result<WroteBack, Refusal> {
     entered!(write_back);
-    let _held = lock::Held::take_config(config)?;
-    let now = files::read_bounded(config)?;
+    let held = lock::Held::take_config(config)?;
+    let now = held.read_config(config)?;
     if busbar_contract::crypto::sha256(now.as_bytes()) != *seen {
         return Ok(WroteBack::Changed);
     }
