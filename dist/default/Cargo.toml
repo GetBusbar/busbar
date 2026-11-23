@@ -729,7 +729,9 @@ busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory"
 # containing 4aa7094 (with 787d702), D_ROUTE_EMPTY_WALK and drift re-verify-on-call: its logic crate is busbar-plane-tools (PLANE-RENAME-NOUNS; the old alias mcp and
 # identity busbar-plane-mcp stay former_names). It names busbar-contract and busbar-plugin-abi at core ea50447
 # by the github URL, which the [patch] below resolves to this tree's crates. The instance name stays `mcp`.
-busbar-plane-tools = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp", rev = "28e3f87064041fd1c89eaef6ecada0f9aae1e23c" }
+# Pinned at 8a03a12 (tag engine-pin-8a03a12): 28e3f87 without 570f306/6d87cdf, the /*/env/* secret
+# declaration for a 1.5.x tools: shape that 1.5.5 never had (V155-TRUTH).
+busbar-plane-tools = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp", rev = "8a03a12b36db7a60d15b16e6a9301954095f3fb7" }
 # Published MIN-3 decisions implementation, linked through its PLUGIN header. 096aaef states its members
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
 # 580aefa (integration head) refuses an unknown section member by name and renders the unverified 401 in the
