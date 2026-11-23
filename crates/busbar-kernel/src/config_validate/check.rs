@@ -72,6 +72,31 @@ pub fn check_with(
             verdict.map_err(Refusal::Config)?;
         }
     }
+    check_past_semantic(cfg, c)
+}
+
+/// `check` for a migrate-on-boot conversion, which does not serve: it re-executes, and the
+/// restarted serving boot judges the rewritten document and narrates its advisories once. A pass
+/// keeps this judgement's advisories silent so they are not said twice; a refusal (which has no
+/// restart) logs them with it.
+///
+/// # Errors
+/// The same refusals as [`check`].
+#[cold]
+#[inline(never)]
+pub fn check_deferring_advice(cfg: &RootCfg, c: Check<'_>) -> Result<Arc<dyn PluginRows>, Refusal> {
+    let mut advisories = super::Advisories::default();
+    if let Err(errors) =
+        super::judge_with_plugins(cfg, c.unset_env_vars, c.plugins.enabled, &mut advisories)
+    {
+        advisories.log();
+        return Err(Refusal::Config(errors));
+    }
+    check_past_semantic(cfg, c).inspect_err(|_| advisories.log())
+}
+
+/// Everything `check` judges after the semantic pass.
+fn check_past_semantic(cfg: &RootCfg, c: Check<'_>) -> Result<Arc<dyn PluginRows>, Refusal> {
     (c.root)(cfg).map_err(Refusal::Root)?;
     if let Some(fetch) = c.fetch {
         fetch().map_err(Refusal::Plugins)?;
