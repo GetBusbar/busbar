@@ -5,7 +5,7 @@
 //! into in-memory `auth.upstream-<name>-outbound` instances, the credential mode derived from the style flags and
 //! the three `upstream_credentials` refusals. Pure over what K1 and K7 parsed; the binder opens the instances.
 
-use busbar_contract::config::dialect_styles::{self as styles, Settings, UpstreamForm};
+use busbar_contract::config::outbound_styles::{self as styles, Settings, UpstreamForm};
 use busbar_contract::config::{outbound_owner, UpstreamCreds};
 use busbar_plugin_abi::auth::{STYLE_CALLER, STYLE_FRAME, STYLE_PER_REQUEST, STYLE_SCOPE};
 
