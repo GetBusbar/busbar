@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 mod absent_store;
 mod operator_token;
-pub use operator_token::Operator;
+pub use operator_token::{Operator, VALIDATE_DIGEST};
 mod attempt;
 mod body_cap;
 mod catalog;
@@ -507,8 +507,9 @@ impl Plan {
     /// The planned config.yaml with step 5's operator token digest applied: each
     /// operator definition's 1.5.5 `token:` resolved through [`Operator::digest`] and replaced by
     /// `settings: {sha256}`, exactly as [`write_settled`] writes it. `None` when the plan carries no
-    /// such definition. For `busbar --validate`, which judges the document boot writes and writes
-    /// nothing; call it once the secret instances are open. The digest is never reported.
+    /// such definition. The converting boot and `busbar --validate` judge this document before
+    /// opening auth instances; call it once the secret instances are open. Nothing is written
+    /// and the digest is never reported.
     ///
     /// # Errors
     /// As step 5: CONFIG naming the definition, never a value, when the reference does not resolve;
