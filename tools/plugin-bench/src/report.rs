@@ -172,7 +172,7 @@ pub fn write_json(
         })
         .collect();
     let doc = json!({
-        "tool": "busbar-plugin-bench",
+        "program": "busbar-plugin-bench",
         "version": env!("CARGO_PKG_VERSION"),
         "plugin": target.label(),
         "kind": cfg.kind,
