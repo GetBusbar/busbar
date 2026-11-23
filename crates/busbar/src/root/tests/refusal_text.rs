@@ -70,10 +70,10 @@ fn refusal_text_a_judged_credential_is_config_provider_credential_invalid_with_t
         error: None,
     };
     let text = super::judged_credential_refusal(
-        "vertex",
+        "example",
         "jwt-bearer",
         "file:/keys/sa.json",
-        "vertex-outbound",
+        "example-outbound",
         &error,
     );
     let code = format!(
@@ -83,25 +83,26 @@ fn refusal_text_a_judged_credential_is_config_provider_credential_invalid_with_t
     assert!(text.contains(&code), "{text}");
     assert!(
         text.contains(&format!(
-            "provider 'vertex' jwt-bearer credential (from file:/keys/sa.json) is invalid: {image}"
+            "provider 'example' jwt-bearer credential (from file:/keys/sa.json) is invalid: {image}"
         )),
         "the image's text verbatim: {text}"
     );
     assert!(!text.contains("Config {"));
 
     let fault =
-        OpenError::Unknown("vertex-outbound: no admitted plugin answers to module x".into());
+        OpenError::Unknown("example-outbound: no admitted plugin answers to module x".into());
     let text = super::judged_credential_refusal(
-        "vertex",
+        "example",
         "jwt-bearer",
         "file:/keys/sa.json",
-        "vertex-outbound",
+        "example-outbound",
         &fault,
     );
     assert!(
         !text.contains(&code),
         "only the image's refusal is a credential verdict: {text}"
     );
-    assert!(text
-        .starts_with("provider 'vertex' jwt-bearer binding `auth.vertex-outbound` was refused: "));
+    assert!(text.starts_with(
+        "provider 'example' jwt-bearer binding `auth.example-outbound` was refused: "
+    ));
 }

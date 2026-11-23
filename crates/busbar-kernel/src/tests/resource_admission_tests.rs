@@ -84,7 +84,7 @@ fn minted(
     key(crate::governance::grant_scopes(None, Some(plane)))
 }
 
-/// CF8-MCP-WILDCARD: a selection is judged by the one Approve rule (`plane_grants::grant`), as the
+/// CF8-WILDCARD: a selection is judged by the one Approve rule (`plane_grants::grant`), as the
 /// walk and ENTITLE are. `allowed_<term>: ["*"]` admits every selected item of every kind that term
 /// owns, and nothing of any other kind; a key that states no grant list admits nothing (deny by
 /// default); `*` beside a name grants nothing of that kind.

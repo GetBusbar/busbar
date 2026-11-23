@@ -191,7 +191,7 @@ fn target(plane: Plane, far: Members) -> (PortProbes<Plane, Members>, Arc<Plane>
         PortProbes::new(
             Arc::clone(&plane),
             Arc::clone(&far),
-            "openai".into(),
+            "alpha".into(),
             "probe-model".into(),
             Arc::new(Quiet),
         ),
@@ -336,7 +336,7 @@ async fn a_probe_writes_no_dispatch_record() {
         let probes = PortProbes::new(
             Arc::clone(&plane),
             Arc::new(far),
-            "openai".into(),
+            "alpha".into(),
             "probe-model".into(),
             Arc::clone(&effects) as Arc<dyn Effects + Send + Sync>,
         );

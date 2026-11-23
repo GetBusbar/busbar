@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! ROOT-TERM-CUT (DESIGN-REFINE G1/G2/G4): the llm plane's root term is `pools:`. Its block holds
+//! ROOT-TERM-CUT (DESIGN-REFINE G1/G2/G4): a plane's root term is `pools:`. Its block holds
 //! what 1.5.5 wrote at the root: `models:`, each pool as a top-level entry, `rate_card:` (lanes
 //! priced by `units.<class>`) and `fees: { per_request }`. The integration-test twin of the kernel
 //! lib tests' `crate::tests::{POOLS, with_pools_plane}`.

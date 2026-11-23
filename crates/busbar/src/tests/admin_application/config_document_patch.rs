@@ -1037,7 +1037,7 @@ async fn configured_admin_in_directory(
                     app, &deploy, &defs,
                 );
             });
-    // The deployment's own Store is durable (the actual SQLite image): the ephemeral variant
+    // The deployment's own Store is durable (the actual on-disk image): the ephemeral variant
     // writes its configuration overlay through a Store whose backend reports `Ephemeral`, as the
     // in-memory Store does. The App is built over no overlay and then carries that one, exactly as
     // a build handed it would (`App::overlay_path` is the only place a build keeps it), and every
