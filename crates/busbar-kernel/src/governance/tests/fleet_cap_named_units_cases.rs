@@ -109,13 +109,18 @@ async fn node(store: &Arc<CoreStore>) -> GovState {
 /// One unit of work on `node`, as a node's data path makes it: the fleet credit top-up, the
 /// synchronous admission, then its settled count (one gadget) once it completes.
 async fn work_on(node: &GovState, cm: &CostModel, key: &VirtualKey) -> bool {
+    work_in(node, cm, key, "").await
+}
+
+/// [`work_on`] dispatched through `scope`.
+async fn work_in(node: &GovState, cm: &CostModel, key: &VirtualKey, scope: &str) -> bool {
     node.prepare_fleet_caps(cm, key, "", NOW).await;
-    if node.try_admit(cm, key, "", NOW).is_err() {
+    if node.try_admit(cm, key, scope, NOW).is_err() {
         return false;
     }
     let mut one = BTreeMap::new();
     one.insert(String::from("gadgets"), 1_u64);
-    node.record_usage(cm, key, "", &lane(), &one, NOW);
+    node.record_usage(cm, key, scope, &lane(), &one, NOW);
     true
 }
 
@@ -249,4 +254,108 @@ async fn a_node_shutting_down_returns_its_unspent_named_unit_credit() {
         (CAP..=CAP + 1).contains(&admitted),
         "the other node spends what the stopped one left unspent, and no more: {admitted}"
     );
+}
+
+/// Alternate `attempts` units of work through `scope` over the two nodes; the number each node
+/// admitted, in node order.
+async fn split_traffic_in(
+    nodes: [&GovState; 2],
+    cm: &CostModel,
+    key: &VirtualKey,
+    scope: &str,
+    attempts: usize,
+) -> [u64; 2] {
+    let mut admitted = [0; 2];
+    for i in 0..attempts {
+        if work_in(nodes[i % 2], cm, key, scope).await {
+            admitted[i % 2] += 1;
+        }
+    }
+    admitted
+}
+
+/// The wait to the end of the day `NOW` falls in: the Retry-After of a dry daily budget.
+fn day_wait() -> Option<u64> {
+    crate::governance::window_end("day", NOW).map(|end| end.saturating_sub(NOW).max(1))
+}
+
+/// A budget of a unit spent across the fleet is refused as that BUDGET, exactly as one node
+/// refuses its dry budget of a unit: metric `budget`, the unit named in `of`, the wait to the
+/// window's end. Each node settled fewer units than the budget, so its own cell is not dry: the
+/// refusal is the fleet's.
+#[tokio::test]
+async fn a_unit_budget_spent_across_the_fleet_is_refused_as_that_budget() {
+    install_fixture();
+    let store = crate::real_store::core().await;
+    let (a, b) = (node(&store).await, node(&store).await);
+    let cm = rates(vec![limit(LimitMetric::Budget, CAP, Some(POINTS))]);
+    let k = key("vk_bfleet_budget_word");
+    let admitted = split_traffic_in([&a, &b], &cm, &k, "", 4 * CAP as usize).await;
+    assert!(
+        admitted[0] < CAP,
+        "node A alone settled {} of a budget of {CAP}: its own cell would refuse",
+        admitted[0]
+    );
+    a.prepare_fleet_caps(&cm, &k, "", NOW).await;
+    assert_eq!(
+        a.try_admit(&cm, &k, "", NOW).unwrap_err(),
+        LimitBlocked::Limit {
+            group: busbar_contract::kept::Text::fixed("fleet"),
+            metric: "budget",
+            window: Some("day"),
+            scope: None,
+            downgrade_to: None,
+            retry_after: day_wait(),
+            of: Some(POINTS),
+        },
+        "the fleet refuses a spent budget of a unit as that budget, not as a count cap"
+    );
+}
+
+/// The budget's own `on_exhaust: downgrade` is honoured when the fleet spends it: the refusal
+/// names the scope to re-admit through, and that scope is outside the scoped budget.
+#[tokio::test]
+async fn a_unit_budget_spent_across_the_fleet_downgrades_when_configured() {
+    install_fixture();
+    let store = crate::real_store::core().await;
+    let (a, b) = (node(&store).await, node(&store).await);
+    let mut yaml = String::from("{ budget: ");
+    yaml.push_str(&CAP.to_string());
+    yaml.push_str(", of: ");
+    yaml.push_str(POINTS);
+    yaml.push_str(", per: day, pool: a, on_exhaust: downgrade, downgrade_to: b }");
+    let downgrading: LimitCfg = busbar_contract::yaml::from_str(&yaml).expect("the limit parses");
+    let cm = rates(vec![downgrading]);
+    let k = key("vk_bfleet_budget_downgrade");
+    let admitted = split_traffic_in([&a, &b], &cm, &k, "a", 4 * CAP as usize).await;
+    assert!(
+        admitted[0] < CAP,
+        "node A alone settled {} of a budget of {CAP}: its own cell would refuse",
+        admitted[0]
+    );
+    a.prepare_fleet_caps(&cm, &k, "", NOW).await;
+    match a.try_admit(&cm, &k, "a", NOW).unwrap_err() {
+        LimitBlocked::Limit {
+            metric,
+            of,
+            scope,
+            downgrade_to,
+            retry_after,
+            ..
+        } => {
+            assert_eq!(metric, "budget");
+            assert_eq!(of, Some(POINTS));
+            assert_eq!(scope.as_deref(), Some("a"));
+            assert_eq!(
+                downgrade_to.as_deref(),
+                Some("b"),
+                "the budget's own downgrade"
+            );
+            assert_eq!(retry_after, day_wait());
+        }
+        other => panic!("expected the fleet's budget of the unit to block, got {other:?}"),
+    }
+    a.prepare_fleet_caps(&cm, &k, "", NOW).await;
+    a.try_admit(&cm, &k, "b", NOW)
+        .expect("the scope downgraded to is outside the scoped budget");
 }
