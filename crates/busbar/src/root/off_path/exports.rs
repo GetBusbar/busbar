@@ -29,17 +29,8 @@ impl Exports {
 
     pub(crate) fn calls(
         &self,
-    ) -> std::collections::BTreeMap<String, Arc<dyn busbar_contract::export_calls::ExportCalls>>
-    {
-        self.doors
-            .iter()
-            .map(|(name, door)| {
-                (
-                    name.clone(),
-                    Arc::clone(door) as Arc<dyn busbar_contract::export_calls::ExportCalls>,
-                )
-            })
-            .collect()
+    ) -> std::collections::BTreeMap<String, Arc<busbar_kernel::export::pump::PortDoor>> {
+        self.doors.clone()
     }
 
     pub(crate) fn start(&self) -> Result<(), String> {
@@ -98,7 +89,7 @@ fn export_image(
 fn probed(instance: &str, described: &busbar_plugin_loader::instance::Described) -> Probed {
     use busbar_plugin_abi::kinds::export::export::{tag, RecorderRec};
     let mut problems = Vec::new();
-    let streams = described
+    let stream_ids = described
         .items
         .iter()
         .find(|(t, _)| *t == tag::D_STREAMS)
@@ -131,7 +122,7 @@ fn probed(instance: &str, described: &busbar_plugin_loader::instance::Described)
                 }
             }
         });
-    (Some(streams), problems, recorder)
+    (Some(stream_ids), problems, recorder)
 }
 
 impl ExportAxis for RootExports {

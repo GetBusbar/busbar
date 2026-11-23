@@ -207,12 +207,20 @@ pub const UPGRADE_FIRST: &str =
      when it opens it (docs/migration-1.6, Before you start)";
 
 /// Set once by the gateway's seam when this boot's config.yaml is unstamped: the one-time upgrade
-/// boot. Read by [`unknown_module`].
+/// boot. Read by [`unstamped`].
 static UNSTAMPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The seam marks this boot as the one-time upgrade of an unstamped config.yaml (§3 step 1).
 pub fn mark_unstamped() {
     UNSTAMPED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the seam marked this boot as the one-time upgrade of an unstamped config.yaml
+/// ([`mark_unstamped`]): the boot reads the planned document, held in memory until step 5 writes
+/// it.
+#[must_use]
+pub fn unstamped() -> bool {
+    UNSTAMPED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// An unknown-module refusal as this boot reads it (§A2): on the upgrade boot of an unstamped
@@ -221,7 +229,7 @@ pub fn mark_unstamped() {
 /// other boot, `text` as it is.
 #[must_use]
 pub fn unknown_module(text: String) -> String {
-    unknown_module_on(text, UNSTAMPED.load(std::sync::atomic::Ordering::Relaxed))
+    unknown_module_on(text, unstamped())
 }
 
 /// [`unknown_module`] for a boot whose config is `unstamped` or not.

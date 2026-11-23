@@ -141,10 +141,10 @@ async fn unchanged_admin_reload_retries_at_rest_maintenance_after_store_recovery
             .expect("actual governance")
             .core_store_handle()
             .expect("actual boot Store calls");
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .keep_in_store(boot_calls, 101)
             .expect("native rate history binding");
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .boot_in_store(None)
             .await
             .expect("the actual rate history boots before rates are committed");
@@ -235,8 +235,8 @@ async fn unchanged_admin_reload_retries_at_rest_maintenance_after_store_recovery
             "the rebuilt App retains its original CoreStore"
         );
         assert!(
-            crate::root::kernel::ROOT_CARD
-                .card_store()
+            crate::root::kernel::ROOT_RATE_CARD
+                .rate_card_store()
                 .expect("the original native price owner remains loaded")
                 .is_bound_to(&boot_calls),
             "reload retains the same native price owner"
@@ -251,8 +251,8 @@ async fn unchanged_admin_reload_retries_at_rest_maintenance_after_store_recovery
         app.config_path = Some(config_path);
         app.providers_path = Some(providers_path);
         let gov = app.governance.as_ref().unwrap().clone();
-        assert!(crate::root::kernel::ROOT_CARD
-            .card_store()
+        assert!(crate::root::kernel::ROOT_RATE_CARD
+            .rate_card_store()
             .expect("the actual native price history remains loaded")
             .is_bound_to(&core));
         let overlay_faults = store.clone();
