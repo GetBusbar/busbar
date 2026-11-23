@@ -2302,19 +2302,11 @@ async fn build_app_native(
         diag_error!(OPEN_RELAY_NO_AUTH, "{banner}");
     }
 
-    let store: Arc<dyn busbar_kernel::store::LaneRuntime> = match prior {
-        Some(p) => Arc::new(HealthState::new_with_limits_restored(
-            lanes_data.clone(),
-            cfg.limits.hard_down_cooldown_secs,
-            cfg.limits.max_honored_retry_after_secs,
-            &p.store.export_health(),
-        )),
-        None => Arc::new(HealthState::new_with_limits(
-            lanes_data.clone(),
-            cfg.limits.hard_down_cooldown_secs,
-            cfg.limits.max_honored_retry_after_secs,
-        )),
-    };
+    let store: Arc<dyn busbar_kernel::store::LaneRuntime> = Arc::new(HealthState::new_with_limits(
+        lanes_data.clone(),
+        cfg.limits.hard_down_cooldown_secs,
+        cfg.limits.max_honored_retry_after_secs,
+    ));
 
     if let Some(store_cfg) = cfg.store.as_ref() {
         if let Err(e) = config::secret::resolve_settings(

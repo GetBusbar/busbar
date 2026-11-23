@@ -85,7 +85,7 @@ impl Declared {
                                 .strip_suffix("/*")
                                 .is_some_and(|prefix| target.starts_with(prefix)))
                 })
-                .map(|(_, _, members)| members.iter().any(|m| *m == grant.target_binding))
+                .map(|(_, _, members)| members.contains(&grant.target_binding.as_str()))
                 .collect(),
         }
     }
