@@ -24,13 +24,13 @@ Write the canonical `{ module: <secret module>, settings: {...} }` reference, or
 
 ```text
 auth:
-  signing_key: { vault-path: signing }   # no admitted secret module declares `vault-path`
+  signing_key: { <shorthand>: signing }   # no admitted secret module declares `<shorthand>`
 ```
 
 Busbar reports:
 
 ```text
-BUSBAR-3121: auth.signing_key: `{vault-path: …}` is a secret shorthand, and no admitted secret module declares `vault-path`. Install a signed `kind: secret` module that declares `vault-path` into plugins.dir and admit it (plugins.enabled, plugins.trust), or write the canonical `{ module: <secret module>, settings: { … } }` reference. `busbar --list-plugins` shows what was admitted. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3121
+BUSBAR-3121: auth.signing_key: `{<shorthand>: …}` is a secret shorthand, and no admitted secret module declares `<shorthand>`. Install a signed `kind: secret` module that declares `<shorthand>` into plugins.dir and admit it (plugins.enabled, plugins.trust), or write the canonical `{ module: <secret module>, settings: { … } }` reference. `busbar --list-plugins` shows what was admitted. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3121
 ```
 
 ---
