@@ -155,7 +155,7 @@ S2:concept-words	crates/busbar-kernel/src/config/sections.rs	13
 S2:concept-words	crates/busbar-kernel/src/config/security_policy.rs	1
 S2:concept-words	crates/busbar-kernel/src/config_validate/catalog_groups.rs	98
 S2:concept-words	crates/busbar-kernel/src/config_validate/deal.rs	26
-S2:concept-words	crates/busbar-kernel/src/config_validate/declared_units.rs	9
+S2:concept-words	crates/busbar-kernel/src/config_validate/declared_units.rs	2
 S2:concept-words	crates/busbar-kernel/src/config_validate/destinations.rs	1
 S2:concept-words	crates/busbar-kernel/src/config_validate/mod.rs	86
 S2:concept-words	crates/busbar-kernel/src/config_validate/schemes.rs	12
