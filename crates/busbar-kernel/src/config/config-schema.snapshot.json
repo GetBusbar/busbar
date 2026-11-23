@@ -1291,23 +1291,8 @@
     },
     "RateEntryCfg": {
       "deny_unknown_fields": true,
+      "deserialize": "manual",
       "fields": {
-        "cache_read_utok": {
-          "optional": true,
-          "type": "f64"
-        },
-        "cache_write_utok": {
-          "optional": true,
-          "type": "f64"
-        },
-        "input_utok": {
-          "optional": true,
-          "type": "f64"
-        },
-        "output_utok": {
-          "optional": true,
-          "type": "f64"
-        },
         "units": {
           "optional": true,
           "type": "std::collections::BTreeMap<String, UnitRate>"
