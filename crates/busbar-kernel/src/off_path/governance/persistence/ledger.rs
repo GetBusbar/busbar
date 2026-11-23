@@ -211,7 +211,8 @@ pub fn migration_authorizes(at: &Address) -> bool {
             if !meter_suffix_valid(&parts) {
                 return false;
             }
-            let [family, bucket, key, model, provider, priced, group, version] = &parts[..8] else {
+            let [family, bucket, key, member, provider, priced, group, version] = &parts[..8]
+            else {
                 return false;
             };
             let Some(bucket) = time(bucket) else {
@@ -219,7 +220,7 @@ pub fn migration_authorizes(at: &Address) -> bool {
             };
             *family == METERING.0
                 && time(priced).is_some()
-                && [key, model, provider, group, version]
+                && [key, member, provider, group, version]
                     .iter()
                     .all(|part| std::str::from_utf8(part).is_ok())
                 && at.namespace == time_namespace(METERING, bucket).0
@@ -254,7 +255,7 @@ pub fn migration_usage(
             .windows(2)
             .any(|pair| pair[0].model == pair[1].model)
         {
-            return Err(invalid("duplicate imported usage model identity"));
+            return Err(invalid("duplicate imported usage member identity"));
         }
         // Import includes reserved adjustment rows and zero counters: neither is a
         // fresh ordinary usage mutation, and both are historical evidence.
@@ -338,11 +339,11 @@ const fn only(names: &'static [&'static str]) -> Level<'static> {
         required: None,
     }
 }
-const USAGE_MODEL: Level<'static> = only(&["scale", "model", "usage_units"]);
+const USAGE_MEMBER: Level<'static> = only(&["scale", "model", "usage_units"]);
 impl Canonical for UsageLedger {
     const SHAPE: Level<'static> = Level {
         allowed: Allowed::List(&["requests", "billable_requests", "models"]),
-        required: Some(("models", Member::Array(&USAGE_MODEL))),
+        required: Some(("models", Member::Array(&USAGE_MEMBER))),
     };
 }
 impl Canonical for MeteringRow {
