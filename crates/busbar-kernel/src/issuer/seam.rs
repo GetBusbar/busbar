@@ -107,6 +107,81 @@ type IssuerJudgeFn = for<'a> fn(
     Presentation<'a>,
 ) -> Pin<Box<dyn Future<Output = IssuerVerdict> + Send + 'a>>;
 
+/// A head's sender constraint, as the owner reads it ([`IssuerSeam::constraint`]): every value is
+/// lent from the head it was read from (`'h`); nothing is copied to read it.
+#[derive(PartialEq, Eq)]
+pub enum Constraint<'h> {
+    /// No presentation that proves possession of a key, and no key-bound credential on any
+    /// carrier the route reads: the head goes on as it always did.
+    Unbound,
+    /// The head's one credential is a proof-of-possession presentation with its one proof:
+    /// `authorization` the `Authorization` line as presented, `token` the credential in it, `proof`
+    /// the value of the owner's proof field ([`IssuerSeam::proof_field`]).
+    Proof {
+        authorization: &'h str,
+        token: &'h str,
+        proof: &'h str,
+    },
+    /// A presentation that can never be admitted, refused before any proof is judged.
+    Refused(ConstraintRefusal),
+}
+
+impl std::fmt::Debug for Constraint<'_> {
+    /// The variant and the refusal reason only: a credential and its proof are never printed.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unbound => f.write_str("Unbound"),
+            Self::Proof { .. } => f.debug_struct("Proof").finish_non_exhaustive(),
+            Self::Refused(reason) => f.debug_tuple("Refused").field(reason).finish(),
+        }
+    }
+}
+
+/// Why the owner refused a head's sender-constrained presentation before any proof was judged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConstraintRefusal {
+    /// A key-bound credential presented as a bearer, on some occurrence of some carrier.
+    BoundBearer,
+    /// A proof-of-possession presentation that is not the head's one credential: a second
+    /// `authorization` line, a credential on another carrier the route reads, or no token.
+    NotOneCredential,
+    /// A proof-of-possession presentation with no proof field, more than one, or one that is not
+    /// text.
+    NotOneProof,
+}
+
+impl ConstraintRefusal {
+    /// The reason as it is recorded (BUSBAR-4032); never told to the caller.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BoundBearer => "bound_bearer",
+            Self::NotOneCredential => "not_one_credential",
+            Self::NotOneProof => "not_one_proof",
+        }
+    }
+}
+
+/// What a caller is told when its sender-constrained presentation is refused ([`IssuerSeam::constraint_texts`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConstraintTexts {
+    /// A proof-of-possession presentation whose proof is missing, duplicated or did not verify.
+    pub proof_failed: &'static str,
+    /// A key-bound credential presented as a bearer where a proof could be judged: present it
+    /// with its proof.
+    pub bound_bearer: &'static str,
+    /// A key-bound credential, or a proof-of-possession presentation, where no proof can be
+    /// judged (this deployment issues nothing): present an unbound credential.
+    pub unverifiable: &'static str,
+}
+
+/// The owner's reading of one head: its fields as received (name, value) and whether the route
+/// reads a credential from a named field (`authorization` is always read).
+type ConstraintFn = for<'i, 'h> fn(
+    &'i mut dyn Iterator<Item = (&'h str, &'h [u8])>,
+    &'i dyn Fn(&str) -> bool,
+) -> Constraint<'h>;
+
 /// What the owner of core-issued credentials gives core, once, at the composition root.
 pub struct IssuerSeam {
     /// The owner's raw user-input schema for its optional settings block.
@@ -149,6 +224,25 @@ pub struct IssuerSeam {
     /// route at all ([`no_route`]), so it is answered exactly as an unknown path is and a caller
     /// learns nothing of which paths are the issuer's. `false` for a path that is not the owner's.
     pub no_route: fn(Option<&IssuerHandle>, &str) -> bool,
+
+    /// Read a head's sender constraint ([`Constraint`]), before any verifier and before any proof
+    /// is judged: every occurrence of every carrier the route reads, never a decoy first one.
+    pub constraint: ConstraintFn,
+
+    /// Whether a credential presented as a bearer is bound to a key, so that only a proof of
+    /// possession may present it. It only ever refuses: it reads an unverified credential.
+    pub bound: fn(&str) -> bool,
+
+    /// The `Authorization` scheme of a proof-of-possession presentation, as the owner names it.
+    pub proof_scheme: &'static str,
+
+    /// The (lowercase) name of the head field a proof of possession is carried in. Once a proof
+    /// is judged it is spent: no chain member and no plane is handed that field.
+    pub proof_field: &'static str,
+
+    /// What a caller is told when its sender-constrained presentation is refused, in the owner's
+    /// words: the owner names its scheme and its proof; core names neither.
+    pub constraint_texts: ConstraintTexts,
 }
 
 static SEAM: OnceLock<IssuerSeam> = OnceLock::new();
@@ -227,6 +321,45 @@ pub async fn judge(handle: &IssuerHandle, presentation: Presentation<'_>) -> Iss
         Some(seam) => (seam.judge)(handle, presentation).await,
         None => IssuerVerdict::NotMine,
     }
+}
+
+/// Read a head's sender constraint through the owner ([`IssuerSeam::constraint`]). A build that
+/// links no owner names no sender constraint, so every head is `Unbound`.
+pub fn constraint<'h>(
+    headers: impl Iterator<Item = (&'h str, &'h [u8])>,
+    reads: impl Fn(&str) -> bool,
+) -> Constraint<'h> {
+    match SEAM.get() {
+        Some(seam) => {
+            let mut headers = headers;
+            (seam.constraint)(&mut headers, &reads)
+        }
+        None => Constraint::Unbound,
+    }
+}
+
+/// Whether a credential presented as a bearer is bound to a key ([`IssuerSeam::bound`]). A build
+/// that links no owner binds nothing.
+pub fn bound(token: &str) -> bool {
+    SEAM.get().is_some_and(|seam| (seam.bound)(token))
+}
+
+/// The scheme of a proof-of-possession presentation ([`IssuerSeam::proof_scheme`]), absent when
+/// this build links no owner.
+pub fn proof_scheme() -> Option<&'static str> {
+    SEAM.get().map(|seam| seam.proof_scheme)
+}
+
+/// The head field a proof of possession is carried in ([`IssuerSeam::proof_field`]), absent when
+/// this build links no owner.
+pub fn proof_field() -> Option<&'static str> {
+    SEAM.get().map(|seam| seam.proof_field)
+}
+
+/// What a caller is told when its sender-constrained presentation is refused
+/// ([`IssuerSeam::constraint_texts`]), absent when this build links no owner (it refuses none).
+pub fn constraint_texts() -> Option<&'static ConstraintTexts> {
+    SEAM.get().map(|seam| &seam.constraint_texts)
 }
 
 /// The challenge of a 401 on a route bound to `audience` whose chain admits core-issued
