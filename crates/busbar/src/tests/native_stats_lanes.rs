@@ -3,7 +3,7 @@
 
 //! `/stats` lanes read the breaker serving records into (D228, STATS-LANES-FROM-SEATS), end to
 //! end on the shared native-listener fixture (`native_listener_fixture.rs`): a real socket and the
-//! linked LLM plane serving one model on a loopback upstream that refuses its credential.
+//! linked plane serving one model on a loopback upstream that refuses its credential.
 
 use super::*;
 
@@ -13,7 +13,7 @@ use crate::native_listener_fixture::{
 };
 use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
 
-/// A loopback upstream that refuses every request's credential (401, the OpenAI error body).
+/// A loopback upstream that refuses every request's credential (401, an upstream error body).
 fn refusing_upstream() -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the loopback upstream");
     let url = format!(

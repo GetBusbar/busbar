@@ -209,7 +209,7 @@ fn connection_form() -> UpstreamAuthCfg {
     UpstreamAuthCfg {
         form: UpstreamAuthForm::Connection {
             issuer: "https://idp".into(),
-            resource: "https://mcp".into(),
+            resource: "https://api.example.com".into(),
             client_id: "c".into(),
             redirect_uri: "https://gw.example.com/connect/cb?x=1".into(),
             authorization_endpoint: "https://idp/a".into(),

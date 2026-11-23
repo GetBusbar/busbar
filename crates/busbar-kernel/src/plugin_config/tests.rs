@@ -157,7 +157,7 @@ fn a_ref_path_reference_resolves_before_open_and_unbinds_to_its_text() {
 #[test]
 fn a_plain_string_at_a_ref_path_is_left_and_no_refs_means_no_io() {
     let b = binder("never");
-    let cfg = json!({"url": "postgres://db/busbar"});
+    let cfg = json!({"url": "alpha://db/busbar"});
     let bound = b
         .bind(4, &bytes(&cfg), &[], &[], &[], &["/url"])
         .expect("binds");
@@ -297,27 +297,27 @@ fn unix_paths_are_frozen_check_targets_only() {
     };
     let b = binder("unused");
     let cfg = json!({
-        "url": "mysql://u@localhost/db?socket=%2Frun%2Fmysqld%2Fmysqld.sock",
-        "valkey": "redis+unix:///var/run/valkey.sock",
+        "url": "alpha://u@localhost/db?socket=%2Frun%2Falpha%2Falpha.sock",
+        "valkey": "alpha+unix:///var/run/alpha.sock",
         "file": "/srv/data.db",
         "web": "https://example.com/path",
     });
     b.bind(1, &bytes(&cfg), &[], &[], &[], &[]).expect("binds");
     assert!(
-        !allowed(&b, 1, "/run/mysqld/mysqld.sock"),
+        !allowed(&b, 1, "/run/alpha/alpha.sock"),
         "raw strings never grant reach"
     );
     b.freeze_network(
         1,
         &[
-            endpoint("/run/mysqld/mysqld.sock"),
-            endpoint("/var/run/valkey.sock"),
+            endpoint("/run/alpha/alpha.sock"),
+            endpoint("/var/run/alpha.sock"),
             endpoint("/srv/data.db"),
         ],
     )
     .expect("config-only CHECK endpoints");
-    assert!(allowed(&b, 1, "/run/mysqld/mysqld.sock"));
-    assert!(allowed(&b, 1, "/var/run/valkey.sock"));
+    assert!(allowed(&b, 1, "/run/alpha/alpha.sock"));
+    assert!(allowed(&b, 1, "/var/run/alpha.sock"));
     assert!(allowed(&b, 1, "/srv/data.db"));
     assert!(
         !allowed(&b, 1, "/path"),

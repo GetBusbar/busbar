@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! D_RETAIN_MAX (PS-8, DECISIONS-LOG 20 Nov 08:40): how many LK_RETAIN records core keeps for one instance of a
-//! plane, across every caller scope (plane-a2a's 4,096 finished tasks, its docs/a2a.md). The loader keeps the
+//! plane, across every caller scope (a plane's 4,096 finished tasks, its docs). The loader keeps the
 //! number as written, refuses 0 and a second statement, and a describe written without it still loads.
 
 use crate::adapters::plane::{decode_describe, DescribeInvalid};

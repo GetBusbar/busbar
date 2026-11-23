@@ -831,7 +831,7 @@ mod tests {
         assert_eq!(mask_url("https://u:p@h:1/x?y"), "https://***@h:1/x?y");
         assert_eq!(mask_url("https://tok@h"), "https://***@h");
         assert_eq!(mask_url("https://u:p@w@h/a@b"), "https://***@h/a@b");
-        assert_eq!(mask_url("postgres://u:p@h\\x@y"), "postgres://***@h\\x@y");
+        assert_eq!(mask_url("example://u:p@h\\x@y"), "example://***@h\\x@y");
         assert_eq!(strip_userinfo("https://u:p@h:1/x"), "https://h:1/x");
         assert_eq!(strip_userinfo("https://u@w@h/a@b"), "https://h/a@b");
         assert_eq!(strip_userinfo("no scheme u:p@h"), "no scheme u:p@h");

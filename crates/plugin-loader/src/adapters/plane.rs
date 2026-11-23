@@ -3422,12 +3422,12 @@ mod tests {
             for word in words {
                 r.put_text(t::D_REGISTRATION_DEFAULT_DIALECT, word).unwrap();
             }
-            r.put_text(t::D_DIALECT, "ag-ui").unwrap();
-            r.put_text(t::D_DIALECT, "a2a").unwrap();
+            r.put_text(t::D_DIALECT, "beta").unwrap();
+            r.put_text(t::D_DIALECT, "alpha").unwrap();
             describe(&r, p::ALL, 0)
         };
-        assert!(decode(&["a2a"]).is_ok());
-        for invalid in [&["missing"][..], &["a2a", "ag-ui"], &["a2a", "a2a"]] {
+        assert!(decode(&["alpha"]).is_ok());
+        for invalid in [&["missing"][..], &["alpha", "beta"], &["alpha", "alpha"]] {
             assert_eq!(
                 decode(invalid).unwrap_err(),
                 DescribeInvalid("describe.registration_default_dialect")
@@ -4387,7 +4387,7 @@ mod route_item_tests {
         assert_eq!(describe(&twice), bad);
     }
 
-    /// MCP-TOOLKIND: the kinds a plane checks a grant under that no route states are kept as the
+    /// TOOLKIND: the kinds a plane checks a grant under that no route states are kept as the
     /// image wrote them, once each, in the generic kind grammar; anything else refuses the image.
     #[test]
     fn role_binding_plane_scope_checked_kinds_are_kept_once_each_in_the_kind_grammar() {
@@ -4400,13 +4400,16 @@ mod route_item_tests {
         };
         assert!(describe(&routed()).unwrap().checked_kinds.is_empty());
         let mut r = routed();
-        r.put(t::D_CHECKED_KIND, b"mcp_tool").unwrap();
-        assert_eq!(describe(&r).unwrap().checked_kinds, [Box::from("mcp_tool")]);
+        r.put(t::D_CHECKED_KIND, b"example_tool").unwrap();
+        assert_eq!(
+            describe(&r).unwrap().checked_kinds,
+            [Box::from("example_tool")]
+        );
 
         let bad = Err(DescribeInvalid("describe.checked_kind"));
-        r.put(t::D_CHECKED_KIND, b"mcp_tool").unwrap();
+        r.put(t::D_CHECKED_KIND, b"example_tool").unwrap();
         assert_eq!(describe(&r), bad);
-        for kind in [&b""[..], b"Tool", b"9tool", b"mcp-tool", &[0xFF, 0xFE]] {
+        for kind in [&b""[..], b"Tool", b"9tool", b"example-tool", &[0xFF, 0xFE]] {
             let mut r = routed();
             r.put(t::D_CHECKED_KIND, kind).unwrap();
             assert_eq!(describe(&r), bad, "{kind:?}");

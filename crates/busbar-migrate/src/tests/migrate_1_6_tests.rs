@@ -706,7 +706,7 @@ fn a_login_client_that_differs_from_settings_is_refused() {
 /// A 1.5.5 tool server's section, pinned by `pin`, with `tools_allow` as written.
 fn pinned_tool_section(pin: &str, tools_allow: &str) -> String {
     format!(
-        "tools:\n  hooks: [audit]\n  acme:\n    url: https://tools.example/mcp\n    pin: \
+        "tools:\n  hooks: [audit]\n  acme:\n    url: https://api.example.com/tools\n    pin: \
          {pin}\n    tools_allow:\n{tools_allow}"
     )
 }
@@ -860,8 +860,8 @@ fn a_current_tools_section_is_the_planes_and_moves_nothing() {
     );
 }
 
-// CORE-MIGRATE-UPSTREAM-AUTH: 1.5.x MCP registration upstream auth (`token_exchange:` + `aud:`, `oauth:`)
-// becomes core's `auth: {token_exchange | connection}` form, with every refusal the mcp plane enforced.
+// CORE-MIGRATE-UPSTREAM-AUTH: 1.5.x tool-server registration upstream auth (`token_exchange:` + `aud:`, `oauth:`)
+// becomes core's `auth: {token_exchange | connection}` form, with every refusal the tool-server plane enforced.
 
 /// A 1.5.5 `tools:` section holding one registration `fs` written as the flow-map body `def`, and
 /// `section` (more section members, flow-map body) beside it.
@@ -869,10 +869,10 @@ fn tool_server(section: &str, def: &str) -> String {
     format!("tools: {{{section}fs: {{{def}}}}}\n")
 }
 
-const TX_URL: &str = r#"url: "https://mcp.example.com/mcp", pin: {mechanism: unpinned}"#;
-const TX_AUD: &str = r#"aud: "https://mcp.example.com""#;
+const TX_URL: &str = r#"url: "https://api.example.com/tools", pin: {mechanism: unpinned}"#;
+const TX_AUD: &str = r#"aud: "https://api.example.com""#;
 const TX: &str = r#"token_exchange: {token_url: "https://as.example.com/token", subject_token: {module: env, settings: {key: BUSBAR_TOKEN}}}"#;
-const OAUTH: &str = r#"oauth: {issuer: "https://login.example.com", resource: "https://mcp.example.com", client_id: busbar, redirect_uri: "https://gw.example.com/connect/callback", authorization_endpoint: "https://login.example.com/authorize", token_endpoint: "https://login.example.com/token", scopes: [repo, "read:user"]}"#;
+const OAUTH: &str = r#"oauth: {issuer: "https://login.example.com", resource: "https://api.example.com", client_id: busbar, redirect_uri: "https://gw.example.com/connect/callback", authorization_endpoint: "https://login.example.com/authorize", token_endpoint: "https://login.example.com/token", scopes: [repo, "read:user"]}"#;
 
 /// The refusal text of migrating `source`; panics when it migrates.
 fn refused(source: &str) -> String {
@@ -890,12 +890,12 @@ fn a_1_5_5_token_exchange_registration_migrates_to_cores_auth_form() {
     )
     .unwrap();
     let fs = after.at("tools").at("fs");
-    // The same form the mcp plane's `an_older_token_exchange_registration_hands_its_exchange_to_core`
+    // The same form the tool-server plane's `an_older_token_exchange_registration_hands_its_exchange_to_core`
     // hands core: the exchange as written, `aud` as its resource.
     assert_eq!(
         fs.at("auth"),
         &value(
-            r#"{token_exchange: {token_url: "https://as.example.com/token", subject_token: {module: env, settings: {key: BUSBAR_TOKEN}}, resource: "https://mcp.example.com"}}"#
+            r#"{token_exchange: {token_url: "https://as.example.com/token", subject_token: {module: env, settings: {key: BUSBAR_TOKEN}}, resource: "https://api.example.com"}}"#
         ),
         "{after:?}"
     );
@@ -903,7 +903,7 @@ fn a_1_5_5_token_exchange_registration_migrates_to_cores_auth_form() {
         fs.get("token_exchange").is_none() && fs.get("aud").is_none(),
         "{after:?}"
     );
-    assert_eq!(fs.at("url").as_str(), Some("https://mcp.example.com/mcp"));
+    assert_eq!(fs.at("url").as_str(), Some("https://api.example.com/tools"));
     assert_eq!(fs.at("pin").at("mechanism").as_str(), Some("unpinned"));
     assert!(
         report
@@ -921,7 +921,7 @@ fn a_1_5_5_token_exchange_registration_migrates_to_cores_auth_form() {
     assert_eq!(
         after.at("tools").at("fs").at("auth"),
         &value(
-            r#"{token_exchange: {token_url: "http://127.0.0.1:9000/token", subject_token: {env: BUSBAR_TOKEN}, subject_token_type: "urn:ietf:params:oauth:token-type:jwt", resource: "https://mcp.example.com"}}"#
+            r#"{token_exchange: {token_url: "http://127.0.0.1:9000/token", subject_token: {env: BUSBAR_TOKEN}, subject_token_type: "urn:ietf:params:oauth:token-type:jwt", resource: "https://api.example.com"}}"#
         )
     );
 }
@@ -977,13 +977,13 @@ fn every_1_5_5_upstream_auth_refusal_fires_in_core() {
             "requires `aud:`",
         ),
         (
-            tool_server("", &format!(r#"{TX_URL}, aud: "mcp.example.com", {TX}"#)),
+            tool_server("", &format!(r#"{TX_URL}, aud: "api.example.com", {TX}"#)),
             "resource indicator",
         ),
         (
             tool_server(
                 "",
-                &format!(r#"{TX_URL}, aud: "https://user@mcp.example.com", {TX}"#),
+                &format!(r#"{TX_URL}, aud: "https://user@api.example.com", {TX}"#),
             ),
             "resource indicator",
         ),
@@ -1022,7 +1022,7 @@ fn every_1_5_5_upstream_auth_refusal_fires_in_core() {
             tool_server(
                 "",
                 &format!(
-                    r#"{connection}, url: "http://mcp.example.com/mcp", pin: {{mechanism: unpinned}}, {OAUTH}"#
+                    r#"{connection}, url: "http://api.example.com/tools", pin: {{mechanism: unpinned}}, {OAUTH}"#
                 ),
             ),
             "requires an HTTPS endpoint",

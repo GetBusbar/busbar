@@ -14,7 +14,7 @@ fn percent_decoding_preserves_components_that_would_be_invalid_utf8() {
     assert_eq!(percent_decode("%Q1%"), "%Q1%");
 }
 
-/// A span-name capture layer, standing in for the OTLP export layer: it records exactly the
+/// A span-name capture layer, standing in for an exporter layer: it records exactly the
 /// spans a layer at its position would export.
 #[derive(Clone, Default)]
 struct SpanCapture(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
@@ -36,25 +36,25 @@ where
 }
 
 #[test]
-fn otlp_level_floors_at_debug_and_never_trails_stderr() {
+fn exporter_level_floors_at_debug_and_never_trails_stderr() {
     let (control, _) = LogControl::start(None, false);
     let stderr = control.current();
-    let otlp = trace_floor(&stderr);
+    let exporter = trace_floor(&stderr);
     let stderr =
         tracing_subscriber::layer::Filter::<tracing_subscriber::Registry>::max_level_hint(&*stderr)
             .expect("a Targets filter states its max level");
     assert!(
-        otlp >= tracing_subscriber::filter::LevelFilter::DEBUG,
-        "OTLP must capture debug spans; got {otlp:?}"
+        exporter >= tracing_subscriber::filter::LevelFilter::DEBUG,
+        "an exporter must capture debug spans; got {exporter:?}"
     );
     assert!(
-        otlp >= stderr,
-        "OTLP must never be less verbose than stderr; got otlp={otlp:?} stderr={stderr:?}"
+        exporter >= stderr,
+        "an exporter must never be less verbose than stderr; got exporter={exporter:?} stderr={stderr:?}"
     );
 }
 
 #[test]
-fn a_registry_level_filter_gates_the_otlp_layer() {
+fn a_registry_level_filter_gates_the_exporter_layer() {
     use tracing_subscriber::filter::LevelFilter;
     use tracing_subscriber::layer::SubscriberExt as _;
     use tracing_subscriber::Layer as _;
@@ -70,7 +70,7 @@ fn a_registry_level_filter_gates_the_otlp_layer() {
     assert_eq!(
         *per_layer.0.lock().unwrap(),
         vec!["forward".to_string()],
-        "per-layer filters must let the OTLP layer see debug spans the stderr layer skips"
+        "per-layer filters must let the exporter layer see debug spans the stderr layer skips"
     );
 
     let under_global = SpanCapture::default();
@@ -96,14 +96,14 @@ fn hint(t: &tracing_subscriber::filter::Targets) -> LevelFilter {
 }
 
 /// Every target the console must treat alike under a bare level: busbar's own, its dependencies',
-/// and an event bridged from a plugin.
+/// and an event bridged from another component.
 const TARGETS: &[&str] = &[
     "busbar::proxy::engine",
     "busbar_kernel::plane_driver",
     "busbar::request",
     "hyper::proto",
     "rustls::conn",
-    "plugin_loader::dispatch",
+    "example_loader::dispatch",
 ];
 
 #[test]
@@ -214,30 +214,33 @@ fn an_unreadable_filter_is_an_error_naming_the_value_and_the_start_runs_at_info(
 }
 
 #[test]
-fn otlp_still_floors_at_debug_and_follows_a_more_verbose_directive() {
-    let otlp = |raw: &str| trace_floor(&console_filter(Some(raw)).expect(raw));
-    assert_eq!(otlp("info"), LevelFilter::DEBUG);
-    assert_eq!(otlp("off"), LevelFilter::DEBUG);
-    assert_eq!(otlp("busbar=warn"), LevelFilter::DEBUG);
-    assert_eq!(otlp("trace"), LevelFilter::TRACE);
-    assert_eq!(otlp("info,busbar::proxy=trace"), LevelFilter::TRACE);
+fn exporter_still_floors_at_debug_and_follows_a_more_verbose_directive() {
+    let exporter = |raw: &str| trace_floor(&console_filter(Some(raw)).expect(raw));
+    assert_eq!(exporter("info"), LevelFilter::DEBUG);
+    assert_eq!(exporter("off"), LevelFilter::DEBUG);
+    assert_eq!(exporter("busbar=warn"), LevelFilter::DEBUG);
+    assert_eq!(exporter("trace"), LevelFilter::TRACE);
+    assert_eq!(exporter("info,busbar::proxy=trace"), LevelFilter::TRACE);
 }
 
 #[test]
-fn the_console_filter_stays_on_its_layer_so_otlp_sees_debug_spans() {
+fn the_console_filter_stays_on_its_layer_so_exporter_sees_debug_spans() {
     use tracing_subscriber::layer::SubscriberExt as _;
     use tracing_subscriber::Layer as _;
 
-    let otlp_side = SpanCapture::default();
+    let exporter_side = SpanCapture::default();
     {
         let console = console_filter(Some("busbar=warn")).expect("valid");
         let subscriber = tracing_subscriber::registry()
             .with(SpanCapture::default().with_filter(console))
-            .with(otlp_side.clone().with_filter(LevelFilter::DEBUG));
+            .with(exporter_side.clone().with_filter(LevelFilter::DEBUG));
         let _g = tracing::subscriber::set_default(subscriber);
         let _s = tracing::debug_span!(target: "busbar::proxy::engine", "forward").entered();
     }
-    assert_eq!(*otlp_side.0.lock().unwrap(), vec!["forward".to_string()]);
+    assert_eq!(
+        *exporter_side.0.lock().unwrap(),
+        vec!["forward".to_string()]
+    );
 }
 
 /// DEPENDENCY-LADDER C6 (percent-encoding) pins every escape shape before the hand decoder goes:

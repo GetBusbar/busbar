@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE OTLP COLLECTOR POLICY AS THE `loopback-allowed` EGRESS CLASS JUDGES IT (ported, not dropped). 1.5.x held the OTLP endpoint to a collector guard (`collector_policy`),
+//! THE EXPORTER COLLECTOR POLICY AS THE `loopback-allowed` EGRESS CLASS JUDGES IT (ported, not dropped). 1.5.x held the exporter endpoint to a collector guard (`collector_policy`),
 
 use std::sync::mpsc;
 use std::time::Duration;

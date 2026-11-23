@@ -95,7 +95,7 @@ fn the_reload_warn_line_prints_no_url_userinfo_or_query() {
 
 #[test]
 fn a_plain_fetch_url_is_printed_byte_for_byte() {
-    let plain = "http://127.0.0.1:49761/busbar-store-sqlite-1.0.6-x86_64.tar.gz";
+    let plain = "http://127.0.0.1:49761/busbar-store-example-1.0.6-x86_64.tar.gz";
     let (lines, outcomes) = reload_miss(plain);
     let all = lines.join("\n");
     assert!(all.contains(&format!("url={plain}")), "{all}");

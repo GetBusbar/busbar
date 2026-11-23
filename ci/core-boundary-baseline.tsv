@@ -166,7 +166,7 @@ S2:concept-words	crates/busbar-kernel/src/config/pools.rs	81
 S2:concept-words	crates/busbar-kernel/src/config/prepass.rs	25
 S2:concept-words	crates/busbar-kernel/src/config/providers.rs	54
 S2:concept-words	crates/busbar-kernel/src/config/readback.rs	29
-S2:concept-words	crates/busbar-kernel/src/config/recognizer.rs	2
+S2:concept-words	crates/busbar-kernel/src/config/recognizer.rs	1
 S2:concept-words	crates/busbar-kernel/src/config/restart.rs	6
 S2:concept-words	crates/busbar-kernel/src/config/sections.rs	14
 S2:concept-words	crates/busbar-kernel/src/config/security_policy.rs	1
@@ -328,7 +328,6 @@ S2:concept-words	crates/busbar-plugin-abi/src/memio/records.rs	14
 S2:concept-words	crates/busbar-plugin-abi/src/memio/reference.rs	11
 S2:concept-words	crates/busbar-plugin-abi/src/need.rs	3
 S2:concept-words	crates/busbar-plugin-abi/src/resource_admission.rs	21
-S2:concept-words	crates/busbar-plugin-abi/src/stamp.rs	1
 S2:concept-words	crates/busbar-plugin-abi/src/vocab.rs	4
 S2:concept-words	crates/busbar-plugin-abi/src/wire.rs	7
 S2:concept-words	crates/busbar-plugin-test/src/fake_needs.rs	1
@@ -336,7 +335,7 @@ S2:concept-words	crates/busbar-plugin-test/src/lib.rs	1
 S2:concept-words	crates/busbar-plugin-test/src/spec.rs	82
 S2:concept-words	crates/busbar-plugin-test/src/spec_models.rs	1
 S2:concept-words	crates/busbar-plugin-test/src/suites/export.rs	7
-S2:concept-words	crates/busbar-plugin-test/src/suites/hook.rs	18
+S2:concept-words	crates/busbar-plugin-test/src/suites/hook.rs	17
 S2:concept-words	crates/busbar-plugin-test/src/suites/mod.rs	1
 S2:concept-words	crates/busbar-plugin-test/src/suites/plane.rs	11
 S2:concept-words	crates/busbar-plugin-test/src/suites/transport.rs	2
@@ -371,7 +370,6 @@ S2:concept-words	crates/busbar/src/root/off_path/exports.rs	2
 S2:concept-words	crates/busbar/src/root/off_path/native_nests.rs	1
 S2:concept-words	crates/busbar/src/root/off_path/serve.rs	1
 S2:concept-words	crates/busbar/src/root/off_path/serve_lines.rs	2
-S2:concept-words	crates/busbar/src/root/plane_node.rs	1
 S2:concept-words	crates/busbar/src/root/plane_seats.rs	35
 S2:concept-words	crates/busbar/src/root/policy.rs	2
 S2:concept-words	crates/busbar/src/root/port_mount.rs	2

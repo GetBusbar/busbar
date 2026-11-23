@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The billed-count read. The cases are plane-llm's (`codec/tests/usage_count_tests.rs`), moved
+//! The billed-count read. The cases are a plane's (`codec/tests/usage_count_tests.rs`), moved
 
 use super::read_count_u64;
 use crate::json::{json, JsonValueTrait as _};

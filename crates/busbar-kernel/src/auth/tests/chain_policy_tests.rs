@@ -38,7 +38,7 @@ impl IdentityPolicy for Checks {
 }
 impl IssuedCredentials for Checks {
     fn lookup<'a>(&'a self, _: u64, kind: &'a str, id: &'a str) -> BoxFut<'a, SecureVec> {
-        assert_eq!((kind, id), ("sigv4", "key"));
+        assert_eq!((kind, id), ("alpha", "key"));
         self.issued.fetch_add(1, Ordering::SeqCst);
         Box::pin(async {
             let mut value = SecureVec::new();
@@ -98,7 +98,7 @@ impl AuthPort for Port {
         }
     }
     fn issued_kind(&self) -> Option<&str> {
-        Some("sigv4")
+        Some("alpha")
     }
     fn verify<'a>(&'a self, _: CallCx, _: &AuthIn<'_>, issued: Option<&[u8]>) -> Verify<'a> {
         self.calls.fetch_add(1, Ordering::SeqCst);
