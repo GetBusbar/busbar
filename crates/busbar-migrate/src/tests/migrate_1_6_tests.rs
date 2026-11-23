@@ -6,7 +6,7 @@
 use busbar_contract::yaml::{self, Value, ValueExt};
 
 use super::*;
-use crate::scratch::facts;
+use crate::scratch::{facts, OPEN_CHAIN_1_5_5, OPEN_CHAIN_LINES};
 
 /// Run the passes on `source` (no template slots: R and I are the same document).
 fn passes(source: &str, facts: &Facts) -> Result<(Value, Vec<String>), Refusal> {
@@ -26,6 +26,13 @@ fn value(text: &str) -> Value {
     yaml::from_str(text).unwrap()
 }
 
+/// `source`, a 1.5.5 config with no `auth:` block whose keys the schema all orders after `auth`,
+/// as the passes leave it otherwise unchanged: the open chain and its reach (MIG-155-SHAPES) first,
+/// at the schema's position.
+fn with_open_chain(source: &str) -> Value {
+    value(&format!("{OPEN_CHAIN_1_5_5}{source}"))
+}
+
 #[test]
 fn the_overlay_selector_is_dropped_and_the_lock_kept() {
     for locked in [false, true] {
@@ -38,7 +45,7 @@ fn the_overlay_selector_is_dropped_and_the_lock_kept() {
             let config = after.at("config");
             assert!(config.get("overlay").is_none(), "{selector}");
             assert_eq!(config.at("locked").as_bool(), Some(locked));
-            assert_eq!(report.len(), 1, "{report:?}");
+            assert_eq!(report[1..], OPEN_CHAIN_LINES, "{report:?}");
         }
     }
     let (after, _) = passes("config: {overlay: false, unknown: retained}\n", &facts()).unwrap();
@@ -71,12 +78,13 @@ fn a_zero_cache_write_rate_is_unfolded_into_input() {
         Some(7)
     );
     assert_eq!(
-        report,
+        report[..1],
         [
             "rate_card.claude.cache_write_utok: 0 removed (1.5.5 spelling of 'no separate write \
           tariff'); cache writes price at input_utok"
         ]
     );
+    assert_eq!(report[1..], OPEN_CHAIN_LINES, "{report:?}");
 }
 
 #[test]
@@ -120,14 +128,14 @@ fn the_open_units_are_priced() {
         after.at("rate_card").at("opus").at("units"),
         &value("{web_search: 2}")
     );
-    assert_eq!(report.len(), 1, "{report:?}");
+    assert_eq!(report[1..], OPEN_CHAIN_LINES, "{report:?}");
     let (after, report) = passes(
         "rate_card:\n  claude: {input_utok: 3}\n",
         &crate::scratch::facts(),
     )
     .unwrap();
     assert!(after.at("rate_card").at("claude").get("units").is_none());
-    assert!(report.is_empty());
+    assert_eq!(report, OPEN_CHAIN_LINES);
 }
 
 #[test]
@@ -214,7 +222,7 @@ fn ambiguous_trust_and_unscoped_publishers_refuse_without_mutation() {
 fn explicit_scoped_publisher_policy_needs_no_migration() {
     let source = "plugins: {trust: {allow_untrusted: false, publishers: [{name: vendor, plugins: [example], keys: [{public_key: deadbeef}]}]}}";
     let (after, _) = passes(source, &facts()).unwrap();
-    assert_eq!(after, value(source));
+    assert_eq!(after, with_open_chain(source));
 }
 
 /// The three BUSBAR-3411 lines' common shape: one line, every removed path, no entry value.
@@ -343,7 +351,11 @@ fn route_policy_true_is_carried_as_written() {
             &mut report,
         )
         .expect("route_policy: true migrates");
-        assert_eq!(after, value(&source), "nothing is rewritten: {report:?}");
+        assert_eq!(
+            after,
+            with_open_chain(&source),
+            "nothing is rewritten beside the open chain: {report:?}"
+        );
         assert!(
             !report.iter().any(|line| line.contains("route_policy")),
             "{report:?}"
@@ -651,7 +663,7 @@ fn the_login_client_moves_from_browser_login_into_settings() {
         .at("headless")
         .get("browser_login")
         .is_none());
-    assert_eq!(report.len(), 3, "{report:?}");
+    assert_eq!(report[3..], OPEN_CHAIN_LINES, "{report:?}");
     assert!(report
         .iter()
         .any(|l| l.contains("identity-providers.sso.browser_login.client_secret moved")));
@@ -841,7 +853,7 @@ fn a_current_tools_section_is_the_planes_and_moves_nothing() {
         "ab".repeat(32)
     );
     let (after, report) = passes(&current, &facts()).unwrap();
-    assert_eq!(after, value(&current));
+    assert_eq!(after, with_open_chain(&current));
     assert!(
         report.iter().all(|line| !line.contains("trust.tools")),
         "{report:?}"
@@ -1164,11 +1176,11 @@ fn a_1_5_5_registration_without_upstream_auth_is_left_to_its_plane() {
     ] {
         let source = tool_server("hooks: [audit], ", &def);
         let (after, report) = passes(&source, &facts()).unwrap();
-        assert_eq!(after, value(&source), "{source}");
-        assert!(report.is_empty(), "{report:?}");
+        assert_eq!(after, with_open_chain(&source), "{source}");
+        assert_eq!(report, OPEN_CHAIN_LINES, "{report:?}");
     }
     // A current section is the plane's, as written.
     let current = format!("tools: {{format: 2, servers: {{fs: {{{TX_URL}, {TX_AUD}, {TX}}}}}}}\n");
     let (after, _) = passes(&current, &facts()).unwrap();
-    assert_eq!(after, value(&current));
+    assert_eq!(after, with_open_chain(&current));
 }

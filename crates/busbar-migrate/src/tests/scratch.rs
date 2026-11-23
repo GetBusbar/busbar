@@ -123,11 +123,33 @@ pub(crate) fn facts() -> crate::Facts {
 pub(crate) const CARRIED_LISTEN: &str = "listen_insecure_transport:\n  accept:\n  - plaintext\n  \
      reason: served without TLS by 1.5.5, carried by the 1.6.0 upgrade\n";
 
-/// The `auth:` block the upgrade appends to a 1.5.5 config that has none (MIG-155-SHAPES, owner 20
-/// Nov: old settings are migrated, never refused; docs/migration-1.6.md): the explicit open chain
-/// 1.5.5 served and the binding that keeps its reach (every pool), as the writer emits it.
+/// The `auth:` block the upgrade writes, at its schema position, into a 1.5.5 config that has none
+/// (MIG-155-SHAPES, owner 20 Nov: old settings are migrated, never refused; docs/migration-1.6.md):
+/// the explicit open chain 1.5.5 served and the binding that keeps its reach (every pool), as the
+/// writer emits it.
 pub(crate) const OPEN_CHAIN_1_5_5: &str = "auth:\n  chain:\n  - anonymous\n  role_bindings:\n    \
      anonymous:\n      \"*\":\n        allowed_pools:\n        - \"*\"\n";
+
+/// The report lines the 1.5.5 -> 1 step's passes write beside [`OPEN_CHAIN_1_5_5`], in order: the
+/// loud BUSBAR-8014 line, the added binding, and its BUSBAR-3408 audit line.
+pub(crate) const OPEN_CHAIN_LINES: [&str; 3] = [
+    "BUSBAR-8014: no `auth:` block: 1.5.5 ran this config as an open relay, so the upgrade wrote \
+     `auth: { chain: [anonymous] }` and a `role_bindings.anonymous` binding granting every item, \
+     which keeps serving callers that present no credential exactly as 1.5.5 did. Anyone who can \
+     reach the listener can spend the configured provider credentials: add `auth: { chain: \
+     [anonymous] }` explicitly to serve callers that present no credential, naming under \
+     `auth.role_bindings.anonymous` what such a caller may reach (each role an `allowed_<root \
+     term>` grant; `[]` for none), or configure a chain (`auth: { chain: [keys] }` with virtual \
+     keys minted through the admin API)",
+    "auth.role_bindings.anonymous.\"*\": added a binding granting every item (no group, no \
+     budget). 1.5.5 admitted every principal it identifies with no grant; 1.6.0 refuses such a \
+     principal (401) unless a binding grants it, and a binding that names no grant reaches \
+     nothing, so this binding keeps 1.5.5's access",
+    "BUSBAR-3408: auth.role_bindings.anonymous.\"*\" was written by the migration to keep 1.5.5's \
+     access: every principal it identifies is admitted on every pool with no budget, as 1.5.5 \
+     admitted them. Tighten it (allowed_pools, a group with limits) or remove it to refuse them. \
+     See https://getbusbar.com/docs/1.6/errors/BUSBAR-3408",
+];
 
 /// A strict parse that accepts every document.
 pub(crate) fn accept(_: &str, _: Option<&str>) -> Result<(), String> {
