@@ -728,9 +728,9 @@ fn a_1_x_config_no_step_reads_is_refused_in_the_same_words() {
 /// unstamped file is format 0 unless a registered shape finds its markers.
 #[test]
 fn version_detection_names_each_grammar() {
-    let env = facts().env;
+    let boot = facts();
     let grammar = |text: &str, stamped: u64| {
-        crate::version::detect(text, stamped, env)
+        crate::version::detect(text, stamped, &boot)
             .unwrap_or_else(|refusal| panic!("{refusal}"))
             .grammar
     };

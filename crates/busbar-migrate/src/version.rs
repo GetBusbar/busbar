@@ -13,7 +13,7 @@ use std::fmt;
 use busbar_contract::yaml::Value;
 
 use crate::templates::Template;
-use crate::{legacy_markers, Env, Refusal};
+use crate::{legacy_markers, Facts, Refusal};
 
 /// What a config.yaml was written in, and what a step reads or writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,8 +40,9 @@ impl fmt::Display for Grammar {
 pub(crate) struct Shape {
     /// Its name, as [`Grammar::Shape`] holds it.
     pub(crate) name: &'static str,
-    /// Its markers in the interpolated document, in the operator's words; empty: not this shape.
-    pub(crate) detect: fn(&Value) -> Vec<String>,
+    /// Its markers in the interpolated document, in the operator's words (a plugin they name is read
+    /// from the boot's facts); empty: not this shape.
+    pub(crate) detect: fn(&Value, &Facts) -> Vec<String>,
     /// The UNSUPPORTED text when no step reads it, from its markers.
     pub(crate) unsupported: fn(&[String]) -> String,
 }
@@ -65,7 +66,7 @@ pub(crate) struct Source {
 ///
 /// # Errors
 /// The interpolation's refusal of an unstamped `text`.
-pub(crate) fn detect(text: &str, stamped: u64, env: Env) -> Result<Source, Refusal> {
+pub(crate) fn detect(text: &str, stamped: u64, facts: &Facts) -> Result<Source, Refusal> {
     let format = Source {
         grammar: Grammar::Format(stamped),
         markers: Vec::new(),
@@ -73,9 +74,9 @@ pub(crate) fn detect(text: &str, stamped: u64, env: Env) -> Result<Source, Refus
     if stamped != 0 {
         return Ok(format);
     }
-    let template = Template::read(text, env, "config.yaml")?;
+    let template = Template::read(text, facts.env, "config.yaml")?;
     for shape in SHAPES {
-        let markers = (shape.detect)(template.resolved());
+        let markers = (shape.detect)(template.resolved(), facts);
         if !markers.is_empty() {
             return Ok(Source {
                 grammar: Grammar::Shape(shape.name),
