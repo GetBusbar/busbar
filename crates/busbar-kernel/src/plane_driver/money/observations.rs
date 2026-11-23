@@ -258,7 +258,7 @@ impl PlaneMoney {
                     if lanes().take(at).any(|earlier| earlier == lane) {
                         return Err(ObservationRuntimeError::Unpriced);
                     }
-                    let pricing = money.cost.card().lane_pricing(lane);
+                    let pricing = money.cost.rate_card().lane_pricing(lane);
                     // An absent rate card cannot silently make an expensive leaf free.
                     if !pricing.rate_card.pricing_enabled() {
                         return Err(ObservationRuntimeError::Unpriced);
