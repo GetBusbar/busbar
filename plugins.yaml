@@ -456,13 +456,13 @@ plugins:
     kind: plane
     alias: a2a
     vocabulary: [a2a, agents, agent, card]
-    crate: busbar-plane-a2a-plugin
+    crate: busbar-plane-agents-plugin
     version_line: "1.0"
     service: none
     release_gate: optional
     gate: suite
     description: "First-party signed kind:plane plugin cdylib: the a2a plane, packaged as a droppable busbar plugin. Drop the signed tarball into plugins/."
-    declares: "plane-a2a/declares.json"
+    declares: "plane-agents/declares.json"
     # Moved out of busbar into its own repo (row 106); busbar LINKS it at a pinned rev and compiles the
     # root cells it states under its `links` name. Its tests read busbar's tree at the pin (the method
     # inventory and the a2a supplement rig's vocabulary). Its first release is cut with the core
