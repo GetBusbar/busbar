@@ -2507,6 +2507,7 @@ impl EgressFarEnd<'_> {
 
                 unit: self.route.unit.get(),
                 plaintext_accepted: !url_is_tls(url),
+                open_body: request.open_body,
             },
             head,
             require_secure,

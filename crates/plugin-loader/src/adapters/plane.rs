@@ -962,6 +962,8 @@ struct Seen {
     render: u8,
     demux: bool,
     resource_echo: bool,
+    /// UP_OPEN was stated (at most once, in the `upstream` answer).
+    open_body: bool,
     attempt_end: bool,
     /// OUTPUT stated (once per answer, with its client records or the to-client END).
     output: bool,
@@ -1161,6 +1163,8 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         g::H_METHOD | g::H_PATH | t::UP_SCOPE => s.head && (upstream || flow),
         g::PAIR => upstream || flow,
         t::UP_BODY | t::UP_MSG | t::UP_END | t::UP_NEW | t::EX_MSG | t::UP_CUT => upstream || flow,
+        // The open body is stated once, in the `upstream` answer (the kernel checks its exchange and session).
+        t::UP_OPEN => call == Call::Upstream && !core::mem::replace(&mut s.open_body, true),
         g::CONVERSATION | t::PROJECT_FIELD | t::CONTENT => call == Call::Request,
         // OUTPUT-GATE: once per answer, in the upstream reply's answers that carry client records or the END.
         t::OUTPUT => {
@@ -1233,7 +1237,7 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         | t::UP_SCOPE
         | t::UP_BODY
         | t::UP_MSG => s.up = true,
-        t::UP_END | t::UP_CUT | t::EX_MSG => s.up = true,
+        t::UP_END | t::UP_CUT | t::EX_MSG | t::UP_OPEN => s.up = true,
         t::LOOKUP | t::ENTITLE | t::JUDGE | t::MINT | t::SIGN | t::CONNECT | t::TRUST => {
             s.intent = true
         }
@@ -1359,6 +1363,7 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
         t::UP_BODY => PlaneOut::UpBody(body),
         t::UP_END => empty(PlaneOut::UpEnd)?,
         t::UP_CUT => empty(PlaneOut::UpCut)?,
+        t::UP_OPEN => empty(PlaneOut::UpOpen)?,
         t::UP_NEW => {
             let n: p::UpNew = rec.pod()?;
             check(n.exchange >= 1 && n.carrier <= p::CARRIER_DATAGRAM)?;
@@ -2803,6 +2808,60 @@ mod tests {
         assert!(push(2, 0, false).is_err(), "a second CA");
         assert!(push(0, 2, false).is_err(), "a second reference");
         assert!(push(0, 1, true).is_err(), "a reference after the headers");
+    }
+
+    /// A1 open request body (design 4.3): the open-body tag (0x0177) is an empty record of the `upstream`
+    /// answer only, at most once; in any other call, twice, or with a payload it is FAULT.
+    #[test]
+    fn the_open_body_tag_is_one_empty_record_of_the_upstream_answer_only() {
+        let describe = PlaneDescribe::default();
+        let declaration =
+            Declaration::new(0, &describe.usage_classes, &describe.attempt_classes).unwrap();
+        let answer = |opens: &[&[u8]]| {
+            let mut out = Reply::new();
+            out.put(g::H_METHOD, b"POST").unwrap();
+            out.put(g::H_PATH, b"/stream").unwrap();
+            for open in opens {
+                out.put(0x0177, open).unwrap();
+            }
+            out.put(t::UP_BODY, b"{\"opening\":1}").unwrap();
+            out
+        };
+        let decode = |call: Call, out: &Reply| {
+            let mut seen = 0usize;
+            decode_answer(
+                call,
+                false,
+                declaration,
+                None,
+                None,
+                Records::new(out.as_bytes()),
+                &mut |_| seen += 1,
+            )
+            .map(|_| seen)
+        };
+        let once = answer(&[b""]);
+        assert_eq!(
+            decode(Call::Upstream, &once).ok(),
+            Some(4),
+            "the upstream answer opens its body: every record delivered"
+        );
+        assert!(
+            decode(Call::Request, &once).is_err(),
+            "not in a request answer"
+        );
+        assert!(
+            decode(Call::Piece(p::FROM_UPSTREAM), &once).is_err(),
+            "not mid-stream"
+        );
+        assert!(
+            decode(Call::Upstream, &answer(&[b"", b""])).is_err(),
+            "twice"
+        );
+        assert!(
+            decode(Call::Upstream, &answer(&[b"x"])).is_err(),
+            "not empty"
+        );
     }
 
     #[test]
