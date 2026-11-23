@@ -141,5 +141,6 @@ pub fn install<C: Connections>() {
         bound: sender::seam_bound,
         proof_scheme: sender::SCHEME,
         proof_field: sender::PROOF_FIELD,
+        constraint_texts: sender::TEXTS,
     });
 }

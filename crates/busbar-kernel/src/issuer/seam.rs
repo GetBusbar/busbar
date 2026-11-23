@@ -162,6 +162,19 @@ impl ConstraintRefusal {
     }
 }
 
+/// What a caller is told when its sender-constrained presentation is refused ([`IssuerSeam::constraint_texts`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConstraintTexts {
+    /// A proof-of-possession presentation whose proof is missing, duplicated or did not verify.
+    pub proof_failed: &'static str,
+    /// A key-bound credential presented as a bearer where a proof could be judged: present it
+    /// with its proof.
+    pub bound_bearer: &'static str,
+    /// A key-bound credential, or a proof-of-possession presentation, where no proof can be
+    /// judged (this deployment issues nothing): present an unbound credential.
+    pub unverifiable: &'static str,
+}
+
 /// The owner's reading of one head: its fields as received (name, value) and whether the route
 /// reads a credential from a named field (`authorization` is always read).
 type ConstraintFn = for<'i, 'h> fn(
@@ -226,6 +239,10 @@ pub struct IssuerSeam {
     /// The (lowercase) name of the head field a proof of possession is carried in. Once a proof
     /// is judged it is spent: no chain member and no plane is handed that field.
     pub proof_field: &'static str,
+
+    /// What a caller is told when its sender-constrained presentation is refused, in the owner's
+    /// words: the owner names its scheme and its proof; core names neither.
+    pub constraint_texts: ConstraintTexts,
 }
 
 static SEAM: OnceLock<IssuerSeam> = OnceLock::new();
@@ -337,6 +354,12 @@ pub fn proof_scheme() -> Option<&'static str> {
 /// this build links no owner.
 pub fn proof_field() -> Option<&'static str> {
     SEAM.get().map(|seam| seam.proof_field)
+}
+
+/// What a caller is told when its sender-constrained presentation is refused
+/// ([`IssuerSeam::constraint_texts`]), absent when this build links no owner (it refuses none).
+pub fn constraint_texts() -> Option<&'static ConstraintTexts> {
+    SEAM.get().map(|seam| &seam.constraint_texts)
 }
 
 /// The challenge of a 401 on a route bound to `audience` whose chain admits core-issued
