@@ -81,12 +81,9 @@ const RETIRED_CONFIG_KEYS_1_5_3: &[(&str, &str)] = &[
 /// section, which no 1.5.5 config could hold (round 12 C-RETIRE). A 1.x marker never reaches it:
 /// detection named the document the 1.x shape, and the chain refused it first.
 pub(crate) fn refuse(doc: &Value) -> Result<(), Refusal> {
-    // Decision 16: a section that names only the retired carrier modules (`tcp`, `stdio`) is accepted; 1d
-    // removes its entries with a report line (`retired_carriers::drop_retired`).
     if doc
         .as_mapping()
         .is_some_and(|root| root.contains_key("transport"))
-        && !crate::retired_carriers::only_retired(doc)
     {
         return Err(Refusal::Config(format!(
             "config.yaml has no `config_version` but holds a top-level `transport:` section, which \

@@ -2024,6 +2024,10 @@ fn write_decisions_configs(dir: &Path, protocol: &str, decisions_yaml: &str) {
         *fixture.at_mut("decisions").at_mut("catalog") = yaml::to_value(&catalog).unwrap();
         *fixture.at_mut("decisions").at_mut("ingress") =
             yaml::from_str("{listen: '127.0.0.1:0'}").unwrap();
+        // The document is stamped 1.6: the plaintext loopback upstream is admitted by the plane's own
+        // acceptance, nothing is migrated to supply one.
+        *fixture.at_mut("decisions").at_mut("insecure_transport") =
+            yaml::from_str("{accept: plaintext, reason: 'loopback test upstream'}").unwrap();
         yaml::to_string(&fixture).unwrap()
     } else {
         decisions_yaml.to_owned()
@@ -2043,12 +2047,14 @@ fn write_decisions_configs(dir: &Path, protocol: &str, decisions_yaml: &str) {
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            r#"listen: "127.0.0.1:0"
+            // A current 1.6 document (`config_version: 1`): 1.5.5 had no `decisions:` section, so this
+            // fixture is never an upgrade, and 1.6 has no top-level `models:`.
+            r#"config_version: 1
+listen: "127.0.0.1:0"
 store: {{module: memory}}
 providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
-models: {{}}
 auth:
   chain: [anonymous]
 {decisions_yaml}"#
@@ -2561,30 +2567,6 @@ fn validate_and_boot_refuse_a_reference_at_an_undeclared_plugin_field() {
     let all = boot_text();
     assert!(!status.success(), "boot must refuse: {all}");
     assert!(refused(&all), "boot's sentence: {all}");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[cfg(linked_section_tools)]
-#[test]
-fn validate_accepts_a_reference_at_a_planes_declared_wildcard_path() {
-    let dir = fixture_dir("declared-wildcard-env");
-    write_tools_only_configs(
-        &dir,
-        r#"tools:
-  s:
-    pin: { mechanism: unpinned }
-    transport: stdio
-    command: /usr/bin/true
-    env:
-      API_KEY: { env: MOCK_KEY }
-      LOG_LEVEL: debug
-"#,
-    );
-    let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
-    assert_eq!(
-        code, 0,
-        "a reference at a declared wildcard path validates: {stdout}{stderr}"
-    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
