@@ -1729,7 +1729,6 @@ impl EgressFarEnd<'_> {
                 // failure stated against it. The failover is counted under its own reason.
                 let member_set = Self::metric_member_set(&live.member_set, &live.member);
                 e.telemetry.failover(member_set, net::PROXY);
-                live.probe = None;
                 self.lock().failed = Some(net::PROXY);
                 retirement.finish();
                 return fail_over();
