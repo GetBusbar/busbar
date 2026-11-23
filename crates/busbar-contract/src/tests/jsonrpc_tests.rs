@@ -439,10 +439,10 @@ fn bytes(v: &json::Value) -> Vec<u8> {
 }
 
 #[test]
-fn a_result_is_the_bytes_the_planes_json_sites_write() {
+fn a_result_is_the_bytes_the_json_sites_write() {
     let result = json!({
-        "resultType": "input_required",
-        "inputRequests": { "s": { "method": "sampling/createMessage", "params": { "x": [1, 2] } } },
+        "resultType": "pending_input",
+        "inputRequests": { "s": { "method": "widget/make", "params": { "x": [1, 2] } } },
         "requestState": "ours",
     });
 
@@ -450,11 +450,11 @@ fn a_result_is_the_bytes_the_planes_json_sites_write() {
         (json!(7), result),
         (
             json!(4),
-            json!({ "resultType": "task", "status": "working", "content": [] }),
+            json!({ "resultType": "job", "status": "running", "content": [] }),
         ),
         (
-            json!("busbar-ask-3"),
-            json!({ "taskId": "far", "kind": "status-update" }),
+            json!("req-3"),
+            json!({ "jobId": "far", "kind": "progress" }),
         ),
         (json!(1), json!({})),
         (json!(0), json::Value::new()),
@@ -484,16 +484,16 @@ fn a_result_carries_the_far_ends_bytes_verbatim() {
 }
 
 #[test]
-fn an_error_is_the_bytes_the_planes_json_sites_write() {
+fn an_error_is_the_bytes_the_json_sites_write() {
     let info = json!([{
         "@type": "type.googleapis.com/google.rpc.ErrorInfo",
-        "domain": "a2a-protocol.org",
-        "reason": "TASK_NOT_FOUND",
+        "domain": "example.invalid",
+        "reason": "ITEM_NOT_FOUND",
     }]);
     for (id, code, message, data) in [
         (json!(11), -32603, "grpc-status 13", None),
         (json!(1), -32601, "no such method", None),
-        (json!("r-1"), -32001, "no task {x}%", Some(info)),
+        (json!("r-1"), -32001, "no item {x}%", Some(info)),
         (
             json::Value::new(),
             INVALID_REQUEST,
@@ -537,33 +537,29 @@ fn an_error_is_the_bytes_the_planes_json_sites_write() {
 }
 
 #[test]
-fn a_request_is_the_bytes_the_planes_json_sites_write() {
+fn a_request_is_the_bytes_the_json_sites_write() {
     let meta = json!({
         "_meta": {
-            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-            "io.modelcontextprotocol/clientCapabilities": {},
+            "example.invalid/version": "2",
+            "example.invalid/caps": {},
         },
     });
     let init = json!({
-        "protocolVersion": "2025-06-18",
+        "version": "1",
         "capabilities": {},
         "clientInfo": { "name": "busbar", "version": "1.6.0" },
     });
     for (id, method, params) in [
-        (json!(1), "tools/list", Some(meta)),
+        (json!(1), "things/list", Some(meta)),
         (
             json!(0),
-            "tools/call",
-            Some(json!({ "name": "fs_read", "arguments": { "path": "/a" } })),
+            "things/call",
+            Some(json!({ "name": "thing_read", "arguments": { "path": "/a" } })),
         ),
-        (json!("busbar-ask-1"), "roots/list", Some(json!({}))),
+        (json!("req-1"), "roots/enum", Some(json!({}))),
         (json!(1), "initialize", Some(init)),
-        (json!("busbar-ask-2"), "ping", None),
-        (
-            json!("busbar-rest"),
-            "GetExtendedAgentCard",
-            Some(json!({})),
-        ),
+        (json!("req-2"), "ping", None),
+        (json!("req-rest"), "DescribeExtended", Some(json!({}))),
     ] {
         let want = match &params {
             Some(p) => bytes(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": p })),
@@ -578,27 +574,27 @@ fn a_request_is_the_bytes_the_planes_json_sites_write() {
         );
     }
     assert_eq!(
-        request_bytes(b"2", "tools/list", None),
-        br#"{"id":2,"jsonrpc":"2.0","method":"tools/list"}"#.to_vec()
+        request_bytes(b"2", "things/list", None),
+        br#"{"id":2,"jsonrpc":"2.0","method":"things/list"}"#.to_vec()
     );
 }
 
 #[test]
-fn a_notification_is_the_bytes_the_planes_json_sites_write() {
+fn a_notification_is_the_bytes_the_json_sites_write() {
     for (method, params) in [
         (
-            "notifications/resources/updated",
+            "notifications/item/updated",
             Some(json!({ "uri": "file:///readme" })),
         ),
         (
-            "notifications/message",
+            "notifications/log",
             Some(json!({
                 "level": "info",
-                "logger": "busbar.mcp.dispatch",
-                "data": { "message": "MCP method completed", "httpStatus": 200, "method": "tools/call" },
+                "logger": "busbar.dispatch",
+                "data": { "message": "method completed", "httpStatus": 200, "method": "things/call" },
             })),
         ),
-        ("notifications/initialized", None),
+        ("notifications/ready", None),
     ] {
         let want = match &params {
             Some(p) => bytes(&json!({ "jsonrpc": "2.0", "method": method, "params": p })),
@@ -613,8 +609,8 @@ fn a_notification_is_the_bytes_the_planes_json_sites_write() {
         );
     }
     assert_eq!(
-        notification_bytes("notifications/initialized", None),
-        br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.to_vec()
+        notification_bytes("notifications/ready", None),
+        br#"{"jsonrpc":"2.0","method":"notifications/ready"}"#.to_vec()
     );
 }
 
