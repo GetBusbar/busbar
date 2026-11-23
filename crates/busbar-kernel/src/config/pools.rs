@@ -182,7 +182,7 @@ pub struct FailoverCfg {
     /// alias is GONE).
     #[serde(default = "default_failover_timeout")]
     pub timeout_secs: u64,
-    /// Member model names excluded from this member set's candidate set — never selected (primary or
+    /// Member names excluded from this member set's candidate set — never selected (primary or
     /// failover). A per-member set blocklist for temporarily benching a member without editing `members`.
     #[serde(default)]
     pub exclusions: Option<Vec<String>>,
@@ -199,19 +199,50 @@ pub fn default_max_hops() -> usize {
     DEFAULT_FAILOVER_CAP
 }
 
-/// A member set's STRUCTURED `on_exhausted:` (a keyword stays bare, a reference is structured):
+/// The structured key that names a fallback member set: `fallback_` followed by the member-set noun
+/// the plane declares for its sets (so each plane's customers write their own word).
+const FALLBACK_KEY_PREFIX: &str = "fallback_";
+
+std::thread_local! {
+    /// The member-set noun of the plane whose configuration is being read ON THIS THREAD, if the
+    /// reader stated one ([`with_member_set_noun`]).
+    static MEMBER_SET_NOUN: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run one synchronous document read with `noun` (the plane's declared member-set noun) as the word
+/// an `on_exhausted:` fallback reference is spelled with: the key must then be exactly
+/// `fallback_<noun>` and every refusal names that word. Without a scope any `fallback_<word>` key is
+/// read and refusals use the neutral placeholder `<set>`.
+pub fn with_member_set_noun<T>(noun: &str, body: impl FnOnce() -> T) -> T {
+    struct Reset(Option<String>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            MEMBER_SET_NOUN.with(|current| current.replace(self.0.take()));
+        }
+    }
+    let _reset = Reset(MEMBER_SET_NOUN.with(|current| current.replace(Some(noun.to_string()))));
+    body()
+}
+
+fn member_set_noun() -> Option<String> {
+    MEMBER_SET_NOUN.with(|current| current.borrow().clone())
+}
+
+/// A member set's STRUCTURED `on_exhausted:` (a keyword stays bare, a reference is structured).
+/// `<set>` below is the member-set noun the plane declares:
 ///
 /// ```yaml
 /// on_exhausted: reject                       # 503 + Retry-After (the default)
 /// on_exhausted: least_bad                    # degraded: soonest-recovering member
-/// on_exhausted: { fallback_pool: cold }      # route to another member set
+/// on_exhausted: { fallback_<set>: cold }     # route to another member set
 /// on_exhausted: { queue: { max_ms: 250 } }   # bounded wait for a freed permit, then reject
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OnExhaustedCfg {
     Reject,
     LeastBad,
-    FallbackPool(String),
+    FallbackMemberSet(String),
     /// Bounded wait for a concurrency permit to free on an at-capacity member, then fall through to
     /// reject. `max_ms` is the wait ceiling in milliseconds (validated `> 0` and `<= resolved
     /// failover.timeout_secs * 1000` at `--validate`).
@@ -225,7 +256,7 @@ impl OnExhaustedCfg {
         match self {
             OnExhaustedCfg::Reject => OnExhausted::Status503,
             OnExhaustedCfg::LeastBad => OnExhausted::LeastBad,
-            OnExhaustedCfg::FallbackPool(name) => OnExhausted::FallbackPool(name.clone()),
+            OnExhaustedCfg::FallbackMemberSet(name) => OnExhausted::FallbackMemberSet(name.clone()),
             OnExhaustedCfg::Queue { max_ms } => OnExhausted::Queue { max_ms: *max_ms },
         }
     }
@@ -238,11 +269,6 @@ impl<'de> Deserialize<'de> for OnExhaustedCfg {
     {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
-        struct FallbackBody {
-            fallback_pool: String,
-        }
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct QueueInner {
             max_ms: u64,
         }
@@ -252,6 +278,20 @@ impl<'de> Deserialize<'de> for OnExhaustedCfg {
             queue: QueueInner,
         }
 
+        let declared = member_set_noun();
+        let noun = declared.as_deref().unwrap_or("<set>");
+        let fallback_key = format!("{FALLBACK_KEY_PREFIX}{noun}");
+        let shapes = format!(
+            "on_exhausted is `reject`, `least_bad`, `{{ {fallback_key}: <{noun}> }}`, or \
+             `{{ queue: {{ max_ms: <ms> }} }}`"
+        );
+        let is_fallback_key = |key: &str| match &declared {
+            Some(_) => key == fallback_key,
+            None => key
+                .strip_prefix(FALLBACK_KEY_PREFIX)
+                .is_some_and(|word| !word.is_empty()),
+        };
+
         let value = busbar_contract::yaml::untyped(deserializer)?;
         match value {
             busbar_contract::yaml::Value::Text(word) => match word.as_str() {
@@ -259,46 +299,49 @@ impl<'de> Deserialize<'de> for OnExhaustedCfg {
                 "least_bad" => Ok(OnExhaustedCfg::LeastBad),
                 other => Err(serde::de::Error::custom(format!(
                     "unknown on_exhausted keyword '{other}': the bare keywords are `reject` | \
-                     `least_bad`; a fallback pool is referenced structured: \
-                     `on_exhausted: {{ fallback_pool: <pool> }}`, a bounded wait as \
+                     `least_bad`; a fallback {noun} is referenced structured: \
+                     `on_exhausted: {{ {fallback_key}: <{noun}> }}`, a bounded wait as \
                      `on_exhausted: {{ queue: {{ max_ms: <ms> }} }}`"
                 ))),
             },
-            v @ busbar_contract::yaml::Value::Map(_) => {
-                let has_fallback =
-                    busbar_contract::yaml::ValueExt::get(&v, "fallback_pool").is_some();
-                let has_queue = busbar_contract::yaml::ValueExt::get(&v, "queue").is_some();
-                match (has_fallback, has_queue) {
-                    (true, true) => Err(serde::de::Error::custom(
-                        "on_exhausted takes exactly one of `fallback_pool` | `queue`, not both",
-                    )),
-                    (true, false) => {
-                        let body: FallbackBody = busbar_contract::yaml::from_value(v)
+            busbar_contract::yaml::Value::Map(entries) => {
+                let has_queue = entries
+                    .iter()
+                    .any(|(key, _)| key.as_text() == Some("queue"));
+                let fallback: Vec<(String, busbar_contract::yaml::Value)> = entries
+                    .iter()
+                    .filter_map(|(key, target)| key.as_text().map(|key| (key, target)))
+                    .filter(|(key, _)| is_fallback_key(*key))
+                    .map(|(key, target)| (key.to_string(), target.clone()))
+                    .collect();
+                match (fallback.as_slice(), has_queue, entries.len()) {
+                    ([(key, _)], true, _) => Err(serde::de::Error::custom(format!(
+                        "on_exhausted takes exactly one of `{key}` | `queue`, not both"
+                    ))),
+                    ([(key, target)], false, 1) => {
+                        let target: String = busbar_contract::yaml::from_value(target.clone())
                             .map_err(serde::de::Error::custom)?;
-                        if body.fallback_pool.trim().is_empty() {
-                            return Err(serde::de::Error::custom(
-                                "on_exhausted: { fallback_pool: … } must name a non-empty pool",
-                            ));
+                        if target.trim().is_empty() {
+                            let word = key.strip_prefix(FALLBACK_KEY_PREFIX).unwrap_or(noun);
+                            return Err(serde::de::Error::custom(format!(
+                                "on_exhausted: {{ {key}: … }} must name a non-empty {word}"
+                            )));
                         }
-                        Ok(OnExhaustedCfg::FallbackPool(body.fallback_pool))
+                        Ok(OnExhaustedCfg::FallbackMemberSet(target))
                     }
-                    (false, true) => {
-                        let body: QueueBody = busbar_contract::yaml::from_value(v)
-                            .map_err(serde::de::Error::custom)?;
+                    ([], true, _) => {
+                        let body: QueueBody = busbar_contract::yaml::from_value(
+                            busbar_contract::yaml::Value::Map(entries),
+                        )
+                        .map_err(serde::de::Error::custom)?;
                         Ok(OnExhaustedCfg::Queue {
                             max_ms: body.queue.max_ms,
                         })
                     }
-                    (false, false) => Err(serde::de::Error::custom(
-                        "on_exhausted is `reject`, `least_bad`, `{ fallback_pool: <pool> }`, or \
-                         `{ queue: { max_ms: <ms> } }`",
-                    )),
+                    _ => Err(serde::de::Error::custom(shapes)),
                 }
             }
-            _ => Err(serde::de::Error::custom(
-                "on_exhausted is `reject`, `least_bad`, `{ fallback_pool: <pool> }`, or \
-                 `{ queue: { max_ms: <ms> } }`",
-            )),
+            _ => Err(serde::de::Error::custom(shapes)),
         }
     }
 }
@@ -309,9 +352,9 @@ pub enum OnExhausted {
     /// Status503: return 503 Service Unavailable with Retry-After header
     /// set to the soonest member's cooldown expiry.
     Status503,
-    /// FallbackPool(name): route to a configured fallback member set by name.
+    /// FallbackMemberSet(name): route to a configured fallback member set by name.
     /// Guard against loops via depth cap (max 1) or visited member set tracking.
-    FallbackPool(String),
+    FallbackMemberSet(String),
     /// LeastBad: send to the member with soonest cooldown expiry even though Open.
     /// Log loudly that this is a degraded path.
     LeastBad,
