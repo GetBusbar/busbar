@@ -376,7 +376,7 @@ pub(crate) fn project(record: &AuditRecord, planes: Planes<'_>) -> (UnitRecord, 
             Subject::PrincipalId(key) => Some(key.as_str().to_owned()),
             _ => None,
         },
-        // OAUTH-CORE S14: the client core's issuer minted the unit's credential for, as sealed.
+        // Core-issuer design S14: the client core's issuer minted the unit's credential for, as sealed.
         minted_via: record
             .unit
             .minted_via
