@@ -42,6 +42,14 @@ impl ScopeRef {
             value: value.into(),
         }
     }
+
+    /// Build a scope of `kind`: a scope kind an admitted plane declares, never a literal of core's.
+    pub fn of(kind: impl Into<String>, value: impl Into<String>) -> Self {
+        ScopeRef {
+            kind: kind.into(),
+            value: value.into(),
+        }
+    }
 }
 
 /// THE SCOPE-KIND WIRE CONVENTION. A [`ScopeRef`] kind beyond the built-in `pool` (core's own

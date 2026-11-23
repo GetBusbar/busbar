@@ -202,6 +202,10 @@ async fn the_live_record_sink_writes_through_the_canonical_core_store() {
         record_attributes: &[],
         caller_credential_refusal: None,
         metric_labels: &[],
+        member_paths: &[],
+        member_set_paths: &[],
+        words: busbar_contract::member_set::MemberSetWords::CORE,
+        want_keys: &[],
     };
     let kind = busbar_kernel::store::plane_view::plane_owned_kind(decl.key, "note").unwrap();
     let written = PlaneRecord {

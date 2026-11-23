@@ -1559,6 +1559,10 @@ const A_SERVED_PLANE: busbar_contract::plane::PlaneDeclaration =
         record_attributes: &[],
         caller_credential_refusal: None,
         metric_labels: &[],
+        member_paths: &[],
+        member_set_paths: &[],
+        words: busbar_contract::member_set::MemberSetWords::CORE,
+        want_keys: &[],
     };
 
 async fn a_q71_node(

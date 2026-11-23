@@ -34,6 +34,10 @@ fn plane(key: &'static str, record_kinds: &'static [&'static str]) -> PlaneDecla
         record_attributes: &[],
         caller_credential_refusal: None,
         metric_labels: &[],
+        member_paths: &[],
+        member_set_paths: &[],
+        words: busbar_contract::member_set::MemberSetWords::CORE,
+        want_keys: &[],
     }
 }
 

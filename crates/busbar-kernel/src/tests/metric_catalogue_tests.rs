@@ -158,6 +158,10 @@ fn plane(key: &'static str, families: &'static [MetricFamily]) -> PlaneDeclarati
         trust_keys: &[],
         caller_credential_refusal: None,
         metric_labels: &[],
+        member_paths: &[],
+        member_set_paths: &[],
+        words: busbar_contract::member_set::MemberSetWords::CORE,
+        want_keys: &[],
         served_op_classes: &[],
         record_attributes: &[],
     }

@@ -113,6 +113,15 @@ pub struct DescribedPlane<'a> {
     /// The metric words it states on core's series (`D_METRIC_LABEL`): `(slot, word)`, in declared
     /// order, each slot once (`busbar_contract::plane::metric_labels`): its row's `metric_labels`.
     pub metric_labels: &'a [(&'a str, &'a str)],
+    /// Where its members sit in its block (`D_UPSTREAM_PATH`), in declared order, whatever else
+    /// it states: its row's `member_paths`.
+    pub member_paths: &'a [&'a str],
+    /// Where its member sets sit in its block (`D_GROUP_PATH`), in declared order: its row's
+    /// `member_set_paths`.
+    pub set_paths: &'a [&'a str],
+    /// The capacity names a request may need on it (`D_WANT_KEY`), in declared order: its row's
+    /// `want_keys`.
+    pub want_keys: &'a [&'a str],
 }
 
 /// THE DIALECT WORDS THE ADMITTED PLANE IMAGES DECLARE (`D_DIALECT`), each with the one image that
@@ -279,6 +288,33 @@ pub fn scope_kind_index(kind: &str) -> Option<u32> {
     distinct_scope_kinds()
         .position(|k| k == kind)
         .map(|i| i as u32)
+}
+
+/// Every admitted plane's member-set facts ([`crate::config::member_sets::MemberSetDecl`]), one per
+/// plane instance, in plane order: what the one member-set reader is handed.
+#[must_use]
+pub fn member_set_decls() -> Vec<crate::config::member_sets::MemberSetDecl> {
+    plane_decls()
+        .iter()
+        .map(|decl| crate::config::member_sets::MemberSetDecl::of(&decl.declaration))
+        .collect()
+}
+
+/// Every scope kind the admitted planes declare, in plane order then each plane's declared order,
+/// with repeats: the kinds a grant or a limit may be scoped by, none of them core's own word.
+pub fn declared_scope_kinds() -> impl Iterator<Item = &'static str> {
+    plane_decls()
+        .iter()
+        .flat_map(|decl| decl.scope_kinds.iter().copied())
+}
+
+/// The words an operator reads for plane `instance`'s member sets and members: its row's, or
+/// core's own when no admitted plane is `instance`.
+#[must_use]
+pub fn words_of(instance: &str) -> busbar_contract::member_set::MemberSetWords {
+    plane_decl_for(instance).map_or(busbar_contract::member_set::MemberSetWords::CORE, |decl| {
+        decl.words
+    })
 }
 
 pub fn plane_decl_for(key: &str) -> Option<&'static PlaneDecl> {
