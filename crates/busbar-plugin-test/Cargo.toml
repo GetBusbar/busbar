@@ -19,8 +19,8 @@ crate-type = ["cdylib"]
 
 # The native stream test's own copy of the loader's pack fixture, built here from current source.
 [[example]]
-name = "native_pack_fixture"
-path = "tests/fixtures/native_pack_fixture.rs"
+name = "host_native_pack_fixture"
+path = "tests/fixtures/host_native_pack_fixture.rs"
 crate-type = ["cdylib"]
 
 # The reference plane image (DESIGN-REFINE §18) as a dropped-in cdylib: `scripts/test-libs.sh` builds it and signs it
