@@ -322,6 +322,35 @@ impl RequestRoutes {
         names
     }
 
+    /// Approve's reach half, judged before the plane sees the request (DESIGN-REFINE GS-1): whether
+    /// `key` may call some operator name of this seat. A key whose grant of the seat's kind lists
+    /// names reaches only the names [`Self::listed_for`] would show it, so a list naming none of
+    /// this seat's names reaches nothing here and its request is refused 403 before the plane
+    /// judges its shape, as the walk would refuse it after. A key that reaches every item of the
+    /// kind (`["*"]`), one that holds no grant of it (the kind judgement decides that key), and a
+    /// seat that declares no kind are not judged here. Resolve the caller's named grants through
+    /// the same lookup as the walk, without enumerating the seat's catalog.
+    #[must_use]
+    pub(crate) fn reaches_any(&self, key: &VirtualKey) -> bool {
+        let Some(kind) = self.scope_kind.as_deref() else {
+            return true;
+        };
+        let grants = crate::plane_grants::grant::Grants::of(key);
+        if !grants.holds_kind(kind) || grants.reaches_every(kind) {
+            return true;
+        }
+        key.allowed_scopes
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter(|scope| scope.kind == kind)
+            .any(|scope| match self.held(&scope.value) {
+                Some(Held::Section) => self.section_pool_admits(key, None, &scope.value),
+                Some(Held::Catalog(..) | Held::Registration | Held::Member(_)) => true,
+                None => false,
+            })
+    }
+
     /// Whether this seat's one walk holds any member to route to, whichever source lent it (the
     /// registration walk, a member group or, for a plane that states wire formats, the provider
     /// catalog its declared members feed).
