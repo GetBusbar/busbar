@@ -68,6 +68,7 @@ fn plane_describe_tags() -> Vec<(&'static str, u16)> {
         ("D_REQUIRES_SECTION", p::D_REQUIRES_SECTION),
         ("D_ROUTE_CHARGES", p::D_ROUTE_CHARGES),
         ("D_MOUNT", p::D_MOUNT),
+        ("D_OUTPUT_CONTENT_TYPE", p::D_OUTPUT_CONTENT_TYPE),
         ("D_GROUP_PATH", p::D_GROUP_PATH),
         ("D_ROUTE_AUTH_PATH", p::D_ROUTE_AUTH_PATH),
     ]
