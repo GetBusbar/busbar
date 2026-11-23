@@ -9,8 +9,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use super::seam::{
-    admission_of, install, judge, Issued, IssuerBuild, IssuerHandle, IssuerSeam, IssuerVerdict,
-    Presentation,
+    admission_of, install, judge, Constraint, Issued, IssuerBuild, IssuerHandle, IssuerSeam,
+    IssuerVerdict, Presentation,
 };
 use crate::auth::native_data::DataRefused;
 use crate::core_routes::CoreRouter;
@@ -105,6 +105,10 @@ pub(crate) fn owner() -> IssuerHandle {
             judge: owner_judge,
             challenge: owner_challenge,
             no_route: |_, _| false,
+            constraint: |_, _| Constraint::Unbound,
+            bound: |_| false,
+            proof_scheme: "Proof",
+            proof_field: "proof",
         });
     });
     Arc::new(())

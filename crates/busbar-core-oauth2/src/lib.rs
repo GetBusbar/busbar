@@ -33,6 +33,7 @@ mod mount;
 mod operator;
 mod page;
 pub mod policy;
+mod sender;
 mod sweep;
 // busbar:request-path
 #[cfg_attr(
@@ -136,5 +137,9 @@ pub fn install<C: Connections>() {
         judge: issuer::seam_judge,
         challenge: challenge::seam_challenge,
         no_route: mount::seam_no_route,
+        constraint: sender::seam_constraint,
+        bound: sender::seam_bound,
+        proof_scheme: sender::SCHEME,
+        proof_field: sender::PROOF_FIELD,
     });
 }
