@@ -203,8 +203,7 @@ impl In<'_> {
     }
 }
 
-/// Why a [`Read`] does not write: the field whose length or count is above `u32::MAX`, or the
-/// measurement classes are more than 64, not distinct or not valid names.
+/// The field that prevents a [`Read`] from being written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unwritable {
     /// The field.
@@ -246,18 +245,21 @@ impl Out {
     }
 }
 
-/// THE RENDERING WRITTEN FROM OWNED FACTS: the exact inverse of [`read`] (`read(&write(r)?) == r`
-/// for every `r` that writes), for a producer that holds a Statement's facts as values rather than
-/// a door's `'static` Statement (a native image's stamp and describe). The same format, field for
-/// field, as the contract's door rendering; the magic is always [`RENDERING_MAGIC`] and the
-/// mechanism version is `r.mechanism_version`, as stated.
+/// Renders owned Statement facts, such as those from a native image's stamp and describe.
+/// The format matches the contract's door rendering and starts with [`RENDERING_MAGIC`] and the
+/// current mechanism version. For every `r` that writes, `read(&write(r)?) == Ok(r.clone())`.
 ///
 /// # Errors
 ///
-/// [`Unwritable`], naming the field whose length or count does not fit a `u32`, or
-/// `measurement_classes` when they are more than 64, not distinct or not valid names (what
-/// [`read`] refuses).
+/// Returns [`Unwritable`] naming an unsupported `mechanism_version`, a field whose length or
+/// count exceeds `u32::MAX`, or `measurement_classes` when there are more than 64 entries,
+/// class names repeat, or a class or family name is invalid.
 pub fn write(r: &Read) -> Result<Vec<u8>, Unwritable> {
+    if r.mechanism_version != MECHANISM_VERSION {
+        return Err(Unwritable {
+            what: "mechanism_version",
+        });
+    }
     let mut o = Out(Vec::with_capacity(256));
     o.0.extend_from_slice(RENDERING_MAGIC);
     o.u32(r.mechanism_version);
