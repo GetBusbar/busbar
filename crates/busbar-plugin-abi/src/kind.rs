@@ -3,9 +3,9 @@
 
 //! The `kind!` macro that declares a kind trait and its module (IF §7.6; core 3.0, interface revision C.3).
 //! The macro writes no `unsafe` and no raw entry. Per kind it emits the trait, the module's items, one image
-//! type `Shim<T>`, one safe `busbar_ffi::shim` adapter per method (each unpacks the one `Call` into the typed
-//! trait call the plugin author implements), the kind's table as an array of entries, and the host-side
-//! packer of every method (`pack::<method>`), from the one signature.
+//! type `Shim<T>` with its one safe `busbar_ffi::shim::Image` impl, one adapter per method (each unpacks the
+//! one `Call` into the typed trait call the plugin author implements), the kind's table as an array of
+//! entries, and the host-side packer of every method (`pack::<method>`), from the one signature.
 
 /// Declares one kind: its trait, its module (views, pods, tags, consts, KIND, ABI, MINOR, FP, ALL, ENTRIES,
 /// METHODS, `slot`, `pack`, the table and the image's adapters) (IF §7.6).
@@ -43,16 +43,17 @@
 /// 1. `pub mod auth` with:
 ///    - `pub trait Auth: Send + Sync + 'static`, one method per entry, exactly as before the one call shape:
 ///      a sync method keeps its signature; an async one returns `impl Future<..> + Send`;
-///    - each `views` struct as a plain borrowed struct with its `call::Get` (read from a call) and
-///      `call::Put` (written into one) impls; the kind owns its views (busbar-ffi knows no kind);
+///    - each `views` struct as a plain borrowed struct with its own `read` (from a call) and `write` (into
+///      one), field by field; the kind owns its views (busbar-ffi knows no kind);
 ///    - the `pods`, `pub mod tag` (each tag const-checked into the kind's ranges and against `retired`), the
 ///      consts;
 ///    - `KIND`, `ABI` (the first number), `MINOR` (the second), `FP` (the wire fingerprint: names, numbers,
 ///      field types and order, never comments), `ALL`, `ENTRIES`, `METHODS`, `Marker`;
 ///    - `slot::<method>`: the method's position in the table; `pack::<method>(mono_ns, args.., f)`: builds the
 ///      method's `Call` on the stack and hands it to `f`;
-///    - `Shim<T>`, the image of plugin type `T`, with its `busbar_ffi::shim::Image` impl and one adapter per
-///      method (`Plain`, `Opens`, `OnSession`, `Ends`, `Starts`; slot = declaration order), and
+///    - `Shim<T>`, the image of plugin type `T`, with its one `busbar_ffi::shim::Image` impl: the header
+///      methods and one slot method per role (`call`, `begin`, `on`, `end`, `start`) that hands slot `S` to
+///      that method's adapter (slot = declaration order), and
 ///      `pub const fn table<T>()`, the kind's table: an array of `ENTRIES` entries over `Shim<T>`.
 ///
 /// `macro_rules` cannot change an identifier's case and the owner bans `paste`, so a kind block states its
@@ -112,50 +113,6 @@ macro_rules! kind {
             /// The image of plugin type `T`: busbar-ffi's shims call `T` through it.
             pub struct Shim<T>(::core::marker::PhantomData<fn() -> T>);
 
-            impl<T: $Trait + $crate::plugin::Glue> $crate::plugin::__rt::shim::Image for Shim<T> {
-                type Plugin = T;
-                type Session = $crate::kind!(@session [$($session)?] $Trait T);
-                type Reply = $crate::plugin::Outcome<T>;
-                type Inbox = $crate::bridge::Inbox;
-                fn global() -> &'static $crate::plugin::Slab<T> {
-                    <T as $crate::plugin::Glue>::global()
-                }
-                fn describe(
-                    _: &'static $crate::host::Host,
-                    out: &mut $crate::plugin::__rt::Out<'_>,
-                ) -> $crate::types::Status {
-                    $crate::plugin::describe::<T>(REQUIRED, out)
-                }
-                fn open(
-                    h: &'static $crate::host::Host,
-                    config: $crate::types::Bytes<'_>,
-                    chained: $crate::need::ChainBytes,
-                    flags: u32,
-                    out: &mut $crate::plugin::__rt::Out<'_>,
-                ) -> $crate::plugin::__rt::shim::Opening<$crate::plugin::Outcome<T>, $crate::bridge::Inbox> {
-                    $crate::plugin::open::<T>(h, config, chained, flags, out)
-                }
-                fn poll(
-                    chain: $crate::plugin::__rt::ChainRef<'_, $crate::plugin::Outcome<T>, $crate::bridge::Inbox>,
-                    results: ::core::option::Option<$crate::need::ChainBytes>,
-                    out: &mut $crate::plugin::__rt::Out<'_>,
-                ) -> $crate::plugin::__rt::shim::Step {
-                    $crate::bridge::poll(chain, results, out)
-                }
-                fn parked(
-                    token: $crate::types::Token,
-                    out: &mut $crate::plugin::__rt::Out<'_>,
-                ) -> $crate::types::Status {
-                    $crate::bridge::parked(token, out)
-                }
-                fn opened(
-                    token: $crate::types::Token,
-                    out: &mut $crate::plugin::__rt::Out<'_>,
-                ) -> $crate::types::Status {
-                    $crate::bridge::opened(token, out)
-                }
-            }
-
             $crate::kind! { @methods [$Trait [$($session)?] [$(#[$doc])*]] [0] [] [] [] $($methods)* }
         }
         pub use $m::$Trait;
@@ -177,15 +134,17 @@ macro_rules! kind {
                 $(#[$vd])*
                 #[derive(Clone, Copy)]
                 pub struct $V<$lt> { $( $(#[$vfd])* pub $vf: $vt ),* }
-                impl<$lt> $crate::call::Get<$lt> for $V<$lt> {
-                    fn get(r: &mut $crate::call::Reader<$lt>) -> ::core::option::Option<Self> {
+                impl<$lt> $V<$lt> {
+                    /// Reads the view from a call, field by field (the shim adapter's half).
+                    #[doc(hidden)]
+                    pub fn read(r: &mut $crate::call::Reader<$lt>) -> ::core::option::Option<Self> {
                         ::core::option::Option::Some($V {
                             $( $vf: <$vt as $crate::call::Get<$lt>>::get(r)?, )*
                         })
                     }
-                }
-                impl<$lt> $crate::call::Put<$lt> for &$V<$lt> {
-                    fn put(self, w: &mut $crate::call::Packer<$lt>) {
+                    /// Writes the view into a call, field by field (`pack`'s half).
+                    #[doc(hidden)]
+                    pub fn write(&self, w: &mut $crate::call::Packer<$lt>) {
                         $( <$vt as $crate::call::Put<$lt>>::put(self.$vf, w); )*
                     }
                 }
@@ -373,7 +332,7 @@ macro_rules! kind {
                 fn $name(&$slf, $h: &$crate::host::Host, $($a: $($ty)*,)* $o: &mut $crate::records::Out<'_>)
                     -> ::core::result::Result<(), $crate::fail::Fail> }]
             [$($sigs)* sync fn $name($($a: $($ty)*),*) -> Result<(), Fail>;]
-            [$($gen)* (plain $name [$($slot)*] [$(($a [$($hty)*]))*])]
+            [$($gen)* (plain $name [$($slot)*] [$(($a $mode [$($hty)*]))*])]
             $($rest)*
         }
     };
@@ -386,7 +345,7 @@ macro_rules! kind {
                 fn $name(&$slf, $h: &$crate::host::Host, $s: &mut Self::Session, $($a: $($ty)*,)* $o: &mut $crate::records::Out<'_>)
                     -> ::core::result::Result<(), $crate::fail::Fail> }]
             [$($sigs)* sync fn $name(s: &mut Session $(, $a: $($ty)*)*) -> Result<(), Fail>;]
-            [$($gen)* (on_session $name [$($slot)*] [$(($a [$($hty)*]))*])]
+            [$($gen)* (on_session $name [$($slot)*] [$(($a $mode [$($hty)*]))*])]
             $($rest)*
         }
     };
@@ -412,7 +371,7 @@ macro_rules! kind {
                 fn $name(&$slf, $h: &$crate::host::Host, $($a: $($ty)*,)* $o: &mut $crate::records::Out<'_>)
                     -> ::core::result::Result<Self::Session, $crate::fail::Fail> }]
             [$($sigs)* sync open fn $name($($a: $($ty)*),*) -> Result<Session, Fail>;]
-            [$($gen)* (opens $name [$($slot)*] [$(($a [$($hty)*]))*])]
+            [$($gen)* (opens $name [$($slot)*] [$(($a $mode [$($hty)*]))*])]
             $($rest)*
         }
     };
@@ -427,7 +386,7 @@ macro_rules! kind {
                         Output = ::core::result::Result<$crate::records::Reply, $crate::fail::Fail>,
                     > + Send }]
             [$($sigs)* async fn $name($($a: $($ty)*),*) -> Result<Reply, Fail>;]
-            [$($gen)* (starts $name [$($slot)*] [$(($a [$($hty)*]))*])]
+            [$($gen)* (starts $name [$($slot)*] [$(($a $mode [$($hty)*]))*])]
             $($rest)*
         }
     };
@@ -453,11 +412,16 @@ macro_rules! kind {
     (@pass val $a:ident) => { $a };
     (@pass view $a:ident) => { &$a };
 
-    // ---- adapters: busbar-ffi's five per-slot traits. Each unpacks the call (`call::Reader`, by position)
-    // into the typed trait call; a call off its layout is FAULT ----
+    // ---- how an argument is read from a call: a value by its `call::Get`, a view by its own `read` ----
+    (@read val [$($rty:tt)*] $r:ident) => { $crate::call::Get::get(&mut *$r) };
+    (@read view [$V:ident <$lt:lifetime>] $r:ident) => { $V::read(&mut *$r) };
+
+    // ---- adapters: one per method, an associated fn of `Shim<T>` the image's slot methods dispatch to.
+    // Each unpacks the call (`call::Reader`, by position) into the typed trait call; a call off its layout
+    // is FAULT ----
     (@adapter call [$Trait:ident $($x:tt)*] [$($slot:tt)*] $name:ident [$(($a:ident $mode:ident [$($rty:tt)*]))*]) => {
-        impl<T: $Trait + $crate::plugin::Glue> $crate::plugin::__rt::shim::Plain<{ $($slot)* }> for Shim<T> {
-            fn call(
+        impl<T: $Trait + $crate::plugin::Glue> Shim<T> {
+            fn $name(
                 p: &T,
                 h: &'static $crate::host::Host,
                 args: $crate::plugin::__rt::Args<'_>,
@@ -465,7 +429,7 @@ macro_rules! kind {
             ) -> $crate::types::Status {
                 let _r = &mut $crate::call::Reader::new(args);
                 $(
-                    let $a: $($rty)* = match $crate::call::Get::get(&mut *_r) {
+                    let $a: $($rty)* = match $crate::kind!(@read $mode [$($rty)*] _r) {
                         ::core::option::Option::Some(v) => v,
                         ::core::option::Option::None => return $crate::types::Status::FAULT,
                     };
@@ -477,8 +441,8 @@ macro_rules! kind {
         }
     };
     (@adapter open [$Trait:ident $($x:tt)*] [$($slot:tt)*] $name:ident [$(($a:ident $mode:ident [$($rty:tt)*]))*]) => {
-        impl<T: $Trait + $crate::plugin::Glue> $crate::plugin::__rt::shim::Opens<{ $($slot)* }> for Shim<T> {
-            fn begin(
+        impl<T: $Trait + $crate::plugin::Glue> Shim<T> {
+            fn $name(
                 p: &T,
                 h: &'static $crate::host::Host,
                 args: $crate::plugin::__rt::Args<'_>,
@@ -486,7 +450,7 @@ macro_rules! kind {
             ) -> ::core::result::Result<<Self as $crate::plugin::__rt::shim::Image>::Session, $crate::types::Status> {
                 let _r = &mut $crate::call::Reader::new(args);
                 $(
-                    let $a: $($rty)* = match $crate::call::Get::get(&mut *_r) {
+                    let $a: $($rty)* = match $crate::kind!(@read $mode [$($rty)*] _r) {
                         ::core::option::Option::Some(v) => v,
                         ::core::option::Option::None => {
                             return ::core::result::Result::Err($crate::types::Status::FAULT);
@@ -500,8 +464,8 @@ macro_rules! kind {
         }
     };
     (@adapter on [$Trait:ident $($x:tt)*] [$($slot:tt)*] $name:ident [$(($a:ident $mode:ident [$($rty:tt)*]))*]) => {
-        impl<T: $Trait + $crate::plugin::Glue> $crate::plugin::__rt::shim::OnSession<{ $($slot)* }> for Shim<T> {
-            fn on(
+        impl<T: $Trait + $crate::plugin::Glue> Shim<T> {
+            fn $name(
                 p: &T,
                 h: &'static $crate::host::Host,
                 s: &mut <Self as $crate::plugin::__rt::shim::Image>::Session,
@@ -510,7 +474,7 @@ macro_rules! kind {
             ) -> $crate::types::Status {
                 let _r = &mut $crate::call::Reader::new(args);
                 $(
-                    let $a: $($rty)* = match $crate::call::Get::get(&mut *_r) {
+                    let $a: $($rty)* = match $crate::kind!(@read $mode [$($rty)*] _r) {
                         ::core::option::Option::Some(v) => v,
                         ::core::option::Option::None => return $crate::types::Status::FAULT,
                     };
@@ -522,8 +486,8 @@ macro_rules! kind {
         }
     };
     (@adapter end [$Trait:ident $($x:tt)*] [$($slot:tt)*] $name:ident []) => {
-        impl<T: $Trait + $crate::plugin::Glue> $crate::plugin::__rt::shim::Ends<{ $($slot)* }> for Shim<T> {
-            fn end(
+        impl<T: $Trait + $crate::plugin::Glue> Shim<T> {
+            fn $name(
                 p: &T,
                 h: &'static $crate::host::Host,
                 s: <Self as $crate::plugin::__rt::shim::Image>::Session,
@@ -535,8 +499,8 @@ macro_rules! kind {
         }
     };
     (@adapter start [$Trait:ident $($x:tt)*] [$($slot:tt)*] $name:ident [$(($a:ident $mode:ident [$($rty:tt)*]))*]) => {
-        impl<T: $Trait + $crate::plugin::Glue> $crate::plugin::__rt::shim::Starts<{ $($slot)* }> for Shim<T> {
-            fn start<'i>(
+        impl<T: $Trait + $crate::plugin::Glue> Shim<T> {
+            fn $name<'i>(
                 p: &'i T,
                 h: &'static $crate::host::Host,
                 args: $crate::plugin::__rt::ChainArgs<'_>,
@@ -560,8 +524,10 @@ macro_rules! kind {
 
     // ---- after the last method: the table, the names, the slots and the host-side packers ----
     (@finish [$Trait:ident $($x:tt)*]
-        $( ($role:ident $name:ident [$($slot:tt)*] [$(($a:ident [$($hty:tt)*]))*]) )*
+        $( ($role:ident $name:ident [$($slot:tt)*] [$(($a:ident $mode:ident [$($hty:tt)*]))*]) )*
     ) => {
+        $crate::kind! { @image [$Trait $($x)*] [] [] [] [] [] $( ($role $name) )* }
+
         /// The method names, by table position.
         pub const METHODS: [&str; ENTRIES] = [$(stringify!($name)),*];
 
@@ -596,10 +562,147 @@ macro_rules! kind {
                     f: impl ::core::ops::FnOnce(&$crate::types::Call<'_>) -> R,
                 ) -> R {
                     let w = &mut $crate::call::Packer::new();
-                    $( $crate::call::Put::put($a, &mut *w); )*
+                    $( $crate::kind!(@put $mode $a w); )*
                     w.with(mono_ns, f)
                 }
             )*
+        }
+    };
+
+    // ---- how an argument is written into a call: a value by its `call::Put`, a view by its own `write` ----
+    (@put val $a:ident $w:ident) => { $crate::call::Put::put($a, &mut *$w) };
+    (@put view $a:ident $w:ident) => { $a.write(&mut *$w) };
+
+    // ---- the image: its header methods and, per role, one slot method over that role's methods (each
+    // record sorted into its role's list first; a role with no method keeps `Image`'s FAULT default) ----
+    (@image $ctx:tt [$($pl:ident)*] $op:tt $on:tt $en:tt $st:tt (plain $name:ident) $($rest:tt)*) => {
+        $crate::kind! { @image $ctx [$($pl)* $name] $op $on $en $st $($rest)* }
+    };
+    (@image $ctx:tt $pl:tt [$($op:ident)*] $on:tt $en:tt $st:tt (opens $name:ident) $($rest:tt)*) => {
+        $crate::kind! { @image $ctx $pl [$($op)* $name] $on $en $st $($rest)* }
+    };
+    (@image $ctx:tt $pl:tt $op:tt [$($on:ident)*] $en:tt $st:tt (on_session $name:ident) $($rest:tt)*) => {
+        $crate::kind! { @image $ctx $pl $op [$($on)* $name] $en $st $($rest)* }
+    };
+    (@image $ctx:tt $pl:tt $op:tt $on:tt [$($en:ident)*] $st:tt (ends $name:ident) $($rest:tt)*) => {
+        $crate::kind! { @image $ctx $pl $op $on [$($en)* $name] $st $($rest)* }
+    };
+    (@image $ctx:tt $pl:tt $op:tt $on:tt $en:tt [$($st:ident)*] (starts $name:ident) $($rest:tt)*) => {
+        $crate::kind! { @image $ctx $pl $op $on $en [$($st)* $name] $($rest)* }
+    };
+    (@image [$Trait:ident [$($session:ident)?] $doc:tt] $pl:tt $op:tt $on:tt $en:tt $st:tt) => {
+        impl<T: $Trait + $crate::plugin::Glue> $crate::plugin::__rt::shim::Image for Shim<T> {
+            type Plugin = T;
+            type Session = $crate::kind!(@session [$($session)?] $Trait T);
+            type Reply = $crate::plugin::Outcome<T>;
+            type Inbox = $crate::bridge::Inbox;
+            fn global() -> &'static $crate::plugin::Slab<T> {
+                <T as $crate::plugin::Glue>::global()
+            }
+            fn describe(
+                _: &'static $crate::host::Host,
+                out: &mut $crate::plugin::__rt::Out<'_>,
+            ) -> $crate::types::Status {
+                $crate::plugin::describe::<T>(REQUIRED, out)
+            }
+            fn open(
+                h: &'static $crate::host::Host,
+                config: $crate::types::Bytes<'_>,
+                chained: $crate::need::ChainBytes,
+                flags: u32,
+                out: &mut $crate::plugin::__rt::Out<'_>,
+            ) -> $crate::plugin::__rt::shim::Opening<$crate::plugin::Outcome<T>, $crate::bridge::Inbox> {
+                $crate::plugin::open::<T>(h, config, chained, flags, out)
+            }
+            fn poll(
+                chain: $crate::plugin::__rt::ChainRef<'_, $crate::plugin::Outcome<T>, $crate::bridge::Inbox>,
+                results: ::core::option::Option<$crate::need::ChainBytes>,
+                out: &mut $crate::plugin::__rt::Out<'_>,
+            ) -> $crate::plugin::__rt::shim::Step {
+                $crate::bridge::poll(chain, results, out)
+            }
+            fn parked(
+                token: $crate::types::Token,
+                out: &mut $crate::plugin::__rt::Out<'_>,
+            ) -> $crate::types::Status {
+                $crate::bridge::parked(token, out)
+            }
+            fn opened(
+                token: $crate::types::Token,
+                out: &mut $crate::plugin::__rt::Out<'_>,
+            ) -> $crate::types::Status {
+                $crate::bridge::opened(token, out)
+            }
+            $crate::kind! { @slots plain T $pl }
+            $crate::kind! { @slots opens T $op }
+            $crate::kind! { @slots on_session T $on }
+            $crate::kind! { @slots ends T $en }
+            $crate::kind! { @slots starts T $st }
+        }
+    };
+    (@slots $role:ident $T:ident []) => {};
+    (@slots plain $T:ident [$($name:ident)+]) => {
+        fn call<const S: usize>(
+            p: &$T,
+            h: &'static $crate::host::Host,
+            args: $crate::plugin::__rt::Args<'_>,
+            out: &mut $crate::plugin::__rt::Out<'_>,
+        ) -> $crate::types::Status {
+            $( if S == slot::$name { Shim::<$T>::$name(p, h, args, out) } else )+ {
+                $crate::types::Status::FAULT
+            }
+        }
+    };
+    (@slots opens $T:ident [$($name:ident)+]) => {
+        fn begin<const S: usize>(
+            p: &$T,
+            h: &'static $crate::host::Host,
+            args: $crate::plugin::__rt::Args<'_>,
+            out: &mut $crate::plugin::__rt::Out<'_>,
+        ) -> ::core::result::Result<<Self as $crate::plugin::__rt::shim::Image>::Session, $crate::types::Status> {
+            $( if S == slot::$name { Shim::<$T>::$name(p, h, args, out) } else )+ {
+                ::core::result::Result::Err($crate::types::Status::FAULT)
+            }
+        }
+    };
+    (@slots on_session $T:ident [$($name:ident)+]) => {
+        fn on<const S: usize>(
+            p: &$T,
+            h: &'static $crate::host::Host,
+            s: &mut <Self as $crate::plugin::__rt::shim::Image>::Session,
+            args: $crate::plugin::__rt::Args<'_>,
+            out: &mut $crate::plugin::__rt::Out<'_>,
+        ) -> $crate::types::Status {
+            $( if S == slot::$name { Shim::<$T>::$name(p, h, s, args, out) } else )+ {
+                $crate::types::Status::FAULT
+            }
+        }
+    };
+    (@slots ends $T:ident [$($name:ident)+]) => {
+        fn end<const S: usize>(
+            p: &$T,
+            h: &'static $crate::host::Host,
+            s: <Self as $crate::plugin::__rt::shim::Image>::Session,
+            args: $crate::plugin::__rt::Args<'_>,
+            out: &mut $crate::plugin::__rt::Out<'_>,
+        ) -> $crate::types::Status {
+            $( if S == slot::$name { Shim::<$T>::$name(p, h, s, args, out) } else )+ {
+                $crate::types::Status::FAULT
+            }
+        }
+    };
+    (@slots starts $T:ident [$($name:ident)+]) => {
+        fn start<'i, const S: usize>(
+            p: &'i $T,
+            h: &'static $crate::host::Host,
+            args: $crate::plugin::__rt::ChainArgs<'_>,
+        ) -> ::core::option::Option<(
+            $crate::plugin::__rt::ChainFut<'i, $crate::plugin::Outcome<$T>>,
+            $crate::bridge::Inbox,
+        )> {
+            $( if S == slot::$name { Shim::<$T>::$name(p, h, args) } else )+ {
+                ::core::option::Option::None
+            }
         }
     };
 

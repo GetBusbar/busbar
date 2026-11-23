@@ -21,7 +21,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use busbar_ffi::header::{StampBytes, STAMP_KIND_AT, STAMP_SIZE};
 pub use busbar_ffi::host::{Chain, ChainBufs, Instance, OpenAnswer, OutLease, Resumed, Started};
 use busbar_ffi::image::Admitted;
-use busbar_ffi::shim::{ChainFut, Image, InstOf, Opening, Starts, Step};
+use busbar_ffi::shim::{ChainFut, Image, InstOf, Opening, Step};
 use busbar_ffi::slots::{ChainBox, ChainRef, Slots};
 use busbar_ffi::vt::kind;
 pub use busbar_ffi::Status;
@@ -205,10 +205,7 @@ impl Image for Fixture {
     fn opened(token: Token, out: &mut Out<'_>) -> Status {
         bridge::opened(token, out)
     }
-}
-
-impl Starts<0> for Fixture {
-    fn start<'i>(
+    fn start<'i, const S: usize>(
         p: &'i Plugin,
         _h: &'static Host,
         args: ChainArgs<'_>,

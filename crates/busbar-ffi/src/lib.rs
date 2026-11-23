@@ -24,7 +24,7 @@
 //! - `vt`: the one call record `Call`, the one entry type `Entry`, the one table type and the sealed
 //!   list of kind codes. **This crate knows no kind**: no method, no view, no per-kind table (core 3.0).
 //! - `shim`: the five plugin-side kind entries (plain, opens, on a session, ends, starts), the header
-//!   entries, and the safe adapter traits `kind!` implements.
+//!   entries, and the safe `Image` trait `kind!` implements (one per-slot method per role).
 //! - `slots`: the token table, the instance and the chain box.
 //! - `host` and `image` (feature `host`): the loader's side: instances, sessions, chains, the out lease,
 //!   the crypto arena, and dlopen with its bounds check.

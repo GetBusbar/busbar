@@ -57,7 +57,7 @@ mod close_parked_host {
     use crate::host::{ChainBufs, OpenAnswer, OutLease, Started};
     use crate::image::Admitted;
     use crate::raw::{Bytes, ChainBytes, Host, HostFns, KindCode, Out, Status, Str, Token};
-    use crate::shim::{ChainFut, Image, Opening, Starts, Step};
+    use crate::shim::{ChainFut, Image, Opening, Step};
     use crate::vt::{Call, ChainArgs, Table, kind};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -158,10 +158,7 @@ mod close_parked_host {
         fn opened(_token: Token, _out: &mut Out<'_>) -> Status {
             Status::OK
         }
-    }
-
-    impl Starts<0> for Fixture {
-        fn start<'i>(
+        fn start<'i, const S: usize>(
             plugin: &'i BorrowedPlugin,
             _host: &'static Host,
             _args: ChainArgs<'_>,
