@@ -599,10 +599,10 @@ async fn validate_read(
     // provider credential is judged by its auth image's `open` as boot judges it. The caller's runtime drives
     // the opens and every later resolution; the opened instances close when this function returns.
     let guard = crate::root::connector::dest_judge(&cfg).guard().clone();
-    let aliases = images.aliases.clone();
-    let opened = crate::root::min3_boot::ValidateOpened::open(&process, images.images, &cfg, guard)
-        .await
-        .map_err(ValidateRefusal::Load)?;
+    let opened =
+        crate::root::min3_boot::ValidateOpened::open(&process, images.images.clone(), &cfg, guard)
+            .await
+            .map_err(ValidateRefusal::Load)?;
     // The native secret images the start stage prepared (WP3 step 2): one source for every reader.
     let checked = config_validate::check(
         &cfg,
@@ -633,7 +633,7 @@ async fn validate_read(
     // `--validate` refuses what boot refuses. An unstamped (1.5.5) config's planes are converted by the upgrade
     // boot, which judges them there.
     if loaded.deploy.config_version == Some(busbar_contract::upgrade::CONFIG_FORMAT) {
-        refusals.extend(opened.plane_refusals(&cfg, &aliases).await);
+        refusals.extend(opened.plane_refusals(&cfg, &images).await);
     }
     if !refusals.is_empty() {
         return Err(ValidateRefusal::Check(config_validate::Refusal::Config(

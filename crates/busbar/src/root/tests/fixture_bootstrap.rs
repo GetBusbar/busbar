@@ -135,11 +135,11 @@ pub(crate) async fn open_reader(
     )?;
     let configured = configured(cfg, &[])?;
     // No plane opens here with route auth facts written.
-    let no_route_auth = std::collections::BTreeMap::new();
+    let no_plane_facts = Default::default();
     let specs = specifications(
         &configured,
         cfg.public_url.as_deref(),
-        &no_route_auth,
+        &no_plane_facts,
         false,
     );
     let mut core_modules = busbar_kernel::appbuild::core_secret_modules(cfg);
