@@ -126,6 +126,7 @@ fn resolve_in(
         .find(|p| p.block == block)
         .expect("a stand-in block");
     let referrer = Referrer {
+        registration_default: None,
         plane,
         admitted: &admitted,
     };
@@ -725,6 +726,7 @@ fn v155_entry_loads_unchanged() {
     let planes = Planes::new();
     let admitted = planes.admitted();
     let referrer = Referrer {
+        registration_default: None,
         plane: admitted[0],
         admitted: &admitted,
     };
@@ -998,6 +1000,7 @@ fn provider_library_one_grammar_protocol_is_judged_by_the_referencing_plane() {
         let models = planes.admitted()[0];
         let alone = [models];
         let referrer = Referrer {
+            registration_default: None,
             plane: models,
             admitted: &alone,
         };

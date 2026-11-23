@@ -606,8 +606,14 @@ fn a_registration_naming_a_providers_entry_takes_its_connection_from_the_library
     );
     let visible = &split.visible_bag["servers"]["learn"];
     assert!(
-        visible.get("provider").is_none() && visible.get("url").is_none(),
-        "the plane's bag holds no connection key"
+        visible.get("provider").is_none()
+            && visible.get("url").is_none()
+            && visible.get("protocol").is_none(),
+        "the existing plane's settings schema receives only its own keys"
+    );
+    assert_eq!(
+        split.definitions.registration("learn").unwrap().1,
+        Some("mcp")
     );
 
     let refused = |servers, needle: &str| {

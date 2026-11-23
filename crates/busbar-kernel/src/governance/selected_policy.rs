@@ -280,8 +280,10 @@ fn check_current_target(
         || target.base_path != original.base_path
         || target.flags != original.flags
         || target.params != original.params
-        || (matches!(original.identity, TargetIdentity::Registration)
-            && target.registered_upstream.as_deref() != Some(original.upstream.as_ref()))
+        || (matches!(
+            original.identity,
+            TargetIdentity::Registration | TargetIdentity::RegistrationDialect(_)
+        ) && target.registered_upstream.as_deref() != Some(original.upstream.as_ref()))
     {
         return Err(StalePolicyTarget);
     }

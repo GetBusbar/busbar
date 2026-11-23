@@ -193,7 +193,9 @@ impl NativeRequestMoney {
             preparation: selected.preparation(),
             dispatch: None,
             kind: match selected.target().identity {
-                TargetIdentity::Registration => TargetKind::Registration,
+                TargetIdentity::Registration | TargetIdentity::RegistrationDialect(_) => {
+                    TargetKind::Registration
+                }
                 TargetIdentity::Catalog { .. } => TargetKind::Model,
             },
             // The instance's name is the caller's own and the request's member set is the
