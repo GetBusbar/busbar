@@ -7,7 +7,10 @@
 //! binding's `outbound` sees: the plane's lines, then the transport's `defaults` the head lacks, never one of the
 //! four handshake names the framer owns.
 
-use busbar_plugin_abi::types::Pair;
+use std::ops::ControlFlow;
+
+use busbar_plugin_abi::types::{Bytes, Pair, Str};
+use busbar_ports::auth::Lines;
 
 use crate::upstreams::UpstreamAuth;
 
@@ -38,31 +41,76 @@ pub fn scope_for<'a>(binding: &UpstreamAuth, up_scope: Option<&'a str>) -> Optio
 /// case-insensitive), with every `FRAMER_OWNED` name dropped from both. A plane line that states its own value
 /// keeps it (the default is not added).
 ///
-/// The head is written into the caller's list (cleared first): the plane's lines and the defaults
-/// are read where they already live, so the one list the binding is lent is the only one made.
-pub fn upstream_head<'a>(
-    head: &mut Vec<Pair<'a>>,
-    plane: impl IntoIterator<Item = Pair<'a>>,
-    defaults: impl IntoIterator<Item = Pair<'a>>,
-) {
-    head.clear();
-    for line in plane {
-        if !framer_owned(line.name.get()) {
-            head.push(line);
+/// The plane's lines and the defaults are read where they already live, each time the binding reads the
+/// head: no list of pairs is built for it. Lent to the binding as `Head::Lent`.
+pub struct UpstreamHead<'a, P, D> {
+    /// The plane's PAIR* lines.
+    pub plane: &'a [P],
+    /// The carrying transport's `defaults(ROLE_CLIENT)`.
+    pub defaults: &'a [D],
+}
+
+impl<P: Line, D: Line> Lines for UpstreamHead<'_, P, D> {
+    fn each(&self, line: &mut dyn FnMut(Pair<'_>) -> ControlFlow<()>) -> ControlFlow<()> {
+        each_line(self.plane, self.defaults, line)
+    }
+}
+
+/// One head line as a pair view: a line whose name is not text is no line of the head.
+pub trait Line: Sync {
+    /// The line as a pair, or `None` when its name is not text.
+    fn pair(&self) -> Option<Pair<'_>>;
+}
+
+impl Line for Pair<'_> {
+    fn pair(&self) -> Option<Pair<'_>> {
+        Some(*self)
+    }
+}
+
+impl Line for (Vec<u8>, Vec<u8>) {
+    fn pair(&self) -> Option<Pair<'_>> {
+        let name = std::str::from_utf8(&self.0).ok()?;
+        Some(Pair {
+            name: Str::new(name),
+            value: Bytes::new(&self.1),
+        })
+    }
+}
+
+impl Line for (&str, &[u8]) {
+    fn pair(&self) -> Option<Pair<'_>> {
+        Some(Pair {
+            name: Str::new(self.0),
+            value: Bytes::new(self.1),
+        })
+    }
+}
+
+/// The plane's lines not framer-owned, then each default neither framer-owned nor stated by one of them.
+fn each_line<P: Line, D: Line>(
+    plane: &[P],
+    defaults: &[D],
+    line: &mut dyn FnMut(Pair<'_>) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    for stated in plane.iter().filter_map(Line::pair) {
+        if !framer_owned(stated.name.get()) {
+            line(stated)?;
         }
     }
-    let stated = head.len();
-    for line in defaults {
-        let name = line.name.get();
+    for default in defaults.iter().filter_map(Line::pair) {
+        let name = default.name.get();
         if framer_owned(name)
-            || head[..stated]
+            || plane
                 .iter()
-                .any(|p| p.name.get().eq_ignore_ascii_case(name))
+                .filter_map(Line::pair)
+                .any(|stated| stated.name.get().eq_ignore_ascii_case(name))
         {
             continue;
         }
-        head.push(line);
+        line(default)?;
     }
+    ControlFlow::Continue(())
 }
 
 /// The authority core adds to the upstream head: host, then `:port` only when the URL states a port other than
