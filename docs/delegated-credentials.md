@@ -40,6 +40,8 @@ Hand only the returned `token` to the browser or sub-agent. It can use the suppo
 
 See [budget enforcement by unit](configuration.md#groups) for what happens to admitted work as usage arrives.
 
+For a browser calling MCP across origins, configure the responder and the tools plane before handing the delegate to the page. [Browser deployment](browser-deployment.md)
+
 Mint a separate token for a partner job and retain its returned `id` on the backend. End that job with `DELETE /auth/delegate/{id}`. Revoking a delegate also invalidates tokens descended from it. A delegate can revoke itself or a child it minted directly. A root key can revoke any of its delegates. This lets you end one partner's access while other jobs continue.
 
 ## Who may call

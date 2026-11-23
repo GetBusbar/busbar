@@ -7,6 +7,8 @@ All notable changes to Busbar are documented here. The format is based on
 
 ## [1.6.0], unreleased
 
+- Added `busbar-auth-cors`, an inbound auth responder that answers browser preflights and exposes plane responses to configured origins. [Browser deployment](docs/browser-deployment.md)
+
 - The [1.6 plane guide](docs/whats-new-1.6.md) covers connections for all five planes, scoped delegates, nested route isolation, response screening and deploy-time session closure.
 
 - **A budget is a hard ceiling for a live session or stream; `on_exhaustion: finish` opts a limit out.**
