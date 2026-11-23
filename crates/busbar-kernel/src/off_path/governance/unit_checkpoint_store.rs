@@ -23,6 +23,7 @@ use busbar_contract::{
 };
 use busbar_kernel_audit::{AuditKeySet, AuditRecord};
 use busbar_kernel_wal::{BodyReader, BodyWriter, Entry, JournalRecord, Record, RecordClass};
+use futures::future::join_all;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -829,6 +830,7 @@ impl StoreUnitCheckpoints {
         }
         let mut unsigned: Vec<(Vec<u8>, u64)> = Vec::new();
         let mut staged: Vec<(usize, Option<Secret<Vec<u8>>>)> = Vec::new();
+        let mut fresh = Vec::with_capacity(snapshots.len());
         for (at, snapshot) in snapshots.iter().enumerate() {
             if out[at].is_some() {
                 continue;
@@ -842,7 +844,18 @@ impl StoreUnitCheckpoints {
                 )));
                 continue;
             }
-            match self.prepare_persist(snapshot).await {
+            fresh.push(at);
+        }
+        // These are independent row reads and proofs, under the same batch driver. Await
+        // the whole batch before signing or staging so no item's I/O serializes its siblings.
+        let prepared = join_all(
+            fresh
+                .into_iter()
+                .map(|at| async move { (at, self.prepare_persist(&snapshots[at]).await) }),
+        )
+        .await;
+        for (at, result) in prepared {
+            match result {
                 Ok(None) => out[at] = Some(Ok(())),
                 Ok(Some((body, arrived, previous))) => {
                     unsigned.push((body, arrived));
@@ -996,6 +1009,7 @@ impl StoreUnitCheckpoints {
             return answered(out, &why);
         }
         let mut rows = Vec::new();
+        let mut fresh = Vec::with_capacity(items.len());
         for (at, item) in items.iter().enumerate() {
             if out[at].is_some() {
                 continue;
@@ -1009,7 +1023,18 @@ impl StoreUnitCheckpoints {
                 )));
                 continue;
             }
-            match self.prepare_remove(item).await {
+            fresh.push(at);
+        }
+        // Each original audit and checkpoint is still verified in full. Only independent
+        // preparations overlap; the retained removal and its selection CAS remain one batch.
+        let prepared = join_all(
+            fresh
+                .into_iter()
+                .map(|at| async move { (at, self.prepare_remove(&items[at]).await) }),
+        )
+        .await;
+        for (at, result) in prepared {
+            match result {
                 Ok(None) => out[at] = Some(Ok(())),
                 Ok(Some(row)) => rows.push(row),
                 Err(why) => out[at] = Some(Err(why)),
