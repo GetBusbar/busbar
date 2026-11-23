@@ -22,8 +22,11 @@ use std::time::{Duration, Instant};
 
 const PLANE_SECTIONS: &str = include_str!("fixtures/law7_plane_sections.yaml");
 
-const LINE: &str = "route 'streaming/5' (/twilio/{call_id}) is not served: a signed route is served only once \
-                    `routes.5.auth_instances` in its plane's section binds it to its auth instances";
+/// The unbound-signed-route line (min3_listener_plan::signed_unbound_line): the reason in the admission
+/// table's words (TABLE-47), then the binding the route lacks.
+const LINE: &str = "route 'streaming/5' (/twilio/{call_id}) is not served: no signature verifier is configured \
+                    for this route (a signed route is served only once `routes.5.auth_instances` in its \
+                    plane's section binds it to its auth instances)";
 
 struct Node {
     process: boot::Reap,
