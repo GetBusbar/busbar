@@ -736,7 +736,7 @@ fn a_held_session_at_its_bound_hands_its_plane_the_deadline_before_it_ends() {
     plane.ending = true;
     let ran = run(&rig, &plane, None).unwrap();
     assert!(!ran.finished);
-    let mut reason = vec![0u8; 8];
+    let mut reason = vec![0u8; 16];
     reason[..4].copy_from_slice(&busbar_plugin_abi::plane::END_DEADLINE.to_le_bytes());
     let log = plane.log.lock().unwrap().clone();
     assert_eq!(
