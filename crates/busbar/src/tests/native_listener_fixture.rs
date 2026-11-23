@@ -374,8 +374,19 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
     let process = root::min3_boot::fixture::resources().expect("the test process's resources");
     let images = root::boot::images::fixture(process, &plugins)
         .expect("the fixture's admitted images supply its grammar");
-    let deploy = config::deploy_from_yaml_str(&document, &images.grammar)
+    // The document is typed under the read that holds the admitted images, as the boot types it:
+    // the attached read is what retains the resolved provider catalogs, which the lane tables
+    // (`/stats`, the admin pool views, the scrape's lane series) are built from. A document only
+    // bound to the grammar keeps no catalogs, and the App then holds no lane at all.
+    let read = Arc::new(
+        images
+            .prepared_read(&config::grammar::PhaseOneIn::of(&plugins))
+            .expect("the admitted images' prepared read"),
+    );
+    let mut deploy = config::deploy_from_yaml_str(&document, read.grammar())
         .expect("the fixture deployment parses");
+    read.attach(&mut deploy)
+        .expect("the read attaches to the document parsed under it");
     let defs = config::providers::catalog_from_str(&deployment.catalog, &images.grammar)
         .expect("the fixture's provider catalog parses");
     let provider_planes = root::min3_provider_plan::descriptors(&images)
