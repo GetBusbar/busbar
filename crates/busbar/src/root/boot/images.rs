@@ -292,6 +292,10 @@ impl FileImages {
                     })
                     .collect();
             let dialects: Vec<&str> = describe.dialects.iter().map(|word| &**word).collect();
+            // The metric words it states on core's series, as the loader kept them (D287).
+            let metric_labels: Vec<(&str, &str)> = (describe.metric_labels.iter())
+                .map(|(slot, word)| (&**slot, &**word))
+                .collect();
             let plane = DescribedPlane {
                 instance,
                 section,
@@ -301,6 +305,7 @@ impl FileImages {
                 required_sections: &required,
                 record_attributes: &record_attributes,
                 dialects: &dialects,
+                metric_labels: &metric_labels,
             };
             words.admit(&plane)?;
             decls.push(described_plane(&plane));
@@ -323,6 +328,9 @@ impl FileImages {
         crate::root::native_operator::NATIVE.publish_issued(
             busbar_kernel::issued::IssuedShapes::new(self.images.issued_shapes()),
         );
+        // The settings paths each admitted image declares: what config validation polices a reference in a
+        // linked image's settings by (it has no registry row).
+        crate::root::native_slots::publish(&self.images, &self.aliases);
     }
 
     /// Install these images' auth images as the kernel's native auth images (R16): what a principal
