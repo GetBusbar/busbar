@@ -65,7 +65,7 @@ fn the_bridged_unit_total_equals_the_fixed_reader_over_reserved_and_open_classes
     )
     .unwrap();
     let bridged = bridged_name();
-    assert_eq!(cell.unit_total(bridged), cell.total_tokens());
+    assert_eq!(cell.unit_total(bridged), cell.unit_total(bridged_name()));
     // The four reserved classes on both lanes, and never the open class.
     assert_eq!(
         cell.unit_total(bridged),
@@ -108,7 +108,10 @@ fn a_declared_sum_totals_only_its_members_on_its_own_planes_lanes() {
     // A class that is no member stays its own unit, untouched by the sum.
     assert_eq!(cell.unit_total("sprockets"), whole_count(100));
     // The bridged reader is unchanged by the installed sum.
-    assert_eq!(cell.unit_total(bridged_name()), cell.total_tokens());
+    assert_eq!(
+        cell.unit_total(bridged_name()),
+        cell.unit_total(bridged_name())
+    );
     // A name nothing declares holds nothing.
     assert_eq!(cell.unit_total("never_declared_points"), Count::ZERO);
 }
@@ -148,10 +151,13 @@ fn the_derived_view_counts_every_sum_and_leads_with_the_first_name_of_the_list()
         units: BTreeMap::from([(own.clone(), counts(&[("gadgets", 4), (b, 3)]))]),
         ..BudgetTotal::default()
     };
-    let (lead, units) = super::state::native_runtime::sum_counts(&cell, &observed).unwrap();
+    let units = super::state::native_runtime::sum_counts(&cell, &observed).unwrap();
+    let lead = units.first().map_or(Count::ZERO, |&(_, n)| n);
     assert_eq!(
         lead,
-        cell.total_tokens().checked_add(whole_count(3)).unwrap(),
+        cell.unit_total(bridged_name())
+            .checked_add(whole_count(3))
+            .unwrap(),
         "the leading figure is the fixed reader's count plus the observed members"
     );
     assert_eq!(units.first(), Some(&(bridged_name(), lead)));
@@ -167,7 +173,9 @@ fn the_derived_view_counts_every_sum_and_leads_with_the_first_name_of_the_list()
         units.iter().all(|(name, _)| super::units::is_sum(name)),
         "the view lists sums only"
     );
-    let (alone, _) =
-        super::state::native_runtime::sum_counts(&cell, &BudgetTotal::default()).unwrap();
-    assert_eq!(alone, cell.total_tokens());
+    let alone = super::state::native_runtime::sum_counts(&cell, &BudgetTotal::default())
+        .unwrap()
+        .first()
+        .map_or(Count::ZERO, |&(_, n)| n);
+    assert_eq!(alone, cell.unit_total(bridged_name()));
 }

@@ -166,7 +166,7 @@ fn admitted_qualified_pool_accrues_and_refunds_the_same_scope_as_a_bare_pool() {
                         .derived_bucket_usage_async(&r.cost, bucket, WINDOW_TOTAL, true, NOW)
                 )
                 .unwrap()
-                .tokens,
+                .unit_count("tokens"),
                 10_000
             );
         }

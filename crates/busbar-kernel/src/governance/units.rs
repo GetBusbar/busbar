@@ -89,14 +89,24 @@ pub(crate) fn publish(list: &'static [UnitSum]) {
 }
 
 /// The name of the one sum core still derives itself, from the unit families and the reserved
-/// class names it holds today ([`super::is_token_class`]), for images that state no sum. It
+/// class names it holds today ([`is_token_class`]), for images that state no sum. It
 /// keeps every existing cap exact until the plane kind carries the declaration item; it is
 /// removed in the same change that makes the item live, and nothing else in core may name it.
 const BRIDGED: &str = "tokens";
 
 /// Whether the bridged sum adds `class`.
 fn bridged(unit: &str, class: &str) -> bool {
-    unit == BRIDGED && super::is_token_class(class)
+    unit == BRIDGED && is_token_class(class)
+}
+
+/// The bridged sum's classes: the four reserved names, and every class an admitted plane states in
+/// the token unit family.
+fn is_token_class(class: &str) -> bool {
+    use crate::plane_driver::registry::plane_decls;
+    busbar_contract::records::RESERVED_UNITS.contains(&class)
+        || plane_decls()
+            .iter()
+            .any(|d| (d.billable_classes.iter()).any(|c| c.family == "token" && c.class == class))
 }
 
 /// The class named `key`, when an admitted plane declared it.
