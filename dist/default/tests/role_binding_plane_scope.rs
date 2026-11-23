@@ -256,6 +256,7 @@ admin_listen: "127.0.0.1:{admin}"
 admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test admin listener" }}
 admin_require_mtls: false
 store: {{ module: memory }}
+providers: {{}}
 public_url: "http://127.0.0.1:{data}"
 identity-providers:
   admin-tokens:
@@ -494,7 +495,7 @@ async fn role_binding_plane_scope_a_key_granted_one_tool_is_refused_another() {
     assert_eq!(
         status,
         200,
-        "the granted tool is served ({status}; the node's last error: {}): {body}\n{}",
+        "the granted tool is served ({status}; the answer: {body}; the node's last error: {})\n{}",
         node.last_error(),
         node.log()
     );
