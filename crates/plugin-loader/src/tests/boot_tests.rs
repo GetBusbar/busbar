@@ -967,3 +967,65 @@ fn a_claim_conflict_names_both_files() {
         }
     }
 }
+
+/// I15: `Need::details` is reserved. No transport reads it, so a plugin's Statement that puts
+/// anything there (bytes, a format or flags) is refused when its needs are admitted; the zero
+/// blob every `Need` constructor makes is admitted.
+#[test]
+fn a_need_that_states_details_is_refused_and_a_zero_one_is_admitted() {
+    use busbar_contract::abi::host::conn::connector::Need;
+    use busbar_contract::abi::mechanism::call::{Blob, BLOB_OCTETS};
+    const BYTES: &[u8] = b"opaque";
+    const WITH_BYTES: &[Need] = &[Need {
+        transport: abi_str("scheme-a"),
+        details: Blob {
+            fmt: BLOB_OCTETS,
+            flags: 0,
+            len: BYTES.len(),
+            ptr: BYTES.as_ptr(),
+        },
+        ..Need::EMPTY
+    }];
+    const WITH_FORMAT: &[Need] = &[Need {
+        transport: abi_str("scheme-a"),
+        details: Blob {
+            fmt: BLOB_OCTETS,
+            ..Blob::ABSENT
+        },
+        ..Need::EMPTY
+    }];
+    const ZERO: &[Need] = &[Need {
+        transport: abi_str("scheme-a"),
+        ..Need::EMPTY
+    }];
+    let admitted = |needs: &'static [Need]| {
+        let st = busbar_contract::abi::mechanism::door::Statement {
+            kind: KindCode::Plane as u32,
+            needs: needs.as_ptr(),
+            needs_len: needs.len(),
+            ..statement("p", "1.0.0", 1)
+        };
+        // SAFETY: the list is a `'static` array of its stated count; its blob points at
+        // `'static` bytes of its stated length.
+        let stated = unsafe { render(&st) }.unwrap();
+        Candidate::from_rendering(
+            stated,
+            None,
+            Origin::Dropped {
+                file: "f".into(),
+                bytes: Arc::new(Vec::new()),
+            },
+        )
+    };
+    for (case, needs) in [("bytes", WITH_BYTES), ("a format", WITH_FORMAT)] {
+        let refused = admitted(needs).map(|c| c.name);
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|why| why.contains("need 0") && why.contains("details")),
+            "a need whose details carry {case} is refused: {refused:?}"
+        );
+    }
+    let c = admitted(ZERO).expect("a need with zero details is admitted");
+    assert_eq!(c.needs.len(), 1);
+}
