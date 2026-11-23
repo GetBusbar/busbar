@@ -608,14 +608,14 @@ history is not loaded answers `503`.
 | `correction` | For a correction: `{from_ms, until_ms, reason_sha256}`, its window and the SHA-256 of its reason, as stored. No correction carries a signature: no admin verb takes an operator signature |
 | `migrated_from` | For an entry copied from a node's journal: `{node, node_seq, opening}` |
 | `envelope` | The entry's stored correction envelope, hex, when it has one |
-| `card` | The whole card (below) |
+| `rate_card` | The whole rate card (below) |
 
-Every money figure in `card` is a decimal string, never a JSON number:
+Every money figure in `rate_card` is a decimal string, never a JSON number:
 
 - `per_request_fee_minor`: the flat per-request fee, in **minor units** (hundredths of the cost
   unit the card is priced in; `GET /usage` names that unit in `currency`).
 - `cards[]`: the flat card (`plane` null) when the entry holds one (a 1.5.5 history entry),
-  then each plane's own card. Each lane has `lane`, `card_lane` (the lane as the whole card
+  then each plane's own card. Each lane has `lane`, `rate_card_lane` (the lane as the whole card
   keys it: `<plane>` U+001F `<lane>` for another plane's, the spelling `amend-rate-history`
   takes) and `rates[]`. A plane with no card in `cards` is not priced by the entry; a card that
   names no lane refuses to price that lane.
@@ -1154,7 +1154,7 @@ curl -s -X POST -H "Authorization: Bearer $TOK" -H "If-Match: $ETAG" -H 'content
 
 The host form extension publishes `Plugins` directly from `PluginsCfg`, including `trust`, publisher public keys, fetch variants, anti-downgrade floors and current plugin-log settings. `first_party_floors` is runtime-only: use digest-fenced plugin rollback and its persisted version pins instead of authoring that field. Fetch URLs/environment resolution, signature admission and log semantics still use native validation; `--validate` performs no network fetch. Edit loader policy through the canonical source-fenced document transaction, then follow the operation's actual activation/restart result.
 
-`OAuthAS` comes from the installed OAuth authorization-server owner's input schema callback. A build with no owner publishes an explicitly unsupported non-null schema. The actual current grammar includes issuer, raw signing SecretRef, key ID, default grants, access and refresh lifetimes, FAPI2 posture, and operator-provisioned public-key clients. This is separate from identity-provider settings. Missing signing_key deliberately uses an ephemeral boot key; issuer/key/grant/crypto constraints and security-sensitive changes require canonical native validation. Use explicit source-fenced keep/set/remove/reset edits, preserving private input; configured presence is not activation proof.
+`IssuerInput` comes from the installed OAuth authorization-server owner's input schema callback. A build with no owner publishes an explicitly unsupported non-null schema. The actual current grammar includes issuer, raw signing SecretRef, key ID, default grants, access and refresh lifetimes, FAPI2 posture, and operator-provisioned public-key clients. This is separate from identity-provider settings. Missing signing_key deliberately uses an ephemeral boot key; issuer/key/grant/crypto constraints and security-sensitive changes require canonical native validation. Use explicit source-fenced keep/set/remove/reset edits, preserving private input; configured presence is not activation proof.
 
 A2A and MCP schema documents may carry `x-busbar-user-configuration.version:1`, context `raw_user_configuration`. Follow its `schema_ref` and `member_schema_refs` against the **same returned schema document**. This profile covers the owning plane's raw `agents`/`agent_push` or `tools`/`mcp` inputs, including raw SecretRefs; the lifecycle schema root remains separate. The profile stays partial for a complete host document: apply the published host context and native validation, not only a plane's standalone parser. Section `pools` is an injected runtime projection, not an authored registration; use the top-level host `Pools` input instead. A2A protocol_version is accepted but ignored, nonempty egress_scopes is refused, and MCP pinned_pubkey is unsupported. These controls must never be advertised as enforced policy.
 

@@ -10,7 +10,7 @@
 //!
 //! The defence has two halves and BOTH are here rather than one being assumed:
 //!
-//! 1. **The ceiling is configuration, not request content.** `oauth_as.default_grant` is the whole
+//! 1. **The ceiling is configuration, not request content.** `issuer.default_grant` is the whole
 //!    of what a self-registered client may ever hold, and it defaults to EMPTY. `oauth-as` enforces
 //!    it as a REFUSAL (`invalid_client_metadata`) rather than a narrowing, which is the stronger of
 //!    the two behaviours: a client that asked for `admin` is told no, rather than quietly issued a
@@ -41,7 +41,7 @@
 //! 2. **Reclamation.** A self-registered client that has held nothing (no code, token, refresh
 //!    token, pushed request, device grant or consent) for [`REGISTERED_CLIENT_IDLE`] is deleted by
 //!    the sweep, in the deployment's store (`shared`).
-//!    A client the operator provisioned (`oauth_as.clients:`) and a metadata-document client are
+//!    A client the operator provisioned (`issuer.clients:`) and a metadata-document client are
 //!    never stored, so neither is ever reclaimed. A reclaimed client that comes back is told
 //!    `invalid_client` and registers again, which RFC 7591 clients do.
 //!

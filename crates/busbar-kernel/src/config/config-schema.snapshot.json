@@ -311,6 +311,10 @@
           "optional": true,
           "type": "IdentityProviders"
         },
+        "issuer": {
+          "optional": true,
+          "type": "serde_yaml::Value"
+        },
         "limits": {
           "optional": true,
           "type": "LimitsCfg"
@@ -322,10 +326,6 @@
         "log": {
           "optional": true,
           "type": "String"
-        },
-        "oauth_as": {
-          "optional": true,
-          "type": "serde_yaml::Value"
         },
         "outbound": {
           "optional": true,

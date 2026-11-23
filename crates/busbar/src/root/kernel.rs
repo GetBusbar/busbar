@@ -797,7 +797,7 @@ impl PriceTableForm {
 
     #[cfg(test)]
     #[must_use]
-    pub fn card(&self) -> busbar_kernel_ledger::cost::RateCard {
+    pub fn rate_card(&self) -> busbar_kernel_ledger::cost::RateCard {
         use busbar_kernel_ledger::cost::{LaneClass, PlaneFees, RateCard};
         let unpriced: std::collections::BTreeSet<&str> = self
             .cells
@@ -956,7 +956,7 @@ impl PriceTableApplied {
         busbar_kernel_ledger::cost::PriceEntryDraft {
             effective_from: self.effective_from,
             effective_until: None,
-            rate_card: self.form.card(),
+            rate_card: self.form.rate_card(),
             appended_at: self.appended_at,
             author: busbar_kernel_ledger::cost::Author::Config {
                 policy_epoch: self.policy_epoch,
