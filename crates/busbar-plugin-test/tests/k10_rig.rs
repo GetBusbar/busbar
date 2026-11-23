@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use busbar_contract::crypto::LocalSigner;
 use busbar_contract::secure::SecureVec;
 use busbar_kernel::channels::SessionSignals;
-use busbar_kernel::connections::{ConnectLogins, StoreConnections};
+use busbar_kernel::connections::{pkce, ConnectLogins, StoreConnections};
 use busbar_kernel::persistence::facade::{CoreStore, Limits};
 use busbar_kernel::persistence::startup::{Progress, Startup};
 use busbar_kernel::plane_driver::port_intents::{Intent, KernelIntents, Lent, Namespace, Resolver};
@@ -95,6 +95,9 @@ pub fn plane() -> Caller<'static> {
     }
 }
 
+/// The fake plugin's STATE prefix; the PKCE verifier it minted follows.
+pub const RIG_STATE: &str = "iss=https://as.example;resource=https://api.github.example;pkce=";
+
 /// What the fake authorization plugin was handed.
 #[derive(Default, Clone)]
 pub struct Seen {
@@ -120,9 +123,10 @@ fn unsupported<'a, T: Send + 'a>() -> BoxFut<'a, Result<T, PortError>> {
     Box::pin(async { Err(refused(R_UNSUPPORTED)) })
 }
 
-/// An `oauth-connection`-style auth instance (auth-oauth's `login` with L_CONNECT): BEGIN answers the
-/// authorization URL with exactly the challenge and state core passed; COMPLETE answers the GRANT, or
-/// SECURITY_CHECK when the callback's `iss` is not the issuer's. It mints nothing itself.
+/// An `oauth-connection`-style auth instance (auth-oauth's `login` with L_CONNECT): BEGIN mints its own PKCE pair
+/// (core sends none), keeps the verifier in its STATE and answers the authorization URL with its challenge and the
+/// state key core passed; COMPLETE reads the verifier back from the STATE core returned and answers the GRANT, or
+/// SECURITY_CHECK when the callback's `iss` is not the issuer's.
 pub struct FakeOauth {
     facts: u64,
     pub seen: Arc<Mutex<Seen>>,
@@ -155,15 +159,16 @@ impl AuthPort for FakeOauth {
             LoginIn::Begin {
                 redirect_uri,
                 state_key,
-                code_challenge,
                 nonce,
                 ..
             } => {
-                seen.challenge = Some(code_challenge.to_owned());
+                let verifier = pkce::random_b64url(pkce::VERIFIER_BYTES).expect("randomness");
+                let code_challenge = pkce::code_challenge_s256(&verifier);
+                seen.challenge = Some(code_challenge.clone());
                 seen.begin_nonce = Some(nonce.to_owned());
                 seen.state_key = Some(state_key.to_owned());
                 seen.redirect_uri = Some(redirect_uri.to_owned());
-                let state = b"iss=https://as.example;resource=https://api.github.example".to_vec();
+                let state = format!("{RIG_STATE}{verifier}").into_bytes();
                 seen.states.push(state.clone());
                 Ok(LoginAnswer::Redirect {
                     url: format!(
@@ -178,11 +183,13 @@ impl AuthPort for FakeOauth {
             LoginIn::Complete {
                 callback_query,
                 state,
-                code_verifier,
                 nonce,
                 ..
             } => {
-                seen.verifier = Some(code_verifier.to_owned());
+                seen.verifier = std::str::from_utf8(state)
+                    .ok()
+                    .and_then(|s| s.strip_prefix(RIG_STATE))
+                    .map(str::to_owned);
                 seen.complete_nonce = Some(nonce.to_owned());
                 seen.states.push(state.to_vec());
                 if callback_query.contains("iss=https://as.example") {

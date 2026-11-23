@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! C-LOGIN-PKCE (ABI-MIN3-INTERFACE §14): Core mints the PKCE challenge, verifier and nonce once
-//! (`busbar-core-oauth2::pkce`; K8 + K10). The auth plugins' arms run in their repos.
+//! C-LOGIN-PKCE (ABI-MIN3-INTERFACE §14, E01 phase 2): core mints the nonce and the state key of a login, and no
+//! PKCE value; a login plugin mints its own PKCE pair and keeps the verifier in its STATE, which core seals and
+//! hands back. The auth plugins' arms run in their repos.
 //!
-//! W1-K10's arms: for a CONNECT(BEGIN), BEGIN carries L_CODE_CHALLENGE and L_NONCE, the plugin's REDIRECT URL
-//! carries exactly that challenge, COMPLETE carries L_CODE_VERIFIER and the same L_NONCE, S256(verifier) equals the
-//! challenge, and the plugin's STATE never holds the verifier or the nonce; and core's two minting functions have
-//! exactly one definition, called by the hosted login and by K10. The hosted REDIRECT login half (BEGIN/COMPLETE
+//! W1-K10's arms: for a CONNECT(BEGIN), BEGIN carries core's L_NONCE and state key, the plugin's REDIRECT URL
+//! carries the challenge it minted, COMPLETE carries the same L_NONCE and the plugin's own STATE back, from which
+//! it reads the verifier whose S256 is that challenge; no STATE holds core's nonce; and core's two minting
+//! functions have exactly one definition, the S256 one called by core's own hosted login. The hosted REDIRECT login half (BEGIN/COMPLETE
 //! through an auth port) lands with the auth switch-over.
 //!
 //! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
@@ -24,7 +25,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 #[test]
-fn connect_begin_carries_core_minted_pkce_and_nonce() {
+fn connect_hands_the_plugin_a_core_nonce_and_no_pkce() {
     let rt = runtime();
     let deployment = rt.block_on(Deployment::new());
     let conns = deployment.connections();
@@ -35,19 +36,17 @@ fn connect_begin_carries_core_minted_pkce_and_nonce() {
         }
     );
     let seen = deployment.seen();
-    let challenge = seen.challenge.expect("BEGIN carried L_CODE_CHALLENGE");
+    let challenge = seen.challenge.expect("the plugin minted its own challenge");
     let nonce = seen.begin_nonce.expect("BEGIN carried L_NONCE");
-    let verifier = seen.verifier.expect("COMPLETE carried L_CODE_VERIFIER");
+    let verifier = seen
+        .verifier
+        .expect("COMPLETE handed the plugin its own STATE, with its verifier");
     assert_eq!(seen.complete_nonce.as_deref(), Some(nonce.as_str()));
     assert_eq!(pkce::code_challenge_s256(&verifier), challenge);
     assert_eq!(verifier.len(), 43, "32 random bytes, base64url");
     assert_eq!(challenge.len(), 43);
     assert!(!seen.states.is_empty());
     for state in &seen.states {
-        assert!(
-            !contains(state, verifier.as_bytes()),
-            "no STATE holds the verifier"
-        );
         assert!(
             !contains(state, nonce.as_bytes()),
             "no STATE holds the nonce"
@@ -108,10 +107,7 @@ fn core_mints_pkce_in_exactly_one_place() {
             .all(|(file, _)| file.ends_with("busbar-kernel/src/connections/pkce.rs")),
         "{definitions:?}"
     );
-    for caller in [
-        "busbar-core-oauth2/src/hosted_login.rs",
-        "busbar-kernel/src/connections/store.rs",
-    ] {
+    for caller in ["busbar-core-oauth2/src/hosted_login.rs"] {
         assert!(
             callers.iter().any(|f| f.ends_with(caller)),
             "{caller} calls the one module: {callers:?}"

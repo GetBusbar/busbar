@@ -33,7 +33,7 @@ fn connect_results_arrive_first_in_order() {
     assert_eq!((ans.check, ans.state), (5, CONN_PENDING));
     let url = std::str::from_utf8(url).expect("URL text");
     let seen = deployment.seen();
-    let challenge = seen.challenge.expect("BEGIN carried L_CODE_CHALLENGE");
+    let challenge = seen.challenge.expect("the plugin minted its challenge");
     assert!(
         url.contains(&format!("code_challenge={challenge}")),
         "{url}"

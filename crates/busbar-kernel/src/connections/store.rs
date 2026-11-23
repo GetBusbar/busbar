@@ -11,10 +11,10 @@
 //!   expire on their own; REVOKE, an `outbound` R_CONNECT_REQUIRED ([`settle_outbound`]) or a new grant replace
 //!   them. Keyed by names, never runtime ids, so a grant survives restart and reconfigure and every replica reads
 //!   it.
-//! - **Login state**: BEGIN mints the PKCE verifier, its S256 challenge, the state key and the nonce
-//!   ([`super::pkce`]), runs the upstream's auth instance `login(Begin)` and keeps one sealed row per state key in
+//! - **Login state**: BEGIN mints the state key and the nonce ([`super::pkce`]; it mints no PKCE value: a plugin
+//!   that needs one mints it and keeps it in its own STATE), runs the upstream's auth instance `login(Begin)` and keeps one sealed row per state key in
 //!   a core-only namespace (no plugin stamp holds a NUL), TTL [`LOGIN_TTL_S`] (the hosted login cookie's), holding
-//!   the plane, the subject, the upstream, `return_to`, the verifier, the nonce and the plugin's STATE. The
+//!   the plane, the subject, the upstream, `return_to`, the nonce and the plugin's STATE. The
 //!   callback ([`StoreConnections::callback`]) takes that row once (read and delete in one commit), so a state is
 //!   redeemed at most once on any replica, then runs `login(Complete)` and stores the GRANT.
 
@@ -212,7 +212,6 @@ struct LoginRow {
     subject: String,
     upstream: String,
     return_to: String,
-    verifier: String,
     nonce: String,
     state: SecureVec,
 }
@@ -225,7 +224,9 @@ impl LoginRow {
             self.subject.as_bytes(),
             self.upstream.as_bytes(),
             self.return_to.as_bytes(),
-            self.verifier.as_bytes(),
+            // The slot that held core's PKCE verifier stays in the layout, empty, so a row written before
+            // reads alike (core mints no verifier).
+            &b""[..],
             self.nonce.as_bytes(),
             self.state.as_slice(),
         ])
@@ -233,7 +234,7 @@ impl LoginRow {
     }
 
     fn decode(bytes: &[u8]) -> Option<Self> {
-        let [plugin, name, subject, upstream, return_to, verifier, nonce, state] =
+        let [plugin, name, subject, upstream, return_to, _verifier, nonce, state] =
             unframed::<8>(bytes)?;
         let text = |v: Vec<u8>| String::from_utf8(v).ok();
         Some(Self {
@@ -242,7 +243,6 @@ impl LoginRow {
             subject: text(subject)?,
             upstream: text(upstream)?,
             return_to: text(return_to)?,
-            verifier: text(verifier)?,
             nonce: text(nonce)?,
             state: SecureVec::from(state),
         })
@@ -444,7 +444,7 @@ impl<R: PluginRecords> StoreConnections<R> {
 
     /// The browser callback on an upstream's `connect_callback` path (IF §12.12): `path` is the request path,
     /// `query` its raw query. Takes the login state named by `state`, runs the upstream's auth instance
-    /// `login(Complete)` with the kept verifier and nonce, stores the GRANT and answers where to send the browser.
+    /// `login(Complete)` with the kept nonce and the plugin's STATE, stores the GRANT and answers where to send the browser.
     /// A state that is unknown, spent, expired or minted for another callback path, and a plugin SECURITY_CHECK
     /// (e.g. an `iss` mismatch), are the security-check page; any other failure is the failed page.
     pub async fn callback(&self, path: &str, query: &str) -> CallbackAnswer {
@@ -496,7 +496,6 @@ impl<R: PluginRecords> StoreConnections<R> {
                     callback_query: query,
                     state: row.state.as_slice(),
                     redirect_uri: &redirect_uri,
-                    code_verifier: &row.verifier,
                     nonce: &row.nonce,
                     connect: Some(row.upstream.as_str()),
                 },
@@ -535,10 +534,10 @@ impl<R: PluginRecords> StoreConnections<R> {
     /// route K10 mounts at `connect_callback` (round 21: so the operator's registered `redirect_uri` keeps
     /// working; a path another listener claim already holds refuses CONFIG under §12.26), which runs COMPLETE,
     /// stores the GRANT and redirects to `return_to`. Returns the URL for the plane to send the caller to.
-    /// Round 22: core mints `code_verifier` (32 random bytes, base64url), its S256 `code_challenge`, the state key
-    /// and the nonce with [`super::pkce`] (on `busbar_crypto::fill`/`digest`), passes L_CODE_CHALLENGE and
-    /// L_NONCE on BEGIN, keeps the verifier and nonce in its own login state beside the plugin's STATE (core
-    /// custody, encrypted, TTL as the hosted login cookie's), and passes L_CODE_VERIFIER and L_NONCE on COMPLETE.
+    /// Core mints the state key and the nonce with [`super::pkce`] (on `busbar_crypto::fill`), passes L_NONCE on
+    /// BEGIN and COMPLETE, and keeps the nonce in its own sealed login state beside the plugin's STATE (core custody,
+    /// encrypted, TTL as the hosted login cookie's). It mints no PKCE value: a plugin that needs one mints it and
+    /// keeps its verifier in that STATE.
     pub fn begin<'a>(
         &'a self,
         who: &'a Caller<'_>,
@@ -554,9 +553,6 @@ impl<R: PluginRecords> StoreConnections<R> {
                 .ok_or(RecordsDenied::Invalid)?;
             let return_to = self.return_to(return_to).ok_or(RecordsDenied::Invalid)?;
             let redirect_uri = self.redirect_uri(callback);
-            let verifier =
-                pkce::random_b64url(pkce::VERIFIER_BYTES).ok_or(RecordsDenied::Unavailable)?;
-            let challenge = pkce::code_challenge_s256(&verifier);
             let state_key =
                 pkce::random_b64url(pkce::STATE_BYTES).ok_or(RecordsDenied::Unavailable)?;
             let nonce = pkce::random_b64url(pkce::STATE_BYTES).ok_or(RecordsDenied::Unavailable)?;
@@ -575,7 +571,6 @@ impl<R: PluginRecords> StoreConnections<R> {
                         return_to: &return_to,
                         redirect_uri: &redirect_uri,
                         state_key: &state_key,
-                        code_challenge: &challenge,
                         nonce: &nonce,
                         connect: Some(upstream),
                         scope: None,
@@ -593,7 +588,6 @@ impl<R: PluginRecords> StoreConnections<R> {
                 subject: subject.to_owned(),
                 upstream: upstream.to_owned(),
                 return_to,
-                verifier,
                 nonce,
                 state,
             };
