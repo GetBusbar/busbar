@@ -317,6 +317,9 @@ pub(crate) struct Exchange {
     /// The guard's publication generation its connection was judged under ([`crate::guard::generation`], read
     /// once at the open, before its judgement or its lend): kept or shared under it, never lent under a later one.
     pub(crate) judged_under: u64,
+    /// The request body is open (`OpenDesc::open_body`) and not yet ended: a write is more of it, and only an
+    /// empty write ends it. Cleared once its end was handed over.
+    pub(crate) open_body: bool,
 }
 
 /// The exchange's slot in its entry: out while a call has it.
@@ -710,7 +713,15 @@ impl Exchange {
                 if let Some(slots) = self.sealed.take() {
                     conn.offer_sealed(slots);
                 }
-                let follows = !sending.body.is_empty();
+                // An open body rides only a session that multiplexes: its stream stays open while the answer is
+                // read. On any other the open is refused before a byte of it is sent.
+                if self.open_body && !conn.multiplexes() {
+                    tracing::warn!(
+                        "an open request body was refused: the far end's session does not multiplex"
+                    );
+                    return Poll::Ready(Err(ConnError::Refused));
+                }
+                let follows = self.open_body || !sending.body.is_empty();
                 match conn.poll_send_head(cx, &mut sending.head, follows) {
                     Poll::Pending => return Poll::Pending,
                     Poll::Ready(Err(failure)) => return self.attempt_ended(&failure),
@@ -722,7 +733,7 @@ impl Exchange {
             }
         };
         while sending.sent < sending.body.len() {
-            match conn.poll_send_body(cx, stream, &sending.body[sending.sent..], true) {
+            match conn.poll_send_body(cx, stream, &sending.body[sending.sent..], !self.open_body) {
                 Poll::Ready(Ok(0)) | Poll::Pending => return Poll::Pending,
                 Poll::Ready(Ok(n)) => sending.sent += n,
                 Poll::Ready(Err(failure)) => return self.attempt_ended(&failure),
@@ -798,6 +809,8 @@ impl Exchange {
         match self.send(cx, storage) {
             Poll::Pending => Err(ConnError::Pending),
             Poll::Ready(Err(error)) => Err(error),
+            // An open body: bytes are more of it, an empty write is its end (E_END).
+            Poll::Ready(Ok(stream)) if self.open_body => self.write_body(cx, stream, bytes),
             Poll::Ready(Ok(_)) if bytes.is_empty() => Ok(0),
             // A message-framing upstream carries messages after its open (a binary piece that ends its message;
             // the connection table's typed write is `Connector::write_native_message`).
@@ -805,6 +818,30 @@ impl Exchange {
                 self.write_message(cx, bytes, (false, true), storage)
             }
             Poll::Ready(Ok(_)) => Err(ConnError::Closed),
+        }
+    }
+
+    /// More of an open request body, as the session's windows take it (`Ok(0)` for a non-empty write is a
+    /// full window: the caller's ticket is woken). An empty write ends the body; nothing is written after it.
+    fn write_body(
+        &mut self,
+        cx: &mut Context<'_>,
+        stream: u64,
+        bytes: &[u8],
+    ) -> Result<usize, ConnError> {
+        let Some(mut conn) = shared::riding(&mut self.state) else {
+            return Err(ConnError::Closed);
+        };
+        let end = bytes.is_empty();
+        match conn.poll_send_body(cx, stream, bytes, end) {
+            Poll::Pending => Err(ConnError::Pending),
+            Poll::Ready(Err(failure)) => Err(self.attempt_failed(&failure)),
+            Poll::Ready(Ok(n)) => {
+                if end {
+                    self.open_body = false;
+                }
+                Ok(n)
+            }
         }
     }
 
@@ -1300,7 +1337,9 @@ impl super::Connector {
                 method: crate::off_path::conns::owned_bytes(desc.method),
                 target: crate::off_path::conns::owned_bytes(desc.head_target),
                 fields: super::opening_fields(desc.fields, owned),
-                body_len: (!desc.body.is_empty()).then(|| desc.body.len() as u64),
+                // An open body states no length: the transport frames it its own way (DATA frames).
+                body_len: (!desc.open_body && !desc.body.is_empty())
+                    .then(|| desc.body.len() as u64),
                 budget: (desc.timeout_ms != 0)
                     .then(|| started + Duration::from_millis(desc.timeout_ms)),
                 // A sealed value crosses a connection that is not secured only by the destination's own
@@ -1348,6 +1387,7 @@ impl super::Connector {
                 last_text: None,
                 closed_with: None,
                 judged_under: generation,
+                open_body: desc.open_body,
             };
             let mut held = super::Held::new().bounded(started, desc.timeout_ms);
             held.native = Some(NativeHeld::new(exchange, core));
