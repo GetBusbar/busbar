@@ -271,16 +271,6 @@ pub fn pbkdf2_hmac_sha256(
     Err(REFUSED)
 }
 
-/// Refused.
-pub fn pbkdf2_hmac_sha512(
-    _password: &[u8],
-    _salt: &[u8],
-    _iterations: u32,
-    _out: &mut [u8],
-) -> R<()> {
-    Err(REFUSED)
-}
-
 macro_rules! gcm {
     ($name:ident, $n:literal) => {
         /// Not a key.
@@ -340,21 +330,6 @@ pub mod aes_ctr {
 
     /// Refused.
     pub fn apply(_key: &[u8], _iv: &[u8; 16], _input: &[u8], _out: &mut [u8]) -> R<()> {
-        Err(REFUSED)
-    }
-}
-
-/// Refused.
-pub mod aes_cbc {
-    use super::{R, REFUSED};
-
-    /// Refused.
-    pub fn encrypt(_key: &[u8], _iv: &[u8; 16], _input: &[u8], _out: &mut [u8]) -> R<()> {
-        Err(REFUSED)
-    }
-
-    /// Refused.
-    pub fn decrypt(_key: &[u8], _iv: &[u8; 16], _input: &[u8], _out: &mut [u8]) -> R<()> {
         Err(REFUSED)
     }
 }

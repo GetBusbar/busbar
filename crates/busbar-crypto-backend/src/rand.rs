@@ -56,24 +56,3 @@ pub fn pbkdf2_hmac_sha256(
     pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA256, iterations, salt, password, out);
     Ok(())
 }
-
-/// PBKDF2-HMAC-SHA512 (RFC 8018) of `password` under `salt` with `iterations` (at least 1), into
-/// `out`, 1..=64 bytes: one PRF block (a longer output multiplies the cost, so it is refused). The
-/// software backend refuses no other parameter.
-pub fn pbkdf2_hmac_sha512(
-    password: &[u8],
-    salt: &[u8],
-    iterations: u32,
-    out: &mut [u8],
-) -> Result<(), Error> {
-    use aws_lc_rs::pbkdf2;
-    let iterations = core::num::NonZeroU32::new(iterations)
-        .ok_or(Error::Invalid("PBKDF2 needs at least one iteration"))?;
-    if !(1..=64).contains(&out.len()) {
-        return Err(Error::Invalid(
-            "PBKDF2-HMAC-SHA512 output is not 1..=64 bytes (one PRF block)",
-        ));
-    }
-    pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA512, iterations, salt, password, out);
-    Ok(())
-}
