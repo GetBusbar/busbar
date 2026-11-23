@@ -85,6 +85,8 @@ close_fds = { workspace = true }
 test-harness = ["busbar-kernel/store-kit"]
 
 [build-dependencies]
+# Gzips the admin API document the manifest declares (`[package.metadata.busbar.admin-openapi]`).
+flate2 = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]

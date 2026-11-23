@@ -314,8 +314,21 @@ fn register_root() {
     busbar_core_oauth2::install::<root::connector::AuthServerConns>();
 
     busbar_core_admin::install();
+    install_admin_openapi();
 
     root::linked::seal(ROOT_UNITS);
+}
+
+/// Installs the admin API document this build embeds (`ADMIN_OPENAPI_GZ`, from the manifest's
+/// `[package.metadata.busbar.admin-openapi]`) as the one `GET /api/v1/admin/openapi.json` serves.
+/// A build that embeds none installs nothing. The install is set once and repeats harmlessly, so
+/// every admin surface mount calls it too (`root::units_admin::mount`) and a surface never serves
+/// before it.
+pub(crate) fn install_admin_openapi() {
+    if let Some(gz) = ADMIN_OPENAPI_GZ {
+        let installed = busbar_core_admin::install_openapi_document(gz);
+        debug_assert!(installed, "one admin API document is installed per process");
+    }
 }
 
 fn register_diagnostics() {

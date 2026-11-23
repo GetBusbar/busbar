@@ -77,6 +77,9 @@ mod admin_planeverbs_cross_plane;
 #[path = "../../../../dist/default/tests/product/ledger_admin_views_legacy_leg.rs"]
 mod ledger_admin_views_legacy_leg;
 
+#[path = "../../../../dist/default/tests/product/admin_openapi_document.rs"]
+mod admin_openapi_document;
+
 #[path = "../../../../dist/default/tests/product/money_one_function_equivalence.rs"]
 mod money_one_function_equivalence;
 
