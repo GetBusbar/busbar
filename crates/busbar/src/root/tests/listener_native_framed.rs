@@ -369,7 +369,13 @@ async fn a_silent_connection_is_closed_at_the_first_byte_bound() {
             !wire.starts_with(b"HTTP/1.1 2"),
             "nothing is served to a connection that asked nothing"
         );
-        assert_eq!(observed.accepting_begins(), 1);
+        // T65 (709a708405): a plain connection is made at its peer's first byte, not at accept, so
+        // one that sends nothing never begins a framing session.
+        assert_eq!(
+            observed.accepting_begins(),
+            0,
+            "a connection that sent nothing began no framing session"
+        );
         assert!(heads(&observed.inputs()).is_empty());
     })
     .await;
