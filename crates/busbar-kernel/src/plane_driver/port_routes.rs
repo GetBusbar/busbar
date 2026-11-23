@@ -29,7 +29,7 @@ use busbar_ports::plane::{PlaneIn, PlanePort, RouteInfo};
 use busbar_ports::{CallCx, PortError};
 
 use super::port_auth::effective_classes;
-use crate::auth::route_record::{wire, PlaneMethods, RecordRefused, RouteRecord};
+use crate::auth::route_record::{wire, PlaneMethods, RecordRefused, RouteRecord, Who};
 
 /// How long the plane has to answer one admin call.
 const ADMIN_GRACE: Duration = Duration::from_secs(30);
@@ -173,7 +173,11 @@ impl std::error::Error for RouteRefused {}
 /// The loader already judged the admission by the contract's load rules against the image's own
 /// methods (`vocab::route1::check`); the mount table sees a port, not a method table, so the three
 /// rules that ask what the image implements are the loader's alone and are not asked again here.
-fn stated_record(port: &dyn PlanePort, r: &RouteInfo) -> Result<RouteRecord, RouteRefused> {
+fn stated_record(
+    port: &dyn PlanePort,
+    r: &RouteInfo,
+    auth: u32,
+) -> Result<RouteRecord, RouteRefused> {
     let (scope, money, callers, walk_kind) = port
         .route_admission(r.route)
         .ok_or(RouteRefused::NoAdmission { route: r.route })?;
@@ -190,7 +194,7 @@ fn stated_record(port: &dyn PlanePort, r: &RouteInfo) -> Result<RouteRecord, Rou
     };
     let record = RouteRecord::from_wire(
         r.flags,
-        r.auth,
+        auth,
         r.cred_header.as_deref(),
         &r.resource_kinds,
         &item,
@@ -229,10 +233,18 @@ pub fn plan(
     };
     let mut any_admin = false;
     for r in port.routes() {
+        // The callers the route admits, from its caller class (the one derivation, `Who::of_route`).
+        let auth = Who::of_route(
+            port.route_caller(r.route),
+            r.auth,
+            r.flags,
+            port.route_admission(r.route)
+                .map(|(scope, money, callers, _)| (scope, money, callers)),
+        );
         if !r.resource_kinds.is_empty() {
             let mut kinds = std::collections::BTreeSet::new();
             if r.flags != 0
-                || r.auth != AUTH_PRINCIPAL
+                || auth != AUTH_PRINCIPAL
                 || r.resource_kinds.len() > 8
                 || r.resource_kinds.iter().any(|kind| {
                     !busbar_plugin_abi::resource_admission::valid_kind(kind) || !kinds.insert(kind)
@@ -246,20 +258,20 @@ pub fn plan(
         if !alone {
             return Err(RouteRefused::Flags { route: r.route });
         }
-        let effective = effective_classes(r.auth, configured(r.route))
+        let effective = effective_classes(auth, configured(r.route))
             .map_err(|_| RouteRefused::Classes { route: r.route })?;
-        if special == ROUTE_ADMIN && r.auth != AUTH_OPERATOR {
+        if special == ROUTE_ADMIN && auth != AUTH_OPERATOR {
             return Err(RouteRefused::AdminAuth { route: r.route });
         }
-        if special == ROUTE_RECOVERY && r.auth != AUTH_PRINCIPAL {
+        if special == ROUTE_RECOVERY && auth != AUTH_PRINCIPAL {
             return Err(RouteRefused::RecoveryAuth { route: r.route });
         }
         let mounted = Mounted {
-            record: stated_record(port, r)?,
+            record: stated_record(port, r, auth)?,
             route: r.route,
             methods: r.methods,
             flags: r.flags,
-            auth: r.auth,
+            auth,
             effective,
             pattern: r.pattern.clone(),
             cred_header: r.cred_header.clone(),
