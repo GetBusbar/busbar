@@ -55,6 +55,20 @@ type WrapRules = Box<
     ) -> Arc<dyn busbar_kernel::appbuild::RootRules>,
 >;
 
+/// Author the auth section before a deployment is cloned into boot input, base files or an
+/// apply body. The data listener requires core-issued credentials; admin admission retains
+/// the bound operator instance. No implicit open relay is introduced by the serving fixture.
+pub(crate) fn operator_auth(
+    operator: &str,
+    signing_key: &std::path::Path,
+) -> busbar_contract::json::Value {
+    busbar_contract::json::json!({
+        "chain": ["keys"],
+        "admin_auth": [operator],
+        "signing_key": {"file": signing_key},
+    })
+}
+
 /// What a test serves: its whole configuration document and plugin policy, and the boot inputs
 /// the production boot derives from the files it was started from.
 pub(crate) struct AdminServing {
