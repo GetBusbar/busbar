@@ -2014,10 +2014,12 @@ impl<K: Calls + ?Sized> Task<'_, K> {
 /// that wakes only the caller's own held stream (`LK_CALLER`), a COMMIT whose every record is the
 /// caller's (`REC_CALLER`). A DATA unit drives no other write: its records are the caller's by the
 /// kernel's rule, not by the plane's choice. A chain DELETE, and a chain STORE with any further flag,
-/// stay refused. `None` for an intent that is no record write or caller wake.
+/// stay refused. `None` for an intent that is no record write or caller wake. The caller chain append
+/// is judged here by its shape alone; it is the caller's own only for a verified subject, which the
+/// DATA guard checks beside this ([`caller_chain_append`]).
 pub(crate) fn caller_scoped_write(intent: &Intent, lent: &Lent) -> Option<bool> {
     match intent {
-        Intent::Store { flags, .. } if *flags == LK_CALLER | LK_CHAIN => Some(true),
+        Intent::Store { .. } if caller_chain_append(intent) => Some(true),
         Intent::Store { flags, .. } | Intent::Delete { flags, .. } => {
             Some(flags & LK_CALLER != 0 && flags & LK_CHAIN == 0)
         }
@@ -2043,6 +2045,14 @@ pub(crate) fn caller_scoped_write(intent: &Intent, lent: &Lent) -> Option<bool> 
         }
         _ => None,
     }
+}
+
+/// Whether `intent` appends to the caller's own chain: a STORE whose flags are exactly
+/// `LK_CALLER | LK_CHAIN`. A DATA unit drives it only for a verified subject: the anonymous caller's
+/// scope is a session handle that whoever presents it shares, so it keeps no caller chain
+/// (`SessionError::UnverifiedCallerChain`).
+pub(crate) fn caller_chain_append(intent: &Intent) -> bool {
+    matches!(intent, Intent::Store { flags, .. } if *flags == LK_CALLER | LK_CHAIN)
 }
 
 /// Which screen a stage of a session's intents runs under.
