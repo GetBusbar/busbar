@@ -289,8 +289,8 @@ async fn test_admin_v1_config_apply_body_swaps_and_carries_health() {
     let applied = busbar_contract::json::parse_value(&resp.bytes().await.unwrap()).unwrap();
     assert_pending(&applied, "/listen");
     let members = pool_members(&client, addr, "apply-pool").await;
-    let m0 = members.iter().find(|m| m["model"] == "m0").unwrap();
-    let ma = members.iter().find(|m| m["model"] == "m-applied").unwrap();
+    let m0 = members.iter().find(|m| m["member"] == "m0").unwrap();
+    let ma = members.iter().find(|m| m["member"] == "m-applied").unwrap();
     assert_eq!(m0["usable"], false, "carried trip: {m0}");
     assert_eq!(ma["usable"], true, "fresh lane: {ma}");
 
@@ -489,11 +489,11 @@ async fn test_admin_v1_config_reload_swaps_disk_truth_and_carries_health() {
     let members = pool_members(&client, addr, "reload-pool").await;
     let m0 = members
         .iter()
-        .find(|m| m["model"] == "m0")
+        .find(|m| m["member"] == "m0")
         .expect("m0 present");
     let m_new = members
         .iter()
-        .find(|m| m["model"] == "m-new")
+        .find(|m| m["member"] == "m-new")
         .expect("m-new present");
     assert_eq!(
         m0["usable"], false,

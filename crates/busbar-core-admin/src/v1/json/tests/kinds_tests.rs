@@ -424,5 +424,5 @@ fn the_routing_view_reads_the_fallback_plane_s_words() {
     assert_eq!(descriptor["fields"][0]["name"], "pool");
     assert_eq!(descriptor["fields"][0]["label"], "Pool");
     assert_eq!(descriptor["default_sort"], "pool");
-    assert_eq!(descriptor["filters"], json!(["pool", "model"]));
+    assert_eq!(descriptor["filters"], json!(["pool", "member"]));
 }
