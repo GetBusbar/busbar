@@ -425,14 +425,14 @@ plugins:
       sha256: "c92729b4811679bdebaae40e60d02df6adb32247803ae15f85d9652a1bf952f5"
     alias: llm
     vocabulary: [llm, pool, pools, model, models, dialect, dialects, chat, completions, embedding, embeddings, token_input, token_output, token_cache, anthropic, openai, gemini, bedrock]
-    crate: busbar-plane-llm-plugin
+    crate: busbar-plane-models-plugin
     version_line: "1.0"
     service: none
     release_gate: optional
     gate: suite
     description: "First-party signed kind:plane plugin cdylib: the llm plane, packaged as a droppable busbar plugin. Drop the signed tarball into plugins/."
     busbar_checkout: true
-    declares: "plane-llm/declares.json"
+    declares: "plane-models/declares.json"
     # A twin repo seeded by the fleet tool's `plugin sync` (owner, 2026-09-30: every plugin repo a twin);
     # its crates land in it from busbar. Its first release is cut with the core version that pins it.
     released: false

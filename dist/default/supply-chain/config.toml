@@ -76,6 +76,11 @@ notes = "str0m-proto 0.7.0 from the MattJackson/str0m fork at 36833da, the crate
 [policy.tungstenite]
 audit-as-crates-io = true
 
+[[exemptions.agui-sdk]]
+version = "0.9.1"
+criteria = "safe-to-deploy"
+notes = "The AG-UI protocol types the llm plane (busbar-plane-models, pinned in dist/default) reads AG-UI pool callers with; default features off (serde, serde_json only), MIT; no imported audit from the trusted registries covers it. No self-audit is claimed."
+
 [[exemptions.ahash]]
 version = "0.8.12"
 criteria = "safe-to-deploy"
