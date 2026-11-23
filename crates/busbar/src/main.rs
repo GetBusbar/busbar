@@ -775,6 +775,21 @@ async fn run(
             root::exit::arm(&admitted);
         }
         if bootstrap_ready.converting() {
+            // Step 2a has opened the secret instances: resolve the legacy operator token and
+            // reread the held document with the same digest shape step 5 writes. Validation and
+            // the converting auth open must see that shape, as the restarted boot does.
+            let (deploy, defs) = if root::migrate::digest_held().unwrap_or_else(|error| die(error)) {
+                let loaded = busbar_kernel::load_config_from_disk_judged(
+                    &config_path,
+                    providers_override.as_deref(),
+                    ignore_overlay,
+                    config::EnvSubst::Strict,
+                    &config_rules,
+                ).unwrap_or_else(|error| die(error));
+                (loaded.deploy, loaded.defs)
+            } else {
+                (deploy, defs)
+            };
             // The converting boot opens the deployment's own instances under its full resolved
             // configuration and provider catalogs, so every authored and implicit (provider) auth
             // binding opens and settles its converting CONFIG (a 1.5.5 key file among them). No
