@@ -253,6 +253,7 @@ fn seat(driver: PortDriver, public_url: Option<&str>, written: Option<&str>) -> 
             .expect("the plane image identity"),
         ),
         instance: "plane-mounted".into(),
+        lane: PortSeat::instance_lane("plane-mounted"),
         request_routes: Arc::new(
             busbar_kernel::plane_driver::request_admission::RequestRoutes::new(
                 "plane-mounted",

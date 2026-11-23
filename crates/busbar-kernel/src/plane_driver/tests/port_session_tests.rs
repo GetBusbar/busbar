@@ -1599,6 +1599,7 @@ mod ticks {
                 .unwrap(),
             ),
             instance: "ticking-plane".into(),
+            lane: PortSeat::instance_lane("ticking-plane"),
             request_routes: Arc::new(
                 crate::plane_driver::request_admission::RequestRoutes::new(
                     "ticking-plane",

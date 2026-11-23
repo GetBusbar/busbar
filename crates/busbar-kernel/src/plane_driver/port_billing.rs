@@ -39,9 +39,10 @@ use crate::registry::Generation;
 use crate::teller::UnitCtx;
 
 /// What admitting one request needs.
-pub struct Admit<'a> {
-    /// The plane instance's configured name: the plane the unit's member set and lane are qualified by.
-    pub instance: &'a str,
+pub struct Admit {
+    /// The serving seat's instance lane ([`super::port::PortSeat::lane`]): the unit's member set
+    /// and its first lane, shared with the seat and never spelled per request.
+    pub lane: busbar_contract::kept::Text,
     /// The instance's declared usage classes, in its Statement's order: a count's class indexes them.
     pub classes: Arc<[String]>,
     /// The resolved caller key (the balance and the budget chain).
@@ -226,15 +227,16 @@ impl PortBilling {
     }
 
     /// Admits the request and opens it as a unit. A refusal (`LimitBlocked`) opened nothing and charged nothing.
-    pub fn open(&self, admit: Admit<'_>) -> Result<Unit, LimitBlocked> {
+    pub fn open(&self, admit: Admit) -> Result<Unit, LimitBlocked> {
         let Admit {
-            instance,
+            lane,
             classes,
             key,
             cost,
             arrived,
         } = admit;
-        let pool = super::money::instance_lane(instance);
+        // The seat's instance lane is the unit's member set and its first lane: the lane shares it.
+        let pool = String::from(lane.as_str());
         let grant = self.gov.try_admit(&cost, &key, &pool, arrived)?;
         let unit = self.keys.mint();
         let charge = grant.charge().clone();
@@ -243,7 +245,7 @@ impl PortBilling {
             UnitMoney {
                 key,
                 cost,
-                lane: pool.clone(),
+                lane: super::money::Lane::shared(lane),
                 pool,
                 classes: Arc::clone(&classes),
                 arrived,
@@ -285,7 +287,7 @@ impl PortBilling {
         &self,
         parent: UnitKey,
         key: &VirtualKey,
-        instance: &str,
+        lane: &busbar_contract::kept::Text,
         classes: Arc<[String]>,
     ) -> Result<Unit, busbar_contract::caps::ReasonCode> {
         let admitted = self.money.lineage_money(parent, key)?;
@@ -298,7 +300,7 @@ impl PortBilling {
         self.money.open_child(
             &admitted,
             child,
-            super::money::instance_lane(instance),
+            super::money::Lane::shared(lane.clone()),
             Arc::clone(&classes),
             FeeRefund::PlaneFeeUnits(Arc::default()),
         )?;

@@ -34,13 +34,22 @@ impl KernelServices {
         if caller.kind() != busbar_contract::kinds::codes::KindCode::Plane {
             return Err("native invocation owner is not a plane");
         }
-        if !self
+        match self
             .native_invocations
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(caller.incarnation().clone())
+            .entry(caller.incarnation().clone())
         {
-            return Err("native invocation owner already admitted");
+            std::collections::hash_map::Entry::Occupied(_) => {
+                return Err("native invocation owner already admitted");
+            }
+            // The instance's lane is spelled here, once as it is admitted: every unit it runs
+            // shares this text.
+            std::collections::hash_map::Entry::Vacant(seat) => {
+                seat.insert(crate::off_path::host_services::instance_lane(
+                    caller.namespace(),
+                ));
+            }
         }
         Ok(NativeInvocationAdmission {
             core: Arc::clone(self),
@@ -52,8 +61,20 @@ impl KernelServices {
         self.native_invocations
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(caller.incarnation())
+            .contains_key(caller.incarnation())
             || self.facts(caller).is_some()
+    }
+
+    /// The lane text of `caller`'s admitted instance (its native invocation lease, or its declared
+    /// facts), shared; `None` when it is admitted by neither.
+    fn invocation_lane(&self, caller: &Caller) -> Option<busbar_contract::kept::Text> {
+        let native = self
+            .native_invocations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(caller.incarnation())
+            .cloned();
+        native.or_else(|| self.admitted_lane(caller))
     }
 }
 
@@ -126,6 +147,8 @@ pub struct InvocationContext {
     record: Arc<crate::host_units::UnitRecord>,
     phase: Arc<crate::plane_driver::request_admission::AdmissionPhase>,
     signed_authority: Option<Arc<crate::governance::current_credential::VerifiedKeyAuthority>>,
+    /// The instance's own lane text, shared from its admission: never spelled per unit.
+    lane: busbar_contract::kept::Text,
 }
 
 /// One hook notification's authority ([`InvocationContext::hook_grant`]): the exact request it
@@ -141,9 +164,10 @@ impl InvocationContext {
         caller: Caller,
         unit: u64,
     ) -> Result<Self, &'static str> {
-        if !generation.core.invocation_admitted(&caller) {
-            return Err(super::NOT_ADMITTED);
-        }
+        let lane = generation
+            .core
+            .invocation_lane(&caller)
+            .ok_or(super::NOT_ADMITTED)?;
         let record = generation
             .core
             .units()
@@ -165,9 +189,9 @@ impl InvocationContext {
             .invocation_signed_authority(unit, &caller, &record);
         Ok(Self {
             data_gate,
-
             generation,
             caller,
+            lane,
             unit,
             record,
             phase,
@@ -202,6 +226,12 @@ impl InvocationContext {
     /// The instance's name as shared text: the caller's own name, shared, never copied.
     pub fn instance_name(&self) -> busbar_contract::kept::Text {
         busbar_contract::kept::Text::from(Arc::clone(self.caller.namespace()))
+    }
+
+    /// The instance's own lane, `<instance><PLANE_LANE_SEP>`, as the shared text its admission
+    /// spelled once: a unit's money reads it rather than spelling its own.
+    pub(crate) fn instance_lane(&self) -> &busbar_contract::kept::Text {
+        &self.lane
     }
 
     pub fn is_live(&self) -> bool {
