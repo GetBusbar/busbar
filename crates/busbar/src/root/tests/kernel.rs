@@ -28,7 +28,7 @@ fn measurement_card_history_keeps_exact_open_classes_and_legacy_absence() {
     );
     let rates = fields.rates();
     let raw = rates.raw();
-    let card = super::card_from_raw(&raw);
+    let card = super::rate_card_from_raw(&raw);
     assert!(!card.pricing_enabled());
     let form = super::PriceTableForm::of(&raw, &card);
     assert_eq!(form.to_fields(), fields);
@@ -163,7 +163,7 @@ fn every_config_apply_records_the_generation_that_wrote_it() {
 fn the_card_an_apply_builds_carries_its_configured_fee_at_the_one_scale() {
     let holder = RootHistory::default();
     holder.apply(
-        super::card_from_config(
+        super::rate_card_from_config(
             std::iter::empty::<(&str, busbar_contract::billing::RawTierRates)>(),
             7,
             true,
@@ -233,10 +233,10 @@ fn a_card_edit_mid_window_prices_an_open_class_in_both_eras_and_refuses_neither(
     };
 
     let holder = RootHistory::default();
-    holder.apply(super::card_from_raw(&raw(&before)), 1_000);
-    holder.apply(super::card_from_raw(&raw(&after)), 2_000);
+    holder.apply(super::rate_card_from_raw(&raw(&before)), 1_000);
+    holder.apply(super::rate_card_from_raw(&raw(&after)), 2_000);
     let history = holder.history().expect("two applies are a history");
-    let live = super::card_from_raw(&raw(&after));
+    let live = super::rate_card_from_raw(&raw(&after));
 
     let earned_before = std::collections::BTreeMap::from([("search_units".to_string(), 1_000_000)]);
     let earned_after = std::collections::BTreeMap::from([("search_units".to_string(), 2_000_000)]);
@@ -277,10 +277,10 @@ fn a_fee_edit_mid_window_prices_each_era_at_the_plane_fee_in_force() {
         plane_fees,
     };
     let holder = RootHistory::default();
-    holder.apply(super::card_from_raw(&raw(&before)), 1_000);
-    holder.apply(super::card_from_raw(&raw(&after)), 2_000);
+    holder.apply(super::rate_card_from_raw(&raw(&before)), 1_000);
+    holder.apply(super::rate_card_from_raw(&raw(&after)), 2_000);
     let history = holder.history().expect("two applies are a history");
-    let live = super::card_from_raw(&raw(&after));
+    let live = super::rate_card_from_raw(&raw(&after));
     let lane = plane_fee_lane("tp");
     let two = std::collections::BTreeMap::from([(PER_REQUEST.to_string(), 2)]);
     let one = std::collections::BTreeMap::from([(PER_REQUEST.to_string(), 1)]);
@@ -505,15 +505,15 @@ fn the_usage_read_answers_with_the_process_history() {
         }
     }
     assert!(
-        ROOT_CARD.history().is_none(),
+        ROOT_RATE_CARD.history().is_none(),
         "the child starts with no resolved history"
     );
-    ROOT_CARD.apply(busbar_kernel_ledger::cost::RateCard::absent(3), 1_000);
-    ROOT_CARD.apply(busbar_kernel_ledger::cost::RateCard::absent(11), 2_000);
+    ROOT_RATE_CARD.apply(busbar_kernel_ledger::cost::RateCard::absent(3), 1_000);
+    ROOT_RATE_CARD.apply(busbar_kernel_ledger::cost::RateCard::absent(11), 2_000);
     let held = PriceTableRepricer
         .history()
         .expect("two actual applies are visible to the usage read");
-    let process = ROOT_CARD
+    let process = ROOT_RATE_CARD
         .history()
         .expect("the process holds those applies");
     assert!(
@@ -526,12 +526,12 @@ fn the_usage_read_answers_with_the_process_history() {
         Some(busbar_kernel_ledger::cost::HistorySeq(1)),
         "the read names the second real entry"
     );
-    ROOT_CARD.apply(busbar_kernel_ledger::cost::RateCard::absent(29), 3_000);
+    ROOT_RATE_CARD.apply(busbar_kernel_ledger::cost::RateCard::absent(29), 3_000);
     let next = PriceTableRepricer
         .history()
         .expect("the subsequent apply is visible");
     assert_eq!(next.len(), 3);
-    assert!(Arc::ptr_eq(&next, &ROOT_CARD.history().unwrap()));
+    assert!(Arc::ptr_eq(&next, &ROOT_RATE_CARD.history().unwrap()));
     assert_eq!(held.len(), 2, "the earlier reader keeps its own snapshot");
     println!("{WITNESS}");
 }
@@ -638,9 +638,9 @@ async fn actual_card_store_and_root_rate_apply_gate_the_real_app_generation_comm
         plane_fees: fee_of(BOOT_FEE),
         ..Default::default()
     };
-    ROOT_CARD.keep_in_store(core, 1).unwrap();
-    ROOT_CARD.card_applied(&boot, "actual boot");
-    ROOT_CARD.boot_in_store(None).await.unwrap();
+    ROOT_RATE_CARD.keep_in_store(core, 1).unwrap();
+    ROOT_RATE_CARD.rate_card_applied(&boot, "actual boot");
+    ROOT_RATE_CARD.boot_in_store(None).await.unwrap();
     let build = async |fee, prior: Option<&busbar_kernel::state::App>| {
         let mut cfg = busbar_kernel::config::resolve(&deploy, &Default::default())
             .expect("the actual product deployment resolves for this generation");
@@ -671,7 +671,7 @@ async fn actual_card_store_and_root_rate_apply_gate_the_real_app_generation_comm
     let (boot_app, limits) = build(BOOT_FEE, None).await;
     limits.keep().await.unwrap();
     let handle = busbar_kernel::state::AppHandle::new(boot_app);
-    let pinned = ROOT_CARD.pin().unwrap();
+    let pinned = ROOT_RATE_CARD.pin().unwrap();
     for (fee, fail_activation) in [(FIRST_FEE, false), (SECOND_FEE, true)] {
         let before = handle.load();
         let before_generation = before
@@ -679,7 +679,7 @@ async fn actual_card_store_and_root_rate_apply_gate_the_real_app_generation_comm
             .load(std::sync::atomic::Ordering::Acquire);
         let before_limits = busbar_kernel::config::limits::installed();
         let before_era = PriceTableRepricer.era_at(busbar_kernel::store::now_ms());
-        let before_own = ROOT_CARD.card_store().unwrap().own();
+        let before_own = ROOT_RATE_CARD.rate_card_store().unwrap().own();
         let card = busbar_kernel::config::card::CardFields {
             plane_fees: fee_of(fee),
             ..Default::default()
@@ -700,7 +700,7 @@ async fn actual_card_store_and_root_rate_apply_gate_the_real_app_generation_comm
             .commit_rates_and_swap(next, || Ok(()), limits, "actual generation refusal")
             .await
             .is_err());
-        let store = ROOT_CARD.card_store().unwrap();
+        let store = ROOT_RATE_CARD.rate_card_store().unwrap();
         let candidate = store.pending().unwrap();
         assert!(Arc::ptr_eq(&handle.load(), &before));
         assert_eq!(handle.load().config_version, before.config_version);
@@ -744,7 +744,7 @@ async fn actual_card_store_and_root_rate_apply_gate_the_real_app_generation_comm
         );
         assert!(store.pending().is_none());
     }
-    assert_eq!(ROOT_CARD.card_store().unwrap().entries().len(), 3);
+    assert_eq!(ROOT_RATE_CARD.rate_card_store().unwrap().entries().len(), 3);
     assert_eq!(
         pinned
             .view()
@@ -808,7 +808,7 @@ fn fields_at(price: f64) -> busbar_kernel::config::card::CardFields {
         present: true,
         plane_fees: &fees,
     };
-    super::PriceTableForm::of(&raw, &super::card_from_raw(&raw)).to_fields()
+    super::PriceTableForm::of(&raw, &super::rate_card_from_raw(&raw)).to_fields()
 }
 async fn seed_price(
     core: &busbar_kernel::persistence::facade::CoreStore,
@@ -867,10 +867,10 @@ async fn price_holder(
 ) -> &'static RootHistory {
     let holder: &'static RootHistory = Box::leak(Box::default());
     holder.keep_in_store(core, 7).unwrap();
-    holder.card_applied(card, "fixture boot");
+    holder.rate_card_applied(card, "fixture boot");
     holder.boot_in_store(None).await.unwrap();
     holder
-        .card_store()
+        .rate_card_store()
         .unwrap()
         .stop_background()
         .await
@@ -992,7 +992,10 @@ async fn a_restart_after_store_chunks_prices_every_posting_at_the_card_in_force_
     let holder = price_holder(core.clone(), &fields_at(5.0)).await;
     let restarted = price_holder(core, &fields_at(5.0)).await;
     assert_eq!(figures(restarted), figures(holder));
-    assert_eq!(restarted.card_store().unwrap().entries()[0].card, large);
+    assert_eq!(
+        restarted.rate_card_store().unwrap().entries()[0].card,
+        large
+    );
     assert_eq!(restarted.len(), 2, "both eras survive native persistence");
 }
 #[tokio::test]
@@ -1002,7 +1005,7 @@ async fn a_rate_apply_the_journal_refuses_leaves_the_card_in_force_unchanged() {
     faults
         .refuse
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    let store = holder.card_store().unwrap();
+    let store = holder.rate_card_store().unwrap();
     assert!(store
         .prepare(&fields_at(5.0), "refused change")
         .await
@@ -1021,7 +1024,7 @@ async fn a_rate_card_the_log_owes_after_a_failed_roll_is_not_published_while_unc
     faults
         .unknown_after
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    let store = holder.card_store().unwrap();
+    let store = holder.rate_card_store().unwrap();
     assert!(store
         .prepare(&fields_at(5.0), "lost native reply")
         .await
@@ -1051,10 +1054,10 @@ async fn a_rate_apply_before_the_book_is_bound_is_refused() {
     holder
         .keep_in_store(crate::root::real_store::core().await, 7)
         .unwrap();
-    holder.card_applied(&card, "boot");
+    holder.rate_card_applied(&card, "boot");
     holder.boot_in_store(None).await.unwrap();
     holder
-        .card_store()
+        .rate_card_store()
         .unwrap()
         .prepare(&fields_at(5.0), "bound change")
         .await
@@ -1065,7 +1068,7 @@ async fn a_rate_apply_before_the_book_is_bound_is_refused() {
         .commit();
     assert_eq!(holder.len(), 2);
     holder
-        .card_store()
+        .rate_card_store()
         .unwrap()
         .stop_background()
         .await
@@ -1076,7 +1079,7 @@ async fn no_data_dir_or_no_arming_keeps_the_boot_card_and_journals_nothing() {
     let holder = price_holder(crate::root::real_store::core().await, &fields_at(3.0)).await;
     assert_eq!(holder.len(), 1);
     assert_eq!(
-        holder.card_store().unwrap().entries().len(),
+        holder.rate_card_store().unwrap().entries().len(),
         1,
         "canonical prices require no disk or separate node journal"
     );
@@ -1093,7 +1096,7 @@ fn an_applied_card_round_trips_the_journal_as_the_same_card_on_every_plane() {
         present: true,
         plane_fees: &fees,
     };
-    let card = super::card_from_raw(&raw);
+    let card = super::rate_card_from_raw(&raw);
     let applied = super::PriceTableApplied {
         effective_from: APPLIED_B,
         appended_at: APPLIED_B,
@@ -1151,7 +1154,7 @@ fn an_applied_card_round_trips_the_journal_as_the_same_card_on_every_plane() {
         present: false,
         plane_fees: &fees,
     };
-    let card = super::card_from_raw(&absent);
+    let card = super::rate_card_from_raw(&absent);
     let rebuilt = super::PriceTableForm::of(&absent, &card).card();
     assert!(!rebuilt.pricing_enabled());
     assert_eq!(rebuilt.fee(), 9);
@@ -1217,7 +1220,7 @@ fn a_restore_whose_prefix_lacks_the_corrections_base_refuses_it() {
             &history,
             super::CorrectionBase::Key {
                 key: busbar_kernel_ledger::cost::EntryKey::new(999, [8; 8], 0),
-                card_digest: [0; 32]
+                rate_card_digest: [0; 32]
             }
         ),
         Err(super::BaseMismatch::MissingBase)
@@ -1231,7 +1234,7 @@ fn a_restore_whose_base_digest_differs_refuses_the_correction() {
             &history,
             super::CorrectionBase::Key {
                 key,
-                card_digest: [5; 32]
+                rate_card_digest: [5; 32]
             }
         ),
         Err(super::BaseMismatch::BaseDigest)
@@ -1296,14 +1299,14 @@ async fn a_stored_chain_that_does_not_verify_never_disarms_the_card_journal() {
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let restarted = RootHistory::default();
     restarted.keep_in_store(core, 7).unwrap();
-    restarted.card_applied(&fields_at(3.0), "restart");
+    restarted.rate_card_applied(&fields_at(3.0), "restart");
     assert!(
         restarted.boot_in_store(None).await.is_err(),
         "malformed canonical price facts must refuse boot"
     );
     assert!(restarted.keeps_store());
     assert!(
-        restarted.card_store().is_none(),
+        restarted.rate_card_store().is_none(),
         "unverified canonical history is not published"
     );
 }
@@ -1321,7 +1324,7 @@ async fn store_card_history_ignores_absent_and_unusable_data_directories_without
     for _ in 0..2 {
         let holder = price_holder(core.clone(), &fields_at(3.0)).await;
         holder
-            .card_store()
+            .rate_card_store()
             .unwrap()
             .prepare(&fields_at(5.0), "configuration change")
             .await
@@ -1345,7 +1348,7 @@ async fn a_store_amendment_keeps_its_pinned_base_and_calls_the_store_outside_the
     let (core, faults) = native_price_backend().await;
     let boot = fields_at(3.0);
     let holder = price_holder(core, &boot).await;
-    let store = holder.card_store().unwrap();
+    let store = holder.rate_card_store().unwrap();
     let base = store.own().unwrap().0;
     let mut changed = boot.clone();
     changed.per_request_fee = 5;
@@ -1481,7 +1484,7 @@ fn correction_rebuild_refuses_unknown_keys_digest_mismatches_and_ordinary_legacy
                 &history,
                 super::CorrectionBase::Key {
                     key: missing,
-                    card_digest: digest
+                    rate_card_digest: digest
                 }
             ),
             Err(super::BaseMismatch::MissingBase)
@@ -1492,14 +1495,14 @@ fn correction_rebuild_refuses_unknown_keys_digest_mismatches_and_ordinary_legacy
             &history,
             super::CorrectionBase::Key {
                 key,
-                card_digest: [5; 32]
+                rate_card_digest: [5; 32]
             }
         ),
         Err(super::BaseMismatch::BaseDigest)
     ));
     let legacy = super::CorrectionBase::LegacyOrdinal {
         seq: HistorySeq(0),
-        card_digest: digest,
+        rate_card_digest: digest,
     };
     assert!(matches!(
         correction.rebuild_over(&history, legacy),
@@ -1520,7 +1523,7 @@ fn legacy_correction_replay_uses_original_identity_and_checks_the_original_sole_
     let (mut history, correction, key) = keyed_correction_fixture();
     let legacy = super::CorrectionBase::LegacyOrdinal {
         seq: HistorySeq(0),
-        card_digest: history.entry(&key).unwrap().card().digest(),
+        rate_card_digest: history.entry(&key).unwrap().card().digest(),
     };
     let draft = |fee| PriceEntryDraft {
         effective_from: 0,
