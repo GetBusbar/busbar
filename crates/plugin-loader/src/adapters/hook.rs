@@ -46,7 +46,7 @@ pub struct HookAdapter<N: Needs> {
     /// The image declared `M_ON_IO` (exactly one of `on` / `on_io` is declared).
     io: bool,
     /// Where the METRIC records of an OK answer go (core's recorder, by the instance's configured name); `None`
-    /// when the image declared no metric or core installed no recorder.
+    /// when the image declared no metric or the registry holds no recorder.
     metrics: Option<Arc<dyn MetricSink>>,
 }
 
