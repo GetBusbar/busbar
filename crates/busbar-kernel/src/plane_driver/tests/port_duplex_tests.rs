@@ -9,8 +9,10 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll, Waker};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
+
+use tokio::sync::mpsc;
 
 use busbar_plugin_abi::plane::{
     ATT_RETRY, CARRIER_WEBSOCKET, FC_SERVER, FROM_CLIENT, FROM_CORE, FROM_UPSTREAM, MSG_BINARY,
@@ -245,37 +247,68 @@ enum Step {
     Far(Result<Option<UpMessage>, SendFailed>),
 }
 
-/// The one script both fakes play: a side is ready only when the next step is its own.
-#[derive(Default)]
+/// The one script both sides play: a caller's step is put on the caller's queue (which the session's
+/// [`ClientMessages`] reads) when it comes up, and the far end's step is ready only when it is the next
+/// step and the caller's side read every step before it.
 struct Script {
     steps: Mutex<VecDeque<Step>>,
-    waiting: Mutex<Vec<Waker>>,
-    caller_polls: AtomicUsize,
+    to_caller: mpsc::Sender<ClientEvent>,
+    from_caller: Mutex<Option<mpsc::Receiver<ClientEvent>>>,
 }
 
 impl Script {
     fn of(steps: Vec<Step>) -> Arc<Self> {
-        Arc::new(Self {
+        // Room for every step: the caller's steps that come up together are queued together.
+        let (to_caller, from_caller) = mpsc::channel(steps.len().max(1));
+        let script = Self {
             steps: Mutex::new(steps.into()),
-            ..Self::default()
-        })
+            to_caller,
+            from_caller: Mutex::new(Some(from_caller)),
+        };
+        script.hand_caller(&mut script.steps.lock().unwrap());
+        Arc::new(script)
     }
 
-    fn take(&self, cx: &mut Context<'_>, caller: bool) -> Poll<Step> {
+    /// The caller's steps at the front go to the caller's queue, in order.
+    fn hand_caller(&self, steps: &mut VecDeque<Step>) {
+        while let Some(Step::Caller(_)) = steps.front() {
+            let Some(Step::Caller(event)) = steps.pop_front() else {
+                unreachable!("the step just seen");
+            };
+            self.to_caller
+                .try_send(event)
+                .expect("the caller's queue has room for every step");
+        }
+    }
+
+    /// The caller's side of the session, over the caller's queue (made once per script).
+    fn caller(&self) -> ClientMessages {
+        let from_caller = self
+            .from_caller
+            .lock()
+            .unwrap()
+            .take()
+            .expect("one caller's side per script");
+        ClientMessages::new(from_caller, None)
+    }
+
+    /// How many of the caller's steps are queued and not read.
+    fn unread(&self) -> usize {
+        self.to_caller.max_capacity() - self.to_caller.capacity()
+    }
+
+    /// The far end's next step. `Pending` while it is not the next one; the relay asks again each time it
+    /// waits, so the caller's read lets it on.
+    fn take_far(&self) -> Poll<Result<Option<UpMessage>, SendFailed>> {
         let mut steps = self.steps.lock().unwrap();
-        let mine = matches!(
-            (steps.front(), caller),
-            (Some(Step::Caller(_)), true) | (Some(Step::Far(_)), false)
-        );
-        if !mine {
-            self.waiting.lock().unwrap().push(cx.waker().clone());
+        if self.unread() > 0 || !matches!(steps.front(), Some(Step::Far(_))) {
             return Poll::Pending;
         }
-        let step = steps.pop_front().expect("the step just seen");
-        for waker in self.waiting.lock().unwrap().drain(..) {
-            waker.wake();
-        }
-        Poll::Ready(step)
+        let Some(Step::Far(event)) = steps.pop_front() else {
+            unreachable!("the step just seen");
+        };
+        self.hand_caller(&mut steps);
+        Poll::Ready(event)
     }
 }
 
@@ -295,28 +328,31 @@ fn answers(flags: u32, bytes: &[u8]) -> Step {
 
 /// The caller's side: the sink the session writes to and the messages it reads.
 struct Side {
-    script: Arc<Script>,
+    messages: ClientMessages,
     items: Mutex<Vec<ToClient>>,
     /// How many items the caller's side takes before it is gone (`None` = all).
     takes: Option<usize>,
-    endings: Mutex<Vec<Ending>>,
     /// `false` = the request is not an upgrade: its client side takes no messages.
     upgrade: bool,
 }
 
 impl Side {
-    fn new(script: &Arc<Script>) -> Self {
+    fn new(script: &Script) -> Self {
         Self {
-            script: Arc::clone(script),
+            messages: script.caller(),
             items: Mutex::new(Vec::new()),
             takes: None,
-            endings: Mutex::new(Vec::new()),
             upgrade: true,
         }
     }
 
     fn items(&self) -> Vec<ToClient> {
         self.items.lock().unwrap().clone()
+    }
+
+    /// Why the session was told it ends, when not in order (the relay tells it once).
+    fn endings(&self) -> Vec<Ending> {
+        self.messages.cause().into_iter().collect()
     }
 }
 
@@ -332,23 +368,8 @@ impl ClientSink for Side {
         Poll::Ready(true)
     }
 
-    fn messages(&self) -> Option<&dyn ClientMessages> {
-        self.upgrade.then_some(self as &dyn ClientMessages)
-    }
-}
-
-impl ClientMessages for Side {
-    fn poll_message(&self, cx: &mut Context<'_>) -> Poll<ClientEvent> {
-        self.script.caller_polls.fetch_add(1, Ordering::SeqCst);
-        match self.script.take(cx, true) {
-            Poll::Ready(Step::Caller(event)) => Poll::Ready(event),
-            Poll::Ready(Step::Far(_)) => unreachable!("the script hands a side only its own step"),
-            Poll::Pending => Poll::Pending,
-        }
-    }
-
-    fn ending(&self, cause: Ending) {
-        self.endings.lock().unwrap().push(cause);
+    fn messages(&self) -> Option<&ClientMessages> {
+        self.upgrade.then_some(&self.messages)
     }
 }
 
@@ -440,10 +461,7 @@ impl UpChunks for Rest {
 
     async fn next_message(&mut self) -> Result<Option<UpMessage>, SendFailed> {
         let script = Arc::clone(&self.script);
-        match std::future::poll_fn(|cx| script.take(cx, false)).await {
-            Step::Far(event) => event,
-            Step::Caller(_) => unreachable!("the script hands a side only its own step"),
-        }
+        std::future::poll_fn(|_| script.take_far()).await
     }
 
     async fn write_message(&mut self, flags: u32, bytes: Vec<u8>) -> bool {
@@ -593,7 +611,8 @@ struct Ran {
     wire: Arc<Wire>,
     usage: Vec<(String, u64)>,
     last_shown: Vec<(String, u64)>,
-    caller_polls: usize,
+    /// The caller's steps queued and never read by the session.
+    caller_unread: usize,
 }
 
 impl Session {
@@ -636,7 +655,7 @@ impl Session {
             (result, totals(task.usage()))
         };
         let last_shown = fx.last_shown();
-        let endings = caller.endings.lock().unwrap().clone();
+        let endings = caller.endings();
         Ran {
             result,
             side_items: caller.items(),
@@ -644,7 +663,7 @@ impl Session {
             wire,
             usage,
             last_shown,
-            caller_polls: script.caller_polls.load(Ordering::SeqCst),
+            caller_unread: script.unread(),
             plane,
         }
     }
@@ -759,7 +778,8 @@ fn the_101_carries_the_planes_own_pairs() {
 
 #[test]
 fn a_far_end_that_refuses_the_handshake_is_answered_before_any_101() {
-    let script = Script::of(Vec::new());
+    // The caller already said something: it is never read before a 101.
+    let script = Script::of(vec![says(TEXT, b"early")]);
     let plane = Plane::default();
     // The first member answers 503: the plane fails the attempt. The second cannot be reached.
     pieces(&plane, vec![vec![It::Attempt(ATT_RETRY, FC_SERVER)]]);
@@ -796,8 +816,8 @@ fn a_far_end_that_refuses_the_handshake_is_answered_before_any_101() {
         "nothing reaches the caller before a member accepted: no 101, so the answer is still HTTP's"
     );
     assert_eq!(
-        script.caller_polls.load(Ordering::SeqCst),
-        0,
+        script.unread(),
+        1,
         "the caller's side is not read before the 101"
     );
     assert!(far.wire.written().is_empty(), "no message before a 101");
@@ -1135,10 +1155,11 @@ fn a_nested_declared_length_reply_stops_its_producer_at_the_existing_bound() {
 #[test]
 fn a_request_that_is_not_an_upgrade_is_never_relayed() {
     // The same plane and far end, on a client side that takes no messages (any request but an upgrade).
-    let ran = Session::new(Vec::new(), vec![commit(), vec![It::End]])
+    // The caller said something: a client side that takes no messages never reads it.
+    let ran = Session::new(vec![says(TEXT, b"early")], vec![commit(), vec![It::End]])
         .run_with(|side| side.upgrade = false, |_| {});
     assert!(ran.result.is_ok(), "{:?}", ran.result);
-    assert_eq!(ran.caller_polls, 0, "no message is read from the caller");
+    assert_eq!(ran.caller_unread, 1, "no message is read from the caller");
     let handed = ran.plane.handed();
     assert_eq!(
         handed.iter().map(|piece| piece.2).collect::<Vec<_>>(),
@@ -1393,6 +1414,109 @@ fn c_session_order_timer_and_client_pieces_are_delivered_in_turn() {
             "head 101".to_owned(),
             format!("msg {TEXT} answered"),
             format!("msg {TEXT} woken"),
+            "end".to_owned(),
+        ]
+    );
+}
+
+/// STREAMS-P3 §2.6 (a bridging plane opens its caller with events of its own): the answer that commits
+/// with RESPOND(101) may also carry MSG items. The caller gets the 101 first, then those messages in the
+/// order the plane wrote them, and only then anything the relay hands on.
+#[test]
+fn the_messages_of_the_committing_answer_follow_the_101_in_the_order_written() {
+    let ran = Session::new(
+        vec![says(TEXT, b"c"), Step::Caller(ClientEvent::Closed)],
+        vec![
+            [
+                commit(),
+                vec![
+                    It::Msg(TEXT, b"session.created"),
+                    It::Msg(BINARY, &[7]),
+                    It::Msg(TEXT, b"third"),
+                ],
+            ]
+            .concat(),
+            vec![It::Msg(TEXT, b"after")],
+            over(),
+        ],
+    )
+    .run();
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    assert_eq!(
+        client_view(&ran.side_items),
+        [
+            "head 101".to_owned(),
+            format!("msg {TEXT} session.created"),
+            format!("msg {BINARY} \u{7}"),
+            format!("msg {TEXT} third"),
+            format!("msg {TEXT} after"),
+            "end".to_owned(),
+        ],
+        "the committing answer's messages follow its 101, in the plane's order"
+    );
+    assert_eq!(
+        ran.plane.handed()[1..],
+        [
+            (FROM_CLIENT, 0, P_TEXT | P_FIN, b"c".to_vec()),
+            (FROM_CLIENT, 0, P_END, Vec::new()),
+        ]
+    );
+}
+
+/// STREAMS-P3 §2.6 (one WAKE_AT for two deadlines): a session holds one wake time, the plane's last
+/// stated. A WAKE_AT replaces the one before it (an earlier deadline is armed over a later one), and the
+/// plane re-arms on every P_TIMER for its next deadline. A replaced wake time never fires: there is no
+/// second timer.
+#[test]
+fn one_wake_time_serves_two_deadlines_rearmed_on_each_timer_piece() {
+    let start = Instant::now();
+    let now = crate::store::monotonic_ns();
+    let ms = |n: u64| now + n * 1_000_000;
+    let (replaced, near, next) = (250, 50, 600);
+    let ran = Session::new(
+        vec![says(TEXT, b"c")],
+        vec![
+            [commit(), vec![It::WakeAt(ms(replaced))]].concat(),
+            // The caller's message brings an earlier deadline: it replaces the wake time.
+            vec![It::WakeAt(ms(near))],
+            // The earlier deadline is due: the plane re-arms for its next one.
+            vec![It::Msg(TEXT, b"near"), It::WakeAt(ms(next))],
+            [vec![It::Msg(TEXT, b"next")], over()].concat(),
+        ],
+    )
+    .run();
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    let handed = ran.plane.handed();
+    let order: Vec<(u32, u32)> = handed[1..]
+        .iter()
+        .map(|(from, _, flags, _)| (*from, *flags))
+        .collect();
+    assert_eq!(
+        order,
+        [
+            (FROM_CLIENT, P_TEXT | P_FIN),
+            (FROM_CORE, P_TIMER),
+            (FROM_CORE, P_TIMER)
+        ],
+        "one timer piece per deadline the plane armed last"
+    );
+    let spans = ran.plane.spans.lock().unwrap().clone();
+    let first = spans[2].0.duration_since(start);
+    let second = spans[3].0.duration_since(start);
+    assert!(
+        first >= Duration::from_millis(near) && first < Duration::from_millis(replaced),
+        "the earlier deadline fired first and the replaced one did not: {first:?}"
+    );
+    assert!(
+        second >= Duration::from_millis(next),
+        "the re-armed deadline fired at its time, not at the replaced one: {second:?}"
+    );
+    assert_eq!(
+        client_view(&ran.side_items),
+        [
+            "head 101".to_owned(),
+            format!("msg {TEXT} near"),
+            format!("msg {TEXT} next"),
             "end".to_owned(),
         ]
     );
