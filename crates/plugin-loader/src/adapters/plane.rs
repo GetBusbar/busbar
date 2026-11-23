@@ -1036,8 +1036,9 @@ struct Seen {
     protocol_slot: bool,
     /// A W_NEEDS with no FORWARD before it: the raised need of a `piece(FROM_UPSTREAM)` answer.
     raised: bool,
-    /// An ATTEMPT classed FC_RETRY_ELSEWHERE: the one failure a raised need may ride.
-    retry_elsewhere: bool,
+    /// An ATTEMPT whose verdict continues the walk (ATT_RETRY or ATT_HARD, any class): the failure a raised
+    /// need may ride.
+    continues_walk: bool,
 }
 
 /// A misplaced record: FAULT BadRecords naming the tag.
@@ -1140,8 +1141,8 @@ fn walk(
         }
         sink(out);
     }
-    // A raised need rides only the failure that says another member may serve the request.
-    if s.raised && !s.retry_elsewhere {
+    // A raised need rides only an attempt answer that continues the walk: another member may serve the request.
+    if s.raised && !s.continues_walk {
         return Err(misplaced(g::FACT_TEXT));
     }
     let late = s.forward && (s.intent || s.client);
@@ -1317,15 +1318,15 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
                 return bad;
             }
             s.decline |= decline;
-            s.retry_elsewhere |= a.class == p::FC_RETRY_ELSEWHERE;
+            s.continues_walk |= matches!(a.verdict, p::ATT_RETRY | p::ATT_HARD);
             s.no_client |= matches!(a.verdict, p::ATT_RETRY | p::ATT_HARD | p::ATT_DECLINE);
         }
         g::FACT | g::FACT_TEXT => {
             let key = rec.pod_tail::<FactTextRec>().map_err(fault)?.0.key;
             if is_want(key) {
                 // A want follows FORWARD (§8.6 "FORWARD, then wants as FACT/FACT_TEXT"). The one want a
-                // `piece(FROM_UPSTREAM)` answer may state without it is W_NEEDS, the raised need of an
-                // FC_RETRY_ELSEWHERE failure (checked once the whole answer is read).
+                // `piece(FROM_UPSTREAM)` answer may state without it is W_NEEDS, the raised need of a failure
+                // that continues the walk (checked once the whole answer is read).
                 if !s.forward {
                     if key != p::W_NEEDS || call != Call::Piece(p::FROM_UPSTREAM) {
                         return bad;
@@ -4089,9 +4090,10 @@ mod tests {
 
     /// 1.6 growth (plane.rs W_NEEDS): a need is FACT_TEXT `<want-key>=<decimal u64>` naming a capacity the
     /// plane declared (D_WANT_KEY); it rides a FORWARD (the first need) or a `piece(FROM_UPSTREAM)` answer
-    /// whose ATTEMPT is FC_RETRY_ELSEWHERE (the raised need). Any other need is malformed or misplaced.
+    /// whose ATTEMPT continues the walk (ATT_RETRY or ATT_HARD, any class: the raised need). Any other need
+    /// is malformed or misplaced.
     #[test]
-    fn a_need_names_a_declared_capacity_and_rides_a_forward_or_a_retry_elsewhere() {
+    fn a_need_names_a_declared_capacity_and_rides_a_forward_or_a_walk_continuing_failure() {
         let keys: [Box<str>; 1] = [Box::from("window")];
         let forwarded = |need: &str| {
             let mut r = Reply::new();
@@ -4125,17 +4127,41 @@ mod tests {
             "a need is text"
         );
 
-        let raised = |class: u32| {
+        let raised = |verdict: u32, class: u32| {
             let mut r = Reply::new();
-            attempt_of(&mut r, p::ATT_RETRY, class);
+            attempt_of(&mut r, verdict, class);
             r.put_fact_text(p::W_NEEDS, "window=4000").unwrap();
             run_wanting(Call::Piece(p::FROM_UPSTREAM), &keys, &r)
         };
+        // An attempt answer that continues the walk may raise needs, whatever its class.
+        for (verdict, class) in [
+            (p::ATT_RETRY, p::FC_RETRY_ELSEWHERE),
+            (p::ATT_RETRY, p::FC_CONTEXT_LENGTH),
+            (p::ATT_RETRY, p::FC_SERVER),
+            (p::ATT_HARD, p::FC_SERVER),
+            (p::ATT_HARD, p::FC_MEMBER_DOWN),
+        ] {
+            assert_eq!(
+                raised(verdict, class).unwrap(),
+                [format!("attempt {verdict}"), "want 0x107".to_string()],
+                "verdict {verdict} class {class}"
+            );
+        }
+        // One that ends the walk raises nothing: a need beside it is misplaced.
+        for (verdict, class) in [(p::ATT_OK, p::FC_NONE), (p::ATT_RELAY, p::FC_CLIENT)] {
+            assert_eq!(
+                raised(verdict, class),
+                Err(bad(g::FACT_TEXT)),
+                "verdict {verdict} class {class}"
+            );
+        }
+        let mut r = Reply::new();
+        r.put_fact_text(p::W_NEEDS, "window=4000").unwrap();
         assert_eq!(
-            raised(p::FC_RETRY_ELSEWHERE).unwrap(),
-            ["attempt 2", "want 0x107"]
+            run_wanting(Call::Piece(p::FROM_UPSTREAM), &keys, &r),
+            Err(bad(g::FACT_TEXT)),
+            "a need with no failing ATTEMPT is misplaced"
         );
-        assert_eq!(raised(p::FC_SERVER), Err(bad(g::FACT_TEXT)));
         let mut r = Reply::new();
         r.put_fact_text(p::W_NEEDS, "window=4000").unwrap();
         attempt_of(&mut r, p::ATT_RETRY, p::FC_RETRY_ELSEWHERE);
