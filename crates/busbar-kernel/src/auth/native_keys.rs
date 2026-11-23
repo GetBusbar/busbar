@@ -101,6 +101,14 @@ impl CoreKey {
         self.authority.delegate()
     }
 
+    /// The delegate claims a `bbd_` token was verified with, shared (not copied) with the units
+    /// it admits; `None` for a stored key's own token.
+    pub(crate) fn delegate_claims(
+        &self,
+    ) -> Option<&Arc<crate::governance::delegate_token::DelegateClaims>> {
+        self.authority.delegate_claims()
+    }
+
     /// The key as it stands now, re-judged with no verifier call: the token unexpired, its
     /// audience still the route's, its signer still this engine's, the key not revoked, not held,
     /// not expired, not rotated and not deleted. Disabled is a verified caller whose key the

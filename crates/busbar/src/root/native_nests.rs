@@ -267,6 +267,7 @@ impl NativeNests {
             UnitRecord {
                 principal: Some(Arc::clone(key)),
                 depth: nest.depth,
+                delegate: parent.delegate.clone(),
             },
         );
         core.units()
