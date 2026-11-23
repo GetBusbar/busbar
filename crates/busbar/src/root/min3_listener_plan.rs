@@ -182,12 +182,18 @@ impl NativeListenerPlan {
                 // The projection must not omit a declared route merely because its verbs
                 // are unsupported by the actual HTTP mount. Assembly will check full masks.
                 for seat in &served.ports {
+                    // The admin listing lists only the routes mounted (PM D-ENGINE-OWNER-Q-2):
+                    // the seat's driver keeps this generation's unmounted routes for it.
+                    let mut unmounted = std::collections::BTreeSet::new();
                     for route in served_routes(seat) {
                         // A route that is not served is not mounted, by the ruling above.
                         let not_served = route_chains
                             .get(&seat.instance)
                             .and_then(|routes| routes.get(&route.route))
                             .is_some_and(Option::is_none);
+                        if not_served {
+                            unmounted.insert(route.route);
+                        }
                         // A listing more than one plane declares is served on its first
                         // declarer's line (`port_mount::guest_lines`).
                         if not_served || mounts.data.listings.rides(&seat.instance, route.route) {
@@ -201,6 +207,7 @@ impl NativeListenerPlan {
                             return Err("native listener does not cover a complete declared plane route".into());
                         }
                     }
+                    seat.driver.set_unmounted(unmounted);
                 }
                 assemble_slot(
                     app,
