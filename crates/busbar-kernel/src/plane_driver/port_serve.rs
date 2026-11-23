@@ -453,7 +453,7 @@ pub async fn run_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     if let Some(user) = end_user_of(&first) {
         drive.books.end_user(user);
     }
-    match drive_task(&mut task, first, req, &mut drive).await {
+    match drive_task(&mut task, first, req, body, &mut drive).await {
         Ok(ran) => Ok(ran),
         Err(error) => {
             failed(drive.books, task.usage(), &error);
@@ -586,7 +586,7 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                 books: drive.books,
                 carrier: drive.carrier,
             };
-            drive_answers(&mut task, resolved, req, &mut allowed).await
+            drive_answers(&mut task, resolved, req, body, &mut allowed).await
         } else {
             buffered.release();
             let mut resolved = task.lend_answers();
@@ -598,7 +598,7 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                     .await?;
             }
             task.hand_back_answers(answers);
-            drive_answers(&mut task, resolved, req, &mut drive).await
+            drive_answers(&mut task, resolved, req, body, &mut drive).await
         }
     }
     .await;
@@ -680,7 +680,7 @@ async fn run_hook_session<K: Calls + ?Sized, M: Members, S: UpSend>(
             books: drive.books,
             carrier: drive.carrier,
         };
-        drive_answers(&mut task, resolved, req, &mut allowed).await
+        drive_answers(&mut task, resolved, req, body, &mut allowed).await
     }
     .await;
     if let Err(error) = &outcome {
@@ -705,6 +705,7 @@ async fn drive_task<K: Calls + ?Sized, M: Members, S: UpSend>(
     task: &mut Task<'_, K>,
     first: Answer,
     req: &PlaneIn<'_>,
+    body: &[u8],
     drive: &mut Drive<'_, M, S>,
 ) -> Result<Ran, SessionError> {
     if let (Some(carrier), Some(first_forward)) = (drive.carrier, &first.forward) {
@@ -715,7 +716,7 @@ async fn drive_task<K: Calls + ?Sized, M: Members, S: UpSend>(
     let mut answers = task.lend_answers();
     task.resolve(first, &mut answers, drive.resolver, drive.effects)
         .await?;
-    drive_answers(task, answers, req, drive).await
+    drive_answers(task, answers, req, body, drive).await
 }
 
 /// What the walk states of its end once no member is left ([`Members::retry_after`], [`Members::unsent`]).
@@ -787,6 +788,7 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     task: &mut Task<'_, K>,
     mut answers: Vec<Answer>,
     req: &PlaneIn<'_>,
+    body: &[u8],
     drive: &mut Drive<'_, M, S>,
 ) -> Result<Ran, SessionError> {
     let mut ran = Ran {
@@ -805,7 +807,7 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     absorb(&mut ran, &mut None, answers.drain(..), drive.books);
     task.hand_back_answers(answers);
     drive.effects.observed_usage(task.usage());
-    release(task, req, drive.effects, &mut ran).await?;
+    release(task, req, body, drive.effects, &mut ran).await?;
     // OUTPUT-GATE: a local answer its output gates refused is the unit's answer: nothing is forwarded.
     if ran.rejected_by_gate.is_some() {
         forward = None;
@@ -821,7 +823,7 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
             absorb(&mut ran, &mut None, answers.drain(..), drive.books);
             task.hand_back_answers(answers);
             drive.effects.observed_usage(task.usage());
-            release(task, req, drive.effects, &mut ran).await?;
+            release(task, req, body, drive.effects, &mut ran).await?;
         } else {
             let (Some(members), Some(send)) = (drive.members.take(), drive.send.take()) else {
                 return Err(SessionError::NotDriven);
@@ -862,7 +864,7 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                     attempts,
                 } => {
                     ran.client
-                        .extend(task.render_refusal(req, &refusal, drive.effects));
+                        .extend(task.render_refusal(req, body, &refusal, drive.effects));
                     drive.effects.observed_usage(task.usage());
                     passed(drive.effects, &mut ran).await;
                     ran.member = Some(member);
@@ -899,7 +901,7 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     absorb(&mut ran, &mut None, [last], drive.books);
     ran.usage = task.usage().clone();
     drive.effects.observed_usage(task.usage());
-    release(task, req, drive.effects, &mut ran).await?;
+    release(task, req, body, drive.effects, &mut ran).await?;
     Ok(ran)
 }
 
@@ -923,6 +925,7 @@ async fn passed(effects: &dyn Effects, ran: &mut Ran) {
 async fn release<K: Calls + ?Sized>(
     task: &mut Task<'_, K>,
     req: &PlaneIn<'_>,
+    body: &[u8],
     effects: &dyn Effects,
     ran: &mut Ran,
 ) -> Result<(), SessionError> {
@@ -940,7 +943,7 @@ async fn release<K: Calls + ?Sized>(
                 } else {
                     ran.client.clear();
                     ran.client
-                        .extend(task.render_refusal(req, &refusal, effects));
+                        .extend(task.render_refusal(req, body, &refusal, effects));
                 }
             }
             Err(error) => return Err(error),
@@ -1050,6 +1053,7 @@ async fn drive_answers<K: Calls + ?Sized, M: Members, S: UpSend>(
     task: &mut Task<'_, K>,
     answers: Vec<Answer>,
     req: &PlaneIn<'_>,
+    body: &[u8],
     drive: &mut Drive<'_, M, S>,
 ) -> Result<Ran, SessionError> {
     let metered = Metered {
@@ -1068,7 +1072,7 @@ async fn drive_answers<K: Calls + ?Sized, M: Members, S: UpSend>(
         books: drive.books,
         carrier: drive.carrier,
     };
-    let ran = answer_session(task, answers, req, &mut metering).await?;
+    let ran = answer_session(task, answers, req, body, &mut metering).await?;
     drive
         .books
         .closed(Ending::End, &ran.usage, metered.taken(&ran.usage));
