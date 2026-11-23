@@ -193,3 +193,7 @@ pub fn total_of<'a>(
 #[cfg(test)]
 #[path = "units_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "units_witness_tests.rs"]
+mod witness;
