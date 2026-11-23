@@ -562,7 +562,16 @@ fn boot_with(
 }
 
 fn refused(reply: &Reply) -> bool {
+    // A plane can answer an admitted request at an admission status too (for example,
+    // A2A's TASK_NOT_FOUND and METHOD_NOT_FOUND are 404). Both JSON-RPC planes render
+    // core refusals as -32000; their other numeric errors are the plane's own answers.
     ADMISSION_STATUSES.contains(&reply.status)
+        && !busbar_contract::json::parse_value(&reply.body).is_ok_and(|answer| {
+            answer["jsonrpc"].as_str() == Some("2.0")
+                && answer["error"]["code"]
+                    .as_i64()
+                    .is_some_and(|code| code != -32000)
+        })
 }
 
 fn post(port: u16, path: &str, headers: &[(&str, &str)], body: &str) -> Reply {
