@@ -38,8 +38,14 @@ const SCOPE_DENIED: &str =
 /// A host-bound child whose selected route is not its grant's own (plane, operation and target):
 /// unserved, before anything opens.
 const ROUTE_NOT_GRANTED: &str = "native child route is not the one its grant names";
+/// An ordinary child whose selected route another plane instance claims (BUSBAR-7113): plane
+/// isolation refuses it before anything opens. Only the operator's grant crosses planes.
+pub(crate) const NEST_CROSS_CLAIM: &str =
+    "cross_claim: the nested route is claimed by another plane instance and no grant names it";
 /// The one audit record of a host-bound child ([`NativeNests::run`]).
 const CHILD_AUDIT_ACTION: &str = "hook_child";
+/// The one audit record of a refused ordinary child ([`NativeNests::run`]).
+const NEST_REFUSED_ACTION: &str = "nest_refused";
 const PARENT_ADMISSION: &str = "native child has no live parent billing admission";
 /// A child nested after its parent's budget is spent: refused, nothing opened, nothing charged.
 const OVER_BUDGET: &str = "over_budget: the budget this request was admitted on is spent";
@@ -97,26 +103,38 @@ impl NativeNests {
         route: u32,
         audit: &dyn AuditSink,
     ) -> NestReply {
-        let reply = Self::run_child(snapshot, context, nest, seat, route).await;
-        if let Some(constraints) = &nest.constraints {
-            let hook = nest.ancestry.last().map_or("", |hook| &**hook);
-            let resource = format!(
-                "unit:{} hook:{hook} grant_revision:{}",
-                nest.parent, constraints.grant.revision
-            );
-            let outcome = match &reply {
-                NestReply::Answered { .. } => "answered",
-                NestReply::Unserved(_) => "refused",
-                NestReply::Failed(_) => "failed",
-            };
-            let principal = nest.principal.as_ref().map_or("", |key| key.id.as_str());
-            audit.record(CHILD_AUDIT_ACTION, &resource, outcome, principal);
+        let reply = Self::run_child(&snapshot, context, nest, seat, route).await;
+        let principal = nest.principal.as_ref().map_or("", |key| key.id.as_str());
+        match (&nest.constraints, &reply) {
+            // A refused ordinary child writes ONE record: its parent unit, the instance whose route
+            // it selected and why it was refused. One that is served writes none.
+            (None, NestReply::Unserved(why)) => {
+                let resource = format!(
+                    "unit:{} instance:{} reason:{why}",
+                    nest.parent, snapshot.served.ports[seat].instance
+                );
+                audit.record(NEST_REFUSED_ACTION, &resource, "refused", principal);
+            }
+            (None, _) => {}
+            (Some(constraints), _) => {
+                let hook = nest.ancestry.last().map_or("", |hook| &**hook);
+                let resource = format!(
+                    "unit:{} hook:{hook} grant_revision:{}",
+                    nest.parent, constraints.grant.revision
+                );
+                let outcome = match &reply {
+                    NestReply::Answered { .. } => "answered",
+                    NestReply::Unserved(_) => "refused",
+                    NestReply::Failed(_) => "failed",
+                };
+                audit.record(CHILD_AUDIT_ACTION, &resource, outcome, principal);
+            }
         }
         reply
     }
 
     async fn run_child(
-        snapshot: Arc<DispatchSnapshot>,
+        snapshot: &Arc<DispatchSnapshot>,
         context: &InvocationContext,
         nest: &Nest,
         seat: usize,
@@ -124,14 +142,30 @@ impl NativeNests {
     ) -> NestReply {
         let seat = &snapshot.served.ports[seat];
         let core = context.generation().core();
-        let parent_owned = snapshot
+        // The seat whose plane instance owns the parent unit: the asking plane.
+        let Some(own) = snapshot
             .served
             .ports
             .iter()
-            .any(|parent| context.accepts(parent.driver.caller()));
-        if context.unit() != nest.parent || !parent_owned || !Arc::ptr_eq(core, seat.driver.core())
-        {
+            .find(|parent| context.accepts(parent.driver.caller()))
+        else {
             return NestReply::Unserved(NEST_PARENT_GONE);
+        };
+        if context.unit() != nest.parent || !Arc::ptr_eq(core, seat.driver.core()) {
+            return NestReply::Unserved(NEST_PARENT_GONE);
+        }
+        // OWN CLAIM (plane isolation, enforced): an ordinary child is served only on a route its
+        // own plane instance claims. Another instance's route, whatever its auth class, is reached
+        // only through the operator's explicit grant (a host-bound child, confined below).
+        if nest.constraints.is_none() && own.instance != seat.instance {
+            busbar_kernel::diag_warn!(
+                busbar_kernel::diagnostics::PLANE_NEST_CROSS_CLAIM,
+                unit = nest.parent,
+                asking = %own.instance,
+                selected = %seat.instance,
+                "a plane nested into a route another plane instance claims: refused"
+            );
+            return NestReply::Unserved(NEST_CROSS_CLAIM);
         }
         let Some(parent) = core.units().get(nest.parent) else {
             return NestReply::Unserved(NEST_PARENT_GONE);
@@ -221,7 +255,7 @@ impl NativeNests {
             state: Mutex::new(ReplyState::default()),
             bound: NEST_REPLY_MAX,
             owner: Some(Child {
-                snapshot: Arc::clone(&snapshot),
+                snapshot: Arc::clone(snapshot),
                 core: Arc::clone(core),
                 billing: billing.clone(),
                 id,
