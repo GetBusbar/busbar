@@ -366,8 +366,12 @@ fn member_of(section: &str, path: &str, data: u16, admin: u16) -> (String, Strin
             openai.to_owned(),
             format!("{keyed}pools:\n  models:\n    test-model:\n      provider: mock\n  e2e:\n    members:\n      - {{ model: test-model }}\n"),
         ),
+        // The streaming plane's member is on a provider of its own word (openai_realtime): `openai` is
+        // the llm plane's, and a member on it is refused (A3 F2). No `error_map`: no image reaching it
+        // owns that key.
         "streams" => (
-            openai.to_owned(),
+            "mock:\n  protocol: openai_realtime\n  base_url: \"http://127.0.0.1:9\"\n  auth: bearer\n"
+                .to_owned(),
             format!(
                 "{keyed}streams:\n  models:\n    test-model:\n      provider: mock\n  session:\n    model: test-model\n  context_window_tokens: 16384\n"
             ),
