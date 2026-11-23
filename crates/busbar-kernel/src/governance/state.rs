@@ -1919,6 +1919,26 @@ impl GovState {
                 return Err(unit_budget_refusal(bucket, unit, now));
             }
         }
+        // FAIL CLOSED, as admission: a window a terminal checkpoint failed to apply to is short of
+        // that unit's counts, so no hold grows on it. Read under the guards judged under; a hold
+        // kept or shrunk cannot pass a cap and is resized as before. Refused, the hold stands.
+        {
+            let held = grant.unit_hold();
+            for (at, leg) in legs.iter().enumerate() {
+                let mut asked = Ok(Count::ZERO);
+                for same in legs.iter().filter(|same| same.cell == leg.cell) {
+                    asked = asked.and_then(|sum: Count| sum.checked_add(same.estimate));
+                }
+                let holding = held
+                    .as_ref()
+                    .map_or(Count::ZERO, |hold| hold.held(&leg.cell));
+                let grows = !matches!(asked, Ok(asked) if asked <= holding);
+                let (bi, _) = named[at];
+                if grows && self.unresolved_unit_target(buckets[bi].bucket_id, leg.cell.window) {
+                    return Err(bucket_refusal(buckets[bi], "budget", None, None, None));
+                }
+            }
+        }
         let mut held = grant.unit_hold();
         // Taken out and put back under the grant's lock: no one sees the grant without its hold.
         let resized = match held.take() {
