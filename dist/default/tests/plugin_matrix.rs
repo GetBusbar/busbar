@@ -18,9 +18,11 @@
 //! 4. one probe of every route of every ABSENT plane (the routes the all-five deployment lists for
 //!    it) is answered the router's one not-found, byte for byte as an unknown path is: never a 5xx
 //!    and never another plane's answer;
-//! 5. with auth, a caller with no credential is refused 401 on every principal route served, and a
-//!    keyed caller is served; with no auth, the anonymous caller is served (never 401), and a config
-//!    with no `auth:` block and no anonymous opt-in is still refused at validate (once);
+//! 5. with auth, a caller with no credential is refused 401 on every principal route served (the
+//!    Bedrock dialect's routes: its own 403), and a keyed caller is served; with no auth, the
+//!    anonymous caller is served (never 401, but for the A2A push receiver, which is addressed by
+//!    its push token: 401), and a config with no `auth:` block and no anonymous opt-in is still
+//!    refused at validate (once);
 //! 6. the log holds no ERROR line about a plugin, plane, pool, model or provider.
 
 #![cfg(unix)]
@@ -49,6 +51,12 @@ const ALL: &[&str] = &["pools", "tools", "agents", "decisions", "streams"];
 
 /// A path no plane and no core route serves: what the router's one not-found answer is read from.
 const NO_SUCH_ROUTE: &str = "/plugin-matrix/no-such-route";
+
+/// The A2A plane's push receiver: addressed by the push token busbar registered with the agent.
+const A2A_PUSH: &str = "/a2a/push";
+
+/// The path prefix of the llm plane's Bedrock-dialect routes (`/model/{model}/...`).
+const BEDROCK_PREFIX: &str = "/model/";
 
 /// What a route parameter is filled with when a route is probed.
 const PARAMETER: &str = "plugin-matrix";
@@ -503,6 +511,19 @@ fn run(case: Case) {
             ));
         }
         match case.auth {
+            // The A2A push receiver is addressed by the push token busbar registered with the
+            // agent, never by the data chain: the anonymous caller presents none and is refused 401
+            // there (PM D-ENGINE-OWNER-Q-2).
+            Auth::Anonymous if route.method == "POST" && route.path == A2A_PUSH => {
+                if got.status != 401 {
+                    failures.push(format!(
+                        "{label}: the anonymous caller is answered {} on the served POST {path}, \
+                         not the push receiver's 401: {}",
+                        got.status,
+                        got.text()
+                    ));
+                }
+            }
             Auth::Anonymous => {
                 if got.status == 401 {
                     failures.push(format!(
@@ -515,7 +536,15 @@ fn run(case: Case) {
             Auth::Keys => {
                 if route.auth == ["principal"] {
                     let open = node.ask(&route.method, &path, None);
-                    if open.status != 401 {
+                    // The Bedrock dialect's routes refuse a caller with no credential in that
+                    // dialect's own words, 403 `AccessDeniedException` (PM D-ENGINE-OWNER-Q-2);
+                    // every other principal route answers the one 401.
+                    let refusal = if route.path.starts_with(BEDROCK_PREFIX) {
+                        403
+                    } else {
+                        401
+                    };
+                    if open.status != refusal {
                         failures.push(format!(
                             "{label}: the principal route {} {path} answers a caller with no \
                              credential {} {}",

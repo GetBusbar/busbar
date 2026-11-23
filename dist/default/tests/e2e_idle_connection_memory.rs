@@ -96,6 +96,7 @@ const ADMIN_TOKEN_SHA256: &str = "fedf2a2125e6a9e22b46439590e96f5d7cfc26d513b398
 
 const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
+// PERF-CAP: resident bytes per idle plain connection (ci/perf-cap-tests.txt).
 #[test]
 fn e2e_idle_connection_memory_plain_idle_connection_holds_what_v155_held() {
     in_child(

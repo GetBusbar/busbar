@@ -850,12 +850,12 @@ pub(crate) fn credential_flush_results(
 mod credential_flush_result_tests;
 
 impl App {
+    /// LAW 7: a plane is configured only when the document writes its section (PM
+    /// D-ENGINE-OWNER-Q-2); for a 1.5.5-shape document the first boot's upgrade writes it.
     pub fn plane_configured(&self, decl: &crate::plane_driver::registry::PlaneDeclaration) -> bool {
-        decl.fallback
-            || self
-                .plane_sections
-                .as_ref()
-                .is_none_or(|s| s.contains(decl.config_section))
+        self.plane_sections
+            .as_ref()
+            .is_none_or(|s| s.contains(decl.config_section))
     }
 
     pub fn engine_tables_view(

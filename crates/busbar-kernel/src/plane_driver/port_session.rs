@@ -370,6 +370,9 @@ pub enum SessionError {
     Over,
     /// The answer carries an item a later slice drives.
     NotDriven,
+    /// A DATA unit's answer appends to the caller's own chain (`LK_CALLER | LK_CHAIN`) for a caller
+    /// with no verified subject (the anonymous caller): refused, the session is cancelled.
+    UnverifiedCallerChain,
     /// Core could not encode the call's argument.
     Encode,
 }
@@ -988,8 +991,8 @@ pub struct Once {
 }
 
 impl Once {
-    /// Whether a DATA unit drives the RENDEZVOUS intents of one answer (the realtime call's SDP door: the
-    /// caller's own offer accepted, then the far end's answer for the leg core dialled to mirror it). Taken:
+    /// Whether a DATA unit drives the RENDEZVOUS intents of one answer (the session's one rendezvous: the
+    /// caller's own offer accepted, then the far end's answer for the side core opened to mirror it). Taken:
     /// at most one RV_ACCEPT in the whole session, and RV_REMOTE only once that accept was stated (the
     /// resolver answers RV_FAILED for an exchange holding no bridge of this session). Refused: any other
     /// flag word, a second RV_ACCEPT, an RV_REMOTE before any accept. An answer stating no RENDEZVOUS is
@@ -2528,6 +2531,24 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             if let Some(why) = refused {
                 self.session = None;
                 return Err(not_driven(why));
+            }
+            // An append to the caller's own chain is driven for a verified subject only: the
+            // anonymous caller's scope is a session handle, shared by whoever presents it.
+            let verified = self.data.as_ref().is_some_and(|data| {
+                data.identity().subject() != crate::auth::native_chain::ANONYMOUS
+            });
+            if !verified
+                && answer
+                    .intents
+                    .iter()
+                    .any(super::port_intents::caller_chain_append)
+            {
+                self.session = None;
+                tracing::warn!(
+                    audit = "caller_chain_unverified",
+                    "a DATA unit's caller chain append was refused: the caller has no verified subject"
+                );
+                return Err(SessionError::UnverifiedCallerChain);
             }
         }
         if let (Some(forward), Some((admitted, routes))) = (&answer.forward, &self.admitted) {

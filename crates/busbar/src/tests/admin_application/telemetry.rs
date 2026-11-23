@@ -96,9 +96,15 @@ async fn served_admin(
         json::to_vec_pretty(&file_document).expect("the document serializes"),
     )
     .expect("write the served configuration");
+    // A process started from a config file always has its provider catalog's location (the boot
+    // reads it beside config.yaml, absent = empty); a reload rebuilds from both, and a node with no
+    // catalog location is the ephemeral one, refused `no_disk_base`. The deployment configures no
+    // provider, so its catalog is the empty one.
+    let providers_path = directory.join("providers.json");
+    std::fs::write(&providers_path, "{}").expect("write the served provider catalog");
     let served = crate::distribution::rig::native_admin::serve(
         crate::distribution::rig::native_admin::AdminServing::new(document, plugins)
-            .config_paths(Some(config_path), None),
+            .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
     (served, Scratch(directory))

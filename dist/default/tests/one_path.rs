@@ -865,7 +865,9 @@ fn auth_anonymous_every_plane() {
 /// refused like every other plane's (`R_NOT_TRUSTED`) before any request byte reaches it. On a
 /// plane that declares a checked kind, a configured registration is approved as a destination
 /// only: its items still need the operator's approval, so one never approved is refused. One node
-/// per plane, so one plane's grammar cannot hide another's answer (DESIGN-REVIEW E11-C1).
+/// per plane, so one plane's grammar cannot hide another's answer (DESIGN-REVIEW E11-C1). The
+/// streaming plane's anonymous mint is refused before Verify by design (no credential is issued to
+/// an anonymous caller), so there no destination is dialled at all.
 #[test]
 fn verify_every_plane() {
     let base = Scripted::start(200, &chat_answer(1, 1));
@@ -918,6 +920,30 @@ fn verify_every_plane() {
                 continue;
             }
         };
+        if plane == "streaming" {
+            // RULED (PM, D-ENGINE-OWNER-Q): under `chain: [anonymous]` the streaming mint asks core
+            // to issue the caller a credential, and core issues none to an anonymous caller, by
+            // design: every destination's mint is refused before Verify is reached, and no
+            // destination, verified or not, is ever dialled.
+            for (name, far) in [
+                ("good", &good),
+                ("renewed", &renewed),
+                ("moved", &moved),
+                ("elsewhere", &elsewhere),
+            ] {
+                let refused = request(&node, plane, name);
+                if succeeded(&refused) || !far.seen().is_empty() {
+                    failures.push(format!(
+                        "streaming: the anonymous mint for `{name}` is not refused before any dial: \
+                         {} {} (it saw {:?})",
+                        refused.status,
+                        refused.text(),
+                        far.seen()
+                    ));
+                }
+            }
+            continue;
+        }
         for (name, far, why) in [
             ("good", &good, "pinned to the key it presents"),
             (
