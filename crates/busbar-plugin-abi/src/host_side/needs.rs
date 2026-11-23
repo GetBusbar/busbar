@@ -8,8 +8,8 @@ use zerocopy::{FromZeros, IntoBytes};
 
 use crate::host_side::caller::Caller;
 use crate::host_side::out_bufs::HostOut;
-use crate::need::{NeedResRec, need_status};
-use crate::records::{Full, PairRec, RawWrite, RecHead, Records, tag};
+use crate::need::{need_status, NeedResRec};
+use crate::records::{tag, Full, PairRec, RawWrite, RecHead, Records};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ConnId(pub u64);
@@ -28,7 +28,7 @@ pub enum TlsMode<'a> {
         trust: u32,
         cert: u32,
     },
-    /// OPEN(TLS_INBAND): plaintext connect; the pool lookup uses the post-STARTTLS PoolKey (§6.1).
+    /// OPEN(TLS_INBAND): plaintext connect; the connection-reuse lookup uses the post-STARTTLS reuse key (§6.1).
     Inband {
         sni: &'a str,
         alpn: &'a str,
