@@ -109,7 +109,8 @@ fn descend(b: &[u8], at: usize, tokens: &str, depth: usize) -> Result<Option<Spa
         None => return Err(ScanErr::NeedMore),
         Some(b'{') => member(b, i, token, depth)?,
         Some(b'[') => element(b, i, token, depth)?,
-        Some(_) => None,
+        Some(b'"' | b't' | b'f' | b'n' | b'-' | b'0'..=b'9') => None,
+        Some(_) => return Err(ScanErr::Malformed),
     };
     match (found, rest) {
         (None, _) => Ok(None),
