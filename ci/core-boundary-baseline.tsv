@@ -7,7 +7,6 @@ S11:one-arrival	crates/busbar-kernel-audit/src/restart/backward.rs	2
 S11:one-arrival	crates/busbar-kernel/src/config/mod.rs	1
 S11:one-arrival	crates/busbar-kernel/src/config_validate/secret_refs.rs	2
 S11:one-arrival	crates/busbar-kernel/src/off_path/export.rs	1
-S11:one-arrival	crates/busbar-kernel/src/persistence/plugin_floor.rs	1
 S11:one-arrival	crates/busbar-kernel/src/preflight.rs	2
 S11:one-arrival	crates/busbar/src/root/min3_boot.rs	2
 S11:one-arrival	crates/plugin-loader/src/instance.rs	3
