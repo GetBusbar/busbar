@@ -281,7 +281,7 @@ S2:concept-words	crates/busbar-kernel/src/upstreams/mod.rs	2
 S2:concept-words	crates/busbar-kernel/src/upstreams/table.rs	4
 S2:concept-words	crates/busbar-migrate/src/catalog.rs	1
 S2:concept-words	crates/busbar-migrate/src/legacy_credentials.rs	1
-S2:concept-words	crates/busbar-migrate/src/legacy_markers.rs	16
+S2:concept-words	crates/busbar-migrate/src/legacy_markers.rs	7
 S2:concept-words	crates/busbar-migrate/src/migrate_1_6.rs	7
 S2:concept-words	crates/busbar-migrate/src/moves.rs	16
 S2:concept-words	crates/busbar-migrate/src/overlay.rs	2
