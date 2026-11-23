@@ -3,7 +3,7 @@
 
 //! The CA-5 hold at token exchange and verify (IF §12.29, W2-K8P).
 //!
-//! The index and its consistency model (store truth, `refresh_ms` bound, local swap before the answer, memory bound)
+//! The index and its consistency rules (store truth, `refresh_ms` bound, local swap before the answer, memory bound)
 //! live in [`crate::directory`] (`Holds`, `HoldSet`, W1-K6P). This module is the request side: the serving
 //! generation's `Holds`, published by the generation builder before the generation serves, and the probe a verdict
 //! of inbound auth instance `<name>` goes through. An inbound instance no `link.auth` names has no entry: the probe

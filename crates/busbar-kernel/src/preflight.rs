@@ -359,30 +359,30 @@ impl Default for HookImageFacts {
 }
 
 /// Whether `name` is an ordering strategy: a D_WORD some admitted native hook image declares.
-pub(crate) fn builtin_ranking_known(name: &str) -> bool {
+pub(crate) fn builtin_ordering_known(name: &str) -> bool {
     hook_facts().is_some_and(|facts| facts.declares_word(name))
 }
 
 /// Every member set ordering strategy is a D_WORD of an admitted native hook image: each named member set of
 /// every plane's provider catalog (the plane's own member sets, ROOT-TERM-CUT G4).
-pub(crate) fn validate_pool_strategies(cfg: &config::RootCfg) -> Result<(), String> {
+pub(crate) fn validate_member_set_strategies(cfg: &config::RootCfg) -> Result<(), String> {
     let named = cfg
         .grammar
         .provider_catalogs()
         .into_iter()
         .flat_map(|catalogs| catalogs.values())
         .flat_map(|plan| plan.pools().values())
-        .filter_map(|pool| match &pool.kind {
+        .filter_map(|member_set| match &member_set.kind {
             crate::plane_driver::provider_catalog::RouteKind::NamedPool(name) => {
-                Some((name, &pool.config))
+                Some((name, &member_set.config))
             }
             crate::plane_driver::provider_catalog::RouteKind::DirectModel(_) => None,
         });
-    for (pool_name, pool) in named {
-        if let Some(name) = pool.policy.native_name() {
-            if !builtin_ranking_known(name) {
+    for (set_name, member_set) in named {
+        if let Some(name) = member_set.policy.native_name() {
+            if !builtin_ordering_known(name) {
                 return Err(format!(
-                    "pool '{pool_name}': ranking strategy '{name}' has no admitted hook plugin"
+                    "pool '{set_name}': ranking strategy '{name}' has no admitted hook plugin"
                 ));
             }
         }
