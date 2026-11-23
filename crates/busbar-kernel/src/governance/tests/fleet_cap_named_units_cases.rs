@@ -503,3 +503,34 @@ async fn a_money_budget_spent_across_the_fleet_downgrades_before_admission() {
         "the up-front read downgrades the walk admission would refuse"
     );
 }
+
+/// A unit both capped and budgeted is one fleet entry at the smaller cap. When the named cap is
+/// the smaller one, the fleet spending that entry reaches the CAP, not the budget: a child is
+/// not refused, as one node never refuses a child on a named cap.
+#[tokio::test]
+async fn a_child_is_not_refused_when_the_fleet_reaches_a_smaller_named_cap_of_the_unit() {
+    install_fixture();
+    let store = crate::real_store::core().await;
+    let (a, b) = (node(&store).await, node(&store).await);
+    let cm = rates(vec![
+        limit(LimitMetric::Unit(POINTS), CAP, None),
+        limit(LimitMetric::Budget, 1_000_000, Some(POINTS)),
+    ]);
+    let k = key("vk_bfleet_child_named_cap");
+    let admitted = split_traffic_in([&a, &b], &cm, &k, "", 4 * CAP as usize).await;
+    assert!(
+        admitted[0] + admitted[1] <= CAP + 1,
+        "the fleet holds the named cap"
+    );
+    a.prepare_fleet_caps(&cm, &k, "", NOW).await;
+    assert_eq!(
+        metric_of(&a.try_admit(&cm, &k, "", NOW).unwrap_err()),
+        POINTS,
+        "a parent is refused on the named cap"
+    );
+    assert_eq!(
+        a.budget_spent(&cm, &k, "", NOW),
+        None,
+        "the budget is far from spent: a child is not refused"
+    );
+}

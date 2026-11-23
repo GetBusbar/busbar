@@ -156,6 +156,60 @@ impl FleetCaps {
         lease.exhausted && current.spend.saturating_sub(lease.base.spend) >= lease.granted.spend
     }
 
+    /// [`Self::budget_spent`] for the bucket's budgets of a unit: the first budget (in the
+    /// bucket's order) whose fleet credit is spent, read off the same lease by the same rule
+    /// (the fleet answered this node "no more credit" and its own credit on the unit is used up).
+    /// A unit both capped and budgeted is one ledger entry at the smaller cap; it reads as the
+    /// budget only when the budget's cap is that entry's cap (no named cap of the unit is
+    /// smaller), as a child is never refused on a named cap. A spend that cannot be derived is
+    /// the money budget's to refuse ([`Self::budget_spent`]), never a budget of a unit's.
+    pub(crate) fn unit_budget_spent(
+        &self,
+        bucket: &crate::cost::ChainBucket<'_>,
+        cell: Option<&BudgetCell>,
+        window: u64,
+        cost: &crate::cost::CostModel,
+    ) -> Option<&'static str> {
+        if !self.enabled() || bucket.unit_budgets.is_empty() {
+            return None;
+        }
+        let caps = caps_of(bucket)?;
+        let unit = unit_of(bucket);
+        let extras = extras_of(bucket);
+        let current = figures_with(&caps, unit, &extras, cell, window, cost)?;
+        let leases = self.leases();
+        let lease = leases
+            .get(bucket.bucket_id)
+            .filter(|lease| lease.serves(window, caps, unit, &extras))?;
+        if !lease.exhausted {
+            return None;
+        }
+        let used = current.less(&lease.base);
+        let spent = |name: &str| {
+            if name == unit {
+                return used.tokens_micros >= lease.granted.tokens_micros;
+            }
+            extras
+                .iter()
+                .position(|&(have, _)| have == name)
+                .is_some_and(|at| {
+                    let figure = |figures: &Figures| figures.units.get(at).copied().unwrap_or(0);
+                    figure(&used) >= figure(&lease.granted)
+                })
+        };
+        bucket
+            .unit_budgets
+            .iter()
+            .find(|budget| {
+                bucket
+                    .unit_caps
+                    .iter()
+                    .all(|&(name, cap)| name != budget.unit || budget.cap <= cap)
+                    && spent(budget.unit)
+            })
+            .map(|budget| budget.unit)
+    }
+
     /// A live session's read (SESSION-BUDGET-CUT): the most this node can still spend on the
     /// bucket's budget cap, in micros: its own credit left plus the fleet's room as of its last
     /// claim. `None`: no fleet bound (no claim answered in this window). The caller has checked
