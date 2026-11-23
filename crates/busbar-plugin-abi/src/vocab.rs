@@ -81,9 +81,9 @@ pub mod identity1 {
     }
 }
 
-/// The dialect-neutral conversation, version 1: produced by planes and read by hooks (and the REWRITE a hook
+/// The protocol-neutral conversation, version 1: produced by planes and read by hooks (and the REWRITE a hook
 /// returns, consumed by the plane). UTF-8 JSON, exactly this shape:
-/// `{"system": string?, "messages": [{"role": string, "content": string | array}], "tools": [object]?}`.
+/// `{"system": string?, "messages": [{"role": string, "content": string | array}], "<extra>": [object]?}`.
 pub mod conversation1 {
     vocab! {
     pub mod tag {
@@ -130,7 +130,7 @@ pub mod route1 {
         pub auth: u32,
     }
     /// The body of a route admission item (the plane's D_ROUTE_ADMISSION): exactly one per route item,
-    /// keyed by `route`. Tail = the kind the walk is judged under (`pool`, `agent`), present
+    /// keyed by `route`. Tail = the kind the walk is judged under (declared by the plane), present
     /// exactly when `scope` holds SCOPE_WALK. The kinds of SCOPE_SELECTED are the route's resource item.
     /// A record never grows: a new field is a new vocabulary version.
     #[repr(C)]
@@ -362,7 +362,7 @@ pub mod route1 {
         caller_class: u32,
         has: Has,
     ) -> Result<(), WriteFault> {
-        use crate::plane::{CALLER_HOLDER, CALLER_PUBLIC, RouteCallerRec, tag};
+        use crate::plane::{tag, RouteCallerRec, CALLER_HOLDER, CALLER_PUBLIC};
         if !(CALLER_HOLDER..=CALLER_PUBLIC).contains(&caller_class) {
             return Err(WriteFault::Caller);
         }
