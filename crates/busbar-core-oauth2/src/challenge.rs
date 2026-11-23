@@ -8,7 +8,7 @@
 
 /// RFC 9728 section 3.1: the well-known URI string a protected resource's metadata is published
 /// under, inserted between the resource identifier's host and its path.
-const WELL_KNOWN: &str = "/.well-known/oauth-protected-resource";
+pub(crate) const WELL_KNOWN: &str = "/.well-known/oauth-protected-resource";
 
 /// The challenge for a route bound to `audience` ([`busbar_kernel::issuer::seam::IssuerSeam::challenge`]):
 /// `Bearer resource_metadata="<metadata URL>"` (RFC 6750 section 3, RFC 9728 section 5.1). `None`
