@@ -62,6 +62,7 @@ fn isolated() -> bool {
 struct PlaneKeys {
     pools: &'static str,
     fee: &'static str,
+    session: &'static str,
     free: &'static str,
 }
 
@@ -94,13 +95,30 @@ fn planes() -> &'static PlaneKeys {
             })
             .expect("an actual nonfallback plane that counts per_request and ledgers tool_calls")
             .key;
+        // The session plane is the one whose declaration counts `per_session`: a session fee on any
+        // other plane is refused (BUSBAR-3118), so it is chosen by what it declares too.
+        let session = rows
+            .iter()
+            .find(|row| {
+                !row.fallback
+                    && row
+                        .fee_units
+                        .contains(&busbar_kernel::plane_driver::registry::PER_SESSION)
+            })
+            .expect("an actual nonfallback plane that counts per_session")
+            .key;
         let free = rows
             .iter()
             .find(|row| !row.fallback && row.key != fee)
             .expect("a second actual nonfallback plane")
             .key;
         busbar_kernel::plane_driver::registry::publish_planes(&rows);
-        PlaneKeys { pools, fee, free }
+        PlaneKeys {
+            pools,
+            fee,
+            session,
+            free,
+        }
     })
 }
 
@@ -138,10 +156,16 @@ fn priced(
         .section_key_of(planes().fee)
         .to_owned();
     document[pools]["fees"] = serde_json::json!({ "per_request": prices.pools_fee });
-    document[fee.as_str()]["fees"] = serde_json::json!({
-        "per_request": prices.fee.per_request,
-        "per_session": prices.fee.per_session,
-    });
+    document[fee.as_str()]["fees"] = serde_json::json!({ "per_request": prices.fee.per_request });
+    if prices.fee.per_session != 0 {
+        // The session fee is the session plane's own: only a plane that declares `per_session`
+        // counts it, and the document's other planes refuse it (BUSBAR-3118).
+        let session = crate::root::boot::axis_test_grammar()
+            .section_key_of(planes().session)
+            .to_owned();
+        document[session.as_str()]["fees"] =
+            serde_json::json!({ "per_session": prices.fee.per_session });
+    }
     if let Some(per_call) = prices.per_call_micros {
         document[fee.as_str()]["rate_card"] =
             serde_json::json!({ "srv.read": { "units": { "tool_calls": per_call } } });
@@ -304,6 +328,12 @@ async fn read(
         crate::root::kernel::ROOT_RATE_CARD
             .keep_in_store(prepared.core(), busbar_kernel::door::op_id().counter())
             .expect("the actual Store binds the rate-card history");
+        // Bound is not loaded: the boot opens the bound history over the boot card (staged by the
+        // App's own limits), and the served limits are confirmed against that open history.
+        crate::root::kernel::ROOT_RATE_CARD
+            .boot_bound_store()
+            .await
+            .expect("the bound rate-card history opens over the boot card");
     }
     let served = prepared.serve(app).await;
     let addr = served.addr;
@@ -413,7 +443,16 @@ async fn with_no_history_source_the_read_is_the_previous_release_to_the_byte() {
         gov.record_metering(KEY, LANE, PROVIDER, Some(&usage), now);
     }
     gov.flush_metering().await;
+    // This case exercises a deployment with no history source for reads. The native listener
+    // still opens its money book normally; only the optional dated-read source is absent.
+    let rows = busbar_kernel::preflight::root_rows();
+    busbar_kernel::preflight::publish_root_rows(busbar_kernel::preflight::RootInstall {
+        rate_epoch: None,
+        ..rows
+    });
+    assert!(busbar_kernel::rate_apply::dated_history().is_none());
     let view = read(app, prepared, None).await;
+    busbar_kernel::preflight::publish_root_rows(rows);
     assert_eq!(
         view.total.spend_micros, 750_090_000,
         "with no history installed the read is the published 1.5.5 figure"
@@ -437,16 +476,17 @@ async fn an_old_served_entry_prices_both_the_row_and_its_itemized_classes() {
     let day = busbar_kernel::governance::METERING_BUCKET_SECS;
     let old_era = (bucket - day) * 1_000;
     let activated = (bucket - day / 2) * 1_000;
-    let old_cost = carded_cost(OLD_CALL_MICROS, OLD_REQUEST_MINOR, 0);
-    let new_cost = carded_cost(NEW_CALL_MICROS, NEW_REQUEST_MINOR, 0);
+    let (_, old_fields) = carded_cost(OLD_CALL_MICROS, OLD_REQUEST_MINOR, 0);
+    let (new_cost, new_fields) = carded_cost(NEW_CALL_MICROS, NEW_REQUEST_MINOR, 0);
     let (app, prepared) = app_unbooked(new_cost).await;
     assert!(crate::root::kernel::ROOT_RATE_CARD.history().is_none());
-    crate::root::kernel::ROOT_RATE_CARD.apply(app.cost.card().clone(), 0);
-    crate::root::kernel::ROOT_RATE_CARD.apply(old_cost.card().clone(), old_era);
-    let history = crate::root::kernel::ROOT_RATE_CARD.history().unwrap();
-    let old_seq = history.head_key().expect("the appended entry has a key");
-    let old_version = history.entries()[1].id().metering_version();
-    crate::root::kernel::ROOT_RATE_CARD.apply(app.cost.card().clone(), activated);
+    // The serving history is Store-owned. Stage the dated entries through the native price
+    // protocol before boot reads them, rather than appending to the unbound in-memory holder.
+    let core = prepared.core();
+    seed_price(&core, new_fields.clone(), 0).await;
+    let old_seq = seed_price(&core, old_fields, old_era).await;
+    let old_version = busbar_kernel::cost::EntryId::of(&old_seq).metering_version();
+    seed_price(&core, new_fields, activated).await;
     app.governance
         .as_ref()
         .unwrap()
@@ -523,11 +563,72 @@ async fn serve(pool_calls: usize, plane: &str, calls: usize) -> (i64, i64) {
     (book, view.total.spend_micros)
 }
 
+async fn seed_price(
+    core: &busbar_kernel::persistence::facade::CoreStore,
+    card: busbar_kernel::config::card::CardFields,
+    at: u64,
+) -> busbar_kernel::cost::EntryKey {
+    use busbar_kernel::governance::persistence::prices::{
+        Activation, EntryAuthor, Outcome, StoredEntry,
+    };
+    let prices = core.prices();
+    let snapshot = prices.snapshot().await.unwrap();
+    let opening = snapshot.entries.is_empty();
+    let writer = busbar_kernel::door::op_id().counter();
+    let key = busbar_kernel::cost::EntryKey::new(
+        at,
+        writer.to_be_bytes(),
+        u32::try_from(snapshot.entries.len()).unwrap(),
+    );
+    let effective_from = if opening { 0 } else { at };
+    let mut prepare = prices
+        .prepare(
+            StoredEntry {
+                key,
+                effective_from,
+                effective_until: None,
+                appended_at: at,
+                author: if opening {
+                    EntryAuthor::Opening {}
+                } else {
+                    EntryAuthor::Change
+                },
+                actor: "admin usage fixture".into(),
+                base: snapshot.head,
+                writer,
+                set_fields: Vec::new(),
+                card,
+                correction: None,
+            },
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(prices.submit(&mut prepare).await.unwrap(), Outcome::Applied);
+    let mut authorize = prices
+        .authorize_activation(key, Activation { effective_from })
+        .await
+        .unwrap();
+    assert_eq!(
+        prices.submit(&mut authorize).await.unwrap(),
+        Outcome::Applied
+    );
+    let mut activate = prices.activate(key).await.unwrap();
+    assert_eq!(
+        prices.submit(&mut activate).await.unwrap(),
+        Outcome::Applied
+    );
+    key
+}
+
 fn carded_cost(
     per_call_micros: u64,
     per_request: i64,
     per_session: i64,
-) -> busbar_kernel::cost::CostModel {
+) -> (
+    busbar_kernel::cost::CostModel,
+    busbar_kernel::config::card::CardFields,
+) {
     let fee_plane = planes().fee;
 
     let entry = |units: &[(&str, u64)]| -> busbar_kernel::config::RateEntryCfg {
@@ -549,19 +650,30 @@ fn carded_cost(
             entry(&[("tool_calls", per_call_micros)]),
         ),
     ]);
-    let fees = busbar_kernel::config::PlaneFeesMap::from([(
+    let mut fees = busbar_kernel::config::PlaneFeesMap::from([(
         fee_plane.to_string(),
         PlaneFees {
             per_request,
-            per_session,
+            per_session: 0,
         },
     )]);
-    busbar_kernel::cost::CostModel::resolve_parts(
+    if per_session != 0 {
+        // The session fee is the session plane's own (the plane that declares `per_session`).
+        fees.entry(planes().session.to_string())
+            .or_insert(PlaneFees {
+                per_request: 0,
+                per_session: 0,
+            })
+            .per_session = per_session;
+    }
+    let cost = busbar_kernel::cost::CostModel::resolve_parts(
         Some(&card),
         5,
         &std::collections::BTreeMap::new(),
     )
-    .with_plane_fees(&fees)
+    .with_plane_fees(&fees);
+    let fields = busbar_kernel::config::card::CardFields::from_composed(Some(&card), 5, fees);
+    (cost, fields)
 }
 
 enum Call {
@@ -634,7 +746,7 @@ async fn serve_calls_view(prices: fn() -> Prices, calls: &[Call]) -> (i64, Usage
                     &cost,
                     &key,
                     "sessions",
-                    &plane_fee_lane(fee_plane),
+                    &plane_fee_lane(planes().session),
                     &units(&[(PER_SESSION, 1)]),
                     now,
                 );

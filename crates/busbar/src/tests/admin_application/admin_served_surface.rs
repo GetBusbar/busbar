@@ -258,7 +258,8 @@ async fn serve(tag: &str, shape: Shape) -> Served {
         document["providers"] = json::json!({ "spare": { "api_key": { "file": key } } });
         document["pools"] = json::json!({
             "models": { "a": { "provider": "spare" } },
-            "work": { "members": [{ "model": "a" }] },
+            // Not named `work`: that key of a plane block is the reserved work bounds, never a pool.
+            "shared": { "members": [{ "model": "a" }] },
         });
         json::json!({ "spare": { "protocol": "openai", "base_url": "http://127.0.0.1:1/" } })
     } else {
