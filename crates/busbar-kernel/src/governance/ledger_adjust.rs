@@ -91,7 +91,7 @@ pub struct Adjustment<'a, T = i64> {
     pub entry_era: u64,
     /// Exact raw rate entry, when known. A missing identity retains legacy dating semantics.
     pub entry_id: Option<crate::cost::EntryId>,
-    /// THE CARD EPOCH: the corrected unit's arrival instant in milliseconds, whose rate card its counts
+    /// THE RATE-CARD EPOCH: the corrected unit's arrival instant in milliseconds, whose rate card its counts
     /// price at. It picks each bucket's window (the one holding it), the segment in that window,
     /// and the metering day — never the instant the correction is made.
     pub card_epoch_ms: u64,
@@ -174,7 +174,7 @@ impl std::fmt::Display for AdjustRefused {
             AdjustRefused::Empty => f.write_str("the adjustment moves no count"),
             AdjustRefused::NotMetered { day } => write!(
                 f,
-                "no usage of that key, lane and card entry is metered on day {day}"
+                "no usage of that key, lane and rate-card entry is metered on day {day}"
             ),
             AdjustRefused::Exceeds {
                 bucket,
@@ -188,12 +188,12 @@ impl std::fmt::Display for AdjustRefused {
             ),
             AdjustRefused::NoCardInForce { at } => write!(
                 f,
-                "the corrected unit's card cannot be resolved: {}",
+                "the corrected unit's rate card cannot be resolved: {}",
                 MoneyError::NoCardInForce { at: *at }
             ),
             AdjustRefused::NotInForce { named, in_force } => write!(
                 f,
-                "the card entry named (effective from {named}) is not the one the corrected unit's \
+                "the rate-card entry named (effective from {named}) is not the one the corrected unit's \
                  counts were dated with at its epoch (effective from {in_force})"
             ),
             AdjustRefused::Unplaced {
@@ -202,7 +202,7 @@ impl std::fmt::Display for AdjustRefused {
                 class,
             } => write!(
                 f,
-                "bucket `{bucket}` holds none of that lane and card entry in window {window}, the \
+                "bucket `{bucket}` holds none of that lane and rate-card entry in window {window}, the \
                  window holding the corrected unit's epoch, so the correction has nowhere to land: \
                  a correction may not take the {class:?} count below zero"
             ),
