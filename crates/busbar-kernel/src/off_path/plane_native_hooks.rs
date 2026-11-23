@@ -33,7 +33,7 @@ use crate::plane_driver::port_hooks::{Call, RouteCounters, Taps};
 pub fn implicit_strategies(
     hooks: &HookRegistry,
     attachments: &[String],
-    pools: &[&crate::config::PoolCfg],
+    sets: &[&crate::config::PoolCfg],
     configured: &BTreeMap<String, String>,
     words: &BTreeMap<String, Vec<Box<str>>>,
 ) -> Result<BTreeMap<String, String>, String> {
@@ -58,11 +58,11 @@ pub fn implicit_strategies(
         .map(String::as_str)
         .collect::<BTreeSet<_>>();
     let mut strategies = BTreeSet::new();
-    for pool in pools {
-        roots.extend(pool.gates.iter().map(String::as_str));
-        if let Some((name, _)) = inherited_ordering(pool, hooks, default) {
+    for set in sets {
+        roots.extend(set.gates.iter().map(String::as_str));
+        if let Some((name, _)) = inherited_ordering(set, hooks, default) {
             roots.insert(name);
-        } else if let Some(word) = pool.policy.native_name() {
+        } else if let Some(word) = set.policy.native_name() {
             strategies.insert(word);
         }
     }
@@ -175,7 +175,7 @@ impl WalkBinding {
         }
     }
 
-    fn pool(&self) -> Option<&crate::config::PoolCfg> {
+    fn member_set(&self) -> Option<&crate::config::PoolCfg> {
         match self {
             Self::Registration { config, .. } | Self::NamedPool { config, .. } => Some(config),
             Self::Walk { config, .. } => config.as_ref(),
@@ -192,7 +192,7 @@ impl WalkBinding {
     }
 
     /// Whether this walk runs the configured member set `name`'s own attachments.
-    fn walks_pool(&self, name: &str) -> bool {
+    fn walks_member_set(&self, name: &str) -> bool {
         match self {
             Self::Registration { pool, .. } => pool == name,
             Self::NamedPool { name: pool, .. } => pool == name,
@@ -234,13 +234,13 @@ impl WalkPlan {
     ) -> Result<Self, String> {
         let mut scopes = BTreeSet::new();
         for walk in &walks {
-            let (pool, container) = walk.scope();
-            if pool.is_empty() && container.is_empty() {
+            let (set, container) = walk.scope();
+            if set.is_empty() && container.is_empty() {
                 return Err("native hook walk requires a nonempty configured name".into());
             }
-            if !scopes.insert((pool, container)) {
+            if !scopes.insert((set, container)) {
                 return Err(format!(
-                    "duplicate native hook walk pool `{pool}` container `{container}`"
+                    "duplicate native hook walk member set `{set}` container `{container}`"
                 ));
             }
         }
@@ -263,12 +263,12 @@ impl WalkPlan {
             .chain(&self.section)
             .cloned()
             .collect::<Vec<_>>();
-        let pools = self
+        let sets = self
             .walks
             .iter()
-            .filter_map(WalkBinding::pool)
+            .filter_map(WalkBinding::member_set)
             .collect::<Vec<_>>();
-        implicit_strategies(hooks, &attachments, &pools, configured, words)
+        implicit_strategies(hooks, &attachments, &sets, configured, words)
     }
 
     /// Freeze only attachment policy. Expanded runtime use additionally requires the sealed
@@ -289,27 +289,27 @@ impl WalkPlan {
         let section = Attached::build(&calls, &self.section)?;
         let mut walks: BTreeMap<String, BTreeMap<String, MemberSetTable>> = BTreeMap::new();
         for walk in &self.walks {
-            let (pool, container) = walk.scope();
+            let (set, container) = walk.scope();
             let table = MemberSetTable::build(
                 &calls,
                 walk.label(),
-                walk.pool(),
+                walk.member_set(),
                 default,
                 [&global, &section],
             )
             .map_err(|why| {
-                format!("native hook walk pool `{pool}` container `{container}`: {why}")
+                format!("native hook walk member set `{set}` container `{container}`: {why}")
             })?;
             walks
-                .entry(pool.to_owned())
+                .entry(set.to_owned())
                 .or_default()
                 .insert(container.to_owned(), table);
         }
         // What every request asks of the frozen tables, decided once here.
-        let pools = || walks.values().flat_map(BTreeMap::values);
-        let active = global.active() || section.active() || pools().any(MemberSetTable::active);
+        let sets = || walks.values().flat_map(BTreeMap::values);
+        let active = global.active() || section.active() || sets().any(MemberSetTable::active);
         let enforcing =
-            global.enforcing() || section.enforcing() || pools().any(MemberSetTable::enforcing);
+            global.enforcing() || section.enforcing() || sets().any(MemberSetTable::enforcing);
         Ok(WalkTables {
             global,
             section,
@@ -321,16 +321,20 @@ impl WalkPlan {
 }
 
 impl Inputs {
-    /// The seat `section`'s inputs over the walks its egress runs: the registration `pool` named
-    /// like the seat and every member set and direct model of the seat's own provider catalog (the one
-    /// this candidate configuration resolved, retained by its read), each walked under the key its
-    /// far end reports for a unit's scope.
-    pub fn capture(cfg: &RootCfg, section: String, pool: Option<String>) -> Result<Self, String> {
+    /// The seat `section`'s inputs over the walks its egress runs: the registration member set
+    /// `registration` named like the seat and every member set and direct member of the seat's own
+    /// provider catalog (the one this candidate configuration resolved, retained by its read), each
+    /// walked under the key its far end reports for a unit's scope.
+    pub fn capture(
+        cfg: &RootCfg,
+        section: String,
+        registration: Option<String>,
+    ) -> Result<Self, String> {
         let catalog = cfg
             .grammar
             .provider_catalogs()
             .and_then(|catalogs| catalogs.get(section.as_str()));
-        Self::capture_walking(cfg, section, pool, catalog)
+        Self::capture_walking(cfg, section, registration, catalog)
     }
 
     /// [`Self::capture`] over an explicit provider `catalog` for the seat (`None`: the seat walks
@@ -338,7 +342,7 @@ impl Inputs {
     pub fn capture_walking(
         cfg: &RootCfg,
         section: String,
-        pool: Option<String>,
+        registration: Option<String>,
         catalog: Option<&crate::plane_driver::provider_catalog::CatalogPlan>,
     ) -> Result<Self, String> {
         if catalog.is_some_and(|plan| plan.instance != section) {
@@ -346,9 +350,9 @@ impl Inputs {
                 "native seat `{section}` was handed another plane instance's catalog"
             ));
         }
-        if section.is_empty() || pool.as_ref().is_some_and(String::is_empty) {
+        if section.is_empty() || registration.as_ref().is_some_and(String::is_empty) {
             return Err(
-                "native hook seat requires nonempty configured section and pool names".into(),
+                "native hook seat requires nonempty configured section and member set names".into(),
             );
         }
         let section_cfg = cfg
@@ -374,14 +378,14 @@ impl Inputs {
         };
         // The registration member set's configuration is the seat catalog's member set of that name, if the
         // plane configures one (ROOT-TERM-CUT: a plane's member sets are its own); else the default.
-        let walks = pool
+        let walks = registration
             .as_ref()
-            .map(|pool| WalkBinding::Registration {
-                pool: pool.clone(),
+            .map(|own| WalkBinding::Registration {
+                pool: own.clone(),
                 config: catalog
                     .and_then(|plan| {
                         plan.pools().values().find(|walked| {
-                            matches!(&walked.kind, crate::plane_driver::provider_catalog::RouteKind::NamedPool(name) if name == pool)
+                            matches!(&walked.kind, crate::plane_driver::provider_catalog::RouteKind::NamedPool(name) if name == own)
                         })
                     })
                     .map(|walked| walked.config.clone())
@@ -392,7 +396,7 @@ impl Inputs {
             .collect();
         Ok(Self {
             section,
-            pool,
+            pool: registration,
             plan: WalkPlan::new(cfg.global_hooks.clone(), section_names, walks)?,
             hooks: cfg.hooks.clone(),
             groups: cfg.groups.clone(),
@@ -400,8 +404,11 @@ impl Inputs {
     }
 
     /// Whether this seat walks the configured member set `name` with that member set's own attachments.
-    pub fn walks_pool(&self, name: &str) -> bool {
-        self.plan.walks.iter().any(|walk| walk.walks_pool(name))
+    pub fn walks_member_set(&self, name: &str) -> bool {
+        self.plan
+            .walks
+            .iter()
+            .any(|walk| walk.walks_member_set(name))
     }
 
     pub fn bind(
@@ -695,18 +702,18 @@ impl MemberSetTable {
     fn build(
         calls: &Calls<'_>,
         label: &str,
-        pool: Option<&crate::config::PoolCfg>,
+        set: Option<&crate::config::PoolCfg>,
         default: Option<&str>,
         outer: [&Attached; 2],
     ) -> Result<Self, String> {
-        let policy = if let Some(pool) = pool {
-            if let Some((name, hook)) = inherited_ordering(pool, calls.hooks, default) {
+        let policy = if let Some(set) = set {
+            if let Some((name, hook)) = inherited_ordering(set, calls.hooks, default) {
                 Some(Bound::new(
                     calls.named(name, POINT_ROUTE)?,
                     Some(hook),
                     calls.hooks,
                 ))
-            } else if let Some(word) = pool.policy.native_name() {
+            } else if let Some(word) = set.policy.native_name() {
                 Some(Bound::new(calls.strategy(word)?, None, calls.hooks))
             } else {
                 None
@@ -714,8 +721,8 @@ impl MemberSetTable {
         } else {
             None
         };
-        let attached = Attached::build(calls, pool.map_or(&[][..], |p| p.gates.as_slice()))?;
-        let counters = pool.map(|_| {
+        let attached = Attached::build(calls, set.map_or(&[][..], |p| p.gates.as_slice()))?;
+        let counters = set.map(|_| {
             let deciding = outer
                 .into_iter()
                 .chain([&attached])
@@ -875,21 +882,21 @@ impl Attached {
 }
 
 impl WalkTables {
-    /// What caller `group` selects in the scope (`pool`, `container`): the global, section and walk attachments it
+    /// What caller `group` selects in the scope (`set`, `container`): the global, section and walk attachments it
     /// may run, gates in priority order, and the walk's policy and counters.
     pub(crate) fn select_scope(
         &self,
         group: Option<&str>,
         tree: &BTreeMap<String, crate::config::groups::GroupCfg>,
-        pool: &str,
+        set: &str,
         container: &str,
     ) -> Result<Chosen, &'static str> {
-        let selected = if pool.is_empty() && container.is_empty() {
+        let selected = if set.is_empty() && container.is_empty() {
             None
         } else {
             Some(
                 self.walks
-                    .get(pool)
+                    .get(set)
                     .and_then(|walks| walks.get(container))
                     .ok_or("native hook scope is outside the configured walk")?,
             )
@@ -902,7 +909,7 @@ impl WalkTables {
         let mut response = Vec::new();
         for attached in [&self.global, &self.section]
             .into_iter()
-            .chain(selected.map(|pool| &pool.attached))
+            .chain(selected.map(|set| &set.attached))
         {
             rewrites.extend(
                 attached
@@ -940,9 +947,9 @@ impl WalkTables {
                 response: response.into(),
             },
             policy: selected
-                .and_then(|pool| pool.policy.as_ref())
+                .and_then(|set| set.policy.as_ref())
                 .and_then(|b| b.select(group, tree)),
-            counters: selected.and_then(|pool| pool.counters.clone()),
+            counters: selected.and_then(|set| set.counters.clone()),
         })
     }
 
@@ -961,32 +968,32 @@ impl WalkTables {
                 policy.group_names(&mut names);
             }
         }
-        let freeze = |pool: &str, container: &str| -> Result<Frozen, &'static str> {
+        let freeze = |set: &str, container: &str| -> Result<Frozen, &'static str> {
             let other = (0u32..)
                 .map(|n| format!("\u{1f}other-{n}"))
                 .find(|name| !names.contains(name.as_str()))
                 .unwrap_or_default();
             Ok(Frozen {
-                none: self.select_scope(None, tree, pool, container)?,
+                none: self.select_scope(None, tree, set, container)?,
                 named: names
                     .iter()
                     .map(|name| {
                         Ok((
                             (*name).to_owned(),
-                            self.select_scope(Some(name), tree, pool, container)?,
+                            self.select_scope(Some(name), tree, set, container)?,
                         ))
                     })
                     .collect::<Result<_, &'static str>>()?,
-                other: self.select_scope(Some(&other), tree, pool, container)?,
+                other: self.select_scope(Some(&other), tree, set, container)?,
             })
         };
         let mut walks: BTreeMap<String, BTreeMap<String, Frozen>> = BTreeMap::new();
-        for (pool, containers) in &self.walks {
+        for (set, containers) in &self.walks {
             for container in containers.keys() {
                 walks
-                    .entry(pool.clone())
+                    .entry(set.clone())
                     .or_default()
-                    .insert(container.clone(), freeze(pool, container)?);
+                    .insert(container.clone(), freeze(set, container)?);
             }
         }
         Ok(Selections {
