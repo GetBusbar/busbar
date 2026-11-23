@@ -4,6 +4,7 @@
 # own manifest names none, and core alone loads whatever is dropped into `plugins/`.
 name = "busbar-default"
 version = "1.6.0"
+repository = "https://github.com/GetBusbar/busbar"
 publish = false
 build = "../../crates/busbar/build.rs"
 edition = "2021"
