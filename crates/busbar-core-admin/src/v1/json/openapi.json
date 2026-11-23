@@ -379,7 +379,7 @@
           },
           "plane": {
             "default": null,
-            "description": "The plane registry key (e.g. `llm`) whose own request fee (its block's `fees.per_request`)\n`per_request_fee` corrects; requires `per_request_fee`. Absent or null: the flat fee, which\nonly a card with a flat fee holds (1.5.5 history); a card whose request fees are its planes'\nrefuses a correction naming no plane, and a plane the card holds nothing for is refused.",
+            "description": "The plane registry key (e.g. `<plane>`) whose own request fee (its block's `fees.per_request`)\n`per_request_fee` corrects; requires `per_request_fee`. Absent or null: the flat fee, which\nonly a card with a flat fee holds (1.5.5 history); a card whose request fees are its planes'\nrefuses a correction naming no plane, and a plane the card holds nothing for is refused.",
             "type": [
               "string",
               "null"
@@ -4568,7 +4568,7 @@
         "type": "object"
       },
       "EffectiveConfigView": {
-        "description": "The EFFECTIVE config snapshot (`GET /api/v1/admin/config`): the running configuration as busbar\nresolved it, for drift detection (compare against your desired config) and one-shot inspection.\nComposed from the same REDACTED reads as the individual endpoints (auth chain names, provider\nlibrary, hook definitions, global-hook wiring, each plane's own section), so it carries NO\nsecret: no client tokens, no provider keys, no hook payloads. Core speaks the seven kinds only:\nwhat a plane configures (an LLM plane's pools and models, say) rides opaque under `planes`.\nAdditive-only; the source-layer annotation (base vs overlay) lands with the config overlay\nsubstrate.",
+        "description": "The EFFECTIVE config snapshot (`GET /api/v1/admin/config`): the running configuration as busbar\nresolved it, for drift detection (compare against your desired config) and one-shot inspection.\nComposed from the same REDACTED reads as the individual endpoints (auth chain names, provider\nlibrary, hook definitions, global-hook wiring, each plane's own section), so it carries NO\nsecret: no client tokens, no provider keys, no hook payloads. Core speaks the seven kinds only:\nwhat a plane configures (a plane's own pools and models, say) rides opaque under `planes`.\nAdditive-only; the source-layer annotation (base vs overlay) lands with the config overlay\nsubstrate.",
         "properties": {
           "auth": {
             "$ref": "#/components/schemas/AuthView"
