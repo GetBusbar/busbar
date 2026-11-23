@@ -79,11 +79,13 @@ pub enum Answer {
 
 /// What the responder serves right now, every method name it has received, counted, and the
 /// `authorization` field of every request it was sent (empty when a request carried none).
+/// `pages` is what a `GET` of each path answers (its JSON text, 200); a path not in it is 404.
 #[derive(Debug, Default)]
 pub struct Script {
     pub methods: BTreeMap<String, Answer>,
     pub received: BTreeMap<String, usize>,
     pub authorizations: Vec<String>,
+    pub pages: BTreeMap<String, String>,
 }
 
 pub struct Responder {
@@ -203,6 +205,15 @@ impl Responder {
             .insert(method.to_string(), answer);
     }
 
+    /// Serve `json` (its text) to every `GET` of `path`.
+    pub fn page(&self, path: &str, json: String) {
+        self.script
+            .lock()
+            .expect("the script")
+            .pages
+            .insert(path.to_string(), json);
+    }
+
     pub fn received(&self) -> BTreeMap<String, usize> {
         self.script.lock().expect("the script").received.clone()
     }
@@ -278,8 +289,26 @@ fn serve_request(conn: &mut (impl std::io::Read + std::io::Write), state: &Mutex
         .expect("the script")
         .authorizations
         .push(authorization(&head));
+    if let Some(path) = head
+        .strip_prefix("GET ")
+        .and_then(|rest| rest.split(' ').next())
+    {
+        let page = state.lock().expect("the script").pages.get(path).cloned();
+        return match page {
+            Some(page) => respond(conn, 200, &page),
+            None => respond(
+                conn,
+                404,
+                &json!({ "error": "no page is scripted at this path" }),
+            ),
+        };
+    }
     if !head.starts_with("POST ") {
-        return respond(conn, 404, &json!({ "error": "only POST is served" }));
+        return respond(
+            conn,
+            404,
+            &json!({ "error": "only GET and POST are served" }),
+        );
     }
     let req: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let id = req.get("id").cloned().unwrap_or(Value::Null);
