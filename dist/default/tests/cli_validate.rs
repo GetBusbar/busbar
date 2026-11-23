@@ -2267,15 +2267,15 @@ const DECLARED_WORDS: [&str; 11] = [
 fn validate_unknown_protocol_names_the_words_the_loaded_planes_declare() {
     let dir = fixture_dir("bogus-protocol-no-decisions");
     write_decisions_configs(&dir, "bogus", "");
-    let config = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
-    std::fs::write(
-        dir.join("config.yaml"),
-        config.replace(
-            "models: {}\n",
-            "models:\n  test-model:\n    provider: mock\n",
-        ),
-    )
-    .unwrap();
+    // The fixture is a stamped 1.6 document (2b04f8362b dropped its top-level `models: {}`), so the model that
+    // reaches the entry is written in the llm plane's `pools:` block.
+    let mut config = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
+    assert!(
+        !config.contains("\npools:"),
+        "the fixture writes no pools block of its own: {config}"
+    );
+    config.push_str("pools:\n  models:\n    test-model:\n      provider: mock\n");
+    std::fs::write(dir.join("config.yaml"), config).unwrap();
     let (code, _stdout, stderr) = run_busbar(&dir, &["--validate"]);
     assert_eq!(code, 1, "an unknown protocol fails validate: {stderr}");
     let listed = stderr
