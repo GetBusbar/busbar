@@ -842,7 +842,7 @@ fn remove_at(document: &mut Yaml, path: &[SecureString]) {
 }
 
 // serde_json's arbitrary_precision feature serializes numbers through a private map marker.
-// Convert the data model directly; each partially built container stays under wiping custody.
+// Convert the data shape directly; each partially built container stays under wiping custody.
 fn json_to_yaml(value: &Value) -> Result<Yaml, PatchError> {
     Ok(match value {
         Value::Null => Yaml::Null,
