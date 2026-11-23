@@ -9,7 +9,7 @@
 
 use busbar_contract::crypto;
 
-/// A streaming SHA-256.
+/// An incremental SHA-256.
 #[derive(Debug, Default)]
 pub(crate) struct Sha256(crypto::Sha256);
 

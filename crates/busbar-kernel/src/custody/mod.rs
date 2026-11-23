@@ -201,7 +201,7 @@ pub struct CredKey {
     pub scope: [u8; 32], /* SHA-256 of O_SCOPE, zero = none or a binding without STYLE_SCOPE */
     pub caller: [u8; 32], /* SHA-256 of ID_SUBJECT for a caller-mode binding (STYLE_CALLER), zero = none */
 }
-/// Round 23 (185, 235): the outbound-mint decisions no auth plugin makes for itself (single-flight cells and parked
+/// Round 23 (185, 235): the outbound-mint choices no auth plugin makes for itself (single-flight cells and parked
 /// tickets, refresh skew, the mint-rate floor, the post-failure window, the scope-cell cap, the mint deadline)
 /// are core's, here, and nowhere else. Config `auth.outbound.*`, core vocabulary, read once at load (K2 parses it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
