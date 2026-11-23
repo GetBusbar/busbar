@@ -391,8 +391,8 @@ async fn actual_root_flusher_resumes_not_landed_using_the_current_cost_without_b
     let key = virtual_key("vk_live_cost_verdict", Some("g"));
     store.identity().put_key(&key).await.unwrap();
 
-    let card_epoch_ms = busbar_kernel::store::now_ms();
-    let now = card_epoch_ms / 1_000;
+    let rate_card_epoch_ms = busbar_kernel::store::now_ms();
+    let now = rate_card_epoch_ms / 1_000;
     let first = GovState::new_with_core(store.clone(), None, None)
         .await
         .unwrap();
@@ -410,7 +410,7 @@ async fn actual_root_flusher_resumes_not_landed_using_the_current_cost_without_b
         model: MODEL,
         entry_era: era_now(),
         entry_id: None,
-        card_epoch_ms,
+        rate_card_epoch_ms,
         delta: &correction_delta,
         now,
     };

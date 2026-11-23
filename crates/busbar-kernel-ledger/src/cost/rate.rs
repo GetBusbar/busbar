@@ -30,7 +30,7 @@ pub fn nano_rate(micro_per_unit: f64) -> u64 {
         .unwrap_or(0)
 }
 
-/// **THE CARD-BUILD QUESTION**: can the card hold this configured rate as what it says it is?
+/// **THE RATE CARD-BUILD QUESTION**: can the rate card hold this configured rate as what it says it is?
 pub fn representable_nano_rate(micro_per_unit: f64) -> Option<u64> {
     if micro_per_unit == 0.0 {
         return Some(0);
@@ -45,14 +45,14 @@ pub fn representable_nano_rate(micro_per_unit: f64) -> Option<u64> {
 /// different lanes, and a lane prices several classes.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LaneClass {
-    /// The lane the traffic was served on — the card's key for a destination.
+    /// The lane the traffic was served on — the rate card's key for a destination.
     pub lane: String,
     /// The declared meter class the quantity belongs to.
     pub class: String,
 }
 
 impl LaneClass {
-    /// Name one priced cell of the card.
+    /// Name one priced cell of the rate card.
     pub fn new(lane: impl Into<String>, class: impl Into<String>) -> Self {
         LaneClass {
             lane: lane.into(),
@@ -61,11 +61,11 @@ impl LaneClass {
     }
 }
 
-/// One (lane, class) cell of a card: ONE configured integer rate, or a silence.
+/// One (lane, class) cell of a rate card: ONE configured integer rate, or a silence.
 ///
 /// NO SECOND AXIS. A cell holds one price because a figure in this tree is a unitless abstract cost
 /// (#66) — there is no denomination to price it a second time in, and therefore no cross-rate, no
-/// exchange table, and no number that could change without somebody editing the card. That absence
+/// exchange table, and no number that could change without somebody editing the rate card. That absence
 /// is the point: an exchange rate is exactly the number the dated history exists to make impossible.
 ///
 /// `None` is NOT zero and must never be read as zero: it is a cell that was never priced, and the
@@ -93,8 +93,8 @@ impl CellPrices {
 /// The resolved rate card: integer nano-unit prices per (lane, class), plus the flat per-request
 /// fee in minor units.
 ///
-/// Pricing is all-or-nothing. With no card every class prices at zero and only the flat fee counts.
-/// With a card, the card is authoritative: a lane it does not name prices at nothing AND is
+/// Pricing is all-or-nothing. With no rate card every class prices at zero and only the flat fee counts.
+/// With a rate card, the rate card is authoritative: a lane it does not name prices at nothing AND is
 /// reported as unpriced, so an unknown lane fails closed instead of quietly serving for free.
 ///
 /// The prices are keyed lane-first, then class, rather than by a composite. That is a lookup shape,
@@ -103,40 +103,40 @@ impl CellPrices {
 /// immediately, on the hot path of every priced line. Nested, every step is asked with the borrowed
 /// text the caller already holds, and none of them allocates. The nesting also removes the need to
 /// carry the set of priced lanes alongside the prices: the lanes ARE the outer keys, so the two can
-/// no longer disagree about which lanes the card names.
+/// no longer disagree about which lanes the rate card names.
 ///
-/// A card has no version field. Which card this is, is the number of the history entry that holds
-/// it, and that number belongs to the history rather than to the card — a card carrying its own name
+/// A rate card has no version field. Which rate card this is, is the number of the history entry that holds
+/// it, and that number belongs to the history rather than to the rate card — a rate card carrying its own name
 /// is a second identity that can disagree with the first.
 ///
-/// **ONE CARD PER PLANE** (#42 "scoped per plane", #47). The card an unqualified lane is priced by is
-/// the FLAT card — the card of the plane that owns the unqualified lanes, which is where 1.5.5's
-/// top-level `rate_card:` loads, byte-identically. Every other plane's card rides in `planes`, keyed by its plane key, and a lane
-/// qualified `"<plane>\u{1f}<lane>"` ([`crate::cost::PLANE_LANE_SEP`]) is priced by THAT plane's card
-/// alone ([`Self::plane_lane`]). A plane with no card of its own is billing OFF for that plane (#42:
-/// reads 0), whatever any other plane's card says; each plane's presence is its own switch.
+/// **ONE RATE CARD PER PLANE** (#42 "scoped per plane", #47). The rate card an unqualified lane is priced by is
+/// the FLAT rate card — the rate card of the plane that owns the unqualified lanes, which is where 1.5.5's
+/// top-level `rate_card:` loads, byte-identically. Every other plane's rate card rides in `planes`, keyed by its plane key, and a lane
+/// qualified `"<plane>\u{1f}<lane>"` ([`crate::cost::PLANE_LANE_SEP`]) is priced by THAT plane's rate card
+/// alone ([`Self::plane_lane`]). A plane with no rate card of its own is billing OFF for that plane (#42:
+/// reads 0), whatever any other plane's rate card says; each plane's presence is its own switch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RateCard {
     pub(crate) present: bool,
     pub(crate) prices: BTreeMap<String, BTreeMap<String, CellPrices>>,
     pub(crate) fee: i64,
-    /// Every configured cell the card could not represent (see [`representable_nano_rate`]). Each
-    /// is on the card as an UNPRICED cell of a named lane, so a hit on it refuses; the list is kept
-    /// so card-build validation can refuse the whole configuration at boot (#77(5)).
+    /// Every configured cell the rate card could not represent (see [`representable_nano_rate`]). Each
+    /// is on the rate card as an UNPRICED cell of a named lane, so a hit on it refuses; the list is kept
+    /// so rate card-build validation can refuse the whole configuration at boot (#77(5)).
     pub(crate) refused: Vec<LaneClass>,
-    /// The other planes' cards, by plane key. Each carries ITS OWN fees (#47: `fees` is a reserved
+    /// The other planes' rate cards, by plane key. Each carries ITS OWN fees (#47: `fees` is a reserved
     /// sub-key of every plane's section) and none of the node's: a plane that configured no fees
     /// bills a fee of nothing, whatever another plane charges.
     pub(crate) planes: BTreeMap<String, RateCard>,
     /// Common plugin measurements, keyed by kind; each child prices configured namespaces.
     pub(crate) measurements: BTreeMap<String, RateCard>,
     /// The flat fee per opened SESSION, in minor units (#44 `fees.per_session`). Zero on the flat
-    /// card, whose one fee is 1.5.5's `per_request_fee:`.
+    /// rate card, whose one fee is 1.5.5's `per_request_fee:`.
     pub(crate) session_fee: i64,
 }
 
-/// The card a plane with no card of its own resolves to: ABSENT, so its every class reads 0 (#42),
-static NO_CARD: RateCard = RateCard {
+/// The rate card a plane with no rate card of its own resolves to: ABSENT, so its every class reads 0 (#42),
+static NO_RATE_CARD: RateCard = RateCard {
     present: false,
     prices: BTreeMap::new(),
     fee: 0,
@@ -147,7 +147,7 @@ static NO_CARD: RateCard = RateCard {
 };
 
 /// A missing common measurement rate is unpriced, independently of legacy billing switches.
-static NO_MEASUREMENT_CARD: RateCard = RateCard {
+static NO_MEASUREMENT_RATE_CARD: RateCard = RateCard {
     present: true,
     prices: BTreeMap::new(),
     fee: 0,
@@ -213,24 +213,24 @@ fn fee_lane_measurement_kind(plane: &str) -> Option<&str> {
     rest.get(..length)
 }
 
-/// Which per-request fee a signed correction names ([`RateCard::fee_corrected`]): the flat card's
+/// Which per-request fee a signed correction names ([`RateCard::fee_corrected`]): the flat rate card's
 /// (1.5.5's `per_request_fee:`), or one plane's own `fees.per_request`, by plane key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FeeTarget<'p> {
-    /// The flat card's fee.
+    /// The flat rate card's fee.
     Flat,
     /// The fee of the plane with this key.
     Plane(&'p str),
 }
 
-/// Why a signed fee correction names no fee the card holds: correcting it would change nothing
+/// Why a signed fee correction names no fee the rate card holds: correcting it would change nothing
 /// any request is charged, so it is refused rather than recorded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FeeRefused {
-    /// The card has no flat card, no flat fee, and prices its planes alone (a current card): its
+    /// The rate card has no flat rate card, no flat fee, and prices its planes alone (a current rate card): its
     /// per-request fees are its planes', so the correction must name the plane.
     NoFlatFee,
-    /// The card holds neither a card nor fees for the plane named.
+    /// The rate card holds neither a rate card nor fees for the plane named.
     NoPlane,
 }
 
@@ -243,14 +243,14 @@ pub struct PlaneFees {
     pub per_session: i64,
 }
 
-/// Split a card key (or a ledger row's lane) into `(plane key, lane)`. An unqualified key is the
+/// Split a rate card key (or a ledger row's lane) into `(plane key, lane)`. An unqualified key is the
 pub fn split_plane_lane(key: &str) -> (&str, &str) {
     key.split_once(crate::cost::PLANE_LANE_SEP)
         .unwrap_or(("", key))
 }
 
-/// Whether the flat card is present, given the PLANE KEY of every key in a composed card map (see
-pub fn flat_card_present<'k>(mut planes: impl Iterator<Item = &'k str>) -> bool {
+/// Whether the flat rate card is present, given the PLANE KEY of every key in a composed rate card map (see
+pub fn flat_rate_card_present<'k>(mut planes: impl Iterator<Item = &'k str>) -> bool {
     let mut none = true;
     planes.any(|plane| {
         none = false;
@@ -259,10 +259,10 @@ pub fn flat_card_present<'k>(mut planes: impl Iterator<Item = &'k str>) -> bool 
 }
 
 // Composed from configuration once, at boot or on a reload: off the request path.
-pub use crate::off_path::rate::compose_plane_cards;
+pub use crate::off_path::rate::compose_plane_rate_cards;
 
 impl RateCard {
-    /// A card that is not there: every class prices at zero, the flat fee still posts.
+    /// A rate card that is not there: every class prices at zero, the flat fee still posts.
     pub fn absent(per_request_fee: i64) -> Self {
         RateCard {
             present: false,
@@ -276,13 +276,13 @@ impl RateCard {
         }
     }
 
-    /// Every configured cell this card could not represent, in the order it was configured. Empty
+    /// Every configured cell this rate card could not represent, in the order it was configured. Empty
     #[cfg(test)]
     pub fn refused_cells(&self) -> &[LaneClass] {
         &self.refused
     }
 
-    /// The fee a reserved fee class ([`PER_REQUEST`], [`PER_SESSION`]) prices at on this card, in
+    /// The fee a reserved fee class ([`PER_REQUEST`], [`PER_SESSION`]) prices at on this rate card, in
     pub fn fee_of(&self, class: &str) -> Option<i64> {
         match class {
             PER_REQUEST => Some(self.fee),
@@ -295,22 +295,27 @@ impl RateCard {
     pub fn plane_lane<'l>(&self, lane: &'l str) -> (&RateCard, &'l str) {
         if let Some((kind, namespace)) = split_measurement_lane(lane) {
             return (
-                self.measurements.get(kind).unwrap_or(&NO_MEASUREMENT_CARD),
+                self.measurements
+                    .get(kind)
+                    .unwrap_or(&NO_MEASUREMENT_RATE_CARD),
                 namespace,
             );
         }
         match split_plane_lane(lane) {
             ("", _) => (self, lane),
-            (plane, lane) => (self.planes.get(plane).unwrap_or(&NO_CARD), lane),
+            (plane, lane) => (self.planes.get(plane).unwrap_or(&NO_RATE_CARD), lane),
         }
     }
 
-    /// The card a plane's FEE LANE (`"<plane>\u{1f}"`, [`plane_fee_lane`]) is priced by, found by
+    /// The rate card a plane's FEE LANE (`"<plane>\u{1f}"`, [`plane_fee_lane`]) is priced by, found by
     /// the plane key itself: exactly `self.plane_lane(&plane_fee_lane(plane)).0`, with no lane
     /// spelled. A request that reads its plane's fee asks this.
-    pub fn plane_fee_card(&self, plane: &str) -> &RateCard {
+    pub fn plane_fee_rate_card(&self, plane: &str) -> &RateCard {
         if let Some(kind) = fee_lane_measurement_kind(plane) {
-            return self.measurements.get(kind).unwrap_or(&NO_MEASUREMENT_CARD);
+            return self
+                .measurements
+                .get(kind)
+                .unwrap_or(&NO_MEASUREMENT_RATE_CARD);
         }
         // `split_plane_lane` of the fee lane splits at its first separator: the key's own first
         // one if it holds any, else the one the fee lane ends on.
@@ -320,11 +325,11 @@ impl RateCard {
         if head.is_empty() {
             self
         } else {
-            self.planes.get(head).unwrap_or(&NO_CARD)
+            self.planes.get(head).unwrap_or(&NO_RATE_CARD)
         }
     }
 
-    /// Whether the legacy flat card is configured (independent of common measurement rates).
+    /// Whether the legacy flat rate card is configured (independent of common measurement rates).
     pub fn pricing_enabled(&self) -> bool {
         self.present
     }
@@ -341,16 +346,16 @@ impl RateCard {
             .saturating_mul(crate::cost::NANOS_PER_CENT)
     }
 
-    /// Whether a request on this lane must be refused because a card is present and has no entry
+    /// Whether a request on this lane must be refused because a rate card is present and has no entry
     pub fn lane_unpriced(&self, lane: &str) -> bool {
-        let (card, lane) = self.plane_lane(lane);
-        card.present && !card.prices.contains_key(lane)
+        let (rate_card, lane) = self.plane_lane(lane);
+        rate_card.present && !rate_card.prices.contains_key(lane)
     }
 
     /// The rates for one lane. Three outcomes, and they are the whole of the pricing posture:
     pub fn lane_rates(&self, lane: &str) -> Option<LaneRates<'_>> {
-        let (card, lane) = self.plane_lane(lane);
-        card.local_lane_rates(lane)
+        let (rate_card, lane) = self.plane_lane(lane);
+        rate_card.local_lane_rates(lane)
     }
 
     fn local_lane_rates(&self, lane: &str) -> Option<LaneRates<'_>> {
@@ -362,26 +367,26 @@ impl RateCard {
         })
     }
 
-    /// **HOW A LANE PRICES ON THIS CARD — THE ONE RESOLUTION** (#42, #44, #47). Both the settlement
+    /// **HOW A LANE PRICES ON THIS RATE CARD — THE ONE RESOLUTION** (#42, #44, #47). Both the settlement
     pub fn lane_pricing(&self, lane: &str) -> LanePricing<'_> {
-        let (card, key) = self.plane_lane(lane);
+        let (rate_card, key) = self.plane_lane(lane);
         let rule = if key.is_empty() && lane.ends_with(crate::cost::PLANE_LANE_SEP) {
             LaneRule::Fees
         } else {
-            match card.local_lane_rates(key) {
+            match rate_card.local_lane_rates(key) {
                 Some(rates) => LaneRule::Rates(rates),
                 None => LaneRule::Unnamed,
             }
         };
-        LanePricing { card, rule }
+        LanePricing { rate_card, rule }
     }
 }
 
-/// A lane as [`RateCard::lane_pricing`] resolved it: the card that prices it, and how.
+/// A lane as [`RateCard::lane_pricing`] resolved it: the rate card that prices it, and how.
 #[derive(Debug, Clone, Copy)]
 pub struct LanePricing<'c> {
-    /// The card the lane is priced by — its plane's own (an absent card for a plane with none).
-    pub card: &'c RateCard,
+    /// The rate card the lane is priced by — its plane's own (an absent rate card for a plane with none).
+    pub rate_card: &'c RateCard,
     rule: LaneRule<'c>,
 }
 
@@ -390,9 +395,9 @@ pub struct LanePricing<'c> {
 enum LaneRule<'c> {
     /// A plane's fee lane: its reserved fee classes at the plane's own fees.
     Fees,
-    /// A lane priced by its card's rates (all zero on an absent card).
+    /// A lane priced by its rate card's rates (all zero on an absent rate card).
     Rates(LaneRates<'c>),
-    /// A present card names no entry for the lane.
+    /// A present rate card names no entry for the lane.
     Unnamed,
 }
 
@@ -402,14 +407,14 @@ pub enum ClassPrice {
     /// A reserved fee class on a plane's fee lane: this many MINOR units per unit, never rounded and
     /// never divided (#44).
     FeeMinor(i64),
-    /// A rate, in nano-units per unit. Zero on an absent card (billing off, #42).
+    /// A rate, in nano-units per unit. Zero on an absent rate card (billing off, #42).
     Nanos(u64),
-    /// A present card names no price for the class on this lane: a refusal (#42), never a zero.
+    /// A present rate card names no price for the class on this lane: a refusal (#42), never a zero.
     Unpriced,
 }
 
 impl LanePricing<'_> {
-    /// Whether the lane is priced at all: `false` exactly when a present card names no entry for it.
+    /// Whether the lane is priced at all: `false` exactly when a present rate card names no entry for it.
     pub fn lane_named(&self) -> bool {
         !matches!(self.rule, LaneRule::Unnamed)
     }
@@ -417,9 +422,9 @@ impl LanePricing<'_> {
     /// What one class prices at on this lane. Every class on an unnamed lane is [`ClassPrice::Unpriced`].
     pub fn class_price(&self, class: &str) -> ClassPrice {
         match self.rule {
-            LaneRule::Fees => match self.card.fee_of(class) {
+            LaneRule::Fees => match self.rate_card.fee_of(class) {
                 Some(fee_minor) => ClassPrice::FeeMinor(fee_minor),
-                None if self.card.pricing_enabled() => ClassPrice::Unpriced,
+                None if self.rate_card.pricing_enabled() => ClassPrice::Unpriced,
                 None => ClassPrice::Nanos(0),
             },
             LaneRule::Rates(rates) if rates.class_priced(class) => {
@@ -430,19 +435,19 @@ impl LanePricing<'_> {
     }
 }
 
-/// One lane's view of the card. Built only by [`RateCard::lane_rates`], so the three outcomes above
+/// One lane's view of the rate card. Built only by [`RateCard::lane_rates`], so the three outcomes above
 /// are the only ways to reach a price.
 ///
 /// The lane lookup has already happened by the time this exists: the view borrows that lane's class
 /// table directly, so pricing a report is one map lookup per line and no allocation at all. `None`
-/// is the no-card deployment, where every class prices at zero and none of them is unpriced.
+/// is the no-rate card deployment, where every class prices at zero and none of them is unpriced.
 #[derive(Debug, Clone, Copy)]
 pub struct LaneRates<'a> {
     classes: Option<&'a BTreeMap<String, CellPrices>>,
 }
 
 impl LaneRates<'_> {
-    /// The nano-unit rate for one meter class on this lane. Zero when there is no card at all, and
+    /// The nano-unit rate for one meter class on this lane. Zero when there is no rate card at all, and
     pub fn nanos_per_unit(&self, class: &str) -> u64 {
         match self.classes {
             None => 0,
@@ -453,7 +458,7 @@ impl LaneRates<'_> {
         }
     }
 
-    /// Whether this class is priced by name. With no card nothing is unpriced — every class is
+    /// Whether this class is priced by name. With no rate card nothing is unpriced — every class is
     pub fn class_priced(&self, class: &str) -> bool {
         match self.classes {
             None => true,

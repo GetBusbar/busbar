@@ -1255,7 +1255,7 @@ async fn an_adjust_moves_the_key_group_and_metrics_reads_of_the_budget_book() {
         model: "m",
         entry_era: era_now(),
         entry_id: None,
-        card_epoch_ms: now * 1_000,
+        rate_card_epoch_ms: now * 1_000,
         delta: &delta,
         now,
     };
@@ -1302,7 +1302,7 @@ async fn an_adjust_larger_than_its_segment_is_refused_and_moves_nothing() {
         model: "m",
         entry_era: era_now(),
         entry_id: None,
-        card_epoch_ms: now * 1_000,
+        rate_card_epoch_ms: now * 1_000,
         delta: &delta,
         now,
     };
@@ -1391,7 +1391,7 @@ async fn admit_after_adjust(id: &'static str, recorded: u64, corrected: u64) -> 
         model: "m",
         entry_era: era_now(),
         entry_id: None,
-        card_epoch_ms: now * 1_000,
+        rate_card_epoch_ms: now * 1_000,
         delta: &delta,
         now,
     };
@@ -1464,7 +1464,7 @@ async fn q64_adjust(g: &GovState, cm: &CostModel, id: &str, now: u64, pool: Opti
         model: "m",
         entry_era: era_now(),
         entry_id: None,
-        card_epoch_ms: now * 1_000,
+        rate_card_epoch_ms: now * 1_000,
         delta: &delta,
         now,
     };
