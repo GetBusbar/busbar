@@ -96,9 +96,13 @@ pub(crate) async fn session(
             token,
             !busbar_kernel::issuer::seam::serves(app.issuer()),
         ) {
+            // The proof-of-possession scheme is the issuer owner's word (`issuer::seam`); a
+            // credential is only ever bound when an owner is linked, so it is always present here.
+            let scheme =
+                busbar_kernel::issuer::seam::proof_scheme().unwrap_or("proof-of-possession");
             return Err(format!(
-                "the credential in {env} is DPoP-bound (cnf.jkt), and a {carrier} session cannot \
-                 carry a DPoP proof (RFC 9449), so it is refused. Set {env} to an unbound token."
+                "the credential in {env} is {scheme}-bound (key-bound), and a {carrier} session \
+                 cannot carry a {scheme} proof, so it is refused. Set {env} to an unbound token."
             ));
         }
     }
