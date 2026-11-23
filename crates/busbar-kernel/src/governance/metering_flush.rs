@@ -45,20 +45,28 @@ impl MeteringWrite {
     #[cfg(test)]
     pub(super) fn counts(&self) -> MeterCounts {
         let mut counts = self.remainder.clone();
-        counts.merge(MeterCounts {
+        // The store record's columns, in `MeterCounts::COLUMNS` order.
+        let raw = [
+            self.delta.tokens_input,
+            self.delta.tokens_output,
+            self.delta.tokens_cache_read,
+            self.delta.tokens_cache_write,
+        ];
+        let mut add = MeterCounts {
             pricing: self.delta.pricing.clone(),
             requests: self.delta.requests,
-            tokens_input: Count::from_micros(self.delta.tokens_input),
-            tokens_output: Count::from_micros(self.delta.tokens_output),
-            tokens_cache_read: Count::from_micros(self.delta.tokens_cache_read),
-            tokens_cache_write: Count::from_micros(self.delta.tokens_cache_write),
             usage_units: self
                 .delta
                 .usage_units
                 .iter()
                 .map(|(k, n)| (k.clone(), Count::from_micros(*n)))
                 .collect(),
-        });
+            ..Default::default()
+        };
+        for (column, n) in add.columns_mut().into_iter().zip(raw) {
+            *column = Count::from_micros(n);
+        }
+        counts.merge(add);
         counts
     }
 }
@@ -72,10 +80,9 @@ pub(super) fn metering_chunk(
         assert!(!count.is_negative(), "negative metering count");
         (count.micros(), Count::ZERO)
     }
-    let (input, input_left) = take(counts.tokens_input);
-    let (output, output_left) = take(counts.tokens_output);
-    let (read, read_left) = take(counts.tokens_cache_read);
-    let (write, write_left) = take(counts.tokens_cache_write);
+    // In `MeterCounts::COLUMNS` order, each taken in turn as before.
+    let taken = counts.columns().map(take);
+    let [raw_0, raw_1, raw_2, raw_3] = taken.map(|(raw, _)| raw);
     let mut units = std::collections::BTreeMap::new();
     let mut units_left = std::collections::BTreeMap::new();
     for (name, n) in &counts.usage_units {
@@ -100,20 +107,23 @@ pub(super) fn metering_chunk(
             scale: COUNT_SCALE,
             requests: counts.requests,
             billable_requests: counts.requests,
-            tokens_input: input,
-            tokens_output: output,
-            tokens_cache_read: read,
-            tokens_cache_write: write,
+            tokens_input: raw_0,
+            tokens_output: raw_1,
+            tokens_cache_read: raw_2,
+            tokens_cache_write: raw_3,
             usage_units: units,
         },
-        MeterCounts {
-            pricing: counts.pricing.as_ref().map(|pricing| pricing.zeroed()),
-            requests: 0,
-            tokens_input: input_left,
-            tokens_output: output_left,
-            tokens_cache_read: read_left,
-            tokens_cache_write: write_left,
-            usage_units: units_left,
+        {
+            let mut remainder = MeterCounts {
+                pricing: counts.pricing.as_ref().map(|pricing| pricing.zeroed()),
+                requests: 0,
+                usage_units: units_left,
+                ..Default::default()
+            };
+            for (column, (_, left)) in remainder.columns_mut().into_iter().zip(taken) {
+                *column = left;
+            }
+            remainder
         },
     )
 }
