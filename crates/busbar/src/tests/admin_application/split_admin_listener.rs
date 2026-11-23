@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use axum::Router;
 use busbar_contract::json;
 use busbar_contract::json::JsonValueTrait as _;
-use std::collections::HashSet;
-use std::sync::Arc;
 
 #[tokio::test]
 async fn split_admin_listener_no_double_exposure() {
@@ -53,82 +50,40 @@ async fn split_admin_listener_no_double_exposure() {
         "test-provider": { "api_key": { "file": upstream_key } },
     });
     document["pools"] = json::json!({"models": { "test-model": { "provider": "test-provider" } }, "pa": { "members": [{ "model": "test-model" }] }});
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    // Serve through the production native listeners: they supply the operator authority
+    // and the admitted request context that a plain axum server does not own.
+    let served = crate::distribution::rig::native_admin::serve(
+        crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config)
+            .providers(definitions),
     )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &definitions)
-        .expect("the actual admin deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority")
-        .admit()
-        .await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let (data_router, admin_router, _handle) = busbar_core_admin::build_split_routers_with_limits(
-        Arc::new(app),
-        busbar_kernel_egress::upstream::max_translate_body_bytes(),
-        busbar_kernel::config::DEFAULT_MAX_INBOUND_CONCURRENT,
-        busbar_kernel::config::DEFAULT_RESPONSE_HEADERS_SERVER_TIMING,
-    );
+    .await;
+    let admin_addr = served.addr;
+    let data_addr = served.data_addr;
 
-    async fn get(router: Router, path: &str, token: Option<&str>) -> u16 {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    async fn get(addr: std::net::SocketAddr, path: &str, token: Option<&str>) -> u16 {
         let mut req = reqwest::Client::new().get(format!("http://{addr}{path}"));
         if let Some(t) = token {
             req = req.bearer_auth(t);
         }
-        let code = req.send().await.unwrap().status().as_u16();
-        server.abort();
-        code
+        req.send().await.unwrap().status().as_u16()
     }
 
     let admin_path = format!("{}/keys", busbar_core_admin::v1::contract::ADMIN_PREFIX);
 
     assert_eq!(
-        get(admin_router.clone(), &admin_path, Some("admintok")).await,
+        get(admin_addr, &admin_path, Some("admintok")).await,
         200,
         "admin router must serve the admin surface"
     );
 
     assert_eq!(
-        get(data_router.clone(), &admin_path, Some("admintok")).await,
+        get(data_addr, &admin_path, Some("admintok")).await,
         404,
         "data router must NOT serve the admin surface even for an authenticated admin request"
     );
 
-    assert_eq!(get(admin_router, "/healthz", None).await, 200);
-    assert_eq!(get(data_router, "/healthz", None).await, 200);
+    assert_eq!(get(admin_addr, "/healthz", None).await, 200);
+    assert_eq!(get(data_addr, "/healthz", None).await, 200);
+    served.stop().await;
     println!("{WITNESS}");
 }
