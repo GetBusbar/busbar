@@ -950,6 +950,28 @@ pub(crate) fn governed_key(
         )
         .ok_or(DataRefused::Scope);
     }
+    // A caller an instance verified by a credential core issued (an operator-granted issued kind,
+    // e.g. a SigV4 AccessKeyId minted with `issue: ["sigv4"]`): admitted as the governed key that
+    // owns the credential, as it stands now, exactly like that key's own bearer token (its grants,
+    // its group, its budgets, and its sealed records). No role binding grants it anything; a
+    // credential no live key owns admits nothing.
+    if let Some(kind) = prepared.issued_kind() {
+        let gov = app.governance.as_deref().ok_or(DataRefused::Policy)?;
+        let (key, credential) = gov
+            .lookup_credential(kind, prepared.identity().subject())
+            .ok_or(DataRefused::Policy)?;
+        if key.deleted_at.is_some()
+            || crate::governance::key_row_expired(&key, now)
+            || !credential.meta.is_live(now)
+            || gov.is_revoked_at(&key.id, now)
+        {
+            return Err(DataRefused::Policy);
+        }
+        if !key.enabled {
+            return Err(DataRefused::Disabled);
+        }
+        return Ok(key);
+    }
     let identity = prepared.identity();
     // A verified identity whose roles earn no key holds no grant (owner rule 42): 403
     // `insufficient_scope`, as a core-issued token's unbound scope is above. The anonymous
