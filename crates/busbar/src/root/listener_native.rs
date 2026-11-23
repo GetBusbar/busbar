@@ -197,15 +197,34 @@ impl NativeListener {
         // A TLS peer speaks first (its ClientHello): nothing of the handshake (the connection's
         // storage account, the rustls session and its buffers) is made until its first byte
         // arrives, inside the same handshake bound a silent peer was always held to.
-        let secured = tokio::time::timeout(self.limits.handshake_timeout, async {
+        let mut secured = tokio::time::timeout(self.limits.handshake_timeout, async {
             stream.readable().await?;
             security.wrap(self.raw(stream)).await
         })
         .await
         .map_err(|_| InputError::Io(std::io::ErrorKind::TimedOut.into()))?
         .map_err(InputError::Io)?;
-        // The TLS connection opens at its handshake's end: its first head is due from there.
-        self.open(secured, peer.as_str(), local.as_str(), Instant::now())
+        // The first head is due from the handshake's end. Until application bytes arrive the
+        // connection holds its secured socket alone, not a transport, ingress or supervisor.
+        // Read through TLS: application bytes may already be buffered by the handshake, and raw
+        // socket readability alone would miss them. The secured stream replays the byte it reads.
+        let opened = Instant::now();
+        let due = opened
+            .checked_add(self.limits.request_timeout)
+            .ok_or(InputError::Capacity)?;
+        let readable =
+            tokio::time::timeout_at(tokio::time::Instant::from_std(due), secured.io.readable())
+                .await
+                .map_err(|_| {
+                    InputError::Delivery(busbar_contract::response_delivery::ResponseStop::Deadline)
+                })?
+                .map_err(InputError::Io)?;
+        if !readable {
+            return Err(InputError::Delivery(
+                busbar_contract::response_delivery::ResponseStop::Cancelled,
+            ));
+        }
+        self.open(secured, peer.as_str(), local.as_str(), opened)
     }
 
     /// A plain peer's first byte, awaited before anything of its connection is made: until it
