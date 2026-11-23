@@ -1538,7 +1538,7 @@ fn egress_of(
         )),
         clock: busbar_contract::clock::HostClock::system(super::egress_ports::tokio_sleep),
         journal: Arc::clone(journal) as Arc<dyn Journal>,
-        telemetry: Arc::new(super::egress_ports::WalkTelemetry::new(names)),
+        telemetry: Arc::new(busbar_kernel::plane_driver::walk_telemetry::WalkTelemetry::new(names)),
         pools: seat.pools.clone(),
         routes: seat.routes.clone(),
         stream_ceiling_secs: limits.as_ref().map_or(

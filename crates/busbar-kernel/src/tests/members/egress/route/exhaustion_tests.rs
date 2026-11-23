@@ -641,7 +641,7 @@ fn at_capacity_bounded_burst_all_spill_not_serialized() {
     let egress = node.egress();
     let started = node.clock.now_millis();
 
-    let burst = node.rt.block_on(futures::future::join_all(
+    let burst = node.run(futures::future::join_all(
         (0..N).map(|_| node.route_on(&egress, "primary", |_, _| {})),
     ));
 
@@ -1273,7 +1273,7 @@ fn queue_won_permit_but_breaker_now_open_never_dispatches() {
         },
     );
     let started = node.clock.now_millis();
-    let waited = node.capacity.wait(&node.rt, parked.wait(&ports));
+    let waited = node.wait_parked(parked, &ports);
     let woke = waited.at();
     let shed = walk
         .waited(&ports, waited, token, woke)
