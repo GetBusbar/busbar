@@ -710,7 +710,7 @@ impl crate::governance::revocation::RevocationSync {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .insert(sub.to_owned());
-        self.cut_revoked(sub);
+        self.cut_revoked(sub, why);
     }
 
     /// Every revoked delegated-token id this node learns enters here: its own revoke by id, and a
@@ -731,7 +731,7 @@ impl crate::governance::revocation::RevocationSync {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .insert(id.to_owned());
-        self.cut_revoked(id);
+        self.cut_revoked(id, crate::governance::revocation::CutReason::Revoked);
     }
 
     /// Drop the revoked-token ids whose stated expiry has passed by `now`: the verifier refuses
@@ -752,7 +752,7 @@ impl crate::governance::revocation::RevocationSync {
     }
 
     /// Cut every live connection watching `sub`, taking its list.
-    fn cut_revoked(&self, sub: &str) {
+    fn cut_revoked(&self, sub: &str, why: crate::governance::revocation::CutReason) {
         let watching = self
             .watchers
             .lock()
