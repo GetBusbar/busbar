@@ -125,7 +125,7 @@ pub struct MemberRoute {
     /// by that framer); a need not listed dials [`Self::base_url`]. Composed where the route is built
     /// ([`Self::ride_messages`]), from core's scheme table. Keyed by the need.
     pub spelled: BTreeMap<NeedId, String>,
-    /// The need [`Self::ride_messages`] bound as the member's WebSocket ride, kept as it binds it:
+    /// The need [`Self::ride_messages`] bound as the member's framed ride, kept as it binds it:
     /// what [`Self::message_ride`] answers before the member's own `base_url`. `None` = none bound.
     pub websocket: Option<NeedId>,
     /// The member's connection's own `insecure_transport.accept` (`UpstreamDef::insecure_transport`): what
@@ -151,12 +151,12 @@ impl MemberRoute {
     }
 
     /// Binds `need` as the member's message transport ride when its base URL has a message transport spelling
-    /// ([`crate::config_validate::schemes::websocket_spelling`]: `https` -> `wss`, `http` -> `ws`, the
+    /// (the scheme-spelling helper in `config_validate::schemes`: `https` -> `wss`, `http` -> `ws`, the
     /// same authority and path), so a message-carrier request ([`Self::message_ride`]) is dialled
     /// there. The ride keeps the member's response-head rule, its auth binding and its anchors (it is
     /// the member's own origin: no [`Self::ride_anchors`] entry). The caller declares `need` and seals
     /// its anchors on the connection table as it does the member's own. Answers whether it bound one:
-    /// a base URL already in a WebSocket scheme is its own ride, and a need already bound is refused.
+    /// a base URL already in a framed scheme is its own ride, and a need already bound is refused.
     pub fn ride_messages(&mut self, need: NeedId) -> bool {
         if need == self.need || self.rides.contains_key(&need) {
             return false;
@@ -167,7 +167,7 @@ impl MemberRoute {
         };
         self.rides.insert(need, self.keep.clone());
         self.spelled.insert(need, spelled);
-        // The first WebSocket ride bound is the one a WebSocket request rides.
+        // The first framed ride bound is the one a framed request rides.
         self.websocket.get_or_insert(need);
         true
     }
@@ -185,7 +185,7 @@ impl MemberRoute {
                     == Ok(busbar_plugin_abi::plane::CARRIER_WEBSOCKET)
             })
         }
-        // [`Self::ride_messages`] keeps the need it bound with a WebSocket spelling.
+        // [`Self::ride_messages`] keeps the need it bound with a framed spelling.
         if let Some(need) = self.websocket {
             return need.0.checked_add(1);
         }
@@ -1220,7 +1220,7 @@ fn join_into(out: &mut String, base: &str, target: &[u8]) {
         .split_once("://")
         .is_some_and(|(scheme, _)| base.contains('\\') && web_scheme(scheme));
     if target == b"/" {
-        // The target `/` is the configured endpoint itself (an MCP server's `url`): its path is
+        // The target `/` is the configured endpoint itself (a plane server's `url`): its path is
         // left as written, never given a trailing `/` it does not have. A base with no path at all
         // is the root, `/`.
         if web_backslashes {

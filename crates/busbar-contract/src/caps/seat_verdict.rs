@@ -345,7 +345,7 @@ impl<S: Step> SeatVerdict<S> {
         SeatVerdict(Inner::Refuse(refusal.at(S::NAME)))
     }
 
-    /// Open the answer. Only the kernel reads decisions.
+    /// Open the answer. Only the kernel reads verdicts.
     pub fn into_result(self, _seal: &KernelSeal) -> Result<S::Facts, Refusal> {
         match self.0 {
             Inner::Proceed(facts) => Ok(facts),

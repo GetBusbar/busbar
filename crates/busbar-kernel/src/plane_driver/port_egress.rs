@@ -957,8 +957,8 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
 /// outbound mode is the request's `no_member_auth`. `None` = an exchange this carrier does not send
 /// (another carrier, no method or path).
 ///
-/// A `CARRIER_WEBSOCKET` exchange (owner decision 18) is the handshake request of a WebSocket far end: it
-/// rides the member's WebSocket transport ([`RIDE_MESSAGES`]), its verb is GET when the plane stated none,
+/// A framed-carrier exchange (owner decision 18) is the handshake request of a framed far end: it
+/// rides the member's framed transport ([`RIDE_MESSAGES`]), its verb is GET when the plane stated none,
 /// and it has no body (a handshake has none: an exchange that states one is not sent). The member's
 /// credential leads its head exactly as an HTTP request's does; the handshake's own lines are the
 /// transport's and are never taken from the plane's head (the connector drops them).
@@ -1008,7 +1008,7 @@ fn request_of(
 
 /// Whether `exchange` is one a sighting fetch (W_SIGHT) may send: one plain HTTP request and reply
 /// (the plane's own listing request for the member, as in a TGT_SIGHT probe: an agent card's GET, a
-/// tool server's `tools/list`), never a WebSocket handshake or a message on an open exchange. An
+/// tool server's `tools/list`), never a framed handshake or a message on an open exchange. An
 /// operator egress has no caller, so no caller's bytes can be in it; it never opens a stream to an
 /// unapproved member.
 fn sighting_fetch(exchange: &UpExchange) -> bool {
@@ -1047,7 +1047,7 @@ pub struct Chunks<'a, F: FarEnd> {
     token: &'a Pass<Route>,
     pending: Option<Chunk>,
     done: bool,
-    /// The messages the `upstream` answer wrote beside a WebSocket handshake head: written after the 101.
+    /// The messages the `upstream` answer wrote beside a framed handshake head: written after the 101.
     queued: Vec<(u32, Vec<u8>)>,
     /// The attempt opened its request body (UP_OPEN): an orderly close ends only its request half, and the
     /// answer is still read after it.
@@ -1211,7 +1211,7 @@ async fn whole_body<R: UpChunks>(rest: &mut R) -> Result<Vec<u8>, SendFailed> {
 /// observes the reply (`None` on a probe, which is no request's attempt). `queued`: the messages the `upstream`
 /// answer wrote for the far end. On an open body (UP_OPEN) they are more of it, written in plane order right
 /// after the opening and before the head is read; every attempt writes its own answer's, so a failover sends
-/// them again. On a WebSocket handshake they wait for the 101 (the relay writes them first).
+/// them again. On a framed handshake they wait for the 101 (the relay writes them first).
 async fn open_on<'a, F: FarEnd>(
     far: &'a F,
     token: &'a Pass<Route>,
@@ -1419,7 +1419,7 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
             );
             return Err(SendFailed);
         }
-        // Messages the plane wrote beside a WebSocket handshake head wait for the 101 (no message is sent
+        // Messages the plane wrote beside a framed handshake head wait for the 101 (no message is sent
         // before it): the relay writes them first. On an open body they go out before the head ([`open_on`]).
         let mut exchange = exchange;
         let queued = std::mem::take(&mut exchange.msgs);

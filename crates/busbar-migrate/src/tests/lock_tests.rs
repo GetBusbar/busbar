@@ -47,3 +47,22 @@ fn the_holder_sweeps_only_new_files_a_dead_holder_left() {
         ]
     );
 }
+
+/// 5W's lock is config.yaml itself: a second holder waits, nothing is created beside it, and a
+/// holder that waited on a file a peer then renamed over locks the new one.
+#[test]
+fn the_write_back_lock_is_the_config_file_and_follows_a_rename() {
+    let scratch = Scratch::new();
+    let path = scratch.config("listen: x\n");
+    let held = Held::take_config(&path).expect("first holder");
+    assert!(Held::take_config_within(&path, Duration::from_millis(300)).is_err());
+    assert_eq!(scratch.names(), ["config.yaml"]);
+    let fresh = scratch.dir().join("config.yaml.next");
+    std::fs::write(&fresh, "listen: y\n").unwrap();
+    std::fs::rename(&fresh, &path).unwrap();
+    let again = Held::take_config_within(&path, Duration::from_millis(300))
+        .expect("the renamed-over file is a new lock");
+    drop(held);
+    drop(again);
+    assert_eq!(scratch.names(), ["config.yaml"]);
+}

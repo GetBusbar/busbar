@@ -84,7 +84,7 @@ pub(crate) enum IssuedAtAdmin {
 
 /// The admin listener's judgement of credentials core's own issuer issued (OAUTH-CORE S3, as
 /// `native_data::judge_by_core` judges them on data routes): such a credential is core's alone to
-/// judge, and it confers no admin authority (`role_bindings.oauth_as` may hold no `admin_scope` or
+/// judge, and it confers no admin authority (`role_bindings.<issuer>` may hold no `admin_scope` or
 /// `verbs`), so the admin chain refuses it before any of its positions, built-in or operator, is
 /// asked. Each `Authorization` value is presented on its own and without any proof field, so a
 /// sender-constrained grant's proof is never spent here (presented without it, it is dead, and

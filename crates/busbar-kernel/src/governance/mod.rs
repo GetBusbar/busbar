@@ -647,7 +647,7 @@ use crate::off_path::governance::test_recorders::whole_counts;
 
 /// Why an admission was refused by the group limit chain - carried to ingress so the rejection
 /// NAMES the exact blocking bucket (group + metric + window). Built only on the rejection path
-/// (cold). Every name is the cost model's shared text, or the key's own name for a refusal that
+/// (cold). Every name is the cost scheme's shared text, or the key's own name for a refusal that
 /// names the key's bucket or group: a refusal copies no configured name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LimitBlocked {
@@ -798,7 +798,7 @@ pub struct GovState {
 
     caches: Arc<RwLock<GovCaches>>,
 
-    /// The in-flight gauges, keyed by the cost model's shared group name.
+    /// The in-flight gauges, keyed by the cost scheme's shared group name.
     concurrent: RwLock<HashMap<Text, Arc<std::sync::atomic::AtomicI64>>>,
 
     /// The budget cells, keyed by the bucket's name as shared text: a charge, a flush flight and
@@ -2237,7 +2237,7 @@ async fn drain_money(
 }
 
 /// BUDGET-FLEET-CAP: at graceful shutdown, hand the fleet back the credit this node was granted
-/// and never spent, against the cost model of the generation this ledger serves.
+/// and never spent, against the cost scheme of the generation this ledger serves.
 async fn release_current_fleet_caps(
     gov: &Arc<GovState>,
     app: Option<&Arc<crate::state::AppHandle>>,
@@ -2255,7 +2255,7 @@ async fn release_current_fleet_caps(
     }
 }
 
-/// The tick's budget sweep, against the cost model of the generation this ledger serves (a
+/// The tick's budget sweep, against the cost scheme of the generation this ledger serves (a
 /// superseded ledger, or one with no published generation, is not swept: nothing says which
 /// buckets still enforce a cap).
 fn sweep_current_budgets(gov: &Arc<GovState>, app: Option<&Arc<crate::state::AppHandle>>) {
