@@ -152,7 +152,7 @@ impl NativeNests {
                         rung: route.route,
                     },
                     claimant: Claimant::Plane(instance.to_string()),
-                    dialect: 0,
+                    protocol: 0,
                     auth: LineAuth::None,
                     upgrade: None,
                     offered: busbar_contract::route::AuthPoints::EMPTY,
