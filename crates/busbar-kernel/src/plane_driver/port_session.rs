@@ -1610,6 +1610,15 @@ impl Answer {
                     dest: self.lent.put(dest.as_bytes()),
                 });
             }
+            PlaneOut::Credential {
+                check,
+                flags,
+                argument,
+            } => self.intents.push(Intent::Credential {
+                check,
+                flags,
+                argument: self.lent.put(argument),
+            }),
             // The loader holds it to `request` and `piece` answers and a 1..=128-byte name; a DATA unit's answer
             // may not state it (it is no read a DATA unit is allowed, below).
             PlaneOut::PoolHealth { check, pool } => self.intents.push(Intent::PoolHealth {
@@ -2470,6 +2479,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                         | Intent::Judge { .. }
                         | Intent::Handle { .. }
                         | Intent::Sight { .. }
+                        | Intent::Credential { .. }
                 ) && !super::port_intents::verifies_destination(intent)
                     && super::port_intents::caller_scoped_write(intent, &answer.lent) != Some(true)
             }) {
