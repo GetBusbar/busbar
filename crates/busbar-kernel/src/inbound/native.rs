@@ -683,6 +683,7 @@ impl RequestBinding {
         &self,
         key: &Arc<busbar_contract::records::VirtualKey>,
         until: Option<u64>,
+        delegate: Option<&crate::governance::delegate_token::DelegateClaims>,
     ) {
         let Some(governance) = self.app.governance.as_deref() else {
             return;
@@ -701,7 +702,7 @@ impl RequestBinding {
         {
             return;
         }
-        *held = Some(governance.watch_revocation(key, until, &self.revocation));
+        *held = Some(governance.watch_revocation(key, until, delegate, &self.revocation));
     }
 
     /// Hold on this request's revocation watch the scope its plane admitted it on (known only
@@ -1170,8 +1171,11 @@ impl CompletingPhysicalRequest {
             }
             *phase = Phase::Admitted;
         }
-        self.binding
-            .watch_revocation(authorization.key(), authorization.standing_until());
+        self.binding.watch_revocation(
+            authorization.key(),
+            authorization.standing_until(),
+            authorization.delegate(),
+        );
         self.cancel_on_drop = false;
         Ok(AuthorizedPhysicalData {
             authorization,

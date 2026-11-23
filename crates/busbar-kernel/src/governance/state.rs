@@ -235,6 +235,7 @@ impl GovState {
             signing: RwLock::new(keys.map(|k| Arc::new(SigningMaterial::new(k)))),
             at_rest: RwLock::new(at_rest),
             denylist,
+            delegate_rate: Default::default(),
             refresh_order,
             #[cfg(test)]
             identity_wait_observer: std::sync::Mutex::new(None),
@@ -389,9 +390,14 @@ impl GovState {
         &self,
         key: &Arc<VirtualKey>,
         until: Option<u64>,
+        delegate: Option<&super::delegate_token::DelegateClaims>,
         cut: &Arc<super::revocation::RevocationCut>,
     ) -> super::revocation::RevocationWatch {
-        self.denylist.watch(&key.id, Some(key), until, cut)
+        let watch = self.denylist.watch(&key.id, Some(key), until, cut);
+        match delegate {
+            Some(claims) => self.denylist.watch_delegate(watch, claims, cut),
+            None => watch,
+        }
     }
 
     #[must_use]
@@ -1127,7 +1133,7 @@ impl GovState {
         };
         let mut states = self.ordinary_budget_state_buckets(cost, buckets(), now);
         self.apply_observation_liability(&mut states);
-        admitted_view::SessionRemaining::of(&states, buckets())
+        self.session_remaining(cost, &states, buckets())
     }
 
     fn apply_observation_liability(
@@ -1623,8 +1629,9 @@ impl GovState {
     }
 
     /// THE DOWNGRADE READ (`on_exhaust: downgrade`, docs/configuration.md "Budgets that teach").
-    /// The pool a unit routed over `pool` (qualified `"<plane>\u{1f}<pool>"` as at admission)
-    /// would be re-admitted through: `Some(downgrade_to)` exactly when admission on `pool` would
+    /// The pool a unit of plane instance `plane` routed over `pool` (the two halves of admission's
+    /// qualified `"<plane>\u{1f}<pool>"`, passed apart so no caller joins them) would be re-admitted
+    /// through: `Some(downgrade_to)` exactly when admission on `pool` would
     /// refuse it on a budget limit that declared a downgrade, judged by admission's own rule
     /// ([`bucket_blocked`], the first blocking bucket in chain order, fee included) in the window
     /// `now` names. It changes nothing: the unit's walk is resolved on the answer before its
@@ -1635,10 +1642,10 @@ impl GovState {
         &self,
         cost: &crate::cost::CostModel,
         key: &VirtualKey,
+        plane: &str,
         pool: &str,
         now: u64,
     ) -> Option<Text> {
-        let (plane, pool) = split_plane_lane(pool);
         let chain = cost.chain_carried(key, None).ok()?;
         let fee = cost.request_fee_on(plane);
         for bucket in chain.iter().filter(|b| b.applies_to_pool(pool)) {

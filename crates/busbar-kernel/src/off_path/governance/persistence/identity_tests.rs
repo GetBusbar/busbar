@@ -928,3 +928,13 @@ fn an_imported_key_without_a_readable_generation_keeps_count_zero() {
     }
     assert_eq!(imported("binding:vk:g1").rotation_count, 0);
 }
+
+#[test]
+fn a_key_row_with_one_unknown_field_is_refused() {
+    let known = encode(&key()).unwrap();
+    assert!(key_decode(&known.clone().into()).is_ok());
+    let text = String::from_utf8(known).unwrap();
+    let unknown = text.replacen("\"id\":", "\"unlisted\":1,\"id\":", 1);
+    assert_ne!(text, unknown, "the row must carry the extra field");
+    assert!(key_decode(&unknown.into_bytes().into()).is_err());
+}

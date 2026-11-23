@@ -80,7 +80,7 @@ fn wait_for(budget: Duration, mut cond: impl FnMut() -> bool) -> bool {
     false
 }
 
-fn dispatcher_threads(pid: u32) -> usize {
+fn data_worker_threads(pid: u32) -> usize {
     let tasks = std::fs::read_dir(format!("/proc/{pid}/task")).expect("the process's threads");
     tasks
         .filter_map(Result::ok)
@@ -120,7 +120,7 @@ fn boot(tag: &str, env: &[(&str, &str)], workers: Option<usize>) -> (usize, Stri
         }
         log_text().contains("busbar listening")
     });
-    let threads = dispatcher_threads(child.id());
+    let threads = data_worker_threads(child.id());
     let _ = child.kill();
     let _ = child.wait();
     assert!(

@@ -845,6 +845,8 @@ pub struct GovState {
     at_rest: RwLock<Option<Arc<at_rest::AtRestKeys>>>,
 
     pub(crate) denylist: Arc<revocation::RevocationSync>,
+    /// The delegated-mint rate, per node, in memory (`delegate_mint::MintRate`).
+    pub(crate) delegate_rate: delegate_mint::MintRate,
 
     pub(crate) refresh_order: Arc<CacheOrder>,
 
@@ -1022,7 +1024,9 @@ pub(crate) use crate::off_path::governance::state::{
     legacy_ticket_authorizes, legacy_ticket_expiry,
 };
 pub(crate) use tickets::{legacy_ticket_record, legacy_ticket_token, VerifiedTicket};
-pub use tickets::{TicketRefusal, TICKET_RECORD_KIND, TICKET_SPENT_KIND};
+pub use tickets::{
+    TicketRefusal, DELEGATED_MINTS_NO_TICKET, TICKET_RECORD_KIND, TICKET_SPENT_KIND,
+};
 
 /// Which native asynchronous self-serve mint operation to perform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1776,7 +1780,7 @@ impl PendingMetering {
     fn try_accrue_selected(
         &self,
         principal: &str,
-        additions: &[(MeterIdentity, MeterCounts)],
+        additions: impl IntoIterator<Item = (MeterIdentity, MeterCounts)>,
     ) -> Result<std::sync::MutexGuard<'_, HashMap<MeterIdentity, MeterCounts>>, CountError> {
         let mut map = self
             .shard_for(principal)
@@ -1789,13 +1793,13 @@ impl PendingMetering {
             {
                 return Err(CountError::Malformed);
             }
-            let value = staged.entry(key.clone()).or_insert_with(|| {
+            let value = staged.entry(key).or_insert_with_key(|key| {
                 map.get(key).cloned().unwrap_or_else(|| MeterCounts {
                     pricing: add.pricing.as_ref().map(|pricing| pricing.zeroed()),
                     ..Default::default()
                 })
             });
-            value.try_merge(add)?;
+            value.try_merge(&add)?;
         }
         let added = staged.keys().filter(|key| !map.contains_key(*key)).count();
         if map
@@ -2303,6 +2307,10 @@ mod metering_recovery_live_append_tests;
 #[cfg(test)]
 #[path = "../tests/key_expires_at_tests.rs"]
 mod key_expires_at_tests;
+
+pub mod delegate_mint;
+
+pub mod delegate_revoke;
 
 pub mod delegate_token;
 

@@ -160,8 +160,11 @@ impl CompletingPhysicalRequest {
             return Err(ArrivalRefusal::Class);
         }
         self.enter_unbilled(PreparationState::Authorized)?;
-        self.binding
-            .watch_revocation(authorization.key(), authorization.standing_until());
+        self.binding.watch_revocation(
+            authorization.key(),
+            authorization.standing_until(),
+            authorization.delegate(),
+        );
         self.cancel_on_drop = false;
         Ok(PhysicalUnbilledExecution {
             binding: self.binding.clone(),
@@ -304,6 +307,8 @@ pub struct CoreKeyAuthorization {
     key: Arc<busbar_contract::records::VirtualKey>,
     /// When the admitted standing ends (Unix seconds; `None` = no expiry).
     until: Option<u64>,
+    /// The verified identity: what states the delegated token, when one admitted the caller.
+    prepared: Arc<crate::auth::native_chain::PreparedNativeIdentity>,
     _lease: AdmissionLease,
 }
 
@@ -314,12 +319,14 @@ impl CoreKeyAuthorization {
         binding: Arc<RequestBinding>,
         key: Arc<busbar_contract::records::VirtualKey>,
         until: Option<u64>,
+        prepared: Arc<crate::auth::native_chain::PreparedNativeIdentity>,
         lease: AdmissionLease,
     ) -> Self {
         Self {
             binding,
             key,
             until,
+            prepared,
             _lease: lease,
         }
     }
@@ -406,8 +413,11 @@ impl CompletingPhysicalRequest {
             return Err(ArrivalRefusal::ForeignInput);
         }
         self.enter_unbilled(PreparationState::Unused)?;
-        self.binding
-            .watch_revocation(&authorization.key, authorization.until);
+        self.binding.watch_revocation(
+            &authorization.key,
+            authorization.until,
+            authorization.prepared.delegate(),
+        );
         self.cancel_on_drop = false;
         Ok(PhysicalKeyExecution { authorization })
     }
