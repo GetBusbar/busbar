@@ -62,6 +62,7 @@ pub mod secure {
 pub mod slots;
 pub mod stamp;
 pub mod types;
+pub mod unit_sum;
 pub mod versions;
 pub mod vocab;
 pub mod wire;
