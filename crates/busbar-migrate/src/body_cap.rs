@@ -10,11 +10,11 @@
 //! caps stay what the operator set. Nothing is copied when the 1.5.5 config set no value, and a value
 //! already written in the plane's block is the operator's: it is kept, never overwritten.
 
-use busbar_contract::yaml::{MappingExt, Pairs, ValueExt};
+use busbar_contract::yaml::{MappingExt, Pairs, Value, ValueExt};
 
 use crate::migrate_1_6::escape_control;
 use crate::moves::lookup;
-use crate::signed_routes::mapping;
+use crate::patch::schema_insert;
 use crate::{LegacyPlane, Refusal};
 
 /// Core's own section and key: the 1.5.5 path, the same path inside the plane's block.
@@ -56,4 +56,34 @@ pub(crate) fn copy_body_cap(
          root term is `{term}` reads its translate cap there"
     ));
     Ok(())
+}
+
+/// The mapping at `key` of `parent`, made when absent or null (a top-level key at the schema's
+/// position). `Err` names `path` when it holds another kind.
+pub(crate) fn mapping<'a>(
+    parent: &'a mut Pairs,
+    key: &str,
+    top: bool,
+    path: &str,
+) -> Result<&'a mut Pairs, Refusal> {
+    if !parent.contains_key(key) {
+        if top {
+            schema_insert(parent, key, Value::Map(Pairs::new()));
+        } else {
+            parent.insert_key(key, Value::Map(Pairs::new()));
+        }
+    }
+    let slot = parent
+        .get_key_mut(key)
+        .ok_or_else(|| Refusal::Config(format!("`{path}` could not be written")))?;
+    if slot.is_null() {
+        *slot = Value::Map(Pairs::new());
+    }
+    match slot {
+        Value::Map(inner) => Ok(inner),
+        _ => Err(Refusal::Config(format!(
+            "`{path}` is not a mapping, and the upgrade carries a 1.5.5 setting into it; write it \
+             as a mapping, then boot again; nothing was written"
+        ))),
+    }
 }
