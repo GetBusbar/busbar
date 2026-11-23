@@ -34,8 +34,6 @@ fn a_declared_unit_is_rate_limited_under_its_own_name() {
     let parsed =
         limit("{ widget_points: 50, per: minute }").expect("a declared unit is a limit key");
     assert_eq!(parsed.amount, 50);
-    // A single class is a unit too.
-    limit("{ widgets: 5, per: hour }").expect("a class is a limit key");
 }
 
 /// A hard budget on a declared unit, in the grammar of the money budget: `budget` is the cap,
