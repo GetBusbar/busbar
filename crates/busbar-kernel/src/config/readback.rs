@@ -228,7 +228,7 @@ impl ConfiguredView {
                 "other_fields": "hidden",
             })
         );
-        put!("oauth_as", presence(cfg.issuer.is_some()));
+        put!("issuer", presence(cfg.issuer.is_some()));
 
         put!("export", exporters_view(&cfg.export_defs, sources));
         put!("hooks", hooks_view(&cfg.hooks, sources));

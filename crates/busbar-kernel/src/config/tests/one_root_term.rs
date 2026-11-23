@@ -9,7 +9,7 @@
 //! plane key: no `models`, `pools`, `rate_card` or `per_request_fee` section of its own, and no
 //! plane-only limit. `providers_file` stays core's: it names the connection library's document (D2),
 //! which the upgrade writes. `limits.request_body_max_bytes` stays core's inbound body cap (security).
-//! The `oauth_as` root is OAUTH-CORE's (`no_core_oauth_root.rs`).
+//! The `issuer` root is OAUTH-CORE's (`no_core_oauth_root.rs`).
 
 use super::*;
 use crate::config::grammar::{Item, ItemKind, Standing};
