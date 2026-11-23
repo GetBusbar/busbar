@@ -1008,7 +1008,11 @@ fn a_carrier_budget_cut_screens_and_drops_rejected_last_items() {
             FROM_CORE,
             0,
             busbar_plugin_abi::plane::P_ENDING,
-            [busbar_plugin_abi::plane::END_BUDGET_EXHAUSTED.to_le_bytes(), [0; 4]].concat()
+            [
+                busbar_plugin_abi::plane::END_BUDGET_EXHAUSTED.to_le_bytes(),
+                [0; 4]
+            ]
+            .concat()
         )
     );
 }
