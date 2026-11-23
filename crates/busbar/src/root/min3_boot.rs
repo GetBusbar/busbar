@@ -1885,7 +1885,14 @@ impl Steps<'_> {
             busbar_contract::kinds::codes::KindCode::Plane,
         );
         let prefix = self.prefix();
-        let driver = PortDriver::new(
+        let streams = self
+            .registry
+            .described(spec.identity)
+            .filter(|facts| section_key(facts, spec.name) == streams::SECTION)
+            .map(|_| busbar_contract::json::parse_value(spec.config_json))
+            .transpose()
+            .map_err(|error| OpenError::Unknown(format!("streams settings: {error}")))?;
+        let driver = PortDriver::with_selected_routes(
             port,
             Arc::clone(&services),
             caller.clone(),
@@ -1893,6 +1900,11 @@ impl Steps<'_> {
             Arc::new(hooks.refusals()),
             // The operator's `routes.<id>.auth` choice arrives with the K7 config (slice 9 leaves it unset).
             &|_| None,
+            &|route| {
+                streams
+                    .as_ref()
+                    .is_none_or(|bag| streams::serves(bag, route))
+            },
         )
         .map_err(|error| {
             OpenError::Unknown(format!(

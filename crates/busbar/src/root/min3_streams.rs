@@ -93,10 +93,49 @@ pub(super) fn remove_resolved(settled: &mut Value, authored: &Value) {
     }
 }
 
+/// The streams image numbers its D_ROUTE declarations in door order. The SDP setting controls
+/// the mint, offer and sideband together. A legacy single-model bag configured all six.
+pub(super) fn serves(bag: &Value, route: u32) -> bool {
+    let key = match route {
+        1..=3 => "sdp",
+        4 => "gemini",
+        5 => "twilio",
+        6 => "realtime",
+        _ => return true,
+    };
+    let bag = section(bag);
+    match bag.get("doors") {
+        Some(doors) => doors.get(key).and_then(Value::as_str).is_some(),
+        None => bag
+            .get("session")
+            .and_then(|s| s.get("model"))
+            .and_then(Value::as_str)
+            .is_some(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use busbar_contract::json::json;
+
+    #[test]
+    fn only_configured_doors_claim_routes_and_the_legacy_model_keeps_all_six() {
+        let served = |bag: Value| (1..=6).filter(|id| serves(&bag, *id)).collect::<Vec<_>>();
+        for (bag, ids) in [
+            (json!({}), vec![]),
+            (json!({"doors":{}}), vec![]),
+            (json!({"doors":{"sdp":"a"}}), vec![1, 2, 3]),
+            (json!({"doors":{"gemini":"a","realtime":"b"}}), vec![4, 6]),
+            (json!({"doors":{"twilio":"a","gemini":null}}), vec![5]),
+            (
+                json!({"streams":{"session":{"model":"old"}}}),
+                vec![1, 2, 3, 4, 5, 6],
+            ),
+        ] {
+            assert_eq!(served(bag), ids);
+        }
+    }
 
     #[test]
     fn check_and_open_receive_the_resolved_protocol_without_provider_secrets() {

@@ -34,6 +34,20 @@ fn none(_: u32) -> Option<u32> {
     None
 }
 
+#[test]
+fn omitted_data_and_upgrade_routes_leave_their_paths_available() {
+    let routes = [
+        route(1, 0, AUTH_PRINCIPAL, "/shared"),
+        route(2, ROUTE_UPGRADE, AUTH_PRINCIPAL, "/shared"),
+        route(3, ROUTE_UPGRADE, AUTH_PRINCIPAL, "/disabled"),
+    ];
+    let port = port(&routes, None, true);
+    let mounted = super::selected_plan(&port, &none, &|id| id == 2).unwrap();
+    assert!(mounted.data.is_empty());
+    assert_eq!(mounted.upgrade.len(), 1);
+    assert_eq!(mounted.upgrade[0].route, 2);
+}
+
 /// The admission the test port states for `r`: a catalog walks the plane's kind `pool`, a route
 /// that names resource kinds selects them, every other route states scope none; no money, shared callers.
 /// (The rows below test where a route mounts; the record's own rules are in `auth::inbound_table`.)
