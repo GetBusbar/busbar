@@ -386,6 +386,8 @@ impl GovState {
     ) -> Result<(), KeyMutationError> {
         let _correction = self.correction_claims.claim_async(id.into()).await;
         self.settle_correction_for_delete_async(id).await?;
+        // The key was revoked by the caller: the requests it cut retire their fee observers.
+        self.await_fee_obligations_released(id).await;
         let _budget = self.hold_budget_flush_deletion(id);
         self.settle_budget_flush_for_delete_async(id).await?;
         let commit = self.core.identity().delete_key(id).await?;
