@@ -124,9 +124,15 @@ test_libs() { # test_libs [name...]: the named libraries, or every row of the ta
   if [ "$want" = "  " ] || [ "${want#* recording-plane }" != "$want" ]; then
     test_recording_plane || { echo "test-libs: recording-plane (BUSBAR_TEST_PLANE_RECORDING_CDYLIB) NOT provisioned"; failed=1; }
   fi
+  if [ "$want" = "  " ] || [ "${want#* open-body-fixtures }" != "$want" ]; then
+    test_open_body_fixtures || { echo "test-libs: open-body-fixtures NOT provisioned"; failed=1; }
+  fi
   # The issuer-squat and delegate-squat planes are built from this tree: with every row, or when named.
   if [ "$want" = "  " ] || [ "${want#* issuer-squat-plane }" != "$want" ]; then
     test_issuer_squat_plane || { echo "test-libs: issuer-squat-plane (BUSBAR_TEST_PLANE_ISSUER_SQUAT_CDYLIB, BUSBAR_TEST_PLANE_DELEGATE_SQUAT_CDYLIB) NOT provisioned"; failed=1; }
+  fi
+  if [ "$want" = "  " ] || [ "${want#* credential-plane }" != "$want" ]; then
+    test_credential_plane || { echo "test-libs: credential-plane NOT provisioned"; failed=1; }
   fi
   # The replacement hook is built from this tree: with every row, or when named.
   if [ "$want" = "  " ] || [ "${want#* replacement-hook }" != "$want" ]; then
@@ -137,6 +143,18 @@ test_libs() { # test_libs [name...]: the named libraries, or every row of the ta
     test_loader_examples || { echo "test-libs: loader-examples NOT provisioned"; failed=1; }
   fi
   return "$failed"
+}
+
+# Test-only images for dist/default's WebSocket to HTTP/2 HMAC chain proof.
+test_open_body_fixtures() {
+  local root out
+  root=${CI_PROJECT_DIR:-$(git rev-parse --show-toplevel)} || return 1
+  out=${TEST_LIBS_OUT:-$root/target/test-libs}/recording-plane
+  cargo build --locked --manifest-path "$root/Cargo.toml" -p busbar-plugin-test \
+    --example open_body_plane --example ref_auth_image --target-dir "$out" || return 1
+  export BUSBAR_TEST_OPEN_BODY_PLANE_CDYLIB=$out/debug/examples/libopen_body_plane.so
+  export BUSBAR_TEST_REF_AUTH_CDYLIB=$out/debug/examples/libref_auth_image.so
+  test -f "$BUSBAR_TEST_OPEN_BODY_PLANE_CDYLIB" && test -f "$BUSBAR_TEST_REF_AUTH_CDYLIB"
 }
 
 # The SDK test kit's replacement hook image (crates/busbar-plugin-test/tests/fixtures/replacement_hook.rs; P095-25):
@@ -195,6 +213,17 @@ test_issuer_squat_plane() {
   export BUSBAR_TEST_PLANE_DELEGATE_SQUAT_CDYLIB=$delegate
   sha256sum "$delegate" > "$root/ci-reports/house/delegate-squat-plane.sha256"
   echo "test-libs: BUSBAR_TEST_PLANE_DELEGATE_SQUAT_CDYLIB=$delegate (built from this tree; not shipping evidence)"
+}
+
+# Bound credential mint and revoke through a dropped-in plane (A2-HOST-OPS).
+test_credential_plane() {
+  local root out image
+  root=${CI_PROJECT_DIR:-$(git rev-parse --show-toplevel)} || return 1
+  out=${TEST_LIBS_OUT:-$root/target/test-libs}/recording-plane
+  cargo build --locked --manifest-path "$root/Cargo.toml" -p busbar-plugin-test --example credential_plane --target-dir "$out" || return 1
+  image=$out/debug/examples/libcredential_plane.so
+  test -f "$image" || { echo "test-libs: missing $image"; return 1; }
+  export BUSBAR_TEST_PLANE_CREDENTIAL_CDYLIB=$image
 }
 
 # The SDK test kit's recording plane image (crates/busbar-plugin-test/tests/fixtures/recording_plane.rs; OWED-095

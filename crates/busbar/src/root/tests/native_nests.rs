@@ -1143,6 +1143,7 @@ mod nest_custody {
         members: &'static [&'static str],
         money: std::sync::OnceLock<Arc<PlaneMoney>>,
         walks: Mutex<Vec<PoolWalk>>,
+        credential_denials: AtomicUsize,
     }
 
     impl Pooled {
@@ -1151,7 +1152,48 @@ mod nest_custody {
                 members,
                 money: std::sync::OnceLock::new(),
                 walks: Mutex::new(Vec::new()),
+                credential_denials: AtomicUsize::new(0),
             })
+        }
+
+        async fn serve(&self, run: SessionRun<'_>) -> Result<Ran, SessionError> {
+            if run.body == b"credential" {
+                use busbar_kernel::plane_driver::port_intents::{Intent, Lent};
+                use busbar_plugin_abi::need::{credential, need_status};
+                use busbar_plugin_abi::plane::{self, tag};
+                use busbar_plugin_abi::records::Records;
+                let mut lent = Lent::default();
+                let intent = Intent::Credential {
+                    check: 7,
+                    flags: credential::MINT,
+                    argument: lent.put(br#"{"scopes":{"entry":["read"]},"ttl_secs":60}"#),
+                };
+                let pieces = run
+                    .resolver
+                    .resolve(
+                        &[intent],
+                        &lent,
+                        &mut Default::default(),
+                        &mut Default::default(),
+                    )
+                    .await;
+                assert_eq!(pieces.len(), 1);
+                assert_eq!(
+                    (pieces[0].exchange, pieces[0].flags),
+                    (0, plane::P_CREDENTIAL)
+                );
+                let mut records = Records::new(pieces[0].bytes.as_bytes());
+                let rec = records.next().unwrap().unwrap();
+                assert_eq!(rec.tag, tag::CREDENTIAL_ANS);
+                let (answer, tail) = rec.pod_tail::<plane::CredentialAns>().unwrap();
+                assert_eq!(
+                    (answer.check, answer.status, answer.exp),
+                    (7, need_status::DENIED, 0)
+                );
+                assert!(tail.is_empty() && records.next().is_none());
+                self.credential_denials.fetch_add(1, Ordering::SeqCst);
+            }
+            run.alone().await
         }
 
         fn note(&self, member: Option<&str>, unit: UnitKey) {
@@ -1176,7 +1218,7 @@ mod nest_custody {
             run: SessionRun<'a>,
         ) -> BoxFut<'a, Result<Ran, SessionError>> {
             self.note(None, facts.unit);
-            Box::pin(run.alone())
+            Box::pin(self.serve(run))
         }
         fn bound_walk<'a>(
             &'a self,
@@ -1185,8 +1227,35 @@ mod nest_custody {
             run: SessionRun<'a>,
         ) -> BoxFut<'a, Result<Ran, SessionError>> {
             self.note(Some(member), facts.unit);
-            Box::pin(run.alone())
+            Box::pin(self.serve(run))
         }
+    }
+
+    #[tokio::test]
+    async fn a_nested_child_cannot_mint_under_its_parents_key() {
+        let (rig, pooled) = pooled_rig(AUTH_PUBLIC).await;
+        let key = payer();
+        let parent = rig.parent(Some(&key));
+        let mut child = nest(parent.id, Some(key));
+        child.ask.body = b"credential".to_vec();
+        rig.run_nest(&parent, &child).await;
+        assert_eq!(pooled.credential_denials.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_hook_child_cannot_mint_under_its_parents_key() {
+        let (rig, pooled) = pooled_rig(AUTH_PUBLIC).await;
+        let key = payer();
+        let parent = rig.parent(Some(&key));
+        let mut child = bound_nest(
+            parent.id,
+            &key,
+            grant_of("m-anthropic", 1_000_000),
+            Arc::default(),
+        );
+        child.ask.body = b"credential".to_vec();
+        rig.run_nest(&parent, &child).await;
+        assert_eq!(pooled.credential_denials.load(Ordering::SeqCst), 1);
     }
 
     /// A nest of `parent`'s on `key`, carrying a well formed host grant bound to `binding`.

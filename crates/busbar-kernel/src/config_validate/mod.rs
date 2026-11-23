@@ -2175,13 +2175,9 @@ fn validate_delegated_mint(
             );
         }
     }
-    let loaded: std::collections::BTreeSet<&str> = cfg
-        .plane_defs
-        .values()
-        .flat_map(|plane| plane.def_names())
-        .collect();
+    // resolve keys each written plane bag by the instance name used to open the seat.
     for instance in block.instances.keys() {
-        if !loaded.contains(instance.as_str()) {
+        if !cfg.endpoint_resources.contains_key(instance.as_str()) {
             refusals.push(format!(
                 "auth.policy.delegated_mint.instances.{instance} names no loaded plane instance; \
                  remove it, or define the instance"

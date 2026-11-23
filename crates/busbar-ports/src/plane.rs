@@ -196,6 +196,12 @@ pub enum PlaneOut<'o> {
         flags: u32,
         payload: &'o [u8],
     },
+    /// A credential operation under the original caller's authority.
+    Credential {
+        check: u32,
+        flags: u32,
+        argument: &'o [u8],
+    },
     /// POOL_HEALTH: the live health of `pool` (1..=128 bytes of UTF-8), a pool of this instance's own block, for
     /// the plane's admin views. Answered by POOL_HEALTH_ANS in `piece(FROM_CORE, 0, P_POOL)`.
     PoolHealth {
