@@ -2,7 +2,6 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use busbar_contract::json::JsonValueTrait as _;
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use busbar_contract::json;
@@ -10,8 +9,8 @@ use busbar_contract::persistence::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 struct OverlayWriteOutage {
     actual: Arc<dyn PersistenceBackend>,
-    armed: AtomicBool,
-    failures: std::sync::atomic::AtomicUsize,
+    armed: Arc<AtomicBool>,
+    failures: Arc<std::sync::atomic::AtomicUsize>,
 }
 impl PersistenceBackend for OverlayWriteOutage {
     fn info(&self) -> BackendInfo {
@@ -66,7 +65,7 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_install_limits()
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = crate::root::test_plugins::bind_operator_with_plugins(
+    let operator = crate::distribution::rig::native_admin::bind_operator(
         &crate::root::test_plugins::trusted_config(&directory),
     );
     let mut document = json::json!({
@@ -103,53 +102,26 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_install_limits()
     let providers_path = dir.join("providers.json");
     std::fs::write(&providers_path, json::to_vec_pretty(&definitions).unwrap()).unwrap();
     std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let read = crate::root::boot::axis_test_read(&plugin_config);
-    let mut deploy = busbar_kernel::config::deploy_from_deserializer(&document, read.grammar())
-        .expect("the actual admin deployment parses");
-    read.attach(&mut deploy)
-        .expect("the document was parsed under the admitted read");
-    let config = busbar_kernel::config::resolve(&deploy, &definitions)
-        .expect("the actual admin deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let crate::root::min3_boot::fixture::Fixture {
-        backend: anchor,
-        rules,
-        owners: _owners,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority");
-    let outage = Arc::new(OverlayWriteOutage {
-        actual: anchor,
-        armed: AtomicBool::new(false),
-        failures: std::sync::atomic::AtomicUsize::new(0),
-    });
-    let anchor = crate::root::real_store::core_over(outage.clone()).await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (Some(config_path.clone()), Some(providers_path)),
-        None,
-        &rules,
-        Some(anchor),
-        true,
+    let armed = Arc::new(AtomicBool::new(false));
+    let failures = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let outage_armed = Arc::clone(&armed);
+    let outage_failures = Arc::clone(&failures);
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .providers(definitions)
+        .config_paths(Some(config_path), Some(providers_path))
+        .decorate_store(move |actual| {
+            Arc::new(OverlayWriteOutage {
+                actual,
+                armed: Arc::clone(&outage_armed),
+                failures: Arc::clone(&outage_failures),
+            })
+        }),
     )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     assert!(
         app.store.record_hard_down_all_cells(
             0,
@@ -158,12 +130,9 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_install_limits()
         ),
         "the actual destination-wide failure trips the configured m0 lane"
     );
-    let app = crate::root::real_store::hydrated(Arc::new(app)).await;
-    outage.armed.store(true, Ordering::SeqCst);
-    let router = busbar_kernel::build_router(app);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = prepared.serve(app).await;
+    armed.store(true, Ordering::SeqCst);
+    let (addr, handle, _book) = served.into_parts();
     let before = busbar_kernel::config::limits::installed();
 
     let rejected_cap: usize = 7_654_321;
@@ -199,7 +168,7 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_install_limits()
     handle.abort();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(
-        outage.failures.load(Ordering::SeqCst) > 0,
+        failures.load(Ordering::SeqCst) > 0,
         "the rejection must cross the planted real Store overlay write failure"
     );
     let _ = handle.await;
@@ -221,7 +190,7 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_rotate_gov_crede
     let token_path = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&token_path, "admintok-v1").expect("write the test operator input");
-    let operator = crate::root::test_plugins::bind_operator_with_plugins(
+    let operator = crate::distribution::rig::native_admin::bind_operator(
         &crate::root::test_plugins::trusted_config(&directory),
     );
     let mut document = json::json!({
@@ -259,53 +228,26 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_rotate_gov_crede
     let providers_path = dir.join("providers.json");
     std::fs::write(&providers_path, json::to_vec_pretty(&definitions).unwrap()).unwrap();
     std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    let armed = Arc::new(AtomicBool::new(false));
+    let failures = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let outage_armed = Arc::clone(&armed);
+    let outage_failures = Arc::clone(&failures);
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .providers(definitions)
+        .config_paths(Some(config_path), Some(providers_path))
+        .decorate_store(move |actual| {
+            Arc::new(OverlayWriteOutage {
+                actual,
+                armed: Arc::clone(&outage_armed),
+                failures: Arc::clone(&outage_failures),
+            })
+        }),
     )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &definitions)
-        .expect("the actual admin deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Fixture {
-        backend: anchor,
-        rules,
-        owners: _owners,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority");
-    let outage = Arc::new(OverlayWriteOutage {
-        actual: anchor,
-        armed: AtomicBool::new(false),
-        failures: std::sync::atomic::AtomicUsize::new(0),
-    });
-    let anchor = crate::root::real_store::core_over(outage.clone()).await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (Some(config_path.clone()), Some(providers_path)),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     assert!(
         app.store.record_hard_down_all_cells(
             0,
@@ -314,8 +256,6 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_rotate_gov_crede
         ),
         "the actual destination-wide failure trips the configured m0 lane"
     );
-    let app = crate::root::real_store::hydrated(Arc::new(app)).await;
-    outage.armed.store(true, Ordering::SeqCst);
     let governance = app
         .governance
         .clone()
@@ -323,10 +263,9 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_rotate_gov_crede
     let before_signing = governance
         .sign_engine_identity(b"persist failure credential witness")
         .expect("the original signing key is installed");
-    let router = busbar_kernel::build_router(app);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = prepared.serve(app).await;
+    armed.store(true, Ordering::SeqCst);
+    let (addr, handle, _book) = served.into_parts();
     std::fs::write(&signing_key, hex::encode([10u8; 32])).unwrap();
 
     let client = reqwest::Client::new();
@@ -365,7 +304,7 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_rotate_gov_crede
     handle.abort();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(
-        outage.failures.load(Ordering::SeqCst) > 0,
+        failures.load(Ordering::SeqCst) > 0,
         "the rejection must cross the planted real Store overlay write failure"
     );
     let _ = handle.await;
