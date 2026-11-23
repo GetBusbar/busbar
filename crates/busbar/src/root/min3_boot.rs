@@ -1479,6 +1479,26 @@ fn build(
     let secrets = BootSecrets::empty(Arc::clone(&binder), Arc::clone(process.slots()));
     let registry = Registry::new(images, Arc::clone(&binder), Arc::clone(process.ids()))
         .with_plane_max_out(cfg.limits.request_body_max_bytes);
+    // Both boot and --validate build this registry before opening any instance. A named
+    // store must resolve here, before unrelated semantic errors can hide its refusal.
+    if let Some(store) = cfg.store.as_ref() {
+        let identity = registry.identity_of(&store.module).ok_or_else(|| {
+            busbar_contract::upgrade::unknown_module(format!(
+                "store.module: '{}' has no admitted MIN-3 image; install a signed store plugin \
+                 and select its name with store.module",
+                store.module
+            ))
+        })?;
+        if !registry
+            .described(&identity)
+            .is_some_and(|described| described.kind == KindCode::Store)
+        {
+            return Err(format!(
+                "store.module: '{}' names an admitted image that is not kind store; select a store plugin",
+                store.module
+            ));
+        }
+    }
     // The process's one plugin metrics recorder: every instance opened from here on records its declared
     // METRIC observations into it, and `/metrics/hooks` serves its hooks scope (#456). Installed once.
     busbar_ports::metric::install(Arc::new(busbar_kernel::recorder::ProcessSinks));
@@ -2665,11 +2685,6 @@ pub(crate) async fn prepare_bootstrap_over(
         stdio_line_plane(&images, &planes, sections)?;
     }
     let built = build(process, guard, cfg, images)?;
-    if let Some(store) = cfg.store.as_ref() {
-        if built.registry.identity_of(&store.module).is_none() {
-            return Ok(None);
-        }
-    }
     let converting = !super::migrate::stamped();
     let normalization_source = super::migrate::normalization_source()?;
     let mut instances = configured(cfg, &planes)?;
