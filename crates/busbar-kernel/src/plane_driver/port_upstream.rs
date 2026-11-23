@@ -469,10 +469,14 @@ pub trait UpChunks: Send {
         std::future::ready(false)
     }
 
-    /// The engine closes the far end's side of a message session (its close frame goes out). Nothing is read
-    /// or written after it.
-    fn close(&mut self) -> impl Future<Output = ()> + Send {
-        std::future::ready(())
+    /// The engine closes the far end's side of a message session (its close frame goes out). `orderly` = the
+    /// plane ended it (UP_END): only then is an open request body ended; every other close (UP_CUT, FINISH,
+    /// the caller gone, an error, a budget or ceiling cut) shuts it unended. Nothing is written after it.
+    /// `true` = the far end's answer is still read (an open body whose end went out: only the request half
+    /// is closed); `false` = nothing is read after it either (the default).
+    fn close(&mut self, orderly: bool) -> impl Future<Output = bool> + Send {
+        let _ = orderly;
+        std::future::ready(false)
     }
 
     /// The code the far end closed its side of a message session with, as its transport stated it
