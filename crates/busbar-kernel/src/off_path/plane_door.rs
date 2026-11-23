@@ -77,6 +77,7 @@ pub(crate) fn declaration_of(reg: &'static PlaneRegistration) -> PlaneDeclaratio
         required_config_sections: reg.requires.as_slice(),
         trust_keys: reg.trust_keys.as_slice(),
         caller_credential_refusal: reg.caller_credential_refusal,
+        metric_labels: &[],
         served_op_classes: &[],
         record_attributes: &[],
     }

@@ -75,3 +75,31 @@ pub fn merged_boot_plane_decls(
 ) -> Vec<&'static crate::plane_driver::registry::PlaneDecl> {
     crate::off_path::plane_registry::merged_boot_plane_decls(installed, &[], builtins)
 }
+
+/// THE FALLBACK PLANE'S METRIC WORDS (D298): exactly the `D_METRIC_LABEL` words busbar-plane-llm
+/// states on core's series. Core spells none, so every test whose fallback plane names a member set,
+/// a member or the producer drive states them here, in one place, and its expected exposition stays
+/// the release's byte for byte.
+pub mod metric_words {
+    use busbar_contract::plane::metric_labels::{MEMBER_LABEL, MEMBER_SET_LABEL, PRODUCER_DRIVE};
+
+    /// The `(slot, word)` pairs a test fallback plane declares (`PlaneDeclaration::metric_labels`).
+    pub const FALLBACK: &[(&str, &str)] = &[
+        (MEMBER_SET_LABEL, "pool"),
+        (MEMBER_LABEL, "model"),
+        (PRODUCER_DRIVE, "LlmProducerDrive"),
+    ];
+
+    /// The word [`FALLBACK`] states for `slot`.
+    ///
+    /// # Panics
+    /// When [`FALLBACK`] states no word for `slot`: a test asking for one names a slot it declares.
+    #[must_use]
+    pub fn stated(slot: &str) -> &'static str {
+        FALLBACK
+            .iter()
+            .find(|(stated, _)| *stated == slot)
+            .map(|(_, word)| *word)
+            .expect("the test fallback plane states a word for every slot a test reads")
+    }
+}
