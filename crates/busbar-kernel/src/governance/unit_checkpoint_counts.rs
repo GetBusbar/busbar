@@ -443,11 +443,12 @@ impl GovState {
                 durable: bool,
             ) -> Result<(), CountError> {
                 // Totals used for caps must also remain representable; refuse before any bucket changes.
+                // Name-free: the total of every class of every row must fit a Count, which bounds any
+                // total a cap or sum can read over a subset of them.
                 Count::total(
                     cell.models
                         .iter()
                         .flat_map(|m| m.cur.iter())
-                        .filter(|(k, _)| is_token_class(k))
                         .map(|(_, n)| *n),
                 )?;
                 // Validate changed raw classes and their derived caps before publishing,
