@@ -372,6 +372,8 @@ struct Entry {
     published: ArcSwapOption<Held>,
     generation: AtomicU64,
     cell: Mutex<Arc<tokio::sync::OnceCell<Arc<Held>>>>,
+    /// The rotation poll's first not-found or denied answer for this unleased value, awaiting its confirming read.
+    revoked_since: Mutex<Option<Instant>>,
 }
 
 #[derive(Clone)]
@@ -451,56 +453,124 @@ impl<H: CustodyHost> Custody<H> {
     /// [`ROTATE_ACTION`] degraded; an applied change, and the first good poll after a failure, are audited
     /// applied. Each re-read carries the instance on its call stack (a self-reference is a cycle) and is
     /// bounded by `timeout`. Off every request path: the host refresher drives it every [`ROTATION_POLL`].
-    pub async fn rotate(&self, timeout: Duration, report: &dyn crate::refresh::Report) {
+    ///
+    /// REVOKED AT SOURCE (the owner-signed revocation rule of 2026-11-12, as the credential cache applies it):
+    /// a re-read the source answers not-found or permission-denied is definitive, not an outage. The first
+    /// such answer keeps the value (BUSBAR-8028, as any failed re-read); the same answer again, at least
+    /// [`CONFIRM_AFTER`] later, drops it: nothing is published for the handle any more, so the instance's next
+    /// SECRET Need reads the source and is refused, and an upstream credential minted from it lapses
+    /// (BUSBAR-8027). The dropped value stays masked. Returns true when a first definitive answer awaits its
+    /// confirming read: the driver polls again [`CONFIRM_AFTER`] later instead of a whole [`ROTATION_POLL`].
+    pub async fn rotate(&self, timeout: Duration, report: &dyn crate::refresh::Report) -> bool {
         let instances = self.instances.load_full();
+        let mut confirm = false;
         for (&instance, handles) in instances.iter() {
             let Some(owner) = handles.owner.get() else {
                 continue;
             };
             let mut failed: Option<(u32, String)> = None;
+            let mut dropped: Option<u32> = None;
             let mut applied = false;
             let entries = handles.map.load_full();
             for (&handle, entry) in entries.iter() {
                 let key = CustodyKey { instance, handle };
                 match self.rotate_one(key, entry, owner, timeout).await {
-                    Ok(changed) => applied |= changed,
-                    Err(text) if failed.is_none() => failed = Some((handle, text)),
-                    Err(_) => {}
+                    Ok(Rotated::Unchanged) => {}
+                    Ok(Rotated::Applied) => applied = true,
+                    Ok(Rotated::Dropped) => {
+                        dropped.get_or_insert(handle);
+                    }
+                    Err((text, revoking)) => {
+                        confirm |= revoking;
+                        if failed.is_none() {
+                            failed = Some((handle, text));
+                        }
+                    }
                 }
             }
-            self.report_rotation(owner, failed, applied, report);
+            // A drop is this instance's report for the poll (it is not a recovery); its other handles' outcomes
+            // are reported by the next poll's.
+            match dropped {
+                Some(handle) => Self::report_revoked(owner, handle, report),
+                None => self.report_rotation(owner, failed, applied, report),
+            }
         }
+        confirm
     }
 
-    /// One handle of the poll: Ok(true) when a changed value was registered and published.
+    /// A value its source answered not-found or denied twice, [`CONFIRM_AFTER`] apart, was dropped:
+    /// BUSBAR-8028 at WARN (cause revoked) and the instance's rotation audited degraded.
+    fn report_revoked(owner: &Owner, handle: u32, report: &dyn crate::refresh::Report) {
+        use crate::audit_ring::OUTCOME_DEGRADED;
+        use crate::diagnostics::PLUGIN_CREDENTIAL_ROTATION_FAILED;
+        owner.failing.store(true, Ordering::Release);
+        report.diag(
+            &PLUGIN_CREDENTIAL_ROTATION_FAILED,
+            tracing::Level::WARN,
+            "a plugin instance's secret reference is revoked at its source; the value it held is dropped",
+            &[
+                ("instance", owner.name.to_string()),
+                ("kind", owner.kind_word()),
+                ("handle", handle.to_string()),
+                ("cause", String::from("revoked")),
+            ],
+        );
+        report.audit(ROTATE_ACTION, &owner.resource(), OUTCOME_DEGRADED);
+    }
+
+    /// One handle of the poll. `Err((text, revoking))`: the re-read failed and the value is kept; `revoking`
+    /// when that was a first definitive answer whose confirming read is still to come.
     async fn rotate_one(
         &self,
         key: CustodyKey,
         entry: &Entry,
         owner: &Owner,
         timeout: Duration,
-    ) -> Result<bool, String> {
+    ) -> Result<Rotated, (String, bool)> {
         let unleased =
             Option::as_ref(&*entry.published.load()).is_some_and(|held| held.until.is_none());
         if !unleased {
-            return Ok(false);
+            return Ok(Rotated::Unchanged);
         }
         let Some(binding) = self.host.binding(key) else {
-            return Ok(false);
+            return Ok(Rotated::Unchanged);
         };
         let cell = Arc::clone(&*lock(&entry.cell));
         let stack = pushed(CallStack::default(), key.instance)
-            .ok_or_else(|| String::from("the call stack is full"))?;
+            .ok_or_else(|| (String::from("the call stack is full"), false))?;
         let cx = CallCx {
             deadline: Instant::now() + timeout,
             request_id: 0,
             stack,
             mono_ns: crate::store::monotonic_ns(),
         };
-        let resolved = self
-            .resolved(cx, &binding, None)
-            .await
-            .map_err(refusal_text)?;
+        let resolved = match self.resolved(cx, &binding, None).await {
+            Ok(resolved) => {
+                *lock(&entry.revoked_since) = None;
+                resolved
+            }
+            Err(refusal) => {
+                if !revoked(&refusal) {
+                    *lock(&entry.revoked_since) = None;
+                    return Err((refusal_text(refusal), false));
+                }
+                let now = self.host.now();
+                let since = *lock(&entry.revoked_since).get_or_insert(now);
+                if now.saturating_duration_since(since) < CONFIRM_AFTER {
+                    return Err((refusal_text(refusal), true));
+                }
+                // Confirmed: drop what is published and supersede the cell, so no miss answers it again.
+                let mut current = lock(&entry.cell);
+                if !Arc::ptr_eq(&*current, &cell) {
+                    return Ok(Rotated::Unchanged);
+                }
+                *lock(&entry.revoked_since) = None;
+                entry.published.store(None);
+                entry.generation.fetch_add(1, Ordering::Release);
+                *current = Arc::new(tokio::sync::OnceCell::new());
+                return Ok(Rotated::Dropped);
+            }
+        };
         let held = Arc::new(Held::new(Arc::clone(&resolved.value), resolved.until));
         let mut values: Vec<&[u8]> = Vec::with_capacity(1 + resolved.fills.len());
         values.push(resolved.value.as_slice());
@@ -508,12 +578,12 @@ impl<H: CustodyHost> Custody<H> {
         let mut current = lock(&entry.cell);
         // A renewal, a seed or a miss's leader replaced the cell since this read began: theirs stands.
         if !Arc::ptr_eq(&*current, &cell) {
-            return Ok(false);
+            return Ok(Rotated::Unchanged);
         }
         let unchanged = Option::as_ref(&*entry.published.load())
             .is_some_and(|published| published.digest == held.digest);
         if unchanged {
-            return Ok(false);
+            return Ok(Rotated::Unchanged);
         }
         if values.iter().any(|value| value.len() < MIN_NEEDLE) {
             tracing::info!(
@@ -528,7 +598,7 @@ impl<H: CustodyHost> Custody<H> {
         owner.scrub.register(key.handle, &values);
         publish(entry, &held);
         *current = Arc::new(tokio::sync::OnceCell::new_with(Some(held)));
-        Ok(true)
+        Ok(Rotated::Applied)
     }
 
     /// One instance's poll outcome: BUSBAR-8028 and a degraded audit on a failure (once a window), an applied
@@ -1006,6 +1076,28 @@ fn refusal_text(refusal: SourceRefusal) -> String {
         Some(reason) => reason.text,
         None => format!("{:?}", refusal.denied),
     }
+}
+
+/// A re-read the source answered definitively: not found, or permission denied (the revocation rule's two
+/// answers). Any other refusal, a failure or a deadline is an outage, and the value is kept.
+fn revoked(refusal: &SourceRefusal) -> bool {
+    match refusal.denied {
+        CustodyDenied::NotFound => true,
+        CustodyDenied::Denied => refusal.reason.as_ref().is_some_and(|reason| {
+            reason.error_kind == busbar_contract::secret::codes::ERROR_KIND_DENIED
+        }),
+        _ => false,
+    }
+}
+
+/// What one handle of the rotation poll did.
+enum Rotated {
+    /// Nothing changed: the same bytes, a leased value, or a newer resolve already stood.
+    Unchanged,
+    /// A changed value was registered and published.
+    Applied,
+    /// The source confirmed the value revoked: it was dropped.
+    Dropped,
 }
 
 fn template_refused(refused: TemplateRefused<CustodyDenied>) -> CustodyDenied {
