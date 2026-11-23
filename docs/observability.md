@@ -54,7 +54,7 @@ Per-lane fields:
 | `client_fault` | Lifetime 4xx responses attributed to callers (not counted against breaker). |
 | `usable` | `true` if the lane is Closed or HalfOpen in any cell. |
 | `dead` | `true` if permanently dead (restart to clear). An auth or billing hard-down recovers on a probe, so it never sets this. |
-| `dead_reason` | A served lane with a reported hard-down shows `"upstream hard-down"` while unusable. Lanes outside the serving breaker use the lane store's reason, which is empty by default. |
+| `dead_reason` | A served lane with a reported hard-down shows `"upstream hard-down"` while unusable. Lanes outside the serving breaker use the lane store's reason, which is empty by default. While a member's last dial was refused as not trusted (its key moved from its pin, or its certificate does not name the host) and the lane is not hard-down, it shows `untrusted (<trigger>): <the handshake's words>`, even though the lane stays `usable`; it clears once a far end of the member answers again. |
 | `cooldown_remaining_s` | Worst-case cooldown remaining across all cells (0 if Closed). |
 | `streak` | Current consecutive failure streak (worst across cells). |
 | `budget` | Remaining `max_requests` lifetime budget (`-1` = unlimited). |
@@ -128,7 +128,8 @@ deliberate, and it is the signal an operator most often has nothing else to see.
 | `busbar_upstream_attempts_total` | counter | `pool`, `lane` | Real upstream calls, re-counted per failover hop. Ratio to `busbar_requests_total` > 1 indicates failovers are happening. |
 | `busbar_upstream_failures_total` | counter | `pool`, `lane`, `disposition` | `disposition` is `transient_upstream`, `attempt_timeout`, `hard_down`, or `context_length`. `hard_down` requires intervention (auth/billing problem). |
 | `busbar_breaker_trips_total` | counter | `pool`, `lane` | One per Closed→Open trip (reopens don't count). A spike means a backend just went down. |
-| `busbar_failovers_total` | counter | `pool`, `reason` | `reason` is `timeout`, `connect`, `transient_upstream`, `attempt_timeout`, `hard_down`, or `context_length`. A high rate on one pool indicates a flapping member. |
+| `busbar_upstream_untrusted_total` | counter | `pool`, `lane`, `trigger` | **Alert on any increase.** An upstream dial refused because the far end is not the destination configured: `trigger` is `pin_mismatch` (its key moved from its `tls.pin_spki` or `outbound.tls.destinations` pin) or `name_mismatch` (its certificate does not name the host). A possible interception, never an outage: the member is not charged to the breaker and the caller gets `403`. See [Not trusted is not an outage](circuit-breaker.md#not-trusted-is-not-an-outage). |
+| `busbar_failovers_total` | counter | `pool`, `reason` | `reason` is `timeout`, `connect`, `transient_upstream`, `attempt_timeout`, `hard_down`, or `context_length`. `untrusted` counts a dial refused as not trusted (above). A high rate on one pool indicates a flapping member. |
 | `busbar_translations_total` | counter | `from`, `to` | Cross-protocol translation hops. Useful for auditing unexpected protocol conversion. |
 | `busbar_insecure_transport_admitted_total` | counter | `kind`, `instance`, `accept` | Needs (OPEN, STARTTLS, FETCH) admitted under the instance's `insecure_transport.accept` (`plaintext` or `unverified_tls`). It counts admitted Needs, pooled reuse included, not TCP dials. The acceptance itself is audited once at boot (`config.insecure_transport_accepted`). |
 | `busbar_request_duration_seconds` | histogram | `ingress_protocol`, `pool` | Model (LLM) plane only. End-to-end latency including failover hops. |

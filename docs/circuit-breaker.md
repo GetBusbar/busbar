@@ -172,6 +172,42 @@ A hard-down lane is still recoverable: a successful active health probe (or the 
 
 After an auth or billing hard-down, `/stats` shows the lane with `usable: false`, `breaker_state: "open"`, `availability: "breaker_open"`, a non-zero `cooldown_remaining_s`, and `dead_reason: "upstream hard-down"`. The plane's diagnostic is reserved for operators. Fix the credential behind the provider's `api_key` reference for an auth fault or fund the account for a billing fault, and Busbar recovers on the next successful probe.
 
+## Not trusted is not an outage
+
+A destination whose far end is not the one you configured is refused at its TLS handshake, before
+any byte of the request is sent, and the refusal is a hard, stated reason rather than a fault the
+breaker counts. Two triggers raise it:
+
+- `pin_mismatch`: the far end presents a key other than the one pinned for it (`tls.pin_spki`, or a
+  `pin_spki_sha256` in `outbound.tls.destinations`): its key moved from its pin.
+- `name_mismatch`: the far end's certificate chains to a root Busbar trusts for it but does not name
+  the host the destination is written at.
+
+Either may be an interception, so it must never look like an outage, and it never trips the breaker.
+The member is not charged and records no transient failure, so the lane stays `usable` and every
+request dials and checks it again. The walk moves on to another member, which may still serve. When
+no member serves, the caller gets **`403`**, refusal `R_NOT_TRUSTED` (the text is "the counterparty
+is not trusted", the unit's reason is `untrusted`), with no `Retry-After`, because a retry meets the
+same far end. Without this rule the caller would get a `503` "no upstream is available", and once
+the breaker opened that `503` would hide the cause.
+
+The operator sees:
+
+- the audit event `upstream_untrusted` on the `busbar::audit` log target at WARN, naming the
+  `member_set`, the `member`, the `trigger` and the handshake's own words in `detail`;
+- the counter `busbar_upstream_untrusted_total{pool, lane, trigger}`, which is worth alerting on at
+  any increase, plus `busbar_failovers_total{reason="untrusted"}`;
+- the lane's `/stats` `dead_reason` reading `untrusted (<trigger>): <the handshake's words>` while the
+  refusal stands. It clears once a far end of the member answers again. `dead` stays `false` and
+  `usable` stays `true`.
+
+Other certificate failures, such as an unknown issuer, an expired certificate or a protocol fault,
+are ordinary connection-security failures of the destination and are handled as transient faults.
+
+To clear it, confirm the far end really is yours. If the server's key was rotated, write its new
+key into the pin. If the host moved, write the destination at the host its certificate names. If
+neither change was expected, treat the event as an interception.
+
 ## Circuit breaker configuration
 
 The breaker is configured per pool with a `breaker:` block: a trip condition (`trip.mode`
