@@ -528,11 +528,7 @@ impl GovState {
         if usage_units.clone().next().is_none() {
             return Ok(());
         }
-        let (model, provider) = if plane.is_empty() {
-            (lane, provider.unwrap_or(""))
-        } else {
-            (subject, plane)
-        };
+        let (model, provider) = metering_columns(lane, plane, subject, provider);
         let key = MeterKeyRef {
             key_id: &key.id,
             bucket: metering_bucket(now),
@@ -596,11 +592,12 @@ impl GovState {
             }
             (plane, subject) => {
                 let add = MeterCounts::request(&std::collections::BTreeMap::new());
+                let (model, provider) = metering_columns(lane, plane, subject, provider);
                 self.try_record_metered_request_in_era(
                     key_id,
                     key_group_at_use,
-                    subject,
-                    plane,
+                    model,
+                    provider,
                     add,
                     now,
                     era,
@@ -2180,6 +2177,26 @@ impl GovState {
 
 /// Every budget shard, as a flush mask.
 const ALL_SHARDS: u64 = u64::MAX >> (64 - GOV_SHARDS);
+
+/// The metering row's `(model, provider)` columns for one unit on `lane` (split as `plane`,
+/// `subject`), served by `provider`. An unqualified lane is its own model, with its upstream
+/// provider. A plane lane served by a named provider keeps the whole lane as its model and the
+/// serving provider as its provider, so the row holds the member AND the provider that served it
+/// (the per-member usage read totals spend by provider from it); the readers take a model that
+/// holds the plane separator as the lane itself (`metering_lane`, `on_lane`). A plane lane no
+/// provider served is filed `(subject, plane)`: the plane key in the provider column names its lane.
+fn metering_columns<'a>(
+    lane: &'a str,
+    plane: &'a str,
+    subject: &'a str,
+    provider: Option<&'a str>,
+) -> (&'a str, &'a str) {
+    match provider {
+        _ if plane.is_empty() => (lane, provider.unwrap_or("")),
+        Some(served) if !served.is_empty() => (lane, served),
+        _ => (subject, plane),
+    }
+}
 
 /// The backstop found a dirty cell in a shard whose flag was clear: every mutable shard access
 /// sets the flag, so this is a bug. It is flushed by the same walk; tests fail, release audits once.
