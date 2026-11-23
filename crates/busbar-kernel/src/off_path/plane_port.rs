@@ -18,7 +18,7 @@ use tracing::Metadata;
 use crate::host_services::KernelServices;
 use crate::plane_driver::port::{PortDriver, PortSeat};
 use crate::plane_driver::port_auth::NoTickets;
-use crate::plane_driver::port_routes::{plan, Mounted, PortRoutes, RouteRefused};
+use crate::plane_driver::port_routes::{selected_plan, Mounted, PortRoutes, RouteRefused};
 use crate::plane_driver::timing::{
     Head, Pick, Site, Spans, CORE_SPANS, ENTRY_TARGET, FORWARD_FIELDS, FORWARD_LABELS_MAX,
     FORWARD_TARGET,
@@ -36,7 +36,19 @@ impl PortDriver {
         refusals: Arc<dyn RefusalMap>,
         classes: &(dyn Fn(u32) -> Option<u32> + Sync),
     ) -> Result<Self, RouteRefused> {
-        let routes = plan(&*port, classes)?;
+        Self::with_selected_routes(port, services, caller, refusals, classes, &|_| true)
+    }
+
+    /// Bind only the routes enabled on this instance, including its direct route index.
+    pub fn with_selected_routes(
+        port: Arc<dyn PlanePort>,
+        services: Arc<KernelServices>,
+        caller: Caller,
+        refusals: Arc<dyn RefusalMap>,
+        classes: &(dyn Fn(u32) -> Option<u32> + Sync),
+        selected: &dyn Fn(u32) -> bool,
+    ) -> Result<Self, RouteRefused> {
+        let routes = selected_plan(&*port, classes, selected)?;
         let usage: Arc<[String]> = port
             .usage_classes()
             .iter()
