@@ -17,7 +17,7 @@
 //! This deliberately INVERTS the `hooks:` combine rule (lists are ADDITIVE there, see
 //! `config::overlay`). The asymmetry is justified, not an inconsistency:
 //!
-//! > If `fields:` were additive, a future busbar version that adds a field to a stream's defaults
+//! > If `fields:` were additive, a future busbar version that adds a field to the defaults of a stream
 //! > would SILENTLY WIDEN what every already-configured sink receives.
 //!
 //! Override means the operator's list is EXHAUSTIVE: a field added in a later release can never leak
@@ -38,7 +38,7 @@
 use busbar_contract::export_calls::codes::ExportField;
 use busbar_contract::export_stream::ExportStream;
 
-pub(crate) const PRODUCED_STREAMS: &[ExportStream] = &[
+pub(crate) const PRODUCED_FLOWS: &[ExportStream] = &[
     ExportStream::Metrics,
     ExportStream::Logs,
     ExportStream::Traces,
@@ -46,7 +46,7 @@ pub(crate) const PRODUCED_STREAMS: &[ExportStream] = &[
 ];
 
 pub(crate) fn stream_produced(stream: ExportStream) -> bool {
-    PRODUCED_STREAMS.contains(&stream)
+    PRODUCED_FLOWS.contains(&stream)
 }
 
 pub(crate) fn produced_fields(stream: ExportStream) -> &'static [ExportField] {
@@ -88,7 +88,7 @@ pub(crate) fn produced_fields(stream: ExportStream) -> &'static [ExportField] {
 /// The flows whose records carry the unit's label facts as `attr.<name>` members
 /// (docs/plugin-interface-1.6-growth.md, Export: "`attr.<key>` (one per FK_LABEL fact, opaque
 /// key/value)"): the per-request log, the one per-request record this release produces.
-pub(crate) const ATTR_STREAMS: &[ExportStream] = &[ExportStream::Logs];
+pub(crate) const ATTR_FLOWS: &[ExportStream] = &[ExportStream::Logs];
 
 /// The prefix of a label fact's member name: `attr.<name>`, the name its plane declared.
 pub(crate) const ATTR_PREFIX: &str = "attr.";
@@ -103,18 +103,18 @@ pub(crate) const ATTR_MEMBERS: &str = "attr.*";
 /// holds, so an ungranted field is never serialized and never reaches a sink.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Projection {
-    streams: u16,
+    flows: u16,
     fields: u64,
     /// The sink is granted the unit's label facts (`attr.<name>`, one member per FK_LABEL fact
-    /// its plane stated) on the flows that carry them ([`ATTR_STREAMS`]).
+    /// its plane stated) on the flows that carry them ([`ATTR_FLOWS`]).
     attrs: bool,
 }
 
 impl Projection {
-    pub(crate) fn from_parts(streams: &[ExportStream], fields: &[ExportField]) -> Projection {
+    pub(crate) fn from_parts(flows: &[ExportStream], fields: &[ExportField]) -> Projection {
         let mut p = Projection::default();
-        for s in streams {
-            p.streams |= 1u16 << stream_bit(*s);
+        for s in flows {
+            p.flows |= 1u16 << stream_bit(*s);
         }
         for f in fields {
             p.fields |= 1u64 << f.bit();
@@ -123,13 +123,13 @@ impl Projection {
     }
 
     #[cfg(test)]
-    pub(crate) fn for_test(streams: &[ExportStream], fields: &[ExportField]) -> Projection {
-        Projection::from_parts(streams, fields)
+    pub(crate) fn for_test(flows: &[ExportStream], fields: &[ExportField]) -> Projection {
+        Projection::from_parts(flows, fields)
     }
 
     #[inline]
     pub(crate) fn wants_stream(self, stream: ExportStream) -> bool {
-        self.streams & (1u16 << stream_bit(stream)) != 0
+        self.flows & (1u16 << stream_bit(stream)) != 0
     }
 
     #[inline]
@@ -149,18 +149,18 @@ impl Projection {
     /// Whether a `stream` record built to this projection carries the unit's label facts.
     #[inline]
     pub(crate) fn grants_attrs(self, stream: ExportStream) -> bool {
-        self.attrs && self.wants_stream(stream) && ATTR_STREAMS.contains(&stream)
+        self.attrs && self.wants_stream(stream) && ATTR_FLOWS.contains(&stream)
     }
 
     #[cfg(test)]
     pub(crate) fn is_empty(self) -> bool {
-        self.streams == 0
+        self.flows == 0
     }
 
     #[inline]
     pub(crate) fn union(self, other: Projection) -> Projection {
         Projection {
-            streams: self.streams | other.streams,
+            flows: self.flows | other.flows,
             fields: self.fields | other.fields,
             attrs: self.attrs || other.attrs,
         }
