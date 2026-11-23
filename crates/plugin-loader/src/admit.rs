@@ -80,6 +80,12 @@ impl Signer {
         )
     }
 
+    /// Whether this build compiles the image in (the arrival answer `Images::linked` reads; the loader's own).
+    #[must_use]
+    pub fn compiled_in(&self) -> bool {
+        matches!(self, Signer::Linked)
+    }
+
     /// Who vouched for the image, as an audit row names it: `linked` for an image this build compiles in,
     /// else the verdict's publisher (`Trusted`) or its reason (`Allowed`).
     #[must_use]
