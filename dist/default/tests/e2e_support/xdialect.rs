@@ -996,7 +996,7 @@ fn parse_answer(raw: &[u8]) -> Result<Answered, String> {
 }
 
 /// One HTTP/1.1 request on its own connection, read to the end of the answer.
-fn http_call(
+pub fn http_call(
     port: u16,
     method: &str,
     target: &str,
@@ -2231,8 +2231,7 @@ fn scripted_events(answer: &Value) -> Result<(Vec<StreamEvent>, Vec<Value>), Str
 /// the engine owns a complete copy with its independent source revision recorded alongside it.
 fn table_dir(plane: &str) -> PathBuf {
     if plane == "a2a" {
-        return Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/xdialect/a2a/xdialect");
+        return Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/xdialect/a2a/xdialect");
     }
     common::pinned_planes::resolve(
         Path::new(env!("CARGO_MANIFEST_DIR")),
