@@ -1087,3 +1087,116 @@ fn omitted_cache_write_rate_prices_at_input() {
 // module because the cap reaches the bucket through the private group list.
 #[path = "../governance/tests/unit_cap_admission_tests.rs"]
 mod unit_cap_admission_tests;
+
+/// `routing_prices` read off each entry's generic price view equals the old reading (each fixed
+/// class by `token_micro_rate`, then every `units` class) bit for bit on every rate the rate card holds,
+/// on the existing fixtures with and without an open class `widgets`. The old reading's only extra
+/// entries are rates the rate card cannot hold, and `routing_price` answers None for those both ways.
+#[test]
+fn routing_prices_from_the_price_view_equal_the_old_reading() {
+    use busbar_kernel_ledger::cost::UnitRate;
+    let with_widgets = |mut entry: RateEntryCfg| {
+        entry
+            .units
+            .insert("widgets".into(), UnitRate::from_nanos(7_000));
+        entry
+    };
+    let mut units_lane = RateEntryCfg::default();
+    for (class, nanos) in RESERVED_UNITS.iter().zip([3_000u64, 15_000, 300]) {
+        units_lane
+            .units
+            .insert((*class).into(), UnitRate::from_nanos(nanos));
+    }
+    let fixtures = [
+        card(&[("m", 2.5, 10.0)])
+            .remove("m")
+            .expect("the fixture lane"),
+        RateEntryCfg {
+            input_utok: 3.0,
+            output_utok: 15.0,
+            cache_read_utok: 0.3,
+            cache_write_utok: None,
+            ..Default::default()
+        },
+        RateEntryCfg {
+            input_utok: 3.0,
+            output_utok: 15.0,
+            cache_read_utok: 0.3,
+            cache_write_utok: Some(3.75),
+            ..Default::default()
+        },
+        RateEntryCfg {
+            input_utok: 2.5,
+            output_utok: 10.0,
+            cache_write_utok: Some(3.125),
+            ..Default::default()
+        },
+        RateEntryCfg {
+            input_utok: 0.0015,
+            output_utok: 0.0014,
+            cache_read_utok: 0.002,
+            cache_write_utok: Some(0.0),
+            ..Default::default()
+        },
+        RateEntryCfg::default(),
+        units_lane,
+    ];
+    for fixture in fixtures {
+        for entry in [fixture.clone(), with_widgets(fixture)] {
+            let old: BTreeMap<String, f64> =
+                RESERVED_UNITS
+                    .iter()
+                    .filter_map(|class| {
+                        entry
+                            .token_micro_rate(class)
+                            .map(|price| ((*class).to_owned(), price))
+                    })
+                    .chain(entry.units.iter().map(|(class, price)| {
+                        (class.clone(), price.nanos_per_unit() as f64 / 1_000.0)
+                    }))
+                    .collect();
+            let rate_card = BTreeMap::from([("m".to_string(), entry.clone())]);
+            let cm = resolve_card_fee(Some(&rate_card), 0);
+            let new = &cm.routing_prices["m"];
+            for (class, price) in new.iter() {
+                assert_eq!(
+                    old.get(class).map(|old| old.to_bits()),
+                    Some(price.to_bits()),
+                    "{class} of {entry:?}"
+                );
+            }
+            let priced = |class: &str| {
+                cm.card()
+                    .lane_rates("m")
+                    .is_some_and(|rates| rates.class_priced(class))
+            };
+            let classes: std::collections::BTreeSet<&str> = old
+                .keys()
+                .chain(new.keys())
+                .map(String::as_str)
+                .chain(["widgets", "gadgets"])
+                .collect();
+            for class in classes {
+                if old.contains_key(class) && !new.contains_key(class) {
+                    assert!(
+                        !priced(class),
+                        "only a refused rate drops: {class} of {entry:?}"
+                    );
+                }
+                let old_answer = old
+                    .get(class)
+                    .copied()
+                    .filter(|_| priced(class))
+                    .filter(|price| price.is_finite() && *price >= 0.0);
+                assert_eq!(
+                    cm.routing_price("m", class).map(f64::to_bits),
+                    old_answer.map(f64::to_bits),
+                    "{class} of {entry:?}"
+                );
+            }
+            if entry.units.contains_key("widgets") {
+                assert_eq!(cm.routing_price("m", "widgets"), Some(7.0));
+            }
+        }
+    }
+}
