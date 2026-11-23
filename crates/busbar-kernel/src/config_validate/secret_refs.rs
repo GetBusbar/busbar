@@ -107,8 +107,8 @@ pub(crate) fn registry_refusal_with(
     axis: Option<&dyn busbar_contract::secret::SecretAxis>,
 ) -> Result<(), String> {
     let grammar = cfg.grammar().map_err(|error| error.0)?;
-    for config in cfg.secrets.values() {
-        if !axis.is_some_and(|a| a.linked(&config.module)) {
+    for (name, config) in &cfg.secrets {
+        if !axis.is_some_and(|a| a.linked(name) || a.linked(&config.module)) {
             secret_module(registry, &config.module)?;
         }
     }
@@ -119,22 +119,21 @@ pub(crate) fn registry_refusal_with(
         let module = r
             .source_module()
             .expect("non-keyless reference has a source");
-        if let Some(axis) = axis.filter(|a| a.answers(module)) {
-            checked_reference_result(&what, r.check_sources(axis))?;
-        }
         // References name configured instances, including implicit shorthand instances. The
-        // read bound each one to its admitted image before parsing references; the image registry
-        // and the native axis are keyed by that image, not by the instance's name.
+        // read bound each one to its admitted image before parsing references. The live native
+        // axis answers instance names; a read-only image axis and the registry answer images.
         let identity = grammar
             .secret_instances
             .get(module)
             .map_or(module, |source| source.identity.as_str());
-        if identity != module {
-            if let (Some(axis), Some(source)) = (axis, r.source()) {
+        if let Some(axis) = axis {
+            if axis.answers(module) {
+                checked_reference_result(&what, r.check_sources(axis))?;
+            } else if let Some(source) = r.source().filter(|_| axis.answers(identity)) {
                 checked_reference_result(&what, axis.check(identity, &source.settings))?;
             }
         }
-        let linked = axis.is_some_and(|a| a.linked(identity));
+        let linked = axis.is_some_and(|a| a.linked(module) || a.linked(identity));
         let row = if linked {
             None
         } else {
