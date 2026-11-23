@@ -153,6 +153,9 @@ pub trait Breaker: sealed::Sealed {
 #[derive(Default)]
 struct Destination {
     budget: Option<Arc<LifetimeBudget>>,
+    /// Successes recorded for this destination over its lifetime, whatever member set answered: what
+    /// `/stats` reports as `ok`. Never reset by recovery.
+    ok: AtomicU64,
     default: Option<Arc<BreakerCell>>,
     member_sets: foldhash::HashMap<Box<str>, Arc<BreakerCell>>,
     /// What the reading of the destination's last stated hard-down said, in the plane's own
@@ -214,6 +217,35 @@ impl BreakerUnit {
             .store(hard_down_cooldown_secs, Ordering::Relaxed);
         self.max_honored_retry_after_secs
             .store(max_honored_retry_after_secs, Ordering::Relaxed);
+    }
+
+    /// Count one success answered by `destination`, in no cell: the destination's lifetime `ok`.
+    pub fn count_ok(&self, destination: DestinationId) {
+        if let Some(d) = self.read().get(&destination) {
+            d.ok.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        self.destinations
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(destination)
+            .or_default()
+            .ok
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `(ok, err)` over `destination`'s lifetime: successes counted by [`Self::observe`] and
+    /// [`Self::count_ok`], errors summed over its cells. `None` for a destination never recorded.
+    pub fn lifetime(&self, destination: DestinationId) -> Option<(u64, u64)> {
+        let read = self.read();
+        let d = read.get(&destination)?;
+        let err = d
+            .default
+            .iter()
+            .chain(d.member_sets.values())
+            .map(|cell| cell.snapshot().err)
+            .sum();
+        Some((d.ok.load(Ordering::Relaxed), err))
     }
 
     /// The destination map, read. A poisoned lock is recovered: every write under it leaves the map
@@ -533,6 +565,7 @@ impl Breaker for BreakerUnit {
             Outcome::HardDown => self.hard_down_all(destination, now),
             Outcome::Success => {
                 let _ = self.on_cell(member_set, destination, |cell| cell.record_success(now));
+                self.count_ok(destination);
                 false
             }
 
