@@ -225,6 +225,29 @@ impl ImagesBuilder {
             describe_with(&self.slots, self.ceilings.max_out, &identity, kind, |out| {
                 header.describe(host, out)
             })?;
+        // A signed native statement states this image's own describe, byte for byte, or the image
+        // is not the one its manifest describes to every reader that does not open it.
+        if let Some(stated) = admitted.statement() {
+            let own =
+                crate::native_statement::render(&admitted.stamp, &described).map_err(|why| {
+                    Refusal::new(
+                        RefusalCode::ManifestMismatch,
+                        "manifest.statement",
+                        why,
+                        "the image's own native Statement rendering",
+                    )
+                    .named(&identity)
+                })?;
+            if own != stated {
+                return Err(Refusal::new(
+                    RefusalCode::ManifestMismatch,
+                    "manifest.statement",
+                    "a rendering that differs from the image's describe",
+                    "the image's own native Statement rendering",
+                )
+                .named(&identity));
+            }
+        }
         let former: Vec<&str> = header
             .former_names()
             .split(',')
