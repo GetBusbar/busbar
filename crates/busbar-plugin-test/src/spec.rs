@@ -2289,6 +2289,79 @@ mod tests {
     }
 
     #[test]
+    fn proto_reader_checks_jsonrpc_envelopes_and_their_payloads() {
+        let document = br#"
+            syntax = "proto3";
+            package proof;
+            message Ask { string id = 1 [(google.api.field_behavior) = REQUIRED]; }
+            message Answer { string text = 1 [(google.api.field_behavior) = REQUIRED]; }
+        "#;
+        let request = read_shape(
+            "proto",
+            "rpc.proto",
+            document,
+            "proof.Ask;jsonrpc=request:GetTask",
+        )
+        .expect("ProtoJSON params in a JSON-RPC request");
+        let response = read_shape(
+            "proto",
+            "rpc.proto",
+            document,
+            "proof.Answer;jsonrpc=result",
+        )
+        .expect("ProtoJSON result in a JSON-RPC response or event");
+        for valid in [
+            r#"{"jsonrpc":"2.0","id":1,"method":"GetTask","params":{"id":"task-1"}}"#,
+            r#"{"jsonrpc":"2.0","id":"call-1","method":"GetTask","params":{"id":"task-1"}}"#,
+        ] {
+            assert!(request.check(&tree_of(valid)).is_ok(), "{valid}");
+        }
+        for invalid in [
+            r#"{"id":1,"method":"GetTask","params":{"id":"task-1"}}"#,
+            r#"{"jsonrpc":"1.0","id":1,"method":"GetTask","params":{"id":"task-1"}}"#,
+            r#"{"jsonrpc":"2.0","method":"GetTask","params":{"id":"task-1"}}"#,
+            r#"{"jsonrpc":"2.0","id":{},"method":"GetTask","params":{"id":"task-1"}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"method":"CancelTask","params":{"id":"task-1"}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"method":"GetTask","params":{}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"method":"GetTask","params":{"id":7}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"method":"GetTask","params":{"id":"task-1","invented":true}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"method":"GetTask","params":{"id":"task-1"},"result":{}}"#,
+        ] {
+            assert!(
+                request.check(&tree_of(invalid)).is_err(),
+                "accepted {invalid}"
+            );
+        }
+        assert!(response
+            .check(&tree_of(
+                r#"{"jsonrpc":"2.0","id":1,"result":{"text":"answer"}}"#
+            ))
+            .is_ok());
+        for invalid in [
+            r#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"result":null}"#,
+            r#"{"jsonrpc":"2.0","id":1,"result":{"text":false}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"result":{"text":"answer"},"error":{"code":-32603,"message":"failed"}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"failed"}}"#,
+        ] {
+            assert!(
+                response.check(&tree_of(invalid)).is_err(),
+                "accepted {invalid}"
+            );
+        }
+        for pointer in [
+            "proof.Ask;jsonrpc=request:",
+            "proof.Ask;jsonrpc=other",
+            "proof.Ask;unknown=result",
+        ] {
+            assert!(
+                read_shape("proto", "rpc.proto", document, pointer).is_err(),
+                "accepted {pointer}"
+            );
+        }
+    }
+
+    #[test]
     fn proto_reader_resolves_nested_types_and_checks_scalar_boundaries() {
         let document = br#"
             syntax = "proto3";
