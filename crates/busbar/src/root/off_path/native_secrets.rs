@@ -7,7 +7,7 @@
 //! `config_validate`, both outside the request-path tree), at config build, never per request: a
 //! resolution blocks its reader on the custody executor.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use busbar_contract::plugin_settings::Settings;
@@ -18,6 +18,22 @@ use busbar_contract::secret_ref::{SecretRef, SourceReference, Sugars};
 use crate::root::native_secrets::{Admitted, NativeSecrets, Opened};
 
 impl NativeSecrets {
+    /// References name the document's instances, including implicit shorthand instances,
+    /// while admission describes images. Keep each instance's schema and provenance together.
+    pub(crate) fn publish_instances(&self, grammar: &busbar_kernel::config::Grammar) {
+        let admitted = self.admitted.load();
+        let Some(admitted) = admitted.as_ref() else {
+            return;
+        };
+        self.admitted.store(Some(Arc::new(Admitted {
+            sugars: grammar.sugars.clone(),
+            sources: admitted.sources.clone(),
+            instances: Some(grammar.secret_instances.clone()),
+            linked: admitted.linked.clone(),
+            declaring_schema: admitted.declaring_schema.clone(),
+        })));
+    }
+
     /// Publish the native secret grammar the images prepare judged. `linked` names the identities of the linked
     /// images; every name a grammar source carries for one of them is linked. `settings` names the identities
     /// whose image declares module-level settings (its D_SCHEMA), whatever its arrival.
@@ -27,19 +43,12 @@ impl NativeSecrets {
         linked: impl Iterator<Item = &'a str>,
         settings: impl Iterator<Item = &'s str>,
     ) {
-        let names_of = |identities: BTreeSet<&str>| -> BTreeSet<String> {
-            grammar
-                .secret_sources
-                .iter()
-                .filter(|(_, source)| identities.contains(source.identity.as_str()))
-                .map(|(name, _)| name.clone())
-                .collect()
-        };
         self.admitted.store(Some(Arc::new(Admitted {
             sugars: grammar.sugars.clone(),
             sources: grammar.secret_sources.clone(),
-            linked: names_of(linked.collect()),
-            declaring_schema: names_of(settings.collect()),
+            instances: None,
+            linked: linked.map(str::to_owned).collect(),
+            declaring_schema: settings.map(str::to_owned).collect(),
         })));
     }
 }
@@ -54,19 +63,25 @@ impl SecretAxis for NativeSecrets {
     }
 
     fn linked(&self, module: &str) -> bool {
+        let Some(source) = self.source(module) else {
+            return false;
+        };
         self.admitted
             .load()
             .as_ref()
-            .is_some_and(|admitted| admitted.linked.contains(module))
+            .is_some_and(|admitted| admitted.linked.contains(&source.identity))
     }
 
     /// The admitted image's own describe answers (its D_SCHEMA), the same lookup for a linked and a
     /// dropped-in image (R18).
     fn declares_module_settings(&self, module: &str) -> bool {
+        let Some(source) = self.source(module) else {
+            return false;
+        };
         self.admitted
             .load()
             .as_ref()
-            .is_some_and(|admitted| admitted.declaring_schema.contains(module))
+            .is_some_and(|admitted| admitted.declaring_schema.contains(&source.identity))
     }
 
     /// A reference's settings against the image's reference schema (D_REF_SCHEMA), before anything resolves.
