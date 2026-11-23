@@ -33,16 +33,17 @@ pub(crate) async fn exchange(
 
     // Always judged: a bound token must never be swapped for an unbound key, AS or not. A
     // sender-constrained presentation no proof can help (no authorization server), or a bound
-    // token presented as a bearer, is refused here and told why; a DPoP presentation this
+    // token presented as a bearer, is refused here and told why; a proof-of-possession presentation this
     // deployment can prove is proven once, by the data chain's judgement below.
-    let provable = app.issuer.is_some() && crate::auth::dpop::dpop_token(req.headers()).is_some();
+    let provable =
+        app.issuer.is_some() && crate::auth::sender::proof_token(req.headers()).is_some();
     if !provable {
-        if let crate::auth::dpop::SenderConstraint::Refused(reason) = crate::auth::dpop::judge(
+        if let crate::auth::sender::SenderConstraint::Refused(reason) = crate::auth::sender::judge(
             &app,
             req.method(),
             req.uri().path(),
             req.headers(),
-            crate::auth::dpop::Surface::Exchange,
+            crate::auth::sender::Surface::Exchange,
         )
         .await
         {
@@ -54,7 +55,7 @@ pub(crate) async fn exchange(
             }
             // With no authorization server no proof can help, so the caller is told so.
             let reason = if app.issuer.is_none() {
-                crate::auth::dpop::Refusal::Unverifiable
+                crate::auth::sender::Refusal::Unverifiable
             } else {
                 reason
             };
@@ -240,7 +241,7 @@ struct ExchangeRefused {
     error: std::borrow::Cow<'static, str>,
 }
 
-/// A sender-constraint refusal's body (RFC 9449), `{"error":"sender_constrained",..}`.
+/// A sender-constraint refusal's body, `{"error":"sender_constrained",..}`.
 #[derive(serde::Serialize)]
 struct SenderConstrained {
     error: &'static str,
