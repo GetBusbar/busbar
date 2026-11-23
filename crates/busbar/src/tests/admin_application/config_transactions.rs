@@ -72,10 +72,10 @@ async fn a_txn_that_declares_no_plan_swaps_nothing() {
         .expect("actual governance")
         .core_store_handle()
         .expect("actual boot Store calls");
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .keep_in_store(boot_calls, 101)
         .expect("actual rate history binds once");
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("the actual rate history boots before rates are committed");
@@ -157,10 +157,10 @@ async fn a_failed_persist_swaps_nothing() {
         .expect("actual governance")
         .core_store_handle()
         .expect("actual boot Store calls");
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .keep_in_store(boot_calls, 101)
         .expect("actual rate history binds once");
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("the actual rate history boots before rates are committed");
@@ -251,10 +251,10 @@ async fn concurrent_transactions_never_lose_a_swap() {
         .expect("actual governance")
         .core_store_handle()
         .expect("actual boot Store calls");
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .keep_in_store(boot_calls, 101)
         .expect("actual rate history binds once");
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("the actual rate history boots before rates are committed");
@@ -350,10 +350,10 @@ async fn cancelling_a_handler_future_does_not_release_the_mutation_domain() {
         .expect("actual governance")
         .core_store_handle()
         .expect("actual boot Store calls");
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .keep_in_store(boot_calls, 101)
         .expect("actual rate history binds once");
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("the actual rate history boots before rates are committed");
@@ -465,10 +465,10 @@ async fn plugin_install_is_serialized_by_the_mutation_domain() {
         .expect("actual governance")
         .core_store_handle()
         .expect("actual boot Store calls");
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .keep_in_store(boot_calls, 101)
         .expect("actual rate history binds once");
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("the actual rate history boots before rates are committed");
