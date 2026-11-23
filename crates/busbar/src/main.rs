@@ -806,7 +806,10 @@ async fn run(
                     root: &offline_rules,
                     fetch: None,
                     resolve_builtins: false,
-                    secret_axis: None,
+                    // The native secret images the images prepare published (`file_images`
+                    // above), as `--validate` and the serving boot judge: a reference a linked
+                    // secret image serves (`env`, `file`) is not an unadmitted module.
+                    secret_axis: Some(&root::native_secrets::NATIVE),
                 },
             )
             .map(drop)
