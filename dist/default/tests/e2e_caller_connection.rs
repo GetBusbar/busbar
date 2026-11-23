@@ -12,7 +12,10 @@
 //! 2. nothing reaches the tool server bare (the walk presents the caller's grant or nothing);
 //! 3. the address, visited with another key, is core's security check (400) and begins no login,
 //!    and it is spent; a fresh address visited with the same key is sent (303) to the upstream's
-//!    authorization endpoint, with core's PKCE challenge and its redirect URI.
+//!    authorization endpoint, with core's PKCE challenge and its redirect URI;
+//! 4. the configured OAuth instance exchanges the code over verified TLS, core stores the grant,
+//!    and only the connected caller can call the tool, including after a real binary restart over
+//!    the same SQLite store, signing key, plane/instance, subject and upstream binding.
 
 #![cfg(linked_section_tools)]
 
@@ -25,6 +28,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use busbar_contract::json::{self, json, JsonContainerTrait as _, JsonValueTrait, Value};
 
 const PROTOCOL: &str = "2026-07-28";
@@ -34,9 +38,8 @@ const TOOL: &str = "ping";
 const DESCRIPTION: &str = "Returns the label it was given.";
 /// The operator's admin token (its SHA-256 is the admin-tokens settings).
 const ADMIN_TOKEN: &str = "e2e-caller-connection-admin-token";
-/// The upstream's authorization server, as the operator configured the connection. Never dialled by
-/// this test: a BEGIN only builds the address the browser is sent to.
-const AUTHORIZE: &str = "https://as.example.test/authorize";
+const CLIENT_ID: &str = "busbar-e2e-caller-connection";
+const ACCESS_TOKEN: &str = "alice-connected-upstream-token";
 const CALLBACK: &str = "/connect/probe/callback";
 
 fn published(tool: &str) -> String {
@@ -81,11 +84,18 @@ fn schema() -> Value {
 /// Every request that reached the upstream: its JSON-RPC method and its `authorization` field.
 type Seen = Arc<Mutex<Vec<(String, Option<String>)>>>;
 
+#[derive(Default)]
+struct OAuth {
+    pending: Option<url::Url>,
+    exchanges: usize,
+}
+
 struct Upstream {
     port: u16,
     seen: Seen,
     pin: String,
     ca_pem: String,
+    oauth: Arc<Mutex<OAuth>>,
 }
 
 impl Upstream {
@@ -130,17 +140,20 @@ impl Upstream {
             .port();
         let seen: Seen = Arc::default();
         let state = Arc::clone(&seen);
+        let oauth = Arc::new(Mutex::new(OAuth::default()));
+        let auth = Arc::clone(&oauth);
         std::thread::spawn(move || {
             for conn in listener.incoming().flatten() {
                 let state = Arc::clone(&state);
                 let tls = Arc::clone(&tls);
+                let auth = Arc::clone(&auth);
                 std::thread::spawn(move || {
                     conn.set_read_timeout(Some(Duration::from_secs(20)))
                         .expect("a read timeout");
                     conn.set_write_timeout(Some(Duration::from_secs(20)))
                         .expect("a write timeout");
                     let session = rustls::ServerConnection::new(tls).expect("a TLS session");
-                    serve_one(rustls::StreamOwned::new(session, conn), &state);
+                    serve_one(rustls::StreamOwned::new(session, conn), &state, &auth, port);
                 });
             }
         });
@@ -149,6 +162,7 @@ impl Upstream {
             seen,
             pin,
             ca_pem: ca.pem(),
+            oauth,
         }
     }
 
@@ -159,10 +173,74 @@ impl Upstream {
     fn seen(&self) -> Vec<(String, Option<String>)> {
         self.seen.lock().expect("the upstream's requests").clone()
     }
+
+    fn issuer(&self) -> String {
+        format!("https://127.0.0.1:{}", self.port)
+    }
+
+    /// The browser's TLS visit uses the product crypto provider and verifies the fixture CA/name.
+    fn authorize(&self, location: &str) -> String {
+        use rustls_pki_types::pem::PemObject as _;
+
+        let url = url::Url::parse(location).expect("authorization URL");
+        assert_eq!(url.origin().ascii_serialization(), self.issuer());
+        let mut roots = rustls::RootCertStore::empty();
+        roots
+            .add(
+                rustls_pki_types::CertificateDer::from_pem_slice(self.ca_pem.as_bytes())
+                    .expect("fixture CA"),
+            )
+            .expect("trusted fixture CA");
+        let config = busbar_contract::crypto::tls::client_config(|b| {
+            Ok(b.with_root_certificates(roots).with_no_client_auth())
+        })
+        .expect("browser TLS config");
+        let session = rustls::ClientConnection::new(
+            config,
+            rustls_pki_types::ServerName::try_from("127.0.0.1").expect("server name"),
+        )
+        .expect("browser TLS session");
+        let conn = TcpStream::connect(("127.0.0.1", self.port)).expect("authorization connection");
+        conn.set_read_timeout(Some(Duration::from_secs(30)))
+            .expect("browser read timeout");
+        conn.set_write_timeout(Some(Duration::from_secs(30)))
+            .expect("browser write timeout");
+        let mut conn = rustls::StreamOwned::new(session, conn);
+        write!(
+            conn,
+            "GET {}?{} HTTP/1.1\r\nhost: 127.0.0.1:{}\r\nconnection: close\r\n\r\n",
+            url.path(),
+            url.query().expect("authorization parameters"),
+            self.port
+        )
+        .expect("browser request");
+        conn.flush().expect("flush browser request");
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            conn.read_exact(&mut byte).expect("authorization response");
+            head.push(byte[0]);
+        }
+        let head = String::from_utf8(head).expect("authorization response headers");
+        assert_eq!(head.lines().next(), Some("HTTP/1.1 303 See Other"));
+        head.lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("location")
+                    .then(|| value.trim().to_owned())
+            })
+            .expect("provider callback")
+    }
 }
 
-/// One request's `authorization` field and its body.
-fn read_request(conn: &mut impl Read) -> Option<(Option<String>, Vec<u8>)> {
+struct Request {
+    method: String,
+    target: String,
+    authorization: Option<String>,
+    body: Vec<u8>,
+}
+
+fn read_request(conn: &mut impl Read) -> Option<Request> {
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
         let mut byte = [0];
@@ -170,9 +248,9 @@ fn read_request(conn: &mut impl Read) -> Option<(Option<String>, Vec<u8>)> {
         head.push(byte[0]);
     }
     let head = String::from_utf8(head).ok()?;
-    if !head.starts_with("POST ") {
-        return None;
-    }
+    let mut line = head.lines().next()?.split_whitespace();
+    let method = line.next()?.to_owned();
+    let target = line.next()?.to_owned();
     let field = |wanted: &str| {
         head.lines().find_map(|line| {
             let (name, value) = line.split_once(':')?;
@@ -180,20 +258,92 @@ fn read_request(conn: &mut impl Read) -> Option<(Option<String>, Vec<u8>)> {
                 .then(|| value.trim().to_owned())
         })
     };
-    let len = field("content-length")?.parse::<usize>().ok()?;
+    let len = field("content-length").map_or(Some(0), |len| len.parse::<usize>().ok())?;
     let mut body = vec![0; len];
     conn.read_exact(&mut body).ok()?;
-    Some((field("authorization"), body))
+    Some(Request {
+        method,
+        target,
+        authorization: field("authorization"),
+        body,
+    })
+}
+
+fn query(url: &url::Url, name: &str) -> String {
+    url.query_pairs()
+        .find(|(key, _)| key == name)
+        .unwrap_or_else(|| panic!("missing OAuth parameter {name}"))
+        .1
+        .into_owned()
 }
 
 fn serve_one(
     mut conn: rustls::StreamOwned<rustls::ServerConnection, TcpStream>,
     seen: &Mutex<Vec<(String, Option<String>)>>,
+    oauth: &Mutex<OAuth>,
+    port: u16,
 ) {
-    let Some((authorization, body)) = read_request(&mut conn) else {
+    let Some(request) = read_request(&mut conn) else {
         return;
     };
-    let req: Value = json::parse_value(&body).unwrap_or_default();
+    let issuer = format!("https://127.0.0.1:{port}");
+    let url = url::Url::parse(&format!("{issuer}{}", request.target)).expect("request URL");
+    if url.path() == "/authorize" {
+        assert_eq!(request.method, "GET");
+        assert_eq!(query(&url, "response_type"), "code");
+        assert_eq!(query(&url, "client_id"), CLIENT_ID);
+        assert_eq!(query(&url, "resource"), format!("{issuer}{DOOR}"));
+        assert_eq!(query(&url, "scope"), "tools");
+        assert_eq!(query(&url, "code_challenge_method"), "S256");
+        let mut callback = url::Url::parse(&query(&url, "redirect_uri")).expect("callback URI");
+        assert_eq!(callback.path(), CALLBACK);
+        callback
+            .query_pairs_mut()
+            .append_pair("state", &query(&url, "state"))
+            .append_pair("code", "alice-authorized-code")
+            .append_pair("iss", &issuer);
+        oauth.lock().expect("OAuth state").pending = Some(url);
+        write!(conn, "HTTP/1.1 303 See Other\r\nlocation: {callback}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").expect("authorization redirect");
+        conn.flush().expect("flush authorization redirect");
+    } else if url.path() == "/token" {
+        assert_eq!(request.method, "POST");
+        let mut form = url::Url::parse(&issuer).expect("issuer URL");
+        form.set_query(Some(
+            std::str::from_utf8(&request.body).expect("token form"),
+        ));
+        let mut state = oauth.lock().expect("OAuth state");
+        let authorization = state
+            .pending
+            .take()
+            .expect("an authorized, single-use code");
+        assert_eq!(query(&form, "grant_type"), "authorization_code");
+        assert_eq!(query(&form, "code"), "alice-authorized-code");
+        for field in ["client_id", "redirect_uri", "resource"] {
+            assert_eq!(query(&form, field), query(&authorization, field));
+        }
+        let mut digest = busbar_contract::crypto::Sha256::new();
+        digest.update(query(&form, "code_verifier").as_bytes());
+        assert_eq!(
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.finish()),
+            query(&authorization, "code_challenge"),
+            "the configured auth instance redeems its PKCE verifier"
+        );
+        state.exchanges += 1;
+        let answer = json!({"access_token": ACCESS_TOKEN, "token_type": "Bearer", "expires_in": 3600, "scope": "tools"});
+        reply(&mut conn, &answer);
+    } else {
+        assert_eq!(url.path(), DOOR);
+        assert_eq!(request.method, "POST");
+        serve_tool(&mut conn, seen, request);
+    }
+}
+
+fn serve_tool(
+    conn: &mut impl Write,
+    seen: &Mutex<Vec<(String, Option<String>)>>,
+    request: Request,
+) {
+    let req: Value = json::parse_value(&request.body).unwrap_or_default();
     let id = req.get("id").cloned().unwrap_or_default();
     let method = req
         .get("method")
@@ -202,8 +352,17 @@ fn serve_one(
         .to_owned();
     seen.lock()
         .expect("the upstream's requests")
-        .push((method.clone(), authorization));
+        .push((method.clone(), request.authorization.clone()));
+    assert_eq!(
+        request.authorization.as_deref(),
+        Some(format!("Bearer {ACCESS_TOKEN}").as_str()),
+        "the TLS tool server accepts only the connected caller's credential"
+    );
     let answer = match method.as_str() {
+        "initialize" => json!({ "jsonrpc": "2.0", "id": id, "result": {
+            "protocolVersion": PROTOCOL, "capabilities": {"tools": {}},
+            "serverInfo": {"name": "connection-probe", "version": "1"}
+        }}),
         "tools/list" => json!({ "jsonrpc": "2.0", "id": id, "result": {
             "tools": [{ "name": TOOL, "description": DESCRIPTION, "inputSchema": schema() }],
         } }),
@@ -215,6 +374,10 @@ fn serve_one(
             "code": -32601, "message": format!("unknown method {other:?}"),
         } }),
     };
+    reply(conn, &answer);
+}
+
+fn reply(conn: &mut impl Write, answer: &Value) {
     let raw = answer.to_string();
     let _ = write!(
         conn,
@@ -240,6 +403,9 @@ fn fixture_dir(tag: &str) -> PathBuf {
 /// connections' at-rest key), and the MCP plane with `probe` registered with a `connection` form and
 /// its one tool approved in core trust.
 fn write_config(dir: &Path, data: u16, admin: u16, upstream: &Upstream) -> PathBuf {
+    std::fs::create_dir_all(dir.join("plugins")).expect("plugin directory");
+    common::fresh_namespace::stage(dir);
+    let store = common::fresh_namespace::selection(dir).expect("the durable SQLite selection");
     let (_, key_hex) = common::credentials::generate_signing_key();
     let key_file = dir.join("signing.key");
     std::fs::write(&key_file, &key_hex).expect("write the signing key");
@@ -254,9 +420,14 @@ listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test listen
 admin_listen: "127.0.0.1:{admin}"
 admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test admin listener" }}
 admin_require_mtls: false
-store: {{ module: memory }}
+plugins: {plugins}
+store: {store}
 outbound:
   block_private_addresses: false
+  tls:
+    destinations:
+      - match: "127.0.0.1"
+        trust_anchors: [{ca_pem}]
 public_url: "http://127.0.0.1:{data}"
 identity-providers:
   admin-tokens:
@@ -281,12 +452,12 @@ tools:
       pin_spki: ["{pin}"]
     auth:
       connection:
-        issuer: "https://as.example.test"
+        issuer: "{issuer}"
         resource: "{url}"
-        client_id: "busbar-e2e-caller-connection"
+        client_id: "{CLIENT_ID}"
         redirect_uri: "http://127.0.0.1:{data}{CALLBACK}"
-        authorization_endpoint: "{AUTHORIZE}"
-        token_endpoint: "https://as.example.test/token"
+        authorization_endpoint: "{issuer}/authorize"
+        token_endpoint: "{issuer}/token"
         scopes: ["tools"]
     core_upstream: true
     verify_ttl: "0s"
@@ -302,6 +473,8 @@ trust:
         {TOOL}: "{digest}"
 "#,
             key = key_file.display(),
+            plugins = common::plugins::trusted_config_document(&dir.join("plugins")),
+            issuer = upstream.issuer(),
             admin_sha256 = busbar_contract::redacted::sha256_hex(ADMIN_TOKEN.as_bytes()),
             published = published(TOOL),
             url = upstream.url(),
@@ -333,6 +506,44 @@ impl Drop for Node {
 }
 
 impl Node {
+    fn restart(&mut self) {
+        self.child.kill().expect("stop the first binary");
+        self.child.wait().expect("reap the first binary");
+        std::fs::rename(
+            self.dir.join("busbar.log"),
+            self.dir.join("before-restart.log"),
+        )
+        .expect("retain the first boot log");
+        self.child = spawn(&self.dir);
+        assert!(
+            self.wait_ready(),
+            "restarted busbar did not listen within 120s"
+        );
+    }
+
+    fn wait_ready(&mut self) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            if let Some(status) = self.child.try_wait().expect("try_wait") {
+                panic!("busbar exited before serving ({status})");
+            }
+            let up = |p: u16| {
+                TcpStream::connect_timeout(
+                    &std::net::SocketAddr::from(([127, 0, 0, 1], p)),
+                    Duration::from_millis(300),
+                )
+                .is_ok()
+            };
+            if up(self.data) && up(self.admin) {
+                break true;
+            }
+            if Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
     fn origin(&self) -> String {
         format!("http://127.0.0.1:{}", self.data)
     }
@@ -362,44 +573,32 @@ fn client() -> reqwest::Client {
 fn boot(tag: &str, upstream: &Upstream) -> Node {
     let dir = fixture_dir(tag);
     let (data, admin) = (common::boot::free_port(), common::boot::free_port());
-    let cfg = write_config(&dir, data, admin, upstream);
+    write_config(&dir, data, admin, upstream);
+    let mut node = Node {
+        child: spawn(&dir),
+        dir,
+        data,
+        admin,
+    };
+    assert!(node.wait_ready(), "busbar did not listen within 120s");
+    node
+}
+
+fn spawn(dir: &Path) -> Child {
     let log = std::fs::File::create(dir.join("busbar.log")).expect("the node's log");
-    let child = Command::new(common::boot::exe())
-        .env("BUSBAR_CONFIG", &cfg)
+    Command::new(common::boot::exe())
+        .env("BUSBAR_CONFIG", dir.join("config.yaml"))
         .env_remove("BUSBAR_PROVIDERS")
+        .env(
+            common::credentials::HARNESS_FIRST_PARTY_KEY_ENV,
+            common::credentials::harness_release_key_hex(),
+        )
         .env("RUST_LOG", "warn")
         .stdin(Stdio::null())
         .stdout(Stdio::from(log.try_clone().expect("the node's log, twice")))
         .stderr(Stdio::from(log))
         .spawn()
-        .expect("spawn busbar");
-    let mut node = Node {
-        child,
-        dir,
-        data,
-        admin,
-    };
-    let deadline = Instant::now() + Duration::from_secs(120);
-    loop {
-        if let Some(status) = node.child.try_wait().expect("try_wait") {
-            panic!("busbar exited before serving ({status})");
-        }
-        let up = |p: u16| {
-            TcpStream::connect_timeout(
-                &std::net::SocketAddr::from(([127, 0, 0, 1], p)),
-                Duration::from_millis(300),
-            )
-            .is_ok()
-        };
-        if up(node.data) && up(node.admin) {
-            return node;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "busbar did not listen within 120s"
-        );
-        std::thread::sleep(Duration::from_millis(200));
-    }
+        .expect("spawn busbar")
 }
 
 /// A key granted the server and its tool, minted for the door's audience (RFC 8707).
@@ -521,7 +720,7 @@ async fn visit(url: &str, bearer: &str) -> (u16, Option<String>) {
 async fn e2e_caller_connection_a_call_with_no_connection_answers_core_s_connect_url_and_only_its_caller_begins_the_login(
 ) {
     let upstream = Upstream::start();
-    let node = boot("connect", &upstream);
+    let mut node = boot("connect", &upstream);
     let alice = mint(&node, "e2e-caller-connection-alice").await;
     let mallory = mint(&node, "e2e-caller-connection-mallory").await;
 
@@ -565,7 +764,7 @@ async fn e2e_caller_connection_a_call_with_no_connection_answers_core_s_connect_
         "the caller is sent to the upstream's login: {location}"
     );
     assert!(
-        location.starts_with(AUTHORIZE),
+        location.starts_with(&format!("{}/authorize?", upstream.issuer())),
         "the upstream's authorization endpoint: {location}"
     );
     assert!(
@@ -577,5 +776,98 @@ async fn e2e_caller_connection_a_call_with_no_connection_answers_core_s_connect_
         location.contains(&redirect)
             || location.contains(&redirect.replace(':', "%3A").replace('/', "%2F")),
         "with core's callback as the redirect URI: {location}"
+    );
+
+    // 5. The browser authorizes at the configured TLS peer. The callback is public; the stored
+    // single-use state, issuer and PKCE verifier establish which caller receives the grant.
+    let callback = upstream.authorize(&location);
+    let completed = client()
+        .get(&callback)
+        .send()
+        .await
+        .expect("public callback");
+    let status = completed.status().as_u16();
+    let return_to = completed
+        .headers()
+        .get("location")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let body = completed.text().await.expect("callback body");
+    assert_eq!(status, 303, "configured auth completes the login: {body}");
+    assert_eq!(return_to.as_deref(), Some("/"));
+    assert_eq!(upstream.oauth.lock().expect("OAuth state").exchanges, 1);
+    assert_eq!(
+        client()
+            .get(&callback)
+            .send()
+            .await
+            .expect("callback replay")
+            .status()
+            .as_u16(),
+        400
+    );
+
+    connected_call(&node, &alice).await;
+    let before = upstream.seen().len();
+    let (status, body) = call(&node, &mallory).await;
+    connect_url(&node, status, &body);
+    assert_eq!(
+        upstream.seen().len(),
+        before,
+        "Mallory cannot borrow Alice's grant"
+    );
+
+    // 6. Neither the store nor the at-rest key nor any binding is regenerated at restart.
+    node.restart();
+    connected_call(&node, &alice).await;
+    let before = upstream.seen().len();
+    let (status, body) = call(&node, &mallory).await;
+    connect_url(&node, status, &body);
+    assert_eq!(
+        upstream.seen().len(),
+        before,
+        "restart preserves caller isolation"
+    );
+    assert_eq!(
+        client()
+            .get(&callback)
+            .send()
+            .await
+            .expect("replay after restart")
+            .status()
+            .as_u16(),
+        400
+    );
+    assert_eq!(
+        upstream.oauth.lock().expect("OAuth state").exchanges,
+        1,
+        "the durable caller grant is reused without another token exchange"
+    );
+    let seen = upstream.seen();
+    assert_eq!(
+        seen.iter()
+            .filter(|(method, _)| method == "tools/call")
+            .count(),
+        2
+    );
+    for (method, authorization) in seen {
+        assert_eq!(
+            authorization.as_deref(),
+            Some(format!("Bearer {ACCESS_TOKEN}").as_str()),
+            "every {method} uses the connected caller's grant"
+        );
+    }
+}
+
+async fn connected_call(node: &Node, bearer: &str) {
+    let (status, body) = call(node, bearer).await;
+    assert_eq!(status, 200, "connected call: {body}");
+    let answer: Value = json::parse_value(body.as_bytes()).expect("connected JSON-RPC response");
+    assert!(answer.get("error").is_none(), "connected call: {body}");
+    assert_eq!(answer["result"]["isError"].as_bool(), Some(false), "{body}");
+    assert_eq!(
+        answer["result"]["content"][0]["text"].as_str(),
+        Some(TOOL),
+        "{body}"
     );
 }
