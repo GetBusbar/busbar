@@ -387,3 +387,133 @@ fn e2e_realtime_session_carries_one_text_turn_through_the_binary() {
         "the session settled as {sessions} units: {record}"
     );
 }
+
+/// A finishing budget permits another priced turn after exhaustion, but cannot remove the
+/// plane's wall-clock ceiling. The two usage reports remain one settled session.
+#[test]
+fn e2e_realtime_finish_budget_still_ends_at_session_max_secs_and_settles_once() {
+    let mut steps = turn();
+    let second: Vec<_> = steps
+        .iter()
+        .filter(|step| {
+            !matches!(
+                step.kind(),
+                "session.created" | "session.update" | "session.updated"
+            )
+        })
+        .cloned()
+        .map(|mut step| {
+            step.event = json::parse_str(
+                &step
+                    .event
+                    .to_string()
+                    .replace("_01", "_02")
+                    .replace("resp_e2e", "resp_second"),
+            )
+            .expect("the second turn is JSON");
+            step
+        })
+        .collect();
+    steps.extend(second);
+    let runtime = runtime();
+    let mut provider = runtime.block_on(Provider::start(steps.clone()));
+    // The fixture reports 9 input + 3 output tokens per turn. At 1000 micros/token,
+    // the first report exceeds the one-cent (10,000 micros) finishing budget.
+    let node = realtime(
+        Deployment::new("realtime-finish-ceiling"),
+        &format!("ws://127.0.0.1:{}", provider.port),
+    )
+    .staged_image("transport", WS_TRANSPORT_IMAGE)
+    .section(&realtime_section(
+        "  insecure_transport: { accept: plaintext, reason: \"loopback finish provider\" }\n\
+         \x20 session_max_secs: 5\n\
+         \x20 rate_card:\n\
+         \x20   test-model:\n\
+         \x20     units: { text_tokens_in: 1000, text_tokens_out: 1000, audio_tokens_in: 0, audio_tokens_out: 0, audio_seconds_in: 0, image_tokens_in: 0, video_tokens_in: 0, tool_calls: 0, session: 0 }\n\
+         \x20 fees: { per_request: 0, per_session: 0 }\n",
+    ))
+    .section("groups:\n  finishing:\n    limits:\n      - { budget: 1, per: total, on_exhaustion: finish }\n")
+    .boot();
+    let key = node.mint(&json!({
+        "name": "finishing-session", "group": "finishing", "allowed_streams": ["test-model"]
+    }));
+    runtime.block_on(async {
+        let started = tokio::time::Instant::now();
+        let mut caller = open(&node, &key)
+            .await
+            .expect("the finishing session upgrades");
+        assert!(matches!(
+            provider.next("the upgrade").await,
+            Seen::Dialled { .. }
+        ));
+        for step in &steps {
+            match step.side {
+                Side::Client => {
+                    caller
+                        .send(Message::text(step.event.to_string()))
+                        .await
+                        .unwrap();
+                    match provider.next(step.kind()).await {
+                        Seen::Event(kind) => assert_eq!(kind, step.kind()),
+                        other => panic!("the provider expected {}: {other:?}", step.kind()),
+                    }
+                }
+                Side::Server => {
+                    let message = received(&mut caller, step.kind()).await;
+                    assert_eq!(event_type(&message).as_deref(), Some(step.kind()));
+                }
+            }
+        }
+        assert!(
+            node.records_of(&key).is_empty(),
+            "both turns leave the session unsettled"
+        );
+        let deadline = started + WAIT;
+        loop {
+            let message = tokio::time::timeout_at(deadline, caller.next())
+                .await
+                .expect("session_max_secs ends the exhausted finishing session")
+                .expect("the caller receives a close frame")
+                .expect("the close is a valid WebSocket frame");
+            match message {
+                Message::Close(Some(frame)) => {
+                    assert_eq!(
+                        u16::from(frame.code),
+                        1013,
+                        "the transport renders CR_TIMEOUT"
+                    );
+                    break;
+                }
+                Message::Text(_) | Message::Ping(_) | Message::Pong(_) => {}
+                other => panic!("unexpected frame before the deadline close: {other:?}"),
+            }
+        }
+        assert!(
+            started.elapsed() >= Duration::from_secs(5),
+            "the finishing budget must not cut early"
+        );
+        assert!(matches!(
+            provider
+                .next("the provider is released at the ceiling")
+                .await,
+            Seen::Gone
+        ));
+    });
+    let record = node.settled_where(&key, |record| record["status"] == 101);
+    assert_eq!(
+        node.records_of(&key).len(),
+        1,
+        "one settled session: {record}"
+    );
+    let classes = e2e_support::xdialect::classes(&record);
+    assert_eq!(
+        classes.get("text_tokens_in").map(String::as_str),
+        Some("18"),
+        "{record}"
+    );
+    assert_eq!(
+        classes.get("text_tokens_out").map(String::as_str),
+        Some("6"),
+        "{record}"
+    );
+}
