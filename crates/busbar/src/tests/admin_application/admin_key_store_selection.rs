@@ -28,7 +28,7 @@ struct CountingStore {
     counts: Arc<Counts>,
 }
 impl CountingStore {
-    /// The layer `AdminServing::wrap_backend` admits the served Store through.
+    /// The layer `AdminServing::decorate_store` admits the served Store through.
     fn over(
         counts: Arc<Counts>,
     ) -> impl Fn(Arc<dyn PersistenceBackend>) -> Arc<dyn PersistenceBackend> + Send + Sync + 'static
@@ -115,7 +115,7 @@ async fn test_single_key_reads_use_get_key_not_list_keys() {
             document,
             crate::root::test_plugins::trusted_config(&directory),
         )
-        .wrap_backend(CountingStore::over(Arc::clone(&store))),
+        .decorate_store(CountingStore::over(Arc::clone(&store))),
     )
     .await;
     let gov = app
@@ -286,7 +286,7 @@ async fn test_single_key_writes_use_get_key_for_their_existence_check() {
             document,
             crate::root::test_plugins::trusted_config(&directory),
         )
-        .wrap_backend(CountingStore::over(Arc::clone(&store))),
+        .decorate_store(CountingStore::over(Arc::clone(&store))),
     )
     .await;
     let gov = app

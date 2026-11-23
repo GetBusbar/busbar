@@ -104,7 +104,7 @@ impl Arrived {
 }
 
 /// The rate-card history a native unit is admitted under, pinned at its open.
-pub(crate) type CardSource =
+pub(crate) type RateCardSource =
     Arc<dyn Fn() -> Option<crate::root::kernel::PinnedHistory> + Send + Sync>;
 
 pub(crate) struct Node {
@@ -132,9 +132,9 @@ pub(crate) struct Node {
     pub(in crate::root) clock: Arc<dyn busbar_kernel::Clock>,
 
     /// Where a native unit pins the rate-card history it is admitted under: the process's one
-    /// history (`ROOT_CARD`), read once at the unit's open. Its record's card entry and policy
+    /// history (`ROOT_RATE_CARD`), read once at the unit's open. Its record's rate-card entry and policy
     /// generation are the ones in force at its arrival on that snapshot.
-    cards: CardSource,
+    rate_cards: RateCardSource,
 
     pub(in crate::root) book: std::sync::OnceLock<Arc<Mutex<crate::root::durability::Durability>>>,
 
@@ -193,7 +193,7 @@ impl Node {
             mono: AtomicU64::new(0),
             native_money: Mutex::new(Vec::new()),
             clock: Arc::new(busbar_kernel::WallClock),
-            cards: Arc::new(|| crate::root::kernel::ROOT_CARD.pin()),
+            rate_cards: Arc::new(|| crate::root::kernel::ROOT_RATE_CARD.pin()),
         }
     }
 
@@ -320,12 +320,12 @@ impl Node {
         }
     }
 
-    /// A node whose native units pin their rate-card history from `cards`.
+    /// A node whose native units pin their rate-card history from `rate_cards`.
     #[cfg(test)]
     #[must_use]
-    pub(crate) fn with_cards(cards: CardSource) -> Self {
+    pub(crate) fn with_rate_cards(rate_cards: RateCardSource) -> Self {
         Self {
-            cards,
+            rate_cards,
             ..Self::new()
         }
     }
@@ -344,7 +344,7 @@ impl Node {
     /// Open a native unit's record-to-be on `post`, as [`Node::install_native`] does once its
     /// owner has entered: under its principal, at its one arrival reading, with its checkpoint
     /// identity (`data`, its origin), and the rate-card history pinned once, here, so its record
-    /// names the card entry and policy generation in force at its arrival.
+    /// names the rate-card entry and policy generation in force at its arrival.
     fn open_native(
         &self,
         post: &NodeEndPost,
@@ -353,7 +353,7 @@ impl Node {
         arrived: Arrived,
         origin: OriginKind,
     ) {
-        post.open(key, principal, arrived, (self.cards)());
+        post.open(key, principal, arrived, (self.rate_cards)());
         post.checkpoint_identity(key, OpClassId::new("data"), origin);
     }
 
@@ -490,7 +490,7 @@ impl Node {
         admission: &busbar_kernel::plane_driver::request_admission::AdmittedRequest,
     ) -> Result<AuditInputs, &'static str> {
         let registered = self.checked_arrived()?;
-        let card = crate::root::kernel::ROOT_CARD.pin();
+        let rate_card = crate::root::kernel::ROOT_RATE_CARD.pin();
         Ok(AuditInputs {
             subject: Subject::PrincipalId(Text::from(Arc::<str>::from(
                 admission.key().id.as_str(),
@@ -519,11 +519,11 @@ impl Node {
                 lines: Vec::new(),
                 tier_bp: 10_000,
                 fee_count: 0,
-                rate_card_version: card_in_force(card.as_ref(), registered.ms()),
+                rate_card_version: rate_card_in_force(rate_card.as_ref(), registered.ms()),
                 bucket_chain_ref: String::new(),
             },
             controls: Controls {
-                policy_epoch: policy_in_force(card.as_ref(), registered.ms()),
+                policy_epoch: policy_in_force(rate_card.as_ref(), registered.ms()),
                 ..Controls::default()
             },
             correlation_label: None,
@@ -538,25 +538,25 @@ impl Node {
         &self,
         principal: &PrincipalId,
         arrived: Arrived,
-        card: Option<&crate::root::kernel::PinnedHistory>,
+        rate_card: Option<&crate::root::kernel::PinnedHistory>,
         ended: busbar_kernel::teller::Ended,
         seal: Option<impl Into<Sealing>>,
         lines: Vec<RecordLine>,
     ) {
-        drop(self.seal_end_task(principal, arrived, card, ended, seal, lines));
+        drop(self.seal_end_task(principal, arrived, rate_card, ended, seal, lines));
     }
 
     fn seal_end_task(
         &self,
         principal: &PrincipalId,
         arrived: Arrived,
-        card: Option<&crate::root::kernel::PinnedHistory>,
+        rate_card: Option<&crate::root::kernel::PinnedHistory>,
         ended: busbar_kernel::teller::Ended,
         seal: Option<impl Into<Sealing>>,
         lines: Vec<RecordLine>,
     ) -> Option<TerminalConfirmation> {
         let seal = seal.map(Into::<Sealing>::into)?;
-        let receipt = self.seal_end_ack(principal, arrived, card, ended, seal, lines);
+        let receipt = self.seal_end_ack(principal, arrived, rate_card, ended, seal, lines);
         match receipt {
             Ok(receipt) => receipt.confirm_terminal(),
             Err(error) => Some(TerminalConfirmation::failed(error)),
@@ -567,7 +567,7 @@ impl Node {
         &self,
         principal: &PrincipalId,
         arrived: Arrived,
-        card: Option<&crate::root::kernel::PinnedHistory>,
+        rate_card: Option<&crate::root::kernel::PinnedHistory>,
         ended: busbar_kernel::teller::Ended,
         seal: Sealing,
         lines: Vec<RecordLine>,
@@ -590,7 +590,7 @@ impl Node {
             &self.durability_token,
             principal,
             arrived,
-            card,
+            rate_card,
             outcome,
             lines,
             0,
@@ -640,7 +640,7 @@ impl Node {
         let ran = &open.sealing.ran;
         let (attempts, attempts_total) = ran.attempts(outcome);
         let refused = matches!(outcome, Outcome::Refused(..));
-        let card = open.history.as_ref();
+        let rate_card = open.history.as_ref();
         let served = report.map(|report| report.lane.as_str());
         Ok(AuditInputs {
             subject: Subject::PrincipalId(open.principal.text().clone()),
@@ -648,7 +648,7 @@ impl Node {
                 unit_key: context.key,
                 incarnation: 0,
                 op_class: RecordOpClass::new(facts.op_class.as_str()),
-                destination: ran.destination(served).map(std::borrow::Cow::Borrowed),
+                destination: ran.sealed_destination(served),
                 parent: match context.origin {
                     OriginKind::Nested { parent } => Some(parent),
                     _ => None,
@@ -679,11 +679,11 @@ impl Node {
                 } else {
                     report.map_or(0, |report| report.fee_count)
                 },
-                rate_card_version: card_in_force(card, open.arrived.ms()),
+                rate_card_version: rate_card_in_force(rate_card, open.arrived.ms()),
                 bucket_chain_ref: String::new(),
             },
             controls: Controls {
-                policy_epoch: policy_in_force(card, open.arrived.ms()),
+                policy_epoch: policy_in_force(rate_card, open.arrived.ms()),
                 hooks_applied: ran.hooks.clone(),
                 ..Controls::default()
             },
@@ -715,8 +715,9 @@ impl Node {
 ///
 /// A REPORT, not an amount, and the distinction is the whole shape of the seam. The plane says what a
 /// unit did — the quantities it consumed, by class, and how many billable requests it is — and names
-/// the serving lane the row is keyed by. What any of that is WORTH is the card's answer, and the card
-/// is this node's; the fee lands as a line of that pricing rather than as a number the plane invented.
+/// the serving lane the row is keyed by. What any of that is WORTH is the rate card's answer, and the
+/// rate card is this node's; the fee lands as a line of that pricing rather than as a number the
+/// plane invented.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Report {
     /// Every class the tap reported, by neutral unit class — the reserved token split and every open
@@ -925,24 +926,39 @@ impl NodeEndPost {
     }
 }
 
+impl NodeEndPost {
+    /// A dial of the unit's walk, onto its record-to-be: the lane it names is the destination the
+    /// record seals and the attempt's target. `false` = no record is open here for the unit.
+    pub(crate) fn dialled(&self, record: &busbar_kernel_egress::ports::Dispatched) -> bool {
+        self.lock(record.unit)
+            .get_mut(&record.unit)
+            .map(|open| {
+                open.sealing.ran.dialled = record.lane.clone();
+                open.sealing.ran.dial(record.lane.clone());
+            })
+            .is_some()
+    }
+
+    /// A journaled dial that never produced an answer: its attempt is taken back off the record.
+    pub(crate) fn dial_abandoned(&self, record: &busbar_kernel_egress::ports::Dispatched) {
+        if let Some(open) = self.lock(record.unit).get_mut(&record.unit) {
+            open.sealing.ran.cancel_latest();
+        }
+    }
+}
+
 impl busbar_kernel_egress::ports::Journal for NodeEndPost {
     fn dispatched(
         &self,
         record: &busbar_kernel_egress::ports::Dispatched,
     ) -> Result<(), busbar_kernel_egress::ports::DurabilityUnavailable> {
-        self.lock(record.unit)
-            .get_mut(&record.unit)
-            .map(|open| {
-                open.sealing.ran.dialled = record.lane;
-                open.sealing.ran.dial(record.lane);
-            })
+        self.dialled(record)
+            .then_some(())
             .ok_or(busbar_kernel_egress::ports::DurabilityUnavailable)
     }
 
     fn abandoned(&self, record: &busbar_kernel_egress::ports::Dispatched) {
-        if let Some(open) = self.lock(record.unit).get_mut(&record.unit) {
-            open.sealing.ran.cancel_latest();
-        }
+        self.dial_abandoned(record);
     }
 }
 
@@ -1088,7 +1104,7 @@ impl busbar_kernel::plane_driver::EndPost for NodeEndPost {
             wall: open.arrived.secs(),
             mono: open.arrived.mono(),
             destination: open.sealing.ran.destination(None),
-            rate_card: card_in_force(open.history.as_ref(), open.arrived.ms()),
+            rate_card: rate_card_in_force(open.history.as_ref(), open.arrived.ms()),
             policy_epoch: policy_in_force(open.history.as_ref(), open.arrived.ms()),
             hooks: HookFacts(&open.sealing.ran.hooks),
         };
@@ -1142,8 +1158,9 @@ struct UnitSeal {
 struct Ran {
     /// The sealed destinations its Route leg was lent: empty for a unit that never routed.
     verified: Vec<LaneId>,
-    /// The lane of the verified destination its egress walk last dialled, where one dialled.
-    dialled: Option<LaneId>,
+    /// The lane of the verified destination its egress walk last dialled, where one dialled: the
+    /// member's own lane key, shared with the walk's pool (no copy).
+    dialled: Option<Text>,
     /// Every hook its hook stage reported running, in the order they ran (THE DESIGN §1: "hooks
     /// applied"): empty for a unit no hook ran for.
     hooks: Vec<HookApplied>,
@@ -1193,16 +1210,16 @@ impl Measured {
     }
 }
 
-/// One dial of an egress walk, as the journal port saw it: copies only.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// One dial of an egress walk, as the journal port saw it: the member's shared lane key, no copy.
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Walked {
-    lane: Option<LaneId>,
+    lane: Option<Text>,
     cancelled: bool,
 }
 
 impl Ran {
     /// A dial is about to be made: the first [`ATTEMPT_SLOTS`] are kept, the rest only counted.
-    fn dial(&mut self, lane: Option<LaneId>) {
+    fn dial(&mut self, lane: Option<Text>) {
         if let Some(slot) = self.walked.get_mut(self.walked_total as usize) {
             *slot = Some(Walked {
                 lane,
@@ -1246,11 +1263,11 @@ impl Ran {
             } else {
                 (AttemptOutcome::Failed, attempt_reason(outcome))
             };
-            // A lane's name and a reason code's text are fixed in the program: the attempt names
-            // them and copies neither.
+            // A lane's name is the walk's shared text and a reason code's text is fixed in the
+            // program: the attempt names them and copies neither.
             *slot = Some(Attempt {
                 outcome: kind,
-                target: walked.lane.map_or(Text::EMPTY, |l| Text::fixed(l.as_str())),
+                target: walked.lane.clone().unwrap_or(Text::EMPTY),
                 reason: Text::fixed(reason),
                 us: 0,
             });
@@ -1384,13 +1401,30 @@ fn seal_lanes(verified: &mut Vec<LaneId>, destinations: &[VerifiedDestination]) 
 }
 
 impl Ran {
-    /// The lane the unit went to, in its declared words: the dialled lane; else the served lane
-    /// where it is one of the unit's verified lanes (read as that lane's own static words, so a
-    /// record borrows them); else the unit's only verified lane.
-    fn destination(&self, served: Option<&str>) -> Option<&'static str> {
-        if let Some(dialled) = self.dialled {
-            return Some(dialled.as_str());
+    /// The lane the unit went to, in its declared words: the dialled lane (the member's own lane
+    /// key, as the walk's dispatch named it); else the served lane where it is one of the unit's
+    /// verified lanes; else the unit's only verified lane.
+    fn destination(&self, served: Option<&str>) -> Option<&str> {
+        match &self.dialled {
+            Some(dialled) => Some(dialled.as_str()),
+            None => self.verified_destination(served),
         }
+    }
+
+    /// [`Ran::destination`] as a sealed record holds it: a verified lane's own static words are
+    /// borrowed; a dialled lane, the walk's shared text, is copied once into the record.
+    fn sealed_destination(&self, served: Option<&str>) -> Option<std::borrow::Cow<'static, str>> {
+        match &self.dialled {
+            Some(dialled) => Some(std::borrow::Cow::Owned(dialled.as_str().to_owned())),
+            None => self
+                .verified_destination(served)
+                .map(std::borrow::Cow::Borrowed),
+        }
+    }
+
+    /// The served lane where it is one of the unit's verified lanes (read as that lane's own
+    /// static words, so a record borrows them); else the unit's only verified lane.
+    fn verified_destination(&self, served: Option<&str>) -> Option<&'static str> {
         if let Some(lane) = served.and_then(|served| verified_lane(&self.verified, served)) {
             return Some(lane);
         }
@@ -1427,7 +1461,7 @@ fn a_local_billing_lane_keeps_only_a_unique_verified_route_destination() {
         "no choice between verified entries"
     );
     assert_eq!(ran.destination(Some(a.as_str())), Some(a.as_str()));
-    ran.dialled = Some(b);
+    ran.dialled = Some(Text::fixed(b.as_str()));
     assert_eq!(ran.destination(Some(a.as_str())), Some(b.as_str()));
 }
 
@@ -1480,8 +1514,8 @@ fn attempts_recorded_on_failover() {
     let b = LaneId::new("pool\u{1f}b");
 
     let mut ran = Ran::default();
-    ran.dial(Some(a));
-    ran.dial(Some(b));
+    ran.dial(Some(Text::fixed(a.as_str())));
+    ran.dial(Some(Text::fixed(b.as_str())));
     let (attempts, total) = ran.attempts(Outcome::Completed);
     assert_eq!(total, 2);
     let kinds: Vec<_> = attempts
@@ -1514,7 +1548,7 @@ fn attempts_recorded_on_failover() {
 
     let mut many = Ran::default();
     for _ in 0..6 {
-        many.dial(Some(a));
+        many.dial(Some(Text::fixed(a.as_str())));
     }
     let (attempts, total) = many.attempts(Outcome::Completed);
     assert_eq!(total, 6, "dials beyond the slots are counted");
@@ -1535,7 +1569,7 @@ impl Sealing {
         token: &Grant<busbar_contract::caps::DurableWrite>,
         principal: &PrincipalId,
         arrived: Arrived,
-        card: Option<&crate::root::kernel::PinnedHistory>,
+        rate_card: Option<&crate::root::kernel::PinnedHistory>,
         outcome: Outcome,
         lines: Vec<RecordLine>,
         fee_count: u32,
@@ -1548,7 +1582,7 @@ impl Sealing {
             token,
             principal,
             arrived,
-            card,
+            rate_card,
             outcome,
             lines,
             fee_count,
@@ -1565,7 +1599,7 @@ impl Sealing {
         token: &Grant<busbar_contract::caps::DurableWrite>,
         principal: &PrincipalId,
         arrived: Arrived,
-        card: Option<&crate::root::kernel::PinnedHistory>,
+        rate_card: Option<&crate::root::kernel::PinnedHistory>,
         outcome: Outcome,
         lines: Vec<RecordLine>,
         fee_count: u32,
@@ -1579,9 +1613,9 @@ impl Sealing {
         let refused = matches!(outcome, Outcome::Refused(..));
 
         let hook_failed = ran.hooks.iter().any(|hook| hook.failed);
-        let destination = ran.destination(served).map(std::borrow::Cow::Borrowed);
+        let destination = ran.sealed_destination(served);
         let controls = Controls {
-            policy_epoch: policy_in_force(card, arrived.ms()),
+            policy_epoch: policy_in_force(rate_card, arrived.ms()),
             hooks_applied: ran.hooks,
             ..Controls::default()
         };
@@ -1619,7 +1653,7 @@ impl Sealing {
                     .map_or(if refused { 0 } else { fee_count }, |billing| {
                         billing.fee_count()
                     }),
-                rate_card_version: card_in_force(card, arrived.ms()),
+                rate_card_version: rate_card_in_force(rate_card, arrived.ms()),
                 bucket_chain_ref: String::new(),
             },
             controls,
@@ -1706,11 +1740,11 @@ fn report_lines(report: &Report) -> Vec<RecordLine> {
     lines
 }
 
-pub(crate) fn card_in_force(
-    card: Option<&crate::root::kernel::PinnedHistory>,
+pub(crate) fn rate_card_in_force(
+    rate_card: Option<&crate::root::kernel::PinnedHistory>,
     arrived_ms: u64,
 ) -> Option<[u8; 20]> {
-    card.and_then(|pinned| {
+    rate_card.and_then(|pinned| {
         pinned
             .view()
             .entry_at(arrived_ms)
@@ -1719,23 +1753,26 @@ pub(crate) fn card_in_force(
 }
 
 pub(crate) fn policy_in_force(
-    card: Option<&crate::root::kernel::PinnedHistory>,
+    rate_card: Option<&crate::root::kernel::PinnedHistory>,
     arrived_ms: u64,
 ) -> u64 {
-    card.and_then(|pinned| {
-        pinned
-            .view()
-            .entries()
-            .iter()
-            .rev()
-            .filter(|entry| entry.covers(arrived_ms))
-            .find_map(|entry| match entry.author() {
-                busbar_kernel_ledger::cost::Author::Config { policy_epoch } => Some(*policy_epoch),
-                busbar_kernel_ledger::cost::Author::Opening
-                | busbar_kernel_ledger::cost::Author::Amend { .. } => None,
-            })
-    })
-    .unwrap_or(0)
+    rate_card
+        .and_then(|pinned| {
+            pinned
+                .view()
+                .entries()
+                .iter()
+                .rev()
+                .filter(|entry| entry.covers(arrived_ms))
+                .find_map(|entry| match entry.author() {
+                    busbar_kernel_ledger::cost::Author::Config { policy_epoch } => {
+                        Some(*policy_epoch)
+                    }
+                    busbar_kernel_ledger::cost::Author::Opening
+                    | busbar_kernel_ledger::cost::Author::Amend { .. } => None,
+                })
+        })
+        .unwrap_or(0)
 }
 
 static NODE: LazyLock<Arc<Node>> = LazyLock::new(|| Arc::new(Node::new()));
@@ -1747,13 +1784,13 @@ pub(crate) fn node() -> Arc<Node> {
 
 #[cfg(any(test, distribution_root))]
 pub(crate) fn bind_book(book: Arc<Mutex<crate::root::durability::Durability>>) {
-    bind_node_book(&NODE, &crate::root::kernel::ROOT_CARD, book);
+    bind_node_book(&NODE, &crate::root::kernel::ROOT_RATE_CARD, book);
 }
 
 #[cfg(any(test, distribution_root))]
 pub(crate) const ROOT_UNIT: crate::root::linked::RootUnit = crate::root::linked::RootUnit {
     seal: None,
-    on_config: Some(|_| crate::root::kernel::install_card_repricer()),
+    on_config: Some(|_| crate::root::kernel::install_rate_card_repricer()),
     #[cfg(test)]
     opens_book: true,
     on_book: Some(|ctx| bind_book(Arc::clone(&ctx.book.durability))),
@@ -1762,10 +1799,10 @@ pub(crate) const ROOT_UNIT: crate::root::linked::RootUnit = crate::root::linked:
 #[cfg(any(test, distribution_root))]
 fn bind_node_book(
     node: &Node,
-    cards: &crate::root::kernel::RootHistory,
+    rate_cards: &crate::root::kernel::RootHistory,
     book: Arc<Mutex<crate::root::durability::Durability>>,
 ) {
-    let _ = cards;
+    let _ = rate_cards;
     node.bind_book(book);
 }
 
