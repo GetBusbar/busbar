@@ -2024,6 +2024,10 @@ fn write_decisions_configs(dir: &Path, protocol: &str, decisions_yaml: &str) {
         *fixture.at_mut("decisions").at_mut("catalog") = yaml::to_value(&catalog).unwrap();
         *fixture.at_mut("decisions").at_mut("ingress") =
             yaml::from_str("{listen: '127.0.0.1:0'}").unwrap();
+        // The document is stamped 1.6: the plaintext loopback upstream is admitted by the plane's own
+        // acceptance, nothing is migrated to supply one.
+        *fixture.at_mut("decisions").at_mut("insecure_transport") =
+            yaml::from_str("{accept: plaintext, reason: 'loopback test upstream'}").unwrap();
         yaml::to_string(&fixture).unwrap()
     } else {
         decisions_yaml.to_owned()
@@ -2043,12 +2047,14 @@ fn write_decisions_configs(dir: &Path, protocol: &str, decisions_yaml: &str) {
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            r#"listen: "127.0.0.1:0"
+            // A current 1.6 document (`config_version: 1`): 1.5.5 had no `decisions:` section, so this
+            // fixture is never an upgrade, and 1.6 has no top-level `models:`.
+            r#"config_version: 1
+listen: "127.0.0.1:0"
 store: {{module: memory}}
 providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
-models: {{}}
 auth:
   chain: [anonymous]
 {decisions_yaml}"#
