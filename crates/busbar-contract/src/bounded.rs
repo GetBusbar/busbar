@@ -181,11 +181,26 @@ impl<'u> ScratchBytes<'u> {
 /// frames, so they cannot borrow the pad. This is the one owning byte handle on the plugin surface, and
 /// it is deliberately a plain shared slice rather than the banned reference-counted buffer type:
 /// it can be cloned cheaply but it carries no writable view and no split-off cursor.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Eq)]
 pub struct SlabBytes {
     buf: std::sync::Arc<[u8]>,
     start: usize,
     end: usize,
+}
+
+impl PartialEq for SlabBytes {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl std::fmt::Debug for SlabBytes {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_tuple("SlabBytes")
+            .field(&self.as_slice())
+            .finish()
+    }
 }
 
 impl SlabBytes {
@@ -460,3 +475,20 @@ impl<'u> Labels<'u> {
 
 /// A half-open byte range inside a scanned prefix.
 pub use busbar_count::json_span::Span;
+
+#[cfg(test)]
+mod slab_tests {
+    use super::SlabBytes;
+    use std::sync::Arc;
+
+    #[test]
+    fn equality_and_debug_use_only_the_visible_bytes() {
+        let buffer = Arc::<[u8]>::from([17, 2, 3, 91]);
+        let window = SlabBytes::window(Arc::clone(&buffer), 1, 3);
+        let whole = SlabBytes::from(vec![2, 3]);
+        assert_eq!(window, whole);
+        assert_ne!(window, SlabBytes::new(Arc::clone(&buffer)));
+        assert_eq!(format!("{window:?}"), format!("{whole:?}"));
+        assert_eq!(SlabBytes::window(buffer, 100, 100), SlabBytes::default());
+    }
+}
