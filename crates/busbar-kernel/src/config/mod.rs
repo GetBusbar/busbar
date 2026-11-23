@@ -1965,7 +1965,7 @@ fn resolve_advised(
         deploy
             .plane_rate_cards
             .values()
-            .flat_map(|card| card.keys()),
+            .flat_map(|rate_card| rate_card.keys()),
     ) {
         if name.chars().any(char::is_control) {
             errors
