@@ -392,11 +392,11 @@ async fn the_admin_units_over_a_book_reach_that_books_store_for_every_recovery_v
         .expect("units over a book with a configured store hold a store");
 
     store
-        .chain_break(&units.admin_token)
+        .chain_break(&units.admin_verb_token)
         .await
         .expect("chain_break applies");
     store
-        .store_restore(&units.admin_token, "nightly")
+        .store_restore(&units.admin_verb_token, "nightly")
         .await
         .expect("store_restore applies");
 
