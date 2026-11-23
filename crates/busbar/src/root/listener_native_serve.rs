@@ -33,6 +33,14 @@ use crate::root::durability::response_intent::ResponseConnection;
 use crate::root::listener::{ConnBalancer, ConnCountGuard};
 use crate::root::plane_node::Node;
 
+/// Only connection ownership survives between active spells; no request future is retained.
+struct ParkedConnection {
+    ingress: super::NativeIngress,
+    first_head_due: std::time::Instant,
+    session: session::Parked<busbar_core_connector::raw_progress::SessionIo>,
+    heads: usize,
+}
+
 enum ResponseFinished {
     Delivered(super::delivery::CompletedResponse),
 }
@@ -297,7 +305,68 @@ async fn accepted(
                 _ = stopped.wait_for(|stop| *stop) => return Ok(()),
             },
         };
-        Box::pin(supervise(opened, native, node, core, stopped, holders)?).await
+        let connection = Arc::new(
+            node.response_intents()
+                .ok_or(InputError::Invalid)?
+                .connection(core)
+                .map_err(InputError::FinalIntent)?,
+        );
+        let park_plain = security.is_none();
+        let mut next = Some(Box::new(opened));
+        let mut past_heads = 0;
+        let counters = Arc::default();
+        loop {
+            let Some(mut parked) = Box::pin(supervise(
+                *next.take().expect("active connection"),
+                native.clone(),
+                node.clone(),
+                connection.clone(),
+                stopped.clone(),
+                holders.clone(),
+                past_heads,
+                park_plain,
+                Arc::clone(&counters),
+            )?)
+            .await?
+            else {
+                return Ok(());
+            };
+            // Drop the active supervisor and driver before this wait. The physical owner and
+            // response identity retain their original monotonic stream numbers.
+            let revocation = parked.ingress.connection.revocation();
+            let mut byte = [0_u8; 1];
+            if !*stopped.borrow() {
+                tokio::select! {
+                    read = parked.session.first_byte(&mut byte) => {
+                        let read = read.map_err(InputError::Io)?;
+                        let now = std::time::Instant::now();
+                        let ingested = parked.session.conn.ingest(&byte[..read], now).map(|_| ());
+                        byte.fill(0);
+                        ingested.map_err(|_| InputError::Invalid)?;
+                    },
+                    _ = revocation.revoked() => {},
+                    _ = stopped.changed() => {},
+                    () = async {
+                        if parked.heads != 0 {
+                            std::future::pending::<()>().await;
+                        } else {
+                            tokio::time::sleep_until(parked.first_head_due.into()).await;
+                        }
+                    } => {},
+                }
+            }
+            let (conn, io, delivery) = parked.session.into_parts();
+            let (delivery, progress) = delivery.into_parts();
+            past_heads = parked.heads;
+            next = Some(Box::new(OpenedConnection {
+                ingress: parked.ingress,
+                first_head_due: parked.first_head_due,
+                conn,
+                io,
+                delivery,
+                progress,
+            }));
+        }
     }
     .await;
     if let Err(stop) = &ended {
@@ -408,10 +477,13 @@ fn supervise(
     opened: OpenedConnection,
     native: Arc<NativeListener>,
     node: Arc<Node>,
-    core: Arc<CoreAudit>,
+    connection: Arc<ResponseConnection>,
     mut stopped: watch::Receiver<bool>,
     holders: Arc<ReadHolders>,
-) -> Result<impl Future<Output = Result<(), InputError>>, InputError> {
+    past_heads: usize,
+    park_plain: bool,
+    counters: Arc<session::SessionCounters>,
+) -> Result<impl Future<Output = Result<Option<Box<ParkedConnection>>, InputError>>, InputError> {
     let OpenedConnection {
         mut ingress,
         conn,
@@ -423,19 +495,14 @@ fn supervise(
     // Heads waiting their turn, in order: empty until the first head (allocation ruling); each head
     // is bounded by its own admission, not by a fixed queue.
     let mut waiting = VecDeque::new();
-    let connection = Arc::new(
-        node.response_intents()
-            .ok_or(InputError::Invalid)?
-            .connection(core)
-            .map_err(InputError::FinalIntent)?,
-    );
     // The lanes to the session are made at its first stream item and let go when it goes idle
     // (`session::lanes`): an accepted connection reserves no channel block.
     let (mut lanes, session_lanes) = session::lanes();
     let (close, closed) = oneshot::channel();
     let mut close = Some(close);
     // Boxed: the driver future is large and an idle connection holds only the pointer.
-    let mut driver = Box::pin(session::drive(
+    let (park, mut parked_rx) = oneshot::channel();
+    let mut driver = Box::pin(session::drive_parking(
         conn,
         io,
         progress,
@@ -445,14 +512,16 @@ fn supervise(
             close: closed,
             write_timeout: native.limits.write_timeout,
             drain_grace: native.limits.drain_grace,
-            counters: Arc::default(),
+            counters,
             // The listener's housekeeping tick takes a read block back once the connection is
             // idle (`serve_admitted`).
             read_holders: Some(holders),
         },
+        park_plain.then_some(park),
     ));
     Ok(async move {
         let mut driver_done = false;
+        let mut parked_session = None;
         let mut input_open = true;
         // The request being prepared (one at a time) and the answer in flight, driven here in place;
         // an answer that starts while another is still in flight runs as its own task (`responses`).
@@ -461,12 +530,12 @@ fn supervise(
         let mut responses = JoinSet::new();
         let mut failure = None;
         // The connection after a committed upgrade's hand-over (`listener_native_handover.rs`): the
-        // websocket transport's session is driven in the HTTP session's place, and what it hands up is
+        // upgrade transport's session is driven in the HTTP session's place, and what it hands up is
         // the caller's side of the one upgraded session, not a new request.
         let mut adopted: Option<AdoptedSide> = None;
         // What the connection was asked and what it answered, and how its session ended: a request
         // head that was read and never answered is said (`unanswered`), whatever ended it.
-        let (mut heads, mut answered) = (0_usize, 0_usize);
+        let (mut heads, mut answered) = (past_heads, past_heads);
         let mut ended = "the supervisor stopped";
         // Fired when a credential or grant a live request of this connection was admitted on is
         // revoked, or its key row is published disabled, rotated or deleted: the governance
@@ -482,7 +551,28 @@ fn supervise(
         let mut request_due = None;
         let mut session_clock = std::pin::pin!(None::<Sleep>);
         let mut session_due = None;
+        if *stopped.borrow() {
+            input_open = false;
+            stop_connection(&ingress, &mut waiting, &mut close, CR_DRAIN);
+        }
         loop {
+            if parked_session.is_some()
+                && preparing.is_none()
+                && answering.is_none()
+                && responses.is_empty()
+                && waiting.is_empty()
+                && ingress.slots.is_empty()
+            {
+                if let Some(error) = failure.take() {
+                    return Err(error);
+                }
+                return Ok(Some(Box::new(ParkedConnection {
+                    ingress,
+                    first_head_due,
+                    session: parked_session.take().expect("parked session"),
+                    heads,
+                })));
+            }
             if driver_done {
                 for slot in &mut ingress.slots {
                     if !slot.carrier_reported {
@@ -649,7 +739,13 @@ fn supervise(
                         }
                     }
                 },
-                outcome = &mut driver, if !driver_done => {
+                outcome = &mut driver, if !driver_done && parked_session.is_none() => {
+                    if let Ok(parked) = parked_rx.try_recv() {
+                        parked_session = Some(parked);
+                        input_open = false;
+                        continue;
+                    }
+
                     // §12.27 step 3: the HTTP transport answered UPGRADE to a committed upgrade's 101.
                     // The connection, its counters, its progress reader and the upgraded answer go to
                     // the upgrade transport; this supervisor goes on with them.
@@ -664,7 +760,9 @@ fn supervise(
                                 &native.limits,
                             ) {
                                 Ok(next) => {
-                                    driver.set(session::drive(next.conn, next.io, next.progress, next.wiring));
+                                    let (park, receiver) = oneshot::channel();
+                                    parked_rx = receiver;
+                                    driver.set(session::drive_parking(next.conn, next.io, next.progress, next.wiring, Some(park)));
                                     close = Some(next.close);
                                     lanes = session::CoreLanes::made(session::CoreEnds {
                                         registrations: next.registrations,
@@ -808,7 +906,7 @@ fn supervise(
         }
         match failure {
             Some(error) => Err(error),
-            None => Ok(()),
+            None => Ok(None),
         }
     })
 }

@@ -2252,10 +2252,61 @@ async fn close_by_core<S: AsyncWrite + Unpin>(
 /// takes it as it is. (An `async fn` keeps each argument twice for its whole life, the argument and
 /// the local the body moves it into: for an idle connection, the room of a second session.)
 pub fn drive<S>(
+    conn: TransportConn,
+    io: S,
+    progress: Arc<dyn CarrierProgressReader>,
+    wiring: Wiring,
+) -> impl std::future::Future<Output = Outcome<S>>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    drive_inner(conn, io, progress, wiring, None)
+}
+
+/// A quiet session without its active driver. Dropping it still retires the genuine writer.
+pub struct Parked<S> {
+    /// The same protocol instance, including its stream numbering and partial input.
+    pub conn: TransportConn,
+    io: DeliveryIo<S>,
+}
+
+impl<S> Parked<S> {
+    /// Recover the original connection and delivery ownership for the next active spell.
+    pub fn into_parts(self) -> (TransportConn, S, Delivery) {
+        let (io, delivery) = self.io.into_parts();
+        (self.conn, io, delivery)
+    }
+}
+
+impl<S: AsyncRead + Unpin> Parked<S> {
+    /// Read the first byte without retaining a driver's read room or select state.
+    /// The caller ingests this byte before rebuilding the driver; it is never replayed.
+    pub async fn first_byte(&mut self, byte: &mut [u8; 1]) -> std::io::Result<usize> {
+        tokio::io::AsyncReadExt::read(&mut self.io, byte).await
+    }
+}
+
+/// Hand a quiet connection back at a housekeeping tick. The receiver owns the live session
+/// when the hand-back succeeds; otherwise the returned outcome owns its usual terminal facts.
+pub fn drive_parking<S>(
+    conn: TransportConn,
+    io: S,
+    progress: Arc<dyn CarrierProgressReader>,
+    wiring: Wiring,
+    parked: Option<oneshot::Sender<Parked<S>>>,
+) -> impl std::future::Future<Output = Outcome<S>>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    drive_inner(conn, io, progress, wiring, parked)
+}
+
+fn drive_inner<S>(
     mut conn: TransportConn,
     io: S,
     progress: Arc<dyn CarrierProgressReader>,
     wiring: Wiring,
+    mut parked: Option<oneshot::Sender<Parked<S>>>,
 ) -> impl std::future::Future<Output = Outcome<S>>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -2282,7 +2333,17 @@ where
         let mut registrations_open = true;
 
         let mut clock = None;
-        match applied(&mut task, &mut conn, &mut io, write_timeout, &mut clock).await {
+        // A write turn's future exists only while the turn runs. Keeping it inline reserves its
+        // largest frame in the connection's driver even while the connection is idle.
+        match Box::pin(applied(
+            &mut task,
+            &mut conn,
+            &mut io,
+            write_timeout,
+            &mut clock,
+        ))
+        .await
+        {
             Flow::Go => {}
             flow => return finished(flow, conn, io),
         }
@@ -2336,6 +2397,20 @@ where
                 let (now, _) = wake_clock(&mut clock);
                 if let Err(ended) = conn.release_idle(now) {
                     return over(&mut io, ended);
+                }
+                // A protocol timer must still be driven. Adopted lanes stay with their
+                // supervisor, which owns the caller's session and its ceiling.
+                if !eof
+                    && conn.is_live()
+                    && !conn.peer_closed
+                    && task.wake_at.is_none()
+                    && conn.next_stall().is_none()
+                    && lanes.handoff.is_some()
+                {
+                    if let Some(sender) = parked.take() {
+                        let _ = sender.send(Parked { conn, io });
+                        return Outcome::Closed;
+                    }
                 }
             }
             // The soonest of: the framer's timer, a held stream stall, and a stream the engine reset
@@ -2504,21 +2579,25 @@ where
                     if io.ledger().takes_pieces(stream) {
                         // The piece and every piece of the stream already queued behind it: one turn,
                         // one write.
-                        let flow = match task
-                            .feed(
-                                &mut conn,
-                                &mut io,
-                                (stream, piece),
-                                write_timeout,
-                                &mut clock,
-                            )
-                            .await
-                        {
-                            Flow::Go => {
-                                owed(&mut task, &mut conn, &mut io, write_timeout, &mut clock).await
+                        let flow = Box::pin(async {
+                            match task
+                                .feed(
+                                    &mut conn,
+                                    &mut io,
+                                    (stream, piece),
+                                    write_timeout,
+                                    &mut clock,
+                                )
+                                .await
+                            {
+                                Flow::Go => {
+                                    owed(&mut task, &mut conn, &mut io, write_timeout, &mut clock)
+                                        .await
+                                }
+                                flow => flow,
                             }
-                            flow => flow,
-                        };
+                        })
+                        .await;
                         match flow {
                             Flow::Go => continue,
                             flow => return finished(flow, conn, io),
@@ -2553,7 +2632,15 @@ where
             if let Err(ended) = answered {
                 return over(&mut io, ended);
             }
-            match applied(&mut task, &mut conn, &mut io, write_timeout, &mut clock).await {
+            match Box::pin(applied(
+                &mut task,
+                &mut conn,
+                &mut io,
+                write_timeout,
+                &mut clock,
+            ))
+            .await
+            {
                 Flow::Go => {}
                 flow => return finished(flow, conn, io),
             }
