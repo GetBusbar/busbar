@@ -347,6 +347,31 @@ pub fn native_manifest(kind: &str, path: &Path, publisher: &str) -> Manifest {
         .expect("the native manifest completes from its stamp and header")
 }
 
+/// A `kind` manifest for a native image whose describe `busbar pack` refuses (the schema bomb): since T107-S2
+/// pack describes the image and signs its Statement rendering, so such an image reaches the host only as a
+/// signer packing by other means delivers it. The manifest carries the stamp's and header's identity and no
+/// statement; the assertion keeps the premise that pack itself refuses the image.
+pub fn native_manifest_pack_refuses(kind: &str, path: &Path, publisher: &str) -> Manifest {
+    let bytes =
+        busbar_plugin_loader::pack_native::read_image(path).expect("the native image reads");
+    let image = native_image(path);
+    let mut m = manifest(kind, &image.name, publisher);
+    m.version = image.version;
+    m.alias = image
+        .former
+        .first()
+        .cloned()
+        .expect("a native image states its alias among its former_names");
+    let refused = busbar_plugin_loader::pack_native::complete(&bytes, m.clone(), None);
+    assert!(
+        refused.is_err(),
+        "pack refuses this image's describe: {refused:?}"
+    );
+    m.former_names = image.former;
+    m.sha256 = sha256_hex(&bytes);
+    m
+}
+
 pub fn manifest(kind: &str, name: &str, publisher: &str) -> Manifest {
     Manifest {
         name: name.into(),
