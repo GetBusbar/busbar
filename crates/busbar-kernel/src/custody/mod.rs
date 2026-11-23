@@ -109,7 +109,7 @@ impl From<CustodyDenied> for SourceRefusal {
 /// Not dyn: `resolve` is RPITIT (I5: no SECRET step boxes); HostNeeds and every other consumer is generic over
 /// `C: SecretCustody`. A cache hit returns a clone of the cached Arc (no allocation). `generation(who, handle)`
 /// changes whenever step 5 stores a new value for that handle; the connector's `CertDigests` cache (§13) compares
-/// it to know when to re-hash a client cert, so OPEN never resolves a cert just to build its PoolKey.
+/// it to know when to re-hash a client cert, so OPEN never resolves a cert just to build its connection key.
 pub trait SecretCustody: Send + Sync + 'static {
     // The IF's value type is `zeroize::Zeroizing<Vec<u8>>`, which core bans (clippy-crate-wide disallowed-types,
     // LR-094); custody uses its replacement `busbar_contract::secure::SecureVec` (W0-ABI).
