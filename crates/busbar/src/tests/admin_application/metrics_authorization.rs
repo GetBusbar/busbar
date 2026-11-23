@@ -84,17 +84,17 @@ struct Keys {
 impl Keys {
     async fn mint(admin: SocketAddr) -> Self {
         Self {
-            all: mint(router, "all-reads", Some(&[])).await,
-            metrics: mint(router, "metrics-only", Some(&["get_metrics"])).await,
-            hooks: mint(router, "hooks-only", Some(&["get_metrics_hooks"])).await,
+            all: mint(admin, "all-reads", Some(&[])).await,
+            metrics: mint(admin, "metrics-only", Some(&["get_metrics"])).await,
+            hooks: mint(admin, "hooks-only", Some(&["get_metrics_hooks"])).await,
             both: mint(
-                router,
+                admin,
                 "both-metrics",
                 Some(&["get_metrics", "get_metrics_hooks"]),
             )
             .await,
-            unrelated: mint(router, "unrelated-read", Some(&["get_info"])).await,
-            data: mint(router, "data-only", None).await,
+            unrelated: mint(admin, "unrelated-read", Some(&["get_info"])).await,
+            data: mint(admin, "data-only", None).await,
         }
     }
 }
@@ -112,7 +112,7 @@ async fn assert_discovery(admin: SocketAddr, keys: &Keys) {
         (&keys.all, vec![], true),
     ] {
         let (status, body) = ask(
-            router,
+            admin,
             Method::GET,
             "/api/v1/admin/whoami",
             Some(token),
@@ -157,7 +157,7 @@ async fn assert_access(admin: SocketAddr, keys: &Keys, telemetry_off: bool) {
             (&keys.unrelated, false),
         ] {
             let (status, body) = ask(
-                router,
+                admin,
                 Method::GET,
                 path,
                 Some(token),
@@ -181,7 +181,7 @@ async fn assert_access(admin: SocketAddr, keys: &Keys, telemetry_off: bool) {
             }
         }
         for token in [None, Some("invalid-admin-token"), Some(keys.data.as_str())] {
-            let (status, _) = ask(router, Method::GET, path, token, "application/json", None).await;
+            let (status, _) = ask(admin, Method::GET, path, token, "application/json", None).await;
             assert_eq!(
                 status,
                 StatusCode::UNAUTHORIZED,
@@ -202,7 +202,7 @@ async fn assert_access(admin: SocketAddr, keys: &Keys, telemetry_off: bool) {
             ),
         ] {
             let (status, body) =
-                ask(router, Method::HEAD, path, token, "application/json", None).await;
+                ask(admin, Method::HEAD, path, token, "application/json", None).await;
             assert_eq!(status, expected, "HEAD {path}");
             if token == Some(keys.all.as_str()) {
                 assert!(
@@ -214,7 +214,7 @@ async fn assert_access(admin: SocketAddr, keys: &Keys, telemetry_off: bool) {
     }
     for token in [&keys.all, &keys.metrics, &keys.hooks, &keys.both] {
         let (status, body) = ask(
-            router,
+            admin,
             Method::POST,
             "/api/v1/admin/keys",
             Some(token),

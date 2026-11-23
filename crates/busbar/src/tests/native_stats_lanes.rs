@@ -8,7 +8,8 @@
 use super::*;
 
 use crate::native_listener_fixture::{
-    llm_lane_units, retired, with_native_fixture_serving, RateCard, MODEL, SERVING_POOL,
+    llm_lane_units, retired, with_native_fixture_serving, RateCard, MODEL, SECOND_SERVING_POOL,
+    SERVING_POOL,
 };
 use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
 
