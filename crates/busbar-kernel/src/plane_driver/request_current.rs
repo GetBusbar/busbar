@@ -57,7 +57,7 @@ impl RequestRoutes {
         // The same one lookup admission resolved the name through.
         let registered = |member: &str| {
             self.registration.as_ref().is_some_and(|registration| {
-                selected_set == registration.pool
+                selected_set == registration.member_set
                     && registration.members.iter().any(|m| &*m.upstream == member)
             })
         };

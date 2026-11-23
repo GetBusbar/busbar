@@ -39,12 +39,12 @@ pub(crate) struct RouteLanes {
 
 /// The name of the member set a seat registers its members in (its own set).
 fn own_set(seat: &SeatMemberSet) -> &str {
-    &seat.pool
+    &seat.member_set
 }
 
 /// Whether the seat holds its own set among its member sets.
 fn holds_own_set(seat: &SeatMemberSet) -> bool {
-    seat.pools.contains_key(own_set(seat))
+    seat.member_sets.contains_key(own_set(seat))
 }
 
 /// A configured name as shared text: made once, as the routes are built.

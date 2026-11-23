@@ -206,7 +206,12 @@ fn priced<'n>(view: &dyn MemberSetView, name: &'n str) -> Option<VerifyRefusal<'
     if !(view.has_key() && !view.is_configured(name) && view.is_unpriced(name)) {
         return None;
     }
-    Some(VerifyRefusal::NoRate { name })
+    Some(VerifyRefusal::NoRate {
+        name,
+        noun:
+            crate::plane_driver::registry::words_of(crate::plane_driver::dispatch::fallback_key())
+                .member,
+    })
 }
 
 pub fn destination_guard<'n>(

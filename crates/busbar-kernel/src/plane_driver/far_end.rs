@@ -127,7 +127,7 @@ pub struct MemberRoute {
     pub spelled: BTreeMap<NeedId, String>,
     /// The need [`Self::ride_messages`] bound as the member's framed ride, kept as it binds it:
     /// what [`Self::message_ride`] answers before the member's own `base_url`. `None` = none bound.
-    pub websocket: Option<NeedId>,
+    pub framed_ride: Option<NeedId>,
     /// The member's connection's own `insecure_transport.accept` (`UpstreamDef::insecure_transport`): what
     /// every dial to this member is judged by in place of the unit's ([`UnitRoute::accept`], its plane
     /// section's). `None` = the connection states none, and the unit's acceptance judges the dial.
@@ -168,7 +168,7 @@ impl MemberRoute {
         self.rides.insert(need, self.keep.clone());
         self.spelled.insert(need, spelled);
         // The first framed ride bound is the one a framed request rides.
-        self.websocket.get_or_insert(need);
+        self.framed_ride.get_or_insert(need);
         true
     }
 
@@ -186,7 +186,7 @@ impl MemberRoute {
             })
         }
         // [`Self::ride_messages`] keeps the need it bound with a framed spelling.
-        if let Some(need) = self.websocket {
+        if let Some(need) = self.framed_ride {
             return need.0.checked_add(1);
         }
         message_transport(&self.base_url).then_some(0)

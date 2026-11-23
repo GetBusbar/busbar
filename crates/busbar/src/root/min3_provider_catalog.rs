@@ -125,7 +125,7 @@ impl StagedCatalog {
                 anchors: row.anchors,
                 ride_anchors: std::collections::BTreeMap::new(),
                 spelled: std::collections::BTreeMap::new(),
-                websocket: None,
+                framed_ride: None,
                 accept: row
                     .definition
                     .insecure_transport

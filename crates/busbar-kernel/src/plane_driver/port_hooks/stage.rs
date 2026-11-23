@@ -580,7 +580,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
         route: req.route,
         member_set: &scope.member_set,
         container: &scope.container,
-        dialect: drive.dialect,
+        dialect: drive.protocol,
         principal: invocation
             .principal
             .as_ref()
@@ -601,7 +601,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
         candidates,
         quantities: Arc::default(),
         scope: Arc::new(scope),
-        protocol: drive.dialect.into(),
+        protocol: drive.protocol.into(),
         principal: invocation.principal.clone(),
         request_id: req.request_id,
         context,
