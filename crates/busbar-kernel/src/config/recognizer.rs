@@ -50,14 +50,15 @@ pub fn section_key<'a>(root_term: Option<&'a str>, instance: &'a str) -> &'a str
 
 /// The admitted plane sections one read recognizes: each top-level key, with the instance it is
 /// the section of; each instance's declared registration pointers ([`Grammar::registration_paths_of`]);
-/// and the top-level sections the admitted planes require ([`Grammar::required_sections_of`]), each
-/// once, in instance order; and the one root section the linked crypto backend owns
+/// and the top-level sections the admitted planes require ([`Grammar::required_sections_of`]), as
+/// `(instance, section)` pairs, each once, in instance order; and the one root section the linked
+/// crypto backend owns
 /// ([`busbar_contract::crypto::CONFIG_SECTION`]), if it names one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct SectionNames(
     BTreeMap<&'static str, &'static str>,
     BTreeMap<&'static str, Vec<String>>,
-    Vec<&'static str>,
+    Vec<(&'static str, &'static str)>,
     Option<&'static str>,
 );
 
@@ -86,11 +87,16 @@ impl SectionNames {
                 .filter(|(_, paths)| !paths.is_empty())
                 .collect(),
             sections
-                .flat_map(|item| grammar.required_sections_of(&item.name))
-                .fold(Vec::new(), |mut required, section| {
-                    let section = intern(section);
-                    if !required.contains(&section) {
-                        required.push(section);
+                .flat_map(|item| {
+                    let instance = intern(&item.name);
+                    grammar
+                        .required_sections_of(&item.name)
+                        .iter()
+                        .map(move |section| (instance, intern(section)))
+                })
+                .fold(Vec::new(), |mut required, pair| {
+                    if !required.contains(&pair) {
+                        required.push(pair);
                     }
                     required
                 }),
@@ -112,9 +118,19 @@ impl SectionNames {
         self.3
     }
 
-    /// The top-level sections the admitted planes require a document to carry, each once.
-    pub(crate) fn required_sections(&self) -> &[&'static str] {
+    /// The top-level sections the admitted planes require, as `(instance, section)` pairs, each
+    /// once: a section is required of a document only when that document opens the instance
+    /// (writes its section; LAW 7, no section, no plane).
+    pub(crate) fn required_sections(&self) -> &[(&'static str, &'static str)] {
         &self.2
+    }
+
+    /// Whether `key` is a top-level section some admitted plane requires.
+    pub(crate) fn is_required_section(&self, key: &str) -> Option<&'static str> {
+        self.2
+            .iter()
+            .find(|(_, section)| *section == key)
+            .map(|(_, section)| *section)
     }
 
     /// The registration pointers plane instance `instance` declares; none when it declares none.

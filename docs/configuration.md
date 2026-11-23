@@ -24,7 +24,7 @@ Both files support `${VAR}` environment interpolation before YAML is parsed. A m
 - [Environment variables](#environment-variables)
 - [Environment interpolation](#environment-interpolation)
 - [`config`, `config_version`, `telemetry`](#config)
-- [`providers.yaml`](#providersyaml)
+- [The connection library (`providers:`)](#the-connection-library-providers)
   - [Catalog fields](#catalog-fields)
   - [Health probing](#health-probing)
 - [`config.yaml`](#configyaml)
@@ -253,9 +253,231 @@ therefore does NOT interpolate cleanly if it is spliced into a double-quoted sca
 
 ---
 
-## `providers.yaml`
+## The connection library (`providers:`)
 
-A map of provider name → `ProviderDef`. The shipped catalog is a curated set of verified providers across the six supported protocols. You can add an entry for any OpenAI-compatible endpoint not already in the catalog.
+`providers:` is the one library of upstream connections for every plane. An **entry** is one connection to one
+upstream surface: where it is, what it speaks, how Busbar authenticates to it, how the peer is trusted, and what the
+operator consented to for it. A model API, an MCP server, an A2A agent and a decisions system are all entries of
+the same map, read by the same resolver. An entry is written in two places that never overlap: the **catalog**
+(`providers.yaml`) holds facts about endpoints, and `config.yaml` holds the credential and the consent.
+
+An entry is one connection, one protocol, one plane and one credential binding. Every question about it has one
+answer, read off the entry itself.
+
+### The keys of an entry
+
+One grammar serves a named entry and an inline one (a registration that writes the connection keys itself is an
+unnamed entry with the same keys, judged by the same resolver).
+
+| Key | Whose | Note |
+|---|---|---|
+| `protocol` | core reads, a plane defines | The word that names the owning plane. Core matches it against the dialect words the admitted planes declare and never reads its meaning. |
+| `base_url` or `url`; `command` | core | One destination per entry. `base_url` is the 1.5.5 spelling and is kept; `url` is the same key. Write one, never both. |
+| `api_key`; `auth`; the bound style's settings keys (`token_url`, `scope`, `subject`, ...) | core, then the auth image | Judged by that auth plugin's own schema, never by a plane. |
+| `upstream_credentials`, `tls`, `allow_private`, `insecure_transport`, `health`, `resource` | core | `allow_private` and `insecure_transport` are consent keys: operator document only. |
+| `error_map`, `path`, `path_base`, `model_capabilities`, and the dialect's options | the plane that declares `protocol` | Judged by that plane's provider schema. |
+| `allow_metadata_hosts` | retired | Refused (BUSBAR-3136); the first-boot migration removes it. |
+
+Any key that is none of these is refused at startup and in `--validate`, naming the entry and the key.
+
+### Two reference forms
+
+A registration either **names** an entry or **is** one.
+
+```yaml
+# named: the registration adds only its own plane's keys
+pools:
+  models:
+    claude-sonnet:
+      provider: anthropic
+```
+
+An inline registration writes the connection keys beside its own (an MCP server with `url`, `tls` and
+`allow_private`, for instance), and is an unnamed entry. Trust keys (`pin`, the approval cadence, `tools_allow`)
+stay on the registration in both forms: they are the record of a subject, not a property of the connection. An
+entry's own pin is `tls.pin_spki`.
+
+**`protocol` names the owning plane and is never restated on a reference.** The plane that declares an entry's
+`protocol` word owns the entry: its provider schema judges the entry's plane-owned keys, and only its registrations
+may reference it. A reference from another plane's block is refused, naming the entry, its protocol and both
+blocks. A plane that declares exactly one word (`mcp`, `a2a`) takes an entry that states none. A plane that
+declares several requires the entry to state one. One host that speaks two dialects is two entries, as the shipped
+catalog already has `openai` and `responses`.
+
+### Credentials
+
+An entry states its credential exactly one way, and a reference cannot restate it. The plane sees a handle, never
+the secret.
+
+- **The short form** is 1.5.5's, unchanged: `api_key: { env: VAR }` (or `file`, or a secret plugin), plus an
+  optional `auth` style word and that style's own settings keys. Core turns it into an implicit auth instance
+  private to the entry.
+- **A named instance:** `auth: <instance>` names an instance defined once under `identity-providers:`. That is how
+  one credential serves two entries.
+- **None:** `api_key: none` declares an upstream that takes no credential (a local Ollama or vLLM).
+
+What the binary does today: the short form reaches a model or decisions provider only. A registration (an MCP
+server under `tools.servers`, an A2A agent under `agents.agents`) does not present its entry's `api_key`. An entry
+it references that states a credential reference is refused: `its providers: entry carries api_key, which a
+registration's connection does not present; bind the credential with auth: on the entry`. Such an entry states
+`api_key: none`. A server that needs a credential writes its connection inline, without `provider:`, and binds the
+credential on the registration's own `auth:` (`auth: { bearer: { env: VAR } }`), because a reference may not
+restate `auth`.
+
+### Consent: `allow_private` and `insecure_transport`
+
+Consent is the operator's and is written under `providers.<name>` in `config.yaml` only. A catalog file that
+states `api_key`, `allow_private` or `insecure_transport` is refused, naming the file, the entry and the key.
+
+- `allow_private: true` lets the entry's own origin be a private or loopback address, which the destination guard
+  refuses otherwise. Cloud metadata stays refused.
+- `insecure_transport: { accept: plaintext, reason: "..." }` on an entry accepts plaintext for the entry's own
+  token endpoint (`token_url`), and only when that endpoint is on loopback. A plaintext dial to the entry's
+  upstream is accepted by the block of the plane that dials it (`pools.insecure_transport` for the model plane),
+  which covers every entry of that plane. The credential crosses in clear to loopback alone, whatever an entry
+  says ([the plaintext rule](#advancedtls)).
+
+A local server over plain HTTP, accepted:
+
+```yaml
+# providers.yaml (yours, not the shipped file)
+ollama:
+  protocol: openai
+  base_url: http://127.0.0.1:11434
+  error_map: {}
+```
+
+```yaml
+# config.yaml
+providers:
+  ollama:
+    api_key: none
+pools:
+  insecure_transport: { accept: plaintext, reason: "local Ollama on this host" }
+  models:
+    llama-local: { provider: ollama, upstream_model: "llama3.1:8b" }
+```
+
+### The catalog states facts, the config states consent
+
+The shipped `providers.yaml` lists endpoints for every plane, in one file. A shipped entry does nothing until the
+operator's `providers:` names it: the catalog never deploys, never holds a credential and never holds a consent
+key. An entry whose `protocol` no admitted plane declares is inert, with one warning line, until a registration
+references it (a reference then refuses boot, naming the plane to install). Your own catalog (`providers_file:` or
+`--providers`) is read the same way and may state `http://` destinations.
+
+### Naming
+
+A name is a label in one flat namespace, unique across planes, so the `provider` field of a usage or audit
+record identifies the surface and its credential. Use `<vendor>` for the vendor's model API or a vendor with one
+surface (`anthropic`, `typesafe`), and `<vendor>-<surface>` for any other (`anthropic-mcp`, `openai-decisions`,
+`openai-realtime`). Nothing parses the suffix: the plane comes from `protocol`. Every shipped name is kept as it was.
+
+### Four entries side by side
+
+Each example is a catalog entry, the operator's `providers:` line, and the registration that references it. Each
+validates as written (`busbar --validate`), and the `the_documented_library_examples_validate` test feeds each one
+to it.
+
+**An llm model.** The entry is 1.5.5's, unchanged; only `models:` moved inside `pools:`.
+
+```yaml
+# providers.yaml
+anthropic:
+  protocol: anthropic
+  base_url: https://api.anthropic.com
+  error_map: {}
+```
+
+```yaml
+# config.yaml
+providers:
+  anthropic:
+    api_key: { env: ANTHROPIC_KEY }
+pools:
+  models:
+    claude-sonnet:
+      provider: anthropic
+      max_concurrent: 20
+  balanced:
+    members: [{ model: claude-sonnet }]
+```
+
+**An MCP server.** A registration takes no `api_key` from its entry ([Credentials](#credentials)), so this one
+is a keyless public server, as the shipped catalog lists it.
+
+```yaml
+# providers.yaml
+microsoft-learn-mcp:
+  protocol: mcp
+  url: https://learn.microsoft.com/api/mcp
+```
+
+```yaml
+# config.yaml
+providers:
+  microsoft-learn-mcp:
+    api_key: none
+tools:
+  format: 2
+  resource: { authorization_servers: ["https://auth.internal.example"] }
+  servers:
+    learn:
+      provider: microsoft-learn-mcp
+      pin: { mechanism: unpinned }
+```
+
+**An A2A agent.** The agent is identified by its pinned issuer key; the entry states no credential, as for an MCP
+server.
+
+```yaml
+# providers.yaml
+planner-a2a:
+  protocol: a2a
+  url: https://planner.vendor.example/a2a
+```
+
+```yaml
+# config.yaml
+providers:
+  planner-a2a:
+    api_key: none
+agents:
+  format: 2
+  agents:
+    planner:
+      provider: planner-a2a
+      pin: { mechanism: jws_issuer_key }
+trust:
+  agents:
+    planner:
+      root: { mechanism: jws_issuer_key, key: "MCowBQYDK2VwAyEAwaeFsg2AcaNLErUxrLhnt8SnYLoWai+5JzdzFCWRelI=" }
+```
+
+**A decisions model.** The entry states the protocol; the reference does not.
+
+```yaml
+# providers.yaml
+typesafe:
+  protocol: jev
+  base_url: https://api.typesafe.ai
+```
+
+```yaml
+# config.yaml
+providers:
+  typesafe:
+    api_key: { env: TYPESAFE_KEY }
+decisions:
+  catalog:
+    classifier: { description: "Ticket classifier", release_date: "2026-11-19" }
+  models:
+    classifier:
+      provider: typesafe
+      upstream_model: classifier-v1
+  rate_card:
+    classifier: { units: { decision: 1, request: 0, input_tokens: 0, output_tokens: 0 } }
+```
 
 ### Provider options
 
@@ -295,14 +517,15 @@ providers:
   they select the account that is billed, so the configured value always goes out and a caller's
   value never does.
 - A `providers.yaml` catalog entry follows the same rule: it may set options, and any other key
-  fails startup, naming the file and the key. This applies to every entry, deployed or not.
-  the first-boot migration reports stray catalog keys.
+  fails startup, naming the file and the key. A catalog also states endpoints only: `api_key`,
+  `allow_private` and `insecure_transport` are refused in it. The first-boot migration reports stray
+  catalog keys.
 
 ### Catalog fields
 
 | Field | Type | Required | Default | Notes |
 |---|---|---|---|---|
-| `protocol` | string | **yes** (catalog) | n/a | The wire protocol (dialect) the provider speaks, one of the words the loaded planes declare (the LLM plane: `anthropic`, `openai`, `gemini`, `bedrock`, `responses`, `cohere`, `bedrock-invoke`; the decisions plane: `jev`, `nanojev`, `gemini-decisions`, `openai-decisions`; the streaming plane: its realtime words, `openai` and `gemini`). Required in the catalog; there is no default. In a `config.yaml` provider entry an omitted `protocol` falls back to the catalog's value. A word no loaded plane declares is a startup error once a model reaches it, naming the supported words. |
+| `protocol` | string | **yes** (catalog) | n/a | The wire protocol (dialect) the provider speaks, one of the words the loaded planes declare (the LLM plane: `anthropic`, `openai`, `gemini`, `bedrock`, `responses`, `cohere`, `bedrock-invoke`; the decisions plane: `jev`, `nanojev`, `gemini-decisions`, `openai-decisions`; the streaming plane: `openai_realtime`, `gemini_live`; `twilio_media_streams` is a caller-side word, not a provider protocol). The word names the one plane that owns the entry, and a reference never restates it. Required in the catalog unless the owning plane declares exactly one word (`mcp`, `a2a`); there is no default. In a `config.yaml` provider entry an omitted `protocol` falls back to the catalog's value. A word no loaded plane declares leaves the entry inert, and refuses boot once a registration references it. |
 | `base_url` | string | **yes** | n/a | Scheme + host (+ optional path prefix). Must start with `https://` for external endpoints. An `http://` URL in the catalog is not blocked at parse time but will be rejected by the SSRF guard on deployment use. Trailing slash is trimmed. |
 | `error_map` | map<string, string> | no | `{}` | Maps a provider-specific error **code string** (from the JSON error body) to a canonical disposition class. Valid values: `rate_limit`, `overloaded`, `server_error`, `timeout`, `network`, `auth`, `billing`, `client_error`, `context_length`. An unrecognized class value is a startup error. HTTP-status classification (401→auth, 429→rate_limit, 5xx→server_error, etc.) applies automatically without an `error_map`; this field is only for provider-specific JSON codes. |
 | `path` | string | no | Protocol's standard path | Overrides the upstream request path appended to `base_url`. Must begin with `/`. Static, ignores the per-request model. Use when the API version is in `base_url` and the endpoint path differs from the protocol default (e.g. `/chat/completions` without `/v1`). |
@@ -338,6 +561,52 @@ zai-api:
 ### Per-provider deployment overrides
 
 In `config.yaml`, a provider entry may selectively override the catalog's `protocol`, `base_url`, `error_map` (merged: deployment entries win per code), `path`, `path_base`, `auth`, `token_url`, `scope`, `subject`, and `health`. The only always-required field in the deployment entry is `api_key` (a secret reference).
+
+### Deployment entry (`providers:` in `config.yaml`)
+
+
+| Field | Type | Required | Default | Notes |
+|---|---|---|---|---|
+| `api_key` | secret reference | **yes** | n/a | The upstream credential as a secret reference: `{ env: VAR }`, `{ file: /path }`, `{ module: <secret-plugin>, settings: {...} }`, or the bare scalar `none`. Resolved once at boot, **fail-closed**: a reference that does not resolve (unset variable, missing or empty file, unknown module, secret-plugin error) **refuses boot** under `BUSBAR-8020` and fails `--validate` — it never degrades to an empty credential. `api_key: none` declares an upstream that takes NO credential (a local ollama or vLLM, reached under the [destination guard](#advanced)): the lane starts, no auth header is sent, and the health prober skips it. `none` is rejected with `auth: jwt-bearer` and `auth: oauth-client-credentials`, which mint their token FROM the credential. Omitting `api_key` is still an error. |
+| `protocol` | string | no | Catalog value | Override the catalog protocol. Rarely needed. An omitted value takes the catalog entry's `protocol`, which is required there. |
+| `base_url` | string | no | Catalog value | Override the upstream base URL. Must use `https://` for public/external hosts. The scheme check admits plain `http://` for a private or loopback host (e.g. a local Ollama or vLLM instance); the connection itself is still judged by the [destination guard](#outbound), so a private or loopback host also needs `allow_private: true` on the entry. Cloud-metadata hosts are blocked regardless of scheme (see SSRF guard). |
+| `error_map` | map<string, string> | no | `{}` merged onto catalog | Merged with the catalog's `error_map`; deployment entries win per code. |
+| `path` | string | no | Catalog value | Override the upstream path. Must begin with `/`. |
+| `path_base` | string | no | Catalog value | Override the URL-model base segment (Gemini or Anthropic), keeping the per-request verb suffix. Must begin with `/`. For Gemini-on-Vertex and Claude-on-Vertex. |
+| *provider options* | per name | no | none | Any value the provider's own API accepts in a request header or query parameter, written under the provider's own name directly in the entry (see [Provider options](#provider-options)). |
+| `auth` | string | no | Catalog value | The egress auth style: a word declared by an admitted `kind: auth` plugin, or a `module:` instance name (see the catalog `auth` field above). |
+| `token_url` | string | no | Catalog value | OAuth token endpoint for `oauth-client-credentials`. |
+| `insecure_transport` | object | no | none | `{ accept: plaintext | unverified_tls | [..], reason: "..." }`: this connection's own acceptance. Every dial to the provider's own destination is judged by it, never a dial to another provider in the same plane; a provider that states none is judged by its plane section's acceptance. The same key is a core connection key of an inline registration. The outbound auth binding Busbar opens for the provider's `auth` style (no config block names it) takes it toward the provider's `token_url` too, and only when the provider has one (with no `token_url` that binding dials with verified TLS only, whatever endpoint its style reaches): refused (BUSBAR-3163) when the effective `token_url` is not on a loopback host (127.0.0.0/8, `::1`, `localhost`), and refused when the provider's `auth` names an `identity-providers:` instance (write `insecure_transport` on that instance instead). Never in `providers.yaml`. The credential crosses in clear to loopback alone (see [the plaintext rule](#advancedtls)). The first-boot upgrade writes it for a 1.5.5 provider whose `token_url` is `http://` on loopback, and reports a `token_url` that is `http://` on any other host (BUSBAR-3160). |
+| `scope` | string | no | Catalog value | OAuth scope for `oauth-client-credentials`. |
+| `subject` | string | no | Catalog value | JWT-bearer assertion `sub` claim (RFC 7523 §3) for `jwt-bearer`. Opt-in. See the catalog `subject` row above; unset means no `sub` claim, the correct default for a plain Vertex AI service account. |
+| `health` | object | no | Catalog value | Override the catalog's health probe config. |
+| `allow_private` | bool | no | `false` | Lets this provider's own configured origin be a private or loopback address (the destination guard refuses one otherwise). Operator consent: refused in `providers.yaml`. Cloud metadata stays refused. |
+| `allow_metadata_hosts` | list<string> | no | — | **Retired in 1.6.0 and refused** (BUSBAR-3136): cloud metadata is refused for every outbound connection and no configuration admits it. the first-boot migration removes it (BUSBAR-3411). |
+
+**Credential format by protocol** (the VALUE the `api_key` reference resolves to):
+
+| Protocol | Resolved credential format | How it's sent |
+|---|---|---|
+| `anthropic` | API key (`sk-ant-api…`) or OAuth token (`sk-ant-oat…`) | `x-api-key: <key>` for API keys; `Authorization: Bearer <key>` for OAuth tokens. Mode is inferred from the key prefix; both headers are sent if the prefix is unrecognized. `anthropic-version` header is always added. |
+| `openai` / `responses` / `cohere` | API key | `Authorization: Bearer <key>` |
+| `openai` + `auth: api-key` (Azure) | API key | `api-key: <key>` |
+| `gemini` | API key | `x-goog-api-key: <key>` |
+| `bedrock` | `ACCESS_KEY_ID:SECRET_ACCESS_KEY` or `ACCESS_KEY_ID:SECRET_ACCESS_KEY:SESSION_TOKEN` | AWS SigV4: signed per request. Region is parsed from the host in `base_url` (e.g. `bedrock-runtime.us-east-1.amazonaws.com`). |
+
+```yaml
+providers:
+  anthropic:
+    api_key: { env: ANTHROPIC_KEY }
+  openai:
+    api_key: { env: OPENAI_KEY }
+  gemini:
+    api_key: { file: /run/secrets/gemini-key }
+    health:
+      mode: dead
+      interval_secs: 60
+  bedrock-us-east-1:
+    api_key: { env: AWS_BEDROCK_CREDS }   # ACCESS:SECRET or ACCESS:SECRET:SESSION
+```
 
 ### Health probing
 
@@ -499,6 +768,7 @@ auth:
 | Field | Type | Required | Default | Notes |
 |---|---|---|---|---|
 | `signing_key` | secret reference | **when `keys` is in the chain** | none | The ed25519 key Busbar signs + verifies virtual-key tokens with, as a secret reference (the canonical `{ module: <secret-plugin>, settings: {…} }` form, or a shorthand an admitted secret module declares; never an inline literal). Fleet-shared (every node verifying the same tokens resolves the same key). **Required whenever the data-plane chain names the built-in `keys` verifier**; its absence there fails `--validate`/boot. Busbar does **not** auto-generate one. Generate a key with `busbar --generate-signing-key`. Rotating it revokes every outstanding key. |
+| `signing_keys_verify_only` | list of secret references | none | At most 2 older delegate-signing keys, each parsed like `signing_key`. A delegated credential (`bbd_...`) verifies against `signing_key` plus these; minting uses `signing_key` only. Refused at load when a key equals `signing_key`, when more than 2 are listed, or when `signing_key` is absent. Used for rotation (see [Rotating the signing key](#rotating-the-signing-key-with-delegated-credentials)). |
 | `chain` | list of provider NAMES | **yes** | none | The ordered DATA-PLANE authentication chain: the **sole** authority over whether a data-plane request needs a credential (the admin token never gates the data plane; see the axis note below). Each entry is a bare NAME: a built-in (`keys`, or `anonymous` for callers presenting no credential) or a key of the top-level `identity-providers:` map. A name that is neither is a **hard startup error** (fail-closed: never a silently-skipped identity provider). An empty chain, or a config with no `auth:` block, is refused at boot: an open relay is written explicitly as `chain: [anonymous]`, granted under `role_bindings.anonymous`. When the chain names `keys`, a **usable admin mint path** must exist (an `admin-tokens` provider with its `settings`, or an admin provider granting `full`). Otherwise no virtual key could ever be minted and the data plane would reject every request, so it is a **hard startup error**. A configured auth plugin that cannot be loaded (missing/untrusted tarball, wrong kind, `plugins.enabled: false`, or an ABI failure) is likewise a **hard startup error**. |
 | `admin_auth` | list of provider NAMES | no | `[admin-tokens, keys]` | The chain gating `/api/v1/admin/*`, same bare-name references as `chain`. The `admin-tokens` provider carries the operator credential as the SHA-256 of the admin token in its `settings` (`settings: { sha256: "<64 lower-case hex>" }`). `[]` is refused at boot: there is no open admin posture. |
 | `role_bindings` | map | no | `{}` | Role policy, NESTED BY PROVIDER NAME: `role_bindings.<provider>.<role> -> { allowed_pools?, group?, admin_scope?, verbs? }`. Keying by NAME (not by the backing plugin's own name) is what lets two named providers share one module and still hold independent grants. See below. |
@@ -549,6 +819,33 @@ and nothing lists state across anonymous callers.
 `"issued": [{"kind": "sigv4", "public_id": ..., "secret": ...}]`, the access key id and secret
 access key (the secret shown once). Busbar verifies the inbound SigV4 signature natively
 (including body-hash integrity), then applies the key's group limits and pool ACL.
+
+#### `auth.policy.delegated_mint`: delegated credentials
+
+Lets a principal delegate a strict subset of its own authority as a Busbar-signed, short-lived, self-contained token (`bbd_...`). A delegate is a signed token, never a stored key: minting writes nothing, so nothing here counts live delegates. This block is the policy only; `enabled` gates the delegation endpoint and the host ops. Off by default.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | bool | `false` | Gates the endpoint and the ops. |
+| `principals` | `{groups, labels, ids}` | empty | Who may delegate. Empty with `enabled: true` is refused at load (nobody could delegate). |
+| `max_ttl` | duration | none | Longest delegate TTL. Required when `enabled`; above `24h` is refused at load; also clamped by `auth.policy.max_ttl`. |
+| `max_depth` | integer | `1` | Longest chain. `1` means a delegate cannot delegate; `1` to `3`, else refused at load. |
+| `require_ceiling` | bool | `false` | A delegate must carry a spend ceiling. |
+| `max_ceiling_micros` | integer | none | Upper bound on a delegate's spend ceiling (above zero). |
+| `rate` | `{max, window}` | `{max: 10, window: 1m}` | Mints per principal per window, counted per node; `window` is a duration. |
+| `instances` | map | empty | Host-op callers, each key a loaded plane instance (else refused at load). No per-instance keys exist yet; any key under an instance is refused. Absent: no plane may mint. |
+
+A reload is validated by the same rules. A reload that turns `enabled` off stops new mints at once and leaves live delegated tokens valid until they expire (`exp`) or are revoked.
+
+##### Rotating the signing key with delegated credentials
+
+Three steps; no delegate fails in any step, including a fleet that is mid-rollout:
+
+1. Add the NEW key to `auth.signing_keys_verify_only` on every node.
+2. Swap: put the new key in `auth.signing_key` and the OLD key in `auth.signing_keys_verify_only`, on every node.
+3. After `delegated_mint.max_ttl` has passed, remove the old key from `auth.signing_keys_verify_only`.
+
+Dropping the old key at once (emergency rotation) invalidates every live delegated token. Rotating `auth.signing_key` still revokes every stored `bbk_` key.
 
 #### `auth.role_bindings`: provider-scoped role policy
 
@@ -838,50 +1135,7 @@ plugin's own documentation.
 
 ### `providers`
 
-Declares which catalog providers this deployment uses and supplies the env var holding each one's credential.
-
-| Field | Type | Required | Default | Notes |
-|---|---|---|---|---|
-| `api_key` | secret reference | **yes** | n/a | The upstream credential as a secret reference: `{ env: VAR }`, `{ file: /path }`, `{ module: <secret-plugin>, settings: {...} }`, or the bare scalar `none`. Resolved once at boot, **fail-closed**: a reference that does not resolve (unset variable, missing or empty file, unknown module, secret-plugin error) **refuses boot** under `BUSBAR-8020` and fails `--validate` — it never degrades to an empty credential. `api_key: none` declares an upstream that takes NO credential (a local ollama or vLLM, reached under the [destination guard](#advanced)): the lane starts, no auth header is sent, and the health prober skips it. `none` is rejected with `auth: jwt-bearer` and `auth: oauth-client-credentials`, which mint their token FROM the credential. Omitting `api_key` is still an error. |
-| `protocol` | string | no | Catalog value | Override the catalog protocol. Rarely needed. An omitted value takes the catalog entry's `protocol`, which is required there. |
-| `base_url` | string | no | Catalog value | Override the upstream base URL. Must use `https://` for public/external hosts. The scheme check admits plain `http://` for a private or loopback host (e.g. a local Ollama or vLLM instance); the connection itself is still judged by the [destination guard](#outbound), so a private or loopback host also needs `allow_private: true` on the entry. Cloud-metadata hosts are blocked regardless of scheme (see SSRF guard). |
-| `error_map` | map<string, string> | no | `{}` merged onto catalog | Merged with the catalog's `error_map`; deployment entries win per code. |
-| `path` | string | no | Catalog value | Override the upstream path. Must begin with `/`. |
-| `path_base` | string | no | Catalog value | Override the URL-model base segment (Gemini or Anthropic), keeping the per-request verb suffix. Must begin with `/`. For Gemini-on-Vertex and Claude-on-Vertex. |
-| *provider options* | per name | no | none | Any value the provider's own API accepts in a request header or query parameter, written under the provider's own name directly in the entry (see [Provider options](#provider-options)). |
-| `auth` | string | no | Catalog value | The egress auth style: a word declared by an admitted `kind: auth` plugin, or a `module:` instance name (see the catalog `auth` field above). |
-| `token_url` | string | no | Catalog value | OAuth token endpoint for `oauth-client-credentials`. |
-| `insecure_transport` | object | no | none | `{ accept: plaintext \| unverified_tls \| [..], reason: "..." }`: this connection's own acceptance. Every dial to the provider's own destination is judged by it, never a dial to another provider in the same plane; a provider that states none is judged by its plane section's acceptance. The same key is a core connection key of an inline registration. The outbound auth binding Busbar opens for the provider's `auth` style (no config block names it) takes it toward the provider's `token_url` too, and only when the provider has one (with no `token_url` that binding dials with verified TLS only, whatever endpoint its style reaches): refused (BUSBAR-3163) when the effective `token_url` is not on a loopback host (127.0.0.0/8, `::1`, `localhost`), and refused when the provider's `auth` names an `identity-providers:` instance (write `insecure_transport` on that instance instead). Never in `providers.yaml`. The credential crosses in clear to loopback alone (see [the plaintext rule](#advancedtls)). The first-boot upgrade writes it for a 1.5.5 provider whose `token_url` is `http://` on loopback, and reports a `token_url` that is `http://` on any other host (BUSBAR-3160). |
-| `scope` | string | no | Catalog value | OAuth scope for `oauth-client-credentials`. |
-| `subject` | string | no | Catalog value | JWT-bearer assertion `sub` claim (RFC 7523 §3) for `jwt-bearer`. Opt-in. See the catalog `subject` row above; unset means no `sub` claim, the correct default for a plain Vertex AI service account. |
-| `health` | object | no | Catalog value | Override the catalog's health probe config. |
-| `allow_private` | bool | no | `false` | Lets this provider's own configured origin be a private or loopback address (the destination guard refuses one otherwise). Operator consent: refused in `providers.yaml`. Cloud metadata stays refused. |
-| `allow_metadata_hosts` | list<string> | no | — | **Retired in 1.6.0 and refused** (BUSBAR-3136): cloud metadata is refused for every outbound connection and no configuration admits it. the first-boot migration removes it (BUSBAR-3411). |
-
-**Credential format by protocol** (the VALUE the `api_key` reference resolves to):
-
-| Protocol | Resolved credential format | How it's sent |
-|---|---|---|
-| `anthropic` | API key (`sk-ant-api…`) or OAuth token (`sk-ant-oat…`) | `x-api-key: <key>` for API keys; `Authorization: Bearer <key>` for OAuth tokens. Mode is inferred from the key prefix; both headers are sent if the prefix is unrecognized. `anthropic-version` header is always added. |
-| `openai` / `responses` / `cohere` | API key | `Authorization: Bearer <key>` |
-| `openai` + `auth: api-key` (Azure) | API key | `api-key: <key>` |
-| `gemini` | API key | `x-goog-api-key: <key>` |
-| `bedrock` | `ACCESS_KEY_ID:SECRET_ACCESS_KEY` or `ACCESS_KEY_ID:SECRET_ACCESS_KEY:SESSION_TOKEN` | AWS SigV4: signed per request. Region is parsed from the host in `base_url` (e.g. `bedrock-runtime.us-east-1.amazonaws.com`). |
-
-```yaml
-providers:
-  anthropic:
-    api_key: { env: ANTHROPIC_KEY }
-  openai:
-    api_key: { env: OPENAI_KEY }
-  gemini:
-    api_key: { file: /run/secrets/gemini-key }
-    health:
-      mode: dead
-      interval_secs: 60
-  bedrock-us-east-1:
-    api_key: { env: AWS_BEDROCK_CREDS }   # ACCESS:SECRET or ACCESS:SECRET:SESSION
-```
+The connection library: one entry per upstream, for every plane. Its keys, its two reference forms, its credentials and its consent keys are documented once, in [The connection library (`providers:`)](#the-connection-library-providers); the keys a deployment entry states are in [Deployment entry](#deployment-entry-providers-in-configyaml).
 
 **Reserved name:** a provider named `admin` (or any name beginning with `admin/`) is a startup error.
 
@@ -1405,7 +1659,6 @@ tools:
     acme:
       url: https://tools.acme.example/mcp
       tls: { pin_spki: ["sha256:<64 lowercase hex>"] }
-      core_upstream: true
       pin: { mechanism: cert_spki }
       tools_allow:
         search_code: { description: Search the code index. }   # allowed; approved under trust
