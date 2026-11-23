@@ -26,6 +26,7 @@
       "crates/busbar-kernel/src/auth/login_limits/mod.rs": ["CredentialDoor"],
       "crates/busbar-kernel/src/auth/self_keys.rs": ["SelfGroupProvisioner", "SelfServeKeys"],
       "crates/busbar-kernel/src/auth/verdicts.rs": ["VerdictCache"],
+      "crates/busbar-kernel/src/breaker_readout.rs": ["BreakerReadout"],
       "crates/busbar-kernel/src/channels/carrier.rs": ["Demuxer", "Wires"],
       "crates/busbar-kernel/src/channels/mod.rs": ["SessionSignals", "UpstreamChannels"],
       "crates/busbar-kernel/src/channels/stdio.rs": ["HeldHttp", "SpawnSecrets"],
@@ -90,7 +91,7 @@
   "a4_late_binding": {
     "crates/busbar-kernel/src/admin/seam.rs": {"once_dyn": 1, "by": "W3.11 (judgement: once W3.7 folds admin in, the slot names its concrete type)"},
     "crates/busbar-kernel/src/governance/recovery.rs": {"once_dyn": 1, "attach": 1, "by": "W3.11"},
-    "crates/busbar-kernel/src/governance/unit_checkpoint.rs": {"once_dyn": 1, "attach": 1, "by": "W3.11"},
+    "crates/busbar-kernel/src/governance/unit_checkpoint.rs": {"attach": 1, "by": "W3.11"},
     "crates/busbar-kernel/src/plane_driver/money/observations.rs": {"attach": 1, "by": "W6.6 (judgement: a domain re-bind of a unit's observation scope, not a seam; the unit rewrite folds it)"},
     "crates/busbar-kernel/src/state.rs": {"attach": 1, "by": "W3.11"}
   },
@@ -104,8 +105,6 @@
     }
   },
   "admitted": {
-    "crates/busbar-contract/src/conn.rs Conns": "Owner ruling D229-PM (22 Nov, PM default): spec/arch/DESIGN-REFINE.md section 22 freezes this trait as a real boundary; its consumers (contract conn::admissions AdmissionAuthority, kernel plane_driver far_end Egress, core-oauth2) sit below busbar-core-connector and cannot name Connector, its one impl.",
-    "crates/busbar-contract/src/conn.rs DeclaredConns": "Owner ruling D229-PM (22 Nov, PM default): spec/arch/DESIGN-REFINE.md section 22 freezes this trait as a real boundary; its consumers (contract conn::admissions AdmissionAuthority, kernel plane_driver far_end Egress, core-oauth2) sit below busbar-core-connector and cannot name Connector, its one impl.",
-    "crates/busbar-contract/src/conn.rs PollConns": "Owner ruling D229-PM (22 Nov, PM default): spec/arch/DESIGN-REFINE.md section 22 freezes this trait as a real boundary; its consumers (contract conn::admissions AdmissionAuthority, kernel plane_driver far_end Egress, core-oauth2) sit below busbar-core-connector and cannot name Connector, its one impl."
+    "crates/busbar-kernel/src/breaker_readout.rs BreakerReadout": "Owner ruling D5008 (21 Nov, T64 split): the App-side breaker read handle is a kernel trait that root registers on App when it builds plane seats; its one impl (root SeatBreakers over the plane seats) sits above busbar-kernel, which cannot name it."
   }
 }

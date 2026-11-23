@@ -242,7 +242,7 @@ pub struct IssuerSeam {
     pub proof_scheme: &'static str,
 
     /// The (lowercase) name of the head field a proof of possession is carried in. Once a proof
-    /// is judged it is spent: no chain member and no plane is handed that field.
+    /// is judged it is spent: no chain member and nothing downstream of the gate is lent that field.
     pub proof_field: &'static str,
 
     /// What a caller is told when its sender-constrained presentation is refused, in the owner's
