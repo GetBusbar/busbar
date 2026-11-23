@@ -2890,6 +2890,37 @@ fn read_text(path: &Path) -> Result<String, SpecError> {
         .map_err(|error| SpecError::new(format!("{}: {error}", path.display())))
 }
 
+/// Load only a table-named case; prerequisites receive the same document checks as cell cases.
+fn load_case(dir: &Path, root: Option<&Path>, id: &str) -> Result<Case, SpecError> {
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err(SpecError::new(format!("invalid case identifier {id}")));
+    }
+    let file = format!("{id}.json");
+    let path = dir.join("cases").join(&file);
+    let bytes = std::fs::read(&path)
+        .map_err(|error| SpecError::new(format!("{}: {error}", path.display())))?;
+    let read = case(&file, &bytes)?;
+    if read.id != id {
+        return Err(SpecError::new(format!("{file}: case id is {}", read.id)));
+    }
+    for dropped in &read.dropped {
+        let root = root.ok_or_else(|| {
+            SpecError::new(format!(
+                "{file}: no plane repository above {} to read {} in",
+                dir.display(),
+                dropped.doc
+            ))
+        })?;
+        let doc = read_text(&root.join(&dropped.doc))?;
+        named_line(&dropped.doc, &doc, &dropped.says)?;
+    }
+    Ok(read)
+}
+
 impl Table {
     /// Read the table in `dir` (`<plane>-plugin/tests/vendor_spec/xdialect/`): its cells, every
     /// shape (each document verified first), every case a cell names, and its deployment.
@@ -2913,29 +2944,7 @@ impl Table {
         let mut problems = Vec::new();
         for cell in &cells {
             if !cases.contains_key(&cell.case) {
-                let file = format!("{}.json", cell.case);
-                let path = dir.join("cases").join(&file);
-                let bytes = std::fs::read(&path)
-                    .map_err(|error| SpecError::new(format!("{}: {error}", path.display())))?;
-                let read = case(&file, &bytes)?;
-                for dropped in &read.dropped {
-                    let Some(root) = &root else {
-                        problems.push(format!(
-                            "{file}: no plane repository above {} to read {} in",
-                            dir.display(),
-                            dropped.doc
-                        ));
-                        continue;
-                    };
-                    match read_text(&root.join(&dropped.doc)) {
-                        Ok(doc) => {
-                            if let Err(e) = named_line(&dropped.doc, &doc, &dropped.says) {
-                                problems.push(format!("{file}: {e}"));
-                            }
-                        }
-                        Err(e) => problems.push(format!("{file}: {e}")),
-                    }
-                }
+                let read = load_case(dir, root.as_deref(), &cell.case)?;
                 cases.insert(cell.case.clone(), read);
             }
             let Some(case) = cases.get(&cell.case) else {
@@ -2964,6 +2973,36 @@ impl Table {
                         }
                     }
                     Some(_) => {}
+                }
+            }
+        }
+        let mut pending: Vec<String> = cases.keys().cloned().collect();
+        while let Some(id) = pending.pop() {
+            let case = &cases[&id];
+            let mut required = Vec::new();
+            for spelling in case.caller.values() {
+                if spelling["before"].is_null() {
+                    continue;
+                }
+                let before = spelling["before"].as_array().ok_or_else(|| {
+                    SpecError::new(format!("{id}: before is a list of prerequisite cases"))
+                })?;
+                for prerequisite in before.iter() {
+                    required.push(string_member(&id, prerequisite, "case")?);
+                }
+            }
+            for id in required {
+                if !cases.contains_key(&id) {
+                    let prerequisite = load_case(dir, root.as_deref(), &id)?;
+                    if prerequisite
+                        .caller
+                        .values()
+                        .any(|side| !side["before"].is_null())
+                    {
+                        return Err(SpecError::new(format!("{id}: prerequisites cannot nest")));
+                    }
+                    cases.insert(id.clone(), prerequisite);
+                    pending.push(id);
                 }
             }
         }
