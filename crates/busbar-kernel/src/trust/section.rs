@@ -155,6 +155,8 @@ pub fn parse_section(
     Ok(book)
 }
 
+/// A section's registrations: every top-level key that is not one of core's reserved words
+/// (`PLANE_RESERVED_WORDS`, the ONE list a registration may never take, `BUSBAR-3101`).
 pub(crate) fn registrations(
     value: &busbar_contract::yaml::Value,
 ) -> impl Iterator<Item = (&str, &busbar_contract::yaml::Value)> {
@@ -163,11 +165,7 @@ pub(crate) fn registrations(
         .into_iter()
         .flat_map(|m| m.iter())
         .filter_map(|(k, v)| k.as_str().map(|k| (k, v)))
-        .filter(|(k, _)| {
-            !busbar_contract::section::RESERVED_SECTION_KEYS.contains(k)
-                && *k != busbar_contract::section::RESERVED_WORK_KEY
-                && *k != busbar_contract::section::RESERVED_POOLS_KEY
-        })
+        .filter(|(k, _)| !busbar_contract::section::PLANE_RESERVED_WORDS.contains(k))
 }
 
 fn pin(
