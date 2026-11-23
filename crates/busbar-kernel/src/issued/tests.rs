@@ -56,7 +56,7 @@ async fn issued_lookup_requires_exact_instance_kind_grant_and_current_live_crede
     );
 }
 
-fn aws() -> IssuedShape {
+fn example_shape() -> IssuedShape {
     IssuedShape {
         id_prefix: "AKIA".into(),
         id_len: 20,
@@ -70,8 +70,8 @@ fn aws() -> IssuedShape {
 #[test]
 fn a_declared_kind_answers_its_shape_and_an_undeclared_one_refuses_with_core_text() {
     let shapes = IssuedShapes::new(vec![("sigv4", aws())]);
-    assert_eq!(shapes.get("sigv4"), Some(&aws()));
-    assert_eq!(shapes.for_issuing("sigv4"), Ok(&aws()));
+    assert_eq!(shapes.get("sigv4"), Some(&example_shape()));
+    assert_eq!(shapes.for_issuing("sigv4"), Ok(&example_shape()));
     assert_eq!(
         IssuedShapes::new(Vec::new()).for_issuing("sigv4"),
         Err("no admitted auth plugin uses issued credentials of kind `sigv4`".to_owned())

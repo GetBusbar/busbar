@@ -40,7 +40,7 @@ pub(crate) fn section_key_static(grammar: &Grammar, instance: &str) -> &'static 
 
 /// The top-level key of a plane instance's section: the root term the plane states, else its
 /// instance name. A term that is a core section's key yields the instance name (a plane cannot take
-/// a core key; ROOT-TERM-CUT: `pools` is no core key, so it is the llm plane's root term).
+/// a core key; ROOT-TERM-CUT: `pools` is no core key, so a plane may state it as its root term).
 #[must_use]
 pub fn section_key<'a>(root_term: Option<&'a str>, instance: &'a str) -> &'a str {
     root_term
@@ -298,14 +298,14 @@ mod tests {
     #[test]
     fn the_issuer_resources_include_each_route_audience_of_an_http_instance() {
         let routes = super::super::min3::RouteAudiences::from([
-            (("models".into(), 2), "https://gw.example/llm".into()),
+            (("models".into(), 2), "https://gw.example/alpha".into()),
             (("tools".into(), 1), "https://tools.example".into()),
             (("quiet".into(), 1), "https://quiet.example".into()),
         ]);
         assert_eq!(
             plane_audiences(&routes, |instance| instance != "quiet"),
             vec![
-                "https://gw.example/llm".to_owned(),
+                "https://gw.example/alpha".to_owned(),
                 "https://tools.example".to_owned()
             ]
         );
@@ -346,12 +346,12 @@ mod tests {
         for key in ["listen", "providers", "hooks", "oauth_as", "groups"] {
             assert!(is_core_key(key), "{key}");
         }
-        // ROOT-TERM-CUT: the 1.5.5 root keys of the llm plane are no core section any more; each is
+        // ROOT-TERM-CUT: the 1.5.5 root keys of a plane are no core section any more; each is
         // a word of that plane's `pools:` block, so `pools` is free to be its root term.
         for key in ["models", "pools", "rate_card", "per_request_fee"] {
             assert!(!is_core_key(key), "{key}");
         }
-        assert!(!is_core_key("mcp"));
+        assert!(!is_core_key("plane-a"));
         assert!(!is_core_key("tools"));
     }
 }

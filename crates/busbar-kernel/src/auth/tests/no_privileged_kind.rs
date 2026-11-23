@@ -33,7 +33,7 @@ fn a_walk_kind_pool_declared_by_two_images_is_contested() {
 /// The same rule, word for word, for a kind core never heard of: the grammar has no exemption.
 #[test]
 fn every_kind_is_judged_by_the_same_rule() {
-    for kind in ["pool", "mcp_server", "agent", "some_future_kind"] {
+    for kind in ["pool", "beta_kind", "agent", "some_future_kind"] {
         let first: [Box<str>; 1] = [kind.into()];
         let second: [Box<str>; 1] = [kind.into()];
         let claims = [

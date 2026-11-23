@@ -1120,7 +1120,7 @@ mod tests {
                 status: 0,
                 state: plane::WORK_LIVE,
                 reference: "wk-1",
-                target: "/v1beta/interactions/abc?alt=sse",
+                target: "/v1/example/abc?alt=sse",
             },
             WorkAnswer {
                 check: 3,
@@ -1143,7 +1143,7 @@ mod tests {
                 plane::WORK_LIVE,
                 &[
                     (tag::WK_REF, "wk-1"),
-                    (tag::WK_TARGET, "/v1beta/interactions/abc?alt=sse"),
+                    (tag::WK_TARGET, "/v1/example/abc?alt=sse"),
                 ],
             ),
             (3, refused::R_UNSUPPORTED, 0, &[]),
@@ -1373,7 +1373,7 @@ mod tests {
         );
     }
 
-    /// A describe answer declaring `openai` with one row built by `build`.
+    /// A describe answer declaring one dialect with one row built by `build`.
     fn one_row(build: impl FnOnce(&mut Reply)) -> Result<Vec<DialectAuthOwned>, RecErr> {
         let mut w = Reply::new();
         w.put_text(tag::D_DIALECT, "openai").expect("fits");
@@ -1497,13 +1497,13 @@ mod tests {
         );
         // The signing texts are not header names: mixed case is in the charset.
         assert!(one_row(|w| row(w, "openai", PRESENT_SIGN, |n| {
-            n.put_text(tag::DA_SIGN_SERVICE, "Bedrock")?;
+            n.put_text(tag::DA_SIGN_SERVICE, "Alpha")?;
             n.put_text(tag::DA_REGION_DEFAULT, "us-east-1")
         }))
         .is_ok());
         assert_eq!(
             one_row(|w| row(w, "openai", PRESENT_SIGN, |n| {
-                n.put_text(tag::DA_SIGN_SERVICE, "bed/rock")?;
+                n.put_text(tag::DA_SIGN_SERVICE, "alp/ha")?;
                 n.put_text(tag::DA_REGION_DEFAULT, "us-east-1")
             })),
             Err(RecErr::Size)

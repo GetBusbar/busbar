@@ -43,7 +43,7 @@ use crate::refresh::Report;
 const SECRET: &str = "sk-live-4f9QzX7pL2mV8rT1";
 
 /// The operator's words about where the value lives (a failing source's text).
-const OPERATOR_TEXT: &str = "env OPENAI_API_KEY is not set in the process environment";
+const OPERATOR_TEXT: &str = "env EXAMPLE_API_KEY is not set in the process environment";
 
 /// Whether `T` renders a Debug line: the inherent method exists only where `T: Debug`; method resolution falls
 /// back to [`RendersNothing`]'s otherwise.
@@ -319,7 +319,7 @@ fn a_secret_pasted_as_its_reference_is_refused_and_never_rendered_in_the_refusal
             (
                 "auth.api_key.secret",
                 format!(
-                    "{{url: 'https://agent.vendor/planner', auth: {{api_key: {{header: x-api-key, secret: \
+                    "{{url: 'https://agent.vendor/planner', auth: {{api_key: {{header: x-example-key, secret: \
                      {secret}}}}}}}"
                 ),
             ),
@@ -338,7 +338,7 @@ fn a_secret_pasted_as_its_reference_is_refused_and_never_rendered_in_the_refusal
             ),
             (
                 "command.env.API_KEY",
-                format!("{{command: {{argv: [/opt/mcp/server], env: {{API_KEY: {secret}}}}}}}"),
+                format!("{{command: {{argv: [/opt/tool/server], env: {{API_KEY: {secret}}}}}}}"),
             ),
         ] {
             let yaml = format!("servers: {{planner: {member}}}");

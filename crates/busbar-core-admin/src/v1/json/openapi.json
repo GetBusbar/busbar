@@ -47861,7 +47861,7 @@
               },
               "text/plain": {
                 "schema": {
-                  "description": "Prometheus text exposition format 0.0.4",
+                  "description": "Text exposition format 0.0.4 (OpenMetrics/Prometheus-compatible)",
                   "type": "string"
                 }
               }
@@ -48162,7 +48162,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Every metric family of the registry: core's and the plugins', in the representation `Accept` selects: Prometheus text (absent, `*/*`, `text/plain` or nothing recognised), OpenMetrics text, or JSON",
+        "summary": "Every metric family of the registry: core's and the plugins', in the representation `Accept` selects: text exposition 0.0.4 (absent, `*/*`, `text/plain` or nothing recognised), OpenMetrics text, or JSON",
         "x-busbar-required-scope": "read-only",
         "x-busbar-verb": "get_metrics"
       }
@@ -48186,7 +48186,7 @@
               },
               "text/plain": {
                 "schema": {
-                  "description": "Prometheus text exposition format 0.0.4",
+                  "description": "Text exposition format 0.0.4 (OpenMetrics/Prometheus-compatible)",
                   "type": "string"
                 }
               }
@@ -48487,7 +48487,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "The metric families the hooks reported through their declared METRIC records, in the representation `Accept` selects: Prometheus text (absent, `*/*`, `text/plain` or nothing recognised), OpenMetrics text, or JSON",
+        "summary": "The metric families the hooks reported through their declared METRIC records, in the representation `Accept` selects: text exposition 0.0.4 (absent, `*/*`, `text/plain` or nothing recognised), OpenMetrics text, or JSON",
         "x-busbar-required-scope": "read-only",
         "x-busbar-verb": "get_metrics_hooks"
       }

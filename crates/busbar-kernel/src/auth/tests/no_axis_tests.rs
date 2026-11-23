@@ -240,7 +240,7 @@ fn an_admin_module_a_native_image_answers_opens_no_door_instance() {
     }
 }
 
-/// NATIVE-AUTH-BOOT: an `auth.chain` module a native (MIN-3) auth image answers (a SigV4 verifier,
+/// NATIVE-AUTH-BOOT: an `auth.chain` module a native (MIN-3) auth image answers (a signature verifier,
 /// say) opens nothing in the door chain: the root builds the native data chain over the image's
 /// opened instance (`root::min3_auth`), so the kernel's build does not refuse it.
 #[test]
@@ -280,16 +280,16 @@ fn a_chain_naming_only_a_native_image_is_never_open() {
     );
 }
 
-/// SIGV4-ISSUE-SHAPES: the data chain carries the issued shapes the admitted auth images declare
+/// ISSUED-SHAPES: the data chain carries the issued shapes the admitted auth images declare
 /// (the root's `native_issued`), whatever the chain names: a mint naming the kind mints with the
 /// declared shape, and a kind no image declares stays unissued.
 #[test]
 fn the_chain_carries_the_issued_shapes_the_admitted_images_declare() {
     fn declared() -> crate::issued::IssuedShapes {
         crate::issued::IssuedShapes::new(vec![(
-            "sigv4",
+            "alpha",
             crate::issued::IssuedShape {
-                id_prefix: "AKIA".into(),
+                id_prefix: "EXMA".into(),
                 id_len: 20,
                 id_alphabet: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".into(),
                 secret_len: 40,
@@ -312,7 +312,7 @@ fn the_chain_carries_the_issued_shapes_the_admitted_images_declare() {
     assert_eq!(mw.issued_shapes(), &declared());
     assert_eq!(
         mw.issued_shapes()
-            .for_issuing("sigv4")
+            .for_issuing("alpha")
             .map(|shape| shape.id_len),
         Ok(20)
     );

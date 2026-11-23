@@ -662,7 +662,7 @@ fn every_field_key() -> VirtualKey {
             scope: "full".to_string(),
             verbs: vec!["keys.read".to_string()],
         }),
-        aud: Some("https://mcp.example/".to_string()),
+        aud: Some("https://api.example.com/".to_string()),
     }
 }
 

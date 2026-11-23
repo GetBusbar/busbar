@@ -147,8 +147,8 @@ fn the_path_family_is_decided_rather_than_assumed() {
     assert!(!Selector::PrefixOneLevel("/v1").overlaps(&Selector::ExactPath("/v1")));
 
     let pat = Selector::PathPattern(&[PathSeg::Var, PathSeg::Lit("v1"), PathSeg::Tail]);
-    assert!(pat.overlaps(&Selector::ExactPath("/openai/v1/chat/completions")));
-    assert!(!pat.overlaps(&Selector::ExactPath("/openai/v2/chat/completions")));
+    assert!(pat.overlaps(&Selector::ExactPath("/alpha/v1/chat/completions")));
+    assert!(!pat.overlaps(&Selector::ExactPath("/alpha/v2/chat/completions")));
 
     let a = Selector::PathPattern(&[
         PathSeg::Lit("model"),
@@ -207,7 +207,7 @@ fn two_suffixes_collide_only_when_one_ends_the_other() {
         .overlaps(&Selector::PathSuffix("/completions")));
     assert!(Selector::PathSuffix("/completions")
         .overlaps(&Selector::PathSuffix("/v1/chat/completions")));
-    assert!(!Selector::PathSuffix("/v1/embeddings").overlaps(&Selector::PathSuffix("/v1/speech")));
+    assert!(!Selector::PathSuffix("/v1/beta").overlaps(&Selector::PathSuffix("/v1/gamma")));
 }
 
 /// A suffix against a pattern, decided rather than assumed.
@@ -216,8 +216,8 @@ fn a_suffix_against_a_pattern_pins_the_patterns_last_segments() {
     let mesh_tasks =
         Selector::PathPattern(&[PathSeg::Lit("mesh"), PathSeg::Lit("tasks"), PathSeg::Var]);
 
-    assert!(!Selector::PathSuffix("/v1/embeddings").overlaps(&mesh_tasks));
-    assert!(!mesh_tasks.overlaps(&Selector::PathSuffix("/v1/audio/speech")));
+    assert!(!Selector::PathSuffix("/v1/beta").overlaps(&mesh_tasks));
+    assert!(!mesh_tasks.overlaps(&Selector::PathSuffix("/v1/audio/gamma")));
 
     assert!(Selector::PathSuffix("-draft").overlaps(&mesh_tasks));
 
@@ -229,13 +229,13 @@ fn a_suffix_against_a_pattern_pins_the_patterns_last_segments() {
         PathSeg::Lit("admin"),
         PathSeg::Tail,
     ]);
-    assert!(Selector::PathSuffix("/v1/audio/speech").overlaps(&admin));
+    assert!(Selector::PathSuffix("/v1/audio/gamma").overlaps(&admin));
 
-    assert!(!Selector::PathSuffix("/v1/audio/speech")
+    assert!(!Selector::PathSuffix("/v1/audio/gamma")
         .overlaps(&Selector::PathPattern(&[PathSeg::Var, PathSeg::Var])));
 
     assert!(
-        Selector::PathSuffix("/v1/audio/speech").overlaps(&Selector::PathPattern(&[
+        Selector::PathSuffix("/v1/audio/gamma").overlaps(&Selector::PathPattern(&[
             PathSeg::Lit("v1"),
             PathSeg::Lit("audio"),
             PathSeg::Var,
@@ -252,7 +252,7 @@ fn a_substring_against_a_pattern_asks_for_consecutive_segments() {
     assert!(!Selector::PathContains("/v1/audio/").overlaps(&mesh_agents));
     assert!(!Selector::PathContains("/v1/messages").overlaps(&mesh_agents));
 
-    assert!(Selector::PathContains(":predict").overlaps(&mesh_agents));
+    assert!(Selector::PathContains(":op-a").overlaps(&mesh_agents));
 
     assert!(Selector::PathContains("/converse").overlaps(&mesh_agents));
 
@@ -384,7 +384,7 @@ fn path_fixtures() -> Vec<Selector> {
         PathSeg::Lit("mesh"),
         PathSeg::Lit("tasks"),
         PathSeg::Var,
-        PathSeg::Lit("pushNotificationConfigs"),
+        PathSeg::Lit("push-configs"),
     ];
     const MESH_AGENTS: &[PathSeg] = &[PathSeg::Lit("mesh"), PathSeg::Lit("agents"), PathSeg::Var];
     const ADMIN: &[PathSeg] = &[
@@ -398,7 +398,7 @@ fn path_fixtures() -> Vec<Selector> {
     vec![
         Selector::ExactPath("/grid"),
         Selector::ExactPath("/mesh/tasks"),
-        Selector::ExactPath("/v1/audio/speech"),
+        Selector::ExactPath("/v1/audio/gamma"),
         Selector::PrefixOneLevel("/mesh"),
         Selector::PrefixOneLevel("/v1"),
         Selector::PathPattern(MESH_TASKS),
@@ -407,16 +407,16 @@ fn path_fixtures() -> Vec<Selector> {
         Selector::PathPattern(ADMIN),
         Selector::PathPattern(V1_MODELS),
         Selector::PathPattern(MODEL_INVOKE),
-        Selector::PathSuffix("/v1/audio/speech"),
-        Selector::PathSuffix("/v1/audio/transcriptions"),
+        Selector::PathSuffix("/v1/audio/gamma"),
+        Selector::PathSuffix("/v1/audio/delta"),
         Selector::PathSuffix("/v1/chat/completions"),
-        Selector::PathSuffix("/v1/embeddings"),
+        Selector::PathSuffix("/v1/beta"),
         Selector::PathSuffix("/v2/chat"),
         Selector::PathSuffix("-draft"),
         Selector::PathContains("/v1/audio/"),
         Selector::PathContains("/v1/messages"),
         Selector::PathContains("/converse"),
-        Selector::PathContains(":predict"),
+        Selector::PathContains(":op-a"),
         Selector::PathContains(":generateContent"),
     ]
 }
@@ -428,7 +428,7 @@ fn arrival_corpus() -> Vec<String> {
         "grid",
         "tasks",
         "agents",
-        "pushNotificationConfigs",
+        "push-configs",
         "api",
         "v1",
         "v2",
@@ -437,14 +437,14 @@ fn arrival_corpus() -> Vec<String> {
         "model",
         "invoke",
         "audio",
-        "speech",
-        "transcriptions",
+        "gamma",
+        "delta",
         "chat",
         "completions",
-        "embeddings",
+        "beta",
         "messages",
         "converse",
-        "m:predict",
+        "m:op-a",
         "m:generateContent",
         "x-draft",
         "id",

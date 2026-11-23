@@ -160,7 +160,7 @@ fn minimal_deploy() -> DeployCfg {
     busbar_contract::yaml::from_str("providers: {}\n").expect("minimal deploy parses")
 }
 
-/// The llm plane as its image declares the 1.5.5 usage classes (`D_LEGACY_CLASS`, the registry's
+/// The plane as its image declares the 1.5.5 usage classes (`D_LEGACY_CLASS`, the registry's
 /// fallback plane): the plane a stored 1.5.5 root card and fee belong to (ROOT-TERM-CUT, E07 P6).
 static LEGACY_CLASS_PLANE: crate::plane_driver::registry::PlaneDecl =
     crate::plane_driver::registry::PlaneDecl {
@@ -254,7 +254,7 @@ fn root_apply_overwrites_only_named_fields() {
         "including a deliberately tightened body cap"
     );
     assert_eq!(deploy.listen, "0.0.0.0:9000", "listen overridden");
-    // ROOT-TERM-CUT: the overlay's root fee and card apply to the llm plane's (E07 P6).
+    // ROOT-TERM-CUT: the overlay's root fee and card apply to the plane's fees and rate card (E07 P6).
     assert_eq!(
         deploy.plane_fees[crate::tests::LLM].per_request,
         7,
@@ -308,7 +308,7 @@ fn apply_root_to_deploy_noop_and_active() {
     crate::plane_driver::registry::publish_planes(&[&LEGACY_CLASS_PLANE]);
     let mut deploy = minimal_deploy();
     apply_root_to_deploy(&mut deploy, &OverlayDoc::default()).expect("the overlay applies");
-    // ROOT-TERM-CUT: the overlay's root fee applies to the llm plane's fees (E07 P6).
+    // ROOT-TERM-CUT: the overlay's root fee applies to the plane's fees (E07 P6).
     let fee = |deploy: &DeployCfg| {
         deploy
             .plane_fees

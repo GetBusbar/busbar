@@ -509,7 +509,7 @@ mod tests {
                     to_req(r, &BTreeMap::new()).unwrap();
                 }
             }
-            // The mix scenario's description claims coverage of every LLM
+            // The mix scenario's description claims coverage of every
             // model it configures, so each one must be reached by a request
             // or by a pool/stream session that names it.
             if s.group == "mix" {

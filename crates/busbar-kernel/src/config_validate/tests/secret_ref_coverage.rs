@@ -511,7 +511,7 @@ auth:
         .into_iter()
         .map(|name| {
             let def: crate::config::ProviderDef = busbar_contract::yaml::from_str(&format!(
-                "protocol: {}\nbase_url: \"https://api.vendor-a.test\"\n",
+                "protocol: {}\nbase_url: \"https://api.example.com\"\n",
                 // Only secret-field enumeration and keyless host validation are exercised.
                 // This inert dialect word does not register executable plane behavior.
                 "secret-field-metadata"
