@@ -258,7 +258,7 @@ fn target(resource: Option<&str>, tokens: bool) -> SelectedTargetConfig<'_> {
         instance: "p",
         walk: "actual-pool",
         member: "p\u{1f}member",
-        kind: SelectedTargetKind::Model,
+        kind: SelectedTargetKind::Member,
         resource,
         attempt_accounting: tokens,
     }

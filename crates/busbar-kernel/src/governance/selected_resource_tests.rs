@@ -643,7 +643,7 @@ async fn publication_clock_failure_keeps_original_app_policy_epoch_and_governor(
     };
     let target = SelectedTargetConfig {
         instance: "p",
-        kind: SelectedTargetKind::Model,
+        kind: SelectedTargetKind::Member,
         walk: "pool",
         member: "p\u{1f}member",
         resource: Some("r"),

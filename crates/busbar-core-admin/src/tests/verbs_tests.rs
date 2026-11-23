@@ -79,7 +79,7 @@ impl Governance for FakeGovernance {
 }
 
 fn admin() -> Grant<AdminVerb> {
-    busbar_kernel::teller::Kernel::new().admin_token()
+    busbar_kernel::teller::Kernel::new().admin_verb_token()
 }
 
 #[tokio::test]

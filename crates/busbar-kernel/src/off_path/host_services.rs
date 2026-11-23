@@ -245,7 +245,7 @@ impl KernelServices {
                 return Ran::Now(trust_decision_answer(decided.result));
             }
         };
-        let Some(offload) = self.pool() else {
+        let Some(offload) = self.workers() else {
             return Ran::Now(Stored::refused(NO_WORKERS));
         };
         submit_async(offload, later, async move {

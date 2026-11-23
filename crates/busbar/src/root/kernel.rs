@@ -1539,7 +1539,7 @@ impl ProductionUnits {
             admin,
             store,
 
-            admin_token: kernel.admin_token(),
+            admin_token: kernel.admin_verb_token(),
         }
     }
 

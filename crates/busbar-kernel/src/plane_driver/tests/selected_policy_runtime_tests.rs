@@ -879,7 +879,7 @@ fn a_selected_catalog_attempt_records_its_instance_qualified_pool() {
         None,
         SelectedTargetConfig {
             instance: "seat",
-            kind: SelectedTargetKind::Model,
+            kind: SelectedTargetKind::Member,
             walk: &walk_key,
             member: "seat\u{1f}m",
             resource: Some("configured"),
