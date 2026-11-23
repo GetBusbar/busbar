@@ -33,6 +33,14 @@ use crate::root::durability::response_intent::ResponseConnection;
 use crate::root::listener::{ConnBalancer, ConnCountGuard};
 use crate::root::plane_node::Node;
 
+/// Only connection ownership survives between active spells; no request future is retained.
+struct ParkedConnection {
+    ingress: super::NativeIngress,
+    first_head_due: std::time::Instant,
+    session: session::Parked<busbar_core_connector::raw_progress::SessionIo>,
+    heads: usize,
+}
+
 enum ResponseFinished {
     Delivered(super::delivery::CompletedResponse),
 }
@@ -267,7 +275,7 @@ async fn accepted(
     >,
     node: Arc<Node>,
     core: Arc<CoreAudit>,
-    stopped: watch::Receiver<bool>,
+    mut stopped: watch::Receiver<bool>,
     holders: Arc<ReadHolders>,
 ) -> Result<(), InputError> {
     // The original connector connection permit lives through every terminal join.
@@ -275,11 +283,87 @@ async fn accepted(
     let listener = Arc::clone(&native);
     let ended = async {
         let stream = tokio::net::TcpStream::from_std(admitted.stream).map_err(InputError::Io)?;
-        // The handshake's future (TLS state included) is boxed and let go once the connection is
-        // open: the task holds the largest state of this block for the connection's whole life,
-        // and an idle connection must not hold the accept's.
-        let opened = Box::pin(native.accepted(stream, security.as_deref())).await?;
-        Box::pin(supervise(opened, native, node, core, stopped, holders)).await
+        let opened = match security.as_deref() {
+            // A plain connection is made at its peer's first byte, not at accept: an accepted
+            // connection that has sent nothing holds its socket and this wait, nothing of its
+            // session. Its opening reading is the accept's, so its first head is due as before.
+            None => {
+                let accepted_at = std::time::Instant::now();
+                if !native
+                    .first_byte(&stream, accepted_at, &mut stopped)
+                    .await?
+                {
+                    return Ok(());
+                }
+                native.plain(stream, accepted_at)?
+            }
+            // The handshake's future (TLS state included) is boxed and let go once the connection
+            // is open: the task holds the largest state of this block for the connection's whole
+            // life, and an idle connection must not hold the accept's.
+            Some(security) => Box::pin(native.accepted(stream, Some(security))).await?,
+        };
+        let connection = Arc::new(
+            node.response_intents()
+                .ok_or(InputError::Invalid)?
+                .connection(core)
+                .map_err(InputError::FinalIntent)?,
+        );
+        let park_plain = security.is_none();
+        let mut next = Some(Box::new(opened));
+        let mut past_heads = 0;
+        let counters = Arc::default();
+        loop {
+            let Some(mut parked) = Box::pin(supervise(
+                *next.take().expect("active connection"),
+                native.clone(),
+                node.clone(),
+                connection.clone(),
+                stopped.clone(),
+                holders.clone(),
+                past_heads,
+                park_plain,
+                Arc::clone(&counters),
+            )?)
+            .await?
+            else {
+                return Ok(());
+            };
+            // Drop the active supervisor and driver before this wait. The physical owner and
+            // response identity retain their original monotonic stream numbers.
+            let revocation = parked.ingress.connection.revocation();
+            let mut byte = [0_u8; 1];
+            if !*stopped.borrow() {
+                tokio::select! {
+                    read = parked.session.first_byte(&mut byte) => {
+                        let read = read.map_err(InputError::Io)?;
+                        let now = std::time::Instant::now();
+                        let ingested = parked.session.conn.ingest(&byte[..read], now).map(|_| ());
+                        byte.fill(0);
+                        ingested.map_err(|_| InputError::Invalid)?;
+                    },
+                    _ = revocation.revoked() => {},
+                    _ = stopped.changed() => {},
+                    () = async {
+                        if parked.heads != 0 {
+                            std::future::pending::<()>().await;
+                        } else {
+                            tokio::time::sleep_until(parked.first_head_due.into()).await;
+                        }
+                    } => {},
+                }
+            }
+            let (conn, io, delivery) = parked.session.into_parts();
+            let (delivery, progress) = delivery.into_parts();
+            past_heads = parked.heads;
+            next = Some(Box::new(OpenedConnection {
+                ingress: parked.ingress,
+                first_head_due: parked.first_head_due,
+                conn,
+                io,
+                delivery,
+                progress,
+            }));
+        }
     }
     .await;
     if let Err(stop) = &ended {
@@ -383,14 +467,20 @@ fn session_limit_reached(
     stop_connection(ingress, waiting, close, CR_TIMEOUT);
 }
 
-async fn supervise(
+/// The connection's supervisor. What it holds is made here, before its task, and the task takes it
+/// as it is: an `async fn` keeps each argument twice for its whole life (the argument, and the local
+/// the body moves it into), so an idle connection would hold its opened connection twice.
+fn supervise(
     opened: OpenedConnection,
     native: Arc<NativeListener>,
     node: Arc<Node>,
-    core: Arc<CoreAudit>,
+    connection: Arc<ResponseConnection>,
     mut stopped: watch::Receiver<bool>,
     holders: Arc<ReadHolders>,
-) -> Result<(), InputError> {
+    past_heads: usize,
+    park_plain: bool,
+    counters: Arc<session::SessionCounters>,
+) -> Result<impl Future<Output = Result<Option<Box<ParkedConnection>>, InputError>>, InputError> {
     let OpenedConnection {
         mut ingress,
         conn,
@@ -402,19 +492,14 @@ async fn supervise(
     // Heads waiting their turn, in order: empty until the first head (allocation ruling); each head
     // is bounded by its own admission, not by a fixed queue.
     let mut waiting = VecDeque::new();
-    let connection = Arc::new(
-        node.response_intents()
-            .ok_or(InputError::Invalid)?
-            .connection(core)
-            .map_err(InputError::FinalIntent)?,
-    );
     // The lanes to the session are made at its first stream item and let go when it goes idle
     // (`session::lanes`): an accepted connection reserves no channel block.
     let (mut lanes, session_lanes) = session::lanes();
     let (close, closed) = oneshot::channel();
     let mut close = Some(close);
     // Boxed: the driver future is large and an idle connection holds only the pointer.
-    let mut driver = Box::pin(session::drive(
+    let (park, mut parked_rx) = oneshot::channel();
+    let mut driver = Box::pin(session::drive_parking(
         conn,
         io,
         progress,
@@ -424,391 +509,424 @@ async fn supervise(
             close: closed,
             write_timeout: native.limits.write_timeout,
             drain_grace: native.limits.drain_grace,
-            counters: Arc::default(),
+            counters,
             // The listener's housekeeping tick takes a read block back once the connection is
             // idle (`serve_admitted`).
             read_holders: Some(holders),
         },
+        park_plain.then_some(park),
     ));
-    let mut driver_done = false;
-    let mut input_open = true;
-    // The request being prepared (one at a time) and the answer in flight, driven here in place;
-    // an answer that starts while another is still in flight runs as its own task (`responses`).
-    let mut preparing = std::pin::pin!(vacant(prepare_one));
-    let mut answering = std::pin::pin!(vacant(deliver));
-    let mut responses = JoinSet::new();
-    let mut failure = None;
-    // The connection after a committed upgrade's hand-over (`listener_native_handover.rs`): the
-    // upgrade transport's session is driven in the HTTP session's place, and what it hands up is
-    // the caller's side of the one upgraded session, not a new request.
-    let mut adopted: Option<AdoptedSide> = None;
-    // What the connection was asked and what it answered, and how its session ended: a request
-    // head that was read and never answered is said (`unanswered`), whatever ended it.
-    let (mut heads, mut answered) = (0_usize, 0_usize);
-    let mut ended = "the supervisor stopped";
-    // Fired when a credential or grant a live request of this connection was admitted on is
-    // revoked, or its key row is published disabled, rotated or deleted: the governance
-    // publication itself wakes it, no clock is read for it. Its admitted expiry is a deadline
-    // taken from the one reading made at admission.
-    let revocation = ingress.connection.revocation();
-    // The cut's wait, held across the passes: the earliest admitted expiry it waits on is one
-    // timer, armed once, not again on every pass.
-    let mut revoked = std::pin::pin!(revocation.revoked());
-    // The earliest deadline of the connection's requests, and an adopted session's ceiling: one
-    // clock each ([`aim`]).
-    let mut request_clock = std::pin::pin!(None::<Sleep>);
-    let mut request_due = None;
-    let mut session_clock = std::pin::pin!(None::<Sleep>);
-    let mut session_due = None;
-    // A connection that has not sent a complete request head is bounded by the request bound,
-    // read once at its start; the first head lifts it (that request has its own deadline).
-    let head_due = std::time::Instant::now().checked_add(native.limits.request_timeout);
-    loop {
-        if driver_done {
-            for slot in &mut ingress.slots {
-                if !slot.carrier_reported {
-                    if let Some(handle) = &slot.node {
-                        if let Err(error) = handle.carrier_retired(NativeCarrierRetired {
-                            owner: slot.owner.clone(),
-                        }) {
-                            failure.get_or_insert(error);
+    Ok(async move {
+        let mut driver_done = false;
+        let mut parked_session = None;
+        let mut input_open = true;
+        // The request being prepared (one at a time) and the answer in flight, driven here in place;
+        // an answer that starts while another is still in flight runs as its own task (`responses`).
+        let mut preparing = std::pin::pin!(vacant(prepare_one));
+        let mut answering = std::pin::pin!(vacant(deliver));
+        let mut responses = JoinSet::new();
+        let mut failure = None;
+        // The connection after a committed upgrade's hand-over (`listener_native_handover.rs`): the
+        // upgrade transport's session is driven in the HTTP session's place, and what it hands up is
+        // the caller's side of the one upgraded session, not a new request.
+        let mut adopted: Option<AdoptedSide> = None;
+        // What the connection was asked and what it answered, and how its session ended: a request
+        // head that was read and never answered is said (`unanswered`), whatever ended it.
+        let (mut heads, mut answered) = (past_heads, past_heads);
+        let mut ended = "the supervisor stopped";
+        // Fired when a credential or grant a live request of this connection was admitted on is
+        // revoked, or its key row is published disabled, rotated or deleted: the governance
+        // publication itself wakes it, no clock is read for it. Its admitted expiry is a deadline
+        // taken from the one reading made at admission.
+        let revocation = ingress.connection.revocation();
+        // The cut's wait, held across the passes: the earliest admitted expiry it waits on is one
+        // timer, armed once, not again on every pass.
+        let mut revoked = std::pin::pin!(revocation.revoked());
+        // The earliest deadline of the connection's requests, and an adopted session's ceiling: one
+        // clock each ([`aim`]).
+        let mut request_clock = std::pin::pin!(None::<Sleep>);
+        let mut request_due = None;
+        let mut session_clock = std::pin::pin!(None::<Sleep>);
+        let mut session_due = None;
+        // A connection that has not sent a complete request head is bounded by the request bound,
+        // read once at its start; the first head lifts it (that request has its own deadline).
+        let head_due = Some(first_head_due);
+        if *stopped.borrow() {
+            input_open = false;
+            stop_connection(&ingress, &mut waiting, &mut close, CR_DRAIN);
+        }
+        loop {
+            if parked_session.is_some()
+                && preparing.is_none()
+                && answering.is_none()
+                && responses.is_empty()
+                && waiting.is_empty()
+                && ingress.slots.is_empty()
+            {
+                if let Some(error) = failure.take() {
+                    return Err(error);
+                }
+                return Ok(Some(Box::new(ParkedConnection {
+                    ingress,
+                    first_head_due,
+                    session: parked_session.take().expect("parked session"),
+                    heads,
+                })));
+            }
+            if driver_done {
+                for slot in &mut ingress.slots {
+                    if !slot.carrier_reported {
+                        if let Some(handle) = &slot.node {
+                            if let Err(error) = handle.carrier_retired(NativeCarrierRetired {
+                                owner: slot.owner.clone(),
+                            }) {
+                                failure.get_or_insert(error);
+                            }
+                            slot.carrier_reported = true;
                         }
-                        slot.carrier_reported = true;
                     }
                 }
             }
-        }
-        if let Some(ready) = preparing
-            .is_none()
-            .then(|| next_ready(&mut waiting))
-            .flatten()
-        {
-            // A head came through the lanes, and they stay made while it is in flight.
-            let Some(registrations) = lanes.registrations().cloned() else {
-                failure.get_or_insert(InputError::Invalid);
-                input_open = false;
-                stop_connection(&ingress, &mut waiting, &mut close, CR_NORMAL);
-                continue;
-            };
-            preparing.set(Some(Box::pin(prepare_one((
-                ready,
-                native.clone(),
-                node.clone(),
-                connection.clone(),
-                registrations,
-            )))));
-        }
-        if driver_done && preparing.is_none() && answering.is_none() && responses.is_empty() {
-            break;
-        }
-        aim(
-            request_clock.as_mut(),
-            &mut request_due,
-            ingress
-                .slots
-                .iter()
-                .filter_map(super::InputSlot::next_deadline)
-                .chain(head_due.filter(|_| heads == 0 && adopted.is_none()))
-                .min()
-                // No head read yet: the connection is held to its first head's due time, so one
-                // that sends nothing (or never completes a head) is closed at the request bound.
-                .or_else(|| (heads == 0).then_some(first_head_due))
-                .map(tokio::time::Instant::from_std),
-        );
-        aim(
-            session_clock.as_mut(),
-            &mut session_due,
-            adopted.as_ref().and_then(|side| side.until),
-        );
-        tokio::select! {
-            biased;
-            // A credential or grant this connection's live request was admitted on no longer
-            // stands: revoked, its key row published disabled, rotated or deleted, or its admitted
-            // expiry passed (the cut carries that expiry as its deadline). The connection ends
-            // now, as revoked (CR_REVOKED, transport-ws 1008). Its requests are cancelled as for
-            // any end core decides, so each open unit settles once, as a cut answer billed what
-            // its plane stated.
-            (subject, why) = revoked.as_mut(), if close.is_some() => {
-                tracing::warn!(
-                    listener = %native.slot,
-                    admin = native.admin.is_some(),
-                    key = %subject,
-                    reason = why.as_str(),
-                    "a native connection ended: a credential or grant its live request was \
-                     admitted on no longer stands (CR_REVOKED)"
-                );
-                input_open = false;
-                stop_connection(&ingress, &mut waiting, &mut close, CR_REVOKED);
-                // The cut fired once and stays fired: a wait made anew reads it at once, should
-                // a later close (an adopted session's) be waited on.
-                revoked.set(revocation.revoked());
-            },
-            // The adopted session reached its plane's stated ceiling: the engine ends it, as timed
-            // out (CR_TIMEOUT), and its unit settles once as a cut answer.
-            () = poll_fn(|cx| clock_passed(session_clock.as_mut(), cx)),
-                if close.is_some() && session_due.is_some() => {
-                tracing::info!(
-                    listener = %native.slot,
-                    admin = native.admin.is_some(),
-                    "an upgraded session reached its plane's stated ceiling (CR_TIMEOUT)"
-                );
-                input_open = false;
-                session_limit_reached(&ingress, &mut waiting, &mut close);
-            },
-            () = poll_fn(|cx| clock_passed(request_clock.as_mut(), cx)),
-                if close.is_some() && request_due.is_some() => {
-                // A deadline passed: the connection ends for it, whatever failed before.
-                let passed = InputError::Delivery(busbar_contract::response_delivery::ResponseStop::Deadline);
-                let reason = closed_for(&passed);
-                failure.get_or_insert(passed);
-                input_open = false;
-                stop_connection(&ingress, &mut waiting, &mut close, reason);
-            },
-            changed = stopped.changed(), if close.is_some() => {
-                if changed.is_err() || *stopped.borrow() {
-                    input_open = false;
-                    stop_connection(&ingress, &mut waiting, &mut close, CR_DRAIN);
-                }
-            },
-            // Queued stream items are taken before the session's end: a clean end of the peer's
-            // writes leaves what it sent in the lane, and that is read and published, not dropped.
-            input = lanes.next_input(), if input_open && adopted.as_ref().is_none_or(|side| side.held.is_none()) => {
-                let Some(input) = input else { input_open = false; continue };
-                if let Some(side) = adopted.as_mut() {
-                    // After the hand-over: a message of the caller, its close, or its loss.
-                    side.held = Some(super::handover::event_of(input));
-                    continue;
-                }
-                if let Inbound::Head { stream, .. } = &input {
-                    heads += 1;
-                    waiting.push_back(Waiting { stream: *stream, ready: None });
-                }
-                let reset = match &input {
-                    Inbound::Reset { stream, .. } | Inbound::Stalled(stream) => Some(*stream),
-                    _ => None,
-                };
-                // The arrival's one monotonic reading: its deadline is derived from it and every
-                // call made for the request is handed it.
-                let Some(arrival) = busbar_kernel::inbound::native::Arrival::at(
-                    busbar_kernel::store::monotonic_ns(),
-                    native.limits.request_timeout,
-                ) else {
-                    failure.get_or_insert(InputError::Capacity);
+            if let Some(ready) = preparing
+                .is_none()
+                .then(|| next_ready(&mut waiting))
+                .flatten()
+            {
+                // A head came through the lanes, and they stay made while it is in flight.
+                let Some(registrations) = lanes.registrations().cloned() else {
+                    failure.get_or_insert(InputError::Invalid);
                     input_open = false;
                     stop_connection(&ingress, &mut waiting, &mut close, CR_NORMAL);
                     continue;
                 };
-                match ingress.accept(input, Some(arrival)) {
-                    Ok(Some(ready)) => {
-                        let stream = ready.request.binding().stream();
-                        if let Some(entry) = waiting.iter_mut().find(|entry| entry.stream == stream) {
-                            entry.ready = Some(ready);
-                        } else {
-                            failure.get_or_insert(InputError::Invalid);
+                preparing.set(Some(Box::pin(prepare_one((
+                    ready,
+                    native.clone(),
+                    node.clone(),
+                    connection.clone(),
+                    registrations,
+                )))));
+            }
+            if driver_done && preparing.is_none() && answering.is_none() && responses.is_empty() {
+                break;
+            }
+            aim(
+                request_clock.as_mut(),
+                &mut request_due,
+                ingress
+                    .slots
+                    .iter()
+                    .filter_map(super::InputSlot::next_deadline)
+                    .chain(head_due.filter(|_| heads == 0 && adopted.is_none()))
+                    .min()
+                    // No head read yet: the connection is held to its first head's due time, so one
+                    // that sends nothing (or never completes a head) is closed at the request bound.
+                    .or_else(|| (heads == 0).then_some(first_head_due))
+                    .map(tokio::time::Instant::from_std),
+            );
+            aim(
+                session_clock.as_mut(),
+                &mut session_due,
+                adopted.as_ref().and_then(|side| side.until),
+            );
+            tokio::select! {
+                biased;
+                // A credential or grant this connection's live request was admitted on no longer
+                // stands: revoked, its key row published disabled, rotated or deleted, or its admitted
+                // expiry passed (the cut carries that expiry as its deadline). The connection ends
+                // now, as revoked (CR_REVOKED, transport-ws 1008). Its requests are cancelled as for
+                // any end core decides, so each open unit settles once, as a cut answer billed what
+                // its plane stated.
+                (subject, why) = revoked.as_mut(), if close.is_some() => {
+                    tracing::warn!(
+                        listener = %native.slot,
+                        admin = native.admin.is_some(),
+                        key = %subject,
+                        reason = why.as_str(),
+                        "a native connection ended: a credential or grant its live request was \
+                         admitted on no longer stands (CR_REVOKED)"
+                    );
+                    input_open = false;
+                    stop_connection(&ingress, &mut waiting, &mut close, CR_REVOKED);
+                    // The cut fired once and stays fired: a wait made anew reads it at once, should
+                    // a later close (an adopted session's) be waited on.
+                    revoked.set(revocation.revoked());
+                },
+                // The adopted session reached its plane's stated ceiling: the engine ends it, as timed
+                // out (CR_TIMEOUT), and its unit settles once as a cut answer.
+                () = poll_fn(|cx| clock_passed(session_clock.as_mut(), cx)),
+                    if close.is_some() && session_due.is_some() => {
+                    tracing::info!(
+                        listener = %native.slot,
+                        admin = native.admin.is_some(),
+                        "an upgraded session reached its plane's stated ceiling (CR_TIMEOUT)"
+                    );
+                    input_open = false;
+                    session_limit_reached(&ingress, &mut waiting, &mut close);
+                },
+                () = poll_fn(|cx| clock_passed(request_clock.as_mut(), cx)),
+                    if close.is_some() && request_due.is_some() => {
+                    // A deadline passed: the connection ends for it, whatever failed before.
+                    let passed = InputError::Delivery(busbar_contract::response_delivery::ResponseStop::Deadline);
+                    let reason = closed_for(&passed);
+                    failure.get_or_insert(passed);
+                    input_open = false;
+                    stop_connection(&ingress, &mut waiting, &mut close, reason);
+                },
+                changed = stopped.changed(), if close.is_some() => {
+                    if changed.is_err() || *stopped.borrow() {
+                        input_open = false;
+                        stop_connection(&ingress, &mut waiting, &mut close, CR_DRAIN);
+                    }
+                },
+                // Queued stream items are taken before the session's end: a clean end of the peer's
+                // writes leaves what it sent in the lane, and that is read and published, not dropped.
+                input = lanes.next_input(), if input_open && adopted.as_ref().is_none_or(|side| side.held.is_none()) => {
+                    let Some(input) = input else { input_open = false; continue };
+                    if let Some(side) = adopted.as_mut() {
+                        // After the hand-over: a message of the caller, its close, or its loss.
+                        side.held = Some(super::handover::event_of(input));
+                        continue;
+                    }
+                    if let Inbound::Head { stream, .. } = &input {
+                        heads += 1;
+                        waiting.push_back(Waiting { stream: *stream, ready: None });
+                    }
+                    let reset = match &input {
+                        Inbound::Reset { stream, .. } | Inbound::Stalled(stream) => Some(*stream),
+                        _ => None,
+                    };
+                    // The arrival's one monotonic reading: its deadline is derived from it and every
+                    // call made for the request is handed it.
+                    let Some(arrival) = busbar_kernel::inbound::native::Arrival::at(
+                        busbar_kernel::store::monotonic_ns(),
+                        native.limits.request_timeout,
+                    ) else {
+                        failure.get_or_insert(InputError::Capacity);
+                        input_open = false;
+                        stop_connection(&ingress, &mut waiting, &mut close, CR_NORMAL);
+                        continue;
+                    };
+                    match ingress.accept(input, Some(arrival)) {
+                        Ok(Some(ready)) => {
+                            let stream = ready.request.binding().stream();
+                            if let Some(entry) = waiting.iter_mut().find(|entry| entry.stream == stream) {
+                                entry.ready = Some(ready);
+                            } else {
+                                failure.get_or_insert(InputError::Invalid);
+                                input_open = false;
+                                stop_connection(&ingress, &mut waiting, &mut close, CR_NORMAL);
+                            }
+                        },
+                        Ok(None) => {},
+                        Err(error) => {
+                            let reason = closed_for(&error);
+                            failure.get_or_insert(error);
+                            input_open = false;
+                            stop_connection(&ingress, &mut waiting, &mut close, reason);
+                        },
+                    }
+                    if let Some(stream) = reset {
+                        if let Some(index) = waiting.iter().position(|entry| entry.stream == stream) {
+                            waiting.remove(index);
+                            if let Some(owner) = ingress.slots.iter().find(|slot| slot.stream == stream).map(|slot| slot.owner.clone()) {
+                                if let Err(error) = ingress.retire(&owner) {
+                                    let reason = closed_for(&error);
+                                    failure.get_or_insert(error);
+                                    input_open = false;
+                                    stop_connection(&ingress, &mut waiting, &mut close, reason);
+                                }
+                            }
+                        }
+                    }
+                },
+                outcome = &mut driver, if !driver_done && parked_session.is_none() => {
+                    if let Ok(parked) = parked_rx.try_recv() {
+                        parked_session = Some(parked);
+                        input_open = false;
+                        continue;
+                    }
+
+                    // §12.27 step 3: the HTTP transport answered UPGRADE to a committed upgrade's 101.
+                    // The connection, its counters, its progress reader and the upgraded answer go to
+                    // the upgrade transport; this supervisor goes on with them.
+                    let outcome = match outcome {
+                        session::Outcome::Upgraded(upgrade) => {
+                            let owners: Vec<Arc<StreamOwner>> =
+                                ingress.slots.iter().map(|slot| slot.owner.clone()).collect();
+                            match super::handover::adopt(
+                                upgrade,
+                                &owners,
+                                ingress.connection.facts(),
+                                &native.limits,
+                            ) {
+                                Ok(next) => {
+                                    let (park, receiver) = oneshot::channel();
+                                    parked_rx = receiver;
+                                    driver.set(session::drive_parking(next.conn, next.io, next.progress, next.wiring, Some(park)));
+                                    close = Some(next.close);
+                                    lanes = session::CoreLanes::made(session::CoreEnds {
+                                        registrations: next.registrations,
+                                        feeds: next.feeds,
+                                        inputs: next.inputs,
+                                    });
+                                    adopted = Some(AdoptedSide {
+                                        to_plane: next.to_plane,
+                                        held: None,
+                                        until: next.until,
+                                    });
+                                    // No further request arrives on an adopted connection.
+                                    waiting.clear();
+                                    continue;
+                                }
+                                // Not adopted: nothing was written for the 101, the writer is retired,
+                                // and the request ends cancelled (its unit settles as a cut answer).
+                                // The committed request's unit is told first that its hand-over
+                                // failed, so its one line says so and not that its caller went.
+                                Err(super::handover::NotAdopted { error, committed }) => {
+                                    let handle = committed.and_then(|committed| {
+                                        ingress
+                                            .slots
+                                            .iter()
+                                            .find(|slot| Arc::ptr_eq(&slot.owner, &committed))
+                                            .and_then(|slot| slot.node.as_ref())
+                                    });
+                                    if let Some(Err(elected)) =
+                                        handle.map(|handle| handle.handoff_mismatched())
+                                    {
+                                        // The entry is gone or not this call's: it keeps what it
+                                        // has, and the connection's failure stays the adopt's.
+                                        tracing::warn!(listener = %native.slot, error = %elected,
+                                            "a failed hand-over's unit could not elect its end");
+                                    }
+                                    failure.get_or_insert(error);
+                                    None
+                                }
+                            }
+                        }
+                        outcome => Some(outcome),
+                    };
+                    ended = outcome.as_ref().map_or("the upgrade was not adopted", session_ended);
+                    // The caller's side of an adopted session is over with its connection.
+                    adopted = None;
+                    driver_done = true;
+                    input_open = false;
+                    lanes.close_inputs();
+                    waiting.clear();
+                    for slot in &ingress.slots {
+                        ingress.connection.cancel(&slot.owner);
+                        // A committed upgrade whose connection ended before its hand-over is let go:
+                        // its plane session is told the caller is gone.
+                        super::handover::forget(&slot.owner);
+                    }
+                    if outcome.as_ref().is_some_and(|outcome| !matches!(outcome, session::Outcome::Closed | session::Outcome::PeerClosed | session::Outcome::CoreClosed(_))) {
+                        failure.get_or_insert(InputError::Invalid);
+                    }
+                    if let Some(outcome) = outcome {
+                        outcome.retire();
+                    }
+                },
+                prepared = poll_fn(|cx| drive_in_place(preparing.as_mut(), cx, "a request's preparation")),
+                    if preparing.is_some() => {
+                    match prepared {
+                        Ok((owner, Ok(prepared))) => {
+                            if let Some(slot) = ingress.slots.iter_mut().find(|slot| Arc::ptr_eq(&slot.owner, &owner)) {
+                                slot.node = prepared.native_node_handle();
+                            }
+                            // The request is in flight: the lanes are made and stay so.
+                            match lanes.feeds().cloned() {
+                                // The connection's one answer in flight is driven here; one that
+                                // starts while another is still going runs as its own task.
+                                Some(feeds) if answering.is_none() => {
+                                    answering.set(Some(Box::pin(deliver((prepared, feeds)))));
+                                }
+                                Some(feeds) => {
+                                    responses.spawn(deliver((prepared, feeds)));
+                                }
+                                None => {
+                                    ingress.connection.cancel(&owner);
+                                    failure.get_or_insert(InputError::Invalid);
+                                    input_open = false;
+                                    stop_connection(&ingress, &mut waiting, &mut close, CR_NORMAL);
+                                }
+                            }
+                        },
+                        Ok((owner, Err(error))) => {
+                            ingress.connection.cancel(&owner);
+                            let (error, handle) = match error {
+                                super::data::DataPrepareError::Input(error) => (error, None),
+                                super::data::DataPrepareError::HeldNode { error, handle } => (error, Some(handle)),
+                            };
+                            let slot = ingress.slots.iter_mut().find(|slot| Arc::ptr_eq(&slot.owner, &owner))
+                                .expect("preparing request retains its original input slot");
+                            slot.node = handle;
+                            let reason = closed_for(&error);
+                            failure.get_or_insert(error);
+                            input_open = false;
+                            stop_connection(&ingress, &mut waiting, &mut close, reason);
+                        },
+                        // The preparation panicked.
+                        Err(error) => {
+                            failure.get_or_insert(error);
                             input_open = false;
                             stop_connection(&ingress, &mut waiting, &mut close, CR_NORMAL);
-                        }
-                    },
-                    Ok(None) => {},
-                    Err(error) => {
-                        let reason = closed_for(&error);
-                        failure.get_or_insert(error);
-                        input_open = false;
-                        stop_connection(&ingress, &mut waiting, &mut close, reason);
-                    },
-                }
-                if let Some(stream) = reset {
-                    if let Some(index) = waiting.iter().position(|entry| entry.stream == stream) {
-                        waiting.remove(index);
-                        if let Some(owner) = ingress.slots.iter().find(|slot| slot.stream == stream).map(|slot| slot.owner.clone()) {
-                            if let Err(error) = ingress.retire(&owner) {
+                        },
+                    }
+                },
+                completed = poll_fn(|cx| next_answer(answering.as_mut(), &mut responses, cx)),
+                    if answering.is_some() || !responses.is_empty() => {
+                    match completed {
+                        Ok(ResponseFinished::Delivered(completed)) => {
+                            if let Err(error) = ingress.retire(&completed.owner) {
                                 let reason = closed_for(&error);
                                 failure.get_or_insert(error);
                                 input_open = false;
                                 stop_connection(&ingress, &mut waiting, &mut close, reason);
                             }
-                        }
-                    }
-                }
-            },
-            outcome = &mut driver, if !driver_done => {
-                // §12.27 step 3: the HTTP transport answered UPGRADE to a committed upgrade's 101.
-                // The connection, its counters, its progress reader and the upgraded answer go to
-                // the upgrade transport; this supervisor goes on with them.
-                let outcome = match outcome {
-                    session::Outcome::Upgraded(upgrade) => {
-                        let owners: Vec<Arc<StreamOwner>> =
-                            ingress.slots.iter().map(|slot| slot.owner.clone()).collect();
-                        match super::handover::adopt(
-                            upgrade,
-                            &owners,
-                            ingress.connection.facts(),
-                            &native.limits,
-                        ) {
-                            Ok(next) => {
-                                driver.set(session::drive(next.conn, next.io, next.progress, next.wiring));
-                                close = Some(next.close);
-                                lanes = session::CoreLanes::made(session::CoreEnds {
-                                    registrations: next.registrations,
-                                    feeds: next.feeds,
-                                    inputs: next.inputs,
-                                });
-                                adopted = Some(AdoptedSide {
-                                    to_plane: next.to_plane,
-                                    held: None,
-                                    until: next.until,
-                                });
-                                // No further request arrives on an adopted connection.
-                                waiting.clear();
-                                continue;
+                            match completed.result {
+                                Ok(_) => answered += 1,
+                                Err(error) => { failure.get_or_insert(error); },
                             }
-                            // Not adopted: nothing was written for the 101, the writer is retired,
-                            // and the request ends cancelled (its unit settles as a cut answer).
-                            // The committed request's unit is told first that its hand-over
-                            // failed, so its one line says so and not that its caller went.
-                            Err(super::handover::NotAdopted { error, committed }) => {
-                                let handle = committed.and_then(|committed| {
-                                    ingress
-                                        .slots
-                                        .iter()
-                                        .find(|slot| Arc::ptr_eq(&slot.owner, &committed))
-                                        .and_then(|slot| slot.node.as_ref())
-                                });
-                                if let Some(Err(elected)) =
-                                    handle.map(|handle| handle.handoff_mismatched())
-                                {
-                                    // The entry is gone or not this call's: it keeps what it
-                                    // has, and the connection's failure stays the adopt's.
-                                    tracing::warn!(listener = %native.slot, error = %elected,
-                                        "a failed hand-over's unit could not elect its end");
-                                }
-                                failure.get_or_insert(error);
-                                None
-                            }
-                        }
-                    }
-                    outcome => Some(outcome),
-                };
-                ended = outcome.as_ref().map_or("the upgrade was not adopted", session_ended);
-                // The caller's side of an adopted session is over with its connection.
-                adopted = None;
-                driver_done = true;
-                input_open = false;
-                lanes.close_inputs();
-                waiting.clear();
-                for slot in &ingress.slots {
-                    ingress.connection.cancel(&slot.owner);
-                    // A committed upgrade whose connection ended before its hand-over is let go:
-                    // its plane session is told the caller is gone.
-                    super::handover::forget(&slot.owner);
-                }
-                if outcome.as_ref().is_some_and(|outcome| !matches!(outcome, session::Outcome::Closed | session::Outcome::PeerClosed | session::Outcome::CoreClosed(_))) {
-                    failure.get_or_insert(InputError::Invalid);
-                }
-                if let Some(outcome) = outcome {
-                    outcome.retire();
-                }
-            },
-            prepared = poll_fn(|cx| drive_in_place(preparing.as_mut(), cx, "a request's preparation")),
-                if preparing.is_some() => {
-                match prepared {
-                    Ok((owner, Ok(prepared))) => {
-                        if let Some(slot) = ingress.slots.iter_mut().find(|slot| Arc::ptr_eq(&slot.owner, &owner)) {
-                            slot.node = prepared.native_node_handle();
-                        }
-                        // The request is in flight: the lanes are made and stay so.
-                        match lanes.feeds().cloned() {
-                            // The connection's one answer in flight is driven here; one that
-                            // starts while another is still going runs as its own task.
-                            Some(feeds) if answering.is_none() => {
-                                answering.set(Some(Box::pin(deliver((prepared, feeds)))));
-                            }
-                            Some(feeds) => {
-                                responses.spawn(deliver((prepared, feeds)));
-                            }
-                            None => {
-                                ingress.connection.cancel(&owner);
-                                failure.get_or_insert(InputError::Invalid);
-                                input_open = false;
-                                stop_connection(&ingress, &mut waiting, &mut close, CR_NORMAL);
-                            }
-                        }
-                    },
-                    Ok((owner, Err(error))) => {
-                        ingress.connection.cancel(&owner);
-                        let (error, handle) = match error {
-                            super::data::DataPrepareError::Input(error) => (error, None),
-                            super::data::DataPrepareError::HeldNode { error, handle } => (error, Some(handle)),
-                        };
-                        let slot = ingress.slots.iter_mut().find(|slot| Arc::ptr_eq(&slot.owner, &owner))
-                            .expect("preparing request retains its original input slot");
-                        slot.node = handle;
-                        let reason = closed_for(&error);
-                        failure.get_or_insert(error);
-                        input_open = false;
-                        stop_connection(&ingress, &mut waiting, &mut close, reason);
-                    },
-                    // The preparation panicked.
-                    Err(error) => {
-                        failure.get_or_insert(error);
-                        input_open = false;
-                        stop_connection(&ingress, &mut waiting, &mut close, CR_NORMAL);
-                    },
-                }
-            },
-            completed = poll_fn(|cx| next_answer(answering.as_mut(), &mut responses, cx)),
-                if answering.is_some() || !responses.is_empty() => {
-                match completed {
-                    Ok(ResponseFinished::Delivered(completed)) => {
-                        if let Err(error) = ingress.retire(&completed.owner) {
-                            let reason = closed_for(&error);
+                        },
+                        // The answer panicked.
+                        Err(error) => {
                             failure.get_or_insert(error);
                             input_open = false;
-                            stop_connection(&ingress, &mut waiting, &mut close, reason);
-                        }
-                        match completed.result {
-                            Ok(_) => answered += 1,
-                            Err(error) => { failure.get_or_insert(error); },
-                        }
-                    },
-                    // The answer panicked.
-                    Err(error) => {
-                        failure.get_or_insert(error);
-                        input_open = false;
-                        stop_connection(&ingress, &mut waiting, &mut close, CR_NORMAL);
-                    },
-                }
-            },
-            // One event of the caller is held for the plane session at a time: the adopted session
-            // is not read further until the plane has taken it (that is the back-pressure).
-            permit = async {
-                adopted.as_ref().expect("guarded").to_plane.clone().reserve_owned().await
-            }, if adopted.as_ref().is_some_and(|side| side.held.is_some()) => {
-                match (permit, adopted.as_mut().and_then(|side| side.held.take())) {
-                    (Ok(permit), Some(event)) => { permit.send(event); },
-                    // The plane session is over: nothing more of the caller is wanted.
-                    _ => {},
-                }
-            },
+                            stop_connection(&ingress, &mut waiting, &mut close, CR_NORMAL);
+                        },
+                    }
+                },
+                // One event of the caller is held for the plane session at a time: the adopted session
+                // is not read further until the plane has taken it (that is the back-pressure).
+                permit = async {
+                    adopted.as_ref().expect("guarded").to_plane.clone().reserve_owned().await
+                }, if adopted.as_ref().is_some_and(|side| side.held.is_some()) => {
+                    match (permit, adopted.as_mut().and_then(|side| side.held.take())) {
+                        (Ok(permit), Some(event)) => { permit.send(event); },
+                        // The plane session is over: nothing more of the caller is wanted.
+                        _ => {},
+                    }
+                },
+            }
         }
-    }
-    if heads > answered {
-        // A request closed with nothing written used to leave no line: a cancelled preparation
-        // and a session the transport closed are not failures `ended_with` reports.
-        tracing::warn!(
-            listener = %native.slot,
-            admin = native.admin.is_some(),
-            requests = heads,
-            answered,
-            session = ended,
-            failure = %failure.as_ref().map_or_else(|| "none".to_owned(), ToString::to_string),
-            "a native connection closed with a request unanswered"
-        );
-    }
-    match failure {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
+        if heads > answered {
+            // A request closed with nothing written used to leave no line: a cancelled preparation
+            // and a session the transport closed are not failures `ended_with` reports.
+            tracing::warn!(
+                listener = %native.slot,
+                admin = native.admin.is_some(),
+                requests = heads,
+                answered,
+                session = ended,
+                failure = %failure.as_ref().map_or_else(|| "none".to_owned(), ToString::to_string),
+                "a native connection closed with a request unanswered"
+            );
+        }
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(None),
+        }
+    })
 }
 
 /// How the connection's session ended, in words for the unanswered-request line.
@@ -837,7 +955,25 @@ pub(super) mod tests {
     ) -> Result<(), InputError> {
         let (_stop, stopped) = watch::channel(false);
         let core = node.core_audit();
-        supervise(opened, native, node, core, stopped, Arc::default()).await
+        let connection = Arc::new(
+            node.response_intents()
+                .ok_or(InputError::Invalid)?
+                .connection(core)
+                .map_err(InputError::FinalIntent)?,
+        );
+        supervise(
+            opened,
+            native,
+            node,
+            connection,
+            stopped,
+            Arc::default(),
+            0,
+            false,
+            Arc::default(),
+        )?
+        .await
+        .map(|_| ())
     }
 
     /// A connection core ends because a deadline passed says so (CR_TIMEOUT, transport-ws 1013);
