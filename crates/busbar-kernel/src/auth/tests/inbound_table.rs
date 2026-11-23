@@ -1488,6 +1488,7 @@ fn a_governance_block_is_answered_by_its_row() {
         scope: None,
         downgrade_to: None,
         retry_after,
+        of: None,
     };
     #[rustfmt::skip]
     let rows = [

@@ -996,7 +996,7 @@ impl GovState {
             .chain_carried(key, chain)
             .map_err(crate::cold::governance::state::state_missing_group)?;
         let blocked = |bucket: &crate::cost::ChainBucket<'_>, metric| {
-            bucket_refusal(bucket, metric, None, None)
+            bucket_refusal(bucket, metric, None, None, None)
         };
         match store.has_accounting().await {
             Ok(false) => return Ok(()),
@@ -1029,10 +1029,21 @@ impl GovState {
                 .filter(|cell| cell.window_start == window)
                 .cloned()
                 .unwrap_or_default();
-            // Each named cap, in the bucket's order: the delayed count of its unit on every lane
-            // (each lane counting only the classes that count toward it there) on top of the
-            // ordinary cell's count of it.
-            for &(name, cap) in bucket.unit_caps {
+            // Each named cap, in the bucket's order, then each budget of a unit: the delayed count
+            // of its unit on every lane (each lane counting only the classes that count toward it
+            // there) on top of the ordinary cell's count of it. A budget of a unit refuses as a
+            // budget, naming its unit.
+            let counted = (bucket.unit_caps.iter())
+                .map(|&(name, cap)| (name, cap, None))
+                .chain(
+                    (bucket.unit_budgets.iter())
+                        .map(|budget| (budget.unit, budget.cap, Some(budget.unit))),
+                );
+            for (name, cap, of) in counted {
+                let refuse = |bucket: &crate::cost::ChainBucket<'_>| match of {
+                    None => blocked(bucket, name),
+                    Some(unit) => bucket_refusal(bucket, "budget", Some(unit), None, None),
+                };
                 let mut observed = Count::ZERO;
                 for (lane, counts) in &total.units {
                     observed = units::total_of(
@@ -1041,7 +1052,7 @@ impl GovState {
                         counts.iter().map(|(class, count)| (class.as_str(), *count)),
                     )
                     .and_then(move |on_lane| observed.checked_add(on_lane))
-                    .map_err(|_| blocked(bucket, name))?;
+                    .map_err(|_| refuse(bucket))?;
                 }
                 if !observed.is_zero()
                     && ordinary_cell
@@ -1049,7 +1060,7 @@ impl GovState {
                         .checked_add(observed)
                         .map_or(true, |n| n >= whole_count(cap))
                 {
-                    return Err(blocked(bucket, name));
+                    return Err(refuse(bucket));
                 }
             }
             // Let the ordinary governor retain its existing free, estimate and downgrade
@@ -1438,7 +1449,7 @@ impl GovState {
         for bucket in &buckets {
             let window = budget_window(bucket.window, now);
             if self.unresolved_unit_target(bucket.bucket_id, window) {
-                return Err(bucket_refusal(bucket, "budget", None, None));
+                return Err(bucket_refusal(bucket, "budget", None, None, None));
             }
         }
 
@@ -1472,6 +1483,7 @@ impl GovState {
                     scope: None,
                     downgrade_to: None,
                     retry_after: None,
+                    of: None,
                 });
             }
             grant.gauges.push(gauge);
@@ -1511,6 +1523,7 @@ impl GovState {
         for (bi, bucket) in buckets.iter().enumerate() {
             if bucket.requests_cap.is_none()
                 && bucket.unit_caps.is_empty()
+                && bucket.unit_budgets.is_empty()
                 && bucket.budget_cap.is_none()
             {
                 continue;
@@ -1519,17 +1532,16 @@ impl GovState {
             let window = budget_window(bucket.window, now);
             let map = guards[gi].as_deref().expect("guard held");
 
-            if let Some((metric, refused)) =
+            if let Some(block) =
                 bucket_blocked(bucket, map.get(bucket.bucket_id), window, cost, fee, money)
             {
                 drop(guards);
                 drop(grant);
                 return Err(bucket_refusal(
                     bucket,
-                    metric,
-                    bucket
-                        .downgrade_text
-                        .filter(|_| metric == "budget" && !refused),
+                    block.metric,
+                    block.of,
+                    block.downgrade(bucket),
                     super::window_end(bucket.window, now).map(|end| end.saturating_sub(now).max(1)),
                 ));
             }
@@ -1545,6 +1557,7 @@ impl GovState {
                 return Err(bucket_refusal(
                     bucket,
                     short.metric,
+                    None,
                     bucket
                         .downgrade_text
                         .filter(|_| short.metric == "budget" && short.exhausted),
@@ -1657,19 +1670,17 @@ impl GovState {
         for bucket in chain.iter().filter(|b| b.applies_to_pool(pool)) {
             if bucket.requests_cap.is_none()
                 && bucket.unit_caps.is_empty()
+                && bucket.unit_budgets.is_empty()
                 && bucket.budget_cap.is_none()
             {
                 continue;
             }
             let window = budget_window(bucket.window, now);
             let cells = self.budget.read(bucket.bucket_id);
-            if let Some((metric, refused)) =
+            if let Some(block) =
                 bucket_blocked(bucket, cells.get(bucket.bucket_id), window, cost, fee, true)
             {
-                return bucket
-                    .downgrade_text
-                    .filter(|_| metric == "budget" && !refused)
-                    .cloned();
+                return block.downgrade(bucket).cloned();
             }
         }
         None
@@ -1696,6 +1707,23 @@ impl GovState {
             }
         };
         for bucket in chain.iter().filter(|b| b.applies_to_pool(pool)) {
+            // A budget of a unit refuses a child once the unit's settled count reaches its cap,
+            // by admission's rule ([`dry_unit_budget`]).
+            if !bucket.unit_budgets.is_empty() {
+                let window = budget_window(bucket.window, now);
+                let cells = self.budget.read(bucket.bucket_id);
+                let live = (cells.get(bucket.bucket_id)).filter(|cell| cell.window_start >= window);
+                if let Some(unit) = dry_unit_budget(bucket, live) {
+                    return Some(bucket_refusal(
+                        bucket,
+                        "budget",
+                        Some(unit),
+                        None,
+                        super::window_end(bucket.window, now)
+                            .map(|end| end.saturating_sub(now).max(1)),
+                    ));
+                }
+            }
             let Some(cap) = bucket.budget_cap else {
                 continue;
             };
@@ -1710,6 +1738,7 @@ impl GovState {
                 return Some(bucket_refusal(
                     bucket,
                     "budget",
+                    None,
                     None,
                     super::window_end(bucket.window, now).map(|end| end.saturating_sub(now).max(1)),
                 ));
@@ -1736,6 +1765,7 @@ impl GovState {
                 return Some(bucket_refusal(
                     bucket,
                     "budget",
+                    None,
                     None,
                     super::window_end(bucket.window, now).map(|end| end.saturating_sub(now).max(1)),
                 ));
@@ -2279,10 +2309,12 @@ impl GovState {
 
 /// The refusal naming the bucket that blocked, in its window: the cost model's shared names for
 /// its group, scope and downgrade pool. The key's own bucket has no group; it is named by the
-/// key's id, the one name here the model does not hold.
+/// key's id, the one name here the model does not hold. `of` names the unit of a budget of a unit
+/// (`None` for money and every other metric).
 fn bucket_refusal(
     bucket: &crate::cost::ChainBucket<'_>,
     metric: &'static str,
+    of: Option<&'static str>,
     downgrade_to: Option<&Text>,
     retry_after: Option<u64>,
 ) -> LimitBlocked {
@@ -2296,16 +2328,71 @@ fn bucket_refusal(
         scope: bucket.scope_text.cloned(),
         downgrade_to: downgrade_to.cloned(),
         retry_after,
+        of,
     }
 }
 
-/// Admission's rule for one bucket: the metric that refuses one more request on it (`cell` is the
-/// bucket's cell, read in `window`; a cell of an older window counts nothing), and whether its
-/// spend could not be derived (`true` refuses on budget and never downgrades). Read under the
-/// write guards by [`GovState::admit_checked`] and under a read guard by
-/// [`GovState::budget_downgrade`], so both judge a bucket alike. `money` false (a counted unit,
-/// whose route charges no money unit) judges no budget: its spend is not derived and its cap refuses
-/// nothing.
+/// What refuses one more unit of work on a bucket ([`bucket_blocked`]): the metric word, the
+/// unit when it is a budget of a unit, and whether the money spend could not be derived.
+#[derive(Debug, Clone, Copy)]
+struct Block {
+    metric: &'static str,
+    of: Option<&'static str>,
+    refused: bool,
+}
+
+impl Block {
+    /// The scope a refusal on this block sends traffic to instead, when the governing budget
+    /// declared `on_exhaust: downgrade`: the money budget's, or the named unit budget's. Only a
+    /// budget block downgrades, and never one whose spend could not be derived.
+    fn downgrade<'b>(&self, bucket: &crate::cost::ChainBucket<'b>) -> Option<&'b Text> {
+        if self.metric != "budget" || self.refused {
+            return None;
+        }
+        match self.of {
+            None => bucket.downgrade_text,
+            Some(unit) => bucket
+                .unit_budgets
+                .iter()
+                .find(|budget| budget.unit == unit)
+                .and_then(|budget| budget.downgrade_text.as_ref()),
+        }
+    }
+}
+
+/// A unit's settled count on a bucket's live cell (`None`: no cell of the window), the larger of
+/// its own and its pending correction branch's.
+fn unit_used(live: Option<&BudgetCell>, name: &str) -> Count {
+    live.map_or(Count::ZERO, |cell| {
+        cell.correction.as_ref().map_or_else(
+            || cell.unit_total(name),
+            |branch| cell.unit_total(name).max(branch.accepted.unit_total(name)),
+        )
+    })
+}
+
+/// The first of the bucket's budgets of a unit that is dry on its live cell: the unit's settled
+/// count has reached the cap. SETTLE-ONLY (design c3): counts land after the call, so the unit of
+/// work that crosses the cap completes and the next is refused. The reservation of an estimate
+/// before the call (row S7) is judged here, beside the settled count, when it lands.
+fn dry_unit_budget(
+    bucket: &crate::cost::ChainBucket<'_>,
+    live: Option<&BudgetCell>,
+) -> Option<&'static str> {
+    bucket
+        .unit_budgets
+        .iter()
+        .find(|budget| unit_used(live, budget.unit) >= whole_count(budget.cap))
+        .map(|budget| budget.unit)
+}
+
+/// Admission's rule for one bucket: what refuses one more request on it (`cell` is the bucket's
+/// cell, read in `window`; a cell of an older window counts nothing), and whether its spend could
+/// not be derived (`true` refuses on budget and never downgrades). Read under the write guards by
+/// [`GovState::admit_checked`] and under a read guard by [`GovState::budget_downgrade`], so both
+/// judge a bucket alike. `money` false (a counted unit, whose route charges no money unit) judges
+/// no money budget: its spend is not derived and its cap refuses nothing. A budget of a unit is a
+/// count, not money, so it is judged either way.
 fn bucket_blocked(
     bucket: &crate::cost::ChainBucket<'_>,
     cell: Option<&BudgetCell>,
@@ -2313,18 +2400,9 @@ fn bucket_blocked(
     cost: &crate::cost::CostModel,
     fee: i64,
     money: bool,
-) -> Option<(&'static str, bool)> {
+) -> Option<Block> {
     // The cell of the bucket's window, if any: an older window's cell counts nothing.
     let live = cell.filter(|cell| cell.window_start >= window);
-    // A unit's count on the live cell, the larger of its own and its correction branch's.
-    let unit_used = |name: &str| -> Count {
-        live.map_or(Count::ZERO, |cell| {
-            cell.correction.as_ref().map_or_else(
-                || cell.unit_total(name),
-                |branch| cell.unit_total(name).max(branch.accepted.unit_total(name)),
-            )
-        })
-    };
     let (requests, derived) = match live {
         Some(cell) => (
             cell.correction.as_ref().map_or(cell.requests, |branch| {
@@ -2351,32 +2429,39 @@ fn bucket_blocked(
         Err(_) => (0, true),
     };
 
-    // Requests, then each named cap in the bucket's order, then budget: the first that refuses
-    // names the refusal.
+    // Requests, then each named cap in the bucket's order, then each budget of a unit, then the
+    // money budget: the first that refuses names the refusal.
     let capped = || {
         bucket
             .unit_caps
             .iter()
-            .find(|&&(name, cap)| unit_used(name) >= whole_count(cap))
+            .find(|&&(name, cap)| unit_used(live, name) >= whole_count(cap))
             .map(|&(name, _)| name)
     };
-    let metric = if bucket
+    let (metric, of, refused) = if bucket
         .requests_cap
         .is_some_and(|cap| requests.saturating_add(1) > cap)
     {
-        "requests"
+        ("requests", None, refused)
     } else if let Some(name) = capped() {
-        name
+        (name, None, refused)
+    } else if let Some(unit) = dry_unit_budget(bucket, live) {
+        // A count is never underived: this block always downgrades when its budget says so.
+        ("budget", Some(unit), false)
     } else if money
         && bucket
             .budget_cap
             .is_some_and(|cap| refused || derived >= cap || derived.saturating_add(fee) > cap)
     {
-        "budget"
+        ("budget", None, refused)
     } else {
         return None;
     };
-    Some((metric, refused))
+    Some(Block {
+        metric,
+        of,
+        refused,
+    })
 }
 
 fn refund_in_place(cell: &mut BudgetCell, lane: Option<(&str, &str)>, era: RawRateEra) {
