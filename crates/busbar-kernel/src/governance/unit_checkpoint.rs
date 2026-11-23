@@ -20,6 +20,12 @@ use crate::persistence::journal::runtime::Carried;
 /// batches, so a drain stops within one batch and the control thread waits at most one batch.
 const UNIT_FLUSH_BATCH: usize = 128;
 
+/// The last revision a running report may take. Two revisions stay free above it for the unit's
+/// end: the terminal revision [`GovState::finish_unit_checkpoint`] gives it and the sealed
+/// revision the flusher gives its terminal operations. A unit whose reports reach it keeps its
+/// last report until it ends, so its end can still be counted and billed.
+const LAST_RUNNING_REVISION: u64 = u64::MAX - 2;
+
 mod ordinary_completion;
 pub mod partitions;
 mod terminal_completion;
@@ -657,14 +663,23 @@ impl GovState {
         let mut pending = self.unit_checkpoints.pending.lock();
         match pending.edit(&snapshot.id) {
             Some(mut previous) if !previous.snapshot().ended => {
-                // Exhaustion fails closed by keeping the last checkpoint; never wrap its identity.
-                let Some(next) = previous.snapshot().revision.checked_add(1) else {
+                // Exhaustion fails closed by keeping the last checkpoint; never wrap its identity,
+                // and never take the two revisions the unit's end needs.
+                let Some(next) = previous
+                    .snapshot()
+                    .revision
+                    .checked_add(1)
+                    .filter(|next| *next <= LAST_RUNNING_REVISION)
+                else {
                     return;
                 };
                 snapshot.revision = next;
                 previous.replace_snapshot(snapshot);
             }
             Some(_) => {}
+            // A first report already past the bound would leave its end no revision: it is not
+            // staged, and the end is counted and billed from revision 0.
+            None if snapshot.revision > LAST_RUNNING_REVISION => {}
             None => {
                 pending.insert(snapshot.id, Pending::live(snapshot));
             }
@@ -696,10 +711,28 @@ impl GovState {
         if previous.is_some_and(|p| p.snapshot().ended) {
             return true;
         }
+        // The end takes the next revision and leaves one for the flusher's seal. A running entry
+        // from `stage_unit_checkpoint` always has both (LAST_RUNNING_REVISION). One without them
+        // cannot be ended in custody: it fails closed. Its last report stays in custody, nothing is
+        // posted that could never be billed, the hold is not given back here (`after_publish` is
+        // not run), and its targets refuse admission while it is unresolved.
         snapshot.revision = match previous {
-            Some(entry) => match entry.snapshot().revision.checked_add(1) {
+            Some(entry) => match entry
+                .snapshot()
+                .revision
+                .checked_add(1)
+                .filter(|next| *next < u64::MAX)
+            {
                 Some(next) => next,
-                None => return true,
+                None => {
+                    tracing::error!(
+                        unit = snapshot.unit,
+                        "unit checkpoint revision exhausted at its end; its targets refuse admission while its last report stays in custody"
+                    );
+                    let held = Pending::recovered(entry.snapshot().clone(), entry.persisted());
+                    pending.insert(snapshot.id, held);
+                    return true;
+                }
             },
             None => 0,
         };
