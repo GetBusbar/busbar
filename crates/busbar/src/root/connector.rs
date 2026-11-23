@@ -26,13 +26,71 @@ pub struct AuthServerConns;
 
 impl busbar_core_oauth2::Connections for AuthServerConns {
     fn table() -> Option<busbar_core_oauth2::Table> {
-        let one = the();
         Some(busbar_core_oauth2::Table {
             owner: ROOT_OWNER,
-            declared: Arc::clone(one) as Arc<dyn busbar_contract::conn::DeclaredConns>,
-            conns: Arc::clone(one) as Arc<dyn busbar_contract::conn::PollConns>,
+            connector: Arc::clone(the()),
         })
     }
+}
+
+/// THE EGRESS WALK'S CONNECTION CALLS over `table` (the kernel's
+/// [`busbar_kernel::plane_driver::EgressConns`]): each closure is `table`'s call of that name. In
+/// production `table` is the one connector (`ConnTable::installed`).
+/// Built once per composed walk, never on the request path.
+pub(crate) fn egress_conns<C>(table: &Arc<C>) -> Arc<busbar_kernel::plane_driver::EgressConns>
+where
+    C: busbar_contract::conn::PollConns + ?Sized + 'static,
+{
+    use busbar_contract::conn::{ConnId, InstanceId, LocatedTarget, NeedId, OpenDesc, OwnedHead};
+    use std::task::Context;
+
+    let (locate, open, write, read) = (
+        Arc::clone(table),
+        Arc::clone(table),
+        Arc::clone(table),
+        Arc::clone(table),
+    );
+    let (cause, text, code, close) = (
+        Arc::clone(table),
+        Arc::clone(table),
+        Arc::clone(table),
+        Arc::clone(table),
+    );
+    Arc::new(busbar_kernel::plane_driver::EgressConns {
+        locate_head: Box::new(
+            move |owner: InstanceId, need: NeedId, target: &str, timeout_ms: u64| {
+                locate.locate_head(owner, need, target, timeout_ms)
+            },
+        ),
+        open_owned: Box::new(
+            move |caller: InstanceId,
+                  need: NeedId,
+                  desc: &OpenDesc<'_>,
+                  head: OwnedHead,
+                  require_secure: bool,
+                  located: Option<&Arc<LocatedTarget>>| {
+                open.open_owned(caller, need, desc, head, require_secure, located)
+            },
+        ),
+        write: Box::new(
+            move |caller: InstanceId, conn: ConnId, bytes: &[u8], end: bool, text: bool| {
+                write.write(caller, conn, bytes, end, text)
+            },
+        ),
+        poll_read: Box::new(
+            move |caller: InstanceId, conn: ConnId, cx: &mut Context<'_>, buf: &mut [u8]| {
+                read.poll_read(caller, conn, cx, buf)
+            },
+        ),
+        failure_cause: Box::new(move |caller: InstanceId, conn: ConnId| {
+            cause.failure_cause(caller, conn)
+        }),
+        message_text: Box::new(move |caller: InstanceId, conn: ConnId| {
+            text.message_text(caller, conn)
+        }),
+        close_code: Box::new(move |caller: InstanceId, conn: ConnId| code.close_code(caller, conn)),
+        close: Box::new(move |caller: InstanceId, conn: ConnId| close.close(caller, conn)),
+    })
 }
 
 pub fn install(connector: Arc<Connector>) -> Result<&'static Arc<Connector>, Arc<Connector>> {
@@ -112,7 +170,7 @@ pub(crate) fn guard_for(d: &Destinations) -> Result<Arc<process::GuardJudge>, St
 }
 
 #[must_use]
-pub(crate) fn pool_posture(settings: &TransportSettings) -> ReusePosture {
+pub(crate) fn idle_posture(settings: &TransportSettings) -> ReusePosture {
     ReusePosture {
         max_idle_per_host: settings.pool_max_idle_per_host,
         idle_timeout: std::time::Duration::from_secs(settings.pool_idle_timeout_secs),
@@ -125,7 +183,7 @@ pub(crate) fn spawn_secret_resolver() -> busbar_core_connector::spawn_env::Spawn
 }
 
 /// THE PROCESS'S ONE CONNECTOR, built once at boot: its reactor, the destination guard, the
-/// engine's own listen addresses (never dialled), the pool posture and the spawn-secret resolver.
+/// engine's own listen addresses (never dialled), the idle-connection posture and the spawn-secret resolver.
 /// It frames no transport of its own: an outbound carrier is the admitted MIN-3 transport image the
 /// build's carrier table assigns (`min3_boot`, `Connector::carry_natively`).
 pub fn boot(
@@ -142,7 +200,7 @@ pub fn boot(
         dest,
         &process::own_ports(listens),
         Arc::new(|_, _| {}),
-        pool_posture(settings),
+        idle_posture(settings),
         spawn_secret_resolver(),
     );
     let connector = built.unwrap_or_else(|refusal| {
@@ -156,11 +214,11 @@ pub fn boot(
     })
 }
 
-/// The effective configuration's own listen addresses and pool posture, set once the boot's
+/// The effective configuration's own listen addresses and idle-connection posture, set once the boot's
 /// configuration is recovered.
 pub(crate) fn finalize_boot(settings: &TransportSettings, listens: &[&str]) -> Result<(), String> {
     let connector = installed().ok_or("the bootstrap connector is not installed")?;
-    connector.finalize_boot_metadata(&process::own_ports(listens), pool_posture(settings));
+    connector.finalize_boot_metadata(&process::own_ports(listens), idle_posture(settings));
     Ok(())
 }
 
