@@ -197,7 +197,7 @@ pub enum Intent {
         flags: u32,
         argument: Span,
     },
-    /// POOL_HEALTH: the live health of `pool`, a pool of the instance's own block, for its admin views.
+    /// POOL_HEALTH: the live health of `pool`, a member set of the instance's own block, for its admin views.
     PoolHealth {
         check: u32,
         pool: Span,
@@ -442,14 +442,14 @@ pub struct WorkIntent<'a> {
     pub identity: &'a [u8],
 }
 
-/// What POOL_HEALTH reads of one pool from core's lane state, at one clock reading.
+/// What POOL_HEALTH reads of one member set from core's lane state, at one clock reading.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PoolHealth {
-    /// Any member of the pool can take a call now.
+    /// Any member of the set can take a call now.
     pub usable: bool,
-    /// The calls now running on the pool's members (sum).
+    /// The calls now running on the set's members (sum).
     pub inflight: u64,
-    /// The pool's members' breaker trips (sum).
+    /// The set's members' breaker trips (sum).
     pub trip_count: u64,
 }
 
@@ -563,9 +563,9 @@ pub trait IntentHost: Send + Sync {
         Box::pin(std::future::ready(DEST_INTERNAL))
     }
     /// POOL_HEALTH: the live health of `pool` for the plane's admin view on `route`, or the generic REFUSED code
-    /// (`R_NOT_FOUND`: no such pool of this instance; `R_DENIED`: `route` is not an operator's admin route). The
+    /// (`R_NOT_FOUND`: no such member set of this instance; `R_DENIED`: `route` is not an operator's admin route). The
     /// default is the fail-closed `R_UNSUPPORTED`: no member reported usable, no count.
-    fn pool_health(&self, _route: u32, _pool: &str) -> Result<PoolHealth, u32> {
+    fn pool_health(&self, _route: u32, _set: &str) -> Result<PoolHealth, u32> {
         Err(R_UNSUPPORTED)
     }
     /// MINT for the verified `m.subject`: the client-facing ticket text and its expiry (epoch seconds), or the
@@ -1093,7 +1093,7 @@ impl<'h> Resolver<'h> {
             records_piece(P_WORK, self.works(intents, lent).await),
             records_piece(P_ENTITLE, self.entitles(intents, lent)),
             records_piece(P_JUDGED, self.judges(intents, lent).await),
-            records_piece(P_POOL, self.pools(intents, lent)),
+            records_piece(P_POOL, self.set_health_answers(intents, lent)),
             records_piece(
                 busbar_plugin_abi::plane::P_CREDENTIAL,
                 super::port_credential::answers(self.credential.as_ref(), intents, lent).await,
@@ -1304,7 +1304,7 @@ impl<'h> Resolver<'h> {
     }
 
     /// The POOL_HEALTH_ANS of every POOL_HEALTH of the answer, in intent order; `None` when it has none.
-    fn pools(&self, intents: &[Intent], lent: &Lent) -> Option<Reply> {
+    fn set_health_answers(&self, intents: &[Intent], lent: &Lent) -> Option<Reply> {
         let mut reply: Option<Reply> = None;
         for intent in intents {
             let Intent::PoolHealth { check, pool } = intent else {
@@ -2658,7 +2658,7 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
         book.verify(&self.who.caller(), party, payload, signatures, named)
     }
 
-    fn pool_health(&self, route: u32, pool: &str) -> Result<PoolHealth, u32> {
+    fn pool_health(&self, route: u32, set: &str) -> Result<PoolHealth, u32> {
         if !self.admin_routes.contains(&route) {
             return Err(R_DENIED);
         }
@@ -2666,7 +2666,7 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
             .pools
             .as_ref()
             .ok_or(R_UNSUPPORTED)?
-            .pool_health(pool)
+            .pool_health(set)
     }
 
     fn rendezvous_accept<'a>(

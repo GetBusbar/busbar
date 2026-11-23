@@ -156,13 +156,13 @@ pub enum LaneHealth {
     DownSince(u64),
 }
 
-/// One pool member's breaker as the live generation holds it ([`PortUpstream::lane_breakers`]):
+/// One member-set member's breaker as the live generation holds it ([`PortUpstream::lane_breakers`]):
 /// the configured lane it serves and what the breaker serving records into says of it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct LaneBreaker<'s> {
-    /// The pool whose walk reaches the member: the breaker cell the reading is of.
+    /// The member set whose walk reaches the member: the breaker cell the reading is of.
     pub pool: &'s str,
-    /// The lane's configured model: the member's operator name.
+    /// The lane's configured member: the member's operator name.
     pub model: &'s str,
     /// The configured provider the member is served by.
     pub provider: &'s str,
@@ -171,10 +171,10 @@ pub struct LaneBreaker<'s> {
     /// The Unix second the breaker began suppressing the member (0 = unknown start); `None`
     /// while no cell of it suppresses.
     pub suppressed_since: Option<u64>,
-    /// The member's cell in this pool admits a request now: not suppressed, no peer holding its
+    /// The member's cell in this set admits a request now: not suppressed, no peer holding its
     /// recovery probe, its lifetime budget not spent.
     pub ready: bool,
-    /// Whole seconds of cooldown the member's cell in this pool has left, or zero.
+    /// Whole seconds of cooldown the member's cell in this set has left, or zero.
     pub cooldown_remaining_s: u64,
     /// While suppressed: the reason the member's last stated hard-down gave, in the plane's own
     /// words; `None` while not suppressed or when no hard-down stated one.
@@ -215,7 +215,7 @@ pub trait PortUpstream: Send + Sync {
         None
     }
     /// THE SEAT'S LANES AS ITS BREAKER HOLDS THEM at `now` (whole wall seconds): `visit` is handed
-    /// every member of every pool this walk reaches, once per pool, read from the breaker the live
+    /// every member of every member set this walk reaches, once per set, read from the breaker the live
     /// generation's traffic and probes record into (the source of [`Self::usable`]). Reads only;
     /// admits nothing. Default: no member.
     fn lane_breakers<'s>(&'s self, _now: u64, _visit: &mut dyn FnMut(LaneBreaker<'s>)) {}
@@ -1560,7 +1560,7 @@ impl std::fmt::Debug for SeatMember {
     }
 }
 
-/// One admitted probe row. Destination alone cannot choose a pool's target or credential policy.
+/// One admitted probe row. Destination alone cannot choose a member set's target or credential policy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProbeTarget {
     pub destination: DestinationId,
@@ -1576,14 +1576,14 @@ impl ProbeTarget {
     }
 }
 
-/// The pool a plane instance walks, composed from its configured upstreams (K9). Every upstream with a `url` is one
+/// The member set a plane instance walks, composed from its configured upstreams (K9). Every upstream with a `url` is one
 /// member, in name order, named `<instance>\x1f<upstream>` (the lane spelling the walk's pins and the billing lane
-/// read back with `operator_name`); a `command` upstream is reached over a channel and is never walked. The pool is
+/// read back with `operator_name`); a `command` upstream is reached over a channel and is never walked. The set is
 /// named after the instance. A route carries the upstream's operator CA as extra anchors and its one SPKI pin; what
 /// this path cannot enforce yet (two or more pins, a client identity) refuses the composition, so a configured
 /// check is never silently dropped.
 pub struct SeatMemberSet {
-    /// The pool the instance's sessions walk.
+    /// The member set the instance's sessions walk.
     pub pool: String,
     pub pools: foldhash::HashMap<Text, busbar_kernel_egress::Pool>,
     pub routes: foldhash::HashMap<DestinationId, super::far_end::MemberRoute>,
@@ -1592,7 +1592,7 @@ pub struct SeatMemberSet {
 
 pub use crate::off_path::plane_port_egress::upstream_targets;
 
-/// The production [`PortUpstream`]: the instance's pool walked over the kernel's [`Egress`].
+/// The production [`PortUpstream`]: the instance's member set walked over the kernel's [`Egress`].
 pub struct PortEgress {
     pub(crate) egress: Arc<Egress>,
     kernel: Arc<Kernel>,
@@ -1603,14 +1603,14 @@ pub struct PortEgress {
 }
 
 impl PortEgress {
-    /// `pool` is the pool the plane instance walks, `accept` its core-held `insecure_transport.accept`
+    /// `member_set` is the member set the plane instance walks, `accept` its core-held `insecure_transport.accept`
     /// (`Accept::default()` = verified TLS only), `targets` how a member reads as a plane `Target`,
     /// `verify` the instance's Verify every walk runs on each member before dialling it.
     #[must_use]
     pub fn new(
         egress: Arc<Egress>,
         kernel: Arc<Kernel>,
-        pool: String,
+        member_set: String,
         accept: Accept,
         targets: Targets,
         verify: SeatVerify,
@@ -1618,7 +1618,7 @@ impl PortEgress {
         Self {
             egress,
             kernel,
-            pool,
+            pool: member_set,
             accept,
             targets,
             verify,
@@ -1626,7 +1626,7 @@ impl PortEgress {
     }
 
     /// The far end one session walks: the unit's route under the wants the plane forwarded with (and, for a
-    /// selected request, its pool receipt). The walk builds it at its first pick.
+    /// selected request, its member-set receipt). The walk builds it at its first pick.
     pub(crate) fn far_end(
         &self,
         facts: &SessionFacts,
@@ -1637,8 +1637,8 @@ impl PortEgress {
     }
 
     /// [`Self::far_end`], confined to `bound` (a host-bound child's member, [`PortUpstream::bound_walk`])
-    /// when there is one: a present member grant naming exactly that member of the pool walked denies
-    /// every other member and every other pool, on fallback and retry too.
+    /// when there is one: a present member grant naming exactly that member of the member set walked denies
+    /// every other member and every other set, on fallback and retry too.
     pub(crate) fn far_end_bound(
         &self,
         facts: &SessionFacts,
@@ -1646,12 +1646,12 @@ impl PortEgress {
         wants: &Wants,
         receipt: Option<&RequestMemberSetReceipt>,
     ) -> super::far_end::EgressFarEnd<'_> {
-        let pool = receipt
+        let set = receipt
             .and_then(RequestMemberSetReceipt::walk_key)
             .unwrap_or(&self.pool);
-        // The unit routes under the pools' own shared name for its pool.
+        // The unit routes under the member sets' own shared name for its set.
         let mut route = route_of(
-            self.egress.member_set_name(pool),
+            self.egress.member_set_name(set),
             facts.unit,
             self.accept,
             wants,
@@ -1665,13 +1665,13 @@ impl PortEgress {
                 .map(|pending| Arc::clone(pending.context().generation().core().units()));
         }
         if let Some(member) = bound {
-            // The bound member, named by the pool's own shared texts: no name is copied.
+            // The bound member, named by the set's own shared texts: no name is copied.
             let named = self
                 .egress
                 .member_sets
                 .get(route.member_set.as_str())
-                .and_then(|pool| {
-                    pool.admissible_members().iter().find(|m| {
+                .and_then(|set| {
+                    set.admissible_members().iter().find(|m| {
                         super::route::operator_name(m.name.as_bytes()) == member.as_bytes()
                     })
                 })
@@ -1708,8 +1708,8 @@ impl PortEgress {
 }
 
 impl PortUpstream for PortEgress {
-    fn target(&self, pool: &str, qualified_member: &str) -> Option<MemberTarget> {
-        (self.targets)(pool, qualified_member)
+    fn target(&self, set: &str, qualified_member: &str) -> Option<MemberTarget> {
+        (self.targets)(set, qualified_member)
     }
 
     fn usable(&self, now: u64) -> Option<LaneHealth> {
@@ -1719,7 +1719,7 @@ impl PortUpstream for PortEgress {
             .egress
             .member_sets
             .values()
-            .flat_map(|pool| pool.members.iter())
+            .flat_map(|set| set.members.iter())
         {
             match breaker.suppressed_since(member.destination, now) {
                 None => return Some(LaneHealth::Usable),
@@ -1732,22 +1732,22 @@ impl PortUpstream for PortEgress {
     fn lane_breakers<'s>(&'s self, now: u64, visit: &mut dyn FnMut(LaneBreaker<'s>)) {
         let breaker = (self.egress.breaker)();
         let token = self.token();
-        for (pool, walked) in &self.egress.member_sets {
+        for (set, walked) in &self.egress.member_sets {
             for member in &walked.members {
                 let Some(route) = self.egress.routes.get(&member.destination) else {
                     continue;
                 };
                 let suppressed_since = breaker.suppressed_since(member.destination, now);
                 visit(LaneBreaker {
-                    pool: pool.as_str(),
+                    pool: set.as_str(),
                     model: std::str::from_utf8(operator_name(member.name.as_str().as_bytes()))
                         .expect("a qualified UTF-8 member has a UTF-8 operator name"),
                     provider: route.provider.as_str(),
                     base_url: &route.base_url,
                     suppressed_since,
-                    ready: breaker.ready(pool.as_str(), member.destination, now, &token),
+                    ready: breaker.ready(set.as_str(), member.destination, now, &token),
                     cooldown_remaining_s: breaker.cooldown_remaining(
-                        pool.as_str(),
+                        set.as_str(),
                         member.destination,
                         now,
                         &token,
@@ -1789,8 +1789,8 @@ impl PortUpstream for PortEgress {
                 .egress
                 .member_sets
                 .get(self.pool.as_str())
-                .is_some_and(|pool| {
-                    pool.members
+                .is_some_and(|set| {
+                    set.members
                         .iter()
                         .any(|m| operator_name(m.name.as_bytes()) == member.as_bytes())
                 })
