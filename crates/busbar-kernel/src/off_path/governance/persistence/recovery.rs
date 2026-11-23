@@ -358,7 +358,10 @@ async fn heads(store: &CoreStore) -> Result<Vec<([u8; 16], Head)>, RecoveryError
 
 /// Retire the exact-once records owned by a terminal checkpoint in the same CAS as
 /// that checkpoint. Only the unchanged, successful three-event root chain qualifies:
-/// adopted, quarantined, corrected or handed-off work keeps its selected authority.
+/// adopted, quarantined, corrected or handed-off work keeps its selected authority. A checkpoint
+/// any of whose root operations left that chain (a crash between apply and ack resolved by a
+/// verdict, a handover) retires none of them: the unit's whole recovery evidence stays
+/// replayable beside the operation that needed the verdict.
 /// The signed journal originals and materialized usage/metering totals are untouched.
 pub(crate) async fn terminal_receipts(
     store: &CoreStore,
@@ -393,7 +396,8 @@ pub(crate) async fn terminal_receipts(
             || tip.revision != settled.revision
             || tip.event_digest != settled.fingerprint()?
         {
-            continue;
+            // This operation left the root chain: the checkpoint retires nothing.
+            return Ok(Vec::new());
         }
         let digest = match initial.kind {
             RecoveryKind::Usage => {
