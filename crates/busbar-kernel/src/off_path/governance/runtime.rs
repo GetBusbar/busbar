@@ -1269,3 +1269,97 @@ pub(crate) fn native_runtime_model_lanes<'a>(
     }
     Ok(by_lane.into_iter().collect())
 }
+
+/// Build a provisioned group tree with fresh native owners, under the current configuration
+/// transaction. The serving App is only a planning snapshot; it cannot be published again.
+pub(crate) async fn group_provision_generation(
+    current: &crate::state::App,
+    groups: std::collections::BTreeMap<String, crate::config::GroupCfg>,
+) -> Result<
+    (
+        crate::state::App,
+        Option<crate::GovCredentialRotation>,
+        crate::InstalledLimits,
+    ),
+    crate::config::transaction::TxnError,
+> {
+    use crate::config::grammar::{Fetch, PhaseOneIn};
+    use crate::config::transaction::TxnError;
+    use std::sync::Arc;
+    let config_path = current.config_path.as_deref().ok_or_else(|| {
+        TxnError::Validation("group provisioning requires a configuration file".into())
+    })?;
+    let grammar = current
+        .grammar
+        .get()
+        .map_err(|error| TxnError::Validation(error.into()))?;
+    let overlay = current.overlay_path.clone().ok_or_else(|| {
+        "running config has no Store overlay anchor; restart to bootstrap it".to_owned()
+    });
+    let read = crate::appbuild::read_disk_candidate(
+        config_path,
+        current.providers_override.as_deref(),
+        crate::config::EnvSubst::Strict,
+        &*current.root_rules,
+        overlay,
+        grammar,
+    )
+    .await
+    .map_err(TxnError::Validation)?;
+    crate::config::security_policy::precheck(current, &read.candidate)?;
+    let plugins = read.candidate.plugins.clone();
+    let pins = read.pins().clone();
+    let blocked = read.candidate.blocked_metadata_hosts.clone();
+    let rules = Arc::clone(&current.root_rules);
+    let prepared = tokio::task::spawn_blocking(move || {
+        crate::appbuild::fetch_for_read(&plugins, &blocked)?;
+        crate::config::grammar::prepare_read_for(
+            &PhaseOneIn {
+                plugins: &plugins,
+                dir: std::path::Path::new(&plugins.dir),
+                pins: &pins,
+                fetch: Fetch::Reload,
+            },
+            &*rules,
+        )
+        .map(Arc::new)
+        .map_err(String::from)
+    })
+    .await
+    .map_err(|_| TxnError::Internal)?
+    .map_err(TxnError::Validation)?;
+    let mut loaded = read
+        .typed_prepared(
+            config_path,
+            current.providers_override.as_deref(),
+            crate::config::EnvSubst::Strict,
+            &*current.root_rules,
+            prepared,
+        )
+        .map_err(TxnError::Validation)?;
+    let mut cfg = loaded.disk_candidate().map_err(TxnError::Validation)?;
+    let base_hooks = loaded.resource_ownership.hook_names().clone();
+    let base_groups = loaded.resource_ownership.group_names().clone();
+    if let Some(doc) = loaded.overlay_doc.take() {
+        crate::config::overlay::merge_into(&mut cfg, doc);
+    }
+    cfg.groups = groups;
+    let (mut next, rotation, limits) = Box::pin(crate::build_app_from_config(
+        cfg,
+        loaded.deploy.plugins.clone(),
+        loaded.overlay_path,
+        base_hooks,
+        base_groups,
+        (Some(config_path.to_owned()), Some(loaded.providers_path)),
+        Some(current),
+        &current.root_rules,
+    ))
+    .await
+    .map_err(TxnError::Validation)?;
+    crate::config::readback::ConfiguredView::capture_documents(
+        &mut next,
+        &loaded.deploy,
+        &loaded.defs,
+    );
+    Ok((next, rotation, limits))
+}
