@@ -164,3 +164,107 @@ pub static METRIC_WORDS_PLANE: crate::plane_driver::registry::PlaneDecl =
 pub fn bind_metric_words_plane() {
     crate::plane_driver::registry::publish_planes(&[&METRIC_WORDS_PLANE]);
 }
+
+/// A DESCRIBED PLANE WITH MEMBER SETS, for a test that reads a word core takes from a plane's
+/// declaration (its root term, its member-set and member nouns, its scope kinds, where its member
+/// sets sit) with no plane image admitted. Core spells none of those words, so a test with no plane
+/// bound reads core's own ([`busbar_contract::member_set::MemberSetWords::CORE`]); a test that
+/// pins a released string binds a plane stating it here, and spells the word in the test itself.
+///
+/// The plane list is process-global ([`crate::plane_driver::registry::publish_planes`] replaces it
+/// whole). CI runs every test in its own process (nextest), as
+/// [`crate::test_hooks::bind_metric_words_plane`] relies on; a test that must also hold under one
+/// shared `cargo test` process runs its body in a child of its own (as `busbar-core-admin`'s
+/// `hook_attachment_tests` and `service_tests` do).
+pub mod member_sets {
+    use busbar_contract::member_set::MemberSetWords;
+
+    use crate::plane_driver::registry::{PlaneDecl, PlaneDeclaration};
+
+    /// What a test plane states about its member sets; every other fact is inert.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Described {
+        /// The registry key (the plane instance).
+        pub key: &'static str,
+        /// Whether it is the fallback plane (the one an unqualified 1.5.5 lane belongs to).
+        pub fallback: bool,
+        /// Its root term: the config key its block is read under.
+        pub root_term: &'static str,
+        /// The words an operator reads for its member sets and members.
+        pub words: MemberSetWords,
+        /// The scope kinds a grant or a limit names its member sets under.
+        pub scope_kinds: &'static [&'static str],
+        /// Where its members sit in its block.
+        pub member_paths: &'static [&'static str],
+        /// Where its member sets sit in its block.
+        pub member_set_paths: &'static [&'static str],
+    }
+
+    /// The registry row a [`Described`] plane is published as (leaked for the process).
+    #[must_use]
+    pub fn row(described: Described) -> &'static PlaneDecl {
+        Box::leak(Box::new(PlaneDecl {
+            declaration: PlaneDeclaration {
+                key: described.key,
+                fallback: described.fallback,
+                config_section: described.root_term,
+                scope_kinds: described.scope_kinds,
+                subject_noun: "member",
+                admin_noun: "member",
+                audit_kind: "member",
+                signing_domain: None,
+                signing_kid_prefix: None,
+                owned_config_sections: &[],
+                billable_classes: &[],
+                class_parents: &[],
+                fee_units: &[],
+                metric_families: &[],
+                record_kinds: &[],
+                required_config_sections: &[],
+                trust_keys: &[],
+                served_op_classes: &[],
+                record_attributes: &[],
+                caller_credential_refusal: None,
+                metric_labels: &[],
+                member_paths: described.member_paths,
+                member_set_paths: described.member_set_paths,
+                words: described.words,
+                want_keys: &[],
+            },
+            wire_format_names: |_| &[],
+            provider_dialects: |_| &[],
+            claims: |_| Vec::new(),
+            admission: |_| None,
+            build: |_, _| None,
+            routes: None,
+            openapi: None,
+            hydrate: None,
+            start: None,
+            config_validate: None,
+            named_def_list: None,
+            named_def_get: None,
+            registry_contains: None,
+            openapi_schemas: None,
+            on_swap: None,
+            parse_section: None,
+            parse_endpoint: None,
+            lower_endpoint: None,
+            build_runtime: None,
+            viewer: None,
+            retain_verify_gates: None,
+            default_section: None,
+            door: None,
+        }))
+    }
+
+    /// Publish `planes`, in order, as the process's registered planes (replacing any list bound
+    /// before). At most one of them may be the fallback plane.
+    pub fn bind(planes: &[Described]) {
+        debug_assert!(
+            planes.iter().filter(|plane| plane.fallback).count() <= 1,
+            "a test binds at most one fallback plane"
+        );
+        let rows: Vec<&'static PlaneDecl> = planes.iter().map(|plane| row(*plane)).collect();
+        crate::plane_driver::registry::publish_planes(&rows);
+    }
+}
