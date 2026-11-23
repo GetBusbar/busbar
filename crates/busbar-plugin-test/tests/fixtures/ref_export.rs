@@ -192,4 +192,4 @@ impl Export for RefSink {
     }
 }
 
-busbar_plugin_abi::plugin!(Export, RefSink, name: "reference-export");
+busbar_plugin_abi::plugin!(Export, RefSink, former_names: "ref-export", name: "reference-export");
