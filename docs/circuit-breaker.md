@@ -218,7 +218,7 @@ agents:
       members: [planner-eu, planner-us]
 ```
 
-A section pool honours only `members:`, `on_exhausted:` (exactly `{ fallback_pool: <another pool of the same section> }`), `member_granted:` (a boolean) and `breaker:`; any other key refuses boot with BUSBAR-3127. A member must be a registration of the same section, a registration may sit in at most one pool, and a pool's name may not collide with a registration id (they share the breaker keyspace). A plane pool written in the top-level `pools:` map is read as an LLM pool, so its members are refused as unknown models.
+A section pool honours every member-set word a models pool does (`members:`, `weights:`, `tier:`, `attempt_timeout_ms:`, `failover:`, `on_exhausted:`, `affinity:`, `breaker:`, `upstream_credentials:`, `repeatable:`, `member_granted:`), read and judged by the same rules (BUSBAR-3105 to 3110); a pool of one member is a pool. Its `hooks:` list is refused (BUSBAR-3127), as is any key no member set knows. A member must be a registration of the same section, a registration may sit in at most one pool, and a pool's name may not collide with a registration id (they share the breaker keyspace). A plane pool written in the top-level `pools:` map is read as an LLM pool, so its members are refused as unknown models.
 
 #### Interchangeability is CHECKED, not claimed
 

@@ -1424,6 +1424,23 @@ pub(crate) fn declared_paths(
                 // A plane that states member paths has its members and groups resolved by the
                 // provider catalog (ROOT-TERM-CUT G4): no section walk reads them twice.
                 catalog: described.member_paths().next().is_some(),
+                // What the one member-set reader reads a section set's members by: the plane's
+                // capacities, its member schema and its settings schema.
+                want_keys: described
+                    .plane_describe()
+                    .map(|describe| {
+                        describe
+                            .want_keys
+                            .iter()
+                            .map(|key| key.to_string())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                member_schema: described
+                    .paths(busbar_plugin_abi::plane::tag::D_PROVIDER_SCHEMA)
+                    .next()
+                    .map(str::to_owned),
+                settings_schema: described.schema.as_deref().map(str::to_owned),
             };
             Ok((instance.name.clone(), paths))
         })

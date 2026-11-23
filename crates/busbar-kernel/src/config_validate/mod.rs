@@ -876,16 +876,6 @@ pub fn validate_hook_timeout(name: &str, timeout_ms: u64) -> Result<(), String> 
     Ok(())
 }
 
-/// TRANSITIONAL (until the section walk reads its member sets with the one reader): the section
-/// walk's call of [`check_member_set_breaker`], in the word it has always printed.
-pub fn check_pool_breaker(
-    pool_name: &str,
-    breaker: &crate::config::BreakerCfg,
-    errors: &mut Vec<String>,
-) {
-    check_member_set_breaker("pool", pool_name, breaker, errors);
-}
-
 /// A member set's breaker rule (cooldowns and trip thresholds), each refusal under BUSBAR-3110
 /// naming the set `pool_name` in its plane's word `set`.
 pub fn check_member_set_breaker(
@@ -1961,6 +1951,7 @@ mod declared_units;
 mod destinations;
 pub mod instance_ids;
 mod member_sets;
+pub use member_sets::judge_member_set;
 pub mod schemes;
 pub use declared_units::{install_declared_units, DeclaredUnits, PlaneUnits};
 pub use destinations::{validate_provider_destinations, ProviderDestination};

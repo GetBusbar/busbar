@@ -213,19 +213,7 @@ fn section_key<'a>(deploy: &'a DeployCfg, plane: &'a ProviderPlane) -> &'a str {
 /// section `hooks` already attach are dropped from it, so each fires once (first at the section).
 fn fold_group(group: &mut MemberSetCfg, section_hooks: &[String]) {
     group.gates = crate::config::entity_only_hook_refs(section_hooks, &group.gates);
-    for member in &mut group.members {
-        if let Some(&weight) = group.weights.get(&member.name) {
-            if member.weight == crate::config::default_weight() {
-                member.weight = weight;
-            }
-        }
-        if member.tier.is_none() {
-            member.tier.clone_from(&group.tier);
-        }
-        if member.attempt_timeout_ms.is_none() {
-            member.attempt_timeout_ms = group.attempt_timeout_ms;
-        }
-    }
+    group.fold_members();
 }
 
 /// Where `plane`'s member sets sit: its declared set paths, else the walker's transitional
