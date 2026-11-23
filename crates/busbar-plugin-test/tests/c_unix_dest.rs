@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! C-UNIX-DEST (ABI-MIN3-INTERFACE §14): `unix:` destinations (§12.1; C1 + K1). The store-mysql and store-valkey
+//! C-UNIX-DEST (ABI-MIN3-INTERFACE §14): `unix:` destinations (§12.1; C1 + K1). The sql-store and kv-store
 //! arms run in their repos.
 //!
 //! Every arm runs in busbar-core-connector, beside `HostNeeds` and its harness (`need/tests/host.rs`: the

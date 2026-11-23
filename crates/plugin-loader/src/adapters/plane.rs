@@ -2082,18 +2082,24 @@ fn issue<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
     })
 }
 
-/// CHANNEL: ChanRec, then nested TEXT key (1..=128 bytes) and, for CARRIER_HTTP, the head H_METHOD, H_PATH, PAIR*.
+/// CHANNEL: ChanRec, then nested TEXT key (1..=128 bytes) and, for a held request (CARRIER_DEFAULT, or the
+/// superseded CARRIER_HTTP), the head H_METHOD, H_PATH, PAIR*.
 ///
 /// IF reading: §8.6 says "ChanRec + key, then head records"; the key is the first nested record so the head can
 /// follow it in the same body.
+///
+/// E01 phase 2: a held request names no protocol carrier number. CARRIER_DEFAULT with a head is the member's own
+/// request/reply carrier, the one CARRIER_HTTP named; core holds both as one held-request channel (the same
+/// key, the same wire), so a plane may move off the old number with no change in behaviour.
 fn channel<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
     let (c, tail) = rec.pod_tail::<p::ChanRec>()?;
-    check(c.carrier == p::CARRIER_STDIO || c.carrier == p::CARRIER_HTTP)?;
+    let held = c.carrier == p::CARRIER_DEFAULT || c.carrier == p::CARRIER_HTTP;
+    check(c.carrier == p::CARRIER_STDIO || held)?;
     check(c.flags & !(p::CH_PER_CALLER | p::CH_SERIAL) == 0 && c.framing <= p::CH_FRAME_SSE)?;
     let mut n = Nested::new(tail);
     let key = n.bounded(g::TEXT, 128)?;
     let head = n.rest();
-    if c.carrier == p::CARRIER_HTTP {
+    if held {
         order(
             head,
             &[
@@ -2107,7 +2113,8 @@ fn channel<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
     }
     Ok(PlaneOut::Channel {
         exchange: c.exchange,
-        carrier: c.carrier,
+        // Core's held-request channel keeps its one carrier number until the retire loop renames it.
+        carrier: if held { p::CARRIER_HTTP } else { c.carrier },
         flags: c.flags,
         framing: c.framing,
         key,
@@ -3422,12 +3429,12 @@ mod tests {
             for word in words {
                 r.put_text(t::D_REGISTRATION_DEFAULT_DIALECT, word).unwrap();
             }
-            r.put_text(t::D_DIALECT, "ag-ui").unwrap();
-            r.put_text(t::D_DIALECT, "a2a").unwrap();
+            r.put_text(t::D_DIALECT, "beta").unwrap();
+            r.put_text(t::D_DIALECT, "alpha").unwrap();
             describe(&r, p::ALL, 0)
         };
-        assert!(decode(&["a2a"]).is_ok());
-        for invalid in [&["missing"][..], &["a2a", "ag-ui"], &["a2a", "a2a"]] {
+        assert!(decode(&["alpha"]).is_ok());
+        for invalid in [&["missing"][..], &["alpha", "beta"], &["alpha", "alpha"]] {
             assert_eq!(
                 decode(invalid).unwrap_err(),
                 DescribeInvalid("describe.registration_default_dialect")
@@ -3910,6 +3917,61 @@ mod tests {
         assert!(run(Call::Request, &r).is_ok());
     }
 
+    /// E01 phase 2: a held-request CHANNEL stated on CARRIER_DEFAULT decodes exactly as the superseded
+    /// CARRIER_HTTP one does (core's one held-request channel), and needs the same head.
+    #[test]
+    fn a_default_carrier_channel_is_the_held_request_channel() {
+        let chan = |carrier: u32| p::ChanRec {
+            exchange: 1,
+            carrier,
+            flags: 0,
+            framing: p::CH_FRAME_SSE,
+        };
+        let mut bare = Reply::new();
+        bare.put_text(g::TEXT, "tools").unwrap();
+        let mut r = Reply::new();
+        r.put_pod_tail(t::CHANNEL, &chan(p::CARRIER_DEFAULT), bare.as_bytes())
+            .unwrap();
+        assert_eq!(
+            run(Call::Request, &r),
+            Err(FaultReason::BadRecords(RecErr::Size))
+        );
+        let mut headed = Reply::new();
+        headed.put_text(g::TEXT, "tools").unwrap();
+        headed.put_text(g::H_METHOD, "GET").unwrap();
+        headed.put_text(g::H_PATH, "/sse").unwrap();
+        let decoded = |carrier: u32| {
+            let mut r = Reply::new();
+            r.put_pod_tail(t::CHANNEL, &chan(carrier), headed.as_bytes())
+                .unwrap();
+            run(Call::Request, &r)
+        };
+        assert_eq!(
+            decoded(p::CARRIER_DEFAULT).unwrap(),
+            decoded(p::CARRIER_HTTP).unwrap()
+        );
+        let mut seen = Vec::new();
+        let mut r = Reply::new();
+        r.put_pod_tail(t::CHANNEL, &chan(p::CARRIER_DEFAULT), headed.as_bytes())
+            .unwrap();
+        let _ = decode_answer(
+            Call::Request,
+            true,
+            Declaration::legacy(),
+            None,
+            None,
+            Records::new(r.as_bytes()),
+            &mut |out: PlaneOut<'_>| {
+                if let PlaneOut::Channel { carrier, head, .. } = out {
+                    seen.push((carrier, head.count()));
+                }
+            },
+        );
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].0, p::CARRIER_HTTP);
+        assert_eq!(seen[0].1, 2, "the head rides with the channel");
+    }
+
     #[test]
     fn lk_chain_carries_after_and_never_lk_prefix() {
         let one = |flags: u32, key: &[u8]| {
@@ -4387,7 +4449,7 @@ mod route_item_tests {
         assert_eq!(describe(&twice), bad);
     }
 
-    /// MCP-TOOLKIND: the kinds a plane checks a grant under that no route states are kept as the
+    /// TOOLKIND: the kinds a plane checks a grant under that no route states are kept as the
     /// image wrote them, once each, in the generic kind grammar; anything else refuses the image.
     #[test]
     fn role_binding_plane_scope_checked_kinds_are_kept_once_each_in_the_kind_grammar() {
@@ -4400,13 +4462,16 @@ mod route_item_tests {
         };
         assert!(describe(&routed()).unwrap().checked_kinds.is_empty());
         let mut r = routed();
-        r.put(t::D_CHECKED_KIND, b"mcp_tool").unwrap();
-        assert_eq!(describe(&r).unwrap().checked_kinds, [Box::from("mcp_tool")]);
+        r.put(t::D_CHECKED_KIND, b"example_tool").unwrap();
+        assert_eq!(
+            describe(&r).unwrap().checked_kinds,
+            [Box::from("example_tool")]
+        );
 
         let bad = Err(DescribeInvalid("describe.checked_kind"));
-        r.put(t::D_CHECKED_KIND, b"mcp_tool").unwrap();
+        r.put(t::D_CHECKED_KIND, b"example_tool").unwrap();
         assert_eq!(describe(&r), bad);
-        for kind in [&b""[..], b"Tool", b"9tool", b"mcp-tool", &[0xFF, 0xFE]] {
+        for kind in [&b""[..], b"Tool", b"9tool", b"example-tool", &[0xFF, 0xFE]] {
             let mut r = routed();
             r.put(t::D_CHECKED_KIND, kind).unwrap();
             assert_eq!(describe(&r), bad, "{kind:?}");

@@ -60,7 +60,7 @@ async fn a_fast_node_never_takes_a_peers_live_claim() {
 #[tokio::test]
 async fn a_record_written_by_this_node_lives_its_ttl_on_the_store_clock() {
     let (backend, peer, node) = nodes().await;
-    let who = caller("plane-a2a", "agents");
+    let who = caller("plane-a", "agents");
     let s = Scope::default();
     assert!(node
         .claim(&who, s, b"lock", b"node", 30)

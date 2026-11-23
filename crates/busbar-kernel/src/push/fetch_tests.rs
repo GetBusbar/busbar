@@ -96,7 +96,7 @@ async fn redirect_is_a_failed_delivery_and_is_not_followed() {
     assert_eq!(fetch.calls.lock().unwrap().len(), 1);
 }
 
-/// Only a failure the receiver might not repeat is retried (docs/a2a.mdx push delivery): a `5xx` or a `429` is a
+/// Only a failure the receiver might not repeat is retried (the push delivery contract): a `5xx` or a `429` is a
 /// failed attempt; any other non-`2xx` (a `4xx`, a redirect, which is never followed) is refused at once.
 #[tokio::test]
 async fn only_a_5xx_or_a_429_is_a_retryable_failure() {

@@ -252,7 +252,7 @@ pub struct SecretSlot {
 
 /// A one-time minted secret's placeholder.
 ///
-/// Minted by the verbs unit under an admin token. It is bound to the unit that minted it and to the
+/// Minted by the verbs unit under an admin credential. It is bound to the unit that minted it and to the
 /// one target location it may appear at: it must appear exactly once there, and if it does not, the
 /// encode step fails and the mint is reversed. It never appears in content facts.
 ///

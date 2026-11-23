@@ -107,21 +107,21 @@ mod tests {
     use super::*;
 
     const GOOD: &str = r#"[
-      {"code": "BUSBAR-busbar-auth-oidc-0001", "number": 1, "plugin": "busbar-auth-oidc", "slug": "issuer-unreachable",
+      {"code": "BUSBAR-busbar-auth-example-0001", "number": 1, "plugin": "busbar-auth-example", "slug": "issuer-unreachable",
        "title": "Issuer unreachable", "summary": "The issuer did not answer.", "action": "Check the issuer URL.", "since": "1.6.0"},
-      {"code": "BUSBAR-busbar-auth-oidc-0007", "number": 7, "plugin": "busbar-auth-oidc", "slug": "old-claim",
+      {"code": "BUSBAR-busbar-auth-example-0007", "number": 7, "plugin": "busbar-auth-example", "slug": "old-claim",
        "title": "Old claim", "summary": "Retired.", "action": "None.", "since": "1.6.0", "retired": true},
-      {"code": "BUSBAR-busbar-auth-oidc-0042", "number": 42, "plugin": "busbar-auth-oidc", "slug": "jwks-stale",
+      {"code": "BUSBAR-busbar-auth-example-0042", "number": 42, "plugin": "busbar-auth-example", "slug": "jwks-stale",
        "title": "JWKS stale", "summary": "Keys are old.", "action": "Wait for the refresh.", "since": "1.6.0", "retired": false}
     ]"#;
 
     #[test]
     fn a_good_file_answers_its_live_numbers() {
         assert_eq!(
-            diagnostics(GOOD.as_bytes(), "busbar-auth-oidc"),
+            diagnostics(GOOD.as_bytes(), "busbar-auth-example"),
             Ok(vec![1, 42])
         );
-        assert_eq!(diagnostics(b"[]", "busbar-auth-oidc"), Ok(Vec::new()));
+        assert_eq!(diagnostics(b"[]", "busbar-auth-example"), Ok(Vec::new()));
     }
 
     #[test]
@@ -139,12 +139,15 @@ mod tests {
                 "empty \"title\"",
             ),
             (
-                GOOD.replace("BUSBAR-busbar-auth-oidc-0042", "BUSBAR-busbar-auth-oidc-42"),
+                GOOD.replace(
+                    "BUSBAR-busbar-auth-example-0042",
+                    "BUSBAR-busbar-auth-example-42",
+                ),
                 "code",
             ),
             (
                 GOOD.replacen(
-                    "\"plugin\": \"busbar-auth-oidc\"",
+                    "\"plugin\": \"busbar-auth-example\"",
                     "\"plugin\": \"busbar-auth-oauth\"",
                     1,
                 ),
@@ -157,7 +160,7 @@ mod tests {
             ("{}".to_owned(), "not a JSON array"),
         ];
         for (file, want) in bad {
-            let got = diagnostics(file.as_bytes(), "busbar-auth-oidc").expect_err(want);
+            let got = diagnostics(file.as_bytes(), "busbar-auth-example").expect_err(want);
             assert!(got.contains(want), "{got:?} should name {want:?}");
         }
     }

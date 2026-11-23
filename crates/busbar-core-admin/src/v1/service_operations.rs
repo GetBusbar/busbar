@@ -967,7 +967,7 @@ impl AdminService {
     ///
     /// Verification order (fail-closed, MANIFEST-ONLY — the uploaded code is NEVER `dlopen`ed by
     /// this endpoint, so pushing a plugin over the API cannot execute it and cannot bypass the
-    /// trust model; loading only ever happens through the boot pipeline's same three phases):
+    /// trust scheme; loading only ever happens through the boot pipeline's same three phases):
     /// 1. Filename sanity — a bare `.tar.gz` filename (no path traversal). Storage only; identity
     ///    comes from the signed manifest.
     /// 2. STRUCTURAL — the tarball unpacks in memory; the manifest parses, is complete and

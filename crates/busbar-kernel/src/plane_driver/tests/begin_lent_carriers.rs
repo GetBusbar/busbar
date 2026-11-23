@@ -1,26 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! LLM-XAPIKEY: the head a DATA plane is lent, by the one rule `Task::begin` checks it against
+//! CARRIERS-LENT: the head a DATA plane is lent, by the one rule `Task::begin` checks it against
 //! (`HttpIn::each_header`). On a keys route whose chain read only `authorization`, a client
-//! credential in `x-api-key`, `cookie`, `api-key` or `x-goog-api-key` is still never lent: the
+//! credential in a credential carrier is still never lent: the
 //! route's withheld list is not the whole rule, core's client credential fields are withheld
 //! whatever the chain read. `Task::begin` rebuilds the head it expects through this same rule, so a
-//! request whose key rides `x-api-key` is driven, never refused because the two disagree.
+//! request whose key rides a credential carrier is driven, never refused because the two disagree.
 
 use crate::plane_driver::port::{HttpHead, HttpIn};
 use std::sync::Arc;
 
-/// The fields a caller of the Anthropic, Azure and Gemini SDKs sends, each credential carrier
-/// beside the request's own fields.
+/// The fields a caller's SDK sends, each credential carrier beside the request's own fields.
 fn head() -> Vec<(String, Vec<u8>)> {
     vec![
         ("content-type".to_owned(), b"application/json".to_vec()),
         ("x-api-key".to_owned(), b"bbk_caller-key".to_vec()),
-        ("anthropic-version".to_owned(), b"2023-06-01".to_vec()),
+        ("x-example-version".to_owned(), b"2023-06-01".to_vec()),
         ("Cookie".to_owned(), b"session=caller-secret".to_vec()),
-        ("api-key".to_owned(), b"caller-azure-key".to_vec()),
-        ("X-Goog-Api-Key".to_owned(), b"caller-gemini-key".to_vec()),
+        ("api-key".to_owned(), b"caller-alpha-key".to_vec()),
+        ("X-Goog-Api-Key".to_owned(), b"caller-beta-key".to_vec()),
         ("accept".to_owned(), b"application/json".to_vec()),
     ]
 }
@@ -63,7 +62,7 @@ fn begin_lent_carriers_a_keys_route_lends_no_client_credential_its_chain_did_not
         lent,
         vec![
             ("content-type".to_owned(), b"application/json".to_vec()),
-            ("anthropic-version".to_owned(), b"2023-06-01".to_vec()),
+            ("x-example-version".to_owned(), b"2023-06-01".to_vec()),
             ("accept".to_owned(), b"application/json".to_vec()),
         ],
         "every other field is lent, as it arrived and in its order"

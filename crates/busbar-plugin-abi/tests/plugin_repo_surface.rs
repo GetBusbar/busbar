@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The memio surface the plugin repositories link (the HTTP and gRPC transports drive these from their
+//! The memio surface the plugin repositories link (the message transports drive these from their
 //! own tests and engines): each name is pinned here with its signature, so a change to one fails this
 //! build in the core before it breaks a plugin repository.
 
