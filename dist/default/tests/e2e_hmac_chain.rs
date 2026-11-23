@@ -47,8 +47,15 @@ struct Member {
     ca: String,
 }
 
+type Incoming = (
+    &'static str,
+    Style,
+    http::Request<RecvStream>,
+    SendResponse<Bytes>,
+);
+
 // Keep the h2 connection polled while the test controls each request and its response head.
-async fn member(name: &'static str, style: Style, seen: mpsc::UnboundedSender<Peer>) -> Member {
+async fn member(name: &'static str, style: Style, seen: mpsc::UnboundedSender<Incoming>) -> Member {
     let pki = open_body_tls::pki();
     let tls = tokio_rustls::TlsAcceptor::from(open_body_tls::server_config(&pki, &[b"h2"]));
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
@@ -63,34 +70,7 @@ async fn member(name: &'static str, style: Style, seen: mpsc::UnboundedSender<Pe
                     .await
                     .expect("peer h2 handshake");
                 while let Some(Ok((request, respond))) = connection.accept().await {
-                    assert_eq!(request.method(), http::Method::POST);
-                    assert_eq!(request.uri().path(), "/stream");
-                    assert!(!request.headers().contains_key(http::header::CONTENT_LENGTH));
-                    let (head, body) = request.into_parts();
-                    let chain = match style {
-                        Style::Hmac(key) => {
-                            let prior = mac(key, &[b"seed"]);
-                            assert_eq!(
-                                head.headers["x-ref-chain"].as_bytes(),
-                                hex::encode(prior).as_bytes()
-                            );
-                            Chain::Hmac { key, prior }
-                        }
-                        Style::SigV4 => Chain::SigV4(
-                            sigv4_eventstream::Stream::from_head(&head, sigv4_eventstream::SIGNING)
-                                .expect("verify the streaming request signature"),
-                        ),
-                    };
-                    let peer = Peer {
-                        name,
-                        chain,
-                        body: RequestBody {
-                            stream: body,
-                            buffered: BytesMut::new(),
-                        },
-                        respond,
-                    };
-                    if seen.send(peer).is_err() {
+                    if seen.send((name, style, request, respond)).is_err() {
                         break;
                     }
                 }
@@ -141,6 +121,38 @@ impl RequestBody {
 }
 
 impl Peer {
+    async fn receive(seen: &mut mpsc::UnboundedReceiver<Incoming>) -> Self {
+        let (name, style, request, respond) =
+            seen.recv().await.expect("loopback peer receives a request");
+        assert_eq!(request.method(), http::Method::POST);
+        assert_eq!(request.uri().path(), "/stream");
+        assert!(!request.headers().contains_key(http::header::CONTENT_LENGTH));
+        let (head, body) = request.into_parts();
+        let chain = match style {
+            Style::Hmac(key) => {
+                let prior = mac(key, &[b"seed"]);
+                assert_eq!(
+                    head.headers["x-ref-chain"].as_bytes(),
+                    hex::encode(prior).as_bytes()
+                );
+                Chain::Hmac { key, prior }
+            }
+            Style::SigV4 => Chain::SigV4(
+                sigv4_eventstream::Stream::from_head(&head, sigv4_eventstream::SIGNING)
+                    .expect("verify the streaming request signature"),
+            ),
+        };
+        Self {
+            name,
+            chain,
+            body: RequestBody {
+                stream: body,
+                buffered: BytesMut::new(),
+            },
+            respond,
+        }
+    }
+
     async fn record(&mut self, payload: &[u8], last: bool) {
         match &mut self.chain {
             Chain::Hmac { key, prior } => {
@@ -319,7 +331,7 @@ async fn live_session(style: Style, cut: bool) {
     let node = boot(&[endpoint], 15);
     let mut upgrade = caller(&node);
     timeout(WAIT, async {
-        let mut peer = seen.recv().await.expect("far end sees request");
+        let mut peer = Peer::receive(&mut seen).await;
         peer.opening().await;
         withhold_head(&mut upgrade).await;
         let mut response = peer.answer(200, false);
@@ -379,11 +391,11 @@ async fn refused_member_replays_the_opening_with_the_second_members_seed() {
     let node = boot(&[a, b], 15);
     let mut upgrade = caller(&node);
     timeout(WAIT, async {
-        let mut first = seen.recv().await.unwrap();
+        let mut first = Peer::receive(&mut seen).await;
         let first_seed = first.hmac_seed();
         first.opening().await;
         let _refusal = first.answer(503, true);
-        let mut second = seen.recv().await.expect("the walk tries another member");
+        let mut second = Peer::receive(&mut seen).await;
         assert_ne!(first.name, second.name);
         assert_ne!(first_seed, second.hmac_seed());
         second.opening().await;
@@ -414,10 +426,7 @@ async fn a_withheld_response_head_exhausts_the_budget_before_upgrade() {
     let mut upgrade = caller(&node);
     let start = Instant::now();
     timeout(Duration::from_secs(HEAD_SECS + 3), async {
-        let mut peer = seen
-            .recv()
-            .await
-            .expect("silent member receives the request");
+        let mut peer = Peer::receive(&mut seen).await;
         peer.opening().await;
         withhold_head(&mut upgrade).await;
         let status = upgrade
