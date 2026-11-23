@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! C-LOGIN-OUTAGE (ABI-MIN3-INTERFACE §14): Login outages render the hosted 503 page with Retry-After (L5 + K8).
-//! The auth-github and auth-oidc arms run in their repos.
+//! The auth-plugin arms (one per plugin) run in their plugin repos.
 //!
 //! W1-K8B's arm is the one mapping of a login port error onto `LoginOutcome`
 //! (`busbar_kernel::auth::login_facts::login_failure`). The pages each outcome renders, and the Retry-After clamp

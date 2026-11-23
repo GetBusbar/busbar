@@ -77,8 +77,8 @@ impl ReplayGuard for Owners {
 
 /// An auth instance reading one credential header: it identifies `accept` there, refuses any other
 /// value and does not know a request that carries none. The bearer instance reads `authorization`
-/// (no D_CRED_HEADER of its own); the Twilio-style instance declares D_CRED_HEADER
-/// `x-twilio-signature` and asks a replay claim keyed by the signature.
+/// (no D_CRED_HEADER of its own); the signature instance declares D_CRED_HEADER
+/// `x-example-key` and asks a replay claim keyed by the signature.
 struct Port {
     calls: AtomicUsize,
     header: &'static str,
@@ -94,16 +94,16 @@ impl Port {
             cred_headers: Box::default(),
         }
     }
-    fn twilio() -> Self {
+    fn example() -> Self {
         Self {
             calls: AtomicUsize::new(0),
-            header: TWILIO,
+            header: EXAMPLE_HEADER,
             accept: b"good-signature",
-            cred_headers: Box::new([Box::from(TWILIO)]),
+            cred_headers: Box::new([Box::from(EXAMPLE_HEADER)]),
         }
     }
 }
-const TWILIO: &str = "x-twilio-signature";
+const EXAMPLE_HEADER: &str = "x-example-key";
 fn unsupported<'a, T: Send + 'a>() -> BoxFut<'a, Result<T, PortError>> {
     Box::pin(async {
         Err(PortError::Call(
@@ -198,8 +198,8 @@ fn fixture(bound: bool) -> Fixture {
     fixture_on(bound, None)
 }
 
-/// `cred_header`: the route's D_ROUTE_CRED_HEADER. `Some` = the Twilio route: its effective chain is
-/// the one instance whose image declares that header (§12.11), named `twilio`. `None` = the data
+/// `cred_header`: the route's D_ROUTE_CRED_HEADER. `Some` = the signature route: its effective chain is
+/// the one instance whose image declares that header (§12.11), named `example`. `None` = the data
 /// chain: the bearer instance `provider-42`.
 fn fixture_on(bound: bool, cred_header: Option<&'static str>) -> Fixture {
     fixture_with(bound, cred_header, |_| {})
@@ -212,7 +212,7 @@ fn fixture_with(
     deploy: impl FnOnce(&mut App),
 ) -> Fixture {
     let provider = if cred_header.is_some() {
-        "twilio"
+        "example"
     } else {
         "provider-42"
     };
@@ -303,7 +303,7 @@ fn fixture_with(
     .unwrap();
     let replay = Arc::new(Owners::new());
     let port = Arc::new(if cred_header.is_some() {
-        Port::twilio()
+        Port::example()
     } else {
         Port::bearer()
     });
@@ -518,7 +518,7 @@ async fn the_hand_over_consumes_the_authorized_request_once_and_carries_its_head
 }
 
 /// Route credential header (§12.11, §14 C-ROUTE-CRED-HEADER): the route's own effective chain, the
-/// instances reading `x-twilio-signature`, judges the request in the kernel before anything else.
+/// instances reading `x-example-key`, judges the request in the kernel before anything else.
 mod route_credential_header {
     use super::*;
 
@@ -549,15 +549,17 @@ mod route_credential_header {
 
     #[tokio::test]
     async fn a_valid_signature_in_the_routes_own_header_is_admitted_by_its_own_chain() {
-        let f = fixture_on(true, Some(TWILIO));
-        let authorization = judged(&f, 1, &[(TWILIO, "good-signature")]).await.unwrap();
+        let f = fixture_on(true, Some(EXAMPLE_HEADER));
+        let authorization = judged(&f, 1, &[(EXAMPLE_HEADER, "good-signature")])
+            .await
+            .unwrap();
         assert_eq!(authorization.identity().subject(), "client");
         assert_eq!(f.port.calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
     async fn a_request_without_the_header_is_denied_and_answered() {
-        let f = fixture_on(true, Some(TWILIO));
+        let f = fixture_on(true, Some(EXAMPLE_HEADER));
         assert_eq!(
             judged(&f, 1, &[]).await.unwrap_err(),
             DataRefused::Credential
@@ -574,9 +576,9 @@ mod route_credential_header {
 
     #[tokio::test]
     async fn a_wrong_signature_is_denied() {
-        let f = fixture_on(true, Some(TWILIO));
+        let f = fixture_on(true, Some(EXAMPLE_HEADER));
         assert_eq!(
-            judged(&f, 1, &[(TWILIO, "forged-signature")])
+            judged(&f, 1, &[(EXAMPLE_HEADER, "forged-signature")])
                 .await
                 .unwrap_err(),
             DataRefused::Credential
@@ -586,10 +588,12 @@ mod route_credential_header {
 
     #[tokio::test]
     async fn a_replayed_signature_is_denied() {
-        let f = fixture_on(true, Some(TWILIO));
-        assert!(judged(&f, 1, &[(TWILIO, "good-signature")]).await.is_ok());
+        let f = fixture_on(true, Some(EXAMPLE_HEADER));
+        assert!(judged(&f, 1, &[(EXAMPLE_HEADER, "good-signature")])
+            .await
+            .is_ok());
         assert_eq!(
-            judged(&f, 3, &[(TWILIO, "good-signature")])
+            judged(&f, 3, &[(EXAMPLE_HEADER, "good-signature")])
                 .await
                 .unwrap_err(),
             DataRefused::Replay
@@ -598,29 +602,41 @@ mod route_credential_header {
 
     #[tokio::test]
     async fn the_header_on_a_route_that_does_not_declare_it_is_not_honoured() {
-        // The data-chain route: a valid Twilio signature is no credential there.
+        // The data-chain route: a valid signature in the header is no credential there.
         let f = fixture_on(true, None);
         assert_eq!(
-            judged(&f, 1, &[(TWILIO, "good-signature")])
+            judged(&f, 1, &[(EXAMPLE_HEADER, "good-signature")])
                 .await
                 .unwrap_err(),
             DataRefused::Credential
         );
-        assert!(!f.route.withheld().iter().any(|name| &**name == TWILIO));
+        assert!(!f
+            .route
+            .withheld()
+            .iter()
+            .any(|name| &**name == EXAMPLE_HEADER));
     }
 
     #[tokio::test]
     async fn the_header_never_reaches_the_plane() {
-        let f = fixture_on(true, Some(TWILIO));
-        assert!(f.route.withheld().iter().any(|name| &**name == TWILIO));
+        let f = fixture_on(true, Some(EXAMPLE_HEADER));
+        assert!(f
+            .route
+            .withheld()
+            .iter()
+            .any(|name| &**name == EXAMPLE_HEADER));
         assert!(f
             .route
             .withheld()
             .iter()
             .any(|name| &**name == "authorization"));
-        let authorization = judged(&f, 1, &[(TWILIO, "good-signature"), ("x-other", "kept")])
-            .await
-            .unwrap();
+        let authorization = judged(
+            &f,
+            1,
+            &[(EXAMPLE_HEADER, "good-signature"), ("x-other", "kept")],
+        )
+        .await
+        .unwrap();
         // The head the plane is lent (its request, a refusal render) withholds the carriers.
         let mut http = crate::plane_driver::port::HttpIn::new(
             crate::plane_driver::port::HttpHead::Snapshot(Arc::clone(authorization.snapshot())),
@@ -630,14 +646,16 @@ mod route_credential_header {
         http.withhold(Arc::clone(authorization.withheld()));
         let mut lent = Vec::new();
         http.each_header(|name, _| lent.push(name.to_owned()));
-        assert!(lent.iter().all(|name| !name.eq_ignore_ascii_case(TWILIO)));
+        assert!(lent
+            .iter()
+            .all(|name| !name.eq_ignore_ascii_case(EXAMPLE_HEADER)));
         assert!(lent.iter().any(|name| name == "x-other"));
         assert!(lent.iter().any(|name| name == "upgrade"));
     }
 
     #[tokio::test]
     async fn a_head_no_route_matches_is_answered_as_an_unauthenticated_request() {
-        let f = fixture_on(true, Some(TWILIO));
+        let f = fixture_on(true, Some(EXAMPLE_HEADER));
         let (request, _, _owner) = arrival_at(&f, 1, "/no/such/route", &[]);
         let binding = request.binding().clone();
         assert!(matches!(
@@ -711,7 +729,7 @@ mod audience_bound_dpop {
 
         let mut f = fixture(true);
         Arc::get_mut(&mut f.route).unwrap().audience =
-            Some(Arc::from("https://mcp.example.com/mcp"));
+            Some(Arc::from("https://api.example.com/api"));
 
         // The upgrade route.
         let (mut request, cx, _owner) = arrival_at(&f, 1, PATH, &PRESENTED);

@@ -19,8 +19,8 @@ crate::kind! {
         /// into its offer or answer and refuses `begin` (R_CONFIG) when it is empty. Core owns the certificate.
         /// Round 13: head (ROLE_SERVER with CONN_UPGRADED, or round 27 ROLE_DATAGRAM with CONN_DIAL; else
         /// empty) = nested records. CONN_UPGRADED: the upgrade request's H_METHOD, H_PATH, H_AUTHORITY, PAIR*,
-        /// then H_STATUS(101) and the plane's RESPOND PAIR* (e.g. `sec-websocket-protocol`); the transport
-        /// validates the handshake headers, writes the 101 response with them (its own `sec-websocket-accept`)
+        /// then H_STATUS(101) and the plane's RESPOND PAIR* (e.g. a subprotocol-selection line); the transport
+        /// validates the handshake headers, writes the 101 response with them (its own handshake accept line)
         /// as its `begin` answer, and serves stream 1. CONN_DIAL: the opening core resolved, PAIR* of `media`
         /// = <kind> (one per media line) then `channel` = <label> (one per data channel), in order; the
         /// transport offers exactly those lines, in that order, and refuses `begin` (R_CONFIG) when it is empty.
@@ -52,8 +52,8 @@ crate::kind! {
             pub flags: u32,
             pub _r: u32,
         }
-        /// STREAM_BODY. Tail = body bytes. flags = 0 for a byte stream (HTTP bodies, gRPC frames); for a
-        /// message stream (WebSocket, WebRTC data channel) MSG_TEXT or MSG_BINARY on every fragment of a
+        /// STREAM_BODY. Tail = body bytes. flags = 0 for a byte stream (HTTP bodies, framed-RPC frames); for a
+        /// message stream (an upgraded socket, a data channel) MSG_TEXT or MSG_BINARY on every fragment of a
         /// message, plus MSG_FIN on its last fragment. Same bit values as plane MSG_* (core maps them 1:1).
         pub struct StreamBody {
             pub stream: u64,
@@ -208,7 +208,7 @@ crate::kind! {
             /// 0x0100 was WRITE (a plain write with no owner): retired with transport 1.0, see `retired`.
             CLOSE = 0x0101;
             WAKE_AT = 0x0102;
-            /// UPGRADE (protocol text, e.g. "websocket") then LEFTOVER bytes; core hands the conn to that protocol's transport.
+            /// UPGRADE (protocol text, e.g. "alpha") then LEFTOVER bytes; core hands the conn to that protocol's transport.
             /// Round 13: valid only as the answer to `emit(E_HEAD)` whose head is H_STATUS(101) on a ROUTE_UPGRADE
             /// stream (§12.27); the transport writes nothing for that head. Anywhere else: FAULT BadRecords.
             UPGRADE = 0x0103;
@@ -240,7 +240,7 @@ crate::kind! {
             ALPN = 0x0114;
             /// Round 16, per-stream outbound backpressure (StreamFlow). STREAM_FULL: answer of `emit` only, for
             /// that emit's stream (the opened stream for an E_HEAD that answered STREAM_OPENED): the piece was taken
-            /// whole and the framer's queue for the stream reached its high-water mark (an h2/gRPC stream's flow
+            /// whole and the framer's queue for the stream reached its high-water mark (an h2 stream's flow
             /// window is exhausted, a data channel's buffered amount is over its mark). Core then emits **nothing
             /// more on that stream** (no E_BODY, E_TRAILERS or E_END; E_RESET and E_REFUSE still go, and end it)
             /// and stops pulling whatever feeds it, leaving the conn's other streams flowing, until STREAM_WRITABLE
@@ -250,7 +250,7 @@ crate::kind! {
             /// WINDOW_UPDATE arrived, the buffered amount fell); for a stream not held, ignored. Either in any other
             /// answer, or STREAM_FULL for another stream, is FAULT BadRecords. A framer's queue is thereby bounded by
             /// its high-water mark plus one piece (core's piece size cap), and core holds at most the one piece in
-            /// hand per held stream, so neither side buffers without bound. Byte-stream wires (HTTP/1.1, WebSocket)
+            /// hand per held stream, so neither side buffers without bound. Byte-stream wires (HTTP/1.1, a socket-owning upgraded wire)
             /// never need it: core owns the socket and stops calling `emit` while the socket is not writable.
             STREAM_FULL = 0x0115;
             STREAM_WRITABLE = 0x0116;
@@ -277,7 +277,7 @@ crate::kind! {
             /// client-role statement 3). Reusable (statement 5, text only): after an exchange, a session
             /// that answered neither CLOSE nor NO_NEW_STREAMS may carry the next.
             NO_NEW_STREAMS = 0x011E;
-            /// describe: D_PROTOCOL (text protocol name for UPGRADE targets, e.g. "websocket", "grpc").
+            /// describe: D_PROTOCOL (text protocol name for UPGRADE targets, e.g. "alpha", "beta").
             /// Round 9: 0x0180 (round 8's D_ALPN) is retired; the ALPN offer is per instance and per side (`offer`).
             D_PROTOCOL = 0x0181;
             /// An existing core configuration slot this instance can serve as an initial stream listener.
@@ -326,22 +326,22 @@ crate::kind! {
         /// FAULT or quarantine mid-stream, a core limit or deadline cut, the no-`render` fallback). arg =
         /// neutral status 400..=599 in bits 0..=15, plus E_REFUSE_HEAD_SENT when core already emitted E_HEAD on
         /// this stream; bytes = core-written UTF-8 text (never plugin text, I2). The transport maps it to its
-        /// own wire, as today's framer `refuse` does: transport-grpc a trailers-only (or, head sent, trailers)
-        /// `grpc-status` mapped from the status with `grpc-message` = text; transport-http a status response
-        /// with the text body (head sent: a reset/abort of the stream). Round 13: transport-websocket is begun
+        /// own wire, as today's framer `refuse` does: a trailers-status transport a trailers-only (or, head sent, trailers)
+        /// status mapped from the status with a message = text; the HTTP transport a status response
+        /// with the text body (head sent: a reset/abort of the stream). Round 13: a message-upgrade transport is begun
         /// only after its 101 is written (§12.27), so every E_REFUSE it gets is post-handshake and it answers a
         /// close frame (4xx → 1008, 5xx → 1011, reason = text cut to 123 bytes); a refusal **before** the 101
-        /// (route, auth, the plane's own refusal, no websocket transport) never reaches it: it is the HTTP
-        /// transport's status response with body, byte-equal to 1.5.5's pre-101 refusal (transport-ws
+        /// (route, auth, the plane's own refusal, no upgrade transport) never reaches it: it is the HTTP
+        /// transport's status response with body, byte-equal to 1.5.5's pre-101 refusal (the upgrade transport's
         /// door/mod.rs:1297-1321). No E_END follows; the stream is over. A status outside 400..=599 is
         /// answered REFUSED R_INVALID.
         /// Round 16, E_CLOSE (stream 0; arg = CR_* reason, bytes empty; today's `finish` with FinishIn.reason,
         /// ABI-MIN-3 §4.6 "finish merges into emit"): core is closing the **connection** (or datagram session)
-        /// by its own decision and asks the framer for its goodbye on the wire: transport-ws a close frame with
+        /// by its own decision and asks the framer for its goodbye on the wire: a message-upgrade transport a close frame with
         /// the code its reason maps to (today's transport.rs:376-386: CR_DRAIN → 1012, CR_REVOKED → 1008,
-        /// CR_TIMEOUT and CR_CAPACITY_EXHAUSTED → 1013, else 1000/1011 as today), transport-http/-grpc an h2
-        /// GOAWAY (HTTP/1.1: nothing), transport-webrtc its final close datagrams (today's framing.rs:999-1007:
-        /// `rtc.close()` then drain). Answer: WIRE_PART* (or SEND_TO* for datagram sessions), then CLOSE? (absent =
+        /// CR_TIMEOUT and CR_CAPACITY_EXHAUSTED → 1013, else 1000/1011 as today), an HTTP/2 transport an h2
+        /// GOAWAY (HTTP/1.1: nothing), a datagram transport its final close datagrams (today's framing.rs:999-1007:
+        /// its connection close, then drain). Answer: WIRE_PART* (or SEND_TO* for datagram sessions), then CLOSE? (absent =
         /// CLOSE_GRACEFUL); any other record is FAULT BadRecords. Core flushes the answer's bytes, bounded by the
         /// conn's write timeout (and, for CR_DRAIN, the shutdown grace), then closes the conn or path and drops
         /// the session; nothing else is called on it after E_CLOSE. Sent exactly once, only when core ends a
@@ -394,8 +394,8 @@ crate::kind! {
             RESET_NOT_PROCESSED: u32 = 1;
         /// Round 16: E_CLOSE reasons (today's CLOSE_*, busbar-contract abi/transport/mod.rs:488-503, same
         /// numbers; CR_ because CLOSE_* names CloseRec.how here), and E_RESET's core code for a stall cut
-        /// (outside every wire's code space; each framer maps it: h2/gRPC RST_STREAM(CANCEL) or, head not yet
-        /// sent, gRPC `grpc-status` 8 RESOURCE_EXHAUSTED as stream.rs:17-21 does today; a data channel closed).
+        /// (outside every wire's code space; each framer maps it: h2 RST_STREAM(CANCEL) or, head not yet
+        /// sent, a trailers status 8 RESOURCE_EXHAUSTED as stream.rs:17-21 does today; a data channel closed).
         /// Transport 2.0: the reasons the engine sends are these two. 1 (CR_PEER_CLOSED) and 6
         /// (CR_TRANSPORT_FAILED) were never sent by their own text; 3, 4, 5 and 7 (CR_POISONED, CR_REVOKED,
         /// CR_TIMEOUT, CR_CAPACITY_EXHAUSTED) were sent by no engine file (E.9). The six numbers were retired.
@@ -472,18 +472,18 @@ crate::kind! {
         /// `offer` default lines and ran auth `outbound` before the emit). The framer writes every field as handed,
         /// adds none of its default lines again and rewrites nothing; the only lines it may add are the two it
         /// derives from core's facts, which no outbound style signs (C-STYLE-VOCAB (r22)): from H_BUDGET_NS its
-        /// wire's deadline line (transport-grpc `grpc-timeout: <msg::timeout_value(ns)>`, today's door.rs:278-296),
+        /// wire's deadline line (a trailers-status transport's deadline header from `msg::timeout_value(ns)`, today's door.rs:278-296),
         /// and from H_BODY_LEN its length line (transport-http `content-length` on HTTP/1.1, today's
         /// `states_length = 1`); without H_BODY_LEN it frames the body its own way (chunked, DATA frames).
         /// Round 23, the one other exception, **protocol handshake lines**: a framer whose wire opens a stream
         /// with a handshake adds exactly that handshake's lines, and only these names: `upgrade`, `connection`,
-        /// `sec-websocket-key`, `sec-websocket-version` (transport-ws ROLE_CLIENT, RFC 6455 §4.1: `upgrade:
+        /// `sec-websocket-key`, `sec-websocket-version` (a message-upgrade transport's ROLE_CLIENT, RFC 6455 §4.1: `upgrade:
         /// websocket`, `connection: Upgrade`, `sec-websocket-version: 13`, and a fresh `sec-websocket-key` per
         /// handshake, 16 bytes from its `MaskSource`, base64; today's `into_client_request`, transport.rs:1248-1253,
-        /// :956-961), and it checks the peer's `sec-websocket-accept` (`Host::digest(Sha1)`; a mismatch is FAILED
+        /// :956-961), and it checks the peer's handshake accept line (`Host::digest(Sha1)`; a mismatch is FAILED
         /// F_PROTOCOL). Core never sends these names in a ROLE_CLIENT E_HEAD: it drops them from the plane's head
         /// and from `offer` defaults before auth `outbound` (§13 head order), so they are outside every signed set
-        /// (C-STYLE-VOCAB (r22)). A plane-stated `sec-websocket-protocol` is an ordinary line, written as handed.
+        /// (C-STYLE-VOCAB (r22)). A plane-stated subprotocol line is an ordinary line, written as handed.
         /// Answer: WIRE_PART* (or SEND_TO* for datagram sessions), STREAM_OPENED?, WAKE_AT?, STREAM_FULL?
         /// (round 16, for this piece's stream). E_CLOSE (round 16): WIRE_PART* or SEND_TO*, then CLOSE? only.
         /// Transport 2.0: `pieces` is the set described at E_HEAD; `parts` holds one entry per piece present;
@@ -509,10 +509,10 @@ crate::kind! {
         /// reconfigure, so a new instance). Answer: ALPN* (zero = offer no ALPN on that side). Round 22 (the rest
         /// of today's `locate`, `LocateIn::defaults_buf`): for ROLE_CLIENT the ALPN* may be followed by PAIR*, at
         /// most 8, lowercase names = the framer's own default head lines for every request it carries, static per
-        /// instance (transport-grpc `content-type: application/grpc`, `te: trailers`, door.rs:348-353;
-        /// transport-http `accept: */*`, engine.rs:626-643, whose `host` line is core's own authority rule, §8.6
+        /// instance (a trailers-status transport's `content-type` and `te: trailers`, door.rs:348-353;
+        /// the HTTP transport's `accept: */*`, engine.rs:626-643, whose `host` line is core's own authority rule, §8.6
         /// `upstream`). Core adds each one the upstream head does not already carry (name compared ASCII
-        /// case-insensitively) **before** auth `outbound`, so the auth signs the complete head (auth-sigv4 signs
+        /// case-insensitively) **before** auth `outbound`, so the auth signs the complete head (a request-signing auth plugin signs
         /// `content-type`). Any other role, PAIR on ROLE_SERVER, or any other tag, is FAULT BadRecords.
         sync fn offer(&self, h: &Host, role: u32, out: &mut Out<'_>) -> Result<(), Fail> { let _ = (h, role, out); Err(crate::fail::Fail::unsupported()) }
 

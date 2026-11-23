@@ -43,7 +43,7 @@ fn only_a_getbusbar_pack_url_falls_back_to_the_per_target_asset() {
     for not in [
         "https://example.com/download/busbar-store-stub/v1.6.0/busbar-store-stub.tar.gz",
         "https://getbusbar.com/download/busbar-store-stub/v1.6.0/other.tar.gz",
-        "https://github.com/Acme/busbar-store-stub/releases/download/v1.6.0/busbar-store-stub.tar.gz",
+        "https://api.example.com/busbar-store-stub/releases/download/v1.6.0/busbar-store-stub.tar.gz",
     ] {
         assert!(per_target(not).is_none(), "{not}");
     }

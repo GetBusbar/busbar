@@ -1154,7 +1154,7 @@ async fn the_ticket_gate_asks_the_ticket_store_as_the_plane_instance() {
     let gate = TicketGate::new(
         Arc::clone(&press) as Arc<dyn Tickets>,
         Namespace {
-            plugin: "plane-x".into(),
+            plugin: "plane-a".into(),
             name: "front".into(),
             instance: 3,
             slot: 0,
@@ -1167,7 +1167,7 @@ async fn the_ticket_gate_asks_the_ticket_store_as_the_plane_instance() {
     assert_eq!(
         *press.asked.lock().unwrap(),
         vec![(
-            "plane-x".to_owned(),
+            "plane-a".to_owned(),
             "front".to_owned(),
             "aud".to_owned(),
             "bbt1.abc".to_owned()
@@ -1265,7 +1265,7 @@ fn the_unit_books_post_the_end_through_the_unit_and_write_audit_rows_under_the_p
         .starts_with("cancelled"));
 }
 
-/// A unit served under plane `plane-x`, member `b`: what the books passed on, in order.
+/// A unit served under a plane, member `b`: what the books passed on, in order.
 #[derive(Default)]
 struct Laned(Mutex<Vec<String>>);
 
@@ -1292,7 +1292,7 @@ impl MoneySeam for Laned {
         true
     }
     fn lane(&self, _: &UnitCtx) -> Option<String> {
-        Some(format!("plane-x{}b", crate::governance::PLANE_LANE_SEP))
+        Some(format!("plane-a{}b", crate::governance::PLANE_LANE_SEP))
     }
     fn abandoned(&self, _: &UnitCtx, _: Ended) {}
 }
@@ -1409,8 +1409,8 @@ fn usage_class_undeclared_is_refused_and_audited_once_with_the_plane_and_class()
     assert_eq!(
         audited,
         [
-            "usage_class_undeclared unit:9 plane:plane-x class:images rejected".to_string(),
-            format!("plane-usage-unread unit:9 lane:plane-x{sep}b reason:unpriced refused:class degraded"),
+            "usage_class_undeclared unit:9 plane:plane-a class:images rejected".to_string(),
+            format!("plane-usage-unread unit:9 lane:plane-a{sep}b reason:unpriced refused:class degraded"),
         ],
         "one undeclared row naming the plane and the class, then the unread row"
     );
@@ -1451,8 +1451,8 @@ fn usage_class_undeclared_in_the_first_answer_is_audited_once() {
     assert_eq!(
         audited,
         [
-            "usage_class_undeclared unit:9 plane:plane-x class:images rejected".to_string(),
-            format!("plane-usage-unread unit:9 lane:plane-x{sep}b reason:unpriced refused:class degraded"),
+            "usage_class_undeclared unit:9 plane:plane-a class:images rejected".to_string(),
+            format!("plane-usage-unread unit:9 lane:plane-a{sep}b reason:unpriced refused:class degraded"),
         ],
         "one undeclared row naming the plane and the class, then the unread row"
     );
@@ -1479,7 +1479,7 @@ fn usage_class_undeclared_flood_is_audited_once_and_the_class_is_cut_to_the_name
     assert_eq!(
         undeclared,
         [&format!(
-            "usage_class_undeclared unit:9 plane:plane-x class:{} rejected",
+            "usage_class_undeclared unit:9 plane:plane-a class:{} rejected",
             "x".repeat(64)
         )],
         "audited once, the class cut to 64 bytes, no later class named"
@@ -1492,7 +1492,7 @@ async fn a_ticket_gate_asks_the_ticket_store_as_its_instance() {
     let gate = TicketGate::new(
         Arc::clone(&press) as Arc<dyn Tickets>,
         Namespace {
-            plugin: "plane-x".into(),
+            plugin: "plane-a".into(),
             name: "front".into(),
             instance: 3,
             slot: 0,

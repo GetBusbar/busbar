@@ -530,7 +530,7 @@ pub(crate) fn text_add_key(n: u64, dir: &Path) -> String {
     let key = dir.join("signing.key");
     let key = key.display();
     format!(
-        "CONFIG: this 1.5.5 store holds `{n}` recoverable credentials (SigV4 secret keys) stored \
+        "CONFIG: this 1.5.5 store holds `{n}` recoverable credentials (request-signing secret keys) stored \
          in the clear, and 1.6.0 stores them only sealed, under a key derived from \
          `auth.signing_key`. Nothing was written. Set `auth.signing_key`, then boot 1.6.0 \
          again:\n  (1) `openssl rand -hex 32 > {key} && chmod 600 {key}`. Use this same file \

@@ -234,10 +234,7 @@ fn a_logs_record_carries_each_label_fact_as_an_attr_member() {
     use busbar_ports::FactVal;
     let labels = [
         (Box::<str>::from("op"), FactVal::U(3)),
-        (
-            Box::<str>::from("ingress"),
-            FactVal::Text("anthropic".into()),
-        ),
+        (Box::<str>::from("ingress"), FactVal::Text("alpha".into())),
     ];
     let facts = crate::export::RequestLogFacts {
         correlation_id: Some("node_1.n.1"),
@@ -264,7 +261,7 @@ fn a_logs_record_carries_each_label_fact_as_an_attr_member() {
     let line = String::from_utf8(rendered.line.clone()).unwrap();
     assert_eq!(
         line,
-        r#"{"attr.ingress":"anthropic","attr.op":3,"correlation_id":"node_1.n.1","latency_ms":5,"outcome":"ok","pool":"p","ts":1}"#
+        r#"{"attr.ingress":"alpha","attr.op":3,"correlation_id":"node_1.n.1","latency_ms":5,"outcome":"ok","pool":"p","ts":1}"#
     );
     assert_eq!(
         rendered.members.names().collect::<Vec<_>>(),

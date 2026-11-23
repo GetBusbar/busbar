@@ -42,7 +42,7 @@ fn enforcement_groups() -> BTreeMap<String, busbar_kernel::config::GroupCfg> {
 }
 
 fn current_cost() -> busbar_kernel::cost::CostModel {
-    // ROOT-TERM-CUT: the lane is the LLM plane's, keyed as the served path keys it.
+    // ROOT-TERM-CUT: the lane is the plane's own, keyed as the served path keys it.
     let rates = std::collections::BTreeMap::from([(
         super::admin_usage_history::llm_lane(LANE),
         busbar_kernel::config::RateEntryCfg {
@@ -180,7 +180,7 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
             |_| {},
         )
         .await;
-    // ROOT-TERM-CUT: the card is the LLM plane's own, so the amendment states the plane's card.
+    // ROOT-TERM-CUT: the card is the plane's own, so the amendment states the plane's card.
     let historical = busbar_kernel::config::card::RateCardFields {
         plane_rate_cards: BTreeMap::from([(
             super::admin_usage_history::LLM.to_string(),
@@ -244,8 +244,8 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
     gov.refresh_async().await.expect("the actual keys refresh");
 
     let key = enforcement_key();
-    // The serving path records a unit under its plane lane (`llm<SEP>model`), as the metering rows
-    // above are: since ROOT-TERM-CUT the node's card prices the lane on the LLM plane's own card,
+    // The serving path records a unit under its plane lane (`<plane><SEP>model`), as the metering rows
+    // above are: since ROOT-TERM-CUT the node's card prices the lane on the plane's own card,
     // and a bare lane resolves to the absent root card, which prices every class at zero.
     let lane = super::admin_usage_history::llm_lane(LANE);
     let units = BTreeMap::from([(busbar_contract::records::UNIT_INPUT.into(), TOKENS)]);

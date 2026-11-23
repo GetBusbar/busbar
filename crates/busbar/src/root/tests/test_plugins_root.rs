@@ -208,7 +208,7 @@ pub(crate) async fn provision_fresh_application_store_with_backend(
     })
 }
 
-/// Provision and initialize a genuinely new SQLite fixture before normal app startup, for a
+/// Provision and initialize a genuinely new store fixture before normal app startup, for a
 /// deployment that admits no marked auth image (no `x-busbar-principal-format`, whatever the
 /// image's arrival). Call only for the first open in a new scratch directory; retained fixtures
 /// reopen normally. A deployment that admits a marked image uses `initialize_principal_format`.
@@ -220,9 +220,9 @@ pub(crate) async fn bootstrap_fresh_application_store(
     bootstrap_fresh_unmarked(cfg, plugins, directory).await
 }
 
-/// Provision and initialize a genuinely new SQLite fixture for a deployment that admits a marked
-/// auth image (its admitted schema states `x-busbar-principal-format`, e.g. the OIDC product's
-/// live D_SCHEMA): the creation witness and the fresh-namespace continuity receipt, through
+/// Provision and initialize a genuinely new store fixture for a deployment that admits a marked
+/// auth image (its admitted schema states `x-busbar-principal-format`, e.g. an auth plugin's
+/// live schema): the creation witness and the fresh-namespace continuity receipt, through
 /// `initialize_principal_format`. An unmarked deployment uses `bootstrap_fresh_application_store`.
 pub(crate) async fn bootstrap_fresh_marked(
     cfg: &busbar_kernel::config::RootCfg,

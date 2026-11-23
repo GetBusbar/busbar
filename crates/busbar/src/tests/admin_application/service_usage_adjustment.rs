@@ -148,7 +148,7 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
         .put_key(&key)
         .await
         .expect("the actual Store persists the key");
-    // A priced llm unit is metered, served and corrected on the LLM plane's qualified lane.
+    // A priced unit is metered, served and corrected on the plane's qualified lane.
     let lane = super::admin_usage_history::llm_lane(LANE);
     store
         .ledger()

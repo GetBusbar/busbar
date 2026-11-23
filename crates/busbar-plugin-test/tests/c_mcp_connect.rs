@@ -2,10 +2,10 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! C-MCP-CONNECT (ABI-MIN3-INTERFACE §14): Caller connections: CONNECT BEGIN/COMPLETE, refresh, revoke (§12.12;
-//! K10 core arms). The auth-oauth and plane-mcp image arms are on #217.
+//! K10 core arms). The auth-plugin and message-plane image arms are on #217.
 //!
 //! W1-K10's core arms, over the kernel's `StoreConnections` and a fake authorization server behind an
-//! `oauth-connection`-style auth instance: BEGIN's URL carries S256 of the verifier core kept; the callback on the
+//! auth-plugin instance: BEGIN's URL carries S256 of the verifier core kept; the callback on the
 //! configured `redirect_uri` path runs COMPLETE with that verifier and stores the GRANT (STATUS CONN_READY); a
 //! GRANT_UPDATE replaces it; `invalid_grant` (R_CONNECT_REQUIRED) deletes it (CONN_NONE); REVOKE deletes it; an
 //! `iss` mismatch is the security-check page; the grant survives a restart and is read by a second replica.

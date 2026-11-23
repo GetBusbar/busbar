@@ -350,7 +350,7 @@ fn base(_point: u32, facts: u64) -> Case {
     Case {
         signals: vec![
             (S_POOL, OwnedFact::Text("default")),
-            (S_INGRESS_PROTOCOL, OwnedFact::Text("openai-chat")),
+            (S_INGRESS_PROTOCOL, OwnedFact::Text("alpha-chat")),
             (S_ATTEMPT, OwnedFact::U(1)),
             (S_REMAINING_CANDIDATES, OwnedFact::U(2)),
             (S_USER_SUBJECT, OwnedFact::Text("subject-1")),

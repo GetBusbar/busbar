@@ -4,7 +4,7 @@
 //! The plane kind: the `Plane` trait and the `plane` module (IF §8, §10.4), one `kind!` block (W1-A4b).
 
 crate::kind! {
-    /// A plane maps one protocol (LLM dialects, MCP, A2A, streaming, decisions). It reports facts, usage, wants
+    /// A plane maps one protocol (each plane its own wire dialects). It reports facts, usage, wants
     /// and intents. It never routes, retries, prices, authenticates, holds credentials or keys, delivers pushes,
     /// owns sockets or keeps state across replicas: core does. Per-request protocol state lives in `Session`
     /// (owned by the shim slots, §6.5); cross-request state lives in core records via LOOKUP/STORE/DELETE.
@@ -43,7 +43,7 @@ crate::kind! {
         }
         /// One upstream attempt (or probe target) core chose. dialect and model come from core config; params
         /// are that route's configured parameters; upstream = the configured upstream (member) name, operator
-        /// vocabulary (an MCP server, an A2A agent, an LLM provider entry), never a plugin. flags = TGT_*.
+        /// vocabulary (an upstream server, a peer, a provider entry), never a plugin. flags = TGT_*.
         /// URL, TLS pin and client identity of that upstream are core config and never reach the plane.
         /// Round 13: provider = the plane-owned keys of that upstream's `providers:` entry, exactly as core
         /// validated them against this plane's D_PROVIDER_SCHEMA at config load: one UTF-8 JSON object
@@ -302,7 +302,7 @@ crate::kind! {
             pub status: u32,
         }
         /// "Does the caller hold this grant?" Tail = grant name text (operator vocabulary, e.g.
-        /// `mcp_tool:search`, `pool:realtime`). `check` = plane-chosen id echoed in ENTITLE_ANS.
+        /// `alpha:search`, `beta:live`). `check` = plane-chosen id echoed in ENTITLE_ANS.
         pub struct EntitleRec {
             pub check: u32,
             pub _r: u32,
@@ -379,8 +379,8 @@ crate::kind! {
         /// under the key (round 18: every, not one; today's keys are unique per task, so nothing changes for them) (flags LK_CALLER: only within the same verified subject). Tail = key. No such session:
         /// dropped silently (the plane learns nothing about other sessions). **Round 20: instance-local, this
         /// process only.** A SIGNAL never crosses replicas and is best-effort (a full session channel drops
-        /// it), so it may only shorten a wait; anything a verb on another replica must change (MCP
-        /// `tasks/cancel`, `tasks/update`) is a COMMIT on the record the session polls (§8.6 mapping row).
+        /// it), so it may only shorten a wait; anything a verb on another replica must change (a
+        /// task cancel or task update) is a COMMIT on the record the session polls (§8.6 mapping row).
         pub struct SignalRec {
             pub flags: u32,
             pub _r: u32,
@@ -453,7 +453,7 @@ crate::kind! {
         /// Core-built (P_CHANNEL). generation = the channel's incarnation (a restarted child is a new one);
         /// slot = this attachment's correlation number, unique within the generation (the plane puts it in
         /// its wire ids, e.g. JSON-RPC `"<slot>.<n>"`, and `demux` reads it back); greet = 1: this session
-        /// must run the protocol greeting (MCP `initialize`) and answer CH_READY before any other session's
+        /// must run the protocol greeting (a session-initialize handshake) and answer CH_READY before any other session's
         /// message is released; until then every inbound message goes to this session. Tail = the greeting
         /// session's CH_READY tail (greet = 0), e.g. the legacy SSE `endpoint` or server capabilities.
         pub struct ChanAttach {
@@ -468,13 +468,13 @@ crate::kind! {
         /// piece(FROM_UPSTREAM, exchange, P_TEXT|P_FIN, message); with DX_FINAL (round 18) it is the reply that
         /// completes that attachment's oldest open MSG_ASK (the CH_SERIAL release point). Round 18, slot = 0 with:
         /// - DX_OUTSTANDING: a message the counterparty sent unbidden that belongs to "the call now asking"
-        ///   (an MCP stdio member's sampling, elicitation or roots request: its id is the server's, so it carries
+        ///   (a stdio member's own request to the caller, such as sampling or elicitation: its id is the server's, so it carries
         ///   no slot). Core delivers it, never as a reply, to the attachment **first in the channel's ask line**:
         ///   the oldest attachment of the current generation with an MSG_ASK not yet completed by DX_FINAL (under
-        ///   CH_SERIAL, the one released ask; today's plane-mcp `first_in_line`). Tail (optional, ≤ 4,096 bytes) =
+        ///   CH_SERIAL, the one released ask; today's `first_in_line`). Tail (optional, ≤ 4,096 bytes) =
         ///   the fallback core writes to the channel, framed per CH_FRAME_*, when the line is empty (the plane's
         ///   own protocol refusal, e.g. a JSON-RPC error under the server's id); empty tail = dropped and counted.
-        /// - DX_BROADCAST: a message for every listener (MCP `notifications/resources/updated`). Tail = key
+        /// - DX_BROADCAST: a message for every listener (a resource-updated notification). Tail = key
         ///   (1..=128 bytes, the plane's choice). Core delivers piece(FROM_CORE, 0, P_SIGNAL | P_TEXT, message) to
         ///   every session of this plane instance registered under the key by DETACH (on a CH_PER_CALLER channel,
         ///   only sessions of the channel's subject), at most MAX_FANOUT, each on its bounded session channel (a
@@ -533,8 +533,8 @@ crate::kind! {
             pub _r: u32,
         }
         /// Round 16, "judge this destination for me" (185, I3): one general intent for any destination text a
-        /// plane meets in content it does not dial itself (an MCP `tools/call` argument naming a URL or host, an
-        /// A2A push-callback URL a client sets, any later case): never an MCP- or A2A-specific shape. Tail = the
+        /// plane meets in content it does not dial itself (a call argument naming a URL or host, a
+        /// push-callback URL a client sets, any later case): never a protocol-specific shape. Tail = the
         /// destination as the content names it (an absolute URL, or `host[:port]`; UTF-8, ≤ 2,048 bytes, else
         /// the answer is DEST_NO_HOST). class = the `egress::*` class whose rules apply (today's `egress_class`,
         /// same five numbers; > 4 is FAULT BadRecords). flags = JUDGE_RESOLVE? | JUDGE_REFUSE_PRIVATE? (today's
@@ -551,7 +551,7 @@ crate::kind! {
         }
         /// Core-built. verdict = DEST_* (today's `dest.judge` verdicts, same numbers). No tail: the plane never
         /// learns a resolved address, the matched rule or another destination's state; it renders the verdict
-        /// in its own protocol (an MCP tool error, an A2A push-config refusal in the client's error text).
+        /// in its own protocol (a call error, a push-config refusal in the client's error text).
         pub struct JudgeAns {
             pub check: u32,
             pub verdict: u32,
@@ -613,11 +613,11 @@ crate::kind! {
             BODY = 0x0101;
             END = 0x0102;
             /// Round 8, to client: TRAILERS (empty body), then PAIR* trailer fields, then END. At most one per
-            /// response, after RESPOND (and any BODY*/MSG*) and immediately before END. Generic pairs: a gRPC plane
-            /// sends `grpc-status`, `grpc-message`, `grpc-status-details-bin` here (today's EMIT_FINAL_STATUS),
+            /// response, after RESPOND (and any BODY*/MSG*) and immediately before END. Generic pairs: a plane whose status rides in
+            /// trailers sends its status pairs here (today's EMIT_FINAL_STATUS),
             /// including a non-OK status after messages were sent. Core hands them to the client transport as
             /// `emit(E_TRAILERS, PAIR*)` (§8.7, §11.3); with no BODY*/MSG* before it on an HTTP/2 carrier, core
-            /// sends head + trailers as one HEADERS frame with END_STREAM (gRPC trailers-only).
+            /// sends head + trailers as one HEADERS frame with END_STREAM (trailers-only).
             TRAILERS = 0x0148;
             /// intent: FORWARD, then wants as FACT/FACT_TEXT (W_*).
             FORWARD = 0x0103;
@@ -626,7 +626,7 @@ crate::kind! {
             UP_BODY = 0x0104;
             UP_END = 0x0105;
             UP_CUT = 0x0106;
-            /// further upstream exchanges (MCP client ladder, list-then-call checks, a2a gRPC vs HTTP per attempt).
+            /// further upstream exchanges (a client-capability ladder, list-then-call checks, a choice of carrier per attempt).
             UP_NEW = 0x010A;
             /// framed duplex messages, to the client (exchange 0) and upstream (the session's exchange 0).
             MSG = 0x010B;
@@ -636,7 +636,7 @@ crate::kind! {
             LOOKUP_HIT = 0x010E;
             STORE = 0x010F;
             DELETE = 0x0110;
-            /// plane-originated delivery (A2A push notifications). PUSH_URL is text, nested in PUSH only.
+            /// plane-originated delivery (push notifications). PUSH_URL is text, nested in PUSH only.
             PUSH = 0x0111;
             PUSH_URL = 0x0112;
             /// PUSH-CORE, additive: nested in PUSH only, at most once, after PUSH_URL. U32Rec: the `$trust` handle
@@ -645,7 +645,7 @@ crate::kind! {
             /// it. Absent = the public roots. A handle the instance's settings do not hold queues nothing.
             PUSH_TRUST = 0x0166;
             /// PUSH-CORE, additive: nested in PUSH only, at most once. TEXT, 1..=128 bytes: the plane's own reference
-            /// for this delivery (A2A: busbar's task id). Core audits the delivery's outcome under it and hands the
+            /// for this delivery (for a task plane: busbar's task id). Core audits the delivery's outcome under it and hands the
             /// outcome back with admin(ADMIN_PUSH_OUTCOME). Absent = the plane is told nothing.
             PUSH_REF = 0x0167;
             /// per-session timer (keepalives, protocol timeouts).
@@ -719,8 +719,8 @@ crate::kind! {
             /// Cumulative current-attempt facts; FROM_UPSTREAM exchange zero or current unsealed session end.
             ATTEMPT_USAGE = 0x0163;
             ATTEMPT_USAGE_END = 0x0164;
-            /// Plane 2.0, additive: the server-issued handle this session acts on (an MCP `Mcp-Session-Id`,
-            /// an A2A task id), as TEXT, 1..=128 bytes (the key-text bound of the IF's SIGNAL and CHANNEL
+            /// Plane 2.0, additive: the server-issued handle this session acts on (a protocol session-id header,
+            /// a task id), as TEXT, 1..=128 bytes (the key-text bound of the IF's SIGNAL and CHANNEL
             /// keys). Request and FROM_CORE piece answers only. For a caller the chain verified it changes
             /// nothing: the caller's scope stays its own subject's. For the anonymous caller (one subject
             /// every caller of an open chain shares) it is the caller reference: every caller-scoped intent
@@ -811,7 +811,7 @@ crate::kind! {
             /// "Route credential header").
             D_ROUTE_CRED_HEADER = 0x018E;
             /// RouteHeaderRec followed by nested TEXT resource kinds.
-            /// E.9: keep, implemented by plane-mcp (its tools): the kinds a route with SCOPE_SELECTED names,
+            /// E.9: keep, implemented by a plane: the kinds a route with SCOPE_SELECTED names,
             /// with `select_resources` and the RESOURCE_* records below. Used by nothing else.
             D_ROUTE_RESOURCES = 0x0199;
             /// Plane 2.0, required, exactly one per D_ROUTE id: RouteAdmissionRec (four little-endian u32:
@@ -1040,7 +1040,7 @@ crate::kind! {
             /// 1.6 growth (D287), describe, additive: one metric word the plane owns on core's series.
             /// Nested, in order: ML_SLOT (TEXT: the slot core names, `busbar_contract::plane::metric_labels`:
             /// `member_set_label`, `member_label`, `producer_drive` or `help.<family>`, at most 128 bytes)
-            /// and ML_WORD (TEXT, 1..=1024 bytes, no control character; a Prometheus label name for the
+            /// and ML_WORD (TEXT, 1..=1024 bytes, no control character; a metrics label name for the
             /// three named slots). Each slot at most once. Core reads the words of the fallback plane and
             /// spells none of them itself. Absent: the plane states no metric word. A describe written
             /// without it still loads.
@@ -1139,7 +1139,7 @@ crate::kind! {
         /// `serve_lines`, §12.23); methods exactly POST; never mounted on a listener. ROUTE_RECOVERY = core
         /// delivers durable-work polls here (§12.24); methods exactly GET, auth exactly AUTH_PRINCIPAL, never
         /// mounted on a listener (no client can reach it). Neither combines with any other ROUTE_* bit.
-        /// Round 13: ROUTE_UPGRADE = a WebSocket upgrade route: methods exactly GET, served by the upgrade
+        /// Round 13: ROUTE_UPGRADE = a message-transport upgrade route: methods exactly GET, served by the upgrade
         /// sequence of §12.27 (route, auth and `request` on the HTTP head; the plane's RESPOND(101) commits;
         /// the same session continues on the adopted stream). Combines with no other ROUTE_* bit.
         /// Plane 2.0: the ROUTE_* class bits (CATALOG 1, ADMIN 2, LINE 4, RECOVERY 8, UPGRADE 16; none = a
@@ -1274,10 +1274,10 @@ crate::kind! {
             RESOURCE_SELECT: u32 = 2;
             /// Opt-in cumulative attempt accounting. Attempt classes cannot also use USAGE/OBS_COUNT in forwarded sessions.
             /// A statement of how the plane reports usage and nothing else: it is not tied to selection.
-            /// E.9: keep, implemented by plane-llm (with D_ATTEMPT_CLASS and the ATTEMPT_* records).
+            /// E.9: keep, implemented by a plane (with D_ATTEMPT_CLASS and the ATTEMPT_* records).
             FB_ATTEMPT_USAGE: u64 = 1 << 1;
             /// Independent opt-in: every successful preparation returns a complete known/unknown estimate view.
-            /// E.9: keep, implemented by plane-llm.
+            /// E.9: keep, implemented by a plane.
             FB_PREPARED_ESTIMATES: u64 = 1 << 2;
         /// wants (core reads them to choose candidates; plane-local keys, never forwarded to another kind)
         /// Round 10: W_UPSTREAM (FACT_TEXT = a configured upstream name the plane saw in `Target.upstream`):
@@ -1461,7 +1461,7 @@ crate::kind! {
         /// plane's listing request, as `probe` encodes it under TGT_SIGHT), never a forwarded request. Core walks
         /// only the named member with Target.flags TGT_SIGHT, so Verify judges it as it judges a sighting probe: a
         /// counterparty the trust book holds but has not approved is reached, one no record names is not. Every
-        /// exchange of it is one plain request and reply on the HTTP carrier (no WebSocket, no message), or it is
+        /// exchange of it is one plain request and reply on the HTTP carrier (no message transport, no message), or it is
         /// never sent; it opens no unit and bills no one. Stated in
         /// any other session (a caller's request, a host-bound child) the walk reaches no member and the session
         /// is refused R_NOT_TRUSTED. An operator FORWARD without it is verified as every walk is: it is no sighting.
@@ -1477,7 +1477,7 @@ crate::kind! {
         /// Start one request. Answer (after the shim's TOKEN) is one of: RESPOND+PAIR*+(BODY*|MSG*)+(TRAILERS+PAIR*)?+END
         /// (answered locally); FORWARD + wants (core picks candidates, then calls `upstream`); intents alone
         /// (LOOKUP*, ENTITLE*, JUDGE*, MINT*, SIGN*, CONNECT*, COMMIT*, TRUST*, WORK*, CHANNEL*, RENDEZVOUS: core resolves them and calls `piece(FROM_CORE)`
-        /// before anything else, e.g. MCP session, A2A tasks/get, tools/list filtering, the SDP door). With
+        /// before anything else, e.g. a protocol session, a task lookup, list filtering, a signalling door). With
         /// RQ_PROJECT it also carries PJ_* facts and one CONVERSATION. With FORWARD it may carry EXPECT* (this
         /// request's expected usage per class, for candidate cost recipes). OBS_SCOPE*/OBSERVE* are intents like
         /// LOOKUP (a paid create waits for P_OBSERVED before answering the client). Any answer may add FACT*,
@@ -1512,8 +1512,8 @@ crate::kind! {
         /// has not forwarded and has not begun its client response may be FORWARD + W_* (FACT/FACT_TEXT) + EXPECT*,
         /// with any of FACT*, USAGE*, METRIC*, AUDIT*, STORE*, DELETE*, COMMIT*, EMIT*, and with no intent and no
         /// to-client record: the route then follows what core resolved for the plane (a LOOKUP(LK_CALLER) hit naming
-        /// the model entry that created a stored resource, a WORK_FIND target), e.g. plane-llm's native
-        /// Interactions GET/DELETE/cancel of a stored interaction and a create with `previous_interaction_id`
+        /// the model entry that created a stored resource, a WORK_FIND target), e.g. a plane's native
+        /// GET/DELETE/cancel of a stored resource and a create that names a previous stored resource
         /// (today's ROUTE_AUTHENTICATED + `authenticated_route`). Core proceeds exactly as after a FORWARD
         /// `request` answer (hooks, `rewrite`, candidates and pricing, `upstream`). A second FORWARD, FORWARD after
         /// RESPOND, FORWARD in a FROM_CLIENT or FROM_UPSTREAM answer, or FORWARD beside an intent = FAULT.
@@ -1531,8 +1531,8 @@ crate::kind! {
         /// Sessionless rendering of a core decision in the client's dialect (derived from route, path and
         /// headers). RENDER_REFUSAL: arg = one REFUSAL (auth deny, budget, hook VERB_REJECT, no candidate).
         /// RENDER_CATALOG: arg = CAT_MODEL* for a ROUTE_CATALOG route. Answer (round 9):
-        /// RESPOND PAIR* BODY? (TRAILERS PAIR*)? END. A gRPC-dialect refusal answers RESPOND(200) + its PAIR*
-        /// head, no BODY, then TRAILERS + `grpc-status`/`grpc-message`/`grpc-status-details-bin` (today's
+        /// RESPOND PAIR* BODY? (TRAILERS PAIR*)? END. A refusal in a trailers-status dialect answers RESPOND(200) + its PAIR*
+        /// head, no BODY, then TRAILERS + its status pairs (today's
         /// refusal block); core sends it as one trailers-only HEADERS frame, exactly as for a session (TRAILERS).
         sync fn render(&self, h: &Host, req: &PlaneReq<'_>, what: u32, arg: Bytes<'_>, out: &mut Out<'_>) -> Result<(), Fail> { let _ = (h, req, what, arg, out); Err(crate::fail::Fail::unsupported()) }
         /// Cold. CATALOG: refresh catalog data (FETCH) into instance state. HYDRATE: arg = stored records the

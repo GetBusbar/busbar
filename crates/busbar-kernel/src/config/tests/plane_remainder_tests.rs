@@ -32,7 +32,7 @@ fn strip_from_document(
                             map.next_value_seed(Section("tools", "card-plane", &mut lifted))?;
                         self.0.push(section);
                     }
-                    // ROOT-TERM-CUT: the 1.5.5 root fee is the llm plane's, in its `pools:` block.
+                    // ROOT-TERM-CUT: the 1.5.5 root fee belongs to the plane whose `pools:` block carries it.
                     "pools" => {
                         let section = map.next_value_seed(Section(
                             crate::tests::POOLS,
@@ -154,7 +154,7 @@ fn a_plane_sections_fees_are_lifted_off_before_the_plane_sees_them() {
 /// (`CostModel::resolve_parts(..).with_plane_fees(..)`). A body moving one plane's `fees:` moves that
 /// plane's fee and nothing else: the other plane's fees and the flat fee stay, the card's changed
 /// fields name that plane alone, and the plane's own section never carries its fees. ROOT-TERM-CUT:
-/// the 1.5.5 flat fee is the llm plane's own (`pools.fees.per_request`), one plane fee among them.
+/// the 1.5.5 flat fee belongs to the plane under `pools:` (`pools.fees.per_request`), one plane fee among them.
 #[test]
 fn config_apply_accepts_a_plane_section_and_moves_that_planes_own_fee() {
     use crate::config::grammar::{Item, ItemKind, Standing};
@@ -229,7 +229,7 @@ fn config_apply_accepts_a_plane_section_and_moves_that_planes_own_fee() {
         assert_eq!(
             cost.request_fee_on(crate::tests::LLM),
             FLAT,
-            "the llm plane's (the 1.5.5 flat) fee does not move"
+            "the pools plane's (the 1.5.5 flat) fee does not move"
         );
     }
     assert_eq!(

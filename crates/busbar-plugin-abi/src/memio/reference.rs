@@ -15,7 +15,7 @@
 //! Both sides read and write through [`crate::memio::records`], so the two real pieces they stand in for are held
 //! to one statement of every record.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::memio::records::{
     self, Answer, Bad, END_FAILED, END_FLUSH, END_NO_BODY, END_SHUTDOWN, Rec, RecordPut,
@@ -96,6 +96,9 @@ pub struct Checker {
     wire: Vec<u8>,
     /// Bytes written on stream 0.
     control_zero: u64,
+    /// Stream ids a dial opened (STREAM_OPENED) whose answer head (STREAM_HEAD) has not come yet. A dial's
+    /// answer names the stream its request opened, once, whether or not the request's output has ended.
+    awaiting_answer: HashSet<u64>,
 }
 
 impl Checker {
@@ -202,11 +205,15 @@ impl Checker {
     fn record(&mut self, rec: Rec<'_>) -> Result<(), Breach> {
         match rec {
             Rec::Session(_) => Err(Breach::Session),
+            Rec::Head { stream, .. } if self.awaiting_answer.remove(&stream) => Ok(()),
             Rec::Head { stream, .. } | Rec::Opened(stream) => {
                 if stream == 0 || self.open.contains_key(&stream) || self.was_ended(stream) {
                     return Err(Breach::L2);
                 }
                 self.open.insert(stream, Open::default());
+                if matches!(rec, Rec::Opened(_)) {
+                    self.awaiting_answer.insert(stream);
+                }
                 Ok(())
             }
             Rec::Part(part, bytes) => self.part(part, bytes),
@@ -555,6 +562,45 @@ mod tests {
     fn a_sealed_slot_is_written_by_the_host_in_its_place() {
         let host = exchange(None, Some(4)).unwrap();
         assert_eq!(host.wire(), b"200AAAA|ok\n");
+    }
+
+    /// A dial's answer head names the stream STREAM_OPENED opened, once, also after the request's output
+    /// ended; a second head on it, or a head on a stream no dial opened and still open, is L2.
+    #[test]
+    fn a_dials_answer_head_names_its_opened_stream_once() {
+        let mut host = Checker::new();
+        host.record(Rec::Opened(1)).unwrap();
+        host.emitted_end(1);
+        host.record(Rec::End(WireEnd {
+            stream: 1,
+            how: END_FLUSH,
+            arg: 0,
+        }))
+        .unwrap();
+        host.record(Rec::Head {
+            stream: 1,
+            flags: 0,
+        })
+        .unwrap();
+        assert_eq!(
+            host.record(Rec::Head {
+                stream: 1,
+                flags: 0
+            }),
+            Err(Breach::L2)
+        );
+        host.record(Rec::Head {
+            stream: 3,
+            flags: 0,
+        })
+        .unwrap();
+        assert_eq!(
+            host.record(Rec::Head {
+                stream: 3,
+                flags: 0
+            }),
+            Err(Breach::L2)
+        );
     }
 
     #[test]

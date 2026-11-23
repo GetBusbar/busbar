@@ -230,7 +230,7 @@ fn validate_mint_labels(labels: &std::collections::BTreeMap<String, String>) -> 
         }
         if !is_valid_label_name(name) {
             return Err(format!(
-                "label name '{name}' is not a valid metrics label name \
+                "label name '{name}' is not a valid metric label name \
                  (must match ^[a-zA-Z_][a-zA-Z0-9_]*$)"
             ));
         }

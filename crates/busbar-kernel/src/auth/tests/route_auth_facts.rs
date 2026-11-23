@@ -44,12 +44,12 @@ const CHALLENGE: &str =
 
 #[test]
 fn each_route_states_its_bound_members_carriers_and_challenge() {
-    let oidc_headers: Box<[Box<str>]> = Box::new([]);
+    let example_headers: Box<[Box<str>]> = Box::new([]);
     let hooks_headers: Box<[Box<str>]> = Box::new(["x-signature".into()]);
     let configured = [
         ConfiguredAuth {
-            name: "oidc",
-            cred_headers: &oidc_headers,
+            name: "example",
+            cred_headers: &example_headers,
         },
         ConfiguredAuth {
             name: "hooks",
@@ -58,7 +58,7 @@ fn each_route_states_its_bound_members_carriers_and_challenge() {
     ];
     let members = [
         MemberFacts {
-            name: "oidc",
+            name: "example",
             carriers: vec![bearer(), proof()],
             challenge: Some(CHALLENGE),
         },
@@ -105,12 +105,12 @@ fn each_route_states_its_bound_members_carriers_and_challenge() {
         &routes,
         &explicit,
         &configured,
-        &["oidc", "keys", "anonymous"],
+        &["example", "keys", "anonymous"],
         &members,
     )
     .expect("every chain member states its facts");
-    let oidc = format!(
-        "{{\"instance\":\"oidc\",\"carriers\":[{{\"place\":\"header\",\"field\":\"authorization\",\
+    let example = format!(
+        "{{\"instance\":\"example\",\"carriers\":[{{\"place\":\"header\",\"field\":\"authorization\",\
          \"scheme\":\"Bearer\"}},{{\"place\":\"header\",\"field\":\"dpop\",\"proof\":true}}],\
          \"challenge\":{}}}",
         json::to_string(CHALLENGE).expect("text")
@@ -122,7 +122,8 @@ fn each_route_states_its_bound_members_carriers_and_challenge() {
     let hooks =
         "{\"instance\":\"hooks\",\"carriers\":[{\"place\":\"header\",\"field\":\"x-signature\"}]}";
     // Compared as JSON values: the members of an object are unordered (RFC 8259 §4).
-    let expected = format!("{{\"1\":[{oidc},{keys},{anonymous}],\"2\":[{hooks}],\"6\":[{hooks}]}}");
+    let expected =
+        format!("{{\"1\":[{example},{keys},{anonymous}],\"2\":[{hooks}],\"6\":[{hooks}]}}");
     assert_eq!(
         facts,
         json::parse_value(expected.as_bytes()).expect("expected facts")
@@ -136,11 +137,11 @@ fn a_member_with_no_stated_facts_writes_nothing() {
         &[route(1)],
         &RouteAuthInstances::new(),
         &[],
-        &["oidc"],
+        &["example"],
         &[],
     );
     assert!(
-        refused.is_err_and(|why| why.contains("'oidc'")),
+        refused.is_err_and(|why| why.contains("'example'")),
         "a chain member whose facts core does not hold is never written as reading nothing"
     );
 }

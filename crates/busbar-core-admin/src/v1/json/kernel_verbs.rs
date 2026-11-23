@@ -599,7 +599,7 @@ pub(crate) struct AmendRateHistoryReq {
     /// integer. Never negative.
     #[serde(default, rename = "per_request_fee")]
     _per_request_fee: Option<u64>,
-    /// The plane registry key (e.g. `llm`) whose own request fee (its block's `fees.per_request`)
+    /// The plane registry key (e.g. `<plane>`) whose own request fee (its block's `fees.per_request`)
     /// `per_request_fee` corrects; requires `per_request_fee`. Absent or null: the flat fee, which
     /// only a card with a flat fee holds (1.5.5 history); a card whose request fees are its planes'
     /// refuses a correction naming no plane, and a plane the card holds nothing for is refused.

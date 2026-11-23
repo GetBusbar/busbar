@@ -731,19 +731,37 @@ impl ClientSink for Sink {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // DIAGNOSTIC (e2e_session_drain, the in-flight half): which branch let the body's producer
+        // go, once a head was handed out (a body that then ends with no END).
+        let diag = |state: &SinkState, why: &'static str| {
+            if state.head.is_none() {
+                tracing::warn!(
+                    why,
+                    ended = self.ended.load(std::sync::atomic::Ordering::Acquire),
+                    cut = self
+                        .cut
+                        .as_ref()
+                        .is_some_and(tokio_util::sync::CancellationToken::is_cancelled),
+                    "DIAG a native DATA sink refused an item after its head"
+                );
+            }
+        };
         while let Some(next) = items.first() {
             if matches!(next, ToClient::Body(_) | ToClient::Trailers(_)) {
                 if state.head.is_some() || state.trailers {
+                    diag(&state, "a body item after the trailers");
                     state.body.take();
                     return Poll::Ready(false);
                 }
                 // The body's one slot: wait (this task's waker is kept) until the response body took the last item.
                 let Some(body) = state.body.as_mut() else {
+                    diag(&state, "the body sender was already gone");
                     return Poll::Ready(false);
                 };
                 match body.poll_reserve(cx) {
                     Poll::Pending => return Poll::Pending,
                     Poll::Ready(Err(_)) => {
+                        diag(&state, "the response body was dropped");
                         state.body.take();
                         return Poll::Ready(false);
                     }
@@ -751,7 +769,15 @@ impl ClientSink for Sink {
                 }
             }
             let item = items.remove(0);
+            let kind = match &item {
+                ToClient::Head { .. } => "head",
+                ToClient::Body(_) => "body",
+                ToClient::Trailers(_) => "trailers",
+                ToClient::End => "end",
+                ToClient::Msg { .. } => "message",
+            };
             if self.put(&mut state, item).is_err() {
+                diag(&state, kind);
                 state.body.take();
                 return Poll::Ready(false);
             }
@@ -1174,6 +1200,9 @@ pub(super) async fn prepare_for(
         // records its upstream round trip into it.
         let timing = busbar_kernel::router::ServerTiming::for_arrival(mono_ns);
         let measured = timing.clone();
+        // DIAGNOSTIC (e2e_session_drain, the in-flight half): the request's own cancellation, read
+        // when its session ends after a head with no END.
+        let request_cut = binding.cancellation();
         let mut work = tokio::spawn(async move {
             let _header_credit = header_credit;
             let serving = async move {
@@ -1214,6 +1243,29 @@ pub(super) async fn prepare_for(
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // DIAGNOSTIC (e2e_session_drain, the in-flight half): a head handed out and no END
+            // after it is the body failure the caller sees ("native DATA producer ended without
+            // END"); say what ended the session: its error, the unit's cut, the request's
+            // cancellation, or a core-requested end.
+            if state.head.is_none() && !sink.ended.load(std::sync::atomic::Ordering::Acquire) {
+                tracing::warn!(
+                    served = %match &served {
+                        Ok(_) => "ended without error".to_owned(),
+                        Err(error) => format!("{error:?}"),
+                    },
+                    unit_cut = sink
+                        .cut
+                        .as_ref()
+                        .is_some_and(tokio_util::sync::CancellationToken::is_cancelled),
+                    request_cancelled = request_cut.is_cancelled(),
+                    core_ending = sink
+                        .ending
+                        .as_ref()
+                        .is_some_and(|ending| ending.borrow().is_some()),
+                    body_open = state.body.is_some(),
+                    "DIAG a native DATA session ended after its head with no END"
+                );
+            }
             state.head.take();
             state.body.take();
             served

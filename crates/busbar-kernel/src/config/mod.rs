@@ -491,7 +491,7 @@ pub struct RootCfg {
     pub limits: LimitsResolved,
     /// The resolved `export:` block — the built-in observability exporters. Default
     /// (all-`None`) ⇒ collection inert. Read at App construction to install the recorder + build the
-    /// `/metrics` plugin route (prometheus) and to configure the request-log sinks.
+    /// `/metrics` plugin route of the metrics exporter and to configure the request-log sinks.
     pub export: ExportCfg,
     /// The `identity-providers:` NAMED-DEFINITION map, carried through resolve VERBATIM (the
     /// EFFECTIVE map: base `config.yaml` + the overlay's API-applied entries, merged pre-resolve).
@@ -746,11 +746,11 @@ pub use busbar_kernel::config::pools::{
     default_consecutive_n, default_cooldown, default_failover_timeout, default_max_cooldown,
     default_max_hops, default_min_requests, default_threshold, default_trip_mode, default_weight,
     default_window_secs, is_strategy_name, parse_strategy, AffinityCfg, AffinityMode, BreakerCfg,
-    BreakerTripConfig, BreakerTripMode, FailoverCfg, OnExhausted, OnExhaustedCfg, PoolCfg,
-    PoolMember, PoolPolicy, DEFAULT_BREAKER_BASE_COOLDOWN_SECS, DEFAULT_BREAKER_CONSECUTIVE_N,
-    DEFAULT_BREAKER_MAX_COOLDOWN_SECS, DEFAULT_BREAKER_MIN_REQUESTS, DEFAULT_BREAKER_THRESHOLD,
-    DEFAULT_BREAKER_WINDOW_SECS, STRATEGY_CHEAPEST, STRATEGY_FASTEST, STRATEGY_LEAST_BUSY,
-    STRATEGY_USAGE,
+    BreakerTripConfig, BreakerTripMode, FailoverCfg, MemberSetPolicy, OnExhausted, OnExhaustedCfg,
+    PoolCfg, PoolMember, PoolPolicy, DEFAULT_BREAKER_BASE_COOLDOWN_SECS,
+    DEFAULT_BREAKER_CONSECUTIVE_N, DEFAULT_BREAKER_MAX_COOLDOWN_SECS, DEFAULT_BREAKER_MIN_REQUESTS,
+    DEFAULT_BREAKER_THRESHOLD, DEFAULT_BREAKER_WINDOW_SECS, STRATEGY_CHEAPEST, STRATEGY_FASTEST,
+    STRATEGY_LEAST_BUSY, STRATEGY_USAGE,
 };
 
 pub use busbar_kernel::config::pools::{
@@ -1038,7 +1038,7 @@ pub struct DeployCfg {
     /// sink, no tracer).
     ///
     /// 1.5.3 also DELETED the `observability:` block outright: its last remaining field
-    /// (`otlp_url`) is now an `export:` instance with `module: otlp`. A config still carrying
+    /// (`otlp_url`) is now an `export:` instance of the trace exporter (`settings.url`). A config still carrying
     /// `observability:` LOUD-FAILS by name.
     #[serde(default)]
     pub export: ExportDefs,
@@ -2643,6 +2643,7 @@ pub mod auth;
 pub mod hooks;
 pub mod limits;
 pub mod listener_acceptance;
+pub mod member_sets;
 pub mod min3;
 pub mod plane_sections;
 pub mod pools;

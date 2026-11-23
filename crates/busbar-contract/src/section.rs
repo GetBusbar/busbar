@@ -124,7 +124,7 @@ pub const POOL_MEMBERS_KEY: &str = "members";
 /// A member written as an object inside a pool's [`POOL_MEMBERS_KEY`] list: the entry it names.
 pub const POOL_MEMBER_NAME_KEY: &str = "name";
 
-/// The member-name key of the upstream section: `kernel_sections` writes each upstream pool member as
+/// The member-name key of a plane section's member list: `kernel_sections` writes each pool member as
 /// `{model: <entry>, reasoning?, context_max?}`, so a mapped member with no
 /// [`POOL_MEMBER_NAME_KEY`] names its entry here.
 pub const POOL_MEMBER_MODEL_KEY: &str = "model";

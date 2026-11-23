@@ -244,13 +244,13 @@ impl FileImages {
             described_plane, install_described_planes, DescribedPlane, DialectWords,
         };
         let mut decls = Vec::new();
+        let mut legacy_names = Vec::new();
         let mut words = DialectWords::default();
         for (identity, alias) in &self.aliases {
-            let Some(describe) = self
-                .images
-                .described(identity)
-                .and_then(|described| described.plane_describe())
-            else {
+            let Some(described) = self.images.described(identity) else {
+                continue;
+            };
+            let Some(describe) = described.plane_describe() else {
                 continue;
             };
             let instance = if alias.is_empty() {
@@ -296,6 +296,10 @@ impl FileImages {
             let metric_labels: Vec<(&str, &str)> = (describe.metric_labels.iter())
                 .map(|(slot, word)| (&**slot, &**word))
                 .collect();
+            // Where its members and member sets sit, and what a request may need of a member.
+            let member_paths: Vec<&str> = described.all_member_paths().collect();
+            let set_paths: Vec<&str> = described.set_paths().collect();
+            let want_keys: Vec<&str> = describe.want_keys.iter().map(|key| &**key).collect();
             let plane = DescribedPlane {
                 instance,
                 section,
@@ -306,11 +310,30 @@ impl FileImages {
                 record_attributes: &record_attributes,
                 dialects: &dialects,
                 metric_labels: &metric_labels,
+                member_paths: &member_paths,
+                set_paths: &set_paths,
+                want_keys: &want_keys,
             };
+            // The earlier names of its classes (`D_LEGACY_CLASS`), as the kernel's readers resolve them.
+            legacy_names.extend(describe.legacy_classes.iter().map(|(word, class)| {
+                busbar_kernel::governance::units::LegacyName {
+                    word: word.clone(),
+                    class: class.clone(),
+                }
+            }));
             words.admit(&plane)?;
             decls.push(described_plane(&plane));
         }
-        install_described_planes(decls)
+        install_described_planes(decls)?;
+        // The first installation stands, as for the plane list: a later publication in one process
+        // (a second start stage) that states a name for another class changes nothing.
+        if let Err(word) = busbar_kernel::governance::units::install_legacy_names(legacy_names) {
+            tracing::warn!(
+                %word,
+                "an earlier class name is already installed for another class; the first stands"
+            );
+        }
+        Ok(())
     }
 
     /// Publish the operator claims of these images' auth images (D-OPERATOR): the start judgement, `--validate`

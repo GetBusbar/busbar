@@ -1517,7 +1517,7 @@ mod driven {
     /// request with a deadline and a fixed body ends in core's H_BUDGET_NS, then H_BODY_LEN, the budget
     /// being what remains of the request's deadline when the head goes (never above it, at least 1 ns) and
     /// the length the body's; a request with no deadline and a streamed body states neither record. The
-    /// `grpc-timeout` the framer derives from it is transport-grpc's P arm.
+    /// timeout header the framer derives from it is the transport plugin's P arm.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_client_head_ends_in_the_budget_then_the_body_length() {
         let within = Duration::from_secs(5);

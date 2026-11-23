@@ -1256,18 +1256,37 @@ fn route_one_walk_every_plane() {
     let direct = request(&node, "llm", "test-model");
     let items = records(&node, &SEALING).unwrap_or_else(|why| panic!("{why}"));
     for plane in SEALING {
+        let mut walked = 0usize;
         for record in items
             .iter()
             .filter(|r| r["instance"].as_str() == Some(plane))
         {
             let lane = record["target"].as_str().unwrap_or("");
             let member = lane.strip_prefix(&format!("{plane}\u{1f}")).unwrap_or("");
-            if member.is_empty() {
+            if !member.is_empty() {
+                walked += 1;
+                continue;
+            }
+            // A unit the plane answered alone (an MCP `initialize`) walked no member, so its lane
+            // is the bare `<plane>\u{1f}` by design. It is marked as such by the record itself: the
+            // lane is exactly the plane's own, and the unit carries no dial fact (no attempt, none
+            // beyond the first four, nothing failed). A unit that dialled a member can therefore
+            // never pass as plane-answered: its record states an attempt.
+            let answered_alone = lane == format!("{plane}\u{1f}")
+                && record["attempts_total"].as_u64() == Some(0)
+                && record["attempts"]
+                    .as_array()
+                    .is_some_and(|attempts| attempts.is_empty())
+                && record["outcome"].as_str() == Some("completed");
+            if !answered_alone {
                 failures.push(format!(
-                    "{plane}: the lane is not `{plane}\\u{{1f}}<member>`: {:?}",
-                    record["target"]
+                    "{plane}: the lane is not `{plane}\\u{{1f}}<member>`, and the record is not a \
+                     plane-answered unit (bare plane lane, no attempt, completed): {record}"
                 ));
             }
+        }
+        if walked == 0 {
+            failures.push(format!("{plane}: no record names a walked member"));
         }
     }
     let llm_lanes: BTreeSet<&str> = items

@@ -472,10 +472,24 @@ pub(crate) struct MetricWords {
 
 impl MetricWords {
     pub(crate) fn of_fallback() -> Self {
+        Self::of_plane(crate::plane_driver::dispatch::fallback_key())
+    }
+
+    /// The label names plane `instance` states for core's member set and member labels: the same
+    /// shape as [`Self::of_fallback`], read off any admitted plane's row. `None` for a slot the
+    /// plane states no word for, or for an instance no row has.
+    pub(crate) fn of_plane(instance: &str) -> Self {
         use busbar_contract::plane::metric_labels::{MEMBER_LABEL, MEMBER_SET_LABEL};
+        let word = |slot: &str| -> Option<&'static str> {
+            crate::plane_driver::registry::plane_decl_for(instance)?
+                .metric_labels
+                .iter()
+                .find(|(stated, _)| *stated == slot)
+                .map(|(_, word)| *word)
+        };
         Self {
-            member_set: metric_word(MEMBER_SET_LABEL),
-            member: metric_word(MEMBER_LABEL),
+            member_set: word(MEMBER_SET_LABEL),
+            member: word(MEMBER_LABEL),
         }
     }
 }

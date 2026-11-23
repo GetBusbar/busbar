@@ -62,7 +62,7 @@ impl ServingFixture {
     /// hold them in the auth set with `app`'s credential and replay owners, as serving does.
     ///
     /// Serving opens them after boot installed the process's one reactor
-    /// (`connector::boot`); so does this. An instance's outbound I/O (an OIDC key-set fetch at
+    /// (`connector::boot`); so does this. An instance's outbound I/O (an auth plugin's key-set fetch at
     /// open and on `KEYS_STALE`) registers its sockets there, and without it every fetch fails:
     /// a genuine credential would never verify.
     pub(crate) async fn auth(

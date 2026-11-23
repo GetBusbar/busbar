@@ -4,7 +4,7 @@
 //! D_METRIC_LABEL (D287): the metric words a plane owns on core's series (the member-set and member
 //! label keys, the producer drive's name, each family's help text). The loader keeps each `(slot, word)`
 //! pair as written and refuses a slot core does not name, a slot stated twice, an empty or oversized
-//! word, and a label-key word that is not a Prometheus label name.
+//! word, and a label-key word that is not a valid metric label name.
 
 use crate::adapters::plane::{decode_describe, DescribeInvalid, PlaneDescribe};
 use busbar_plugin_abi::plane::{self as p, tag as t};
@@ -107,7 +107,7 @@ fn a_pair_off_the_grammar_is_refused() {
         ("member_set_label", "po ol"),
         ("member_set_label", "__pool"),
         ("member_label", "9model"),
-        ("producer_drive", "Llm-Drive"),
+        ("producer_drive", "Example-Drive"),
         ("help.busbar_pool_queued", "line\nbreak"),
         ("help.busbar_pool_queued", long_word.as_str()),
     ] {

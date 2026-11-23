@@ -623,7 +623,7 @@ fn the_delivery_tail_is_sealed_only_when_the_verdict_is() {
 #[test]
 fn the_minted_via_tail_is_sealed_journalled_and_digested() {
     use busbar_kernel_audit::record::UnitFacts;
-    use busbar_kernel_audit::{Audit, DeliveryFacts, RecordFacts};
+    use busbar_kernel_audit::{Audit, DeliveryFacts};
     fn text(out: &mut Vec<u8>, value: &str) {
         out.extend_from_slice(&u32::try_from(value.len()).unwrap().to_be_bytes());
         out.extend_from_slice(value.as_bytes());

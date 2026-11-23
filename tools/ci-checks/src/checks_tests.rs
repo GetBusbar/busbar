@@ -213,11 +213,11 @@ fn patch_entries_are_compared_per_port_crate() {
 
 #[test]
 fn a_port_crate_patched_in_core_must_be_a_gitlab_fork() {
-    let github = "[patch.crates-io]\nmysql_common = { git = \"https://github.com/x/mysql_common\", rev = \"abc\" }\n";
-    assert!(core_patch_findings(github)
+    let foreign = "[patch.crates-io]\nmysql_common = { git = \"https://api.example.com/x/mysql_common\", rev = \"abc\" }\n";
+    assert!(core_patch_findings(foreign)
         .iter()
         .any(|f| f.contains("GitLab")));
-    let gitlab = github.replace("github.com/x", "git.getbusbar.dev/GetBusbar");
+    let gitlab = foreign.replace("api.example.com/x", "git.getbusbar.dev/GetBusbar");
     assert!(core_patch_findings(&gitlab).is_empty());
 }
 
@@ -229,7 +229,7 @@ fn a_patch_needs_an_upstream_pr_comment_and_a_path_stays_in_the_repo() {
     assert!(manifest_findings(root, manifest, bare)
         .iter()
         .any(|f| f.contains("upstream PR")));
-    let commented = "[patch.crates-io]\n# upstream PR: https://github.com/o/foo/pull/9\nfoo = { git = \"https://g/foo\", rev = \"1\" }\n";
+    let commented = "[patch.crates-io]\n# upstream PR: https://api.example.com/o/foo/pull/9\nfoo = { git = \"https://g/foo\", rev = \"1\" }\n";
     assert!(manifest_findings(root, manifest, commented).is_empty());
     let outside = "[dependencies]\nfoo = { path = \"../../../vendor/foo\" }\n";
     assert!(manifest_findings(root, manifest, outside)
