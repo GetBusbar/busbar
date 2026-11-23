@@ -437,7 +437,7 @@ fn a_budgeted_stdio_session_serves_within_budget_and_refuses_over_it() {
     );
     let message = serde_json::to_string(&refusal).unwrap();
     assert!(
-        message.contains("rate limit"),
+        message.to_ascii_lowercase().contains("rate limit"),
         "the refusal names the rate limit: {refusal}"
     );
 
