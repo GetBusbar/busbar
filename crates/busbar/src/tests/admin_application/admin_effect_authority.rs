@@ -16,12 +16,17 @@ const SCHEMA: &str = "busbar.admin-effect-test.v1";
 /// The admin door the selected generation answers one request with, judged as the admin listener
 /// judges it: the request's charged snapshot handed to the generation's native admin authority. A
 /// header-only verdict never admits through the native operator position (it owns no admission).
+/// The admission is completed as the admin unit completes it, so the execution custody an admin
+/// effect carries on a native generation comes back with the door.
 async fn native_door(
     handle: &Arc<AppHandle>,
     method: &str,
     target: &str,
     headers: &axum::http::HeaderMap,
-) -> AdminDoor {
+) -> (
+    AdminDoor,
+    Arc<busbar_kernel::auth::native_admin::ExecutionAdmission>,
+) {
     use busbar_kernel::inbound::request_snapshot::{ChargedRequestSnapshot, SnapshotInput};
     use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
     let process = ProcessAdmission::new(2);
@@ -58,9 +63,15 @@ async fn native_door(
         cx: busbar_kernel::auth::admin_call_context(id),
         request,
     };
-    busbar_kernel::auth::admin_verdict_for(invocation, headers)
+    let verdict = busbar_kernel::auth::admin_verdict_for(invocation, headers).await;
+    let execution = verdict
+        .claim
+        .as_ref()
+        .expect("a native identity carries its pending admission")
+        .complete_admin()
         .await
-        .door
+        .expect("the native admission completes on the selected generation");
+    (verdict.door, Arc::new(execution))
 }
 
 async fn persist(store: Arc<ScopedStore>, id: &'static str) -> Result<(), String> {
@@ -150,9 +161,14 @@ async fn actual_store_queued_effect_rechecks_revoked_provider_and_preserves_comm
         "Bearer admintok".parse().unwrap(),
     )]);
     let target = "/api/v1/admin/config/settings";
-    let door = native_door(&handle, "PUT", target, &headers).await;
+    let (door, execution) = native_door(&handle, "PUT", target, &headers).await;
     assert!(effect::full_operator(&door));
-    let context = effect::Context::new("PUT", target, headers, &door);
+    // On a native generation the effect carries the request's native execution, as the admin
+    // unit attaches it; a header-only context has no verdict there and is refused.
+    let mut context = effect::Context::new("PUT", target, headers, &door);
+    context
+        .attach_execution(execution)
+        .expect("the native execution binds to this method, target and principal");
 
     independent_store_effects(&original, &store, operator).await;
 
@@ -197,6 +213,11 @@ async fn actual_store_queued_effect_rechecks_revoked_provider_and_preserves_comm
     // authority: a published generation carries `native_admin`, which judges every position it
     // names on a native invocation, so it is cleared as min3_auth's legacy fixture clears it.
     delegated.native_admin = None;
+    // Nor does it serve on native listeners: it carries the root rules of a deployment without
+    // them (as this fixture was built before it was served natively), so its own role revocation
+    // below publishes as such a deployment publishes, not as an unbuilt native generation.
+    delegated.root_rules = Arc::new(crate::root::door_steps::Rules::default())
+        as Arc<dyn busbar_kernel::appbuild::RootRules>;
     delegated.admin_chain = vec!["scoped-provider".into()];
     delegated.admin_modules = Arc::new(busbar_kernel::auth::AdminAuthChain {
         operator: busbar_kernel::auth::Operator::new(operator),
@@ -364,59 +385,45 @@ async fn actual_store_queued_effect_rechecks_revoked_provider_and_preserves_comm
         assert!(recorded(&store, "role-queued").await.is_none());
     }
 
-    // A completed receipt remains true after later revocation.
-    let completed: Result<(), TxnError> = effect::scope(
+    // A completed receipt remains true after later revocation. A native deployment publishes
+    // only a freshly built generation (never a clone of the serving App), so the write is the
+    // operator's apply of the served document: built through the native candidate factory and
+    // published in one configuration transaction under this request's effect context.
+    effect::scope(
         Some(context.clone()),
-        config_transaction(&handle, |txn| {
-            let mut next = (**txn.app()).clone();
-            next.config_version += 1;
-            Ok(Outcome::commit_async(
-                Arc::new(next),
-                persist(store.clone(), "completed"),
-                (),
-            ))
-        }),
+        book.publish_variant_persisting(|_| {}, persist(store.clone(), "completed")),
     )
     .await;
-    completed.unwrap();
 
     // FIFO queue is deterministic: hold the real gate, poll the revocation first, then poll
-    // the already-authorized write. Removing the opened provider models credential retirement.
+    // the already-authorized write. Retiring the operator credential the request verified with
+    // (the document's operator token rotated, published as a fresh generation as an apply
+    // publishes it) models credential retirement on a native generation.
     {
+        let retired = directory.join("rotated-operator-token");
+        std::fs::write(&retired, "rotatedtok").unwrap();
+        let rotated = crate::root::test_plugins::operator_sha256_of(&retired);
         let gate = effect_lock().await;
-        let revoke = config_transaction(&handle, |txn| {
-            let mut next = (**txn.app()).clone();
-            next.config_version += 1;
-            next.admin_modules = Arc::new(busbar_kernel::auth::AdminAuthChain {
-                operator: busbar_kernel::auth::Operator::new(operator),
-                modules: Default::default(),
-            });
-            Ok::<_, TxnError>(Outcome::commit_async(
-                Arc::new(next),
-                persist(store.clone(), "revoked"),
-                (),
-            ))
-        });
+        let revoke = book.try_publish_document_persisting(
+            move |document| {
+                document["identity-providers"][operator]["settings"]["sha256"] =
+                    busbar_contract::json::json!(rotated);
+            },
+            |_| {},
+            persist(store.clone(), "revoked"),
+        );
         tokio::pin!(revoke);
         assert!(futures::poll!(&mut revoke).is_pending());
         let queued = effect::scope(
             Some(context.clone()),
-            config_transaction(&handle, |txn| {
-                let mut next = (**txn.app()).clone();
-                next.config_version += 1;
-                Ok::<_, TxnError>(Outcome::commit_async(
-                    Arc::new(next),
-                    persist(store.clone(), "queued"),
-                    (),
-                ))
-            }),
+            book.try_publish_document_persisting(|_| {}, |_| {}, persist(store.clone(), "queued")),
         );
         tokio::pin!(queued);
         assert!(futures::poll!(&mut queued).is_pending());
         drop(gate);
         let (revoked, refused) = tokio::join!(revoke, queued);
         revoked.unwrap();
-        assert_eq!(refused, Err(TxnError::Forbidden));
+        assert_eq!(refused.map(drop), Err(TxnError::Forbidden));
         assert!(recorded(&store, "queued").await.is_none());
         assert_eq!(
             recorded(&store, "completed").await,
