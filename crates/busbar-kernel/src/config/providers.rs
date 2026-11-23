@@ -344,6 +344,8 @@ impl ProviderDeploy {
 struct ProviderDeployCore {
     #[serde(skip)]
     authored: AuthoredProvider,
+    // Absent only beside `auth:` (judged in `missing_field`): the bound instance holds the credential.
+    #[serde(default = "SecretRef::none")]
     api_key: SecretRef,
     #[serde(default)]
     protocol: Option<String>,
@@ -479,6 +481,13 @@ impl AuthoredEntry for ProviderDef {
 impl AuthoredEntry for ProviderDeploy {
     fn note_authored(&mut self, authored: AuthoredProvider) {
         self.authored = authored;
+    }
+    /// A deployment states its credential (`api_key`, `none` for none), as 1.5.5 required, unless its `auth:`
+    /// binds one: `auth: <instance>` names an `identity-providers:` instance that holds the secret, so the entry
+    /// carries no credential of its own (the documented `providers.<name>.auth` form).
+    fn missing_field(&self, _options: &ProviderTable) -> Option<&'static str> {
+        (!self.authored.keys.contains(LIBRARY_CREDENTIAL_KEY) && self.auth.is_none())
+            .then_some(LIBRARY_CREDENTIAL_KEY)
     }
 }
 

@@ -163,6 +163,21 @@ struct Deployment {
     admin: u16,
 }
 
+/// The `identity-providers:` instance that holds the MCP entry's static credential. A registration's
+/// connection never presents an entry's own `api_key` (declared.rs fails closed on it): the documented form
+/// binds it by `providers.<name>.auth: <instance>`, an `auth-header` bearer instance holding the secret.
+const MCP_CREDENTIAL_INSTANCE: &str = "lib-mcp-key";
+
+/// The credential lines of one entry's connection, each indented by `field`: the bearer `api_key` for an
+/// entry its provider binding presents, the bound [`MCP_CREDENTIAL_INSTANCE`] for the MCP entry.
+fn entry_credential(name: &str, variable: &str, field: &str) -> String {
+    if name == "lib-mcp" {
+        format!("{field}auth: {MCP_CREDENTIAL_INSTANCE}\n")
+    } else {
+        format!("{field}api_key: {{ env: {variable} }}\n{field}auth: bearer\n")
+    }
+}
+
 /// One deployment's directory, each entry's connection pointing at its `upstreams` URL.
 fn written(tag: &str, variant: &Variant, upstreams: &Upstreams) -> Deployment {
     let dir = std::env::temp_dir().join(format!(
@@ -196,7 +211,8 @@ fn written(tag: &str, variant: &Variant, upstreams: &Upstreams) -> Deployment {
             url(name)
         ));
         credentials.push_str(&format!(
-            "  {name}:\n    api_key: {{ env: {variable} }}\n    auth: bearer\n    allow_private: true\n"
+            "  {name}:\n{}    allow_private: true\n",
+            entry_credential(name, variable, "    ")
         ));
     }
     if let Some((entry, credential)) = variant.extra_entry {
@@ -209,8 +225,9 @@ fn written(tag: &str, variant: &Variant, upstreams: &Upstreams) -> Deployment {
     let connection = |name: &str, protocol: &str, variable: &str, field: &str| -> String {
         if variant.inline {
             format!(
-                "{field}protocol: {protocol}\n{field}base_url: \"{}\"\n{field}api_key: {{ env: {variable} }}\n{field}auth: bearer\n{field}allow_private: true\n",
-                url(name)
+                "{field}protocol: {protocol}\n{field}base_url: \"{}\"\n{}{field}allow_private: true\n",
+                url(name),
+                entry_credential(name, variable, field)
             )
         } else {
             format!("{field}provider: {name}\n")
@@ -254,6 +271,11 @@ identity-providers:
   admin-tokens:
     module: admin-tokens
     settings: {{ sha256: "{ADMIN_TOKEN_SHA256}" }}
+  {MCP_CREDENTIAL_INSTANCE}:
+    module: auth-header
+    settings:
+      style: bearer
+      credential: {{ env: KEY_MCP }}
 auth:
   chain: [keys]
   signing_key: {{ file: "{signing}" }}
