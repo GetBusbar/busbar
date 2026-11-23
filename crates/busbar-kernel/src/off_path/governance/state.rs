@@ -672,6 +672,10 @@ impl crate::governance::revocation::RevocationSync {
     /// request path: an operator revoke or delete, a self-serve hold seen at login, an identity
     /// publication, and the background re-sync.
     pub(crate) fn insert(&self, sub: &str) {
+        self.insert_cut(sub, crate::governance::revocation::CutReason::Revoked);
+    }
+
+    pub(crate) fn insert_cut(&self, sub: &str, why: crate::governance::revocation::CutReason) {
         self.set
             .write()
             .unwrap_or_else(|e| e.into_inner())
@@ -683,7 +687,7 @@ impl crate::governance::revocation::RevocationSync {
             .remove(sub);
         for (cut, ..) in watching.into_iter().flat_map(|listed| listed.into_values()) {
             if let Some(cut) = cut.upgrade() {
-                cut.fire(sub, crate::governance::revocation::CutReason::Revoked);
+                cut.fire(sub, why);
             }
         }
     }

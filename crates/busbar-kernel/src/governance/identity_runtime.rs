@@ -402,12 +402,19 @@ impl GovState {
     pub async fn delete_key_outcome_claimed_async(
         &self,
         id: &str,
-        _claim: &IdentityMutationGuard<'_>,
+        claim: &IdentityMutationGuard<'_>,
     ) -> Result<(), KeyMutationError> {
+        // Close admission and cut the live requests before asking their normal release path
+        // to settle. Keep the delete reason on those cuts; durable revocation also refuses
+        // new uses on peers while the tombstone waits for the local money owners.
+        self.refresh_order.patch(|| {
+            self.denylist
+                .insert_cut(id, super::revocation::CutReason::Deleted)
+        });
+        self.revoke_claimed_async(id, "key deleted", claim).await?;
+        self.await_fee_obligations_released(id).await;
         let _correction = self.correction_claims.claim_async(id.into()).await;
         self.settle_correction_for_delete_async(id).await?;
-        // The key was revoked by the caller: the requests it cut retire their fee observers.
-        self.await_fee_obligations_released(id).await;
         let _budget = self.hold_budget_flush_deletion(id);
         if self.budget_fee_obligated(id) {
             // FEE-DEBT r1: a native unit admitted on this key (the one its revocation cut
