@@ -1155,6 +1155,12 @@ impl RegistrationLibrary {
             if let Some(health) = &provider.health {
                 entry.insert(&"health", encode("health", to_value(health))?);
             }
+            // The entry's TLS identity (`tls.pin_spki`, `tls.trust`, `tls.client_identity`) is core's and
+            // the load keeps it out of the plane table: carry it, so a registration naming the entry dials
+            // under it and its `trust:` approvals have the root it states.
+            if let Some(tls) = &provider.tls {
+                entry.insert(&"tls", encode("tls", to_value(tls))?);
+            }
             for (key, value) in [
                 ("path", &provider.path),
                 ("path_base", &provider.path_base),
