@@ -471,7 +471,7 @@ mod routed {
             .unwrap()
             .with_registrations(upstreams)
             .unwrap()
-            .with_section_pools(BTreeMap::from([
+            .with_section_member_sets(BTreeMap::from([
                 ("frontier".to_owned(), pool(&["m1"], false)),
                 ("value".to_owned(), pool(&["m2"], false)),
                 ("first".to_owned(), pool(&["m1"], false)),
