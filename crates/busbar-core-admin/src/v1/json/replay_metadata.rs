@@ -65,7 +65,7 @@ pub(super) fn complete(paths: &mut Map<String, Value>, schemas: &mut Map<String,
         exact["properties"]["delta"]["additionalProperties"]["x-busbar-exact-number"]
             ["representation"] = json!(["decimal-string", "json-number-token"]);
         exact["properties"]["reason"]["description"] = json!("Nonblank UTF-8 reason, at most 4096 bytes; only its hash is retained in the safe action receipt.");
-        exact["description"] = json!("Exact-Count adjustment profile selected only by one valid Idempotency-Key header. Key and exact body bytes identify one durable action. Runtime validates count range/scale, entry/epoch, key, pool and nonnegative resulting counts. Without the header only the legacy signed-integer request applies.");
+        exact["description"] = json!("Exact-Count adjustment profile selected only by one valid Idempotency-Key header. Key and exact body bytes identify one durable action. Runtime validates count range/scale, entry/epoch, key, member set and nonnegative resulting counts. Without the header only the legacy signed-integer request applies.");
         schemas.insert("ExactAdjustReq".into(), exact);
     }
     if let Some(legacy) = schemas.get_mut("AdjustView") {
@@ -92,7 +92,7 @@ pub(super) fn complete(paths: &mut Map<String, Value>, schemas: &mut Map<String,
         for status in ["400", "409", "503"] {
             adjust[RESPONSES_KEY][status] = json!({"description":"Typed refusal or durable action outcome. An action outcome body carries effect and reconciliation identity; unknown effect requires recovery, never a new automatic delta.","content":{"application/json":{"schema":{"anyOf":[reference("Error"),reference("AdjustmentActionView"),reference("AdjustmentActionInFlightError")]}}}});
         }
-        adjust["description"] = json!("Correct counts at the original card epoch. With Idempotency-Key, the durable exact-Count profile binds actor/action to exact bytes and returns AdjustmentActionView. Without it, retain legacy signed-integer/nonretryable semantics. Applied, not_applied and unknown are distinct outcomes; never infer no effect from a failed response.");
+        adjust["description"] = json!("Correct counts at the original rate card epoch. With Idempotency-Key, the durable exact-Count profile binds actor/action to exact bytes and returns AdjustmentActionView. Without it, retain legacy signed-integer/nonretryable semantics. Applied, not_applied and unknown are distinct outcomes; never infer no effect from a failed response.");
     }
     for (path, method) in [
         ("/keys/{id}/rotate", "post"),
