@@ -137,6 +137,7 @@ The thousands digit is the area.
 | [BUSBAR-3170](/docs/1.6/errors/BUSBAR-3170/) | A configuration word, section or style changed its owner after it was read | 1.6.0 |
 | [BUSBAR-3171](/docs/1.6/errors/BUSBAR-3171/) | A reserved configuration key was written | 1.6.0 |
 | [BUSBAR-3172](/docs/1.6/errors/BUSBAR-3172/) | A listener would serve plaintext without an acceptance | 1.6.0 |
+| [BUSBAR-3173](/docs/1.6/errors/BUSBAR-3173/) | A gate hook fails open under the default 1 ms deadline | 1.6.0 |
 | [BUSBAR-3401](/docs/1.6/errors/BUSBAR-3401/) | The retired migration command was given no file to migrate — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-3402](/docs/1.6/errors/BUSBAR-3402/) | The retired migration command could not read the file it was given — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-3403](/docs/1.6/errors/BUSBAR-3403/) | The retired migration command could not resolve its working directory — RETIRED *(retired)* | 1.6.0 |
@@ -183,7 +184,7 @@ The thousands digit is the area.
 | [BUSBAR-4027](/docs/1.6/errors/BUSBAR-4027/) | create_key request body failed to parse (client 400) | 1.6.0 |
 | [BUSBAR-4028](/docs/1.6/errors/BUSBAR-4028/) | create_key allowed_pools names an unconfigured pool (key still created) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-4029](/docs/1.6/errors/BUSBAR-4029/) | update_key request body failed to parse (client 400) | 1.6.0 |
-| [BUSBAR-4032](/docs/1.6/errors/BUSBAR-4032/) | Sender-constrained (DPoP) credential refused | 1.6.0 |
+| [BUSBAR-4032](/docs/1.6/errors/BUSBAR-4032/) | Sender-constrained credential refused | 1.6.0 |
 | [BUSBAR-4033](/docs/1.6/errors/BUSBAR-4033/) | Credential sign-in throttled: the client's source spent its budget | 1.6.0 |
 | [BUSBAR-4034](/docs/1.6/errors/BUSBAR-4034/) | Credential sign-in failures passed the global alarm threshold | 1.6.0 |
 | [BUSBAR-4035](/docs/1.6/errors/BUSBAR-4035/) | Login attempt limiter cannot reach the core store (sign-ins refused) | 1.6.0 |
@@ -197,6 +198,20 @@ The thousands digit is the area.
 | [BUSBAR-4043](/docs/1.6/errors/BUSBAR-4043/) | Self-serve sign-in or refresh refused: the subject's key is on hold | 1.6.0 |
 | [BUSBAR-4044](/docs/1.6/errors/BUSBAR-4044/) | Admin request to re-enable a revoked key refused (revoked is terminal) | 1.6.0 |
 | [BUSBAR-4045](/docs/1.6/errors/BUSBAR-4045/) | Credential sign-in throttled: the account's failure ceiling is reached | 1.6.0 |
+| [BUSBAR-4046](/docs/1.6/errors/BUSBAR-4046/) | Delegated mint refused: delegated_mint is disabled | 1.6.0 |
+| [BUSBAR-4047](/docs/1.6/errors/BUSBAR-4047/) | Delegated mint refused: the key is not an allowed principal | 1.6.0 |
+| [BUSBAR-4048](/docs/1.6/errors/BUSBAR-4048/) | Delegated mint refused: this kind of caller cannot delegate | 1.6.0 |
+| [BUSBAR-4049](/docs/1.6/errors/BUSBAR-4049/) | Delegated mint refused: a sender-constrained presentation | 1.6.0 |
+| [BUSBAR-4050](/docs/1.6/errors/BUSBAR-4050/) | Delegated mint refused: the key's subject is held | 1.6.0 |
+| [BUSBAR-4051](/docs/1.6/errors/BUSBAR-4051/) | Delegated mint refused: a scope is invalid or not held | 1.6.0 |
+| [BUSBAR-4052](/docs/1.6/errors/BUSBAR-4052/) | Delegated mint refused: the audience differs from the caller's | 1.6.0 |
+| [BUSBAR-4053](/docs/1.6/errors/BUSBAR-4053/) | Delegated mint refused: the TTL is not allowed | 1.6.0 |
+| [BUSBAR-4054](/docs/1.6/errors/BUSBAR-4054/) | Delegated mint refused: delegation depth exceeded | 1.6.0 |
+| [BUSBAR-4055](/docs/1.6/errors/BUSBAR-4055/) | Delegated mint refused: spend ceiling refused | 1.6.0 |
+| [BUSBAR-4056](/docs/1.6/errors/BUSBAR-4056/) | Delegated mint or revoke refused: rate limited | 1.6.0 |
+| [BUSBAR-4057](/docs/1.6/errors/BUSBAR-4057/) | Delegated mint refused: the token would be too large | 1.6.0 |
+| [BUSBAR-4058](/docs/1.6/errors/BUSBAR-4058/) | Delegated credential refused: no delegate signer | 1.6.0 |
+| [BUSBAR-4059](/docs/1.6/errors/BUSBAR-4059/) | Delegated token revoke refused: the store is unavailable | 1.6.0 |
 
 ## 5xxx: Proxy & routing
 
@@ -213,7 +228,7 @@ The thousands digit is the area.
 | [BUSBAR-5022](/docs/1.6/errors/BUSBAR-5022/) | Routing policy rejected the request | 1.6.0 |
 | [BUSBAR-5023](/docs/1.6/errors/BUSBAR-5023/) | Routing policy restrict left no eligible lane; on_empty: weighted escape | 1.6.0 |
 | [BUSBAR-5024](/docs/1.6/errors/BUSBAR-5024/) | Routing policy restrict left no eligible lane (on_empty: reject) | 1.6.0 |
-| [BUSBAR-5026](/docs/1.6/errors/BUSBAR-5026/) | Lane hard-down (breaker trip) | 1.6.0 |
+| [BUSBAR-5026](/docs/1.6/errors/BUSBAR-5026/) | Lane hard-down (breaker trip) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-5029](/docs/1.6/errors/BUSBAR-5029/) | Usage tap: read_response failed to decode a same-protocol 2xx body | 1.6.0 |
 | [BUSBAR-5032](/docs/1.6/errors/BUSBAR-5032/) | Metrics recorder install failed; /metrics will be empty | 1.6.0 |
 | [BUSBAR-5033](/docs/1.6/errors/BUSBAR-5033/) | Could not spawn the metrics maintenance thread (observations drain on scrape only) | 1.6.0 |
