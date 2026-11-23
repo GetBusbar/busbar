@@ -39,13 +39,15 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
         "description":"Core-owned routes under each configured plane instance. Permissions apply only to the named instance and route id.",
         "x-busbar-runtime-validation":["route ids fit u32; audiences are absolute http(s) resource indicators without fragments"]
     }));
+    // The compact limit scope key is the kind of core's own member set table, never a literal here.
+    let scope = busbar_kernel::endpoints::CORE_TABLE_KIND;
     let mut branches = Vec::new();
 
     for metric in ["requests", "tokens", "budget", "concurrent"] {
         let mut properties = json!({metric:unsigned()});
         if metric != "concurrent" {
             properties["per"] = json!({"enum":["minute","hour","day","month","total"]});
-            properties["pool"] = json!({"type":"string"});
+            properties[scope] = json!({"type":"string"});
         }
         if metric == "budget" {
             properties["on_exhaust"] = json!({"enum":["block","downgrade"]});
@@ -60,7 +62,7 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
         };
         if metric == "budget" {
             branch["allOf"] = json!([
-                {"if":{"required":["on_exhaust"],"properties":{"on_exhaust":{"const":"downgrade"}}},"then":{"required":["pool","downgrade_to"]}},
+                {"if":{"required":["on_exhaust"],"properties":{"on_exhaust":{"const":"downgrade"}}},"then":{"required":[scope,"downgrade_to"]}},
                 {"if":{"required":["downgrade_to"]},"then":{"required":["on_exhaust"],"properties":{"on_exhaust":{"const":"downgrade"}}}}
             ]);
         }
@@ -91,7 +93,7 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
         ]);
         branches.push(branch);
     }
-    defs.insert("Limit".into(), json!({"oneOf":branches,"description":"Exactly one unsigned u64 metric key. Budget is in cents; other units follow the named metric.","x-busbar-runtime-validation":["pool references must exist","downgrade_to must differ from pool","enforcement bucket identities must be unambiguous"]}));
+    defs.insert("Limit".into(), json!({"oneOf":branches,"description":"Exactly one unsigned u64 metric key. Budget is in cents; other units follow the named metric.","x-busbar-runtime-validation":[format!("{scope} references must exist"),format!("downgrade_to must differ from {scope}"),"enforcement bucket identities must be unambiguous"]}));
     let limits = json!({"type":"array","items":reference("Limit"),"default":[]});
     defs.insert("ChildDefault".into(), object(json!({"limits":limits})));
     let mut group = object(json!({
@@ -100,7 +102,7 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
     }));
     group["x-busbar-runtime-validation"] = json!([
         "parent existence and acyclic tree",
-        "pool and downgrade references",
+        format!("{scope} and downgrade references"),
         "canonical configuration validation and current policy"
     ]);
     group["description"] = json!(
