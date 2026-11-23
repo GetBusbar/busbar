@@ -66,16 +66,6 @@ impl AuditServices {
             .as_ref()
             .is_some_and(|task| task.progress().journal_cut_retained.load(Ordering::Acquire))
     }
-    /// Whether the notary's boot gate is over: the boot originals and the live key's certificate
-    /// line are confirmed, so the chain's tail is settled. False before the notary starts.
-    #[cfg(test)]
-    pub(crate) fn boot_ready(&self) -> bool {
-        self.notary
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .is_some_and(|task| task.progress().boot_ready.load(Ordering::Acquire))
-    }
     /// START THE SIGNER THREADS from the bound key's capabilities. `start` is the resumed head the
     /// notary will begin after (read before recovery appends anything).
     pub(crate) fn spawn(
