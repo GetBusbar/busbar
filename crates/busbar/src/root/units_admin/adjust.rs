@@ -42,6 +42,10 @@ pub(crate) enum Refused {
     Ledger(AdjustRefused),
 }
 
+/// The admin wire field carrying [`Correction::rate_card_epoch_ms`] in the request and the reply: a
+/// frozen admin API field name (see the committed OpenAPI document), stated once.
+const RATE_CARD_EPOCH_FIELD: &str = "card_epoch_ms";
+
 pub(crate) type AdjustmentFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Result<(), Refused>, String>> + Send + 'a>>;
 
@@ -235,7 +239,7 @@ fn parse_correction_by(
     let entry = busbar_kernel::cost::EntryKey::parse_hex(text("entry")?)
         .ok_or(GovernanceError::Validation)?;
     let rate_card_epoch_ms = obj
-        .get(&"card_epoch_ms")
+        .get(&RATE_CARD_EPOCH_FIELD)
         .and_then(json::Value::as_u64)
         .ok_or(GovernanceError::Validation)?;
     let (set_kind, member_group) =
@@ -307,7 +311,7 @@ async fn apply_correction(
             "key": correction.key,
             "lane": correction.lane,
             "entry": correction.entry.hex(),
-            "card_epoch_ms": correction.rate_card_epoch_ms,
+            (RATE_CARD_EPOCH_FIELD): correction.rate_card_epoch_ms,
             (set_kind): correction.member_group,
             "delta": correction.delta,
         }))
