@@ -503,7 +503,7 @@ pub(crate) async fn validate_judged(
     if let Some(validated) = validate_read(config_path, providers_override, ignore_overlay).await? {
         return Ok(validated);
     }
-    // The held upgrade now carries step 5's admin token digest: judge that document, read again.
+    // The held upgrade now carries step 5's operator token digest: judge that document, read again.
     validate_read(config_path, providers_override, ignore_overlay)
         .await?
         .ok_or_else(|| {
@@ -561,7 +561,7 @@ async fn validate_read(
     )
     .await
     .map_err(ValidateRefusal::Load)?;
-    // ADMIN-TOKEN-MIGRATE: boot's step 5 resolves a 1.5.5 operator `token:` through these instances
+    // The operator token migration: boot's step 5 resolves a 1.5.5 operator `token:` through these instances
     // and writes its digest before the stamped document is judged; `--validate` judges that document.
     if crate::root::migrate::digest_for_validate().map_err(ValidateRefusal::Load)? {
         drop(resolving);
@@ -892,8 +892,8 @@ fn inventory_read(
         },
     )
     .and_then(|raw| {
-        // The boot reads under the image prepare's grammar (its native plane sections such as
-        // `pools`, secret words and items); the inventory reads the deployment under the same one.
+        // The boot reads under the image prepare's grammar (its native plane sections,
+        // secret words and items); the inventory reads the deployment under the same one.
         let grammar = match crate::root::boot::images::start_images_grammar() {
             Some(grammar) => grammar.clone(),
             None => match crate::root::boot::start_grammar() {
