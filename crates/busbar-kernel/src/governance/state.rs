@@ -774,17 +774,12 @@ impl GovState {
     ) -> Option<f64> {
         let mut headroom: Option<f64> = None;
         for bucket in buckets {
-            if bucket.requests_cap.is_none() && bucket.tokens_cap.is_none() {
+            if bucket.requests_cap.is_none() && bucket.unit_caps.is_empty() {
                 continue;
             }
 
             let window = budget_window(bucket.window, now);
 
-            let (requests, tokens) = match self.budget.read(bucket.bucket_id).get(bucket.bucket_id)
-            {
-                Some(cell) if cell.window_start == window => (cell.requests, cell.total_tokens()),
-                _ => (0, Count::ZERO),
-            };
             let frac = |used: u64, cap: u64| -> f64 {
                 if cap == 0 {
                     0.0
@@ -793,15 +788,23 @@ impl GovState {
                 }
             };
             let mut h = f64::INFINITY;
-            if let Some(cap) = bucket.requests_cap {
-                h = h.min(frac(requests, cap));
-            }
-            if let Some(cap) = bucket.tokens_cap {
-                h = h.min(if cap == 0 {
-                    0.0
-                } else {
-                    1.0 - tokens.micros() as f64 / whole_count(cap).micros() as f64
-                });
+            {
+                // One read of the cell answers every cap of the bucket, as one snapshot.
+                let cells = self.budget.read(bucket.bucket_id);
+                let cell = cells
+                    .get(bucket.bucket_id)
+                    .filter(|cell| cell.window_start == window);
+                if let Some(cap) = bucket.requests_cap {
+                    h = h.min(frac(cell.map_or(0, |cell| cell.requests), cap));
+                }
+                for &(name, cap) in bucket.unit_caps {
+                    let used = cell.map_or(Count::ZERO, |cell| cell.unit_total(name));
+                    h = h.min(if cap == 0 {
+                        0.0
+                    } else {
+                        1.0 - used.micros() as f64 / whole_count(cap).micros() as f64
+                    });
+                }
             }
             let h = h.clamp(0.0, 1.0);
             headroom = Some(headroom.map_or(h, |cur: f64| cur.min(h)));
@@ -1026,24 +1029,28 @@ impl GovState {
                 .filter(|cell| cell.window_start == window)
                 .cloned()
                 .unwrap_or_default();
-            let observed_tokens = Count::total(
-                total
-                    .units
-                    .values()
-                    .flat_map(|units| units.iter())
-                    .filter(|(class, _)| is_token_class(class))
-                    .map(|(_, count)| *count),
-            )
-            .map_err(|_| blocked(bucket, "tokens"))?;
-            if !observed_tokens.is_zero()
-                && bucket.tokens_cap.is_some_and(|cap| {
-                    ordinary_cell
-                        .total_tokens()
-                        .checked_add(observed_tokens)
+            // Each named cap, in the bucket's order: the delayed count of its unit on every lane
+            // (each lane counting only the classes that count toward it there) on top of the
+            // ordinary cell's count of it.
+            for &(name, cap) in bucket.unit_caps {
+                let mut observed = Count::ZERO;
+                for (lane, counts) in &total.units {
+                    observed = units::total_of(
+                        name,
+                        lane,
+                        counts.iter().map(|(class, count)| (class.as_str(), *count)),
+                    )
+                    .and_then(move |on_lane| observed.checked_add(on_lane))
+                    .map_err(|_| blocked(bucket, name))?;
+                }
+                if !observed.is_zero()
+                    && ordinary_cell
+                        .unit_total(name)
+                        .checked_add(observed)
                         .map_or(true, |n| n >= whole_count(cap))
-                })
-            {
-                return Err(blocked(bucket, "tokens"));
+                {
+                    return Err(blocked(bucket, name));
+                }
             }
             // Let the ordinary governor retain its existing free, estimate and downgrade
             // semantics when this cell has no delayed accounting liability.
@@ -1503,7 +1510,7 @@ impl GovState {
 
         for (bi, bucket) in buckets.iter().enumerate() {
             if bucket.requests_cap.is_none()
-                && bucket.tokens_cap.is_none()
+                && bucket.unit_caps.is_empty()
                 && bucket.budget_cap.is_none()
             {
                 continue;
@@ -1649,7 +1656,7 @@ impl GovState {
         let fee = cost.request_fee_on(plane);
         for bucket in chain.iter().filter(|b| b.applies_to_pool(pool)) {
             if bucket.requests_cap.is_none()
-                && bucket.tokens_cap.is_none()
+                && bucket.unit_caps.is_empty()
                 && bucket.budget_cap.is_none()
             {
                 continue;
@@ -2307,16 +2314,21 @@ fn bucket_blocked(
     fee: i64,
     money: bool,
 ) -> Option<(&'static str, bool)> {
-    let (requests, tokens, derived) = match cell {
-        Some(cell) if cell.window_start >= window => (
+    // The cell of the bucket's window, if any: an older window's cell counts nothing.
+    let live = cell.filter(|cell| cell.window_start >= window);
+    // A unit's count on the live cell, the larger of its own and its correction branch's.
+    let unit_used = |name: &str| -> Count {
+        live.map_or(Count::ZERO, |cell| {
+            cell.correction.as_ref().map_or_else(
+                || cell.unit_total(name),
+                |branch| cell.unit_total(name).max(branch.accepted.unit_total(name)),
+            )
+        })
+    };
+    let (requests, derived) = match live {
+        Some(cell) => (
             cell.correction.as_ref().map_or(cell.requests, |branch| {
                 cell.requests.max(branch.accepted.requests)
-            }),
-            bucket.tokens_cap.map_or(Count::ZERO, |_| {
-                cell.correction.as_ref().map_or_else(
-                    || cell.total_tokens(),
-                    |branch| cell.total_tokens().max(branch.accepted.total_tokens()),
-                )
             }),
             bucket.budget_cap.filter(|_| money).map_or(Ok(0), |_| {
                 let before = cell.spend(cost, true).and_then(Money::minor_i64)?;
@@ -2331,7 +2343,7 @@ fn bucket_blocked(
             }),
         ),
 
-        _ => (0, Count::ZERO, Ok(0)),
+        None => (0, Ok(0)),
     };
 
     let (derived, refused) = match derived {
@@ -2339,16 +2351,22 @@ fn bucket_blocked(
         Err(_) => (0, true),
     };
 
+    // Requests, then each named cap in the bucket's order, then budget: the first that refuses
+    // names the refusal.
+    let capped = || {
+        bucket
+            .unit_caps
+            .iter()
+            .find(|&&(name, cap)| unit_used(name) >= whole_count(cap))
+            .map(|&(name, _)| name)
+    };
     let metric = if bucket
         .requests_cap
         .is_some_and(|cap| requests.saturating_add(1) > cap)
     {
         "requests"
-    } else if bucket
-        .tokens_cap
-        .is_some_and(|cap| tokens >= whole_count(cap))
-    {
-        "tokens"
+    } else if let Some(name) = capped() {
+        name
     } else if money
         && bucket
             .budget_cap
