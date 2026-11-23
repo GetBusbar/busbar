@@ -124,7 +124,7 @@ pub enum Delivered {
     Shed,
 }
 
-/// Config probe result: declared streams, validation problems, and the explicit
+/// Config probe result: declared exports, validation problems, and the explicit
 /// recorder requirements obtained from the validated probe instance, if advertised.
 pub type Probed = (Option<Vec<u8>>, Vec<String>, Option<RecorderRequirements>);
 
