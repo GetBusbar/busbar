@@ -347,6 +347,40 @@ fn openapi_documents_the_loops_503_on_every_operation_it_walks() {
 
 #[cfg(feature = "openapi-schema")]
 #[test]
+fn trust_decision_operations_document_receipt_recovery() {
+    let doc = openapi_doc();
+    for path in ["/api/v1/admin/trust/approve", "/api/v1/admin/trust/revoke"] {
+        let op = &doc["paths"][path]["post"];
+        let statuses = &op[OAS_OPERATION_STATUSES];
+        for description in [&op["description"], &statuses["503"]["description"]] {
+            let text = description.as_str().expect("trust replay description");
+            for guidance in [
+                "same Idempotency-Key and identical request bytes",
+                "200 when the decision is in force",
+                "409 `outcome_not_applied` when the store proves it never applied",
+                "original 503 while neither outcome can be proved",
+                "cannot read the receipt",
+                "stop replaying the request and inspect the key with `GET /trust`",
+                "Replay never makes a new decision",
+                "Never retry automatically with a new key",
+            ] {
+                assert!(text.contains(guidance), "{path} omits {guidance:?}: {text}");
+            }
+            assert!(!text.contains("do not re-submit with this key"), "{path}");
+        }
+        assert!(statuses["200"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("original decision took effect"));
+        assert!(statuses["409"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("`outcome_not_applied`"));
+    }
+}
+
+#[cfg(feature = "openapi-schema")]
+#[test]
 fn openapi_hook_escalation_endpoints_document_403() {
     let doc = openapi_doc();
     let cases = [

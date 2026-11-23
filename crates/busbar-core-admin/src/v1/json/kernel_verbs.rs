@@ -1113,6 +1113,14 @@ fn doc_for(
         },
         KernelVerb::TrustApprove | KernelVerb::TrustRevoke => {
             let approve = verb == KernelVerb::TrustApprove;
+            let replay = "If a keyed write returns 503 with an unknown outcome, replay the same \
+                          Idempotency-Key and identical request bytes to check the original receipt. \
+                          Replay returns 200 when the decision is in force, 409 `outcome_not_applied` \
+                          when the store proves it never applied, or the original 503 while neither \
+                          outcome can be proved. If this build cannot read the receipt, it returns \
+                          503. In that case, stop replaying the request and inspect the key with \
+                          `GET /trust` before considering a new decision. \
+                          Replay never makes a new decision. Never retry automatically with a new key";
             VerbDoc {
                 summary: if approve {
                     "Approve one trust key at the digest the operator reviewed"
@@ -1129,12 +1137,8 @@ fn doc_for(
                      kept decision's `operation`) makes the request replayable: the same key and \
                      bytes answer the original outcome with `idempotent-replayed: true` and \
                      never decide again; other bytes are 409 `idempotency_mismatch`, a request \
-                     still running 409 `idempotency_in_flight`. A durable write whose outcome is \
-                     unknown answers 503 `service_unavailable` with `details` naming the \
-                     attempt: replay the same key and bytes to resolve it, to 200 when it is \
-                     in force or to 409 `outcome_not_applied` when the store proves it never \
-                     applied; until then it stays the same 503 (read the key's state and decide \
-                     again under a new key). `x-busbar-trust-effect` classifies every answer: \
+                     still running 409 `idempotency_in_flight`. {replay}. \
+                     `x-busbar-trust-effect` classifies the decision's effect: \
                      `applied`, `not_applied` or `unknown`.",
                     if approve {
                         "A counterparty is approved at the catalogue hash it last reported, which \
@@ -1153,7 +1157,7 @@ fn doc_for(
                 ),
                 success: Success::Json(
                     schema_of(gen.subschema_for::<TrustKeyView>()),
-                    "The key, decided",
+                    "The decided trust key. A replay that resolves to 200 confirms the original decision took effect.",
                 ),
                 request: Some(schema_of(req_gen.subschema_for::<TrustKeyReq>())),
                 query: Vec::new(),
@@ -1181,7 +1185,8 @@ fn doc_for(
                          `state_conflict` (the key names more than one row, was never sighted, \
                          has no authenticity root, or its last sighting failed verification), \
                          `outcome_not_applied` (a replay proved the original attempt never \
-                         applied; `details` `{operation, decided_at}`), `idempotency_mismatch` \
+                         applied, with `{operation, decided_at}` in `details`. Read the key with \
+                         `GET /trust` and review it again before deciding under a new key), `idempotency_mismatch` \
                          or `idempotency_in_flight`"
                             .to_string(),
                     ),
@@ -1191,12 +1196,12 @@ fn doc_for(
                          omitted"
                             .to_string(),
                     ),
-                    unavailable_503(
-                        "`service_unavailable`: native trust custody is not installed or cannot \
-                         keep decisions, the store did not apply the decision, or its outcome is \
-                         unknown (`details` `{key, ruling, decided_at, decided_by, operation}`; \
-                         do not re-submit with this key)",
-                    ),
+                    unavailable_503(&format!(
+                        "`service_unavailable`: native trust custody is unavailable, the store \
+                         could not keep the decision, or the outcome is unknown. An unknown write \
+                         identifies the attempt in `details` (key, ruling, decided_at, decided_by, \
+                         operation). {replay}"
+                    )),
                 ],
             }
         }
