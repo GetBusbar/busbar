@@ -4,7 +4,7 @@
 //! The plane kind: the `Plane` trait and the `plane` module (IF §8, §10.4), one `kind!` block (W1-A4b).
 
 crate::kind! {
-    /// A plane maps one protocol (each plane its own wire dialects). It reports facts, usage, wants
+    /// A plane maps one protocol (each plane its own wire protocols). It reports facts, usage, wants
     /// and intents. It never routes, retries, prices, authenticates, holds credentials or keys, delivers pushes,
     /// owns sockets or keeps state across replicas: core does. Per-request protocol state lives in `Session`
     /// (owned by the shim slots, §6.5); cross-request state lives in core records via LOOKUP/STORE/DELETE.
@@ -40,7 +40,7 @@ crate::kind! {
             pub work: crate::types::Str<'a>,
             pub ticket_record: crate::types::Bytes<'a>,
         }
-        /// One upstream attempt (or probe target) core chose. dialect and model come from core config; params
+        /// One upstream attempt (or probe target) core chose. the protocol word and member name come from core config; params
         /// are that route's configured parameters; upstream = the configured upstream (member) name, operator
         /// vocabulary (an upstream server, a peer, a provider entry), never a plugin. flags = TGT_*.
         /// URL, TLS pin and client identity of that upstream are core config and never reach the plane.
@@ -49,7 +49,7 @@ crate::kind! {
         /// (canonical, the same bytes on every attempt to that member; `{}` when the entry has none).
         /// Round 14: only the keys **this plane's** schema names (its projection of the resolved entry, never
         /// `protocol`, never a key only another plane declares; §8.6 provider keys). Nested
-        /// lists and tables (error_map, model_capabilities) travel inside it; the plane parses it with its own
+        /// lists and tables (error_map and the like) travel inside it; the plane parses it with its own
         /// JSON parser (AGREED 223) and may cache the parse per `upstream`.
         pub struct Target<'a> {
             pub attempt: u32,
@@ -239,7 +239,7 @@ crate::kind! {
             pub expected_units: f64,
         }
         /// The outcome of one upstream attempt, stated as a fact for core to decide on (185). verdict =
-        /// ATT_*; class = FC_* (from the dialect body and the operator's `error_map`, not only the status);
+        /// ATT_*; class = FC_* (from the protocol body and the operator's `error_map`, not only the status);
         /// retry_after_s = what the upstream asked (body or header), 0 = none. Tail = operator-only reason text
         /// (scrubbed, audited, never shown to a client). Answer of `upstream` (ATT_DECLINE only) or of the
         /// `piece(FROM_UPSTREAM, P_HEAD | P_BODY | P_END)` that let the plane classify the attempt.
@@ -249,8 +249,8 @@ crate::kind! {
             pub retry_after_s: u64,
         }
         /// One compliance row for core's audit chain, written under the request's verified principal by core.
-        /// verdict = AUDIT_*. Tail = action (action_len bytes, `[a-z0-9_.:]{1,64}`, e.g. `agent.call`,
-        /// `tool.call`), then resource text (≤ 256 bytes, scrubbed).
+        /// verdict = AUDIT_*. Tail = action (action_len bytes, `[a-z0-9_.:]{1,64}`, e.g. `member.call`,
+        /// `resource.read`), then resource text (≤ 256 bytes, scrubbed).
         pub struct AuditRec {
             pub verdict: u32,
             pub action_len: u32,
@@ -305,7 +305,7 @@ crate::kind! {
         }
         /// A far-end session description. RV_ACCEPT: a client brought this offer; core creates a media session
         /// accepting it as client exchange `exchange`. RV_REMOTE: the far end's answer for upstream exchange
-        /// `exchange` opened with CARRIER_DATAGRAM. Tail = description text (SDP).
+        /// `exchange` opened with CARRIER_DATAGRAM. Tail = session description text.
         pub struct RendezvousRec {
             pub exchange: u32,
             pub flags: u32,
@@ -382,7 +382,7 @@ crate::kind! {
         /// Core-built. verdict = DISTRUST_* (TRUST_SERVES/TRUST_STATE) or SIGNED_* (TRUST_VERIFY).
         /// TRUST_STATE: tail = nested TR_ITEM_STATE*. TRUST_VERIFY with SIGNED_ALGORITHM or SIGNED_CRITICAL:
         /// tail = the algorithm or critical member the signature named (UTF-8, ≤ 128 bytes, core-cut; today's
-        /// `into` bytes), so the plane can render it in its dialect; empty otherwise.
+        /// `into` bytes), so the plane can render it in its protocol; empty otherwise.
         pub struct TrustAns {
             pub check: u32,
             pub verdict: u32,
@@ -545,17 +545,17 @@ crate::kind! {
             pub status: u32,
             pub expires_at_s: u64,
         }
-        /// "How is this pool doing now?" for the plane's admin views (beside TRUST_STATE). Tail = the pool
-        /// name (UTF-8, 1..=128 bytes), a pool of this instance's own block. Allowed in `request` and `piece`
+        /// "How is this member set doing now?" for the plane's admin views (beside TRUST_STATE). Tail = the set
+        /// name (UTF-8, 1..=128 bytes), a member set of this instance's own block. Allowed in `request` and `piece`
         /// answers only (BadRecords elsewhere); a DATA unit's answer may not state it. Answered by
-        /// POOL_HEALTH_ANS (P_POOL), in intent order.
+        /// the core-built answer below, in intent order.
         pub struct PoolRec {
             pub check: u32,
             pub _r: u32,
         }
         /// Core-built, read from core's lane state at one clock reading. status 0 = answered, else a generic
-        /// REFUSED code (R_NOT_FOUND: no such pool; R_DENIED: not an operator's admin session; R_UNSUPPORTED:
-        /// core cannot read pool health here), every count 0 when refused. usable = 1 when any member can take
+        /// REFUSED code (R_NOT_FOUND: no such member set; R_DENIED: not an operator's admin session; R_UNSUPPORTED:
+        /// core cannot read the set's health here), every count 0 when refused. usable = 1 when any member can take
         /// a call now, else 0; inflight = the calls now running on its members (sum); trip_count = its members'
         /// breaker trips (sum). No tail: the plane never learns a member's own state.
         pub struct PoolAns {
@@ -708,7 +708,7 @@ crate::kind! {
             /// `protocol` word this plane serves, ≤ 128 bytes of `[A-Za-z0-9._-]`; core treats the word as
             /// opaque: it matches it, never interprets it), D_TICK_S (U64Rec: the period core calls
             /// admin(ADMIN_TICK); absent = never), D_USAGE_CLASS* (UsageClassRec + class).
-            /// Round 13: D_PROVIDER_SCHEMA (UTF-8 JSON Schema, the D_SCHEMA dialect) = the keys this plane owns in a
+            /// Round 13: D_PROVIDER_SCHEMA (UTF-8 JSON Schema, the D_SCHEMA draft) = the keys this plane owns in a
             /// `providers:` entry; at most one (§8.6 provider keys).
             D_ROUTE = 0x0180;
             D_TICK_S = 0x0182;
@@ -776,7 +776,7 @@ crate::kind! {
             RESOURCE_GROUP = 0x017B;
             RESOURCE_PROTOCOL = 0x017C;
             RESOURCE_UPSTREAM_NAME = 0x017D;
-            /// The pool-health intent (PoolRec + pool name) and its core-built answer (PoolAns, P_POOL).
+            /// The member-set health intent (its record + the set name) and its core-built answer (flag below).
             POOL_HEALTH = 0x0174;
             POOL_HEALTH_ANS = 0x0175;
             /// A1 open request body (plane 1.0, additive): an empty record, allowed only in exchange 0's `upstream`
@@ -858,7 +858,7 @@ crate::kind! {
             OUTPUT = 0x0176;
             /// OUTPUT-GATE, request or `piece` answer of a unit whose request carried RQ_OUTPUT (empty body, at most once per
             /// answer, beside its client records): this answer hands the client content its OUTPUT does not state
-            /// (an image, audio, a block the plane does not model). A plane that cannot state what it hands out
+            /// (an image, audio, a block the plane does not represent). A plane that cannot state what it hands out
             /// says so here and never leaves it out of OUTPUT silently. Core refuses the window that holds it
             /// (the output gates are not asked: they cannot read it). On a unit with no output gate it is never
             /// stated.
@@ -924,9 +924,9 @@ crate::kind! {
             /// states no resource. A describe written without it still loads.
             D_MOUNT = 0x01B4;
             /// OUTPUT-GATE, describe: the name of the output document this plane states as OUTPUT (TEXT,
-            /// `[a-z0-9][a-z0-9.+-]{0,63}`; at most one): what its unit answered (assistant text, refusal
-            /// text, tool calls; a tool result; task messages and artifacts), built from its IR, never from
-            /// dialect bytes. Absent: the plane cannot state its output, and an output gate attached to a
+            /// `[a-z0-9][a-z0-9.+-]{0,63}`; at most one): what its unit answered (the content
+            /// its IR holds), built from that IR, never from
+            /// wire bytes. Absent: the plane cannot state its output, and an output gate attached to a
             /// scope it serves is refused at load. A describe written without it still loads.
             D_OUTPUT_CONTENT_TYPE = 0x01B5;
             /// 1.6 growth (SESSION-BUDGET-CUT, SESSION-DRAIN), describe, additive, at most once, empty body:
@@ -943,12 +943,12 @@ crate::kind! {
             D_ROUTE_EMPTY_WALK = 0x01BA;
             /// Optional TEXT, once: a D_PROVIDER_PROTOCOL word to use for an inline registration with no
             /// protocol. Opts the image into receiving the resolved `protocol` in each registration's lifecycle
-            /// settings. A named registration takes its provider's protocol. Target.dialect (including
+            /// settings. A named registration takes its provider's protocol. Target's protocol field (including
             /// probes) carries the same word. Core writes only authored protocol fields back to configuration.
             D_REGISTRATION_DEFAULT_PROTOCOL = 0x01BB;
             /// 1.6.0, describe: a provider-entry `protocol` word this plane serves (TEXT, ≤ 128 bytes of
             /// `[A-Za-z0-9._-]`, each word once). Core treats the word as opaque: it matches a provider
-            /// entry's `protocol` against it, hands it back as Target.dialect and labels its own series
+            /// entry's `protocol` against it, hands it back in Target's protocol field and labels its own series
             /// with it; it never compares it to a word of its own.
             D_PROVIDER_PROTOCOL = 0x01BC;
             /// 1.6.0, describe, repeatable, at most one per word: the outbound binding a keyed provider
@@ -1036,7 +1036,7 @@ crate::kind! {
         /// P_OBSERVED: OBS_SCOPE_ANS* and OBS_RECEIPT*, in intent order. P_EXHAUSTED (exchange 0): core
         /// stopped trying after the plane's ATTEMPT(RETRY|HARD) verdicts (walk exhausted, deadline, or policy);
         /// bytes = one REFUSAL (generic code from §12.15); the plane answers the client now (RESPOND..END),
-        /// and may render the last upstream failure it holds in its session, in the client's dialect.
+        /// and may render the last upstream failure it holds in its session, in the client's protocol.
         /// Round 10: P_WORK: WORK_ANS*, in intent order. Round 16: P_JUDGED: JUDGE_ANS*, in intent order.
             P_OBSERVED: u32 = 0x40_0000;
             P_EXHAUSTED: u32 = 0x80_0000;
@@ -1052,8 +1052,8 @@ crate::kind! {
         /// PlaneReq.flags: RQ_PROJECT = add PJ_* facts and one CONVERSATION to the request answer (core sets
         /// it only when a hook on this route needs them). Round 10: RQ_RECOVERY = core originated this request
         /// to recover durable work (§12.24): `work` names it, identity is the restored principal, no client.
-        /// Round 13: RQ_AFFINITY = this route's pool has `affinity` configured and core found no key in the
-        /// configured `affinity.header_name` header: state W_AFFINITY with FORWARD if the dialect gives one.
+        /// Round 13: RQ_AFFINITY = this route's member set has `affinity` configured and core found no key in the
+        /// configured `affinity.header_name` header: state W_AFFINITY with FORWARD if the protocol gives one.
             RQ_PROJECT: u32 = 1;
             RQ_RECOVERY: u32 = 2;
             RQ_AFFINITY: u32 = 4;
@@ -1061,7 +1061,7 @@ crate::kind! {
         /// of what the upstream answers and state OUTPUT (see OUTPUT: per answer of a stream). Never set when no output
         /// gate is selected (that unit is today's path, byte for byte).
             RQ_OUTPUT: u32 = 8;
-        /// RouteRec.flags: ROUTE_CATALOG = a model listing; core answers it with render(RENDER_CATALOG).
+        /// RouteRec.flags: ROUTE_CATALOG = a member listing; core answers it with render(RENDER_CATALOG).
         /// Round 8: ROUTE_ADMIN = an admin verb. Core mounts it on the **admin router** (`admin_listen`) at
         /// `<this instance's admin mount>` + the path pattern, never on the data listener, behind the existing
         /// admin scope middleware (`required_scope(method, full path)`: read for GET/HEAD, write otherwise), and
@@ -1190,7 +1190,7 @@ crate::kind! {
         /// core's walk tries only that member and never reroutes; RETRY/HARD then yield P_EXHAUSTED (a
         /// recovery poll must reach the member that holds the paid work, §12.24).
         /// Round 13: W_AFFINITY (FACT_TEXT, ≤ 256 bytes) = the sticky-routing key the plane derived from the
-        /// request body in its dialect (e.g. chat's `system`), stated only when the request has RQ_AFFINITY.
+        /// request body in its protocol, stated only when the request has RQ_AFFINITY.
         /// Core's walk prefers one stable member per key (the kept far_end.rs:260 rule, §8.6 affinity below).
             W_MODEL: u32 = 0x100;
             W_STREAM: u32 = 0x101;
@@ -1206,8 +1206,8 @@ crate::kind! {
             F_UPSTREAM_REQUEST_ID: u32 = 0x208;
             F_UPSTREAM_STATUS: u32 = 0x209;
             F_PROBE_OK: u32 = 0x20B;
-        /// STREAMS-P3 s2.9: the session bridges two dialects. FACT_TEXT, both in one answer, each one of the
-        /// stating image's D_PROVIDER_PROTOCOL words: F_TRANSLATION_FROM = the caller's dialect, F_TRANSLATION_TO = the far
+        /// STREAMS-P3 s2.9: the session bridges two protocols. FACT_TEXT, both in one answer, each one of the
+        /// stating image's D_PROVIDER_PROTOCOL words: F_TRANSLATION_FROM = the caller's protocol, F_TRANSLATION_TO = the far
         /// leg's. Any answer of a session may state them; core counts `busbar_translations_total{from,to}` once
         /// per session, only when from != to. One without the other, or a word the image did not declare, is
         /// the plane's breach (the session is dropped, no label is taken from the text).
@@ -1316,12 +1316,12 @@ crate::kind! {
             ISSUE_ONCE: u32 = 1;
             MAX_ISSUED_RECORD: u64 = 65_536;
             P_ISSUED: u32 = 0x400_0000;
-        /// The FROM_CORE flag carrying POOL_HEALTH_ANS*, in intent order.
+        /// The FROM_CORE flag carrying the member-set health answers, in intent order.
             P_POOL: u32 = 0x800_0000;
         /// 1.6 growth, the one generic "core ends a held unit with a reason" signal (SESSION-BUDGET-CUT,
         /// SESSION-DRAIN), FROM_CORE, exchange 0, sent only to an image that stated D_ENDING and only on a live
         /// session (a SESSION or STREAM unit) core is about to end by its own decision. bytes = one EndingRec
-        /// (reason = END_*). The plane answers its last to-client records in the client's dialect (a closing
+        /// (reason = END_*). The plane answers its last to-client records in the client's protocol (a closing
         /// message, an error event, a goodbye; RESPOND..END when no response has begun), with any of FACT*,
         /// USAGE*, METRIC*, AUDIT*; no intent, no upstream record, no FORWARD. Core writes them, then ends the
         /// unit as the reason says (budget: refused R_BUDGET; draining: CR_DRAIN; revoked: CR_REVOKED;
@@ -1333,7 +1333,7 @@ crate::kind! {
         /// 1.6 growth, the low-balance notice, FROM_CORE, exchange 0, sent only to an image that stated
         /// D_ENDING, on a live session whose budget limit crossed its warn threshold (`warn_at_percent` of
         /// the limit remaining), once per crossing. bytes = one LowBalanceRec. The plane answers a notice in
-        /// the client's dialect where the dialect has a place for one, or nothing; the unit goes on.
+        /// the client's protocol where the protocol has a place for one, or nothing; the unit goes on.
             P_LOW_BALANCE: u32 = 0x2000_0000;
             /// One CREDENTIAL_ANS per CREDENTIAL in the plane answer, delivered in order on exchange zero.
             P_CREDENTIAL: u32 = 0x4000_0000;
@@ -1383,7 +1383,7 @@ crate::kind! {
             FC_MEMBER_DOWN: u32 = 12;
         }
         // UP_* 0x0107..=0x0109 were round 1's upstream head records. 1.6.0 retires the items the growth
-        // replaced (D9): CAT_MODEL 0x0115; the ticket-mint intent 0x011D, 0x011E and its nested 0x0126,
+        // replaced (D9): the old catalogue entry 0x0115; the ticket-mint intent 0x011D, 0x011E and its nested 0x0126,
         // 0x0127, 0x014F, 0x0150; the caller-connect intent 0x0121, 0x0122 and its nested 0x0128, 0x0129;
         // the old forward facts 0x016E, 0x016F, 0x0172; the old protocol word 0x0181; the outbound
         // presentation rows 0x0186..=0x018D; the route credential header 0x018E; the route challenge
@@ -1431,7 +1431,7 @@ crate::kind! {
         /// has not forwarded and has not begun its client response may be FORWARD + W_* (FACT/FACT_TEXT) + EXPECT*,
         /// with any of FACT*, USAGE*, METRIC*, AUDIT*, STORE*, DELETE*, COMMIT*, EMIT*, and with no intent and no
         /// to-client record: the route then follows what core resolved for the plane (a LOOKUP(LK_CALLER) hit naming
-        /// the model entry that created a stored resource, a WORK_FIND target), e.g. a plane's native
+        /// the member entry that created a stored resource, a WORK_FIND target), e.g. a plane's native
         /// GET/DELETE/cancel of a stored resource and a create that names a previous stored resource
         /// (today's ROUTE_AUTHENTICATED + `authenticated_route`). Core proceeds exactly as after a FORWARD
         /// `request` answer (hooks, `rewrite`, candidates and pricing, `upstream`). A second FORWARD, FORWARD after
@@ -1444,13 +1444,13 @@ crate::kind! {
         /// cancel rule over its own facts and the last cumulative USAGE the session already answered (§12.4).
         sync end fn end(&self, h: &Host, s: Session, out: &mut Out<'_>) -> Result<(), Fail>;
         /// Apply a hook's REWRITE (CONVERSATION JSON) to the request held in the session, in the client's
-        /// dialect; the next `upstream` encodes the rewritten request. Called after `request`, before the first
+        /// protocol; the next `upstream` encodes the rewritten request. Called after `request`, before the first
         /// `upstream`. Answer: FACT* or nothing. REFUSED R_INVALID = does not fit; core keeps the original.
         sync fn rewrite(&self, h: &Host, s: &mut Session, conversation: Bytes<'_>, out: &mut Out<'_>) -> Result<(), Fail> { let _ = (h, s, conversation, out); Err(crate::fail::Fail::unsupported()) }
-        /// Sessionless rendering of a core decision in the client's dialect (derived from route, path and
+        /// Sessionless rendering of a core decision in the client's protocol (derived from route, path and
         /// headers). RENDER_REFUSAL: arg = one REFUSAL (auth deny, budget, hook VERB_REJECT, no candidate).
         /// RENDER_CATALOG: arg = CAT_MEMBER* for a ROUTE_CATALOG route. Answer (round 9):
-        /// RESPOND PAIR* BODY? (TRAILERS PAIR*)? END. A refusal in a trailers-status dialect answers RESPOND(200) + its PAIR*
+        /// RESPOND PAIR* BODY? (TRAILERS PAIR*)? END. A refusal in a trailers-status protocol answers RESPOND(200) + its PAIR*
         /// head, no BODY, then TRAILERS + its status pairs (today's
         /// refusal block); core sends it as one trailers-only HEADERS frame, exactly as for a session (TRAILERS).
         sync fn render(&self, h: &Host, req: &PlaneReq<'_>, what: u32, arg: Bytes<'_>, out: &mut Out<'_>) -> Result<(), Fail> { let _ = (h, req, what, arg, out); Err(crate::fail::Fail::unsupported()) }
@@ -1461,12 +1461,12 @@ crate::kind! {
         /// drops its per-carrier state; called once per carrier, answer empty.
         async fn admin(&self, h: &'static Host, op: u32, arg: ChainBytes) -> Result<Reply, Fail> { let _ = (h, op, arg); Err(crate::fail::Fail::unsupported()) }
         /// Health probe of one member (FB_PROBES). Opens a session like `request`; answer (after TOKEN) as
-        /// `upstream`: a minimal request in the target's dialect. Core sends it, feeds the response through
+        /// `upstream`: a minimal request in the target's protocol. Core sends it, feeds the response through
         /// `piece(FROM_UPSTREAM, 0, ..)`, then calls `end`, whose answer carries FACT(F_PROBE_OK) and USAGE*.
         /// With TGT_SIGHT the request is the listing call (it may use CHANNEL), and `end` answers SIGHT.
         /// Round 21: in a TGT_SIGHT session only, core follows a same-origin 301/302/303/307/308 on a GET
         /// exchange (≤ 3 hops, each judged by the guard); a cross-origin or fourth redirect reaches `piece` as the
-        /// 3xx P_HEAD, unfollowed (§12.14 card fetch). No other session's 3xx is ever followed.
+        /// 3xx P_HEAD, unfollowed (§12.14). No other session's 3xx is ever followed.
         sync open fn probe(&self, h: &Host, target: &Target<'_>, out: &mut Out<'_>) -> Result<Session, Fail> { let _ = (h, target, out); Err(crate::fail::Fail::unsupported()) }
         /// Sessionless and pure: which attachment does this one inbound channel message (already framed by core
         /// per CH_FRAME_*) belong to? `key` is the channel key the plane chose. Answer: DEMUX, or nothing (= slot 0).
