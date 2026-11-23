@@ -585,11 +585,15 @@ mod dated_rate_card_history {
         RateCard::from_config(
             Some([(
                 LANE,
-                busbar_contract::billing::RawTierRates {
-                    input: Some((micro_per_token * 1000.0).round() as u64),
-                    ..Default::default()
-                }
-                .units(),
+                [
+                    (
+                        busbar_contract::records::UNIT_INPUT,
+                        Some((micro_per_token * 1000.0).round() as u64),
+                    ),
+                    (busbar_contract::records::UNIT_OUTPUT, Some(0)),
+                    (busbar_contract::records::UNIT_CACHE_READ, Some(0)),
+                    (busbar_contract::records::UNIT_CACHE_WRITE, Some(0)),
+                ],
             )]),
             0,
         )
@@ -1593,13 +1597,13 @@ fn full_range_free_usage_projects_all_classes_and_exact_inverse() {
     let cost = Arc::new(CostModel::resolve_parts(
         Some(&BTreeMap::from([(
             "wide-model".into(),
-            busbar_kernel::config::RateEntryCfg {
-                input_utok: 0.0,
-                output_utok: 0.0,
-                cache_read_utok: 0.0,
-                cache_write_utok: Some(0.0),
-                units: BTreeMap::from([("seconds".into(), Default::default())]),
-            },
+            busbar_kernel::config::RateEntryCfg::of([
+                (busbar_contract::records::UNIT_INPUT, 0),
+                (busbar_contract::records::UNIT_OUTPUT, 0),
+                (busbar_contract::records::UNIT_CACHE_READ, 0),
+                (busbar_contract::records::UNIT_CACHE_WRITE, 0),
+                ("seconds", 0),
+            ]),
         )])),
         0,
         &BTreeMap::new(),
@@ -1803,8 +1807,24 @@ fn class_parent_export_projects_counts_after_disjoint_pricing() {
         Some(&BTreeMap::from([(
             "subject".into(),
             busbar_kernel::config::RateEntryCfg {
-                input_utok: 1000.0,
+                // input at 1000 micro-units, output and cache_read at 0, cache_write at the input rate.
                 units: BTreeMap::from([
+                    (
+                        busbar_contract::records::UNIT_INPUT.into(),
+                        serde_json::from_value(serde_json::json!(1000)).unwrap(),
+                    ),
+                    (
+                        busbar_contract::records::UNIT_OUTPUT.into(),
+                        serde_json::from_value(serde_json::json!(0)).unwrap(),
+                    ),
+                    (
+                        busbar_contract::records::UNIT_CACHE_READ.into(),
+                        serde_json::from_value(serde_json::json!(0)).unwrap(),
+                    ),
+                    (
+                        busbar_contract::records::UNIT_CACHE_WRITE.into(),
+                        serde_json::from_value(serde_json::json!(1000)).unwrap(),
+                    ),
                     (
                         "part_a".into(),
                         serde_json::from_value(serde_json::json!(2)).unwrap(),
@@ -1814,7 +1834,6 @@ fn class_parent_export_projects_counts_after_disjoint_pricing() {
                         serde_json::from_value(serde_json::json!(5)).unwrap(),
                     ),
                 ]),
-                ..Default::default()
             },
         )])),
         0,
@@ -1869,8 +1888,24 @@ fn class_parent_export_projects_counts_after_disjoint_pricing() {
         Some(&BTreeMap::from([(
             "subject".into(),
             busbar_kernel::config::RateEntryCfg {
-                input_utok: 1000.0,
+                // input at 1000 micro-units, output and cache_read at 0, cache_write at the input rate.
                 units: BTreeMap::from([
+                    (
+                        busbar_contract::records::UNIT_INPUT.into(),
+                        serde_json::from_value(serde_json::json!(1000)).unwrap(),
+                    ),
+                    (
+                        busbar_contract::records::UNIT_OUTPUT.into(),
+                        serde_json::from_value(serde_json::json!(0)).unwrap(),
+                    ),
+                    (
+                        busbar_contract::records::UNIT_CACHE_READ.into(),
+                        serde_json::from_value(serde_json::json!(0)).unwrap(),
+                    ),
+                    (
+                        busbar_contract::records::UNIT_CACHE_WRITE.into(),
+                        serde_json::from_value(serde_json::json!(1000)).unwrap(),
+                    ),
                     (
                         "part_a".into(),
                         serde_json::from_value(serde_json::json!(3)).unwrap(),
@@ -1880,7 +1915,6 @@ fn class_parent_export_projects_counts_after_disjoint_pricing() {
                         serde_json::from_value(serde_json::json!(7)).unwrap(),
                     ),
                 ]),
-                ..Default::default()
             },
         )])),
         0,
@@ -1921,10 +1955,12 @@ fn observation_export_merges_once_and_preserves_original_accounting() {
         Arc::new(CostModel::resolve_parts(
             Some(&BTreeMap::from([(
                 "ordinary".into(),
-                busbar_kernel::config::RateEntryCfg {
-                    input_utok: rate,
-                    ..Default::default()
-                },
+                busbar_kernel::config::RateEntryCfg::of([
+                    (busbar_contract::records::UNIT_INPUT, rate),
+                    (busbar_contract::records::UNIT_OUTPUT, 0),
+                    (busbar_contract::records::UNIT_CACHE_READ, 0),
+                    (busbar_contract::records::UNIT_CACHE_WRITE, rate),
+                ]),
             )])),
             0,
             &BTreeMap::new(),
@@ -1979,7 +2015,7 @@ fn observation_export_merges_once_and_preserves_original_accounting() {
         )
         .unwrap()
     };
-    let first = read(cost(5.0), vec![observation.clone(), outside]);
+    let first = read(cost(5_000), vec![observation.clone(), outside]);
     assert_eq!(
         first.total.requests, 5,
         "observations add no gateway requests"
@@ -1993,13 +2029,13 @@ fn observation_export_merges_once_and_preserves_original_accounting() {
     assert_eq!(first.observations[0].group, "old-group");
     assert_eq!(first.observations[0].spend_micros, "20");
     assert_eq!(first.observations[0].counts["input"], "10");
-    let again = read(cost(5.0), vec![observation.clone()]);
+    let again = read(cost(5_000), vec![observation.clone()]);
     assert_eq!(
         serde_json::to_value(&first).unwrap(),
         serde_json::to_value(&again).unwrap(),
         "a repeated read never adds settlement again"
     );
-    let repriced = read(cost(99.0), vec![observation.clone()]);
+    let repriced = read(cost(99_000), vec![observation.clone()]);
     assert_eq!(
         repriced.total.spend_micros,
         297 + 20,
@@ -2008,7 +2044,7 @@ fn observation_export_merges_once_and_preserves_original_accounting() {
     let mut corrected = observation;
     corrected.counts.insert(0, Count::parse("6.0005").unwrap());
     corrected.spent_nanos = 12_001;
-    let after = read(cost(5.0), vec![corrected]);
+    let after = read(cost(5_000), vec![corrected]);
     assert_eq!(after.total.tokens_input, Count::parse("9.0005").unwrap());
     assert_eq!(after.observations[0].spend_micros, "12.001");
     assert_eq!(
