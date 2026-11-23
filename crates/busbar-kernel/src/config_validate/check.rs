@@ -101,18 +101,16 @@ fn check_past_semantic(cfg: &RootCfg, c: Check<'_>) -> Result<Arc<dyn PluginRows
     if let Some(fetch) = c.fetch {
         fetch().map_err(Refusal::Plugins)?;
     }
-    // A judgement of the document, not the serving App's build: it leaves `plugins: disabled`
-    // to that build.
-    let registry = crate::preflight::without_off_note(|| {
-        crate::preflight::plugins_preflight(
-            cfg.store.as_ref(),
-            cfg.auth.as_ref(),
-            &cfg.identity_providers,
-            &cfg.hooks,
-            c.plugins,
-            &cfg.export,
-        )
-    })
+    // The serving boot's full judgement: its registry build says `plugins: disabled`, in the boot
+    // lines' 1.5.5 slot (after metadata protection), once per process.
+    let registry = crate::preflight::plugins_preflight(
+        cfg.store.as_ref(),
+        cfg.auth.as_ref(),
+        &cfg.identity_providers,
+        &cfg.hooks,
+        c.plugins,
+        &cfg.export,
+    )
     .map_err(Refusal::Plugins)?;
     super::validate_provider_destinations(cfg, c.unset_env_vars, &|target| {
         crate::preflight::root_rows()
