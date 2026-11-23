@@ -168,6 +168,12 @@ pub trait Breaker: Send + Sync {
     /// while no cell suppresses. Readiness states it as when the last usable lane went down.
     fn suppressed_since(&self, destination: DestinationId, now: u64) -> Option<u64>;
 
+    /// Side-effect-free: `(ok, err)` answers recorded for `destination` over its lifetime, what
+    /// `/stats` reports; `None` where this breaker keeps no such count.
+    fn lifetime(&self, _destination: DestinationId) -> Option<(u64, u64)> {
+        None
+    }
+
     /// Side-effect-free: whether the breaker suppresses `destination` in ANY cell — the health
     /// prober's trigger, read from [`Self::suppressed_since`].
     fn suppressing(&self, destination: DestinationId, now: u64) -> bool {
@@ -311,8 +317,9 @@ pub struct Dispatched {
     pub pool: busbar_contract::kept::Text,
     /// Which member of the verified set is being dialled.
     pub destination: DestinationId,
-    /// The lane the destination was sealed on.
-    pub lane: Option<busbar_contract::LaneId>,
+    /// The lane being dialled: the member's own lane key (its pool name, `plane<SEP>member`),
+    /// shared with the pool (no copy). `None` only for a dial with no member behind it.
+    pub lane: Option<busbar_contract::kept::Text>,
     /// The unit the walk serves: the record is written under that unit's facts.
     pub unit: busbar_contract::UnitKey,
 }
