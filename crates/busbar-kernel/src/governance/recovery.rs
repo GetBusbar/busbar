@@ -846,7 +846,7 @@ impl super::GovState {
     }
 
     /// `(staged, selected)` counts of recovery custody at a non-retired exit (SHUTDOWN-HANG §5).
-    pub(super) fn recovery_custody_counts(&self) -> (usize, usize) {
+    pub(crate) fn recovery_custody_counts(&self) -> (usize, usize) {
         let entries = self
             .recovery_book
             .entries
