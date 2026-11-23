@@ -401,6 +401,10 @@ async fn the_admin_gate_admits_only_the_listed_verbs() {
 fn actual_operator_requests_keep_credentials_out_of_core_logs() {
     use std::io::Write;
     use std::sync::Mutex;
+    const CHILD: &str = "BUSBAR_AUTH_ADMIN_OPERATOR_LOGS_CHILD";
+    const WITNESS: &str =
+        "actual root case actual_operator_requests_keep_credentials_out_of_core_logs completed";
+    isolated!(CHILD, WITNESS, own_dispatcher);
     const EXPECTED: &str = "configured-operator-secret-46da";
     const BEARER: &str = "secret-bearer-value-7f3a";
     const HEADER: &str = "secret-header-value-91cc";
@@ -424,98 +428,96 @@ fn actual_operator_requests_keep_credentials_out_of_core_logs() {
         .with_ansi(false)
         .with_max_level(tracing::Level::DEBUG)
         .finish();
-    tracing::subscriber::with_default(subscriber, || {
-        tracing::callsite::rebuild_interest_cache();
-        tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime").block_on(async {
-            crate::dist_root_install::install();
-            let library_path = crate::root::test_plugins::application_store_library();
-            let module = crate::root::test_plugins::native_image(&library_path).name;
-    let manifest = crate::root::test_plugins::native_manifest("store", &library_path, crate::root::test_plugins::FIXTURE_PUBLISHER);
-            let library = std::fs::read(library_path).expect("the actual store library reads");
-            let directory = plugins::scratch("auth-admin-logs");
-            let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
-            std::fs::write(directory.join("store.tar.gz"), archive)
-                .expect("stage the actual store archive");
-            let settings = crate::root::test_plugins::application_store_settings(&directory);
-            assert!(
-                settings.is_object(),
-                "the actual store settings are an object"
-            );
-            let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-            let operator = crate::root::test_plugins::bind_operator_with_plugins(&plugin_config);
-            assert!(!operator.is_empty(), "the actual root registers its operator product");
-            let credential = directory.join("operator-credential");
-            std::fs::write(&credential, EXPECTED).expect("write the normal operator secret file");
-            let signing = directory.join("signing-key");
-            std::fs::write(&signing, hex::encode([9u8; 32]))
-                .expect("write the actual configured signing key");
-            let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
-                "providers": {},
-                "identity-providers": {
-                    (operator): {
-                        "module": operator,
-                        "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&credential) }
-                    }
-                },
-                "auth": {
-                    "chain": [], "admin_auth": [operator], "signing_key": { "file": signing },
-                    "key_ttl": "1h",
-                    "role_bindings": {}
-                },
-                "groups": { "team": { "child_default": { "limits": [{ "budget": 500, "per": "month" }] } } },
-                "store": { "module": module, "settings": settings },
-                "advanced": {  },
-            }), &crate::root::boot::axis_test_grammar())
-            .expect("the product deployment parses");
-            let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-                .expect("the product deployment resolves");
-            let rules = Arc::new(crate::root::door_steps::Rules::default())
-                as Arc<dyn busbar_kernel::appbuild::RootRules>;
-            let crate::root::min3_boot::fixture::Fixture { backend: anchor, rules,
-        owners: _owners, } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules).await.expect("the actual Store bootstraps its config authority");
-            let anchor = crate::root::real_store::core_over(anchor).await;
-            let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-            .expect("the actual Store supports conditional config records");
-            let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-                crate::root::test_plugins::plaintext_listeners(config),
-                plugin_config,
-                Some(overlay.clone()),
-                Default::default(),
-                Default::default(),
-                (None, None),
-                None,
-                &rules,
-                Some(anchor),
-                true,
-            ).await
-            .expect("the actual product builds the session deployment");
-            limits.stage_boot();
-            let _book = crate::root::boot::book(&app, &module).await
-                .expect("the actual Store binds rate-card history and usage recovery before activation");
-            limits.keep().await.expect("the product limits commit");
-            if let Some(rotate) = rotate {
-                rotate.await;
-            }
-            let app = Arc::new(app);
-            let router = busbar_kernel::build_router(app);
-            for (bearer, header, expected_status) in [(EXPECTED, None, 200), (BEARER, Some(HEADER), 401)] {
-                let mut request = axum::http::Request::builder()
-                    .uri("/api/v1/admin/keys")
-                    .header("authorization", format!("Bearer {bearer}"));
-                if let Some(header) = header {
-                    request = request.header("authorization", format!("Bearer {}", header));
+    // The native listener and its workers must all use the captured subscriber. This child
+    // owns the process dispatcher, just as the real process does.
+    tracing::subscriber::set_global_default(subscriber)
+        .expect("the isolated operator child owns its diagnostic subscriber");
+    tracing::callsite::rebuild_interest_cache();
+    let run = async {
+        crate::dist_root_install::install();
+        let library_path = crate::root::test_plugins::application_store_library();
+        let module = crate::root::test_plugins::native_image(&library_path).name;
+        let manifest = crate::root::test_plugins::native_manifest(
+            "store",
+            &library_path,
+            crate::root::test_plugins::FIXTURE_PUBLISHER,
+        );
+        let library = std::fs::read(library_path).expect("the actual store library reads");
+        let directory = plugins::scratch("auth-admin-logs");
+        let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
+        std::fs::write(directory.join("store.tar.gz"), archive)
+            .expect("stage the actual store archive");
+        let settings = crate::root::test_plugins::application_store_settings(&directory);
+        assert!(
+            settings.is_object(),
+            "the actual store settings are an object"
+        );
+        let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+        let operator = crate::root::test_plugins::bind_operator_with_plugins(&plugin_config);
+        assert!(
+            !operator.is_empty(),
+            "the actual root registers its operator product"
+        );
+        let credential = directory.join("operator-credential");
+        std::fs::write(&credential, EXPECTED).expect("write the normal operator secret file");
+        let signing = directory.join("signing-key");
+        std::fs::write(&signing, hex::encode([9u8; 32]))
+            .expect("write the actual configured signing key");
+        let document = serde_json::json!({
+            "providers": {},
+            "identity-providers": {
+                (operator): {
+                    "module": operator,
+                    "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&credential) }
                 }
-                let response = tokio::time::timeout(std::time::Duration::from_secs(10),
-                    tower::ServiceExt::oneshot(router.clone(), request.body(axum::body::Body::empty()).unwrap()))
-                    .await.expect("the actual operator request is bounded").unwrap();
-                assert_eq!(response.status().as_u16(), expected_status);
-                tokio::time::timeout(std::time::Duration::from_secs(10),
-                    axum::body::to_bytes(response.into_body(), 64 * 1024))
-                    .await.expect("the actual operator response body is bounded").unwrap();
-            }
-            tracing::debug!("actual-operator-core-redaction-capture-live");
+            },
+            "auth": {
+                "chain": ["anonymous"], "admin_auth": [operator], "signing_key": { "file": signing },
+                "key_ttl": "1h",
+                "role_bindings": {}
+            },
+            "groups": { "team": { "child_default": { "limits": [{ "budget": 500, "per": "month" }] } } },
+            "store": { "module": module, "settings": settings },
+            "advanced": {  },
         });
-    });
+        let document = busbar_contract::json::parse_value(
+            serde_json::to_string(&document)
+                .expect("the deployment document renders")
+                .as_bytes(),
+        )
+        .expect("the deployment document is JSON");
+        // Operator instances are verified by the native admin authority, with the
+        // request custody supplied by its listener, as in the other admin cases.
+        let served =
+            native_admin::serve(native_admin::AdminServing::new(document, plugin_config)).await;
+        for (bearer, header, expected_status) in
+            [(EXPECTED, None, 200), (BEARER, Some(HEADER), 401)]
+        {
+            let mut request = reqwest::Client::new()
+                .get(format!("http://{}/api/v1/admin/keys", served.addr))
+                .header("authorization", format!("Bearer {bearer}"));
+            if let Some(header) = header {
+                request = request.header("authorization", format!("Bearer {}", header));
+            }
+            let response = tokio::time::timeout(std::time::Duration::from_secs(10), request.send())
+                .await
+                .expect("the actual operator request is bounded")
+                .unwrap();
+            assert_eq!(response.status().as_u16(), expected_status);
+            tokio::time::timeout(std::time::Duration::from_secs(10), response.bytes())
+                .await
+                .expect("the actual operator response body is bounded")
+                .unwrap();
+        }
+        served.stop().await;
+        tracing::debug!("actual-operator-core-redaction-capture-live");
+    };
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(run);
     let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
     assert!(
         text.contains("actual-operator-core-redaction-capture-live"),
@@ -527,6 +529,7 @@ fn actual_operator_requests_keep_credentials_out_of_core_logs() {
             "a credential reached a core log line: {text}"
         );
     }
+    println!("{WITNESS}");
 }
 
 /// The verifier's network need is core's key-set refresh on the request path: the instance opens
