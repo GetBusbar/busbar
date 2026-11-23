@@ -158,7 +158,7 @@ pub enum LaneHealth {
 
 /// One pool member's breaker as the live generation holds it ([`PortUpstream::lane_breakers`]):
 /// the configured lane it serves and what the breaker serving records into says of it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct LaneBreaker<'s> {
     /// The pool whose walk reaches the member: the breaker cell the reading is of.
     pub pool: &'s str,
@@ -179,6 +179,22 @@ pub struct LaneBreaker<'s> {
     /// While suppressed: the reason the member's last stated hard-down gave, in the plane's own
     /// words; `None` while not suppressed or when no hard-down stated one.
     pub reason: Option<String>,
+}
+
+/// The base URL may carry userinfo, so it is never printed.
+impl std::fmt::Debug for LaneBreaker<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LaneBreaker")
+            .field("pool", &self.pool)
+            .field("model", &self.model)
+            .field("provider", &self.provider)
+            .field("base_url", &"<redacted>")
+            .field("suppressed_since", &self.suppressed_since)
+            .field("ready", &self.ready)
+            .field("cooldown_remaining_s", &self.cooldown_remaining_s)
+            .field("reason", &self.reason)
+            .finish()
+    }
 }
 
 /// The production seam of `PortDriver::serve`: runs one session's walk. The seat holds it as a trait object, so this

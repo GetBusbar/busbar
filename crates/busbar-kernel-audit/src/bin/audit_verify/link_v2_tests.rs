@@ -492,6 +492,20 @@ fn the_link_v2_page_is_the_producers_field_order() {
         .labels
         .push((std::sync::Arc::from("x-team"), "support".into()));
     record.unit.delivery = DeliveryFacts::new("whole", None, 1);
+    // Every optional tail the page lists, so the producer frames each of its rows: the minted-via
+    // tail, then the delegate tail (A2-AUDIT).
+    record.unit.minted_via = Some(busbar_kernel_audit::MintedVia {
+        issuer: "oauth_as".into(),
+        client: "client-1".into(),
+    });
+    record.unit.delegate = Some(busbar_kernel_audit::DelegateFacts {
+        id: "dt_child".into(),
+        chain: vec!["dt_parent".into()],
+        exp: 1_700_000_900,
+        audience: Some("urn:test:bound".into()),
+        ceiling: Some(5_000_000),
+        scope_digest: [0x5c; 32],
+    });
     let mut names = Names(Vec::new());
     busbar_kernel_audit::visit_fields(&record, &mut names);
     let mut produced = Vec::new();
@@ -512,7 +526,7 @@ fn the_link_v2_page_is_the_producers_field_order() {
             (name, kind)
         })
         .collect();
-    assert_eq!(page.len(), 126);
+    assert_eq!(page.len(), 138);
     let listed: Vec<(&str, &str)> = page
         .iter()
         .copied()

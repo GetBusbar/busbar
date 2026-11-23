@@ -880,7 +880,7 @@ fn a_unit_admitted_on_a_delegated_token_opens_no_recoverable_work() {
                 })
                 .expect("delegate")
                 .token;
-            match crate::auth::keys_arm_verdict(Some(&gov), Some(&token), 1_000, None) {
+            match crate::auth::keys_arm_verdict(Some(&gov), Some(token.as_str()), 1_000, None) {
                 crate::auth::ChainVerdict::Identified {
                     signed_authority: Some(authority),
                     ..
