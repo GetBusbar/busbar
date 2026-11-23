@@ -66,3 +66,59 @@ fn the_write_back_lock_is_the_config_file_and_follows_a_rename() {
     drop(again);
     assert_eq!(scratch.names(), ["config.yaml"]);
 }
+
+/// Windows' identity (creation time, last write time, length): the file a held lock names is the
+/// same while untouched, and a file renamed over config.yaml (here of the same length, so only
+/// the times tell it) is another one. The pause puts the new file's write past a clock tick
+/// (NTFS times move at the system clock's resolution, up to about 16 ms).
+#[cfg(windows)]
+#[test]
+fn on_windows_a_file_renamed_over_config_yaml_is_another_identity() {
+    let scratch = Scratch::new();
+    let path = scratch.config("listen: x\n");
+    let held = Held::take_config(&path).expect("held");
+    let locked = identity(&held.file.metadata().unwrap());
+    assert_eq!(
+        locked,
+        identity(&std::fs::metadata(&path).unwrap()),
+        "an untouched config.yaml is the file the lock holds"
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    let fresh = scratch.dir().join("config.yaml.next");
+    std::fs::write(&fresh, "listen: y\n").unwrap();
+    std::fs::rename(&fresh, &path).unwrap();
+    assert_ne!(
+        identity(&std::fs::metadata(&path).unwrap()),
+        locked,
+        "the renamed-over file is another file"
+    );
+    drop(held);
+    assert_eq!(scratch.names(), ["config.yaml"]);
+}
+
+/// Windows: `File::try_lock` is `LockFileEx` over the whole file, and that lock is mandatory: the
+/// LockFileEx documentation says a second handle, even of the locking process, cannot access the
+/// locked region until it is unlocked. So a plain open-and-read of config.yaml during the lock
+/// fails (the open itself is allowed by std's share mode; the read is refused with
+/// ERROR_LOCK_VIOLATION; either failing proves the point, so only the failure is asserted), while
+/// `Held::read_config` reads through the locking handle. That is why 5W reads that way. Released,
+/// a plain read works again.
+#[cfg(windows)]
+#[test]
+fn on_windows_only_the_held_handle_reads_config_yaml_during_the_lock() {
+    use std::io::Read as _;
+    let scratch = Scratch::new();
+    let path = scratch.config("listen: x\n");
+    let held = Held::take_config(&path).expect("held");
+    let second = std::fs::File::open(&path).and_then(|mut file| {
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).map(|_| bytes)
+    });
+    assert!(
+        second.is_err(),
+        "a second handle read the locked config.yaml: {second:?}"
+    );
+    assert_eq!(held.read_config(&path), Ok("listen: x\n".to_owned()));
+    drop(held);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "listen: x\n");
+}

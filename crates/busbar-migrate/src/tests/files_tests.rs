@@ -3,6 +3,7 @@
 
 //! Step 1's in-place probes and 5b's `create_like`.
 
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 use super::*;
@@ -28,12 +29,16 @@ fn the_in_place_probe_passes_in_a_writable_directory_and_leaves_nothing() {
     assert_eq!(scratch.names(), ["config.yaml"]);
 }
 
+/// The mode legs are Unix-only (Windows has no mode bits: the new file takes the directory's
+/// inheritable ACEs); the bytes and the per-process name hold on both.
 #[test]
 fn create_like_takes_the_source_mode_and_is_exclusive_per_process() {
     let scratch = Scratch::new();
     let path = scratch.config("listen: x\n");
+    #[cfg(unix)]
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
     let fresh = create_like(&path, b"config_version: 1\nlisten: x\n").unwrap();
+    #[cfg(unix)]
     assert_eq!(
         std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o7777,
         0o640
@@ -49,23 +54,29 @@ fn create_like_takes_the_source_mode_and_is_exclusive_per_process() {
 
 /// 5b (coordinator ruling on r41 5b): `config.yaml.1.5.5` is a byte copy, never a link. It has its
 /// own inode and config.yaml's mode, holds the source bytes, and an in-place rewrite of config.yaml
-/// (an editor that writes through the open file) leaves it unchanged.
+/// (an editor that writes through the open file) leaves it unchanged. Inode, link count and mode
+/// are Unix-only through std; the in-place rewrite proves the copy on Windows too (a hard link
+/// would see the new bytes).
 #[test]
 fn the_backup_is_a_byte_copy_with_its_own_inode() {
-    use std::os::unix::fs::MetadataExt;
     let scratch = Scratch::new();
     let source = "listen: x\n";
     let path = scratch.config(source);
+    #[cfg(unix)]
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
     let backup = sibling(&path, crate::BACKUP_SUFFIX);
     keep_backup(&path, &backup, source.as_bytes()).unwrap();
-    let (kept, live) = (
-        std::fs::metadata(&backup).unwrap(),
-        std::fs::metadata(&path).unwrap(),
-    );
-    assert_ne!(kept.ino(), live.ino(), "the backup has its own inode");
-    assert_eq!(kept.nlink(), 1, "the backup is not a link");
-    assert_eq!(kept.permissions().mode() & 0o7777, 0o640);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let (kept, live) = (
+            std::fs::metadata(&backup).unwrap(),
+            std::fs::metadata(&path).unwrap(),
+        );
+        assert_ne!(kept.ino(), live.ino(), "the backup has its own inode");
+        assert_eq!(kept.nlink(), 1, "the backup is not a link");
+        assert_eq!(kept.permissions().mode() & 0o7777, 0o640);
+    }
     std::fs::OpenOptions::new()
         .write(true)
         .truncate(true)
@@ -74,4 +85,37 @@ fn the_backup_is_a_byte_copy_with_its_own_inode() {
         .unwrap();
     assert_eq!(std::fs::read_to_string(&backup).unwrap(), source);
     assert_eq!(scratch.names(), ["config.yaml", "config.yaml.1.5.5"]);
+}
+
+/// `new_private` creates a new file for writing (0600 on Unix), refuses one that exists, and
+/// leaves nothing else.
+#[test]
+fn new_private_creates_a_new_file_and_refuses_an_existing_one() {
+    let scratch = Scratch::new();
+    let path = scratch.dir().join("secret");
+    let mut file = new_private(&path).expect("created");
+    file.write_all(b"s3cr3t").unwrap();
+    drop(file);
+    assert_eq!(std::fs::read(&path).unwrap(), b"s3cr3t");
+    #[cfg(unix)]
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777,
+        0o600
+    );
+    let again = new_private(&path).expect_err("O_EXCL");
+    assert_eq!(again.kind(), ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&path).unwrap(), b"s3cr3t", "left as it was");
+    assert_eq!(scratch.names(), ["secret"]);
+}
+
+/// Windows: `sync_directory` is a successful no-op (NTFS journals the rename; every file was
+/// fsynced before it was put in place). It opens nothing, so even an absent directory is `Ok`.
+#[cfg(windows)]
+#[test]
+fn sync_directory_is_a_successful_no_op_on_windows() {
+    let scratch = Scratch::new();
+    scratch.config("listen: x\n");
+    sync_directory(scratch.dir()).expect("no-op");
+    sync_directory(&scratch.dir().join("absent")).expect("opens nothing");
+    assert_eq!(scratch.names(), ["config.yaml"]);
 }
