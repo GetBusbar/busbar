@@ -168,10 +168,22 @@ async fn test_admin_v1_hook_settings_patch_commit_on_ack_and_schema() {
     // No configure push precedes the PATCH: the kernel no longer opens a hook into the App or pushes a
     // configuration to it (engine dad4e6ebd1: hook status answers the desired side only, the native
     // bindings are the only hook path), so the settings commit is the PATCH itself.
-    let patched = admin(client.patch(format!(
+    //
+    // A settings bag in the 1.x shape (`timeout_ms` inside `settings`) is not canonical: the image's open
+    // converts it to core's `limits.timeout_ms`, which only a converting (first-boot) open may answer, so an
+    // admin PATCH of it is refused and commits nothing. In 1.6 `timeout_ms` is the hook instance's own key.
+    let legacy = admin(client.patch(format!(
         "http://{addr}/api/v1/admin/hooks/cfg-hook/settings"
     )))
     .body(json::json!({"settings": {"url": "https://127.0.0.1:1/", "timeout_ms": 40}}).to_string())
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(legacy.status().as_u16(), 400, "{:?}", legacy.text().await);
+    let patched = admin(client.patch(format!(
+        "http://{addr}/api/v1/admin/hooks/cfg-hook/settings"
+    )))
+    .body(json::json!({"settings": {"url": "https://127.0.0.1:2/"}}).to_string())
     .send()
     .await
     .unwrap();
@@ -186,7 +198,7 @@ async fn test_admin_v1_hook_settings_patch_commit_on_ack_and_schema() {
 
     assert_eq!(
         got["settings_keys"],
-        json::json!(["timeout_ms", "url"]),
+        json::json!(["url"]),
         "committed settings visible as KEY NAMES: {got}"
     );
     assert!(

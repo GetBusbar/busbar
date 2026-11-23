@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The hook suite body (IF §14). Owned by the hook agent: this is the only file it edits (plus the `tests/`
+//! The hook suite body (IF §14). Owned by the hook author: this is the only file it edits (plus the `tests/`
 //! cases that call it). Drive the plugin with [`super::harness::Harness`].
 //!
 //! The cases, in order:

@@ -98,7 +98,7 @@ impl PinnedHistory {
 /// and reload; the root answers by APPENDING a dated entry that prices what happens after it. The
 /// entry before it is not touched, not closed and not deleted — which is the whole design: a
 /// booked line is never rewritten, so a posting that already happened goes on resolving to the rate
-/// card it was earned under however many times an operator edits a price. Replacing the rate card,
+/// rate card it was earned under however many times an operator edits a price. Replacing the rate card,
 /// as this holder did before, silently re-priced every past posting on the next read.
 ///
 /// PINNED BY THE READER, not read twice. A unit takes its [`PinnedHistory`] at ADMISSION and prices
@@ -1259,7 +1259,7 @@ impl std::fmt::Display for CorrectionBase {
 /// **A JOURNALLED SIGNED CORRECTION THE REBUILD REFUSED** (#79): the history a restart rebuilt does
 /// not hold, at the correction's place on the chain, the entry the correction was sealed over.
 /// Rebuilding it over whatever rate card prices its window now would reprice the window at a rate
-/// card no operator signed, so it is not rebuilt. The refusal is a named restart finding
+/// rate card no operator signed, so it is not rebuilt. The refusal is a named restart finding
 /// ([`crate::root::durability::JournalDisagreement::CorrectionRefused`]), as a set-aside amendment
 /// record or a quarantined segment is, and never only a log line.
 #[cfg(test)]
@@ -1340,7 +1340,7 @@ pub enum AmendRefused<E> {
     NoSolePriceTable,
     /// The fee it names is no fee the rate card over its window holds (ROOT-TERM-CUT): a flat fee
     /// on a rate card whose request fees are its planes' (name the `plane`), or a plane the rate
-    /// card holds nothing for.
+    /// rate card holds nothing for.
     Fee(busbar_kernel_ledger::cost::FeeRefused),
     /// The boundary that would cut inside a metering row (#32,
     /// [`busbar_kernel_ledger::cost::HistoryView::correction_cut`]).

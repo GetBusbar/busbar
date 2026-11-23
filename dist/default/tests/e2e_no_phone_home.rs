@@ -31,13 +31,16 @@
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{Ipv4Addr, Ipv6Addr, TcpListener, UdpSocket};
+use std::net::{Ipv4Addr, Ipv6Addr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine as _;
+use busbar_contract::crypto::ed25519::SigningKey;
 use serde_json::{json, Value};
 
 /// Set in the environment of the namespaced re-execution of case 1.
@@ -70,14 +73,31 @@ type Seen = Arc<Mutex<BTreeMap<String, usize>>>;
 struct Far {
     port: u16,
     seen: Seen,
+    /// The MCP server, on its own TLS port (its approval needs an authenticity root).
+    mcp: McpTls,
 }
 
 fn http_json(conn: &mut std::net::TcpStream, body: &Value) {
     common::upstream::respond(conn, 200, &body.to_string());
 }
 
+/// The A2A agent's out-of-band root: an unpinned agent is never sighted, never approved and never served
+/// (docs/a2a.md), so the stub signs its card and the config pins it `jws_issuer_key` under this key.
+fn agent_root() -> SigningKey {
+    SigningKey::from_seed(&[11; 32]).expect("an Ed25519 seed")
+}
+
+/// `trust.agents.probe.root.key`: the root's Ed25519 SubjectPublicKeyInfo (RFC 8410), standard base64.
+fn agent_root_spki() -> String {
+    const SPKI_HEAD: [u8; 12] = [
+        0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+    ];
+    STANDARD.encode([&SPKI_HEAD[..], &agent_root().verifying_key().to_bytes()[..]].concat())
+}
+
+/// The agent's card, signed by [`agent_root`] (a JWS over the card without its `signatures`).
 fn agent_card() -> Value {
-    json!({
+    let mut card = json!({
         "name": "e2e agent",
         "description": "answers one message",
         "version": "1",
@@ -89,7 +109,13 @@ fn agent_card() -> Value {
         "supportedInterfaces": [
             { "url": "http://agent.invalid/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0" }
         ],
-    })
+    });
+    let payload = card.to_string();
+    let protected = URL_SAFE_NO_PAD.encode(json!({ "alg": "EdDSA", "kid": "e2e-1" }).to_string());
+    let input = format!("{protected}.{}", URL_SAFE_NO_PAD.encode(payload.as_bytes()));
+    let signature = URL_SAFE_NO_PAD.encode(agent_root().sign(input.as_bytes()));
+    card["signatures"] = json!([{ "protected": protected, "signature": signature }]);
+    card
 }
 
 impl Far {
@@ -97,6 +123,7 @@ impl Far {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind the far stub");
         let port = listener.local_addr().unwrap().port();
         let seen: Seen = Arc::default();
+        let mcp = McpTls::start(Arc::clone(&seen));
         let log = Arc::clone(&seen);
         std::thread::spawn(move || {
             for conn in listener.incoming().flatten() {
@@ -168,8 +195,132 @@ impl Far {
                 });
             }
         });
-        Far { port, seen }
+        Far { port, seen, mcp }
     }
+}
+
+/// The MCP server `probe` over TLS at `127.0.0.1`: an MCP tool is approved only under an authenticity root
+/// (docs/configuration.md `trust`), so the config holds its leaf to `tls.pin_spki` under its own CA and
+/// approves `ping` at its digest in `trust.tools.probe.items`. Each request is logged in the far stub's
+/// `seen` as the plaintext ones are; one request per connection.
+struct McpTls {
+    port: u16,
+    /// `tls.pin_spki`: the SHA-256 of the leaf's SubjectPublicKeyInfo, hex.
+    pin: String,
+    ca_pem: String,
+}
+
+impl McpTls {
+    fn start(seen: Seen) -> McpTls {
+        use busbar_contract::crypto::testing::rcgen::{
+            BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, PublicKeyData as _,
+        };
+        let ca_key = KeyPair::generate().expect("a CA key");
+        let mut ca_params = CertificateParams::new(Vec::new()).expect("CA parameters");
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca = ca_params.self_signed(&ca_key).expect("the CA certificate");
+        let issuer = Issuer::new(ca_params, ca_key);
+        let key = KeyPair::generate().expect("the server key");
+        let leaf = CertificateParams::new(vec!["127.0.0.1".into()])
+            .expect("the server SAN")
+            .signed_by(&key, &issuer)
+            .expect("the server certificate");
+        let pin = {
+            let mut h = busbar_contract::crypto::Sha256::new();
+            h.update(&key.subject_public_key_info());
+            hex::encode(h.finish())
+        };
+        let tls = busbar_contract::crypto::tls::server_config(|b| {
+            b.with_no_client_auth().with_single_cert(
+                vec![leaf.der().clone()],
+                rustls_pki_types::PrivateKeyDer::try_from(key.serialize_der())
+                    .expect("the server key DER"),
+            )
+        })
+        .expect("the server TLS configuration");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind the MCP server");
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for conn in listener.incoming().flatten() {
+                let (seen, tls) = (Arc::clone(&seen), Arc::clone(&tls));
+                std::thread::spawn(move || {
+                    let _ = conn.set_read_timeout(Some(Duration::from_secs(20)));
+                    let Ok(session) = rustls::ServerConnection::new(tls) else {
+                        return;
+                    };
+                    mcp_serve(rustls::StreamOwned::new(session, conn), &seen);
+                });
+            }
+        });
+        McpTls {
+            port,
+            pin,
+            ca_pem: ca.pem(),
+        }
+    }
+}
+
+/// `ping`'s input schema (serde_json's map is sorted: `to_string` is its canonical form).
+fn tool_schema() -> Value {
+    json!({"type": "object",
+        "properties": {"label": {"type": "string"}},
+        "additionalProperties": false})
+}
+
+/// One MCP request over TLS: `tools/list` lists `ping`, `tools/call` answers it.
+fn mcp_serve(mut conn: rustls::StreamOwned<rustls::ServerConnection, TcpStream>, seen: &Seen) {
+    use std::io::{Read as _, Write as _};
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        if conn.read_exact(&mut byte).is_err() {
+            return;
+        }
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8_lossy(&head).into_owned();
+    let line = head.lines().next().unwrap_or("").to_owned();
+    let len = head
+        .lines()
+        .find_map(|l| {
+            let (name, value) = l.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    let mut body = vec![0; len];
+    if conn.read_exact(&mut body).is_err() {
+        return;
+    }
+    let mut parts = line.split_whitespace();
+    let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    let rpc: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let rpc_method = rpc["method"].as_str().unwrap_or("").to_string();
+    let id = rpc["id"].clone();
+    *seen
+        .lock()
+        .unwrap()
+        .entry(format!("{method} {path} {rpc_method}"))
+        .or_default() += 1;
+    let answer = match rpc_method.as_str() {
+        "tools/list" => json!({"jsonrpc": "2.0", "id": id, "result": {"tools": [{
+            "name": "ping", "description": TOOL_DESCRIPTION, "inputSchema": tool_schema(),
+        }]}}),
+        "tools/call" => json!({"jsonrpc": "2.0", "id": id, "result": {
+            "content": [{"type": "text", "text": "ping: e2e"}], "isError": false}}),
+        other => json!({"jsonrpc": "2.0", "id": id, "error": {
+            "code": -32601, "message": format!("unknown method {other:?}")}}),
+    };
+    let raw = answer.to_string();
+    let _ = write!(
+        conn,
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
+         connection: close\r\n\r\n{raw}",
+        raw.len()
+    );
+    let _ = conn.flush();
 }
 
 /// The catch-all: no configuration line names it, and it must record zero connections. (In the
@@ -373,7 +524,8 @@ fn work_dir(tag: &str) -> PathBuf {
     d
 }
 
-fn write_config(dir: &Path, far: u16, catch: Option<u16>, (data, admin): (u16, u16)) -> PathBuf {
+fn write_config(dir: &Path, far: &Far, catch: Option<u16>, (data, admin): (u16, u16)) -> PathBuf {
+    let (mcp, far) = (&far.mcp, far.port);
     let mut catalog = format!(
         "rt:\n  protocol: openai\n  base_url: \"http://127.0.0.1:{far}\"\n  error_map: {{}}\n\
          voice:\n  protocol: openai_realtime\n  base_url: \"http://127.0.0.1:{far}\"\n\
@@ -426,17 +578,18 @@ providers:
   canonical_uri: "http://127.0.0.1:{data}/mcp"
   resource:
     authorization_servers: ["http://127.0.0.1:{admin}"]
-  insecure_transport: {{ accept: plaintext, reason: "loopback stub" }}
   servers:
     probe:
-      url: "http://127.0.0.1:{far}/mcp"
+      url: "https://127.0.0.1:{mcp_port}/mcp"
+      tls:
+        trust: {mcp_ca}
+        pin_spki: ["{mcp_pin}"]
       core_upstream: true
       allow_private: true
       pin:
-        mechanism: unpinned
+        mechanism: cert_spki
       tools_allow:
         ping:
-          schema_hash: "{TOOL_DIGEST}"
           description: "{TOOL_DESCRIPTION}"
 agents:
   format: 2
@@ -445,7 +598,7 @@ agents:
     probe:
       url: "http://127.0.0.1:{far}/a2a"
       allow_private: true
-      pin: unpinned
+      pin: jws_issuer_key
 streams:
   models:
     voice-model:
@@ -465,7 +618,19 @@ decisions:
       provider: typesafe
   rate_card:
     jev-1: {{ units: {{ decision: 1, request: 0, input_tokens: 0, output_tokens: 0 }} }}
+trust:
+  agents:
+    probe:
+      root: {{ mechanism: jws_issuer_key, key: "{agent_root}" }}
+  tools:
+    probe:
+      items:
+        ping: "{TOOL_DIGEST}"
 "#,
+            agent_root = agent_root_spki(),
+            mcp_port = mcp.port,
+            mcp_pin = mcp.pin,
+            mcp_ca = serde_json::to_string(&mcp.ca_pem).expect("a YAML-compatible PEM string"),
             admin_sha = busbar_contract::redacted::sha256_hex(ADMIN_TOKEN.as_bytes()),
             signing = dir.join("signing.key").display(),
         ),
@@ -737,9 +902,12 @@ fn scenario(tag: &str, opts: &Options, catch_all: &CatchAll, far: &Far) -> Repor
     let key_hex = String::from_utf8(key.stdout).unwrap().trim().to_string();
     std::fs::write(dir.join("signing.key"), &key_hex).unwrap();
     let catch = opts.point_at_catch_all.then_some(catch_all.port);
-    let config = write_config(&dir, far.port, catch, ports);
+    let config = write_config(&dir, far, catch, ports);
     let mut named: BTreeSet<String> = BTreeSet::new();
-    for port in [far.port, ports.0, ports.1].into_iter().chain(catch) {
+    for port in [far.port, far.mcp.port, ports.0, ports.1]
+        .into_iter()
+        .chain(catch)
+    {
         named.insert(format!("127.0.0.1:{port}"));
     }
 
