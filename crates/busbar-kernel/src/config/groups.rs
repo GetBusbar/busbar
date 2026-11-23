@@ -21,6 +21,10 @@
 //! `minute` | `hour` | `day` | `month` | `total`. `concurrent` is an in-flight gauge and takes NO
 //! `per`; the windowed metrics REQUIRE one (a windowless cap is ambiguous - fail loudly).
 //!
+//! A `budget` limit counts money unless it names a unit of the list with `of: <unit>`
+//! (`{ budget: 10000, of: <unit>, per: month }`): a hard budget of that many of the unit, taking
+//! the money budget's `on_exhaust`, `downgrade_to` and `on_exhaustion` exactly as it does.
+//!
 //! A windowed limit may additionally carry `pool: <name>` - the limit then accounts and enforces
 //! per `(group, pool)` instead of group-wide, which is how a budget splits across named member sets
 //! (`{ budget: 5000, per: month, pool: tier-a }` + `{ budget: 5000, per: month, pool: tier-b }`).
@@ -351,6 +355,11 @@ pub struct LimitCfg {
     pub on_exhaustion: Option<OnExhaustion>,
     /// Process-local per-key selected-resource policy, separate from monetary buckets.
     pub selected: Option<SelectedLimitCfg>,
+    /// For a `budget` limit, the unit of the one list (`governance::units`) it counts, as the
+    /// registry states the name: `{ budget: N, of: <unit>, per: <window> }` is a hard budget of N
+    /// of that unit. `None` (the key absent) is money (each count at its price), exactly as
+    /// every earlier configuration writes it. Always `None` beside any other metric.
+    pub of: Option<&'static str>,
 }
 
 /// The configured identity of a selected-resource rule. Construction validates the wire grammar.
@@ -532,7 +541,29 @@ const LIMIT_KEYS: &[&str] = &[
 /// Whether `key` is one of a limit map's settings: such a key keeps its meaning and is never read
 /// as a metric, whatever name a plane declared.
 fn is_setting_key(key: &str) -> bool {
-    key == "on_exhaustion" || LIMIT_KEYS.contains(&key)
+    key == "on_exhaustion" || key == OF_KEY || LIMIT_KEYS.contains(&key)
+}
+
+/// The key naming the unit a budget counts (`{ budget: N, of: <unit>, per: <window> }`). Like
+/// `on_exhaustion` it is accepted but not listed in the unknown-key refusal, so every earlier
+/// refusal text is unchanged.
+const OF_KEY: &str = "of";
+
+/// The refusal of a budget's `of` that names no unit of the one list: the one text of every
+/// surface that takes a unit's name, listing the names the registry answers for.
+fn unknown_unit<E: de::Error>(name: &str) -> E {
+    let mut msg = String::from("`");
+    msg.push_str(name);
+    msg.push_str("` is not a unit any admitted plane ledgers; the units are: ");
+    let mut first = true;
+    crate::governance::units::each_unit_name(|unit| {
+        if !first {
+            msg.push_str(", ");
+        }
+        first = false;
+        msg.push_str(unit);
+    });
+    E::custom(msg)
 }
 
 /// Call `each` with every metric name, in the order the refusals list them: `requests`, every
@@ -630,6 +661,7 @@ impl<'de> Deserialize<'de> for LimitCfg {
                 let mut resource: Option<String> = None;
                 let mut per_key: Option<bool> = None;
                 let mut enforcement: Option<String> = None;
+                let mut of: Option<String> = None;
 
                 while let Some(key) = map.next_key::<String>()? {
                     if let Some(m) = LimitMetric::from_key(&key) {
@@ -653,6 +685,7 @@ impl<'de> Deserialize<'de> for LimitCfg {
                         "upstream_resource" => once(&mut map, &mut resource, "upstream_resource")?,
                         "per_key" => once(&mut map, &mut per_key, "per_key")?,
                         "enforcement" => once(&mut map, &mut enforcement, "enforcement")?,
+                        OF_KEY => once(&mut map, &mut of, OF_KEY)?,
                         other => return Err(de::Error::unknown_field(other, limit_keys())),
                     }
                 }
@@ -662,6 +695,23 @@ impl<'de> Deserialize<'de> for LimitCfg {
                     write_metrics(&mut msg, " | ").map_err(de::Error::custom)?;
                     msg.push(')');
                     return Err(de::Error::custom(msg));
+                };
+
+                // `of` names what a budget counts; beside any other metric it means nothing, so it
+                // is refused rather than kept and ignored. The name is the registry's own text.
+                let of = match of {
+                    None => None,
+                    Some(_) if metric != LimitMetric::Budget => {
+                        return Err(de::Error::custom(format!(
+                            "`of` names the unit a BUDGET counts (`{{ budget: <amount>, of: \
+                             <unit>, per: <window> }}`); a `{}` limit does not take it",
+                            metric.as_str()
+                        )));
+                    }
+                    Some(name) => Some(
+                        crate::governance::units::unit_name(&name)
+                            .ok_or_else(|| unknown_unit::<A::Error>(&name))?,
+                    ),
                 };
 
                 if id.is_some() || resource.is_some() || per_key.is_some() || enforcement.is_some()
@@ -682,6 +732,7 @@ impl<'de> Deserialize<'de> for LimitCfg {
                         downgrade_to: downgrade_to.map(ScopeRef::pool),
                         on_exhaustion,
                         selected: Some(selected),
+                        of,
                     };
                     if !row.valid_selected_shape() {
                         return Err(de::Error::custom("selected-resource limits require requests or a unit per minute and forbid pool, on_exhaust and downgrade_to"));
@@ -747,6 +798,7 @@ impl<'de> Deserialize<'de> for LimitCfg {
                         downgrade_to: None,
                         on_exhaustion: None,
                         selected: None,
+                        of: None,
                     }),
                     (_, None) => Err(de::Error::custom(format!(
                         "a `{}` limit requires a `per:` window \
@@ -762,6 +814,7 @@ impl<'de> Deserialize<'de> for LimitCfg {
                         downgrade_to: downgrade_to.map(ScopeRef::pool),
                         on_exhaustion,
                         selected: None,
+                        of,
                     }),
                 }
             }
@@ -779,6 +832,7 @@ impl Serialize for LimitCfg {
         S: Serializer,
     {
         let len = 1
+            + usize::from(self.of.is_some())
             + usize::from(self.per.is_some())
             + usize::from(self.scope.is_some())
             + usize::from(self.on_exhaust.is_some())
@@ -787,6 +841,9 @@ impl Serialize for LimitCfg {
             + 4 * usize::from(self.selected.is_some());
         let mut map = serializer.serialize_map(Some(len))?;
         map.serialize_entry(self.metric.as_str(), &self.amount)?;
+        if let Some(unit) = self.of {
+            map.serialize_entry(OF_KEY, unit)?;
+        }
         if let Some(window) = self.per {
             map.serialize_entry("per", window.as_str())?;
         }

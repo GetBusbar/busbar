@@ -283,3 +283,113 @@ fn a_sum_named_like_a_setting_key_never_takes_the_setting_key() {
     assert_eq!(parsed.scope.as_ref().map(|s| s.value.as_str()), Some("p"));
     assert_eq!(LimitMetric::from_key("pool"), None);
 }
+
+/// Install the made-up sum `widget_points` under a plane no other test names, for the budget
+/// grammar tests below.
+fn declare_budget_unit() {
+    use crate::governance::units::{install_unit_sums, UnitSum};
+    install_unit_sums(vec![UnitSum {
+        name: "widget_points".into(),
+        plane: "b1-budget-grammar".into(),
+        fallback: false,
+        classes: ["widgets", "gadgets"]
+            .iter()
+            .map(|class| Box::<str>::from(*class))
+            .collect(),
+    }])
+    .unwrap();
+}
+
+#[test]
+fn a_budget_of_a_unit_keeps_the_registry_name_and_writes_it_back() {
+    declare_budget_unit();
+    let parsed: LimitCfg = busbar_contract::yaml::from_str(
+        "{ budget: 10000, of: widget_points, per: month, on_exhaustion: finish }",
+    )
+    .unwrap();
+    assert_eq!(parsed.metric, LimitMetric::Budget);
+    assert_eq!(parsed.amount, 10000);
+    assert_eq!(parsed.of, Some("widget_points"));
+    assert_eq!(parsed.per, Some(LimitWindow::Month));
+    assert_eq!(parsed.on_exhaustion, Some(OnExhaustion::Finish));
+    // The name is the declaration's own text, not a copy.
+    assert!(std::ptr::eq(
+        parsed.of.unwrap(),
+        crate::governance::units::unit_name("widget_points").unwrap()
+    ));
+    let encoded = busbar_contract::yaml::to_string(&parsed).unwrap();
+    assert_eq!(
+        encoded.trim(),
+        "budget: 10000\nof: widget_points\nper: month\non_exhaustion: finish"
+    );
+    assert_eq!(
+        busbar_contract::yaml::from_str::<LimitCfg>(&encoded).unwrap(),
+        parsed
+    );
+}
+
+#[test]
+fn a_money_budget_names_no_unit_and_writes_back_byte_identically() {
+    let parsed: LimitCfg =
+        busbar_contract::yaml::from_str("{ budget: 1000000, per: month }").unwrap();
+    assert_eq!(parsed.metric, LimitMetric::Budget);
+    assert_eq!(parsed.of, None);
+    let encoded = busbar_contract::yaml::to_string(&parsed).unwrap();
+    assert_eq!(encoded.trim(), "budget: 1000000\nper: month");
+}
+
+#[test]
+fn of_is_refused_beside_any_metric_but_budget() {
+    declare_budget_unit();
+    for yaml in [
+        "{ requests: 1, of: widget_points, per: day }",
+        "{ widget_points: 1, of: widget_points, per: day }",
+        "{ concurrent: 1, of: widget_points }",
+    ] {
+        let got = refusal(yaml);
+        assert!(
+            got.contains("`of` names the unit a BUDGET counts"),
+            "{yaml}: {got}"
+        );
+    }
+}
+
+#[test]
+fn a_budget_of_no_declared_unit_is_refused_listing_the_units() {
+    declare_budget_unit();
+    let got = refusal("{ budget: 1, of: gizmo_points, per: day }");
+    assert!(
+        got.contains("`gizmo_points` is not a unit any admitted plane ledgers; the units are: "),
+        "{got}"
+    );
+    assert!(
+        got.contains("tokens") && got.contains("widget_points"),
+        "{got}"
+    );
+}
+
+#[test]
+fn a_budget_of_a_unit_validates_its_exhaustion_settings_as_money_does() {
+    declare_budget_unit();
+    let got = refusal("{ budget: 5, of: widget_points, per: day, on_exhaust: downgrade }");
+    assert!(got.contains("requires `downgrade_to: <pool>`"), "{got}");
+    let got = refusal(
+        "{ budget: 5, of: widget_points, per: day, on_exhaust: downgrade, downgrade_to: b }",
+    );
+    assert!(got.contains("requires a `pool:` scope"), "{got}");
+    let parsed: LimitCfg = busbar_contract::yaml::from_str(
+        "{ budget: 5, of: widget_points, per: day, pool: a, on_exhaust: downgrade, downgrade_to: b }",
+    )
+    .unwrap();
+    assert_eq!(parsed.of, Some("widget_points"));
+    assert_eq!(parsed.on_exhaust, Some(OnExhaust::Downgrade));
+    assert_eq!(
+        parsed.downgrade_to.as_ref().map(|s| s.value.as_str()),
+        Some("b")
+    );
+    let got = refusal("{ budget: 5, of: widget_points, per: day, on_exhaustion: cut-stream }");
+    assert!(
+        got.contains("`on_exhaustion: cut-stream` is not accepted"),
+        "{got}"
+    );
+}

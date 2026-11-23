@@ -87,6 +87,7 @@ fn cost(input_utok: f64, cap: u64) -> CostModel {
             enabled: true,
             limits: vec![LimitCfg {
                 selected: None,
+                of: None,
                 metric: LimitMetric::Budget,
                 amount: cap,
                 per: Some(LimitWindow::Day),

@@ -25,6 +25,7 @@ fn raw_cost(rate: f64, fee: i64) -> CostModel {
             enabled: true,
             limits: vec![busbar_kernel::config::groups::LimitCfg {
                 selected: None,
+                of: None,
                 metric: busbar_kernel::config::groups::LimitMetric::Budget,
                 amount: 1_000,
                 per: Some(busbar_kernel::config::groups::LimitWindow::Day),
@@ -496,6 +497,7 @@ async fn scoped_pool_and_ancestor_buckets_keep_exact_raw_counts_and_partial_corr
     holder.1.store(true, std::sync::atomic::Ordering::Relaxed);
     let limit = |pool: Option<&str>| LimitCfg {
         selected: None,
+        of: None,
         metric: LimitMetric::Budget,
         amount: 1_000,
         per: Some(LimitWindow::Day),
