@@ -564,6 +564,9 @@ fn pool_view(pool: &super::PoolCfg) -> Value {
 /// key path of its member map (`models`), each with its provider and core-owned member keys, and
 /// each named group's typed routing ([`pool_view`]).
 fn catalog_views(cfg: &RootCfg) -> Vec<(String, Value)> {
+    use busbar_contract::section::REGISTRATION_HOOKS_KEY;
+    use busbar_contract::yaml::ValueExt;
+
     use crate::plane_driver::provider_catalog::RouteKind;
     let Some(catalogs) = cfg.grammar.provider_catalogs() else {
         return Vec::new();
@@ -601,6 +604,22 @@ fn catalog_views(cfg: &RootCfg) -> Vec<(String, Value)> {
             .collect();
         let mut view = Map::new();
         view.insert(members_key, json!(members));
+        // Section hooks are core-owned names, validated by resolve and retained beside the
+        // plane's bag for native hook binding. The catalog holds only members and groups, so
+        // rebuilding its view from the catalog alone loses this attachment. Project only the
+        // names, never the raw section or any of its plane-owned values.
+        if let Some(hooks) = cfg
+            .endpoint_resources
+            .get(plan.instance.as_str())
+            .and_then(|resource| {
+                resource.downcast_ref::<(&'static str, busbar_contract::yaml::Value)>()
+            })
+            .and_then(|(_, section)| section.get(REGISTRATION_HOOKS_KEY))
+            .and_then(|listed| listed.as_sequence())
+        {
+            let names: Vec<&str> = hooks.iter().filter_map(|hook| hook.as_str()).collect();
+            view.insert(REGISTRATION_HOOKS_KEY.to_owned(), json!(names));
+        }
         for pool in plan.pools().values() {
             if let RouteKind::NamedPool(name) = &pool.kind {
                 view.insert(name.clone(), pool_view(&pool.config));
