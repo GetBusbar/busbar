@@ -136,9 +136,8 @@ pub(crate) fn protocol_auth(
                 (Some(word), Some(style), Some(settings))
                     if !word.is_empty()
                         && !style.is_empty()
-                        && busbar_contract::config::dialect_styles::is_settings_object(
-                            settings,
-                        ) =>
+                        && json::parse_value(settings.as_bytes())
+                            .is_ok_and(|value| value.as_object().is_some()) =>
                 {
                     auth_bindings::ProtocolAuth {
                         word: word.into(),
