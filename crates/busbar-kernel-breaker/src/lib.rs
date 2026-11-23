@@ -35,6 +35,7 @@ use budget::LifetimeBudget;
 use busbar_contract::caps::{Pass, Route};
 use cell::{
     BreakerCell, BreakerState as CellState, BreakerVerdict, CellSnapshot, DeniedBy, ProbeAdmit,
+    ProbeOwner,
 };
 use cfg::BreakerCfg;
 
@@ -113,6 +114,17 @@ pub enum Outcome {
     /// The request was too big for this destination, or the caller's own fault: record nothing,
     /// the destination is healthy either way.
     RecordNothing,
+}
+
+/// An organic request's classified answer and the single-flight probe it won, if any.
+#[derive(Clone, Copy, Debug)]
+pub struct AttemptOutcome<'a> {
+    /// The breaker's reading of this attempt.
+    pub outcome: Outcome,
+    /// The epoch returned at admission. An ordinary request carries none.
+    pub probe_epoch: Option<u64>,
+    /// The plane's explanation of a hard-down, when supplied.
+    pub reason: Option<&'a str>,
 }
 
 mod sealed {
@@ -543,10 +555,7 @@ impl BreakerUnit {
                 let _ = self.hard_down_all(destination, now);
             }
             Outcome::Success => self.fan_out(destination, |_, cell| {
-                if let Some(observed) = suppressed(cell, now) {
-                    let _ = cell.close_if_recoverable(now, observed);
-                }
-                let _ = cell.record_success(now);
+                cell.record_background_success(now, suppressed(cell, now));
             }),
             Outcome::Transient { retry_after } | Outcome::RateLimit { retry_after } => {
                 let max_honored = self.max_honored_retry_after_secs();
@@ -555,6 +564,59 @@ impl BreakerUnit {
                         let _ = cell.record_failure(now, &cfg, retry_after, max_honored);
                     }
                 });
+            }
+        }
+    }
+
+    /// Record a dispatched request. Only a matching admission may resolve a half-open probe.
+    pub fn observe_attempt(
+        &self,
+        member_set: &str,
+        destination: DestinationId,
+        attempt: AttemptOutcome<'_>,
+        cfg: &BreakerCfg,
+        now: u64,
+        _token: &Pass<Route>,
+    ) -> bool {
+        if attempt.outcome == Outcome::HardDown {
+            return self.hard_down_stated(destination, attempt.reason, now);
+        }
+        self.record_outcome(
+            member_set,
+            destination,
+            attempt.outcome,
+            cfg,
+            now,
+            ProbeOwner::Attempt(attempt.probe_epoch),
+        )
+    }
+
+    fn record_outcome(
+        &self,
+        member_set: &str,
+        destination: DestinationId,
+        outcome: Outcome,
+        cfg: &BreakerCfg,
+        now: u64,
+        owner: ProbeOwner,
+    ) -> bool {
+        match outcome {
+            Outcome::RecordNothing => false,
+            Outcome::HardDown => self.hard_down_all(destination, now),
+            Outcome::Success => {
+                let _ = self.on_cell(member_set, destination, |cell| {
+                    cell.count_ok();
+                    cell.record_success_from(now, owner)
+                });
+                false
+            }
+
+            Outcome::Transient { retry_after } | Outcome::RateLimit { retry_after } => {
+                let max_honored = self.max_honored_retry_after_secs();
+                self.on_cell(member_set, destination, |cell| {
+                    cell.record_failure_from(now, cfg, retry_after, max_honored, owner)
+                        .tripped()
+                })
             }
         }
     }
@@ -614,25 +676,14 @@ impl Breaker for BreakerUnit {
         now: u64,
         _token: &Pass<Route>,
     ) -> bool {
-        match outcome {
-            Outcome::RecordNothing => false,
-            Outcome::HardDown => self.hard_down_all(destination, now),
-            Outcome::Success => {
-                let _ = self.on_cell(member_set, destination, |cell| {
-                    cell.count_ok();
-                    cell.record_success(now)
-                });
-                false
-            }
-
-            Outcome::Transient { retry_after } | Outcome::RateLimit { retry_after } => {
-                let max_honored = self.max_honored_retry_after_secs();
-                self.on_cell(member_set, destination, |cell| {
-                    cell.record_failure(now, cfg, retry_after, max_honored)
-                        .tripped()
-                })
-            }
-        }
+        self.record_outcome(
+            member_set,
+            destination,
+            outcome,
+            cfg,
+            now,
+            ProbeOwner::Current,
+        )
     }
 
     fn state(
