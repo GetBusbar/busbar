@@ -165,6 +165,12 @@ fn fold_adjustments_inner(
         row: &'r mut busbar_kernel::governance::MeteringRow,
         class: &str,
     ) -> &'r mut i128 {
+        // The view reads a class from `usage_units` when the row stores it there (a lane of a named
+        // plane files every class, reserved names included, under `usage_units`) and from its column
+        // otherwise: an adjustment moves the count the view reads.
+        if row.usage_units.contains_key(class) {
+            return row.usage_units.get_mut(class).expect("the class is stored");
+        }
         match class {
             busbar_contract::records::UNIT_INPUT => &mut row.tokens_input,
             busbar_contract::records::UNIT_OUTPUT => &mut row.tokens_output,
