@@ -288,7 +288,7 @@ fn an_expired_token_is_refused() {
 fn the_audience_must_match_the_boundary() {
     let ks = keyset();
     let sc = scopes();
-    let aud = "https://mcp.example/a";
+    let aud = "https://api.example.com/a";
     let bound = ks
         .mint(&DelegateMint {
             a: Some(aud),
@@ -301,7 +301,7 @@ fn the_audience_must_match_the_boundary() {
         Err(DelegateVerifyError::AudienceMismatch)
     );
     assert_eq!(
-        ks.verify(&bound.token, IAT, Some("https://mcp.example/b")),
+        ks.verify(&bound.token, IAT, Some("https://api.example.com/b")),
         Err(DelegateVerifyError::AudienceMismatch)
     );
     let plain = mint(&ks);
@@ -317,7 +317,7 @@ fn the_audience_must_match_the_boundary() {
 fn the_delegate_surface_rule_admits_a_protected_audience_only() {
     let ks = keyset();
     let sc = scopes();
-    let aud = "https://mcp.example/a";
+    let aud = "https://api.example.com/a";
     let bound = ks
         .mint(&DelegateMint {
             a: Some(aud),

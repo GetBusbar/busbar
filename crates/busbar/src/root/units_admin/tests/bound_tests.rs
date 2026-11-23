@@ -37,7 +37,7 @@ fn plane(key: &'static str, record_kinds: &'static [&'static str]) -> PlaneDecla
     }
 }
 
-const MCP_KINDS: &[&str] = &["call", "demotion", "approval", "task"];
+const PLANE_A_KINDS: &[&str] = &["call", "demotion", "approval", "task"];
 
 const KERNEL_KINDS: &[&str] = &[
     "audit",
@@ -70,7 +70,7 @@ fn refusal(answer: &AdminAnswer) -> (u16, String) {
 }
 
 #[tokio::test]
-async fn an_admin_record_write_naming_mcp_cannot_alter_a_kernel_demotion_row() {
+async fn an_admin_record_write_naming_plane_a_cannot_alter_a_kernel_demotion_row() {
     let core = crate::root::real_store::core().await;
     let sink = super::live_records(Arc::clone(&core));
     let kernel = AsyncHistory::authorized_upserts(
@@ -79,7 +79,7 @@ async fn an_admin_record_write_naming_mcp_cannot_alter_a_kernel_demotion_row() {
         KERNEL_KINDS.iter().map(|k| k.to_string()),
     )
     .unwrap();
-    let key = demotion_key("mcp", "upstream-a");
+    let key = demotion_key("plane-a", "upstream-a");
     let kept = PlaneRecord {
         kind: KIND_DEMOTION.into(),
         id: key.clone(),
@@ -91,13 +91,13 @@ async fn an_admin_record_write_naming_mcp_cannot_alter_a_kernel_demotion_row() {
             .unwrap(),
     };
     kernel.upsert(kept.view()).await.unwrap();
-    let mcp = plane("mcp", MCP_KINDS);
+    let plane_a = plane("plane-a", PLANE_A_KINDS);
     for attempt in [
-        json::json!({"plane":"mcp","kind":"demotion","id":key,"body":{"nope":true}}),
-        json::json!({"plane":"mcp","kind":"demotion","id":key,"terminal":true,"body":{}}),
+        json::json!({"plane":"plane-a","kind":"demotion","id":key,"body":{"nope":true}}),
+        json::json!({"plane":"plane-a","kind":"demotion","id":key,"terminal":true,"body":{}}),
     ] {
         assert_eq!(
-            refusal(&write(&attempt, &[mcp], &sink).await),
+            refusal(&write(&attempt, &[plane_a], &sink).await),
             (403, "forbidden".into())
         );
     }

@@ -42,7 +42,7 @@ async fn boot_refuses_a_provider_api_key_that_does_not_resolve() {
         "resolves": {"protocol": dialect, "base_url": "https://api.example.com"}
     }))
     .expect("the actual provider catalog entry parses");
-    // Two models, one per provider, in the llm plane's `pools:` block.
+    // Two models, one per provider, in a plane's `pools:` block.
     let plugin_config = crate::root::test_plugins::trusted_config(&directory);
     let deploy = crate::distribution::config_validation_application::boot_read_under(serde_json::json!({
         "providers": {
@@ -168,7 +168,7 @@ async fn boot_starts_a_keyless_lane_declared_none() {
 
     println!("{WITNESS}");
 }
-/// One model of the llm plane's `pools.models`, served through `provider` with one lane slot.
+/// One model of a plane's `pools.models`, served through `provider` with one lane slot.
 fn model_for_provider(provider: &str) -> serde_json::Value {
     serde_json::json!({"provider": provider, "max_concurrent": 1})
 }

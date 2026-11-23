@@ -10,10 +10,10 @@
 //!   upgrade binds that door to exactly that instance: never unauthenticated, never another one.
 //!
 //! - r27 (ARCH-X01 precedent): core keeps `limits.request_body_max_bytes` as its inbound body cap;
-//!   the upgrade COPIES a 1.5.5 value into the LLM plane block's `pools.limits.request_body_max_bytes`
+//!   the upgrade COPIES a 1.5.5 value into the pools plane block's `pools.limits.request_body_max_bytes`
 //!   (never moves it, never overwrites one already there).
 //!
-//! These cases need the LLM plane linked; the r14 case also needs the streaming plane.
+//! These cases need the pools plane linked; the r14 case also needs the streaming plane.
 
 #![cfg(linked_section_pools)]
 
@@ -149,7 +149,7 @@ fn a_1_5_5_signed_twilio_route_stays_bound_to_its_instance_after_migrate() {
     );
 }
 
-/// The LLM plane's root term, as it declares it (`D_ROOT_TERM`).
+/// The pools plane's root term, as it declares it (`D_ROOT_TERM`).
 const POOLS: &str = "pools";
 
 fn body_cap(doc: &Value, section: &[&str]) -> Option<u64> {

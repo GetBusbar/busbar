@@ -1076,7 +1076,7 @@ mod nest_custody {
     }
 
     /// SECURITY, LEDGER S-R11 (cut-root/TESTS.tsv:283; the v1.5.5 case drove the deleted DoorSteps): a
-    /// child carrying a host grant bound to one target of a pooled llm route, on a seat whose walk
+    /// child carrying a host grant bound to one target of a pooled route, on a seat whose walk
     /// cannot be confined to that target (it forwards nothing: no `PortUpstream`), walks nothing: a
     /// grant bound to a pool member and one bound outside the pool are both refused
     /// CONSTRAINTS_UNAVAILABLE before any plane call, money unit, input reservation or frame opens. The
@@ -1086,7 +1086,7 @@ mod nest_custody {
     async fn child_grant_on_a_pooled_llm_target_walks_only_the_target() {
         use busbar_kernel::hook_child::{Cancellation, Constraints, Grant};
         let key = payer();
-        for binding in ["m-anthropic", "m-other"] {
+        for binding in ["m-example", "m-other"] {
             let rig = seat_rig().await;
             let parent = rig.parent(Some(&key));
             let mut child = nest(parent.id, Some(Arc::clone(&key)));
@@ -1250,7 +1250,7 @@ mod nest_custody {
         let mut child = bound_nest(
             parent.id,
             &key,
-            grant_of("m-anthropic", 1_000_000),
+            grant_of("m-example", 1_000_000),
             Arc::default(),
         );
         child.ask.body = b"credential".to_vec();
@@ -1291,7 +1291,7 @@ mod nest_custody {
     #[tokio::test]
     async fn child_grant_on_a_pooled_target_reaches_exactly_that_member_and_is_billed_once() {
         let key = payer();
-        let pooled = Pooled::new(&["m-anthropic", "m-openai"]);
+        let pooled = Pooled::new(&["m-example", "m-example-b"]);
         let rig = seat_rig_walking(
             crate::root::plane_node::node(),
             Some(Arc::clone(&pooled) as Arc<dyn PortUpstream>),
@@ -1300,7 +1300,7 @@ mod nest_custody {
         assert!(pooled.money.set(Arc::clone(&rig.money)).is_ok());
         let parent = rig.parent(Some(&key));
         let served = rig
-            .run_nest(&parent, &granted(parent.id, &key, "m-anthropic"))
+            .run_nest(&parent, &granted(parent.id, &key, "m-example"))
             .await;
         assert_ne!(
             served,
@@ -1309,7 +1309,7 @@ mod nest_custody {
         );
         assert_eq!(
             *pooled.walks.lock().unwrap(),
-            [(Some("m-anthropic".to_owned()), 2, true)],
+            [(Some("m-example".to_owned()), 2, true)],
             "one walk, confined to the granted member alone, under the parent's unit and one capped child unit"
         );
         assert_eq!(
@@ -1325,7 +1325,7 @@ mod nest_custody {
         assert_eq!(rig.frames(), [parent.id], "the child's frame is cleaned up");
         assert_eq!(rig.budget.used(), (0, 0), "the child's input is released");
 
-        let pooled = Pooled::new(&["m-anthropic", "m-openai"]);
+        let pooled = Pooled::new(&["m-example", "m-example-b"]);
         let rig = seat_rig_walking(
             crate::root::plane_node::node(),
             Some(Arc::clone(&pooled) as Arc<dyn PortUpstream>),
@@ -1381,9 +1381,9 @@ mod nest_custody {
         child
     }
 
-    /// The rig over a pooled walk of `m-anthropic` and `m-openai`, its route served `auth`.
+    /// The rig over a pooled walk of `m-example` and `m-example-b`, its route served `auth`.
     async fn pooled_rig(auth: u32) -> (Rig, Arc<Pooled>) {
-        let pooled = Pooled::new(&["m-anthropic", "m-openai"]);
+        let pooled = Pooled::new(&["m-example", "m-example-b"]);
         let rig = seat_rig_set(Setup {
             auth,
             ..Setup::walking(Some(Arc::clone(&pooled) as Arc<dyn PortUpstream>))
@@ -1405,21 +1405,21 @@ mod nest_custody {
                 "another plane",
                 busbar_kernel::hook_child::Grant {
                     plane: "elsewhere".to_string(),
-                    ..grant_of("m-anthropic", 1_000_000)
+                    ..grant_of("m-example", 1_000_000)
                 },
             ),
             (
                 "another operation",
                 busbar_kernel::hook_child::Grant {
                     operation: "PUT".to_string(),
-                    ..grant_of("m-anthropic", 1_000_000)
+                    ..grant_of("m-example", 1_000_000)
                 },
             ),
             (
                 "another target",
                 busbar_kernel::hook_child::Grant {
                     target: "/call/other".to_string(),
-                    ..grant_of("m-anthropic", 1_000_000)
+                    ..grant_of("m-example", 1_000_000)
                 },
             ),
         ] {
@@ -1452,7 +1452,7 @@ mod nest_custody {
             depth: 0,
             delegate: None,
         };
-        let child = bound_nest(1, &key, grant_of("m-anthropic", 1_000_000), Arc::default());
+        let child = bound_nest(1, &key, grant_of("m-example", 1_000_000), Arc::default());
         let (money, creds) = child_admission(&record, &child).expect("admitted");
         assert!(
             Arc::ptr_eq(&money, &key),
@@ -1490,7 +1490,7 @@ mod nest_custody {
             &bound_nest(
                 parent.id,
                 &key,
-                grant_of("m-anthropic", 1_000_000),
+                grant_of("m-example", 1_000_000),
                 Arc::default(),
             ),
         )
@@ -1502,7 +1502,7 @@ mod nest_custody {
         );
         assert_eq!(
             *pooled.walks.lock().unwrap(),
-            [(Some("m-anthropic".to_owned()), 2, true)],
+            [(Some("m-example".to_owned()), 2, true)],
             "only the host-bound child walked: its one member, its unit capped"
         );
         assert_eq!(rig.money.open_units(), 1, "both children are settled");
@@ -1532,7 +1532,7 @@ mod nest_custody {
                 ..GroupCfg::default()
             },
         )]);
-        let pooled = Pooled::new(&["m-anthropic", "m-openai"]);
+        let pooled = Pooled::new(&["m-example", "m-example-b"]);
         let rig = seat_rig_set(Setup {
             cost: priced(5, groups),
             ..Setup::walking(Some(Arc::clone(&pooled) as Arc<dyn PortUpstream>))
@@ -1556,7 +1556,7 @@ mod nest_custody {
         let child = bound_nest(
             parent.id,
             &key,
-            grant_of("m-anthropic", 1_000_000),
+            grant_of("m-example", 1_000_000),
             Arc::default(),
         );
         assert_eq!(
@@ -1583,7 +1583,7 @@ mod nest_custody {
 
     impl PortUpstream for Spending {
         fn reaches_member(&self, member: &str) -> bool {
-            member == "m-anthropic"
+            member == "m-example"
         }
         fn walk<'a>(
             &'a self,
@@ -1657,7 +1657,7 @@ mod nest_custody {
         let child = bound_nest(
             parent.id,
             &key,
-            grant_of("m-anthropic", 20_000),
+            grant_of("m-example", 20_000),
             Arc::default(),
         );
         let reply = rig.run_nest(&parent, &child).await;
@@ -1698,7 +1698,7 @@ mod nest_custody {
         let child = bound_nest(
             parent.id,
             &key,
-            grant_of("m-anthropic", 1_000_000),
+            grant_of("m-example", 1_000_000),
             Arc::default(),
         );
         let reply = rig.run_nest(&parent, &child).await;
@@ -1800,7 +1800,7 @@ mod nest_custody {
             &key,
             busbar_kernel::hook_child::Grant {
                 plane: "other".to_string(),
-                ..grant_of("m-anthropic", 1_000_000)
+                ..grant_of("m-example", 1_000_000)
             },
             Arc::default(),
         );
@@ -1824,7 +1824,7 @@ mod nest_custody {
 
     impl PortUpstream for Cancelling {
         fn reaches_member(&self, member: &str) -> bool {
-            member == "m-anthropic"
+            member == "m-example"
         }
         fn walk<'a>(
             &'a self,
@@ -1854,12 +1854,7 @@ mod nest_custody {
         let parent = rig.parent(Some(&key));
         let cancelled = Arc::new(busbar_kernel::hook_child::Cancellation::default());
         cancelled.cancel();
-        let child = bound_nest(
-            parent.id,
-            &key,
-            grant_of("m-anthropic", 1_000_000),
-            cancelled,
-        );
+        let child = bound_nest(parent.id, &key, grant_of("m-example", 1_000_000), cancelled);
         assert_eq!(
             rig.run_nest(&parent, &child).await,
             NestReply::Unserved(NEST_PARENT_GONE)
@@ -1876,7 +1871,7 @@ mod nest_custody {
         let child = bound_nest(
             parent.id,
             &key,
-            grant_of("m-anthropic", 1_000_000),
+            grant_of("m-example", 1_000_000),
             cancellation,
         );
         let ended = tokio::time::timeout(
@@ -2093,9 +2088,9 @@ mod nest_custody {
         })
     }
 
-    /// The rig over a pooled walk of `m-anthropic`, its money priced by `cost`.
+    /// The rig over a pooled walk of `m-example`, its money priced by `cost`.
     async fn pooled_priced(cost: Arc<CostModel>) -> (Rig, Arc<Pooled>) {
-        let pooled = Pooled::new(&["m-anthropic"]);
+        let pooled = Pooled::new(&["m-example"]);
         let rig = seat_rig_set(Setup {
             cost,
             ..Setup::walking(Some(Arc::clone(&pooled) as Arc<dyn PortUpstream>))

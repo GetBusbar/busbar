@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! C-TRANSPORT-BACKPRESSURE (ABI-MIN3-INTERFACE §14): STREAM_FULL/STREAM_WRITABLE, the stall deadline and the conn
-//! staying up (C1 + L9). Each framer's arm (transport-http h2, transport-grpc, transport-webrtc's data channel:
-//! its own window mark and queue bound, and gRPC `grpc-status` 8 for a stall cut before the head) runs in its repo.
+//! staying up (C1 + L9). Each framer's arm (one per message transport: its own window mark and queue bound, and the transport's
+//! own stall status for a stall cut before the head) runs in that transport's plugin repo.
 //!
 //! The core arms run in busbar-core-connector beside the framed session that holds a full stream (`TransportConn`,
 //! its framer scripted; this crate cannot reach a session's driver), as
@@ -19,6 +19,6 @@
 //!   `stream_full_outside_an_emit_answer_is_a_grammar_breach`, `stream_writable_only_answers_ingest_or_timer`,
 //!   `stream_writable_releases_a_held_stream_and_is_ignored_for_one_not_held`,
 //!   `a_held_stream_takes_no_emit_but_a_reset_or_a_refusal`: the grammar of the two answers.
-//! - The byte-stream arms (HTTP/1.1, WebSocket: core stops at socket writability):
+//! - The byte-stream arms (a plain socket transport: core stops at socket writability):
 //!   `a_peer_that_stops_reading_is_closed_at_the_write_timeout`,
 //!   `partial_socket_writes_resume_the_run_where_the_socket_stopped`.

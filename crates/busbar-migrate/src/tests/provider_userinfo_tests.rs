@@ -31,10 +31,13 @@ fn lifted(text: &str) -> (Value, Vec<String>, Vec<SecretFile>) {
 #[test]
 fn a_userinfo_with_no_credential_becomes_a_basic_binding_and_a_0600_secret_file() {
     let (after, report, secrets) = lifted(&format!(
-        "providers:\n  lan:\n    base_url: https://alice:{PASSWORD}@llm.example/v1\n"
+        "providers:\n  lan:\n    base_url: https://alice:{PASSWORD}@api.example.com/v1\n"
     ));
     let lan = after.at("providers").at("lan");
-    assert_eq!(lan.at("base_url").as_str(), Some("https://llm.example/v1"));
+    assert_eq!(
+        lan.at("base_url").as_str(),
+        Some("https://api.example.com/v1")
+    );
     assert_eq!(lan.at("auth").as_str(), Some("lan-basic"));
     let instance = after.at("identity-providers").at("lan-basic");
     assert_eq!(instance.at("module").as_str(), Some("auth-header"));
@@ -102,7 +105,7 @@ fn a_url_with_no_userinfo_is_left_as_written() {
 #[test]
 fn a_taken_instance_name_is_refused_naming_it() {
     let resolved = busbar_contract::yaml::from_str::<Value>(&format!(
-        "providers:\n  lan:\n    base_url: https://alice:{PASSWORD}@llm.example\n\
+        "providers:\n  lan:\n    base_url: https://alice:{PASSWORD}@api.example.com\n\
          identity-providers:\n  lan-basic: {{module: auth-header}}\n"
     ))
     .expect("yaml");

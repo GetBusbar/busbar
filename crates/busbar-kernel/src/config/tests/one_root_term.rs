@@ -216,7 +216,7 @@ fn every_unreserved_key_reaches_the_plane_unchanged_and_in_order() {
 
 #[test]
 fn the_term_pools_receives_its_plane_keys_with_models_and_limits() {
-    // D1a/D1b: the llm plane states `pools`; `models` and its limits are keys inside that block.
+    // D1a/D1b: a plane states `pools`; `models` and its limits are keys inside that block.
     let block = format!("{PLANE_KEYS}main:\n  members: [m1]\n");
     let text = format!("pools:\n{}", indented(&block));
     let deploy = deploy_from_yaml_str(&text, &grammar(&["pools"]))
