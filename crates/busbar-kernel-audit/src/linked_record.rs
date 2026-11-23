@@ -99,22 +99,22 @@ pub fn chain_record_from_journal_body(
 }
 
 /// Check a complete chain from genesis, including certificates and legacy unit rows.
-pub fn verify_linked_chain(records: &[AuditChainRecord]) -> Result<(), String> {
+pub fn verify_chained_rows(records: &[AuditChainRecord]) -> Result<(), String> {
     walk(records, true)
 }
 
 /// Check continuity within a window. Its first predecessor is context, not independently
 /// authenticated trust; callers must resolve stamp/Bootstrap authority separately.
-pub fn verify_linked_window(records: &[AuditChainRecord]) -> Result<(), String> {
+pub fn verify_chained_window(records: &[AuditChainRecord]) -> Result<(), String> {
     walk(records, false)
 }
 
 impl AuditChain {
     /// Reconstruct the claimed tail of a mixed window, like [`AuditChain::resume`]. This is
     /// NOT integrity or authority verification: boot must retain a damaged tail's position so
-    /// it can report a break without reusing old sequence numbers. Call verify_linked_window
+    /// it can report a break without reusing old sequence numbers. Call verify_chained_window
     /// and the authority walk separately before authenticating history.
-    pub fn resume_linked(records: &[AuditChainRecord]) -> Result<Self, String> {
+    pub fn resume_chained(records: &[AuditChainRecord]) -> Result<Self, String> {
         let mut chain = Self::new();
         for record in records {
             match record {
