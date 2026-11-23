@@ -38,6 +38,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine as _;
+use busbar_contract::crypto::ed25519::SigningKey;
 use serde_json::{json, Value};
 
 /// Set in the environment of the namespaced re-execution of case 1.
@@ -76,8 +79,23 @@ fn http_json(conn: &mut std::net::TcpStream, body: &Value) {
     common::upstream::respond(conn, 200, &body.to_string());
 }
 
+/// The A2A agent's out-of-band root: an unpinned agent is never sighted, never approved and never served
+/// (docs/a2a.md), so the stub signs its card and the config pins it `jws_issuer_key` under this key.
+fn agent_root() -> SigningKey {
+    SigningKey::from_seed(&[11; 32]).expect("an Ed25519 seed")
+}
+
+/// `trust.agents.probe.root.key`: the root's Ed25519 SubjectPublicKeyInfo (RFC 8410), standard base64.
+fn agent_root_spki() -> String {
+    const SPKI_HEAD: [u8; 12] = [
+        0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+    ];
+    STANDARD.encode([&SPKI_HEAD[..], &agent_root().verifying_key().to_bytes()[..]].concat())
+}
+
+/// The agent's card, signed by [`agent_root`] (a JWS over the card without its `signatures`).
 fn agent_card() -> Value {
-    json!({
+    let mut card = json!({
         "name": "e2e agent",
         "description": "answers one message",
         "version": "1",
@@ -89,7 +107,13 @@ fn agent_card() -> Value {
         "supportedInterfaces": [
             { "url": "http://agent.invalid/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0" }
         ],
-    })
+    });
+    let payload = card.to_string();
+    let protected = URL_SAFE_NO_PAD.encode(json!({ "alg": "EdDSA", "kid": "e2e-1" }).to_string());
+    let input = format!("{protected}.{}", URL_SAFE_NO_PAD.encode(payload.as_bytes()));
+    let signature = URL_SAFE_NO_PAD.encode(agent_root().sign(input.as_bytes()));
+    card["signatures"] = json!([{ "protected": protected, "signature": signature }]);
+    card
 }
 
 impl Far {
@@ -445,7 +469,7 @@ agents:
     probe:
       url: "http://127.0.0.1:{far}/a2a"
       allow_private: true
-      pin: unpinned
+      pin: jws_issuer_key
 streams:
   models:
     voice-model:
@@ -465,7 +489,12 @@ decisions:
       provider: typesafe
   rate_card:
     jev-1: {{ units: {{ decision: 1, request: 0, input_tokens: 0, output_tokens: 0 }} }}
+trust:
+  agents:
+    probe:
+      root: {{ mechanism: jws_issuer_key, key: "{agent_root}" }}
 "#,
+            agent_root = agent_root_spki(),
             admin_sha = busbar_contract::redacted::sha256_hex(ADMIN_TOKEN.as_bytes()),
             signing = dir.join("signing.key").display(),
         ),
