@@ -109,6 +109,12 @@ fn a_key_granted_the_sessions_model_is_minted_a_client_secret() {
     let minted = post_json(node.data, MINT, &key, BODY);
 
     assert_eq!(minted.status, 200, "the mint: {}", minted.text());
+    // A verified caller's mint dials the provider exactly once (D9105).
+    assert_eq!(
+        provider.posts(MINT),
+        1,
+        "a verified mint is one provider mint"
+    );
     let secret = secret_of(&minted)
         .unwrap_or_else(|| panic!("a mint states its client secret: {}", minted.text()));
     assert!(
