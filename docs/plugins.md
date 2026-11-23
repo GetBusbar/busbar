@@ -266,10 +266,11 @@ secrets:
 ## Auth plugins (`kind: auth`)
 
 An auth plugin implements the `busbar_plugin_abi::Auth` kind trait (auth contract 4). Its methods
-are `verify` (inbound verification), `login` (hosted login), `outbound` (outbound credential
-preparation), `refresh`, `serve` (public routes) and `frame` (per-message wrapping of a held stream for a
-`STYLE_FRAME` style); the plugin declares the ones it implements
-(`M_VERIFY`, `M_LOGIN`, `M_OUTBOUND`, `M_REFRESH`, `M_SERVE`, `M_FRAME`) and the others answer unsupported. Core
+are `verify` (inbound verification), `verify_io` (inbound verification that needs I/O), `login`
+(hosted login), `outbound` (outbound credential preparation), `refresh`, `serve` (public routes) and
+`frame` (per-message wrapping of a held stream for a `STYLE_FRAME` style); the plugin declares the ones
+it implements (`M_VERIFY`, `M_VERIFY_IO`, `M_LOGIN`, `M_OUTBOUND`, `M_REFRESH`, `M_SERVE`, `M_FRAME`)
+and the others answer unsupported. Core
 retains the policy decisions and credential authority. See [SDK authoring](plugin-sdk-migration-1.6.md).
 
 An identity provider returns **identity only**: who the caller is (`id` + `roles`). Policy (which
