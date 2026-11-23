@@ -15,6 +15,8 @@
 
 mod common;
 mod e2e_support;
+#[path = "e2e_support/signed_card.rs"]
+mod signed_card;
 
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -25,21 +27,24 @@ use e2e_support::{post_json, send, Deployment, Node};
 
 /// The registered agent.
 
-/// The agent's card (A2A v1.0 AgentCard), served unsigned: the registration is `pin: unpinned`.
+/// The agent's card (A2A v1.0 AgentCard), signed by the registration’s out-of-band root.
 fn card() -> Value {
-    json!({
-        "name": "ledger agent",
-        "description": "posts ledger entries",
-        "version": "1",
-        "protocolVersion": "1.0",
-        "capabilities": {},
-        "defaultInputModes": ["text/plain"],
-        "defaultOutputModes": ["text/plain"],
-        "skills": [],
-        "supportedInterfaces": [
-            { "url": "http://agent.invalid/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0" }
-        ],
-    })
+    signed_card::sign_card(
+        json!({
+            "name": "ledger agent",
+            "description": "posts ledger entries",
+            "version": "1",
+            "protocolVersion": "1.0",
+            "capabilities": {},
+            "defaultInputModes": ["text/plain"],
+            "defaultOutputModes": ["text/plain"],
+            "skills": [],
+            "supportedInterfaces": [
+                { "url": "http://agent.invalid/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0" }
+            ],
+        }),
+        &signed_card::key(1),
+    )
 }
 
 const AGENT: &str = "ledger";
@@ -95,16 +100,17 @@ impl Agent {
     }
 }
 
-/// A node registering [`AGENT`] at `agent`, unpinned, at a loopback address.
+/// A node registering [`AGENT`] at `agent`, pinned to its signing root, at a loopback address.
 fn boot(tag: &str, agent: &Agent) -> Node {
     Deployment::new(tag)
         .section(&format!(
             "agents:\n  format: 2\n  insecure_transport: {{ accept: plaintext, reason: \"loopback test agent\" }}\n  \
              agents:\n    {AGENT}:\n      \
              url: \"http://127.0.0.1:{port}/a2a\"\n      allow_private: true\n      \
-             pin: unpinned\n",
+             pin: jws_issuer_key\n",
             port = agent.port,
         ))
+        .section(&signed_card::trust_section(AGENT, &signed_card::root_of(&signed_card::key(1))))
         .boot()
 }
 
