@@ -787,9 +787,13 @@ async fn answered<K: Calls + ?Sized>(
 ) -> Result<(), SessionError> {
     match resolver {
         Some(resolver) if !answer.intents.is_empty() => {
-            for answer in task.resolve(answer, resolver, effects).await? {
+            let mut answers = task.lend_answers();
+            task.resolve(answer, &mut answers, resolver, effects)
+                .await?;
+            for answer in answers.drain(..) {
                 take(task, fed, answer);
             }
+            task.hand_back_answers(answers);
         }
         _ => take(task, fed, answer),
     }
