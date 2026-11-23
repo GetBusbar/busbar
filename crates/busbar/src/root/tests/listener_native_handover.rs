@@ -498,3 +498,33 @@ fn a_declared_query_carrier_is_never_handed_to_the_adopting_transport() {
     );
     assert_eq!(handed_target("/v1/realtime", None), "/v1/realtime");
 }
+
+/// After hand-over a supervisor's cut must beat queued caller input, and leave the
+/// answer open for CR_TIMEOUT instead of ending it as a failed response (1011).
+#[tokio::test(start_paused = true)]
+async fn a_supervisor_cut_stops_adopted_input_without_a_failure_close() {
+    let (http, pipe, until) = bounded();
+    let caller = pipe.caller();
+    assert_eq!(hand(&pipe, vec![head(101)]), Poll::Ready(true));
+    assert_eq!(pipe.caller.limit().hand_over(), Some(until));
+    tokio::time::advance(LIMIT).await;
+    caller
+        .try_send(ClientEvent::Message {
+            flags: MSG_TEXT | MSG_FIN,
+            bytes: b"too late".to_vec(),
+        })
+        .unwrap();
+    // The supervisor owns the clock now; the relay observes its cut, not a second timer.
+    pipe.caller.cut();
+    assert_eq!(next_event(&pipe).await, ClientEvent::Gone);
+    assert_eq!(
+        hand(&pipe, vec![ToClient::End]),
+        Poll::Pending,
+        "the supervisor closes CR_TIMEOUT after the relay's last messages"
+    );
+    assert_eq!(
+        http.taken(),
+        vec![head(101)],
+        "no normal END or late message"
+    );
+}
