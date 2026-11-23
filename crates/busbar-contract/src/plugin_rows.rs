@@ -79,8 +79,9 @@ pub struct Skipped {
     pub reason: String,
     /// Why it was skipped, as the trust evaluator's category: `unsigned`, `tampered`,
     /// `unknown_publisher`, `anti_downgrade`, `untrusted_floored`, `egress_grant`, `retired_key`,
-    /// `revoked`, `superseded` or `external_crypto` (not busbar's own release, on a FIPS crypto
-    /// backend).
+    /// `revoked`, `superseded`, `external_crypto` (not busbar's own release, on a FIPS crypto
+    /// backend) or `crypto_unattested` (busbar's own release, on a FIPS crypto backend, whose
+    /// release seal does not attest the crypto-graph and fips-verify gates).
     pub code: &'static str,
 }
 

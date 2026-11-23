@@ -111,6 +111,53 @@ pub struct Target {
     pub sha256: String,
     /// Length of those bytes.
     pub length: u64,
+    /// What the release attests for this artefact (the `attest` object of its `custom`): the
+    /// crypto backend it was built and checked against and the gates that ran for it. Absent: no
+    /// attestation.
+    pub attest: Option<Attest>,
+}
+
+/// A release signer's statement of what was checked for one artefact. It is threshold-signed in
+/// the release manifest with the rest of the target entry, never stated by the plugin itself.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Attest {
+    /// The crypto backend the artefact was built and checked against, in
+    /// `busbar_crypto::BACKEND` spelling (`software`, `fips`).
+    pub backend: String,
+    /// Gate name to the commit of the gate's own source that ran it (40 lowercase hex).
+    pub gates: BTreeMap<String, String>,
+}
+
+/// The gates a release must attest for a first-party plugin to load on a crypto backend that
+/// admits no external plugin (a FIPS build): `crypto-graph` (the backend is the only crypto in
+/// the graph) and `fips-verify` (each shipped object links the validated module alone and boots
+/// in FIPS mode).
+pub const FIPS_GATES: [&str; 2] = ["crypto-graph", "fips-verify"];
+
+/// The FIPS admission rule over a matched target's attestation: it names `backend` (the linked
+/// backend) and every one of [`FIPS_GATES`]. `Err` says what is missing.
+pub fn fips_attested(attest: Option<&Attest>, backend: &str) -> Result<(), String> {
+    let Some(attest) = attest else {
+        return Err("its release manifest attests no gates for it".to_string());
+    };
+    if attest.backend != backend {
+        return Err(format!(
+            "its release attests the gates for the '{}' crypto backend, not this binary's '{backend}'",
+            attest.backend
+        ));
+    }
+    let missing: Vec<&str> = FIPS_GATES
+        .into_iter()
+        .filter(|gate| !attest.gates.contains_key(*gate))
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "its release does not attest the {} gate(s)",
+            missing.join(" and ")
+        ))
+    }
 }
 
 /// A release manifest, decoded.
@@ -174,6 +221,8 @@ pub struct Verified {
     pub signers: Vec<String>,
     pub keys_version: u64,
     pub targets_version: u64,
+    /// The attestation of the target entry this artefact matched.
+    pub attest: Option<Attest>,
 }
 
 /// Why a sealed plugin was refused. [`SealRefusal::code`] is the audit record's stable token;
@@ -591,6 +640,7 @@ pub(crate) fn verify_release_guarded(
         signers,
         keys_version: kd.version,
         targets_version: td.version,
+        attest: entry.attest.clone(),
     })
 }
 
