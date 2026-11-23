@@ -71,7 +71,7 @@ async fn build_without_group_removes_leaf() {
         "listen": "127.0.0.1:0",
         "providers": {},
         "groups": groups,
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
+        "auth": crate::distribution::rig::native_admin::operator_auth(operator, &signing_key),
         "identity-providers": {},
         "store": { "module": module, "settings": settings },
         "advanced": {  },
