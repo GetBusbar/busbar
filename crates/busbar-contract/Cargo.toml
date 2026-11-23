@@ -23,7 +23,6 @@ serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 # The JSON facade (`json`): sonic-rs, numbers exact (`arbitrary_precision`, workspace row).
 sonic-rs = { workspace = true }
-# `schema` only: `json::SchemaCheck` (tooling and tests; the engine's normal graph keeps none).
 # `axum` only: `json::Body`, the JSON responder.
 serde-saphyr = { workspace = true }
 ciborium = { workspace = true }
@@ -59,7 +58,8 @@ quote = { workspace = true }
 syn = { workspace = true }
 
 [features]
-# `json::SchemaCheck`: JSON Schema over bytes. Tooling (plugin-loader `pack`) and dev edges only.
+# Enables `json::SchemaCheck` for JSON Schema validation over bytes. The kernel uses it in the
+# secret-reference binder and plane provider catalog. Conformance tooling and tests also use it.
 schema = ["busbar-json/schema"]
 
 # `json::Body`: a JSON answer over axum (axum's own `Json` is serde_json's; its `json` stays off).
