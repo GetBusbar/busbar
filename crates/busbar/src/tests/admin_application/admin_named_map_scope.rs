@@ -46,7 +46,10 @@ async fn test_admin_v1_named_map_rejects_an_under_scoped_caller() {
         // The identity provider's key set is a loopback JWKS (docs/configuration.md
         // `outbound.block_private_addresses`).
         "outbound": { "block_private_addresses": false },
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
+        "admin_listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture admin listener" },
+        "plugins": crate::root::test_plugins::trusted_config_document(&directory),
         "store": { "module": module, "settings": settings },
         "advanced": {  },
         "identity-providers": {},
@@ -66,13 +69,26 @@ async fn test_admin_v1_named_map_rejects_an_under_scoped_caller() {
     document["export"] = json::json!({
         "base-metrics": {"module":"prometheus","settings":{"buffer_seconds":60}},
     });
-    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+    // Document writes read the same operator files and source binding as a real deployment.
+    let config_path = directory.join("config.yaml");
+    let providers_path = directory.join("providers.yaml");
+    let config_text = json::to_string(&document).unwrap();
+    std::fs::write(&config_path, &config_text).unwrap();
+    std::fs::write(&providers_path, "{}\n").unwrap();
+    let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
-            document,
+            document.clone(),
             crate::root::test_plugins::trusted_config(&directory),
-        ),
+        )
+        .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
+    app.document_source_fingerprints = Some(
+        busbar_kernel::config::document_patch::SourceFingerprints::from_sources(
+            &config_text,
+            "{}\n",
+        ),
+    );
     assert_eq!(
         app.export_defs["base-metrics"].module, "prometheus",
         "the actual deployment owns its existing export definition"
@@ -85,41 +101,125 @@ async fn test_admin_v1_named_map_rejects_an_under_scoped_caller() {
             .header("content-type", "application/json")
     };
 
-    for section in ["identity-providers", "export"] {
-        let r = viewer(client.get(format!("http://{addr}/api/v1/admin/{section}")))
+    // ADMIN-API-1.6 removed the core named-map routes. Keep both core-definition reads
+    // and all mutation obligations, using the instance views and document write doors.
+    for kind in ["auth", "export"] {
+        let r = viewer(client.get(format!("http://{addr}/api/v1/admin/kinds/{kind}/instances")))
             .send()
-            .await
-            .unwrap();
-        assert_eq!(r.status().as_u16(), 200, "read-only CAN read /{section}");
+            .await;
+        assert!(
+            r.is_ok(),
+            "the authenticated read-only caller reaches /kinds/{kind}/instances: {r:?}"
+        );
+        let r = r.unwrap();
+        assert_eq!(
+            r.status().as_u16(),
+            200,
+            "read-only CAN read /kinds/{kind}/instances"
+        );
+    }
 
-        for (label, req) in [
+    let operator_client = crate::root::test_plugins::operator_client();
+    let settings_url = format!("http://{addr}/api/v1/admin/config/settings");
+    for (section, base) in [
+        ("identity-providers", "test-scope-module"),
+        ("export", "base-metrics"),
+    ] {
+        let definition = document[section][base].clone();
+        let mut replacement = definition.clone();
+        let edited_settings = if section == "identity-providers" {
+            json::to_value(&common::credentials::settings("api://admin-namedmap-spare")).unwrap()
+        } else {
+            json::json!({"buffer_seconds": 120})
+        };
+        replacement["settings"] = edited_settings;
+        let path = format!("/{section}/scope-spare");
+        let settings_path = format!("{path}/settings");
+        for (label, body) in [
             (
-                "put",
-                viewer(client.put(format!("http://{addr}/api/v1/admin/{section}/x")))
-                    .body(r#"{"module":"keys"}"#),
+                "create",
+                json::json!({"document_patch": {"set": {(path.as_str()): definition}}}),
+            ),
+            (
+                "replace",
+                json::json!({"document_patch": {"set": {(path.as_str()): replacement}}}),
             ),
             (
                 "patch-settings",
-                viewer(client.patch(format!(
-                    "http://{addr}/api/v1/admin/{section}/base-metrics/settings"
-                )))
-                .body(r#"{"settings":{}}"#),
+                json::json!({"document_patch": {"set": {(settings_path.as_str()): document[section][base]["settings"].clone()}}}),
             ),
             (
                 "delete",
-                viewer(client.delete(format!("http://{addr}/api/v1/admin/{section}/base-metrics"))),
+                json::json!({"document_patch": {"remove": [path]}}),
             ),
         ] {
-            let r = req.send().await.unwrap();
+            let current = operator_client.get(&settings_url).send().await.unwrap();
+            assert_eq!(
+                current.status().as_u16(),
+                200,
+                "operator reads the config ETag"
+            );
+            let etag = current.headers().get("etag").expect("config ETag").clone();
+            let r = viewer(client.put(&settings_url))
+                .header("If-Match", &etag)
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
             assert_eq!(
                 r.status().as_u16(),
                 403,
                 "read-only cannot {label} /{section}"
             );
-            let body = json::parse_value(&r.bytes().await.unwrap()).unwrap();
-            assert_eq!(body["error"]["code"], "forbidden", "{label} /{section}");
+            let refused = json::parse_value(&r.bytes().await.unwrap()).unwrap();
+            assert_eq!(refused["error"]["code"], "forbidden", "{label} /{section}");
+            // Identical body and precondition: neither a malformed payload nor a missing
+            // route (nor a write by the viewer advancing the ETag) can satisfy this proof.
+            let accepted = operator_client
+                .put(&settings_url)
+                .header("If-Match", etag)
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
+            let status = accepted.status().as_u16();
+            let text = accepted.text().await.unwrap();
+            assert_eq!(status, 200, "operator CAN {label} /{section}: {text}");
         }
     }
+
+    let apply_url = format!("http://{addr}/api/v1/admin/config/apply");
+    let current = operator_client.get(&settings_url).send().await.unwrap();
+    assert_eq!(
+        current.status().as_u16(),
+        200,
+        "operator reads the apply ETag"
+    );
+    let etag = current.headers().get("etag").expect("config ETag").clone();
+    let body = json::json!({"config": document});
+    let refused = viewer(client.post(&apply_url))
+        .header("If-Match", &etag)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        refused.status().as_u16(),
+        403,
+        "read-only cannot apply config"
+    );
+    let refused = json::parse_value(&refused.bytes().await.unwrap()).unwrap();
+    assert_eq!(refused["error"]["code"], "forbidden", "config/apply");
+    let accepted = operator_client
+        .post(&apply_url)
+        .header("If-Match", etag)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    let status = accepted.status().as_u16();
+    let text = accepted.text().await.unwrap();
+    assert_eq!(status, 200, "operator CAN apply the same config: {text}");
     handle.abort();
     println!("{WITNESS}");
 }
