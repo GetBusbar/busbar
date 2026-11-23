@@ -904,7 +904,7 @@ async fn answer(
             let Some(app) = app_of(&ctx.engine) else {
                 return failed(StatusCode::SERVICE_UNAVAILABLE);
             };
-            let allocation = match RequestAllocation::new(
+            let mut allocation = match RequestAllocation::new(
                 invocation.context.clone(),
                 Arc::clone(&app.cost),
                 now_s,
