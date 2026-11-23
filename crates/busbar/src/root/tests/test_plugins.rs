@@ -80,6 +80,22 @@ pub const WEBHOOK_IMAGE: TestImage = TestImage {
     archive: "export-webhook",
 };
 
+/// The neutral reference pull export (`ref_export_pull_image`, `BUSBAR_TEST_REF_EXPORT_PULL_CDYLIB`): a metrics sink
+/// that declares scopes, the host recorder and the one-instance rule. Core's pull-path tests use it, never a product sink.
+pub const REF_EXPORT_PULL_IMAGE: TestImage = TestImage {
+    kind: "export",
+    variable: "BUSBAR_TEST_REF_EXPORT_PULL_CDYLIB",
+    archive: "ref-export-pull",
+};
+
+/// The neutral reference export (`ref_export_image`, `BUSBAR_TEST_REF_EXPORT_CDYLIB`): a logs sink, optionally POSTing
+/// each line to a `url` setting.
+pub const REF_EXPORT_IMAGE: TestImage = TestImage {
+    kind: "export",
+    variable: "BUSBAR_TEST_REF_EXPORT_CDYLIB",
+    archive: "ref-export",
+};
+
 /// Stage every image in `images` into `directory`, each signed as [`FIXTURE_PUBLISHER`] with the key
 /// [`trusted_config`] trusts, its manifest completed from its stamp and header. Returns each image's
 /// stamped module name, in order. An unset or missing image fails naming its variable: never a skip.
@@ -634,4 +650,36 @@ pub fn operator_sha256_of(path: impl AsRef<std::path::Path>) -> String {
 #[cfg(test)]
 pub fn ref_auth_cdylib_path() -> Option<PathBuf> {
     std::env::var_os("BUSBAR_TEST_REF_AUTH_CDYLIB").map(PathBuf::from)
+}
+
+/// The neutral durable fixture Store (`fixture_store_image`, the `fixture-stores` row of `scripts/test-libs.sh`),
+/// named by `BUSBAR_TEST_FIXTURE_STORE_CDYLIB`: a file-backed `kind: store` image that keeps what core commits across a
+/// reopen and a process restart. Core tests that prove core's durability, admin or boot behaviour over *some* real
+/// Store use this, never a vendor product. Unset is a failure naming the variable, never a skip.
+pub fn fixture_store_library() -> PathBuf {
+    fixture_store_image("BUSBAR_TEST_FIXTURE_STORE_CDYLIB")
+}
+
+/// The fixture Store body under its second, distinct identity (`fixture_store_second_image`), named by
+/// `BUSBAR_TEST_FIXTURE_STORE_SECOND_CDYLIB`: the store plugin other than the configured one that an upload or a
+/// rollback test stages.
+pub fn fixture_store_second_library() -> PathBuf {
+    fixture_store_image("BUSBAR_TEST_FIXTURE_STORE_SECOND_CDYLIB")
+}
+
+fn fixture_store_image(variable: &str) -> PathBuf {
+    let path = PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| {
+        panic!("{variable} is unset: it names the fixture Store image (. scripts/test-libs.sh && test_libs); this test never skips")
+    }));
+    assert!(
+        path.is_absolute() && path.is_file(),
+        "{variable} must name an existing image file, got {}",
+        path.display()
+    );
+    path
+}
+
+/// The fixture Store's settings over `directory`: its dataset is the one file `application.store` there.
+pub fn fixture_store_settings(directory: &Path) -> busbar_contract::json::Value {
+    busbar_contract::json::json!({ "path": directory.join("application.store") })
 }
