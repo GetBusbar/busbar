@@ -26,10 +26,10 @@ pub struct ServedBreaker {
 }
 
 impl ServedBreaker {
-    fn fold(&mut self, usable: bool, lane: &LaneBreaker<'_>) {
+    fn fold(&mut self, usable: bool, reported_hard_down: bool, lane: &LaneBreaker<'_>) {
         self.usable |= usable;
         self.cooldown_remaining_s = self.cooldown_remaining_s.max(lane.cooldown_remaining_s);
-        self.hard_down |= lane.reason.is_some();
+        self.hard_down |= reported_hard_down;
     }
 
     /// Dead: no member is usable and a hard-down stated why.
@@ -119,16 +119,17 @@ impl<'s> ServedLanes<'s> {
             .iter()
             .filter_map(|seat| seat.upstream.as_ref())
         {
-            upstream.lane_breakers(now, &mut |lane| {
+            upstream.lane_breakers_with_causes(now, &mut |lane, reported| {
                 if cells {
                     served
                         .cells
                         .entry((lane.pool, lane.model, lane.provider))
                         .or_default()
-                        .fold(lane.ready, &lane);
+                        .fold(lane.ready, reported.pool, &lane);
                 }
                 let held = served.lanes.entry((lane.model, lane.provider)).or_default();
-                held.breaker.fold(lane.suppressed_since.is_none(), &lane);
+                held.breaker
+                    .fold(lane.suppressed_since.is_none(), reported.destination, &lane);
                 if held.reason.is_none() {
                     held.reason = lane.reason;
                 }

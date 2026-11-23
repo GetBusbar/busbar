@@ -29,6 +29,8 @@ The split matters for operator decisions:
 
 Direct routes (`POST /<model>/v1/messages`) and the ad-hoc route (`POST /<provider>/<model>/v1/messages`) use a special lane-default breaker cell (pool name `""`), shared only among direct callers and `/stats`. An active health probe that succeeds clears the breaker in **all** cells for that lane simultaneously.
 
+A named pool's first cell inherits the lane-default state, deadline and failure streak, including a direct route's transient cooldown. A readiness read before creation projects that same state. If the default cell already has a probe in flight, the new cell starts Open and can win its own probe when the deadline permits.
+
 ---
 
 ## What is per-pool vs lane-global
