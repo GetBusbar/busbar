@@ -1084,6 +1084,13 @@ fn normalize_in(
     if applied.text() == seen.as_str() && applied.secrets().is_empty() {
         return Ok(());
     }
+    // The operator's file is about to be rewritten: say which of its top-level sections the settled
+    // answers changed (names only, never a value) and how many secret files are planned beside it.
+    tracing::info!(
+        sections = %changed_sections(seen.as_str(), applied.text()),
+        secret_files = applied.secrets().len(),
+        "config.yaml: the opened instances' settled settings are written back"
+    );
     let wanted = SecureString::from(applied.text());
     // The secret files are written first, under the same lock and only when config.yaml is still
     // the document read: config.yaml never names a `.secret` file that was not written.
@@ -1098,4 +1105,34 @@ fn normalize_in(
         ),
     }
     Ok(())
+}
+
+/// The top-level keys whose value differs between `before` and `after` (added, removed or
+/// changed), comma-separated, in `after`'s order then the removed ones; `?` when either does not
+/// read as a mapping. Names only: a value may hold a secret.
+fn changed_sections(before: &str, after: &str) -> String {
+    use busbar_contract::yaml::{self, Value};
+    let read = |text: &str| match yaml::from_str::<Value>(text) {
+        Ok(Value::Map(pairs)) => Some(pairs),
+        _ => None,
+    };
+    let (Some(before), Some(after)) = (read(before), read(after)) else {
+        return "?".to_owned();
+    };
+    let name = |key: &Value| key.as_text().unwrap_or("?").to_owned();
+    let find = |pairs: &[(Value, Value)], key: &Value| {
+        pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+    };
+    let mut changed: Vec<String> = after
+        .iter()
+        .filter(|(key, value)| find(&before, key).is_none_or(|old| !yaml::same_tree(&old, value)))
+        .map(|(key, _)| name(key))
+        .collect();
+    changed.extend(
+        before
+            .iter()
+            .filter(|(key, _)| find(&after, key).is_none())
+            .map(|(key, _)| format!("-{}", name(key))),
+    );
+    changed.join(",")
 }
