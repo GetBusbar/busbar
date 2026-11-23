@@ -189,10 +189,10 @@ abi_op! {
         bits(flags, PIECE_END_OF_FRAME | PIECE_HAS_CODE | PIECE_HAS_RETRY_AFTER | PIECE_STREAM_FAILED | PIECE_FIELDS | PIECE_CONTINUED | PIECE_TEXT | PIECE_END | PIECE_HAS_DECLARED_LEN | PIECE_WRITABLE | PIECE_INTERIM | PIECE_CODE_HANDOFF);
         // A writable piece is a signal about the stream, never part of a frame: empty, alone.
         deny(p.flags & PIECE_WRITABLE != 0 && (p.len != 0 || p.flags != PIECE_WRITABLE), Contradiction, "framer.piece.writable_not_alone");
-        // Text is a fact about a message, an empty one too: a field block, a failed stream's
-        // reason and a stream's end are none.
+        // Text is a fact about a message, an empty one too: a field block, a failed stream
+        // reason and the end of a stream are none.
         deny(p.flags & PIECE_TEXT != 0 && p.flags & (PIECE_FIELDS | PIECE_STREAM_FAILED | PIECE_END) != 0, Contradiction, "framer.piece.text_not_message");
-        // A stream's end is its own empty piece: bytes on it would be a message the end swallows,
+        // The end of a stream is its own empty piece: bytes on it would be a message the end swallows,
         // and a failed stream or a field block is never the whole end.
         when(p.flags & PIECE_END != 0) {
             deny(p.len != 0, Contradiction, "framer.piece.end_with_bytes");
@@ -207,8 +207,8 @@ abi_op! {
         deny(p.flags & PIECE_CODE_HANDOFF != 0 && p.flags & PIECE_HAS_CODE == 0, Contradiction, "framer.piece.handoff_without_code");
         // A field block is never a failure's reason.
         deny(p.flags & PIECE_FIELDS != 0 && p.flags & PIECE_STREAM_FAILED != 0, Contradiction, "framer.piece.fields_failed");
-        // An empty piece is a whole frame (an empty message, or the stream's end; a writable
-        // piece aside), so it completes its frame; a failed stream's piece is its last, so it
+        // An empty piece is a whole frame (an empty message, or the end of the stream; a writable
+        // piece aside), so it completes its frame; the piece of a failed stream is its last, so it
         // does too.
         deny(((p.len == 0 && p.flags != PIECE_WRITABLE) || p.flags & PIECE_STREAM_FAILED != 0) && p.flags & PIECE_END_OF_FRAME == 0, Contradiction, "framer.piece.end_without_end_of_frame");
         code(status_class, 0u8, STATUS_OTHER);
