@@ -170,6 +170,24 @@ where
     }
 }
 
+impl Secured<crate::raw_progress::TcpCarrier> {
+    /// Wait for input without reading it out of the secured stream. Already buffered TLS
+    /// plaintext and an h2 preface awaiting replay are ready even when the socket is silent.
+    pub async fn readable(&mut self) -> std::io::Result<()> {
+        match &mut self.0 {
+            Layer::Plain(io) => io.get_ref().readable().await,
+            Layer::Tls(io) => io.get_mut().readable().await,
+            Layer::H2(io) => {
+                if io.replayed < H2_PREFACE.len() {
+                    Ok(())
+                } else {
+                    io.io.get_mut().readable().await
+                }
+            }
+        }
+    }
+}
+
 impl<C> futures::io::AsyncWrite for Secured<C>
 where
     C: futures::io::AsyncRead + futures::io::AsyncWrite + Unpin,

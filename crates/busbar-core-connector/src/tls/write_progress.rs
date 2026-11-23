@@ -16,6 +16,8 @@ use busbar_contract::response_delivery::{CarrierFault, CarrierProgress, CarrierP
 use busbar_contract::storage::StorageCredit;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
+use crate::io_compat::IoCompat;
+
 /// Field order covers cancellation: destroy the future and all TLS backing before its credit.
 pub(super) struct FundedHandshake<F> {
     future: Option<F>,
@@ -121,6 +123,27 @@ pub(super) struct TrackedTls<IO> {
     output_bytes: usize,
     // Declared last so TLS record and handshake backing is gone before capacity returns.
     _credit: StorageCredit,
+}
+
+impl TrackedTls<IoCompat<crate::raw_progress::TcpCarrier>> {
+    /// Observe buffered plaintext before waiting on the carrier; the handshake may have read
+    /// the first application record too. Neither check consumes the session's input.
+    pub(super) async fn readable(&mut self) -> io::Result<()> {
+        let buffered = match &mut self.stream {
+            tokio_rustls::TlsStream::Client(stream) => {
+                stream.get_mut().1.reader().into_first_chunk().map(|_| ())
+            }
+            tokio_rustls::TlsStream::Server(stream) => {
+                stream.get_mut().1.reader().into_first_chunk().map(|_| ())
+            }
+        };
+        match buffered {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                self.stream.get_ref().0.get_ref().get_ref().readable().await
+            }
+            result => result,
+        }
+    }
 }
 
 impl<IO> TrackedTls<IO> {
