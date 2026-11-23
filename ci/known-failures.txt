@@ -1,4 +1,4 @@
-# Ratchet (FLOW v2, D-RC-WAIVER): failing test ids. Baseline 405 (run 37494, 2026-11-22 23:56); now exactly the ids failing in run 38189 (integration 88ba1ac4, 2026-11-23 03:21): 123.
+# Ratchet (FLOW v2, D-RC-WAIVER): failing test ids. Baseline 405 (run 37494, 2026-11-22 23:56); now exactly the ids failing in run 38256 (integration d73e9b63, minus the reverted decisions pin): 122.
 # Green-for-merge = compiles, nothing outside this list fails, and nothing on this list passes. The list only shrinks. Empty = true green.
 busbar-ci-checks::bin/busbar-ci-checks::no_serde_json::no_serde_json_tests::no_first_party_code_names_serde_json_outside_the_wave_3_list
 busbar-ci-checks::real_tree::core_tree_has_zero_boundary_findings
@@ -117,7 +117,6 @@ busbar-default::plugin_matrix::zero_planes_no_auth
 busbar-default::secret_source_scan::every_linked_door_plane_is_driven
 busbar-default::upgrade_1_5_5_rewritten_fixtures::a_1_5_5_mcp_block_boots_migrated_and_its_endpoint_serves
 busbar-kernel::architecture::arch::escapes::unsafe_lives_only_in_busbar_ffi_and_never_rises
-busbar-kernel::architecture::arch::lints::single_impl_traits_late_binding_and_capability_minting_stay_frozen
 busbar-plugin-abi::kinds::tests::growth_items::every_replaced_tag_is_retired
 busbar-plugin-loader::adapters::tests::retired_items::a_describe_stating_a_retired_route_credential_header_is_refused
 busbar-plugin-loader::adapters::tests::retired_items::a_describe_stating_any_retired_plane_tag_is_refused
