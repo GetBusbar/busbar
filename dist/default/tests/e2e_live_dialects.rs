@@ -827,7 +827,7 @@ fn budget_session(door: BudgetDoor) {
     }));
     let url = format!("ws://127.0.0.1:{}", far.port);
     let rates = format!(
-        "  rate_card:\n    {}:\n      units: {{ text_tokens_in: 1000, text_tokens_out: 1000, audio_tokens_in: 0, audio_tokens_out: 0, audio_seconds_in: 0, image_tokens_in: 0, video_tokens_in: 0, tool_calls: 0, session: 0 }}\n",
+        "  rate_card:\n    {}:\n      units: {{ text_tokens_in: 1000, text_tokens_out: 1000, audio_tokens_in: 0, audio_tokens_out: 0, audio_seconds_in: 0, image_tokens_in: 0, video_tokens_in: 0, tool_calls: 0 }}\n",
         door.model()
     );
     let settings = format!("{PLAINTEXT}{rates}");
@@ -970,7 +970,7 @@ fn budget_session(door: BudgetDoor) {
     for (class, expected) in [
         ("text_tokens_in", "9"),
         ("text_tokens_out", "3"),
-        ("session", "1"),
+        ("per_session", "1"),
     ] {
         assert_eq!(
             classes.get(class).map(String::as_str),

@@ -429,7 +429,7 @@ fn e2e_realtime_finish_budget_still_ends_at_session_max_secs_and_settles_once() 
          \x20 session_max_secs: 5\n\
          \x20 rate_card:\n\
          \x20   test-model:\n\
-         \x20     units: { text_tokens_in: 1000, text_tokens_out: 1000, audio_tokens_in: 0, audio_tokens_out: 0, audio_seconds_in: 0, image_tokens_in: 0, video_tokens_in: 0, tool_calls: 0, session: 0 }\n\
+         \x20     units: { text_tokens_in: 1000, text_tokens_out: 1000, audio_tokens_in: 0, audio_tokens_out: 0, audio_seconds_in: 0, image_tokens_in: 0, video_tokens_in: 0, tool_calls: 0 }\n\
          \x20 fees: { per_request: 0, per_session: 0 }\n",
     ))
     .section("groups:\n  finishing:\n    limits:\n      - { budget: 1, per: total, on_exhaustion: finish }\n")
