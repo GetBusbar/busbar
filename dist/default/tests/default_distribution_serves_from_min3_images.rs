@@ -667,7 +667,9 @@ fn an_mcp_block_with_a_canonical_uri_and_no_issuer_boots() {
 /// and a key bound to no audience, are refused there with the one unverified answer (401).
 #[test]
 fn the_documented_mcp_canonical_uri_is_the_planes_audience_and_binds_it() {
-    let node = Node::boot_with_planes(None, true, true);
+    // A route is mounted only where a configured model routes to its plane: the audience is judged on a mounted /mcp.
+    let upstream = spawn_upstream();
+    let node = Node::boot_with_planes(Some(&upstream), true, true);
     let initialize = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"min3-audience","version":"1"}}}"#;
     let post = |token: &str| {
         exchange(
