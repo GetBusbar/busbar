@@ -575,6 +575,69 @@ fn a_channel_message_reaches_the_plane_as_a_from_upstream_piece_and_its_write_re
     );
 }
 
+/// OUTPUT-GATE-COVERAGE (pm/OUTPUT-GATE-DESIGN.md sections 3, 4, fail closed): on a unit whose selection holds an
+/// output gate, what the plane hands the client for a channel's delivery (the carrier's pump) is content like an
+/// upstream's: it reaches the client only through its output gates. One the plane stated no OUTPUT for is
+/// refused, never handed on, and the held session ends with the refusal.
+#[test]
+fn gated_unit_carrier_delivery_without_output_never_reaches_the_client() {
+    let rig = rig(
+        FakeChannels {
+            preload: Mutex::new(vec![ChannelMsg::Message(b"world".to_vec().into())]),
+            ..FakeChannels::default()
+        },
+        &["member"],
+    );
+    let plane = plane(
+        vec![It::Channel],
+        vec![
+            vec![It::ExMsg(1, MSG_ASK, b"hello")],
+            // The answer to the channel's delivery: content with no OUTPUT stated.
+            vec![
+                It::Respond(200),
+                It::Body(b"got world"),
+                It::End,
+                It::Finish,
+            ],
+        ],
+    );
+    let gate = crate::plane_driver::port_upstream::tests::Gated::new(
+        None,
+        crate::config::DEFAULT_OUTPUT_WINDOW_BYTES,
+    );
+    let session = rig.carrier.session_with_budget(Some(rig.budget.unit()));
+    session.map.point("member");
+    let store = Store;
+    let resolver = Resolver::new(&store, Some([1; 32])).with_channels(&session.host);
+    let refusals = CoreRefusals::new();
+    let drive: Drive<'_> = Drive {
+        resolver: &resolver,
+        members: None,
+        send: None,
+        dialect: "x",
+        refusals: &refusals,
+        effects: &gate,
+        books: &NoBooks,
+        carrier: Some(&session),
+    };
+    let result = finish(run_session(&plane, &req(), b"{}", drive));
+    assert_eq!(
+        plane.log.lock().unwrap().len(),
+        2,
+        "the channel's message was delivered to the plane"
+    );
+    assert_eq!(
+        gate.screened(),
+        [None],
+        "the delivery's content went to the gate, with no document stated"
+    );
+    let delivered = result.as_ref().ok().map(|ran| statuses(&ran.client));
+    assert!(
+        matches!(result, Err(SessionError::HookRefused(_))),
+        "the refused delivery ends the session with the refusal; client got {delivered:?}"
+    );
+}
+
 #[test]
 fn a_channel_with_no_target_upstream_is_a_p_error_and_the_session_ends() {
     let rig = rig(FakeChannels::default(), &["member"]);
