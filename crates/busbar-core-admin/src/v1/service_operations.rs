@@ -1605,7 +1605,7 @@ pub(super) fn project_usage_rows_with_observations(
     }
 
     let mut total = UsageRollup::default();
-    let mut by_member: std::collections::BTreeMap<(String, String), UsageRollup> =
+    let mut by_member: std::collections::BTreeMap<(String, String, &'static str), UsageRollup> =
         std::collections::BTreeMap::new();
     let mut by_key: std::collections::BTreeMap<String, UsageRollup> =
         std::collections::BTreeMap::new();
@@ -1616,7 +1616,11 @@ pub(super) fn project_usage_rows_with_observations(
         for aggregate in [
             &mut total,
             by_member
-                .entry((row_member(&r.model).to_owned(), r.provider.clone()))
+                .entry((
+                    row_member(&r.model).to_owned(),
+                    r.provider.clone(),
+                    lane_plane(&r.model),
+                ))
                 .or_default(),
             by_key.entry(r.key_id.clone()).or_default(),
         ] {
@@ -1633,7 +1637,11 @@ pub(super) fn project_usage_rows_with_observations(
         for aggregate in [
             &mut total,
             by_member
-                .entry((rated_subject.to_string(), record.destination.clone()))
+                .entry((
+                    rated_subject.to_string(),
+                    record.destination.clone(),
+                    lane_plane(&record.rated_subject),
+                ))
                 .or_default(),
             by_key.entry(record.principal.clone()).or_default(),
         ] {
@@ -1666,8 +1674,9 @@ pub(super) fn project_usage_rows_with_observations(
     }
     let by_member = by_member
         .into_iter()
-        .map(|((member, provider), usage)| {
+        .map(|((member, provider, plane), usage)| {
             Ok(MemberUsageView {
+                attributes: served_facts(plane, &member),
                 member,
                 upstream: provider,
                 usage: usage.project()?,
@@ -1773,6 +1782,34 @@ fn row_member(model: &str) -> &str {
     model
         .split_once(busbar_kernel::cost::PLANE_LANE_SEP)
         .map_or(model, |(_, member)| member)
+}
+
+/// The registry key of the plane a ledgered lane (`<plane><sep><member>`) belongs to; an
+/// unqualified lane belongs to the fallback plane. Empty when no installed plane owns it.
+fn lane_plane(lane: &str) -> &'static str {
+    use busbar_kernel::plane_driver::registry::{plane_decl_for, plane_decls};
+    lane.split_once(busbar_kernel::cost::PLANE_LANE_SEP)
+        .and_then(|(plane, _)| plane_decl_for(plane))
+        .or_else(|| plane_decls().iter().copied().find(|decl| decl.fallback))
+        .map_or("", |decl| decl.key)
+}
+
+/// THE FACTS OF A MEMBER ROW (D394): each fact `plane` declared its records carry that core fills
+/// from the member that served the unit (`AttributeSource::Served`), under the plane's name,
+/// holding the row's member. Only those are constant over the units one row sums; a fact filled
+/// from what the request named varies per unit and stays on `/records`.
+fn served_facts(plane: &str, member: &str) -> std::collections::BTreeMap<String, String> {
+    use busbar_contract::plane::AttributeSource;
+    let Some(decl) = busbar_kernel::plane_driver::registry::plane_decl_for(plane) else {
+        return std::collections::BTreeMap::new();
+    };
+    if member.is_empty() {
+        return std::collections::BTreeMap::new();
+    }
+    (decl.record_attributes.iter())
+        .filter(|attribute| attribute.source == AttributeSource::Served)
+        .map(|attribute| (attribute.name.to_owned(), member.to_owned()))
+        .collect()
 }
 
 fn row_instance(provider: &str) -> String {
