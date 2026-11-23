@@ -662,7 +662,8 @@ mod inspect_tests {
                 crate::root::test_plugins::BUILD_LOADER_EXAMPLES,
             )
         });
-        let manifest = crate::root::test_plugins::native_manifest("store", &path, "acme");
+        let manifest =
+            crate::root::test_plugins::native_manifest_pack_refuses("store", &path, "acme");
         let name = manifest.name.clone();
         let lib = std::fs::read(&path).expect("the bomb image reads");
         let tarball = crate::root::loader::tarball::package(&manifest, "lib.so", &lib)
@@ -708,7 +709,8 @@ mod inspect_tests {
         });
         let lib = std::fs::read(&path).expect("the bomb image reads");
         let key = SigningKey::from_bytes(&[0x44; 32]);
-        let manifest = crate::root::test_plugins::native_manifest("store", &path, "acme");
+        let manifest =
+            crate::root::test_plugins::native_manifest_pack_refuses("store", &path, "acme");
         let name = manifest.name.clone();
         let manifest = sign(&key, manifest, &lib);
         let tarball = crate::root::loader::tarball::package(&manifest, "lib.so", &lib)

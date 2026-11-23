@@ -1510,6 +1510,14 @@ fn build(
     // Both boot and --validate build this registry before opening any instance. A named
     // store must resolve here, before unrelated semantic errors can hide its refusal.
     if let Some(store) = cfg.store.as_ref() {
+        // A blank module names no image: refuse it as the config validator words it, not as a
+        // missing image.
+        if store.module.trim().is_empty() {
+            return Err(busbar_kernel::diagnostics::coded::config_store_invalid(
+                "store.module must be non-empty; name the configured Store plugin",
+            )
+            .to_string());
+        }
         let identity = registry.identity_of(&store.module).ok_or_else(|| {
             busbar_contract::upgrade::unknown_module(format!(
                 "store.module: '{}' has no admitted MIN-3 image; install a signed store plugin \
