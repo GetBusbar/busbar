@@ -2249,7 +2249,26 @@ pub async fn drive<S>(
     conn: TransportConn,
     io: S,
     progress: Arc<dyn CarrierProgressReader>,
+    wiring: Wiring,
+) -> Outcome<S>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    drive_with_feed_end(conn, io, progress, wiring, None).await
+}
+
+/// Core's policy for closing a connection when a truncated feed has drained. It is
+/// consulted only at feed EOF, after earlier pieces and their transport output flushed.
+pub type FeedEnd = Arc<dyn Fn(u64) -> Option<u32> + Send + Sync>;
+
+/// Drive with a core-owned feed completion policy, for an adopted connection whose
+/// deadline ending must be delivered before core closes it. No plugin wire changes.
+pub async fn drive_with_feed_end<S>(
+    conn: TransportConn,
+    io: S,
+    progress: Arc<dyn CarrierProgressReader>,
     mut wiring: Wiring,
+    feed_end: Option<FeedEnd>,
 ) -> Outcome<S>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -2529,6 +2548,18 @@ where
                 }
             }
             Step::Feed(Next::Piece(stream, None)) => {
+                if let Some(reason) = feed_end.as_ref().and_then(|policy| policy(stream)) {
+                    return close_by_core(
+                        conn,
+                        io,
+                        reason,
+                        wiring.write_timeout,
+                        wiring.drain_grace,
+                        &wiring.counters,
+                        &mut clock,
+                    )
+                    .await;
+                }
                 // Core's feed ended before the stream did: end it refused, in core's words. The
                 // owner's answer was cut: its record is what stood, never `whole`.
                 let head_sent = task

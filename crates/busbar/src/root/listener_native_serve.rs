@@ -420,7 +420,7 @@ async fn supervise(
     let (close, closed) = oneshot::channel();
     let mut close = Some(close);
     // Boxed: the driver future is large and an idle connection holds only the pointer.
-    let mut driver = Box::pin(session::drive(
+    let mut driver = Box::pin(session::drive_with_feed_end(
         conn,
         io,
         progress,
@@ -435,6 +435,7 @@ async fn supervise(
             // idle (`serve_admitted`).
             read_holders: Some(holders),
         },
+        None,
     ));
     let mut driver_done = false;
     let mut input_open = true;
@@ -662,7 +663,12 @@ async fn supervise(
                             &native.limits,
                         ) {
                             Ok(next) => {
-                                driver.set(session::drive(next.conn, next.io, next.progress, next.wiring));
+                                let limit = Arc::clone(&next.limit);
+                                let feed_end: session::FeedEnd = Arc::new(move |stream| {
+                                    (stream == super::handover::ADOPTED_STREAM && limit.reached())
+                                        .then_some(CR_TIMEOUT)
+                                });
+                                driver.set(session::drive_with_feed_end(next.conn, next.io, next.progress, next.wiring, Some(feed_end)));
                                 close = Some(next.close);
                                 lanes = session::CoreLanes::made(session::CoreEnds {
                                     registrations: next.registrations,
@@ -791,20 +797,7 @@ async fn supervise(
                     _ => {},
                 }
             },
-            // The session cut at its limit has nothing more to write: the engine ends it, as timed
-            // out (CR_TIMEOUT), and its unit settles once as a cut answer. Last of all: the answer
-            // and the adopted session are driven first, so its plane's last messages are fed to
-            // the session before the close.
-            () = poll_fn(|cx| adopted.as_ref().expect("guarded").limit.poll_over(cx)),
-                if close.is_some() && adopted.as_ref().is_some_and(|side| side.ending) => {
-                tracing::info!(
-                    listener = %native.slot,
-                    admin = native.admin.is_some(),
-                    "an upgraded session ended at its plane's stated ceiling (CR_TIMEOUT)"
-                );
-                input_open = false;
-                session_limit_reached(&ingress, &mut waiting, &mut close);
-            },
+
         }
     }
     if heads > answered {
