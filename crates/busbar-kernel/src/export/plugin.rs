@@ -16,7 +16,7 @@ use super::projection::resolve_projection;
 #[cfg(test)]
 use crate::config::ExportCfg;
 pub(crate) use crate::off_path::export::{
-    check, check_one_instance, configured_instance, linked_modules, one_instance, probe,
+    check, check_one_instance, configured_instance, installed_modules, one_instance, probe,
     queue_refresh, refresh_pending, scrape_instance,
 };
 #[cfg(test)]
