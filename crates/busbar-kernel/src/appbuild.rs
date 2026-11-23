@@ -2500,8 +2500,11 @@ async fn build_app_native(
     }
     let admin_modules = Arc::new(admin_modules);
 
-    let route_decls =
+    let mut route_decls =
         crate::export::route_projection(&cfg_export, prior.map(|app| app.exports.as_ref()));
+    if let Some(prior) = prior {
+        prior.plugin_routes.retain_persistent(&mut route_decls);
+    }
     let plugin_routes = std::sync::Arc::new(crate::plugin_routes::build_route_table(route_decls)?);
 
     let boot_route_paths = prior.map_or_else(
