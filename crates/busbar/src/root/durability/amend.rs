@@ -56,8 +56,8 @@ fn body(amendment: &Amendment) -> Vec<u8> {
             }
             body.text(&a.authorised_by).text(&a.reason).num(a.wall);
 
-            if let Some(pool) = &a.pool {
-                body.text(pool);
+            if let Some(member_group) = &a.pool {
+                body.text(member_group);
             }
         }
     }

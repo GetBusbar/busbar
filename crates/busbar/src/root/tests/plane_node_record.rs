@@ -35,7 +35,7 @@ impl Rig {
     async fn new(cards: Option<crate::root::kernel::PinnedHistory>) -> Self {
         let store = crate::root::durability::tests::NativeFixture::new(7).await;
         let book = Arc::new(Mutex::new(store.book().await));
-        let node = Arc::new(Node::with_cards(Arc::new(move || cards.clone())));
+        let node = Arc::new(Node::with_rate_cards(Arc::new(move || cards.clone())));
         node.bind_book(Arc::clone(&book));
         let post = Arc::new(NodeEndPost::new(Arc::clone(&node)));
         Self {
@@ -190,7 +190,7 @@ async fn a_borrowed_unit_seals_its_verified_destination() {
             attempt: 1,
             pool: Text::EMPTY,
             destination: busbar_contract::DestinationId::new(0),
-            lane: Some(lane),
+            lane: Some(Text::fixed(DESTINATION)),
             unit: dialled,
         }),
         Ok(()),
@@ -326,7 +326,7 @@ fn pinned(entries: Vec<(u64, Author)>) -> crate::root::kernel::PinnedHistory {
         head = history.append(busbar_kernel_ledger::cost::PriceEntryDraft {
             effective_from,
             effective_until: None,
-            rate_card: crate::root::kernel::card_from_config(
+            rate_card: crate::root::kernel::rate_card_from_config(
                 std::iter::empty::<(&str, busbar_contract::billing::RawTierRates)>(),
                 0,
                 false,
@@ -495,7 +495,7 @@ async fn a_served_unit_seals_the_dials_its_walk_reported() {
             attempt: 1,
             pool: Text::EMPTY,
             destination: busbar_contract::DestinationId::new(0),
-            lane: Some(LaneId::new(DESTINATION)),
+            lane: Some(Text::fixed(DESTINATION)),
             unit: seen,
         }),
         Ok(()),
