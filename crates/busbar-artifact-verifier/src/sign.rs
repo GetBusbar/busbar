@@ -1598,7 +1598,7 @@ const fn fips_backend_selected() -> bool {
 
 /// The linked crypto backend's name (`busbar_crypto::BACKEND`), the one a release attests its
 /// gates for. Under the [`FipsBackend`] test seam it is the FIPS backend's name, `fips`.
-fn linked_backend() -> &'static str {
+fn selected_backend() -> &'static str {
     if fips_backend_selected() {
         "fips"
     } else {
@@ -1649,7 +1649,7 @@ fn backend_admission(
             first_party: true, ..
         }) = &judged
         {
-            let backend = linked_backend();
+            let backend = selected_backend();
             if let Err(missing) = crate::release_trust::fips_attested(attest, backend) {
                 return Err(Rejected::new(
                     RejectKind::CryptoUnattested,
