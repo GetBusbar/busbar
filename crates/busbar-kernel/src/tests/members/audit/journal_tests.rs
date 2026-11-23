@@ -793,7 +793,7 @@ fn the_delegate_tail_is_sealed_journalled_digested_and_bound_to_the_mint_row() {
         ["b", "a"].into_iter().map(str::to_owned).collect(),
     )]);
     let ch = [ChainLink {
-        j: keys.new_token_id("vk_root", EXP).expect("an id"),
+        j: keys.new_token_id("vk_root", None, EXP).expect("an id"),
         c: Some(9_000_000),
     }];
     let minted = keys
