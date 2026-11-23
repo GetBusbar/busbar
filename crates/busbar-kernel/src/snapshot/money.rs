@@ -163,7 +163,7 @@ pub(super) async fn refresh_governance_gauges(
                 remaining,
             );
         }
-        for (member, tokens) in view.members {
+        for (member, tokens) in view.lanes {
             for (tier, v) in crate::governance::token_series(&member, &tokens) {
                 set_count_gauge(
                     metrics::gauge!(
