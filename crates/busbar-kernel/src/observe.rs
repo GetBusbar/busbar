@@ -342,11 +342,7 @@ fn fold_diagnostic(
     let level = clamp_level(d.level, diag.severity);
 
     if grants.first_party() {
-        let fields: Vec<(String, String)> = d
-            .ordered_fields()
-            .into_iter()
-            .take(MAX_DIAG_FIELDS)
-            .collect();
+        let fields = d.ordered_fields_up_to(MAX_DIAG_FIELDS);
         sink.diagnostic(diag, tracing_level(level), &d.message, &fields, true);
         return;
     }
