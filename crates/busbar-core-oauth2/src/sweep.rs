@@ -20,6 +20,29 @@ use crate::shared::{
 };
 
 impl Shared {
+    /// Every consent of `subject`, found by its subject index: the listing is the answer, read off
+    /// the request path.
+    pub(crate) async fn consents_of(
+        &self,
+        subject: &str,
+    ) -> Result<Vec<std::sync::Arc<oauth_as::consent::ConsentRecord>>, StorageError> {
+        let (_, _, _, ix) = self
+            .read_cell::<SubjectIndex>(SUBJECT_INDEX, &digest(subject))
+            .await?;
+        let mut out = Vec::new();
+        for client in ix.clients.into_keys() {
+            out.extend(
+                self.bucket(&client)
+                    .await?
+                    .consents
+                    .into_values()
+                    .filter(|c| c.subject.as_ref() == subject)
+                    .map(std::sync::Arc::new),
+            );
+        }
+        Ok(out)
+    }
+
     /// Every record of kind `name`, read page by page: the sweeps' off-path read of a whole kind.
     pub(crate) async fn list<T: DeserializeOwned>(
         &self,
