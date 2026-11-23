@@ -63,7 +63,7 @@ struct Subject {
     /// A sighting has matched the pin since it was set.
     confirmed: bool,
     ledger: Ledger,
-    /// The operator's item decisions (core-admin): `Some(digest)` approved at it, `None` revoked.
+    /// The operator's item rulings (core-admin): `Some(digest)` approved at it, `None` revoked.
     /// Each wins over the item's configured approval.
     granted: BTreeMap<String, Option<String>>,
     /// Each item's last SIGHTING: the digest the plane's live re-fetch reported it offered at.
@@ -344,7 +344,7 @@ pub struct RulingRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decided_at: Option<u64>,
     /// The request's `Idempotency-Key` (the client's operation id), echoed so the client can join
-    /// the decision to its own record. `None` without one, and for plane and kernel decisions.
+    /// the decision to its own record. `None` without one, and for plane and kernel rulings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation: Option<String>,
 }
