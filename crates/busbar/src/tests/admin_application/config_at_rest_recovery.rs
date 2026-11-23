@@ -93,48 +93,41 @@ async fn unchanged_admin_reload_retries_at_rest_maintenance_after_store_recovery
             settings.is_object(),
             "the actual store settings are an object"
         );
-        let operator = crate::root::test_plugins::bind_operator();
+        let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+        let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
         let document = json::json!({
             "providers": {},
+            "listen_insecure_transport": {"accept": ["plaintext"], "reason": "test fixture listener"},
+            "admin_listen_insecure_transport": {"accept": ["plaintext"], "reason": "test fixture listener"},
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
-            "auth": { "chain": [], "admin_auth": [operator] },
+            "auth": { "chain": ["anonymous"], "admin_auth": [operator] },
             "store": { "module": module, "settings": settings },
             "advanced": {  },
         });
-        let deploy = busbar_kernel::config::deploy_from_deserializer(
-            &document,
-            &crate::root::boot::axis_test_grammar(),
+        // Faults decorate the boot's admitted Store, so native listeners, reloads and
+        // credential maintenance all use the same backend and its original custody.
+        let captured = Arc::new(std::sync::OnceLock::new());
+        let capture = Arc::clone(&captured);
+        let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
+            crate::distribution::rig::native_admin::AdminServing::new(
+                document.clone(),
+                plugin_config,
+            )
+            .without_book()
+            .decorate_store(move |backend| {
+                let store = RewrapStore::new(backend);
+                capture
+                    .set(Arc::clone(&store))
+                    .unwrap_or_else(|_| panic!("the deployment opens its Store once"));
+                store
+            }),
         )
-        .expect("the product deployment parses");
-        let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-            .expect("the product deployment resolves");
-        let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-        let rules = Arc::new(crate::root::door_steps::Rules::default())
-            as Arc<dyn busbar_kernel::appbuild::RootRules>;
-        let crate::root::min3_boot::fixture::Fixture {
-            backend: native,
-            rules,
-            owners: _owners,
-        } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-            .await
-            .expect("the actual native Store bootstraps");
-        let store = RewrapStore::new(native);
-        let core = crate::root::real_store::core_over(store.clone()).await;
-        let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-            crate::root::test_plugins::plaintext_listeners(config),
-            plugin_config,
-            None,
-            Default::default(),
-            Default::default(),
-            (None, None),
-            None,
-            &rules,
-            Some(core.clone()),
-            false,
-        )
-        .await
-        .expect("the actual product builds the swap deployment");
-        limits.stage_boot();
+        .await;
+        let store = captured
+            .get()
+            .expect("the admitted Store was decorated")
+            .clone();
+        let core = prepared.core();
         let boot_calls = app
             .governance
             .as_ref()
@@ -148,13 +141,6 @@ async fn unchanged_admin_reload_retries_at_rest_maintenance_after_store_recovery
             .boot_in_store(None)
             .await
             .expect("the actual rate history boots before rates are committed");
-        limits
-            .keep()
-            .await
-            .expect("the booted actual rates and limits commit");
-        if let Some(rotate) = rotate {
-            rotate.await;
-        }
         let dir = directory.clone();
         let config_path = dir.join("config.yaml");
         let providers_path = dir.join("providers.yaml");
@@ -205,25 +191,8 @@ async fn unchanged_admin_reload_retries_at_rest_maintenance_after_store_recovery
             })
             .await
             .unwrap();
-        let actual_plugins = app.plugins_cfg.clone();
-        drop(app);
-        let cfg = busbar_kernel::config::resolve(&deploy, &Default::default())
-            .expect("the actual config resolves");
-        let (mut app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-            crate::root::test_plugins::plaintext_listeners(cfg),
-            actual_plugins,
-            None,
-            Default::default(),
-            Default::default(),
-            (None, None),
-            None,
-            &rules,
-            Some(core.clone()),
-            false,
-        )
-        .await
-        .expect("normal composition uses the precise actual-Store primitive fault wrapper");
-        limits.stage_boot();
+        // Seed the durable plaintext before startup hydration and native serving.
+        // The first reload must commit even when its maintenance cannot wrap it.
         let boot_calls = app
             .governance
             .as_ref()
@@ -232,7 +201,7 @@ async fn unchanged_admin_reload_retries_at_rest_maintenance_after_store_recovery
             .expect("actual boot Store calls");
         assert!(
             Arc::ptr_eq(&boot_calls, &core),
-            "the rebuilt App retains its original CoreStore"
+            "the boot App retains its admitted CoreStore"
         );
         assert!(
             crate::root::kernel::ROOT_RATE_CARD
@@ -241,13 +210,6 @@ async fn unchanged_admin_reload_retries_at_rest_maintenance_after_store_recovery
                 .is_bound_to(&boot_calls),
             "reload retains the same native price owner"
         );
-        limits
-            .keep()
-            .await
-            .expect("the booted actual rates and limits commit");
-        if let Some(rotate) = rotate {
-            rotate.await;
-        }
         app.config_path = Some(config_path);
         app.providers_path = Some(providers_path);
         let gov = app.governance.as_ref().unwrap().clone();
@@ -256,18 +218,9 @@ async fn unchanged_admin_reload_retries_at_rest_maintenance_after_store_recovery
             .expect("the actual native price history remains loaded")
             .is_bound_to(&core));
         let overlay_faults = store.clone();
-        let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(core.clone())
-            .expect("actual Store overlay");
-        app.overlay_path = Some(overlay.clone());
-        let (_data, admin, handle) = busbar_kernel::build_split_routers_with_limits(
-            crate::root::real_store::hydrated(Arc::new(app)).await,
-            1 << 20,
-            0,
-            false,
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, admin).await });
+        let served = prepared.serve(app).await;
+        let (addr, server, kept) = served.into_parts();
+        let handle = kept.handle();
         let client = crate::root::test_plugins::operator_client();
         store
             .fail_listing
@@ -285,8 +238,7 @@ async fn unchanged_admin_reload_retries_at_rest_maintenance_after_store_recovery
         assert_eq!(
             first_status,
             StatusCode::OK,
-            "{failure}: first reload commits even with maintenance debt: {first_body}\nrefused identity listings came from: {:#?}",
-            store.listing_callers.lock().unwrap_or_else(|p| p.into_inner())
+            "{failure}: first reload commits even with maintenance debt: {first_body}"
         );
         // The reply has completed its failed maintenance pass. Allow an independent
         // identity read to inspect the retained ciphertext before retrying reload.
@@ -367,8 +319,6 @@ struct RewrapStore {
     actual: Arc<dyn PersistenceBackend>,
     listings: AtomicUsize,
     fail_listing: AtomicBool,
-    // Where each refused identity listing was asked from (diagnostic for the first-reload assert).
-    listing_callers: std::sync::Mutex<Vec<std::backtrace::Backtrace>>,
     deny_rewrap: AtomicBool,
     fail_writes: AtomicBool,
 }
@@ -378,7 +328,6 @@ impl RewrapStore {
             actual,
             listings: AtomicUsize::new(0),
             fail_listing: AtomicBool::new(false),
-            listing_callers: std::sync::Mutex::new(Vec::new()),
             deny_rewrap: AtomicBool::new(false),
             fail_writes: AtomicBool::new(false),
         })
@@ -399,14 +348,6 @@ impl PersistenceBackend for RewrapStore {
             if request.namespace == busbar_kernel::governance::persistence::identity::NAMESPACE {
                 self.listings.fetch_add(1, Ordering::SeqCst);
                 if self.fail_listing.load(Ordering::SeqCst) {
-                    // Captured unresolved (cheap); rendered only if the first-reload assert fails.
-                    let mut callers = self
-                        .listing_callers
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner());
-                    if callers.len() < 3 {
-                        callers.push(std::backtrace::Backtrace::force_capture());
-                    }
                     return Err(Failure::Unavailable);
                 }
             }
