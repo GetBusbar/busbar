@@ -188,6 +188,7 @@ pub mod principal_transition;
 pub(crate) mod push_fetch;
 // ADMIN-API-1.6 §3.5: `records.user` and `records.labels`, configured at boot.
 pub(crate) mod native_operator;
+pub(crate) mod native_slots;
 pub(crate) mod records_capture;
 pub mod registry;
 // busbar:request-path
