@@ -108,6 +108,7 @@ fn cost(groups: &[&str]) -> crate::cost::CostModel {
                         scope: None,
                         on_exhaust: None,
                         downgrade_to: None,
+                        on_exhaustion: None,
                     }],
                     ..Default::default()
                 },
@@ -444,6 +445,7 @@ fn chain_cost() -> crate::cost::CostModel {
             scope: None,
             on_exhaust: None,
             downgrade_to: None,
+            on_exhaustion: None,
         }],
         ..Default::default()
     };

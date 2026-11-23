@@ -58,6 +58,7 @@ fn limit(metric: LimitMetric, amount: u64, per: Option<LimitWindow>) -> LimitCfg
         scope: None,
         on_exhaust: None,
         downgrade_to: None,
+        on_exhaustion: None,
     }
 }
 

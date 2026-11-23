@@ -50,6 +50,7 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
         if metric == "budget" {
             properties["on_exhaust"] = json!({"enum":["block","downgrade"]});
             properties["downgrade_to"] = json!({"type":"string"});
+            properties["on_exhaustion"] = json!({"const":"finish"});
         }
         let mut branch = object(properties);
         branch["required"] = if metric == "concurrent" {
@@ -246,6 +247,9 @@ mod tests {
             json!({"budget":7,"per":"day","on_exhaust":"downgrade"}),
             json!({"budget":7,"per":"day","pool":"a","on_exhaust":"downgrade","downgrade_to":"b"}),
             json!({"budget":7,"per":"day","downgrade_to":"b"}),
+            json!({"budget":7,"per":"day","on_exhaustion":"finish"}),
+            json!({"budget":7,"per":"day","on_exhaustion":"cut-stream"}),
+            json!({"tokens":7,"per":"day","on_exhaustion":"finish"}),
             json!({"requests":1,"per":"day","admission":"exact"}),
             json!({"requests":1,"tokens":1,"per":"day"}),
             json!({"budget":1,"per":"day","admission":null}),
