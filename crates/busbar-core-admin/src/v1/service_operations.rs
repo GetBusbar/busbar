@@ -108,6 +108,55 @@ fn plugin_io_failed(operation: &'static str, error: std::io::Error) -> AdminErro
     AdminError::Internal
 }
 
+/// The plugins directory as a restart scans it once an upload lands: a directory of its own
+/// inside the plugins directory holding a hard link to each archive installed there, except the
+/// one the upload replaces, and the uploaded bytes under its file name. The scan of the plugins
+/// directory reads only archive files, never this directory; it is removed when dropped.
+struct InstalledAfter {
+    dir: PathBuf,
+}
+
+impl InstalledAfter {
+    fn stage(plugins_dir: &Path, file: &str, bytes: &[u8]) -> std::io::Result<Self> {
+        let after = Self {
+            dir: plugins_dir.join(format!(
+                ".install-{:x}-{}",
+                busbar_kernel::door::node(),
+                busbar_kernel::door::op_id().counter()
+            )),
+        };
+        busbar_kernel::durable::create_dir_all(&after.dir)?;
+        for entry in std::fs::read_dir(plugins_dir)? {
+            let path = entry?.path();
+            let Some(name) = path.file_name() else {
+                continue;
+            };
+            let archive = name.as_encoded_bytes();
+            if name == std::ffi::OsStr::new(file)
+                || !(archive.ends_with(b".tar.gz") || archive.ends_with(b".tgz"))
+                || !path.is_file()
+            {
+                continue;
+            }
+            std::fs::hard_link(&path, after.dir.join(name))?;
+        }
+        std::fs::write(after.dir.join(file), bytes)?;
+        Ok(after)
+    }
+}
+
+impl Drop for InstalledAfter {
+    fn drop(&mut self) {
+        if let Err(error) = std::fs::remove_dir_all(&self.dir) {
+            tracing::warn!(
+                dir = %self.dir.display(),
+                error = %error,
+                "the staged plugins directory of an upload was not removed"
+            );
+        }
+    }
+}
+
 impl AdminService {
     pub(crate) fn new(app: Arc<App>) -> Self {
         Self {
@@ -1132,18 +1181,51 @@ impl AdminService {
             .root_rules
             .restart_reader()
             .unwrap_or(&*self.app.root_rules);
-        let loaded = busbar_kernel::load_config_from_disk_judged(
+        let policy_refused = |error: String| {
+            AdminError::Validation(format!(
+                "cannot validate the operator's Store overlay bootstrap policy: {error}"
+            ))
+        };
+        let raw = busbar_kernel::appbuild::read_config_documents(
             config_path,
             self.app.providers_override.as_deref(),
             false,
             busbar_kernel::config::EnvSubst::Strict,
             rules,
+            busbar_kernel::appbuild::DocumentPatchLoad {
+                patch: None,
+                providers_patch: None,
+                admission: None,
+            },
         )
-        .map_err(|error| {
-            AdminError::Validation(format!(
-                "cannot validate the operator's Store overlay bootstrap policy: {error}"
-            ))
-        })?;
+        .map_err(policy_refused)?;
+        // An install is judged in the directory a restart scans once it lands there: the archive
+        // it replaces is gone and the uploaded bytes hold its file. A rollback's archive is
+        // already installed.
+        let lands_in_base = operation == "install"
+            && raw
+                .plugins_block()
+                .is_ok_and(|block| Path::new(&block.dir) == self.app.plugins_dir);
+        let staged = if lands_in_base {
+            Some(
+                InstalledAfter::stage(&self.app.plugins_dir, file, bytes)
+                    .map_err(|error| plugin_io_failed("plugins.install.stage", error))?,
+            )
+        } else {
+            None
+        };
+        let loaded = match &staged {
+            Some(after) => raw.typed_in(&after.dir),
+            None => raw
+                .own_read()
+                .and_then(|read| raw.typed_prepared(std::sync::Arc::new(read))),
+        }
+        .map_err(policy_refused)?;
+        let scanned = staged.as_ref().map(|after| {
+            let mut plugins = loaded.deploy.plugins.clone();
+            plugins.dir = after.dir.to_string_lossy().into_owned();
+            plugins
+        });
         let cfg =
             busbar_kernel::config::resolve(&loaded.deploy, &loaded.defs).map_err(|errors| {
                 AdminError::Validation(format!(
@@ -1161,7 +1243,7 @@ impl AdminService {
         let data_dir = busbar_kernel::preflight::fleet_data_dir();
         let rows = build(
             busbar_kernel::preflight::RegistryIn {
-                plugins: Some(&loaded.deploy.plugins),
+                plugins: Some(scanned.as_ref().unwrap_or(&loaded.deploy.plugins)),
                 data_dir: data_dir.as_deref(),
 
                 inventory_only: true,
