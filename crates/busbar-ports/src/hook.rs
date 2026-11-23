@@ -11,7 +11,7 @@ use crate::{CallCx, FactRef, PortError};
 /// What core puts in a hook view (encoded once per decision point by `hook::encode_view`, §8.8).
 /// Round 17: K8 puts S_STAGE (FACT, `abi::hook::STAGE_*`) in `signals` for every stage tap (from today's
 /// `HookStage::{Candidate, Routing, Response}`, kernel config/hooks.rs:190-195) and, on a routing tap, the
-/// attempt's member as S_STAGE_MEMBER (FACT_TEXT; S_STAGE_MODEL carries the same name until E01 phase 2);
+/// attempt's member as S_STAGE_MEMBER (FACT_TEXT; the frozen legacy stage-member fact carries the same name until E01 phase 2);
 /// neither on a request-stage call. No field is added: they ride `signals`.
 pub struct HookView<'a> {
     pub signals: &'a [(u32, FactRef<'a>)],
@@ -21,7 +21,7 @@ pub struct HookView<'a> {
     pub candidates: &'a [CandidateIn<'a>],
     /// Round 6: the budget buckets that apply to this request (BUDGET*).
     pub budgets: &'a [BudgetIn<'a>],
-    /// The plane's dialect-neutral conversation (`busbar_plugin_abi::vocab::conversation1`), handed
+    /// The plane's protocol-neutral conversation (`busbar_plugin_abi::vocab::conversation1`), handed
     /// to the hook as CONTENT with FACT_TEXT(S_CONTENT_TYPE) = [`crate::codec::hook::CONVERSATION_TYPE`].
     pub conversation: Option<&'a [u8]>,
     /// The type of the content document in `conversation`: the plane's declared D_CONTENT_TYPE when it
