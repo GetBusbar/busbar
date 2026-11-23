@@ -46,7 +46,7 @@ fn e2e_xdialect_decisions() {
 #[cfg(linked_section_streams)]
 #[test]
 fn e2e_xdialect_streaming() {
-    xdialect::run("streams");
+    xdialect::run("streaming");
 }
 
 #[cfg(linked_section_agents)]
