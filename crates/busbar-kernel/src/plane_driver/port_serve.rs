@@ -808,6 +808,8 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     task.hand_back_answers(answers);
     drive.effects.observed_usage(task.usage());
     release(task, req, body, drive.effects, &mut ran).await?;
+    // The member a walk served: the held session after it sends the exchanges its plane opens there.
+    let mut served: Option<Box<super::port_upstream::Candidate>> = None;
     // OUTPUT-GATE: a local answer its output gates refused is the unit's answer: nothing is forwarded.
     if ran.rejected_by_gate.is_some() {
         forward = None;
@@ -839,8 +841,10 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                     client,
                     member,
                     attempts,
+                    target,
                     ..
                 } => {
+                    served = Some(target);
                     // Screened window by window as the reply was fed (`port_upstream`).
                     ran.client.extend(client);
                     drive.effects.observed_usage(task.usage());
@@ -885,8 +889,20 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         }
     }
     if let Some(carrier) = drive.carrier {
+        // The walk's carrier and the member it served are lent to the held session ([`super::port_carrier::Follow`]).
+        let follow = match (drive.send.as_deref_mut(), served.as_deref()) {
+            (Some(send), Some(member)) => Some(super::port_carrier::Follow { send, member }),
+            _ => None,
+        };
         carrier
-            .pump(task, &mut ran, drive.resolver, drive.effects, drive.books)
+            .pump_with(
+                task,
+                &mut ran,
+                drive.resolver,
+                drive.effects,
+                drive.books,
+                follow,
+            )
             .await?;
     }
     let mut last = task.end(drive.effects)?;
