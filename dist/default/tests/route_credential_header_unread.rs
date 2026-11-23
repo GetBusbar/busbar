@@ -511,10 +511,11 @@ mod bedrock_bound {
                 assert!(
                     reply.admitted() && upstream.posts("") == reached,
                     "{what} on {path} under [keys, aws] must be admitted and reach the upstream, \
-                     got {} ({} upstream requests): {}\nlog:\n{}",
+                     got {} ({} upstream requests): {}\nupstream request heads:\n{}\nlog:\n{}",
                     reply.status,
                     upstream.posts(""),
                     reply.text(),
+                    upstream.post_heads("").join("\n---\n"),
                     node.log()
                 );
             }
