@@ -13,8 +13,11 @@ use busbar_plugin_abi as abi;
 
 use abi::fail::{failed, refused, FAIL_TEXT_WIRE_MAX};
 use abi::host::{level, CryptoReq, CryptoRet, DeploymentId};
-use abi::plugin::OPEN_DRY_RUN;
-use abi::records::{tag, EndpointRec, FailRec, InstanceRec, MaskRec, RecHead, U32Rec};
+use abi::plugin::{OPEN_DRY_RUN, OPEN_NARRATE};
+use abi::records::{
+    tag, BootLineRec, EndpointRec, FailRec, InstanceRec, MaskRec, RecHead, U32Rec, BOOT_LINE_INFO,
+    BOOT_LINE_STDERR,
+};
 use abi::stamp::Stamp;
 use abi::types::{Bytes, KindCode, RawOut, Status, Str, Token};
 use abi::versions::{self, EngineVersion};
@@ -108,6 +111,7 @@ pub fn generate() -> String {
     layout!("bb_mask_rec" = MaskRec { mask = mask });
     layout!("bb_u32_rec" = U32Rec { value = value, _r = _r });
     layout!("bb_endpoint_rec" = EndpointRec { op = op, flags = flags });
+    layout!("bb_boot_line_rec" = BootLineRec { kind = kind, _r = _r });
     layout!("bb_engine_version" = EngineVersion {
         major = major, minor = minor, patch = patch, _reserved = _reserved
     });
@@ -227,6 +231,9 @@ pub fn generate() -> String {
         ("BB_R_VERSION", refused::R_VERSION),
         ("BB_F_INTERNAL", failed::F_INTERNAL),
         ("BB_OPEN_DRY_RUN", OPEN_DRY_RUN),
+        ("BB_OPEN_NARRATE", OPEN_NARRATE),
+        ("BB_BOOT_LINE_STDERR", BOOT_LINE_STDERR),
+        ("BB_BOOT_LINE_INFO", BOOT_LINE_INFO),
     ] {
         eq(name, v.into());
     }
@@ -240,6 +247,7 @@ pub fn generate() -> String {
         ("BB_TAG_D_SCHEMA", tag::D_SCHEMA),
         ("BB_TAG_D_ERRORS", tag::D_ERRORS),
         ("BB_TAG_ENDPOINT", tag::ENDPOINT),
+        ("BB_TAG_BOOT_LINE", tag::BOOT_LINE),
         ("BB_TAG_SECRET_VALUE", abi::secret::tag::VALUE),
         ("BB_TAG_SECRET_D_REF_SCHEMA", abi::secret::tag::D_REF_SCHEMA),
     ] {

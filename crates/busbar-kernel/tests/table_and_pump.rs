@@ -11,7 +11,7 @@ use busbar_kernel::canary::Canary;
 use busbar_kernel::inflight::{
     arrival_hold, cap_refusal_step, Binding, Enter, InFlight, Progression, Sessions,
 };
-use busbar_kernel::pump::NestedPool;
+use busbar_kernel::pump::NestedWorkerSet;
 use busbar_kernel::teller::{settle_written, Evidence, Kernel, Written};
 
 use common::principal::principal;
@@ -251,7 +251,7 @@ fn a_step_advancing_can_never_undo_the_interrupt() {
 
 #[test]
 fn k_parents_blocked_on_children_wait_rather_than_deadlock() {
-    let pool = NestedPool::new(2, 4);
+    let pool = NestedWorkerSet::new(2, 4);
     let first = pool.enter(0).expect("a permit");
     let second = pool.enter(0).expect("a permit");
     assert_eq!(pool.available(), 0);

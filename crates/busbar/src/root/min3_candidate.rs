@@ -339,15 +339,19 @@ impl Factory {
                 .bootstrap
                 .prepare_next(&self.process, cfg, dest.guard().clone(), &self.transports)
                 .await?;
+            let narration = Box::new(ready.narration());
             let candidate = Candidate {
                 owner: Arc::clone(self),
                 ready,
                 dest,
             };
-            Ok(Some(busbar_kernel::appbuild::CandidatePreparation::new(
-                candidate.ready.resolver(),
-                Box::new(move |app| candidate.finish(app)),
-            )))
+            Ok(Some(
+                busbar_kernel::appbuild::CandidatePreparation::new(
+                    candidate.ready.resolver(),
+                    Box::new(move |app| candidate.finish(app)),
+                )
+                .narrated_by(narration),
+            ))
         })
     }
 }

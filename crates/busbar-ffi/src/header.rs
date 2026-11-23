@@ -56,6 +56,10 @@ pub struct Plugin {
 }
 
 pub const OPEN_DRY_RUN: u32 = 1;
+/// D295, beside `OPEN_DRY_RUN` and only with it: the sessionless pre-open `narrate` call. The request is a CONFIG
+/// record (the bag) then one PAIR per lane (lane name, its base URL without userinfo); the answer is BOOT_LINE
+/// records. Sent only to an image whose D_FORMATS states FMT_NARRATES.
+pub const OPEN_NARRATE: u32 = 2;
 /// The one exported symbol, emitted by `export!` only.
 pub const SYMBOL: &[u8] = b"busbar_plugin\0";
 }

@@ -15,7 +15,7 @@ const MAX_PLUGIN_HEADERS: usize = 64;
 
 const PLUGIN_REQUEST_HEADERS_TRUNCATED_MARKER: &str = "x-busbar-headers-truncated";
 
-/// The exact paths core itself serves. Core reserves no protocol path: a plane's routes (its model
+/// The exact paths core itself serves. Core reserves no protocol path: a plane's routes (its member
 /// catalog included) are the plane's own declarations, and a plugin route that lands on a path a
 /// plane already mounted is refused when the listener's routes are mounted together.
 fn reserved_exact_paths() -> [&'static str; 6] {
