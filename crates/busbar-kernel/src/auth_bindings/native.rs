@@ -94,10 +94,22 @@ impl NativeReport {
         format!("member:{}/{}/{}", self.plane, self.member_set, self.member)
     }
 
+    /// The field key a report names the member set under: the word the binding's plane declares for
+    /// one member set (`noun.member_set`), read when a report is written. A plane that states no
+    /// word gets core's kind word as one key token (`member_set`), never a key with a space in it.
+    fn set_word(&self) -> &'static str {
+        let set = crate::plane_driver::registry::words_of(&self.plane).set;
+        if set == busbar_contract::member_set::MemberSetWords::CORE.set {
+            "member_set"
+        } else {
+            set
+        }
+    }
+
     fn fields(&self, cause: &'static str, code: u32) -> Vec<(&'static str, String)> {
         vec![
             ("plane", self.plane.to_string()),
-            ("pool", self.member_set.to_string()),
+            (self.set_word(), self.member_set.to_string()),
             ("member", self.member.to_string()),
             ("upstream", self.upstream.to_string()),
             ("reference", self.source()),
@@ -180,7 +192,7 @@ impl NativeReport {
             CredOutcome::Recovered => {
                 let fields = vec![
                     ("plane", self.plane.to_string()),
-                    ("pool", self.member_set.to_string()),
+                    (self.set_word(), self.member_set.to_string()),
                     ("member", self.member.to_string()),
                     ("reference", self.source()),
                 ];

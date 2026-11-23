@@ -390,3 +390,36 @@ fn provider_deployment_schema_publishes_operator_consent_grammar() {
     assert!(catalog.get("allow_private").is_none());
     assert!(catalog.get("insecure_transport").is_none());
 }
+
+/// The `core/routing` member view is named by the routing (fallback) plane's declared words, never
+/// core's literal: the llm plane's image keeps `pools`, `Pool members` and the `pool` field; with
+/// no plane admitted, core's kind words name a still-valid view.
+#[test]
+fn the_routing_view_reads_the_fallback_plane_s_words() {
+    use busbar_kernel::test_hooks::member_sets::{bind, Described};
+    bind(&[]);
+    let core = views::validate(&routing_descriptor()).expect("core's words make a valid view");
+    assert_eq!(core.view, "member_sets");
+    bind(&[Described {
+        key: "routing-words",
+        fallback: true,
+        root_term: "pools",
+        words: busbar_contract::member_set::MemberSetWords {
+            set: "pool",
+            sets: "pools",
+            member: "model",
+            members: "models",
+        },
+        scope_kinds: &["pool"],
+        member_paths: &["/models/*"],
+        member_set_paths: &["/*"],
+    }]);
+    let descriptor = routing_descriptor();
+    assert!(views::validate(&descriptor).is_ok(), "{descriptor}");
+    assert_eq!(descriptor["view"], "pools");
+    assert_eq!(descriptor["title"], "Pool members");
+    assert_eq!(descriptor["fields"][0]["name"], "pool");
+    assert_eq!(descriptor["fields"][0]["label"], "Pool");
+    assert_eq!(descriptor["default_sort"], "pool");
+    assert_eq!(descriptor["filters"], json!(["pool", "model"]));
+}
