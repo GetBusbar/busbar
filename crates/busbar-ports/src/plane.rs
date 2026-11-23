@@ -156,7 +156,7 @@ pub enum PlaneOut<'o> {
         bytes: &'o [u8],
     },
     /// OUTPUT-GATE, OUTPUT_UNREAD: the answer hands the client content its OUTPUT does not state (an image,
-    /// audio, a block the plane does not model). Core refuses the window it is in (fail closed).
+    /// audio, a block the plane does not describe). Core refuses the window it is in (fail closed).
     OutputUnread,
     /// Selected exchange-zero correlation; host authority is retained separately.
     SelectedResource(busbar_plugin_abi::fallback_usage::SelectedResource<'o>),
@@ -263,8 +263,9 @@ pub enum PlaneOut<'o> {
         flags: u32,
         argument: &'o [u8],
     },
-    /// POOL_HEALTH: the live health of `pool` (1..=128 bytes of UTF-8), a pool of this instance's own block, for
-    /// the plane's admin views. Answered by POOL_HEALTH_ANS in `piece(FROM_CORE, 0, P_POOL)`.
+    /// The member-set health intent: the live health of the named member set (1..=128 bytes of UTF-8), one of
+    /// this instance's own block, for the plane's admin views. Answered by the health answer in the
+    /// `FROM_CORE` piece core writes for these intents.
     PoolHealth {
         check: u32,
         pool: &'o str,
@@ -456,17 +457,17 @@ pub struct WorkAnswer<'a> {
     pub target: &'a str,
 }
 
-/// One answer core encodes for P_POOL (`encode_pool_answers`), in intent order. `status` 0 = answered, else a
-/// generic REFUSED code (the encoder then writes every count as 0).
+/// One answer core encodes for the member-set health piece (the codec's answer encoder), in intent order.
+/// `status` 0 = answered, else a generic REFUSED code (the encoder then writes every count as 0).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PoolAnswer {
     pub check: u32,
     pub status: u32,
-    /// Any member of the pool can take a call now.
+    /// Any member of the set can take a call now.
     pub usable: bool,
-    /// The calls now running on the pool's members (sum).
+    /// The calls now running on the set's members (sum).
     pub inflight: u64,
-    /// The pool's members' breaker trips (sum).
+    /// The set's members' breaker trips (sum).
     pub trip_count: u64,
 }
 
@@ -595,7 +596,7 @@ pub trait PlanePort: Send + Sync + 'static {
     fn mount(&self) -> Option<&str> {
         None
     }
-    /// D_REFUSAL_ENVELOPE: whether the plane renders every refusal on `route` in its dialect, those
+    /// D_REFUSAL_ENVELOPE: whether the plane renders every refusal on `route` in its protocol, those
     /// core decides before any caller is verified included. Additive: a port that predates the item
     /// renders none of them, and core writes its own envelope there.
     fn refusal_envelope(&self, _route: u32) -> bool {
