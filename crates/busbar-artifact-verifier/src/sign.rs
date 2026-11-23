@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use crate::verification::{VerificationError, Verifier};
+use busbar_artifact_metadata::{rendering, settings_schema::statement_schema};
 use busbar_crypto::{self as crypto, ed25519};
 use busbar_json::{self as json, JsonContainerTrait, JsonValueMutTrait, JsonValueTrait};
 use serde::{Deserialize, Serialize};
@@ -464,32 +465,34 @@ impl Manifest {
             .transpose()
     }
 
-    pub fn stated(&self) -> Result<Option<busbar_artifact_metadata::rendering::Read>, String> {
+    fn decode_statement(&self) -> Result<Option<rendering::Read>, String> {
         self.stated_rendering()?
             .map(|b| {
-                let stated = busbar_artifact_metadata::rendering::read(&b).map_err(|e| {
+                rendering::read(&b).map_err(|e| {
                     format!(
                         "manifest statement is not a Statement rendering: byte {} is not {}",
                         e.at, e.what
                     )
-                })?;
-                busbar_artifact_metadata::settings_schema::statement_schema(
-                    &stated.settings_schema,
-                )?;
-                Ok(stated)
+                })
             })
             .transpose()
     }
 
-    /// The Statement is authoritative; old packages may carry only the legacy manifest field.
+    pub fn stated(&self) -> Result<Option<rendering::Read>, String> {
+        let stated = self.decode_statement()?;
+        if let Some(stated) = &stated {
+            statement_schema(&stated.settings_schema)?;
+        }
+        Ok(stated)
+    }
+
+    /// A schema declared in the Statement takes precedence over the legacy manifest field.
+    /// Use the legacy field when the Statement is absent or declares no schema.
     pub fn settings_schema_text(&self) -> Result<Option<String>, String> {
-        let schema = self
-            .stated()?
-            .map(|stated| {
-                busbar_artifact_metadata::settings_schema::statement_schema(&stated.settings_schema)
-            })
-            .transpose()?
-            .flatten();
+        let schema = match self.decode_statement()? {
+            Some(stated) => statement_schema(&stated.settings_schema)?,
+            None => None,
+        };
         Ok(schema.or_else(|| self.settings_schema.clone()))
     }
 }
