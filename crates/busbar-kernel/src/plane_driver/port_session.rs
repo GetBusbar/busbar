@@ -572,6 +572,14 @@ pub trait Effects: Sync {
     fn hooks(&self) -> Option<&super::port_hooks::Invocation> {
         None
     }
+    /// The one member this request's walk may name: the value of the resource a credential core issued
+    /// (I_ISSUE_FOR_RESOURCE) was sealed for, where that credential admitted the request on a HOLDER route and its
+    /// kind is the route's walk kind (`auth::native_ticket::issued_walk_member`). A FORWARD whose walk names any
+    /// other member, or none, is refused before any upstream byte (`port_serve::issued_walk`). `None`: the request's
+    /// admission binds no member. Every wrapper forwards it.
+    fn issued_member(&self) -> Option<&str> {
+        None
+    }
     fn routing(
         &self,
         _attempt: u32,
@@ -683,6 +691,9 @@ impl Effects for Buffered<'_> {
     }
     fn admission(&self) -> Option<&super::port_admission::Pending> {
         self.inner.admission()
+    }
+    fn issued_member(&self) -> Option<&str> {
+        self.inner.issued_member()
     }
     fn invocation(&self) -> Option<&crate::host_services::InvocationContext> {
         self.inner.invocation()

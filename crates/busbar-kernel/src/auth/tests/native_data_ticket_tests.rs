@@ -480,6 +480,8 @@ async fn a_holder_route_admits_a_credential_issued_for_its_resource_in_the_princ
     assert_eq!(authorization.key().id, "vk_alice");
     assert_eq!(authorization.identity().subject(), "alice");
     assert_eq!(authorization.ticket_record(), Some(&b"session-config"[..]));
+    // The resource sealed at its issue rides the admission: the session binds a walk to its member.
+    assert_eq!(authorization.issued_for(), Some("realtime:room-1"));
     assert_eq!(
         rig.chain_calls(),
         0,

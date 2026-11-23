@@ -459,6 +459,7 @@ impl NativeChain {
             origin: Origin::Ticket {
                 key: Arc::clone(verified.key()),
                 record: busbar_contract::secure::SecureVec::from(verified.ticket_record()),
+                issued_for: verified.issued_for().map(Box::from),
             },
         })
     }
@@ -786,6 +787,10 @@ enum Origin {
         /// The record the plane stored at the mint (empty when it stored none), with nothing of
         /// the issuer binding: what `PlaneReq.ticket_record` is.
         record: busbar_contract::secure::SecureVec,
+        /// The resource (`<kind>:<value>`) the credential was issued for, where it was admitted as
+        /// a step of a holder route's chain (`TicketVerified::issued_for`): the session binds the
+        /// request's walk to its member. `None` for a ticket a ticket route admitted.
+        issued_for: Option<Box<str>>,
     },
 }
 
@@ -901,6 +906,14 @@ impl PreparedNativeIdentity {
     pub(crate) fn ticket_record(&self) -> Option<&[u8]> {
         match &self.origin {
             Origin::Ticket { record, .. } => Some(&record[..]),
+            Origin::Instance | Origin::Anonymous | Origin::Keys | Origin::Issued(_) => None,
+        }
+    }
+    /// The resource (`<kind>:<value>`) the credential that admitted this request was issued for,
+    /// where a holder route admitted it as a step of its chain; `None` for every other identity.
+    pub(crate) fn issued_for(&self) -> Option<&str> {
+        match &self.origin {
+            Origin::Ticket { issued_for, .. } => issued_for.as_deref(),
             Origin::Instance | Origin::Anonymous | Origin::Keys | Origin::Issued(_) => None,
         }
     }

@@ -169,6 +169,18 @@ pub fn issued_for_route(resource: &str, scope: &Scope, root_term: Option<&str>) 
     scope.walk.as_deref() == Some(kind) || scope.selected.iter().any(|named| &**named == kind)
 }
 
+/// The member a request admitted by a credential issued for `resource` (`<kind>:<value>`) must
+/// walk on a route whose scope is `scope`: the value, where the kind is the route's walk kind.
+/// The session refuses a FORWARD whose walk names any other member, or none, before any upstream
+/// byte (`plane_driver::port_serve::issued_walk`): a credential issued for member A of a kind
+/// never serves member B of that kind. `None`: the credential binds no member of the walk (a
+/// selected kind, or a scope-none route's root term, whose value its plane judges). Kinds and
+/// values compare as opaque text.
+pub fn issued_walk_member<'a>(resource: &'a str, scope: &Scope) -> Option<&'a str> {
+    let (kind, value) = resource.split_once(':')?;
+    (!kind.is_empty() && !value.is_empty() && scope.walk.as_deref() == Some(kind)).then_some(value)
+}
+
 /// The verified principals being served on each plane instance: who a mint made now is for.
 ///
 /// The listener enters the request's subject and governed key when a principal's request has
@@ -1015,8 +1027,10 @@ impl NativeTicketVerifier {
     ///
     /// No ticket on the head is [`TicketJudged::NoTicket`]: the route's chain judges the request
     /// as on any holder route. A credential issued for another resource is spent and refused (the
-    /// one 401). On a walk route the member is not known on the head: the serving code asks
-    /// [`TicketVerified::admits_member`] once the request names it.
+    /// one 401). On a walk route the member is not known on the head: the admitted resource rides
+    /// the request's admission ([`TicketVerified::issued_for`]) and the session refuses, with the
+    /// same 401, a FORWARD whose walk names any member but the one it was issued for
+    /// ([`issued_walk_member`], `plane_driver::port_serve::issued_walk`).
     ///
     /// Where no store or signing key is open there is no desk, this step never runs, and the
     /// route is served by its chain alone (principal-only), never unmounted.
@@ -1264,6 +1278,21 @@ mod issued_tests {
         // Not a resource at all.
         for malformed in ["", "pools", "pools:", ":small", "realtime"] {
             assert!(!issued_for_route(malformed, &walk, None), "{malformed:?}");
+        }
+    }
+
+    #[test]
+    fn an_issued_resource_of_the_walk_kind_binds_the_walk_to_its_member() {
+        let walk = Scope::walk("pools");
+        let both = Scope::walk_and_selected("pools", &["models"]);
+        let none = Scope::none();
+        assert_eq!(issued_walk_member("pools:small", &walk), Some("small"));
+        assert_eq!(issued_walk_member("pools:small", &both), Some("small"));
+        // A selected kind, or a scope-none route's root term: no member of the walk is bound.
+        assert_eq!(issued_walk_member("models:m1", &both), None);
+        assert_eq!(issued_walk_member("streams:s1", &none), None);
+        for malformed in ["", "pools", "pools:", ":small"] {
+            assert_eq!(issued_walk_member(malformed, &walk), None, "{malformed:?}");
         }
     }
 

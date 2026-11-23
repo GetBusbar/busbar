@@ -198,6 +198,8 @@ async fn principal_hands_the_plane_the_verified_identity_records() {
     assert_eq!(a.auth, route_who::PRINCIPAL);
     assert_eq!(a.identity_records(), subject_identity("ada").as_slice());
     assert!(a.ticket_record().is_empty());
+    // A principal's admission binds no member: its walk is its grants' to judge.
+    assert_eq!(a.issued_for(), None);
 }
 
 #[tokio::test]
@@ -232,6 +234,8 @@ async fn a_ticket_admits_with_its_subject_and_record() {
     let a = run(route_who::PRINCIPAL, creds, &d).await.unwrap();
     assert_eq!(a.auth, route_who::TICKET);
     assert_eq!(a.ticket_record(), b"state");
+    // The resource sealed in it rides the admission: the session binds the walk to its member.
+    assert_eq!(a.issued_for(), Some(SEALED));
     let mut recs = Records::new(a.identity_records());
     let first = recs.next().unwrap().unwrap();
     assert_eq!(first.tag, g::ID_SUBJECT);

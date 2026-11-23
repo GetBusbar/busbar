@@ -441,6 +441,9 @@ impl Effects for Observed<'_> {
     fn admission(&self) -> Option<&super::super::port_admission::Pending> {
         self.inner.admission()
     }
+    fn issued_member(&self) -> Option<&str> {
+        self.inner.issued_member()
+    }
     fn invocation(&self) -> Option<&InvocationContext> {
         self.inner.invocation()
     }
