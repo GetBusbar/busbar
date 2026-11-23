@@ -18,7 +18,7 @@
 #define BB_SECRET_ABI 2u
 #define BB_SECRET_MINOR 0u
 #define BB_KIND_SECRET 2u
-#define BB_CORE_FP   0x5cac68832d92579full /* versions::CORE_CONTRACT.wire; C-HEADER asserts == CORE_FP */
+#define BB_CORE_FP   0x4e5578754a73faf0ull /* versions::CORE_CONTRACT.wire; C-HEADER asserts == CORE_FP */
 #define BB_SECRET_FP 0x35486c566edc8f6eull /* C-HEADER asserts == secret::FP */
 
 /* §2 */

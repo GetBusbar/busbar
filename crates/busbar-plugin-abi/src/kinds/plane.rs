@@ -69,6 +69,17 @@ crate::kind! {
         }
         }
         pods {
+        /// Credential intent: flags is need::credential::MINT or REVOKE. Tail is arg0 of that operation.
+        pub struct CredentialRec {
+            pub check: u32,
+            pub flags: u32,
+        }
+        /// CREDENTIAL_ANS: need_status, expiry, and (only on successful mint) a nested PAIR of id and signed token.
+        pub struct CredentialAns {
+            pub check: u32,
+            pub status: u32,
+            pub exp: u64,
+        }
         pub struct ResourceEchoRec {
             pub invocation: u64,
             pub generation: u64,
@@ -1028,6 +1039,9 @@ crate::kind! {
             D_METRIC_LABEL = 0x01B6;
             ML_SLOT = 0x01B7;
             ML_WORD = 0x01B8;
+            /// Session-bound CREDENTIAL Need and its matching result in P_CREDENTIAL.
+            CREDENTIAL = 0x01BB;
+            CREDENTIAL_ANS = 0x01BC;
             /// 1.6 growth, describe: RFC 6901 pointer (same grammar and rules as D_UPSTREAM_PATH) to this plane's
             /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
             /// and names no group key of its own. At most four.
@@ -1406,6 +1420,8 @@ crate::kind! {
         /// the limit remaining), once per crossing. bytes = one LowBalanceRec. The plane answers a notice in
         /// the client's dialect where the dialect has a place for one, or nothing; the unit goes on.
             P_LOW_BALANCE: u32 = 0x2000_0000;
+            /// One CREDENTIAL_ANS per CREDENTIAL in the plane answer, delivered in order on exchange zero.
+            P_CREDENTIAL: u32 = 0x4000_0000;
         /// EndingRec.reason: why core ends the held unit (one per core cause; numbers never reused).
             END_BUDGET_EXHAUSTED: u32 = 1;
             END_DRAINING: u32 = 2;
