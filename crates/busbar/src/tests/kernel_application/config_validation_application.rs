@@ -11,15 +11,26 @@ pub(crate) fn validate(cfg: &RootCfg) -> Result<(), Vec<String>> {
     validate_with_unset(cfg, &[])
 }
 
+/// The images these fixtures' validation admits: the linked images beside the actual application
+/// Store the fixtures select with `store.module`, staged once per process and signed by the
+/// publisher its trusted `plugins:` block names. Building the registry resolves `store.module`
+/// against the admitted images, as boot and `--validate` do, so the Store must be admitted.
+fn validation_plugins() -> &'static config::PluginsCfg {
+    static PLUGINS: std::sync::OnceLock<config::PluginsCfg> = std::sync::OnceLock::new();
+    PLUGINS.get_or_init(|| {
+        let directory = crate::root::test_plugins::scratch("config-validation-store");
+        crate::root::test_plugins::stage(&directory, &[crate::root::test_plugins::STORE_IMAGE]);
+        crate::root::test_plugins::trusted_config(&directory)
+    })
+}
+
 fn validate_with_unset(cfg: &RootCfg, unset: &[String]) -> Result<(), Vec<String>> {
-    let plugins = config::PluginsCfg {
-        enabled: false,
-        ..Default::default()
-    };
     let process = crate::root::boot::images::process().map_err(|why| vec![why])?;
-    let images =
-        crate::root::boot::images::prepare(&process, &config::grammar::PhaseOneIn::of(&plugins))
-            .map_err(|why| vec![why.0])?;
+    let images = crate::root::boot::images::prepare(
+        &process,
+        &config::grammar::PhaseOneIn::of(validation_plugins()),
+    )
+    .map_err(|why| vec![why.0])?;
     let guard = crate::root::connector::dest_judge(cfg).guard().clone();
     // A dedicated thread also supports callers already running on a Tokio runtime. Carry
     // the subscriber across it so semantic advisories still reach the caller's capture.
@@ -505,14 +516,10 @@ impl Doc {
     pub(crate) fn plane_refusals(&self) -> Result<(), Vec<String>> {
         let cfg = self.read()?.config;
         validate(&cfg)?;
-        let plugins = config::PluginsCfg {
-            enabled: false,
-            ..Default::default()
-        };
         let process = crate::root::boot::images::process().expect("the process plugin resources");
         let images = crate::root::boot::images::prepare(
             &process,
-            &config::grammar::PhaseOneIn::of(&plugins),
+            &config::grammar::PhaseOneIn::of(validation_plugins()),
         )
         .map_err(|refusal| vec![refusal.0])?;
         let aliases = images.aliases.clone();
@@ -3965,6 +3972,11 @@ fn test_validate_accepts_plugin_backed_secret_module_config() {
     let yaml = r#"
 listen: "0.0.0.0:8080"
 listen_insecure_transport: { accept: [plaintext], reason: "test fixture listener" }
+auth:
+  chain: [anonymous]
+  role_bindings:
+    anonymous:
+      "*": { allowed_pools: [main] }
 providers:
   acme:
     api_key: { module: acme-vault, settings: { path: "secret/data/acme#key" } }

@@ -193,6 +193,7 @@ operator-chosen and not listed.
 | `busbar_bucket_budget_remaining_cents` | gauge | `bucket`, `group`, `window` | count | Budget-group cap minus derived spend for the current window |
 | `busbar_bucket_spend_cents` | gauge | `bucket`, `group`, `window` | count | Derived spend (abstract minor units) per budget-group bucket for its current window, recomputed from the token ledger x the current rate card at scrape time |
 | `busbar_bucket_tokens` | gauge | `bucket`, `model`, `tier` | none | Per-(bucket, model, tier) tokens in the bucket's current budget window (key buckets add the key's mint labels, budget-group buckets add group and window; derived from the token ledger at scrape time) |
+| `busbar_budget_overshoot_micros_total` | counter | `limit` | none | Micros live sessions and streams ran past an on_exhaustion: finish budget limit, by limit id; each checkpoint adds what it overshoots beyond the last |
 | `busbar_build_info` | gauge | `version` | none | Build identity: always 1, labelled with the running version |
 | `busbar_card_history_alarms_total` | counter | none | none | Rate-card history alarms raised by the prices runtime |
 | `busbar_export_audit_integrity_failures_total` | counter | `instance` | none | Export audit integrity failure occurrences by instance |

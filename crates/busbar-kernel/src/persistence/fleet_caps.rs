@@ -256,7 +256,7 @@ impl FleetCapStore {
         let value = values.pop().flatten();
         let record = match &value {
             Some(bytes) => Some(
-                serde_json::from_slice::<Record>(bytes.expose(&crate::seal::lend()))
+                busbar_contract::json::parse::<Record>(bytes.expose(&crate::seal::lend()))
                     .map_err(|_| Error::Corrupt)?,
             ),
             None => None,
@@ -271,7 +271,7 @@ impl FleetCapStore {
         expected: Option<Secret<Vec<u8>>>,
         record: &Record,
     ) -> Result<bool, Error> {
-        let value = serde_json::to_vec(record).map_err(|_| Error::Corrupt)?;
+        let value = busbar_contract::json::to_vec(record).map_err(|_| Error::Corrupt)?;
         let candidate = PreparedCandidate::new(Candidate {
             id: self.store.next_id()?,
             codec: CANDIDATE_VERSION,
