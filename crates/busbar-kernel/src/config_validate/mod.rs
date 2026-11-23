@@ -1120,14 +1120,14 @@ fn priced_classes(
         .filter(|c| !d.fee_units.contains(c))
 }
 
-/// The refusal for lanes a PRESENT card does not name, with a paste-ready zero stub.
+/// The refusal for lanes a PRESENT rate sheet does not name, with a paste-ready zero stub.
 /// `missing` is sorted (it comes from a BTreeSet), so the stub order is the 1.5.5 order.
 fn unnamed_lanes_refusal(
     d: &crate::plane_driver::registry::PlaneDeclaration,
     missing: &[&str],
 ) -> String {
     let has = if missing.len() == 1 { " has" } else { "s have" };
-    // Every class the plane declares is in the paste-ready stub, under `units` (the 1.6.0 card:
+    // Every class the plane declares is in the paste-ready stub, under `units` (the 1.6.0 rate sheet:
     // the token classes too, ROOT-TERM-CUT).
     let zero = priced_classes(d)
         .map(|c| format!("{c}: 0"))
@@ -1135,7 +1135,7 @@ fn unnamed_lanes_refusal(
         .join(", ");
     let section = d.config_section;
     if d.fallback {
-        // The plane that carries 1.5.5's card keeps 1.5.5's sentence, at its card's path.
+        // The plane that carries 1.5.5's rate sheet keeps 1.5.5's sentence, at its rate sheet's path.
         let width = missing.iter().map(|m| m.len()).max().unwrap_or(0) + 1;
         let stub: String = missing
             .iter()
@@ -1235,7 +1235,7 @@ fn priced_lanes(cfg: &RootCfg) -> Vec<String> {
 }
 
 /// Every member lane the provider catalogs serve, plane-qualified (`<instance><SEP><member>`, the
-/// lane its usage is ledgered and its card keyed by), each once.
+/// lane its usage is ledgered and its rate sheet keyed by), each once.
 fn catalog_lanes(cfg: &RootCfg) -> std::collections::BTreeSet<String> {
     cfg.grammar
         .provider_catalogs()
@@ -1253,8 +1253,8 @@ fn judge_plane_card(
     errors: &mut Vec<String>,
 ) -> Vec<UnpricedLane> {
     let mut gaps = Vec::new();
-    // A plane's lanes are qualified by its key; the plane carrying 1.5.5's card also owns an
-    // unqualified lane (a stored 1.5.5 card read back from rate history).
+    // A plane's lanes are qualified by its key; the plane carrying 1.5.5's rate sheet also owns an
+    // unqualified lane (a stored 1.5.5 rate sheet read back from rate history).
     let owns = |plane: &str| plane == d.key || (d.fallback && plane.is_empty());
     let on: Vec<_> = card
         .iter()
@@ -1275,7 +1275,7 @@ fn judge_plane_card(
     for key in lanes {
         let lane = split_plane_lane(key).1;
         let rate = card.get(key);
-        // A present card is the whole card: a lane it does not name is a refusal in the money
+        // A present rate sheet is the whole rate sheet: a lane it does not name is a refusal in the money
         // layer (LaneUnpriced -> 409 unpriced_class) for spend already served, so refuse it here.
         if present && rate.is_none() {
             unnamed.push(lane);
@@ -1516,7 +1516,7 @@ fn judge_cost_model(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Ad
         }
     }
 
-    // Completeness per installed plane (rule in validate_plane_card): with a card present, a
+    // Completeness per installed plane (rule in the plane rate-sheet check): with a rate sheet present, a
     // lane it does not name is refused; unpriced classes only warn.
     let lanes = priced_lanes(cfg);
     for lane in &lanes {
@@ -1530,8 +1530,8 @@ fn judge_cost_model(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Ad
         }
     }
     // A deployment that configures no rate card anywhere has usage pricing off, as in 1.5.5:
-    // there is no card to complete, so completeness is not judged and boot says nothing about it.
-    // Once any card is present, every plane's lanes are judged against it.
+    // there is no rate sheet to complete, so completeness is not judged and boot says nothing about it.
+    // Once any rate sheet is present, every plane's lanes are judged against it.
     if let Some(card) = cfg.rate_card.as_ref() {
         let flat_card = flat_rate_card_present(card.keys().map(|key| split_plane_lane(key).0));
         for d in crate::plane_driver::registry::plane_decls() {

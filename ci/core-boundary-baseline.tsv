@@ -154,11 +154,11 @@ S2:concept-words	crates/busbar-kernel/src/config/recognizer.rs	1
 S2:concept-words	crates/busbar-kernel/src/config/restart.rs	6
 S2:concept-words	crates/busbar-kernel/src/config/sections.rs	13
 S2:concept-words	crates/busbar-kernel/src/config/security_policy.rs	1
-S2:concept-words	crates/busbar-kernel/src/config_validate/catalog_groups.rs	102
+S2:concept-words	crates/busbar-kernel/src/config_validate/catalog_groups.rs	101
 S2:concept-words	crates/busbar-kernel/src/config_validate/deal.rs	30
 S2:concept-words	crates/busbar-kernel/src/config_validate/declared_units.rs	9
 S2:concept-words	crates/busbar-kernel/src/config_validate/destinations.rs	1
-S2:concept-words	crates/busbar-kernel/src/config_validate/mod.rs	96
+S2:concept-words	crates/busbar-kernel/src/config_validate/mod.rs	86
 S2:concept-words	crates/busbar-kernel/src/config_validate/schemes.rs	12
 S2:concept-words	crates/busbar-kernel/src/config_validate/secret_refs.rs	4
 S2:concept-words	crates/busbar-kernel/src/connections/present.rs	1
