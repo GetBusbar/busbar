@@ -4,12 +4,19 @@
 use base64::Engine as _;
 use busbar_contract::json;
 
-use super::{
-    bearer_constraint, is_dpop_bound, refuse_bound_session, Refusal, SenderConstraint,
-    BOUND_BEARER_DESCRIPTION, PROOF_FAILED_DESCRIPTION, UNVERIFIABLE_DESCRIPTION,
+use super::{bearer_constraint, refuse_bound_session, Refusal, SenderConstraint};
+use crate::issuer::issuer_seam_tests::{
+    owner, BOUND_BEARER_DESCRIPTION, PROOF_FAILED_DESCRIPTION, UNVERIFIABLE_DESCRIPTION,
 };
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+/// Whether the owner reads `token` as bound to a key (`issuer::seam::bound`): the reading the door
+/// refuses a bound bearer by, with the kernel's test owner installed.
+fn is_dpop_bound(token: &str) -> bool {
+    owner();
+    crate::issuer::seam::bound(token)
+}
 
 fn jwt(claims: json::Value) -> String {
     format!(
@@ -77,6 +84,7 @@ fn carried(carrier: &'static str, token: &str) -> axum::http::HeaderMap {
 
 #[test]
 fn an_unbound_bearer_is_judged_exactly_as_before() {
+    owner();
     let unbound = jwt(json::json!({ "sub": "a" }));
     for carrier in ["authorization", "x-api-key"] {
         assert!(matches!(
@@ -92,6 +100,7 @@ fn an_unbound_bearer_is_judged_exactly_as_before() {
 
 #[test]
 fn with_an_authorization_server_a_dpop_bound_bearer_is_refused() {
+    owner();
     let bound = jwt(json::json!({ "sub": "a", "cnf": { "jkt": "abc" } }));
     for carrier in ["authorization", "x-api-key"] {
         assert!(
@@ -110,6 +119,7 @@ fn with_an_authorization_server_a_dpop_bound_bearer_is_refused() {
 
 #[test]
 fn without_an_authorization_server_a_dpop_bound_bearer_is_refused() {
+    owner();
     // The bearer judgement no longer depends on the deployment: a bound token is bound.
     let bound = jwt(json::json!({ "sub": "a", "cnf": { "jkt": "abc" } }));
     for carrier in ["authorization", "x-api-key"] {
@@ -130,6 +140,7 @@ fn without_an_authorization_server_a_dpop_bound_bearer_is_refused() {
 
 #[test]
 fn the_bound_bearer_constraint_applies_before_exchange() {
+    owner();
     let bound = jwt(json::json!({ "sub": "a", "cnf": { "jkt": "abc" } }));
     assert!(matches!(
         bearer_constraint(&carried("authorization", &bound), &carriers()),
@@ -148,6 +159,7 @@ fn the_bound_bearer_constraint_applies_before_exchange() {
 
 #[test]
 fn without_an_authorization_server_exchange_bearer_constraints_are_refused() {
+    owner();
     let bound = jwt(json::json!({ "sub": "a", "cnf": { "jkt": "abc" } }));
     let unbound = jwt(json::json!({ "sub": "a" }));
     assert!(
@@ -168,6 +180,7 @@ fn without_an_authorization_server_exchange_bearer_constraints_are_refused() {
 
 #[test]
 fn a_bound_token_cannot_hide_behind_another_carrier_or_occurrence() {
+    owner();
     let bound = jwt(json::json!({ "sub": "a", "cnf": { "jkt": "abc" } }));
     let unbound = jwt(json::json!({ "sub": "a" }));
     let behind_bearer = format!("Bearer {unbound}");
@@ -200,6 +213,7 @@ fn a_bound_token_cannot_hide_behind_another_carrier_or_occurrence() {
 
 #[test]
 fn every_refusal_reason_explains_itself() {
+    owner();
     assert_eq!(
         Refusal::ProofFailed.description(false),
         PROOF_FAILED_DESCRIPTION
@@ -239,6 +253,7 @@ impl std::io::Write for Buf {
 
 #[test]
 fn a_bound_line_session_credential_is_refused_and_recorded() {
+    owner();
     let buf = Buf::default();
     let writer = buf.clone();
     let subscriber = tracing_subscriber::fmt()

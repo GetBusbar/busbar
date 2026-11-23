@@ -16,7 +16,7 @@ pub(crate) use crate::root::off_path::serve::*;
 #[path = "native_nests.rs"]
 pub(crate) mod native_nests;
 
-/// The serving generation's kernel services: the core store, the blocking pool, the signer and
+/// The serving generation's kernel services: the core store, the blocking executor, the signer and
 /// ticket press over governance, the destination judge, the credentials and the disk lane.
 pub(crate) fn compose(
     dest: Arc<dyn DestJudge>,
@@ -206,7 +206,7 @@ impl std::ops::Deref for DataRoutes {
 
 impl DataRoutes {
     /// Register the allocated native unit against this selected immutable dispatch snapshot.
-    /// Monetary/effect authority remains pending until the retained task resolves its actual pool.
+    /// Monetary/effect authority remains pending until the retained task resolves its actual member group.
     pub(crate) fn native_unit(
         self: &Arc<Self>,
         seat: &busbar_kernel::plane_driver::port::PortSeat,
