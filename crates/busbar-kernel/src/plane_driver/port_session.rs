@@ -2132,6 +2132,13 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         Ok(())
     }
 
+    /// OUTPUT-GATE: an output gate refused a held window whose client END core then dropped with it,
+    /// so the client never had that END. The plane renders the refusal in-stream and ends the
+    /// response itself; its END is the response's only one.
+    pub(crate) fn end_withheld(&mut self) {
+        self.once.ended = false;
+    }
+
     pub(crate) fn answered_attempt(&mut self) -> Result<(), SessionError> {
         if let Some(attempt) = self.active_attempt.as_mut() {
             attempt.answered().map_err(|_| SessionError::NotDriven)?;

@@ -2347,8 +2347,10 @@ fn gated_unit_follow_exchange_reply_never_reaches_the_client_past_the_gate() {
     assert!(matches!(out, Ok(Attempted::Served { .. })), "{out:?}");
 }
 
-/// An END closes one reply's output window, not screening for the unit: a follow exchange's
-/// reply must get its own gate call before any of its content reaches the client.
+/// The upstream END of one reply closes its output window, not screening for the unit: a follow
+/// exchange's reply gets its own gate call before any of its content reaches the client. The client
+/// END is the response's only one (`Once`), so the plane states it with the follow reply's content;
+/// refused, that END is dropped with it and the plane's in-stream refusal ends the response.
 #[test]
 fn gated_unit_follow_exchange_after_end_screens_its_reply() {
     let plane = forwarding();
@@ -2364,7 +2366,8 @@ fn gated_unit_follow_exchange_after_end_screens_its_reply() {
                 It::UpMethod("POST"),
                 It::UpPath("/more"),
             ],
-            vec![It::End],
+            // The first reply ends upstream; the client response goes on.
+            vec![],
             // Follow exchange HEAD, then its content with no OUTPUT stated.
             vec![],
             vec![It::Body(b"secret"), It::End],
@@ -2408,7 +2411,6 @@ fn gated_unit_follow_exchange_after_end_screens_its_reply() {
                 fields: vec![]
             },
             ToClient::Body(b"safe".to_vec()),
-            ToClient::End,
             ToClient::Body(b"event: error\n\n".to_vec()),
             ToClient::End,
         ],
