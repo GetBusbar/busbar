@@ -476,6 +476,23 @@ crate::kind! {
             pub flags: u32,
             pub _r: u32,
         }
+        /// 1.6 growth, the bytes of `piece(FROM_CORE, 0, P_ENDING)`: reason = END_*.
+        pub struct EndingRec {
+            pub reason: u32,
+            pub _r: u32,
+            /// Remaining drain window in milliseconds, measured when core sends the notice.
+            /// Zero for other reasons or when no window remains. Readers accept the older
+            /// eight-byte prefix as zero; the reason and reserved word retain their offsets.
+            pub drain_remaining_ms: u64,
+        }
+        /// 1.6 growth, the bytes of `piece(FROM_CORE, 0, P_LOW_BALANCE)`: the budget limit's amount and
+        /// what remains of it, in micros, and the limit's warn threshold in percent (1..=100).
+        pub struct LowBalanceRec {
+            pub limit_micros: u64,
+            pub remaining_micros: u64,
+            pub warn_at_percent: u32,
+            pub _r: u32,
+        }
         /// Round 10, "write this on line carrier `carrier`" (§12.23), outside any response. Tail = bytes (one
         /// or more `\n`-separated lines, no trailing terminator needed). Core writes the tail and one `\n` to
         /// that carrier, in answer order and, in a request answer, before that request's own response line.
@@ -909,6 +926,13 @@ crate::kind! {
             /// window without any OUTPUT is refused (fail closed). OUTPUT in an answer with neither client
             /// records nor the END is a fault. A plane that declared no output type states none.
             OUTPUT = 0x0176;
+            /// OUTPUT-GATE, `piece` answer of a unit whose request carried RQ_OUTPUT (empty body, at most once per
+            /// answer, beside its client records): this answer hands the client content its OUTPUT does not state
+            /// (an image, audio, a block the plane does not model). A plane that cannot state what it hands out
+            /// says so here and never leaves it out of OUTPUT silently. Core refuses the window that holds it
+            /// (the output gates are not asked: they cannot read it). On a unit with no output gate it is never
+            /// stated.
+            OUTPUT_UNREAD = 0x0177;
             /// 1.6 growth, describe: a legacy name of one of this plane's classes, for migrate. Nested, in order:
             /// LG_FROM (TEXT ≤ 64: a 1.5.5 column, rate-card field or API member name) and LG_CLASS (TEXT: one of
             /// this plane's D_USAGE_CLASS names). At most 64. An unqualified 1.5.5 lane belongs to the one plane
@@ -975,6 +999,12 @@ crate::kind! {
             /// dialect bytes. Absent: the plane cannot state its output, and an output gate attached to a
             /// scope it serves is refused at load. A describe written without it still loads.
             D_OUTPUT_CONTENT_TYPE = 0x01B5;
+            /// 1.6 growth (SESSION-BUDGET-CUT, SESSION-DRAIN), describe, additive, at most once, empty body:
+            /// this image answers core's end-with-reason (`piece(FROM_CORE, 0, P_ENDING, EndingRec)`) and
+            /// low-balance notice (`piece(FROM_CORE, 0, P_LOW_BALANCE, LowBalanceRec)`) on its live sessions.
+            /// Absent: core sends neither and ends a held unit exactly as before (no last message from the
+            /// plane). A describe written without it still loads.
+            D_ENDING = 0x01B6;
             /// 1.6 growth, describe: RFC 6901 pointer (same grammar and rules as D_UPSTREAM_PATH) to this plane's
             /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
             /// and names no group key of its own. At most four.
@@ -1324,6 +1354,31 @@ crate::kind! {
             P_ISSUED: u32 = 0x400_0000;
         /// The FROM_CORE flag carrying POOL_HEALTH_ANS*, in intent order.
             P_POOL: u32 = 0x800_0000;
+        /// 1.6 growth, the one generic "core ends a held unit with a reason" signal (SESSION-BUDGET-CUT,
+        /// SESSION-DRAIN), FROM_CORE, exchange 0, sent only to an image that stated D_ENDING and only on a live
+        /// session (a SESSION or STREAM unit) core is about to end by its own decision. bytes = one EndingRec
+        /// (reason = END_*). The plane answers its last to-client records in the client's dialect (a closing
+        /// message, an error event, a goodbye; RESPOND..END when no response has begun), with any of FACT*,
+        /// USAGE*, METRIC*, AUDIT*; no intent, no upstream record, no FORWARD. Core writes them, then ends the
+        /// unit as the reason says (budget: refused R_BUDGET; draining: CR_DRAIN; revoked: CR_REVOKED;
+        /// deadline: CR_TIMEOUT; policy blocked: refused at the rejecting output gate's status, the
+        /// rejected to-client records discarded and a held carrier or media bridge closed); nothing else is
+        /// called on the session but `end` or its cancel. Sent at most once per session. A REFUSED/FAILED
+        /// answer, or none, ends the unit the same way, with no last message.
+            P_ENDING: u32 = 0x1000_0000;
+        /// 1.6 growth, the low-balance notice, FROM_CORE, exchange 0, sent only to an image that stated
+        /// D_ENDING, on a live session whose budget limit crossed its warn threshold (`warn_at_percent` of
+        /// the limit remaining), once per crossing. bytes = one LowBalanceRec. The plane answers a notice in
+        /// the client's dialect where the dialect has a place for one, or nothing; the unit goes on.
+            P_LOW_BALANCE: u32 = 0x2000_0000;
+        /// EndingRec.reason: why core ends the held unit (one per core cause; numbers never reused).
+            END_BUDGET_EXHAUSTED: u32 = 1;
+            END_DRAINING: u32 = 2;
+            END_REVOKED: u32 = 3;
+            END_DEADLINE: u32 = 4;
+        /// OUTPUT-GATE-SESSIONS: an output gate refused what the session stated it hands the client (a
+        /// reject, a failed or timed-out gate: fail closed). The plane's last records pass the same gates.
+            END_POLICY_BLOCKED: u32 = 5;
         /// 1.6 growth, KeyDeclRec.flags: FK_TEXT = the value is FACT_TEXT (else FACT); FK_LABEL = core may
         /// copy the fact, opaque, into audit, usage and export attributes under its declared name.
             FK_TEXT: u32 = 1;

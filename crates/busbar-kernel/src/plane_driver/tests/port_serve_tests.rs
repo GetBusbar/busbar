@@ -74,6 +74,10 @@ enum It {
     Fact(u32, &'static str),
     /// The request's projected conversation (`PlaneOut::Conversation`), as a hook sees it.
     Conversation(&'static [u8]),
+    /// OUTPUT-GATE: the output document (`chat1.out`) stated of the answer's client records.
+    Output(&'static [u8]),
+    /// OUTPUT-GATE: OUTPUT_UNREAD, the answer hands out content its OUTPUT does not state.
+    Unread,
 }
 
 fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
@@ -110,6 +114,11 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
             },
             It::Fact(k, v) => PlaneOut::Fact(*k, FactRef::Text(v)),
             It::Conversation(bytes) => PlaneOut::Conversation(bytes),
+            It::Output(bytes) => PlaneOut::Output {
+                content_type: "chat1.out",
+                bytes,
+            },
+            It::Unread => PlaneOut::OutputUnread,
             It::Audit(action) => PlaneOut::Audit {
                 verdict: AUDIT_APPLIED,
                 action,
@@ -630,6 +639,170 @@ fn a_local_answer_is_served_with_its_audit_rows_and_billed_as_an_end() {
         *books.0.lock().unwrap(),
         ["audit did_it", "ended End classes=1"]
     );
+}
+
+/// OUTPUT-GATE-COVERAGE: a unit whose selection holds an output gate. Its gate allows a window whose output
+/// document was stated and refuses one with none (as a gate granted the content that cannot be lent it
+/// does); every screen is logged (`None` = no document).
+#[derive(Default)]
+struct Gated {
+    screened: Mutex<Vec<Option<Vec<u8>>>>,
+}
+
+impl Effects for Gated {
+    fn emit(&self, _: u64, _: &[u8]) {}
+    fn screens_output(&self) -> bool {
+        true
+    }
+    fn screen_output<'s>(
+        &'s self,
+        output: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), SessionError>> + Send + 's>>
+    {
+        let stated = output.map(|(_, document)| document.as_slice().to_vec());
+        let verdict = match stated {
+            Some(_) => Ok(()),
+            None => Err(SessionError::HookRefused(crate::refusal::ClientRefusal {
+                status: 503,
+                code: busbar_plugin_abi::fail::refused::R_POLICY,
+                text: std::borrow::Cow::Borrowed("the output gate is unavailable"),
+            })),
+        };
+        self.screened.lock().unwrap().push(stated);
+        Box::pin(std::future::ready(verdict))
+    }
+}
+
+/// A session with no walk whose effects are `effects`.
+fn run_gated(plane: &Plane, effects: &dyn Effects) -> Result<super::Ran, SessionError> {
+    let store = Store;
+    let resolver = Resolver::new(&store, Some([1; 32]));
+    let refusals = CoreRefusals::new();
+    let books = Log::default();
+    run_session(
+        plane,
+        &req(),
+        b"{}",
+        Drive {
+            resolver: &resolver,
+            members: None,
+            send: None,
+            dialect: "openai",
+            refusals: &refusals,
+            effects,
+            books: &books,
+            carrier: None,
+        },
+    )
+}
+
+/// OUTPUT-GATE-COVERAGE (pm/OUTPUT-GATE-DESIGN.md section 4, fail closed): on a unit whose selection holds an
+/// output gate, a plane's local answer (no FORWARD) is content like an upstream's: it reaches the client only
+/// through its output gates. One the plane stated no OUTPUT for is refused, and the refusal is the unit's
+/// answer.
+#[test]
+fn gated_unit_local_answer_without_output_never_reaches_the_client() {
+    let plane = Plane {
+        request: vec![It::Respond(200), It::Body(b"secret"), It::End],
+        ..Plane::default()
+    };
+    let gated = Gated::default();
+    let ran = run_gated(&plane, &gated).unwrap();
+    assert_eq!(
+        *gated.screened.lock().unwrap(),
+        [None],
+        "the gate screened the local answer"
+    );
+    assert!(
+        !statuses(&ran.client).contains(&"body secret".to_owned()),
+        "a refused local answer never reaches the client: {:?}",
+        statuses(&ran.client)
+    );
+    assert_eq!(
+        ran.rejected_by_gate,
+        Some(busbar_plugin_abi::fail::refused::R_POLICY)
+    );
+}
+
+/// OUTPUT-GATE-COVERAGE: the session's END answer is screened like every other answer: content it hands the
+/// client with no OUTPUT is refused.
+#[test]
+fn gated_unit_end_answer_body_without_output_never_reaches_the_client() {
+    let plane = Plane {
+        request: vec![
+            It::Respond(200),
+            It::Body(b"ok"),
+            It::Output(b"{\"text\":\"ok\"}"),
+        ],
+        end: vec![It::Body(b"late"), It::End],
+        ..Plane::default()
+    };
+    let gated = Gated::default();
+    let ran = run_gated(&plane, &gated).unwrap();
+    assert_eq!(
+        *gated.screened.lock().unwrap(),
+        [Some(b"{\"text\":\"ok\"}".to_vec()), None],
+        "the local answer, then the END answer's body"
+    );
+    assert!(
+        !statuses(&ran.client).contains(&"body late".to_owned()),
+        "{:?}",
+        statuses(&ran.client)
+    );
+    assert!(ran.rejected_by_gate.is_some());
+}
+
+/// OUTPUT-GATE-COVERAGE: a local answer with its OUTPUT stated goes out once its gates allowed it; a head and
+/// an END alone are core's framing and screen nothing; a unit with no output gate screens nothing.
+#[test]
+fn gated_unit_local_answer_with_output_is_screened_once_and_served() {
+    let plane = Plane {
+        request: vec![
+            It::Respond(200),
+            It::Body(b"fine"),
+            It::Output(b"{\"text\":\"fine\"}"),
+            It::End,
+        ],
+        ..Plane::default()
+    };
+    let gated = Gated::default();
+    let ran = run_gated(&plane, &gated).unwrap();
+    assert_eq!(
+        *gated.screened.lock().unwrap(),
+        [Some(b"{\"text\":\"fine\"}".to_vec())]
+    );
+    assert_eq!(statuses(&ran.client), ["head 200", "body fine", "end"]);
+    assert_eq!(ran.rejected_by_gate, None);
+
+    let framing = Plane {
+        request: vec![It::Respond(204), It::End],
+        ..Plane::default()
+    };
+    let gated = Gated::default();
+    let ran = run_gated(&framing, &gated).unwrap();
+    assert!(gated.screened.lock().unwrap().is_empty());
+    assert_eq!(statuses(&ran.client), ["head 204", "end"]);
+}
+
+/// OUTPUT-GATE-COVERAGE: a plane that hands out content its OUTPUT does not state (an image, audio) says so
+/// (OUTPUT_UNREAD), and core refuses the window whatever OUTPUT it stated: the gates are shown no document.
+#[test]
+fn gated_unit_content_the_plane_says_it_did_not_state_is_refused() {
+    let plane = Plane {
+        request: vec![
+            It::Respond(200),
+            It::Body(b"pixels"),
+            It::Output(b"{\"text\":\"\"}"),
+            It::Unread,
+            It::End,
+        ],
+        ..Plane::default()
+    };
+    let gated = Gated::default();
+    let ran = run_gated(&plane, &gated).unwrap();
+    assert_eq!(*gated.screened.lock().unwrap(), [None]);
+    assert!(!statuses(&ran.client).contains(&"body pixels".to_owned()));
+    assert!(ran.rejected_by_gate.is_some());
 }
 
 /// RED (ADMIN-API-1.6 §3.5, `records.user` on the MIN-3 path): the end user the plane projected (PJ_END_USER on
