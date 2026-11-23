@@ -276,6 +276,11 @@ impl Stage {
         }
         self.context.hook_grant()
     }
+    /// The EXPECTs the request's projection holds now: the plane's own, as a rewrite restated
+    /// them. Read before the money is asked, for the unit of work's estimates (design d).
+    pub(crate) fn expects(&self) -> &[crate::plane_driver::port_session::ExpectItem] {
+        &self.projection.expects
+    }
     /// The request's hooks allowed it and its money then refused it at `status`: the response
     /// taps, which saw the request, are told how it ended (`failed`). v1.5.5 asked the money
     /// first and so never showed a hook such a request; now that a hook is heard before the
