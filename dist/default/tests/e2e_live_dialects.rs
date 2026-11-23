@@ -495,7 +495,7 @@ async fn serve_telephony(
     let _ = seen.send(Seen::Gone);
 }
 
-fn boot_twilio(far_end: u16) -> Node {
+fn twilio_deployment(far_end: u16, binding: &str, settings: &str) -> Deployment {
     realtime(
         Deployment::new("live-twilio"),
         &format!("ws://127.0.0.1:{far_end}"),
@@ -512,11 +512,14 @@ fn boot_twilio(far_end: u16) -> Node {
     .env(TWILIO_TOKEN_ENV, TWILIO_TOKEN)
     // The telephony door's principal is the verified sender: it is granted the streams the
     // operator binds it to (key access is deny by default).
-    .role_binding("twilio", "{ allowed_streams: [\"*\"] }")
+    .role_binding("twilio", binding)
     .section(&realtime_section(&format!(
-        "{PLAINTEXT}  routes:\n    \"{TWILIO_ROUTE}\": {{ auth_instances: [twilio] }}\n"
+        "{PLAINTEXT}{settings}  routes:\n    \"{TWILIO_ROUTE}\": {{ auth_instances: [twilio] }}\n"
     )))
-    .boot()
+}
+
+fn boot_twilio(far_end: u16) -> Node {
+    twilio_deployment(far_end, "{ allowed_streams: [\"*\"] }", "").boot()
 }
 
 /// Twilio's `X-Twilio-Signature` for a request to `url`: the base64 of the HMAC-SHA1, keyed by
@@ -729,4 +732,268 @@ fn e2e_live_dialects_twilio_wrong_or_missing_signature_is_refused_401_before_any
             "the admitted leg reaches the far end"
         );
     });
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BudgetDoor {
+    Realtime,
+    Gemini,
+    Twilio,
+}
+
+impl BudgetDoor {
+    fn model(self) -> &'static str {
+        match self {
+            Self::Gemini => "test-gemini",
+            Self::Realtime | Self::Twilio => "test-model",
+        }
+    }
+
+    fn report(self) -> Value {
+        match self {
+            Self::Gemini => json!({
+                "serverContent": {"turnComplete": true},
+                "usageMetadata": {"promptTokenCount": 9, "responseTokenCount": 3, "totalTokenCount": 12}
+            }),
+            Self::Realtime | Self::Twilio => {
+                steps(include_str!("fixtures/realtime/openai_text_turn.jsonl"))
+                    .into_iter()
+                    .find(|step| step.event["type"] == "response.done")
+                    .expect("the recorded turn reports usage")
+                    .event
+            }
+        }
+    }
+}
+
+/// The far end waits for the caller to start its turn, reports its cost, then holds the
+/// connection open. Only core can end this session.
+async fn serve_budget(stream: TcpStream, seen: mpsc::UnboundedSender<Seen>, door: BudgetDoor) {
+    let Ok(mut socket) =
+        tokio_tungstenite::accept_hdr_async(stream, dial_callback(seen.clone())).await
+    else {
+        return;
+    };
+    while let Some(Ok(message)) = socket.next().await {
+        let Some(event) = frame_json(&message) else {
+            continue;
+        };
+        let began = match door {
+            BudgetDoor::Realtime => event["type"] == "response.create",
+            BudgetDoor::Gemini => event.get("realtimeInput").is_some(),
+            BudgetDoor::Twilio => event["type"] == "input_audio_buffer.append",
+        };
+        if began {
+            let report = door.report().to_string();
+            let message = if door == BudgetDoor::Gemini {
+                Message::binary(report.into_bytes())
+            } else {
+                Message::text(report)
+            };
+            socket.send(message).await.expect("send the usage report");
+            break;
+        }
+    }
+    while let Some(Ok(message)) = socket.next().await {
+        if message.is_close() {
+            break;
+        }
+    }
+    let _ = seen.send(Seen::Gone);
+}
+
+fn budget_session(door: BudgetDoor) {
+    let rt = runtime();
+    let mut far = rt.block_on(FarEnd::start(move |stream, seen| {
+        serve_budget(stream, seen, door)
+    }));
+    let url = format!("ws://127.0.0.1:{}", far.port);
+    let rates = format!(
+        "  rate_card:\n    {}:\n      units: {{ text_tokens_in: 1000, text_tokens_out: 1000, audio_tokens_in: 0, audio_tokens_out: 0, audio_seconds_in: 0, image_tokens_in: 0, video_tokens_in: 0, tool_calls: 0, session: 0 }}\n",
+        door.model()
+    );
+    let settings = format!("{PLAINTEXT}{rates}");
+    let deploy = match door {
+        BudgetDoor::Realtime => realtime(Deployment::new("budget-realtime"), &url)
+            .staged_image("transport", WS_TRANSPORT_IMAGE)
+            .section(&realtime_section(&settings)),
+        BudgetDoor::Gemini => gemini_live(Deployment::new("budget-gemini"), &url)
+            .staged_image("transport", WS_TRANSPORT_IMAGE)
+            .section(&gemini_section(&settings)),
+        BudgetDoor::Twilio => twilio_deployment(
+            far.port,
+            "{ group: capped, allowed_streams: [test-model] }",
+            &rates,
+        ),
+    };
+    let node = deploy
+        .section("groups:\n  capped:\n    limits:\n      - { budget: 1, per: total }\n")
+        .boot();
+    // The signed Twilio sender gets its budget from the verifier's role binding.
+    let key = (door != BudgetDoor::Twilio).then(|| {
+        node.mint(&json!({
+            "name": "capped", "group": "capped", "allowed_streams": [door.model()]
+        }))
+    });
+    let records = || {
+        if let Some(key) = &key {
+            return node.records_of(key);
+        }
+        let answer = node.operator("GET", "/api/v1/admin/records?limit=1000", None);
+        assert_eq!(answer.status, 200);
+        answer.json()["items"]
+            .as_array()
+            .expect("sealed records")
+            .iter()
+            .filter(|record| record["status"] == 101)
+            .cloned()
+            .collect()
+    };
+    rt.block_on(async {
+        let mut socket = match door {
+            BudgetDoor::Twilio => open_twilio(&node, Some(&signed(TWILIO_PATH))).await,
+            _ => {
+                let path = if door == BudgetDoor::Gemini {
+                    GEMINI_DOOR
+                } else {
+                    "/v1/realtime?model=test-model"
+                };
+                ws_open(
+                    node.data,
+                    path,
+                    &[("authorization".into(), bearer(&key.as_ref().unwrap().token))],
+                )
+                .await
+            }
+        }
+        .expect("the session upgrades within budget");
+        assert!(matches!(
+            far.next("the upgrade").await,
+            Seen::Dialled { .. }
+        ));
+        assert!(records().is_empty(), "the open session has not settled");
+        let inputs = match door {
+            BudgetDoor::Realtime => vec![json!({"type":"response.create"})],
+            BudgetDoor::Gemini => steps(GEMINI_TURN)
+                .into_iter()
+                .filter(|step| step.side == Side::Client)
+                .take(2)
+                .map(|step| step.event)
+                .collect(),
+            BudgetDoor::Twilio => steps(TWILIO_LEG)
+                .into_iter()
+                .take(3)
+                .map(|step| step.event)
+                .collect(),
+        };
+        for input in inputs {
+            socket
+                .send(Message::text(input.to_string()))
+                .await
+                .expect("start the turn");
+        }
+        let mut report_seen = false;
+        let mut ending_seen = false;
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            let message = tokio::time::timeout_at(deadline, socket.next())
+                .await
+                .expect("the 12,000-micro report crosses the one-cent budget")
+                .expect("a close frame precedes EOF")
+                .expect("a WebSocket frame");
+            match message {
+                Message::Close(_) => break,
+                Message::Ping(_) | Message::Pong(_) => continue,
+                _ => {}
+            }
+            let event = frame_json(&message).expect("a dialect event");
+            assert!(!ending_seen, "a frame followed the ending: {event}");
+            if door != BudgetDoor::Twilio && !report_seen {
+                assert_eq!(
+                    event,
+                    door.report(),
+                    "the crossing report reaches the caller"
+                );
+                report_seen = true;
+                continue;
+            }
+            match door {
+                BudgetDoor::Realtime => {
+                    assert_eq!(event["type"], "error", "{event}");
+                    assert_eq!(event["error"]["code"], "budget_exhausted", "{event}");
+                    assert_eq!(event["error"]["type"], "insufficient_quota", "{event}");
+                }
+                BudgetDoor::Gemini => assert_eq!(event["goAway"]["timeLeft"], "0s", "{event}"),
+                BudgetDoor::Twilio => panic!("unexpected Twilio control frame: {event}"),
+            }
+            ending_seen = true;
+        }
+        assert_eq!(ending_seen, door != BudgetDoor::Twilio);
+        assert!(matches!(
+            far.next("the released provider").await,
+            Seen::Gone
+        ));
+    });
+    let until = std::time::Instant::now() + WAIT;
+    let record = loop {
+        let sealed = records();
+        if let [record] = sealed.as_slice() {
+            break record.clone();
+        }
+        assert!(
+            sealed.is_empty() && std::time::Instant::now() < until,
+            "expected one settled session, got {sealed:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let classes = e2e_support::xdialect::classes(&record);
+    for (class, expected) in [
+        ("text_tokens_in", "9"),
+        ("text_tokens_out", "3"),
+        ("session", "1"),
+    ] {
+        assert_eq!(
+            classes.get(class).map(String::as_str),
+            Some(expected),
+            "{record}"
+        );
+    }
+    // The usage ledger flushes independently of the sealed record.
+    let until = std::time::Instant::now() + WAIT;
+    loop {
+        let page = node.operator("GET", "/api/v1/admin/usage", None);
+        assert_eq!(page.status, 200, "{}", page.text());
+        let usage = page.json();
+        let total = &usage["total"];
+        let count = |name: &str| {
+            total[name]
+                .as_u64()
+                .or_else(|| total[name].as_str()?.parse().ok())
+        };
+        if count("requests").is_some_and(|n| n > 0) {
+            assert_eq!(count("requests"), Some(1), "{usage}");
+            assert_eq!(count("spend_micros"), Some(12_000), "{usage}");
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "usage never filed: {usage}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn realtime_budget_cut_renders_quota_and_settles_the_report() {
+    budget_session(BudgetDoor::Realtime);
+}
+
+#[test]
+fn gemini_budget_cut_renders_go_away_and_settles_the_report() {
+    budget_session(BudgetDoor::Gemini);
+}
+
+#[test]
+fn twilio_budget_cut_closes_the_leg_and_settles_the_provider_report() {
+    budget_session(BudgetDoor::Twilio);
 }
