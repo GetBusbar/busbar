@@ -668,7 +668,13 @@ fn name_and_semver_validators() {
     assert!(!valid_name("../evil"));
     assert!(valid_semver("1.5.0"));
     assert!(valid_semver("1.5.0-rc1"));
+    assert!(valid_semver("1.5.0+.. arbitrary suffix"));
+    assert!(valid_semver("1.5.0-"));
     assert!(!valid_semver("1.5"));
+    assert!(!valid_semver("1.5.0.1"));
+    assert!(!valid_semver("1.5.0."));
+    assert!(!valid_semver("1..0"));
+    assert!(!valid_semver("1.5.０"));
     assert!(!valid_semver("1.5.x"));
     assert!(!valid_semver(""));
 }
