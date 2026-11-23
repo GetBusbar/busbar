@@ -650,7 +650,8 @@ busbar-secret-file = { git = "https://git.getbusbar.dev/GetBusbar/busbar-secret-
 # queue for a one-piece body; the stream table is searched by number, no hash per lookup.
 # 55661d5b94 (SPEED-CONNMEM-S1, on the forge; the GitHub mirror lacks it): an accepted conn that did not
 # negotiate h2 makes hyper's connection at its first byte, so an accepted idle conn holds none.
-busbar-transport-http = { git = "https://git.getbusbar.dev/GetBusbar/busbar-transport-http", rev = "55661d5b94735225c4f9d31db10ed209309be328" }
+# A1 HTTP duplex bounds an open HTTP/2 request at the response head and each body piece separately.
+busbar-transport-http = { git = "https://git.getbusbar.dev/GetBusbar/busbar-transport-http", rev = "0e68687dd0935da7c5a327d10afa0b77f17c2dd9" }
 # THE OUTBOUND HEADER STYLES (kind: auth): the logic crate the root links on its `auths` axis
 # (row `auth-header`), pulled at a pinned rev (P5; OWNER Q99 keep the split). The pin ranks
 # 1.5.5's `bearer` and `api-key` first (arch-audit u29 F1, busbar-auth-header #35).
