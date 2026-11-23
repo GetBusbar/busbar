@@ -1851,14 +1851,15 @@ fn missing_model_entries_refuse_while_unknown_models_and_invalid_rates_still_fai
                 .to_string()
         ]
     );
-    // A lane the card names that is no configured model of the plane is refused, naming it.
+    // A lane the card names that is no configured member of the plane is refused, naming it (the members
+    // stream: core names a plane's members in the kind-generic word, not the plane's own).
     let mut errors = Vec::new();
     cfg.rate_card = Some(models_card("typo: { units: { input: 1 } }"));
     validate_cost_model(&cfg, &mut errors);
     assert!(
         errors
             .iter()
-            .any(|error| error.contains("'typo'") && error.contains("not defined under models")),
+            .any(|error| error.contains("'typo'") && error.contains("not defined under members")),
         "{errors:?}"
     );
     // A negative rate, and one finer than the card holds, never reach the card: a `units` rate is
