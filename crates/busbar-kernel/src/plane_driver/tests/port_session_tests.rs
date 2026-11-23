@@ -38,6 +38,10 @@ enum It {
     UpNew(u32),
     UpMethod,
     UpEnd,
+    /// UP_OPEN: the request body of the open exchange is opened.
+    UpOpen,
+    /// UP_CARRIER: opens exchange 0 on this carrier.
+    UpCarrier(u32),
     AttemptUsage,
     SelectedResource,
     ResourceEcho,
@@ -100,6 +104,11 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
             },
             It::UpMethod => PlaneOut::UpMethod("POST"),
             It::UpEnd => PlaneOut::UpEnd,
+            It::UpOpen => PlaneOut::UpOpen,
+            It::UpCarrier(carrier) => PlaneOut::UpCarrier {
+                carrier: *carrier,
+                outbound: 0,
+            },
             It::AttemptUsage => {
                 PlaneOut::AttemptUsage(busbar_plugin_abi::fallback_usage::AttemptUsage {
                     attempt: 1,
@@ -377,11 +386,11 @@ fn owned_selected_preparation_retains_complete_actual_estimates() {
         ..Script::default()
     };
     let candidate = crate::plane_driver::port_upstream::Candidate {
-        pool: "actual-pool".into(),
+        member_set: "actual-pool".into(),
         qualified_member: "seat\u{1f}actual-model".into(),
-        identity: crate::plane_driver::port_upstream::TargetIdentity::Model {
-            dialect: "actual-dialect".into(),
-            model: "actual-wire-model".into(),
+        identity: crate::plane_driver::port_upstream::TargetIdentity::Catalog {
+            wire_format: "actual-dialect".into(),
+            wire_name: "actual-wire-model".into(),
         },
         resource: Some("configured".into()),
         upstream: "actual-model".into(),
@@ -429,7 +438,7 @@ fn selected_sender_has_no_borrowed_legacy_fallback() {
     let effects = Emitted::default();
     let (mut task, _) = Task::begin(&script, &req(), b"", &effects).unwrap();
     let candidate = Candidate {
-        pool: "pool".into(),
+        member_set: "pool".into(),
         qualified_member: "seat\u{1f}member".into(),
         identity: TargetIdentity::Registration,
         resource: None,
@@ -1747,4 +1756,95 @@ fn a_protocol_word_no_transport_declares_is_never_the_default_stream() {
             "{what} did not read back"
         );
     }
+}
+
+/// A1 4.3: UP_OPEN rides only exchange 0's `upstream` answer of a message session whose far-end carrier has no
+/// messages, once. Outside a message session, on a WebSocket carrier, on another exchange, twice, or in any answer
+/// but `upstream`'s, it is a broken answer (FAULT BadRecords).
+#[test]
+fn the_open_body_tag_outside_exchange_zero_of_a_message_session_on_a_carrier_without_messages_is_bad_records(
+) {
+    use busbar_plugin_abi::plane::CARRIER_WEBSOCKET;
+    let upstream = |messages: bool, items: Vec<It>| {
+        let script = Script {
+            upstream_items: Mutex::new(VecDeque::from([items])),
+            ..Script::default()
+        };
+        let fx = Emitted::default();
+        let (mut task, _) = Task::begin(&script, &req(), b"", &fx).unwrap();
+        if messages {
+            task.message_session();
+        }
+        task.upstream(&target(), &fx).map(|_| ())
+    };
+    assert!(
+        upstream(true, vec![It::UpOpen, It::UpMethod, It::UpEnd]).is_ok(),
+        "exchange 0 of a message session, on a carrier without messages"
+    );
+    for (what, messages, items) in [
+        (
+            "outside a message session",
+            false,
+            vec![It::UpOpen, It::UpMethod, It::UpEnd],
+        ),
+        (
+            "on a WebSocket carrier",
+            true,
+            vec![
+                It::UpCarrier(CARRIER_WEBSOCKET),
+                It::UpOpen,
+                It::UpMethod,
+                It::UpEnd,
+            ],
+        ),
+        (
+            "twice",
+            true,
+            vec![It::UpOpen, It::UpOpen, It::UpMethod, It::UpEnd],
+        ),
+    ] {
+        assert!(
+            matches!(
+                upstream(messages, items),
+                Err(SessionError::Violation(Violation::BadRecords))
+            ),
+            "UP_OPEN {what} is BadRecords"
+        );
+    }
+
+    // Exchange 1 (opened on the session's target): UP_OPEN is exchange 0's only.
+    let fx = Emitted::default();
+    let mut answer = super::Answer::default();
+    let mut once = super::Once {
+        targeted: true,
+        ..super::Once::default()
+    };
+    for out in [
+        PlaneOut::UpNew {
+            exchange: 1,
+            carrier: busbar_plugin_abi::plane::CARRIER_DEFAULT,
+            outbound: busbar_plugin_abi::plane::OUTBOUND_DEFAULT,
+        },
+        PlaneOut::UpOpen,
+    ] {
+        answer.take(&out, Origin::Upstream, &mut once, &fx);
+    }
+    assert_eq!(
+        answer.seal().violation,
+        Some(Violation::BadRecords),
+        "UP_OPEN on exchange 1 is BadRecords"
+    );
+
+    let script = Script {
+        request: vec![It::UpOpen],
+        ..Script::default()
+    };
+    let fx = Emitted::default();
+    assert!(
+        matches!(
+            Task::begin(&script, &req(), b"", &fx),
+            Err(SessionError::Violation(Violation::BadRecords))
+        ),
+        "UP_OPEN in the request answer is BadRecords"
+    );
 }

@@ -4,7 +4,7 @@
 //! THE MESSAGE SESSION AFTER AN UPGRADE (IF §8.6 MSG, UP_MSG; §12.27 steps 4 and 5; owner decision 18).
 //!
 //! An upgrade request is an ordinary forwarded session until its plane commits: the plane answers its
-//! `request` with FORWARD, core walks the members and dials the member's WebSocket ride, and the far end's
+//! `request` with FORWARD, core walks the members and dials the member's message transport ride, and the far end's
 //! handshake answer is fed back as `piece(FROM_UPSTREAM, P_HEAD)`. A far end that refuses the handshake is
 //! an attempt verdict like any other (the walk moves on, or ends exhausted with an ordinary HTTP answer).
 //! Only an answer that carries RESPOND(101) commits: the caller gets its 101 and, from that answer on, this
@@ -42,7 +42,7 @@
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
@@ -77,18 +77,55 @@ pub enum ClientEvent {
     Closed,
     /// The caller is gone without closing: its connection dropped, it reset the stream, or the engine cut it.
     Gone,
+    /// The engine is draining (SESSION-DRAIN): the session ends as a restart. Its plane (D_ENDING) is told
+    /// why (`P_ENDING`, END_DRAINING) and its last messages are handed out; then the notice is answered and
+    /// the caller's side is the connection's to close (CR_DRAIN, WebSocket 1012).
+    Draining(DrainNotice),
 }
 
+/// The answer to a drain notice: fired once the plane's last messages for the drain were handed out. Its
+/// receiver also wakes when the notice is let go unanswered (the plane session was already over).
+#[derive(Debug, Clone)]
+pub struct DrainNotice(Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>);
+
+impl DrainNotice {
+    /// A notice and the receiver its answer (or its loss) reaches.
+    #[must_use]
+    pub fn new() -> (Self, tokio::sync::oneshot::Receiver<()>) {
+        let (told, answered) = tokio::sync::oneshot::channel();
+        (Self(Arc::new(Mutex::new(Some(told)))), answered)
+    }
+
+    /// The plane's last messages for the drain were handed out.
+    pub fn answer(&self) {
+        if let Some(told) = self.0.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            let _ = told.send(());
+        }
+    }
+}
+
+/// Every drain notice is the same event: what it carries is only the way back.
+impl PartialEq for DrainNotice {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for DrainNotice {}
+
 /// Why an upgraded session ends when the end is not the plane's own orderly one. The caller's side maps it
-/// to the close it writes (a close code on a WebSocket).
+/// to the close it writes (a close code on a message transport).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ending {
     /// The far end failed (its connection, its deadline) after the 101, or closed with a code no endpoint
-    /// may send ([`caller_close_code`]): the caller's close is the failure's (1011 on a WebSocket).
+    /// may send ([`caller_close_code`]): the caller's close is the failure's (1011 on a message transport).
     UpstreamFailed,
     /// The far end closed with this code, and the protocol lets an endpoint send it
     /// ([`caller_close_code`] answered it): the caller's close carries the far end's own code.
     UpstreamClosed(u16),
+    /// The engine is draining: the caller's close is the restart's (CR_DRAIN, WebSocket 1012), written by
+    /// the connection, not the plane's orderly end.
+    Draining,
 }
 
 /// The close code the caller is written when the far end closed with `upstream` (the transport's own
@@ -115,22 +152,106 @@ pub const fn caller_close_code(upstream: u32) -> Option<u16> {
 }
 
 /// An upgraded session's limit, held by one side at a time: the caller's side of the session
-/// ([`ClientMessages`]) until the connection's hand-over, then the connection's supervisor, which ends the
-/// adopted session at it as timed out (CR_TIMEOUT). One holder, so the session is ended at its limit once
-/// and for one reason.
-pub struct SessionLimit(Mutex<Option<tokio::time::Instant>>);
+/// ([`ClientMessages`]) until the connection's hand-over, then the connection's supervisor. One holder, so
+/// the session is ended at its limit once and for one reason.
+///
+/// After the hand-over the supervisor's clock says when the limit passed ([`Self::reach`]); the caller's
+/// side reads that as its cut at the limit, so the relay ends the session as at any limit (a D_ENDING plane
+/// is told why, `P_ENDING` END_DEADLINE, and its last messages are written). When the session's answer has
+/// nothing more to write ([`Self::over`]), the adopted driver drains its feed and ends the connection as timed out (CR_TIMEOUT).
+pub struct SessionLimit(Mutex<LimitHold>);
+
+/// What the two sides of a session know of its limit.
+#[derive(Default)]
+struct LimitHold {
+    /// The limit while the caller's side holds it.
+    until: Option<tokio::time::Instant>,
+    /// The supervisor that holds the limit saw it pass.
+    reached: bool,
+    /// The caller's side waits for the caller, and so for the limit.
+    caller: Option<Waker>,
+    /// The session cut at the supervisor's limit has nothing more to write.
+    over: bool,
+    /// The response producer waits for that.
+    supervisor: Option<Waker>,
+}
+
+/// `waiting` is woken by `cx`'s waker from here on.
+fn keep(waiting: &mut Option<Waker>, cx: &Context<'_>) {
+    if !waiting
+        .as_ref()
+        .is_some_and(|kept| kept.will_wake(cx.waker()))
+    {
+        *waiting = Some(cx.waker().clone());
+    }
+}
 
 impl SessionLimit {
+    fn hold(&self) -> std::sync::MutexGuard<'_, LimitHold> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The limit while the caller's side holds it; `None` once handed over (or never stated).
     #[must_use]
     pub fn at(&self) -> Option<tokio::time::Instant> {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.hold().until
     }
 
     /// The limit, handed to the connection's supervisor: the caller's side holds it no more.
     #[must_use]
     pub fn hand_over(&self) -> Option<tokio::time::Instant> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+        self.hold().until.take()
+    }
+
+    /// The supervisor holding the limit saw it pass: the caller's side is cut at it (woken if it waits).
+    pub fn reach(&self) {
+        let waiting = {
+            let mut hold = self.hold();
+            hold.reached = true;
+            hold.caller.take()
+        };
+        if let Some(waiting) = waiting {
+            waiting.wake();
+        }
+    }
+
+    /// Whether the supervisor holding the limit saw it pass.
+    #[must_use]
+    pub fn reached(&self) -> bool {
+        self.hold().reached
+    }
+
+    /// Whether the supervisor saw the limit pass; if not, `cx` is woken when it does.
+    fn poll_reached(&self, cx: &Context<'_>) -> bool {
+        let mut hold = self.hold();
+        if !hold.reached {
+            keep(&mut hold.caller, cx);
+        }
+        hold.reached
+    }
+
+    /// The session cut at the supervisor's limit has nothing more to write: its plane's last messages,
+    /// if it had any, were handed to the caller's side. The response producer drains them into its feed;
+    /// the adopted driver closes the connection after draining that feed.
+    pub fn over(&self) {
+        let waiting = {
+            let mut hold = self.hold();
+            hold.over = true;
+            hold.supervisor.take()
+        };
+        if let Some(waiting) = waiting {
+            waiting.wake();
+        }
+    }
+
+    /// Ready once the session cut at the supervisor's limit has nothing more to write ([`Self::over`]).
+    pub fn poll_over(&self, cx: &mut Context<'_>) -> Poll<()> {
+        let mut hold = self.hold();
+        if hold.over {
+            return Poll::Ready(());
+        }
+        keep(&mut hold.supervisor, cx);
+        Poll::Pending
     }
 }
 
@@ -169,7 +290,10 @@ impl ClientMessages {
     ) -> Self {
         Self {
             from_caller: Mutex::new(from_caller),
-            limit: Arc::new(SessionLimit(Mutex::new(until))),
+            limit: Arc::new(SessionLimit(Mutex::new(LimitHold {
+                until,
+                ..LimitHold::default()
+            }))),
             alarm: Mutex::new(None),
             end: Mutex::new(CallerEnd::default()),
         }
@@ -191,10 +315,18 @@ impl ClientMessages {
     pub fn past_limit(&self) -> bool {
         let writing_last = self.end().last_words;
         !writing_last
-            && self
-                .limit
-                .at()
-                .is_some_and(|until| tokio::time::Instant::now() >= until)
+            && (self.limit.reached()
+                || self
+                    .limit
+                    .at()
+                    .is_some_and(|until| tokio::time::Instant::now() >= until))
+    }
+
+    /// Observe the adopted supervisor's cut while waiting to write a message. Its
+    /// wake must interrupt output backpressure as well as a wait for caller input.
+    /// The plane's deadline ending itself may still write its last messages.
+    pub fn poll_supervisor_limit(&self, cx: &Context<'_>) -> bool {
+        !self.end().last_words && self.limit.poll_reached(cx)
     }
 
     /// Whether the session was cut at its limit (and is not writing its plane's last messages).
@@ -227,7 +359,12 @@ impl ClientMessages {
     /// or `Gone` it is not polled again. Cancel-safe: a poll that returned `Pending` took nothing.
     pub fn poll_message(&self, cx: &mut Context<'_>) -> Poll<ClientEvent> {
         // The limit first: a caller that is still talking at the limit is cut all the same. After the
-        // hand-over the limit is the connection's supervisor's, not this side's.
+        // hand-over the limit is the connection's supervisor's, not this side's: its clock says when
+        // the limit passed, and this side is cut at it then, as at its own.
+        if self.limited() || self.limit.poll_reached(cx) {
+            self.cut();
+            return Poll::Ready(ClientEvent::Gone);
+        }
         if let Some(until) = self.limit.at() {
             if self.limited() {
                 return Poll::Ready(ClientEvent::Gone);
@@ -293,8 +430,10 @@ pub const fn piece_flags(message: u32) -> u32 {
 pub(super) struct Asked {
     /// UP_MSG items for the far end, in answer order.
     pub(super) to_upstream: Vec<(u32, Vec<u8>)>,
-    /// UP_END or UP_CUT: the far end's side is closed after `to_upstream`.
+    /// UP_END: the far end's side is ended in order after `to_upstream` (only this ends an open body).
     pub(super) up_end: bool,
+    /// UP_CUT: the far end's side is cut after `to_upstream` (no end of an open body; it is reset).
+    pub(super) up_cut: bool,
     /// FINISH.
     pub(super) finish: bool,
     /// The last WAKE_AT.
@@ -325,7 +464,8 @@ impl Asked {
                 self.breach = true;
             }
             self.to_upstream.append(&mut exchange.msgs);
-            self.up_end |= exchange.end || exchange.cut;
+            self.up_end |= exchange.end;
+            self.up_cut |= exchange.cut;
         }
         self.finish |= answer.finish;
         if answer.wake_at.is_some() {
@@ -351,8 +491,10 @@ struct Relay<'a, R> {
     rest: &'a mut R,
     client: &'a ClientMessages,
     effects: &'a dyn Effects,
-    /// The far end still takes and gives messages.
+    /// The far end's answer is still read.
     up_open: bool,
+    /// The far end still takes messages (an open body whose end went out is still read, never written).
+    up_writes: bool,
     /// The caller has not closed and is not gone.
     client_open: bool,
     gone: bool,
@@ -374,13 +516,22 @@ impl<R: UpChunks> Relay<'_, R> {
         self.finished || self.gone || (!self.up_open && !self.client_open && self.owed.is_empty())
     }
 
-    /// The far end's side is closed by the engine (its close frame goes out); nothing is read after it.
-    async fn close_up(&mut self) {
-        if self.up_open {
-            self.up_open = false;
+    /// The far end's side is closed by the engine: its close frame goes out, and an open body is ended only
+    /// when `orderly` (UP_END; an unfinished message is dropped first). Nothing is written after it, and
+    /// nothing is read unless the far end says its answer goes on (an open body's request half was ended).
+    async fn close_up(&mut self, orderly: bool) {
+        if self.up_open && self.up_writes {
+            self.up_writes = false;
             self.partial = None;
-            self.rest.close().await;
+            self.up_open = self.rest.close(orderly).await;
         }
+    }
+
+    /// The far end failed or ended: nothing more is read from it or written to it.
+    fn up_gone(&mut self) {
+        self.up_open = false;
+        self.up_writes = false;
+        self.partial = None;
     }
 
     /// One answer's message-exchange items and client items, applied in the plane's order: the caller's
@@ -429,7 +580,7 @@ impl<R: UpChunks> Relay<'_, R> {
             self.client_open = false;
         }
         for (flags, bytes) in asked.to_upstream {
-            if !self.up_open {
+            if !self.up_open || !self.up_writes {
                 // The session is ending: a message for a far end that closed has nowhere to go.
                 continue;
             }
@@ -445,14 +596,16 @@ impl<R: UpChunks> Relay<'_, R> {
             }
             let kind = (kind & (MSG_TEXT | MSG_BINARY)) | MSG_FIN;
             if !self.rest.write_message(kind, whole).await {
-                self.up_open = false;
-                self.partial = None;
+                self.up_gone();
                 self.owed.push_back(Event::Up(Err(SendFailed)));
                 break;
             }
         }
-        if asked.up_end {
-            self.close_up().await;
+        // A cut wins over an end in the same answer: only UP_END alone ends cleanly.
+        if asked.up_cut {
+            self.close_up(false).await;
+        } else if asked.up_end {
+            self.close_up(true).await;
         }
         if asked.wake_at.is_some() {
             self.wake_at = asked.wake_at;
@@ -574,6 +727,7 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
         client,
         effects,
         up_open: true,
+        up_writes: true,
         client_open: true,
         gone: false,
         up_failed: false,
@@ -590,6 +744,7 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
             open.msgs = queued;
             open.msgs.extend(asked.to_upstream);
             open.end = asked.up_end;
+            open.cut = asked.up_cut;
         }
         first.finish = asked.finish;
         first.wake_at = asked.wake_at;
@@ -627,6 +782,19 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
                     relay.gone = true;
                     task.piece(FROM_CORE, 0, P_CLIENT_GONE, &[], effects)?
                 }
+                Event::Client(ClientEvent::Draining(notice)) => {
+                    // The engine drains: the plane (D_ENDING) is told why and its last messages are
+                    // handed out, then the connection closes the caller's side as a restart. Nothing
+                    // more of the caller is read.
+                    client.ending(Ending::Draining);
+                    relay.client_open = false;
+                    if let Some(last) = task.ending(busbar_plugin_abi::plane::END_DRAINING, effects)
+                    {
+                        relay.apply(task, last).await?;
+                    }
+                    notice.answer();
+                    continue;
+                }
                 Event::Up(Ok(Some(message))) => task.piece(
                     FROM_UPSTREAM,
                     0,
@@ -635,11 +803,11 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
                     effects,
                 )?,
                 Event::Up(Ok(None)) => {
-                    relay.up_open = false;
+                    relay.up_gone();
                     task.piece(FROM_UPSTREAM, 0, P_END, &[], effects)?
                 }
                 Event::Up(Err(SendFailed)) => {
-                    relay.up_open = false;
+                    relay.up_gone();
                     if relay.up_failed {
                         continue;
                     }
@@ -670,7 +838,8 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
     }
     .await;
     // Every exit lets the far end go: its close frame when it is still open, nothing when it already ended.
-    relay.close_up().await;
+    // No exit here is the plane's UP_END (that was applied above): an open body is shut unended and reset.
+    relay.close_up(false).await;
     effects.observed_usage(task.usage());
     outcome.map(|()| Relayed { gone: relay.gone })
 }

@@ -366,7 +366,7 @@ impl IntentHost for Store {
 
 fn candidate() -> Candidate {
     Candidate {
-        pool: "pool".into(),
+        member_set: "pool".into(),
         qualified_member: "fixture-member".into(),
         identity: crate::plane_driver::port_upstream::TargetIdentity::Registration,
         resource: None,
@@ -397,7 +397,7 @@ impl Members for Walk {
     }
     fn select_request(
         &mut self,
-        receipt: &crate::plane_driver::request_admission::RequestPoolReceipt,
+        receipt: &crate::plane_driver::request_admission::RequestMemberSetReceipt,
         _: &crate::plane_driver::port_upstream::Wants,
     ) -> bool {
         self.request.is_some() && receipt.walk_key().is_some()
@@ -1884,7 +1884,7 @@ async fn route_policy_selections_and_rejections_counters_move() {
     impl Members for Ranked {
         fn hook_scope(&mut self, _: &Wants) -> Option<crate::plane_driver::RoutedScope> {
             Some(crate::plane_driver::RoutedScope {
-                pool: Text::fixed("pool"),
+                member_set: Text::fixed("pool"),
                 container: Text::EMPTY,
             })
         }
