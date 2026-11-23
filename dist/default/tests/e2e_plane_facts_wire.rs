@@ -1370,7 +1370,7 @@ mod e2e_plane_facts_wire {
         let streams = |base: &str| -> Vec<String> {
             paths
                 .iter()
-                .filter(|(path, _)| path.as_str() == base || path.starts_with(&format!("{base}/")))
+                .filter(|(path, _)| *path == base || path.starts_with(&format!("{base}/")))
                 .filter(|(_, item)| {
                     item["get"]["responses"]
                         .as_object()
@@ -1378,7 +1378,7 @@ mod e2e_plane_facts_wire {
                         .flatten()
                         .any(|(_, answer)| answer["content"].get("text/event-stream").is_some())
                 })
-                .map(|(path, _)| path.clone())
+                .map(|(path, _)| path.to_string())
                 .collect()
         };
         let audit = streams("/api/v1/admin/audit");
