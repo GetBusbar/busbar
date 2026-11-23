@@ -809,7 +809,9 @@ async fn run(
                         root: &offline_rules,
                         fetch: None,
                         resolve_builtins: false,
-                        secret_axis: None,
+                        // Image preparation already admitted the secret sources. Check their
+                        // declarations here, before conversion opens the serving instances.
+                        secret_axis: Some(&root::native_secrets::NATIVE),
                     },
                 )
             })
