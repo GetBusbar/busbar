@@ -984,7 +984,7 @@ dependencies = [
 [[package]]
 name = "busbar-transport-http"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-transport-http?rev=55661d5b94735225c4f9d31db10ed209309be328#55661d5b94735225c4f9d31db10ed209309be328"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-transport-http?rev=9f38add1535d6e162a8e862c938a4f7a07ec4c73#9f38add1535d6e162a8e862c938a4f7a07ec4c73"
 dependencies = [
  "busbar-plugin-abi",
  "bytes",
@@ -993,9 +993,9 @@ dependencies = [
  "http-body",
  "httparse",
  "hyper",
- "hyper-util",
  "serde",
  "sonic-rs",
+ "zeroize",
 ]
 
 [[package]]
