@@ -1,4 +1,4 @@
-Without the dev-only `test-seal` feature (every release build) the test constructors do not exist:
+The test constructors require the `test-seal` feature. Shipped builds leave it disabled.
 
 ```compile_fail,E0599
 let _forged = busbar_seal::KernelSeal::acquire_for_kernel();
@@ -8,7 +8,8 @@ let _forged = busbar_seal::KernelSeal::acquire_for_kernel();
 let _forged = busbar_seal::SlotSeal::acquire_for_tests();
 ```
 
-and the seals' fields are private, so the free functions are the only way to one:
+The seals' fields are private. With `test-seal` disabled, the free mint functions are the only
+public constructors.
 
 ```compile_fail,E0423
 let _forged = busbar_seal::KernelSeal(());
