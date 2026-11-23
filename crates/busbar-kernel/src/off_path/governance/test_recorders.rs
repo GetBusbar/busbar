@@ -74,12 +74,14 @@ impl GovState {
         .expect("whole usage accrual exceeds Count range");
     }
 
+    /// One metered request on `lane`. Its class counts are metered by the unit accrual that
+    /// ledgers them (`record_usage`), never here: `_units` is the report the request carried.
     pub fn record_lane_metering(
         &self,
         key_id: &str,
         lane: &str,
         provider: Option<&str>,
-        units: &std::collections::BTreeMap<String, u64>,
+        _units: &std::collections::BTreeMap<String, u64>,
         now: u64,
     ) {
         self.record_lane_metering_attributed(
@@ -87,7 +89,6 @@ impl GovState {
             "",
             lane,
             provider,
-            &whole_counts(units),
             now,
             crate::rate_apply::era_at(crate::store::now_ms()),
         )

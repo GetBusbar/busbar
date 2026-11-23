@@ -2155,10 +2155,6 @@ fn price_metering_row(
     let lane = row_lane(&r.model, &r.provider);
     let mut row = UsageRollup {
         usage: UsageBreakdown {
-            tokens_input: Count::from_micros(r.tokens_input),
-            tokens_output: Count::from_micros(r.tokens_output),
-            tokens_cache_read: Count::from_micros(r.tokens_cache_read),
-            tokens_cache_creation: Count::from_micros(r.tokens_cache_write),
             requests: r.requests,
             ..Default::default()
         },
@@ -2194,8 +2190,8 @@ fn price_metering_row(
         }
     };
     row.exact = price(&row.usage, &classes)?;
-    // Every raw class is served with its own cost, priced alone in the form the row priced it in:
-    // a stored class through the class map, a legacy ledger column through its column.
+    // Every raw class is served with its own cost, priced alone through the class map: the row
+    // carries every count by class, none in a fixed column.
     for (class, count) in &classes {
         let one = std::collections::BTreeMap::from([(class.clone(), *count)]);
         row.class_exact
@@ -2208,31 +2204,9 @@ fn price_metering_row(
             },
         );
     }
-    for (class, column) in column_counts(&row.usage) {
-        if column.is_zero() || classes.contains_key(class) {
-            continue;
-        }
-        let alone = column_alone(&row.usage, class);
-        row.class_exact.insert(
-            class.to_string(),
-            price(&alone, &std::collections::BTreeMap::new())?,
-        );
-        row.usage.classes.insert(
-            class.to_string(),
-            ClassUsage {
-                count: column,
-                cost: 0,
-            },
-        );
-    }
-    // Price the disjoint stored classes first. Reserved usage columns are reporting
-    // views only; their declared descendants must not be charged again as parent usage.
-    let mut raw = classes.clone();
-    for (class, count) in column_counts(&row.usage) {
-        // Named planes carry all raw classes in usage_units; fallback lanes use columns.
-        raw.entry(class.to_string()).or_insert(count);
-    }
-    project_reserved_counts(&lane, &raw, &mut row.usage)?;
+    // The reporting view's projected members are derived from the stored classes only; their
+    // declared descendants are never charged again as parent usage.
+    project_reserved_counts(&lane, &classes, &mut row.usage)?;
     Ok(PricedRow {
         rollup: row,
         rate_card: resolved.map(|(seq, _)| seq),
@@ -2255,15 +2229,7 @@ fn price_selected_metering_row(
         .iter()
         .map(|(class, n)| (class.clone(), Count::from_micros(*n)))
         .collect();
-    let has_units = !classes.is_empty()
-        || [
-            r.tokens_input,
-            r.tokens_output,
-            r.tokens_cache_read,
-            r.tokens_cache_write,
-        ]
-        .into_iter()
-        .any(|n| n != 0);
+    let has_units = !classes.is_empty();
     pricing
         .validate_counts(r.requests, r.billable_requests, has_units)
         .map_err(|_| AdminError::Internal)?;
@@ -2388,10 +2354,6 @@ mod selected_meter_pricing_tests {
             key_id: "principal".into(),
             model: "p\u{1f}display-only".into(),
             provider: "provider".into(),
-            tokens_input: 0,
-            tokens_output: 0,
-            tokens_cache_read: 0,
-            tokens_cache_write: 0,
             requests: 0,
             billable_requests: 0,
             key_group_at_use: "group".into(),
@@ -2476,54 +2438,6 @@ mod selected_meter_pricing_tests {
         )
         .is_err());
     }
-}
-
-/// The four legacy ledger columns of a row, by the unit word each counts.
-fn column_counts(usage: &UsageBreakdown) -> [(&'static str, Count); 4] {
-    [
-        (busbar_contract::records::UNIT_INPUT, usage.tokens_input),
-        (busbar_contract::records::UNIT_OUTPUT, usage.tokens_output),
-        (
-            busbar_contract::records::UNIT_CACHE_READ,
-            usage.tokens_cache_read,
-        ),
-        (
-            busbar_contract::records::UNIT_CACHE_WRITE,
-            usage.tokens_cache_creation,
-        ),
-    ]
-}
-
-/// A row holding only `usage`'s legacy column of unit `keep`, every other count zero.
-fn column_alone(usage: &UsageBreakdown, keep: &str) -> UsageBreakdown {
-    let mut alone = UsageBreakdown::default();
-    for (class, into, from) in [
-        (
-            busbar_contract::records::UNIT_INPUT,
-            &mut alone.tokens_input,
-            usage.tokens_input,
-        ),
-        (
-            busbar_contract::records::UNIT_OUTPUT,
-            &mut alone.tokens_output,
-            usage.tokens_output,
-        ),
-        (
-            busbar_contract::records::UNIT_CACHE_READ,
-            &mut alone.tokens_cache_read,
-            usage.tokens_cache_read,
-        ),
-        (
-            busbar_contract::records::UNIT_CACHE_WRITE,
-            &mut alone.tokens_cache_creation,
-            usage.tokens_cache_creation,
-        ),
-    ] {
-        if class == keep {
-            *into = from;
-        }
-    }
-    alone
 }
 
 fn project_reserved_counts(
