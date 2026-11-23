@@ -119,18 +119,22 @@ impl<'s> ServedLanes<'s> {
             .iter()
             .filter_map(|seat| seat.upstream.as_ref())
         {
-            upstream.lane_breakers(now, &mut |lane| {
+            upstream.lane_breakers(now, &mut |reading| {
                 if cells {
                     served
                         .cells
-                        .entry((lane.pool, lane.model, lane.provider))
+                        .entry((reading.set, reading.lane, reading.provider))
                         .or_default()
-                        .fold(lane.ready, &lane);
+                        .fold(reading.ready, &reading);
                 }
-                let held = served.lanes.entry((lane.model, lane.provider)).or_default();
-                held.breaker.fold(lane.suppressed_since.is_none(), &lane);
+                let held = served
+                    .lanes
+                    .entry((reading.lane, reading.provider))
+                    .or_default();
+                held.breaker
+                    .fold(reading.suppressed_since.is_none(), &reading);
                 if held.reason.is_none() {
-                    held.reason = lane.reason;
+                    held.reason = reading.reason;
                 }
             });
         }
