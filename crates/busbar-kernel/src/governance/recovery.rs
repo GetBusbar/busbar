@@ -1430,6 +1430,13 @@ struct RootCustody {
     handoffs: Handoffs,
 }
 
+/// An ordinary terminal owns these operations exclusively. Linked or malformed custody
+/// cannot be retired with one unit: another owner may still need its selected proof.
+pub(crate) fn unlinked_root(event: &RecoveryEvent) -> bool {
+    busbar_contract::json::parse::<RootCustody>(&event.payload)
+        .is_ok_and(|payload| payload.origin.is_none() && payload.handoffs.is_empty_list())
+}
+
 /// The shape of a payload's `handoffs` value: an empty list, or anything else (absent, null, a
 /// non-empty list or another type).
 #[derive(Default)]
