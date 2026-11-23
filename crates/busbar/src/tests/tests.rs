@@ -880,15 +880,15 @@ fn no_dead_code_escape_outside_the_listed_test_only_sites() {
 
 /// BOOT-130: the `store.module` plugin-preflight refusal, built once in
 /// `busbar-kernel` preflight, as `bootstrap_store_inputs` returns it.
-const STORE_MODULE_SQLITE_REFUSAL: &str = "store.module: 'sqlite' requires the plugin subsystem, \
+const STORE_MODULE_EXAMPLE_REFUSAL: &str = "store.module: 'example' requires the plugin subsystem, \
      but plugins.enabled is false (the default). Set plugins.enabled: true and place the signed \
-     'sqlite' store plugin tarball in the plugins directory ('plugins'). The published binary links no store of its own: store.module selects a plugin of kind store by name.";
+     'example' store plugin tarball in the plugins directory ('plugins'). The published binary links no store of its own: store.module selects a plugin of kind store by name.";
 
 #[test]
 fn store_boot_refusal_passes_the_store_module_refusal_through() {
     assert_eq!(
-        store_boot_refusal(false, STORE_MODULE_SQLITE_REFUSAL.to_owned()),
-        STORE_MODULE_SQLITE_REFUSAL,
+        store_boot_refusal(false, STORE_MODULE_EXAMPLE_REFUSAL.to_owned()),
+        STORE_MODULE_EXAMPLE_REFUSAL,
         "a plugin-preflight refusal is not a Store overlay anchor failure: an ordinary boot \
          prints the store.module instruction byte for byte"
     );
@@ -896,10 +896,10 @@ fn store_boot_refusal_passes_the_store_module_refusal_through() {
 
 #[test]
 fn store_boot_refusal_transition_does_not_leak_the_store_module_refusal() {
-    let refusal = store_boot_refusal(true, STORE_MODULE_SQLITE_REFUSAL.to_owned());
+    let refusal = store_boot_refusal(true, STORE_MODULE_EXAMPLE_REFUSAL.to_owned());
     assert_eq!(refusal, "principal transition base Store opening refused");
     assert!(
-        !refusal.contains(STORE_MODULE_SQLITE_REFUSAL),
+        !refusal.contains(STORE_MODULE_EXAMPLE_REFUSAL),
         "a principal transition summary carries no inner detail"
     );
 }
@@ -1035,7 +1035,7 @@ fn store_boot_refusal_prints_the_context_alone_under_a_principal_transition() {
 fn stdio_selects_line_serving_through_mains_cli_path() {
     assert!(line_serve_requested(&Argv::parse(["--stdio"])));
     assert!(!line_serve_requested(&Argv::parse(Vec::<String>::new())));
-    assert!(!line_serve_requested(&Argv::parse(["--mcp-stdio"])));
+    assert!(!line_serve_requested(&Argv::parse(["--plane-a-stdio"])));
 }
 
 #[path = "openapi_evolution.rs"]

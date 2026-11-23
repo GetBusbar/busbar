@@ -1988,9 +1988,9 @@ async fn successor_rejects_unaffected_tombstone_as_automatically_migrated_histor
 fn role_inventory(spec: &mut Specification) {
     spec.role_bindings_before = serde_json::from_value(serde_json::json!({
         "identity": {
-            "github:org/old-name": {"allowed_pools": [], "group": "shared",
+            "example:org/old-name": {"allowed_pools": [], "group": "shared",
                 "admin_scope": "read-only", "verbs": ["get_keys"], "allowed_tools": []},
-            "github:never-asserted-user": {"admin_scope": "full"}
+            "example:never-asserted-user": {"admin_scope": "full"}
         },
         "operator-token": {"operator": {"allowed_pools": null, "admin_scope": "full"}}
     }))
@@ -1998,14 +1998,14 @@ fn role_inventory(spec: &mut Specification) {
     spec.role_dispositions = vec![
         super::RoleDisposition {
             provider: "identity".into(),
-            old_role: "github:org/old-name".into(),
-            new_role: Some("github-v2:aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbQ:org:42".into()),
+            old_role: "example:org/old-name".into(),
+            new_role: Some("example-v2:aHR0cHM6Ly9hcGkuZXhhbXBsZS5jb20:org:42".into()),
             historical_provenance_sha256: sha(),
             old_product_sha256: sha(),
         },
         super::RoleDisposition {
             provider: "identity".into(),
-            old_role: "github:never-asserted-user".into(),
+            old_role: "example:never-asserted-user".into(),
             new_role: None,
             historical_provenance_sha256: sha(),
             old_product_sha256: sha(),
@@ -2052,10 +2052,10 @@ async fn cold_principal_transition_role_policy_is_lossless_fenced_and_restart_re
         serde_json::from_value(document["auth"]["role_bindings"].clone()).unwrap();
     assert_eq!(
         roles["identity"][&new],
-        before["identity"]["github:org/old-name"]
+        before["identity"]["example:org/old-name"]
     );
-    assert!(!roles["identity"].contains_key("github:org/old-name"));
-    assert!(!roles["identity"].contains_key("github:never-asserted-user"));
+    assert!(!roles["identity"].contains_key("example:org/old-name"));
+    assert!(!roles["identity"].contains_key("example:never-asserted-user"));
     assert_eq!(roles["operator-token"], before["operator-token"]);
     assert_eq!(document["listen"], "127.0.0.1:8080");
     assert_eq!(document["auth"]["default"], "none");
@@ -2243,8 +2243,8 @@ async fn native_guard_validates_exact_baseline_and_refuses_missing_or_changed_id
     };
     let core = crate::real_store::core().await;
     let requirements = vec![Requirement {
-        provider: "corp".into(),
-        plugin: "auth-corp".into(),
+        provider: "example".into(),
+        plugin: "auth-example".into(),
         format: "principal-v2".into(),
         domain_sha256: "a".repeat(64),
         product_sha256: "b".repeat(64),
@@ -2342,8 +2342,8 @@ async fn native_startup_initializes_principal_baseline_once_and_preserves_it_aft
     let backend = crate::real_store::native_backend().await;
     let core = crate::real_store::core_over(backend.clone()).await;
     let required = vec![Requirement {
-        provider: "corp".into(),
-        plugin: "auth-corp".into(),
+        provider: "example".into(),
+        plugin: "auth-example".into(),
         format: "principal-v2".into(),
         domain_sha256: "a".repeat(64),
         product_sha256: "b".repeat(64),
@@ -2410,8 +2410,8 @@ async fn native_startup_does_not_infer_principal_freshness_from_missing_records(
     let reopened = crate::real_store::core_over(backend).await;
     assert!(reopened.first_start().is_none());
     let required = vec![Requirement {
-        provider: "corp".into(),
-        plugin: "auth-corp".into(),
+        provider: "example".into(),
+        plugin: "auth-example".into(),
         format: "principal-v2".into(),
         domain_sha256: "a".repeat(64),
         product_sha256: "b".repeat(64),

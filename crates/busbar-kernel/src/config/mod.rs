@@ -491,7 +491,7 @@ pub struct RootCfg {
     pub limits: LimitsResolved,
     /// The resolved `export:` block — the built-in observability exporters. Default
     /// (all-`None`) ⇒ collection inert. Read at App construction to install the recorder + build the
-    /// `/metrics` plugin route (prometheus) and to configure the request-log sinks.
+    /// `/metrics` plugin route of the metrics exporter and to configure the request-log sinks.
     pub export: ExportCfg,
     /// The `identity-providers:` NAMED-DEFINITION map, carried through resolve VERBATIM (the
     /// EFFECTIVE map: base `config.yaml` + the overlay's API-applied entries, merged pre-resolve).
@@ -600,7 +600,7 @@ pub fn resolve_auth(
             );
         }
         // The issued credentials' reserved provider name: a provider answering to it would earn
-        // the scopes bound under `role_bindings.oauth_as`.
+        // the scopes bound under `role_bindings.<issuer>`.
         let issued = crate::auth::native_chain::ISSUED;
         if name == issued || def.module.trim() == issued {
             errors.push(
@@ -1038,7 +1038,7 @@ pub struct DeployCfg {
     /// sink, no tracer).
     ///
     /// 1.5.3 also DELETED the `observability:` block outright: its last remaining field
-    /// (`otlp_url`) is now an `export:` instance with `module: otlp`. A config still carrying
+    /// (`otlp_url`) is now an `export:` instance of the trace exporter (`settings.url`). A config still carrying
     /// `observability:` LOUD-FAILS by name.
     #[serde(default)]
     pub export: ExportDefs,
@@ -1896,6 +1896,26 @@ pub fn resolve(
         .prepared()
         .map_or(&[][..], |read| read.provider_planes());
     resolve_with_provider_planes(deploy, defs, planes).map(|resolved| resolved.config)
+}
+
+/// [`resolve`] for `--validate`, which runs before any log subscriber exists: the resolution and
+/// the warning lines it raised that validation prints itself (an inert library entry's among
+/// them). The advisories are still raised as log lines.
+#[cold]
+#[inline(never)]
+pub fn resolve_saying(
+    deploy: &DeployCfg,
+    defs: &HashMap<String, ProviderDef>,
+) -> (Result<RootCfg, Vec<String>>, Vec<String>) {
+    let planes = deploy
+        .grammar
+        .prepared()
+        .map_or(&[][..], |read| read.provider_planes());
+    let mut advisories = crate::config_validate::Advisories::default();
+    let resolved = resolve_advised(deploy, defs, planes, &mut advisories);
+    let said = advisories.said().to_vec();
+    advisories.log();
+    (resolved.map(|resolved| resolved.config), said)
 }
 
 /// Configuration and immutable provider projections validated against this read's admitted images.

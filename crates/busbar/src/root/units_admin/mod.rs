@@ -678,7 +678,7 @@ pub(crate) struct CoreGovernance {
     /// or the admin router the request was dispatched to), so the root seal writes no second row.
     kernel_audited: Arc<std::sync::atomic::AtomicBool>,
     effect: Option<(busbar_kernel::auth::effect::Context, EffectAdmission)>,
-    /// The dated rate-card history `amend-rate-history` corrects: the root's own card.
+    /// The dated rate-card history `amend-rate-history` corrects: the root's own rate card.
     history: &'static crate::root::kernel::RootHistory,
 }
 
@@ -717,7 +717,7 @@ impl CoreGovernance {
         }
     }
 
-    /// A history of the test's own in place of the root card, so a route-level test amends a
+    /// A history of the test's own in place of the root rate card, so a route-level test amends a
     /// history nothing else shares.
     #[cfg(test)]
     #[must_use]
@@ -2428,6 +2428,12 @@ pub(crate) async fn claim(walk: &mut AdminWalk) -> Result<(), ReasonCode> {
                         ));
                     }
                 }
+                // Diagnostic: the completion refusal that ends the unit 503 / 401.
+                tracing::warn!(
+                    ?error,
+                    expected_refusal = ?walk.expected_refusal,
+                    "native admin claim did not complete"
+                );
                 walk.claim_failure = Some(error);
                 return if walk.expected_refusal.is_some() {
                     Err(ReasonCode::Unauthenticated)

@@ -230,7 +230,7 @@ pub const TICKET: &str = "ticket";
 
 /// The reserved provider name of a credential core's issuer issued (DESIGN-REFINE R22): its scopes
 /// are the roles it asserts under this name, granted exactly as a provider's roles are, through
-/// `auth.role_bindings.oauth_as.<scope>`. It is not a chain member and no identity provider may
+/// `auth.role_bindings.<issuer>.<scope>`. It is not a chain member and no identity provider may
 /// answer to it: only the built-in member `keys` admits such a credential.
 pub const ISSUED: &str = "oauth_as";
 

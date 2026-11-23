@@ -82,7 +82,7 @@ pub enum Billing {
     /// A COUNTED non-token unit the provider billed: a rerank's search units. The
     /// `class` is the plane's DATA — the meter-class string it declares and an operator prices under
     /// `rate_card.<model>.units` (#77(1)/(4)); this crate names no class. Ledgered verbatim as that
-    /// open class (#71); a present card silent about it refuses (#42), an absent card reads 0.
+    /// open class (#71); a present rate card silent about it refuses (#42), an absent rate card reads 0.
     Counted { class: String, count: u64 },
 }
 
@@ -132,10 +132,10 @@ impl From<Usage> for ExactUsage {
 ///
 /// NO FLOAT CROSSES THIS SEAM (#81, #77(8)). The configured decimal is converted ONCE, at the config
 /// intake (`RateEntryCfg::raw_tier_rates`, through the ledger's `representable_nano_rate`), and
-/// every hop after it — the rate-apply seam, the root's relay, the card — carries these integers
-/// unchanged. `None` is a configured rate the card CANNOT hold (item 22: a positive rate that is not
+/// every hop after it — the rate-apply seam, the root's relay, the rate card — carries these integers
+/// unchanged. `None` is a configured rate the rate card CANNOT hold (item 22: a positive rate that is not
 /// a whole number of nano-units, or past a `u64`; never rounded, OWNER rule 21), which boot
-/// validation refuses and the card records UNPRICED so a hit refuses (#42); it is never read as zero.
+/// validation refuses and the rate card records UNPRICED so a hit refuses (#42); it is never read as zero.
 ///
 /// THE REUSABLE PATTERN: each evictable numeric config section (S3 `limits`, S4 `models`-caps) gets
 /// its own neutral view of this shape — a small POD of the section's values in a canonical order —
@@ -167,9 +167,9 @@ impl Default for RawTierRates {
 }
 
 impl RawTierRates {
-    /// The four rates as the card takes every lane's rates: `(unit, nano-units per unit)` pairs,
+    /// The four rates as the rate card takes every lane's rates: `(unit, nano-units per unit)` pairs,
     /// the legacy tiers named by their unit and nothing more (D3). The one place the 1.5.5 tier
-    /// record becomes plain units; the card it builds knows no reserved unit.
+    /// record becomes plain units; the rate card it builds knows no reserved unit.
     #[must_use]
     pub fn units(self) -> [(&'static str, Option<u64>); 4] {
         [
@@ -181,6 +181,75 @@ impl RawTierRates {
     }
 }
 
+/// THE GENERIC RATE-CARD PRICE VIEW: one entry's rates per declared unit class, as EXACT integer
+/// NANO-units per unit (1e-9 abstract cost unit per unit), in declaration order. The class names
+/// come from the declaration at run time; this type names none of them.
+///
+/// Each pair is `(class, rate)`:
+/// - `Some(n)`: the class is priced at exactly `n` nano-units per unit (`Some(0)` is a real, free price);
+/// - `None`: a rate WAS configured but the card cannot hold it (not a whole number of nano-units, or
+///   past a `u64`; never rounded). It is recorded UNPRICED so a hit refuses; it is never read as zero;
+/// - a class ABSENT from the list is unpriced: no rate was configured for it at all.
+///
+/// Same no-float rule as [`RawTierRates`]: the configured decimal is converted once at config intake
+/// and only these integers cross the seam.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClassRates(Vec<(Box<str>, Option<u64>)>);
+
+impl ClassRates {
+    /// Build the view from `(class, rate)` pairs, keeping first-seen order.
+    ///
+    /// A class given more than once keeps one entry. If every rate given for it agrees, that rate
+    /// stands; if they disagree, the entry becomes `None` (a price the card cannot hold) so a hit
+    /// refuses instead of silently charging one of the two.
+    #[must_use]
+    pub fn from_pairs<I, K>(pairs: I) -> Self
+    where
+        I: IntoIterator<Item = (K, Option<u64>)>,
+        K: Into<Box<str>>,
+    {
+        let mut out: Vec<(Box<str>, Option<u64>)> = Vec::new();
+        for (class, rate) in pairs {
+            let class: Box<str> = class.into();
+            match out.iter_mut().find(|(seen, _)| *seen == class) {
+                Some((_, seen_rate)) => {
+                    if *seen_rate != rate {
+                        *seen_rate = None;
+                    }
+                }
+                None => out.push((class, rate)),
+            }
+        }
+        ClassRates(out)
+    }
+
+    /// The rate for `class`: `None` when the class is absent (unpriced), `Some(None)` when a rate was
+    /// configured that the card cannot hold, `Some(Some(n))` for exactly `n` nano-units per unit.
+    #[must_use]
+    pub fn get(&self, class: &str) -> Option<Option<u64>> {
+        self.0
+            .iter()
+            .find(|(name, _)| &**name == class)
+            .map(|(_, rate)| *rate)
+    }
+
+    /// Every `(class, rate)` pair, in first-seen order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, Option<u64>)> + '_ {
+        self.0.iter().map(|(name, rate)| (&**name, *rate))
+    }
+
+    /// The number of classes with an entry (priced or unrepresentable).
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// True when no class has an entry (everything is unpriced).
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
 /// READ A JSON NUMBER AS AN EXACT, NON-NEGATIVE INTEGER COUNT, or `None` when it is not one: the
 #[must_use]
 pub fn read_count_u64(v: &crate::json::Value) -> Option<u64> {
@@ -205,3 +274,7 @@ mod billing_duration_tests;
 #[cfg(test)]
 #[path = "tests/billing_count_tests.rs"]
 mod billing_count_tests;
+
+#[cfg(test)]
+#[path = "tests/billing_class_rates_tests.rs"]
+mod billing_class_rates_tests;

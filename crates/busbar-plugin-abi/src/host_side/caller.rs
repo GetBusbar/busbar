@@ -246,7 +246,7 @@ mod tests {
             "127.0.0.1:5432",
             "[::1]:5432",
             "localhost:6379",
-            "unix:/run/postgresql/.s.PGSQL.5432",
+            "unix:/run/example/.s.example.5432",
         ] {
             assert_eq!(
                 transport_verdict(VERIFIED_ONLY, TLS_NONE, dest),
@@ -264,7 +264,7 @@ mod tests {
                 "{dest}"
             );
         }
-        let unix = "unix:/run/valkey.sock";
+        let unix = "unix:/run/example.sock";
         assert_eq!(
             transport_verdict(VERIFIED_ONLY, TLS_REQUIRED, unix),
             Verdict::Refuse

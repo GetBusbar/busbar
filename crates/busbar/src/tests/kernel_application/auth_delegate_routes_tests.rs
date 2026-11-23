@@ -12,10 +12,10 @@ use std::sync::Arc;
 
 /// The plane term and scope kind the delegated keys here are granted. Core names no plane: the
 /// kind is data a plane declares.
-const TERM: &str = "a2http";
-const KIND: &str = "a2http_tool";
-const LABEL: (&str, &str) = ("a2-delegate", "yes");
-const AUDIENCE: &str = "https://busbar.example.com/mcp";
+const TERM: &str = "plane-a";
+const KIND: &str = "plane-a_tool";
+const LABEL: (&str, &str) = ("plane-a-delegate", "yes");
+const AUDIENCE: &str = "https://api.example.com/resource";
 
 /// The shipped root's deployment over the actual store, with `auth.policy` as given and the
 /// native data chain `keys` installed as root installs it.
@@ -207,13 +207,13 @@ fn ask(items: &[&str], ttl_secs: u64) -> Vec<u8> {
 /// own revoke answers 204 and refuses the token at once.
 #[tokio::test]
 async fn a_key_mints_a_delegate_at_auth_delegate_and_revokes_it_by_id() {
-    let app = deployment("a2-http-delegate-mint-revoke", enabled()).await;
+    let app = deployment("plane-a-delegate-mint-revoke", enabled()).await;
     let gov = app
         .governance
         .as_ref()
         .expect("the actual Store governs keys");
-    let (_, root) = key(gov, "a2-http-root", None).await;
-    let (_, stranger) = key(gov, "a2-http-stranger", None).await;
+    let (_, root) = key(gov, "plane-a-root", None).await;
+    let (_, stranger) = key(gov, "plane-a-stranger", None).await;
 
     let (status, body) = answer(&app, "POST", "/auth/delegate", None, &ask(&["t1"], 300)).await;
     assert_eq!(
@@ -308,12 +308,12 @@ async fn a_key_mints_a_delegate_at_auth_delegate_and_revokes_it_by_id() {
 /// at `POST /auth/delegate`, never a mint.
 #[tokio::test]
 async fn an_audience_bound_key_whose_audience_is_not_protected_is_the_one_401_at_auth_delegate() {
-    let app = deployment("a2-http-delegate-unprotected-audience", enabled()).await;
+    let app = deployment("plane-a-delegate-unprotected-audience", enabled()).await;
     let gov = app
         .governance
         .as_ref()
         .expect("the actual Store governs keys");
-    let (_, bound) = key(gov, "a2-http-bound", Some(AUDIENCE)).await;
+    let (_, bound) = key(gov, "plane-a-bound", Some(AUDIENCE)).await;
     let (status, body) = answer(
         &app,
         "POST",
@@ -330,12 +330,12 @@ async fn an_audience_bound_key_whose_audience_is_not_protected_is_the_one_401_at
 /// not an unknown route.
 #[tokio::test]
 async fn a_mint_with_delegated_mint_disabled_is_403_with_its_stable_code() {
-    let app = deployment("a2-http-delegate-disabled", serde_json::json!({})).await;
+    let app = deployment("plane-a-delegate-disabled", serde_json::json!({})).await;
     let gov = app
         .governance
         .as_ref()
         .expect("the actual Store governs keys");
-    let (_, root) = key(gov, "a2-http-disabled-root", None).await;
+    let (_, root) = key(gov, "plane-a-disabled-root", None).await;
     let (status, body) = answer(
         &app,
         "POST",

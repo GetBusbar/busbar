@@ -738,7 +738,7 @@ pub enum AdmitRefused {
         /// The declared record kind: its schema's own name.
         kind: &'static str,
     },
-    /// The store could not be read for the demotions and the operator's trust decisions this
+    /// The store could not be read for the demotions and the operator's trust rulings this
     /// instance's trust stands on.
     TrustUnread(String),
     /// The instance declares a record kind the kernel keeps its own records under
@@ -2005,7 +2005,7 @@ impl KernelServices {
 
     /// THE NATIVE PLANES' TRUST BOOK (IF §12.14): this kernel's own judge over the same durable decision
     /// record, so a decision made through the admin trust verbs and a plane's SIGHT/TRUST_* read and write one
-    /// book, and the record's re-read ([`Self::trust_resync_tick`]) brings another replica's decisions into it.
+    /// book, and the record's re-read ([`Self::trust_resync_tick`]) brings another replica's rulings into it.
     /// `None` while no Store is attached to the record: no decision could be kept, so no plane is given a book
     /// and every native trust check answers unknown (fail closed).
     #[must_use]

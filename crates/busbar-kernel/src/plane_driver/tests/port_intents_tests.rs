@@ -205,7 +205,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                         .unwrap();
                 }
                 sink(PlaneOut::Sight {
-                    party: "github",
+                    party: "example",
                     catalog: *catalog,
                     items: Records::new(nested.as_bytes()),
                 });
@@ -213,19 +213,19 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
             It::TrustServes { item } => sink(PlaneOut::Trust {
                 check: 8,
                 op: TRUST_SERVES,
-                party: "github",
+                party: "example",
                 item: *item,
             }),
             It::TrustState => sink(PlaneOut::Trust {
                 check: 9,
                 op: TRUST_STATE,
-                party: "github",
+                party: "example",
                 item: None,
             }),
             It::TrustOp { op } => sink(PlaneOut::Trust {
                 check: *op,
                 op: *op,
-                party: "github",
+                party: "example",
                 item: Some(("tool", Some([4; 32]))),
             }),
             It::Rendezvous {
@@ -277,7 +277,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
             }
             It::TrustVerify => sink(PlaneOut::TrustVerify {
                 check: 10,
-                party: "github",
+                party: "example",
                 payload: b"doc",
                 signatures: b"[]",
             }),
@@ -305,7 +305,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
             It::Connect { op, return_to } => sink(PlaneOut::Connect {
                 check: 7,
                 op: *op,
-                upstream: "github",
+                upstream: "example",
                 return_to: *return_to,
             }),
             It::Judge { dest, class, flags } => sink(PlaneOut::Judge {
@@ -1234,8 +1234,8 @@ fn the_admission_screen_answers_a_destination_verification_beside_the_grant() {
     let seen = host.seen();
     for read in [
         "entitle",
-        "trust_serves github",
-        "trust_state github",
+        "trust_serves example",
+        "trust_state example",
         "lookup k",
     ] {
         assert!(
@@ -1986,7 +1986,7 @@ fn connect_runs_as_the_verified_subject_and_answers_the_state_and_the_begin_url(
     let (seen, bytes) = connect(CONNECT_BEGIN, true);
     assert_eq!(
         seen,
-        ["connect op=1 subject=alice upstream=github return_to=Some(\"/done\")"]
+        ["connect op=1 subject=alice upstream=example return_to=Some(\"/done\")"]
     );
     let rec = Records::new(&bytes).next().unwrap().unwrap();
     assert_eq!(rec.tag, busbar_plugin_abi::plane::tag::CONNECT_ANS);
@@ -2072,8 +2072,8 @@ fn a_sighting_is_recorded_before_the_trust_of_the_same_answer_is_judged() {
     assert_eq!(
         host.seen(),
         [
-            "sight github catalog=true items=2",
-            "trust_serves github item=Some((\"tool\", false))"
+            "sight example catalog=true items=2",
+            "trust_serves example item=Some((\"tool\", false))"
         ]
     );
     let bytes = only_piece(&script, P_TRUST);
@@ -2132,9 +2132,9 @@ fn trust_serves_state_and_verify_answer_one_trust_ans_each_in_intent_order() {
     assert_eq!(
         host.seen(),
         [
-            "trust_verify github doc []",
-            "trust_state github",
-            "trust_serves github item=Some((\"tool\", true))"
+            "trust_verify example doc []",
+            "trust_state example",
+            "trust_serves example item=Some((\"tool\", true))"
         ]
     );
     let bytes = only_piece(&script, P_TRUST);
@@ -2229,12 +2229,12 @@ fn a_host_with_no_service_installed_answers_fail_closed() {
     .is_err());
     assert!(finish(host.sign(b"x", false)).is_err());
     assert_eq!(
-        finish(host.connect(CONNECT_STATUS, "alice", "github", None)).0,
+        finish(host.connect(CONNECT_STATUS, "alice", "example", None)).0,
         CONN_REFUSED
     );
-    assert_ne!(host.trust_serves("github", None), DISTRUST_NONE);
+    assert_ne!(host.trust_serves("example", None), DISTRUST_NONE);
     let mut items = TrustItems::default();
-    let (verdict, root) = host.trust_state("github", &mut items);
+    let (verdict, root) = host.trust_state("example", &mut items);
     assert_ne!(verdict, DISTRUST_NONE);
     assert!(items.is_empty());
     assert!(
@@ -2242,10 +2242,10 @@ fn a_host_with_no_service_installed_answers_fail_closed() {
         "a missing trust service cannot supply a root"
     );
     assert_ne!(
-        host.trust_verify("github", b"d", b"[]", &mut String::new()),
+        host.trust_verify("example", b"d", b"[]", &mut String::new()),
         SIGNED_VERIFIED
     );
-    assert!(finish(host.sight("github", None, &[])).is_err());
+    assert!(finish(host.sight("example", None, &[])).is_err());
 }
 
 fn refusal_of_piece(bytes: &[u8]) -> (u32, u32, String) {
@@ -2770,7 +2770,7 @@ mod trust_relay {
 
         assert_eq!(
             host.seen(),
-            ["trust_serves github item=Some((\"tool\", true))"],
+            ["trust_serves example item=Some((\"tool\", true))"],
             "no relayed decision reaches the host: only the genuine read was asked"
         );
         let answers = trust_answers(&only_piece(&script, P_TRUST));
@@ -2834,7 +2834,7 @@ mod trust_relay {
 
             assert_eq!(
                 host.seen(),
-                ["trust_serves github item=Some((\"tool\", true))"],
+                ["trust_serves example item=Some((\"tool\", true))"],
                 "{case}: no decision reaches the host, only the genuine read"
             );
             assert_eq!(
@@ -2943,7 +2943,7 @@ fn no_screen_reads_after_its_held_write() {
     assert!(host.seen().is_empty());
 }
 
-/// MCP-SESSION-SCREEN: a request in an MCP session renews its session record (a STORE) in the same
+/// MCP-SESSION-SCREEN: a request in a session renews its session record (a STORE) in the same
 /// answer that asks its grant (ENTITLE) and reads other records (LOOKUP). On a route that binds no
 /// hook, the pending admission's screen answers the reads now and holds the write to the open unit:
 /// no read can see what the held write changes, so answering it first is what the plane would see

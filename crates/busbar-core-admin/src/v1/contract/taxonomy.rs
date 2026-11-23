@@ -270,7 +270,7 @@ impl Cond {
                 PROSE.as_str()
             }
             Cond::InvalidLabels => {
-                "invalid mint-time `labels`: a reserved or non-Prometheus label name, or too \
+                "invalid mint-time `labels`: a reserved or invalid metric label name, or too \
                  many/too long"
             }
             Cond::TrustCeilingRaise => {

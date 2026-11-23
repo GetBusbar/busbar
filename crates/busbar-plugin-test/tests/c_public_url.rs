@@ -7,8 +7,7 @@
 //! pointer) is opened with the deployment's public URL at exactly that node, once, its operator's own nodes beside it
 //! kept; a plane that declares none is opened with its operator's configuration untouched, the URL nowhere in it.
 //! The control: the declaring plane refuses to open when core has no public URL to write, so its check is live.
-//! Each plane's comparison of its own outputs against its repo's goldens (plane-a2a, plane-mcp, plane-streaming) is
-//! that plane's P suite.
+//! Each plane's comparison of its own outputs against its repo's goldens is that plane's own P suite.
 
 use busbar_plugin_abi::fail::{refused, Fail};
 use busbar_plugin_abi::host::Host;

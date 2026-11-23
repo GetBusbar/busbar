@@ -426,6 +426,20 @@ impl Inputs {
         })
     }
 
+    /// The implicit strategy instances this seat's walks need opened before it binds (instance name
+    /// = the strategy word, to the admitted image declaring it): the free `implicit_strategies` over this
+    /// seat's attachment roots and member sets. `configured` maps each configured hook name to its
+    /// admitted image identity; `words` holds every admitted hook image's declared words.
+    pub fn implicit_strategies(
+        &self,
+        configured: &BTreeMap<String, String>,
+        words: &BTreeMap<String, Vec<Box<str>>>,
+    ) -> Result<BTreeMap<String, String>, String> {
+        self.plan
+            .implicit_strategies(&self.hooks, configured, words)
+            .map_err(|why| format!("native seat `{}`: {why}", self.section))
+    }
+
     /// Whether this seat walks the configured member set `name` with that member set's own attachments.
     pub fn walks_member_set(&self, name: &str) -> bool {
         self.plan

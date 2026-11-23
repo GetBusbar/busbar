@@ -79,7 +79,7 @@ pub enum ClientEvent {
     Gone,
     /// The engine is draining (SESSION-DRAIN): the session ends as a restart. Its plane (D_ENDING) is told
     /// why (`P_ENDING`, END_DRAINING) and its last messages are handed out; then the notice is answered and
-    /// the caller's side is the connection's to close (CR_DRAIN, WebSocket 1012).
+    /// the caller's side is the connection's to close (CR_DRAIN, close code 1012).
     Draining(DrainNotice),
 }
 
@@ -123,7 +123,7 @@ pub enum Ending {
     /// The far end closed with this code, and the protocol lets an endpoint send it
     /// ([`caller_close_code`] answered it): the caller's close carries the far end's own code.
     UpstreamClosed(u16),
-    /// The engine is draining: the caller's close is the restart's (CR_DRAIN, WebSocket 1012), written by
+    /// The engine is draining: the caller's close is the restart's (CR_DRAIN, close code 1012), written by
     /// the connection, not the plane's orderly end.
     Draining,
 }

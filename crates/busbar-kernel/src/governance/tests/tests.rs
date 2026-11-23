@@ -3,7 +3,7 @@
 
 static ISSUED_SHAPE: std::sync::LazyLock<busbar_contract::auth_calls::IssuedShape> =
     std::sync::LazyLock::new(|| busbar_contract::auth_calls::IssuedShape {
-        id_prefix: "AKIA".to_string(),
+        id_prefix: "KEYX".to_string(),
         id_len: 20,
         id_alphabet: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".to_string(),
         secret_len: 40,
@@ -630,7 +630,7 @@ async fn test_virtualkey_debug_redacts_key_hash() {
 }
 
 #[tokio::test]
-async fn test_create_key_with_aws_issues_and_resolves_credential() {
+async fn test_create_key_with_signed_issues_and_resolves_credential() {
     let store = crate::real_store::core().await;
     let gov = GovState::new_with_core(store, None, None).await.unwrap();
     let (key, _bearer, akid, secret) = {
@@ -663,7 +663,7 @@ async fn test_create_key_with_aws_issues_and_resolves_credential() {
     }
     .unwrap();
 
-    assert!(akid.starts_with("AKIA"), "akid shape: {akid}");
+    assert!(akid.starts_with("KEYX"), "akid shape: {akid}");
     assert_eq!(akid.len(), 20);
     assert_eq!(secret.len(), 40);
 
@@ -681,7 +681,7 @@ async fn test_create_key_with_aws_issues_and_resolves_credential() {
     assert!(resolved_key.enabled);
 
     assert!(gov
-        .lookup_credential(&signed_kind(), "AKIAdoesnotexist0000")
+        .lookup_credential(&signed_kind(), "KEYXdoesnotexist0000")
         .is_none());
 }
 
@@ -690,7 +690,7 @@ async fn test_credential_generators_contract() {
     let (_, shape) = (signed_kind(), ISSUED_SHAPE.clone());
     let (akid, sak) = issue_credential(&shape).expect("OS entropy available");
     assert_eq!(akid.len(), 20);
-    assert!(akid.starts_with("AKIA"), "akid prefix: {akid}");
+    assert!(akid.starts_with("KEYX"), "akid prefix: {akid}");
     assert!(
         akid.bytes()
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()),
@@ -711,7 +711,7 @@ async fn test_credential_generators_contract() {
 }
 
 #[tokio::test]
-async fn test_aws_credential_persists_across_reload() {
+async fn test_signed_credential_persists_across_reload() {
     let store = crate::real_store::core().await;
     let akid = {
         let gov = GovState::new_with_core(store.clone(), None, None)
@@ -756,7 +756,7 @@ async fn test_aws_credential_persists_across_reload() {
 }
 
 #[tokio::test]
-async fn test_delete_key_removes_aws_credential() {
+async fn test_delete_key_removes_signed_credential() {
     let store = crate::real_store::core().await;
     let gov = GovState::new_with_core(store, None, None).await.unwrap();
     let (key, _b, akid, _s) = {
@@ -792,7 +792,7 @@ async fn test_delete_key_removes_aws_credential() {
     gov.delete_key(&key.id).await.unwrap();
     assert!(
         gov.lookup_credential(&signed_kind(), &akid).is_none(),
-        "a revoked key's AWS credential must be gone"
+        "a revoked key's signed credential must be gone"
     );
 
     assert!(gov
@@ -860,14 +860,14 @@ async fn test_refresh_updates_both_indices_atomically() {
 }
 
 #[tokio::test]
-async fn test_aws_credential_debug_redacts_secret() {
+async fn test_signed_credential_debug_redacts_secret() {
     let cred = CredentialSecret {
         meta: CredentialMeta {
             id: "cred_x".to_string(),
             key_id: "vk_x".to_string(),
             kind: signed_kind(),
             slot: 0,
-            public_id: "AKIAPUBLIC1234567890".to_string(),
+            public_id: "KEYXPUBLIC1234567890".to_string(),
             secret_form: SecretForm::Recoverable,
             created_at: 0,
             updated_at: 0,
@@ -884,11 +884,11 @@ async fn test_aws_credential_debug_redacts_secret() {
         "CredentialSecret Debug leaked the secret: {dbg}"
     );
     assert!(dbg.contains("<redacted; present>"));
-    assert!(dbg.contains("AKIAPUBLIC1234567890"), "akid is not secret");
+    assert!(dbg.contains("KEYXPUBLIC1234567890"), "akid is not secret");
 }
 
 #[tokio::test]
-async fn test_generated_aws_credentials_are_distinct() {
+async fn test_generated_signed_credentials_are_distinct() {
     let store = crate::real_store::core().await;
     let gov = GovState::new_with_core(store, None, None).await.unwrap();
     let mk = async |gov: &GovState, n: &str| {
@@ -2280,7 +2280,7 @@ async fn a_self_serve_mint_for_another_subject_is_not_held_behind_one_parked_in_
     let alice_gov = gov.clone();
     let alice = tokio::spawn(async move {
         alice_gov
-            .issue_self("oidc:alice", "corp", None, now + 3600, now)
+            .issue_self("idp:alice", "corp", None, now + 3600, now)
             .await
     });
     tokio::time::timeout(std::time::Duration::from_secs(5), entered)
@@ -2289,15 +2289,15 @@ async fn a_self_serve_mint_for_another_subject_is_not_held_behind_one_parked_in_
         .unwrap();
     let bob = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        gov.issue_self("oidc:bob", "corp", None, now + 3600, now),
+        gov.issue_self("idp:bob", "corp", None, now + 3600, now),
     )
     .await;
     release.send(()).unwrap();
     alice.await.unwrap().unwrap();
     bob.expect("bob must not wait for alice's parked native commit")
         .unwrap();
-    assert!(self_binding_for(&gov, "oidc:alice").await.is_some());
-    assert!(self_binding_for(&gov, "oidc:bob").await.is_some());
+    assert!(self_binding_for(&gov, "idp:alice").await.is_some());
+    assert!(self_binding_for(&gov, "idp:bob").await.is_some());
 }
 
 #[tokio::test]
@@ -2917,7 +2917,7 @@ mod signed_token {
         use crate::governance::signing::TokenVerifier;
 
         let g = gov().await;
-        let plane_x = "https://busbar.example.com/plane-x";
+        let plane_a = "https://busbar.example.com/plane-a";
         let (binding, plain) = g
             .mint_signed_async(spec("agent", None, Some(vec!["fast"])), 2_000, 1_000)
             .await
@@ -2930,7 +2930,7 @@ mod signed_token {
             .expect("plain claims")
             .generation;
         let bound =
-            signer.mint_for_audience(&binding.id, 2_000, generation.as_deref(), plane_x, None);
+            signer.mint_for_audience(&binding.id, 2_000, generation.as_deref(), plane_a, None);
 
         assert!(g
             .verify_token(plain.expose(&crate::seal::lend()), 1_000, None)
@@ -2940,9 +2940,9 @@ mod signed_token {
             "an audience-bound token must be rejected on the data plane even with a valid binding"
         );
 
-        assert!(g.verify_token(&bound, 1_000, Some(plane_x)).is_some());
+        assert!(g.verify_token(&bound, 1_000, Some(plane_a)).is_some());
         assert!(
-            g.verify_token(plain.expose(&crate::seal::lend()), 1_000, Some(plane_x))
+            g.verify_token(plain.expose(&crate::seal::lend()), 1_000, Some(plane_a))
                 .is_none(),
             "a plain data-plane key must be rejected on an audience-checked ingress"
         );
@@ -3132,7 +3132,7 @@ mod signed_token {
     }
 
     #[tokio::test]
-    async fn mint_with_aws_issues_token_and_credential() {
+    async fn mint_with_signed_issues_token_and_credential() {
         let g = gov().await;
         let (binding, token, akid, secret) = g
             .mint_signed_with_credential_async(
@@ -3143,9 +3143,9 @@ mod signed_token {
                 &ISSUED_SHAPE,
             )
             .await
-            .expect("mint+aws");
+            .expect("mint+signed");
         assert!(token.expose(&crate::seal::lend()).starts_with("bbk_"));
-        assert!(akid.starts_with("AKIA"));
+        assert!(akid.starts_with("KEYX"));
         assert!(!secret.expose(&crate::seal::lend()).is_empty());
 
         let (resolved_key, _cred) = g
@@ -3155,7 +3155,7 @@ mod signed_token {
     }
 
     #[tokio::test]
-    async fn mint_with_aws_secrets_never_print() {
+    async fn mint_with_signed_secrets_never_print() {
         let g = gov().await;
         let minted = g
             .mint_signed_with_credential_async(
@@ -3166,10 +3166,10 @@ mod signed_token {
                 &ISSUED_SHAPE,
             )
             .await
-            .expect("mint+aws");
+            .expect("mint+signed");
         let token = minted.1.expose(&crate::seal::lend()).clone();
-        let aws_secret = minted.3.expose(&crate::seal::lend()).clone();
-        assert!(!token.is_empty() && !aws_secret.is_empty());
+        let signed_secret = minted.3.expose(&crate::seal::lend()).clone();
+        assert!(!token.is_empty() && !signed_secret.is_empty());
         let printed = [
             format!("{:?}", minted.1),
             format!("{}", minted.1),
@@ -3180,8 +3180,8 @@ mod signed_token {
         for out in &printed {
             assert!(!out.contains(&token), "token leaked through a print");
             assert!(
-                !out.contains(&aws_secret),
-                "AWS secret leaked through a print"
+                !out.contains(&signed_secret),
+                "signed secret leaked through a print"
             );
         }
         assert!(printed[4].contains("[REDACTED]"));
@@ -3190,11 +3190,11 @@ mod signed_token {
             .expect("akid resolves");
 
         assert!(cred.secret.starts_with("v1:aead:"), "stored in the clear");
-        assert!(!cred.secret.contains(&aws_secret));
+        assert!(!cred.secret.contains(&signed_secret));
         let (read, live) =
             g.credential_secret(&crate::governance::tests::signed_kind(), &minted.2, 1_500);
         assert!(live);
-        assert_eq!(read.expose(&crate::seal::lend()), &aws_secret);
+        assert_eq!(read.expose(&crate::seal::lend()), &signed_secret);
     }
 
     #[tokio::test]
@@ -3679,7 +3679,7 @@ async fn refresh_self_failed_atomic_commit_keeps_the_old_binding() {
         .await
         .unwrap();
     let now = 1_700_000_000;
-    let sub = "oidc:alice";
+    let sub = "idp:alice";
     let (old, old_token) = gov
         .issue_self(sub, "corp", None, now + 3600, now)
         .await
@@ -3701,7 +3701,7 @@ async fn self_serve_key_records_idp_subject_and_user_bound_mode() {
     let gov = GovState::new_with_core(store, None, Some(self_serve_signer()))
         .await
         .unwrap();
-    let sub = "oidc:carol";
+    let sub = "idp:carol";
     let now = 1_700_000_000u64;
 
     let (binding, token) = gov
@@ -3735,7 +3735,7 @@ async fn refresh_self_tombstones_the_old_binding_on_success() {
     let gov = GovState::new_with_core(store, None, Some(self_serve_signer()))
         .await
         .unwrap();
-    let sub = "oidc:bob";
+    let sub = "idp:bob";
     let now = 1_700_000_000u64;
 
     let (_first_binding, first_token) = gov
@@ -3765,7 +3765,7 @@ async fn self_refresh_publishes_atomic_binding_transfer_without_postcommit_scan(
         .await
         .unwrap();
     let now = 1_700_000_000;
-    let sub = "oidc:alice";
+    let sub = "idp:alice";
     let (old, old_token) = gov
         .issue_self(sub, "corp", None, now + 3600, now)
         .await
@@ -3806,7 +3806,7 @@ async fn default_self_refresh_publishes_when_the_derived_id_is_reused() {
         .await
         .unwrap();
     let now = 1_700_000_000;
-    let sub = "oidc:alice";
+    let sub = "idp:alice";
     let (old, old_token) = gov
         .issue_self(sub, "corp", None, now + 3600, now)
         .await
@@ -4014,7 +4014,7 @@ async fn durable_disable_is_published_without_postcommit_scan() {
         .await
         .unwrap();
     let now = 1_700_000_000;
-    let sub = "oidc:alice";
+    let sub = "idp:alice";
     let (old, old_token) = gov
         .issue_self(sub, "corp", None, now + 3600, now)
         .await
@@ -4128,7 +4128,7 @@ async fn refresh_self_evicts_old_binding_without_postcommit_scan() {
         .await
         .unwrap();
     let now = 1_700_000_000;
-    let sub = "oidc:alice";
+    let sub = "idp:alice";
     let (old, old_token) = gov
         .issue_self(sub, "corp", None, now + 3600, now)
         .await
@@ -4170,7 +4170,7 @@ async fn mint_self_offloaded_issues_and_refreshes_through_native_async_identity(
             .await
             .unwrap(),
     );
-    let sub = "oidc:offloaded";
+    let sub = "idp:offloaded";
     let now = 1_700_000_000u64;
 
     let (issued, issued_token) = crate::governance::mint_self_offloaded(
@@ -4917,7 +4917,7 @@ async fn an_admin_deletion_of_a_self_serve_key_survives_the_next_login() {
     let gov = GovState::new_with_core(store, None, Some(self_serve_signer()))
         .await
         .unwrap();
-    let sub = "oidc:carol";
+    let sub = "idp:carol";
     let now = 1_700_000_000u64;
 
     let (first, first_token) = gov
@@ -4973,7 +4973,7 @@ async fn an_admin_rotation_of_a_self_serve_key_survives_the_next_refresh() {
     .await
     .unwrap();
 
-    let sub = "oidc:alice";
+    let sub = "idp:alice";
     let now = 1_700_000_000u64;
 
     gov.issue_self(sub, "corp", None, now + 3600, now)
@@ -5017,17 +5017,17 @@ async fn a_transition_held_subjects_self_key_fails_chain_verify() {
         .unwrap();
     let now = 1_700_000_000u64;
     let (held, held_token) = gov
-        .issue_self("oidc:held", "corp", None, now + 3600, now)
+        .issue_self("idp:held", "corp", None, now + 3600, now)
         .await
         .unwrap();
     let (_, other_token) = gov
-        .issue_self("oidc:other", "corp", None, now + 3600, now)
+        .issue_self("idp:other", "corp", None, now + 3600, now)
         .await
         .unwrap();
     let admin = gov
         .mint_signed_async(
             NewKeySpec {
-                name: "oidc:held".into(),
+                name: "idp:held".into(),
                 ..Default::default()
             },
             now + 3600,
@@ -5037,7 +5037,7 @@ async fn a_transition_held_subjects_self_key_fails_chain_verify() {
         .unwrap();
     assert!(gov.verify_token(&held_token, now, None).is_some());
 
-    gov.install_transition_self_holds(std::iter::once("oidc:held".to_string()).collect());
+    gov.install_transition_self_holds(std::iter::once("idp:held".to_string()).collect());
 
     assert!(
         gov.verify_token(&held_token, now, None).is_none(),
@@ -5062,7 +5062,7 @@ async fn a_failed_atomic_refresh_can_still_be_retried() {
         .await
         .unwrap();
     let now = 1_700_000_000;
-    let sub = "oidc:alice";
+    let sub = "idp:alice";
     let (old, old_token) = gov
         .issue_self(sub, "corp", None, now + 3600, now)
         .await
@@ -5097,7 +5097,7 @@ async fn a_long_refresh_history_does_not_lock_a_subject_out_after_a_deletion() {
     let gov = GovState::new_with_core(store, None, Some(self_serve_signer()))
         .await
         .unwrap();
-    let sub = "oidc:erin";
+    let sub = "idp:erin";
     let now = 1_700_000_000u64;
 
     gov.issue_self(sub, "corp", None, now + 3600, now)
@@ -5153,7 +5153,7 @@ async fn an_admin_rotate_then_a_pools_change_does_not_fork_the_binding() {
     let gov = GovState::new_with_core(store, None, Some(self_serve_signer()))
         .await
         .unwrap();
-    let sub = "oidc:zed";
+    let sub = "idp:zed";
     let now = 1_700_000_000u64;
 
     gov.issue_self(sub, "corp", None, now + 3600, now)
@@ -5296,7 +5296,7 @@ async fn proof_manual_revoke_kills_a_minted_key() {
     let gov = GovState::new_with_core(store, None, Some(self_serve_signer()))
         .await
         .unwrap();
-    let sub = "oidc:dave";
+    let sub = "idp:dave";
     let now = 1_700_000_000u64;
 
     let (binding, token) = gov
@@ -5325,7 +5325,7 @@ async fn proof_manual_revoke_is_authoritative_across_the_fleet() {
     let node_a = GovState::new_with_core(store.clone(), None, Some(self_serve_signer()))
         .await
         .unwrap();
-    let sub = "oidc:erin";
+    let sub = "idp:erin";
     let now = 1_700_000_000u64;
 
     let (binding, token) = node_a
@@ -5361,7 +5361,7 @@ async fn proof_one_session_mints_a_personal_key_plus_n_independent_app_tokens() 
     let gov = GovState::new_with_core(store, None, Some(self_serve_signer()))
         .await
         .unwrap();
-    let admin = "oidc:matthew";
+    let admin = "idp:matthew";
     let now = 1_700_000_000u64;
 
     let (personal, personal_tok) = gov
@@ -5623,7 +5623,7 @@ async fn proof_minted_key_verifies_locally_and_never_calls_the_idp() {
             gov.verify_token(
                 token.expose(&crate::seal::lend()),
                 now,
-                Some("plane-x://example/canonical")
+                Some("plane-a://example/canonical")
             )
             .is_none(),
             "audience gate: a plain token is refused where a specific audience is required (local)"
@@ -6290,7 +6290,7 @@ async fn the_credential_read_answers_a_secret_for_any_id_and_live_only_for_a_liv
         (got.expose(&crate::seal::lend()).as_str(), live),
         (secret.as_str(), true)
     );
-    let (got, live) = gov.credential_secret(&signed_kind(), "AKIAdoesnotexist0000", now);
+    let (got, live) = gov.credential_secret(&signed_kind(), "KEYXdoesnotexist0000", now);
     assert_eq!(
         (got.expose(&crate::seal::lend()).as_str(), live),
         ("", false),
@@ -6340,9 +6340,9 @@ async fn the_credential_read_does_the_same_work_for_a_known_and_an_unknown_id() 
     let mut at = gov.denylist.synced_at();
     for (round, id) in [
         akid.as_str(),
-        "AKIAdoesnotexist0000",
+        "KEYXdoesnotexist0000",
         akid.as_str(),
-        "AKIAdoesnotexist0000",
+        "KEYXdoesnotexist0000",
     ]
     .into_iter()
     .enumerate()
@@ -6569,7 +6569,7 @@ async fn credential_precommit_write_failure_is_not_typed_applied() {
 
 /// UPG-A04c: the card names only this lane. An exhausted pool unit is served by no member, so its
 /// checkpoint carries the empty lane and no counts.
-const A04C_CARD_LANE: &str = "m-openai-chat";
+const A04C_CARD_LANE: &str = "m-alpha-chat";
 
 fn exhausted_unit(
     key: &VirtualKey,

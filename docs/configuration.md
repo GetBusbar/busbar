@@ -460,7 +460,7 @@ agents:
   agents:
     planner:
       provider: planner-a2a
-      pin: { mechanism: jws_issuer_key }
+      pin: jws_issuer_key
 trust:
   agents:
     planner:

@@ -42,7 +42,7 @@ struct Seen {
     begin_mono_ns: Option<u64>,
 }
 
-/// An `oauth-connection`-style auth instance: BEGIN redirects, COMPLETE answers a GRANT, or SECURITY_CHECK when
+/// An auth instance in the connection-grant style: BEGIN redirects, COMPLETE answers a GRANT, or SECURITY_CHECK when
 /// the callback's `iss` is wrong.
 struct FakeOauth {
     facts: u64,
@@ -216,7 +216,7 @@ fn binding(instance: &str, callback: Option<&str>) -> UpstreamAuth {
 
 fn plane() -> Caller<'static> {
     Caller {
-        plugin: "plane-mcp",
+        plugin: "plane-a",
         kind: KindCode::Plane,
         name: "tools",
         instance: 3,
@@ -249,20 +249,20 @@ impl Rig {
             seen: Arc::new(Mutex::new(Seen::default())),
         });
         let mut ports = BTreeMap::new();
-        ports.insert("oauth-conn", oauth);
-        ports.insert("auth-header", header);
+        ports.insert("redirect-conn", oauth);
+        ports.insert("header-auth", header);
         let mut table = BTreeMap::new();
         table.insert(
-            "github",
-            upstream("github", Some(binding("oauth-conn", Some(CALLBACK)))),
+            "upstream-x",
+            upstream("upstream-x", Some(binding("redirect-conn", Some(CALLBACK)))),
         );
         table.insert(
             "plain",
-            upstream("plain", Some(binding("auth-header", None))),
+            upstream("plain", Some(binding("header-auth", None))),
         );
         table.insert(
             "noredirect",
-            upstream("noredirect", Some(binding("auth-header", Some("/x/cb")))),
+            upstream("noredirect", Some(binding("header-auth", Some("/x/cb")))),
         );
         table.insert("open", upstream("open", None));
         Self {
@@ -301,7 +301,7 @@ async fn begin_mints_pkce_once_and_the_callback_stores_the_grant() {
     let conns = rig.replica();
     let who = plane();
     let url = conns
-        .begin(&who, "alice", "github", Some("/done"))
+        .begin(&who, "alice", "upstream-x", Some("/done"))
         .await
         .expect("BEGIN answers the authorization URL");
     let state_key = rig.state_key();
@@ -313,10 +313,10 @@ async fn begin_mints_pkce_once_and_the_callback_stores_the_grant() {
             seen.redirect_uri.as_deref(),
             Some("https://busbar.example/connect/cb")
         );
-        assert_eq!(seen.connect.as_deref(), Some("github"));
+        assert_eq!(seen.connect.as_deref(), Some("upstream-x"));
         assert_eq!(challenge.len(), 43, "S256 of a 32-byte verifier, base64url");
     }
-    assert_eq!(conns.status(&who, "alice", "github").await, CONN_NONE);
+    assert_eq!(conns.status(&who, "alice", "upstream-x").await, CONN_NONE);
 
     let answer = conns
         .callback(CALLBACK, &format!("code=abc&state={state_key}"))
@@ -345,13 +345,13 @@ async fn begin_mints_pkce_once_and_the_callback_stores_the_grant() {
             "COMPLETE gets the plugin's own STATE back"
         );
     }
-    assert_eq!(conns.status(&who, "alice", "github").await, CONN_READY);
+    assert_eq!(conns.status(&who, "alice", "upstream-x").await, CONN_READY);
     assert_eq!(
-        conns.grant(&who, "alice", "github").await.as_deref(),
+        conns.grant(&who, "alice", "upstream-x").await.as_deref(),
         Some(b"refresh-token-1".as_slice())
     );
     assert_eq!(
-        conns.status(&who, "bob", "github").await,
+        conns.status(&who, "bob", "upstream-x").await,
         CONN_NONE,
         "a grant is the caller's own"
     );
@@ -370,7 +370,7 @@ async fn a_foreign_path_an_unknown_state_and_an_iss_mismatch_store_nothing() {
     let conns = rig.replica();
     let who = plane();
     conns
-        .begin(&who, "alice", "github", None)
+        .begin(&who, "alice", "upstream-x", None)
         .await
         .expect("BEGIN");
     let state_key = rig.state_key();
@@ -390,7 +390,7 @@ async fn a_foreign_path_an_unknown_state_and_an_iss_mismatch_store_nothing() {
     );
 
     conns
-        .begin(&who, "alice", "github", None)
+        .begin(&who, "alice", "upstream-x", None)
         .await
         .expect("BEGIN");
     let state_key = rig.state_key();
@@ -401,7 +401,7 @@ async fn a_foreign_path_an_unknown_state_and_an_iss_mismatch_store_nothing() {
         CallbackAnswer::SecurityCheck,
         "the plugin's SECURITY_CHECK is the security-check page"
     );
-    assert_eq!(conns.status(&who, "alice", "github").await, CONN_NONE);
+    assert_eq!(conns.status(&who, "alice", "upstream-x").await, CONN_NONE);
 }
 
 #[tokio::test]
@@ -436,13 +436,18 @@ async fn return_to_is_same_origin_only() {
         "javascript:x",
     ] {
         assert_eq!(
-            conns.begin(&who, "alice", "github", Some(evil)).await,
+            conns.begin(&who, "alice", "upstream-x", Some(evil)).await,
             Err(RecordsDenied::Invalid),
             "{evil}"
         );
     }
     assert!(conns
-        .begin(&who, "alice", "github", Some("https://busbar.example/ui"))
+        .begin(
+            &who,
+            "alice",
+            "upstream-x",
+            Some("https://busbar.example/ui")
+        )
         .await
         .is_ok());
 }
@@ -450,7 +455,7 @@ async fn return_to_is_same_origin_only() {
 async fn connected(rig: &Rig, conns: &StoreConnections<StoreRecords>, subject: &str) {
     let who = plane();
     conns
-        .begin(&who, subject, "github", None)
+        .begin(&who, subject, "upstream-x", None)
         .await
         .expect("BEGIN");
     let state_key = rig.state_key();
@@ -470,9 +475,15 @@ async fn the_grant_survives_a_restart_and_is_read_by_a_second_replica() {
     connected(&rig, &rig.replica(), "alice").await;
     let restarted = rig.replica();
     let who = plane();
-    assert_eq!(restarted.status(&who, "alice", "github").await, CONN_READY);
     assert_eq!(
-        restarted.grant(&who, "alice", "github").await.as_deref(),
+        restarted.status(&who, "alice", "upstream-x").await,
+        CONN_READY
+    );
+    assert_eq!(
+        restarted
+            .grant(&who, "alice", "upstream-x")
+            .await
+            .as_deref(),
         Some(b"refresh-token-1".as_slice())
     );
     let other_instance = Caller {
@@ -480,7 +491,9 @@ async fn the_grant_survives_a_restart_and_is_read_by_a_second_replica() {
         ..plane()
     };
     assert_eq!(
-        restarted.status(&other_instance, "alice", "github").await,
+        restarted
+            .status(&other_instance, "alice", "upstream-x")
+            .await,
         CONN_NONE,
         "grants are keyed by the plane instance name"
     );
@@ -493,7 +506,7 @@ async fn the_grant_survives_a_restart_and_is_read_by_a_second_replica() {
     )
     .expect("a key");
     assert!(
-        wrong_key.grant(&who, "alice", "github").await.is_none(),
+        wrong_key.grant(&who, "alice", "upstream-x").await.is_none(),
         "a grant opens only under core's at-rest key"
     );
 }
@@ -512,34 +525,37 @@ async fn revoke_and_a_connect_required_refusal_delete_the_grant_and_an_update_re
         grant_update: Some(SecureVec::from(b"refresh-token-2".as_slice())),
         chain_seed: None,
     });
-    settle_outbound(&conns, &who, "alice", "github", true, &updated)
+    settle_outbound(&conns, &who, "alice", "upstream-x", true, &updated)
         .await
         .expect("GRANT_UPDATE stored");
     assert_eq!(
-        conns.grant(&who, "alice", "github").await.as_deref(),
+        conns.grant(&who, "alice", "upstream-x").await.as_deref(),
         Some(b"refresh-token-2".as_slice())
     );
 
     let other: Result<OutboundAnswer, PortError> = Err(refused(R_UNSUPPORTED));
-    settle_outbound(&conns, &who, "alice", "github", true, &other)
+    settle_outbound(&conns, &who, "alice", "upstream-x", true, &other)
         .await
         .expect("nothing to do");
-    assert_eq!(conns.status(&who, "alice", "github").await, CONN_READY);
+    assert_eq!(conns.status(&who, "alice", "upstream-x").await, CONN_READY);
 
     let revoked: Result<OutboundAnswer, PortError> = Err(refused(R_CONNECT_REQUIRED));
-    settle_outbound(&conns, &who, "alice", "github", false, &revoked)
+    settle_outbound(&conns, &who, "alice", "upstream-x", false, &revoked)
         .await
         .expect("no grant passed: nothing deleted");
-    assert_eq!(conns.status(&who, "alice", "github").await, CONN_READY);
-    settle_outbound(&conns, &who, "alice", "github", true, &revoked)
+    assert_eq!(conns.status(&who, "alice", "upstream-x").await, CONN_READY);
+    settle_outbound(&conns, &who, "alice", "upstream-x", true, &revoked)
         .await
         .expect("the revoked grant is deleted");
-    assert_eq!(conns.status(&who, "alice", "github").await, CONN_NONE);
+    assert_eq!(conns.status(&who, "alice", "upstream-x").await, CONN_NONE);
 
     connected(&rig, &conns, "alice").await;
-    conns.revoke(&who, "alice", "github").await.expect("REVOKE");
-    assert_eq!(conns.status(&who, "alice", "github").await, CONN_NONE);
-    assert!(conns.grant(&who, "alice", "github").await.is_none());
+    conns
+        .revoke(&who, "alice", "upstream-x")
+        .await
+        .expect("REVOKE");
+    assert_eq!(conns.status(&who, "alice", "upstream-x").await, CONN_NONE);
+    assert!(conns.grant(&who, "alice", "upstream-x").await.is_none());
 }
 
 #[test]
@@ -592,7 +608,7 @@ async fn caller_reading_is_the_one_clock_reading_begin_hands_the_auth_plugin() {
         ..plane()
     };
     conns
-        .begin(&who, "alice", "github", None)
+        .begin(&who, "alice", "upstream-x", None)
         .await
         .expect("BEGIN answers the authorization URL");
     let seen = rig.seen.lock().unwrap_or_else(|e| e.into_inner());
@@ -610,7 +626,7 @@ async fn caller_reading_absent_takes_one_fresh_nonzero_reading() {
     let who = plane();
     assert_eq!(who.mono_ns, 0);
     conns
-        .begin(&who, "alice", "github", None)
+        .begin(&who, "alice", "upstream-x", None)
         .await
         .expect("BEGIN answers the authorization URL");
     let seen = rig.seen.lock().unwrap_or_else(|e| e.into_inner());

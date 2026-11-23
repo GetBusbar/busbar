@@ -14,7 +14,7 @@ fn index() -> Arc<Published> {
     let ann = HoldSet::for_test(&["ann"]);
     let empty = HoldSet::for_test(&[]);
     let holds = Holds::for_test(vec![(7, vec![empty, ann])]);
-    let ids = HashMap::from([("oidc".into(), 7u64)]);
+    let ids = HashMap::from([("example".into(), 7u64)]);
     Arc::new(Published::new(holds, ids))
 }
 
@@ -23,7 +23,7 @@ fn a_held_principal_of_a_linked_inbound_is_refused_by_id_and_by_name() {
     let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     publish(Some(index()));
     assert!(held_by_id(7, "ann"));
-    assert!(held_now("oidc", "ann"));
+    assert!(held_now("example", "ann"));
     publish(None);
 }
 
@@ -45,7 +45,7 @@ fn nothing_published_holds_nobody() {
     let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     publish(None);
     assert!(!held_by_id(7, "ann"));
-    assert!(!held_now("oidc", "ann"));
+    assert!(!held_now("example", "ann"));
 }
 
 #[test]

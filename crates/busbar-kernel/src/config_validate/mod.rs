@@ -132,11 +132,23 @@ pub fn validate_bootstrap_security(cfg: &RootCfg) -> Result<(), Vec<String>> {
 /// itself; whoever consumes the pass's result logs them, once, so a configuration judged once warns
 /// once, even when it was judged before logging was up.
 #[derive(Default)]
-pub(crate) struct Advisories(Vec<Box<dyn FnOnce() + Send + Sync>>);
+pub(crate) struct Advisories(Vec<Box<dyn FnOnce() + Send + Sync>>, Vec<String>);
 
 impl Advisories {
     pub(crate) fn raise(&mut self, advisory: impl FnOnce() + Send + Sync + 'static) {
         self.0.push(Box::new(advisory));
+    }
+
+    /// A warning line `--validate` also prints: raised as a WARN log line like any advisory, and
+    /// kept as text, because validation runs before any log subscriber exists ([`Self::said`]).
+    pub(crate) fn warn_line(&mut self, line: String) {
+        self.1.push(line.clone());
+        self.raise(move || tracing::warn!("{line}"));
+    }
+
+    /// The [`Self::warn_line`] lines, in the order they were raised.
+    pub(crate) fn said(&self) -> &[String] {
+        &self.1
     }
 
     pub(crate) fn log(self) {
@@ -1348,7 +1360,7 @@ fn judge_plane_card(
 /// The features, read off what takes the application store: keys minted by the admin API (the
 /// data-plane chain's `keys` member), a group's limits and its auto-provisioned children's limits
 /// (usage and spend ledgers), priced usage (a plane's `rate_card` and `fees`: a ledger that is not
-/// kept is not a ledger), and the core OAuth issuer (`oauth_as:`: its clients, grants and tokens).
+/// kept is not a ledger), and the core issuer (its clients, grants and tokens).
 /// The admin config overlay and admin key minting are refused at their verbs, naming `store:`.
 pub fn storeless_refusals(cfg: &RootCfg) -> Vec<String> {
     const REMEDY: &str =
@@ -1603,7 +1615,7 @@ fn judge_cost_model(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Ad
                 errors.push(
                     coded::config_secret_reference_invalid(format!(
                     "{what}: `none` declares that there is NO credential, which is only meaningful \
-                     for a provider `api_key` (a keyless local upstream such as ollama or vLLM); \
+                     for a provider `api_key` (a keyless local upstream); \
                      {what} requires a real secret reference, e.g. \
                      {what}: {}",
                     example_reference(sugars, "MY_SECRET_VAR")

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! C-SPAN-RECORDS (ABI-MIN3-INTERFACE §14): FB_SPAN_RECORDS (§8.5; A9 + L7 + K8). The export-otlp arm runs in its
+//! C-SPAN-RECORDS (ABI-MIN3-INTERFACE §14): FB_SPAN_RECORDS (§8.5; A9 + L7 + K8). The exporter-specific arm runs in its
 //! repo.
 //!
 //! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes

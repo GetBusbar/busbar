@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! D-PERF-TESTS-GATE: `ci/perf-cap-tests.txt` names the perf-cap tests that nextest retries
-//! (`retries = 2`, test group `perf-cap`, dist/default/.config/nextest.toml). Every listed id is a
-//! `cap_perf_*` test or one tagged `// PERF-CAP:` directly above its `fn`, and the override's filter
-//! is exactly the one generated from the list: no wildcard, no correctness test retried.
+//! D-PERF-TESTS-GATE + owner decision 3a: `ci/perf-cap-tests.txt` names the perf-cap tests, which
+//! run only in CI's non-gating `perf-caps` job. Every listed id is a `cap_perf_*` test or one tagged
+//! `// PERF-CAP:` directly above its `fn`. In each workspace's nextest config (root:
+//! .config/nextest.toml, the ids outside busbar-default::; dist/default/.config/nextest.toml, the
+//! busbar-default:: ids) the default profile's `default-filter` excludes exactly that workspace's
+//! listed tests (every gating profile inherits it) and the `perf` profile's `default-filter` selects
+//! exactly them, both generated from the list; in dist/default the retry override (`retries = 2`,
+//! test group `perf-cap`) is generated from it too: no wildcard, no correctness test retried or
+//! excluded.
 
 use std::path::Path;
 
@@ -98,16 +103,47 @@ fn not_a_perf_cap(source: &str, leaf: &str) -> Option<String> {
     }
 }
 
+/// The binary ids of the default distribution's workspace; every other listed id is the root
+/// workspace's.
+const DIST_PREFIX: &str = "busbar-default::";
+
+/// Whether `e` is a test of the default distribution's workspace (dist/default).
+fn is_dist(e: &Entry) -> bool {
+    e.binary_id.starts_with(DIST_PREFIX)
+}
+
+/// One exact `(binary_id & test)` pair per listed test, joined by `|`, one per line.
+fn pairs(entries: &[Entry]) -> String {
+    entries
+        .iter()
+        .map(|e| format!("(binary_id(={}) & test(={}))", e.binary_id, e.test))
+        .collect::<Vec<_>>()
+        .join("\n| ")
+}
+
 /// The nextest override the list generates: the `perf-cap` group, two retries, and a filter of one
 /// exact `(binary_id & test)` pair per listed test.
 fn override_block(entries: &[Entry]) -> String {
-    let pairs: Vec<String> = entries
-        .iter()
-        .map(|e| format!("(binary_id(={}) & test(={}))", e.binary_id, e.test))
-        .collect();
     format!(
         "[[profile.default.overrides]]\nfilter = '''\n{}\n'''\ntest-group = \"{GROUP}\"\nretries = 2\n",
-        pairs.join("\n| ")
+        pairs(entries)
+    )
+}
+
+/// The gating exclusion the list generates: the default profile (and every profile inheriting it,
+/// CI's `loop` included) runs every test but the listed ones.
+fn exclude_block(entries: &[Entry]) -> String {
+    format!(
+        "[profile.default]\ndefault-filter = '''\nnot (\n{}\n)\n'''\n",
+        pairs(entries)
+    )
+}
+
+/// The `perf` profile the list generates: it runs exactly the listed tests.
+fn perf_block(entries: &[Entry]) -> String {
+    format!(
+        "[profile.perf]\ndefault-filter = '''\n{}\n'''\n",
+        pairs(entries)
     )
 }
 
@@ -152,11 +188,29 @@ fn the_generated_filter_is_one_exact_pair_per_test() {
         override_block(&entries),
         "[[profile.default.overrides]]\nfilter = '''\n(binary_id(=b::x) & test(=m::t))\n| (binary_id(=b::y) & test(=u))\n'''\ntest-group = \"perf-cap\"\nretries = 2\n"
     );
+    assert_eq!(
+        exclude_block(&entries),
+        "[profile.default]\ndefault-filter = '''\nnot (\n(binary_id(=b::x) & test(=m::t))\n| (binary_id(=b::y) & test(=u))\n)\n'''\n"
+    );
+    assert_eq!(
+        perf_block(&entries),
+        "[profile.perf]\ndefault-filter = '''\n(binary_id(=b::x) & test(=m::t))\n| (binary_id(=b::y) & test(=u))\n'''\n"
+    );
     assert!(parse_list("b::x\tt\n").is_err());
     assert!(parse_list("b::x\tt \ts.rs\n").is_err());
 }
 
-/// Every id in ci/perf-cap-tests.txt is a perf-cap test of the default distribution, listed once.
+#[test]
+fn a_busbar_default_id_is_the_distributions_and_any_other_is_the_roots() {
+    let entries =
+        parse_list("busbar-default::bin/busbar\tt\ts.rs\nbusbar-core-connector\tu\ts.rs\n")
+            .expect("parses");
+    assert!(is_dist(&entries[0]));
+    assert!(!is_dist(&entries[1]));
+}
+
+/// Every id in ci/perf-cap-tests.txt is a perf-cap test, listed once; a root-workspace id's source
+/// is not the distribution's own (dist/default builds only busbar-default binaries).
 #[test]
 fn every_listed_perf_cap_test_is_cap_perf_or_perf_tagged() {
     let root = repo_root();
@@ -164,10 +218,10 @@ fn every_listed_perf_cap_test_is_cap_perf_or_perf_tagged() {
     assert!(!entries.is_empty(), "{LIST} lists no test");
     let mut findings = Vec::new();
     for (i, e) in entries.iter().enumerate() {
-        if !e.binary_id.starts_with("busbar-default::") {
+        if !is_dist(e) && e.source.starts_with("dist/") {
             findings.push(format!(
-                "{}: {DIST_NEXTEST} only runs busbar-default binaries",
-                e.binary_id
+                "{} ({}): a dist/default source under a root-workspace binary id; want {DIST_PREFIX}",
+                e.binary_id, e.source
             ));
         }
         if entries[..i]
@@ -184,37 +238,84 @@ fn every_listed_perf_cap_test_is_cap_perf_or_perf_tagged() {
     assert!(findings.is_empty(), "{}", findings.join("\n"));
 }
 
-/// The dist/default nextest override is the one generated from the list, it is the only retry and
-/// the only use of the group, and core's own workspace config retries nothing.
+/// Why `config` (at `path`) does not exclude exactly `entries` from its gating profiles and run
+/// exactly them in its `perf` profile, both generated from the list; empty when it does. With no
+/// entry for the workspace, the config sets no `default-filter` at all.
+fn gating_and_perf_findings(config: &str, path: &str, entries: &[Entry]) -> Vec<String> {
+    let mut findings = Vec::new();
+    if entries.is_empty() {
+        if settings(config, "default-filter") != 0 {
+            findings.push(format!(
+                "{path}: a default-filter, but {LIST} lists no test of this workspace"
+            ));
+        }
+        return findings;
+    }
+    for want in [exclude_block(entries), perf_block(entries)] {
+        if !config.contains(&want) {
+            findings.push(format!(
+                "{path} does not hold the block generated from {LIST}; want:\n{want}"
+            ));
+        }
+    }
+    if settings(config, "default-filter") != 2 {
+        findings.push(format!(
+            "{path}: a default-filter beyond the gating exclusion and the perf profile"
+        ));
+    }
+    findings
+}
+
 #[test]
-fn the_nextest_perf_cap_override_is_generated_from_the_list() {
+fn a_config_must_exclude_and_select_exactly_the_listed_tests() {
+    let entries = parse_list("b::x\tt\ts.rs\n").expect("parses");
+    let good = format!("{}\n{}", exclude_block(&entries), perf_block(&entries));
+    assert!(gating_and_perf_findings(&good, "c", &entries).is_empty());
+    let no_perf = exclude_block(&entries);
+    assert_eq!(gating_and_perf_findings(&no_perf, "c", &entries).len(), 2);
+    let extra = format!("{good}\n[profile.ci]\ndefault-filter = 'all()'\n");
+    assert_eq!(gating_and_perf_findings(&extra, "c", &entries).len(), 1);
+    assert_eq!(gating_and_perf_findings(&good, "c", &[]).len(), 1);
+    assert!(gating_and_perf_findings("", "c", &[]).is_empty());
+}
+
+/// In each workspace the gating profiles exclude exactly its listed tests and the `perf` profile
+/// runs exactly them; the dist/default retry override is the one generated from the list, the only
+/// retry and the only use of the group; core's own workspace config retries nothing.
+#[test]
+fn the_nextest_perf_cap_profiles_are_generated_from_the_list() {
     let root = repo_root();
     let entries = parse_list(&read(&root, LIST)).unwrap_or_else(|e| panic!("{e}"));
+    let (dist, core): (Vec<Entry>, Vec<Entry>) = entries.into_iter().partition(is_dist);
     let config = read(&root, DIST_NEXTEST);
-    let want = override_block(&entries);
-    assert!(
-        config.contains(&want),
-        "{DIST_NEXTEST} does not hold the override generated from {LIST}; want:\n{want}"
-    );
-    assert!(
-        config.contains(&format!("\"{GROUP}\" = {{ max-threads = 1 }}")),
-        "{DIST_NEXTEST} does not declare the `{GROUP}` test group"
-    );
+    let core_config = std::fs::read_to_string(root.join(ROOT_NEXTEST)).unwrap_or_default();
+    let mut findings = gating_and_perf_findings(&config, DIST_NEXTEST, &dist);
+    findings.extend(gating_and_perf_findings(&core_config, ROOT_NEXTEST, &core));
+    assert!(findings.is_empty(), "{}", findings.join("\n"));
+    if !dist.is_empty() {
+        let want = override_block(&dist);
+        assert!(
+            config.contains(&want),
+            "{DIST_NEXTEST} does not hold the override generated from {LIST}; want:\n{want}"
+        );
+        assert!(
+            config.contains(&format!("\"{GROUP}\" = {{ max-threads = 1 }}")),
+            "{DIST_NEXTEST} does not declare the `{GROUP}` test group"
+        );
+    }
     assert_eq!(
         settings(&config, "retries"),
-        1,
+        usize::from(!dist.is_empty()),
         "{DIST_NEXTEST}: retries beyond the perf-cap override"
     );
     assert_eq!(
         settings(&config, "test-group"),
-        1,
+        usize::from(!dist.is_empty()),
         "{DIST_NEXTEST}: a second override uses a test group"
     );
-    if let Ok(core) = std::fs::read_to_string(root.join(ROOT_NEXTEST)) {
-        assert_eq!(
-            settings(&core, "retries"),
-            0,
-            "{ROOT_NEXTEST} retries a test"
-        );
-    }
+    assert_eq!(
+        settings(&core_config, "retries"),
+        0,
+        "{ROOT_NEXTEST} retries a test"
+    );
 }

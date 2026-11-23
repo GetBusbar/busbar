@@ -14,11 +14,11 @@ use busbar_contract::secret_ref::SecretRef;
 /// ```yaml
 /// identity-providers:
 ///   admin-tokens: { module: admin-tokens, token: { env: BUSBAR_ADMIN_TOKEN } }
-///   corp-ad:      { module: ad, settings: { server: "ldaps://corp" }, max_admin_scope: read-only }
+///   corp-sso:     { module: example-sso, settings: { server: "ldaps://sso.example.com" }, max_admin_scope: read-only }
 /// auth:
-///   chain:      [keys, corp-ad]     # ← bare NAMES
-///   admin_auth: [admin-tokens, corp-ad]
-///   role_bindings: { corp-ad: { platform: { admin_scope: full } } }
+///   chain:      [keys, corp-sso]     # ← bare NAMES
+///   admin_auth: [admin-tokens, corp-sso]
+///   role_bindings: { corp-sso: { platform: { admin_scope: full } } }
 /// ```
 ///
 /// This REVERSES the 1.5.0 inlining: an IdP that serves BOTH planes used to be defined twice (once in
@@ -214,7 +214,7 @@ impl AuthChainEntry {
 
 /// One `auth.role_bindings.<module>.<role>` entry - the operator-owned PURE-AUTH policy granted to
 /// a ROLE asserted by that specific module (bindings are NESTED BY MODULE, so `ad.platform`
-/// and `oidc.platform` are distinct grants and a module can never ride another module's binding).
+/// and `<idp>.platform` are distinct grants and a module can never ride another module's binding).
 /// An unbound role grants NOTHING (fail closed). Limits live on the bound `group`, never here.
 ///
 /// Unknown keys are refused at parse, as `deny_unknown_fields` refused them: the one family of
@@ -237,7 +237,7 @@ pub struct RoleBindingCfg {
     pub admin_scope: Option<String>,
     /// The PER-VERB ALLOW-LIST this role grants (#77(9), OWNER-LOCKED,
     /// `docs/design/BUSBAR-1.6.0.md` l.2279: "Each verb is a plain scoped verb authorized by the
-    /// per-verb allow-list on the admin token (`verbs: [ … ]` or `verbs: "*"`; `read-only` and
+    /// per-verb allow-list on the admin credential (`verbs: [ … ]` or `verbs: "*"`; `read-only` and
     /// `full` stay the 1.5.5 shorthands)"). Either [`ALL_ADMIN_VERBS`] — every verb, exactly what
     /// `admin_scope: full` grants — or a list of the closed admin table's operation names
     /// (`[get_keys, post_keys]`), each admitted whatever rung it needs. `admin_scope:` keeps its
@@ -397,7 +397,7 @@ pub type RoleBindings =
 /// - `time-bound` — expires at its `exp`, no identity tie (the app/service-token lifecycle).
 /// - `user-bound` — records the minting IdP subject for ATTRIBUTION and is short-lived; the client
 ///   re-exchanges against the IdP to stay live (the honest, buildable form — NOT a per-use IdP
-///   introspection floor, which standard OIDC cannot provide).
+///   introspection floor, which standard IdP flows cannot provide).
 /// - `both` — strongest: time-bound AND carries the IdP subject.
 ///
 /// 1.6.0 auth grammar: the mode is PARSED, VALIDATED, CARRIED and CONSULTED — a mint whose requested

@@ -24,7 +24,7 @@ pub(crate) const PORT_CRATES: [&str; 8] = [
     "tungstenite",
     "tokenizers",
 ];
-/// Port crates whose fork lives on the GitLab, not on a personal GitHub account (rule 8).
+/// Port crates whose fork lives on the GitLab, not on a personal hosting account (rule 8).
 pub(crate) const GITLAB_PORTS: [&str; 7] = [
     "postgres-protocol",
     "mysql_common",

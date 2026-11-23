@@ -337,7 +337,7 @@ pub struct UnitFacts {
 /// Opaque texts, as the issuer states them: core reads no meaning into either.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MintedVia {
-    /// The issuing provider's name (`oauth_as` for core's own issuer).
+    /// The issuing provider's name (the reserved name for core's own issuer).
     pub issuer: String,
     /// The client reference the credential was issued to.
     pub client: String,

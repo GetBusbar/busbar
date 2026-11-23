@@ -603,7 +603,7 @@ fn a_new_exchange_and_its_messages_and_a_cut_are_decoded_in_order() {
         vec![vec![
             It::UpNew(2, 3, 1),
             It::UpMethod("GET"),
-            It::UpPath("/ws"),
+            It::UpPath("/alpha"),
             It::ExMsg(2, 1, 7, b"hi"),
             It::UpCut,
         ]],

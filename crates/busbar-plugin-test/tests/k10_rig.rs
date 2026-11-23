@@ -3,7 +3,7 @@
 
 //! W1-K10's shared rig for its conformance arms (C-ENTITLE, C-MINT, C-SIGN, C-CONNECT, C-MCP-CONNECT,
 //! C-LOGIN-PKCE, C-TRUST-VERIFY, C-REPLAY): the kernel's own plugin records over core's in-tree in-memory store
-//! (the contract busbar-store-memory serves), a fake `oauth-connection`-style auth instance with a fake
+//! (the contract busbar-store-memory serves), a fake connection-style auth instance with a fake
 //! authorization server, the configured upstream table, and the production intent host (`KernelIntents`) over
 //! K10's services, so a plane answer resolves exactly as a served plane's does.
 
@@ -37,13 +37,13 @@ use busbar_ports::{CallCx, PortError};
 /// `server.public_url`.
 pub const PUBLIC: &str = "https://busbar.example";
 /// The `connection` upstream's `redirect_uri` path, where K10 serves the callback.
-pub const CALLBACK: &str = "/oauth/github/callback";
+pub const CALLBACK: &str = "/oauth/example/callback";
 /// The configured upstream with a `connection` form.
-pub const CONNECTED: &str = "github";
+pub const CONNECTED: &str = "example";
 /// The grant the fake authorization server issues on COMPLETE.
 pub const GRANT: &[u8] = b"gho_refresh-token-1";
 /// The plane instance the arms run as.
-const PLANE_PLUGIN: &str = "plane-mcp";
+const PLANE_PLUGIN: &str = "plane-a";
 const PLANE_NAME: &str = "tools";
 /// The verified principal.
 pub const SUBJECT: &str = "alice";
@@ -120,7 +120,7 @@ fn unsupported<'a, T: Send + 'a>() -> BoxFut<'a, Result<T, PortError>> {
     Box::pin(async { Err(refused(R_UNSUPPORTED)) })
 }
 
-/// An `oauth-connection`-style auth instance (auth-oauth's `login` with L_CONNECT): BEGIN answers the
+/// A connection-style auth instance (an auth plugin's `login` with L_CONNECT): BEGIN answers the
 /// authorization URL with exactly the challenge and state core passed; COMPLETE answers the GRANT, or
 /// SECURITY_CHECK when the callback's `iss` is not the issuer's. It mints nothing itself.
 pub struct FakeOauth {
@@ -163,13 +163,13 @@ impl AuthPort for FakeOauth {
                 seen.begin_nonce = Some(nonce.to_owned());
                 seen.state_key = Some(state_key.to_owned());
                 seen.redirect_uri = Some(redirect_uri.to_owned());
-                let state = b"iss=https://as.example;resource=https://api.github.example".to_vec();
+                let state = b"iss=https://as.example;resource=https://api.example.com".to_vec();
                 seen.states.push(state.clone());
                 Ok(LoginAnswer::Redirect {
                     url: format!(
                         "https://as.example/authorize?response_type=code&code_challenge={code_challenge}\
                          &code_challenge_method=S256&state={state_key}&redirect_uri={redirect_uri}\
-                         &resource=https://api.github.example"
+                         &resource=https://api.example.com"
                     )
                     .into(),
                     state: SecureVec::from(state),
@@ -258,14 +258,14 @@ impl Deployment {
             seen: Arc::clone(&seen),
         });
         let mut ports = BTreeMap::new();
-        ports.insert("github-connection", oauth);
+        ports.insert("example-connection", oauth);
         let mut table = BTreeMap::new();
         table.insert(
             CONNECTED,
             upstream(
                 CONNECTED,
                 Some(UpstreamAuth {
-                    instance: "github-connection".into(),
+                    instance: "example-connection".into(),
                     cache_max_s: None,
                     connect_callback: Some(CALLBACK.into()),
                     caller: true,

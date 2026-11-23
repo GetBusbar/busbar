@@ -1863,7 +1863,7 @@ impl<K: Calls + ?Sized> Task<'_, K> {
     /// write the plane awaits before it says anything more (a record it redeems, then answers) is
     /// held too, since no hook waits between the walk and the money to be shown the request. A read
     /// beside a held write is answered ahead of it only when it cannot see it ([`HeldWrites`]): an
-    /// MCP session request renews its session record beside the grants and records it reads. The
+    /// plane session request renews its session record beside the grants and records it reads. The
     /// walk is then resolved from what the plane stated: no FORWARD is a local admission, and a
     /// local admission never acquires a route later.
     pub async fn resolve_before_admission(
@@ -2008,8 +2008,8 @@ impl<K: Calls + ?Sized> Task<'_, K> {
 
 /// Whether a write or wake is bound to the verified caller by its own flags: a STORE or DELETE in the
 /// caller's scope (`LK_CALLER`, never the instance-wide host chain `LK_CHAIN` alone), an append to
-/// the caller's own host chain (a STORE whose flags are exactly `LK_CALLER | LK_CHAIN`: the A2A
-/// plane's per-task event chain; the resolver keys it by the verified caller's scope as it keys the
+/// the caller's own host chain (a STORE whose flags are exactly `LK_CALLER | LK_CHAIN`: a plane's
+/// per-task event chain; the resolver keys it by the verified caller's scope as it keys the
 /// caller's records, `Resolver::scope`, so a plane can never name another caller's chain), a SIGNAL
 /// that wakes only the caller's own held stream (`LK_CALLER`), a COMMIT whose every record is the
 /// caller's (`REC_CALLER`). A DATA unit drives no other write: its records are the caller's by the
@@ -2023,7 +2023,7 @@ pub(crate) fn caller_scoped_write(intent: &Intent, lent: &Lent) -> Option<bool> 
         Intent::Store { flags, .. } | Intent::Delete { flags, .. } => {
             Some(flags & LK_CALLER != 0 && flags & LK_CHAIN == 0)
         }
-        // A wake of the caller's own held stream (the MCP 2024-11-05 HTTP+SSE GET): scoped to the
+        // A wake of the caller's own held stream (a long-lived HTTP event-stream GET): scoped to the
         // verified subject, so it can wake only that caller's sessions.
         Intent::Signal { flags, .. } => Some(flags & LK_CALLER != 0),
         Intent::Commit { ops, .. } => {

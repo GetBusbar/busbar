@@ -533,14 +533,10 @@ fn stripped_signature_old_first_party_is_rejected_by_default() {
 fn third_party_allowlisted_publisher_is_trusted() {
     let acme = test_key(2);
     let artifact = b"third-party bytes";
-    let m = sign(
-        &acme,
-        manifest("acme-store-dynamo", "dynamo", "acme"),
-        artifact,
-    );
+    let m = sign(&acme, manifest("acme-store-zeta", "zeta", "acme"), artifact);
     let pol = policy(
         None,
-        &[("acme", &acme.verifying_key(), &["acme-store-dynamo"])],
+        &[("acme", &acme.verifying_key(), &["acme-store-zeta"])],
         false,
     );
     assert_eq!(
@@ -744,13 +740,13 @@ fn unknown_manifest_field_fails_parse() {
 fn configured_floor_rejects_downgrade_and_is_not_bypassable() {
     let acme = test_key(2);
     let artifact = b"older vulnerable build";
-    let mut old = manifest("acme-store-dynamo", "dynamo", "acme");
+    let mut old = manifest("acme-store-zeta", "zeta", "acme");
     old.version = "1.0.0".into();
     let old = sign(&acme, old, artifact);
 
     let mut pol = policy(
         None,
-        &[("acme", &acme.verifying_key(), &["acme-store-dynamo"])],
+        &[("acme", &acme.verifying_key(), &["acme-store-zeta"])],
         false,
     );
     assert!(matches!(
@@ -759,7 +755,7 @@ fn configured_floor_rejects_downgrade_and_is_not_bypassable() {
     ));
 
     pol.min_versions
-        .insert("acme-store-dynamo".to_string(), "2.0.0".to_string());
+        .insert("acme-store-zeta".to_string(), "2.0.0".to_string());
     let err = evaluate(artifact, &old, &pol).unwrap_err();
     assert!(err.reason.contains("anti-downgrade"), "got {err:?}");
 
@@ -768,11 +764,11 @@ fn configured_floor_rejects_downgrade_and_is_not_bypassable() {
     let mut loose = policy(None, &[], true);
     loose
         .min_versions
-        .insert("acme-store-dynamo".to_string(), "2.0.0".to_string());
+        .insert("acme-store-zeta".to_string(), "2.0.0".to_string());
     let err = evaluate(artifact, &stripped, &loose).unwrap_err();
     assert!(err.reason.contains("anti-downgrade"), "got {err:?}");
 
-    let mut cur = manifest("acme-store-dynamo", "dynamo", "acme");
+    let mut cur = manifest("acme-store-zeta", "zeta", "acme");
     cur.version = "2.0.0".into();
     let cur = sign(&acme, cur, artifact);
     assert!(matches!(
@@ -785,17 +781,17 @@ fn configured_floor_rejects_downgrade_and_is_not_bypassable() {
 fn garbage_min_version_floor_is_unsatisfiable_not_void() {
     let acme = test_key(2);
     let artifact = b"older vulnerable build";
-    let mut old = manifest("acme-store-dynamo", "dynamo", "acme");
+    let mut old = manifest("acme-store-zeta", "zeta", "acme");
     old.version = "1.0.0".into();
     let old = sign(&acme, old, artifact);
 
     let mut pol = policy(
         None,
-        &[("acme", &acme.verifying_key(), &["acme-store-dynamo"])],
+        &[("acme", &acme.verifying_key(), &["acme-store-zeta"])],
         false,
     );
     pol.min_versions
-        .insert("acme-store-dynamo".to_string(), "v2.0.0".to_string());
+        .insert("acme-store-zeta".to_string(), "v2.0.0".to_string());
 
     let err = evaluate(artifact, &old, &pol).unwrap_err();
     assert_eq!(err.kind, RejectKind::AntiDowngrade);
@@ -858,23 +854,75 @@ fn validate_structure_accepts_only_the_one_abi_version_of_the_kind() {
     }
 }
 
+/// The build embeds `BUSBAR_RELEASE_PUBKEY` through `parse_release_keys` (the root-key list:
+/// `<id>:p256:<hex>`, `<id>[:ed25519]:<hex>` or a bare ed25519 `<hex>`), so the mirror check parses
+/// the variable with that same helper, never with the bare-hex key parser.
 #[test]
 fn embedded_key_mirrors_the_build_env() {
     match option_env!("BUSBAR_RELEASE_PUBKEY") {
-        Some(hex) if !hex.trim().is_empty() => {
-            let expected = public_key_from_hex(hex)
-                .expect("this tree's committed BUSBAR_RELEASE_PUBKEY parses");
+        Some(spec) if !spec.trim().is_empty() => {
+            let expected = parse_release_keys(spec)
+                .expect("this build's BUSBAR_RELEASE_PUBKEY root-key list parses");
+            assert!(
+                !expected.is_empty(),
+                "a set key list names at least one root"
+            );
+            assert_eq!(
+                embedded_release_keys(),
+                expected,
+                "a build with the key list set must embed exactly that list, not a stand-in"
+            );
             assert_eq!(
                 embedded_release_pubkey(),
-                Some(expected),
-                "a build with the key set must embed exactly that key, not a stand-in"
+                expected.iter().find_map(|root| match root.key {
+                    ReleaseKey::Ed25519(key) => Some(key),
+                    ReleaseKey::P256(_) => None,
+                }),
+                "the embedded ed25519 key is the list's first ed25519 root, if any"
             );
         }
-        _ => assert!(
-            embedded_release_pubkey().is_none(),
-            "a keyless build must embed nothing"
-        ),
+        _ => {
+            assert!(
+                embedded_release_keys().is_empty(),
+                "a keyless build must embed no roots"
+            );
+            assert!(
+                embedded_release_pubkey().is_none(),
+                "a keyless build must embed nothing"
+            );
+        }
     }
+}
+
+/// Both forms the build accepts parse through the build's own helper: the bare ed25519 hex and the
+/// named root list the release CI sets (`busbar-root-2026:p256:04<128 hex>`).
+#[test]
+fn the_build_key_helper_reads_bare_hex_and_the_root_list_form() {
+    let ed = test_key(7).verifying_key();
+    let bare = parse_release_keys(&hex::encode(ed.as_bytes())).expect("bare ed25519 hex parses");
+    assert_eq!(bare, vec![FirstPartyKey::unnamed(ed)]);
+
+    let pkcs8 = busbar_contract::crypto::ecdsa_p256::generate_pkcs8().expect("p256 key");
+    let p256 = ReleaseKey::P256(
+        busbar_contract::crypto::ecdsa_p256::from_pkcs8(&pkcs8)
+            .expect("p256 key")
+            .public_key(),
+    );
+    let hex = p256.public_hex();
+    assert!(hex.starts_with("04") && hex.len() == 130, "{hex}");
+    let spec = format!("busbar-root-2026:p256:{hex}");
+    let roots = parse_release_keys(&spec).expect("the root-list form parses");
+    assert_eq!(
+        roots,
+        vec![FirstPartyKey {
+            id: "busbar-root-2026".into(),
+            key: p256,
+        }]
+    );
+    assert!(
+        public_key_from_hex(&spec).is_err(),
+        "the bare-hex key parser cannot read the root-list form, so the mirror check must not use it"
+    );
 }
 
 #[test]
@@ -1470,7 +1518,7 @@ fn only_a_secret_source_may_declare_a_disk_need() {
 fn overflowing_min_version_components_refuse_a_real_signed_artifact() {
     let acme = test_key(2);
     let artifact = b"older vulnerable build";
-    let mut old = manifest("acme-store-dynamo", "dynamo", "acme");
+    let mut old = manifest("acme-store-zeta", "zeta", "acme");
     old.version = "1.0.0".into();
     let old = sign(&acme, old, artifact);
     for floor in [
@@ -1480,11 +1528,11 @@ fn overflowing_min_version_components_refuse_a_real_signed_artifact() {
     ] {
         let mut pol = policy(
             None,
-            &[("acme", &acme.verifying_key(), &["acme-store-dynamo"])],
+            &[("acme", &acme.verifying_key(), &["acme-store-zeta"])],
             false,
         );
         pol.min_versions
-            .insert("acme-store-dynamo".into(), floor.into());
+            .insert("acme-store-zeta".into(), floor.into());
         let err = evaluate(artifact, &old, &pol).unwrap_err();
         assert_eq!(err.kind, RejectKind::AntiDowngrade, "{floor}");
         assert!(err.reason.contains(floor), "{}", err.reason);

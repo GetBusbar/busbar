@@ -27,7 +27,7 @@ fn claim<'a>(
 
 #[test]
 fn path_claims_per_listener() {
-    // Two export-prometheus instances at /metrics on one listener: refused naming both and the path.
+    // Two exporter instances at /metrics on one listener: refused naming both and the path.
     let refused = check_path_claims(&[
         claim(ListenerId::Data, GET, "/metrics", "export prom-a"),
         claim(ListenerId::Data, GET, "/metrics", "export prom-b"),
@@ -58,15 +58,15 @@ fn path_claims_per_listener() {
 
     // Two planes with patterns differing only in parameter names, sharing a method: refused.
     assert!(check_path_claims(&[
-        claim(ListenerId::Data, GET | POST, "/v1/{id}/items", "plane a"),
-        claim(ListenerId::Data, POST, "/v1/{name}/items", "plane b"),
+        claim(ListenerId::Data, GET | POST, "/v1/{id}/items", "plane-a"),
+        claim(ListenerId::Data, POST, "/v1/{name}/items", "plane-b"),
     ])
     .is_err());
 
     // Disjoint methods: accepted.
     assert!(check_path_claims(&[
-        claim(ListenerId::Data, GET, "/v1/{id}/items", "plane a"),
-        claim(ListenerId::Data, POST, "/v1/{name}/items", "plane b"),
+        claim(ListenerId::Data, GET, "/v1/{id}/items", "plane-a"),
+        claim(ListenerId::Data, POST, "/v1/{name}/items", "plane-b"),
     ])
     .is_ok());
 }

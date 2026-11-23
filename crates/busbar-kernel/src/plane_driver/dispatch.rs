@@ -409,12 +409,12 @@ pub(crate) const fn neutral_sibling_decl(
 pub struct PlaneAdmission {
     /// RFC 8707 resource indicator: the exact `aud` an admitted token must carry. Compared for
     /// EQUALITY, never prefix or suffix — a resource indicator is an opaque identifier, and treating
-    /// it as a namespace is how `https://gw.example.com/mcp` starts admitting tokens minted for
-    /// `https://gw.example.com/mcp-staging`.
+    /// it as a namespace is how `https://gw.example.com/plane` starts admitting tokens minted for
+    /// `https://gw.example.com/plane-staging`.
     pub audience: String,
     /// The absolute URL of this resource's RFC 9728 protected-resource metadata document, quoted
     /// verbatim in the `resource_metadata` parameter of the `WWW-Authenticate` challenge. This is
-    /// the whole of an MCP client's discovery story: it arrives with no credential, reads this URL
+    /// the whole of a plane client's discovery story: it arrives with no credential, reads this URL
     /// out of the `401`, and follows it to the operator's authorization server.
     pub resource_metadata: String,
 }
