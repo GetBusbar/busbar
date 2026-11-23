@@ -735,6 +735,15 @@ impl GovState {
             .as_ref()
             .map(|flight| (flight.deferred_plain.clone(), flight.deferred_dated.clone()))
             .unwrap_or_default();
+        let reparks = !deferred_plain.is_zero() || !deferred_dated.is_zero();
+        // The capture whose residual this original capture unparks: its witness is consumed here.
+        let consumed = if correcting {
+            None
+        } else {
+            cell.fee_deferred
+                .get(&window)
+                .and_then(std::sync::Weak::upgrade)
+        };
         let flight = Arc::new(BudgetFlushFlight {
             bucket: bucket.clone(),
             window,
@@ -770,6 +779,11 @@ impl GovState {
                 }
                 park_window(&mut cell.rolled, window, deferred_plain.clone());
                 park_window(&mut cell.rolled_eras, window, deferred_dated.clone());
+                if let Some(fee) = flight.fee.as_ref().filter(|_| reparks) {
+                    cell.fee_deferred.insert(window, Arc::downgrade(fee));
+                } else {
+                    cell.fee_deferred.remove(&window);
+                }
             }
             if !correcting {
                 cell.fee_captured = cell.fee_sequence;
@@ -778,6 +792,9 @@ impl GovState {
             *cell.flushing_windows.entry(window).or_default() += 1;
             cell.dirty = true;
         });
+        if let (Some(witness), Some(fee)) = (consumed, flight.fee.as_ref()) {
+            witness.defer_to(fee);
+        }
         Some(flight)
     }
 
