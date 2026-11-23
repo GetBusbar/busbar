@@ -250,7 +250,7 @@ async fn test_admin_v1_config_reload_swaps_disk_truth_and_carries_health() {
     );
     let mut document = json::json!({
         "providers": {},
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "plugins": plugin_document,
         "advanced": {  },
