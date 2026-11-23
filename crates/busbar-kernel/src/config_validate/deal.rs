@@ -6,6 +6,11 @@ use busbar_contract::yaml::{self, MappingExt as _, ValueExt as _};
 use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
 
+use busbar_contract::member_set::SET_MEMBERS_KEY;
+// Core's reserved member-set sub-key of a plane block, bound once here: the contract item keeps its
+// older name until the contract wave renames it (see the zero-wave note for this file).
+use busbar_contract::section::RESERVED_POOLS_KEY as MEMBER_SETS_KEY;
+
 pub(crate) const RESERVED_SUB_KEYS: [&str; 9] = [
     "breaker",
     "on_exhausted",
@@ -14,7 +19,7 @@ pub(crate) const RESERVED_SUB_KEYS: [&str; 9] = [
     "tier",
     "repeatable",
     "work",
-    busbar_contract::section::RESERVED_POOLS_KEY,
+    MEMBER_SETS_KEY,
     busbar_contract::section::ENTRY_TIMEOUT_KEY,
 ];
 
@@ -26,13 +31,14 @@ pub fn is_reserved(key: &str) -> bool {
 }
 
 /// Whether a depth-1 entry of the block written under `section` may not take the name `key`. A
-/// block written under core's own word `pools` holds its member sets at its top (`docs/configuration.md`,
-/// "Reserved names"; [`crate::config::prepass::section_core_words`]): there only the words core
-/// holds at the block's top are refused, and a member set may take the word of a member-set setting (`tier`, `work`,
-/// `breaker`, ...) as its name, as a 1.5.5 member set could.
+/// block written under core's own member-set word holds its member sets at its top
+/// (`docs/configuration.md`, "Reserved names"; [`crate::config::prepass::section_core_words`]):
+/// there only the words core holds at the block's top are refused, and a member set may take the
+/// word of a member-set setting (`tier`, `work`, `breaker`, ...) as its name, as a 1.5.5 member
+/// set could.
 #[must_use]
 pub fn is_reserved_in(section: &str, key: &str) -> bool {
-    if section == busbar_contract::section::RESERVED_POOLS_KEY {
+    if section == MEMBER_SETS_KEY {
         crate::config::prepass::section_core_words(section).contains(&key)
             || crate::config::prepass::PLANE_RATE_CARD_KEYS.contains(&key)
     } else {
@@ -40,12 +46,13 @@ pub fn is_reserved_in(section: &str, key: &str) -> bool {
     }
 }
 
-/// What a depth-1 entry of the block written under `section` is called in a refusal: a member set in a
-/// block written under `pools` (its member sets at its top), else an entry.
+/// What a depth-1 entry of the block written under `section` is called in a refusal: in a block
+/// written under core's member-set word (its member sets at its top) one member set, called by the
+/// singular of the word the block is written under; else an entry.
 #[must_use]
-pub fn entry_noun(section: &str) -> &'static str {
-    if section == busbar_contract::section::RESERVED_POOLS_KEY {
-        "pool"
+pub fn entry_noun(section: &'static str) -> &'static str {
+    if section == MEMBER_SETS_KEY {
+        section.strip_suffix('s').unwrap_or(section)
     } else {
         "entry"
     }
@@ -58,19 +65,29 @@ enum Shape {
     List,
     /// A scalar (`upstream_credentials`: `own`|`passthrough`; `tier`; an entry's `timeout`).
     Scalar,
-    /// A map of these keys (`on_exhausted` may also be a word, `reject`; a word is never a map).
+    /// A map of these keys (`on_exhausted` may also be a word, `reject`; a word is never a map). A
+    /// key ending in `*` stands for every key it is a prefix of.
     Fields(&'static [&'static str]),
-    /// A map whose every value is a map (`pools`: name → member set; `rate_card`: lane → entry).
+    /// A map whose every value is a map (the member-set sub-key: name → member set; `rate_card`:
+    /// lane → entry).
     MapOfMaps,
     /// `usage_observations`: member → policy, as `busbar_contract::section::usage_observation_policies`
     /// reads it.
     Observations,
 }
 
+/// Whether `key` is one of `keys`, a `*`-ended key standing for every key it is a prefix of.
+fn field_of(keys: &[&str], key: &str) -> bool {
+    keys.iter().any(|k| match k.strip_suffix('*') {
+        Some(prefix) => key.starts_with(prefix),
+        None => *k == key,
+    })
+}
+
 fn shape(key: &str) -> Option<Shape> {
     use busbar_contract::section::{
-        ENTRY_TIMEOUT_KEY, RESERVED_POOLS_KEY, RESERVED_SECTION_KEYS, RESERVED_WORK_KEY,
-        UPSTREAM_CREDENTIALS_KEY, USAGE_OBSERVATIONS_KEY, WORK_MAX_LIVE_KEY, WORK_RETAIN_S_KEY,
+        ENTRY_TIMEOUT_KEY, RESERVED_SECTION_KEYS, RESERVED_WORK_KEY, UPSTREAM_CREDENTIALS_KEY,
+        USAGE_OBSERVATIONS_KEY, WORK_MAX_LIVE_KEY, WORK_RETAIN_S_KEY,
     };
     let [rate_card, fees] = crate::config::prepass::PLANE_RATE_CARD_KEYS;
     Some(match key {
@@ -80,11 +97,12 @@ fn shape(key: &str) -> Option<Shape> {
         k if RESERVED_SECTION_KEYS.contains(&k) => Shape::List,
         "gates" | "repeatable" => Shape::List,
         "breaker" => Shape::Fields(&["base_cooldown_secs", "max_cooldown_secs", "trip"]),
-        "on_exhausted" => Shape::Fields(&["fallback_pool", "queue"]),
+        // The fallback names another member set by the declaring plane's own set noun.
+        "on_exhausted" => Shape::Fields(&["fallback_*", "queue"]),
         "affinity" => Shape::Fields(&["mode", "header_name"]),
         RESERVED_WORK_KEY => Shape::Fields(&[WORK_MAX_LIVE_KEY, WORK_RETAIN_S_KEY]),
         k if k == fees => Shape::Fields(&["per_request", "per_session"]),
-        k if k == rate_card || k == RESERVED_POOLS_KEY => Shape::MapOfMaps,
+        k if k == rate_card || k == MEMBER_SETS_KEY => Shape::MapOfMaps,
         _ => return None,
     })
 }
@@ -100,7 +118,7 @@ pub fn names_an_entry(key: &str, value: &yaml::Value) -> bool {
         Some(Shape::List | Shape::Scalar) => true,
         Some(Shape::Fields(keys)) => map
             .keys()
-            .any(|k| k.as_str().is_none_or(|k| !keys.contains(&k))),
+            .any(|k| k.as_str().is_none_or(|k| !field_of(keys, k))),
         Some(Shape::MapOfMaps) => map.values().any(|v| !matches!(v, Y::Map(_) | Y::Null)),
         Some(Shape::Observations) => {
             busbar_contract::section::usage_observation_policies(value.clone()).is_err()
@@ -418,16 +436,16 @@ impl Document {
 }
 
 pub fn strip(verb: &str, mut section: Value, reserved: &mut Vec<(Vec<String>, Value)>) -> Value {
-    use busbar_contract::section::{RESERVED_POOLS_KEY, RESERVED_SECTION_KEYS};
+    use busbar_contract::section::RESERVED_SECTION_KEYS;
     let at = [verb.to_owned()];
     let Some(map) = section.as_object_mut() else {
         return section;
     };
-    if verb == RESERVED_POOLS_KEY {
+    if verb == MEMBER_SETS_KEY {
         take(map, &at, |k| RESERVED_SECTION_KEYS.contains(&k), reserved);
-        for (name, pool) in map.iter_mut() {
-            strip_pool(
-                pool,
+        for (name, set) in map.iter_mut() {
+            strip_set(
+                set,
                 &[&at[..], std::slice::from_ref(name)].concat(),
                 reserved,
             );
@@ -436,13 +454,13 @@ pub fn strip(verb: &str, mut section: Value, reserved: &mut Vec<(Vec<String>, Va
     }
     take(map, &at, is_reserved, reserved);
 
-    let pools_at = [verb.to_owned(), RESERVED_POOLS_KEY.to_owned()];
-    let lifted = reserved.iter().rev().find(|(p, _)| p[..] == pools_at[..]);
-    if let Some(Value::Object(mut pools)) = lifted.map(|(_, v)| v.clone()) {
-        for (name, pool) in &mut pools {
-            strip_pool(
-                pool,
-                &[&pools_at[..], std::slice::from_ref(name)].concat(),
+    let sets_at = [verb.to_owned(), MEMBER_SETS_KEY.to_owned()];
+    let lifted = reserved.iter().rev().find(|(p, _)| p[..] == sets_at[..]);
+    if let Some(Value::Object(mut sets)) = lifted.map(|(_, v)| v.clone()) {
+        for (name, set) in &mut sets {
+            strip_set(
+                set,
+                &[&sets_at[..], std::slice::from_ref(name)].concat(),
                 reserved,
             );
         }
@@ -460,16 +478,15 @@ pub fn strip(verb: &str, mut section: Value, reserved: &mut Vec<(Vec<String>, Va
     section
 }
 
-fn strip_pool(pool: &mut Value, at: &[String], reserved: &mut Vec<(Vec<String>, Value)>) {
-    let Some(map) = pool.as_object_mut() else {
+fn strip_set(set: &mut Value, at: &[String], reserved: &mut Vec<(Vec<String>, Value)>) {
+    let Some(map) = set.as_object_mut() else {
         return;
     };
     take(map, at, is_reserved, reserved);
-    let members_key = busbar_contract::section::POOL_MEMBERS_KEY;
-    if let Some(Value::Array(members)) = map.get_mut(members_key) {
+    if let Some(Value::Array(members)) = map.get_mut(SET_MEMBERS_KEY) {
         for (i, member) in members.iter_mut().enumerate() {
             if let Some(m) = member.as_object_mut() {
-                let path = [at, &[members_key.to_owned(), i.to_string()][..]].concat();
+                let path = [at, &[SET_MEMBERS_KEY.to_owned(), i.to_string()][..]].concat();
                 take(m, &path, is_reserved, reserved);
             }
         }
