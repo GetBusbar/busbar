@@ -165,7 +165,10 @@ async fn admin_usage_rows_land_within_settle_window_while_request_path_appends()
             "provider",
             MeterCounts {
                 requests: 1,
-                tokens_input: whole_count(3),
+                usage_units: std::collections::BTreeMap::from([(
+                    "input".to_string(),
+                    whole_count(3),
+                )]),
                 ..Default::default()
             },
             NOW,
