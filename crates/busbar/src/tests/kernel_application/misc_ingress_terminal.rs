@@ -62,10 +62,10 @@ async fn deployment(pool: &str) -> Arc<App> {
         crate::root::real_store::build_boot_generation(config, plugin_config, &rules)
             .await
             .expect("the actual product builds the host deployment");
-    if !crate::root::kernel::ROOT_CARD.keeps_store() {
+    if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
         limits.stage_boot();
-        if !crate::root::kernel::ROOT_CARD.keeps_store() {
-            crate::root::kernel::ROOT_CARD
+        if !crate::root::kernel::ROOT_RATE_CARD.keeps_store() {
+            crate::root::kernel::ROOT_RATE_CARD
                 .keep_in_store(
                     app.governance
                         .as_ref()
@@ -76,7 +76,7 @@ async fn deployment(pool: &str) -> Arc<App> {
                 )
                 .expect("the native rate-card Store binds");
         };
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .boot_in_store(None)
             .await
             .expect("the configured Store boots its initial rate history");
