@@ -350,27 +350,11 @@ async fn accepted(
             };
             // Drop the active supervisor and driver before this wait. The physical owner and
             // response identity retain their original monotonic stream numbers.
-            let revocation = parked.ingress.connection.revocation();
-            let mut byte = [0_u8; 1];
             if !*stopped.borrow() {
-                tokio::select! {
-                    read = parked.session.first_byte(&mut byte) => {
-                        let read = read.map_err(InputError::Io)?;
-                        let now = std::time::Instant::now();
-                        let ingested = parked.session.conn.ingest(&byte[..read], now).map(|_| ());
-                        byte.fill(0);
-                        ingested.map_err(|_| InputError::Invalid)?;
-                    },
-                    _ = revocation.revoked() => {},
-                    _ = stopped.changed() => {},
-                    () = async {
-                        if parked.heads != 0 {
-                            std::future::pending::<()>().await;
-                        } else {
-                            tokio::time::sleep_until(parked.first_head_due.into()).await;
-                        }
-                    } => {},
-                }
+                // Boxed for the parked spell only: its waits (the read, the revocation cut's timer
+                // and notification, the listener's stop, the first head's timer) are otherwise laid
+                // out inline in this task, which every connection holds from its accept on.
+                Box::pin(parked_wait(&mut parked, &mut stopped)).await?;
             }
             let (conn, io, delivery) = parked.session.into_parts();
             let (delivery, progress) = delivery.into_parts();
@@ -390,6 +374,38 @@ async fn accepted(
         ended_with(&listener, stop);
     }
     ended
+}
+
+/// A parked connection's wait for its next active spell: its peer's next byte (read and ingested,
+/// never replayed), a revocation cut, the listener's stop, or, before any head, its first head
+/// falling due. Each of these ends the wait and the caller rebuilds the active supervisor, which
+/// answers the cut, the stop or the deadline as it does for an active connection.
+async fn parked_wait(
+    parked: &mut ParkedConnection,
+    stopped: &mut watch::Receiver<bool>,
+) -> Result<(), InputError> {
+    let revocation = parked.ingress.connection.revocation();
+    let (heads, first_head_due) = (parked.heads, parked.first_head_due);
+    let mut byte = [0_u8; 1];
+    tokio::select! {
+        read = parked.session.first_byte(&mut byte) => {
+            let read = read.map_err(InputError::Io)?;
+            let now = std::time::Instant::now();
+            let ingested = parked.session.conn.ingest(&byte[..read], now).map(|_| ());
+            byte.fill(0);
+            ingested.map_err(|_| InputError::Invalid)?;
+        },
+        _ = revocation.revoked() => {},
+        _ = stopped.changed() => {},
+        () = async {
+            if heads != 0 {
+                std::future::pending::<()>().await;
+            } else {
+                tokio::time::sleep_until(first_head_due.into()).await;
+            }
+        } => {},
+    }
+    Ok(())
 }
 
 /// A connection that ends with a failure used to end in silence: the listener loop joins its task
