@@ -436,6 +436,7 @@ providers:
         mechanism: unpinned
       tools_allow:
         ping:
+          schema_hash: "{TOOL_DIGEST}"
           description: "{TOOL_DESCRIPTION}"
 agents:
   format: 2
@@ -464,11 +465,6 @@ decisions:
       provider: typesafe
   rate_card:
     jev-1: {{ units: {{ decision: 1, request: 0, input_tokens: 0, output_tokens: 0 }} }}
-trust:
-  tools:
-    probe:
-      items:
-        ping: "{TOOL_DIGEST}"
 "#,
             admin_sha = busbar_contract::redacted::sha256_hex(ADMIN_TOKEN.as_bytes()),
             signing = dir.join("signing.key").display(),
