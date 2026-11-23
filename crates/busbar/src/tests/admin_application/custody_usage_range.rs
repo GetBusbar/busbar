@@ -73,7 +73,7 @@ impl Fixture {
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": { "chain": [], "admin_auth": [operator] },
             "store": { "module": module, "settings": settings },
-            "pools": {"rate_card": { (LANE): {"input_utok":0.0,"output_utok":0.0,"cache_read_utok":0.0,"cache_write_utok":0.0} }},
+            "pools": {"rate_card": { (LANE): {"units": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}} }},
             "advanced": {  },
         });
         let provider_defs = super::admin_usage_history::complete_usage_fixture(
