@@ -2234,6 +2234,7 @@ async fn hop_by_hop_host_and_length_are_re_derived() {
 
 #[tokio::test]
 async fn test_metric_pool_label_resolves_model_for_default_cell() {
+    crate::test_hooks::bind_metric_words_plane();
     let mut r = rig(
         &[
             ("a.test", Script::Answer(200, None, vec![b"ok"])),

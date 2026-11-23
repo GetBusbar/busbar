@@ -72,7 +72,9 @@
     "crates/busbar-secure/src/lib.rs",
     "crates/busbar/src/main.rs",
     "tools/ci-checks/src/main.rs",
-    "tools/openapi-diff/src/main.rs"
+    "tools/openapi-diff/src/main.rs",
+    "tools/release-tools/src/lib.rs",
+    "tools/release-tools/src/main.rs"
   ],
   "admitted": {
   }

@@ -34,6 +34,8 @@ fn presented() -> Vec<(String, Vec<u8>)> {
 /// [`presented`] with the client's DPoP proof beside it (RFC 9449): core verifies the proof from the
 /// request itself (`native_sender`, the gate's `ConsumedCredentials`); the plane is never lent it.
 fn proved() -> Vec<(String, Vec<u8>)> {
+    // The proof's field is the issuer owner's (`issuer::seam::proof_field`): link the test owner.
+    crate::issuer::issuer_seam_tests::owner();
     let mut fields = presented();
     fields.insert(
         1,

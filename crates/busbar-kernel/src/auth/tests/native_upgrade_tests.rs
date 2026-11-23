@@ -696,6 +696,8 @@ mod audience_bound_dpop {
     #[tokio::test]
     async fn audience_bound_dpop_presentation_is_judged_on_upgrade_unrouted_and_keyed_core_routes()
     {
+        // The proof scheme and its field are the issuer owner's: link the test owner (it serves nothing here).
+        crate::issuer::issuer_seam_tests::owner();
         let buf = Buf::default();
         let writer = buf.clone();
         let subscriber = tracing_subscriber::fmt()
