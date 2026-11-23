@@ -1431,7 +1431,7 @@ fn validate_native_manifest(
 /// describe states none). Name, version, kind and kind ABI are the stamp's; what the native ABI
 /// does not state (sections, claims, needs, families, secret references, extensions, answers) is
 /// rendered empty, never guessed, and `max_inflight` is zero (the host bounds in-flight calls).
-/// The pack tool signs it; validation and admission rebuild it and compare byte for byte.
+/// The pack command signs it; validation and admission rebuild it and compare byte for byte.
 ///
 /// # Errors
 /// A field does not fit the rendering.
