@@ -108,12 +108,12 @@ impl crate::audit::amend::AmendSink for Durable {
         Ok(Box::pin(async { Ok(()) }))
     }
 }
-/// What a hook input shares, owned by the test: the fixture's selection as it stands, pool
-/// `pool`, dialect `test`, no principal, request 7.
+/// What a hook input shares, owned by the test: the fixture's selection as it stands, member set
+/// `pool`, protocol `test`, no principal, request 7.
 struct Lent {
     selected: Arc<Selected>,
     scope: Arc<crate::plane_driver::RoutedScope>,
-    dialect: Arc<str>,
+    protocol: Arc<str>,
     candidates: Candidates,
     quantities: Arc<Quantities>,
 }
@@ -129,7 +129,7 @@ impl Lent {
                 member_set: Text::fixed("pool"),
                 container: Text::EMPTY,
             }),
-            dialect: Arc::from("test"),
+            protocol: Arc::from("test"),
             candidates: Candidates::new(candidates),
             quantities: Arc::new(Quantities(quantities)),
         }
@@ -139,7 +139,7 @@ impl Lent {
             projection,
             selected: &self.selected,
             scope: &self.scope,
-            protocol: &self.dialect,
+            protocol: &self.protocol,
             principal: None,
             request_id: 7,
             grant: None,
