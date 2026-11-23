@@ -87,8 +87,8 @@ pub struct PlaneDeclaration {
     /// for a plane that keeps none.
     pub record_kinds: &'static [&'static str],
     /// The top-level config sections this plane REQUIRES a document to carry — the ones it owns or
-    /// consumes (`models` for the plane that owns it, `providers` for a plane that resolves its
-    /// targets through that catalog). A document omitting one is refused with the config grammar's
+    /// consumes (its member catalog for the plane that owns it, a source catalog for a plane that
+    /// resolves its targets through that catalog). A document omitting one is refused with the config grammar's
     /// own missing-field message for it; a section no registered plane lists may be omitted. `&[]`
     /// for a plane that requires none.
     pub required_config_sections: &'static [&'static str],
