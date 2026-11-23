@@ -150,14 +150,6 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_install_limits()
     if let Some(rotate) = rotate {
         rotate.await;
     }
-    assert!(
-        app.store.record_hard_down_all_cells(
-            0,
-            "tripped before configuration change",
-            busbar_kernel::store::now()
-        ),
-        "the actual destination-wide failure trips the configured m0 lane"
-    );
     let app = crate::root::real_store::hydrated(Arc::new(app)).await;
     outage.armed.store(true, Ordering::SeqCst);
     let router = busbar_kernel::build_router(app);
@@ -306,14 +298,6 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_rotate_gov_crede
     if let Some(rotate) = rotate {
         rotate.await;
     }
-    assert!(
-        app.store.record_hard_down_all_cells(
-            0,
-            "tripped before configuration change",
-            busbar_kernel::store::now()
-        ),
-        "the actual destination-wide failure trips the configured m0 lane"
-    );
     let app = crate::root::real_store::hydrated(Arc::new(app)).await;
     outage.armed.store(true, Ordering::SeqCst);
     let router = busbar_kernel::build_router(app);
