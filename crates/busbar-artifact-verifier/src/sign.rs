@@ -345,15 +345,18 @@ pub struct Manifest {
     pub kind: String,
     /// The plugin's release version (semver, e.g. `1.5.0`).
     pub version: String,
-    /// The publisher identity whose key signed this. `busbar` is reserved for first-party plugins
-    /// (verified against the embedded release key); anything else resolves via
+    /// The publisher identity. `busbar` is reserved for first-party plugins, whose release seals
+    /// verify through the embedded roots. Third-party trust is configured in
     /// `plugins.trust.publishers`.
     pub publisher: String,
     /// Which version of busbar's C plugin ABI (for this `kind`) the cdylib was built against.
     pub abi_version: u32,
     /// Hex SHA-256 of the library bytes (case-insensitive) - binds this manifest to that exact binary.
     pub sha256: String,
-    /// Lowercase hex ed25519 signature over [`canonical_manifest_bytes`] (every field but this one).
+    /// First-party plugins require a `seal:` release seal containing the signed keys document
+    /// and release manifest. The release manifest binds the SHA-256 of [`canonical_manifest_bytes`]
+    /// to the plugin's name, version, and target. Signed third-party plugins use a hex-encoded
+    /// Ed25519 signature over the canonical bytes. The packer writes lowercase hex.
     #[serde(default)]
     pub signature: String,
     /// One-line description (display only; signed).
@@ -388,16 +391,11 @@ pub struct Manifest {
     /// string.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_schema: Option<String>,
-    /// SELF-ATTESTED, not verified by `busbar-plugin-pack` (which only embeds a schema FILE it is
-    /// handed — it never sees the plugin's Rust source, so it has no way to confirm derivation
-    /// actually happened). Set by `--schema-derived`, an assertion the CALLER (the plugin's own
-    /// `build.rs`/CI, using the `busbar-plugin-sdk` `schema_for!` macro) makes. SIGNED, so a false
-    /// claim is attributable after the fact — but signing makes a lie ATTRIBUTABLE, not TRUE.
-    /// Consumers (busbar-ui, `default`/`required` trust) must NOT treat this flag alone as a
-    /// verified guarantee: it is load-bearing only when paired with `trust == "trusted"` AND
-    /// `publisher == "busbar"` (busbar's own CI is the only pipeline where derivation is
-    /// structurally enforced, a compile error rather than an assertion).
-    /// `false` by default (serde-default so every existing manifest still parses).
+    /// Legacy self-attestation that the settings schema was derived from the Rust config type.
+    /// The old packer copied the caller's `--schema-derived` flag into this signed field.
+    /// It remains readable in stored manifests and defaults to `false`. Native packing
+    /// rejects the flag, and native manifests require `false`. The native schema comes from
+    /// the image's `describe` entry and is included in the signed Statement.
     #[serde(default)]
     pub schema_derived: bool,
     /// Which product this manifest was packaged for: `busbar` (the OSS engine, and the IMPLICIT
