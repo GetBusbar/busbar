@@ -749,8 +749,9 @@ fn walk_links(schema: &Value, config: &Value, out: &mut Vec<Value>) {
 /// instance's served seat and the refresh report: its declaration (`facts`), the ROUTE_ADMIN routes
 /// the plane's seats mount (`routes`, [`plane_routes`], the same table `GET /openapi.json` reads
 /// their fragments off), its declared data and upgrade routes (`data_routes`, the engine's own route
-/// listing, ARCH-DECISIONS 3: empty when no seat of the instance is served; a declared route the
-/// listener plan withholds is still listed, and the boot log names each withheld route) and its
+/// listing, ARCH-DECISIONS 3: empty when no seat of the instance is served; only the routes the
+/// listener plan mounts are listed, PM D-ENGINE-OWNER-Q-2, and the boot log names each one it
+/// withholds) and its
 /// last provider refresh. Nothing is served that core never fills (the door-era `collisions`,
 /// `claims` and `egress` lists are gone).
 pub(crate) fn plane_runtime(app: &App, decl: &PlaneDecl) -> Value {
@@ -759,7 +760,11 @@ pub(crate) fn plane_runtime(app: &App, decl: &PlaneDecl) -> Value {
         .port_seats
         .iter()
         .find(|seat| seat.instance == decl.key)
-        .map(|seat| declared_routes(seat.driver.routes()))
+        .map(|seat| {
+            declared_routes(seat.driver.routes(), |route| {
+                seat.driver.route_mounted(route)
+            })
+        })
         .unwrap_or_default();
     let refresh = app
         .plane_refresh
@@ -781,7 +786,10 @@ pub(crate) fn plane_runtime(app: &App, decl: &PlaneDecl) -> Value {
 /// ROUTE_UPGRADE routes (`surface`), each with the HTTP methods it declares, its path pattern as
 /// the plane declared it and the auth classes it runs under (§12.11). Admin, line and recovery
 /// routes are not on the data listeners and are not listed here.
-fn declared_routes(routes: &busbar_kernel::plane_driver::port_routes::PortRoutes) -> Vec<Value> {
+fn declared_routes(
+    routes: &busbar_kernel::plane_driver::port_routes::PortRoutes,
+    mounted_route: impl Fn(u32) -> bool,
+) -> Vec<Value> {
     use busbar_contract::route::{
         METHOD_DELETE, METHOD_GET, METHOD_PATCH, METHOD_POST, METHOD_PUT,
     };
@@ -818,6 +826,7 @@ fn declared_routes(routes: &busbar_kernel::plane_driver::port_routes::PortRoutes
         .iter()
         .map(|mounted| ("data", mounted))
         .chain(routes.upgrade.iter().map(|mounted| ("upgrade", mounted)))
+        .filter(|(_, mounted)| mounted_route(mounted.route))
         .map(|(surface, mounted)| {
             let mut row = Map::new();
             row.insert("route", Value::from(mounted.route));

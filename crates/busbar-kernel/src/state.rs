@@ -850,12 +850,14 @@ pub(crate) fn credential_flush_results(
 mod credential_flush_result_tests;
 
 impl App {
+    /// LAW 7: a plane is configured when the document writes its section, the fallback (llm) plane
+    /// included (PM D-ENGINE-OWNER-Q-2). The one exception, a 1.5.5-shape document with no plane
+    /// section implying the llm plane, is the first boot's upgrade's to write: it writes the llm
+    /// plane's section (`pools: {}`, MIGRATE-EMPTY-POOLS), so the stamped document states it.
     pub fn plane_configured(&self, decl: &crate::plane_driver::registry::PlaneDeclaration) -> bool {
-        decl.fallback
-            || self
-                .plane_sections
-                .as_ref()
-                .is_none_or(|s| s.contains(decl.config_section))
+        self.plane_sections
+            .as_ref()
+            .is_none_or(|s| s.contains(decl.config_section))
     }
 
     pub fn engine_tables_view(
