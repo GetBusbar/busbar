@@ -654,7 +654,7 @@ fn link_records(recipe: busbar_kernel_audit::Recipe) -> Vec<busbar_kernel_audit:
             record.unit.billing = Some(
                 PartitionedBillingV1::new(BillingFacts {
                     revision: 1,
-                    request_pool: "p\u{1f}original".into(),
+                    request_member_group: "p\u{1f}original".into(),
                     routing_generation: 3,
                     era,
                     session_origin: SessionOrigin {

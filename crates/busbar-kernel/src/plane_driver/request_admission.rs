@@ -480,7 +480,7 @@ impl RequestRoutes {
         let sole = self
             .catalog
             .as_ref()
-            .map(|catalog| catalog.pools())
+            .map(|catalog| catalog.member_sets())
             .filter(|pools| pools.len() == 1)
             .and_then(|pools| pools.iter().next());
         match (registered, sole, self.registration.as_ref()) {
