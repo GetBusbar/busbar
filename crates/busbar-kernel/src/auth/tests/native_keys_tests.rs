@@ -410,7 +410,7 @@ fn a_key_must_hold_a_grant_of_a_kind_the_routes_record_names() {
         "a key restricted to another plane's kinds carries no scope here"
     );
     assert!(
-        !holds_record_scope(&mcp, &key_with(Some(Vec::new()))),
+        !holds_record_scope(&tool_record, &key_with(Some(Vec::new()))),
         "a key restricted to nothing"
     );
     assert!(
