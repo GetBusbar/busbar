@@ -182,7 +182,8 @@ pub(crate) struct SeatShared {
     /// caller-mode registration's route asks for the walk's verified subject's own grant. `None` = the
     /// seat holds no caller connections (no `public_url`, signing key or auth set): such a registration's
     /// route presents nothing and is never dialled.
-    pub(crate) caller_grants: Option<Arc<dyn busbar_kernel::connections::CallerGrants>>,
+    pub(crate) caller_grants:
+        Option<Arc<busbar_kernel::connections::SeatGrants<super::min3_boot::Records>>>,
     /// The generation's one dispatch journal every seat's walk records its dials in, bound to the
     /// generation's end post once that exists.
     pub(crate) journal: Arc<SeatJournal>,
