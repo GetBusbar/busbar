@@ -7,7 +7,9 @@
 //! The document-level cases: the whole document validates (1), a registration naming another plane's entry is
 //! refused naming the entry, its protocol and both blocks (2), a registration restating the connection beside
 //! `provider:` is refused (3), an entry no admitted plane declares warns when nothing references it and is
-//! refused when a registration does (4), and the same five connections written inline validate too (5).
+//! refused when a registration does (4), and the same five connections written without the shared library
+//! validate too (5): the MCP server and the A2A agent write theirs inline, and each model plane (llm, decisions,
+//! streaming) its own provider entry, which its model names (a model always names one; it takes no `base_url`).
 //! The served cases boot the node with every entry pointing at its own local TLS mock (its private CA trusted
 //! through `outbound.tls.destinations`), each mock recording the credential every request carried: a governed
 //! chat request, MCP `tools/call`, A2A `message/send`, decision (`/v1/systemone`) and realtime call (a client
@@ -109,7 +111,7 @@ struct Variant {
     tools_provider: &'static str,
     /// One more library entry (its YAML under `providers.yaml`) and its credential line in config.yaml.
     extra_entry: Option<(&'static str, &'static str)>,
-    /// Write the five connections inline, with no `providers:` library.
+    /// Write the MCP and A2A connections inline, and state only the three model planes' provider entries.
     inline: bool,
 }
 
@@ -243,9 +245,14 @@ fn written(tag: &str, variant: &Variant, upstreams: &Upstreams) -> Deployment {
         variant.tools_provider
     };
 
+    // Inline, the MCP server and the A2A agent write their connections in their own blocks, so only the
+    // model planes' provider entries are stated.
     let mut catalog = String::new();
     let mut credentials = String::new();
     for (name, protocol, variable) in ENTRIES {
+        if variant.inline && REGISTRATION_ENTRIES.contains(&name) {
+            continue;
+        }
         catalog.push_str(&format!(
             "{name}:\n  protocol: {protocol}\n  base_url: \"{}\"\n",
             url(name)
@@ -262,9 +269,11 @@ fn written(tag: &str, variant: &Variant, upstreams: &Upstreams) -> Deployment {
     }
     std::fs::write(dir.join("providers.yaml"), &catalog).expect("write providers.yaml");
 
-    // Each plane's connection, written inline or named from the library.
+    // Each plane's connection, written inline or named from the library. A model (llm, decisions, streaming)
+    // always names a provider entry (`ModelCfg::provider` is required; a model takes no `base_url`), so only
+    // the registrations (the MCP server, the A2A agent) are written inline.
     let connection = |name: &str, protocol: &str, variable: &str, field: &str| -> String {
-        if variant.inline {
+        if variant.inline && REGISTRATION_ENTRIES.contains(&name) {
             format!(
                 "{field}protocol: {protocol}\n{field}base_url: \"{}\"\n{}{}{field}allow_private: true\n",
                 url(name),
@@ -291,12 +300,7 @@ fn written(tag: &str, variant: &Variant, upstreams: &Upstreams) -> Deployment {
             "      ",
         ),
     );
-    // Inline, the library is empty: the llm plane still requires its `providers:` section (R495).
-    let library = if variant.inline {
-        "providers: {}\n".to_owned()
-    } else {
-        format!("providers:\n{credentials}")
-    };
+    let library = format!("providers:\n{credentials}");
     let instances = credential_instances();
     let config = dir.join("config.yaml");
     std::fs::write(
