@@ -6,10 +6,10 @@ use axum::response::Response;
 
 use crate::plane_driver::dispatch::Ingress;
 
-pub fn envelope_dialect(ingress: Ingress) -> &'static str {
+pub fn envelope_wire_format(ingress: Ingress) -> &'static str {
     ingress
         .shaping_wire_format()
-        .or_else(crate::ingress::protocols::residual_default_dialect)
+        .or_else(crate::ingress::protocols::residual_default_wire_format)
         .unwrap_or("")
 }
 
