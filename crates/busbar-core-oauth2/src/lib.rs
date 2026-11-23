@@ -33,6 +33,7 @@ mod mount;
 mod operator;
 mod page;
 pub mod policy;
+mod sender;
 mod sweep;
 // busbar:request-path
 #[cfg_attr(
@@ -107,10 +108,8 @@ pub trait Connections: 'static {
 pub struct Table {
     /// The identity this crate's needs are declared and opened under.
     pub owner: busbar_contract::conn::InstanceId,
-    /// Where the needs are declared.
-    pub declared: std::sync::Arc<dyn busbar_contract::conn::DeclaredConns>,
-    /// Where the connections are opened and read.
-    pub conns: std::sync::Arc<dyn busbar_contract::conn::PollConns>,
+    /// The connector the needs are declared on and the connections are opened and read through.
+    pub connector: std::sync::Arc<busbar_core_connector::Connector>,
 }
 
 pub struct NoConnections;
@@ -136,5 +135,10 @@ pub fn install<C: Connections>() {
         judge: issuer::seam_judge,
         challenge: challenge::seam_challenge,
         no_route: mount::seam_no_route,
+        constraint: sender::seam_constraint,
+        bound: sender::seam_bound,
+        proof_scheme: sender::SCHEME,
+        proof_field: sender::PROOF_FIELD,
+        constraint_texts: sender::TEXTS,
     });
 }
