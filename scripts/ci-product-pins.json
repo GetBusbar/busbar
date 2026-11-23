@@ -40,13 +40,14 @@
     {
       "repo": "busbar-auth-sigv4",
       "url": "https://github.com/GetBusbar/busbar-auth-sigv4",
-      "commit": "e5f634068f0cd1bfdfd3a2709fa720bce00453eb",
+      "commit": "4c9d70e89885762cdedb98a6cf79d592862bb707",
+      "sdk": "6712a83e9e233b1f0d55435b9a25eb7a3aabb53d",
       "package": "busbar-auth-sigv4-plugin",
       "kind": "auth",
       "alias": "sigv4",
       "image": "libbusbar_auth_sigv4_plugin.so",
       "declares": "auth-sigv4/declares.json",
-      "lock_sha256": "2a92607c56261732f364de666d0353f4e8d007964cf076bd8b3400662d250233"
+      "lock_sha256": "4e28af8fde50a2cf0f258964aa2f10f9503927eb50c062d10d1da854043c08e7"
     },
     {
       "repo": "busbar-auth-webhook-signature",
@@ -164,13 +165,13 @@
     {
       "repo": "busbar-transport-http",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-transport-http",
-      "commit": "55661d5b94735225c4f9d31db10ed209309be328",
+      "commit": "0e68687dd0935da7c5a327d10afa0b77f17c2dd9",
       "package": "busbar-transport-http-plugin",
       "kind": "transport",
       "alias": "http",
       "image": "libbusbar_transport_http_plugin.so",
       "declares": "transport-http/declares.json",
-      "lock_sha256": "778c819c6720dd54ddd17de226fbef329893c82b0eb9e54bba23708bf6ab0ae3"
+      "lock_sha256": "e8287170f376e24b56662bde4587c7077581d88e8e790132521f6b2d0a1d1487"
     },
     {
       "repo": "busbar-transport-webrtc",
