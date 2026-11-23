@@ -995,6 +995,51 @@ fn parse_answer(raw: &[u8]) -> Result<Answered, String> {
     })
 }
 
+/// Whether the wire holds an entire self-delimited HTTP answer. An unframed answer
+/// still needs EOF; a framed answer does not borrow the peer's connection lifetime.
+fn http_answer_complete(raw: &[u8]) -> bool {
+    let Some(split) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return false;
+    };
+    let Ok(head) = std::str::from_utf8(&raw[..split]) else {
+        return false;
+    };
+    let field = |name: &str| {
+        head.lines()
+            .skip(1)
+            .filter_map(|line| line.split_once(':'))
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.trim())
+    };
+    let mut body = &raw[split + 4..];
+    if field("transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
+        loop {
+            let Some(end) = body.windows(2).position(|w| w == b"\r\n") else {
+                return false;
+            };
+            let size = body[..end].split(|b| *b == b';').next().unwrap_or(&[]);
+            let Some(size) = std::str::from_utf8(size)
+                .ok()
+                .and_then(|s| usize::from_str_radix(s.trim(), 16).ok())
+            else {
+                return false;
+            };
+            body = &body[end + 2..];
+            if size == 0 {
+                // The empty trailer section or all trailers and their final blank line.
+                return body.starts_with(b"\r\n") || body.windows(4).any(|w| w == b"\r\n\r\n");
+            }
+            let Some(rest) = body.get(size..).and_then(|r| r.strip_prefix(b"\r\n")) else {
+                return false;
+            };
+            body = rest;
+        }
+    }
+    field("content-length")
+        .and_then(|s| s.parse::<usize>().ok())
+        .is_some_and(|length| body.len() >= length)
+}
+
 /// One HTTP/1.1 request on its own connection, read to the end of the answer.
 pub fn http_call(
     port: u16,
@@ -1022,8 +1067,17 @@ pub fn http_call(
     let _ = stream.write_all(body);
     let _ = stream.flush();
     let mut raw = Vec::new();
-    // A read that times out keeps what it read: an answer that stopped is judged as it stands.
-    let _ = stream.read_to_end(&mut raw);
+    let mut chunk = [0; 8192];
+    // Keep partial bytes on EOF or timeout so a cut answer is still judged as it stands.
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => raw.extend_from_slice(&chunk[..n]),
+        }
+        if http_answer_complete(&raw) {
+            break;
+        }
+    }
     parse_answer(&raw)
 }
 
