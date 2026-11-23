@@ -1301,6 +1301,25 @@ impl PendingData {
             {
                 return Err(DataRefused::Binding);
             }
+            // A credential core issued for one resource of a kind this route selects admits a
+            // request that selects that value of that kind and no other: any other value, or none
+            // of the kind, is the one 401 a credential issued for another resource gets at
+            // admission, before the plane's request, before money and before any upstream byte.
+            if let Some(resource) = self.prepared.issued_for() {
+                if !super::native_ticket::issued_selection_admits(
+                    resource,
+                    &self.route.record.scope,
+                    selected.scopes(),
+                ) {
+                    tracing::info!(
+                        audit = "issued_member_refused",
+                        route = self.route.binding.line().route.rung,
+                        "issued credential refused: the request selects a resource it was not \
+                         issued for"
+                    );
+                    return Err(DataRefused::Credential);
+                }
+            }
             Ok(selected)
         })();
         match result {

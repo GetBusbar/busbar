@@ -82,15 +82,31 @@ struct Rig {
 
 /// The data fixture's route, restated as a ticket route (`who`) that opens a unit, with `desk`.
 fn ticket_fixture(who: Who, desk: Option<Arc<TicketDesk>>, open: bool) -> Fixture {
-    let mut f = fixture_of(true, false, Vec::new(), open);
-    let record = RouteRecord::stated(RouteClass::Data, who, Scope::none(), Money::Unit);
+    ticket_fixture_of(who, desk, open, false)
+}
+
+/// [`ticket_fixture`]; `selects`: the route selects the data fixture's kind `pool` (scope
+/// SELECTED, its inventory holding `pool:chat`) instead of scope none.
+fn ticket_fixture_of(
+    who: Who,
+    desk: Option<Arc<TicketDesk>>,
+    open: bool,
+    selects: bool,
+) -> Fixture {
+    let mut f = fixture_of(true, selects, Vec::new(), open);
+    let scope = if selects {
+        Scope::selected(&["pool"])
+    } else {
+        Scope::none()
+    };
+    let record = RouteRecord::stated(RouteClass::Data, who, scope, Money::Unit);
     let old = Arc::clone(&f.route);
     f.route = Arc::new(NativeDataRoute {
         binding: Arc::clone(&old.binding),
         caller: old.caller.clone(),
         owners: DataRouteOwners {
             generation: Arc::clone(&old.owners.generation),
-            inventory: None,
+            inventory: old.owners.inventory.clone(),
             chain: Arc::clone(&old.owners.chain),
             keys: Arc::clone(&old.owners.keys),
             routes: Arc::clone(&old.owners.routes),
@@ -533,4 +549,66 @@ async fn a_holder_route_with_no_ticket_on_the_head_runs_its_chain() {
     if let Err(failed) = f.route.prepare(preparation, cx).await {
         assert_ne!(failed.reason(), DataRefused::Unsupported);
     }
+}
+
+/// The plane's RESOURCE_SELECT answer naming `pool:<value>`.
+fn selecting_pool(value: &str) -> Vec<u8> {
+    let mut wire = Reply::new();
+    busbar_plugin_abi::resource_admission::write_selection(
+        &mut wire,
+        &[busbar_plugin_abi::resource_admission::Scope {
+            kind: "pool",
+            value,
+        }],
+    )
+    .unwrap();
+    wire.as_bytes().to_vec()
+}
+
+#[tokio::test]
+async fn a_credential_issued_for_a_selected_value_selects_that_value_alone() {
+    // A CALLER_HOLDER data route of scope SELECTED (`pool`, its inventory holding `pool:chat`),
+    // with a desk: a credential issued for one value of the selected kind takes the route.
+    let mut rig = rig_of(now, NAME, Who::PRINCIPAL, false).await;
+    rig.f = ticket_fixture_of(Who::PRINCIPAL, rig.f.route.ticket.clone(), false, true);
+    assert!(rig.f.route.selects());
+
+    // Issued for `pool:chat`, the plane selects `pool:chat`: admitted with that selection.
+    let ticket = rig
+        .issue_for("alice", &issuer("vk_alice"), "pool:chat")
+        .await;
+    let (arrived, _request, _owner) = rig.arrive(1, bearer(&ticket)).await;
+    let pending = arrived.expect("a credential issued for the route's selected kind admits");
+    let selected = pending
+        .select(|_, _| Ok(Ok(selecting_pool("chat"))))
+        .expect("the value it was issued for is selected");
+    drop(selected);
+
+    // Issued for `pool:mail`, the plane selects `pool:chat` (a configured resource, another value
+    // of the kind): the one 401, at the selection, before the plane's request, before money and
+    // before any upstream byte (no authorization exists to dial with).
+    let ticket = rig
+        .issue_for("alice", &issuer("vk_alice"), "pool:mail")
+        .await;
+    let (arrived, _request, _owner) = rig.arrive(3, bearer(&ticket)).await;
+    let pending = arrived.expect("its kind is the route's: admitted to the selection");
+    the_one_401(pending.select(|_, _| Ok(Ok(selecting_pool("chat")))));
+    assert_eq!(
+        rig.chain_calls(),
+        0,
+        "an issued credential is core's: no instance ran"
+    );
+
+    // A principal's request on the same route selecting `pool:chat` is untouched.
+    let (arrived, _request, _owner) = rig
+        .arrive(
+            5,
+            vec![("authorization".to_owned(), b"Bearer secret".to_vec())],
+        )
+        .await;
+    let pending = arrived.expect("the principal verifies through the chain");
+    assert_eq!(rig.chain_calls(), 1);
+    pending
+        .select(|_, _| Ok(Ok(selecting_pool("chat"))))
+        .expect("a principal's selection is not bound to any issued resource");
 }
