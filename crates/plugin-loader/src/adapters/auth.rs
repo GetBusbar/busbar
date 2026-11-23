@@ -3,8 +3,9 @@
 
 //! The auth adapter: `AuthPort` over the auth kind's `Proxy` (IF §11.3, §8.3).
 //!
-//! Each verify invocation makes exactly one plugin call and returns inline. The kernel owns lookup,
-//! refresh and replay.
+//! Each verify invocation makes exactly one plugin call. Sync verification returns inline; verify_io
+//! (D-AUTH-VERIFY-IO) encodes its request before it awaits the plugin. The kernel owns lookup, refresh and
+//! replay.
 
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -108,17 +109,27 @@ impl<N: Needs> AuthAdapter<N> {
         )
     }
 
-    /// One verify answer, as what it asks of the adapter next.
+    /// One verify / verify_io answer, as what it asks of the adapter next.
     /// `method` = the head's method: a responder may answer RSP_STATUS only for a method in its D_RESPONDER mask.
     fn said(
         &self,
         a: Result<Answer<'_>, CallError>,
         method: &str,
     ) -> Result<VerifyAnswer, PortError> {
+        self.said_bit(a, busbar_contract::route::method_bit(method))
+    }
+
+    /// [`Self::said`] over the head method's route bit, which a verify_io chain reads before it awaits (no
+    /// request view is held across the await).
+    fn said_bit(
+        &self,
+        a: Result<Answer<'_>, CallError>,
+        method_bit: u32,
+    ) -> Result<VerifyAnswer, PortError> {
         let a = a.map_err(PortError::Call)?;
         if a.status == Status::OK {
             if let Some(mask) = self.responder {
-                let status_allowed = mask & busbar_contract::route::method_bit(method) != 0;
+                let status_allowed = mask & method_bit != 0;
                 return decode_respond_ok(a.records(), status_allowed)
                     .map(VerifyAnswer::Responded)
                     .map_err(fault);
@@ -153,6 +164,24 @@ impl<N: Needs> AuthAdapter<N> {
         sync_out(self.inst().max_out, |out| {
             self.said(self.proxy.verify(out, at, req), method)
         })
+    }
+
+    /// One verify_io chain over an encoded request (D-AUTH-VERIFY-IO). `method_bit` = the head method's
+    /// route bit, read before the request was encoded.
+    async fn verify_chain(
+        &self,
+        cx: CallCx,
+        req: HostOut,
+        method_bit: u32,
+    ) -> Result<VerifyAnswer, PortError> {
+        let inst = self.inst();
+        let mut drv = Driver::new(&*self.needs, caller(inst, cx));
+        let owned = self
+            .proxy
+            .verify_io(&mut drv, crate::call::at(&cx), req)
+            .await
+            .map_err(PortError::Call)?;
+        self.said_bit(Ok(owned.answer()), method_bit)
     }
 }
 
@@ -199,8 +228,16 @@ impl<N: Needs> AuthPort for AuthAdapter<N> {
                 req.method,
             ));
         }
-        // Auth 4.0 has one verify: a plugin that does not declare it verifies nothing.
-        Verify::Done(Err(PortError::Call(CallError::NotDeclared)))
+        if methods & abi::M_VERIFY_IO == 0 {
+            return Verify::Done(Err(PortError::Call(CallError::NotDeclared)));
+        }
+        // D-AUTH-VERIFY-IO: the request (with Q_ISSUED after a lookup) is encoded here, before the box, so no
+        // request view is held across the await.
+        let method_bit = busbar_contract::route::method_bit(req.method);
+        let first = chain_req(self.inst().max_out, &Io { req, issued });
+        Verify::Io(Box::pin(async move {
+            self.verify_chain(cx, first?, method_bit).await
+        }))
     }
 
     fn login<'a>(
@@ -400,6 +437,18 @@ fn view<'r>(req: &'r AuthIn<'r>, issued: &'r [u8], flags: u32) -> AuthReq<'r> {
 /// One request encoding (§8.8), written into the chain's request buffer.
 trait Encode {
     fn encode<W: Writer>(&self, w: &mut W) -> Result<(), Full>;
+}
+
+/// The verify_io request (D-AUTH-VERIFY-IO): `encode_verify_io`, with Q_ISSUED right before the closing
+/// FACT(F_NOW_S) on the second call after an ISSUED_WANTED lookup.
+struct Io<'r> {
+    req: &'r AuthIn<'r>,
+    issued: Option<&'r [u8]>,
+}
+impl Encode for Io<'_> {
+    fn encode<W: Writer>(&self, w: &mut W) -> Result<(), Full> {
+        enc::encode_verify_io(w, self.req, self.issued)
+    }
 }
 
 struct Login<'r>(&'r LoginIn<'r>);
@@ -848,6 +897,61 @@ mod tests {
         let req = chain_req(4096, &Marker).expect("fits max_out");
         assert!(req.bytes().windows(6).any(|w| w == b"marker"));
         assert!(chain_req(4096, &Nothing).expect("empty").bytes().is_empty());
+    }
+
+    fn auth_in<'a>(headers: &'a [busbar_plugin_abi::types::Pair<'a>]) -> AuthIn<'a> {
+        AuthIn {
+            method: "POST",
+            path: "/v1/x",
+            query: "a=1",
+            authority: "gw.example",
+            headers,
+            peer: "10.0.0.1:443",
+            tls_peer_cert: b"cert",
+            body: b"{}",
+            now_s: 1_700_000_000,
+        }
+    }
+
+    // D-AUTH-VERIFY-IO: the verify_io chain request is `encode_verify_io` byte for byte; the second request,
+    // after an ISSUED_WANTED lookup, is the first with Q_ISSUED right before FACT(F_NOW_S).
+    #[test]
+    fn the_verify_io_request_is_the_encoded_request_and_q_issued_sits_before_the_clock() {
+        let req = auth_in(&[]);
+        let first = chain_req(
+            4096,
+            &Io {
+                req: &req,
+                issued: None,
+            },
+        )
+        .expect("fits max_out");
+        let mut direct = Reply::new();
+        enc::encode_verify_io(&mut direct, &req, None).unwrap();
+        assert_eq!(first.bytes(), direct.as_bytes());
+
+        let again = chain_req(
+            4096,
+            &Io {
+                req: &req,
+                issued: Some(b"AKIDSECRET"),
+            },
+        )
+        .expect("fits max_out");
+        let tags: Vec<u16> = Records::new(again.bytes())
+            .map(|r| r.expect("a record").tag)
+            .collect();
+        let n = tags.len();
+        assert_eq!(&tags[n - 2..], &[t::Q_ISSUED, tag::FACT]);
+        let issued = Records::new(again.bytes())
+            .map(|r| r.expect("a record"))
+            .find(|r| r.tag == t::Q_ISSUED)
+            .expect("Q_ISSUED");
+        assert_eq!(issued.body, b"AKIDSECRET");
+        // Without a lookup the request has no Q_ISSUED at all.
+        assert!(Records::new(first.bytes())
+            .map(|r| r.expect("a record").tag)
+            .all(|tag| tag != t::Q_ISSUED));
     }
 
     fn recs(w: &Reply) -> Records<'_> {
