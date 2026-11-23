@@ -4328,11 +4328,12 @@
                           "type": "integer"
                         },
                         "surface": {
-                          "enum": [
+                          "type": "string",
+                          "x-busbar-extensible-enum": true,
+                          "x-busbar-known-values": [
                             "data",
                             "upgrade"
-                          ],
-                          "type": "string"
+                          ]
                         }
                       },
                       "required": [
