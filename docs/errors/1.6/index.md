@@ -148,6 +148,7 @@ The thousands digit is the area.
 | [BUSBAR-3409](/docs/1.6/errors/BUSBAR-3409/) | BUSBAR_WORKER_THREADS was not a positive integer and was not captured — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-3410](/docs/1.6/errors/BUSBAR-3410/) | A registration's allow_private was replaced by exact advanced.allow_destinations entries *(retired)* | 1.6.0 |
 | [BUSBAR-3411](/docs/1.6/errors/BUSBAR-3411/) | A retired cloud-metadata carve-out key was removed | 1.6.0 |
+| [BUSBAR-3412](/docs/1.6/errors/BUSBAR-3412/) | A protocol word is declared by two loaded planes | 1.6.0 |
 
 ## 4xxx: Auth & identity
 
@@ -283,6 +284,7 @@ The thousands digit is the area.
 | [BUSBAR-7110](/docs/1.6/errors/BUSBAR-7110/) | A plane reported usage for a class it never declared (the usage is dropped) | 1.6.0 |
 | [BUSBAR-7111](/docs/1.6/errors/BUSBAR-7111/) | A plane reported usage with a scale past micro-units (the quantity is rounded) | 1.6.0 |
 | [BUSBAR-7112](/docs/1.6/errors/BUSBAR-7112/) | Not ready: a configured plane is not open | 1.6.0 |
+| [BUSBAR-7113](/docs/1.6/errors/BUSBAR-7113/) | A plane nested into a route another plane instance claims (the nest is refused) | 1.6.0 |
 
 ## 8xxx: Governance & cost
 
