@@ -254,8 +254,13 @@ pub(crate) fn admin_routes(
     // mounted on every admin listener whether or not the issuer is on (each answers 404 while it is off).
     let admin = crate::issuer::seam::mount_operator(admin);
     let (admin, routes) = crate::admin::seam::mount_admin(admin).into_parts();
+    // A path under the API root that nothing mounted serves (`/api/junk`) reaches no nested
+    // surface; it is answered in the admin envelope by the router's own fallback, which runs only
+    // after every route and nested fallback missed. (A `/api/{*rest}` route instead would outrank
+    // the admin surface's nested fallback that serves plane admin routes, and shadow them.)
     (
-        crate::plugin_routes::mount_plugin_routes(admin, plugins, true),
+        crate::plugin_routes::mount_plugin_routes(admin, plugins, true)
+            .fallback(crate::router::admin_not_found),
         routes,
     )
 }
