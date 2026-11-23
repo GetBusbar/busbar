@@ -331,7 +331,7 @@ async fn serve(tag: &str, shape: Shape) -> Served {
         // that connection, and a pooled client could send the next case on it as it closes.
         client: reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(20))
-            .idle_conns_per_host(0)
+            .pool_max_idle_per_host(0)
             .build()
             .expect("the bounded client builds"),
         _kept: kept,
