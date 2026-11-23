@@ -48,9 +48,9 @@ pub mod facts {
 #[derive(Clone, Copy, Debug)]
 pub struct TransportSettings {
     /// Per-host idle keep-alive socket budget.
-    pub pool_max_idle_per_host: usize,
+    pub max_idle_per_host: usize,
     /// Idle keep-alive lifetime, in seconds.
-    pub pool_idle_timeout_secs: u64,
+    pub idle_timeout_secs: u64,
     /// Pin the egress client to HTTP/1.1.
     pub upstream_http1_only: bool,
     /// Force cleartext HTTP/2 prior-knowledge.
@@ -72,8 +72,8 @@ pub const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 300;
 impl Default for TransportSettings {
     fn default() -> Self {
         Self {
-            pool_max_idle_per_host: 32,
-            pool_idle_timeout_secs: 4,
+            max_idle_per_host: 32,
+            idle_timeout_secs: 4,
             upstream_http1_only: false,
             upstream_h2_prior_knowledge: false,
             request_body_max_bytes: DEFAULT_REQUEST_BODY_MAX_BYTES,
