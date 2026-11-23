@@ -210,7 +210,9 @@ While busbar runs, every secret a plugin reads through its secret handle is re-r
 seconds (a leased value renews at its lease end instead): a rotated `{ file: }` secret reaches the
 plugin's next read with no reload, and the value it replaced stays masked in the plugin's logs. A
 re-read that fails keeps the old value and reports
-[BUSBAR-8028](diagnostics.md#plugin-credential-rotation-failed).
+[BUSBAR-8028](diagnostics.md#plugin-credential-rotation-failed). A source that answers not found or
+permission denied twice, a second apart (a deleted secret file), revokes the value: it is dropped, the
+plugin's next read is refused, and an upstream credential built from it lapses (BUSBAR-8027).
 
 ### Error cases
 
