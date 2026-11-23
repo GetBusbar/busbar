@@ -96,7 +96,6 @@ S2:concept-words	crates/busbar-core-admin/src/v1/plugin_configuration.rs	2
 S2:concept-words	crates/busbar-core-admin/src/v1/rate_history.rs	36
 S2:concept-words	crates/busbar-core-admin/src/v1/records.rs	7
 S2:concept-words	crates/busbar-core-admin/src/v1/schema.rs	7
-S2:concept-words	crates/busbar-core-admin/src/v1/secret_rule.rs	1
 S2:concept-words	crates/busbar-core-admin/src/v1/service.rs	25
 S2:concept-words	crates/busbar-core-admin/src/v1/service_operations.rs	27
 S2:concept-words	crates/busbar-core-admin/src/verb.rs	2
@@ -415,7 +414,6 @@ S3:no-plane-string-branch	crates/busbar-core-admin/src/v1/json/config_document.r
 S3:no-plane-string-branch	crates/busbar-core-admin/src/v1/json/hook_attachments.rs	2
 S3:no-plane-string-branch	crates/busbar-core-admin/src/v1/json/kernel_verbs.rs	1
 S3:no-plane-string-branch	crates/busbar-core-admin/src/v1/json/kinds.rs	1
-S3:no-plane-string-branch	crates/busbar-core-admin/src/v1/secret_rule.rs	1
 S3:no-plane-string-branch	crates/busbar-core-oauth2/src/config.rs	2
 S3:no-plane-string-branch	crates/busbar-core-oauth2/src/issuer/serve.rs	1
 S3:no-plane-string-branch	crates/busbar-kernel/src/config/groups.rs	2
