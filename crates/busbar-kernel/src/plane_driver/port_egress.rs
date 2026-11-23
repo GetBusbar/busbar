@@ -1472,8 +1472,13 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
             return Err(SendFailed);
         }
         let far = s.far.get().ok_or(SendFailed)?;
-        // A sighting fetch is one plain request and reply: nothing follows it.
-        if s.sight.get() {
+        // Every exchange of a sighting fetch is one plain request and reply (W_SIGHT): a further one the
+        // plane opens to the same member (the next page of its listing, the session handshake a tool server
+        // needs before it lists) is sent as the first was; a stream, another carrier or a message never is.
+        if s.sight.get() && !sighting_fetch(&exchange) {
+            tracing::warn!(
+                "a sighting fetch's further exchange is not a plain HTTP request; it is not sent"
+            );
             return Err(SendFailed);
         }
         let mut exchange = exchange;
