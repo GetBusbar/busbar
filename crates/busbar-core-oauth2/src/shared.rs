@@ -173,7 +173,7 @@ fn ix_name(ix: &str) -> &'static str {
     }
 }
 
-fn atomic_kind(name: &str) -> bool {
+pub(crate) fn atomic_kind(name: &str) -> bool {
     matches!(name, "bucket" | "family" | "uc" | "key") || name.starts_with("ix.")
 }
 
@@ -703,7 +703,11 @@ impl Shared {
         Self::decision(outcome)
     }
 
-    async fn settle(&self, schema: &str, key: Option<&[u8]>) -> Result<(), StorageError> {
+    pub(crate) async fn settle(
+        &self,
+        schema: &str,
+        key: Option<&[u8]>,
+    ) -> Result<(), StorageError> {
         // The requests pending when the read began that touch its address, one at a time in
         // submission order: each is found again past the last one's place, so no list of them is
         // made. One decided meanwhile is gone from the list, and was settled by whoever decided it.
@@ -1043,40 +1047,6 @@ impl Shared {
         value: &T,
     ) -> Result<(), StorageError> {
         self.put_body(name, id, encode(name, value)?).await
-    }
-
-    pub(crate) async fn list<T: DeserializeOwned>(
-        &self,
-        name: &str,
-    ) -> Result<Vec<T>, StorageError> {
-        let schema = Self::schema(name);
-        self.settle(&schema, None).await?;
-        let mut after = None;
-        let mut rows = Vec::new();
-        loop {
-            let page = self
-                .store
-                .page(&schema, b"", after.as_ref())
-                .await
-                .map_err(|e| failed("scan records", e))?;
-            for (_, value) in page.rows {
-                let seal = busbar_kernel::seal::lend();
-                let bytes = value.expose(&seal);
-                let body = if atomic_kind(name) {
-                    authority_body(bytes)?
-                } else {
-                    Some(bytes.as_slice())
-                };
-                if let Some(body) = body {
-                    rows.push(decode(name, body)?);
-                }
-            }
-            after = page.next;
-            if after.is_none() {
-                break;
-            }
-        }
-        Ok(rows)
     }
 
     pub(crate) async fn delete(&self, name: &str, id: impl Into<Key>) -> Result<(), StorageError> {

@@ -355,7 +355,6 @@ pub fn canonicalise(
     form: &LoginForm,
     posted: &[(String, String)],
 ) -> Result<Canonical, DuplicateField> {
-    let mut forwarded = Vec::with_capacity(form.fields.len());
     let mut account = None;
     let mut seen_text = false;
     for field in &form.fields {
@@ -368,10 +367,14 @@ pub fn canonicalise(
             seen_text = true;
             account = Some(value.map(|(_, v)| v.clone()).unwrap_or_default());
         }
-        if let Some((k, v)) = value {
-            forwarded.push((k.clone(), Secret::new(v.clone())));
-        }
     }
+    // Each declared name is posted at most once (checked above), so the first match is the one.
+    let forwarded = form
+        .fields
+        .iter()
+        .filter_map(|field| posted.iter().find(|(k, _)| k.as_str() == &*field.name))
+        .map(|(k, v)| (k.clone(), Secret::new(v.clone())))
+        .collect();
     Ok(Canonical { forwarded, account })
 }
 

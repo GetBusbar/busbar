@@ -11,11 +11,12 @@
 use super::{PendingAdoption, UnitState};
 use foldhash::HashMap;
 use smallvec::SmallVec;
+use std::hash::Hash;
 
-/// Rows keyed `(key, framing)`, held by framing. Framing ids come from one global counter, so a
-/// framing nearly always has one row and the inline slot holds it.
+/// Rows keyed `(key, framing)`, held by framing: each framing's rows are keyed by `key`, so a
+/// lookup, replacement or removal reads one row and never scans a framing's rows.
 pub(super) struct ByFraming<K, V> {
-    rows: HashMap<u64, SmallVec<[(K, V); 1]>>,
+    rows: HashMap<u64, HashMap<K, V>>,
     len: usize,
 }
 
@@ -28,21 +29,13 @@ impl<K, V> Default for ByFraming<K, V> {
     }
 }
 
-impl<K: Copy + PartialEq, V> ByFraming<K, V> {
+impl<K: Copy + Eq + Hash, V> ByFraming<K, V> {
     pub(super) fn get(&self, key: K, framing: u64) -> Option<&V> {
-        self.rows
-            .get(&framing)?
-            .iter()
-            .find(|(k, _)| *k == key)
-            .map(|(_, v)| v)
+        self.rows.get(&framing)?.get(&key)
     }
 
     pub(super) fn get_mut(&mut self, key: K, framing: u64) -> Option<&mut V> {
-        self.rows
-            .get_mut(&framing)?
-            .iter_mut()
-            .find(|(k, _)| *k == key)
-            .map(|(_, v)| v)
+        self.rows.get_mut(&framing)?.get_mut(&key)
     }
 
     pub(super) fn contains_key(&self, key: K, framing: u64) -> bool {
@@ -51,13 +44,11 @@ impl<K: Copy + PartialEq, V> ByFraming<K, V> {
 
     /// Insert, replacing and answering a row already at `(key, framing)`.
     pub(super) fn insert(&mut self, key: K, framing: u64, value: V) -> Option<V> {
-        let row = self.rows.entry(framing).or_default();
-        if let Some(slot) = row.iter_mut().find(|(k, _)| *k == key) {
-            return Some(std::mem::replace(&mut slot.1, value));
+        let old = self.rows.entry(framing).or_default().insert(key, value);
+        if old.is_none() {
+            self.len += 1;
         }
-        row.push((key, value));
-        self.len += 1;
-        None
+        old
     }
 
     /// The row at `(key, framing)`, made by `make` when absent.
@@ -69,8 +60,7 @@ impl<K: Copy + PartialEq, V> ByFraming<K, V> {
 
     pub(super) fn remove(&mut self, key: K, framing: u64) -> Option<V> {
         let row = self.rows.get_mut(&framing)?;
-        let at = row.iter().position(|(k, _)| *k == key)?;
-        let (_, value) = row.swap_remove(at);
+        let value = row.remove(&key)?;
         if row.is_empty() {
             self.rows.remove(&framing);
         }
@@ -79,7 +69,7 @@ impl<K: Copy + PartialEq, V> ByFraming<K, V> {
     }
 
     /// Every row of `framing`, moved out whole.
-    pub(super) fn take(&mut self, framing: u64) -> SmallVec<[(K, V); 1]> {
+    pub(super) fn take(&mut self, framing: u64) -> HashMap<K, V> {
         let row = self.rows.remove(&framing).unwrap_or_default();
         self.len -= row.len();
         row

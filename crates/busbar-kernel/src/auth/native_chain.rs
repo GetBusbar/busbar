@@ -20,6 +20,8 @@ use busbar_plugin_abi::host_side::caller::{Caller, InstanceLimits};
 use busbar_plugin_abi::types::KindCode;
 use busbar_ports::auth::{AuthIn, AuthPort, Responded, Verify, VerifyAnswer};
 use busbar_ports::CallCx;
+use foldhash::HashMap;
+use std::hash::Hasher;
 use std::sync::Arc;
 
 /// S8's actual instance and admitted describe, with the same reservation used by DIRECTORY.
@@ -53,10 +55,96 @@ pub enum NativePreparedAnswer {
     Held,
 }
 
+/// A set of header names asked in any case: keyed by the hash of the case-folded name, and each
+/// bucket checked case-insensitively, so a collision never admits a name that is not in the set.
+#[derive(Default)]
+pub(crate) struct HeaderNames {
+    buckets: HashMap<u64, Vec<Box<str>>>,
+}
+
+/// The hash a header name is keyed under: the same for every case of the name.
+fn header_key(name: &str) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for byte in name.bytes() {
+        hasher.write_u8(byte.to_ascii_lowercase());
+    }
+    hasher.finish()
+}
+
+impl HeaderNames {
+    pub(crate) fn of<'a>(names: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut set = Self::default();
+        for name in names {
+            set.insert(name);
+        }
+        set
+    }
+
+    /// Add `name`; `false` when the set already held it in some case.
+    pub(crate) fn insert(&mut self, name: &str) -> bool {
+        if self.contains(name) {
+            return false;
+        }
+        self.buckets
+            .entry(header_key(name))
+            .or_default()
+            .push(Box::from(name));
+        true
+    }
+
+    /// Whether `name`, in any case, is in the set.
+    pub(crate) fn contains(&self, name: &str) -> bool {
+        self.buckets
+            .get(&header_key(name))
+            .is_some_and(|bucket| bucket.iter().any(|known| known.eq_ignore_ascii_case(name)))
+    }
+}
+
+/// What the chain's instances state together, read once when the chain is assembled so a request
+/// looks it up and never sweeps the instances.
+struct InstanceFacts {
+    /// The first instance that declares a `WWW-Authenticate` challenge.
+    challenge_at: Option<usize>,
+    /// Every instance states the headers its credential arrives in (and there is one).
+    all_declare_headers: bool,
+    /// The declared credential headers.
+    headers: HeaderNames,
+    /// The opened instances' names, in chain order.
+    names: Box<[Arc<str>]>,
+}
+
+impl InstanceFacts {
+    fn of(instances: &[Arc<AuthInstance>]) -> Self {
+        Self {
+            challenge_at: instances
+                .iter()
+                .position(|instance| instance.opened.port.challenge().is_some()),
+            all_declare_headers: !instances.is_empty()
+                && instances
+                    .iter()
+                    .all(|instance| !instance.opened.port.cred_headers().is_empty()),
+            headers: HeaderNames::of(instances.iter().flat_map(|instance| {
+                instance
+                    .opened
+                    .port
+                    .cred_headers()
+                    .iter()
+                    .map(|header| &**header)
+            })),
+            names: instances
+                .iter()
+                .map(|instance| Arc::clone(&instance.opened.who.name))
+                .collect(),
+        }
+    }
+}
+
 /// A retained chain cannot acquire a newer application's authority while verifying a request.
 pub struct NativeChain {
     /// The verifiers, in configured order: the members that identify. A responder is never one.
     instances: Vec<Arc<AuthInstance>>,
+    /// What the verifiers state together, read once at assembly.
+    facts: InstanceFacts,
     /// A4: the responders (D_RESPONDER images), in configured order. They run before the verifiers on every head
     /// of the chain and answer only a stamp ([`Stamp`]): they never identify and are never verdict-cached.
     responders: Box<[Arc<AuthInstance>]>,
@@ -165,6 +253,7 @@ impl NativeChain {
         owners: Arc<AuthOwners>,
     ) -> Self {
         Self {
+            facts: InstanceFacts::of(&instances),
             instances,
             policy,
             responders: Box::default(),
@@ -276,6 +365,7 @@ impl NativeChain {
             .into_iter()
             .partition(|instance| instance.opened.port.responder().is_some());
         Ok(Self {
+            facts: InstanceFacts::of(&instances),
             instances,
             responders: responders.into_boxed_slice(),
             policy: ChainPolicy::new(epoch, Vec::new()),
@@ -427,11 +517,7 @@ impl NativeChain {
             .iter()
             .map(|r| &*r.opened.who.name)
             .peekable();
-        let mut verifiers = self
-            .instances
-            .iter()
-            .map(|v| &*v.opened.who.name)
-            .peekable();
+        let mut verifiers = self.facts.names.iter().map(|name| &**name).peekable();
         let opened = names.iter().filter(|name| !BuiltIn::is(name)).all(|name| {
             if responders.peek() == Some(&&**name) {
                 responders.next();
@@ -468,9 +554,10 @@ impl NativeChain {
     /// one declares (`D_CHALLENGE`), with its `{public_url}` and `{mount}` words unwritten. The
     /// challenge of a route's 401 comes from the instances bound to it, not from the plane.
     pub fn challenge(&self) -> Option<&str> {
-        self.instances
-            .iter()
-            .find_map(|instance| instance.opened.port.challenge())
+        self.facts
+            .challenge_at
+            .and_then(|at| self.instances.get(at))
+            .and_then(|instance| instance.opened.port.challenge())
     }
 
     /// Every D_CRED_HEADER its instances declare, in chain order (duplicates possible).
@@ -485,11 +572,7 @@ impl NativeChain {
     /// member could verify it: a member that states no header may verify by something a head's
     /// fields do not show (a client certificate, the peer), and nothing is concluded for it.
     pub fn reads_only_declared_headers(&self) -> bool {
-        !self.instances.is_empty()
-            && self
-                .instances
-                .iter()
-                .all(|instance| !instance.opened.port.cred_headers().is_empty())
+        self.facts.all_declare_headers
     }
 
     /// Whether the chain reads a credential from header `name`: one its instances declare
@@ -498,15 +581,7 @@ impl NativeChain {
     /// keys) reads exactly these, so a credential is never admitted by moving it to a field one
     /// scan skips.
     pub fn reads_header(&self, name: &str) -> bool {
-        self.reads_key_carrier(name)
-            || self.instances.iter().any(|instance| {
-                instance
-                    .opened
-                    .port
-                    .cred_headers()
-                    .iter()
-                    .any(|header| header.eq_ignore_ascii_case(name))
-            })
+        self.reads_key_carrier(name) || self.facts.headers.contains(name)
     }
 
     /// Whether the chain has a responder: only then can a head be answered by [`NativeChain::respond`].

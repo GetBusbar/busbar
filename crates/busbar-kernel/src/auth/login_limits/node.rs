@@ -145,20 +145,13 @@ impl SourceTable {
     }
 }
 
-/// THE GLOBAL ALARM: failures per minute on this node, as 60 one-second cells.
-#[derive(Debug)]
+/// THE GLOBAL ALARM: failures per minute on this node, as one `(second, failures)` entry per
+/// second with a failure (at most 60 live) and their running total.
+#[derive(Debug, Default)]
 pub(crate) struct GlobalAlarm {
-    cells: [(u64, u32); 60],
+    seconds: VecDeque<(u64, u32)>,
+    total: u32,
     tripped: bool,
-}
-
-impl Default for GlobalAlarm {
-    fn default() -> Self {
-        Self {
-            cells: [(0, 0); 60],
-            tripped: false,
-        }
-    }
 }
 
 /// A change of the alarm's state.
@@ -171,21 +164,31 @@ pub(crate) enum AlarmChange {
 }
 
 impl GlobalAlarm {
-    fn rate(&self, now: u64) -> u32 {
-        self.cells
-            .iter()
-            .filter(|(t, _)| now.saturating_sub(*t) < 60)
-            .map(|(_, n)| *n)
-            .sum()
+    /// Failures in the last minute: the seconds that aged out leave the total as they leave the
+    /// queue.
+    fn rate(&mut self, now: u64) -> u32 {
+        while let Some(&(t, n)) = self.seconds.front() {
+            if now.saturating_sub(t) < 60 {
+                break;
+            }
+            self.total = self.total.saturating_sub(n);
+            self.seconds.pop_front();
+        }
+        self.total
     }
 
     /// Count one failure; `Some` when this one tripped the alarm.
     pub(crate) fn failure(&mut self, threshold: u32, now: u64) -> Option<AlarmChange> {
-        let cell = &mut self.cells[(now % 60) as usize];
-        if cell.0 != now {
-            *cell = (now, 0);
+        self.rate(now);
+        let latest = self.seconds.back().map(|last| last.0);
+        if latest.is_some_and(|at| at >= now) {
+            if let Some(last) = self.seconds.back_mut() {
+                last.1 = last.1.saturating_add(1);
+            }
+        } else {
+            self.seconds.push_back((now, 1));
         }
-        cell.1 = cell.1.saturating_add(1);
+        self.total = self.total.saturating_add(1);
         let rate = self.rate(now);
         if !self.tripped && rate >= threshold {
             self.tripped = true;

@@ -55,11 +55,8 @@ pub const CLAIM_KIND: &str = "busbar.record-claim";
 pub fn record_key(instance: &str, key: &[u8]) -> Vec<u8> {
     let label = instance.as_bytes();
     let len = u16::try_from(label.len()).unwrap_or(u16::MAX);
-    let mut k = Vec::with_capacity(2 + label.len() + key.len());
-    k.extend_from_slice(&len.to_be_bytes());
-    k.extend_from_slice(label);
-    k.extend_from_slice(key);
-    k
+    let prefix = len.to_be_bytes();
+    [&prefix[..], label, key].concat()
 }
 
 /// The length of [`record_key`]'s instance scope: what precedes the writer's own key in it.

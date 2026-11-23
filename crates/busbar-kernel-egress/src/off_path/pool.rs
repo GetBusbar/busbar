@@ -23,7 +23,7 @@ impl Member {
             tier: 0,
             attempt_timeout_ms: None,
             context_max: None,
-            capacity: std::sync::Arc::from([]),
+            capacity: std::sync::Arc::default(),
             lane: None,
             passthrough: false,
         }
@@ -37,7 +37,7 @@ impl Member {
         mut self,
         tags: impl IntoIterator<Item = &'t str>,
     ) -> Result<Self, String> {
-        let mut capacity: Vec<(Box<str>, u64)> = Vec::new();
+        let mut capacity = std::collections::BTreeMap::new();
         for tag in tags {
             let Some(stated) = tag.strip_prefix(CAPACITY_TAG) else {
                 continue;
@@ -53,15 +53,15 @@ impl Member {
                 return Err(refused());
             }
             let amount = amount.parse::<u64>().map_err(|_| refused())?;
-            if capacity.iter().any(|(held, _)| **held == *name) {
+            if capacity.contains_key(name) {
                 return Err(format!(
                     "member `{}`: capacity `{name}` is stated twice",
                     self.name.as_str()
                 ));
             }
-            capacity.push((name.into(), amount));
+            capacity.insert(Box::<str>::from(name), amount);
         }
-        self.capacity = capacity.into();
+        self.capacity = std::sync::Arc::new(capacity);
         Ok(self)
     }
 }

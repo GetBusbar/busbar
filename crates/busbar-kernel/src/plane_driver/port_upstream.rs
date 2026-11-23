@@ -67,7 +67,7 @@ pub struct Wants {
     /// reads it reaches no member.
     pub sight: bool,
     /// W_NEEDS: the capacities a member must carry to be walked, one per name, in the order first stated.
-    pub needs: Vec<Need>,
+    pub needs: Needs,
 }
 
 /// One need of a request (W_NEEDS `<want-key>=<decimal u64>`): the member must carry the tag
@@ -76,6 +76,85 @@ pub struct Wants {
 pub struct Need {
     pub name: Box<str>,
     pub at_least: u64,
+}
+
+/// A request's needs keyed by name (one least per name), in the order each name was first stated.
+/// Raising a name already held is a lookup, never a walk of the needs.
+#[derive(Debug, Default)]
+pub struct Needs(indexmap::IndexMap<Box<str>, u64, foldhash::fast::RandomState>);
+
+impl Needs {
+    /// Holds `need`: a name already needed holds the stricter of the two, a new name joins the needs.
+    pub fn raise(&mut self, need: Need) {
+        let least = self.0.entry(need.name).or_insert(need.at_least);
+        *least = (*least).max(need.at_least);
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Each need as its name and least, in the order first stated.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, u64)> {
+        self.0.iter().map(|(name, least)| (&**name, *least))
+    }
+}
+
+impl Clone for Needs {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+
+    /// Takes `source`'s needs into the storage already held.
+    fn clone_from(&mut self, source: &Self) {
+        self.0.clone_from(&source.0);
+    }
+}
+
+/// Two need lists are equal when they hold the same needs in the same order.
+impl PartialEq for Needs {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && self.iter().eq(other.iter())
+    }
+}
+
+impl Eq for Needs {}
+
+impl PartialEq<Vec<Need>> for Needs {
+    fn eq(&self, other: &Vec<Need>) -> bool {
+        self.len() == other.len()
+            && self
+                .iter()
+                .eq(other.iter().map(|need| (&*need.name, need.at_least)))
+    }
+}
+
+impl FromIterator<Need> for Needs {
+    fn from_iter<I: IntoIterator<Item = Need>>(needs: I) -> Self {
+        let mut held = Self::default();
+        for need in needs {
+            held.raise(need);
+        }
+        held
+    }
+}
+
+impl From<Vec<Need>> for Needs {
+    fn from(needs: Vec<Need>) -> Self {
+        needs.into_iter().collect()
+    }
+}
+
+impl<const N: usize> From<[Need; N]> for Needs {
+    fn from(needs: [Need; N]) -> Self {
+        needs.into_iter().collect()
+    }
 }
 
 /// The name a FORWARD's walk is resolved on and the key's grant judged on (Approve): the member or
@@ -130,10 +209,7 @@ impl Wants {
 
     /// Holds `need`: a name already needed holds the stricter of the two, a new name joins the needs.
     pub fn raise(&mut self, need: Need) {
-        match self.needs.iter_mut().find(|held| held.name == need.name) {
-            Some(held) => held.at_least = held.at_least.max(need.at_least),
-            None => self.needs.push(need),
-        }
+        self.needs.raise(need);
     }
 }
 

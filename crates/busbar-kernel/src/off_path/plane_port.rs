@@ -217,10 +217,10 @@ fn route_index(routes: &PortRoutes) -> BTreeMap<u32, Arc<Mounted>> {
 /// Off the request path: the composition root declares them as it admits a generation's auth
 /// instances (`busbar::root::min3_auth`, `declare_auth_carriers`).
 pub fn declare_carriers<'a>(carriers: impl IntoIterator<Item = &'a str>) {
-    let named: Vec<Box<str>> = carriers
+    let named: Vec<crate::plane_driver::port::Carrier> = carriers
         .into_iter()
         .filter_map(|carrier| http::HeaderName::from_bytes(carrier.as_bytes()).ok())
-        .map(|name| Box::from(name.as_str()))
+        .map(|name| crate::plane_driver::port::Carrier(Box::from(name.as_str())))
         .collect();
     grow(&crate::plane_driver::port::DECLARED_CARRIERS, &named);
 }
@@ -238,19 +238,18 @@ pub fn declare_query_carriers<'a>(carriers: impl IntoIterator<Item = &'a str>) {
 }
 
 /// Add `named` to a process's declared carriers, once each: never withdrawn (closed, never open).
-fn grow(declared: &arc_swap::ArcSwap<Box<[Box<str>]>>, named: &[Box<str>]) {
+fn grow<K: Clone + Eq + std::hash::Hash>(
+    declared: &arc_swap::ArcSwap<foldhash::HashSet<K>>,
+    named: &[K],
+) {
     let known = declared.load();
     if named.iter().all(|name| known.contains(name)) {
         return;
     }
     drop(known);
     declared.rcu(|known| {
-        let mut grown: Vec<Box<str>> = known.iter().cloned().collect();
-        for name in named {
-            if !grown.contains(name) {
-                grown.push(name.clone());
-            }
-        }
-        grown.into_boxed_slice()
+        let mut grown = foldhash::HashSet::clone(known);
+        grown.extend(named.iter().cloned());
+        grown
     });
 }

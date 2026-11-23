@@ -216,20 +216,21 @@ impl ChargedRequestSnapshot {
         }))
     }
 
-    /// The same request with its headers restated (`headers`, in order): method, target,
+    /// The same request with its headers restated (`headers`, in order, exactly `count` fields; a
+    /// stream of any other length is refused): method, target,
     /// authority, peer, certificate and body are the original's own bytes, shared and never
     /// charged again; only the restated header block is a new copy, reserved on the original's
     /// request before it is allocated. A request that cannot pay for that block is refused.
     pub fn restate_headers<'a, H>(
         original: &Arc<Self>,
         headers: H,
+        count: usize,
     ) -> Result<Arc<Self>, SnapshotError>
     where
-        H: Clone + ExactSizeIterator<Item = (&'a str, &'a [u8])>,
+        H: Clone + Iterator<Item = (&'a str, &'a [u8])>,
     {
         // A view of a view shares the one original: the body is never charged twice.
         let original = original.original.as_ref().unwrap_or(original);
-        let count = headers.len();
         let extent = header_extent(headers.clone(), count)?;
         let credit = original
             .request()

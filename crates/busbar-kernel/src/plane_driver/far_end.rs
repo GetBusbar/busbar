@@ -74,7 +74,7 @@ use busbar_kernel_egress::{
 };
 
 use super::hooks::{CandidateFacts, Constraint};
-use super::port_upstream::Need;
+use super::port_upstream::Needs;
 use super::route::{FarEnd, FarMessage, FarPiece, OutboundRequest, Pick, RIDE_WEBSOCKET};
 
 use busbar_contract::conn::CONTENT_LENGTH;
@@ -548,7 +548,7 @@ impl Egress {
             described: None,
             signals: None,
             constraint: Mutex::new(None),
-            needs: Mutex::new(Vec::new()),
+            needs: Mutex::new(Needs::default()),
             scratch: Mutex::new(Vec::new()),
             url: Mutex::new(String::new()),
             tiers: Mutex::new(Vec::new()),
@@ -644,7 +644,7 @@ impl Egress {
             described: None,
             signals: None,
             constraint: Mutex::new(None),
-            needs: Mutex::new(Vec::new()),
+            needs: Mutex::new(Needs::default()),
             scratch: Mutex::new(Vec::new()),
             url: Mutex::new(String::new()),
             tiers: Mutex::new(Vec::new()),
@@ -898,7 +898,7 @@ pub struct EgressFarEnd<'e> {
 
     /// The needs (W_NEEDS) the walk's picks are made under: a member is taken only when its capacity
     /// meets every one. Raised in place when a retry elsewhere states a stricter need.
-    needs: Mutex<Vec<Need>>,
+    needs: Mutex<Needs>,
 
     scratch: Mutex<Vec<u8>>,
 
@@ -950,16 +950,14 @@ pub struct MemberFacts {
 impl EgressFarEnd<'_> {
     /// The needs (W_NEEDS) the walk starts under: the FORWARD's.
     #[must_use]
-    pub fn needing(self, needs: &[Need]) -> Self {
+    pub fn needing(self, needs: &Needs) -> Self {
         if !needs.is_empty() {
-            let mut held = self.held_needs();
-            held.clear();
-            held.extend_from_slice(needs);
+            self.held_needs().clone_from(needs);
         }
         self
     }
 
-    fn held_needs(&self) -> std::sync::MutexGuard<'_, Vec<Need>> {
+    fn held_needs(&self) -> std::sync::MutexGuard<'_, Needs> {
         self.needs
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1004,7 +1002,7 @@ impl EgressFarEnd<'_> {
 
     /// Whether `m` survives the unit's grants and binding on `pool` (every one present admits it)
     /// and its capacity meets every one of the request's `needs`.
-    fn grants_member(&self, pool: &str, m: &Member, needs: &[Need]) -> bool {
+    fn grants_member(&self, pool: &str, m: &Member, needs: &Needs) -> bool {
         meets(needs, m)
             && self
                 .route
@@ -1168,10 +1166,10 @@ impl Shape for EgressFarEnd<'_> {
 }
 
 /// Whether `member` carries a capacity meeting every one of `needs` (none: every member does).
-fn meets(needs: &[Need], member: &Member) -> bool {
+fn meets(needs: &Needs, member: &Member) -> bool {
     needs
         .iter()
-        .all(|need| member.carries(&need.name, need.at_least))
+        .all(|(name, at_least)| member.carries(name, at_least))
 }
 
 fn exhausted(shed: &Shed) -> Pick {
@@ -3509,11 +3507,10 @@ impl FarEnd for EgressFarEnd<'_> {
         self.lock().connect_required.clone()
     }
 
-    fn need(&self, _token: &Pass<Route>, needs: &[Need]) {
+    fn need(&self, _token: &Pass<Route>, needs: &Needs) {
         let mut held = self.held_needs();
-        if held.as_slice() != needs {
-            held.clear();
-            held.extend_from_slice(needs);
+        if *held != *needs {
+            held.clone_from(needs);
         }
     }
 

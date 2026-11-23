@@ -177,9 +177,13 @@ fn kinded_record(grant: RoleBindingCfg, record: RouteRecord, audience: Option<&s
     });
     let chain = Arc::new(NativeChain::data(7, vec![instance(42, calls.clone())], owners).unwrap());
     let admission = crate::auth::admission_table::admission_of(&record);
+    let withheld = withheld_carriers(&chain, None);
     let route = Arc::new(NativeDataRoute {
         ticket: None,
-        withheld: withheld_carriers(&chain, None),
+        withheld_names: crate::auth::native_chain::HeaderNames::of(
+            withheld.iter().map(|carrier| &**carrier),
+        ),
+        withheld,
         audience: audience.map(Arc::from),
         public_url: None,
         challenge: None,
