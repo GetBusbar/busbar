@@ -376,6 +376,25 @@ fn a_stated_hard_down_keeps_the_reading_s_reason_on_its_destination() {
 }
 
 #[test]
+fn a_live_pool_inherits_the_report_but_a_persisted_snapshot_has_no_known_cause() {
+    let unit = BreakerUnit::new();
+    let dest = DestinationId::new(2);
+    assert!(unit.hard_down_stated(dest, Some("operator detail"), NOW));
+    let pool = unit.cell("pool", dest);
+    assert!(unit.reported_hard_down("pool", dest).pool);
+    let snap = pool.snapshot();
+    pool.restore(snap);
+    assert_eq!(pool.snapshot(), snap);
+    let report = unit.reported_hard_down("pool", dest);
+    assert!(!report.pool);
+    assert!(report.destination);
+    assert_eq!(
+        unit.hard_down_reason(dest).as_deref(),
+        Some("operator detail")
+    );
+}
+
+#[test]
 fn budget_spend_never_drives_the_counter_negative() {
     let budget = LifetimeBudget::limited(1);
     assert!(budget.spend());
