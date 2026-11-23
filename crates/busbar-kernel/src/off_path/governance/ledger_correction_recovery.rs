@@ -4,7 +4,7 @@
 //! Raw branch custody for a conditional correction. This contains no priced projection.
 
 use super::*;
-use crate::off_path::governance::ledger::{RawCell, RawDebt, RawEra, RawModel, RawTarget};
+use crate::off_path::governance::ledger::{RawCell, RawDebt, RawEra, RawLane, RawTarget};
 
 type RawFeeEras = busbar_kernel_ledger::usage::FeeEras<RawRateEra>;
 
@@ -19,7 +19,7 @@ fn change_unit(debt: &mut ExactUsageDelta, lane: &str, unit: &str, change: i128)
             .expect("raw correction debt overflow");
     } else {
         debt.models
-            .push(crate::governance::exact_debt::ExactModelDelta {
+            .push(crate::governance::exact_debt::ExactLaneDelta {
                 model: lane.into(),
                 scale: COUNT_SCALE,
                 usage_units: ledger_off_path::ledger_correction_unit_map(unit, change),
@@ -293,7 +293,7 @@ fn positive_current(
 
 impl RawDebt {
     fn capture(debt: &ExactUsageDelta) -> RecordStoreResult<Self> {
-        RawDebt::of_models(
+        RawDebt::of_lanes(
             debt.requests,
             debt.billable_requests,
             debt.models
@@ -306,7 +306,7 @@ impl RawDebt {
     fn restore(self) -> RecordStoreResult<ExactUsageDelta> {
         let (requests, billable_requests, lanes) = self.restore_with(
             |reason| unresolved(reason),
-            |lane, usage_units| crate::governance::exact_debt::ExactModelDelta {
+            |lane, usage_units| crate::governance::exact_debt::ExactLaneDelta {
                 model: lane,
                 scale: COUNT_SCALE,
                 usage_units,
@@ -352,7 +352,7 @@ impl RawCell {
             models: cell
                 .models
                 .iter()
-                .map(|lane| RawModel {
+                .map(|lane| RawLane {
                     model: lane.model.to_string(),
                     era: lane.era.into(),
                     current: lane.cur.clone(),

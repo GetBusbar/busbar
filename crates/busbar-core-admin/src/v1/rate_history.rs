@@ -160,7 +160,7 @@ pub struct RateHistoryMigration {
 /// A whole rate card, as the entry stores it. Every money figure is an exact decimal string.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
-#[serde(rename = "RateHistoryCard")]
+#[serde(rename = "RateHistoryRateCard")]
 pub struct RateHistoryRateCard {
     /// The flat per-request fee, in minor units (hundredths of the cost unit the rate card is
     /// priced in), as decimal text.
@@ -178,7 +178,7 @@ pub struct RateHistoryRateCard {
 /// One plane's rate card.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
-#[serde(rename = "RateHistoryPlaneCard")]
+#[serde(rename = "RateHistoryPlaneRateCard")]
 pub struct RateHistoryPlaneRateCard {
     /// The plane registry key; null for the flat rate card.
     pub plane: Option<String>,
@@ -194,7 +194,7 @@ pub struct RateHistoryLane {
     pub lane: String,
     /// The lane as the whole rate card keys it: the lane for the flat rate card, `<plane>` U+001F
     /// `<lane>` for another plane's (the spelling the amend verb takes).
-    #[serde(rename = "card_lane")]
+    #[serde(rename = "rate_card_lane")]
     pub rate_card_lane: String,
     /// Every class the lane prices. A lane with no `cache_write` row prices cache writes at its
     /// `input` rate.
@@ -237,7 +237,7 @@ pub struct RateHistoryMeasurement {
     /// The configured namespace.
     pub namespace: String,
     /// The measurement lane as the whole rate card keys it.
-    #[serde(rename = "card_lane")]
+    #[serde(rename = "rate_card_lane")]
     pub rate_card_lane: String,
     /// Every class the namespace prices.
     pub rates: Vec<RateHistoryRate>,

@@ -13,7 +13,7 @@ use busbar_contract::persistence::{
     BackendInfo, Call, ClockObservation, DatasetId, Decision as NativeDecision, Failure, Page,
     PersistenceBackend, PreparedCandidate, Read, ReadResult, Scan,
 };
-use busbar_contract::records::{MeteringDelta, ModelTokens};
+use busbar_contract::records::{LaneTokens, MeteringDelta};
 use busbar_contract::records::{UsageLedger, VirtualKey};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -286,7 +286,7 @@ fn raw() -> UsageLedger {
     UsageLedger {
         requests: 9,
         billable_requests: 7,
-        models: vec![ModelTokens {
+        models: vec![LaneTokens {
             scale: 6,
             model: "opaque:model".into(),
             usage_units: BTreeMap::from([

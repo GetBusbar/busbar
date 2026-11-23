@@ -19,7 +19,7 @@ async fn a_bounded_pool_refusal_releases_the_resync_for_the_next_window() {
     node.trust_resync_tick();
     assert_eq!(judged(&node, None), Err(Distrust::NotApproved));
     let held = Arc::new(Held::default());
-    let node = Arc::try_unwrap(node).unwrap().with_pool(held.clone());
+    let node = Arc::try_unwrap(node).unwrap().with_workers(held.clone());
     node.trust_resync_tick();
     assert_eq!(held.drain().await, 0);
     r.next_window();

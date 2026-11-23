@@ -40,7 +40,7 @@ fn invalid(message: &'static str) -> RecordStoreError {
 pub struct PartitionedUsageV1 {
     pub version: u8,
     /// Stored under the record's unchanged wire key.
-    #[serde(rename = "request_pool")]
+    #[serde(rename = "request_set")]
     pub request_member_set: Text,
     pub routing_generation: u64,
     pub attempt_limit: u32,
@@ -91,7 +91,7 @@ pub struct AttemptPartition {
     pub kind: TargetKind,
     pub instance: Text,
     /// Stored under the record's unchanged wire key.
-    #[serde(rename = "selected_pool")]
+    #[serde(rename = "selected_set")]
     pub selected_member_set: Text,
     pub resource: Option<Text>,
     pub usage: UsagePartition,

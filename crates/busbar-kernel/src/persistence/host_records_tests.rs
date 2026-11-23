@@ -589,7 +589,7 @@ async fn native_host_callbacks_write_and_read_without_legacy_rows_or_blocking_po
     };
     let backend = Arc::new(Backend::default());
     let store = Arc::new(attach(backend).await);
-    let mut kernel = KernelServices::new().with_pool(Arc::new(OffloadWorkers::new(
+    let mut kernel = KernelServices::new().with_workers(Arc::new(OffloadWorkers::new(
         tokio::runtime::Handle::current(),
         4,
     )));

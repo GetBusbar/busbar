@@ -577,7 +577,7 @@ pub const RESERVED_UNITS: [&str; 4] = [UNIT_INPUT, UNIT_OUTPUT, UNIT_CACHE_READ,
 /// with the old scalar `tokens` field is read through plugin-loader's legacy adapter on a 1.5.x
 /// store, and upgraded on disk by the store plugin's own `migrate()`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-pub struct ModelTokens {
+pub struct LaneTokens {
     /// Count encoding: absent/zero is legacy whole units; six is exact micro-units.
     #[serde(default, skip_serializing_if = "count_scale::is_whole")]
     pub scale: u32,
@@ -587,7 +587,7 @@ pub struct ModelTokens {
     pub usage_units: std::collections::BTreeMap<String, i128>,
 }
 
-impl ModelTokens {
+impl LaneTokens {
     /// This model's count for one reserved tier (0 if absent).
     pub fn tier(&self, unit: &str) -> i128 {
         self.usage_units.get(unit).copied().unwrap_or(0)
@@ -625,7 +625,7 @@ pub struct UsageLedger {
     /// `hydrate_budgets` seeds it from `requests` for such a row.
     #[serde(default)]
     pub billable_requests: u64,
-    pub models: Vec<ModelTokens>,
+    pub models: Vec<LaneTokens>,
 }
 
 impl UsageLedger {
@@ -634,7 +634,7 @@ impl UsageLedger {
         self.models
             .iter()
             .find(|m| m.model == model)
-            .map(ModelTokens::total)
+            .map(LaneTokens::total)
     }
 
     /// Total TOKENS across every model — the reserved token classes only (the scalar `tokens`
@@ -674,7 +674,7 @@ impl UsageLedger {
 /// map carrying the reserved four AND every open unit. `#[serde(default, skip_serializing_if)]` so
 /// an all-zero delta serializes to `{"model":…}`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-pub struct ModelTokensDelta {
+pub struct LaneTokensDelta {
     /// Count encoding: absent/zero is legacy whole units; six is exact micro-units.
     #[serde(default, skip_serializing_if = "count_scale::is_whole")]
     pub scale: u32,
@@ -684,7 +684,7 @@ pub struct ModelTokensDelta {
     pub usage_units: std::collections::BTreeMap<String, i128>,
 }
 
-impl ModelTokensDelta {
+impl LaneTokensDelta {
     /// Every unit delta zero (nothing to send for this model).
     pub fn is_zero(&self) -> bool {
         self.usage_units.values().all(|d| *d == 0)
@@ -701,7 +701,7 @@ pub struct UsageDelta {
     /// Signed delta of the billable (fee-base, refundable) request count.
     #[serde(default)]
     pub billable_requests: i64,
-    pub models: Vec<ModelTokensDelta>,
+    pub models: Vec<LaneTokensDelta>,
 }
 
 impl UsageDelta {

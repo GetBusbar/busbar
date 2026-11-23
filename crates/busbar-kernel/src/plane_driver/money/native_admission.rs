@@ -271,7 +271,7 @@ impl PlaneMoney {
         self.install_native_pending_with(key, pending, |open| {
             let parts = PartitionedUsageV1 {
                 version: 1,
-                request_pool: request_set,
+                request_set,
                 routing_generation: routing_generation.get(),
                 attempt_limit: attempt_limit.get(),
                 declared_classes,

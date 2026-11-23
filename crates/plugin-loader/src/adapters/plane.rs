@@ -3884,7 +3884,7 @@ mod tests {
     }
 
     /// The pools POOL_HEALTH named, decoded from `call`'s answer `r`.
-    fn pool_health(call: Call, r: &Reply) -> Result<Vec<(u32, String)>, FaultReason> {
+    fn set_health(call: Call, r: &Reply) -> Result<Vec<(u32, String)>, FaultReason> {
         let mut pools = Vec::new();
         decode_answer(
             call,
@@ -3910,16 +3910,16 @@ mod tests {
         r.put_pod_tail(t::POOL_HEALTH, &p::PoolRec { check: 5, _r: 0 }, b"slow")
             .unwrap();
         let want = vec![(4, "fast".to_owned()), (5, "slow".to_owned())];
-        assert_eq!(pool_health(Call::Request, &r), Ok(want.clone()));
-        assert_eq!(pool_health(Call::Piece(p::FROM_CORE), &r), Ok(want));
-        assert_eq!(pool_health(Call::End, &r), Err(bad(t::POOL_HEALTH)));
-        assert_eq!(pool_health(Call::Upstream, &r), Err(bad(t::POOL_HEALTH)));
+        assert_eq!(set_health(Call::Request, &r), Ok(want.clone()));
+        assert_eq!(set_health(Call::Piece(p::FROM_CORE), &r), Ok(want));
+        assert_eq!(set_health(Call::End, &r), Err(bad(t::POOL_HEALTH)));
+        assert_eq!(set_health(Call::Upstream, &r), Err(bad(t::POOL_HEALTH)));
         for name in [&b""[..], &[b'p'; 129][..], &[0xFF][..]] {
             let mut r = Reply::new();
             r.put_pod_tail(t::POOL_HEALTH, &p::PoolRec { check: 6, _r: 0 }, name)
                 .unwrap();
             assert!(
-                pool_health(Call::Request, &r).is_err(),
+                set_health(Call::Request, &r).is_err(),
                 "a pool name of {} bytes or not UTF-8 is the plane's fault",
                 name.len()
             );
@@ -3928,7 +3928,7 @@ mod tests {
         r.put_pod_tail(t::POOL_HEALTH, &p::PoolRec { check: 7, _r: 1 }, b"fast")
             .unwrap();
         assert!(
-            pool_health(Call::Request, &r).is_err(),
+            set_health(Call::Request, &r).is_err(),
             "a reserved word that is not 0 is the plane's fault"
         );
     }

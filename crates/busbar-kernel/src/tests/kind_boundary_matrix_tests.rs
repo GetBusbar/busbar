@@ -16,7 +16,7 @@ use busbar_contract::{
     ids::RecordSchemaId,
     persistence::PersistenceBackend,
     records::{
-        ModelTokensDelta, OpId, PlaneDisposition, PlaneRecord, PlaneSelector, UsageDelta,
+        LaneTokensDelta, OpId, PlaneDisposition, PlaneRecord, PlaneSelector, UsageDelta,
         UsageLedger,
     },
 };
@@ -78,7 +78,7 @@ fn usage(amount: i128) -> UsageDelta {
     UsageDelta {
         requests: 1,
         billable_requests: 1,
-        models: vec![ModelTokensDelta {
+        models: vec![LaneTokensDelta {
             scale: 6,
             model: "neutral-unit".into(),
             usage_units: BTreeMap::from([("input".into(), amount)]),

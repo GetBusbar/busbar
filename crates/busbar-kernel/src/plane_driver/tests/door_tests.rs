@@ -265,9 +265,9 @@ fn two_folds_under_one_key_are_two_rows_each_reading_its_own_door() {
     );
     assert!(!std::ptr::eq(a, b), "each row carries its own door");
     assert_eq!((first.wire_format_names)(first), &["first", "second"]);
-    assert!((first.provider_dialects)(first).is_empty());
+    assert!((first.provider_protocols)(first).is_empty());
     assert_eq!((second.wire_format_names)(second), &["third"]);
-    assert_eq!((second.provider_dialects)(second), &["third"]);
+    assert_eq!((second.provider_protocols)(second), &["third"]);
     for decl in [first, second] {
         assert!(is_door(decl));
         assert_eq!((decl.key, decl.config_section), ("door-fold-twice", NAMED));

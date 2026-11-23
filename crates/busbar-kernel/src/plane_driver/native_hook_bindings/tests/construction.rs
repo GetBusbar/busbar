@@ -284,10 +284,15 @@ impl WalkTables {
         &self,
         group: Option<&str>,
         tree: &BTreeMap<String, crate::config::groups::GroupCfg>,
-        with_pool: bool,
+        with_workers: bool,
     ) -> Chosen {
-        self.select_scope(group, tree, if with_pool { "fixture-pool" } else { "" }, "")
-            .unwrap()
+        self.select_scope(
+            group,
+            tree,
+            if with_workers { "fixture-pool" } else { "" },
+            "",
+        )
+        .unwrap()
     }
 }
 

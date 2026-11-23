@@ -56,8 +56,8 @@ section_patch!(
     LimitsPatch => crate::config::LimitsCfg {
         upstream_request_timeout_secs: u64,
         request_body_max_bytes: usize,
-        pool_max_idle_per_host: usize,
-        pool_idle_timeout_secs: u64,
+        idle_conns_per_host: usize,
+        idle_conn_timeout_secs: u64,
         max_inbound_concurrent: usize,
         max_keys_per_principal: usize,
         max_auto_provisioned_groups: usize,

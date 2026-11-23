@@ -8,8 +8,8 @@ fn every_patch_mirrors_every_field_of_its_section() {
     let crate::config::LimitsCfg {
         upstream_request_timeout_secs,
         request_body_max_bytes,
-        pool_max_idle_per_host,
-        pool_idle_timeout_secs,
+        idle_conns_per_host,
+        idle_conn_timeout_secs,
         max_inbound_concurrent,
         max_keys_per_principal,
         max_auto_provisioned_groups,
@@ -22,8 +22,8 @@ fn every_patch_mirrors_every_field_of_its_section() {
     let _ = LimitsPatch {
         upstream_request_timeout_secs: Some(upstream_request_timeout_secs),
         request_body_max_bytes: Some(request_body_max_bytes),
-        pool_max_idle_per_host: Some(pool_max_idle_per_host),
-        pool_idle_timeout_secs: Some(pool_idle_timeout_secs),
+        idle_conns_per_host: Some(idle_conns_per_host),
+        idle_conn_timeout_secs: Some(idle_conn_timeout_secs),
         max_inbound_concurrent: Some(max_inbound_concurrent),
         max_keys_per_principal: Some(max_keys_per_principal),
         max_auto_provisioned_groups: Some(max_auto_provisioned_groups),

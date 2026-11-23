@@ -14,7 +14,7 @@ use busbar_contract::provider_keys::{Key, ProviderKeys, Shape, Table};
 use super::resolve_connection as resolve_full;
 use super::{
     catalog_from_str, judge_catalog_file, judge_library, overlay_library,
-    refuse_shared_dialect_words, Connection, Library, LibraryPlane, Referrer, LIBRARY_CORE_KEYS,
+    refuse_shared_protocol_words, Connection, Library, LibraryPlane, Referrer, LIBRARY_CORE_KEYS,
 };
 
 fn key(name: &str, shape: Shape) -> Key {
@@ -1082,7 +1082,8 @@ fn a_dialect_word_two_admitted_planes_declare_is_refused_naming_both() {
     let models = plane("models", &["openai", "anthropic"]);
     let streams = plane("streams", &["openai", "openai_realtime"]);
     for admitted in [[models, streams], [streams, models]] {
-        let refused = refuse_shared_dialect_words(&admitted).expect_err("a shared word is refused");
+        let refused =
+            refuse_shared_protocol_words(&admitted).expect_err("a shared word is refused");
         assert!(refused.contains("`openai`"), "names the word: {refused}");
         assert!(
             refused.contains("`models`") && refused.contains("`streams`"),
@@ -1104,6 +1105,6 @@ fn distinct_dialect_words_are_admitted() {
         plane("tools", &[]),
         plane("agents", &["a2a", "a2a"]),
     ];
-    refuse_shared_dialect_words(&admitted).expect("no word is shared");
-    refuse_shared_dialect_words(&[]).expect("no plane, no word");
+    refuse_shared_protocol_words(&admitted).expect("no word is shared");
+    refuse_shared_protocol_words(&[]).expect("no plane, no word");
 }

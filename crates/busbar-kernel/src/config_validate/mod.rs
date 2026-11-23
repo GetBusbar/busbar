@@ -1042,7 +1042,7 @@ fn validate_limits_with(
 fn validate_limit_ceilings(limits: &crate::config::LimitsResolved, errors: &mut Vec<String>) {
     let crate::config::LimitsResolved {
         upstream_request_timeout_secs,
-        pool_idle_timeout_secs,
+        idle_conn_timeout_secs,
         hard_down_cooldown_secs,
         tls_handshake_timeout_secs,
         request_body_read_timeout_secs,
@@ -1056,7 +1056,7 @@ fn validate_limit_ceilings(limits: &crate::config::LimitsResolved, errors: &mut 
         request_body_max_bytes: _,
         max_inbound_concurrent: _,
 
-        pool_max_idle_per_host: _,
+        idle_conns_per_host: _,
         max_keys_per_principal: _,
         max_auto_provisioned_groups: _,
         upstream_error_body_max_bytes: _,
@@ -1071,7 +1071,7 @@ fn validate_limit_ceilings(limits: &crate::config::LimitsResolved, errors: &mut 
             "limits.upstream_request_timeout_secs",
             *upstream_request_timeout_secs,
         ),
-        ("limits.pool_idle_timeout_secs", *pool_idle_timeout_secs),
+        ("limits.idle_conn_timeout_secs", *idle_conn_timeout_secs),
         ("limits.hard_down_cooldown_secs", *hard_down_cooldown_secs),
         (
             "limits.tls_handshake_timeout_secs",

@@ -28,7 +28,7 @@ use crate::governance::{
 use crate::off_path::governance::ledger as ledger_off_path;
 use busbar_contract::count::{Count, COUNT_SCALE};
 use busbar_contract::records::correction::{self, Decision, Request, UsageAddress};
-use busbar_contract::records::{ModelTokens, UsageLedger};
+use busbar_contract::records::{LaneTokens, UsageLedger};
 use busbar_kernel_ledger::cost::{EntryId, RawRateEra};
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
@@ -2201,7 +2201,7 @@ fn move_unit(
             row.models[position].usage_units.insert(unit.into(), next);
         }
     } else if next != 0 {
-        row.models.push(ModelTokens {
+        row.models.push(LaneTokens {
             model: lane.into(),
             scale: COUNT_SCALE,
             usage_units: ledger_off_path::ledger_correction_unit_map(unit, next),

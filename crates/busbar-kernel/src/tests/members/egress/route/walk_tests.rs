@@ -832,7 +832,7 @@ fn fallback_probe_rig(script: Script) -> (Node, Arc<RealBreaker>) {
     node.pool("primary", vec![member(DestinationId::new(0), "a")]);
     node.pool("fb", vec![member(DestinationId::new(1), "b")]);
     node.tune("primary", |p| {
-        p.on_exhausted = OnExhausted::FallbackPool("fb".to_string());
+        p.on_exhausted = OnExhausted::FallbackMemberSet("fb".to_string());
     });
     node.conns.script("a", Script::Frames(answer(200)));
     node.conns.script("b", script);

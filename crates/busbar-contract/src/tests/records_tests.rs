@@ -373,7 +373,7 @@ fn usage_ledger_applies_deltas_and_floors_at_zero() {
     l.checked_apply_delta(&UsageDelta {
         requests: 2,
         billable_requests: 2,
-        models: vec![ModelTokensDelta {
+        models: vec![LaneTokensDelta {
             scale: 0,
             model: "gpt-5".to_string(),
             usage_units: units(100, 50, 10, 5),
@@ -396,7 +396,7 @@ fn usage_ledger_applies_deltas_and_floors_at_zero() {
     l.checked_apply_delta(&UsageDelta {
         requests: 1,
         billable_requests: 1,
-        models: vec![ModelTokensDelta {
+        models: vec![LaneTokensDelta {
             scale: 0,
             model: "haiku".to_string(),
             usage_units: units(7, 3, 0, 0),
@@ -409,7 +409,7 @@ fn usage_ledger_applies_deltas_and_floors_at_zero() {
     l.checked_apply_delta(&UsageDelta {
         requests: -10,
         billable_requests: -10,
-        models: vec![ModelTokensDelta {
+        models: vec![LaneTokensDelta {
             scale: 0,
             model: "haiku".to_string(),
             usage_units: units(-1000, -1, 0, 0),
@@ -446,9 +446,9 @@ fn credential_secret_plaintext_extracts_v1_plain_only() {
 
 #[test]
 fn model_tokens_is_zero_requires_every_unit_zero() {
-    assert!(ModelTokens::default().is_zero());
+    assert!(LaneTokens::default().is_zero());
     for u in RESERVED_UNITS {
-        let m = ModelTokens {
+        let m = LaneTokens {
             scale: 0,
             model: "m".into(),
             usage_units: std::collections::BTreeMap::from([(u.to_string(), 1i128)]),
@@ -456,7 +456,7 @@ fn model_tokens_is_zero_requires_every_unit_zero() {
         assert!(!m.is_zero(), "a nonzero {u} tier is not zero");
     }
 
-    let m = ModelTokens {
+    let m = LaneTokens {
         scale: 0,
         model: "m".into(),
         usage_units: std::collections::BTreeMap::from([("audio".to_string(), 1i128)]),
@@ -466,14 +466,14 @@ fn model_tokens_is_zero_requires_every_unit_zero() {
 
 #[test]
 fn model_tokens_delta_is_zero_requires_every_unit_zero() {
-    assert!(ModelTokensDelta::default().is_zero());
-    let d = ModelTokensDelta {
+    assert!(LaneTokensDelta::default().is_zero());
+    let d = LaneTokensDelta {
         scale: 0,
         model: "m".into(),
         usage_units: units(1, 0, 0, 0),
     };
     assert!(!d.is_zero());
-    let d = ModelTokensDelta {
+    let d = LaneTokensDelta {
         scale: 0,
         model: "m".into(),
         usage_units: units(0, -1, 0, 0),
@@ -495,7 +495,7 @@ fn usage_delta_is_zero_requires_requests_billable_and_every_model_zero() {
     }
     .is_zero());
     assert!(!UsageDelta {
-        models: vec![ModelTokensDelta {
+        models: vec![LaneTokensDelta {
             scale: 0,
             model: "m".to_string(),
             usage_units: units(1, 0, 0, 0),
@@ -540,7 +540,7 @@ fn plane_record_envelope_round_trips_through_the_store_seam_encoding() {
 /// An all-empty `ModelTokens` serializes to just `{"model":…}` (skip-if-empty), and an old row with
 #[test]
 fn model_tokens_usage_units_is_the_sole_representation() {
-    let reserved = ModelTokens {
+    let reserved = LaneTokens {
         scale: 0,
         model: "gpt-x".into(),
         usage_units: units(10, 20, 0, 0),
@@ -548,10 +548,10 @@ fn model_tokens_usage_units_is_the_sole_representation() {
     let json = crate::json::to_string(&reserved).unwrap();
     assert!(json.contains("usage_units") && json.contains("\"input\":10"));
 
-    let rt: ModelTokens = crate::json::parse_str(&json).unwrap();
+    let rt: LaneTokens = crate::json::parse_str(&json).unwrap();
     assert_eq!(rt, reserved);
 
-    let empty = ModelTokens {
+    let empty = LaneTokens {
         scale: 0,
         model: "z".into(),
         usage_units: std::collections::BTreeMap::new(),
@@ -561,8 +561,7 @@ fn model_tokens_usage_units_is_the_sole_representation() {
 
     let mut mixed = reserved.clone();
     mixed.usage_units.insert("classifications".into(), 3);
-    let rt2: ModelTokens =
-        crate::json::parse_str(&crate::json::to_string(&mixed).unwrap()).unwrap();
+    let rt2: LaneTokens = crate::json::parse_str(&crate::json::to_string(&mixed).unwrap()).unwrap();
     assert_eq!(rt2, mixed);
 }
 
@@ -570,7 +569,7 @@ fn model_tokens_usage_units_is_the_sole_representation() {
 #[test]
 fn checked_model_delta_folds_usage_units_flooring_at_zero() {
     let mut ledger = UsageLedger::default();
-    let mut d1 = ModelTokensDelta {
+    let mut d1 = LaneTokensDelta {
         scale: 0,
         model: "m".into(),
         usage_units: units(0, 0, 0, 0),
@@ -584,7 +583,7 @@ fn checked_model_delta_folds_usage_units_flooring_at_zero() {
         .unwrap();
     assert_eq!(ledger.models[0].usage_units.get("search"), Some(&5_000_000));
 
-    let mut d2 = ModelTokensDelta {
+    let mut d2 = LaneTokensDelta {
         scale: 0,
         model: "m".into(),
         usage_units: std::collections::BTreeMap::new(),
@@ -696,7 +695,7 @@ fn two_lane_ledger() -> UsageLedger {
     let lane = |name: &str, base: i128| {
         let mut usage_units = units(base, base * 2, base * 3, base * 4);
         usage_units.insert("widgets".to_string(), base * 5);
-        ModelTokens {
+        LaneTokens {
             scale: 0,
             model: name.to_string(),
             usage_units,
@@ -756,7 +755,7 @@ fn total_where_counts_only_what_the_predicate_names() {
 /// `total_where` saturates like the other totals instead of overflowing.
 #[test]
 fn total_where_saturates() {
-    let lane = |name: &str| ModelTokens {
+    let lane = |name: &str| LaneTokens {
         scale: 0,
         model: name.to_string(),
         usage_units: std::collections::BTreeMap::from([("widgets".to_string(), i128::MAX)]),

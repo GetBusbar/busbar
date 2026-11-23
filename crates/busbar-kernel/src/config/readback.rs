@@ -168,8 +168,8 @@ impl ConfiguredView {
             fields!(
                 upstream_request_timeout_secs,
                 request_body_max_bytes,
-                pool_max_idle_per_host,
-                pool_idle_timeout_secs,
+                idle_conns_per_host,
+                idle_conn_timeout_secs,
                 max_inbound_concurrent,
                 max_keys_per_principal,
                 max_auto_provisioned_groups,
@@ -568,7 +568,7 @@ fn member_set_view(
         OnExhaustedCfg::Reject => json!("reject"),
         OnExhaustedCfg::LeastBad => json!("least_bad"),
         // The fallback key is `fallback_<member set word>` of the declaring plane.
-        OnExhaustedCfg::FallbackPool(name) => {
+        OnExhaustedCfg::FallbackMemberSet(name) => {
             let mut fallback = Map::new();
             fallback.insert(
                 format!("fallback_{}", words.set.replace(' ', "_")),

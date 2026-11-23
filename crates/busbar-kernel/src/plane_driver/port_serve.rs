@@ -27,22 +27,22 @@ use busbar_plugin_abi::fail::refused::{R_BAD_CREDENTIAL, R_NO_ROUTE};
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_abi::plane::{FROM_CORE, P_EXHAUSTED};
 use busbar_plugin_abi::records::{Reply, Writer as _};
-use busbar_ports::FactVal;
 use busbar_ports::plane::PlaneIn;
+use busbar_ports::FactVal;
 use std::future::Future;
 use std::sync::Arc;
 
-use super::AuditSink;
-use super::port_auth::{TicketDoor, plain_refusal};
-use super::port_carrier::{CarrierSession, Mapped, write_channels};
+use super::port_auth::{plain_refusal, TicketDoor};
+use super::port_carrier::{write_channels, CarrierSession, Mapped};
 use super::port_intents::{Detach, Namespace, Resolver};
 use super::port_money::{AuditRow, PortMoney};
 use super::port_session::{
-    Answer, Calls, ClientSink, Effects, Forward, OutputWindow, SessionError, Task, ToClient,
-    Violation, hand_out, screen_out,
+    hand_out, screen_out, Answer, Calls, ClientSink, Effects, Forward, OutputWindow, SessionError,
+    Task, ToClient, Violation,
 };
-use super::port_upstream::{Attempted, Members, UpSend, Wants, run_attempts};
+use super::port_upstream::{run_attempts, Attempted, Members, UpSend, Wants};
 use super::usage::{Ending, SessionUsage, UsageInvalid};
+use super::AuditSink;
 use crate::plane_grants::{TicketAdmitted, TicketDenied, Tickets};
 use crate::refusal::RefusalMap;
 use crate::teller::UnitCtx;
