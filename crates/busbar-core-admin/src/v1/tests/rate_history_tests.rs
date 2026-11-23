@@ -14,10 +14,10 @@ fn key(t_ms: u64, counter: u32) -> EntryKey {
     EntryKey::new(t_ms, [7; 8], counter)
 }
 
-fn fee_card(fee: i64) -> CardFields {
-    CardFields {
+fn fee_card(fee: i64) -> RateCardFields {
+    RateCardFields {
         per_request_fee: fee,
-        ..CardFields::default()
+        ..RateCardFields::default()
     }
 }
 
@@ -26,7 +26,7 @@ fn stored(
     author: EntryAuthor,
     from: u64,
     until: Option<u64>,
-    card: CardFields,
+    card: RateCardFields,
 ) -> StoredEntry {
     StoredEntry {
         key,
@@ -362,7 +362,7 @@ fn every_rate_and_fee_is_exact_decimal_text_that_reads_back_to_the_stored_figure
                                                          "cache_read_utok": 0.0}},
                              "fees": {"per_request": 3, "per_session": 11}}}
     }"#;
-    let fields = CardFields::from_bytes(stored_card).unwrap();
+    let fields = RateCardFields::from_bytes(stored_card).unwrap();
     let page = whole(&snapshot_of(vec![stored(
         key(1, 0),
         EntryAuthor::Opening {},
@@ -383,7 +383,7 @@ fn every_rate_and_fee_is_exact_decimal_text_that_reads_back_to_the_stored_figure
         .iter()
         .find(|c| c.plane.as_deref() == Some("voice"))
         .unwrap();
-    assert_eq!(voice.lanes[0].card_lane, "voice\u{1f}realtime");
+    assert_eq!(voice.lanes[0].rate_card_lane, "voice\u{1f}realtime");
     assert_eq!(
         flat.lanes
             .iter()

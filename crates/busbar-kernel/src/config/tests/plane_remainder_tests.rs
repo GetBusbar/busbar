@@ -233,8 +233,8 @@ fn config_apply_accepts_a_plane_section_and_moves_that_planes_own_fee() {
         );
     }
     assert_eq!(
-        crate::config::card::CardFields::of_root(&running)
-            .differing_fields(&crate::config::card::CardFields::of_root(&next)),
+        crate::config::card::RateCardFields::of_root(&running)
+            .differing_fields(&crate::config::card::RateCardFields::of_root(&next)),
         [format!("planes.{MOVED}.fees")],
         "the apply's card change names that plane's fees alone"
     );
