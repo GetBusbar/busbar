@@ -40,7 +40,7 @@ async fn slow_store_read_does_not_stall_the_executor() {
         "providers": {},
         "groups": {"team": {}},
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
-        "auth": { "chain": [], "admin_auth": [operator] },
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator] },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
     });
@@ -128,7 +128,7 @@ async fn cap_is_read_from_the_post_lock_snapshot() {
         "providers": {},
         "groups": {"team": {}},
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
-        "auth": { "chain": [], "admin_auth": [operator] },
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator] },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
     });
@@ -264,7 +264,7 @@ async fn concurrent_mints_never_bind_a_deleted_group() {
             "providers": {},
             "groups": {"team": {}},
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
-            "auth": { "chain": [], "admin_auth": [operator] },
+            "auth": { "chain": ["anonymous"], "admin_auth": [operator] },
             "store": { "module": module, "settings": settings },
             "advanced": {  },
         });
@@ -325,7 +325,7 @@ async fn concurrent_mints_never_bind_a_deleted_group() {
             "providers": {},
             "groups": {"team": {}},
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
-            "auth": { "chain": [], "admin_auth": [operator] },
+            "auth": { "chain": ["anonymous"], "admin_auth": [operator] },
             "store": { "module": module, "settings": settings },
             "advanced": {  },
         });
@@ -434,7 +434,7 @@ async fn concurrent_rebinds_never_bind_a_deleted_group() {
         "providers": {},
         "groups": {"team": {}, "other": {}},
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
-        "auth": { "chain": [], "admin_auth": [operator] },
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator] },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
     });
