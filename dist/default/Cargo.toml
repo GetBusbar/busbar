@@ -622,7 +622,7 @@ busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postg
 # Published MIN-3 LLM implementation, linked through its PLUGIN header. 8ca02fb (line/all) states its root term
 # `pools`, its legacy classes (D_LEGACY_CLASS), adopted roots and its member and group paths (NEEDS 780).
 # d158580 (card/T33-S1) states the section it requires, `providers` (D_REQUIRES_SECTION).
-busbar-plane-llm = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "b873a6f0e1a56f14c18dce52956581dc58a0f502" }
+busbar-plane-llm = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "5276cbfc77ab76f74f8637d6cdc0dd98141092a0" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "23695f8aa106224470b83b992bb984486cfd7fdb" }
 busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "23695f8aa106224470b83b992bb984486cfd7fdb" }
@@ -695,7 +695,7 @@ busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport
 busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory", rev = "150e4f6a99004244e5fc977a0f8e367a6ae13ddf" }
 # Published MIN-3 MCP implementation, linked through its PLUGIN header. 5d214fe is bbaca1a (card/A2A-SIGHT-REBASE on
 # the line pin c283684) plus A3 F1 (a server with no url or command is core-upstream unwritten); it states W_SIGHT on its connect FORWARD: the operator's sighting fetch of the server's tools/list.
-busbar-plane-mcp = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev = "9e8e07cd453b07356ddbbe7c6a46b376f7534066" }
+busbar-plane-mcp = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev = "e6bf91137226ca388e73197449410e984d60e6c4" }
 # Published MIN-3 decisions implementation, linked through its PLUGIN header. 096aaef states its members
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
 busbar-plane-decisions = { git = "https://github.com/GetBusbar/busbar-plane-decisions", rev = "390d9085fe26c8009701aeff2f5d657bd8f7bf3b" }
