@@ -1127,7 +1127,30 @@ async fn installed_export_routes_and_restart_pending_follow_add_remove_and_rever
             .await
             .unwrap();
         let live = handle.load();
-        assert!(Arc::ptr_eq(&live, &next));
+        // The native candidate carries its prepared selected policy, which the publication gate
+        // activates on a copy of it (AppHandle::swap_with_commit): the live App is that copy of
+        // THIS candidate, the same generation the write published, never the prior one.
+        assert!(!Arc::ptr_eq(&live, &prior));
+        assert!(
+            Arc::ptr_eq(
+                live.config_projection
+                    .as_ref()
+                    .expect("the published generation carries its projection"),
+                next.config_projection
+                    .as_ref()
+                    .expect("the candidate carries its projection"),
+            ),
+            "the live App is the generation this write published"
+        );
+        assert!(
+            live.selected_policy.is_some(),
+            "the published copy carries the activated selected policy"
+        );
+        assert_eq!(live.config_version, next.config_version);
+        assert_eq!(
+            live.config_generation.load(Ordering::Acquire),
+            next.config_generation.load(Ordering::Acquire)
+        );
         assert_eq!(live.config_version, prior_version + 1);
         assert!(live.config_generation.load(Ordering::Acquire) > prior_generation);
         assert!(Arc::ptr_eq(&live.exports, &boot.exports));
