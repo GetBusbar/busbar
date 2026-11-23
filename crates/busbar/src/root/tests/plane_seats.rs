@@ -1737,7 +1737,7 @@ fn a_malformed_pools_block_under_any_plane_section_is_refused() {
                 .expect_err("a malformed pools block refuses the boot");
             assert!(
                 refused.starts_with("BUSBAR-3127: ") && refused.contains(&said),
-                "`{instance}.pools: {pools}` is refused naming where it was written ({said}): {refused}"
+                "`{instance}.member_sets: {pools}` is refused naming where it was written ({said}): {refused}"
             );
         }
     }

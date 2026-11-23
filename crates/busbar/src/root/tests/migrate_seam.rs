@@ -1198,6 +1198,8 @@ fn an_ungoverned_binding_grant_warns_and_is_audited_by_path() {
         "sso",
         "*",
         "every principal it identifies",
+        "pool",
+        "allowed_pools",
     )
     .into();
     assert!(warns(&grant), "{grant}");
