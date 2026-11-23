@@ -14,7 +14,7 @@ use busbar_plugin_abi::host_side::caller::{transport_verdict, Accept, Verdict};
 use busbar_plugin_abi::need::need_flag::{TLS_NONE, TLS_REQUIRED};
 
 use crate::config::providers::{judge_catalog_file, Library, LibraryPlane, Referrer};
-use crate::plane_driver::port_egress::SeatPool;
+use crate::plane_driver::port_egress::SeatMemberSet;
 use crate::plugin_config::TrustAnchor;
 use crate::upstreams::{declared, declared_with_library, Declared, Upstreams};
 
@@ -73,7 +73,7 @@ fn two_entries(accept: &str, url: &str) -> Value {
 
 /// The acceptance the route of registration `name` dials under, given the unit's (its plane section's).
 fn route_accept(split: &Declared, name: &str, unit: Accept) -> Accept {
-    let pool = SeatPool::of("p", &split.definitions).expect("the seat's pool composes");
+    let pool = SeatMemberSet::of("p", &split.definitions).expect("the seat's pool composes");
     let member = pool
         .members
         .iter()

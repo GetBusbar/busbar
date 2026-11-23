@@ -229,7 +229,7 @@ impl Stage {
                     crate::diag_debug!(
                         crate::diagnostics::DECISION_GATE_REJECTED,
                         hook = &*called.name,
-                        pool = &*self.scope.pool,
+                        pool = &*self.scope.member_set,
                         "an output gate rejected what the upstream answered"
                     );
                     rejecting = true;
@@ -567,7 +567,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
     }
     let selection = Selection {
         route: req.route,
-        pool: &scope.pool,
+        pool: &scope.member_set,
         container: &scope.container,
         dialect: drive.dialect,
         principal: invocation
@@ -723,7 +723,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                 crate::diag_debug!(
                     crate::diagnostics::DECISION_GATE_REJECTED,
                     hook = &*called.name,
-                    pool = &*stage.scope.pool,
+                    pool = &*stage.scope.member_set,
                     "a decision gate rejected the request"
                 );
                 return Err(rejected(
@@ -906,17 +906,17 @@ fn unpriced(policy: &super::Call, verb: u32, stage: &Stage) {
             if priced {
                 return;
             }
-            if UNPRICED.open(policy.decider(), &stage.scope.pool) {
+            if UNPRICED.open(policy.decider(), &stage.scope.member_set) {
                 crate::diag_warn!(
                     crate::diagnostics::ROUTING_POLICY_ABSTAINED_UNPRICED,
                     policy = &**policy.decider(),
-                    pool = &*stage.scope.pool,
+                    pool = &*stage.scope.member_set,
                     "the pool's routing policy made no choice and no member has a known routing cost; the pool uses weighted round-robin"
                 );
             }
         }
         abi::VERB_PREFER | abi::VERB_PRIORITIZE => {
-            UNPRICED.close(policy.decider(), &stage.scope.pool);
+            UNPRICED.close(policy.decider(), &stage.scope.member_set);
         }
         _ => {}
     }

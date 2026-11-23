@@ -48,7 +48,7 @@ pub enum WalkBinding {
         name: String,
     },
     /// One walk of the seat's own egress, keyed exactly as its far end reports the walk a unit runs
-    /// under (`RoutedScope.pool`, no container): a provider-catalog member set or direct model. `label` is
+    /// under (`RoutedScope.member_set`, no container): a provider-catalog member set or direct model. `label` is
     /// the operator name the walk's counters carry; `config` is the named member set's own policy and
     /// gates, `None` for a direct model (no member set policy to inherit, no member set gates to run).
     Walk {
@@ -225,7 +225,7 @@ pub(crate) struct Attached {
 pub struct WalkTables {
     pub(crate) global: Attached,
     pub(crate) section: Attached,
-    pub(crate) walks: BTreeMap<String, BTreeMap<String, PoolTable>>,
+    pub(crate) walks: BTreeMap<String, BTreeMap<String, MemberSetTable>>,
     /// Whether any attachment of the tables is active (resp. enforcing), decided when they froze.
     pub(crate) active: bool,
     pub(crate) enforcing: bool,
@@ -234,7 +234,7 @@ pub struct WalkTables {
     pub(crate) screening: bool,
 }
 
-pub(crate) struct PoolTable {
+pub(crate) struct MemberSetTable {
     pub(crate) attached: Attached,
     pub(crate) policy: Option<Bound>,
     /// Bound for a configured member set; a direct model has none.
