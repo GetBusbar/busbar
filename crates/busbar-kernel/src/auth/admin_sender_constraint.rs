@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Refuse a DPoP access token downgraded to an admin bearer credential.
+//! Refuse a key-bound access token downgraded to an admin bearer credential.
 //!
 //! This only removes authority after the provider identified the caller. Decoded claims never
-//! authenticate a caller. A proof header beside a Bearer credential does not change its scheme:
-//! RFC 9449 requires a DPoP presentation, whose proof remains the auth provider's responsibility.
-//! The "is bound" predicate and the every-occurrence scan are the data plane's own
-//! (`auth::dpop::carrier_bound`), so the two can never disagree.
+//! authenticate a caller. A proof field beside a Bearer credential does not change its scheme:
+//! only a proof-of-possession presentation proves possession, and its proof remains the auth
+//! provider's responsibility. The "is bound" predicate (the owner's, `issuer::seam::bound`) and the
+//! every-occurrence scan are the data plane's own (`auth::sender::carrier_bound`), so the two can
+//! never disagree.
 
 use super::{App, HeaderMap, HeaderName, AUTHORIZATION};
 
@@ -33,7 +34,7 @@ pub(super) fn downgraded_in<S: AsRef<str>>(
     carriers
         .into_iter()
         .filter_map(|name| HeaderName::from_bytes(name.as_ref().as_bytes()).ok())
-        .any(|name| super::dpop::carrier_bound(headers, &name))
+        .any(|name| super::sender::carrier_bound(headers, &name))
 }
 
 #[cfg(test)]
