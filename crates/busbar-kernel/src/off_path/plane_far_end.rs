@@ -26,7 +26,7 @@ impl Egress {
             return None;
         }
         let member = self
-            .pools
+            .member_sets
             .values()
             .flat_map(|p| &p.members)
             .find(|m| m.destination == destination)?
