@@ -176,6 +176,8 @@ impl<'de> serde::Deserialize<'de> for NumberKey {
 impl Count {
     /// Nothing measured.
     pub const ZERO: Count = Count(0);
+    /// The largest count (the module's [`MAX`]), for saturating sums.
+    pub const MAX: Count = MAX;
 
     /// One whole unit.
     pub const ONE: Count = Count(SCALE_FACTOR);

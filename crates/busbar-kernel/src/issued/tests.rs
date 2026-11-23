@@ -69,7 +69,7 @@ fn example_shape() -> IssuedShape {
 /// Guards the issuing lookup: the declared kind's shape is minted, an undeclared kind refuses with core text.
 #[test]
 fn a_declared_kind_answers_its_shape_and_an_undeclared_one_refuses_with_core_text() {
-    let shapes = IssuedShapes::new(vec![("sigv4", aws())]);
+    let shapes = IssuedShapes::new(vec![("sigv4", example_shape())]);
     assert_eq!(shapes.get("sigv4"), Some(&example_shape()));
     assert_eq!(shapes.for_issuing("sigv4"), Ok(&example_shape()));
     assert_eq!(
