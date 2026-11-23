@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! D6: a plane that states its mount (D_MOUNT) is one protected resource, `<public_url><mount>`, and core
-//! binds the seat to it with no route challenge stated (CF8-A2A-AUDIENCE; the A2A plane's documented
-//! `<public_url>/a2a`, docs/a2a.md "The audience"). Without a public URL to name the resource, a route of
+//! binds the seat to it with no route challenge stated (CF8 audience binding; the resource a plane's mount
+//! names under `<public_url>`). Without a public URL to name the resource, a route of
 //! that plane that reads a caller's credential is not mounted: it is never served unbound (a plain key, or a
 //! token minted for another resource, admitted). The plane here is a kind-neutral fake that states routes and
 //! a mount; every judgement under test is core's.
@@ -28,8 +28,8 @@ use busbar_ports::{CallCx, PortError};
 use super::seat_audience;
 
 const PUBLIC_URL: &str = "https://gw.example";
-const MOUNT: &str = "/a2a";
-const RESOURCE: &str = "https://gw.example/a2a";
+const MOUNT: &str = "/example";
+const RESOURCE: &str = "https://gw.example/example";
 /// The plane's one route that reads no credential.
 const PUBLIC_ROUTE: u32 = 3;
 
@@ -206,12 +206,12 @@ fn route(route: u32, auth: u32, pattern: &str) -> RouteInfo {
     }
 }
 
-/// The A2A shape: a credential route under the mount, one beside it (a gRPC service path), and a public
+/// The fake plane's shape: a credential route under the mount, one beside it (a service path), and a public
 /// route, all of one instance.
 fn routes() -> Vec<RouteInfo> {
     vec![
-        route(1, PRINCIPAL, "/a2a/agents/{agent_id}"),
-        route(2, PRINCIPAL, "/svc.v1.Service/{*method}"),
+        route(1, PRINCIPAL, "/example/agents/{agent_id}"),
+        route(2, PRINCIPAL, "/alpha.v1.Service/{*method}"),
         route(PUBLIC_ROUTE, PUBLIC, "/.well-known/card.json"),
     ]
 }
@@ -401,7 +401,7 @@ async fn a_route_whose_effective_auth_is_not_its_own_is_not_mounted() {
 async fn core_publishes_the_metadata_document_of_a_stated_mount() {
     use crate::root::resource_metadata_mount::{published, route_lines, Published};
     use busbar_contract::route::{RouteAuth, RouteMethod};
-    const METADATA: &str = "/.well-known/oauth-protected-resource/a2a";
+    const METADATA: &str = "/.well-known/oauth-protected-resource/example";
 
     let app = crate::root::min3_auth::tests::physical_app().await;
     let served = crate::root::serve::Served {

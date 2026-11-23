@@ -250,46 +250,46 @@ fn settled_plane(settings: &str) -> busbar_migrate::Settled {
 }
 
 /// CC-53: the audience is core's only as D6 `routes.<id>.audience`. A plane's own audience word
-/// (MCP's `canonical_uri`) is the plane's to settle onto its routes: core reads the routes of the
+/// (a plane's `canonical_uri`) is the plane's to settle onto its routes: core reads the routes of the
 /// plane's settled block, by instance name, so the boot that first reads a block still stating the
 /// word serves the seat bound (the write-back lands for the next boot), and never reads the word.
 #[test]
 fn the_seat_is_bound_by_the_settled_route_audiences_never_by_a_plane_word() {
-    let mcp = |index: u32| (index == 0).then_some("mcp");
+    let plane_a = |index: u32| (index == 0).then_some("plane-a");
     let bound = settled_route_audiences(
         &[settled_plane(
-            r#"{"routes":{"2":{"audience":"https://tools.example/mcp"},"3":{"audience":"https://tools.example/mcp"}},"resource":{}}"#,
+            r#"{"routes":{"2":{"audience":"https://tools.example/api"},"3":{"audience":"https://tools.example/api"}},"resource":{}}"#,
         )],
-        mcp,
+        plane_a,
     )
     .expect("the settled routes bind");
     assert_eq!(
         bound,
         busbar_kernel::config::min3::RouteAudiences::from([
             (
-                (Box::from("mcp"), 2),
-                Box::from("https://tools.example/mcp")
+                (Box::from("plane-a"), 2),
+                Box::from("https://tools.example/api")
             ),
             (
-                (Box::from("mcp"), 3),
-                Box::from("https://tools.example/mcp")
+                (Box::from("plane-a"), 3),
+                Box::from("https://tools.example/api")
             ),
         ])
     );
     assert_eq!(
         with_route_audiences(Default::default(), &bound)
             .expect("one audience")
-            .get("mcp")
+            .get("plane-a")
             .map(String::as_str),
-        Some("https://tools.example/mcp"),
+        Some("https://tools.example/api"),
         "the plane's seat is bound to the audience its settled routes carry"
     );
     assert!(
         settled_route_audiences(
             &[settled_plane(
-                r#"{"canonical_uri":"https://tools.example/mcp"}"#
+                r#"{"canonical_uri":"https://tools.example/api"}"#
             )],
-            mcp
+            plane_a
         )
         .expect("no routes")
         .is_empty(),
@@ -298,7 +298,7 @@ fn the_seat_is_bound_by_the_settled_route_audiences_never_by_a_plane_word() {
     assert!(
         settled_route_audiences(
             &[settled_plane(
-                r#"{"routes":{"2":{"audience":"https://tools.example/mcp"}}}"#
+                r#"{"routes":{"2":{"audience":"https://tools.example/api"}}}"#
             )],
             |_| None
         )
@@ -314,28 +314,28 @@ fn the_seat_is_bound_by_the_settled_route_audiences_never_by_a_plane_word() {
 fn a_settled_route_audience_that_is_not_an_absolute_http_uri_without_fragment_is_refused() {
     for written in [
         r#""""#,
-        r#""tools.example/mcp""#,
-        r#""https:///mcp""#,
-        r#""https://tools.example/mcp#frag""#,
+        r#""tools.example/api""#,
+        r#""https:///api""#,
+        r#""https://tools.example/api#frag""#,
         r#"["a","b"]"#,
     ] {
         let refused = settled_route_audiences(
             &[settled_plane(&format!(
                 r#"{{"routes":{{"2":{{"audience":{written}}}}}}}"#
             ))],
-            |_| Some("mcp"),
+            |_| Some("plane-a"),
         )
         .expect_err(written);
-        assert!(refused.contains("mcp.routes.2.audience"), "{refused}");
+        assert!(refused.contains("plane-a.routes.2.audience"), "{refused}");
     }
     let refused = settled_route_audiences(
         &[settled_plane(
-            r#"{"routes":{"two":{"audience":"https://tools.example/mcp"}}}"#,
+            r#"{"routes":{"two":{"audience":"https://tools.example/api"}}}"#,
         )],
-        |_| Some("mcp"),
+        |_| Some("plane-a"),
     )
     .expect_err("not a route number");
-    assert!(refused.contains("mcp.routes.two"), "{refused}");
+    assert!(refused.contains("plane-a.routes.two"), "{refused}");
 }
 
 /// D6 `routes.<id>.audience` binds the seat: a migrated block that states its audience on routes only
@@ -346,38 +346,38 @@ fn route_audiences_bind_the_seat_and_one_instance_keeps_one_audience() {
     let routes = |pairs: &[(u32, &str)]| -> busbar_kernel::config::min3::RouteAudiences {
         pairs
             .iter()
-            .map(|(route, audience)| ((Box::from("mcp"), *route), Box::from(*audience)))
+            .map(|(route, audience)| ((Box::from("plane-a"), *route), Box::from(*audience)))
             .collect()
     };
     let bound = with_route_audiences(
         Default::default(),
         &routes(&[
-            (2, "https://tools.example/mcp"),
-            (3, "https://tools.example/mcp"),
+            (2, "https://tools.example/api"),
+            (3, "https://tools.example/api"),
         ]),
     )
     .expect("one audience on every route");
     assert_eq!(
-        bound.get("mcp").map(String::as_str),
-        Some("https://tools.example/mcp")
+        bound.get("plane-a").map(String::as_str),
+        Some("https://tools.example/api")
     );
     let written = std::collections::BTreeMap::from([(
-        "mcp".to_owned(),
-        "https://tools.example/mcp".to_owned(),
+        "plane-a".to_owned(),
+        "https://tools.example/api".to_owned(),
     )]);
     assert_eq!(
         with_route_audiences(
             written.clone(),
-            &routes(&[(2, "https://tools.example/mcp")])
+            &routes(&[(2, "https://tools.example/api")])
         ),
         Ok(written.clone())
     );
     for clash in [
         routes(&[
-            (2, "https://tools.example/mcp"),
-            (3, "https://other.example/mcp"),
+            (2, "https://tools.example/api"),
+            (3, "https://other.example/api"),
         ]),
-        routes(&[(2, "https://other.example/mcp")]),
+        routes(&[(2, "https://other.example/api")]),
     ] {
         let refused = with_route_audiences(written.clone(), &clash).expect_err("two audiences");
         assert!(refused.contains("one audience"), "{refused}");
@@ -491,8 +491,8 @@ fn the_boot_types_only_the_declared_registration_table() {
         "plane",
         &busbar_contract::json::json!({
             "servers": {
-                "docs": {"url": "https://docs.example/mcp", "auth": "corp-outbound"},
-                "local": {"command": {"argv": ["/opt/mcp/server"]}},
+                "docs": {"url": "https://docs.example/api", "auth": "corp-outbound"},
+                "local": {"command": {"argv": ["/opt/example/server"]}},
             },
         }),
         &["/servers/*"],
@@ -502,7 +502,7 @@ fn the_boot_types_only_the_declared_registration_table() {
     let table = split.definitions;
     assert_eq!(table.names().collect::<Vec<_>>(), ["docs", "local"]);
     let docs = table.get("docs").expect("docs is configured");
-    assert_eq!(docs.url.as_deref(), Some("https://docs.example/mcp"));
+    assert_eq!(docs.url.as_deref(), Some("https://docs.example/api"));
     assert_eq!(
         docs.auth.as_ref().map(|auth| &*auth.instance),
         Some("corp-outbound")
@@ -1422,11 +1422,11 @@ fn a_first_section_of_an_unloaded_plane_is_refused_whole_and_served_after_a_rest
 #[test]
 fn a_challenge_naming_protected_resource_metadata_declares_the_resource() {
     let challenge =
-        "Bearer resource_metadata=\"{public_url}/.well-known/oauth-protected-resource/a2a\"";
+        "Bearer resource_metadata=\"{public_url}/.well-known/oauth-protected-resource/plane-b\"";
     for public_url in ["https://gw.example", "https://gw.example/"] {
         assert_eq!(
             challenge_resource(challenge, Some(public_url)).unwrap(),
-            Some("https://gw.example/a2a".to_owned()),
+            Some("https://gw.example/plane-b".to_owned()),
             "{public_url}"
         );
     }
@@ -1435,11 +1435,11 @@ fn a_challenge_naming_protected_resource_metadata_declares_the_resource() {
     // A written metadata URL: its origin and the path after the well-known segment.
     assert_eq!(
         challenge_resource(
-            "Bearer realm=\"x\", resource_metadata=\"https://gw.example/.well-known/oauth-protected-resource/mcp\"",
+            "Bearer realm=\"x\", resource_metadata=\"https://gw.example/.well-known/oauth-protected-resource/api\"",
             None
         )
         .unwrap(),
-        Some("https://gw.example/mcp".to_owned())
+        Some("https://gw.example/api".to_owned())
     );
     // A challenge naming no metadata declares nothing.
     assert_eq!(

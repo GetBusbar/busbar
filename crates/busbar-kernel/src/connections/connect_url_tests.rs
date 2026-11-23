@@ -34,14 +34,14 @@ async fn a_connect_url_is_on_public_url_and_names_nothing_of_the_caller() {
     let rig = Rig::new().await;
     let conns = rig.replica();
     let url = conns
-        .connect_url(&plane(), "alice", "github")
+        .connect_url(&plane(), "alice", "upstream-x")
         .await
         .expect("a URL for a named subject and a connectable upstream");
     assert!(url.starts_with(PREFIX), "{url}");
     assert!(url.len() <= CONNECT_URL_MAX);
-    assert!(!url.contains("alice") && !url.contains("github") && !url.contains("plane-mcp"));
+    assert!(!url.contains("alice") && !url.contains("upstream-x") && !url.contains("plane-a"));
     let other = conns
-        .connect_url(&plane(), "alice", "github")
+        .connect_url(&plane(), "alice", "upstream-x")
         .await
         .expect("a second URL");
     assert_ne!(url, other, "every refusal mints its own id");
@@ -54,7 +54,7 @@ async fn the_subject_it_was_minted_for_is_sent_to_the_upstream_login() {
     let conns = rig.replica();
     let who = plane();
     let url = conns
-        .connect_url(&who, "alice", "github")
+        .connect_url(&who, "alice", "upstream-x")
         .await
         .expect("URL");
     let VisitAnswer::Redirect { location } = conns.visit(query(&url), "alice").await else {
@@ -70,7 +70,7 @@ async fn the_subject_it_was_minted_for_is_sent_to_the_upstream_login() {
             .unwrap_or_else(|e| e.into_inner())
             .connect
             .as_deref(),
-        Some("github")
+        Some("upstream-x")
     );
     let state_key = rig.state_key();
     let answer = conns
@@ -81,7 +81,7 @@ async fn the_subject_it_was_minted_for_is_sent_to_the_upstream_login() {
         "{answer:?}"
     );
     assert_eq!(
-        conns.status(&who, "alice", "github").await,
+        conns.status(&who, "alice", "upstream-x").await,
         ConnStatus::Ready
     );
 }
@@ -91,7 +91,7 @@ async fn another_subject_cannot_redeem_it_and_spends_it() {
     let rig = Rig::new().await;
     let conns = rig.replica();
     let url = conns
-        .connect_url(&plane(), "alice", "github")
+        .connect_url(&plane(), "alice", "upstream-x")
         .await
         .expect("URL");
     assert_eq!(
@@ -112,7 +112,7 @@ async fn the_anonymous_visitor_is_refused() {
     let rig = Rig::new().await;
     let conns = rig.replica();
     let url = conns
-        .connect_url(&plane(), "alice", "github")
+        .connect_url(&plane(), "alice", "upstream-x")
         .await
         .expect("URL");
     assert_eq!(
@@ -132,7 +132,7 @@ async fn it_is_redeemed_once_on_any_replica() {
     let minted_on = rig.replica();
     let visited_on = rig.replica();
     let url = minted_on
-        .connect_url(&plane(), "alice", "github")
+        .connect_url(&plane(), "alice", "upstream-x")
         .await
         .expect("URL");
     assert!(matches!(
@@ -166,8 +166,8 @@ async fn no_url_for_the_anonymous_or_an_upstream_without_a_caller_connection() {
     let conns = rig.replica();
     let who = plane();
     for (subject, upstream) in [
-        (ANONYMOUS, "github"),
-        ("", "github"),
+        (ANONYMOUS, "upstream-x"),
+        ("", "upstream-x"),
         ("alice", "plain"),
         ("alice", "noredirect"),
         ("alice", "open"),
@@ -193,15 +193,15 @@ async fn no_url_without_public_url() {
     )
     .expect("a 32-byte at-rest key");
     assert_eq!(
-        conns.connect_url(&plane(), "alice", "github").await,
+        conns.connect_url(&plane(), "alice", "upstream-x").await,
         Err(RecordsDenied::Invalid)
     );
 }
 
-/// Seats for plane instances `tools` (of `plane-mcp`, the instance `plane()` names) and `agents`.
+/// Seats for plane instances `tools` (of `plane-a`, the instance `plane()` names) and `agents`.
 fn seats(rig: &Rig, tools_plugin: &str) -> ConnectSeats<StoreRecords> {
     let mut seats = ConnectSeats::default();
-    seats.insert("plane-a2a", "agents", Arc::new(rig.replica()));
+    seats.insert("plane-b", "agents", Arc::new(rig.replica()));
     seats.insert(tools_plugin, "tools", Arc::new(rig.replica()));
     seats
 }
@@ -209,11 +209,11 @@ fn seats(rig: &Rig, tools_plugin: &str) -> ConnectSeats<StoreRecords> {
 #[tokio::test]
 async fn the_seats_begin_and_complete_through_the_instance_the_url_names() {
     let rig = Rig::new().await;
-    let seats = seats(&rig, "plane-mcp");
+    let seats = seats(&rig, "plane-a");
     let conns = rig.replica();
     let who = plane();
     let url = conns
-        .connect_url(&who, "alice", "github")
+        .connect_url(&who, "alice", "upstream-x")
         .await
         .expect("URL");
     assert_eq!(
@@ -222,7 +222,7 @@ async fn the_seats_begin_and_complete_through_the_instance_the_url_names() {
     );
     assert!(!begun(&rig));
     let url = conns
-        .connect_url(&who, "alice", "github")
+        .connect_url(&who, "alice", "upstream-x")
         .await
         .expect("URL");
     assert!(matches!(
@@ -238,7 +238,7 @@ async fn the_seats_begin_and_complete_through_the_instance_the_url_names() {
         "{answer:?}"
     );
     assert_eq!(
-        conns.status(&who, "alice", "github").await,
+        conns.status(&who, "alice", "upstream-x").await,
         ConnStatus::Ready
     );
     assert_eq!(
@@ -256,7 +256,7 @@ async fn a_row_of_an_instance_now_of_another_plugin_is_not_begun() {
     let seats = seats(&rig, "plane-other");
     let url = rig
         .replica()
-        .connect_url(&plane(), "alice", "github")
+        .connect_url(&plane(), "alice", "upstream-x")
         .await
         .expect("URL");
     assert_eq!(seats.visit(query(&url), "alice").await, VisitAnswer::Failed);

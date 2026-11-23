@@ -144,7 +144,7 @@ fn an_auth_image_declaring_inbound_verify_is_a_chain_module() {
     let mut both = described(None, &[]);
     both.methods = M_VERIFY | M_OUTBOUND;
     assert!(declares_chain_module(&both));
-    // D-AUTH-VERIFY-IO: an image that verifies with I/O (auth-entra, auth-google-workspace) is one too.
+    // D-AUTH-VERIFY-IO: an image that verifies with I/O (an identity-provider image) is one too.
     let mut verify_io = described(None, &[]);
     verify_io.methods = M_VERIFY_IO | M_OUTBOUND;
     assert!(declares_chain_module(&verify_io));
@@ -158,8 +158,9 @@ fn an_auth_image_declaring_inbound_verify_is_a_chain_module() {
     assert!(!declares_chain_module(&other_kind));
 }
 
-/// PV-1-WIRE: a plane stating provider-protocol words (D_PROVIDER_PROTOCOL) without a provider schema (the MCP
-/// and A2A planes) walks its D_UPSTREAM_PATH as registrations, so each server reaches core's split and the providers library; only a plane
+/// PV-1-WIRE: a plane stating provider-protocol words (D_PROVIDER_PROTOCOL) without a provider schema (a tool-server
+/// plane and an agent plane) walks its
+/// D_UPSTREAM_PATH as registrations, so each server reaches core's split and the providers library; only a plane
 /// stating both protocol words and the provider schema the catalog judges its members by walks provider-backed members.
 #[test]
 fn a_plane_stating_protocols_without_a_provider_schema_walks_registrations() {
@@ -175,17 +176,20 @@ fn a_plane_stating_protocols_without_a_provider_schema_walks_registrations() {
         schema: None,
         metrics: Vec::new(),
     };
-    let mcp = plane(&[
+    let plane_a = plane(&[
         (D_UPSTREAM_PATH, "/servers/*"),
         (D_PROVIDER_PROTOCOL, "mcp"),
     ]);
-    assert_eq!(mcp.registration_paths().collect::<Vec<_>>(), ["/servers/*"]);
-    assert_eq!(mcp.member_paths().count(), 0);
-    let llm = plane(&[
+    assert_eq!(
+        plane_a.registration_paths().collect::<Vec<_>>(),
+        ["/servers/*"]
+    );
+    assert_eq!(plane_a.member_paths().count(), 0);
+    let plane_b = plane(&[
         (D_UPSTREAM_PATH, "/models/*"),
         (D_PROVIDER_PROTOCOL, "anthropic"),
         (D_PROVIDER_SCHEMA, "{}"),
     ]);
-    assert_eq!(llm.registration_paths().count(), 0);
-    assert_eq!(llm.member_paths().collect::<Vec<_>>(), ["/models/*"]);
+    assert_eq!(plane_b.registration_paths().count(), 0);
+    assert_eq!(plane_b.member_paths().collect::<Vec<_>>(), ["/models/*"]);
 }

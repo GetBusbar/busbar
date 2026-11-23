@@ -64,11 +64,11 @@ fn keys_chain() -> AuthCfg {
 fn every_formerly_carried_head() -> Vec<HeaderMap> {
     vec![
         headers(&[("authorization", "Bearer tok-abc")]),
-        headers(&[("x-api-key", "tok-x-api-key")]),
-        headers(&[("x-goog-api-key", "tok-x-goog-api-key")]),
+        headers(&[("x-api-key", "tok-carrier-a")]),
+        headers(&[("x-goog-api-key", "tok-carrier-b")]),
         headers(&[
             ("authorization", "Bearer from-auth"),
-            ("x-api-key", "from-x-api-key"),
+            ("x-api-key", "from-carrier-a"),
             ("x-goog-api-key", "from-goog"),
         ]),
     ]
@@ -121,8 +121,8 @@ fn test_carried_credential_each_carrier_alone() {
     let carriers = formerly_default_carriers();
     for (line, value, expected) in [
         ("authorization", "Bearer tok-abc", "tok-abc"),
-        ("x-api-key", "tok-x-api-key", "tok-x-api-key"),
-        ("x-goog-api-key", "tok-x-goog-api-key", "tok-x-goog-api-key"),
+        ("x-api-key", "tok-carrier-a", "tok-carrier-a"),
+        ("x-goog-api-key", "tok-carrier-b", "tok-carrier-b"),
     ] {
         assert_eq!(
             carried_credential(&carriers, &headers(&[(line, value)])),
@@ -138,7 +138,7 @@ fn test_carried_credential_precedence_is_list_order() {
     let carriers = formerly_default_carriers();
     let all = headers(&[
         ("authorization", "Bearer from-auth"),
-        ("x-api-key", "from-x-api-key"),
+        ("x-api-key", "from-carrier-a"),
         ("x-goog-api-key", "from-goog"),
     ]);
     assert_eq!(
@@ -146,22 +146,22 @@ fn test_carried_credential_precedence_is_list_order() {
         Some("from-auth".to_string())
     );
     let no_bearer = headers(&[
-        ("x-api-key", "from-x-api-key"),
+        ("x-api-key", "from-carrier-a"),
         ("x-goog-api-key", "from-goog"),
     ]);
     assert_eq!(
         carried_credential(&carriers, &no_bearer),
-        Some("from-x-api-key".to_string())
+        Some("from-carrier-a".to_string())
     );
 }
 
 #[test]
 fn test_carried_credential_empty_carrier_falls_through() {
     let carriers = formerly_default_carriers();
-    let head = headers(&[("x-api-key", ""), ("x-goog-api-key", "tok-x-goog-api-key")]);
+    let head = headers(&[("x-api-key", ""), ("x-goog-api-key", "tok-carrier-b")]);
     assert_eq!(
         carried_credential(&carriers, &head),
-        Some("tok-x-goog-api-key".to_string())
+        Some("tok-carrier-b".to_string())
     );
     let blank_bearer = headers(&[("authorization", "Bearer "), ("x-api-key", "")]);
     assert_eq!(carried_credential(&carriers, &blank_bearer), None);
@@ -171,8 +171,8 @@ fn test_carried_credential_empty_carrier_falls_through() {
 fn test_carried_credential_non_bearer_authorization_falls_through() {
     let carriers = formerly_default_carriers();
     for non_bearer in [
-        "AWS4-HMAC-SHA256 Credential=AKIA.../20240101/us-east-1/svc/aws4_request, \
-             SignedHeaders=host;x-amz-date, Signature=deadbeef",
+        "Signed-alpha Credential=KEY-EXAMPLE/20240101/region-a/svc/req, \
+             SignedHeaders=host;x-example-date, Signature=deadbeef",
         "Basic dXNlcjpwYXNz",
     ] {
         assert_eq!(
@@ -206,8 +206,8 @@ fn test_carried_credential_non_bearer_authorization_falls_through() {
 fn test_carried_credential_never_reads_an_undeclared_line() {
     let bearer_only = [HeaderName::from_static("authorization")];
     let head = headers(&[
-        ("x-api-key", "tok-x-api-key"),
-        ("x-goog-api-key", "tok-x-goog-api-key"),
+        ("x-api-key", "tok-carrier-a"),
+        ("x-goog-api-key", "tok-carrier-b"),
         (X_ADMIN_TOKEN, "admintok"),
     ]);
     assert_eq!(carried_credential(&bearer_only, &head), None);

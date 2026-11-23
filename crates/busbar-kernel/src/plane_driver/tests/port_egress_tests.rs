@@ -652,7 +652,7 @@ fn trailing_fields_are_their_own_chunk() {
         let mut pieces = fake.pieces.lock().unwrap();
         pieces.push_back(Some(head_piece(200)));
         pieces.push_back(Some(FarPiece {
-            bytes: b"grpc-status: 0\r\n".to_vec(),
+            bytes: b"example-status: 0\r\n".to_vec(),
             fields: true,
             last: true,
             ..FarPiece::default()
@@ -663,7 +663,7 @@ fn trailing_fields_are_their_own_chunk() {
         let mut open = finish(send.open(&member, exchange())).unwrap();
         assert_eq!(
             finish(open.rest.next()).unwrap(),
-            Some(Chunk::Trailers(b"grpc-status: 0\r\n".to_vec()))
+            Some(Chunk::Trailers(b"example-status: 0\r\n".to_vec()))
         );
         assert_eq!(finish(open.rest.next()).unwrap(), None);
     });
@@ -1017,7 +1017,7 @@ async fn probe_round(
     let probes = crate::plane_driver::port_probes::PortProbes::new(
         Arc::new(ProbePlane(reads)),
         Arc::new(probe_walk(&rig)),
-        "openai".into(),
+        "alpha".into(),
         "probe-model".into(),
         Arc::new(NoEffects),
     );
@@ -1212,7 +1212,7 @@ fn a_provider_model_is_billed_under_its_model_name_and_a_model_the_card_does_not
     use crate::plane_driver::port_upstream::TargetIdentity;
     let model = |name: &str| Candidate {
         identity: TargetIdentity::Catalog {
-            wire_format: "openai".into(),
+            wire_format: "alpha".into(),
             wire_name: "wire-model".into(),
         },
         qualified_member: format!("models{}{name}", crate::governance::PLANE_LANE_SEP).into(),
@@ -1995,7 +1995,7 @@ mod walked_breaker {
 }
 
 /// A Verify whose trust book holds `member` of plane instance `seat` as a counterparty it has
-/// never sighted, so the operator has approved nothing of it (A2A-CONNECT-SIGHT).
+/// never sighted, so the operator has approved nothing of it (CONNECT-SIGHT).
 fn holding_unsighted(member: &str) -> crate::plane_driver::verify_step::SeatVerify {
     let book = crate::trust::book::TrustBook::default();
     let instance: std::sync::Arc<str> = std::sync::Arc::from("seat");
@@ -2095,9 +2095,9 @@ fn a_sighting_fetch_stated_outside_an_operator_egress_reaches_no_member() {
     assert!(cell.lock().unwrap().is_some(), "nothing was picked");
 }
 
-/// A sighting fetch is the plane's own listing request, plane-neutral (an agent card's GET, a tool
-/// server's `tools/list` POST): one plain HTTP request and reply is sent and its reply read; a
-/// WebSocket handshake, another carrier or a message on the exchange is never sent.
+/// A sighting fetch is the plane's own listing request, plane-neutral (a listing document's GET, a
+/// list-request POST): one plain HTTP request and reply is sent and its reply read; a
+/// message-transport handshake, another carrier or a message on the exchange is never sent.
 #[test]
 fn a_sighting_fetch_sends_only_plain_http_exchanges() {
     let fake = picking(Fake::default());

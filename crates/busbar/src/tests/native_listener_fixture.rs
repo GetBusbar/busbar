@@ -1414,9 +1414,12 @@ const RETURN_CLIENTS: usize = 32;
 /// How long after the last answer every finished call must have given its admission back: a few
 /// of the node's one-second ticks, far less than `RETURN_CALLS / 64` of them.
 const RETURN_WITHIN: Duration = Duration::from_secs(4);
+/// The correctness half's bound on the same give-back: generous (well above the old 64-a-second
+/// pace's `RETURN_CALLS / 64` seconds), so only an admission that is never given back fails it.
+const RETURN_EVENTUALLY: Duration = Duration::from_secs(60);
 
-/// SPEED-CHATCAP (perf STATEMENT-5 blocker): a finished call gives its process admission back
-/// promptly, however many calls finished before it.
+/// SPEED-CHATCAP (perf STATEMENT-5 blocker): the admission-return run, shared by its correctness
+/// half and its timing half (the perf cap).
 ///
 /// Every native unit stays installed on the node, holding its request's admission (one of the
 /// data listeners' `max_inbound_concurrent` places), until the node's pulse retires it. The pulse
@@ -1429,11 +1432,10 @@ const RETURN_WITHIN: Duration = Duration::from_secs(4);
 ///
 /// The perf fixture's shape (the anonymous caller, the llm plane on a loopback upstream, the
 /// default limits): [`RETURN_CALLS`] chat calls over [`RETURN_CLIENTS`] kept-alive clients, each
-/// call answered whole before that client's next. Every call is answered 200, and within
-/// [`RETURN_WITHIN`] of the last answer nothing is installed on the node and its terminal book is
-/// empty: every admission was given back.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn native_listener_fixture_gives_back_every_finished_calls_admission_promptly() {
+/// call answered whole before that client's next. Every call is answered 200; within `within` of
+/// the last answer nothing is installed on the node and its terminal book is empty (every
+/// admission was given back), and no unit's money is left open.
+async fn run_admission_return(within: Duration) {
     let _ = tracing_subscriber::fmt().with_test_writer().try_init();
     let upstream = ScriptedUpstream::start(CHAT_ANSWER.to_owned());
     with_native_fixture(plane_deployment(&upstream), |fixture| async move {
@@ -1477,7 +1479,7 @@ async fn native_listener_fixture_gives_back_every_finished_calls_admission_promp
         let last = std::time::Instant::now();
         while fixture.node.native_pending() != 0 || fixture.node.terminal_pending() != 0 {
             assert!(
-                last.elapsed() < RETURN_WITHIN,
+                last.elapsed() < within,
                 "{RETURN_CALLS} calls answered in {served:?}; {:?} after the last answer {} \
                  finished calls are still installed and {} entries are in the terminal book, each \
                  holding its request's admission",
@@ -1500,6 +1502,22 @@ async fn native_listener_fixture_gives_back_every_finished_calls_admission_promp
             .expect("the listener task joins");
     })
     .await;
+}
+
+/// The correctness half of the admission-return run (gating): every one of [`RETURN_CALLS`]
+/// kept-alive chat calls is answered 200, every finished call gives its admission back (bounded
+/// only by the generous [`RETURN_EVENTUALLY`]), and no unit's money is left open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn native_listener_fixture_serves_every_call_and_gives_back_every_admission() {
+    run_admission_return(RETURN_EVENTUALLY).await;
+}
+
+/// The timing half of the admission-return run: a finished call gives its process admission back
+/// promptly, however many calls finished before it, within [`RETURN_WITHIN`] of the last answer.
+// PERF-CAP: wall-clock bound on admission give-back after the last of 2,048 calls.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn native_listener_fixture_gives_back_every_finished_calls_admission_promptly() {
+    run_admission_return(RETURN_WITHIN).await;
 }
 
 /// A loopback upstream that holds its one session open: on the POST it signals `arrived`, then

@@ -840,7 +840,7 @@ pub struct AuditRecord {
 pub type RecordStoreResult<T> = Result<T, RecordStoreError>;
 
 /// A durable-store failure, carried as a human-readable message. Deliberately backend-agnostic: a
-/// plugin converts its own driver error (rusqlite, a Postgres driver, …) into this at the seam, so
+/// plugin converts its own driver error (a database driver's, say) into this at the seam, so
 /// this contract crate stays free of any storage dependency. The message must never carry a secret.
 ///
 /// The message is a fixed word of the program (`RecordStoreError::fixed`, or a string literal's

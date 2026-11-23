@@ -835,7 +835,7 @@ mod tests {
                 status: 0,
                 state: plane::WORK_LIVE,
                 reference: "wk-1",
-                target: "/v1beta/interactions/abc?alt=sse",
+                target: "/v1/example/abc?alt=sse",
             },
             WorkAnswer {
                 check: 3,
@@ -858,7 +858,7 @@ mod tests {
                 plane::WORK_LIVE,
                 &[
                     (tag::WK_REF, "wk-1"),
-                    (tag::WK_TARGET, "/v1beta/interactions/abc?alt=sse"),
+                    (tag::WK_TARGET, "/v1/example/abc?alt=sse"),
                 ],
             ),
             (3, refused::R_UNSUPPORTED, 0, &[]),

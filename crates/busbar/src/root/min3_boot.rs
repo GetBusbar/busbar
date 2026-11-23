@@ -3131,6 +3131,15 @@ fn prepare_serving_owned(
         let staged = provider_plan.stage(cfg, catalog, &allocations, registration, definitions)?;
         staged_catalogs.insert(name.clone(), staged);
     }
+    // The seats' hook plan is captured before the serving plan is drawn, so the implicit strategy
+    // instances its member sets need (a member set naming a strategy word no configured hook
+    // carries) are opened with the configured instances; a converting boot binds no seat and
+    // opens none.
+    let hook_plan = hooks::Plan::capture(cfg, &instances)?;
+    if !converting {
+        let implicit = hook_plan.implicit(cfg, &registry, &instances);
+        instances.extend(implicit);
+    }
     let mut leases = sources.leases()?;
     for (index, _, _) in &mut leases.opened {
         let old = before
@@ -3255,7 +3264,6 @@ fn prepare_serving_owned(
         binder,
         network: NetworkOwner::Serving(ServingConnector::new(network_inputs(cfg, &guard)?)),
     };
-    let hook_plan = hooks::Plan::capture(cfg, &instances)?;
     Ok(ServingReady {
         candidate_secrets,
         fixed_transports,

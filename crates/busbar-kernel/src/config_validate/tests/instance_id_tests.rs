@@ -14,10 +14,10 @@ const CONFIG_1_5_5: &str = "\
 providers: {}
 identity-providers:
   main:
-    module: oidc
+    module: idp-ref
 export:
   main:
-    module: prometheus
+    module: metrics-ref
   routing:
     module: request-log
 ";
@@ -95,8 +95,8 @@ fn instance_id_collision_rejected_at_validate() {
 fn distinct_instance_ids_are_accepted() {
     publish_axis();
     let deploy = crate::config::deploy_from_yaml_str(
-        "providers: {}\nidentity-providers:\n  corp:\n    module: oidc\nexport:\n  \
-         metrics:\n    module: prometheus\n",
+        "providers: {}\nidentity-providers:\n  corp:\n    module: idp-ref\nexport:\n  \
+         metrics:\n    module: metrics-ref\n",
         &crate::config::Grammar::empty(),
     )
     .expect("parses");

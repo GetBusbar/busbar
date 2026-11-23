@@ -15,7 +15,7 @@ crate::kind! {
         /// on the first call, and empty when the id is unknown; flags has REQ_ISSUED_LOOKED_UP after a lookup).
         /// authority = the request's authority as the client sent it: the HTTP/2-3 `:authority`
         /// pseudo-header, else the HTTP/1.1 `Host` line (never in `headers` on h2, which carries no `host`);
-        /// signing schemes that cover `host` (SigV4) sign this value.
+        /// signing schemes that cover `host` sign this value.
         pub struct AuthReq<'a> {
             pub flags: u32,
             pub _r: u32,
@@ -95,7 +95,7 @@ crate::kind! {
             RSP_FIELD = 0x010C;
             RSP_STATUS = 0x010D;
             /// 1.6 growth (A1), outbound answer of a STYLE_FRAME style only (required there; a FAULT from any other
-            /// style): CHAIN_SEED (bytes, 1..=1024), the first state of the held stream's message chain (sigv4: the
+            /// style): CHAIN_SEED (bytes, 1..=1024), the first state of the held stream's message chain (request signing: the
             /// head signature). The state is opaque to core and may carry a style's session material. Core keeps it
             /// for this one far-end attempt only, never caches or shares it (the style is STYLE_PER_REQUEST), wipes
             /// it with the attempt, and a failover attempt re-seeds from its own `outbound`.
@@ -143,7 +143,7 @@ crate::kind! {
             /// (consent for an upstream on behalf of the verified caller, §12.12); L_SCOPE (text) the scope wanted.
             L_CONNECT = 0x0127;
             L_SCOPE = 0x0128;
-            /// Round 22, login input core mints (text): L_NONCE (BEGIN and COMPLETE: the OIDC nonce). 1.6.0: a
+            /// Round 22, login input core mints (text): L_NONCE (BEGIN and COMPLETE: the login nonce). 1.6.0: a
             /// plugin whose protocol uses a proof key makes the challenge and verifier itself (host random +
             /// digest) and keeps the verifier in its sealed STATE; core sends neither.
             L_NONCE = 0x012A;
@@ -166,13 +166,13 @@ crate::kind! {
             FR_PAYLOAD = 0x0136;
             FR_CHAIN = 0x0137;
             FR_HEAD = 0x0138;
-            /// describe: the core-issued credential kind this plugin may look up (text, e.g. "sigv4"). At most one.
+            /// describe: the core-issued credential kind this plugin may look up (text, a request-signing scheme's name). At most one.
             D_ISSUED_KIND = 0x0181;
             /// Round 12, describe: IssuedShapeRec + 3 × TEXT. Exactly one when D_ISSUED_KIND is declared, none
             /// otherwise (DescribeInvalid).
             D_ISSUED_SHAPE = 0x0183;
-            /// describe: one outbound style this plugin implements (text; e.g. auth-header's "x-goog-api-key",
-            /// auth-oauth's "oauth-token-exchange", auth-sigv4's "sigv4"). Core validates a binding's
+            /// describe: one outbound style this plugin implements (text; a header-credential, a token-exchange or a request-signing
+            /// plugin each names its own style). Core validates a binding's
             /// `style` against these at config load; one auth instance is one outbound binding (§12.18).
             D_OUTBOUND_STYLE = 0x0182;
             /// Round 22, describe: what one declared style consumes (Pod MaskRec, mask = STYLE_*; tail = the style
@@ -263,7 +263,7 @@ crate::kind! {
         /// STYLE_CALLER = the style presents the verified caller's own grant (core resolves the mode to caller).
             STYLE_SCOPE: u64 = 1;
             STYLE_CALLER: u64 = 2;
-        /// Round 24: STYLE_PER_REQUEST = the style's credential is bound to one request (sigv4, a header read
+        /// Round 24: STYLE_PER_REQUEST = the style's credential is bound to one request (a request-signing scheme, a header read
         /// per call); core never caches or shares it (§12.2 rule 5). Without it, F_CACHE_S 0 = already expired.
             STYLE_PER_REQUEST: u64 = 4;
         /// 1.6 growth (A1): STYLE_FRAME = the style wraps every message of a held stream (`frame`). Only with
@@ -271,8 +271,8 @@ crate::kind! {
         /// otherwise). Its `outbound` answers CHAIN_SEED.
             STYLE_FRAME: u64 = 8;
         /// Round 8, describe fact bits: which login this plugin offers (today's LOGIN_KIND_REDIRECT /
-        /// LOGIN_KIND_CREDENTIAL). REDIRECT: `login` answers BEGIN/COMPLETE (browser redirect; oidc, github).
-        /// CREDENTIAL: `login` answers CREDENTIAL (a username/password form; ldap). A plugin that declares
+        /// LOGIN_KIND_CREDENTIAL). REDIRECT: `login` answers BEGIN/COMPLETE (browser redirect).
+        /// CREDENTIAL: `login` answers CREDENTIAL (a username/password form). A plugin that declares
         /// `login` sets exactly one; a plugin without `login` sets neither (DescribeInvalid otherwise).
             FB_LOGIN_REDIRECT: u64 = 16;
             FB_LOGIN_CREDENTIAL: u64 = 32;
@@ -316,7 +316,7 @@ crate::kind! {
         // login challenge and verifier: a login plugin makes its own and keeps it in its STATE).
         retired { 0x0100, 0x0101, 0x0102, 0x0129, 0x012B, 0x0180 }
         /// Hot, pure compute: no Need, no allocation needed. Answer: ID_SUBJECT, ID_GROUP*, ID_CLAIM*, STRIP*,
-        /// FACT(F_CACHE_S)?, FACT(F_EXPIRES_AT_S)?; or ISSUED_WANTED (sigv4-style key lookup; when the second
+        /// FACT(F_CACHE_S)?, FACT(F_EXPIRES_AT_S)?; or ISSUED_WANTED (request-signing-style key lookup; when the second
         /// call comes with `issued` empty, compute the same constant-time path against a dummy key and refuse
         /// BAD_CREDENTIAL). No credential this plugin recognises: REFUSED NOT_MINE. A signed request adds REPLAY.
         /// Keys it needs (JWKS, token hashes) were fetched in open or refresh; an unknown key id is REFUSED
@@ -372,7 +372,7 @@ crate::kind! {
         /// which may refuse it. With FRAME_LAST the payload is empty and FR_OUT is the stream's terminator.
         async fn frame(&self, h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> { let _ = (h, req); Err(crate::fail::Fail::unsupported()) }
         /// D-AUTH-VERIFY-IO (M_VERIFY_IO): the same verdict as `verify` when checking needs I/O (a provider API,
-        /// a directory, an LDAP bind), so it may make Needs. req = Q_METHOD, Q_PATH, Q_QUERY, Q_AUTHORITY, PAIR*
+        /// a directory, a directory bind), so it may make Needs. req = Q_METHOD, Q_PATH, Q_QUERY, Q_AUTHORITY, PAIR*
         /// (headers), Q_PEER, Q_TLS_CERT, Q_BODY, Q_ISSUED? (only on the second call after ISSUED_WANTED), then
         /// FACT(F_NOW_S): AuthReq's fields in order. The answer grammar is `verify`'s (ID_*, STRIP*, FACT*,
         /// REPLAY?, or ISSUED_WANTED; REFUSED NOT_MINE / BAD_CREDENTIAL / KEYS_STALE ...). Declare exactly one of

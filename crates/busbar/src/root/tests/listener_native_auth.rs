@@ -2079,7 +2079,7 @@ async fn the_stamp_replaces_cors_fields_merges_vary_and_skips_a_protocol_switch(
     let mut switched = answer(StatusCode::SWITCHING_PROTOCOLS, &fields);
     let before = lines(&switched);
     super::answer::stamp_head(&mut switched, stamp);
-    assert_eq!(lines(&switched), before, "a WebSocket has no CORS");
+    assert_eq!(lines(&switched), before, "a protocol switch has no CORS");
 }
 
 /// Delivers one refusal through the listener's delivery exactly as `dispatch` does and returns
@@ -2962,7 +2962,7 @@ async fn exhausted_terminal_storage_refuses_before_session_attachment() {
     println!("{TERMINAL_WITNESS}");
 }
 
-/// The existing signed HTTP fixture supplies the original transport. No websocket image or
+/// The existing signed HTTP fixture supplies the original transport. No upgrade image or
 /// upgrade-producing plane is needed: this deliberately broken handover has lost its answer
 /// feed, which `adopt` must refuse before a second transport can begin.
 async fn failed_attachment_through_supervisor(

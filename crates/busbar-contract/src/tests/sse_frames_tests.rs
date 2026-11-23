@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The event-stream frame reassembler. The cases are plane-a2a's `SseReader` battery
+//! The event-stream frame reassembler. The cases are a plane's `SseReader` battery
 
 use super::*;
 

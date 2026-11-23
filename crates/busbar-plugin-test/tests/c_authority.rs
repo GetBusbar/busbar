@@ -8,7 +8,7 @@
 //! the arm's body and un-ignores it in its own MR (red first, then green).
 
 #[test]
-#[ignore = "owner: transport-http + auth-sigv4 images (plugin repos); re-checked 2026-11-20 (NO-SKIP-AUTH): the kernel half is live (busbar-kernel inbound/native.rs captures the head's authority into ChargedRequestSnapshot, whose with_auth_input hands it to verify as AuthIn.authority), but which h2 field fills Head.authority is the h2 transport's decode, and the clause's SigV4 verification over :authority is auth-sigv4's: neither image is in this tree"]
+#[ignore = "owner: an HTTP transport image + an authority-verifying auth image (plugin repos); re-checked 2026-11-20 (NO-SKIP-AUTH): the kernel half is live (busbar-kernel inbound/native.rs captures the head's authority into ChargedRequestSnapshot, whose with_auth_input hands it to verify as AuthIn.authority), but which h2 field fills Head.authority is the h2 transport's decode, and the clause's signature verification over :authority is the auth image's: neither image is in this tree"]
 fn an_h2_authority_reaches_verify() {
     todo!("owner: W1-K8B (C-AUTHORITY)")
 }
