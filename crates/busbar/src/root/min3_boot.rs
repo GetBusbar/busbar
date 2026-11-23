@@ -188,7 +188,7 @@ fn ticket_store<R: PluginRecords + Clone + 'static>(
 
 /// What a plane seat is given of core's ticket store: one bound store behind both, or neither.
 struct TicketStore {
-    /// A plane's MINT and the plane driver's own door ([`TicketGate`]).
+    /// A plane's ticket issuing (I_ISSUE_FOR_RESOURCE) and the plane driver's own door ([`TicketGate`]).
     tickets: Arc<dyn Tickets>,
     /// The door the instance's native ticket routes redeem at ([`TicketDesk`]); `None`: the store is shut, and
     /// no ticket route of the instance is mounted.
@@ -209,12 +209,12 @@ mod entitle;
 
 /// The services every plane seat's intents run on (IF §12.1, §12.11): what the boot can build. JUDGE is the
 /// deployment's one destination judge, or the fail-closed one (every destination internal, BUSBAR-7108) when the
-/// process has none. MINT is the ticket store the seat is built with, OBS_SCOPE and OBSERVE the process's observation custody.
+/// process has none. TICKETS is the ticket store the seat is built with, OBS_SCOPE and OBSERVE the process's observation custody.
 /// SIGHT and TRUST are the serving kernel's trust book over its durable decision record
 /// ([`KernelServices::plane_trust_book`]), the one the admin trust verbs decide in; `None` (no kernel, or no Store
 /// attached to the record) answers unknown for every check. ENTITLE is not built here: the seat adds it over the
-/// serving generation's standing re-check ([`entitle::install`]), and without one it answers no. CONNECT is the
-/// seat's caller connections ([`Steps::caller_connections`]), `None` without them. SIGN and RENDEZVOUS have no
+/// serving generation's standing re-check ([`entitle::install`]), and without one it answers no. CONNECTIONS is the
+/// seat's caller connections (`RF_CONNECT_URL`) ([`Steps::caller_connections`]), `None` without them. SIGN and RENDEZVOUS have no
 /// production owner at boot yet (no host signing key or media carrier is built here), so each answers its
 /// fail-closed value. POOL_HEALTH is the serving kernel's reader of the published App's lanes
 /// ([`KernelServices::plane_pools`]); `None` answers `R_UNSUPPORTED` to every POOL_HEALTH.
@@ -945,7 +945,7 @@ pub(crate) fn route_auth(
     instances: &[Configured],
 ) -> Result<std::collections::BTreeMap<String, busbar_contract::json::Value>, String> {
     use busbar_kernel::auth::route_auth_facts::{
-        keys_member, route_auth_facts, with_cred_headers, MemberFacts, PlaneRoute,
+        keys_member, route_auth_facts, MemberFacts, PlaneRoute,
     };
     use busbar_kernel::auth::route_chain::ConfiguredAuth;
     let mut out = std::collections::BTreeMap::new();
@@ -1001,16 +1001,13 @@ pub(crate) fn route_auth(
                     .values()
                     .any(|bound| bound.iter().any(|entry| &**entry == name))
         })
-        .map(|(name, facts)| ConfiguredAuth {
-            name,
-            cred_headers: &facts.cred_headers,
-        })
+        .map(|(name, _)| ConfiguredAuth { name })
         .collect();
     let mut members: Vec<MemberFacts<'_>> = stated
         .iter()
         .map(|(name, facts)| MemberFacts {
             name,
-            carriers: with_cred_headers(facts.carriers.to_vec(), &facts.cred_headers),
+            carriers: facts.carriers.to_vec(),
             challenge: facts.challenge.as_deref(),
         })
         .collect();
@@ -1026,7 +1023,7 @@ pub(crate) fn route_auth(
         members.push(keys_member(&entry.name, &key_carriers));
     }
     for (one, plane) in &planes {
-        let routes: Vec<PlaneRoute<'_>> = plane
+        let routes: Vec<PlaneRoute> = plane
             .routes
             .iter()
             .map(|route| PlaneRoute {
@@ -1035,7 +1032,6 @@ pub(crate) fn route_auth(
                 signed: plane.route_callers.iter().any(|(id, class)| {
                     *id == route.route && *class == busbar_plugin_abi::plane::CALLER_SIGNED
                 }),
-                cred_header: route.cred_header.as_deref(),
             })
             .collect();
         let facts = route_auth_facts(
@@ -1088,7 +1084,7 @@ impl RegistrationLibrary {
                 })?;
                 let block = section_key(&described, &instance.name);
                 if let Some(word) = described
-                    .paths(busbar_plugin_abi::plane::tag::D_REGISTRATION_DEFAULT_DIALECT)
+                    .paths(busbar_plugin_abi::plane::tag::D_REGISTRATION_DEFAULT_PROTOCOL)
                     .next()
                 {
                     registration_defaults.insert(block.clone(), word.to_owned());
@@ -1252,7 +1248,7 @@ impl RegistrationLibrary {
     }
 }
 
-/// BUSBAR-3412 at admission: no protocol word (D_DIALECT) is declared by two admitted plane images. `planes` pairs
+/// BUSBAR-3412 at admission: no protocol word (D_PROVIDER_PROTOCOL) is declared by two admitted plane images. `planes` pairs
 /// each configured plane instance's image identity with its (block, words); an image run as several instances
 /// declares its words once, so only distinct images can share one. Refused here, where the admitted planes are
 /// joined into the library, so boot, `--validate` and a configuration reload all judge it, and refused even when
@@ -1287,10 +1283,10 @@ fn refuse_shared_protocol_words(planes: &[(&str, (String, Vec<String>))]) -> Res
     })
 }
 
-/// The upstream protocol words plane image `described` declares (D_DIALECT), in describe order.
+/// The upstream protocol words plane image `described` declares (D_PROVIDER_PROTOCOL), in describe order.
 fn plane_protocols(described: &busbar_plugin_loader::instance::Described) -> Vec<String> {
     described
-        .paths(busbar_plugin_abi::plane::tag::D_DIALECT)
+        .paths(busbar_plugin_abi::plane::tag::D_PROVIDER_PROTOCOL)
         .map(str::to_owned)
         .collect()
 }
@@ -1873,9 +1869,9 @@ impl Steps<'_> {
         self.compose_plane(spec, who, port, hooks, opened_hooks)
     }
 
-    /// Plane instance `instance`'s caller connections (CONNECT, `RF_CONNECT_URL`) over its own upstream table, sealed
+    /// Plane instance `instance`'s caller connections (`RF_CONNECT_URL`) over its own upstream table, sealed
     /// under keys derived from core's `auth.signing_key`, entered in [`Steps::connects`] for core's browser routes.
-    /// `None` (CONNECT answers its fail-closed value) without the auth instances, a signing key of at least 32
+    /// `None` (`RF_CONNECT_URL` answers its fail-closed value) without the auth instances, a signing key of at least 32
     /// bytes, the instance's public URL or an upstream table.
     fn caller_connections(
         &self,
@@ -1945,9 +1941,9 @@ impl Steps<'_> {
             .admit_native_invocation(&caller)
             .map_err(|why| OpenError::Unknown(why.into()))?;
         // Tickets: the host key is resolved here (the secret instances are open, step 2a), so the gate and the
-        // MINT store are built whole, with the key, before the seat exists.
+        // ticket store are built whole, with the key, before the seat exists.
         // The store is bound to its issuers (`IssuerBound`) and to the serving generation's standing re-check;
-        // the same bound store is the seat's MINT, its driver's door and its native ticket desk.
+        // the same bound store is the seat's ticket issuer, its driver's door and its native ticket desk.
         let TicketStore { tickets, door } = ticket_store(
             &self.shared.records,
             self.core.signing_key.as_ref(),
@@ -1956,8 +1952,16 @@ impl Steps<'_> {
         );
         let driver =
             driver.with_tickets(Arc::new(TicketGate::new(Arc::clone(&tickets), who.clone())));
+        // The plane's root term (D_ROOT_TERM): the kind a credential core issued for a scope-none route of this
+        // instance must name to be admitted there.
+        let root_term = self
+            .registry
+            .described(spec.identity)
+            .and_then(|described| described.plane_describe())
+            .and_then(|describe| describe.root_term);
+        let driver = driver.with_root_term(root_term.as_deref());
         // The desk of the instance's ticket routes: the door every one of them redeems at (`TICKET_DOOR`, the
-        // audience a MINT that states none is made for) and the book its served principals are entered in.
+        // audience an issued credential that states none is made for) and the book its served principals are entered in.
         let driver = match door {
             Some(door) => driver.with_ticket_desk(TicketDesk::new(
                 door,
@@ -1966,7 +1970,7 @@ impl Steps<'_> {
             )),
             None => driver,
         };
-        // The instance's caller connections: CONNECT and the consent address are served over them, and
+        // The instance's caller connections: `RF_CONNECT_URL` and the consent address are served over them, and
         // each caller-mode registration's walk presents the verified caller's own grant through them.
         let connections = self.caller_connections(&who.plugin, spec.name, spec.public_url);
         let caller_grants = connections.as_ref().map(|connections| {

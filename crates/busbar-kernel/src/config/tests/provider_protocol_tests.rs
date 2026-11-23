@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 //! The protocols a provider may name come from what the planes this read admitted declare
 //! (DELETE-OLD-INTERFACE v2, step E7): a new-interface plane states them in `describe`
-//! (D_DIALECT), and core keeps no list of its own. Judged where the configuration is resolved
+//! (D_PROVIDER_PROTOCOL), and core keeps no list of its own. Judged where the configuration is resolved
 //! with those planes: the boot's typed configuration carries no prepared read, so a judgement
 //! made later from the configuration alone saw no plane and refused every provider
 //! ("unknown protocol '<dialect>' (supported: )").

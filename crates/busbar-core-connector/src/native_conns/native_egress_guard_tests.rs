@@ -24,7 +24,7 @@ use busbar_contract::conn::{
 use busbar_contract::services::codes::DEST_METADATA;
 use busbar_kernel::config::Destinations;
 use busbar_kernel::host_services::DestJudge;
-use busbar_plugin_abi::plane::CARRIER_HTTP;
+use busbar_ports::plane::core_carrier;
 use busbar_ports::transport::{
     ConnIn, EmitParts, TransportEvent, TransportOut, TransportPort, TransportSession,
 };
@@ -148,7 +148,7 @@ fn guarded(judge: &Arc<GuardJudge>) -> Connector {
             vec![NativeCarrier {
                 instance: Arc::from("unbegun"),
                 port: Arc::new(Unbegun),
-                carrier: CARRIER_HTTP,
+                carrier: core_carrier::HTTP,
                 stall_ms: None,
                 messages: false,
                 owned_head: Arc::from([]),

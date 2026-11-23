@@ -79,7 +79,7 @@ pub(crate) fn descriptors(files: &FileImages) -> Result<Vec<ProviderPlane>, Stri
             instance: instance.clone(),
             image: identity.clone(),
             dialects: described
-                .paths(busbar_plugin_abi::plane::tag::D_DIALECT)
+                .paths(busbar_plugin_abi::plane::tag::D_PROVIDER_PROTOCOL)
                 .map(str::to_owned)
                 .collect(),
             schema: schema.to_owned(),
@@ -102,6 +102,67 @@ pub(crate) fn descriptors(files: &FileImages) -> Result<Vec<ProviderPlane>, Stri
                 .unwrap_or_default(),
             settings_schema: described.schema.as_deref().map(str::to_owned),
         });
+    }
+    Ok(out)
+}
+
+/// Every admitted plane image's `D_PROTOCOL_AUTH` items, by identity: per protocol word the outbound binding
+/// `{style, settings}` a keyed provider entry speaking it takes when it states no `auth:`. The three texts are
+/// read as stated and never interpreted (D-CORE-KNOWS-KINDS); an item that is not three texts, whose settings
+/// are not one JSON object, or that states a word twice refuses the load naming the image.
+pub(crate) fn protocol_auth(
+    files: &FileImages,
+) -> Result<Vec<(String, Vec<auth_bindings::ProtocolAuth>)>, String> {
+    use busbar_plugin_abi::records::{tag as rtag, Records};
+    let mut out = Vec::new();
+    for (identity, _) in &files.aliases {
+        let Some(described) = files.images.described(identity) else {
+            continue;
+        };
+        if described.kind != KindCode::Plane {
+            continue;
+        }
+        let mut stated: Vec<auth_bindings::ProtocolAuth> = Vec::new();
+        for (tag, body) in &described.items {
+            if *tag != busbar_plugin_abi::plane::tag::D_PROTOCOL_AUTH {
+                continue;
+            }
+            let mut nested = Records::new(body);
+            let mut text = || match nested.next() {
+                Some(Ok(rec)) if rec.tag == rtag::TEXT => rec.text().ok(),
+                _ => None,
+            };
+            let one = match (text(), text(), text()) {
+                (Some(word), Some(style), Some(settings))
+                    if !word.is_empty()
+                        && !style.is_empty()
+                        && busbar_contract::config::dialect_styles::is_settings_object(
+                            settings,
+                        ) =>
+                {
+                    auth_bindings::ProtocolAuth {
+                        word: word.into(),
+                        style: style.into(),
+                        settings: settings.into(),
+                    }
+                }
+                _ => {
+                    return Err(format!(
+                        "plane image {identity}: a D_PROTOCOL_AUTH item is not a protocol word, a style word and \
+                         a JSON settings object"
+                    ))
+                }
+            };
+            if nested.next().is_some() || stated.iter().any(|s| s.word == one.word) {
+                return Err(format!(
+                    "plane image {identity}: its D_PROTOCOL_AUTH items state the protocol `{}` more than once \
+                     or with more than three texts",
+                    one.word
+                ));
+            }
+            stated.push(one);
+        }
+        out.push((identity.clone(), stated));
     }
     Ok(out)
 }
@@ -237,7 +298,11 @@ pub(crate) fn capture(
         .values()
         .flat_map(CatalogPlan::auth_members)
         .collect();
-    let rows = files.images.dialect_auth();
+    let rows = protocol_auth(files)?;
+    let rows: Vec<(&str, Vec<auth_bindings::ProtocolAuth>)> = rows
+        .iter()
+        .map(|(id, one)| (id.as_str(), one.clone()))
+        .collect();
     let bindings = auth_bindings::bind_providers(&auth_bindings::ProviderPlan {
         members: &members,
         providers: &providers,
@@ -430,10 +495,11 @@ fn fill_config(config: &mut Value, fills: &auth_bindings::Fills) -> Result<(), S
     let settings = settings
         .as_object_mut()
         .ok_or("outbound auth settings must be an object")?;
+    // Each fill value is canonical JSON text: it is filled as the value it spells, never as a string of it.
     for (key, value) in fills {
-        settings
-            .entry(*key)
-            .or_insert_with(|| Value::from(value.as_str()));
+        settings.entry(key).or_insert_with(|| {
+            json::parse_value(value.as_bytes()).unwrap_or_else(|_| Value::from(value.as_str()))
+        });
     }
     Ok(())
 }
@@ -489,20 +555,30 @@ mod tests {
         fill_config(
             &mut config,
             &vec![
-                ("audience", "generated".into()),
-                ("scope", "scope-a".into()),
+                ("audience".into(), r#""generated""#.into()),
+                ("scope".into(), r#""scope-a""#.into()),
+                ("families".into(), r#"[{"prefix":"sk-"}]"#.into()),
             ],
         )
         .unwrap();
         assert_eq!(config["settings"]["audience"], "authored");
         assert_eq!(config["settings"]["scope"], "scope-a");
+        // A fill is the JSON value its text spells, never a string of that text.
+        assert_eq!(
+            config["settings"]["families"],
+            json::json!([{"prefix":"sk-"}])
+        );
         assert_eq!(config["credential"], json::json!({"file":"key"}));
     }
 
     #[test]
     fn fills_refuse_non_object_settings_without_echoing_values() {
         let mut config = json::json!({"settings":"private-value"});
-        let error = fill_config(&mut config, &vec![("scope", "private-fill".into())]).unwrap_err();
+        let error = fill_config(
+            &mut config,
+            &vec![("scope".into(), r#""private-fill""#.into())],
+        )
+        .unwrap_err();
         assert!(!error.contains("private"));
     }
 
@@ -753,3 +829,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/protocol_auth_parity.rs"]
+mod protocol_auth_parity;

@@ -48,6 +48,7 @@ fn every_class_round_trips_through_the_load_rules() {
         (p::CALLER_HOLDER, SCOPE_WALK, MONEY_UNIT, "xyz_kind"),
         (p::CALLER_SIGNED, SCOPE_WALK, MONEY_UNIT, "xyz_kind"),
         (p::CALLER_ANYONE, SCOPE_NONE, MONEY_NONE, ""),
+        (p::CALLER_PUBLIC, SCOPE_NONE, MONEY_NONE, ""),
     ] {
         let mut out = Reply::new();
         route1::write_route(
@@ -77,15 +78,12 @@ fn every_class_round_trips_through_the_load_rules() {
         assert_eq!((a, kind), (admission(scope, money), walk.as_bytes()));
         let c: p::RouteCallerRec = recs[2].pod().expect("caller");
         assert_eq!((c.route, c.class), (1, class));
-        // The written route is what the contract's rules accept under the class's mask.
-        let judged = RouteRec {
-            auth: route1::caller_mask(class, r.flags),
-            ..r
-        };
+        // The written route is what the contract's load rules accept for the class.
         assert_eq!(
-            route1::check(
-                &judged,
+            route1::check_caller(
+                &r,
                 Some(&a),
+                class,
                 Has {
                     walk_kind: !kind.is_empty(),
                     ..has()
@@ -119,9 +117,28 @@ fn money_without_a_principal_is_refused_and_nothing_is_written() {
         "/x",
         &admission(SCOPE_NONE, MONEY_NONE),
         "",
-        4,
+        5,
         has(),
     );
     assert_eq!(got, Err(WriteFault::Caller));
+    assert!(out.as_bytes().is_empty());
+}
+
+#[test]
+fn public_is_refused_where_scope_or_money_apply() {
+    let mut out = Reply::new();
+    let got = route1::write_route(
+        &mut out,
+        &route(),
+        "/x",
+        &admission(SCOPE_WALK, MONEY_UNIT),
+        "xyz_kind",
+        p::CALLER_PUBLIC,
+        has(),
+    );
+    assert_eq!(
+        got,
+        Err(WriteFault::Rule(RouteFault::OpenCallerScopedOrBilled))
+    );
     assert!(out.as_bytes().is_empty());
 }

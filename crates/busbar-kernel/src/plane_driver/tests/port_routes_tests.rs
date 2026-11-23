@@ -8,11 +8,11 @@ use std::sync::Mutex;
 
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_abi::plane::{
-    ADMIN_HYDRATE, AUTH_OPERATOR, AUTH_OPTIONAL, AUTH_PRINCIPAL, AUTH_PUBLIC, AUTH_TICKET,
-    ROUTE_ADMIN, ROUTE_CATALOG, ROUTE_LINE, ROUTE_RECOVERY, ROUTE_UPGRADE, RQ_RECOVERY,
+    ADMIN_HYDRATE, ROUTE_ADMIN, ROUTE_CATALOG, ROUTE_LINE, ROUTE_RECOVERY, ROUTE_UPGRADE,
+    RQ_RECOVERY,
 };
 use busbar_ports::plane::{
-    PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
+    route_who, PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
 };
 use busbar_ports::{CallCx, PortError};
 
@@ -78,8 +78,8 @@ fn a_mounted_route_carries_the_record_its_plane_stated() {
     use crate::auth::route_record::{Money, RecordRefused, RouteClass, Scope, Who};
     let table = plan(
         &[
-            route(1, 0, AUTH_PRINCIPAL, "/v1/chat"),
-            route(2, ROUTE_CATALOG, AUTH_PRINCIPAL, "/v1/models"),
+            route(1, 0, route_who::PRINCIPAL, "/v1/chat"),
+            route(2, ROUTE_CATALOG, route_who::PRINCIPAL, "/v1/models"),
         ],
         None,
         &none,
@@ -93,7 +93,7 @@ fn a_mounted_route_carries_the_record_its_plane_stated() {
     assert_eq!(table.data[1].record.scope, Scope::walk("pool"));
 
     // A port that states no admission for a route mounts nothing: the plane is refused.
-    let silent = port(&[route(7, 0, AUTH_PRINCIPAL, "/x")], None, false);
+    let silent = port(&[route(7, 0, route_who::PRINCIPAL, "/x")], None, false);
     assert_eq!(
         super::plan(&silent, &none).unwrap_err(),
         RouteRefused::NoAdmission { route: 7 }
@@ -103,7 +103,7 @@ fn a_mounted_route_carries_the_record_its_plane_stated() {
     // catalog a public caller could list has no key to walk a scope for.
     assert_eq!(
         plan(
-            &[route(2, ROUTE_CATALOG, AUTH_PUBLIC, "/v1/models")],
+            &[route(2, ROUTE_CATALOG, route_who::PUBLIC, "/v1/models")],
             None,
             &none
         )
@@ -123,7 +123,7 @@ fn a_mounted_route_carries_the_record_its_plane_stated() {
 #[test]
 fn restricted_key_kinds_are_the_kinds_mounted_route_records_state() {
     use crate::governance::plane_declares_kind;
-    let mut selects = route(1, 0, AUTH_PRINCIPAL, "/plane-a");
+    let mut selects = route(1, 0, route_who::PRINCIPAL, "/plane-a");
     selects.resource_kinds = vec![Box::<str>::from("x4_mounted_tool")].into();
     assert!(!plane_declares_kind("x4_mounted_tool"));
     plan(&[selects], None, &none).unwrap();
@@ -133,14 +133,14 @@ fn restricted_key_kinds_are_the_kinds_mounted_route_records_state() {
     );
 
     // A plane whose routes cannot all be mounted declares none of its kinds.
-    let mut refused_selects = route(1, 0, AUTH_PRINCIPAL, "/plane-b");
+    let mut refused_selects = route(1, 0, route_who::PRINCIPAL, "/plane-b");
     refused_selects.resource_kinds = vec![Box::<str>::from("x4_refused_agent")].into();
     assert_eq!(
         plan(
             &[
                 refused_selects,
-                route(2, ROUTE_LINE, AUTH_PRINCIPAL, "/l1"),
-                route(3, ROUTE_LINE, AUTH_PRINCIPAL, "/l2"),
+                route(2, ROUTE_LINE, route_who::PRINCIPAL, "/l1"),
+                route(3, ROUTE_LINE, route_who::PRINCIPAL, "/l2"),
             ],
             None,
             &none
@@ -152,7 +152,7 @@ fn restricted_key_kinds_are_the_kinds_mounted_route_records_state() {
 
     // A catalog walking `pool` declares `pool` as it declares any kind: no kind is privileged.
     plan(
-        &[route(2, ROUTE_CATALOG, AUTH_PRINCIPAL, "/v1/models")],
+        &[route(2, ROUTE_CATALOG, route_who::PRINCIPAL, "/v1/models")],
         None,
         &none,
     )
@@ -176,8 +176,8 @@ fn role_binding_plane_scope_checked_kinds_are_declared_at_mount() {
     };
     assert!(checked(
         &[
-            route(1, ROUTE_LINE, AUTH_PRINCIPAL, "/l1"),
-            route(2, ROUTE_LINE, AUTH_PRINCIPAL, "/l2"),
+            route(1, ROUTE_LINE, route_who::PRINCIPAL, "/l1"),
+            route(2, ROUTE_LINE, route_who::PRINCIPAL, "/l2"),
         ],
         "toolkind_refused_tool",
     )
@@ -186,7 +186,7 @@ fn role_binding_plane_scope_checked_kinds_are_declared_at_mount() {
 
     assert!(!plane_declares_kind("toolkind_mounted_tool"));
     checked(
-        &[route(1, 0, AUTH_PRINCIPAL, "/plane-a")],
+        &[route(1, 0, route_who::PRINCIPAL, "/plane-a")],
         "toolkind_mounted_tool",
     )
     .unwrap();
@@ -198,7 +198,7 @@ fn role_binding_plane_scope_checked_kinds_are_declared_at_mount() {
 
 #[test]
 fn resource_metadata_cannot_activate_unsupported_or_ambiguous_mounts() {
-    let mut r = route(1, 0, AUTH_PRINCIPAL, "/x");
+    let mut r = route(1, 0, route_who::PRINCIPAL, "/x");
     r.resource_kinds = vec![Box::<str>::from("pool")].into();
     assert_eq!(
         plan(&[r.clone()], None, &none).unwrap().data[0].resource_kinds,
@@ -213,9 +213,9 @@ fn resource_metadata_cannot_activate_unsupported_or_ambiguous_mounts() {
         assert!(plan(&[r.clone()], None, &none).is_err());
     }
     r.resource_kinds = vec![Box::<str>::from("pool")].into();
-    r.auth = AUTH_PUBLIC;
+    r.auth = route_who::PUBLIC;
     assert!(plan(&[r.clone()], None, &none).is_err());
-    r.auth = AUTH_PRINCIPAL;
+    r.auth = route_who::PRINCIPAL;
     r.flags = ROUTE_UPGRADE;
     assert!(plan(&[r], None, &none).is_err());
 }
@@ -223,12 +223,12 @@ fn resource_metadata_cannot_activate_unsupported_or_ambiguous_mounts() {
 #[test]
 fn routes_are_mounted_where_their_flags_say_and_line_and_recovery_are_never_mounted() {
     let routes = [
-        route(1, 0, AUTH_PRINCIPAL, "/v1/chat"),
-        route(2, ROUTE_CATALOG, AUTH_PRINCIPAL, "/v1/models"),
-        route(3, ROUTE_ADMIN, AUTH_OPERATOR, "/stats"),
-        route(4, ROUTE_UPGRADE, AUTH_PRINCIPAL, "/v1/realtime"),
-        route(5, ROUTE_LINE, AUTH_PRINCIPAL, "/line"),
-        route(6, ROUTE_RECOVERY, AUTH_PRINCIPAL, "/v1/poll"),
+        route(1, 0, route_who::PRINCIPAL, "/v1/chat"),
+        route(2, ROUTE_CATALOG, route_who::PRINCIPAL, "/v1/models"),
+        route(3, ROUTE_ADMIN, route_who::OPERATOR, "/stats"),
+        route(4, ROUTE_UPGRADE, route_who::PRINCIPAL, "/v1/realtime"),
+        route(5, ROUTE_LINE, route_who::PRINCIPAL, "/line"),
+        route(6, ROUTE_RECOVERY, route_who::PRINCIPAL, "/v1/poll"),
     ];
     let p = plan(&routes, Some("{}"), &none).unwrap();
     let ids = |v: &[super::Mounted]| v.iter().map(|m| m.route).collect::<Vec<_>>();
@@ -248,13 +248,24 @@ fn routes_are_mounted_where_their_flags_say_and_line_and_recovery_are_never_moun
 #[test]
 fn a_mounted_route_carries_its_effective_classes_and_the_operators_choice_wins_inside_the_mask() {
     // A key or a ticket: the one pair of callers the route record lets share a route.
-    let routes = [route(1, 0, AUTH_PRINCIPAL | AUTH_TICKET, "/x")];
+    let routes = [route(1, 0, route_who::PRINCIPAL | route_who::TICKET, "/x")];
+    // By default the lowest bit: no class adds TICKET (an issued credential is a step of the HOLDER chain).
     let by_default = plan(&routes, None, &none).unwrap();
-    assert_eq!(by_default.data[0].effective, AUTH_PRINCIPAL | AUTH_TICKET);
-    let chosen = plan(&routes, None, &|r| (r == 1).then_some(AUTH_PRINCIPAL)).unwrap();
-    assert_eq!(chosen.data[0].effective, AUTH_PRINCIPAL);
+    assert_eq!(by_default.data[0].effective, route_who::PRINCIPAL);
+    let chosen = plan(&routes, None, &|r| (r == 1).then_some(route_who::PRINCIPAL)).unwrap();
+    assert_eq!(chosen.data[0].effective, route_who::PRINCIPAL);
+    let chosen = plan(&routes, None, &|r| (r == 1).then_some(route_who::TICKET)).unwrap();
+    assert_eq!(chosen.data[0].effective, route_who::TICKET);
+    let both = route_who::PRINCIPAL | route_who::TICKET;
+    let chosen = plan(&routes, None, &|r| (r == 1).then_some(both)).unwrap();
+    assert_eq!(chosen.data[0].effective, both);
     // A mask that mixes an optional caller with a key is not a record: the plane is refused.
-    let mixed = [route(1, 0, AUTH_PRINCIPAL | AUTH_OPTIONAL, "/x")];
+    let mixed = [route(
+        1,
+        0,
+        route_who::PRINCIPAL | route_who::OPTIONAL,
+        "/x",
+    )];
     assert_eq!(
         plan(&mixed, None, &none).unwrap_err(),
         RouteRefused::Record {
@@ -271,21 +282,21 @@ fn a_route_with_no_usable_class_or_a_class_outside_its_mask_refuses_the_plane() 
         plan(&none_usable, None, &none).unwrap_err(),
         RouteRefused::Classes { route: 1 }
     );
-    let outside = [route(2, 0, AUTH_PRINCIPAL, "/x")];
+    let outside = [route(2, 0, route_who::PRINCIPAL, "/x")];
     assert_eq!(
-        plan(&outside, None, &|_| Some(AUTH_PUBLIC)).unwrap_err(),
+        plan(&outside, None, &|_| Some(route_who::PUBLIC)).unwrap_err(),
         RouteRefused::Classes { route: 2 }
     );
 }
 
 #[test]
 fn admin_routes_need_the_operator_class_and_an_openapi_fragment() {
-    let routes = [route(3, ROUTE_ADMIN, AUTH_OPERATOR, "/stats")];
+    let routes = [route(3, ROUTE_ADMIN, route_who::OPERATOR, "/stats")];
     assert_eq!(
         plan(&routes, None, &none).unwrap_err(),
         RouteRefused::AdminWithoutOpenapi
     );
-    let wrong = [route(3, ROUTE_ADMIN, AUTH_PRINCIPAL, "/stats")];
+    let wrong = [route(3, ROUTE_ADMIN, route_who::PRINCIPAL, "/stats")];
     assert_eq!(
         plan(&wrong, Some("{}"), &none).unwrap_err(),
         RouteRefused::AdminAuth { route: 3 }
@@ -300,7 +311,7 @@ fn flags_that_do_not_combine_refuse_the_plane() {
         ROUTE_RECOVERY | ROUTE_UPGRADE,
         ROUTE_ADMIN | ROUTE_CATALOG,
     ] {
-        let routes = [route(9, flags, AUTH_OPERATOR, "/x")];
+        let routes = [route(9, flags, route_who::OPERATOR, "/x")];
         assert_eq!(
             plan(&routes, Some("{}"), &none).unwrap_err(),
             RouteRefused::Flags { route: 9 },
@@ -325,8 +336,8 @@ fn a_conflicting_route_set_refuses_the_plane_naming_both_patterns() {
     ];
     for (first, second) in conflicting {
         let routes = [
-            route(1, 0, AUTH_PRINCIPAL, first),
-            route(2, 0, AUTH_PRINCIPAL, second),
+            route(1, 0, route_who::PRINCIPAL, first),
+            route(2, 0, route_who::PRINCIPAL, second),
         ];
         let error = plan(&routes, None, &none)
             .expect_err(&format!("{first} beside {second} must be refused"))
@@ -337,18 +348,18 @@ fn a_conflicting_route_set_refuses_the_plane_naming_both_patterns() {
         );
     }
 
-    let mut post = route(2, 0, AUTH_PRINCIPAL, "/same/path");
+    let mut post = route(2, 0, route_who::PRINCIPAL, "/same/path");
     post.methods = 2;
     for routes in [
         vec![
-            route(1, 0, AUTH_PRINCIPAL, "/model/{model}/converse"),
-            route(2, 0, AUTH_PRINCIPAL, "/model/list"),
-            route(3, 0, AUTH_PRINCIPAL, "/model/{model}/invoke"),
+            route(1, 0, route_who::PRINCIPAL, "/model/{model}/converse"),
+            route(2, 0, route_who::PRINCIPAL, "/model/list"),
+            route(3, 0, route_who::PRINCIPAL, "/model/{model}/invoke"),
         ],
-        vec![route(1, 0, AUTH_PRINCIPAL, "/same/path"), post],
+        vec![route(1, 0, route_who::PRINCIPAL, "/same/path"), post],
         vec![
-            route(1, 0, AUTH_PRINCIPAL, "/src/{*filepath}"),
-            route(2, 0, AUTH_PRINCIPAL, "/src/static"),
+            route(1, 0, route_who::PRINCIPAL, "/src/{*filepath}"),
+            route(2, 0, route_who::PRINCIPAL, "/src/static"),
         ],
     ] {
         plan(&routes, None, &none).expect("a mountable route set is admitted");
@@ -362,9 +373,9 @@ fn a_conflicting_route_set_refuses_the_plane_naming_both_patterns() {
 #[test]
 fn a_route_on_a_reserved_issuer_path_refuses_the_plane_naming_route_and_path() {
     let reserved = ["/authorize".to_owned(), "/token".to_owned()];
-    let mut get = route(2, 0, AUTH_PRINCIPAL, "/authorize");
+    let mut get = route(2, 0, route_who::PRINCIPAL, "/authorize");
     get.methods = 1;
-    let mut post = route(1, 0, AUTH_PRINCIPAL, "/token");
+    let mut post = route(1, 0, route_who::PRINCIPAL, "/token");
     post.methods = 2;
     for (claim, id, path) in [(post, 1, "/token"), (get, 2, "/authorize")] {
         let table =
@@ -385,7 +396,7 @@ fn a_route_on_a_reserved_issuer_path_refuses_the_plane_naming_route_and_path() {
         );
     }
     let upgrade = plan(
-        &[route(3, ROUTE_UPGRADE, AUTH_PRINCIPAL, "/token")],
+        &[route(3, ROUTE_UPGRADE, route_who::PRINCIPAL, "/token")],
         None,
         &none,
     )
@@ -396,9 +407,9 @@ fn a_route_on_a_reserved_issuer_path_refuses_the_plane_naming_route_and_path() {
     );
     let beside = plan(
         &[
-            route(1, 0, AUTH_PRINCIPAL, "/{name}"),
-            route(2, 0, AUTH_PRINCIPAL, "/token/{id}"),
-            route(3, 0, AUTH_PRINCIPAL, "/v1/token"),
+            route(1, 0, route_who::PRINCIPAL, "/{name}"),
+            route(2, 0, route_who::PRINCIPAL, "/token/{id}"),
+            route(3, 0, route_who::PRINCIPAL, "/v1/token"),
         ],
         None,
         &none,
@@ -418,13 +429,13 @@ fn a_route_on_a_reserved_issuer_path_refuses_the_plane_naming_route_and_path() {
 /// is not a claim on it.
 #[test]
 fn a_route_on_the_delegate_surface_refuses_the_plane_naming_route_and_path() {
-    let mut post = route(1, 0, AUTH_PRINCIPAL, "/auth/delegate");
+    let mut post = route(1, 0, route_who::PRINCIPAL, "/auth/delegate");
     post.methods = busbar_contract::abi::transport::route::METHOD_POST;
-    let get = route(2, 0, AUTH_PRINCIPAL, "/auth/delegate");
-    let mut delete = route(3, 0, AUTH_PRINCIPAL, "/auth/delegate/{id}");
+    let get = route(2, 0, route_who::PRINCIPAL, "/auth/delegate");
+    let mut delete = route(3, 0, route_who::PRINCIPAL, "/auth/delegate/{id}");
     delete.methods = busbar_contract::abi::transport::route::METHOD_DELETE;
-    let under = route(4, 0, AUTH_PRINCIPAL, "/auth/delegate/{*rest}");
-    let upgrade = route(5, ROUTE_UPGRADE, AUTH_PRINCIPAL, "/auth/delegate");
+    let under = route(4, 0, route_who::PRINCIPAL, "/auth/delegate/{*rest}");
+    let upgrade = route(5, ROUTE_UPGRADE, route_who::PRINCIPAL, "/auth/delegate");
     for (claim, id, path) in [
         (post, 1, "/auth/delegate"),
         (get, 2, "/auth/delegate"),
@@ -451,9 +462,9 @@ fn a_route_on_the_delegate_surface_refuses_the_plane_naming_route_and_path() {
     }
     plan(
         &[
-            route(1, 0, AUTH_PRINCIPAL, "/auth/{name}"),
-            route(2, 0, AUTH_PRINCIPAL, "/auth/delegates"),
-            route(3, 0, AUTH_PRINCIPAL, "/v1/auth/delegate"),
+            route(1, 0, route_who::PRINCIPAL, "/auth/{name}"),
+            route(2, 0, route_who::PRINCIPAL, "/auth/delegates"),
+            route(3, 0, route_who::PRINCIPAL, "/v1/auth/delegate"),
         ],
         None,
         &none,
@@ -474,8 +485,8 @@ fn parameters_named_differently_at_one_position_conflict_only_when_the_routes_ar
         ("/cmd/{tool}", "/cmd/{xxx}/{sub}"),
     ] {
         let routes = [
-            route(1, 0, AUTH_PRINCIPAL, first),
-            route(2, 0, AUTH_PRINCIPAL, second),
+            route(1, 0, route_who::PRINCIPAL, first),
+            route(2, 0, route_who::PRINCIPAL, second),
         ];
         plan(&routes, None, &none)
             .unwrap_or_else(|e| panic!("{first} beside {second} mounts: {e}"));
@@ -485,8 +496,8 @@ fn parameters_named_differently_at_one_position_conflict_only_when_the_routes_ar
         ("/user_{name}", "/user_{bar}"),
     ] {
         let routes = [
-            route(1, 0, AUTH_PRINCIPAL, first),
-            route(2, 0, AUTH_PRINCIPAL, second),
+            route(1, 0, route_who::PRINCIPAL, first),
+            route(2, 0, route_who::PRINCIPAL, second),
         ];
         let error = plan(&routes, None, &none)
             .expect_err(&format!("{first} beside {second} must be refused"))
@@ -501,8 +512,8 @@ fn parameters_named_differently_at_one_position_conflict_only_when_the_routes_ar
 #[test]
 fn more_than_one_line_route_refuses_the_plane() {
     let routes = [
-        route(1, ROUTE_LINE, AUTH_PRINCIPAL, "/a"),
-        route(2, ROUTE_LINE, AUTH_PRINCIPAL, "/b"),
+        route(1, ROUTE_LINE, route_who::PRINCIPAL, "/a"),
+        route(2, ROUTE_LINE, route_who::PRINCIPAL, "/b"),
     ];
     assert_eq!(
         plan(&routes, None, &none).unwrap_err(),
@@ -513,7 +524,7 @@ fn more_than_one_line_route_refuses_the_plane() {
 #[test]
 fn the_recovery_request_is_a_principal_request_on_the_recovery_route_carrying_the_work_reference() {
     let m = plan(
-        &[route(6, ROUTE_RECOVERY, AUTH_PRINCIPAL, "/v1/poll")],
+        &[route(6, ROUTE_RECOVERY, route_who::PRINCIPAL, "/v1/poll")],
         None,
         &none,
     )
@@ -523,7 +534,7 @@ fn the_recovery_request_is_a_principal_request_on_the_recovery_route_carrying_th
     assert_eq!(req.route, 6);
     assert_eq!(req.flags & RQ_RECOVERY, RQ_RECOVERY);
     assert_eq!(req.work, "ref-1");
-    assert_eq!(req.auth, AUTH_PRINCIPAL);
+    assert_eq!(req.auth, route_who::PRINCIPAL);
     assert_eq!(req.identity, identity);
     assert_eq!(
         (req.method, req.path, req.request_id, req.carrier),
@@ -536,7 +547,7 @@ fn the_recovery_request_is_a_principal_request_on_the_recovery_route_carrying_th
 #[test]
 fn the_recovery_request_carries_the_path_and_query_of_the_work_target() {
     let m = plan(
-        &[route(6, ROUTE_RECOVERY, AUTH_PRINCIPAL, "/v1/jobs")],
+        &[route(6, ROUTE_RECOVERY, route_who::PRINCIPAL, "/v1/jobs")],
         None,
         &none,
     )
@@ -706,7 +717,7 @@ fn a_plane_declares_the_config_budget_for_its_own_admin_route() {
     use busbar_contract::route::method_bit;
     let admin = |id: u32, methods: u32, pattern: &str| RouteInfo {
         methods,
-        ..route(id, ROUTE_ADMIN, AUTH_OPERATOR, pattern)
+        ..route(id, ROUTE_ADMIN, route_who::OPERATOR, pattern)
     };
     let (get, post) = (method_bit("GET"), method_bit("POST"));
     let routes = [

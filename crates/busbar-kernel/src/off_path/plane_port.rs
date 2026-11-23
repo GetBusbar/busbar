@@ -66,6 +66,7 @@ impl PortDriver {
             mounted,
             tickets: Arc::new(NoTickets),
             ticket_desk: None,
+            root_term: None,
             usage,
             fee_units,
             classes: declared,
@@ -223,7 +224,7 @@ fn route_index(routes: &PortRoutes) -> BTreeMap<u32, Arc<Mounted>> {
     index
 }
 
-/// Declare the credential carriers of one admitted auth instance (its `D_CRED_HEADER*`), before any route is
+/// Declare the credential carriers of one admitted auth instance (its `D_CARRIER` fields), before any route is
 /// served under the generation that admits it. A name that is not a header field name declares nothing.
 /// Off the request path: the composition root declares them as it admits a generation's auth
 /// instances (`busbar::root::min3_auth`, `declare_auth_carriers`).

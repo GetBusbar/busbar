@@ -219,7 +219,7 @@ fn a_plane_kind_row_carries_its_registry_key() {
 }
 
 // DD-5: a plane instance's describe serves the words a provider entry's `protocol` names it by, as
-// the plane's own image stated them (its D_DIALECT items, in describe order). The lists below are
+// the plane's own image stated them (its D_PROVIDER_PROTOCOL items, in describe order). The lists below are
 // the planes' own describe lists (plane-decisions `tail::DIALECTS`, plane-streaming `DIALECTS`, the
 // LLM plane's codec dialects): core names none of them.
 const DECISIONS_WORDS: [&str; 4] = ["jev", "nanojev", "beta-decisions", "openai-decisions"];

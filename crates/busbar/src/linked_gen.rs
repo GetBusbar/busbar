@@ -76,13 +76,16 @@ pub const RETIRED_AXES: &[&str] = &[
 /// The manifest table that assigns the outbound carriers.
 pub const CARRIERS_TABLE: &str = "package.metadata.busbar.carriers";
 
-/// Each key of [`CARRIERS_TABLE`] and the carrier constant it names (`busbar_plugin_abi::plane`). The child-process
+/// Each key of [`CARRIERS_TABLE`] and the path of the carrier constant it names (core_carrier for http/grpc/websocket, CARRIER_DATAGRAM for rtc). The child-process
 /// carrier is core's own and has no key.
 pub const CARRIER_KEYS: &[(&str, &str)] = &[
-    ("http", "CARRIER_HTTP"),
-    ("grpc", "CARRIER_GRPC"),
-    ("websocket", "CARRIER_WEBSOCKET"),
-    ("rtc", "CARRIER_RTC"),
+    ("http", "::busbar_ports::plane::core_carrier::HTTP"),
+    ("grpc", "::busbar_ports::plane::core_carrier::GRPC"),
+    (
+        "websocket",
+        "::busbar_ports::plane::core_carrier::WEBSOCKET",
+    ),
+    ("rtc", "::busbar_plugin_abi::plane::CARRIER_DATAGRAM"),
 ];
 
 /// The carrier constant [`CARRIER_KEYS`] names for `key` of `table`. Refused: a key that is no carrier (the
@@ -598,7 +601,7 @@ pub fn linked_source(
             .map(|(_, path)| path.clone())
             .unwrap_or_else(|| ident(krate));
         out.push_str(&format!(
-            "    crate::root::min3_framers::LinkedCarrier {{ carrier: ::busbar_plugin_abi::plane::{constant}, \
+            "    crate::root::min3_framers::LinkedCarrier {{ carrier: {constant}, \
              admit: || ::busbar_plugin_loader::admit::admit_linked(&{entry}::PLUGIN) }},\n"
         ));
     }
@@ -613,7 +616,7 @@ pub fn linked_source(
     );
     for (_, constant, identity) in installed_carrier_rows(manifest) {
         out.push_str(&format!(
-            "    crate::root::min3_framers::InstalledCarrier {{ carrier: ::busbar_plugin_abi::plane::{constant}, \
+            "    crate::root::min3_framers::InstalledCarrier {{ carrier: {constant}, \
              identity: {identity:?} }},\n"
         ));
     }

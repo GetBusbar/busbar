@@ -2,8 +2,9 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
-use busbar_plugin_abi::plane::{
-    CARRIER_GRPC, CARRIER_HTTP, CARRIER_RTC, CARRIER_STDIO, CARRIER_WEBSOCKET,
+use busbar_plugin_abi::plane::{CARRIER_DATAGRAM, CARRIER_STDIO};
+use busbar_ports::plane::core_carrier::{
+    GRPC as CARRIER_GRPC, HTTP as CARRIER_HTTP, WEBSOCKET as CARRIER_WEBSOCKET,
 };
 
 fn declared(scheme: &str, secured: bool, default_port: u16) -> DeclaredScheme {
@@ -139,11 +140,23 @@ fn the_explicit_carriers_follow_the_declarations() {
     for (row, refused) in [
         (
             &on_stream,
-            &[CARRIER_WEBSOCKET, CARRIER_RTC, CARRIER_STDIO, 6, u32::MAX][..],
+            &[
+                CARRIER_WEBSOCKET,
+                CARRIER_DATAGRAM,
+                CARRIER_STDIO,
+                6,
+                u32::MAX,
+            ][..],
         ),
         (
             &on_messages,
-            &[CARRIER_HTTP, CARRIER_GRPC, CARRIER_RTC, CARRIER_STDIO, 7][..],
+            &[
+                CARRIER_HTTP,
+                CARRIER_GRPC,
+                CARRIER_DATAGRAM,
+                CARRIER_STDIO,
+                7,
+            ][..],
         ),
     ] {
         for carrier in refused {
@@ -282,7 +295,7 @@ fn a_protocol_word_picks_the_carrier_whose_transport_declares_it() {
 fn before_the_declared_table_every_word_is_uncarried() {
     assert_eq!(carrier_of_protocol("x-proto"), UNCARRIED);
     assert_ne!(UNCARRIED, CARRIER_DEFAULT);
-    for kept in [busbar_plugin_abi::plane::CARRIER_DATAGRAM, CARRIER_STDIO] {
+    for kept in [CARRIER_DATAGRAM, CARRIER_STDIO] {
         assert_ne!(UNCARRIED, kept, "a carrier number the interface keeps");
     }
 }

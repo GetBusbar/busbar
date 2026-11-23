@@ -7,15 +7,20 @@ use busbar_plugin_abi::auth::{STYLE_CALLER, STYLE_SCOPE};
 use super::*;
 use crate::config::min3::{UpstreamAuthCfg, UpstreamAuthForm};
 
-fn header_row(dialect: &str, key_header: Option<&str>) -> DialectAuthOwned {
-    DialectAuthOwned {
-        dialect: dialect.into(),
-        present: PresentationOwned::Header {
-            key_header: key_header.map(Box::from),
-            own_header: None,
-            passthrough_header: None,
-            families: Vec::new(),
-        },
+/// A plane's stated binding for `word` (D_PROTOCOL_AUTH): a header-carried key when `key_header` is set, else a
+/// bearer, in the settings shape the bundled planes state.
+fn header_row(word: &str, key_header: Option<&str>) -> ProtocolAuth {
+    let (style, header) = match key_header {
+        Some(h) => ("api-key", format!("\"header\":\"{h}\",")),
+        None => ("bearer", String::new()),
+    };
+    ProtocolAuth {
+        word: word.into(),
+        style: style.into(),
+        settings: format!(
+            "{{{header}\"own\":{{}},\"passthrough\":{{}},\"families\":[],\"protocol\":\"{word}\"}}"
+        )
+        .into(),
     }
 }
 
@@ -42,7 +47,7 @@ fn member<'a>(plane: &'a str, provider: &'a str) -> MemberView<'a> {
     }
 }
 
-fn rows() -> Vec<(&'static str, Vec<DialectAuthOwned>)> {
+fn rows() -> Vec<(&'static str, Vec<ProtocolAuth>)> {
     vec![(
         "models",
         vec![
@@ -64,7 +69,7 @@ fn styles() -> Vec<(&'static str, Vec<&'static str>)> {
 fn plan<'a>(
     members: &'a [MemberView<'a>],
     providers: &'a [ProviderView<'a>],
-    rows: &'a [(&'a str, Vec<DialectAuthOwned>)],
+    rows: &'a [(&'a str, Vec<ProtocolAuth>)],
     styles: &'a [(&'a str, Vec<&'a str>)],
     operator: &'a [OperatorAuth<'a>],
 ) -> ProviderPlan<'a> {
@@ -142,7 +147,7 @@ fn no_row_for_a_keyed_provider_refuses_with_todays_text() {
         .unwrap();
     assert_eq!(
         err,
-        ["member 'm': provider 'p' states no `auth:` and its plane declares no default style for the wire format 'cohere'"]
+        ["member 'm': provider 'p' states no `auth:` and its plane states no outbound binding for the protocol 'cohere'"]
     );
 }
 
@@ -182,7 +187,7 @@ fn an_explicit_binding_of_the_rows_style_gets_the_absent_core_keys() {
         settings_keys: vec!["own"],
     }];
     let got = bind_providers(&plan(&members, &providers, &rows, &styles, &op)).unwrap();
-    let keys: Vec<_> = got.fills["mine"].iter().map(|(k, _)| *k).collect();
+    let keys: Vec<_> = got.fills["mine"].iter().map(|(k, _)| k.as_str()).collect();
     assert_eq!(keys, ["passthrough", "families", "protocol"]);
 }
 
@@ -608,4 +613,71 @@ fn frame_auth_caller_member_binding_is_refused() {
         .expect("caller frame styles are refused");
     assert_eq!(refused.len(), 1);
     assert!(refused[0].contains("STYLE_FRAME"));
+}
+
+/// D-CORE-KNOWS-KINDS: a plane's stated binding is bound as stated. Its style word is one core has never seen
+/// (resolved only through the admitted auth image declaring it), its settings reach the instance config byte for
+/// byte, and its credential is the provider entry's own `api_key` reference: the stated binding never carries or
+/// names a secret value, so the plane never holds one.
+#[test]
+fn a_stated_binding_is_bound_opaque_with_the_providers_own_credential() {
+    let settings = r#"{"zeta":[1,{"x":"y"}],"alpha":"keep order"}"#;
+    let rows = vec![(
+        "models",
+        vec![ProtocolAuth {
+            word: "word-core-never-saw".into(),
+            style: "style-core-never-saw".into(),
+            settings: settings.into(),
+        }],
+    )];
+    let styles = vec![("some-auth-image", vec!["style-core-never-saw"])];
+    let providers = [provider("p", "word-core-never-saw")];
+    let members = [member("models1", "p")];
+    let got = bind_providers(&plan(&members, &providers, &rows, &styles, &[])).unwrap();
+    assert_eq!(got.implicit.len(), 1);
+    let one = &got.implicit[0];
+    assert_eq!(
+        (&*one.name, &*one.module, &*one.style),
+        (
+            "p-word-core-never-saw-outbound",
+            "some-auth-image",
+            "style-core-never-saw"
+        )
+    );
+    assert!(matches!(&one.credential, CredentialFrom::ProviderApiKey(name) if &**name == "p"));
+    assert_eq!(
+        one.config_json(Some(r#"{"$secret":7}"#)),
+        format!(
+            r#"{{"style":"style-core-never-saw","credential":{{"$secret":7}},"settings":{settings}}}"#
+        )
+    );
+}
+
+/// A stated style no admitted auth image declares refuses the implicit binding naming it, as an operator binding
+/// of that style would be refused; a keyless provider takes no stated binding at all.
+#[test]
+fn a_stated_style_nobody_declares_refuses_and_a_keyless_provider_binds_nothing() {
+    let rows = vec![(
+        "models",
+        vec![ProtocolAuth {
+            word: "w".into(),
+            style: "undeclared".into(),
+            settings: "{}".into(),
+        }],
+    )];
+    let styles = styles();
+    let providers = [provider("p", "w")];
+    let members = [member("models1", "p")];
+    let err = bind_providers(&plan(&members, &providers, &rows, &styles, &[]))
+        .err()
+        .unwrap();
+    assert_eq!(err.len(), 1);
+    assert!(err[0].contains("`auth.p-w-outbound`"), "{err:?}");
+    assert!(err[0].contains("`undeclared`"), "{err:?}");
+
+    let mut keyless = provider("p", "w");
+    keyless.has_api_key = false;
+    let providers = [keyless];
+    let got = bind_providers(&plan(&members, &providers, &rows, &styles, &[])).unwrap();
+    assert!(got.implicit.is_empty() && got.by_attempt.is_empty());
 }

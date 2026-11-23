@@ -21,9 +21,9 @@ use busbar_contract::storage::{StorageAccount, StorageDenied, StorageSource};
 use busbar_core_connector::native_dial::{
     locate, NativeCarrier, NativeConnection, NativeDial, NativeHead,
 };
-use busbar_plugin_abi::plane::CARRIER_HTTP;
 use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
+use busbar_ports::plane::core_carrier::HTTP as CARRIER_HTTP;
 
 /// A storage account that counts what is reserved and not yet released.
 #[derive(Default)]

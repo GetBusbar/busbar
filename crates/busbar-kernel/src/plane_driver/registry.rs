@@ -107,7 +107,7 @@ pub struct DescribedPlane<'a> {
     /// Its record attributes: each fact key it declared for core to fill (`D_FACT_KEY` with
     /// `FK_CORE_SERVED` or `FK_CORE_NAMED`), by its declared name, in declared order.
     pub record_attributes: &'a [(&'a str, busbar_contract::plane::AttributeSource)],
-    /// The upstream dialect words it declares (`D_DIALECT`), in declared order: the words a
+    /// The upstream dialect words it declares (`D_PROVIDER_PROTOCOL`), in declared order: the words a
     /// provider entry's `protocol` names this plane by ([`DialectWords`]).
     pub dialects: &'a [&'a str],
     /// The metric words it states on core's series (`D_METRIC_LABEL`): `(slot, word)`, in declared
@@ -124,7 +124,7 @@ pub struct DescribedPlane<'a> {
     pub want_keys: &'a [&'a str],
 }
 
-/// THE DIALECT WORDS THE ADMITTED PLANE IMAGES DECLARE (`D_DIALECT`), each with the one image that
+/// THE DIALECT WORDS THE ADMITTED PLANE IMAGES DECLARE (`D_PROVIDER_PROTOCOL`), each with the one image that
 /// declares it. A provider entry's `protocol` names exactly one plane (the entry has no type or
 /// plane field), so a dialect word is declared by one admitted plane only: the same class as two
 /// planes claiming one root term. Core lists no word and reads none; it compares the images' own

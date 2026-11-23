@@ -117,6 +117,7 @@ mod fleet;
 mod host_link;
 mod known_red;
 mod plugin_rules;
+mod protocol_opaque;
 mod rule13;
 mod supply;
 /// The crypto seam: `busbar-crypto` and `busbar-crypto-backend` (crate directories and packages).
@@ -185,6 +186,7 @@ fn main() -> ExitCode {
             "no-host-link" => host_link::no_host_link(rest),
             "plugin-rules" => plugin_rules::plugin_rules(rest),
             "core-boundary" => boundary::core_boundary(&root, rest),
+            "protocol-opaque" => protocol_opaque::protocol_opaque(&root),
             "plugin-boundary" => boundary::plugin_boundary(&root, rest),
             other => Err(format!(
                 "unknown check `{other}` (checks: {}; with arguments: {})",

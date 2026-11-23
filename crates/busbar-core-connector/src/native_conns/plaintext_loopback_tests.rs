@@ -18,7 +18,7 @@ use busbar_contract::abi::mechanism::rendering::{ReadBlob, ReadNeed};
 use busbar_contract::conn::{
     ConnError, Conns, DeclaredConns, InstanceId, NeedId, NeedRefusal, OpenDesc,
 };
-use busbar_plugin_abi::plane::CARRIER_HTTP;
+use busbar_ports::plane::core_carrier;
 use busbar_ports::transport::{
     ConnIn, EmitParts, TransportEvent, TransportOut, TransportPort, TransportSession,
 };
@@ -191,7 +191,7 @@ fn connector(judge: &Arc<Judge>) -> Connector {
             vec![NativeCarrier {
                 instance: Arc::from("unbegun"),
                 port: Arc::new(Unbegun),
-                carrier: CARRIER_HTTP,
+                carrier: core_carrier::HTTP,
                 stall_ms: None,
                 messages: false,
                 owned_head: Arc::from([]),

@@ -76,7 +76,7 @@ fn lent_on_native_route(chain: &NativeChain) -> Vec<String> {
         bytes::Bytes::new(),
         1,
     );
-    http.withhold(withheld_carriers(chain, None));
+    http.withhold(withheld_carriers(chain));
     lent_names(&http)
 }
 

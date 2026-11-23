@@ -5,15 +5,15 @@
 //! K10 core arms). The auth-plugin and message-plane image arms are on #217.
 //!
 //! W1-K10's core arms, over the kernel's `StoreConnections` and a fake authorization server behind an
-//! auth-plugin instance: BEGIN's URL carries S256 of the verifier core kept; the callback on the
-//! configured `redirect_uri` path runs COMPLETE with that verifier and stores the GRANT (STATUS CONN_READY); a
-//! GRANT_UPDATE replaces it; `invalid_grant` (R_CONNECT_REQUIRED) deletes it (CONN_NONE); REVOKE deletes it; an
+//! auth-plugin instance: BEGIN's URL carries S256 of the verifier the plugin minted and keeps in its STATE (core
+//! sends no PKCE); the callback on the configured `redirect_uri` path runs COMPLETE with core's nonce and that
+//! STATE and stores the GRANT (STATUS Ready); a
+//! GRANT_UPDATE replaces it; `invalid_grant` (R_CONNECT_REQUIRED) deletes it (status None); REVOKE deletes it; an
 //! `iss` mismatch is the security-check page; the grant survives a restart and is read by a second replica.
 
 use busbar_contract::secure::SecureVec;
-use busbar_kernel::connections::{pkce, settle_outbound, CallbackAnswer};
+use busbar_kernel::connections::{pkce, settle_outbound, CallbackAnswer, ConnStatus};
 use busbar_plugin_abi::fail::refused::R_CONNECT_REQUIRED;
-use busbar_plugin_abi::plane::{CONN_NONE, CONN_READY};
 use busbar_ports::auth::OutboundAnswer;
 use busbar_ports::PortError;
 
@@ -28,7 +28,7 @@ fn connect_core_arms() {
     let conns = deployment.connections();
     let who = plane();
 
-    // BEGIN / COMPLETE: one challenge, one verifier, one nonce, all core's.
+    // BEGIN / COMPLETE: the plugin's own challenge and verifier (through its STATE), one core nonce.
     assert_eq!(
         connect(&rt, &deployment, &conns, "&iss=https://as.example"),
         CallbackAnswer::Connected {
@@ -36,8 +36,14 @@ fn connect_core_arms() {
         }
     );
     let seen = deployment.seen();
-    let challenge = seen.challenge.clone().expect("L_CODE_CHALLENGE");
-    let verifier = seen.verifier.clone().expect("L_CODE_VERIFIER");
+    let challenge = seen
+        .challenge
+        .clone()
+        .expect("the plugin minted a challenge");
+    let verifier = seen
+        .verifier
+        .clone()
+        .expect("the plugin's STATE came back with its verifier");
     assert_eq!(pkce::code_challenge_s256(&verifier), challenge);
     assert_eq!(seen.begin_nonce, seen.complete_nonce);
     assert_eq!(
@@ -47,7 +53,7 @@ fn connect_core_arms() {
     );
     assert_eq!(
         rt.block_on(conns.status(&who, SUBJECT, CONNECTED)),
-        CONN_READY
+        ConnStatus::Ready
     );
     assert_eq!(
         rt.block_on(conns.grant(&who, SUBJECT, CONNECTED))
@@ -78,7 +84,7 @@ fn connect_core_arms() {
     let replica = deployment.connections();
     assert_eq!(
         rt.block_on(replica.status(&who, SUBJECT, CONNECTED)),
-        CONN_READY
+        ConnStatus::Ready
     );
 
     // `invalid_grant`: the refresh is refused R_CONNECT_REQUIRED and the grant is deleted.
@@ -93,7 +99,7 @@ fn connect_core_arms() {
     .expect("the grant is deleted");
     assert_eq!(
         rt.block_on(conns.status(&who, SUBJECT, CONNECTED)),
-        CONN_NONE
+        ConnStatus::None
     );
 
     // REVOKE deletes the grant.
@@ -107,7 +113,7 @@ fn connect_core_arms() {
         .expect("REVOKE");
     assert_eq!(
         rt.block_on(conns.status(&who, SUBJECT, CONNECTED)),
-        CONN_NONE
+        ConnStatus::None
     );
 
     // An `iss` mismatch on the callback is the security-check page and stores nothing.
@@ -117,7 +123,7 @@ fn connect_core_arms() {
     );
     assert_eq!(
         rt.block_on(conns.status(&who, SUBJECT, CONNECTED)),
-        CONN_NONE
+        ConnStatus::None
     );
     assert!(rt.block_on(conns.grant(&who, SUBJECT, CONNECTED)).is_none());
 }

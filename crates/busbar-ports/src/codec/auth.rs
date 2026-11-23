@@ -123,8 +123,9 @@ pub fn encode_verify_io(
     w.put_fact(abi::F_NOW_S, r.now_s)
 }
 
-/// login. BEGIN: L_RETURN_TO, L_REDIRECT_URI, L_STATE_KEY, L_CODE_CHALLENGE, L_NONCE, L_CONNECT?, L_SCOPE?.
-/// COMPLETE: L_CALLBACK_QUERY, L_STATE, L_REDIRECT_URI, L_CODE_VERIFIER, L_NONCE, L_CONNECT?.
+/// login. BEGIN: L_RETURN_TO, L_REDIRECT_URI, L_STATE_KEY, L_NONCE, L_CONNECT?, L_SCOPE?.
+/// COMPLETE: L_CALLBACK_QUERY, L_STATE, L_REDIRECT_URI, L_NONCE, L_CONNECT?. Core sends no PKCE value: a plugin
+/// that needs one mints its own and keeps it in its sealed STATE.
 /// CREDENTIAL: L_USERNAME, L_PASSWORD.
 pub fn encode_login(w: &mut impl Writer, l: &LoginIn<'_>) -> Result<(), Full> {
     match *l {
@@ -132,7 +133,6 @@ pub fn encode_login(w: &mut impl Writer, l: &LoginIn<'_>) -> Result<(), Full> {
             return_to,
             redirect_uri,
             state_key,
-            code_challenge,
             nonce,
             connect,
             scope,
@@ -140,7 +140,6 @@ pub fn encode_login(w: &mut impl Writer, l: &LoginIn<'_>) -> Result<(), Full> {
             w.put_text(t::L_RETURN_TO, return_to)?;
             w.put_text(t::L_REDIRECT_URI, redirect_uri)?;
             w.put_text(t::L_STATE_KEY, state_key)?;
-            w.put_text(t::L_CODE_CHALLENGE, code_challenge)?;
             w.put_text(t::L_NONCE, nonce)?;
             if let Some(c) = connect {
                 w.put_text(t::L_CONNECT, c)?;
@@ -154,14 +153,12 @@ pub fn encode_login(w: &mut impl Writer, l: &LoginIn<'_>) -> Result<(), Full> {
             callback_query,
             state,
             redirect_uri,
-            code_verifier,
             nonce,
             connect,
         } => {
             w.put_text(t::L_CALLBACK_QUERY, callback_query)?;
             w.put(t::L_STATE, state)?;
             w.put_text(t::L_REDIRECT_URI, redirect_uri)?;
-            w.put_text(t::L_CODE_VERIFIER, code_verifier)?;
             w.put_text(t::L_NONCE, nonce)?;
             if let Some(c) = connect {
                 w.put_text(t::L_CONNECT, c)?;
@@ -409,7 +406,6 @@ mod tests {
             return_to: "/after",
             redirect_uri: "https://gw/cb",
             state_key: "sk",
-            code_challenge: "ch",
             nonce: "n",
             connect,
             scope,
@@ -422,15 +418,14 @@ mod tests {
                 t::L_RETURN_TO,
                 t::L_REDIRECT_URI,
                 t::L_STATE_KEY,
-                t::L_CODE_CHALLENGE,
                 t::L_NONCE
             ]
         );
         let mut w = Reply::new();
         encode_login(&mut w, &begin(Some("up"), Some("a b"))).unwrap();
         let got = recs(&w);
-        assert_eq!(got[5], (t::L_CONNECT, b"up".to_vec()));
-        assert_eq!(got[6], (t::L_SCOPE, b"a b".to_vec()));
+        assert_eq!(got[4], (t::L_CONNECT, b"up".to_vec()));
+        assert_eq!(got[5], (t::L_SCOPE, b"a b".to_vec()));
     }
 
     #[test]
@@ -442,7 +437,6 @@ mod tests {
                 callback_query: "code=1&state=2",
                 state: b"\x00\x01",
                 redirect_uri: "https://gw/cb",
-                code_verifier: "v",
                 nonce: "n",
                 connect: None,
             },
@@ -454,7 +448,6 @@ mod tests {
                 (t::L_CALLBACK_QUERY, b"code=1&state=2".to_vec()),
                 (t::L_STATE, vec![0, 1]),
                 (t::L_REDIRECT_URI, b"https://gw/cb".to_vec()),
-                (t::L_CODE_VERIFIER, b"v".to_vec()),
                 (t::L_NONCE, b"n".to_vec()),
             ]
         );

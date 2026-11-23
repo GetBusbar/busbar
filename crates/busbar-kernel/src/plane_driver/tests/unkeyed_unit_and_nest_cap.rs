@@ -5,8 +5,8 @@
 //! `a_nest_past_the_depth_cap_is_refused`, deleted with the door pipeline's `serve_money.rs`), on
 //! the native path end to end:
 //!
-//! - a request with no key on a route that claims a credential (IF §12.11 `AUTH_PRINCIPAL`, alone or
-//!   beside `AUTH_TICKET`) is refused 401 `R_AUTH_REQUIRED` through [`PortDriver::serve`], and the
+//! - a request with no key on a route that claims a credential (IF §12.11 `route_who::PRINCIPAL`, alone or
+//!   beside `route_who::TICKET`) is refused 401 `R_AUTH_REQUIRED` through [`PortDriver::serve`], and the
 //!   plane's request crossing never runs, so nothing is served, forwarded or charged;
 //! - a unit that nests through the serving generation, each child nesting again, is refused
 //!   `NEST_TOO_DEEP` one level past `NEST_DEPTH_MAX` before the root sees it, every level below the
@@ -22,7 +22,7 @@ use busbar_contract::services::{Caller, NestAsk};
 use busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED;
 use busbar_plugin_abi::fail::FaultReason;
 use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{AUTH_PRINCIPAL, AUTH_TICKET};
+use busbar_ports::plane::route_who::{PRINCIPAL, TICKET};
 use busbar_ports::plane::{
     PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
 };
@@ -216,7 +216,7 @@ fn unkeyed(budget: &Arc<ProcessAdmission>) -> ServeIn<'static> {
 
 #[test]
 fn an_unkeyed_unit_on_a_credential_claim_is_refused() {
-    for auth in [AUTH_PRINCIPAL, AUTH_PRINCIPAL | AUTH_TICKET] {
+    for auth in [PRINCIPAL, PRINCIPAL | TICKET] {
         let plane = CredentialClaim::new(auth);
         let driver = PortDriver::new(
             plane.clone(),

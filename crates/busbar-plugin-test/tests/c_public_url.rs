@@ -64,11 +64,11 @@ macro_rules! plane_fixture {
                 use busbar_plugin_abi::records::tag as rt;
                 $declare
                 $describe
-                    .item_text(pt::D_DIALECT, "fixture-dialect")
-                    .item_nested(pt::D_DIALECT_AUTH, |n| {
+                    .item_text(pt::D_PROVIDER_PROTOCOL, "fixture-dialect")
+                    .item_nested(pt::D_PROTOCOL_AUTH, |n| {
                         n.put_text(rt::TEXT, "fixture-dialect")?;
-                        n.put_text(rt::TEXT, "header")?;
-                        n.put_text(pt::DA_KEY_HEADER, "x-fixture-key")
+                        n.put_text(rt::TEXT, "api-key")?;
+                        n.put_text(rt::TEXT, r#"{"header":"x-fixture-key"}"#)
                     });
             }
 
