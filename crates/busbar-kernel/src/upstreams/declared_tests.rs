@@ -11,10 +11,13 @@ use super::{core_field_paths, core_secret_paths, declared, Upstreams};
 fn consumed_core_prefixes_exclude_plugin_lift_authority() {
     let config = json!({"a/b": {"s": {"auth": {"bearer": "literal"}, "custom": "literal"}}});
     let paths = core_field_paths(&config, &["/a~1b/*"]).unwrap();
-    assert_eq!(paths.len(), 9);
+    // Every core-owned registration key, `base_url` (the library grammar's second spelling of `url`) among them:
+    // core reads it as the connection's url, so a plugin may not lift it any more than `url`.
+    assert_eq!(paths.len(), 10);
     for key in [
         "provider",
         "url",
+        "base_url",
         "command",
         "tls",
         "auth",
