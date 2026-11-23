@@ -1616,7 +1616,7 @@ mod native_route_plan {
                 members: "models",
             },
             want_keys: vec!["context_max".into()],
-            settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
+            settings_schema: Some(super::LLM_SETTINGS_SCHEMA.into()),
         }];
         let mut resolved = config::resolve_with_provider_planes(&deploy, &defs, &planes).unwrap();
         let plan = resolved.catalogs.remove("chat").unwrap();
