@@ -101,13 +101,18 @@ impl Deadline {
     /// Whether the deadline had passed at `at`. Reads nothing.
     #[must_use]
     pub const fn passed(self, at: Reading) -> bool {
-        at.mono_ns >= self.0
+        self.0 != Self::NEVER.0 && at.mono_ns >= self.0
     }
 
-    /// What is left of it at `at` (zero once passed). Reads nothing.
+    /// What is left of it at `at` (zero once passed). `NEVER` always allows a full
+    /// clock-range wait. Reads nothing.
     #[must_use]
     pub fn left(self, at: Reading) -> Duration {
-        Duration::from_nanos(self.0.saturating_sub(at.mono_ns))
+        if self == Self::NEVER {
+            Duration::from_nanos(u64::MAX)
+        } else {
+            Duration::from_nanos(self.0.saturating_sub(at.mono_ns))
+        }
     }
 }
 
@@ -170,10 +175,7 @@ impl HostClock {
         match &self.mode {
             Mode::System(sleep) => sleep(self.instant(at)),
             #[cfg(any(test, feature = "test-support"))]
-            Mode::Manual(manual) => Box::pin(ManualSleep {
-                manual: manual.clone(),
-                at: at.mono_ns(),
-            }),
+            Mode::Manual(manual) => manual.sleep_until(at.mono_ns()),
         }
     }
 
@@ -182,6 +184,7 @@ impl HostClock {
     /// so nothing is read before blocking. `wait(left)` performs one bounded blocking wait (a
     /// channel receive, a condvar wait, a thread sleep) and answers `Some` when its own event woke
     /// it. With a deadline already passed at `from`, `wait` is called once with a zero duration.
+    /// With `NEVER`, only an event ends the wait.
     /// Takes one reading, as the wait ends, and hands it back: the next wake's reading.
     pub fn block_until<T>(
         &self,
@@ -203,6 +206,12 @@ impl HostClock {
                     }
                 }
             }
+            #[cfg(any(test, feature = "test-support"))]
+            Mode::Manual(manual) if at == Deadline::NEVER => loop {
+                if let Some(value) = wait(at.left(from)) {
+                    return Blocked::Woke(value, manual.read());
+                }
+            },
             #[cfg(any(test, feature = "test-support"))]
             Mode::Manual(manual) => match wait(Duration::ZERO) {
                 Some(value) => Blocked::Woke(value, manual.read()),
@@ -301,15 +310,14 @@ pub async fn until<T>(
 pub use manual::Manual;
 
 #[cfg(any(test, feature = "test-support"))]
-use manual::ManualSleep;
-
-#[cfg(any(test, feature = "test-support"))]
 mod manual {
+    use std::collections::BTreeMap;
+    use std::marker::PhantomPinned;
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
     use std::task::{Context, Poll, Waker};
     use std::time::Duration;
 
-    use super::{Deadline, HostClock, Mode, Reading};
+    use super::{HostClock, Mode, Reading, Sleep};
 
     impl HostClock {
         /// A clock the test drives. Starts at `start`.
@@ -320,7 +328,7 @@ mod manual {
                     mono_ns: start.mono_ns,
                     wall_ns: start.wall_ns,
                     reads: 0,
-                    sleepers: Vec::new(),
+                    sleepers: BTreeMap::new(),
                 })),
             };
             (
@@ -348,13 +356,21 @@ mod manual {
         mono_ns: u64,
         wall_ns: u64,
         reads: u64,
-        /// Pending sleeps: the monotonic time each waits for, and its waker.
-        sleepers: Vec<(u64, Waker)>,
+        /// One current waker per (deadline, pinned sleep address).
+        sleepers: BTreeMap<(u64, usize), Waker>,
     }
 
     impl Manual {
         fn lock(&self) -> MutexGuard<'_, State> {
             self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
+        pub(super) fn sleep_until(&self, at: u64) -> Sleep {
+            Box::pin(ManualSleep {
+                manual: self.clone(),
+                at,
+                _pin: PhantomPinned,
+            })
         }
 
         /// Move both clocks forward and wake every sleep whose deadline is now reached.
@@ -408,39 +424,48 @@ mod manual {
     impl State {
         /// Takes the wakers of every sleep the time has reached.
         fn due(&mut self) -> Vec<Waker> {
-            let now = self.mono_ns;
-            let mut woken = Vec::new();
-            self.sleepers.retain(|(at, waker)| {
-                if *at <= now {
-                    woken.push(waker.clone());
-                    false
-                } else {
-                    true
-                }
-            });
-            woken
+            self.sleepers
+                .extract_if(..=(self.mono_ns, usize::MAX), |_, _| true)
+                .map(|(_, waker)| waker)
+                .collect()
         }
     }
 
     /// A sleep on the manual clock: done once the test's time reaches `at`.
-    pub(super) struct ManualSleep {
-        pub(super) manual: Manual,
-        pub(super) at: u64,
+    struct ManualSleep {
+        manual: Manual,
+        at: u64,
+        // The registration uses the address from the first poll until drop.
+        _pin: PhantomPinned,
+    }
+
+    impl ManualSleep {
+        fn key(&self) -> (u64, usize) {
+            (self.at, std::ptr::from_ref(self).addr())
+        }
     }
 
     impl core::future::Future for ManualSleep {
         type Output = ();
 
         fn poll(self: core::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-            let mut st = self.manual.lock();
-            if Deadline::at(self.at).passed(Reading {
-                wall_ns: st.wall_ns,
-                mono_ns: st.mono_ns,
-            }) {
-                return Poll::Ready(());
-            }
-            st.sleepers.push((self.at, cx.waker().clone()));
+            let waker = cx.waker().clone();
+            let previous = {
+                let mut st = self.manual.lock();
+                if self.at <= st.mono_ns {
+                    return Poll::Ready(());
+                }
+                st.sleepers.insert(self.key(), waker)
+            };
+            drop(previous);
             Poll::Pending
+        }
+    }
+
+    impl Drop for ManualSleep {
+        fn drop(&mut self) {
+            let removed = self.manual.lock().sleepers.remove(&self.key());
+            drop(removed);
         }
     }
 }
