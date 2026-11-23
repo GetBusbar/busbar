@@ -72,7 +72,7 @@ fn shape(key: &str) -> Option<Shape> {
         ENTRY_TIMEOUT_KEY, RESERVED_POOLS_KEY, RESERVED_SECTION_KEYS, RESERVED_WORK_KEY,
         UPSTREAM_CREDENTIALS_KEY, USAGE_OBSERVATIONS_KEY, WORK_MAX_LIVE_KEY, WORK_RETAIN_S_KEY,
     };
-    let [card, fees] = crate::config::prepass::PLANE_RATE_CARD_KEYS;
+    let [rate_card, fees] = crate::config::prepass::PLANE_RATE_CARD_KEYS;
     Some(match key {
         UPSTREAM_CREDENTIALS_KEY | "tier" | ENTRY_TIMEOUT_KEY => Shape::Scalar,
         USAGE_OBSERVATIONS_KEY => Shape::Observations,
@@ -84,7 +84,7 @@ fn shape(key: &str) -> Option<Shape> {
         "affinity" => Shape::Fields(&["mode", "header_name"]),
         RESERVED_WORK_KEY => Shape::Fields(&[WORK_MAX_LIVE_KEY, WORK_RETAIN_S_KEY]),
         k if k == fees => Shape::Fields(&["per_request", "per_session"]),
-        k if k == card || k == RESERVED_POOLS_KEY => Shape::MapOfMaps,
+        k if k == rate_card || k == RESERVED_POOLS_KEY => Shape::MapOfMaps,
         _ => return None,
     })
 }
