@@ -12,17 +12,20 @@ use busbar_plugin_abi::host::Host;
 use busbar_plugin_abi::need::{need_status, ChainBytes};
 use busbar_plugin_abi::plane::{self as p, tag as t, PlaneReq, Target};
 use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{tag, Out, Records, Reply, Writer};
+use busbar_plugin_abi::records::{Out, Records, Reply, Writer};
 use busbar_plugin_abi::types::Bytes;
 use busbar_plugin_abi::vocab::route1::{self, Has};
 use busbar_plugin_abi::Plane;
-use busbar_ports::codec::plane::{credential_mint, credential_revoke};
+use busbar_ports::codec::plane::{
+    credential_mint, credential_revoke, decode_credential_answer, CredentialResult,
+};
 
 pub struct CredentialPlane;
 const MINT: u32 = 1;
 const REVOKE: u32 = 2;
 const READ: u32 = 3;
 const UNBOUND: u32 = 4;
+const WRITE: u32 = 5;
 
 impl Open for CredentialPlane {
     async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
@@ -39,6 +42,7 @@ impl Open for CredentialPlane {
             (MINT, "/proof/mint"),
             (REVOKE, "/proof/revoke"),
             (READ, "/proof/read"),
+            (WRITE, "/proof/write"),
             (UNBOUND, "/proof/unbound"),
         ] {
             let mut items = Reply::new();
@@ -102,7 +106,21 @@ impl Plane for CredentialPlane {
                 req.route,
                 std::str::from_utf8(body.get()).map_err(|_| Fail::refused(R_INVALID))?,
             )?,
-            READ => response(out, 200, &[b"admitted"])?,
+            READ | WRITE => {
+                let grant = if req.route == READ {
+                    "entry:read"
+                } else {
+                    "entry:write"
+                };
+                out.put_pod_tail(
+                    t::ENTITLE,
+                    &p::EntitleRec {
+                        check: req.route,
+                        _r: 0,
+                    },
+                    grant.as_bytes(),
+                )?;
+            }
             _ => return Err(Fail::refused(R_INVALID)),
         }
         Ok(req.route)
@@ -126,27 +144,40 @@ impl Plane for CredentialPlane {
         bytes: Bytes<'_>,
         out: &mut Out<'_>,
     ) -> Result<(), Fail> {
-        if (from, exchange, flags) != (p::FROM_CORE, 0, p::P_CREDENTIAL) {
+        if (from, exchange) != (p::FROM_CORE, 0) {
             return Err(Fail::refused(R_INVALID));
         }
         let invalid = || Fail::refused(R_INVALID);
         let mut records = Records::new(bytes.get());
         let rec = records.next().ok_or_else(invalid)??;
-        let (answer, tail) = rec.pod_tail::<p::CredentialAns>()?;
-        if rec.tag != t::CREDENTIAL_ANS || answer.check != *route || records.next().is_some() {
+        if records.next().is_some() {
             return Err(invalid());
         }
-        match (answer.status, *route) {
-            (need_status::OK, MINT) => {
-                let rec = Records::new(tail).next().ok_or_else(invalid)??;
-                if rec.tag != tag::PAIR || answer.exp == 0 {
-                    return Err(invalid());
-                }
-                let (id, token) = rec.pair()?;
-                response(out, 200, &[id.as_bytes(), b"\n", token])
+        if matches!(*route, READ | WRITE) {
+            if flags != p::P_ENTITLE || rec.tag != t::ENTITLE_ANS {
+                return Err(invalid());
             }
-            (need_status::OK, REVOKE) if tail.is_empty() => response(out, 204, &[]),
-            (need_status::DENIED, _) if tail.is_empty() && answer.exp == 0 => {
+            let answer = rec.pod::<p::EntitleAns>()?;
+            return match (answer.check == *route, answer.granted) {
+                (true, 1) => response(out, 200, &[b"admitted"]),
+                (true, 0) => response(out, 403, &[b"scope denied"]),
+                _ => Err(invalid()),
+            };
+        }
+        if flags != p::P_CREDENTIAL {
+            return Err(invalid());
+        }
+        let (check, result) = decode_credential_answer(rec)?;
+        if check != *route {
+            return Err(invalid());
+        }
+        match (result, *route) {
+            (CredentialResult::Minted { id, token, .. }, MINT) => {
+                response(out, 200, &[id.as_bytes(), b"\n", token.as_bytes()])
+            }
+            (CredentialResult::Revoked, REVOKE) => response(out, 204, &[]),
+            (CredentialResult::Refused(need_status::ABSENT), REVOKE) => response(out, 404, &[]),
+            (CredentialResult::Refused(need_status::DENIED), _) => {
                 response(out, 403, &[b"credential denied"])
             }
             _ => Err(invalid()),
