@@ -38,7 +38,7 @@ pub(crate) fn compose_next(
     Services::serving(Arc::new(
         kernel(dest, app, core)
             .sharing_trust_book(trust)
-            .sharing_plane_member_sets(trust),
+            .sharing_plane_sets(trust),
     ))
 }
 

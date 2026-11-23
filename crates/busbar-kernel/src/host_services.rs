@@ -1070,7 +1070,7 @@ pub struct KernelServices {
     credentials: Option<Arc<dyn CredentialRead>>,
 
     tickets: Option<Arc<dyn TicketPress>>,
-    /// the member-set health reader, bound late to the serving handle ([`Self::plane_member_sets`]).
+    /// the member-set health reader, bound late to the serving handle ([`Self::plane_sets`]).
     member_sets: Arc<crate::plane_driver::LiveMemberSets>,
 }
 
@@ -1767,7 +1767,7 @@ impl KernelServices {
     /// This kernel with `serving`'s member-set health reader: the one reader the root binds to the serving handle, so a
     /// later generation's seats read the published App as the boot generation's do.
     #[must_use]
-    pub fn sharing_plane_member_sets(mut self, serving: &KernelServices) -> Self {
+    pub fn sharing_plane_sets(mut self, serving: &KernelServices) -> Self {
         self.member_sets = Arc::clone(&serving.member_sets);
         self
     }
@@ -1775,7 +1775,7 @@ impl KernelServices {
     /// the member-set health reader for the native planes' seats ([`crate::plane_driver::LiveMemberSets`]): it answers once the
     /// root binds it to the serving handle, and reads the App that handle publishes at each call.
     #[must_use]
-    pub fn plane_member_sets(&self) -> Arc<crate::plane_driver::LiveMemberSets> {
+    pub fn plane_sets(&self) -> Arc<crate::plane_driver::LiveMemberSets> {
         Arc::clone(&self.member_sets)
     }
 

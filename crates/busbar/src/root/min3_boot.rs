@@ -217,7 +217,7 @@ mod entitle;
 /// seat's caller connections (`RF_CONNECT_URL`) ([`Steps::caller_connections`]), `None` without them. SIGN and RENDEZVOUS have no
 /// production owner at boot yet (no host signing key or media carrier is built here), so each answers its
 /// fail-closed value. POOL_HEALTH is the serving kernel's reader of the published App's lanes
-/// ([`KernelServices::plane_pools`]); `None` answers `R_UNSUPPORTED` to every POOL_HEALTH.
+/// ([`KernelServices::plane_sets`]); `None` answers `R_UNSUPPORTED` to every POOL_HEALTH.
 fn plane_services(
     observations: &ObsCustody,
     tickets: Arc<dyn Tickets>,
