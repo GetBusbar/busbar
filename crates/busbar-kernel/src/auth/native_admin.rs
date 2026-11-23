@@ -82,7 +82,7 @@ pub(crate) enum IssuedAtAdmin {
     Unavailable,
 }
 
-/// The admin listener's judgement of credentials core's own issuer issued (OAUTH-CORE S3, as
+/// The admin listener's judgement of credentials core's own issuer issued (the core-issuer design S3, as
 /// `native_data::judge_by_core` judges them on data routes): such a credential is core's alone to
 /// judge, and it confers no admin authority (`role_bindings.<issuer>` may hold no `admin_scope` or
 /// `verbs`), so the admin chain refuses it before any of its positions, built-in or operator, is
