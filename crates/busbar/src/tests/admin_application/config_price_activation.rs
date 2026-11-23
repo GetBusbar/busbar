@@ -731,12 +731,11 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
                 .count(),
             1
         );
+        // The PUT is the operator's (`operator_client`), judged by the native admin authority:
+        // the candidate's origin names that operator, as its audit row does.
         assert_eq!(
             confirmed_entry.actor,
-            format!(
-                "config/settings document patch by {}",
-                busbar_kernel::auth::AuthPrincipal(None).actor_id()
-            )
+            "config/settings document patch by admin"
         );
         assert!(persist_root_async(Some(&overlay), &RootSettings::default())
             .await
