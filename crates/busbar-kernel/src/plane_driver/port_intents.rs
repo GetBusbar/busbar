@@ -726,6 +726,9 @@ pub struct Resolver<'h> {
     /// The governed key request admission admitted the principal as, when it was admitted as one: what ENTITLE
     /// judges a role-bound principal (which holds no registry key) by.
     admitted: Option<&'h Arc<busbar_contract::records::VirtualKey>>,
+    /// The principal was admitted on a delegated `bbd_` token: its subject names the root key, whose
+    /// stored row a recovery binding is captured from and restored as, so it opens no WORK.
+    delegated: bool,
     route: u32,
     pending: Option<&'h super::port_admission::Pending>,
     deadline: Option<Instant>,
@@ -776,6 +779,7 @@ impl<'h> Resolver<'h> {
             channels: None,
             principal: None,
             admitted: None,
+            delegated: false,
             route: 0,
             pending: None,
             deadline: None,
@@ -878,6 +882,14 @@ impl<'h> Resolver<'h> {
         admitted: Option<&'h Arc<busbar_contract::records::VirtualKey>>,
     ) -> Self {
         self.admitted = admitted;
+        self
+    }
+
+    /// Whether request admission admitted the principal on a delegated `bbd_` token: a WORK_OPEN it
+    /// asks for is refused before the host hears of it (no recovery binding is captured for it).
+    #[must_use]
+    pub fn with_delegated(mut self, delegated: bool) -> Self {
+        self.delegated = delegated;
         self
     }
 
@@ -1698,6 +1710,15 @@ impl<'h> Resolver<'h> {
             };
             let outcome = if self.subject.is_none() {
                 // §12.24: no verified principal (the anonymous one is none), no row to bind.
+                WorkOutcome::refused(R_DENIED)
+            } else if self.delegated && *op == WORK_OPEN {
+                // A delegate's subject names the root key: the binding the host would capture,
+                // and the row recovery would restore, are the root's.
+                tracing::info!(
+                    route = self.route,
+                    "{}",
+                    crate::host_work::DELEGATED_OPENS_NO_WORK
+                );
                 WorkOutcome::refused(R_DENIED)
             } else {
                 self.host.work(&asked).await

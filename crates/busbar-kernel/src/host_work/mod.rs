@@ -13,6 +13,13 @@ mod status;
 
 pub const WORK_SCHEMA: RecordSchemaId = RecordSchemaId::new("kernel-work");
 
+/// The stable reason a unit admitted on a delegated `bbd_` token is refused recoverable work, on
+/// the host's `work.open` and on a plane's WORK_OPEN alike. A recovery binding names the
+/// principal's key id, which for a delegate is the root's, and recovery restores that id's stored
+/// row: the recovered work would run with the root's scopes (A2-DERIVED-UNITS may lift this).
+pub const DELEGATED_OPENS_NO_WORK: &str =
+    "no recoverable work is opened: a delegated credential opens no recoverable work";
+
 pub type Reference = [u8; 16];
 
 pub type Owner = [u8; 32];
