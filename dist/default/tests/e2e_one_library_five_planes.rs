@@ -10,10 +10,12 @@
 //! refused when a registration does (4), and the same five connections written inline validate too (5).
 //! The served cases boot the node with every entry pointing at its own local TLS mock (its private CA trusted
 //! through `outbound.tls.destinations`), each mock recording the credential every request carried: a governed
-//! chat request, MCP `tools/call` and A2A `message/send` each reach their own plane's mock with their own
-//! entry's credential and no other's (1), and so do the same requests when the five connections are written
-//! inline (5). The MCP mock serves one tool the operator approved by digest; the A2A mock serves a card signed
-//! by the root the operator pinned, and the operator approves the fingerprint `connect` reports.
+//! chat request, MCP `tools/call`, A2A `message/send`, decision (`/v1/systemone`) and realtime call (a client
+//! secret minted at `/v1/realtime/client_secrets`, the call placed with it) each reach their own plane's mock
+//! with their own entry's credential and no other's (1), and so do the same requests when the five
+//! connections are written inline (5). The MCP mock serves one tool the operator approved by digest; the A2A
+//! mock serves a card signed by the root the operator pinned, and the operator approves the fingerprint
+//! `connect` reports.
 
 #![cfg(unix)]
 #![cfg(all(
@@ -551,23 +553,34 @@ fn agent_card() -> String {
     .to_string()
 }
 
+/// The answer the decisions entry's mock gives every decision: the relay's success shape, with its usage.
+fn decision() -> serde_json::Value {
+    serde_json::json!({
+        "request_id": "req-one-library",
+        "usage": { "units": 1 },
+        "answers": { "decision": "served by lib-decisions" },
+    })
+}
+
+/// Every request the mock receives answered with this one HTTP answer.
+fn answering(status: u16, body: serde_json::Value) -> BTreeMap<String, upstream::Answer> {
+    BTreeMap::from([(String::new(), upstream::Answer::Http { status, body })])
+}
+
 /// One local TLS mock per entry, in [`ENTRIES`] order, each with its own private CA. The llm entry's mock
 /// answers every call with [`chat_completion`], the MCP entry's serves [`mcp_methods`], the A2A entry's serves
-/// its signed card at the well-known path and [`a2a_methods`]; every mock records the credential each request
-/// carried.
+/// its signed card at the well-known path and [`a2a_methods`], the decisions entry's answers every decision
+/// with [`decision`], and the streaming entry's accepts the call busbar places (201), as the realtime ticket
+/// suite's provider does; every mock records the credential each request carried.
 fn mocks() -> [upstream::Responder; 5] {
     std::array::from_fn(|at| {
         let methods = match ENTRIES[at].1 {
-            "openai" => BTreeMap::from([(
-                String::new(),
-                upstream::Answer::Http {
-                    status: 200,
-                    body: chat_completion(),
-                },
-            )]),
+            "openai" => answering(200, chat_completion()),
             "mcp" => mcp_methods(),
             "a2a" => a2a_methods(),
-            _ => BTreeMap::new(),
+            "jev" => answering(200, decision()),
+            "openai_realtime" => answering(201, serde_json::json!({})),
+            other => panic!("no mock is scripted for the protocol {other}"),
         };
         let mock = upstream::Responder::start_tls(methods);
         if ENTRIES[at].1 == "a2a" {
@@ -702,12 +715,13 @@ impl Node {
     }
 }
 
-/// One POST of `body` to the data listener with the caller's `key` and `headers`: the status, the head (names
-/// as sent) and the body.
+/// One POST of `body` (of `content_type`) to the data listener with the caller's `key` and `headers`: the
+/// status, the head (names as sent) and the body.
 fn exchange(
     port: u16,
     path: &str,
     key: &str,
+    content_type: &str,
     headers: &[(&str, &str)],
     body: &str,
 ) -> (u16, String, String) {
@@ -722,7 +736,7 @@ fn exchange(
     write!(
         stream,
         "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {key}\r\n\
-         Content-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+         Content-Type: {content_type}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )
     .expect("send the request");
@@ -757,6 +771,7 @@ fn one_governed_tool_call(node: &Node, key: &str) {
         node.deployment.data,
         "/mcp",
         key,
+        "application/json",
         &[ACCEPT],
         &serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "protocolVersion": REVISION, "capabilities": {},
@@ -777,6 +792,7 @@ fn one_governed_tool_call(node: &Node, key: &str) {
         node.deployment.data,
         "/mcp",
         key,
+        "application/json",
         &[
             ACCEPT,
             ("Mcp-Session-Id", session.as_str()),
@@ -806,6 +822,7 @@ fn one_governed_message(node: &Node, key: &str) {
         node.deployment.data,
         "/a2a/agents/helper",
         key,
+        "application/json",
         &[],
         &serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {
             "message": { "role": "user", "parts": [{ "kind": "text", "text": "ping" }],
@@ -822,6 +839,91 @@ fn one_governed_message(node: &Node, key: &str) {
     assert!(
         answer.contains("served by lib-a2a"),
         "the answer is the A2A entry's mock's: {answer}; log:\n{}",
+        node.log()
+    );
+}
+
+/// One governed decision through the node (`POST /v1/systemone`): admitted, answered by the decisions entry's
+/// mock.
+fn one_governed_decision(node: &Node, key: &str) {
+    let (status, _, answer) = exchange(
+        node.deployment.data,
+        "/v1/systemone",
+        key,
+        "application/json",
+        &[],
+        r#"{"state":{"session":"one-library","n":[1,2,3]},"context":{}}"#,
+    );
+    assert_eq!(
+        status,
+        200,
+        "the decision is answered: {answer}; log:\n{}",
+        node.log()
+    );
+    assert!(
+        answer.contains("served by lib-decisions"),
+        "the answer is the decisions entry's mock's: {answer}; log:\n{}",
+        node.log()
+    );
+}
+
+/// A browser's offer: one audio line and one data channel, as an OpenAI Realtime client sends.
+const OFFER: &str = "v=0\r\no=- 4611731400430051336 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n\
+a=group:BUNDLE 0 1\r\na=msid-semantic: WMS\r\n\
+m=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=rtcp:9 IN IP4 0.0.0.0\r\n\
+a=ice-ufrag:e2eU\r\na=ice-pwd:e2ePasswordOfTwentyTwoCh\r\n\
+a=fingerprint:sha-256 4A:AD:B9:B1:3F:82:18:3B:54:02:12:DF:3E:5D:49:6B:19:E5:7C:AB:4A:AD:B9:B1:3F:82:18:3B:54:02:12:DF\r\n\
+a=setup:actpass\r\na=mid:0\r\na=sendrecv\r\na=rtcp-mux\r\na=rtpmap:111 opus/48000/2\r\n\
+m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\n\
+a=ice-ufrag:e2eU\r\na=ice-pwd:e2ePasswordOfTwentyTwoCh\r\n\
+a=fingerprint:sha-256 4A:AD:B9:B1:3F:82:18:3B:54:02:12:DF:3E:5D:49:6B:19:E5:7C:AB:4A:AD:B9:B1:3F:82:18:3B:54:02:12:DF\r\n\
+a=setup:actpass\r\na=mid:1\r\na=sctp-port:5000\r\n";
+
+/// The client secret a mint answered with: the `ek_` text it states.
+fn client_secret(minted: &serde_json::Value) -> Option<String> {
+    match minted {
+        serde_json::Value::String(text) => text.starts_with("ek_").then(|| text.clone()),
+        serde_json::Value::Array(items) => items.iter().find_map(client_secret),
+        serde_json::Value::Object(members) => members.values().find_map(client_secret),
+        _ => None,
+    }
+}
+
+/// One governed streaming request through the node: the caller mints a client secret for the session's
+/// model (`POST /v1/realtime/client_secrets`, answered by core, which dials nothing) and places the browser's
+/// call with it (`POST /v1/realtime/calls`), which busbar places as its own call to the streaming entry's
+/// mock, carrying that entry's credential.
+fn one_governed_stream(node: &Node, key: &str) {
+    let (status, _, minted) = exchange(
+        node.deployment.data,
+        "/v1/realtime/client_secrets",
+        key,
+        "application/json",
+        &[],
+        r#"{"session":{"type":"realtime","model":"stream-model"}}"#,
+    );
+    assert_eq!(
+        status,
+        200,
+        "the client secret is minted: {minted}; log:\n{}",
+        node.log()
+    );
+    let secret = serde_json::from_str::<serde_json::Value>(&minted)
+        .ok()
+        .as_ref()
+        .and_then(client_secret)
+        .unwrap_or_else(|| panic!("a mint states its client secret: {minted}"));
+    let (status, _, answer) = exchange(
+        node.deployment.data,
+        "/v1/realtime/calls",
+        &secret,
+        "application/sdp",
+        &[],
+        OFFER,
+    );
+    assert!(
+        !matches!(status, 0 | 401 | 403 | 404 | 405 | 413),
+        "the call placed with the client secret is admitted: answered {status} {answer}; log:\n{}",
         node.log()
     );
 }
@@ -876,8 +978,8 @@ fn one_governed_chat(node: &Node, key: &str) {
 }
 
 /// Boot `variant` against the five mocks; the operator approves the MCP server and the agent; one governed
-/// chat request, `tools/call` and `message/send` each reach their own entry's mock with that entry's
-/// credential, and no mock sees another entry's.
+/// chat request, `tools/call`, `message/send`, decision and realtime call each reach their own entry's mock
+/// with that entry's credential, and no mock sees another entry's.
 fn every_governed_request_reaches_its_own_mock(tag: &str, variant: &Variant) {
     let mocks = mocks();
     let node = Node::boot(written(tag, variant, &Upstreams::of(&mocks)));
@@ -889,7 +991,19 @@ fn every_governed_request_reaches_its_own_mock(tag: &str, variant: &Variant) {
     one_governed_chat(&node, &key);
     one_governed_tool_call(&node, &mcp_key);
     one_governed_message(&node, &a2a_key);
-    each_mock_saw_only_its_own_credential(&mocks, &["lib-llm", "lib-mcp", "lib-a2a"], &node);
+    one_governed_decision(&node, &key);
+    one_governed_stream(&node, &key);
+    each_mock_saw_only_its_own_credential(
+        &mocks,
+        &[
+            "lib-llm",
+            "lib-mcp",
+            "lib-a2a",
+            "lib-decisions",
+            "lib-streaming",
+        ],
+        &node,
+    );
 }
 
 #[test]
