@@ -552,16 +552,30 @@ async fn native_request(
         .begin_completion()
         .expect("the operator's physical owner");
     let snapshot = pending.binding().snapshot().expect("the original snapshot");
+    // The reference read's door verdict, taken before the surface's own projection is funded. The
+    // live door judges a bound request only off the funded HTTP projection of its snapshot
+    // (e2e7c8ce27): a bound request carries no header map of its own, so the reference read
+    // hands the door that projection, as the mount does for a served native request.
+    let verdict = if bare {
+        let projection = busbar_kernel::inbound::http_projection::HttpProjection::from_snapshot(
+            snapshot.clone(),
+        )
+        .expect("the reference read's funded projection");
+        let request = AdminRequest::from_binding(pending.binding().clone(), Some(projection))
+            .expect("the bound reference request");
+        let verdict = (live_admin_door(handle.clone()))(&request).await;
+        drop(request);
+        Some(verdict)
+    } else {
+        None
+    };
     let mut http =
         busbar_kernel::inbound::http_projection::HttpProjection::from_snapshot(snapshot.clone())
             .expect("the original funded projection")
             .into_request(axum::body::Body::from(snapshot.body_bytes()));
-    if bare {
+    if let Some(verdict) = verdict {
         // The reference read enters the surface with the listener's native authority, without
         // the root unit wrapper. It holds the same physical execution the mounted read earns.
-        let request = AdminRequest::from_binding(pending.binding().clone(), None)
-            .expect("the bound reference request");
-        let verdict = (live_admin_door(handle.clone()))(&request).await;
         let Some(claim) = verdict.claim else {
             // Test-only diagnostic: why the reference read earned no native claim.
             let selected = handle.load();
@@ -611,6 +625,28 @@ async fn the_mounted_live_admin_door_keeps_no_verdict_apart_from_bad_credentials
         AuthCalls, Verified, VerifyAnswer, VerifyRequest, Verifying,
     };
 
+    /// The probe's verdict, answered at once. The live admin door awaits the position's `verify`
+    /// (5845d420a4: native admin preparation is an awaited one-shot admission), so the double
+    /// answers there what it states: its verdict, or, stating none, a call that answered no verdict.
+    struct Answered(Option<VerifyAnswer>, bool);
+    impl std::future::Future for Answered {
+        type Output = VerifyAnswer;
+        fn poll(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<VerifyAnswer> {
+            std::task::Poll::Ready(self.0.take().unwrap_or_else(|| Verified::Failed.into()))
+        }
+    }
+    impl Verifying for Answered {
+        fn settled(&mut self) -> Option<VerifyAnswer> {
+            self.0.take()
+        }
+        fn faulted(&self) -> bool {
+            self.1
+        }
+    }
+
     struct ProbeDoor(Option<Verified>);
     impl AuthCalls for ProbeDoor {
         fn name(&self) -> &str {
@@ -623,7 +659,10 @@ async fn the_mounted_live_admin_door_keeps_no_verdict_apart_from_bad_credentials
             self.0.clone().map(Into::into)
         }
         fn verify(&self, _: VerifyRequest) -> Box<dyn Verifying> {
-            panic!("the root refusal must precede the inner awaited middleware")
+            Box::new(match self.0.clone() {
+                Some(verified) => Answered(Some(verified.into()), false),
+                None => Answered(Some(Verified::Failed.into()), true),
+            })
         }
         fn refresh(&self) -> Result<u64, String> {
             Ok(0)
@@ -715,6 +754,11 @@ async fn the_mounted_live_admin_door_keeps_no_verdict_apart_from_bad_credentials
         if let Some(rotate) = rotate {
             rotate.await;
         }
+        // Serving settles the generation's issuer of core credentials before any admin request is
+        // judged (474aa45375); unsettled, it fails closed and every credential would answer 503.
+        crate::root::min3_boot::fixture::auth::settle_issuer(&built)
+            .await
+            .expect("the deployment's issuer settles as serving settles it");
         built.admin_chain = vec!["external".to_string()];
         std::sync::Arc::get_mut(&mut built.admin_modules)
             .expect("the newly built admin chain has one owner")
