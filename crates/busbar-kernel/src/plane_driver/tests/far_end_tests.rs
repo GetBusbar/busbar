@@ -2965,7 +2965,7 @@ async fn a_relayed_failures_body_is_capped_and_a_success_is_not() {
 }
 
 #[tokio::test]
-async fn a_context_length_refusal_excludes_only_admissible_smaller_windows() {
+async fn a_context_length_refusal_excludes_only_the_member_that_refused() {
     let mut r = rig(
         &[
             ("a.test", Script::Answer(413, None, vec![b"too long"])),
@@ -2977,13 +2977,10 @@ async fn a_context_length_refusal_excludes_only_admissible_smaller_windows() {
     );
 
     r.book.too_long.lock().unwrap().push(DestinationId::new(1));
-    let pool = r.egress.member_sets.get_mut(POOL).expect("the pool");
-    for (member, window) in pool.members.iter_mut().zip([8_000, 4_000, 16_000]) {
-        member.context_max = Some(window);
-    }
-    pool.set_failover(Failover {
+    let set = r.egress.member_sets.get_mut(POOL).expect("the member set");
+    set.set_failover(Failover {
         exclusions: vec!["m1".into()],
-        ..pool.failover().clone()
+        ..set.failover().clone()
     });
     let t = token();
     let far = r.egress.unit(route());
@@ -3004,7 +3001,7 @@ async fn a_context_length_refusal_excludes_only_admissible_smaller_windows() {
     );
     assert!(
         !w.walk.ctx().is_excluded(DestinationId::new(3)),
-        "a larger window stays in the walk"
+        "core reads no size from the refusal: every other member stays in the walk"
     );
 }
 
