@@ -233,7 +233,7 @@ impl GovState {
         // The unit's member set may be qualified by its plane or not: cover the larger of the two fees.
         let fee = cost.request_fee_on(plane).max(cost.request_fee_on(""));
         // The capped buckets are read straight off the cost scheme's chain: their ids are the
-        // model's, borrowed for the whole top-up, never copied for it. The walk is a plain slice
+        // member's, borrowed for the whole top-up, never copied for it. The walk is a plain slice
         // loop: no closure-typed iterator is held across the awaits below, so the future stays
         // `Send` for every caller's lifetimes.
         let Ok(chain) = cost.chain_carried(key, None) else {
