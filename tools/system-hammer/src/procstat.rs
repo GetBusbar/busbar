@@ -35,7 +35,7 @@ pub fn read(pid: u32) -> Option<Reading> {
 }
 
 /// macOS: `ps` reports the process's CPU time (`[[hh:]mm:]ss.ff`), resident size (KiB) and, per
-/// thread, one line under `-M`. It makes no Mach calls, so this tool needs no foreign code at all; `ps`
+/// thread, one line under `-M`. It makes no Mach calls, so this program needs no foreign code at all; `ps`
 /// has a 10 ms CPU-time resolution, which a load report tolerates.
 #[cfg(target_os = "macos")]
 pub fn read(pid: u32) -> Option<Reading> {

@@ -1,6 +1,9 @@
 name: llm-bodies
 group: llm
 description: Request bodies of 1 KiB, 8 KiB and 100 KiB, openai ingress to openai (passthrough) and to anthropic (translated).
+env:
+  BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
+  HAMMER_BEDROCK_KEY: "AKIAHAMMERACCESSKEY:hammer-secret-access-key"
 config: |
   listen: "{LISTEN}"
   admin_listen: "{ADMIN}"
@@ -69,5 +72,5 @@ providers: |
   bedrock: { protocol: bedrock, base_url: "{MOCK}" }
 setup:
   - mint_key: { as: KEY, group: bench }
-llm_matrix:
+matrix:
   - { ingress: [openai], egress: [openai, anthropic], pad: [1024, 8192, 102400], key: "{KEY}", shape: { closed: 32 } }

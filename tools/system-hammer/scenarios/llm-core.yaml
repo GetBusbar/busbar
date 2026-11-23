@@ -1,6 +1,9 @@
 name: llm-core
 group: llm
 description: Every ingress dialect to openai and openai to every egress, whole and streamed, keys auth.
+env:
+  BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
+  HAMMER_BEDROCK_KEY: "AKIAHAMMERACCESSKEY:hammer-secret-access-key"
 config: |
   listen: "{LISTEN}"
   admin_listen: "{ADMIN}"
@@ -69,6 +72,6 @@ providers: |
   bedrock: { protocol: bedrock, base_url: "{MOCK}" }
 setup:
   - mint_key: { as: KEY, group: bench }
-llm_matrix:
+matrix:
   - { ingress: [openai, responses, anthropic, gemini, cohere, bedrock], egress: [openai], stream: [false, true], key: "{KEY}", shape: { closed: 32 } }
   - { ingress: [openai], egress: [responses, anthropic, gemini, cohere, bedrock], stream: [false, true], key: "{KEY}", shape: { closed: 32 } }

@@ -11,7 +11,6 @@
 //! `{PAD}` (a request body's `pad` bytes of filler).
 
 use crate::driver::{Proto, Req, Shape};
-use crate::mock::llm::Dialect;
 use crate::mock::MockConfig;
 use bytes::Bytes;
 use http::{HeaderName, HeaderValue, Method};
@@ -52,9 +51,10 @@ pub struct Scenario {
     pub setup: Vec<Step>,
     #[serde(default)]
     pub cases: Vec<CaseSpec>,
-    /// Generated LLM cases (ingress x egress x stream x pad x tools), one list per block.
+    /// Generated shaped cases (ingress shape x egress shape x stream x pad x function_call), one
+    /// list per block.
     #[serde(default)]
-    pub llm_matrix: Vec<LlmMatrix>,
+    pub matrix: Vec<Matrix>,
     /// Files written under the work dir before boot (relative path -> content, placeholders filled).
     #[serde(default)]
     pub files: BTreeMap<String, String>,
@@ -75,7 +75,7 @@ pub struct DockerService {
     /// A substring of the container log that means ready (else: the port accepts).
     #[serde(default)]
     pub ready_log: Option<String>,
-    /// How many times `ready_log` must appear (postgres logs it twice).
+    /// How many times `ready_log` must appear (an image that restarts after its init pass logs it twice).
     #[serde(default = "one")]
     pub ready_count: usize,
 }
@@ -95,7 +95,7 @@ pub enum Step {
         save_as: String,
         group: String,
     },
-    /// The audience-bound bearer a plane ingress (mcp, a2a, streams) takes: the minted key's
+    /// The audience-bound bearer a plane's own ingress takes: the minted key's
     /// claims plus `a: <aud>`, re-signed with the node signing key.
     AudienceToken {
         #[serde(rename = "as")]
@@ -228,21 +228,22 @@ pub struct CaseSpec {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct LlmMatrix {
+pub struct Matrix {
     pub ingress: Vec<String>,
     pub egress: Vec<String>,
     #[serde(default = "no")]
     pub stream: Vec<bool>,
     #[serde(default = "zero")]
     pub pad: Vec<usize>,
+    /// Whether the request declares the function (the answer is a function call).
     #[serde(default = "no")]
-    pub tools: Vec<bool>,
+    pub function_call: Vec<bool>,
     /// The client credential (`{KEY}` after a `mint_key`, or any literal when auth is open).
     #[serde(default = "bench_key")]
     pub key: String,
-    /// Model name of egress `e` is `<model_prefix><e>`.
-    #[serde(default = "m_prefix")]
-    pub model_prefix: String,
+    /// The target a client of egress shape `e` names is `<target_prefix><e>`.
+    #[serde(default = "target_prefix")]
+    pub target_prefix: String,
     #[serde(default)]
     pub shape: ShapeSpec,
     #[serde(default)]
@@ -258,7 +259,7 @@ fn zero() -> Vec<usize> {
 fn bench_key() -> String {
     "bench-token".into()
 }
-fn m_prefix() -> String {
+fn target_prefix() -> String {
     "m-".into()
 }
 
@@ -311,7 +312,7 @@ pub fn load(dir: &Path, name: &str) -> Result<Scenario, String> {
                 .map_err(|e| format!("{}: case {}: {e}", p.display(), c.name))?;
         }
     }
-    for m in &s.llm_matrix {
+    for m in &s.matrix {
         expand_matrix(m).map_err(|e| format!("{}: {e}", p.display()))?;
     }
     Ok(s)
@@ -376,42 +377,35 @@ pub fn to_req(r: &ReqSpec, vars: &BTreeMap<String, String>) -> Result<Req, Strin
     })
 }
 
-/// The ingress-dialect bytes a complete streamed answer always carries.
-fn stream_terminator(d: Dialect) -> &'static str {
-    match d {
-        Dialect::Openai => "[DONE]",
-        Dialect::Anthropic => "message_stop",
-        Dialect::Responses => "response.completed",
-        Dialect::Gemini => "STOP",
-        Dialect::Cohere => "message-end",
-        Dialect::Bedrock => "messageStop",
-    }
-}
-
-/// The matrix's cases.
-pub fn expand_matrix(m: &LlmMatrix) -> Result<Vec<CaseSpec>, String> {
+/// The matrix's cases, built from the shaped far end of `far-ends.yaml`.
+pub fn expand_matrix(m: &Matrix) -> Result<Vec<CaseSpec>, String> {
+    let spec = crate::mock::far_end::shaped_spec()?;
     let mut out = Vec::new();
     for ing in &m.ingress {
-        let di = Dialect::parse(ing).ok_or(format!("llm_matrix: unknown dialect {ing}"))?;
+        let di = spec
+            .shape(ing)
+            .ok_or(format!("matrix: unknown shape {ing}"))?;
         for eg in &m.egress {
-            let de = Dialect::parse(eg).ok_or(format!("llm_matrix: unknown dialect {eg}"))?;
+            let de = spec
+                .shape(eg)
+                .ok_or(format!("matrix: unknown shape {eg}"))?;
             for &stream in &m.stream {
-                for &tools in &m.tools {
-                    if stream && tools {
-                        // The mock streams text only: such a cell would not test tool calls.
+                for &function_call in &m.function_call {
+                    if stream && function_call {
+                        // The mock streams text only: such a cell would not test function calls.
                         return Err(format!(
-                            "llm_matrix: {ing}>{eg} stream with tools: the mock has no streamed \
-                             tool-call body"
+                            "matrix: {ing}>{eg} stream with function_call: the mock has no \
+                             streamed function-call answer"
                         ));
                     }
                     for &pad in &m.pad {
-                        let model = format!("{}{}", m.model_prefix, eg);
+                        let target = format!("{}{}", m.target_prefix, eg);
                         let mut name = format!("{ing}>{eg}");
                         if stream {
                             name.push_str(" stream");
                         }
-                        if tools {
-                            name.push_str(" tools");
+                        if function_call {
+                            name.push_str(" function_call");
                         }
                         if pad > 0 && pad.is_multiple_of(1024) {
                             name.push_str(&format!(" {}KiB", pad / 1024));
@@ -422,8 +416,7 @@ pub fn expand_matrix(m: &LlmMatrix) -> Result<Vec<CaseSpec>, String> {
                             name.push_str(" h2c");
                         }
                         name.push_str(&format!(" {}", m.shape.shape().describe()));
-                        let mut headers: BTreeMap<String, String> =
-                            di.auth_headers(&m.key).into_iter().collect();
+                        let mut headers = di.headers(&m.key);
                         headers.insert("content-type".into(), "application/json".into());
                         let text = if pad > 0 {
                             "{PAD}".to_string()
@@ -431,16 +424,16 @@ pub fn expand_matrix(m: &LlmMatrix) -> Result<Vec<CaseSpec>, String> {
                             "hello".into()
                         };
                         let contains = if stream {
-                            stream_terminator(di)
+                            di.terminator()
                         } else {
-                            di.answer_marker(tools)
+                            spec.answer_marker(function_call)
                         };
                         let request = ReqSpec {
                             listener: Listener::Data,
                             method: "POST".into(),
-                            path: di.path(&model, stream),
+                            path: di.path(&target, stream),
                             headers,
-                            body: di.request_body(&model, &text, stream, tools),
+                            body: di.request_body(&target, &text, stream, function_call)?,
                             pad,
                             expect: 200,
                             contains: Some(contains.into()),
@@ -453,7 +446,7 @@ pub fn expand_matrix(m: &LlmMatrix) -> Result<Vec<CaseSpec>, String> {
                             method: "POST".into(),
                             path: de.path("mock", stream),
                             headers: direct_headers,
-                            body: de.request_body("mock", &text, stream, tools),
+                            body: de.request_body("mock", &text, stream, function_call)?,
                             pad,
                             expect: 200,
                             contains: None,
@@ -497,12 +490,9 @@ mod tests {
         for n in &names {
             let s = load(&dir, n).unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(&s.name, n, "file name matches scenario name");
-            assert!(
-                !s.cases.is_empty() || !s.llm_matrix.is_empty(),
-                "{n} has cases"
-            );
+            assert!(!s.cases.is_empty() || !s.matrix.is_empty(), "{n} has cases");
             let open = s
-                .llm_matrix
+                .matrix
                 .iter()
                 .map(|m| &m.shape)
                 .chain(s.cases.iter().map(|c| &c.shape))
@@ -511,7 +501,7 @@ mod tests {
                 !open || s.description.contains("open-loop"),
                 "{n}: has an open-loop shape but its description does not say so"
             );
-            for m in &s.llm_matrix {
+            for m in &s.matrix {
                 expand_matrix(m).unwrap();
             }
             for c in &s.cases {
@@ -588,15 +578,15 @@ mod tests {
         assert!(to_req(&r, &BTreeMap::new()).is_ok());
     }
 
-    /// The mock has no streamed tool-call body, so a stream+tools cell would only measure text:
-    /// the matrix refuses it.
+    /// The mock has no streamed function-call answer, so a stream+function_call cell would only
+    /// measure text: the matrix refuses it.
     #[test]
-    fn a_matrix_cell_that_streams_with_tools_is_refused() {
-        let m: LlmMatrix =
-            yaml("ingress: [openai]\negress: [anthropic]\nstream: [true]\ntools: [true]\n")
+    fn a_matrix_cell_that_streams_with_a_function_call_is_refused() {
+        let m: Matrix =
+            yaml("ingress: [openai]\negress: [anthropic]\nstream: [true]\nfunction_call: [true]\n")
                 .unwrap();
         let e = expand_matrix(&m).unwrap_err();
-        assert!(e.contains("stream") && e.contains("tools"), "{e}");
+        assert!(e.contains("stream") && e.contains("function_call"), "{e}");
     }
 
     /// A YAML document as a tree, read through `yaml()`: strings, sequences and mappings (keys in
@@ -686,7 +676,7 @@ mod tests {
         let dir = scenarios_dir();
         for n in &all_names(&dir) {
             let s = load(&dir, n).unwrap_or_else(|e| panic!("{e}"));
-            if !s.llm_matrix.is_empty() {
+            if !s.matrix.is_empty() {
                 continue;
             }
             let cfg: Yv = yaml(&s.config).unwrap_or_else(|e| panic!("{n} config yaml: {e}"));
@@ -822,7 +812,7 @@ mod tests {
 
     #[test]
     fn the_matrix_expands_every_pairing() {
-        let m: LlmMatrix = yaml(
+        let m: Matrix = yaml(
             "ingress: [openai, gemini]\negress: [anthropic, bedrock]\nstream: [false, true]\n",
         )
         .unwrap();
