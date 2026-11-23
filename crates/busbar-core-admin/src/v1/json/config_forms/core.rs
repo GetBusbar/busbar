@@ -26,7 +26,21 @@ fn signals_description() -> String {
 }
 
 pub(super) fn definitions(defs: &mut Map<String, Value>) {
+    let route = object(json!({
+        "auth_instances":{"type":"array","items":{"type":"string"},"minItems":1,"uniqueItems":true},
+        "audience":{"type":"string","format":"uri"},
+        "allow_unread_output":{"type":"boolean","default":false,
+            "description":"Permit explicitly declared unread output on this route. Stated text is still screened; missing OUTPUT without OUTPUT_UNREAD is refused."}
+    }));
+    defs.insert("PlaneRoute".into(), route);
+    defs.insert("PlaneRoutes".into(), json!({
+        "type":"object","propertyNames":{"pattern":"^[0-9]+$"},
+        "additionalProperties":{"$ref":"#/$defs/PlaneRoute"},
+        "description":"Core-owned routes under each configured plane instance. Permissions apply only to the named instance and route id.",
+        "x-busbar-runtime-validation":["route ids fit u32; audiences are absolute http(s) resource indicators without fragments"]
+    }));
     let mut branches = Vec::new();
+
     for metric in ["requests", "tokens", "budget", "concurrent"] {
         let mut properties = json!({metric:unsigned()});
         if metric != "concurrent" {
@@ -36,6 +50,7 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
         if metric == "budget" {
             properties["on_exhaust"] = json!({"enum":["block","downgrade"]});
             properties["downgrade_to"] = json!({"type":"string"});
+            properties["on_exhaustion"] = json!({"const":"finish"});
         }
         let mut branch = object(properties);
         branch["required"] = if metric == "concurrent" {
@@ -184,6 +199,25 @@ mod tests {
     }
 
     #[test]
+    fn plane_route_unread_output_permission_schema_requires_a_boolean() {
+        let route = compiled("PlaneRoute");
+        for value in [
+            json!({}),
+            json!({"allow_unread_output":false}),
+            json!({"allow_unread_output":true}),
+        ] {
+            assert!(route.is_valid(&value), "{value}");
+        }
+        for value in [
+            json!({"allow_unread_output":null}),
+            json!({"allow_unread_output":"true"}),
+            json!({"allow_unread_output":1}),
+        ] {
+            assert!(!route.is_valid(&value), "{value}");
+        }
+    }
+
+    #[test]
     fn compact_group_and_limit_forms_match_owning_parser() {
         let groups = compiled("Group");
         for case in [
@@ -213,6 +247,9 @@ mod tests {
             json!({"budget":7,"per":"day","on_exhaust":"downgrade"}),
             json!({"budget":7,"per":"day","pool":"a","on_exhaust":"downgrade","downgrade_to":"b"}),
             json!({"budget":7,"per":"day","downgrade_to":"b"}),
+            json!({"budget":7,"per":"day","on_exhaustion":"finish"}),
+            json!({"budget":7,"per":"day","on_exhaustion":"cut-stream"}),
+            json!({"tokens":7,"per":"day","on_exhaustion":"finish"}),
             json!({"requests":1,"per":"day","admission":"exact"}),
             json!({"requests":1,"tokens":1,"per":"day"}),
             json!({"budget":1,"per":"day","admission":null}),

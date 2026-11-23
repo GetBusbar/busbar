@@ -7,6 +7,17 @@ All notable changes to Busbar are documented here. The format is based on
 
 ## [1.6.0], unreleased
 
+- **A budget is a hard ceiling for a live session or stream; `on_exhaustion: finish` opts a limit out.**
+  1.6.0 Added: a session or stream unit (realtime voice, a WebSocket session, a held stream; 1.5.5
+  had none) is cut at the usage report whose priced usage dries a budget limit in the key's group
+  chain, overshooting by at most that one report, and what it used is metered and settled. A request
+  unit, streamed or not, is not cut: it was admitted exactly and finishes, as in 1.5.5. A `budget`
+  limit may declare `on_exhaustion: finish` to let the live sessions on it run on (still bounded by
+  `session_max_secs`); `finish` is the only value, and any other value, `null`, or the key on a
+  non-budget limit fails validation. 1.5.5 had no `on_exhaustion`, so a 1.5.5 config is unchanged.
+  The admin group read (`GET /api/v1/admin/groups`, `GET /groups/{name}`) gains `on_exhaustion` on a
+  limit that sets it, and the admin config form's budget limit accepts it.
+
 - **Planes are named by their noun: `models`, `tools`, `agents`, `streams`, `decisions`.**
   1.6.0 Changed: the plane keys (and aliases) `llm`, `mcp`, `a2a`, `streaming` and `decision` are now `models`, `tools`, `agents`, `streams` and `decisions`, and the plane repositories and crates follow (`busbar-plane-models`, `busbar-plane-tools`, `busbar-plane-agents`, `busbar-plane-streams`). The key is the value of the `plane` label on `busbar_plane_requests_total` / `busbar_plane_request_duration_seconds`. Unchanged: every config section (`pools:` and `models:` stay the models plane's, `tools:`, `mcp:`, `agents:`, `agent_push:`, `streams:`, `decisions:`), the dialect labels (`mcp`, `a2a`, `ag-ui`, `openai_realtime`), the mount paths (`/mcp`, `/a2a`, `/v1/realtime`) and the diagnostic codes. **Upgrading from 1.5.5 needs nothing:** 1.5.5 had only the models plane, and its lanes and metering rows never carried the plane key. **1.6.0-dev testers wipe their stores:** the tools, agents, streams and decisions planes' lanes, fee lanes, plane rate cards, metering rows and plane-owned records carry the plane key, so a store written by an earlier 1.6.0-dev build holds them under the old key; there is no migration for 1.6.0-dev data.
 
@@ -490,14 +501,11 @@ Each of these is an owner-accepted difference from 1.5.5: additive, or strictly 
 - **Top-level validation messages keep 1.5.5's key list.** An `expected one of` list names
   exactly the keys 1.5.5 named; the plane keys (`mcp`, `oauth_as`, `tools`, `agents`, `streams`, `decisions`, …)
   parse but are not named in it.
-- **Group-limit validation messages keep 1.5.5's text.** A group limit's refusals, wherever a config
-  or group body is validated (boot/validate stderr, exit 1; the 400 `error.message` of admin groups
-  POST/PUT/PATCH, config reload and config document PUT), name the same keys in the same order as
-  1.5.5: `requests | tokens | budget | concurrent`, then `per`, `pool`, `on_exhaust`, `downgrade_to`,
-  `id`, `upstream_resource`, `per_key` and `enforcement`. The pre-release per-class token metrics
-  `tokens_input`, `tokens_output`, `tokens_cache_read` and `tokens_cache_write`, and the budget
-  options `admission` and `on_exhaustion`, were removed before release and are refused as unknown
-  keys.
+- **Group-limit validation messages keep 1.5.5's metric names and key-list prefix.** The
+  no-metric-key sentence and the `expecting` line still name `requests | tokens | budget |
+  concurrent`. The unknown-key list keeps 1.5.5's keys first; it does not name `admission` or
+  `on_exhaustion`, even though a budget limit accepts `on_exhaustion: finish`. Refusal exit codes
+  and HTTP statuses are unchanged.
 - **An inline literal where a secret reference belongs is refused without echoing it.** Every
   secret-bearing key takes a reference — `{ env: VAR }`, `{ file: /path }`, or a secret module —
   and pasting the value inline is the mistake that grammar exists to prevent. 1.5.5 rejected it
