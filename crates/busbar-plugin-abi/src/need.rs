@@ -88,6 +88,14 @@ pub mod op {
     /// approval; LIMIT: payload or answer over the grant's bytes, or the spend cap; TIMEOUT; UNAVAILABLE. A
     /// second CHILD in the same parent unit answers the first one's result; the child never runs twice.
     pub const CHILD: u32 = 11;
+    /// The bound plane's credential operation. An asynchronous chain has no bound unit and answers DENIED.
+    pub const CREDENTIAL: u32 = 12;
+}
+pub mod credential {
+    /// Arg0 is the delegate request JSON; every other argument and numeric field is zero.
+    pub const MINT: u32 = 1;
+    /// Arg0 is the delegate id in UTF-8. The result carries no payload.
+    pub const REVOKE: u32 = 2;
 }
 /// Round 29: the DIRECTORY Need (dev's seven `directory.*` host services, busbar-contract abi/host/directory.rs at
 /// f6e2cf05d7, same numbers and caps, as one Need). NeedRec.flags = `op | kind << KIND_SHIFT | apply << APPLY_SHIFT

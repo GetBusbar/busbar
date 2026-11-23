@@ -529,6 +529,50 @@ pub fn encode_issued(w: &mut impl Writer, answers: &[(u32, u32, u64, &str)]) -> 
     Ok(())
 }
 
+/// Request a narrowed credential from the bound unit. The document uses the /auth/delegate mint schema.
+pub fn credential_mint(w: &mut impl Writer, check: u32, document: &[u8]) -> Result<(), Full> {
+    w.put_pod_tail(
+        tag::CREDENTIAL,
+        &plane::CredentialRec {
+            check,
+            flags: busbar_plugin_abi::need::credential::MINT,
+        },
+        document,
+    )
+}
+
+/// Revoke by the id returned in the mint answer.
+pub fn credential_revoke(w: &mut impl Writer, check: u32, id: &str) -> Result<(), Full> {
+    w.put_pod_tail(
+        tag::CREDENTIAL,
+        &plane::CredentialRec {
+            check,
+            flags: busbar_plugin_abi::need::credential::REVOKE,
+        },
+        id.as_bytes(),
+    )
+}
+
+/// Write the signed token directly into the wiping reply buffer.
+pub fn credential_answer(
+    w: &mut impl Writer,
+    check: u32,
+    status: u32,
+    exp: u64,
+    minted: Option<(&str, &str)>,
+) -> Result<(), Full> {
+    w.put_pod_nested(
+        tag::CREDENTIAL_ANS,
+        &plane::CredentialAns { check, status, exp },
+        |nested| {
+            if let Some((id, token)) = minted {
+                nested.put_pair(generic::PAIR, id, token.as_bytes())?;
+            }
+            Ok(())
+        },
+    )
+}
+
 /// P_POOL: one POOL_HEALTH_ANS per POOL_HEALTH, in intent order. A refused answer (`status` ≠ 0) carries no count.
 pub fn encode_pool_answers(w: &mut impl Writer, answers: &[PoolAnswer]) -> Result<(), Full> {
     for a in answers {
