@@ -218,10 +218,12 @@ TIMEOUT, UNAVAILABLE; a second CHILD in one parent unit answers the first result
 that serves no grant answers DENIED). In the `mechanism!` block: moves CORE_FP like APPEND did.
 
 `need::op::CREDENTIAL` (12) is plane-only. The flags select `credential::MINT` (1) or
-`credential::REVOKE` (2). An async Need carries the argument in arg0 with all other fields
-zero and answers `DENIED` because the callback has no bound request. A serving plane issues
-the `CREDENTIAL` intent above. Core takes the verified authority and instance from the
-admitted unit and checks the instance against `delegated_mint.instances`.
+`credential::REVOKE` (2). An async Need carries the argument in arg0, with args 1 through 3
+empty and `a`, `b`, `secret` and `trust` zero. It answers `DENIED` because the callback has
+no bound request. A serving plane calls `credential_mint` or `credential_revoke` from
+`busbar_ports::codec::plane` and reads each result with `decode_credential_answer`.
+Core takes the verified authority and instance from the admitted unit and checks the instance
+against `delegated_mint.instances`.
 
 ## Loader acceptance (`crates/plugin-loader/src/adapters/plane.rs` `decode_describe`)
 Accepted and kept on `PlaneDescribe`: D_ROOT_TERM (`root_term`), D_ADOPTS_ROOT (`adopts_roots`), D_ROUTE_CALLER
