@@ -774,6 +774,11 @@ async fn screen<K: Calls + ?Sized>(
         Err(SessionError::HookRefused(refusal)) => refusal,
         Err(error) => return Err(error),
     };
+    // The held END goes with the dropped items: the client never had it, so the plane's rendering
+    // below ends the response.
+    if fed.client.iter().any(|item| matches!(item, ToClient::End)) {
+        task.end_withheld();
+    }
     fed.client.clear();
     fed.window.ended = true;
     fed.window.refused = true;
@@ -1178,8 +1183,27 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 {
                     break;
                 }
-                // OUTPUT-GATE: the reply to a follow exchange is content of the same answer: the END that
-                // closed the reply in hand closed its window, not the unit's screening, so it opens a new one.
+                // OUTPUT-GATE (a window per exchange): what the reply in hand left held is screened as its
+                // own window and handed on before the further exchange opens, so the follow reply's content
+                // never rides a window whose OUTPUT was stated for the reply before it.
+                if fed.client.iter().any(super::port_session::content) {
+                    let screening = screen(task, &mut fed, Some(resolver), effects, true).await?;
+                    if screening == Screen::Blocked {
+                        break;
+                    }
+                    let releasing = effects.client().is_some() && !fed.client.is_empty();
+                    if !hand_out(effects, &mut fed.client).await {
+                        fed.gone = true;
+                        break;
+                    }
+                    fed.window.released |= releasing;
+                    fed.window.handed(&fed.client);
+                    if screening == Screen::Ended {
+                        break;
+                    }
+                }
+                // The reply to a follow exchange is content of the same answer: the END that closed the
+                // reply in hand closed its window, not the unit's screening, so it opens a new one.
                 fed.window.ended = false;
                 effects.dialled();
                 fed.on = next.id;
