@@ -70,7 +70,7 @@ impl Breaker for BreakerAdapter {
 
     fn ready(&self, pool: &str, destination: DestinationId, now: u64, token: &Pass<Route>) -> bool {
         matches!(
-            self.0.state(pool, destination, now, token),
+            BreakerUnitTrait::state(&self.0, pool, destination, now, token),
             busbar_kernel_breaker::LaneState::Ready
         )
     }
@@ -86,7 +86,7 @@ impl Breaker for BreakerAdapter {
         now: u64,
         token: &Pass<Route>,
     ) -> u64 {
-        match self.0.state(pool, destination, now, token) {
+        match BreakerUnitTrait::state(&self.0, pool, destination, now, token) {
             busbar_kernel_breaker::LaneState::Suppressed { until } => until.saturating_sub(now),
             _ => 0,
         }

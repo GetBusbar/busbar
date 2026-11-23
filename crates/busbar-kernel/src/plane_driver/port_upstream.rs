@@ -898,7 +898,7 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
         let next = tokio::select! {
             biased;
             ending = super::port_session::core_ending(effects) => {
-                reply.rest.close().await;
+                reply.rest.close(false).await;
                 if let Some(last) = task.ending_with_drain(ending.reason, ending.remaining, effects) {
                     answered(task, &mut fed, last, resolver, effects).await?;
                     effects.observed_usage(task.usage());

@@ -77,7 +77,7 @@ fn restored_halfopen_state_normalizes_to_open() {
     poke(&store, 0, |c| c.cooldown_until = 8000);
     set_state(&store, 0, 2);
     assert_eq!(
-        store.pool_cell("p", 0).snapshot().state,
+        store.member_set_cell("p", 0).snapshot().state,
         1,
         "a pool cell seeded from a HalfOpen default cell must start Open, or the lane wedges and never self-recovers"
     );
