@@ -1311,6 +1311,17 @@ mod tests {
             allowed.lock().unwrap().is_empty(),
             "nothing reached the hook"
         );
+        let shape_only = configured(
+            Arc::new(Gate(abi::VERB_ABSTAIN, allowed.clone())),
+            PromptAccess::No,
+            UserAccess::No,
+        );
+        let missing = Observed::new(&quiet, stage(vec![shape_only]), 7, &refusals);
+        assert!(matches!(
+            missing.screen_output(None).await,
+            Err(SessionError::HookRefused(refusal)) if refusal.status == 503
+        ));
+
     }
 
     /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md sections 2.3, 4): on what was already answered only ABSTAIN allows.

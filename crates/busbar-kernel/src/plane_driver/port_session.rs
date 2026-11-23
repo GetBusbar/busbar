@@ -2519,3 +2519,21 @@ pub fn render<K: Calls + ?Sized>(
 #[cfg(test)]
 #[path = "tests/port_session_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod output_window_tests {
+    use super::OutputWindow;
+    use std::sync::Arc;
+
+    #[test]
+    fn unread_output_declaration_is_consumed_by_its_own_window() {
+        let mut window = OutputWindow::default();
+        window.said_unread();
+        assert!(window.cut(false).is_none());
+        window.state(Arc::from("text/plain"), b"screen this".as_slice().into());
+        let (_, text) = window
+            .cut(true)
+            .expect("the next window states all its content");
+        assert_eq!(text.as_slice(), b"screen this");
+    }
+}
