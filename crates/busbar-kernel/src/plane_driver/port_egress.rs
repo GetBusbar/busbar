@@ -864,7 +864,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
     fn failed_stating(&mut self, _member: &Candidate, failure: &Failure, reason: &str) {
         if let Some(far) = self.0.far.get() {
             // The plane's own wait (a body Retry-After it read) and its words for why ride with its verdict into
-            // the breaker (§12.3): a hard-down keeps the reason for the operator's `/stats`.
+            // the breaker (§12.3): a hard-down retains the reason as an operator diagnostic.
             let wait = (failure.retry_after_s > 0).then_some(failure.retry_after_s);
             let reason = (!reason.is_empty()).then_some(reason);
             far.judged_waiting(self.0.token, fault_of(failure), wait, reason);
