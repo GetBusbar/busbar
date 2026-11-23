@@ -358,7 +358,7 @@ pub fn check_marks(marks: u64, words: &[MarkWord]) -> Result<(), Fault> {
 abi_op! {
     /// One word mark: a known class, and named.
     fn check_mark_word(w: &MarkWord) as "mark_word" for w {
-        code(class, MARK_WORD_HOOK, MARK_WORD_ISSUED_SECRET_ALPHABET);
+        deny(!matches!(w.class, MARK_WORD_HOOK | MARK_WORD_ISSUED_SECRET_ALPHABET), UnknownCode, "mark_word.class");
         named(word);
     }
 }
