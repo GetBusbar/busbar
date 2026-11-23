@@ -336,7 +336,6 @@ fn a_direct_route_to_an_unconfigured_name_is_refused_for_a_key_that_grants_every
     );
     assert!(!routes
         .listed_for(&every_scope_key("payer"))
-        .iter()
         .any(|name| name == "unconfigured-model"));
 }
 
