@@ -182,7 +182,7 @@ hooks:
     module: <dlp-hook-plugin>
     kind: gate
     phase: [output]          # the only phase: an output gate decides at this one stage
-    prompt: ro               # without it the gate sees shapes only, never the output text
+    prompt: ro               # REQUIRED: the gate is shown the output it screens
     user: ro                 # optional: the caller and the request's end user
     timeout_ms: 300          # REQUIRED: a missed deadline blocks the response
     # output_window_bytes: 4096  # a stream is held back and screened this many bytes at a time
@@ -197,11 +197,13 @@ An output gate **fails closed**, and the rules are enforced at startup and on ev
 | `on_error` is `reject` (the default; any other terminal or a fallback chain is refused) | a failing, slow or broken screen blocks the response, never waves it through |
 | `timeout_ms` is stated (the 1 ms default is refused) | a missed deadline blocks, so the default would block every response |
 | no `prompt: rw` | output is screened, never rewritten |
+| `prompt: ro` is stated | without it the gate would see shapes only, never the output it screens |
 | it is never another gate's `on_error` fallback | a fallback runs at the request stage |
 
 The gate reads the output from the serving plane's own model of the answer (its results, artifacts
 and events), never from the bytes of a wire dialect, so one gate works across every protocol a plane
-speaks. Only **reject** applies; a refusal is answered in the caller's dialect at the gate's status,
+speaks. Only **abstain** allows: a reject blocks, and so does a restrict, an order, a rewrite or a verb
+the core does not know (fail closed). A refusal is answered in the caller's dialect at the gate's status,
 as a request-stage reject is. An output gate costs nothing where none is attached: no response is
 held and nothing is projected.
 
@@ -216,15 +218,17 @@ on its own page when it ships it. How a block lands then depends on the kind of 
   the plane's output document as its content (to a gate granted `prompt: ro`); any reject wins, at
   the rejecting gate's status, and a gate that fails, times out or cannot be shown the document it
   was granted blocks. Nothing of a blocked answer reaches the caller; the usage the upstream stated
-  is still billed (the upstream cost was incurred), and the response stage reports
-  `rejected_by_gate`.
+  is still billed (the upstream cost was incurred), and the response stage, the unit summary and
+  the per-request record report `rejected_by_gate`.
 - **A streamed answer** is released in bounded windows, each screened before it is sent: the stream
   is held until `output_window_bytes` bytes for the caller are waiting (default 4194304, the most one
   output document carries; with several output gates the smallest window) or the stream ends. The
   window's gates see the output stated for it, led by the last part of the previous window, so text
   split across two windows is still seen whole. A smaller window streams sooner and screens more
-  often. A block ends the stream with the dialect's error event. What was released before the block
-  stays released.
+  often. A block of the first window (nothing sent yet) is answered as a whole refusal in the
+  caller's dialect at the gate's status, reported `rejected_by_gate`, and billed the usage observed
+  so far. A block of a later window ends the stream with the dialect's error event; what was released
+  before it stays released.
 - **A realtime voice session** is screened on its text: text deltas, transcripts and tool calls (a
   tool call is held until screened, so it never runs unscreened). A block ends the session with a
   reason. **Audio itself is not screened before playback**: it plays before its transcript exists.
