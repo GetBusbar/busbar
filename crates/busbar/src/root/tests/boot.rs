@@ -722,7 +722,11 @@ async fn a_test_harness_admin_catalog_reads_a_harness_signed_plugin_as_valid() {
     let (valid, trust) =
         the_admin_catalog_row_for_a_harness_signed_plugin("admin-trust-green").await;
     assert_eq!(valid, serde_json::json!(true), "trust: {trust}");
-    assert_eq!(trust, serde_json::json!("trusted"));
+    assert_eq!(
+        trust["verdict"],
+        serde_json::json!("trusted"),
+        "trust: {trust}"
+    );
 }
 
 #[cfg(not(feature = "test-harness"))]
@@ -735,7 +739,11 @@ async fn an_admin_catalog_without_test_harness_refuses_a_harness_signed_plugin()
     }
     let (valid, trust) = the_admin_catalog_row_for_a_harness_signed_plugin("admin-trust-red").await;
     assert_eq!(valid, serde_json::json!(false), "trust: {trust}");
-    assert_eq!(trust, serde_json::json!("rejected"));
+    assert_eq!(
+        trust["verdict"],
+        serde_json::json!("rejected"),
+        "trust: {trust}"
+    );
 }
 
 fn features_reached(manifest: &str, root: &str) -> std::collections::BTreeSet<String> {

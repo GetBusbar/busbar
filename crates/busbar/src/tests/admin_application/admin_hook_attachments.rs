@@ -39,7 +39,7 @@ impl Served {
         let made = self
             .send(reqwest::Method::POST, "/hooks")
             .body(
-                json::json!({"name": name, "config": {"kind": "tap", "module": "webrequest", "insecure_transport": {"accept": "plaintext", "reason": "test fixture webrequest hook on loopback"}, "settings": {"url": "http://127.0.0.1:1/"}}})
+                json::json!({"name": name, "config": {"kind": "tap", "module": "webrequest", "settings": {"url": "https://127.0.0.1:1/"}}})
                     .to_string(),
             )
             .send()
@@ -257,7 +257,7 @@ async fn attach_requires_if_match_when_required() {
     let made = s
         .send(reqwest::Method::POST, "/hooks")
         .body(
-            json::json!({"name": "h1", "config": {"kind": "tap", "module": "webrequest", "insecure_transport": {"accept": "plaintext", "reason": "test fixture webrequest hook on loopback"}, "settings": {"url": "http://127.0.0.1:1/"}}})
+            json::json!({"name": "h1", "config": {"kind": "tap", "module": "webrequest", "settings": {"url": "https://127.0.0.1:1/"}}})
                 .to_string(),
         )
         .send()
