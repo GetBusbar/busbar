@@ -45045,7 +45045,7 @@
     },
     "/api/v1/admin/trust/approve": {
       "post": {
-        "description": "A counterparty is approved at the catalogue hash it last reported, which clears its quarantine; an item at the digest it was last sighted at. Both members of the body are required: `expected_digest` is the digest reviewed from `GET /trust` (omitted: 428 `reviewed_digest_required`; not current: 409 `reviewed_digest_stale`, nothing changes). Approve is strict: `expected_digest` must equal the current `seen`, and `null` is valid only while the key was never sighted. The decision is kept durably before the answer and outlives a restart; every attempt is audited as `trust_approve` or `trust_revoke`, naming the key. `Idempotency-Key` (1..128 of `A-Z a-z 0-9 . _ : -`; it is echoed as the kept decision's `operation`) makes the request replayable: the same key and bytes answer the original outcome with `idempotent-replayed: true` and never decide again; other bytes are 409 `idempotency_mismatch`, a request still running 409 `idempotency_in_flight`. A durable write whose outcome is unknown answers 503 `service_unavailable` with `details` naming the attempt: replay the same key and bytes to resolve it, to 200 when it is in force or to 409 `outcome_not_applied` when the store proves it never applied; until then it stays the same 503 (read the key's state and decide again under a new key). `x-busbar-trust-effect` classifies every answer: `applied`, `not_applied` or `unknown`.",
+        "description": "A counterparty is approved at the catalogue hash it last reported, which clears its quarantine; an item at the digest it was last sighted at. Both members of the body are required: `expected_digest` is the digest reviewed from `GET /trust` (omitted: 428 `reviewed_digest_required`; not current: 409 `reviewed_digest_stale`, nothing changes). Approve is strict: `expected_digest` must equal the current `seen`, and `null` is valid only while the key was never sighted. The decision is kept durably before the answer and outlives a restart; every attempt is audited as `trust_approve` or `trust_revoke`, naming the key. `Idempotency-Key` (1..128 of `A-Z a-z 0-9 . _ : -`; it is echoed as the kept decision's `operation`) makes the request replayable: the same key and bytes answer the original outcome with `idempotent-replayed: true` and never decide again; other bytes are 409 `idempotency_mismatch`, a request still running 409 `idempotency_in_flight`. If a keyed write returns 503 with an unknown outcome, replay the same Idempotency-Key and identical request bytes to check the original receipt. Replay returns 200 when the decision is in force, 409 `outcome_not_applied` when the store proves it never applied, or the original 503 while neither outcome can be proved. If this build cannot read the receipt, it returns 503. In that case, stop replaying the request and inspect the key with `GET /trust` before considering a new decision. Replay never makes a new decision. Never retry automatically with a new key. `x-busbar-trust-effect` classifies the decision's effect: `applied`, `not_applied` or `unknown`.",
         "operationId": "PostTrustApprove",
         "parameters": [
           {
@@ -45080,7 +45080,7 @@
                 }
               }
             },
-            "description": "The key, decided",
+            "description": "The decided trust key. A replay that resolves to 200 confirms the original decision took effect.",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -45323,7 +45323,7 @@
                 }
               }
             },
-            "description": "`conflict`: `reviewed_digest_stale` (the review is not current), `decision_in_progress` (another decision on the key holds it), `action_in_flight` (an earlier decision on the key is still settling), `state_conflict` (the key names more than one row, was never sighted, has no authenticity root, or its last sighting failed verification), `outcome_not_applied` (a replay proved the original attempt never applied; `details` `{operation, decided_at}`), `idempotency_mismatch` or `idempotency_in_flight`",
+            "description": "`conflict`: `reviewed_digest_stale` (the review is not current), `decision_in_progress` (another decision on the key holds it), `action_in_flight` (an earlier decision on the key is still settling), `state_conflict` (the key names more than one row, was never sighted, has no authenticity root, or its last sighting failed verification), `outcome_not_applied` (a replay proved the original attempt never applied, with `{operation, decided_at}` in `details`. Read the key with `GET /trust` and review it again before deciding under a new key), `idempotency_mismatch` or `idempotency_in_flight`",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -45510,7 +45510,7 @@
                 }
               }
             },
-            "description": "`unavailable`: `service_unavailable`: native trust custody is not installed or cannot keep decisions, the store did not apply the decision, or its outcome is unknown (`details` `{key, ruling, decided_at, decided_by, operation}`; do not re-submit with this key). The body is the admin error envelope with code `unavailable`",
+            "description": "`unavailable`: `service_unavailable`: native trust custody is unavailable, the store could not keep the decision, or the outcome is unknown. An unknown write identifies the attempt in `details` (key, ruling, decided_at, decided_by, operation). If a keyed write returns 503 with an unknown outcome, replay the same Idempotency-Key and identical request bytes to check the original receipt. Replay returns 200 when the decision is in force, 409 `outcome_not_applied` when the store proves it never applied, or the original 503 while neither outcome can be proved. If this build cannot read the receipt, it returns 503. In that case, stop replaying the request and inspect the key with `GET /trust` before considering a new decision. Replay never makes a new decision. Never retry automatically with a new key. The body is the admin error envelope with code `unavailable`",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -45614,7 +45614,7 @@
     },
     "/api/v1/admin/trust/revoke": {
       "post": {
-        "description": "Refused until approved again: a counterparty revoked refuses everything at it, an item revoked refuses it over its configured approval. Both members of the body are required: `expected_digest` is the digest reviewed from `GET /trust` (omitted: 428 `reviewed_digest_required`; not current: 409 `reviewed_digest_stale`, nothing changes). Revoke accepts the current `seen` or the current `approved` digest; `null` matches a null one of them. The decision is kept durably before the answer and outlives a restart; every attempt is audited as `trust_approve` or `trust_revoke`, naming the key. `Idempotency-Key` (1..128 of `A-Z a-z 0-9 . _ : -`; it is echoed as the kept decision's `operation`) makes the request replayable: the same key and bytes answer the original outcome with `idempotent-replayed: true` and never decide again; other bytes are 409 `idempotency_mismatch`, a request still running 409 `idempotency_in_flight`. A durable write whose outcome is unknown answers 503 `service_unavailable` with `details` naming the attempt: replay the same key and bytes to resolve it, to 200 when it is in force or to 409 `outcome_not_applied` when the store proves it never applied; until then it stays the same 503 (read the key's state and decide again under a new key). `x-busbar-trust-effect` classifies every answer: `applied`, `not_applied` or `unknown`.",
+        "description": "Refused until approved again: a counterparty revoked refuses everything at it, an item revoked refuses it over its configured approval. Both members of the body are required: `expected_digest` is the digest reviewed from `GET /trust` (omitted: 428 `reviewed_digest_required`; not current: 409 `reviewed_digest_stale`, nothing changes). Revoke accepts the current `seen` or the current `approved` digest; `null` matches a null one of them. The decision is kept durably before the answer and outlives a restart; every attempt is audited as `trust_approve` or `trust_revoke`, naming the key. `Idempotency-Key` (1..128 of `A-Z a-z 0-9 . _ : -`; it is echoed as the kept decision's `operation`) makes the request replayable: the same key and bytes answer the original outcome with `idempotent-replayed: true` and never decide again; other bytes are 409 `idempotency_mismatch`, a request still running 409 `idempotency_in_flight`. If a keyed write returns 503 with an unknown outcome, replay the same Idempotency-Key and identical request bytes to check the original receipt. Replay returns 200 when the decision is in force, 409 `outcome_not_applied` when the store proves it never applied, or the original 503 while neither outcome can be proved. If this build cannot read the receipt, it returns 503. In that case, stop replaying the request and inspect the key with `GET /trust` before considering a new decision. Replay never makes a new decision. Never retry automatically with a new key. `x-busbar-trust-effect` classifies the decision's effect: `applied`, `not_applied` or `unknown`.",
         "operationId": "PostTrustRevoke",
         "parameters": [
           {
@@ -45649,7 +45649,7 @@
                 }
               }
             },
-            "description": "The key, decided",
+            "description": "The decided trust key. A replay that resolves to 200 confirms the original decision took effect.",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -45892,7 +45892,7 @@
                 }
               }
             },
-            "description": "`conflict`: `reviewed_digest_stale` (the review is not current), `decision_in_progress` (another decision on the key holds it), `action_in_flight` (an earlier decision on the key is still settling), `state_conflict` (the key names more than one row, was never sighted, has no authenticity root, or its last sighting failed verification), `outcome_not_applied` (a replay proved the original attempt never applied; `details` `{operation, decided_at}`), `idempotency_mismatch` or `idempotency_in_flight`",
+            "description": "`conflict`: `reviewed_digest_stale` (the review is not current), `decision_in_progress` (another decision on the key holds it), `action_in_flight` (an earlier decision on the key is still settling), `state_conflict` (the key names more than one row, was never sighted, has no authenticity root, or its last sighting failed verification), `outcome_not_applied` (a replay proved the original attempt never applied, with `{operation, decided_at}` in `details`. Read the key with `GET /trust` and review it again before deciding under a new key), `idempotency_mismatch` or `idempotency_in_flight`",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -46079,7 +46079,7 @@
                 }
               }
             },
-            "description": "`unavailable`: `service_unavailable`: native trust custody is not installed or cannot keep decisions, the store did not apply the decision, or its outcome is unknown (`details` `{key, ruling, decided_at, decided_by, operation}`; do not re-submit with this key). The body is the admin error envelope with code `unavailable`",
+            "description": "`unavailable`: `service_unavailable`: native trust custody is unavailable, the store could not keep the decision, or the outcome is unknown. An unknown write identifies the attempt in `details` (key, ruling, decided_at, decided_by, operation). If a keyed write returns 503 with an unknown outcome, replay the same Idempotency-Key and identical request bytes to check the original receipt. Replay returns 200 when the decision is in force, 409 `outcome_not_applied` when the store proves it never applied, or the original 503 while neither outcome can be proved. If this build cannot read the receipt, it returns 503. In that case, stop replaying the request and inspect the key with `GET /trust` before considering a new decision. Replay never makes a new decision. Never retry automatically with a new key. The body is the admin error envelope with code `unavailable`",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
