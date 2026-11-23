@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE EXPORT IMAGES, DRIVEN THROUGH THE SHIPPED BINARY (OWED-095 batch P095-43: PROOF-093 E:42,
-//! E:43). The former built-in exporters are separately installed plugins in 1.6.0 (owner: "No,
+//! THE EXPORT IMAGES, DRIVEN THROUGH THE SHIPPED BINARY (OWED-095 batch P095-43: PROOF-093 E:40,
+//! E:41, E:42, E:43). The former built-in exporters are separately installed plugins in 1.6.0 (owner: "No,
 //! separate plugins"); the default distribution links none of them. Each test here boots the real
 //! binary with the OTLP exporter's native MIN-3 image dropped in, signed and staged from the
 //! variable a runner names it by (`scripts/test-libs.sh`: `export-otlp`). An unset variable is a
@@ -157,6 +157,124 @@ fn typed<'a>(span: &'a Span, key: &str) -> Option<&'a AnyValue> {
 
 fn forwards(spans: &[Span]) -> Vec<&Span> {
     spans.iter().filter(|s| s.name == "forward").collect()
+}
+
+/// E:40. A served request's closed span reaches an OTLP collector through the native export image:
+/// the `forward` span the kernel opens for the dispatched unit is delivered once it has closed,
+/// with its trace and span ids and a close at or after its open.
+#[test]
+fn a_closed_span_reaches_an_otlp_collector_through_either_door() {
+    let upstream = Scripted::start(200, &chat_answer(1, 1));
+    let (collector, seen) = common::otlp::collector();
+    let node = otlp_node("otlp-closed-span", &upstream, collector, "");
+    let token = key(&node, "otlp-closed-span");
+    let answered = post_json(node.data, "/v1/chat/completions", &token, e2e_support::CHAT);
+    assert_eq!(answered.status, 200, "served: {}", answered.text());
+
+    let spans = wait_heard(&seen, &node, "the request's `forward`", |spans| {
+        !forwards(spans).is_empty()
+    });
+    for span in forwards(&spans) {
+        assert_eq!(
+            (span.trace_id.len(), span.span_id.len()),
+            (16, 8),
+            "{span:?}"
+        );
+        assert!(span.trace_id.iter().any(|b| *b != 0), "{span:?}");
+        assert!(span.span_id.iter().any(|b| *b != 0), "{span:?}");
+        assert!(span.start_time_unix_nano > 0, "{span:?}");
+        assert!(
+            span.end_time_unix_nano >= span.start_time_unix_nano,
+            "a delivered span is a closed one: {span:?}"
+        );
+    }
+    assert_eq!(upstream.posts("chat/completions"), 1);
+}
+
+/// E:41. The shipped binary posts its spans to a collector (owner answer Q75: 1.5.5's OTLP export
+/// never delivered). What arrives is OTLP/HTTP: `POST /v1/traces`, `application/x-protobuf`,
+/// bodies the OpenTelemetry project's own types decode and re-encode to the very bytes received
+/// (`common::otlp::requests`), one resource `service.name = busbar`, every span sized and named,
+/// every child's parent present in its trace. Neither of 1.5.5's failure lines is logged.
+#[test]
+fn the_shipped_binary_posts_its_spans_to_an_otlp_collector() {
+    let upstream = Scripted::start(200, &chat_answer(1, 1));
+    let (collector, seen) = common::otlp::collector();
+    let node = otlp_node("otlp-shipped", &upstream, collector, "");
+    let token = key(&node, "otlp-shipped");
+    for _ in 0..3 {
+        let answered = post_json(node.data, "/v1/chat/completions", &token, e2e_support::CHAT);
+        assert_eq!(answered.status, 200, "served: {}", answered.text());
+    }
+    wait_heard(&seen, &node, "three `forward` spans", |spans| {
+        forwards(spans).len() >= 3
+    });
+
+    let heads: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(head, _)| head.clone())
+        .collect();
+    for head in &heads {
+        assert!(head.starts_with("post /v1/traces http/1.1\r\n"), "{head}");
+        assert!(
+            head.contains("\r\ncontent-type: application/x-protobuf"),
+            "{head}"
+        );
+    }
+    let requests = common::otlp::requests(&seen, Some("/v1/traces"));
+    assert!(
+        requests.len() >= heads.len(),
+        "every request the collector heard is an OTLP trace export: {} of {}",
+        requests.len(),
+        heads.len()
+    );
+    for rs in requests.iter().flat_map(|r| &r.resource_spans) {
+        let resource = rs.resource.as_ref().expect("a resource");
+        let service = resource
+            .attributes
+            .iter()
+            .find(|kv| kv.key == "service.name")
+            .and_then(|kv| kv.value.as_ref()?.value.clone());
+        assert_eq!(service, Some(AnyValue::StringValue("busbar".into())));
+    }
+    let spans = common::otlp::spans(&requests);
+    assert!(
+        !spans.is_empty(),
+        "no span in {} request(s)",
+        requests.len()
+    );
+    for span in &spans {
+        assert_eq!(
+            (span.trace_id.len(), span.span_id.len()),
+            (16, 8),
+            "{span:?}"
+        );
+        assert!(!span.name.is_empty(), "{span:?}");
+        assert!(
+            span.end_time_unix_nano >= span.start_time_unix_nano,
+            "{span:?}"
+        );
+    }
+    for child in spans.iter().filter(|s| !s.parent_span_id.is_empty()) {
+        let parent = spans
+            .iter()
+            .find(|s| s.span_id == child.parent_span_id)
+            .unwrap_or_else(|| panic!("the parent of an exported child is missing: {child:?}"));
+        assert_eq!(parent.trace_id, child.trace_id, "{child:?}");
+    }
+    let log = node.log();
+    for failure in [
+        "no reactor running",
+        "OTLP tracer shutdown failed",
+        "AlreadyShutdown",
+    ] {
+        assert!(
+            !log.contains(failure),
+            "1.5.5's failure `{failure}` in:\n{log}"
+        );
+    }
 }
 
 /// One request of `fixtures/otlp_request_spans.txt`.
