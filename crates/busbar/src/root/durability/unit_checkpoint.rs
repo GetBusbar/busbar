@@ -4,7 +4,7 @@ use super::Durability;
 use busbar_contract::records::{RecordStoreError, RecordStoreResult};
 use busbar_kernel::{
     governance::{
-        unit_checkpoint::{UnitCheckpoint, UnitCheckpointSink},
+        unit_checkpoint::UnitCheckpoint,
         unit_checkpoint_store::{
             StoreUnitCheckpoints, UnitCheckpointAudit, UnitCheckpointEvidence,
         },
@@ -85,7 +85,7 @@ pub(crate) fn unit_checkpoint_sink(
     book: &Arc<Mutex<Durability>>,
     journal: Arc<RuntimeJournal>,
     checkpoint: Option<super::signer::SignerHandle<super::signer::Checkpoint>>,
-) -> RecordStoreResult<Arc<dyn UnitCheckpointSink>> {
+) -> RecordStoreResult<Arc<StoreUnitCheckpoints>> {
     let evidence = Arc::new(UnitCheckpointEvidence::new(
         journal,
         busbar_kernel::teller::Kernel::new().durability_token(),

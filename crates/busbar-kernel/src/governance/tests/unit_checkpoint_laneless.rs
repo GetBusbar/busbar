@@ -8,31 +8,10 @@
 
 use super::*;
 use crate::governance::recovery::{tests::Journal, RecoveryKind};
-use crate::governance::unit_checkpoint::{UnitCheckpoint, UnitCheckpointSink, UnitTarget};
+use crate::governance::unit_checkpoint::{UnitCheckpoint, UnitTarget};
 use busbar_contract::records::{ModelTokens, UsageLedger};
 
 const MODEL: &str = "m";
-
-#[derive(Default)]
-struct MemoryCheckpoint(std::sync::Mutex<Vec<UnitCheckpoint>>);
-
-#[async_trait::async_trait]
-impl UnitCheckpointSink for MemoryCheckpoint {
-    async fn persist(&self, snapshot: &UnitCheckpoint) -> RecordStoreResult<()> {
-        snapshot.validate()?;
-        let mut held = self.0.lock().unwrap();
-        held.retain(|kept| kept.id != snapshot.id);
-        held.push(snapshot.clone());
-        Ok(())
-    }
-    async fn remove(&self, snapshot: &UnitCheckpoint) -> RecordStoreResult<()> {
-        self.0.lock().unwrap().retain(|kept| kept.id != snapshot.id);
-        Ok(())
-    }
-    async fn replay(&self) -> RecordStoreResult<Vec<UnitCheckpoint>> {
-        Ok(self.0.lock().unwrap().clone())
-    }
-}
 
 /// Unnamed-lane model rows in a cell, including its unresolved correction branch.
 fn laneless_rows(cell: &BudgetCell) -> usize {
@@ -88,7 +67,7 @@ fn laneless_unit(cm: &CostModel, key: &VirtualKey, now: u64, id: u8) -> UnitChec
         metered: false,
         ended: false,
         terminal: None,
-        audit: None,
+        audit: Some(b"{}".to_vec().into()),
         measurement: None,
         unread: None,
         partitions: None,
@@ -123,7 +102,11 @@ fn assert_priced_at_zero(gov: &GovState, cm: &CostModel, key: &VirtualKey, now: 
     }
 }
 
-async fn attach(gov: &GovState, journal: &Arc<Journal>, sink: &Arc<MemoryCheckpoint>) {
+async fn attach(
+    gov: &GovState,
+    journal: &Arc<Journal>,
+    sink: &Arc<crate::governance::unit_checkpoint_store::StoreUnitCheckpoints>,
+) {
     gov.attach_recovery_sink(journal.clone()).await.unwrap();
     gov.attach_unit_checkpoint_sink(sink.clone()).await.unwrap();
     assert!(gov.unit_checkpoints_enabled());
@@ -133,7 +116,7 @@ async fn attach(gov: &GovState, journal: &Arc<Journal>, sink: &Arc<MemoryCheckpo
 async fn a_laneless_failed_unit_leaves_no_unnamed_lane_row_and_the_group_keeps_serving() {
     let store = crate::real_store::core().await;
     let journal = Arc::new(Journal::default());
-    let sink = Arc::new(MemoryCheckpoint::default());
+    let sink = crate::governance::unit_checkpoint_store::fixture::sink().await;
     let cm = grouped_cost();
     let first_key = key("vk_laneless_first", Some("g"));
     let second_key = key("vk_laneless_second", Some("g"));
@@ -207,7 +190,7 @@ async fn a_laneless_failed_unit_leaves_no_unnamed_lane_row_and_the_group_keeps_s
 async fn a_correction_cut_and_its_custody_restore_leave_no_unnamed_lane_row() {
     let store = crate::real_store::core().await;
     let journal = Arc::new(Journal::default());
-    let sink = Arc::new(MemoryCheckpoint::default());
+    let sink = crate::governance::unit_checkpoint_store::fixture::sink().await;
     let cm = grouped_cost();
     let key = key("vk_laneless_correction", Some("g"));
     store.identity().put_key(&key).await.unwrap();
@@ -306,7 +289,7 @@ async fn a_store_poisoned_by_an_unnamed_lane_row_heals_on_load() {
 async fn laneless_trip_then_refusal_then_serve_keeps_bucket_admissible() {
     let store = crate::real_store::core().await;
     let journal = Arc::new(Journal::default());
-    let sink = Arc::new(MemoryCheckpoint::default());
+    let sink = crate::governance::unit_checkpoint_store::fixture::sink().await;
     let cm = grouped_cost();
     let key = key("vk_laneless_trip_then_serve", Some("g"));
     store.identity().put_key(&key).await.unwrap();
@@ -381,7 +364,7 @@ async fn laneless_trip_then_refusal_then_serve_keeps_bucket_admissible() {
 async fn a_flush_pass_keeps_each_recovery_phase_in_one_batch() {
     let store = crate::real_store::core().await;
     let journal = Arc::new(Journal::default());
-    let sink = Arc::new(MemoryCheckpoint::default());
+    let sink = crate::governance::unit_checkpoint_store::fixture::sink().await;
     let cm = grouped_cost();
     let key = key("vk_lockstep_phases", Some("g"));
     store.identity().put_key(&key).await.unwrap();

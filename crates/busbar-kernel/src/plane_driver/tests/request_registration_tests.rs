@@ -254,58 +254,6 @@ async fn native_ordinary_startup_rollback_retains_the_original_open() {
     );
 }
 
-/// The actual original checkpoint sink with an injectable held/failed R acknowledgement.
-#[derive(Default)]
-struct GatedCheckpoints {
-    held: std::sync::Mutex<Vec<crate::governance::unit_checkpoint::UnitCheckpoint>>,
-    refuse_remove: std::sync::atomic::AtomicBool,
-    removed: std::sync::atomic::AtomicUsize,
-    // Test-only stale-flush hook: change the pending entry while its R is at the sink.
-    stale: std::sync::Mutex<Option<std::sync::Weak<GovState>>>,
-}
-
-#[async_trait::async_trait]
-impl crate::governance::unit_checkpoint::UnitCheckpointSink for GatedCheckpoints {
-    async fn persist(
-        &self,
-        snapshot: &crate::governance::unit_checkpoint::UnitCheckpoint,
-    ) -> busbar_contract::records::RecordStoreResult<()> {
-        snapshot.validate()?;
-        let mut held = self.held.lock().unwrap();
-        held.retain(|kept| kept.id != snapshot.id);
-        held.push(snapshot.clone());
-        Ok(())
-    }
-    async fn remove(
-        &self,
-        snapshot: &crate::governance::unit_checkpoint::UnitCheckpoint,
-    ) -> busbar_contract::records::RecordStoreResult<()> {
-        if self.refuse_remove.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(busbar_contract::records::RecordStoreError(
-                "original R acknowledgement held".into(),
-            ));
-        }
-        let stale = self.stale.lock().unwrap().take();
-        if let Some(gov) = stale.and_then(|gov| gov.upgrade()) {
-            assert!(gov.stale_pending_checkpoint_for_test(snapshot.id));
-        }
-        self.held
-            .lock()
-            .unwrap()
-            .retain(|kept| kept.id != snapshot.id);
-        self.removed
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(())
-    }
-    async fn replay(
-        &self,
-    ) -> busbar_contract::records::RecordStoreResult<
-        Vec<crate::governance::unit_checkpoint::UnitCheckpoint>,
-    > {
-        Ok(self.held.lock().unwrap().clone())
-    }
-}
-
 #[derive(Default)]
 struct KeptRecovery(std::sync::Mutex<Vec<crate::governance::recovery::RecoveryEvent>>);
 
@@ -334,7 +282,7 @@ impl crate::governance::recovery::RecoverySink for KeptRecovery {
 struct OrdinaryRig {
     money: Arc<crate::plane_driver::PlaneMoney>,
     gov: Arc<GovState>,
-    sink: Arc<GatedCheckpoints>,
+    sink: Arc<crate::governance::unit_checkpoint_store::fixture::Audit>,
     admitted: AdmittedRequest,
     slot: Arc<crate::plane_driver::port_billing::NativeOrdinaryTerminalSlot>,
     _invocation: (InvocationContext, NativeInvocationAdmission),
@@ -355,6 +303,15 @@ async fn ordinary_rig_owned(
     use crate::plane_driver::{EndPost, PlaneMoney};
     struct Posted;
     impl EndPost for Posted {
+        fn checkpoint_facts(
+            &self,
+            _key: busbar_contract::caps::UnitKey,
+            out: &mut Vec<u8>,
+        ) -> bool {
+            // Root audit facts are opaque to the kernel; supply a capture for signed custody.
+            out.extend_from_slice(b"{}");
+            true
+        }
         fn post(&self, _: &crate::teller::UnitCtx, _: crate::teller::Ended) {}
     }
     let cost = Arc::new(CostModel::resolve_parts(None, 0, &Default::default()));
@@ -383,8 +340,9 @@ async fn ordinary_rig_owned(
     gov.attach_recovery_sink(Arc::new(KeptRecovery::default()))
         .await
         .unwrap();
-    let sink = Arc::new(GatedCheckpoints::default());
-    gov.attach_unit_checkpoint_sink(sink.clone()).await.unwrap();
+    let fixture = crate::governance::unit_checkpoint_store::fixture::fixture().await;
+    gov.attach_unit_checkpoint_sink(fixture.sink).await.unwrap();
+    let sink = fixture.audit;
     assert!(gov.unit_checkpoints_enabled());
     let money = Arc::new(PlaneMoney::new(gov.clone(), Arc::new(Posted)));
     let process = crate::limits::process_admission::ProcessAdmission::new(0);
@@ -444,7 +402,7 @@ async fn ordinary_receipt_waits_for_the_original_r_acknowledgement() {
         "a failed R acknowledgement cannot confirm the original receipt"
     );
     assert_eq!(
-        rig.sink.removed.load(std::sync::atomic::Ordering::SeqCst),
+        rig.sink.confirmed.load(std::sync::atomic::Ordering::SeqCst),
         0
     );
     rig.sink
@@ -453,7 +411,7 @@ async fn ordinary_receipt_waits_for_the_original_r_acknowledgement() {
     rig.gov.flush_unit_checkpoints().await.unwrap();
     assert!(rig.slot.checkpoint_confirmed(&rig.money).unwrap());
     assert_eq!(
-        rig.sink.removed.load(std::sync::atomic::Ordering::SeqCst),
+        rig.sink.confirmed.load(std::sync::atomic::Ordering::SeqCst),
         1
     );
 }
@@ -484,7 +442,7 @@ async fn ordinary_finish_and_rollback_elect_one_original_transfer() {
     rig.gov.flush_unit_checkpoints().await.unwrap();
     assert!(rig.slot.checkpoint_confirmed(&rig.money).unwrap());
     assert_eq!(
-        rig.sink.removed.load(std::sync::atomic::Ordering::SeqCst),
+        rig.sink.confirmed.load(std::sync::atomic::Ordering::SeqCst),
         1
     );
 }
@@ -513,7 +471,7 @@ async fn forced_teardown_cannot_confirm_an_ordinary_receipt() {
     assert!(rig.money.drive_ordinary_terminal(&rig.slot).unwrap());
     assert!(!rig.slot.checkpoint_confirmed(&rig.money).unwrap());
     assert_eq!(
-        rig.sink.removed.load(std::sync::atomic::Ordering::SeqCst),
+        rig.sink.confirmed.load(std::sync::atomic::Ordering::SeqCst),
         0
     );
 }

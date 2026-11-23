@@ -131,7 +131,8 @@ struct TestBook {
     book: Arc<Mutex<Durability>>,
     journal: Arc<RuntimeJournal>,
     evidence: Arc<UnitCheckpointEvidence>,
-    sink: Arc<dyn UnitCheckpointSink>,
+    sink: Arc<StoreUnitCheckpoints>,
+    audit: Arc<dyn UnitCheckpointAudit>,
 }
 impl std::ops::Deref for TestBook {
     type Target = Arc<Mutex<Durability>>;
@@ -196,19 +197,28 @@ async fn opened_as(core: Arc<CoreStore>, host: &str, legacy_signing: bool) -> Te
         Some(signers.checkpoint)
     };
     let book = Arc::new(Mutex::new(book));
-    let sink = super::unit_checkpoint_sink(&book, journal.clone(), checkpoint_signer).unwrap();
     let evidence = Arc::new(UnitCheckpointEvidence::new(
         journal.clone(),
         busbar_kernel::teller::Kernel::new().durability_token(),
     ));
+    let audit: Arc<dyn UnitCheckpointAudit> = Arc::new(super::AuditAdapter {
+        book: book.clone(),
+        evidence: evidence.clone(),
+        signer: checkpoint_signer.map_or(
+            super::CheckpointSigner::Unbound,
+            super::CheckpointSigner::Thread,
+        ),
+    });
+    let sink = Arc::new(StoreUnitCheckpoints::new(evidence.clone(), audit.clone()));
     TestBook {
         book,
         journal,
         evidence,
         sink,
+        audit,
     }
 }
-fn unit_checkpoint_sink(book: &TestBook) -> Arc<dyn UnitCheckpointSink> {
+fn unit_checkpoint_sink(book: &TestBook) -> Arc<StoreUnitCheckpoints> {
     book.sink.clone()
 }
 fn recovery_sink(book: &TestBook) -> Arc<dyn RecoverySink> {
@@ -725,25 +735,29 @@ async fn actual_store_rejects_checkpoint_head_whose_evidence_was_changed() {
 }
 
 struct LoseRemoval {
-    inner: Arc<dyn UnitCheckpointSink>,
+    inner: Arc<dyn UnitCheckpointAudit>,
 }
 
 struct StopAfterRecoveredAudit {
-    inner: Arc<dyn UnitCheckpointSink>,
+    inner: Arc<dyn UnitCheckpointAudit>,
 }
 #[async_trait::async_trait]
-impl UnitCheckpointSink for StopAfterRecoveredAudit {
-    async fn persist(&self, snapshot: &UnitCheckpoint) -> RecordStoreResult<()> {
-        self.inner.persist(snapshot).await
+impl UnitCheckpointAudit for StopAfterRecoveredAudit {
+    fn keys(&self) -> AuditKeySet {
+        self.inner.keys()
     }
-    async fn remove(&self, snapshot: &UnitCheckpoint) -> RecordStoreResult<()> {
-        self.inner.remove(snapshot).await
+    async fn sign_checkpoints(&self, bodies: &[&[u8]]) -> RecordStoreResult<Vec<Vec<u8>>> {
+        self.inner.sign_checkpoints(bodies).await
     }
-    async fn replay(&self) -> RecordStoreResult<Vec<UnitCheckpoint>> {
-        self.inner.replay().await
+    async fn confirm(
+        &self,
+        snapshot: &UnitCheckpoint,
+        hint: Option<Carried>,
+    ) -> RecordStoreResult<()> {
+        self.inner.confirm(snapshot, hint).await
     }
-    async fn recover_audit(&self, snapshot: &UnitCheckpoint) -> RecordStoreResult<()> {
-        self.inner.recover_audit(snapshot).await?;
+    async fn recover(&self, snapshot: &UnitCheckpoint) -> RecordStoreResult<()> {
+        self.inner.recover(snapshot).await?;
         Err(error(
             "planted crash after recovered audit ACK before terminal intent",
         ))
@@ -774,9 +788,12 @@ async fn actual_store_recovered_audit_replay_after_append_is_one_original_unit_l
         .await
         .unwrap();
     assert!(gov
-        .attach_unit_checkpoint_sink(Arc::new(StopAfterRecoveredAudit {
-            inner: unit_checkpoint_sink(&book)
-        }))
+        .attach_unit_checkpoint_sink(Arc::new(StoreUnitCheckpoints::new(
+            book.evidence.clone(),
+            Arc::new(StopAfterRecoveredAudit {
+                inner: book.audit.clone()
+            }),
+        )))
         .await
         .is_err());
     assert_recovered_audit(&book, &report).await;
@@ -971,14 +988,21 @@ async fn production_piled_up_unit_recovers_and_settles_once_after_restart() {
 }
 
 #[async_trait::async_trait]
-impl UnitCheckpointSink for LoseRemoval {
-    async fn persist(&self, snapshot: &UnitCheckpoint) -> RecordStoreResult<()> {
-        self.inner.persist(snapshot).await
+impl UnitCheckpointAudit for LoseRemoval {
+    fn keys(&self) -> AuditKeySet {
+        self.inner.keys()
     }
-    async fn replay(&self) -> RecordStoreResult<Vec<UnitCheckpoint>> {
-        self.inner.replay().await
+    async fn sign_checkpoints(&self, bodies: &[&[u8]]) -> RecordStoreResult<Vec<Vec<u8>>> {
+        self.inner.sign_checkpoints(bodies).await
     }
-    async fn remove(&self, _snapshot: &UnitCheckpoint) -> RecordStoreResult<()> {
+    async fn recover(&self, snapshot: &UnitCheckpoint) -> RecordStoreResult<()> {
+        self.inner.recover(snapshot).await
+    }
+    async fn confirm(
+        &self,
+        _snapshot: &UnitCheckpoint,
+        _hint: Option<Carried>,
+    ) -> RecordStoreResult<()> {
         Err(error("planted post-ACK/pre-delete crash"))
     }
 }
@@ -998,9 +1022,12 @@ async fn actual_store_terminal_replay_after_ack_before_delete_uses_settled_recei
     gov.attach_recovery_sink(recovery_sink(&book))
         .await
         .unwrap();
-    gov.attach_unit_checkpoint_sink(Arc::new(LoseRemoval {
-        inner: unit_checkpoint_sink(&book),
-    }))
+    gov.attach_unit_checkpoint_sink(Arc::new(StoreUnitCheckpoints::new(
+        book.evidence.clone(),
+        Arc::new(LoseRemoval {
+            inner: book.audit.clone(),
+        }),
+    )))
     .await
     .unwrap();
     let report = unit();
