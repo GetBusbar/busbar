@@ -127,17 +127,7 @@ fn section_of<'a>(app: &'a App, key: &str) -> Option<&'a Value> {
 /// the configuration has no such point.
 pub(super) fn list_at(app: &App, point: &Point) -> Option<Vec<String>> {
     match point {
-        // `pools.hooks` is the pools plane section's own list (1.6 has no config key for a core
-        // every-walk attach), so it reads back from that section; a deployment whose document has
-        // no such section yet still has the (empty) point to attach to.
-        Point::Global => Some(
-            names(
-                section_of(app, "hook_attachments")
-                    .and_then(|sections| sections.get("pools"))
-                    .and_then(|section| section.get("section")),
-            )
-            .unwrap_or_else(|| app.global_hooks.clone()),
-        ),
+        Point::Global => Some(app.global_hooks.clone()),
         Point::Definition(name) => names(
             section_of(app, "pools")?
                 .get("definitions")?
@@ -160,10 +150,7 @@ pub(super) fn list_at(app: &App, point: &Point) -> Option<Vec<String>> {
 
 /// Every attach point of the running configuration with its list, in a stable order.
 fn all_points(app: &App) -> Vec<(Point, Vec<String>)> {
-    let mut out = vec![(
-        Point::Global,
-        list_at(app, &Point::Global).unwrap_or_default(),
-    )];
+    let mut out = vec![(Point::Global, app.global_hooks.clone())];
     if let Some(Value::Object(defs)) = section_of(app, "pools").and_then(|p| p.get("definitions")) {
         let mut defined: Vec<_> = defs.keys().collect();
         defined.sort();
@@ -178,12 +165,9 @@ fn all_points(app: &App) -> Vec<(Point, Vec<String>)> {
         let mut keys: Vec<_> = sections.keys().collect();
         keys.sort();
         for section in keys {
-            // The `pools` section's own list is the Global point above.
-            if section != "pools" {
-                let point = Point::Section(section.clone());
-                if let Some(list) = list_at(app, &point) {
-                    out.push((point, list));
-                }
+            let point = Point::Section(section.clone());
+            if let Some(list) = list_at(app, &point) {
+                out.push((point, list));
             }
             let mut instances: Vec<String> = sections[section]
                 .get("entries")
@@ -192,14 +176,6 @@ fn all_points(app: &App) -> Vec<(Point, Vec<String>)> {
                 .unwrap_or_default();
             instances.sort();
             for instance in instances {
-                // A pools instance is the `pools.<name>` definition point already listed.
-                if section == "pools"
-                    && out
-                        .iter()
-                        .any(|(p, _)| matches!(p, Point::Definition(n) if *n == instance))
-                {
-                    continue;
-                }
                 let point = Point::Instance(section.clone(), instance);
                 if let Some(list) = list_at(app, &point) {
                     out.push((point, list));

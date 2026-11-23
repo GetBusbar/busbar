@@ -142,7 +142,6 @@ async fn test_admin_v1_named_map_rejects_an_under_scoped_caller() {
         replacement["settings"] = edited_settings;
         let path = format!("/{section}/scope-spare");
         let settings_path = format!("{path}/settings");
-        let module_path = format!("{path}/module");
         for (label, body) in [
             (
                 "create",
@@ -153,18 +152,12 @@ async fn test_admin_v1_named_map_rejects_an_under_scoped_caller() {
                 json::json!({"document_patch": {"set": {(path.as_str()): replacement}}}),
             ),
             (
-                // Overlapping document edits are refused (the settings door documents it), so the
-                // patch of a child of the created entry first resets that entry's own edit and
-                // restates its module beside the settings.
                 "patch-settings",
-                json::json!({"reset_document_paths": [path.as_str()],
-                    "document_patch": {"set": {(module_path.as_str()): definition["module"].clone(),
-                        (settings_path.as_str()): definition["settings"].clone()}}}),
+                json::json!({"document_patch": {"set": {(settings_path.as_str()): definition["settings"].clone()}}}),
             ),
             (
                 "delete",
-                json::json!({"reset_document_paths": [module_path.as_str(), settings_path.as_str()],
-                    "document_patch": {"remove": [path]}}),
+                json::json!({"document_patch": {"remove": [path]}}),
             ),
         ] {
             let current = operator_client.get(&settings_url).send().await.unwrap();
