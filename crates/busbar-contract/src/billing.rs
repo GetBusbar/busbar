@@ -181,17 +181,25 @@ impl RawTierRates {
     }
 }
 
-/// READ A JSON NUMBER AS AN EXACT, NON-NEGATIVE INTEGER COUNT, or `None` when it is not one: the
+/// Read a nonnegative integer count. Plain integer tokens may use the whole `u64` range.
+/// Floating-point and decimal/exponent spellings must denote an integer below 2⁵³.
 #[must_use]
 pub fn read_count_u64(v: &crate::json::Value) -> Option<u64> {
     use crate::json::JsonValueTrait as _;
+    const EXACT_INTEGER_LIMIT: u64 = 1 << 53;
+    if let Some(raw) = v.as_raw_number() {
+        let text = raw.as_str();
+        if let Ok(u) = text.parse::<u64>() {
+            return Some(u);
+        }
+        let whole = Count::parse(text).ok()?.whole_u64().ok()?;
+        return (whole < EXACT_INTEGER_LIMIT).then_some(whole);
+    }
     if let Some(u) = v.as_u64() {
         return Some(u);
     }
     let f = v.as_f64()?;
-
-    const EXACT_INTEGER_LIMIT: f64 = 9_007_199_254_740_992.0;
-    if (0.0..EXACT_INTEGER_LIMIT).contains(&f) && f.fract() == 0.0 {
+    if (0.0..EXACT_INTEGER_LIMIT as f64).contains(&f) && f.fract() == 0.0 {
         Some(f as u64)
     } else {
         None
