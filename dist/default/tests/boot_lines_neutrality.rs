@@ -389,13 +389,29 @@ fn allow_all_metadata_boot_line_is_the_warn() {
         .map(|l| blank_volatile(&l))
         .filter(|l| l.contains("metadata protection"))
         .collect();
+    // 1.6.0 retires the carve-out (BUSBAR-3136, #293): the upgrade removes the key with one
+    // value-free BUSBAR-3411 WARN, and the boot keeps metadata protection on.
+    let carve_out_lines: Vec<String> = log_text
+        .lines()
+        .map(strip_ansi)
+        .map(|l| blank_volatile(&l))
+        .filter(|l| l.contains("removed the retired cloud-metadata carve-out"))
+        .collect();
+    assert_eq!(
+        carve_out_lines,
+        vec![
+            "<TS>  WARN BUSBAR-3411: removed the retired cloud-metadata carve-out key(s) security.allow_all_metadata; 1.6.0 refuses cloud metadata for every outbound connection and no configuration admits it, so a destination they reached is now refused (use workload-identity federation for instance credentials)"
+                .to_string()
+        ],
+        "the allow_all_metadata boot line is the documented BUSBAR-3411 WARN, once; log:\n{log_text}"
+    );
     assert_eq!(
         metadata_lines,
         vec![
-            "<TS>  WARN metadata protection DISABLED — all cloud-metadata endpoints reachable"
+            "<TS>  INFO metadata protection: 11 hosts blocked (--print-metadata-blocklist to view)"
                 .to_string()
         ],
-        "the allow_all_metadata boot line is the documented WARN; log:\n{log_text}"
+        "a retired allow_all_metadata leaves metadata protection on; log:\n{log_text}"
     );
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -557,7 +573,6 @@ fn heterogeneous_pool_warning_is_printed_once_before_a_tls_refusal() {
         },
         "",
     );
-
 
     let log_text =
         boot_heterogeneous_until_refused(&dir, &[("BB_T3_CERT", "junk"), ("BB_T3_KEY", "junk")]);
