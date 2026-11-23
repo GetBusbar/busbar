@@ -30,7 +30,7 @@ pub struct HookMetric {
     /// need not send it.
     #[serde(default)]
     pub value: f64,
-    /// PROMETHEUS-STYLE DIMENSIONS (the per-strategy / per-model breakdown a dashboard drills into).
+    /// METRIC-LABEL DIMENSIONS (the per-strategy / per-backend breakdown a dashboard drills into).
     /// Several entries may share `name` and differ here. Keys `^[a-z][a-z0-9_]{0,63}$`, values
     /// sanitized ≤ 64 chars; ≤ [`MAX_METRIC_LABELS`] pairs (excess/invalid pairs dropped).
     #[serde(default)]
@@ -46,7 +46,7 @@ pub struct HookMetric {
     /// that bound (monotonic non-decreasing, the top bound holding `value`). Rendered as
     /// `name_bucket{le="…"}` + `name_count`, so a consumer can `histogram_quantile()` over it exactly
     /// as it would any bucketed histogram — which is what lets a dashboard built for a hook's
-    /// upstream tool (e.g. a compression tool's own `*_bucket` panels) work unchanged against busbar.
+    /// upstream component (e.g. a compression filter's own `*_bucket` panels) work unchanged against busbar.
     /// Preferred over `quantiles` when both are present.
     #[serde(default)]
     pub buckets: Option<std::collections::BTreeMap<String, f64>>,

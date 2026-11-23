@@ -129,8 +129,8 @@ pub struct HookUser<'a> {
 }
 
 /// One candidate as seen by the hook. `idx` is the stable handle the hook echoes back in `order`;
-/// the rest are the live signals + operator metadata a policy ranks on. Every ranking is a hook's
-/// (core ranks nothing itself), so the contract projects everything a ranking reads: `weight`
+/// the rest are the live signals + operator metadata a policy ranks on. Every ordering is a hook's
+/// (core ranks nothing itself), so the contract projects everything an ordering reads: `weight`
 /// (SWRR), `provider`, `context_max`, plus the cost/latency/concurrency/headroom live signals.
 #[derive(Serialize)]
 pub struct HookCandidate<'a> {

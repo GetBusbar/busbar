@@ -40,7 +40,7 @@ pub(crate) fn section_key_static(grammar: &Grammar, instance: &str) -> &'static 
 
 /// The top-level key of a plane instance's section: the root term the plane states, else its
 /// instance name. A term that is a core section's key yields the instance name (a plane cannot take
-/// a core key; ROOT-TERM-CUT: `pools` is no core key, so it is the llm plane's root term).
+/// a core key; ROOT-TERM-CUT: `pools` is no core key, so it is the text-generation plane's root term).
 #[must_use]
 pub fn section_key<'a>(root_term: Option<&'a str>, instance: &'a str) -> &'a str {
     root_term

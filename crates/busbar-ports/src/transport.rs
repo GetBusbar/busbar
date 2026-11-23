@@ -117,7 +117,7 @@ pub enum TransportOut<'o> {
         peer_fingerprint: &'o [u8],
     },
     Rendezvous(&'o str),
-    /// Round 6 (§8.7): ICE credentials for this session; remote ones empty until known. The connector registers
+    /// Round 6 (§8.7): connectivity-check credentials for this session; remote ones empty until known. The connector registers
     /// `local_ufrag` as this session's demux key on its media port and verifies checks with `local_pwd`.
     IceTerms {
         controlling: bool,
@@ -135,7 +135,7 @@ pub enum TransportOut<'o> {
     },
 }
 
-/// local_fingerprint: ROLE_DATAGRAM only (the connector's host DTLS certificate, SDP form), else "".
+/// local_fingerprint: ROLE_DATAGRAM only (the connector's host DTLS certificate, session-description form), else "".
 pub struct ConnIn<'a> {
     pub role: u32,
     pub flags: u32,

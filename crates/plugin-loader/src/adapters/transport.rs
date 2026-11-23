@@ -908,7 +908,7 @@ fn pairs(tail: &[u8]) -> Result<Records<'_>, Bad> {
     Ok(Records::new(tail))
 }
 
-/// ICE_TERMS: IceTermsRec + exactly four nested TEXT (local ufrag, local pwd, remote ufrag, remote pwd).
+/// Connectivity terms: the terms record + exactly four nested TEXT (local ufrag, local pwd, remote ufrag, remote pwd).
 fn ice_terms<'o>(rec: &Rec<'o>) -> Result<TransportOut<'o>, Bad> {
     let (r, tail) = rec.pod_tail::<t::IceTermsRec>()?;
     reserved(r._r)?;

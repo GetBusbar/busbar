@@ -1007,8 +1007,8 @@ fn request_of(
 }
 
 /// Whether `exchange` is one a sighting fetch (W_SIGHT) may send: one plain HTTP request and reply
-/// (the plane's own listing request for the member, as in a TGT_SIGHT probe: an agent card's GET, a
-/// tool server's `tools/list`), never a framed handshake or a message on an open exchange. An
+/// (the plane's own listing request for the member, as in a TGT_SIGHT probe: a self-description document's GET, a
+/// capability server's `tools/list`), never a framed handshake or a message on an open exchange. An
 /// operator egress has no caller, so no caller's bytes can be in it; it never opens a stream to an
 /// unapproved member.
 fn sighting_fetch(exchange: &UpExchange) -> bool {
