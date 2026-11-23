@@ -292,7 +292,22 @@ async fn accepted(
             // The handshake's future (TLS state included) is boxed and let go once the connection
             // is open: the task holds the largest state of this block for the connection's whole
             // life, and an idle connection must not hold the accept's.
-            Some(security) => Box::pin(native.accepted(stream, Some(security))).await?,
+            Some(security) => {
+                let mut accepting = Box::pin(native.accepted(stream, Some(security)));
+                loop {
+                    if *stopped.borrow() {
+                        return Ok(());
+                    }
+                    tokio::select! {
+                        opened = &mut accepting => break opened?,
+                        changed = stopped.changed() => {
+                            if changed.is_err() {
+                                return Ok(());
+                            }
+                        },
+                    }
+                }
+            }
         };
         Box::pin(supervise(opened, native, node, core, stopped, holders)?).await
     }
