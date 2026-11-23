@@ -717,6 +717,11 @@ async fn run(
             ),
         ))
     });
+    // Bootstrap opens the Store before the full converting configuration is resolved. Judge its
+    // authored references now: opening may settle away an unused setting, so neither the later
+    // conversion check nor the restarted boot can recover an undeclared reference it held.
+    config_validate::check_undeclared_references(&base_cfg, &deploy.plugins)
+        .unwrap_or_else(|error| die(error));
     let authoring_seal = busbar_kernel::seal::acquire();
     let base_store_settings = serde_json::to_value(
         base_cfg
