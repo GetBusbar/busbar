@@ -82,71 +82,25 @@ async fn mint_failure_after_the_provision_commit_still_records_the_committed_gro
     let signing_key = directory.join("signing.key");
     std::fs::write(&signing_key, [7u8; 32]).expect("write the configured signing key");
     let operator = crate::root::test_plugins::bind_operator();
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        serde_json::json!({
-            "providers": {},
-            "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
-            "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
-            "groups": { "team": {} },
-            "store": { "module": module, "settings": settings },
-            "advanced": {  },
-        }),
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
     let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let crate::root::min3_boot::fixture::Fixture {
-        backend: opened,
-        rules,
-        owners: _owners,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual signed Store opens through the normal bootstrap");
-    let core = crate::root::real_store::core_over(Arc::new(RefusesKeyWrites(opened))).await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(core.clone())
-        .expect("the actual Store provides the provision commit's durable overlay");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-        Some(core.clone()),
-        false,
+    let document = serde_json::json!({
+        "providers": {},
+        "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
+        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "groups": { "team": {} },
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+    });
+    // The deployment boots and serves in the production order, on its native listeners (the
+    // native admin authority judges a request only on the admission the native listener gave
+    // it), over a Store that refuses every identity write: the provision commits, the mint fails.
+    let served = crate::distribution::rig::native_admin::serve(
+        crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config)
+            .decorate_store(|store| Arc::new(RefusesKeyWrites(store))),
     )
-    .await
-    .expect("the actual product builds the provision deployment");
-
-    limits.stage_boot();
-    crate::root::kernel::ROOT_CARD
-        .keep_in_store(core, 101)
-        .expect("native rate history binding");
-    crate::root::kernel::ROOT_CARD
-        .boot_in_store(None)
-        .await
-        .expect("the actual rate-card Store boots before activation");
-    limits.keep().await.expect("the product limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let app = Arc::new(app);
-    busbar_kernel::boot::hydrate_all(&app)
-        .await
-        .expect("the actual root hydrates its audit stream");
-    let (_data, admin, handle) =
-        busbar_kernel::build_split_routers_with_limits(app, 1 << 20, 0, false);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("a port");
-    let address = listener.local_addr().expect("an address");
-    let serving = tokio::spawn(async move { axum::serve(listener, admin).await });
+    .await;
+    let handle = Arc::clone(served.handle());
+    let (address, serving_task, _served) = served.into_parts();
     let client = crate::root::test_plugins::operator_client();
     let versions_before = handle
         .load()
@@ -154,17 +108,18 @@ async fn mint_failure_after_the_provision_commit_still_records_the_committed_gro
         .list(0, busbar_core_admin::v1::contract::LIST_LIMIT_MAX)
         .len();
 
-    let status = client
+    let response = client
         .post(format!("http://{address}/api/v1/admin/keys"))
         .json(&json::json!({"name":"k", "group":PROVISION_FAIL_GROUP,"parent":"team"}))
         .send()
         .await
-        .expect("the actual admin surface answers")
-        .status();
+        .expect("the actual admin surface answers");
+    let status = response.status();
+    let body = response.text().await.expect("the answer body reads");
     assert_eq!(
         status,
         StatusCode::INTERNAL_SERVER_ERROR,
-        "the mint half fails, so the request fails"
+        "the mint half fails, so the request fails: {body}"
     );
 
     let live = handle.load();
@@ -234,7 +189,7 @@ async fn mint_failure_after_the_provision_commit_still_records_the_committed_gro
         audit_rows_before,
         "a retry against the now-existing group does not re-provision"
     );
-    serving.abort();
+    serving_task.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

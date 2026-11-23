@@ -1383,10 +1383,15 @@ fn validate_native_manifest(
     if m.name != crate::scan::text(&stamp.name)
         || m.version != crate::scan::text(&stamp.version)
         || m.kind != crate::kind_word(kind)
-        || m.abi_version != stamp.kind_abi
-        || stamp.kind_abi != busbar_plugin_abi::versions::abi_of(kind)
     {
-        return Err("native manifest name/version/kind/ABI must match its validated stamp and the current native ABI".into());
+        return Err("native manifest name/version/kind must match its validated stamp".into());
+    }
+    let current = busbar_plugin_abi::versions::abi_of(kind);
+    if m.abi_version != stamp.kind_abi || stamp.kind_abi != current {
+        return Err(format!(
+            "native manifest abi_version {} and stamp kind_abi {} must both be the current native ABI v{current} for kind '{}' - {}",
+            m.abi_version, stamp.kind_abi, m.kind, crate::REBUILD
+        ));
     }
     if m.statement.is_some()
         || m.settings_schema.is_some()
