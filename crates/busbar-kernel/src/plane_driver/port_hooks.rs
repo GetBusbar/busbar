@@ -344,16 +344,26 @@ fn quantities(
 /// `expected.<unit>`, the unit named as its plane declared it.
 const EXPECTED_FIELD: &str = "expected.";
 
-/// Lend the unit of work's estimates to its hook calls as ordinary projection fields, each value
-/// the count's decimal text: `expected.<class>` for every class `estimates` holds, and
+/// The field a hook call is shown what is left of a unit's budgets under, as head and tail:
+/// `budget.<unit>.remaining`.
+const BUDGET_FIELD: (&str, &str) = ("budget.", ".remaining");
+
+/// Lend the request's unit facts to its hook calls as ordinary projection fields, each value the
+/// count's decimal text: `expected.<class>` for every class `estimates` holds, and
 /// `expected.<sum>` for every sum of the request's plane (`lane`, plane-qualified, as the
 /// admission judges the same estimates) that adds at least one estimated class, its count
 /// `units::total_of` over them. A field is lent to a call as any field the plane stated is
-/// ([`view::lends_field`]). Core's statement replaces a field of the same name the plane stated.
+/// ([`view::lends_field`]). Core's statement replaces a field of the same name the plane stated,
+/// so no plane states a hook its own budget.
+///
+/// Beside them, `budget.<unit>.remaining` for every unit a budget on the request's chain caps
+/// (`budget`: the chain's states, one per (bucket, unit) for a budget of a unit): the least count
+/// left under them.
 pub(super) fn lend_unit_facts(
     projection: &mut Projection,
     estimates: &super::usage::UnitEstimates,
     lane: &str,
+    budget: &[BudgetBucketState],
 ) {
     let mut text = String::new();
     for (class, count) in estimates.each() {
@@ -370,6 +380,30 @@ pub(super) fn lend_unit_facts(
                 &mut text,
                 (EXPECTED_FIELD, &*sum.name, ""),
                 total,
+            );
+        }
+    }
+    for (at, state) in budget.iter().enumerate() {
+        let Some(unit) = state.unit.as_deref() else {
+            continue;
+        };
+        if budget[..at]
+            .iter()
+            .any(|earlier| earlier.unit.as_deref() == Some(unit))
+        {
+            continue;
+        }
+        let least = budget[at..]
+            .iter()
+            .filter(|same| same.unit.as_deref() == Some(unit))
+            .filter_map(|same| same.remaining)
+            .min();
+        if let Some(least) = least {
+            lend_count(
+                projection,
+                &mut text,
+                (BUDGET_FIELD.0, unit, BUDGET_FIELD.1),
+                least,
             );
         }
     }
