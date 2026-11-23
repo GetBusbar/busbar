@@ -237,7 +237,14 @@ fn an_egress_class_the_guard_does_not_know_is_refused() {
     let s = services(Arc::default(), Destinations::default());
     let (_, later) = recorder();
     let got = verdict_now(s.dest_judge("https://a.example/", 7, svc::DEST_RESOLVE, Some(later)));
-    assert_eq!(got.value, svc::DEST_NO_HOST);
+    // Refused before the guard is asked (fails closed, BUSBAR-6014): no verdict, no address.
+    assert_eq!(
+        got.outcome,
+        busbar_contract::abi::mechanism::call::Outcome::Refused,
+        "{got:?}"
+    );
+    assert!(got.error.starts_with("BUSBAR-6014: "), "{}", got.error);
+    assert!(got.bytes.is_empty() && got.spans.is_empty(), "{got:?}");
 }
 
 /// THE JUDGE A DIAL READS: the address it answers is exactly the one the judgement pinned. A name

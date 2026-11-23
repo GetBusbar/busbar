@@ -100,7 +100,7 @@ fn mint_then_verify_roundtrips_and_the_wire_is_the_claims() {
         json::to_vec(&claims).expect("claims serialize")
     );
     // The token never shows in Debug.
-    assert!(!format!("{minted:?}").contains(&minted.token));
+    assert!(!format!("{minted:?}").contains(minted.token.as_str()));
 }
 
 #[test]
