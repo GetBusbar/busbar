@@ -629,10 +629,10 @@ busbar-store-postgres = { git = "https://git.getbusbar.dev/GetBusbar/busbar-stor
 # `pools`, its legacy classes (D_LEGACY_CLASS), adopted roots and its member and group paths (NEEDS 780).
 # d158580 (card/T33-S1) states the section it requires, `providers` (D_REQUIRES_SECTION).
 # 409b1da (card/R167) merges dev's XD-2 xdialect table and codec fixes into it (e2e_xdialect_llm reads the table).
-# f6afc88 is the plane's integration head over 409b1da: its logic crate is busbar-plane-models (PLANE-RENAME-NOUNS;
+# 2fa0fc7 (forge tag engine-pin-2fa0fc7f: integration head f6afc88 + the E01 phase-2 plane commits) over 409b1da: its logic crate is busbar-plane-models (PLANE-RENAME-NOUNS;
 # the alias llm and identity busbar-plane-llm stay former_names; root term still `pools`). It carries the 1.5.5
 # reserved-name sentences, D_METRIC_LABEL pool/lane words and the boot narration (D295). The instance name stays `llm`.
-busbar-plane-models = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm", rev = "f6afc887a09eee67f313d3bb6f02144ceed4a3ba" }
+busbar-plane-models = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm", rev = "2fa0fc7ff450eb2ddef36cda6e8ccdf3c9c5bcc7" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "ae496297e158b3b8314f1a76fe2de9abc7f8e7e1" }
 busbar-auth-admin-tokens-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "ae496297e158b3b8314f1a76fe2de9abc7f8e7e1" }
