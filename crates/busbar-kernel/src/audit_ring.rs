@@ -54,7 +54,7 @@ pub struct AuditEntry {
     /// canonical JSON (members in ascending order of their names' UTF-8 bytes, no whitespace,
     /// minimal string escapes), so every member of `data` is inside the digest.
     ///
-    /// Scheme 4 (ADMIN-API-1.6-ONE-MODEL section 7.1): `prev_hash|seq` as before, then one 0x04 byte
+    /// Scheme 4 (the admin API 1.6 single-shape design, section 7.1): `prev_hash|seq` as before, then one 0x04 byte
     /// and scheme 3's row fields in scheme 3's order and framing (`ts` is `at_ms` divided by 1000),
     /// then `at_ms` as its 8-byte big-endian value, then `client_request_id`, `trace_id`,
     /// `operation_id` and `on_behalf_of` (each framed like `request_id`), then `unconditional` as one
