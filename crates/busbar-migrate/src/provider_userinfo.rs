@@ -18,6 +18,7 @@
 use std::path::Path;
 
 use busbar_contract::yaml::{MappingExt as _, Pairs, Value, ValueExt};
+use zeroize::Zeroize as _;
 
 use crate::settle::SecretFile;
 use crate::{patch, Refusal};
@@ -47,7 +48,7 @@ struct Split {
 
 impl Drop for Split {
     fn drop(&mut self) {
-        zeroize::Zeroize::zeroize(&mut self.password);
+        self.password.zeroize();
     }
 }
 

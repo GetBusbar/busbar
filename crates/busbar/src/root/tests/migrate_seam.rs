@@ -979,6 +979,8 @@ mod records_step {
 
     /// The pool grant the native key record `id` holds after the records step.
     fn native_pool_grant(store: &Store, id: &str) -> Option<Vec<String>> {
+        use busbar_contract::json::JsonValueTrait as _;
+
         let key = busbar_contract::records::VirtualKey {
             id: id.to_owned(),
             ..Default::default()
@@ -992,7 +994,7 @@ mod records_step {
             .into_iter()
             .find(|(key, _)| *key == address.key)
             .unwrap_or_else(|| panic!("the key {id} is a native record"));
-        let record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let record = busbar_contract::json::parse_value(&bytes).unwrap();
         record["record"]["allowed_pools"].as_array().map(|names| {
             names
                 .iter()
