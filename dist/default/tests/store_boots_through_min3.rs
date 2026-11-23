@@ -52,6 +52,8 @@ fn write_config(dir: &Path, data: u16, admin: u16, store: &json::Value) {
         dir.join("config.yaml"),
         format!(
             "config_version: 1\nlisten: \"127.0.0.1:{data}\"\nadmin_listen: \"127.0.0.1:{admin}\"\n\
+             listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback test listener\" }}\n\
+             admin_listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback test admin listener\" }}\n\
              admin_require_mtls: false\nplugins: {plugins}\nstore: {store}\n\
              identity-providers:\n  admin-tokens:\n    module: admin-tokens\n    \
              settings: {{ sha256: \"{admin_sha}\" }}\n\
