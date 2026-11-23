@@ -42,12 +42,38 @@ const DEALT: [&str; 4] = [
     "limits.upstream_request_timeout_secs",
 ];
 
+/// The [`DEALT`] path core enforces live from the running generation (`listener_native` reads it per request;
+/// `restart.rs` `Root::changed` does not name it). The boot's copy in a transport's settings bag follows the
+/// candidate, so it never gates one.
+const LIVE: &str = "limits.request_body_max_bytes";
+
+/// A settings bag without its [`LIVE`] path: what a runtime candidate must keep equal to the boot's.
+pub(super) fn restart_only(config: &[u8]) -> Result<Vec<u8>, String> {
+    use busbar_contract::json::{self, JsonValueMutTrait};
+    let mut bag = json::parse_value(config).map_err(|error| error.to_string())?;
+    if let Some(map) = bag.as_object_mut() {
+        map.remove(&LIVE);
+    }
+    json::to_vec(&bag).map_err(|error| error.to_string())
+}
+
 /// One transport instance the MIN-3 boot opened.
 #[derive(Clone)]
 pub(crate) struct ServedTransport {
     /// The configured instance name (the image identity).
     pub(crate) instance: Arc<str>,
     pub(crate) port: Arc<dyn TransportPort>,
+}
+
+impl ServedTransport {
+    /// This instance takes a connection over for the HTTP upgrade token `word`: it declares it
+    /// (D_UPGRADE_WORD, ASCII case-insensitive as RFC 9110 §7.8 compares protocol names).
+    pub(crate) fn takes_upgrade(&self, word: &str) -> bool {
+        self.port
+            .upgrade_words()
+            .iter()
+            .any(|declared| declared.eq_ignore_ascii_case(word))
+    }
 }
 
 /// The unique instance declaring this protocol in an already validated generation table.

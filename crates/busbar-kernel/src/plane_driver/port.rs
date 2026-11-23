@@ -10,11 +10,12 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use busbar_contract::services::{Caller, Incarnation};
 use busbar_plugin_abi::fail::failed::F_INTERNAL;
-use busbar_plugin_abi::plane::{ADMIN_CARRIER_END, ADMIN_TICK, RQ_PROJECT};
+use busbar_plugin_abi::plane::{ADMIN_CARRIER_END, ADMIN_TICK, RQ_OUTPUT, RQ_PROJECT};
 use busbar_plugin_abi::records::{tag as g, Reply, U64Rec, Writer};
 use busbar_ports::plane::{PlaneIn, PlanePort};
 use busbar_ports::{CallCx, PortError};
@@ -147,6 +148,87 @@ fn line_of(items: Vec<ToClient>) -> Result<Vec<u8>, LineRefused> {
     Ok(line.unwrap_or_default())
 }
 
+/// A line's client side (IF §12.23 rule 3): the response line is handed to the carrier's writer at the response's
+/// END, not when the session ends. A session that outlives its response (DETACH, a WAKE_AT, a channel: a
+/// `subscriptions/listen` watcher) has answered its line once END is out, and goes on while the caller reads it.
+struct LineAnswer {
+    state: std::sync::Mutex<LineAnswerState>,
+}
+
+struct LineAnswerState {
+    /// The BODY bytes so far: the first BODY's own buffer, later ones appended.
+    line: Option<Vec<u8>>,
+    /// Where the line goes at END; `None` once it went, or once the session ended.
+    ready: Option<tokio::sync::oneshot::Sender<Vec<u8>>>,
+    /// The plane answered with a message item, which has no line form.
+    foreign: bool,
+    /// The line went to the writer at its END.
+    answered: bool,
+}
+
+impl LineAnswer {
+    fn new(ready: tokio::sync::oneshot::Sender<Vec<u8>>) -> Self {
+        Self {
+            state: std::sync::Mutex::new(LineAnswerState {
+                line: None,
+                ready: Some(ready),
+                foreign: false,
+                answered: false,
+            }),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, LineAnswerState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The session ended: the writer waits no longer. `None`: the line was answered at its END, and nothing more is
+    /// owed under its id. Else what was written with no END after it is the line still owed.
+    fn close(&self) -> Option<Result<Vec<u8>, LineRefused>> {
+        let mut state = self.lock();
+        if state.answered {
+            return None;
+        }
+        state.ready = None;
+        if state.foreign {
+            return Some(Err(LineRefused::Session(SessionError::NotDriven)));
+        }
+        Some(Ok(state.line.take().unwrap_or_default()))
+    }
+}
+
+impl ClientSink for LineAnswer {
+    fn poll_items(&self, _cx: &mut Context<'_>, items: &mut Vec<ToClient>) -> Poll<bool> {
+        let mut guard = self.lock();
+        let state = &mut *guard;
+        for item in items.drain(..) {
+            match item {
+                ToClient::Body(bytes) => match &mut state.line {
+                    None => state.line = Some(bytes),
+                    Some(line) => line.extend_from_slice(&bytes),
+                },
+                ToClient::Msg { .. } => {
+                    state.foreign = true;
+                    state.line = None;
+                    return Poll::Ready(false);
+                }
+                ToClient::End => {
+                    let line = state.line.take().unwrap_or_default();
+                    if let Some(ready) = state.ready.take() {
+                        state.answered = true;
+                        // The caller's writer has gone only when the line's task has: nothing to answer.
+                        let _ = ready.send(line);
+                    }
+                }
+                ToClient::Head { .. } | ToClient::Trailers(_) => {}
+            }
+        }
+        Poll::Ready(true)
+    }
+}
+
 /// The argument of `admin(ADMIN_CARRIER_END)`: one `U64Rec(carrier)` (§12.23 rule 5).
 pub(crate) fn carrier_end_arg(carrier: u64) -> Reply {
     let mut arg = Reply::new();
@@ -197,7 +279,7 @@ pub struct PortSeat {
     /// The instance's record namespace (§12.5): the caller its pushes are queued under.
     pub who: Namespace,
     /// The egress walk a FORWARD runs over (`PortEgress`); `None` = this instance forwards nothing yet (its
-    /// pool is not configured: a FORWARD fails `NotDriven`).
+    /// member set is not configured: a FORWARD fails `NotDriven`).
     pub upstream: Option<Arc<dyn PortUpstream>>,
     /// The channel carrier a session's CHANNEL, EX_MSG, WAKE_AT and DETACH run over (`PortCarrier`); `None` = this
     /// instance has no carrier yet: a CHANNEL is `P_ERROR` and a session ends with its walk.
@@ -655,7 +737,7 @@ impl PortDriver {
             .map_err(|_| ServeError::Cancelled)?
     }
 
-    /// Render a core refusal in this exact admitted route's dialect without opening a unit.
+    /// Render a core refusal in this exact admitted route's wire format without opening a unit.
     pub fn render_refusal_now(
         &self,
         route: u32,
@@ -1014,18 +1096,25 @@ impl PortSeat {
 
     /// Serves one line of `carrier` (IF §12.23 rule 3): admitted as the carrier's principal, then driven like any
     /// other session (FORWARD over this seat's walk, intents, upstream exchanges, channels, `end`). The response line,
-    /// without its terminator, is the to-client BODY bytes, empty when the plane wrote none; EMITs went to their
-    /// carriers before it. The plane's calls are direct entries on this task.
+    /// without its terminator, is the to-client BODY bytes; EMITs went to their carriers before it. It is handed to
+    /// `answered` at the response's END, while a session that outlives its response (a subscription's watcher) goes
+    /// on; what is returned is the line still owed when the session ended with no END (or a refusal's line), empty
+    /// when nothing is owed. The plane's calls are direct entries on this task.
     ///
     /// # Errors
     /// [`LineRefused`]: no line route, a broken session, or a cancelled task.
-    pub async fn answer_line(
+    pub async fn answer_line<Answered, Written>(
         &self,
         carrier: NonZeroU64,
         request_id: u64,
         line: crate::plane_driver::SessionInput,
         from: &LineCaller,
-    ) -> Result<Vec<u8>, LineRefused> {
+        answered: Answered,
+    ) -> Result<Vec<u8>, LineRefused>
+    where
+        Answered: FnOnce(Vec<u8>) -> Written,
+        Written: std::future::Future<Output = ()>,
+    {
         let route = self
             .driver
             .routes
@@ -1054,6 +1143,7 @@ impl PortSeat {
             carrier.get(),
             request_id,
             &line.bytes,
+            answered,
         )
         .await
     }
@@ -1100,7 +1190,7 @@ impl PortSeat {
 
 /// One line on the caller's task: a refused admission is rendered by the plane (`render(RENDER_REFUSAL)`), else the
 /// whole session; either way the body is the response line.
-async fn line_session(
+async fn line_session<Answered, Written>(
     seated: &Seated<'_>,
     route: &Mounted,
     admission: Result<Admitted, ClientRefusal>,
@@ -1108,8 +1198,13 @@ async fn line_session(
     carrier: u64,
     request_id: u64,
     line: &[u8],
-) -> Result<Vec<u8>, LineRefused> {
-    let effects = seated.effects();
+    answered: Answered,
+) -> Result<Vec<u8>, LineRefused>
+where
+    Answered: FnOnce(Vec<u8>) -> Written,
+    Written: std::future::Future<Output = ()>,
+{
+    let mut effects = seated.effects();
     let build = one_lifetime(|auth, identity, ticket_record| PlaneIn {
         route: route.route,
         flags: 0,
@@ -1137,17 +1232,51 @@ async fn line_session(
         admitted.identity_records(),
         admitted.ticket_record(),
     );
-    let served = drive_session(
-        &seated.driving(&effects),
-        route.route,
-        &req,
-        line,
-        principal,
-        None,
-    )
-    .await;
+    let (ready, answer) = tokio::sync::oneshot::channel();
+    let sink = Arc::new(LineAnswer::new(ready));
+    effects.client = Some(Arc::clone(&sink) as Arc<dyn ClientSink>);
+    let session = async {
+        let served = drive_session(
+            &seated.driving(&effects),
+            route.route,
+            &req,
+            line,
+            principal,
+            None,
+        )
+        .await;
+        // The session ended: a line not yet answered at an END is no longer waited for.
+        let owed = sink.close();
+        (served, owed)
+    };
+    // The answer line goes out at its END while a held session goes on (a `subscriptions/listen` watcher).
+    let deliver = async {
+        if let Ok(line) = answer.await {
+            if !line.is_empty() {
+                answered(line).await;
+            }
+        }
+    };
+    let ((served, owed), ()) = tokio::join!(session, deliver);
+    let Some(owed) = owed else {
+        // The caller holds this line's answer: a held session ending later, however it ends, answers its id
+        // no second time.
+        if let Err(error) = served {
+            tracing::debug!(?error, "a line's held session ended after its answer");
+        }
+        return Ok(Vec::new());
+    };
     match served {
-        Ok(Served::Ran(ran)) => line_of(ran.client),
+        // What the sink holds with no END after it, then any item never handed to it, is the line owed.
+        Ok(Served::Ran(ran)) => {
+            let mut owed = owed?;
+            let rest = line_of(ran.client)?;
+            if owed.is_empty() {
+                return Ok(rest);
+            }
+            owed.extend_from_slice(&rest);
+            Ok(owed)
+        }
         Ok(Served::Refused(refused)) => line_of(refused.items),
         Err(ServeError::Session(error)) => Err(LineRefused::Session(error)),
         Err(ServeError::NoRoute) => Err(LineRefused::NoLineRoute),
@@ -1198,14 +1327,15 @@ pub struct HttpIn {
 /// `cookie`), and, until each is declared by the reader that takes it ([`declare_carriers`]), the fields of core's
 /// `keys` reader (`x-api-key`, `x-goog-api-key`: its configured `issued::KeyCarriers`), the vendor key fields a
 /// client may present (`api-key`, `x-amz-security-token`), the 1.5 admin carrier an old client may still send its
-/// secret in (`x-admin-token`) and the DPoP proof core verifies itself (RFC 9449, `auth::dpop::DPOP_HEADER`). Every
-/// carrier an admitted instance declares is withheld beside these. A plane is
+/// secret in (`x-admin-token`). Core names no proof of possession here: the field one travels in is the issuer
+/// owner's ([`crate::issuer::seam::proof_field`]), withheld beside these when a build links one
+/// ([`is_withheld_by_core`]). Every carrier an admitted instance declares is withheld beside these. A plane is
 /// never lent one of them, whatever the route's chain read (an anonymous chain reads none): the plane builds every
 /// upstream request from what it is lent, so a credential the client presented to Busbar never reaches an upstream
 /// through it. The upstream gets the credential core seals for it; a caller's own credential reaches an upstream only
 /// through core's configured passthrough (`upstream_credentials: passthrough`, the lent `auth::CallerCredential`),
 /// never through the plane.
-pub const CLIENT_CREDENTIAL_FIELDS: [&str; 9] = [
+pub const CLIENT_CREDENTIAL_FIELDS: [&str; 8] = [
     "authorization",
     "proxy-authorization",
     "cookie",
@@ -1214,8 +1344,18 @@ pub const CLIENT_CREDENTIAL_FIELDS: [&str; 9] = [
     "x-goog-api-key",
     "x-amz-security-token",
     "x-admin-token",
-    "dpop",
 ];
+
+/// Whether `name` is a head field core withholds whatever is admitted: one of [`CLIENT_CREDENTIAL_FIELDS`] or the
+/// field the issuer owner carries a proof of possession in ([`crate::issuer::seam::proof_field`]; a proof binds
+/// the caller's credential, so it is the caller's too). A build that links no owner reads no proof, so names none.
+#[must_use]
+pub fn is_withheld_by_core(name: &str) -> bool {
+    CLIENT_CREDENTIAL_FIELDS
+        .iter()
+        .any(|field| field.eq_ignore_ascii_case(name))
+        || crate::issuer::seam::proof_field().is_some_and(|field| field.eq_ignore_ascii_case(name))
+}
 
 /// The credential carriers every admitted auth instance declares (its `D_CRED_HEADER*`), lowercase and once each,
 /// beside core's own fields: a head field a client's credential travels in whichever route's chain judged the
@@ -1259,13 +1399,12 @@ pub fn declare_auth_carriers(port: &dyn busbar_ports::auth::AuthPort) {
     );
 }
 
-/// Whether `name` is a head field a client's credential travels in: one of [`CLIENT_CREDENTIAL_FIELDS`] or a
-/// carrier an admitted auth instance declared ([`declare_carriers`]).
+/// Whether `name` is a head field a client's credential travels in: one core withholds whatever is admitted
+/// ([`is_withheld_by_core`]: [`CLIENT_CREDENTIAL_FIELDS`] and the owner's proof field) or a carrier an admitted
+/// auth instance declared ([`declare_carriers`]).
 #[must_use]
 pub fn is_client_credential(name: &str) -> bool {
-    CLIENT_CREDENTIAL_FIELDS
-        .iter()
-        .any(|field| field.eq_ignore_ascii_case(name))
+    is_withheld_by_core(name)
         || DECLARED_CARRIERS
             .load()
             .iter()
@@ -1695,10 +1834,23 @@ async fn serve_session(
             .as_ref()
             .and_then(|u| u.journal.as_deref())
             .is_some_and(|journal| journal.keeps_end_user());
+    // OUTPUT-GATE: only a seat that holds an output gate asks the plane for its output (RQ_OUTPUT); every
+    // other unit is today's request, byte for byte.
+    let output = effects
+        .hooks
+        .as_ref()
+        .is_some_and(|hooks| hooks.binder.screens_output(route.route));
+    let mut flags = 0;
+    if project {
+        flags |= RQ_PROJECT;
+    }
+    if output {
+        flags |= RQ_OUTPUT;
+    }
     let query = http.query();
     let build = one_lifetime(|auth, identity, ticket_record| PlaneIn {
         route: route.route,
-        flags: if project { RQ_PROJECT } else { 0 },
+        flags,
         auth,
         method: http.method(),
         path: http.path(),
@@ -1733,7 +1885,7 @@ async fn serve_session(
     };
     if route.catalog {
         // A ROUTE_CATALOG route lists the granted members of its walk kind: the plane renders core's list in its
-        // dialect, no session runs. The rendered answer goes where a session's would: to the route
+        // wire format, no session runs. The rendered answer goes where a session's would: to the route
         // layer's client sink when it gave one (it waits for the head there), else into `Ran`.
         let mut names: smallvec::SmallVec<[&str; 32]> = smallvec::SmallVec::new();
         names.extend(models.iter().map(String::as_str));
@@ -1896,7 +2048,7 @@ async fn drive_session(
             .and_then(super::port_admission::Pending::admitted)
         {
             // The admission key is plane-qualified (`<plane>\x1f<pool>`); the span carries the
-            // pool as the operator named it.
+            // member set as the operator named it.
             let qualified = admitted.request.pool();
             let pool = qualified
                 .split_once(crate::telemetry::KEY_SEP)
@@ -1945,7 +2097,7 @@ async fn drive_session(
         }
         // A request whose own admission has not run (its walk unresolved, no unit opened, nothing
         // charged) is still the caller's to answer: the failure is said here and the request is
-        // refused as failed, in the plane's dialect, exactly as an admission refusal is. Without
+        // refused as failed, in the plane's wire format, exactly as an admission refusal is. Without
         // this the native path has neither an execution nor a refusal to settle and closes the
         // connection with no bytes.
         Err(error)
@@ -2041,7 +2193,7 @@ fn first_status(items: &[ToClient]) -> Option<u16> {
 
 /// THE UNIT'S `busbar::request` SUMMARY (docs/observability.md), emitted once as its session ends,
 /// inside its `forward` span, from the facts core holds of it: its admission's (the entry it
-/// named, the pool it walked, its key's id, how governance decided), its walk's, and how it ended.
+/// named, the member set it walked, its key's id, how governance decided), its walk's, and how it ended.
 /// The plane's own words (ingress, op) are its label fields on `forward`, never a word of core's.
 fn summarize(
     summary: &super::timing::UnitSummary,
