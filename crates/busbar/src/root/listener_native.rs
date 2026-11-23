@@ -349,6 +349,9 @@ pub(crate) enum InputError {
     Body(axum::Error),
     FinalIntent(super::durability::response_intent::FinalIntentError),
     Delivery(busbar_contract::response_delivery::ResponseStop),
+    /// The unit's one audit line was refused at its terminal stage (the journal took no line): its
+    /// finish failed. Its money and line custody stay on the Node entry for the Node pulse.
+    TerminalStage,
 }
 
 impl std::fmt::Display for InputError {
@@ -364,6 +367,7 @@ impl std::fmt::Display for InputError {
             Self::Body(error) => write!(f, "native response body failed: {error}"),
             Self::FinalIntent(error) => write!(f, "native response intent failed: {error}"),
             Self::Delivery(reason) => write!(f, "native response delivery stopped: {reason:?}"),
+            Self::TerminalStage => f.write_str("native unit terminal stage refused"),
         }
     }
 }
@@ -387,7 +391,8 @@ impl InputError {
             | Self::Transport(_)
             | Self::Body(_)
             | Self::FinalIntent(_)
-            | Self::Delivery(_) => None,
+            | Self::Delivery(_)
+            | Self::TerminalStage => None,
         }
     }
 }
@@ -566,6 +571,24 @@ impl NativeIngress {
                                 })
                     })
                 };
+                // A head the admin surface serves nothing at is a route miss known now (refusal row 4):
+                // it is completed on its head and its caller judged by the operator chain, so a
+                // verified operator receives the surface's 404 and an unverified caller the one 401,
+                // as on any admin route; none of its body is taken into memory.
+                let unserved = !shed && !end_stream && !declared_over && {
+                    let binding = pending.binding();
+                    matches!(
+                        binding.route().target(),
+                        busbar_kernel::inbound::native::RouteTarget::Core(
+                            busbar_contract::route::RouteAuth::Admin
+                        )
+                    ) && busbar_core_admin::transport::misses(
+                        &binding.app().port_seats,
+                        &binding.route().line().route.path,
+                        &binding.head().method,
+                        &binding.head().target,
+                    )
+                };
                 self.slots.push(InputSlot {
                     stream,
                     deadline: arrival.map(|arrival| arrival.deadline()),
@@ -584,12 +607,14 @@ impl NativeIngress {
                         })
                     } else if declared_over {
                         Some(busbar_kernel::auth::admission_table::Refusal::BodyTooLarge)
+                    } else if unserved {
+                        Some(busbar_kernel::auth::admission_table::Refusal::NoRoute)
                     } else {
                         None
                     },
-                    answered_at_head: unverifiable || shed || declared_over,
+                    answered_at_head: unverifiable || shed || declared_over || unserved,
                 });
-                if end_stream || unverifiable || shed || declared_over {
+                if end_stream || unverifiable || shed || declared_over || unserved {
                     self.end(stream).map(Some)
                 } else {
                     Ok(None)
