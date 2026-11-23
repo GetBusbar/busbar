@@ -388,6 +388,28 @@ fn budget_spend_never_drives_the_counter_negative() {
     assert_eq!(budget.remaining(), Some(1));
 }
 
+#[test]
+fn applying_a_cap_only_lowers_a_finite_balance() {
+    let budget = LifetimeBudget::limited(1);
+    budget.cap_remaining(5);
+    assert_eq!(budget.remaining(), Some(1));
+    budget.cap_remaining(0);
+    assert_eq!(budget.remaining(), Some(0));
+    let unlimited = LifetimeBudget::unlimited();
+    unlimited.cap_remaining(0);
+    assert_eq!(unlimited.remaining(), None);
+}
+
+#[test]
+fn refunding_at_the_counter_ceiling_preserves_the_balance() {
+    let budget = LifetimeBudget::limited(i64::MAX);
+    budget.refund();
+    assert_eq!(budget.remaining(), Some(i64::MAX));
+    assert!(budget.spend());
+    budget.refund();
+    assert_eq!(budget.remaining(), Some(i64::MAX));
+}
+
 /// A negative cap is the unlimited sentinel, whichever constructor it reaches.
 #[test]
 fn a_negative_cap_is_unlimited_and_never_an_admissible_budget_that_refuses_every_spend() {
