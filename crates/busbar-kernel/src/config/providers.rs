@@ -1780,7 +1780,8 @@ pub fn resolve_connection(
                     format!(
                         "`{at}.{LIBRARY_REFERENCE_KEY}` names `providers.{name}`, which only the providers \
                          catalog lists; a catalog entry is never dialled until the operator's document states \
-                         it. Add `providers.{name}:` to config.yaml with its credential (or `api_key: none`)"
+                         it. Add `providers.{name}:` to config.yaml: `auth: <instance>` naming an `identity-providers:` \
+                         instance for a credential, or `api_key: none` for none"
                     )
                 } else {
                     format!(
