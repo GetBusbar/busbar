@@ -135,6 +135,7 @@ pub fn install<C: Connections>() {
         judge: issuer::seam_judge,
         challenge: challenge::seam_challenge,
         no_route: mount::seam_no_route,
+        protects: issuer::seam_protects,
         constraint: sender::seam_constraint,
         bound: sender::seam_bound,
         proof_scheme: sender::SCHEME,

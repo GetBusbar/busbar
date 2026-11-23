@@ -346,6 +346,21 @@ impl DelegateKeyset {
         now: u64,
         expected_aud: Option<&str>,
     ) -> Result<DelegateClaims, DelegateVerifyError> {
+        self.verify_for(
+            token,
+            now,
+            super::signing::AudienceRule::Exact(expected_aud),
+        )
+    }
+
+    /// [`Self::verify`] under an audience rule: the delegate surface verifies with
+    /// [`super::signing::AudienceRule::Protected`], every other route with `Exact`.
+    pub fn verify_for(
+        &self,
+        token: &str,
+        now: u64,
+        rule: super::signing::AudienceRule<'_>,
+    ) -> Result<DelegateClaims, DelegateVerifyError> {
         if token.len() > MAX_DELEGATE_TOKEN_BYTES {
             return Err(DelegateVerifyError::TooLarge);
         }
@@ -389,7 +404,7 @@ impl DelegateKeyset {
         if claims.iat > now {
             return Err(DelegateVerifyError::NotYetIssued);
         }
-        if claims.a.as_deref() != expected_aud {
+        if !rule.admits(claims.a.as_deref()) {
             return Err(DelegateVerifyError::AudienceMismatch);
         }
         Ok(claims)
@@ -606,7 +621,7 @@ fn labelled_seed(label: &[u8], secret: &[u8; 32]) -> busbar_contract::secure::Se
 /// The delegate signing key: Ed25519 of `sha256("busbar/delegate/v1" || secret)`. PANIC: every
 /// 32-byte seed is a valid RFC 8032 seed, so this fails only if the crypto backend refuses
 /// Ed25519 outright, and a node without its signing keys cannot run.
-fn delegate_signing_key(secret: &[u8; 32]) -> SigningKey {
+pub(super) fn delegate_signing_key(secret: &[u8; 32]) -> SigningKey {
     let seed = labelled_seed(DELEGATE_SIGNING_LABEL, secret);
     SigningKey::from_seed(&seed)
         .unwrap_or_else(|e| panic!("crypto backend refused an Ed25519 seed: {e}"))

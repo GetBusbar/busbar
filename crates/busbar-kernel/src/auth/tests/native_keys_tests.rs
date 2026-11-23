@@ -92,6 +92,72 @@ async fn the_right_token_is_admitted_on_its_own_plane() {
     assert_eq!(standing.id, key.id);
 }
 
+/// A2 section 10: the delegate surface's one verifier mode. A token bound to X is admitted under
+/// `AudienceRule::Protected` when X is one of the issuer's protected resources, keeps X, and is
+/// refused under it when X is not; under `Exact(None)` (every other unbound route) it is refused.
+#[tokio::test]
+async fn a_token_bound_to_a_protected_resource_is_admitted_on_the_delegate_surface_only() {
+    use crate::governance::signing::AudienceRule;
+    let gov = gov().await;
+    let (key, bound) = minted(&gov, Some(PLANE_A)).await;
+    let (_, plain) = minted(&gov, None).await;
+    let fields = [("authorization", bearer(&bound))];
+    let protects_a = |audience: &str| audience == PLANE_A;
+    let protects_b = |audience: &str| audience == PLANE_B;
+    let core = admit_for(
+        Some(&gov),
+        &scanned(&fields),
+        true,
+        AudienceRule::Protected(&protects_a),
+        NOW,
+    )
+    .expect("a token bound to a protected resource is admitted on the delegate surface")
+    .expect("the head presents a core token");
+    assert_eq!(core.subject(), key.id);
+    assert_eq!(
+        core.authority().audience(),
+        Some(PLANE_A),
+        "the admitted caller keeps its own audience"
+    );
+    assert_eq!(
+        admit_for(
+            Some(&gov),
+            &scanned(&fields),
+            true,
+            AudienceRule::Protected(&protects_b),
+            NOW,
+        )
+        .unwrap_err(),
+        DataRefused::Credential,
+        "an audience that is not a protected resource is refused on the delegate surface"
+    );
+    assert_eq!(
+        admit_for(
+            Some(&gov),
+            &scanned(&fields),
+            true,
+            AudienceRule::Exact(None),
+            NOW,
+        )
+        .unwrap_err(),
+        DataRefused::Credential,
+        "every other unbound route refuses the bound token"
+    );
+    let plain_fields = [("authorization", bearer(&plain))];
+    assert!(
+        admit_for(
+            Some(&gov),
+            &scanned(&plain_fields),
+            true,
+            AudienceRule::Protected(&protects_b),
+            NOW,
+        )
+        .expect("a plain key is admitted on the delegate surface")
+        .is_some(),
+        "a token carrying no audience is admitted on the delegate surface"
+    );
+}
+
 #[tokio::test]
 async fn a_token_for_plane_a_is_refused_on_plane_b() {
     let gov = gov().await;
