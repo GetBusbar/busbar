@@ -62,6 +62,7 @@ fn plane_describe_tags() -> Vec<(&'static str, u16)> {
         ("D_METRIC_LABEL", p::D_METRIC_LABEL),
         ("ML_SLOT", p::ML_SLOT),
         ("ML_WORD", p::ML_WORD),
+        ("D_UNIT_SUM", p::D_UNIT_SUM),
         ("D_HEAD_SPAN", p::D_HEAD_SPAN),
         ("HS_FIELD", p::HS_FIELD),
         ("HS_PREFIX", p::HS_PREFIX),
