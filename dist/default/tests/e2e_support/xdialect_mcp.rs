@@ -2017,6 +2017,17 @@ impl Matrix {
         if served_call && records.is_empty() {
             faults.push("check 5: the served call sealed no unit record".to_owned());
         }
+        // Check 4, exactness: the table declares no dropped fact for an MCP pair, so a served call
+        // leaves no AUDIT_DEGRADED row for its unit.
+        if answer.get("error").is_none() {
+            let unit = records.first().and_then(|r| r["unit"].as_str());
+            for row in super::xdialect::degraded_rows(&self.node, false, unit) {
+                faults.push(format!(
+                    "check 4: the served cell declares no dropped fact but its unit carries the AUDIT_DEGRADED row `{}`",
+                    row["action"].as_str().unwrap_or("?")
+                ));
+            }
+        }
         if let Some(record) = records.first().filter(|_| answer.get("error").is_none()) {
             let group = if method == "tools/call" {
                 "tools/call"

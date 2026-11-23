@@ -1592,6 +1592,74 @@ pub fn audited(audit: &[Value], action: &str, unit: Option<&str>) -> bool {
     })
 }
 
+/// Every AUDIT_DEGRADED row of the unit `unit` on `node` (outcome `degraded`, newest first). The
+/// admin audit read filters by action, not verdict, so the page is read whole and filtered here.
+/// With `expect_rows` the read waits until a degraded row names the unit (or [`WAIT`]); without it
+/// the audit is read once, a unit's rows being written before its answer arrives.
+pub fn degraded_rows(node: &Node, expect_rows: bool, unit: Option<&str>) -> Vec<Value> {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let reply = node.operator("GET", "/api/v1/admin/audit?limit=1000", None);
+        let rows: Vec<Value> = json::parse_value(&reply.body)
+            .ok()
+            .and_then(|page| page["items"].as_array().map(|items| items.to_vec()))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|row| {
+                row["outcome"].as_str() == Some("degraded")
+                    && unit.is_some()
+                    && row["request_id"].as_str() == unit
+            })
+            .collect();
+        if !expect_rows || !rows.is_empty() || Instant::now() >= deadline {
+            return rows;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// CHECK 4, exactness. The AUDIT_DEGRADED rows of a served unit are exactly the actions its case
+/// declares dropped for the pair: a declared drop with no row is reported by the fact check; here a
+/// row the case never declared (an undeclared drop, or a degraded row for a case that drops
+/// nothing) is a fault. The action spelling is the case's own (`dropped[].audit`).
+fn degraded_equal(
+    case: &Case,
+    caller: &str,
+    upstream: &str,
+    audit: &[Value],
+    unit: Option<&str>,
+) -> Vec<Fault> {
+    let declared: BTreeSet<&str> = case
+        .dropped
+        .iter()
+        .filter(|d| d.caller == caller && d.upstream == upstream)
+        .map(|d| d.audit.as_str())
+        .collect();
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for row in audit {
+        if row["request_id"].as_str() == unit && unit.is_some() {
+            if let Some(action) = row["action"].as_str() {
+                seen.insert(action);
+            }
+        }
+    }
+    seen.difference(&declared)
+        .map(|action| {
+            Fault::product(
+                4,
+                format!(
+                    "the unit carries an AUDIT_DEGRADED row `{action}` that the case does not declare dropped for {caller} to {upstream} ({})",
+                    if declared.is_empty() {
+                        "it declares no drop".to_owned()
+                    } else {
+                        format!("it declares {declared:?}")
+                    }
+                ),
+            )
+        })
+        .collect()
+}
+
 fn fact_value<'v>(env: &'v Value, pointer: &str) -> Option<&'v Value> {
     json::pointer(env, pointer)
 }
@@ -1607,7 +1675,8 @@ pub struct Exchange<'a> {
     pub scripted_env: &'a Value,
     /// The answer the caller read (none when it was not one).
     pub answer_env: Option<&'a Value>,
-    /// The audit rows of the actions the case's drops name.
+    /// Every AUDIT_DEGRADED row of the unit (outcome `degraded`, `request_id` the unit): a served
+    /// cell holds exactly the rows its case declares dropped.
     pub audit: &'a [Value],
     /// The unit's id (`X-Request-Id`), which an audit row names.
     pub unit: Option<&'a str>,
@@ -1746,6 +1815,7 @@ pub fn semantics(cell: &Cell, case: &Case, seen: &Exchange<'_>) -> Vec<Fault> {
             }
         }
     }
+    faults.extend(degraded_equal(case, c, u, audit, unit));
     faults
 }
 
@@ -2430,6 +2500,14 @@ impl<'t> Matrix<'t> {
         rows
     }
 
+    /// Every AUDIT_DEGRADED row of the unit `unit` (outcome `degraded`, newest first). The admin
+    /// read filters by action, not verdict, so the page is read whole and filtered here. A unit
+    /// whose case declares drops is waited for until a degraded row names it (or [`WAIT`]); a unit
+    /// that declares none is read once, its rows being written before the answer arrives.
+    fn degraded(&self, expect_rows: bool, unit: Option<&str>) -> Vec<Value> {
+        degraded_rows(&self.node, expect_rows, unit)
+    }
+
     fn counts(&self) -> BTreeMap<String, usize> {
         self.far_ends
             .iter()
@@ -2877,13 +2955,11 @@ impl<'t> Matrix<'t> {
         // Check 4: the fact table.
         if run != Run::Failing {
             let upstream_env = received_here.first().map(|r| r.envelope(&route.template));
-            let actions: BTreeSet<String> = case
+            let declared = case
                 .dropped
                 .iter()
-                .filter(|d| d.caller == cell.caller && d.upstream == cell.upstream)
-                .map(|d| d.audit.clone())
-                .collect();
-            let audit = self.audit(&actions, unit.as_deref());
+                .any(|d| d.caller == cell.caller && d.upstream == cell.upstream);
+            let audit = self.degraded(declared, unit.as_deref());
             faults.extend(semantics(
                 cell,
                 case,
