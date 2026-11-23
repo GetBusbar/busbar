@@ -65,6 +65,12 @@ impl JournalRecord {
                 },
             });
         }
+        if bytes[at::RESERVED] != 0 || read4(bytes, at::RESERVED2) != [0; 4] {
+            return Err(JournalBreak {
+                at_index: 0,
+                kind: JournalBreakKind::NotARecord,
+            });
+        }
         let body = bytes[JOURNAL_HEADER_BYTES..].to_vec();
         Ok(JournalRecord {
             class,
