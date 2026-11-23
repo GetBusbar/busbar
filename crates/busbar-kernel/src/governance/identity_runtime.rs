@@ -39,11 +39,11 @@ impl GovState {
         *self.identity_wait_observer.lock().unwrap() = Some(observer.clone());
         observer
     }
-    /// `_admin_token` is unused since ADMIN-TOKEN-MIGRATE: the operator credential lives in the admitted
+    /// `_operator_secret` is unused since the operator-credential migration design: the operator credential lives in the admitted
     /// operator row, never in governance. The parameter is removed after 1.6.0 with the six pinned repos.
     pub fn new_with_core(
         core: Arc<CoreStore>,
-        _admin_token: Option<String>,
+        _operator_secret: Option<String>,
         signer: Option<crate::governance::signing::TokenSigner>,
     ) -> impl std::future::Future<Output = RecordStoreResult<Self>> {
         Self::new_with_signing_keys(core, signer.map(super::SigningKeys::from))
