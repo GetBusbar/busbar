@@ -102,7 +102,7 @@ pub async fn refresh_scrape_gauges(app: &App) -> Result<(), &'static str> {
     let served = crate::served_lanes::ServedLanes::by_cell(app, now);
     for (set_name, member_idxs) in view.member_sets() {
         metrics::gauge!(
-            member_set_queued(),
+            MEMBER_SET_QUEUED,
             crate::telemetry::stated_labels([(words.member_set, set_name)])
         )
         .set(view.queued_depth(set_name) as f64);
@@ -466,6 +466,12 @@ pub const LANE_RECOVERY_HINT_MS: &str = "busbar_lane_recovery_hint_ms";
 pub const LANE_INFLIGHT: &str = "busbar_lane_inflight";
 
 pub const LANE_AVAILABLE_PERMITS: &str = "busbar_lane_available_permits";
+
+/// The member-set queue-depth gauge under its fixed 1.5.5 name. RETIRING (GENERIC-MEMBERS 3.4):
+/// every emitter (`cold::host`, the scrape above) and every test matching on it moves to
+/// [`member_set_queued`] in one change, so one process never emits the gauge under two names, and
+/// this constant goes with them.
+pub const MEMBER_SET_QUEUED: &str = "busbar_pool_queued";
 
 /// The member-set queue-depth gauge's family name for the fallback plane: `busbar_<set>_queued`,
 /// `<set>` the word it states for one member set (`noun.member_set`, else its member-set label
