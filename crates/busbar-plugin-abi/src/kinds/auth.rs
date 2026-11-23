@@ -143,13 +143,10 @@ crate::kind! {
             /// (consent for an upstream on behalf of the verified caller, §12.12); L_SCOPE (text) the scope wanted.
             L_CONNECT = 0x0127;
             L_SCOPE = 0x0128;
-            /// Round 22, login inputs core mints (text; hosted_login.rs:97-100 for a user login, K10 for L_CONNECT):
-            /// L_CODE_CHALLENGE (BEGIN: the S256 PKCE challenge, base64url), L_NONCE (BEGIN and COMPLETE: the OIDC
-            /// nonce), L_CODE_VERIFIER (COMPLETE: the PKCE verifier). Every REDIRECT login gets all three; the
-            /// plugin echoes them to the provider and never draws or keeps its own.
-            L_CODE_CHALLENGE = 0x0129;
+            /// Round 22, login input core mints (text): L_NONCE (BEGIN and COMPLETE: the OIDC nonce). 1.6.0: a
+            /// plugin whose protocol uses a proof key makes the challenge and verifier itself (host random +
+            /// digest) and keeps the verifier in its sealed STATE; core sends neither.
             L_NONCE = 0x012A;
-            L_CODE_VERIFIER = 0x012B;
             /// outbound inputs: O_METHOD, O_URL, PAIR* headers, O_BODY_SHA256 (32 bytes, if FB_NEEDS_BODY_HASH),
             /// O_CALLER_CRED* (pair shape: the inbound credential header name and raw value core verified for
             /// this request; present only if FB_PASSTHROUGH and the route enables passthrough), O_SCOPE (text,
@@ -169,8 +166,6 @@ crate::kind! {
             FR_PAYLOAD = 0x0136;
             FR_CHAIN = 0x0137;
             FR_HEAD = 0x0138;
-            /// describe: a request header this plugin reads credentials from (core strips it upstream).
-            D_CRED_HEADER = 0x0180;
             /// describe: the core-issued credential kind this plugin may look up (text, e.g. "sigv4"). At most one.
             D_ISSUED_KIND = 0x0181;
             /// Round 12, describe: IssuedShapeRec + 3 × TEXT. Exactly one when D_ISSUED_KIND is declared, none
@@ -224,7 +219,7 @@ crate::kind! {
             /// 1.6 growth (A4), describe: Pod MaskRec, mask = the route vocabulary's method bits (non-zero, at most
             /// one item). It marks the image a RESPONDER: core runs it before every verifier on every head of its
             /// chain (routed, unrouted and wrong-method), never caches its answer, never takes an identity from it
-            /// and lets it answer RSP_STATUS only for a method in `mask`. A responder states no D_CRED_HEADER and no
+            /// and lets it answer RSP_STATUS only for a method in `mask`. A responder states no
             /// D_CARRIER (DescribeInvalid otherwise), so it never sees a credential and core strips nothing for it.
             D_RESPONDER = 0x018D;
             /// 1.6 growth, verify input in record form: V_METHOD (TEXT), V_URL (TEXT, the absolute URL as the
@@ -316,8 +311,10 @@ crate::kind! {
             CF_PROOF: u32 = 1;
             SP_WELL_KNOWN: u32 = 1;
         }
-        retired { 0x0100, 0x0101, 0x0102
-        }
+        // 0x0100..=0x0102: round 1's kind-local identity tags. 1.6.0 (D9): 0x0180 (the old request
+        // header item: an auth instance states D_CARRIER only), 0x0129 and 0x012B (the core-made
+        // login challenge and verifier: a login plugin makes its own and keeps it in its STATE).
+        retired { 0x0100, 0x0101, 0x0102, 0x0129, 0x012B, 0x0180 }
         /// Hot, pure compute: no Need, no allocation needed. Answer: ID_SUBJECT, ID_GROUP*, ID_CLAIM*, STRIP*,
         /// FACT(F_CACHE_S)?, FACT(F_EXPIRES_AT_S)?; or ISSUED_WANTED (sigv4-style key lookup; when the second
         /// call comes with `issued` empty, compute the same constant-time path against a dummy key and refuse
@@ -325,13 +322,12 @@ crate::kind! {
         /// Keys it needs (JWKS, token hashes) were fetched in open or refresh; an unknown key id is REFUSED
         /// KEYS_STALE (core refreshes and asks again).
         sync fn verify(&self, h: &Host, req: &AuthReq<'_>, out: &mut Out<'_>) -> Result<(), Fail> { let _ = (h, req, out); Err(crate::fail::Fail::unsupported()) }
-        /// Interactive login. BEGIN(L_RETURN_TO, L_REDIRECT_URI, L_STATE_KEY, L_CODE_CHALLENGE, L_NONCE,
-        /// L_CONNECT?, L_SCOPE?): REDIRECT + STATE. The plugin puts L_STATE_KEY in the URL's `state` parameter,
-        /// L_CODE_CHALLENGE in `code_challenge` (method S256) and L_NONCE in `nonce` where its protocol has one.
-        /// COMPLETE(L_CALLBACK_QUERY, L_STATE, L_REDIRECT_URI, L_CODE_VERIFIER, L_NONCE, L_CONNECT?): it sends
-        /// L_CODE_VERIFIER as `code_verifier` and binds an id_token to L_NONCE; ID_*... for a user login, GRANT for
-        /// a caller connection. Round 22: core mints the verifier, challenge, state and nonce (one copy, core's);
-        /// STATE carries only what the plugin's protocol needs besides them (never a verifier or a nonce).
+        /// Interactive login. BEGIN(L_RETURN_TO, L_REDIRECT_URI, L_STATE_KEY, L_NONCE, L_CONNECT?, L_SCOPE?):
+        /// REDIRECT + STATE. The plugin puts L_STATE_KEY in the URL's `state` parameter and L_NONCE in `nonce`
+        /// where its protocol has one; a proof key its protocol needs it makes itself and keeps in STATE.
+        /// COMPLETE(L_CALLBACK_QUERY, L_STATE, L_REDIRECT_URI, L_NONCE, L_CONNECT?): it presents its own proof
+        /// key from STATE and binds an id_token to L_NONCE; ID_*... for a user login, GRANT for a caller
+        /// connection. Core mints the state key and nonce (one copy, core's); 1.6.0: core sends no proof key.
         /// CREDENTIAL(L_USERNAME, L_PASSWORD): ID_*.... Core stores STATE and finds it by state key.
         /// Round 21, outcomes other than an answer: the identity provider (or, for L_CONNECT, the upstream's
         /// authorization server) was not reached or answered an error = FAILED (F_UNAVAILABLE, F_TIMEOUT,
