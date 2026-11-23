@@ -122,7 +122,7 @@ fn each_refusal_names_its_status_kind_and_reason() {
         (na.status(), na.kind()),
         (403, busbar_contract::protocol::KIND_PERMISSION)
     );
-    assert_eq!(na.reason(), ReasonCode::PoolNotPermitted);
+    assert_eq!(na.reason(), ReasonCode::MemberSetNotPermitted);
     let nr = VerifyRefusal::NoRate { name: "m" };
     assert_eq!(
         (nr.status(), nr.kind()),

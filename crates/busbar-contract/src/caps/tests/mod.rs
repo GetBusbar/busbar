@@ -349,9 +349,12 @@ fn the_contract_spelling_of_a_reason_code_is_its_own() {
 fn a_reason_code_reads_the_same_in_the_journal_and_the_refusal() {
     assert_eq!(ReasonCode::OverBudget.to_string(), "over_budget");
 
-    assert_eq!(ReasonCode::PoolNotPermitted.as_str(), "pool_not_permitted");
+    assert_eq!(
+        ReasonCode::MemberSetNotPermitted.as_str(),
+        "member_set_not_permitted"
+    );
     assert_eq!(ReasonCode::NoRate.as_str(), "no_rate");
-    assert_ne!(ReasonCode::PoolNotPermitted, ReasonCode::ScopeDenied);
+    assert_ne!(ReasonCode::MemberSetNotPermitted, ReasonCode::ScopeDenied);
     assert_ne!(ReasonCode::NoRate, ReasonCode::Unpriced);
     assert_eq!(StepName::Encode.to_string(), "encode");
 
