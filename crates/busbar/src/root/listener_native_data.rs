@@ -1140,6 +1140,9 @@ pub(super) async fn prepare_for(
         // records its upstream round trip into it.
         let timing = busbar_kernel::router::ServerTiming::for_arrival(mono_ns);
         let measured = timing.clone();
+        // DIAGNOSTIC (e2e_session_drain, the in-flight half): the request's own cancellation, read
+        // when its session ends after a head with no END.
+        let request_cut = binding.cancellation();
         let mut work = tokio::spawn(async move {
             let _header_credit = header_credit;
             let serving = async move {
@@ -1180,6 +1183,29 @@ pub(super) async fn prepare_for(
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // DIAGNOSTIC (e2e_session_drain, the in-flight half): a head handed out and no END
+            // after it is the body failure the caller sees ("native DATA producer ended without
+            // END"); say what ended the session: its error, the unit's cut, the request's
+            // cancellation, or a core-requested end.
+            if state.head.is_none() && !sink.ended.load(std::sync::atomic::Ordering::Acquire) {
+                tracing::warn!(
+                    served = %match &served {
+                        Ok(_) => "ended without error".to_owned(),
+                        Err(error) => format!("{error:?}"),
+                    },
+                    unit_cut = sink
+                        .cut
+                        .as_ref()
+                        .is_some_and(tokio_util::sync::CancellationToken::is_cancelled),
+                    request_cancelled = request_cut.is_cancelled(),
+                    core_ending = sink
+                        .ending
+                        .as_ref()
+                        .is_some_and(|ending| ending.borrow().is_some()),
+                    body_open = state.body.is_some(),
+                    "DIAG a native DATA session ended after its head with no END"
+                );
+            }
             state.head.take();
             state.body.take();
             served
