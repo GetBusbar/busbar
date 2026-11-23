@@ -172,6 +172,16 @@ impl NativeOverlay {
         }
     }
 
+    /// Whether a mutation is refused until a successful reload: the quarantine a lost or
+    /// unconfirmed write leaves. A generation rebuilt for a mutation reopens a fresh Store, so it
+    /// asks the serving one first.
+    pub(super) fn refuses_mutation(&self) -> bool {
+        matches!(
+            *self.state.lock().unwrap_or_else(|error| error.into_inner()),
+            State::NeedsReload
+        )
+    }
+
     fn begin(&self, reload: bool) -> Result<Operation<'_>, String> {
         let previous = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
