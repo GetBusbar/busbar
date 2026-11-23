@@ -16,7 +16,7 @@
 
 use super::delegate_token::{DelegateClaims, DELEGATE_TOKEN_PREFIX};
 use super::revocation::RevocationSync;
-use super::signing::{TokenClaims, VerifiedToken};
+use super::signing::{AudienceRule, TokenClaims, VerifiedToken};
 use super::{GovState, VirtualKey};
 use crate::plane_grants::grant::Grants;
 use busbar_contract::records::ScopeRef;
@@ -307,11 +307,22 @@ impl GovState {
         now: u64,
         expected_aud: Option<&str>,
     ) -> Option<VerifiedKeyAuthority> {
+        self.verify_token_authority_for(token, now, AudienceRule::Exact(expected_aud))
+    }
+
+    /// [`Self::verify_token_authority`] under an audience rule, for a `bbk_` and a `bbd_` token
+    /// alike. Only the delegate surface verifies with [`AudienceRule::Protected`].
+    pub fn verify_token_authority_for(
+        &self,
+        token: &str,
+        now: u64,
+        rule: AudienceRule<'_>,
+    ) -> Option<VerifiedKeyAuthority> {
         if token.starts_with(DELEGATE_TOKEN_PREFIX) {
-            return self.verify_delegate_authority(token, now, expected_aud);
+            return self.verify_delegate_authority(token, now, rule);
         }
         let material = self.signing_material()?;
-        let token = match material.verifier.verify_retained(token, now, expected_aud) {
+        let token = match material.verifier.verify_retained(token, now, rule) {
             Ok(token) => token,
             Err(error) => {
                 tracing::debug!(reason = %error, "signed-token verify rejected");
@@ -334,11 +345,11 @@ impl GovState {
         &self,
         token: &str,
         now: u64,
-        expected_aud: Option<&str>,
+        rule: AudienceRule<'_>,
     ) -> Option<VerifiedKeyAuthority> {
         let material = self.signing_material()?;
         let keyset = material.delegates()?;
-        let claims = match keyset.verify(token, now, expected_aud) {
+        let claims = match keyset.verify_for(token, now, rule) {
             Ok(claims) => claims,
             Err(error) => {
                 tracing::debug!(reason = %error, "delegated-token verify rejected");

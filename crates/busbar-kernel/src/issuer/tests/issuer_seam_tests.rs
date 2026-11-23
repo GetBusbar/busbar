@@ -123,6 +123,7 @@ pub(crate) fn owner() -> IssuerHandle {
             judge: owner_judge,
             challenge: owner_challenge,
             no_route: |_, _| false,
+            protects: |_, _| false,
             constraint: |_, _| Constraint::Unbound,
             bound: |token| crate::auth::audience::Bearer::read(token).key_bound(),
             proof_scheme: "DPoP",
