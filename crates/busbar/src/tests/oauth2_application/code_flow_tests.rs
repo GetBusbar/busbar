@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use super::browser::{
-    answer_consent, encode_component, location, path_of, percent_decode, query_param, send, Jar,
-};
+use super::browser::{answer_consent, encode_component, location, path_of, query_param, send, Jar};
 use base64::Engine as _;
 use busbar_contract::json::{self, JsonValueTrait as _};
 use busbar_core_oauth2::config::OauthAsCfg;
@@ -385,18 +383,12 @@ async fn public_client_code(origin: &str, client_id: &str) -> String {
         send(&client, &mut jar, reqwest::Method::GET, &authorize, None).await;
     assert_eq!(status, 302, "{body}");
     let consent = location(&headers, origin);
-    let (status, _, body) = send(&client, &mut jar, reqwest::Method::GET, &consent, None).await;
-    assert_eq!(status, 200, "{body}");
-    let return_to =
-        percent_decode(&query_param(&consent, "return").expect("pending authorization"));
-    let (status, headers, body) = send(
-        &client,
-        &mut jar,
-        reqwest::Method::POST,
-        &format!("{origin}/consent"),
-        Some(&[("return", &return_to), ("answer", "approve")]),
-    )
-    .await;
+    let (status, _, page) = send(&client, &mut jar, reqwest::Method::GET, &consent, None).await;
+    assert_eq!(status, 200, "{page}");
+    // The consent screen is an admin page on the admin listener (D135): the answer is posted
+    // there, with the screen's form token, as the operator's browser posts it.
+    let (status, headers, body) =
+        answer_consent(&client, &mut jar, &consent, &page, "approve").await;
     assert_eq!(status, 302, "{body}");
     let back = location(&headers, origin);
     let (status, headers, body) = send(&client, &mut jar, reqwest::Method::GET, &back, None).await;
