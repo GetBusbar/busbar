@@ -1,4 +1,4 @@
-# Ratchet (FLOW v2, D-RC-WAIVER): failing test ids. Baseline 405 (run 37494, 2026-11-22 23:56); now exactly the ids failing in run 38256 (integration d73e9b63, minus the reverted decisions pin): 122.
+# Ratchet (FLOW v2, D-RC-WAIVER): failing test ids. Baseline 405 (run 37494, 2026-11-22 23:56); now exactly the ids failing in run 38298 (integration 4366282a): 110.
 # Green-for-merge = compiles, nothing outside this list fails, and nothing on this list passes. The list only shrinks. Empty = true green.
 busbar-ci-checks::bin/busbar-ci-checks::no_serde_json::no_serde_json_tests::no_first_party_code_names_serde_json_outside_the_wave_3_list
 busbar-ci-checks::real_tree::core_tree_has_zero_boundary_findings
@@ -100,20 +100,8 @@ busbar-default::no_data_dir_neutrality::no_ledger_series_and_no_keyset_lines_wit
 busbar-default::no_state_persist::a_running_busbar_writes_no_state_file
 busbar-default::one_path::route_one_walk_every_plane
 busbar-default::one_path::verify_every_plane
-busbar-default::plugin_matrix::a2a_only_keys
-busbar-default::plugin_matrix::a2a_only_no_auth
 busbar-default::plugin_matrix::all_five_keys
-busbar-default::plugin_matrix::all_five_no_auth
-busbar-default::plugin_matrix::decisions_only_keys
-busbar-default::plugin_matrix::decisions_only_no_auth
 busbar-default::plugin_matrix::llm_only_keys
-busbar-default::plugin_matrix::llm_only_no_auth
-busbar-default::plugin_matrix::mcp_only_keys
-busbar-default::plugin_matrix::mcp_only_no_auth
-busbar-default::plugin_matrix::streaming_only_keys
-busbar-default::plugin_matrix::streaming_only_no_auth
-busbar-default::plugin_matrix::zero_planes_keys
-busbar-default::plugin_matrix::zero_planes_no_auth
 busbar-default::secret_source_scan::every_linked_door_plane_is_driven
 busbar-default::upgrade_1_5_5_rewritten_fixtures::a_1_5_5_mcp_block_boots_migrated_and_its_endpoint_serves
 busbar-kernel::architecture::arch::escapes::unsafe_lives_only_in_busbar_ffi_and_never_rises
