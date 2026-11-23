@@ -506,7 +506,7 @@ impl StatusRow {
 /// One fault-table row: a code range of a claim's numbering and the fault reading it means to the
 /// breaker (`FAULT_*`). The framer reads its own table to fill [`FramePiece::fault`]; the host reads
 /// the piece's reading and never a code band. A separate table from the status rows on purpose: the
-/// status class is the fee decision's leg and is never bent to serve the breaker.
+/// status class is the fee ruling's leg and is never bent to serve the breaker.
 ///
 /// A claim that states status rows states fault rows too, or the load is refused
 /// (`check::check_fault_cover`): an answer the framer can class it can also read for the breaker.
@@ -1210,8 +1210,8 @@ pub struct BeginIn {
     /// Alignment padding.
     pub _points_reserved: u32,
     /// [`SIDE_DIAL`]: the binding's auth handle (THE DESIGN, Auth points and guest lists, item 5:
-    /// each outbound need's binding holds its auth handle and its pool, so every connection of the
-    /// pool begins with it), owner-scoped to this framer; the host refuses a `begin` whose handle
+    /// each outbound need's binding holds its auth handle and its member set, so every connection of the
+    /// member set begins with it), owner-scoped to this framer; the host refuses a `begin` whose handle
     /// is not this framer's at the current generation. NONE exactly when `points` is `0`. A tail
     /// addition (pre-tag v1).
     pub auth: crate::abi::host::service::AuthRef,
