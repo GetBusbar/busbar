@@ -631,10 +631,10 @@ fn route_policy_false_is_carried_as_written() {
 #[test]
 fn the_login_client_moves_from_browser_login_into_settings() {
     let (after, report) = passes(
-        "identity-providers:\n  sso:\n    module: oidc\n    settings: { issuer: \"https://idp.example\" }\n    \
+        "identity-providers:\n  sso:\n    module: idp-ref\n    settings: { issuer: \"https://idp.example\" }\n    \
          browser_login: { client_id: busbar-web, client_secret: { env: SSO_SECRET }, max_failures: 3 }\n  \
-         bare:\n    module: oidc\n    browser_login: { client_secret: { file: /run/secrets/s } }\n  \
-         headless:\n    module: oidc\n",
+         bare:\n    module: idp-ref\n    browser_login: { client_secret: { file: /run/secrets/s } }\n  \
+         headless:\n    module: idp-ref\n",
         &facts(),
     )
     .unwrap();
@@ -678,7 +678,7 @@ fn the_login_client_moves_from_browser_login_into_settings() {
 #[test]
 fn a_login_client_that_differs_from_settings_is_refused() {
     let (after, _) = passes(
-        "identity-providers:\n  sso:\n    module: oidc\n    settings: { client_id: busbar-web }\n    \
+        "identity-providers:\n  sso:\n    module: idp-ref\n    settings: { client_id: busbar-web }\n    \
          browser_login: { client_id: busbar-web }\n",
         &facts(),
     )
@@ -687,7 +687,7 @@ fn a_login_client_that_differs_from_settings_is_refused() {
     assert_eq!(sso.at("settings"), &value("{ client_id: busbar-web }"));
     assert_eq!(sso.at("browser_login"), &value("{}"));
     let Err(Refusal::Config(err)) = passes(
-        "identity-providers:\n  sso:\n    module: oidc\n    settings: { client_secret: { env: NEW_ONE } }\n    \
+        "identity-providers:\n  sso:\n    module: idp-ref\n    settings: { client_secret: { env: NEW_ONE } }\n    \
          browser_login: { client_secret: { env: OLD_ONE } }\n",
         &facts(),
     ) else {
