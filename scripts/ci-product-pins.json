@@ -95,7 +95,7 @@
     {
       "repo": "busbar-plane-llm",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm",
-      "commit": "2fa0fc7ff450eb2ddef36cda6e8ccdf3c9c5bcc7",
+      "commit": "fb2ffafbc817351cdf113ab98d19aaef044e8f8a",
       "package": "busbar-plane-models-plugin",
       "kind": "plane",
       "alias": "llm",
@@ -272,7 +272,7 @@
     {
       "repo": "busbar-plane-a2a",
       "url": "https://github.com/GetBusbar/busbar-plane-a2a",
-      "commit": "c83fd753709d02c57bae5acec08223fed38de76f",
+      "commit": "91141a99793679541f7f7aa5abad0a4fb7317121",
       "package": "busbar-plane-agents-plugin",
       "kind": "plane",
       "alias": "a2a",
@@ -283,7 +283,7 @@
     {
       "repo": "busbar-plane-decisions",
       "url": "https://github.com/GetBusbar/busbar-plane-decisions",
-      "commit": "20f92153c71646ef8f004d1fcc218c75b9d57379",
+      "commit": "4dba8788a83007b781358872a689018adc94521e",
       "package": "busbar-plane-decisions-plugin",
       "kind": "plane",
       "alias": "decisions",
@@ -294,7 +294,7 @@
     {
       "repo": "busbar-plane-mcp",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp",
-      "commit": "82efbcf432b67927655339e7b94a085182780109",
+      "commit": "28e3f87064041fd1c89eaef6ecada0f9aae1e23c",
       "package": "busbar-plane-tools-plugin",
       "kind": "plane",
       "alias": "mcp",
@@ -305,7 +305,7 @@
     {
       "repo": "busbar-plane-streaming",
       "url": "https://github.com/GetBusbar/busbar-plane-streaming",
-      "commit": "4d54d3c9205d3d60eda4913af14bd0e9d8b45c8f",
+      "commit": "406abe45ffb3420b86ab6d49767c1c53cfb4e399",
       "package": "busbar-plane-streams-plugin",
       "kind": "plane",
       "alias": "streaming",
