@@ -19,7 +19,8 @@ use crate::governance::PLANE_LANE_SEP;
 use crate::plane_driver::port_egress::SeatMemberSet;
 use crate::plane_driver::provider_catalog::CatalogPlan;
 use crate::plane_driver::request_admission::{
-    catalog_name, AdmissionError, DeclaredGroup, ListedName, RequestRoutes, SectionMemberSet, WalkLanes,
+    catalog_name, AdmissionError, DeclaredGroup, ListedName, RequestRoutes, SectionMemberSet,
+    WalkLanes,
 };
 
 /// A seat's route lanes ([`route_lanes`]): the catalog's walks, the registration walk, each
