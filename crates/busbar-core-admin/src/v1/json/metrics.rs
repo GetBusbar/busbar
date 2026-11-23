@@ -33,10 +33,10 @@ pub(crate) enum Representation {
 }
 
 /// The first recognised media type in `Accept` order wins; an absent header, `*/*` or nothing
-/// recognised is Prometheus text. A media type with `q=0` is skipped.
+/// recognised is text exposition 0.0.4. A media type with `q=0` is skipped.
 pub(crate) fn negotiate(headers: &HeaderMap) -> Representation {
     let Some(accept) = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()) else {
-        return Representation::Text(Format::Prometheus);
+        return Representation::Text(Format::PlainText);
     };
     for item in accept.split(',') {
         let mut parts = item.split(';');
@@ -55,10 +55,10 @@ pub(crate) fn negotiate(headers: &HeaderMap) -> Representation {
             return Representation::Text(Format::OpenMetrics);
         }
         if media.eq_ignore_ascii_case("text/plain") {
-            return Representation::Text(Format::Prometheus);
+            return Representation::Text(Format::PlainText);
         }
     }
-    Representation::Text(Format::Prometheus)
+    Representation::Text(Format::PlainText)
 }
 
 pub(crate) async fn get(
