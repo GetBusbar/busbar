@@ -378,7 +378,6 @@ S2:concept-words	tools/ci-checks/src/core_src.rs	3
 S2:concept-words	tools/ci-checks/src/main.rs	2
 S2:concept-words	tools/ci-checks/src/no_serde_json.rs	2
 S2:concept-words	tools/ci-checks/src/no_stubs.rs	3
-S2:concept-words	tools/ci-checks/src/supply.rs	4
 S2:concept-words	tools/release-tools/src/main.rs	2
 S2:concept-words	tools/system-hammer/src/driver.rs	1
 S2:concept-words	tools/system-hammer/src/mock/mod.rs	1
