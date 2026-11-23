@@ -1750,18 +1750,9 @@ fn one_lane_plane_card() -> json::Value {
     json::json!({"m": {"units": units}})
 }
 
-fn one_lane_card() -> busbar_kernel::cost::CostModel {
-    busbar_kernel::cost::CostModel::resolve_parts(
-        Some(&one_lane_rates()),
-        0,
-        &std::collections::BTreeMap::new(),
-    )
-}
-
-async fn answer_over_counts(
+async fn application_over_counts(
     gov: Arc<busbar_kernel::governance::GovState>,
-    path: &str,
-) -> json::Value {
+) -> Arc<busbar_kernel::state::AppHandle> {
     crate::dist_root_install::install();
     let library_path = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&library_path).name;
@@ -1851,9 +1842,13 @@ async fn answer_over_counts(
         rotate.await;
     }
     built.governance = Some(gov);
-    built.cost = std::sync::Arc::new(one_lane_card());
-    let app = std::sync::Arc::new(built);
-    let handle = Arc::new(busbar_kernel::state::AppHandle::new(app));
+    Arc::new(busbar_kernel::state::AppHandle::new(Arc::new(built)))
+}
+
+async fn answer_over_counts(
+    handle: Arc<busbar_kernel::state::AppHandle>,
+    path: &str,
+) -> json::Value {
     let mut units = crate::root::kernel::ProductionUnits::admin_only(
         Arc::new(AnsweringDispatch),
         operator_door(),
@@ -1890,12 +1885,21 @@ async fn the_ledger_paths_answer_counts_times_card_and_survive_a_restart() {
             .await
             .expect("governance builds"),
     );
+    // Boot the deployment's plane card before usage captures its price era. Both accrual and
+    // the views use that configured cost model, just as the serving application does.
+    let application = application_over_counts(Arc::clone(&gov)).await;
+    let app = application.load();
+    let lane = format!(
+        "{}{}m",
+        busbar_kernel::plane_driver::dispatch::fallback_key(),
+        busbar_kernel::cost::PLANE_LANE_SEP,
+    );
     let now = busbar_kernel::store::now();
     let input = std::collections::BTreeMap::from([(
         busbar_contract::records::UNIT_INPUT.to_string(),
         1_000u64,
     )]);
-    gov.record_usage(&one_lane_card(), &key, "", "m", &input, now);
+    gov.record_usage(&app.cost, &key, "", &lane, &input, now);
     gov.flush_budgets().await;
 
     let stored = core
@@ -1925,22 +1929,21 @@ async fn the_ledger_paths_answer_counts_times_card_and_survive_a_restart() {
         "the stored envelope retains the original whole-unit quantity, never spend"
     );
 
-    let totals = answer_over_counts(Arc::clone(&gov), "/api/v1/admin/ledger/totals").await;
+    let totals = answer_over_counts(Arc::clone(&application), "/api/v1/admin/ledger/totals").await;
     let rows = totals["rows"].as_array().expect("rows");
     let Some(row) = rows.iter().find(|r| r["bucket"] == "vk_one_ledger") else {
         // Which half of the view dropped it: the key listing, or a total priced to nothing.
         let listed = gov.all_keys_async().await.map(|keys| keys.len());
         let bucket = gov
             .priced_bucket_async(
-                &one_lane_card(),
+                &app.cost,
                 &key.id,
                 busbar_kernel::governance::WINDOW_TOTAL,
                 busbar_kernel::store::now(),
             )
             .await
             .map(|bucket| (bucket.spend, bucket.billable_requests));
-        // `spend` prices with the process's dated history whenever one is booted, not the card
-        // passed: a history booted from the deployment's `pools` card holds no flat `m` lane.
+        // Preserve the history state alongside the counts if pricing refuses to serve the row.
         let dated = busbar_kernel::rate_apply::dated_history().is_some();
         panic!(
             "the key's row is served: {totals}; keys listed: {listed:?}; the key's total \
@@ -1950,7 +1953,11 @@ async fn the_ledger_paths_answer_counts_times_card_and_survive_a_restart() {
     assert_eq!(row["priced_micros"], "2500", "1,000 tokens x 2.5: {totals}");
     assert_eq!(row["priced_nanos"], "2500000");
     assert_eq!(
-        answer_over_counts(Arc::clone(&gov), "/api/v1/admin/ledger/reconciliation").await["holds"],
+        answer_over_counts(
+            Arc::clone(&application),
+            "/api/v1/admin/ledger/reconciliation"
+        )
+        .await["holds"],
         true
     );
 
@@ -1960,11 +1967,15 @@ async fn the_ledger_paths_answer_counts_times_card_and_survive_a_restart() {
             .expect("governance builds"),
     );
     restarted
-        .hydrate_budgets_async(&one_lane_card(), now)
+        .hydrate_budgets_async(&app.cost, now)
         .await
         .expect("the boot hydrates");
     assert_eq!(
-        answer_over_counts(restarted, "/api/v1/admin/ledger/totals").await,
+        answer_over_counts(
+            application_over_counts(restarted).await,
+            "/api/v1/admin/ledger/totals",
+        )
+        .await,
         totals,
         "a restart serves the same money from the same counts"
     );
