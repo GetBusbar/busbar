@@ -86,11 +86,11 @@ pub trait Open: Sized + Send + Sync + 'static {
     /// back), writes nothing when the bytes equal what it holds, and keeps no per-plugin version. Then core (never
     /// a helper session) writes them back uninterpreted, by load path (MIGRATE-ON-BOOT §3 step 5W, §4):
     /// unstamped boot: K9's step 5; stamped boot: step 5W, the seam (`root/migrate.rs`, in-process) after step 4
-    /// and before step 6; reload: the kernel's reload path, after the new instance is swapped in. Those two take
-    /// the config directory lock (`<f>.busbar-lock`, MIGRATE-ON-BOOT §A3 5L), re-read config.yaml (changed since
-    /// the load read it: no write) and write through the patch writer; admin install: the admin config store's
-    /// own write, after the install. A failed or skipped write-back is logged and audited and the instance keeps
-    /// serving; the next load converts again.
+    /// and before step 6; reload: the kernel's reload path, after the new instance is swapped in. Those two lock
+    /// config.yaml itself (no file beside it; only the upgrade boot takes `<f>.busbar-lock`, MIGRATE-ON-BOOT §A3 5L),
+    /// re-read config.yaml (changed since the load read it: no write) and write through the patch writer; admin
+    /// install: the admin config store's own write, after the install. A failed or skipped write-back is logged
+    /// and audited and the instance keeps serving; the next load converts again.
     /// Round 33: an export instance may also write here, last, one `export::tag::CUSTODY` record
     /// (CustodyRec{level, 0}): its custody ceiling (§8.5). No other kind record is admitted after INSTANCE.
     fn settled(&self, w: &mut Out<'_>) -> Result<(), Full> {
