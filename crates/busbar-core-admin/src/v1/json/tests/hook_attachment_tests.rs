@@ -6,9 +6,93 @@
 
 use super::hook_attachments::{attach, attachments_in, detach, Point};
 use crate::v1::contract::{HookAttachment, HookPosition, HookPositionWord};
+use busbar_contract::member_set::MemberSetWords;
+use busbar_kernel::test_hooks::member_sets::{bind, Described};
 
 fn list(names: &[&str]) -> Vec<String> {
     names.iter().map(|n| (*n).to_owned()).collect()
+}
+
+/// The fallback plane as the llm plane's image declares it (test code may spell its words): its
+/// root term `pools`, its member sets directly in its block.
+const POOLS_PLANE: Described = Described {
+    key: "hook-attach-pools",
+    fallback: true,
+    root_term: "pools",
+    words: MemberSetWords {
+        set: "pool",
+        sets: "pools",
+        member: "model",
+        members: "models",
+    },
+    scope_kinds: &["pool"],
+    member_paths: &["/models/*"],
+    member_set_paths: &["/*"],
+};
+
+/// A second plane with member sets directly in its block: not the fallback, so its bare root term
+/// is a plane section, not core's every-walk list.
+const FLEET_PLANE: Described = Described {
+    key: "hook-attach-fleet",
+    fallback: false,
+    root_term: "fleet",
+    words: MemberSetWords {
+        set: "convoy",
+        sets: "convoys",
+        member: "truck",
+        members: "trucks",
+    },
+    scope_kinds: &["convoy"],
+    member_paths: &["/trucks/*"],
+    member_set_paths: &["/*"],
+};
+
+/// A plane whose member sets sit one level down: `<root>.<name>` stays a registration's target.
+const NESTED_PLANE: Described = Described {
+    key: "hook-attach-nested",
+    fallback: false,
+    root_term: "depot",
+    words: MemberSetWords {
+        set: "bay",
+        sets: "bays",
+        member: "lift",
+        members: "lifts",
+    },
+    scope_kinds: &["bay"],
+    member_paths: &["/lifts/*"],
+    member_set_paths: &["/bays/*"],
+};
+
+/// Run `test` (this module's test of that name) in a child test process, so the plane list it
+/// publishes (process-global) never reaches, nor is replaced by, another test in this binary.
+/// Returns `true` in the child, where the caller runs its body; `false` in the parent, after the
+/// child passed.
+fn in_own_process(test: &str) -> bool {
+    const CHILD: &str = "BUSBAR_HOOK_ATTACH_PLANES";
+    if std::env::var_os(CHILD).is_some() {
+        return true;
+    }
+    let full = format!("{}::{test}", module_path!());
+    let (_, name) = full.split_once("::").unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture", "--test-threads=1"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
+fn def(root: &str, name: &str) -> Point {
+    Point::Definition {
+        root: root.into(),
+        name: name.into(),
+    }
 }
 
 const LAST: HookPosition = HookPosition::Word(HookPositionWord::Last);
@@ -52,7 +136,8 @@ fn detach_observable() {
     let attached = list(&["a", "h", "b"]);
     let after = detach(&attached, "h").unwrap();
     assert_eq!(after, list(&["a", "b"]));
-    assert!(attachments_in(vec![(Point::Global, after.clone())], "h").is_empty());
+    let global = Point::Global("pools".into());
+    assert!(attachments_in(vec![(global, after.clone())], "h").is_empty());
     assert_eq!(
         detach(&after, "h"),
         None,
@@ -62,12 +147,31 @@ fn detach_observable() {
 
 #[test]
 fn attachments_cover_all_points() {
+    if !in_own_process("attachments_cover_all_points") {
+        return;
+    }
+    // The fallback plane alone: the refusal reads exactly as it always has.
+    bind(&[POOLS_PLANE]);
+    match Point::parse("pools.") {
+        Err(crate::v1::contract::AdminError::Validation(message)) => assert_eq!(
+            message,
+            "invalid attach target `pools.`: expected `pools`, `pools.<pool>`, `<section>` or \
+             `<section>.<instance>`"
+        ),
+        other => panic!("`pools.` is not an attach point: {other:?}"),
+    }
+    bind(&[POOLS_PLANE, FLEET_PLANE, NESTED_PLANE]);
     for (target, point, pointer) in [
-        ("pools", Point::Global, "/pools/hooks"),
+        ("pools", Point::Global("pools".into()), "/pools/hooks"),
+        ("pools.fast", def("pools", "fast"), "/pools/fast/hooks"),
+        // Not the fallback plane: its root term is its section, not core's every-walk list.
+        ("fleet", Point::Section("fleet".into()), "/fleet/hooks"),
+        ("fleet.c1", def("fleet", "c1"), "/fleet/c1/hooks"),
+        // Its sets sit one level down: `depot.x` stays a registration's target.
         (
-            "pools.fast",
-            Point::Definition("fast".into()),
-            "/pools/fast/hooks",
+            "depot.x",
+            Point::Instance("depot".into(), "x".into()),
+            "/depot/x/hooks",
         ),
         ("tools", Point::Section("tools".into()), "/tools/hooks"),
         (
@@ -83,20 +187,28 @@ fn attachments_cover_all_points() {
         Point::parse("pools.a/b~c").unwrap().pointer(),
         "/pools/a~1b~0c/hooks"
     );
-    for bad in ["", "pools.", ".x", "x."] {
+    for bad in ["", "pools.", "fleet.", ".x", "x."] {
         assert!(Point::parse(bad).is_err(), "`{bad}` is not an attach point");
+    }
+    match Point::parse("fleet.") {
+        Err(crate::v1::contract::AdminError::Validation(message)) => assert_eq!(
+            message,
+            "invalid attach target `fleet.`: expected `pools`, `pools.<pool>`, \
+             `fleet.<convoy>`, `<section>` or `<section>.<instance>`"
+        ),
+        other => panic!("`fleet.` is not an attach point: {other:?}"),
     }
 
     let views = attachments_in(
         vec![
-            (Point::Global, list(&["x", "h"])),
-            (Point::Definition("fast".into()), list(&["h"])),
+            (Point::Global("pools".into()), list(&["x", "h"])),
+            (def("pools", "fast"), list(&["h"])),
             (Point::Section("tools".into()), list(&["h", "y"])),
             (
                 Point::Instance("tools".into(), "search".into()),
                 list(&["y", "h"]),
             ),
-            (Point::Definition("slow".into()), list(&["y"])),
+            (def("pools", "slow"), list(&["y"])),
         ],
         "h",
     );
