@@ -44,8 +44,8 @@ use std::time::{Duration, Instant};
 
 use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{
-    bearer, chat_answer, realtime_entries, send, streams_section, Reply, Scripted,
-    ADMISSION_STATUSES,
+    bearer, chat_answer, realtime_entries, send, Reply, Scripted, ADMISSION_STATUSES,
+    REALTIME_PROTOCOL,
 };
 
 /// The operator's token, and its SHA-256 as the admin-tokens plugin's settings state it (the pair
@@ -135,7 +135,9 @@ struct Destination {
 struct Shape<'a> {
     chain: &'a str,
     binding: &'a str,
-    /// Providers-library entries; each gets the model `<name>-model` and the pool `<name>`.
+    /// The plane whose own section references the providers-library entries.
+    provider_plane: &'a str,
+    /// Providers-library entries; each gets its own plane's member and, for LLM, pool.
     providers: &'a [Destination],
     /// MCP registrations (`tools:`).
     tools: &'a [Destination],
@@ -179,26 +181,66 @@ fn write_config(dir: &Path, data: u16, admin: u16, base: &Scripted, shape: &Shap
     let mut keyed = "  mock:\n    api_key: { env: MOCK_KEY }\n".to_owned();
     let mut models = "    test-model:\n      provider: mock\n".to_owned();
     let mut pools = "  e2e:\n    members:\n      - { model: test-model }\n  other:\n    members:\n      - { model: test-model }\n".to_owned();
+    catalog.push_str(&format!(
+        "decision-mock:\n  protocol: jev\n  base_url: \"{}\"\n",
+        base.url("")
+    ));
+    keyed.push_str("  decision-mock:\n    api_key: { env: MOCK_KEY }\n    auth: bearer\n");
+    let mut decision_catalog = "    e2e:\n      description: \"one_path decisions fixture (not a provider model)\"\n      release_date: \"2026-11-09\"\n".to_owned();
+    let mut decision_models = "    e2e:\n      provider: decision-mock\n".to_owned();
+    let mut decision_rates =
+        "    e2e: { units: { decision: 1, request: 0, input_tokens: 0, output_tokens: 0 } }\n"
+            .to_owned();
+    let mut stream_models = String::new();
     for d in shape.providers {
+        let protocol = match shape.provider_plane {
+            "decisions" => "jev",
+            "streaming" => REALTIME_PROTOCOL,
+            _ => "openai",
+        };
+        // A library entry and a named pool occupy distinct names. The plane owns its protocol
+        // and its members; a destination is never reached through another plane's member table.
+        let provider = format!("tls-{}", d.name);
+        let options = if shape.provider_plane == "llm" {
+            "  error_map: {}\n"
+        } else {
+            ""
+        };
         catalog.push_str(&format!(
-            "{name}:\n  protocol: openai\n  base_url: \"https://{host}:{port}\"\n  error_map: {{}}\n",
-            name = d.name,
+            "{provider}:\n  protocol: {protocol}\n  base_url: \"https://{host}:{port}\"\n{options}",
             host = d.host,
             port = d.port
         ));
         keyed.push_str(&format!(
-            "  {name}:\n    api_key: {{ env: MOCK_KEY }}\n{tls}",
-            name = d.name,
+            "  {provider}:\n    api_key: {{ env: MOCK_KEY }}\n    auth: bearer\n{tls}",
             tls = tls_block("    ", d),
         ));
-        models.push_str(&format!(
-            "    {name}-model:\n      provider: {name}\n",
-            name = d.name
-        ));
-        pools.push_str(&format!(
-            "  {name}:\n    members:\n      - {{ model: {name}-model }}\n",
-            name = d.name
-        ));
+        match shape.provider_plane {
+            "decisions" => {
+                decision_catalog.push_str(&format!(
+                    "    {}:\n      description: \"one_path TLS fixture\"\n      release_date: \"2026-11-09\"\n",
+                    d.name
+                ));
+                decision_models.push_str(&format!("    {}:\n      provider: {provider}\n", d.name));
+                decision_rates.push_str(&format!(
+                    "    {}: {{ units: {{ decision: 1, request: 0, input_tokens: 0, output_tokens: 0 }} }}\n",
+                    d.name
+                ));
+            }
+            "streaming" => {
+                stream_models.push_str(&format!("    {}:\n      provider: {provider}\n", d.name))
+            }
+            _ => {
+                models.push_str(&format!(
+                    "    {name}-model:\n      provider: {provider}\n",
+                    name = d.name
+                ));
+                pools.push_str(&format!(
+                    "  {name}:\n    members:\n      - {{ model: {name}-model }}\n",
+                    name = d.name
+                ));
+            }
+        }
     }
     // The streaming plane's own provider `rt`: its member is on a provider speaking its own word.
     let (realtime_entry, realtime_keyed) = realtime_entries(&base.url(""));
@@ -291,9 +333,9 @@ pools:
             },
             // The decisions plane's own section (as decisions_served.rs writes it): the model the walk names
             // (`e2e`), its catalog entry, its rate card and the audited acceptance of the plaintext loopback upstream.
-            decisions = "decisions:\n  insecure_transport: { accept: plaintext, reason: \"loopback test upstream\" }\n  catalog:\n    e2e:\n      description: \"one_path decisions fixture (not a provider model)\"\n      release_date: \"2026-11-09\"\n  models:\n    e2e:\n      provider: mock\n  rate_card:\n    e2e: { units: { decision: 1, request: 0, input_tokens: 0, output_tokens: 0 } }\n",
+            decisions = format!("decisions:\n  insecure_transport: {{ accept: plaintext, reason: \"loopback test upstream\" }}\n  catalog:\n{decision_catalog}  models:\n{decision_models}  rate_card:\n{decision_rates}"),
             // `voice-model`: `test-model` is the llm block's (on `mock`), and one model name is one lane.
-            streams = streams_section(&["voice-model"], ""),
+            streams = format!("streams:\n  models:\n    voice-model:\n      provider: rt\n{stream_models}  session:\n    model: voice-model\n  context_window_tokens: 16384\n"),
         ),
     )
     .expect("write config.yaml");
@@ -678,6 +720,7 @@ fn standard(tag: &str, base: &Scripted, binding: &str) -> (Node, TlsServer) {
     let shape = Shape {
         chain: "[anonymous]",
         binding,
+        provider_plane: "llm",
         providers: &[],
         tools: &tools,
         agents: &agents,
@@ -783,6 +826,7 @@ fn verify_every_plane() {
         let shape = Shape {
             chain: "[anonymous]",
             binding: FULL_BINDING,
+            provider_plane: plane,
             providers,
             tools,
             agents,
@@ -1126,6 +1170,7 @@ fn empty_chain_same_refusal_every_plane() {
         let shape = Shape {
             chain: "[]",
             binding: "",
+            provider_plane: "llm",
             providers,
             tools,
             agents,
