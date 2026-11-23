@@ -4270,6 +4270,8 @@ struct NativeIdentityFaults {
     fail_writes: std::sync::atomic::AtomicBool,
     fail_scans: std::sync::atomic::AtomicBool,
     fail_scans_after_commit: std::sync::atomic::AtomicBool,
+    /// When set, `fail_scans_after_commit` arms only on an applied commit made while this holds.
+    scans_fail_after_commit_when: std::sync::Mutex<Option<Box<dyn Fn() -> bool + Send + Sync>>>,
 }
 struct NativeIdentityBackend {
     inner: Arc<dyn busbar_contract::persistence::PersistenceBackend>,
@@ -4342,8 +4344,15 @@ impl busbar_contract::persistence::PersistenceBackend for NativeIdentityBackend 
                 Ok(busbar_contract::persistence::Decision::Applied(_))
             ) && self
                 .faults
-                .fail_scans_after_commit
-                .swap(false, Ordering::SeqCst)
+                .scans_fail_after_commit_when
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_none_or(|holds| holds())
+                && self
+                    .faults
+                    .fail_scans_after_commit
+                    .swap(false, Ordering::SeqCst)
             {
                 self.faults.fail_scans.store(true, Ordering::SeqCst);
             }
@@ -4361,6 +4370,18 @@ fn park_identity(
     let (release, release_rx) = tokio::sync::oneshot::channel();
     *slot.lock().unwrap() = Some((entered_tx, release_rx));
     (entered, release)
+}
+/// A delete revokes the key and settles its budget before its tombstone (cd794ac1ab), each with commits
+/// and scans of its own: arm `fail_scans_after_commit` for the tombstone, the one applied commit made
+/// under the key's budget deletion hold.
+fn scans_fail_after_the_tombstone(faults: &NativeIdentityFaults, gov: &Arc<GovState>, id: &str) {
+    let gov = Arc::downgrade(gov);
+    let id = id.to_owned();
+    *faults.scans_fail_after_commit_when.lock().unwrap() = Some(Box::new(move || {
+        gov.upgrade()
+            .is_some_and(|gov| gov.budget_bucket_deleting(&id))
+    }));
+    faults.fail_scans_after_commit.store(true, Ordering::SeqCst);
 }
 async fn native_identity_fixture() -> (
     Arc<crate::persistence::facade::CoreStore>,
@@ -4467,9 +4488,11 @@ async fn signed_mints_do_not_claim_applied_when_the_write_fails() {
 #[tokio::test]
 async fn delete_applied_commit_retires_old_credential_without_postcommit_refresh() {
     let (store, faults) = native_identity_fixture().await;
-    let gov = GovState::new_with_core(store.clone(), None, Some(self_serve_signer()))
-        .await
-        .unwrap();
+    let gov = Arc::new(
+        GovState::new_with_core(store.clone(), None, Some(self_serve_signer()))
+            .await
+            .unwrap(),
+    );
     let (key, token) = gov
         .mint_signed_async(
             NewKeySpec {
@@ -4484,7 +4507,7 @@ async fn delete_applied_commit_retires_old_credential_without_postcommit_refresh
     assert!(gov
         .verify_token(token.expose(&crate::seal::lend()), 1500, None)
         .is_some());
-    faults.fail_scans_after_commit.store(true, Ordering::SeqCst);
+    scans_fail_after_the_tombstone(&faults, &gov, &key.id);
     gov.delete_key_outcome_async(&key.id).await.unwrap();
     assert!(gov
         .verify_token(token.expose(&crate::seal::lend()), 1500, None)
@@ -6464,9 +6487,11 @@ async fn metering_open_units_keep_the_pinned_keys_historical_group() {
 async fn credential_applied_commit_publishes_without_postcommit_refresh() {
     for operation in ["key.patch", "key.rotate", "key.delete"] {
         let (store, faults) = native_identity_fixture().await;
-        let gov = GovState::new_with_core(store.clone(), None, Some(self_serve_signer()))
-            .await
-            .unwrap();
+        let gov = Arc::new(
+            GovState::new_with_core(store.clone(), None, Some(self_serve_signer()))
+                .await
+                .unwrap(),
+        );
         let (key, token) = gov
             .mint_signed_async(
                 NewKeySpec {
@@ -6478,7 +6503,11 @@ async fn credential_applied_commit_publishes_without_postcommit_refresh() {
             )
             .await
             .unwrap();
-        faults.fail_scans_after_commit.store(true, Ordering::SeqCst);
+        if operation == "key.delete" {
+            scans_fail_after_the_tombstone(&faults, &gov, &key.id);
+        } else {
+            faults.fail_scans_after_commit.store(true, Ordering::SeqCst);
+        }
         match operation {
             "key.patch" => {
                 gov.update_key_outcome_async(&key.id, Some(false), None)

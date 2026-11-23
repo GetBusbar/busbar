@@ -837,7 +837,11 @@ fn the_delegate_tail_is_sealed_journalled_digested_and_bound_to_the_mint_row() {
     let plain = seal(None, None);
     let delegated = seal(Some(facts.clone()), None);
 
-    let mut expected = journal_body(&plain).unwrap();
+    // The body's header carries the record's own fingerprint, which seals the tail (asserted
+    // below): beside it, the delegated body is the plain one followed by the tail.
+    let mut header = plain.clone();
+    header.hash = delegated.hash.clone();
+    let mut expected = journal_body(&header).unwrap();
     expected.extend_from_slice(&0u64.to_be_bytes());
     expected.extend_from_slice(&0u64.to_be_bytes());
     text(&mut expected, "delegate");
