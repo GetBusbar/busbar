@@ -249,6 +249,8 @@ impl GovState {
 
     /// The durable checkpoint owns the new counts; move hot counts and both flush watermarks
     /// together so an ordinary flush cannot write the same unit under a second operation id.
+    /// Every runtime caller gives an `after_publish` (`apply_unit_checkpoint_live_then`).
+    #[cfg(test)]
     pub(super) fn apply_unit_checkpoint_live(
         &self,
         snapshot: &UnitCheckpoint,
@@ -256,17 +258,17 @@ impl GovState {
         self.apply_unit_checkpoint_live_then(snapshot, || {})
     }
 
-    /// [`Self::apply_unit_checkpoint_live`], then, for an ordinary unit, `after_publish` once its
-    /// counts are published, under every target's shard guard: the admission's last unit gives
-    /// its hold on capped windows back there (design d). Not run when the accrual is refused,
-    /// nor for a selected unit (whose admission holds nothing).
+    /// The durable apply of `apply_unit_checkpoint_live`, then `after_publish` once its counts
+    /// are published, under every target's shard guard: the admission's last unit (an ordinary
+    /// unit, or a selected unit's terminal transfer) gives its hold on capped windows back there
+    /// (design d). Not run when the accrual is refused.
     pub(super) fn apply_unit_checkpoint_live_then(
         &self,
         snapshot: &UnitCheckpoint,
         after_publish: impl FnOnce(),
     ) -> Result<(), CountError> {
         if snapshot.partitions.is_some() {
-            return self.apply_selected_checkpoint_counts(snapshot, true);
+            return self.apply_selected_checkpoint_counts(snapshot, true, after_publish);
         }
         self.accrue_lanes_targets(
             &snapshot.targets,
@@ -324,10 +326,14 @@ impl GovState {
         )
     }
 
+    /// A selected unit's counts, posted to its targets; `after_publish` runs once every cell is
+    /// published, under every target's shard guard (its hold is given back there). Not run when
+    /// the accrual is refused.
     fn apply_selected_checkpoint_counts(
         &self,
         snapshot: &UnitCheckpoint,
         durable: bool,
+        after_publish: impl FnOnce(),
     ) -> Result<(), CountError> {
         let projection =
             super::unit_checkpoint::partitions::ValidatedSelectedCheckpoint::try_from(snapshot)
@@ -346,7 +352,7 @@ impl GovState {
                 snapshot.arrived,
                 true,
                 || Ok(()),
-                || {},
+                after_publish,
             )
         } else {
             let meters = selected_meter_counts(&projection);
@@ -360,16 +366,21 @@ impl GovState {
                     self.pending_metering
                         .try_accrue_selected(&snapshot.principal, meters)
                 },
-                || {},
+                after_publish,
             )
         }
     }
 
-    pub(super) fn apply_selected_checkpoint_memory(
+    /// A selected unit's counts posted to its targets with no durable custody (its metering is
+    /// accrued with them), then `after_publish` once the counts are published, under every
+    /// target's shard guard: the unit's hold is given back there (design d). Not run when the
+    /// accrual is refused.
+    pub(super) fn apply_selected_checkpoint_memory_then(
         &self,
         snapshot: &UnitCheckpoint,
+        after_publish: impl FnOnce(),
     ) -> Result<(), CountError> {
-        self.apply_selected_checkpoint_counts(snapshot, false)
+        self.apply_selected_checkpoint_counts(snapshot, false, after_publish)
     }
 
     fn accrue_lanes_targets<T: CountTarget, G>(
