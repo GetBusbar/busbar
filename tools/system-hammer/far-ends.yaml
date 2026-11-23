@@ -1,0 +1,111 @@
+# The mock's far ends, as data (src/mock/far_end.rs reads it; compiled into the binary).
+#
+# The mock's Rust knows only reply mechanisms, never a protocol: each far end a scenario dials is a
+# row here, its request counter and its routes. A route is matched on its method and an exact path
+# (`path:`) or a path prefix (`prefix:`), in file order; the first match answers.
+#
+#   name      the far end's request counter in `/__hammer/stats` (and a case's `mock_hits`)
+#   vars      scenario variables it states: `{NAME}` in a scenario file
+#   shaped    its hits are the shaped answers of src/mock/llm.rs (the request paths that module
+#             recognizes); it has no routes of its own here
+#   routes    method, path | prefix, status [200], content_type [application/json], reply, body,
+#             results, notify
+#   reply     fixed   `body` as is, `{BASE}` the serving listener's base URL (port included)
+#             count   `body` with `{N}` the route's running count (from 1)
+#             rpc     a JSON-RPC 2.0 response: the request's `id` around `results[<method>]`, else
+#                     around `body`; with `notify: true` a request with no id of a method not in
+#                     `results` is a notification, answered 202 with no body
+#             signed  `body` (JSON, `{BASE}` filled) canonicalized (RFC 8785) and signed with a
+#                     detached EdDSA JWS under the mock's fixed signing key (`{SIGNER_KEY}`),
+#                     carried as `signatures`
+#
+# Every body is prepared at start but the JSON-RPC id and the running count, spliced per request.
+
+far_ends:
+  - name: llm
+    shaped: true
+
+  - name: mcp
+    vars:
+      # The schema hash of the one tool `tools/list` declares (a scenario pins it).
+      MCP_SCHEMA_HASH: "7939d1408e8fc1ac98025ed864c53703091d173e733b1d5c6156f14732da75b0"
+    routes:
+      - method: POST
+        path: [/mcp]
+        reply: rpc
+        notify: true
+        body: '{}'
+        results:
+          initialize: '{"protocolVersion":"2025-06-18","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"hammer-mcp","version":"1.0.0"}}'
+          # Its description is the tests' MCP_PING_DESCRIPTION (a test pins the two together).
+          tools/list: '{"tools":[{"name":"ping","description":"Returns the label it was given.","inputSchema":{"type":"object","properties":{"label":{"type":"string"}},"additionalProperties":false}}]}'
+          tools/call: '{"content":[{"type":"text","text":"ping: hammer"}],"isError":false}'
+          ping: '{}'
+
+  - name: a2a
+    routes:
+      - method: GET
+        path: [/.well-known/agent-card.json, /.well-known/agent.json]
+        reply: signed
+        body: '{"name":"Hammer Agent","description":"A load-test A2A agent.","url":"{BASE}/","version":"1.0.0","supportedInterfaces":[{"url":"{BASE}/","protocolBinding":"JSONRPC","protocolVersion":"1.0"}],"capabilities":{"streaming":false,"pushNotifications":false,"extendedAgentCard":false},"defaultInputModes":["text/plain"],"defaultOutputModes":["text/plain"],"skills":[{"id":"echo","name":"Echo","description":"Returns the text it was given.","tags":["echo"]}]}'
+      - method: POST
+        path: [/, /a2a]
+        reply: rpc
+        body: '{"task":{"id":"task-0001","contextId":"ctx-0001","status":{"state":"TASK_STATE_COMPLETED","timestamp":"2026-01-01T00:00:00Z"},"artifacts":[{"artifactId":"art-0001","parts":[{"text":"ping"}]}]}}'
+
+  - name: idp
+    routes:
+      - method: POST
+        path: [/token]
+        reply: count
+        body: '{"access_token":"hammer-minted-{N}","token_type":"Bearer","expires_in":3600}'
+      - method: GET
+        path: [/jwks]
+        body: '{"keys":[]}'
+      - method: GET
+        path: [/.well-known/openid-configuration]
+        body: '{"issuer":"{BASE}","jwks_uri":"{BASE}/jwks","token_endpoint":"{BASE}/token"}'
+
+  - name: vault
+    routes:
+      - method: GET
+        prefix: [/v1/secret/, /v1/kv/]
+        body: '{"data":{"data":{"api_key":"hammer-vault-key","value":"hammer-vault-key"},"metadata":{"version":1}}}'
+      - method: GET
+        path: [/v1/sys/health]
+        body: '{"initialized":true,"sealed":false,"standby":false}'
+
+  - name: otlp
+    routes:
+      - method: POST
+        path: [/v1/traces, /v1/metrics, /v1/logs]
+        content_type: application/x-protobuf
+        body: ''
+
+  - name: webhook
+    routes:
+      - method: POST
+        path: [/webhook]
+        body: '{}'
+
+  - name: sidecar
+    routes:
+      - method: POST
+        path: [/sidecar]
+        body: '{}'
+
+  - name: decisions
+    routes:
+      # Its `input_tokens` is the tests' IN_TOK_DEC (a test pins the two together).
+      - method: POST
+        path: [/v1/systemone]
+        body: '{"decision":"allow","model":"mock","usage":{"units":1,"input_tokens":4,"output_tokens":1}}'
+      - method: POST
+        path: [/api/evaluate]
+        body: '{"result":"allow","execution":{"states":1}}'
+
+  - name: streams
+    routes:
+      - method: POST
+        path: [/v1/realtime/client_secrets]
+        body: '{"value":"ek_hammer_0001","expires_at":4102444800}'
