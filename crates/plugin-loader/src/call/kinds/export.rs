@@ -7,7 +7,7 @@ use busbar_plugin_abi::fail::CallError;
 use busbar_plugin_abi::host_side::answer::{Answer, OwnedAnswer};
 use busbar_plugin_abi::host_side::driver::Driver;
 use busbar_plugin_abi::host_side::needs::Needs;
-use busbar_plugin_abi::host_side::pool::PooledOut;
+use busbar_plugin_abi::host_side::out_bufs::HostOut;
 use zerocopy::{Immutable, IntoBytes};
 
 use crate::call::{self, Frame, Mono};
@@ -50,7 +50,7 @@ impl Proxy {
         &'a self,
         drv: &'a mut Driver<'a, N>,
         at: Mono,
-        batch: PooledOut,
+        batch: HostOut,
         stream: u32,
         delivery: u64,
         attempt: u32,
@@ -68,7 +68,7 @@ impl Proxy {
 
     pub fn render<'o>(
         &self,
-        buf: &'o mut PooledOut,
+        buf: &'o mut HostOut,
         at: Mono,
         scope: u32,
         snapshot: &[u8],
@@ -88,7 +88,7 @@ impl Proxy {
         &'a self,
         drv: &'a mut Driver<'a, N>,
         at: Mono,
-        work: PooledOut,
+        work: HostOut,
         delivery: u64,
     ) -> impl std::future::Future<Output = Result<OwnedAnswer, CallError>> + Send + 'a {
         call::chain(

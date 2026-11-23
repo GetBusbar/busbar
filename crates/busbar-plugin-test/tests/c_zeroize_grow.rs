@@ -7,7 +7,7 @@
 //! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
 //! the arm's body and un-ignores it in its own MR (red first, then green).
 
-use busbar_plugin_abi::host::{Pool, PooledOut};
+use busbar_plugin_abi::host::{BufQueues, HostOut};
 use busbar_plugin_abi::records::{tag, Records, Writer};
 
 /// A host-side buffer grows 4 KiB → 64 KiB → 1 MiB → 16 MiB through its Writer: every record survives every
@@ -17,7 +17,7 @@ use busbar_plugin_abi::records::{tag, Records, Writer};
 fn every_freed_growth_block_is_zero() {
     const CHUNK: usize = 60 << 10;
     let marker = vec![0xC3u8; CHUNK];
-    let mut buf = Pool::global().acquire(64 << 20);
+    let mut buf = BufQueues::global().acquire(64 << 20);
     let mut sizes = vec![buf.capacity()];
     let mut records = 0usize;
     while buf.capacity() < 16 << 20 {
@@ -44,7 +44,9 @@ fn every_freed_growth_block_is_zero() {
         .count();
     assert_eq!(kept, records);
     drop(buf);
-    let drawn: Vec<PooledOut> = (0..256).map(|_| Pool::global().acquire(1 << 20)).collect();
+    let drawn: Vec<HostOut> = (0..256)
+        .map(|_| BufQueues::global().acquire(1 << 20))
+        .collect();
     for b in &drawn {
         assert!(b.whole().iter().all(|&x| x == 0));
     }

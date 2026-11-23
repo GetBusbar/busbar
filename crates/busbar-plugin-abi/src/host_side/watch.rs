@@ -27,7 +27,7 @@ pub const ENTRY_CLOSE: u8 = 60; /* round 31: 61 (ENTRY_MIGRATE) retired */
 /// Round 12: the word table (registration rule below). Allocated once by `init`, never grown or shrunk.
 /// **Round 17 (I5, false sharing): each word owns its cache-line pair**, the same padding as `FreeHead` (§6.5):
 /// a worker's two Relaxed stores per crossing never take a line another thread writes. `WATCH_CAP` drops to
-/// 1,024 for that memory (1,024 × 128 B = 128 KiB), still 2x tokio's 512-thread blocking-pool maximum plus workers.
+/// 1,024 for that memory (1,024 × 128 B = 128 KiB), still 2x tokio's 512-thread blocking maximum plus workers.
 #[repr(C, align(128))]
 pub struct WatchWord(pub core::sync::atomic::AtomicU64);
 pub const WATCH_CAP: u32 = 1_024;
@@ -322,7 +322,7 @@ pub fn full_total() -> u64 {
 /// **Round 14: the ceiling and the quarantine target come from the slot, not from an Instance.** `ceiling` is the
 /// registry's `SlotTable::watch_view` (§11.2): `ceilings_us[entry]` (Relaxed) and `epoch` (Acquire) of the slot's
 /// `SlotCell`, the row the registry wrote when it allocated the slot, so every entry kind (describe, migrate, open,
-/// their resumes and cancels, kind methods, close) has its real ceiling, store-lane rows included (a store-sqlite
+/// their resumes and cancels, kind methods, close) has its real ceiling, store-lane rows included (a store plugin's
 /// first `migrate` gets its declared 3,600 s, never the 5 s default). `report` is `SlotTable::hung` (§11.2), which
 /// quarantines exactly the owner of that slot epoch. Both are plain fn pointers: `scan` reads no Instance.
 /// Why the epoch is the owner's: the word is unchanged from first sight to report, so that one entry ran the whole

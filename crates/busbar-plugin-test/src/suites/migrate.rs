@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The migrate suite body (IF §14, round 31). Owned by the migrate agent: this is the only file it edits. There is
+//! The migrate suite body (IF §14, round 31). Owned by migrate kind work: this is the only file it edits. There is
 //! no `migrate` ABI method: a plugin migrates inside its `open`, so every step below is an `open_<kind>` through
 //! the registry (bind, inline steps, `decode_settled`, `unbind_refs`), driven by [`super::harness::Harness`].
 //!
