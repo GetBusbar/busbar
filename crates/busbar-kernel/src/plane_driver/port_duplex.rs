@@ -580,6 +580,11 @@ impl<R: UpChunks> Relay<'_, R> {
         if asked.client_end {
             self.client_open = false;
         }
+        // The crossing report may reach the caller. No message in the same answer may
+        // start more work upstream, including messages queued before the 101.
+        if self.effects.budget_cut() {
+            asked.to_upstream.clear();
+        }
         for (flags, bytes) in asked.to_upstream {
             if !self.up_open || !self.up_writes {
                 // The session is ending: a message for a far end that closed has nowhere to go.
