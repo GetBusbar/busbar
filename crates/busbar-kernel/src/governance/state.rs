@@ -2208,7 +2208,7 @@ const ALL_SHARDS: u64 = u64::MAX >> (64 - GOV_SHARDS);
 /// (the per-member usage read totals spend by provider from it); the readers take a model that
 /// holds the plane separator as the lane itself (`metering_lane`, `on_lane`). A plane lane no
 /// provider served is filed `(subject, plane)`: the plane key in the provider column names its lane.
-fn metering_columns<'a>(
+pub(super) fn metering_columns<'a>(
     lane: &'a str,
     plane: &'a str,
     subject: &'a str,
