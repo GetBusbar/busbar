@@ -181,20 +181,20 @@ use crate::governance::exact_debt::{
 use busbar_contract::count::{Count, CountError, COUNT_SCALE};
 use busbar_contract::records::UsageDelta;
 
-/// `exact_debt`: whether every model row of a flush debt is zero (flusher and window roll).
-pub(crate) fn exact_debt_lanes_zero(models: &[ExactModelDelta]) -> bool {
-    models
+/// `exact_debt`: whether every lane row of a flush debt is zero (flusher and window roll).
+pub(crate) fn exact_debt_lanes_zero(lanes: &[ExactModelDelta]) -> bool {
+    lanes
         .iter()
-        .all(|model| model.usage_units.values().all(|count| *count == 0))
+        .all(|lane| lane.usage_units.values().all(|count| *count == 0))
 }
 
-/// `exact_debt`: the row of a flush debt that names this model (flusher and window roll).
-pub(crate) fn exact_debt_lane_index(models: &[ExactModelDelta], model: &str) -> Option<usize> {
-    models.iter().position(|row| row.model == model)
+/// `exact_debt`: the row of a flush debt that names this lane (flusher and window roll).
+pub(crate) fn exact_debt_lane_index(lanes: &[ExactModelDelta], lane: &str) -> Option<usize> {
+    lanes.iter().position(|row| row.model == lane)
 }
 
-/// `exact_debt`: `ExactUsageDelta::unit` for the dated row of `model` in `era`, whose name is
-/// `era SEP model`: an existing row is found by comparing the three parts where they lie, and the
+/// `exact_debt`: `ExactUsageDelta::unit` for the dated row of `lane` in `era`, whose name is
+/// `era SEP lane`: an existing row is found by comparing the three parts where they lie, and the
 /// dated name is built only for a new row, which keeps it. Off the request path: flush debt is
 /// segmented by the background flusher, operator corrections and recovery
 /// (`SegmentedUsage::deltas`).
@@ -202,7 +202,7 @@ pub(crate) fn exact_debt_unit_in_era(
     debt: &mut ExactUsageDelta,
     era: &str,
     separator: char,
-    model: &str,
+    lane: &str,
     unit: &str,
     change: i128,
 ) {
@@ -213,17 +213,17 @@ pub(crate) fn exact_debt_unit_in_era(
         row.model
             .strip_prefix(era)
             .and_then(|rest| rest.strip_prefix(separator))
-            == Some(model)
+            == Some(lane)
     });
     let row = match position {
         Some(position) => &mut debt.models[position],
         None => {
             debt.models.push(ExactModelDelta {
-                model: format!("{era}{separator}{model}"),
+                model: format!("{era}{separator}{lane}"),
                 scale: COUNT_SCALE,
                 usage_units: std::collections::BTreeMap::new(),
             });
-            debt.models.last_mut().expect("just inserted raw model")
+            debt.models.last_mut().expect("just inserted raw lane")
         }
     };
     let slot = row.usage_units.entry(unit.into()).or_default();
@@ -248,15 +248,15 @@ impl ExactUsageDelta {
             models: delta
                 .models
                 .iter()
-                .map(|model| {
+                .map(|row| {
                     Ok(ExactModelDelta {
-                        model: model.model.clone(),
+                        model: row.model.clone(),
                         scale: COUNT_SCALE,
-                        usage_units: model
+                        usage_units: row
                             .usage_units
                             .iter()
                             .map(|(unit, count)| {
-                                Count::from_stored(*count, model.scale)
+                                Count::from_stored(*count, row.scale)
                                     .map(|n| (unit.clone(), n.micros()))
                             })
                             .collect::<Result<_, _>>()?,
@@ -267,7 +267,7 @@ impl ExactUsageDelta {
     }
 
     /// `exact_debt`: this debt as the signed wire delta a flush chunk sends, when it fits. The
-    /// debt is handed over: each model and unit name moves into the chunk's own rows. Off the
+    /// debt is handed over: each lane and unit name moves into the chunk's own rows. Off the
     /// request path: read only by `SegmentedUsage::chunk` below (and tests).
     pub(crate) fn signed(self) -> Option<UsageDelta> {
         Some(UsageDelta {
@@ -276,12 +276,12 @@ impl ExactUsageDelta {
             models: self
                 .models
                 .into_iter()
-                .map(|model| {
-                    let scale = model.scale;
+                .map(|row| {
+                    let scale = row.scale;
                     Some(busbar_contract::records::ModelTokensDelta {
-                        model: model.model,
+                        model: row.model,
                         scale: COUNT_SCALE,
-                        usage_units: model
+                        usage_units: row
                             .usage_units
                             .into_iter()
                             .filter(|(_, count)| *count != 0)
@@ -309,10 +309,12 @@ impl SegmentedUsage {
             let current = match segment {
                 UsageSegment::Requests => plain.requests,
                 UsageSegment::Fee(_) => plain.billable_requests,
-                UsageSegment::Unit { model, unit, .. } => plain
+                UsageSegment::Unit {
+                    model: lane, unit, ..
+                } => plain
                     .models
                     .iter()
-                    .find(|row| row.model == *model)
+                    .find(|row| row.model == *lane)
                     .and_then(|row| row.usage_units.get(unit))
                     .copied()
                     .unwrap_or(0),
@@ -1195,7 +1197,7 @@ impl crate::governance::GovState {
 
     /// `native_runtime`: the /metrics view of many buckets (keys or group buckets, each with its
     /// budget period) in one pass: the accounting marker once, each bucket's usage cell once
-    /// (shared by spend, tokens and per-model lanes) and the observation budgets in batches. A key
+    /// (shared by spend, unit counts and per-lane totals) and the observation budgets in batches. A key
     /// listing the caller just read is the authority for this scrape, so no key record is re-read.
     /// Off the request path: the /metrics scrape.
     pub async fn scrape_usage_async(
@@ -1213,9 +1215,12 @@ impl crate::governance::GovState {
             .zip(cells)
             .zip(observed)
             .map(|((&(id, period), cell), observed)| {
-                let models = crate::governance::model_lanes(&cell, &observed)?;
+                let lanes = crate::governance::model_lanes(&cell, &observed)?;
                 let usage = self.viewed_usage(cost, id, period, true, &cell, &observed, now_ms)?;
-                Ok::<_, RecordStoreError>(crate::governance::KeyScrape { usage, models })
+                Ok::<_, RecordStoreError>(crate::governance::KeyScrape {
+                    usage,
+                    models: lanes,
+                })
             })
             .collect()
     }
@@ -1258,16 +1263,16 @@ pub(crate) async fn native_runtime_observation_totals(
     Ok(totals)
 }
 
-/// `native_runtime`: one bucket's per-model lane totals, the cell's model counts plus the observed
+/// `native_runtime`: one bucket's per-lane totals, the cell's lane counts plus the observed
 /// lanes (admin views and the /metrics scrape).
 pub(crate) fn native_runtime_lanes<'a>(
-    models: impl Iterator<Item = (&'a str, &'a std::collections::BTreeMap<String, Count>)> + Clone,
+    counted: impl Iterator<Item = (&'a str, &'a std::collections::BTreeMap<String, Count>)> + Clone,
     observed: &BudgetTotal,
 ) -> RecordStoreResult<Vec<(String, std::collections::BTreeMap<String, Count>)>> {
     use std::collections::BTreeMap;
     let overflow = std::cell::Cell::new(false);
-    let models = models.map(|(lane, cur)| (lane, cur.clone()));
-    let by_lane = busbar_kernel_ledger::usage::by_lane(models, |a, b| {
+    let counted = counted.map(|(lane, cur)| (lane, cur.clone()));
+    let by_lane = busbar_kernel_ledger::usage::by_lane(counted, |a, b| {
         a.checked_add(b).unwrap_or_else(|_| {
             overflow.set(true);
             Count::ZERO
