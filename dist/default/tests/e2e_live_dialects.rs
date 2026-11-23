@@ -104,6 +104,15 @@ fn steps(recording: &str) -> Vec<Step> {
         .collect()
 }
 
+/// The recorded Gemini Live turn as a caller of this deployment sends it: its `setup` selects
+/// the stream model the session is admitted to (`models/test-gemini`, the door's one member in
+/// [`gemini_section`]) where the capture names the vendor's model. The plane refuses a `setup`
+/// that selects a model the session was not admitted to before anything reaches the far end
+/// (docs/voice.md, plane-streams 1ce58fa).
+fn gemini_turn() -> Vec<Step> {
+    steps(&GEMINI_TURN.replace("\"models/gemini-2.0-flash-exp\"", "\"models/test-gemini\""))
+}
+
 /// The message a Gemini Live frame is: the name of its one top-level member.
 fn gemini_kind(event: &Value) -> Option<String> {
     event
@@ -330,7 +339,7 @@ async fn gemini_received(session: &mut WsSession, kind: &str) -> Message {
 
 #[test]
 fn e2e_live_dialects_gemini_live_session_carries_one_turn_through_the_binary() {
-    let steps = steps(GEMINI_TURN);
+    let steps = gemini_turn();
     let runtime = runtime();
     let mut far_end = runtime.block_on({
         let steps = steps.clone();
@@ -885,7 +894,7 @@ fn budget_session(door: BudgetDoor) {
         assert!(records().is_empty(), "the open session has not settled");
         let inputs = match door {
             BudgetDoor::Realtime => vec![json!({"type":"response.create"})],
-            BudgetDoor::Gemini => steps(GEMINI_TURN)
+            BudgetDoor::Gemini => gemini_turn()
                 .into_iter()
                 .filter(|step| step.side == Side::Client)
                 .take(2)
