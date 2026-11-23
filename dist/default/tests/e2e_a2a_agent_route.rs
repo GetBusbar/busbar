@@ -77,10 +77,22 @@ fn message(body: &Value) -> String {
         .to_owned()
 }
 
+/// The card route is keyed (D311, inbound_table N06b `walk:agent`; plane-a2a e36698d ARCH-X03/C15 serves a
+/// fronted agent's card rewritten to busbar, judged under `agent` exactly as a call to it is): an unverified
+/// caller gets the one unverified answer, and a verified caller is refused for the unapproved agent. Neither
+/// is ever answered as an HTTP+JSON row of the mount, and neither reaches the agent.
 #[test]
 fn e2e_a2a_agent_route_get_is_the_agents_card() {
     let agent = Agent::start();
     let node = boot("a2a-agent-card", &agent);
+    let token = node
+        .mint(&json!({
+            "name": "e2e-a2a-agent-card",
+            "audience": format!("http://127.0.0.1:{}/a2a", node.data),
+            "allowed_agents": [AGENT],
+        }))
+        .token;
+    let authorization = format!("Bearer {token}");
     for path in [
         format!("/a2a/agents/{AGENT}"),
         format!("/a2a/agents/{AGENT}/"),
@@ -89,18 +101,32 @@ fn e2e_a2a_agent_route_get_is_the_agents_card() {
         let reply = send(node.data, "GET", &path, &[], &[]);
         let text = reply.text();
         assert!(
+            reply.is_the_unverified_answer(),
+            "{path}: the card route is keyed; an unverified caller is told only that: {} {text}",
+            reply.status
+        );
+
+        let reply = send(
+            node.data,
+            "GET",
+            &path,
+            &[("Authorization", authorization.as_str())],
+            &[],
+        );
+        let text = reply.text();
+        assert!(
             !reply.is_the_unverified_answer(),
-            "{path}: the card route is public, never an authenticated HTTP+JSON row: {text}"
+            "{path}: the key was verified: {text}"
         );
         assert!(
             !text.contains("no such method"),
             "{path}: answered as an HTTP+JSON row: {} {text}",
             reply.status
         );
-        assert_eq!(reply.status, 404, "{path}: {text}");
         assert!(
-            message(&reply.json()).contains("no agent card is served here"),
-            "{path}: not answered as the agent's card: {text}"
+            (400..500).contains(&reply.status),
+            "{path}: no card is served for an agent never approved: {} {text}",
+            reply.status
         );
     }
     assert_eq!(agent.hits(), 0, "a card request reached the agent");
