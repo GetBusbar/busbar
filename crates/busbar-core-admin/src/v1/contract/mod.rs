@@ -277,7 +277,7 @@ impl From<busbar_kernel::config::transaction::TxnError> for AdminError {
 /// at revision N reads `api_revision >= N`, and an engine that reports no `api_revision` predates
 /// revision 1. Prose changes (descriptions, summaries, examples, titles) do not move it. The test
 /// `api_revision_moves_with_the_document_shape` pins it to a digest of the document's structure.
-pub const ADMIN_API_REVISION: u32 = 21;
+pub const ADMIN_API_REVISION: u32 = 22;
 
 /// `GET /api/v1/admin/info`: this node's identity (ADMIN-API-1.6-ONE-MODEL §10.1), the admin API
 /// revision it serves and the compiled-in build proof. Every admin credential reads it, so it names
@@ -755,10 +755,15 @@ pub struct LimitView {
     pub per_key: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enforcement: Option<&'static str>,
-    /// One of `requests` | `tokens` | `budget` | `concurrent`.
+    /// `requests`, the name of a unit of the one list of units, `budget` or `concurrent`.
     pub metric: &'static str,
-    /// The cap amount (requests, tokens, minor units of the cost unit for `budget`, or the
-    /// in-flight gauge for `concurrent`).
+    /// The unit a `budget` counts, as the one list of units names it: present only beside
+    /// `budget`, on a budget of a unit. Absent on a money budget and on every other metric.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub of: Option<&'static str>,
+    /// The cap amount (requests, the named unit's count, minor units of the cost unit for a money
+    /// `budget`, whole units of `of` for a budget of a unit, or the in-flight gauge for
+    /// `concurrent`).
     pub amount: u64,
     /// The accounting window: `minute` | `hour` | `day` | `month` | `total`. Absent for `concurrent`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -787,6 +792,7 @@ impl LimitView {
             per_key: l.selected.as_ref().map(|_| true),
             enforcement: l.selected.as_ref().map(|_| "process"),
             metric: l.metric.as_str(),
+            of: l.of,
             amount: l.amount,
             per: l.per.map(|w| w.as_str()),
             scope: l.scope.as_ref().map(|s| s.value.clone()),

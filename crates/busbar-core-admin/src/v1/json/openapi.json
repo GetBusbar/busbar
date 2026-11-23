@@ -2585,7 +2585,7 @@
         ]
       },
       "ConfigInputLimit": {
-        "description": "Exactly one unsigned u64 metric key. Budget is in cents; other units follow the named metric.",
+        "description": "Exactly one unsigned u64 metric key. Budget is in cents, or in whole units of `of` when it names a unit; other units follow the named metric.",
         "oneOf": [
           {
             "additionalProperties": false,
@@ -2709,6 +2709,11 @@
               },
               "downgrade_to": {
                 "type": "string"
+              },
+              "of": {
+                "enum": [
+                  "tokens"
+                ]
               },
               "on_exhaust": {
                 "enum": [
@@ -7242,7 +7247,7 @@
         "description": "One limit inside a `GroupView`: an explicit `{ metric, amount, per, pool }` projection of a\nconfig `LimitCfg`. The config file's compact `{ budget: 3000, per: month }` form is\ndeserialize-only sugar; the read API projects it explicitly so a consumer never has to know\nthe metric is the map key. `per` is `None` only for `concurrent` (an instantaneous gauge, no\nwindow); `pool` is present only on a pool-scoped limit.",
         "properties": {
           "amount": {
-            "description": "The cap amount (requests, tokens, minor units of the cost unit for `budget`, or the\nin-flight gauge for `concurrent`).",
+            "description": "The cap amount (requests, the named unit's count, minor units of the cost unit for a money\n`budget`, whole units of `of` for a budget of a unit, or the in-flight gauge for\n`concurrent`).",
             "format": "uint64",
             "minimum": 0,
             "type": "integer",
@@ -7272,8 +7277,15 @@
             ]
           },
           "metric": {
-            "description": "One of `requests` | `tokens` | `budget` | `concurrent`.",
+            "description": "`requests`, the name of a unit of the one list of units, `budget` or `concurrent`.",
             "type": "string"
+          },
+          "of": {
+            "description": "The unit a `budget` counts, as the one list of units names it: present only beside\n`budget`, on a budget of a unit. Absent on a money budget and on every other metric.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "on_exhaust": {
             "description": "The budget-exhaustion behavior: `block` or `downgrade`. Absent = block (the default).",
@@ -50663,7 +50675,7 @@
           ]
         },
         "Limit": {
-          "description": "Exactly one unsigned u64 metric key. Budget is in cents; other units follow the named metric.",
+          "description": "Exactly one unsigned u64 metric key. Budget is in cents, or in whole units of `of` when it names a unit; other units follow the named metric.",
           "oneOf": [
             {
               "additionalProperties": false,
@@ -50787,6 +50799,11 @@
                 },
                 "downgrade_to": {
                   "type": "string"
+                },
+                "of": {
+                  "enum": [
+                    "tokens"
+                  ]
                 },
                 "on_exhaust": {
                   "enum": [
