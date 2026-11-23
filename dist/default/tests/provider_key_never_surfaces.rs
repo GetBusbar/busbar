@@ -130,6 +130,7 @@ fn write_configs(dir: &Path, ok: u16, refusing: u16, dead: u16, data: u16, admin
         dir.join("config.yaml"),
         format!(
             r#"config_version: 1
+log: debug
 listen: "127.0.0.1:{data}"
 admin_listen: "127.0.0.1:{admin}"
 listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
@@ -246,7 +247,6 @@ fn a_provider_key_never_appears_in_logs_errors_or_stats() {
             common::credentials::HARNESS_FIRST_PARTY_KEY_ENV,
             common::credentials::harness_release_key_hex(),
         )
-        .env("RUST_LOG", "debug")
         .stdout(log)
         .stderr(log_err)
         .spawn()
@@ -277,7 +277,7 @@ fn a_provider_key_never_appears_in_logs_errors_or_stats() {
         &admin,
         "POST",
         "/api/v1/admin/keys",
-        Some(r#"{"name":"leakcheck"}"#),
+        Some(r#"{"name":"leakcheck","allowed_pools":["*"]}"#),
         Some(ADMIN_TOKEN),
     );
     assert_eq!(mint_status, 201, "the admin API created the caller's key");
