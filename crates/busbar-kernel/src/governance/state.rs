@@ -1766,6 +1766,21 @@ impl GovState {
             }
         }
 
+        // The marks were read above before any guard. A terminal checkpoint that failed to apply
+        // since then left its counts out of the cells and marked its targets before its unit's
+        // hold could go back (by `settle_unit_hold` under these guards, or by the grant's drop
+        // under the hold table's lock, which the reservation above took after it). So a window
+        // judged here without that hold carries the mark: read again, still under every guard
+        // and before anything is charged. A refusal drops the grant, and its hold with it.
+        for bucket in &buckets {
+            let window = budget_window(bucket.window, now);
+            if self.unresolved_unit_target(bucket.bucket_id, window) {
+                drop(guards);
+                drop(grant);
+                return Err(bucket_refusal(bucket, "budget", None, None, None));
+            }
+        }
+
         let era = crate::rate_apply::era_at(wall_ms());
 
         // One fee request on a plane's fee lane: the unit map is built once per process.
