@@ -143,7 +143,10 @@ struct PipeState {
 /// session cut at its limit did not end in order, so it is never closed as a normal close). The
 /// answer's delivery then ends cut, and the unit settles by the data path's own settlement on
 /// the usage the session last stated. Once the connection is handed over the limit is the
-/// connection's supervisor's ([`SessionLimit`]): it ends the adopted session at the limit as
+/// connection's supervisor's ([`SessionLimit`]): at it the supervisor cuts this side
+/// ([`SessionLimit::reach`]), so the plane session is told as at any limit (a D_ENDING plane is
+/// handed `P_ENDING` END_DEADLINE and its last messages are written), and once the session has
+/// nothing more to write ([`SessionLimit::over`]) the supervisor ends the adopted session as
 /// timed out (CR_TIMEOUT: transport-ws 1013, RFC 6455 §7.4.1), not as a failure (1011), and
 /// cancels its request, so the unit settles the same way, once.
 pub(crate) struct UpgradePipe {
@@ -316,6 +319,14 @@ impl ClientSink for UpgradePipe {
             self.caller.cut();
         }
         if self.caller.limited() {
+            if self.caller.limit().at().is_none() {
+                // Cut at the limit the connection's supervisor holds, its plane's last messages
+                // written: nothing more is, and the answer is not ended here (a cut answer is the
+                // adopted transport's failure close, 1011). The supervisor ends the connection as
+                // timed out (CR_TIMEOUT), which ends this answer with it.
+                self.caller.limit().over();
+                return Poll::Pending;
+            }
             return Poll::Ready(false);
         }
         loop {
@@ -382,6 +393,12 @@ impl ClientSink for UpgradePipe {
                     item
                 }
                 ToClient::End => {
+                    if self.caller.limit().reached() {
+                        // A deadline ending may include END, but only the supervisor may close
+                        // this adopted connection, with CR_TIMEOUT rather than a normal close.
+                        self.caller.limit().over();
+                        return Poll::Pending;
+                    }
                     state.ended = true;
                     if state.switched && self.caller.cause().is_some() {
                         // Not the plane's orderly end (the far end failed): the answer is left
@@ -402,6 +419,14 @@ impl ClientSink for UpgradePipe {
 
     fn cut(&self) -> Option<tokio_util::sync::CancellationToken> {
         self.http.cut()
+    }
+}
+
+impl Drop for UpgradePipe {
+    fn drop(&mut self) {
+        // A session cut at its supervisor's limit whose answer is let go without another item:
+        // it has nothing more to write either way.
+        self.caller.limit().over();
     }
 }
 
@@ -508,8 +533,11 @@ pub(crate) struct AdoptedConnection<S> {
     /// Where the caller's events go: the plane session's side.
     pub(crate) to_plane: mpsc::Sender<ClientEvent>,
     /// The upgraded session's limit, its plane's stated ceiling, now the supervisor's: at it the
-    /// supervisor ends the session as timed out (CR_TIMEOUT). `None`: the plane states none.
+    /// supervisor cuts the caller's side, and ends the session as timed out (CR_TIMEOUT) once it
+    /// has nothing more to write. `None`: the plane states none.
     pub(crate) until: Option<tokio::time::Instant>,
+    /// Where the supervisor says the limit passed, and learns the session is over.
+    pub(crate) limit: Arc<SessionLimit>,
 }
 
 /// THE ADOPT STEP (§12.27 step 3; delivery evidence E.5). The HTTP transport answered UPGRADE to
@@ -644,6 +672,7 @@ pub(crate) fn adopt<S>(
         feeds,
         to_plane,
         until,
+        limit,
     })
 }
 

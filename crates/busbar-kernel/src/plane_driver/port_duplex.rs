@@ -42,7 +42,7 @@
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
@@ -114,22 +114,105 @@ pub const fn caller_close_code(upstream: u32) -> Option<u16> {
 }
 
 /// An upgraded session's limit, held by one side at a time: the caller's side of the session
-/// ([`ClientMessages`]) until the connection's hand-over, then the connection's supervisor, which ends the
-/// adopted session at it as timed out (CR_TIMEOUT). One holder, so the session is ended at its limit once
-/// and for one reason.
-pub struct SessionLimit(Mutex<Option<tokio::time::Instant>>);
+/// ([`ClientMessages`]) until the connection's hand-over, then the connection's supervisor. One holder, so
+/// the session is ended at its limit once and for one reason.
+///
+/// After the hand-over the supervisor's clock says when the limit passed ([`Self::reach`]); the caller's
+/// side reads that as its cut at the limit, so the relay ends the session as at any limit (a D_ENDING plane
+/// is told why, `P_ENDING` END_DEADLINE, and its last messages are written). When the session's answer has
+/// nothing more to write ([`Self::over`]), the supervisor ends the connection as timed out (CR_TIMEOUT).
+pub struct SessionLimit(Mutex<LimitHold>);
+
+/// What the two sides of a session know of its limit.
+#[derive(Default)]
+struct LimitHold {
+    /// The limit while the caller's side holds it.
+    until: Option<tokio::time::Instant>,
+    /// The supervisor that holds the limit saw it pass.
+    reached: bool,
+    /// The caller's side waits for the caller, and so for the limit.
+    caller: Option<Waker>,
+    /// The session cut at the supervisor's limit has nothing more to write.
+    over: bool,
+    /// The supervisor waits for that.
+    supervisor: Option<Waker>,
+}
+
+/// `waiting` is woken by `cx`'s waker from here on.
+fn keep(waiting: &mut Option<Waker>, cx: &Context<'_>) {
+    if !waiting
+        .as_ref()
+        .is_some_and(|kept| kept.will_wake(cx.waker()))
+    {
+        *waiting = Some(cx.waker().clone());
+    }
+}
 
 impl SessionLimit {
+    fn hold(&self) -> std::sync::MutexGuard<'_, LimitHold> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The limit while the caller's side holds it; `None` once handed over (or never stated).
     #[must_use]
     pub fn at(&self) -> Option<tokio::time::Instant> {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.hold().until
     }
 
     /// The limit, handed to the connection's supervisor: the caller's side holds it no more.
     #[must_use]
     pub fn hand_over(&self) -> Option<tokio::time::Instant> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+        self.hold().until.take()
+    }
+
+    /// The supervisor holding the limit saw it pass: the caller's side is cut at it (woken if it waits).
+    pub fn reach(&self) {
+        let waiting = {
+            let mut hold = self.hold();
+            hold.reached = true;
+            hold.caller.take()
+        };
+        if let Some(waiting) = waiting {
+            waiting.wake();
+        }
+    }
+
+    /// Whether the supervisor holding the limit saw it pass.
+    #[must_use]
+    pub fn reached(&self) -> bool {
+        self.hold().reached
+    }
+
+    /// Whether the supervisor saw the limit pass; if not, `cx` is woken when it does.
+    fn poll_reached(&self, cx: &Context<'_>) -> bool {
+        let mut hold = self.hold();
+        if !hold.reached {
+            keep(&mut hold.caller, cx);
+        }
+        hold.reached
+    }
+
+    /// The session cut at the supervisor's limit has nothing more to write: its plane's last messages,
+    /// if it had any, were handed to the caller's side, and the supervisor may close the connection.
+    pub fn over(&self) {
+        let waiting = {
+            let mut hold = self.hold();
+            hold.over = true;
+            hold.supervisor.take()
+        };
+        if let Some(waiting) = waiting {
+            waiting.wake();
+        }
+    }
+
+    /// Ready once the session cut at the supervisor's limit has nothing more to write ([`Self::over`]).
+    pub fn poll_over(&self, cx: &mut Context<'_>) -> Poll<()> {
+        let mut hold = self.hold();
+        if hold.over {
+            return Poll::Ready(());
+        }
+        keep(&mut hold.supervisor, cx);
+        Poll::Pending
     }
 }
 
@@ -168,7 +251,10 @@ impl ClientMessages {
     ) -> Self {
         Self {
             from_caller: Mutex::new(from_caller),
-            limit: Arc::new(SessionLimit(Mutex::new(until))),
+            limit: Arc::new(SessionLimit(Mutex::new(LimitHold {
+                until,
+                ..LimitHold::default()
+            }))),
             alarm: Mutex::new(None),
             end: Mutex::new(CallerEnd::default()),
         }
@@ -226,7 +312,12 @@ impl ClientMessages {
     /// or `Gone` it is not polled again. Cancel-safe: a poll that returned `Pending` took nothing.
     pub fn poll_message(&self, cx: &mut Context<'_>) -> Poll<ClientEvent> {
         // The limit first: a caller that is still talking at the limit is cut all the same. After the
-        // hand-over the limit is the connection's supervisor's, not this side's.
+        // hand-over the limit is the connection's supervisor's, not this side's: its clock says when
+        // the limit passed, and this side is cut at it then, as at its own.
+        if self.limited() || self.limit.poll_reached(cx) {
+            self.cut();
+            return Poll::Ready(ClientEvent::Gone);
+        }
         if let Some(until) = self.limit.at() {
             if self.limited() {
                 return Poll::Ready(ClientEvent::Gone);
