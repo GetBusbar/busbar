@@ -7,9 +7,11 @@ use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqA
 use serde_json::{Map, Value};
 
 use busbar_contract::member_set::SET_MEMBERS_KEY;
-// A plane block's member-set key is the one its plane declares (`D_GROUP_PATH`,
-// [`crate::config::prepass::declared_set_keys`]); core reserves no member-set word of its own.
-pub(crate) const RESERVED_SUB_KEYS: [&str; 8] = [
+// Core's reserved member-set sub-key of a plane block, bound once here: the contract item keeps its
+// older name until the contract wave renames it (see the zero-wave note for this file).
+use busbar_contract::section::RESERVED_POOLS_KEY as MEMBER_SETS_KEY;
+
+pub(crate) const RESERVED_SUB_KEYS: [&str; 9] = [
     "breaker",
     "on_exhausted",
     "gates",
@@ -17,13 +19,13 @@ pub(crate) const RESERVED_SUB_KEYS: [&str; 8] = [
     "tier",
     "repeatable",
     "work",
+    MEMBER_SETS_KEY,
     busbar_contract::section::ENTRY_TIMEOUT_KEY,
 ];
 
 #[must_use]
 pub fn is_reserved(key: &str) -> bool {
     RESERVED_SUB_KEYS.contains(&key)
-        || crate::config::prepass::is_declared_set_key(key)
         || busbar_contract::section::RESERVED_SECTION_KEYS.contains(&key)
         || crate::config::prepass::PLANE_RATE_CARD_KEYS.contains(&key)
 }
@@ -36,9 +38,8 @@ pub fn is_reserved(key: &str) -> bool {
 /// set could.
 #[must_use]
 pub fn is_reserved_in(section: &str, key: &str) -> bool {
-    if crate::config::prepass::sets_at_top(section) {
+    if section == MEMBER_SETS_KEY {
         crate::config::prepass::section_core_words(section).contains(&key)
-            || crate::config::prepass::is_declared_set_key(key)
             || crate::config::prepass::PLANE_RATE_CARD_KEYS.contains(&key)
     } else {
         is_reserved(key)
@@ -50,7 +51,7 @@ pub fn is_reserved_in(section: &str, key: &str) -> bool {
 /// singular of the word the block is written under; else an entry.
 #[must_use]
 pub fn entry_noun(section: &'static str) -> &'static str {
-    if crate::config::prepass::sets_at_top(section) {
+    if section == MEMBER_SETS_KEY {
         section.strip_suffix('s').unwrap_or(section)
     } else {
         "entry"
@@ -101,7 +102,7 @@ fn shape(key: &str) -> Option<Shape> {
         "affinity" => Shape::Fields(&["mode", "header_name"]),
         RESERVED_WORK_KEY => Shape::Fields(&[WORK_MAX_LIVE_KEY, WORK_RETAIN_S_KEY]),
         k if k == fees => Shape::Fields(&["per_request", "per_session"]),
-        k if k == rate_card || crate::config::prepass::is_declared_set_key(k) => Shape::MapOfMaps,
+        k if k == rate_card || k == MEMBER_SETS_KEY => Shape::MapOfMaps,
         _ => return None,
     })
 }
@@ -440,7 +441,7 @@ pub fn strip(verb: &str, mut section: Value, reserved: &mut Vec<(Vec<String>, Va
     let Some(map) = section.as_object_mut() else {
         return section;
     };
-    if crate::config::prepass::sets_at_top(verb) {
+    if verb == MEMBER_SETS_KEY {
         take(map, &at, |k| RESERVED_SECTION_KEYS.contains(&k), reserved);
         for (name, set) in map.iter_mut() {
             strip_set(
@@ -453,17 +454,15 @@ pub fn strip(verb: &str, mut section: Value, reserved: &mut Vec<(Vec<String>, Va
     }
     take(map, &at, is_reserved, reserved);
 
-    for set_key in crate::config::prepass::declared_set_keys(verb) {
-        let sets_at = [verb.to_owned(), set_key.to_owned()];
-        let lifted = reserved.iter().rev().find(|(p, _)| p[..] == sets_at[..]);
-        if let Some(Value::Object(mut sets)) = lifted.map(|(_, v)| v.clone()) {
-            for (name, set) in &mut sets {
-                strip_set(
-                    set,
-                    &[&sets_at[..], std::slice::from_ref(name)].concat(),
-                    reserved,
-                );
-            }
+    let sets_at = [verb.to_owned(), MEMBER_SETS_KEY.to_owned()];
+    let lifted = reserved.iter().rev().find(|(p, _)| p[..] == sets_at[..]);
+    if let Some(Value::Object(mut sets)) = lifted.map(|(_, v)| v.clone()) {
+        for (name, set) in &mut sets {
+            strip_set(
+                set,
+                &[&sets_at[..], std::slice::from_ref(name)].concat(),
+                reserved,
+            );
         }
     }
     for (name, entry) in map.iter_mut() {

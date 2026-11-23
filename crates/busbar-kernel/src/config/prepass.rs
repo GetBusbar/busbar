@@ -225,7 +225,7 @@ fn plane_remainder_in<'de, D: Deserializer<'de>>(
         lifted.plane_routes.insert(plane.to_string(), routes);
     }
     let mut reserved = busbar_contract::yaml::Pairs::new();
-    for word in section_core_words(section_key) {
+    for &word in section_core_words(section_key) {
         if let Some(value) = take(word) {
             reserved.push((word.into(), value));
         }
@@ -247,63 +247,21 @@ fn plane_remainder_in<'de, D: Deserializer<'de>>(
 /// acceptance and routes: a plane is handed none of them. A block written under core's own word
 /// for member sets (the root term of a plane whose block IS its member sets) has its member sets at its top, so there
 /// only the three section words are core's, as the validator's deal reads it.
-pub const PLANE_SECTION_CORE_WORDS: [&str; 4] = [
+pub const PLANE_SECTION_CORE_WORDS: [&str; 5] = [
     busbar_contract::section::REGISTRATION_HOOKS_KEY,
     busbar_contract::section::UPSTREAM_CREDENTIALS_KEY,
     busbar_contract::section::USAGE_OBSERVATIONS_KEY,
+    busbar_contract::section::RESERVED_POOLS_KEY,
     busbar_contract::section::RESERVED_WORK_KEY,
 ];
 
-/// The keys the plane whose block is written under `section_key` holds its member sets under: each
-/// of its declared set paths `/<key>/*` (`D_GROUP_PATH`, read by
-/// [`busbar_contract::section::declared_path_key`]). Core reserves no member-set word of its own.
+/// [`PLANE_SECTION_CORE_WORDS`] as they apply to the block written under `section_key`.
 #[must_use]
-pub fn declared_set_keys(section_key: &str) -> Vec<&'static str> {
-    crate::plane_driver::registry::plane_decl_for_config_section(section_key).map_or_else(
-        Vec::new,
-        |decl| {
-            (decl.member_set_paths.iter())
-                .filter_map(|path| busbar_contract::section::declared_path_key(path))
-                .collect()
-        },
-    )
-}
-
-/// Whether some loaded plane holds its member sets under `key`: one of its [`declared_set_keys`],
-/// or the root term of a plane whose block holds its member sets at its top ([`sets_at_top`]).
-/// Such a key is reserved in every block (`BUSBAR-3101`): core reserves it only because a plane
-/// declares it.
-#[must_use]
-pub fn is_declared_set_key(key: &str) -> bool {
-    crate::plane_driver::registry::plane_decls()
-        .iter()
-        .any(|decl| {
-            (decl.member_set_paths.iter()).any(|path| {
-                busbar_contract::section::declared_path_key(path) == Some(key)
-                    || (*path == "/*" && decl.config_section == key)
-            })
-        })
-}
-
-/// Whether the block written under `section_key` holds its member sets at its top: its plane
-/// declares the set path `/*` (a plane whose block IS its member sets, as 1.5.5's was).
-#[must_use]
-pub fn sets_at_top(section_key: &str) -> bool {
-    crate::plane_driver::registry::plane_decl_for_config_section(section_key)
-        .is_some_and(|decl| decl.member_set_paths.contains(&"/*"))
-}
-
-/// The core words of the block written under `section_key`: [`PLANE_SECTION_CORE_WORDS`] plus the
-/// keys its plane declares its member sets under; for a block that holds its member sets at its top,
-/// only the section words core holds there.
-#[must_use]
-pub fn section_core_words(section_key: &str) -> Vec<&'static str> {
-    if sets_at_top(section_key) {
-        busbar_contract::section::RESERVED_SECTION_KEYS.to_vec()
+pub fn section_core_words(section_key: &str) -> &'static [&'static str] {
+    if section_key == busbar_contract::section::RESERVED_POOLS_KEY {
+        busbar_contract::section::RESERVED_SECTION_KEYS
     } else {
-        let mut words = PLANE_SECTION_CORE_WORDS.to_vec();
-        words.extend(declared_set_keys(section_key));
-        words
+        &PLANE_SECTION_CORE_WORDS
     }
 }
 
