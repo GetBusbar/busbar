@@ -86,7 +86,7 @@ fn caller(app: &crate::state::App, req: &Request<Body>) -> Result<Caller, Respon
         return Err(super::exchange::unverified(false));
     };
     // The `/auth/token` rule: a sender-constrained presentation never yields a plain bearer.
-    let sender_constrained = crate::auth::dpop::dpop_token(req.headers()).is_some()
+    let sender_constrained = crate::auth::sender::proof_token(req.headers()).is_some()
         || crate::auth::native_data::refuse_sender_bound(&snapshot, chain, None).is_err();
     let issuer = app.issuer();
     let protects = |audience: &str| crate::issuer::seam::protects(issuer, audience);
