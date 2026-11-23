@@ -15,6 +15,8 @@ pub const PLANE_RESERVED_WORDS: &[&str] = &[
     USAGE_OBSERVATIONS_KEY,
     PLANE_ROUTES_KEY,
     PLANE_INSECURE_TRANSPORT_KEY,
+    // held [logic] until every plane declares D_GROUP_PATH
+    RESERVED_POOLS_KEY,
     "breaker",
     "on_exhausted",
     "affinity",
@@ -76,6 +78,10 @@ pub fn usage_observation_policies(
 /// The reserved `upstream_credentials:` word: how a member is credentialed (`own` or
 pub const UPSTREAM_CREDENTIALS_KEY: &str = "upstream_credentials";
 
+/// THE RESERVED `pools` SUB-KEY of a plane's section (#47, POOLS-VERBS): its named pools, each a list
+// held [logic] until every plane declares D_GROUP_PATH
+pub const RESERVED_POOLS_KEY: &str = "pools";
+
 /// THE RESERVED `work` SUB-KEY of a plane's section (the member-set verbs design, lifted as a member set is): the bounds
 pub const RESERVED_WORK_KEY: &str = "work";
 
@@ -112,6 +118,16 @@ pub fn declared_path_key(pointer: &str) -> Option<&str> {
         .strip_prefix('/')
         .filter(|key| !key.is_empty() && !key.contains('/') && *key != "*")
 }
+
+/// THE RESERVED `models` MAP of a model-serving plane's section (the uniform model-serving map,
+// held [logic] until every plane declares D_UPSTREAM_PATH
+pub const RESERVED_MODELS_KEY: &str = "models";
+
+/// The member-name key of a plane section's member list: `kernel_sections` writes each pool member as
+/// `{model: <entry>, reasoning?, context_max?}`, so a mapped member with no
+/// [`crate::member_set::MEMBER_NAME_KEY`] names its entry here.
+// held [logic] until ZW-253 lands
+pub const POOL_MEMBER_MODEL_KEY: &str = "model";
 
 /// THE MEMBER-TARGET PATH of a need's `target_from` (a door plane's member
 pub const MEMBER_TARGET_PREFIX: &str = "settings.*.";
