@@ -174,10 +174,21 @@ pub(super) fn core(
         code = row.code,
         "native request refused"
     );
-    data::refusal_response(
+    let mut response = data::refusal_response(
         core_answer::answer(refusal, &row, text, challenge).into_items(),
         &binding.request().storage(),
-    )
+    )?;
+    // Gate refusals never reach the admin router, but remain private admin answers.
+    if matches!(
+        binding.route().target(),
+        RouteTarget::Core(RouteAuth::Admin)
+    ) {
+        response.headers_mut().insert(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("no-store"),
+        );
+    }
+    Ok(response)
 }
 
 /// The one answer to a request that is not verified: on a route its chain denied, and on no
