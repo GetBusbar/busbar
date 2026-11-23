@@ -31,7 +31,8 @@ impl Open for OpenBodyPlane {
     fn describe(d: &mut Describe<'_>) {
         d.schema(r#"{"type":"object"}"#)
             .item_text(t::D_ROOT_TERM, "framing")
-            .upstream_path("/members/*");
+            .upstream_path("/members/*")
+            .item_text(t::D_GROUP_PATH, "/groups/*");
         let mut route = Reply::new();
         route1::write_route(
             &mut route,
