@@ -491,6 +491,9 @@ pub(crate) fn state_durable_cell(
             BTreeMap::new(),
         ));
     }
+    // A fully dated lane has no undated segment to price. Keep explicitly stored class keys,
+    // including zero-valued ones, so they still require a rate.
+    cell.models.retain(|m| !m.cur.is_empty());
     for m in &mut cell.models {
         m.flushed = m.cur.clone();
         m.flushed_era = m.cur.clone();
