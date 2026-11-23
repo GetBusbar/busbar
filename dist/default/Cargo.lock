@@ -345,7 +345,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-admin-tokens"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-admin-tokens?rev=23695f8aa106224470b83b992bb984486cfd7fdb#23695f8aa106224470b83b992bb984486cfd7fdb"
+source = "git+https://github.com/GetBusbar/busbar-auth-admin-tokens?rev=baccc0c9fd59a02fd801281b51c5831dda5c137d#baccc0c9fd59a02fd801281b51c5831dda5c137d"
 dependencies = [
  "busbar-plugin-abi",
  "serde",
