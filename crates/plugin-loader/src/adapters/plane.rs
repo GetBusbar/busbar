@@ -87,6 +87,8 @@ pub struct PlaneDescribe {
     /// the describe is refused). Each passed the contract's load rules (`vocab::route1::check`) against
     /// this image's methods; the kernel builds the route's record from it (`RouteRecord::from_wire`).
     pub route_admissions: Vec<RouteAdmission>,
+    /// D_ROUTE_EMPTY_WALK*: Walk routes that serve with no configured member (D168).
+    pub empty_walk_routes: Vec<u32>,
     /// D_ROUTE_CHALLENGE, at most one per route: the `WWW-Authenticate` text of the route's refusal.
     pub route_challenges: Vec<(u32, Box<str>)>,
     /// D_SESSION_CEILING_S, at most once: the plane's stated session ceiling in whole seconds, from its
@@ -531,6 +533,15 @@ pub fn decode_describe(
                 }
                 d.adopts_roots.push((from.into(), into.into()));
             }
+            t::D_ROUTE_EMPTY_WALK => {
+                let bad = DescribeInvalid("describe.route_empty_walk");
+                let fact = rec.pod::<U32Rec>().map_err(|_| bad)?;
+                let route = fact.value;
+                if fact._r != 0 || d.empty_walk_routes.contains(&route) {
+                    return Err(bad);
+                }
+                d.empty_walk_routes.push(route);
+            }
             t::D_ROUTE_CALLER => {
                 let bad = DescribeInvalid("describe.route_caller");
                 let c: p::RouteCallerRec = rec.pod().map_err(|_| bad)?;
@@ -799,6 +810,13 @@ pub fn decode_describe(
     }
     decode_provider_schema(describe).map_err(|_| DescribeInvalid("describe.provider_schema"))?;
     route_admission_rules(&d, methods)?;
+    if !d.empty_walk_routes.iter().all(|route| {
+        d.route_admissions
+            .iter()
+            .any(|a| a.route == *route && a.scope & route1::SCOPE_WALK != 0)
+    }) {
+        return Err(DescribeInvalid("describe.route_empty_walk"));
+    }
     Ok(d)
 }
 
@@ -2357,6 +2375,10 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
             .iter()
             .find(|(declared, _)| *declared == route)
             .map(|(_, class)| *class)
+    }
+
+    fn route_serves_empty_walk(&self, route: u32) -> bool {
+        self.describe.empty_walk_routes.contains(&route)
     }
 
     fn route_charges(&self, route: u32) -> Option<&[Box<str>]> {
