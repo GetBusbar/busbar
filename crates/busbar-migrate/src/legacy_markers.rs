@@ -22,12 +22,12 @@ use busbar_contract::section::RESERVED_POOLS_KEY as GROUPS;
 use busbar_contract::yaml::{MappingExt, Pairs, Value, ValueExt};
 
 use crate::version::Shape;
-use crate::{Refusal, UPGRADE_FIRST};
+use crate::{ExporterRoles, Facts, Refusal, UPGRADE_FIRST};
 
 /// The 1.x shape: an unstamped config that holds a marker 1.5.5's own boot refused.
 pub(crate) const SHAPE: Shape = Shape {
     name: "1.x",
-    detect,
+    detect: found,
     unsupported,
 };
 
@@ -42,7 +42,8 @@ pub(crate) fn unsupported(markers: &[String]) -> String {
     )
 }
 
-/// v1.5.5 `config/mod.rs` `RETIRED_OBSERVABILITY_KEYS`, word for word.
+/// v1.5.5 `config/mod.rs` `RETIRED_OBSERVABILITY_KEYS`, word for word, but its `metrics` row, which the
+/// marker below skipped (the top-level `metrics:` marker names its exporter from [`ExporterRoles`]).
 const RETIRED_OBSERVABILITY_KEYS: &[(&str, &str)] = &[
     (
         "request_log_webhook_url",
@@ -56,19 +57,11 @@ const RETIRED_OBSERVABILITY_KEYS: &[(&str, &str)] = &[
         "webhook_delivery_timeout_secs",
         "export.request-log-webhook.settings.delivery_timeout_secs",
     ),
-    (
-        "metrics",
-        "export.prometheus.settings (buffer_seconds / key_gauge_limit)",
-    ),
 ];
 
-/// v1.5.5 `config/mod.rs` `RETIRED_CONFIG_KEYS_1_5_3`, word for word.
+/// v1.5.5 `config/mod.rs` `RETIRED_CONFIG_KEYS_1_5_3`, word for word, but its `observability` row (which
+/// no marker printed) and its trace-URL rows, whose home names an exporter ([`trace_home`]).
 const RETIRED_CONFIG_KEYS_1_5_3: &[(&str, &str)] = &[
-    (
-        "observability",
-        "the `export:` NAMED map — a `module: prometheus` / `module: request-log-webhook` / \
-         `module: otlp` instance (all telemetry egress is now the single `export:` surface)",
-    ),
     (
         "admin_insecure",
         "admin_require_mtls (INVERTED: `admin_insecure: true` ⇒ `admin_require_mtls: false`)",
@@ -81,14 +74,6 @@ const RETIRED_CONFIG_KEYS_1_5_3: &[(&str, &str)] = &[
     (
         "methods",
         "the matching `identity-providers:` definition (browser_login + settings are per-provider)",
-    ),
-    (
-        "otlp_url",
-        "an `export:` instance with `module: otlp` and `settings.url`",
-    ),
-    (
-        "otlp_endpoint",
-        "an `export:` instance with `module: otlp` and `settings.url`",
     ),
 ];
 
@@ -113,9 +98,29 @@ pub(crate) fn refuse(doc: &Value) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// v1.5.5 `detect_legacy_markers`, word for word (but for the two departures in the module doc),
-/// in its order. Empty = not a 1.x config.
+/// [`SHAPE`]'s detection: [`markers`] with the exporters the boot's facts name by role.
+fn found(doc: &Value, facts: &Facts) -> Vec<String> {
+    markers(doc, &facts.exporter_roles)
+}
+
+/// [`markers`] with the exporters the test facts name by role.
+#[cfg(test)]
 pub(crate) fn detect(doc: &Value) -> Vec<String> {
+    markers(doc, &crate::scratch::facts().exporter_roles)
+}
+
+/// The home v1.5.5 gave its retired trace-URL keys (`RETIRED_CONFIG_KEYS_1_5_3`), word for word,
+/// with the exporter that took the trace URL (`roles.traces`).
+fn trace_home(roles: &ExporterRoles) -> String {
+    format!(
+        "an `export:` instance with `module: {}` and `settings.url`",
+        roles.traces
+    )
+}
+
+/// v1.5.5 `detect_legacy_markers`, word for word (but for the two departures in the module doc),
+/// in its order, each exporter named by its role in `roles`. Empty = not a 1.x config.
+fn markers(doc: &Value, roles: &ExporterRoles) -> Vec<String> {
     let mut markers = Vec::new();
     let Some(root) = doc.as_mapping() else {
         return markers;
@@ -197,15 +202,15 @@ pub(crate) fn detect(doc: &Value) -> Vec<String> {
         );
     }
     if get(root, "metrics").is_some() {
-        markers.push(
-            "top-level `metrics:` block (retired 1.5.3 → export.prometheus.settings.{buffer_seconds, \
-             key_gauge_limit})"
-                .into(),
-        );
+        markers.push(format!(
+            "top-level `metrics:` block (retired 1.5.3 → export.{}.settings.{{buffer_seconds, \
+             key_gauge_limit}})",
+            roles.metrics
+        ));
     }
     if let Some(obs) = get(root, "observability").and_then(|v| v.as_mapping().cloned()) {
         for (old, new) in RETIRED_OBSERVABILITY_KEYS {
-            if *old != "metrics" && get(&obs, old).is_some() {
+            if get(&obs, old).is_some() {
                 markers.push(format!("`observability.{old}:` (retired 1.5.3 → {new})"));
             }
         }
@@ -220,7 +225,7 @@ pub(crate) fn detect(doc: &Value) -> Vec<String> {
         markers.push(format!(
             "top-level `observability:` block (DELETED 1.5.3 → {}); all telemetry egress is now the \
              single `export:` surface",
-            retired_home("otlp_url")
+            trace_home(roles)
         ));
     }
     if get(root, "admin_insecure").is_some() {

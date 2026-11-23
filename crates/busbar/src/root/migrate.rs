@@ -581,7 +581,25 @@ fn facts() -> Result<busbar_migrate::Facts, String> {
     let mut facts = busbar_migrate::Facts::of_process(open_units, catalog_keys, providers_env);
     facts.moves = moves_of(&files)?;
     facts.moves.installed_exporters = installed_exporters(crate::INSTALLED_EXPORTERS);
+    facts.exporter_roles = exporter_roles(crate::INSTALLED_EXPORTER_ROLES);
     Ok(facts)
+}
+
+/// `table` (`[package.metadata.busbar.installed-exporter-roles]`, generated into `INSTALLED_EXPORTER_ROLES` by
+/// `src/linked_gen.rs`: each 1.5.5 telemetry role and the `module:` word of the exporter that served it) as the
+/// upgrade reads it ([`busbar_migrate::Facts::exporter_roles`]). A role the table does not state names no
+/// exporter. The root names no plugin: packaging states it.
+fn exporter_roles(table: &[(&str, &str)]) -> busbar_migrate::ExporterRoles {
+    let word = |role: &str| {
+        table
+            .iter()
+            .find(|(stated, _)| *stated == role)
+            .map_or_else(String::new, |(_, spelled)| (*spelled).to_owned())
+    };
+    busbar_migrate::ExporterRoles {
+        metrics: word("metrics"),
+        traces: word("traces"),
+    }
 }
 
 /// One row of the distribution's installed exporter table (`[package.metadata.busbar.installed-exporters]`,

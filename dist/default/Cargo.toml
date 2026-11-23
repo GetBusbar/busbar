@@ -440,6 +440,17 @@ busbar-export-otlp = "otlp"
 busbar-export-webhook = "request-log-webhook"
 busbar-export-file = "request-log-file"
 
+# THE 1.5.5 TELEMETRY ROLES OF THOSE EXPORTERS: packaging data, read by src/linked_gen.rs
+# `installed_exporter_role_rows` into `INSTALLED_EXPORTER_ROLES` (root/migrate.rs and busbar-migrate name no
+# plugin). Each key is a role the 1.x markers (the configs 1.5.5's own boot refused) name an exporter by, its
+# value that exporter's 1.5.5 `module:` word, a word of `installed-exporters` above: `metrics` took the retired
+# top-level `metrics:` block (plugins.yaml `migration.metrics_type_key`), `traces` the retired `observability:`
+# trace URL (`migration.export_trace_module`). Verbatim v1.5.5:crates/busbar/src/config/migrate.rs
+# detect_legacy_markers and config/mod.rs RETIRED_CONFIG_KEYS_1_5_3. No `#` or `=` in a value.
+[package.metadata.busbar.installed-exporter-roles]
+metrics = "prometheus"
+traces = "otlp"
+
 [build-dependencies]
 serde_json = { workspace = true }
 
