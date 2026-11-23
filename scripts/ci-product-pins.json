@@ -217,7 +217,7 @@
       "alias": "oauth",
       "image": "libbusbar_auth_oauth_plugin.so",
       "declares": "auth-oauth/declares.json",
-      "lock_sha256": "4f01c438d599b54df3a3288d7ab4cf254aac80ab50809a301ffa401e0142eed6"
+      "lock_sha256": "3dd7f6e4b1a8b19d5d1a7c6b4a486991026707d150ffbce007e2bf852884c39f"
     },
     {
       "repo": "busbar-auth-oidc",
