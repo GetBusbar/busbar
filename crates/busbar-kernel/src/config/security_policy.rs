@@ -343,7 +343,9 @@ fn fetch_digest(fetch: &[super::PluginFetch]) -> Vec<serde_json::Value> {
     fetch
         .iter()
         .map(|entry| match entry {
-            super::PluginFetch::Github(g) => json!({"github": g.github, "sha256": g.sha256}),
+            super::PluginFetch::Release(g) => {
+                json!({"release": g.release.as_ref().or(g.github.as_ref()), "sha256": g.sha256})
+            }
             super::PluginFetch::Url(u) => json!({"url": u.url, "sha256": u.sha256}),
             super::PluginFetch::Env(e) => json!({"env": e.env}),
         })

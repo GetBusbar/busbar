@@ -1354,16 +1354,16 @@ pub struct PluginsCfg {
     pub first_party_floors: std::collections::BTreeMap<String, String>,
     /// Declarative plugin FETCH list (`plugins.fetch:`): tarballs busbar downloads into `dir` at
     /// boot (fatal-on-miss) and on `POST /plugins/reload` (warn-on-miss) BEFORE preflight. Each entry
-    /// is a github release ref, a direct url, or an env var holding one — optionally sha256-pinned
+    /// is a release ref, a direct url, or an env var holding one — optionally sha256-pinned
     /// (integrity + download-skip cache key). NOT consulted by `--validate` (zero-network contract).
     /// Signature verification remains the trust gate; sha256 is integrity/cache only. Default empty.
     #[serde(default)]
     pub fetch: Vec<PluginFetch>,
 }
 
-/// One `plugins.fetch:` entry — an UNTAGGED enum discriminated by which key is present. `github` is a
+/// One `plugins.fetch:` entry — an UNTAGGED enum discriminated by which key is present. `release` is a
 /// `org/repo@tag` release ref (asset resolved by the loader); `url` is a direct tarball URL; `env`
-/// names an environment variable holding a URL (or `url@sha256`). `sha256` (github/url) is the
+/// names an environment variable holding a URL (or `url@sha256`). `sha256` (release/url) is the
 /// lowercase-hex integrity pin: it is BOTH the download-skip cache key (a file in `dir` already
 /// hashing to it ⇒ no network) and the verify-before-write gate. Per-variant `deny_unknown_fields`
 /// so a typo'd key can't be silently reinterpreted as a different variant.
@@ -1374,27 +1374,52 @@ pub struct PluginsCfg {
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(untagged)]
 pub enum PluginFetch {
-    /// `- { github: "org/repo@v1.2.3", sha256?: "…" }` (downloads `https://getbusbar.com/download/repo/v1.2.3/repo.tar.gz`)
-    Github(GithubFetch),
+    /// `- { release: "org/repo@v1.2.3", sha256?: "…" }` (downloads `https://getbusbar.com/download/repo/v1.2.3/repo.tar.gz`)
+    Release(ReleaseFetch),
     /// `- { url: "https://host/plugin.tar.gz", sha256?: "…" }`
     Url(UrlFetch),
     /// `- { env: "BUSBAR_PLUGIN_URL" }` (the VAR holds a url, or `url@sha256`)
     Env(EnvFetch),
 }
 
-/// The `{ github, sha256? }` fetch shape. `deny_unknown_fields` on each variant struct is what gives
-/// the untagged enum real typo rejection: an entry with a stray key matches NO variant and errors,
-/// rather than being silently reinterpreted.
+/// The `{ release, sha256? }` fetch shape: a release ref `org/repo@tag` of a plugin pack. The key's 1.5.5
+/// spelling is still read as a documented alias (a second optional key, so 1.5.5 and 1.6 configs load
+/// unchanged); exactly one of the two must be written. `deny_unknown_fields` on each variant struct is
+/// what gives the untagged enum real typo rejection: an entry with a stray key matches NO variant and
+/// errors, rather than being silently reinterpreted.
 #[cfg_attr(
     feature = "openapi-schema",
     derive(schemars::JsonSchema, serde::Serialize)
 )]
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
-pub struct GithubFetch {
-    pub github: String,
+pub struct ReleaseFetch {
+    #[serde(default)]
+    pub release: Option<String>,
+    #[serde(default)]
+    pub github: Option<String>,
     #[serde(default)]
     pub sha256: Option<String>,
+}
+
+impl ReleaseFetch {
+    /// The release ref as written, under either spelling of the key.
+    ///
+    /// # Errors
+    /// Neither spelling, or both, written.
+    pub fn spec(&self) -> Result<&str, String> {
+        match (self.release.as_deref(), self.github.as_deref()) {
+            (Some(spec), None) | (None, Some(spec)) => Ok(spec),
+            (None, None) => Err(
+                "plugins.fetch entry has no source: write `release: org/repo@tag`, `url:` or `env:`"
+                    .to_string(),
+            ),
+            (Some(_), Some(_)) => Err(
+                "plugins.fetch entry writes `release` twice (the key and its 1.5.5 spelling): keep `release`"
+                    .to_string(),
+            ),
+        }
+    }
 }
 
 /// The `{ url, sha256? }` fetch shape.
@@ -1453,7 +1478,7 @@ pub struct FetchTarget {
 }
 
 /// Where GetBusbar serves a plugin pack: `https://getbusbar.com/download/<project>/<tag>/<file>`.
-/// The project is the repo name of a `github: "org/repo@tag"` pin. `org` stays in the shorthand so
+/// The project is the repo name of a `release: "org/repo@tag"` pin. `org` stays in the shorthand so
 /// 1.5.5 configs keep parsing; it is not part of the URL (signature verification is the trust gate).
 #[must_use]
 pub fn plugin_pack_url(project: &str, tag: &str, filename: &str) -> String {
@@ -1462,23 +1487,19 @@ pub fn plugin_pack_url(project: &str, tag: &str, filename: &str) -> String {
 
 fn fetch_target_from(f: &PluginFetch) -> Result<FetchTarget, String> {
     match f {
-        PluginFetch::Github(g) => {
-            let (repo_path, tag) = g.github.split_once('@').ok_or_else(|| {
-                format!(
-                    "plugins.fetch github '{}' must be 'org/repo@tag' (missing '@tag')",
-                    g.github
-                )
+        PluginFetch::Release(g) => {
+            let spec = g.spec()?;
+            let (repo_path, tag) = spec.split_once('@').ok_or_else(|| {
+                format!("plugins.fetch release '{spec}' must be 'org/repo@tag' (missing '@tag')")
             })?;
             let (org, repo) = repo_path.split_once('/').ok_or_else(|| {
                 format!(
-                    "plugins.fetch github '{}' must be 'org/repo@tag' (missing 'org/repo')",
-                    g.github
+                    "plugins.fetch release '{spec}' must be 'org/repo@tag' (missing 'org/repo')"
                 )
             })?;
             if org.is_empty() || repo.is_empty() || tag.is_empty() {
                 return Err(format!(
-                    "plugins.fetch github '{}' must be a non-empty 'org/repo@tag'",
-                    g.github
+                    "plugins.fetch release '{spec}' must be a non-empty 'org/repo@tag'"
                 ));
             }
             let filename = format!("{repo}.tar.gz");
