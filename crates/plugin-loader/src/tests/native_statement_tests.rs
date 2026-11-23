@@ -166,6 +166,16 @@ fn the_rendering_writer_is_the_readers_exact_inverse() {
 }
 
 #[test]
+fn the_rendering_writer_refuses_other_mechanism_versions() {
+    let mut facts = every_fact();
+    let current = facts.mechanism_version;
+    for version in [current - 1, current + 1] {
+        facts.mechanism_version = version;
+        assert_eq!(write(&facts).map_err(|e| e.what), Err("mechanism_version"));
+    }
+}
+
+#[test]
 fn the_rendering_writer_refuses_measurement_classes_the_reader_refuses() {
     let mut facts = every_fact();
     facts.measurement_classes.push(ReadMeasurementClass {
