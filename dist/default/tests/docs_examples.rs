@@ -23,7 +23,7 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-#[cfg(linked_section_pools)]
+#[cfg(any(linked_section_pools, linked_section_tools))]
 fn fixture_dir(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!(
         "busbar-docs-examples-{}-{tag}-{}",
@@ -107,7 +107,10 @@ fn run_validate(config_path: &Path, providers_path: &Path) -> (i32, String, Stri
 
     let mut cmd = Command::new(common::boot::exe());
 
-    cmd.arg("--validate").env("BUSBAR_CONFIG", effective);
+    cmd.arg("--validate").env("BUSBAR_CONFIG", effective).env(
+        "BUSBAR_ADMIN_TOKEN_SHA256",
+        common::plugins::sha256(b"docs-example-operator"),
+    );
     // `--providers` is a 1.6 flag: a stamped document takes it; a 1.5.x one is upgraded from the
     // catalog 1.5.5 read (BUSBAR_PROVIDERS) and refuses the flag.
     let stamped = std::fs::read_to_string(effective)
@@ -152,6 +155,52 @@ fn shipped_config_artifacts_validate() {
         );
         assert!(stdout.contains("ok: config valid"), "{shipped}: {stdout}");
     }
+}
+
+#[cfg(linked_section_tools)]
+#[test]
+fn browser_deployment_yaml_validates() {
+    let page = std::fs::read_to_string(repo_root().join("docs/browser-deployment.md"))
+        .expect("read the browser deployment guide");
+    let dir = fixture_dir("browser-deployment");
+    let config = dir.join("config.yaml");
+    let providers = dir.join("providers.yaml");
+    std::fs::write(&providers, "{}\n").unwrap();
+    let base = "config_version: 1\n\
+                listen: '127.0.0.1:8080'\n\
+                admin_listen: '127.0.0.1:8081'\n\
+                listen_insecure_transport: { accept: [plaintext], reason: 'loopback fixture' }\n\
+                admin_listen_insecure_transport: { accept: [plaintext], reason: 'loopback fixture' }\n\
+                admin_require_mtls: false\n\
+                store: { module: memory }\n\
+                public_url: https://gateway.example.com\n\
+                providers: {}\n";
+
+    let mut lines = page.lines();
+    let mut count = 0;
+    while let Some(line) = lines.next() {
+        if !matches!(line.trim(), "```yaml" | "```yml") {
+            continue;
+        }
+        count += 1;
+        let mut example = String::from(base);
+        loop {
+            let line = lines.next().expect("a YAML fence must close");
+            if line.trim() == "```" {
+                break;
+            }
+            example.push_str(line);
+            example.push('\n');
+        }
+        std::fs::write(&config, example).unwrap();
+        let (code, stdout, stderr) = run_validate(&config, &providers);
+        assert_eq!(code, 0, "browser YAML example {count}: {stdout}{stderr}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(
+        count > 0,
+        "the guide must include a YAML deployment example"
+    );
 }
 
 #[cfg(linked_section_pools)]
