@@ -7,6 +7,22 @@ use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
 
 use crate::root::test_plugins as plugins;
 
+// `GET /admin/info` names the durable `config_generation`, not the per-process `config_version`.
+async fn info_generation(client: &reqwest::Client, addr: std::net::SocketAddr) -> u64 {
+    let info: json::Value = client
+        .get(format!("http://{addr}/api/v1/admin/info"))
+        .header("authorization", "Bearer admintok")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    info["config_generation"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("info names its config_generation: {info:?}"))
+}
+
 // A native root builds a hook change as a fresh generation over the config files it started from;
 // it refuses a copy of the serving generation (the ephemeral path). So the served document is
 // also written as the files the root started from.
@@ -160,6 +176,7 @@ async fn test_admin_v1_register_hook_takes_effect_live() {
         .await
         .unwrap();
     assert_eq!(before["items"].as_array().unwrap().len(), 0);
+    let generation_before = info_generation(&client, addr).await;
 
     let body = json::json!({
         "name": "compress",
@@ -203,18 +220,10 @@ async fn test_admin_v1_register_hook_takes_effect_live() {
     );
     assert_eq!(items[0]["name"], "compress");
 
-    let info: json::Value = client
-        .get(format!("http://{addr}/api/v1/admin/info"))
-        .header("authorization", "Bearer admintok")
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(
-        info["config_version"], 1,
-        "one apply bumped the config version"
+    let generation_after = info_generation(&client, addr).await;
+    assert!(
+        generation_after > generation_before,
+        "the apply advanced the durable config generation: {generation_before} -> {generation_after}"
     );
 
     let one = client
