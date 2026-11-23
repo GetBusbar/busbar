@@ -922,7 +922,7 @@ async fn passed(effects: &dyn Effects, ran: &mut Ran) {
 /// answer. Refused after: the items are dropped and the response ends with what was released. Once refused,
 /// nothing the plane answers later reaches the client. A unit without an output gate screens nothing.
 async fn release<K: Calls + ?Sized>(
-    task: &Task<'_, K>,
+    task: &mut Task<'_, K>,
     req: &PlaneIn<'_>,
     effects: &dyn Effects,
     ran: &mut Ran,
