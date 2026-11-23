@@ -4,8 +4,8 @@
 //! THE TWO AUDIT SIGNER THREADS (SEALING-FIX r20 §3.3, §5.3 layer 1).
 //!
 //! Every audit signature is made on one of two plain detached `std::thread`s, never on a request
-//! runtime, never on the control runtime, and never on tokio's blocking pool (a runtime waits for
-//! its blocking tasks at shutdown; a detached thread does not, so a hung KMS never hangs exit):
+//! runtime, never on the control runtime, and never on tokio's blocking threads (a runtime waits
+//! for its blocking tasks at shutdown; a detached thread does not, so a hung KMS never hangs exit):
 //! - `busbar-notary-signer` owns the [`Notary`] and signs only `live` and `final` pages, one at a
 //!   time (a `sync_channel(1)` and a shared `busy` flag);
 //! - `busbar-audit-signer` owns the [`BootstrapSigner`] and signs `after_restart` pages, break
