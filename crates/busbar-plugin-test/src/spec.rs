@@ -1502,6 +1502,113 @@ mod tests {
     }
 
     #[test]
+    fn proto_reader_holds_protojson_and_refuses_invalid_messages() {
+        let document = br#"
+            syntax = "proto3";
+            package proof.v1;
+            import "google/protobuf/struct.proto";
+            enum Role { ROLE_UNSPECIFIED = 0; ROLE_USER = 1; }
+            message Part {
+                oneof content { string text = 1; bytes raw = 2; }
+            }
+            message Message {
+                string message_id = 1 [(google.api.field_behavior) = REQUIRED];
+                Role role = 2 [(google.api.field_behavior) = REQUIRED];
+                repeated Part parts = 3 [(google.api.field_behavior) = REQUIRED];
+                optional int32 history_length = 4;
+                google.protobuf.Struct metadata = 5;
+                map<string, Part> named_parts = 6;
+            }
+            message Ask { Message message = 1 [(google.api.field_behavior) = REQUIRED]; }
+            service API { rpc Send(Ask) returns (Message) {
+                option (google.api.http) = { post: "/send" body: "*" };
+            } }
+        "#;
+        let ask = read_shape("proto", "proof.proto", document, "proof.v1.Ask")
+            .expect("the pinned proto message");
+        for valid in [
+            r#"{"message":{"messageId":"m","role":"ROLE_USER","parts":[{"text":"hi"}],"historyLength":"1e2","metadata":{"anything":[1,null,true]}}}"#,
+            r#"{"message":{"message_id":"m","role":1,"parts":[{"raw":"-_8"}],"namedParts":{"left":{"text":"hi"}}}}"#,
+            r#"{"message":{"messageId":"m","role":"ROLE_USER","parts":[],"historyLength":null}}"#,
+        ] {
+            assert!(
+                ask.check(&tree_of(valid)).is_ok(),
+                "{valid}: {:?}",
+                ask.check(&tree_of(valid))
+            );
+        }
+        for invalid in [
+            r#"{}"#,
+            r#"{"message":null}"#,
+            r#"{"message":{"messageId":"m","role":"USER","parts":[]}}"#,
+            r#"{"message":{"messageId":"m","message_id":"m","role":1,"parts":[]}}"#,
+            r#"{"message":{"messageId":"m","role":1,"parts":[{"text":"hi","raw":"aGk="}]}}"#,
+            r#"{"message":{"messageId":"m","role":1,"parts":[null]}}"#,
+            r#"{"message":{"messageId":"m","role":1,"parts":[{"raw":"!"}]}}"#,
+            r#"{"message":{"messageId":"m","role":1,"parts":[],"historyLength":"2147483648"}}"#,
+            r#"{"message":{"messageId":"m","role":1,"parts":[],"historyLength":1.5}}"#,
+            r#"{"message":{"messageId":"m","role":1,"parts":[],"invented":true}}"#,
+        ] {
+            assert!(ask.check(&tree_of(invalid)).is_err(), "accepted {invalid}");
+        }
+        assert!(read_shape("proto", "proof.proto", document, "Missing").is_err());
+        assert!(read_shape(
+            "proto",
+            "bad.proto",
+            b"syntax = \"proto3\"; message A { Unknown x = 1; }",
+            "A"
+        )
+        .is_err());
+        assert!(read_shape(
+            "proto",
+            "bad.proto",
+            b"syntax = \"proto3\"; message A { string x = 1;",
+            "A"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn proto_reader_resolves_nested_types_and_checks_scalar_boundaries() {
+        let document = br#"
+            syntax = "proto3";
+            package proof;
+            message Outer {
+                message Inner { string value = 1 [json_name = "custom"]; }
+                Inner item = 1;
+                map<string, Inner> items = 2;
+                int64 signed = 3;
+                uint64 unsigned = 4;
+                google.protobuf.Timestamp timestamp = 5;
+            }
+        "#;
+        let shape =
+            read_shape("proto", "nested.proto", document, "proof.Outer").expect("nested types");
+        for valid in [
+            r#"{"item":{"custom":"ok"},"items":{"x":{"value":"ok"}},"signed":"-9223372036854775808","unsigned":"18446744073709551615"}"#,
+            r#"{"signed":"1e3","timestamp":"2024-02-29T12:00:00.123456789Z"}"#,
+        ] {
+            assert!(
+                shape.check(&tree_of(valid)).is_ok(),
+                "{valid}: {:?}",
+                shape.check(&tree_of(valid))
+            );
+        }
+        for invalid in [
+            r#"{"signed":"9223372036854775808"}"#,
+            r#"{"unsigned":"18446744073709551616"}"#,
+            r#"{"unsigned":-1}"#,
+            r#"{"item":{"custom":"ok","value":"ok"}}"#,
+            r#"{"timestamp":"2023-02-29T12:00:00Z"}"#,
+        ] {
+            assert!(
+                shape.check(&tree_of(invalid)).is_err(),
+                "accepted {invalid}"
+            );
+        }
+    }
+
+    #[test]
     fn cells_reader_refuses_wildcards_twins_and_malformed_refusals() {
         let head = "caller\tupstream\top\tmode\tcase\texpect\trefusal\taudit\n";
         let good = format!(
