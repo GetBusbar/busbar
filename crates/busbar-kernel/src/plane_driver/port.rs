@@ -90,6 +90,9 @@ struct ServeEffects<'a> {
     /// The governed key a line session was admitted as ([`LineCaller::admitted`]); a DATA request carries its own in
     /// `data`.
     line_key: Option<&'a Arc<busbar_contract::records::VirtualKey>>,
+    /// The one member the request's walk may name ([`Effects::issued_member`]): set only where a credential core
+    /// issued for a member of the route's walk kind admitted it.
+    issued_member: Option<Box<str>>,
 }
 
 impl ServeEffects<'_> {
@@ -119,6 +122,9 @@ impl Effects for ServeEffects<'_> {
     }
     fn hooks(&self) -> Option<&super::port_hooks::Invocation> {
         self.hooks.as_ref()
+    }
+    fn issued_member(&self) -> Option<&str> {
+        self.issued_member.as_deref()
     }
 
     fn invocation(&self) -> Option<&crate::host_services::InvocationContext> {
@@ -599,6 +605,7 @@ impl PortDriver {
                     ));
                 }
                 Admitted::ticket(authorization.identity().clone(), record)
+                    .with_issued_for(authorization.issued_for())
             }
             None => {
                 let route = self.mounted.get(&input.route).ok_or(ServeError::NoRoute)?;
@@ -1160,6 +1167,8 @@ impl Seated<'_> {
             // A line or a recovery poll is no caller's request: no request summary.
             summary: None,
             line_key: None,
+            // A line carries no bearer: no issued credential admits it.
+            issued_member: None,
         }
     }
 
@@ -2014,6 +2023,18 @@ async fn serve_session(
         (Some(summary), Some(client)) => Some(summary.watch(client)),
         (_, client) => client,
     };
+    // A credential core issued for one member of the route's walk kind (its kind was judged at
+    // admission; its member is known only once the plane's FORWARD names it) serves that member
+    // and no other: the session refuses any other walk before any upstream byte.
+    let issued_member = match &admission {
+        ServingAdmission::Data(data) => data.issued_for(),
+        ServingAdmission::Credentials(Ok(admitted)) => admitted.issued_for(),
+        ServingAdmission::Credentials(Err(_)) => None,
+    }
+    .and_then(|resource| {
+        crate::auth::native_ticket::issued_walk_member(resource, &route.record.scope)
+    })
+    .map(Box::from);
     let effects = ServeEffects {
         admitted_key,
         data: match &admission {
@@ -2028,6 +2049,7 @@ async fn serve_session(
         deadline,
         summary,
         line_key: None,
+        issued_member,
     };
     let headers = lent_headers(&http);
     // `records.user`: a node that keeps the end user asks the plane for its projection (PJ_END_USER).
