@@ -10,7 +10,7 @@ use super::harness::{ok_frames, Health, Script};
 use super::{member, Node};
 use crate::plane_driver::{FarEnd, Pick};
 use busbar_contract::DestinationId;
-use busbar_kernel_egress::pool::OnExhausted;
+use busbar_kernel_egress::member_set::OnExhausted;
 
 type Opened = (&'static str, tracing::Level, Vec<(&'static str, String)>);
 

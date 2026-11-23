@@ -557,7 +557,7 @@ use busbar_contract::transport::codes::{FAULT_NONE, STATUS_FAR_END_FAULT, STATUS
 use busbar_kernel_breaker::cell::{BreakerCell, BreakerState};
 use busbar_kernel_breaker::cfg::{BreakerCfg, TripConfig, TripMode};
 use busbar_kernel_breaker::{BreakerUnit, LaneState};
-use busbar_kernel_egress::pool::OnExhausted;
+use busbar_kernel_egress::member_set::OnExhausted;
 use busbar_kernel_egress::ports::{Admit, Breaker, Classified, Unavailable, UpstreamStatus};
 use busbar_kernel_egress::wire::STATUS_SERVICE_UNAVAILABLE;
 

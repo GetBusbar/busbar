@@ -57,12 +57,12 @@ fn a_new_pool_starts_its_own_rotation_without_touching_an_existing_one() {
 /// The membership with the blocklist applied is read on every hop of every walk, and the pool that
 #[test]
 fn an_unblocked_pools_membership_is_borrowed_not_copied() {
-    use crate::pool::{Member, Pool};
+    use crate::member_set::{Member, MemberSet};
     let members = vec![
         Member::new(DestinationId::new(0), "a", 1),
         Member::new(DestinationId::new(1), "b", 1),
     ];
-    let pool = Pool::new("p", members.clone());
+    let pool = MemberSet::new("p", members.clone());
     assert!(
         pool.admissible.is_none(),
         "an empty blocklist has nothing to filter, so nothing is copied"
@@ -70,18 +70,18 @@ fn an_unblocked_pools_membership_is_borrowed_not_copied() {
     assert_eq!(pool.admissible_members(), members.as_slice());
 
     // A blocklist that names no member of the pool copies nothing either.
-    let mut stranger = Pool::new("p", members.clone());
-    stranger.set_failover(crate::pool::Failover {
+    let mut stranger = MemberSet::new("p", members.clone());
+    stranger.set_failover(crate::member_set::Failover {
         exclusions: vec!["elsewhere".to_string()],
-        ..crate::pool::Failover::default()
+        ..crate::member_set::Failover::default()
     });
     assert!(stranger.admissible.is_none());
     assert_eq!(stranger.admissible_members(), members.as_slice());
 
-    let mut blocked = Pool::new("p", members);
-    blocked.set_failover(crate::pool::Failover {
+    let mut blocked = MemberSet::new("p", members);
+    blocked.set_failover(crate::member_set::Failover {
         exclusions: vec!["b".to_string()],
-        ..crate::pool::Failover::default()
+        ..crate::member_set::Failover::default()
     });
     let admissible = blocked.admissible_members();
     assert!(

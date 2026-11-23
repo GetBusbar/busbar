@@ -20,7 +20,7 @@ use busbar_kernel_egress::{
         Admit, Breaker, Classified, DestinationId, Dispatched, Disposition, DurabilityUnavailable,
         Journal, MemberPermits, Outcome, Unavailable, UpstreamStatus,
     },
-    Failover, Member, OnExhausted, Pool,
+    Failover, Member, MemberSet, OnExhausted,
 };
 
 use super::*;
@@ -733,7 +733,7 @@ fn rig(
             )
         })
         .collect();
-    let mut pool = Pool::new(POOL, members);
+    let mut pool = MemberSet::new(POOL, members);
     pool.set_failover(Failover {
         timeout_secs: 30,
         max_hops: 3,
@@ -2256,7 +2256,7 @@ async fn test_metric_pool_label_resolves_model_for_default_cell() {
 
     r.egress.member_sets.insert(
         busbar_contract::kept::Text::EMPTY,
-        Pool::new(
+        MemberSet::new(
             String::new(),
             vec![Member::new(DestinationId::new(1), "claude-sonnet", 1)],
         ),
@@ -2270,7 +2270,7 @@ async fn test_metric_pool_label_resolves_model_for_default_cell() {
 
     r.egress.member_sets.insert(
         busbar_contract::kept::Text::EMPTY,
-        Pool::new(
+        MemberSet::new(
             String::new(),
             vec![Member::new(DestinationId::new(2), "gpt-4o", 1)],
         ),
@@ -2284,7 +2284,7 @@ async fn test_metric_pool_label_resolves_model_for_default_cell() {
 
     r.egress.member_sets.insert(
         "prod-pool".into(),
-        Pool::new(
+        MemberSet::new(
             "prod-pool",
             vec![Member::new(DestinationId::new(1), "claude-sonnet", 1)],
         ),
@@ -3074,7 +3074,7 @@ async fn a_required_restrict_refuses_at_the_fallback_pool() {
         OnExhausted::FallbackPool("fb".into()),
         None,
     );
-    let mut fallback = Pool::new("fb", vec![Member::new(DestinationId::new(1), "m0", 1)]);
+    let mut fallback = MemberSet::new("fb", vec![Member::new(DestinationId::new(1), "m0", 1)]);
     fallback.set_failover(Failover {
         timeout_secs: 30,
         max_hops: 3,

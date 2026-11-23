@@ -5,7 +5,7 @@ use super::harness::{ok_frames, Health, Script};
 use super::{member, Node};
 use busbar_contract::conn::ConnError;
 use busbar_contract::DestinationId;
-use busbar_kernel_egress::pool::OnExhausted;
+use busbar_kernel_egress::member_set::OnExhausted;
 use busbar_kernel_egress::select::ProbeGuard;
 
 #[test]

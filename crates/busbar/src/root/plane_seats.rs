@@ -1327,10 +1327,10 @@ fn member_set_walk(
     members: Vec<busbar_kernel_egress::Member>,
     set: &busbar_kernel::config::member_sets::MemberSetCfg,
     fallback: &dyn Fn(&str) -> Result<Option<String>, String>,
-) -> Result<busbar_kernel_egress::Pool, String> {
+) -> Result<busbar_kernel_egress::MemberSet, String> {
     use busbar_kernel::config::OnExhaustedCfg;
     use busbar_kernel_egress::OnExhausted;
-    let mut walk = busbar_kernel_egress::Pool::new(name, members);
+    let mut walk = busbar_kernel_egress::MemberSet::new(name, members);
     if let Some(failover) = &set.failover {
         walk.set_failover(busbar_kernel_egress::Failover {
             timeout_secs: failover.timeout_secs,

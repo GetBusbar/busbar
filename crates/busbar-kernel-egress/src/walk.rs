@@ -398,7 +398,7 @@ impl Walk {
 
                             let shed = set_shed(ports, &name, members, now, token);
                             self.phase = Phase::Shed(shed.clone());
-                            return match least_bad(ports, set, members, now, token) {
+                            return match least_bad(ports, set.name.as_str(), members, now, token) {
                                 Some((member, permit)) => {
                                     Step::Take(self.take(&set.name, member, permit, None, true))
                                 }

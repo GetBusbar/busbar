@@ -57,7 +57,7 @@ fn a_label_outside_the_bound_falls_back_and_counts_its_refusal() {
         ..WalkTelemetry::new([(A, "own-red-arm".to_string())])
     };
     let stated = |pool: &str, lane: &str| StatedLabels {
-        pool: Some(pool.to_string()),
+        member_set: Some(pool.to_string()),
         lane: Some(lane.to_string()),
     };
 

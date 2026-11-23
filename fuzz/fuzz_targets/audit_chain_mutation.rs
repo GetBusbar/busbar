@@ -10,7 +10,7 @@
 
 use busbar_contract::crypto::{LocalSigner, Signer};
 use busbar_kernel_audit::linked_record::{
-    chain_record_from_journal_body, verify_linked_chain, AuditChainRecord,
+    chain_record_from_journal_body, verify_chained_rows, AuditChainRecord,
 };
 use busbar_kernel_audit::notary_key::{notary_key_body, NotaryKeyRecord};
 use busbar_kernel_audit::{AuditSigningKey, BootstrapSigner, Fingerprint, LiveSigner};
@@ -64,7 +64,7 @@ fuzz_target!(|data: &[u8]| {
             _ => return,
         }
     }
-    if verify_linked_chain(&rows).is_ok() {
+    if verify_chained_rows(&rows).is_ok() {
         let golden = chain.map(|row| AuditChainRecord::NotaryKey(Box::new(row)));
         assert_eq!(
             rows.as_slice(),

@@ -7,7 +7,7 @@ use busbar_contract::caps::Pass;
 use busbar_contract::DestinationId;
 use busbar_kernel_egress::ports::Unavailable;
 
-fn three_lanes() -> (Node, Vec<busbar_kernel_egress::pool::Member>) {
+fn three_lanes() -> (Node, Vec<busbar_kernel_egress::member_set::Member>) {
     let node = Node::with_lanes(&["a", "b", "c"]);
     let members = vec![
         member(DestinationId::new(0), "a"),
@@ -109,7 +109,7 @@ fn ordered_walk_empty_order_is_swrr() {
                 breaker: real.as_ref(),
                 capacity: &permits,
                 floor: &node.floor,
-                pool: "p",
+                set: "p",
                 members: &members,
                 affinity: None,
                 preference: Some(order.as_slice()),
@@ -375,7 +375,7 @@ fn only_a_member_at_capacity_spends_a_turn_of_the_rotation() {
     drop(held);
 }
 
-fn tiered() -> (Node, Vec<busbar_kernel_egress::pool::Member>) {
+fn tiered() -> (Node, Vec<busbar_kernel_egress::member_set::Member>) {
     let (node, mut members) = three_lanes();
     for (tier, m) in (0u32..).zip(members.iter_mut()) {
         m.tier = tier;
