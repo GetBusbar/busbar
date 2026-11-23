@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+use busbar_contract::FinishClass;
 use busbar_contract::caps::{Admission, Admittance, Grant, Hold, PrincipalId, ReasonCode};
 use busbar_contract::caps::{AuditFacts, OpClassId};
-use busbar_contract::FinishClass;
 
 pub fn admitted_at_zero(admit_token: &Grant<Admittance>, principal: PrincipalId) -> Admission {
     Admission::Own(Hold::open(admit_token, principal))
@@ -86,32 +86,6 @@ fn boot_node() -> u64 {
     panic!("the OS entropy source answered nothing usable; a store op_id cannot be minted")
 }
 
-/// The row owns its names; the caller hands them over, so building a row copies none of them.
-pub fn metering_row(
-    key_id: String,
-    member: String,
-    provider: String,
-    usage: Option<&busbar_contract::billing::TokenUsage>,
-) -> busbar_contract::records::MeteringRow {
-    busbar_contract::records::MeteringRow {
-        pricing: None,
-        scale: 0,
-        usage_units: Default::default(),
-        key_id,
-        model: member,
-        provider,
-        tokens_input: i128::from(usage.map(|u| u.input).unwrap_or(0)),
-        tokens_output: i128::from(usage.map(|u| u.output).unwrap_or(0)),
-        tokens_cache_read: i128::from(usage.and_then(|u| u.cache_read).unwrap_or(0)),
-        tokens_cache_write: i128::from(usage.and_then(|u| u.cache_creation).unwrap_or(0)),
-        requests: 1,
-        billable_requests: 1,
-        key_group_at_use: String::new(),
-        priced_from_ms: 0,
-        pricing_version: String::new(),
-    }
-}
-
 /// The closed refusal set of this step: two refusals, and there is no third.
 ///
 /// They are kept apart rather than collapsed because they are different answers to different
@@ -130,6 +104,10 @@ pub enum VerifyRefusal<'n> {
         /// The name, as the caller spelled it — it appears in the message. Lent from the request:
         /// the refusal is read where it is made and copies no name.
         name: &'n str,
+        /// The declaring plane's word for one member (its `noun.member`, see
+        /// [`busbar_contract::member_set::MemberSetWords`]): the message names the member in the
+        /// plane's declared words, never a word of core's own.
+        noun: &'n str,
     },
 }
 
@@ -170,7 +148,9 @@ impl std::fmt::Display for VerifyRefusal<'_> {
             VerifyRefusal::NotAuthorized => {
                 f.write_str("Your API key does not have permission to access this resource.")
             }
-            VerifyRefusal::NoRate { name } => write!(f, "no configured rate for model '{name}'"),
+            VerifyRefusal::NoRate { name, noun } => {
+                write!(f, "no configured rate for {noun} '{name}'")
+            }
         }
     }
 }
