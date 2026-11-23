@@ -27,7 +27,6 @@ use tokio::time::{timeout, Instant};
 use tokio_tungstenite::tungstenite::Message;
 
 const OPENING: [&[u8]; 3] = [b"opening", b"queued-one", b"queued-two"];
-const LATER: [&[u8]; 2] = [b"after the head", b"second caller message"];
 
 #[derive(Clone, Copy)]
 enum Style {
@@ -336,9 +335,13 @@ async fn live_session(style: Style, cut: bool) {
         withhold_head(&mut upgrade).await;
         let mut response = peer.answer(200, false);
         let mut ws = upgrade.await.unwrap().expect("101 after the far end's 200");
-        for payload in LATER {
-            ws.send(Message::binary(payload)).await.unwrap();
-            peer.record(payload, false).await;
+        for message in [
+            Message::text("after the head"),
+            Message::binary(b"second caller message".as_slice()),
+        ] {
+            let payload = message.clone().into_data();
+            ws.send(message).await.unwrap();
+            peer.record(&payload, false).await;
         }
         if cut {
             ws.send(Message::text("cut")).await.unwrap();
@@ -355,7 +358,7 @@ async fn live_session(style: Style, cut: bool) {
     .expect("live session completes within the wire deadline");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn caller_close_signs_the_terminator_before_end_stream() {
     live_session(
         Style::Hmac("main fixture key for the test HMAC chain"),
@@ -364,7 +367,7 @@ async fn caller_close_signs_the_terminator_before_end_stream() {
     .await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cut_resets_without_a_terminator_or_end_stream() {
     live_session(
         Style::Hmac("main fixture key for the test HMAC chain"),
@@ -373,7 +376,7 @@ async fn cut_resets_without_a_terminator_or_end_stream() {
     .await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refused_member_replays_the_opening_with_the_second_members_seed() {
     let (tx, mut seen) = mpsc::unbounded_channel();
     let a = member(
@@ -412,7 +415,7 @@ async fn refused_member_replays_the_opening_with_the_second_members_seed() {
     .expect("the refused attempt gives way to a fresh stream");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_withheld_response_head_exhausts_the_budget_before_upgrade() {
     const HEAD_SECS: u64 = 2;
     let (tx, mut seen) = mpsc::unbounded_channel();
@@ -446,13 +449,13 @@ async fn a_withheld_response_head_exhausts_the_budget_before_upgrade() {
     .expect("engine answers when the head budget expires");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sigv4_eventstream_caller_close_signs_the_empty_event_before_end_stream() {
     sigv4_eventstream::require_sigv4_image();
     live_session(Style::SigV4, false).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sigv4_eventstream_cut_resets_without_a_signed_terminator() {
     sigv4_eventstream::require_sigv4_image();
     live_session(Style::SigV4, true).await;
