@@ -69,7 +69,7 @@ fn the_supported_set_is_what_the_admitted_planes_declare() {
     second.instance = "models-2".into();
     let planes = [plane_declaring(&["beta", "alpha"]), second];
     let supported = super::supported_provider_dialects(&planes);
-    assert_eq!(supported, ["beta", "alpha", "delta"]);
+    assert_eq!(supported, ["alpha", "beta", "delta"]);
     assert_eq!(
         super::provider_protocol_refusal(&supported, "mock", "alpha"),
         None
