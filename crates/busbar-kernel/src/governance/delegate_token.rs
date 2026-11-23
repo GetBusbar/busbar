@@ -164,7 +164,7 @@ struct WireClaims<'a> {
 /// and its expiry.
 pub struct MintedDelegate {
     pub id: String,
-    pub token: String,
+    pub token: busbar_contract::secure::SecureString,
     pub exp: u64,
 }
 
@@ -330,7 +330,7 @@ impl DelegateKeyset {
         }
         Ok(MintedDelegate {
             id,
-            token,
+            token: busbar_contract::secure::SecureString::from(token),
             exp: m.exp,
         })
     }

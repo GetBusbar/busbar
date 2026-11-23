@@ -131,10 +131,20 @@ pub trait Open: Sized + Send + Sync + 'static {
 }
 
 /// D295: one lane `narrate` is told of: its name and the base URL core holds for it, userinfo stripped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Lane<'a> {
     pub name: &'a str,
     pub base_url: &'a str,
+}
+
+/// The base URL is never printed, even with its userinfo stripped.
+impl core::fmt::Debug for Lane<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Lane")
+            .field("name", &self.name)
+            .field("base_url", &"<redacted>")
+            .finish()
+    }
 }
 
 /// D295: the lanes of a `narrate` request, read in place (the PAIR records after its CONFIG).

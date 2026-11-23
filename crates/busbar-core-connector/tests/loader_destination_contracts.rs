@@ -95,12 +95,6 @@ fn dest_judge_answers_the_owner_default_guard_without_resolving() {
         ("ftp://vendor.example/", open, 0, DEST_SCHEME),
         ("https://user@vendor.example/", open, 0, DEST_NO_HOST),
         ("", open, 0, DEST_NO_HOST),
-        (
-            "https://vendor.example/",
-            EGRESS_LOOPBACK_ALLOWED + 1,
-            0,
-            DEST_NO_HOST,
-        ),
         ("https://169.254.169.254/latest", open, 0, DEST_METADATA),
         ("https://\x310.0.0.7/", open, 0, DEST_INTERNAL),
         (
@@ -157,6 +151,19 @@ fn dest_judge_answers_the_owner_default_guard_without_resolving() {
             );
             assert!(s.error.contains("BUSBAR-6014"), "`{dest}`: {s:?}");
         }
+    }
+    // A class outside the defined EGRESS_* set is refused before the guard is asked (fails closed,
+    // BUSBAR-6014, issue #108 finding 8): no verdict and no address.
+    let undefined = EGRESS_LOOPBACK_ALLOWED + 1;
+    for flags in [0, DEST_EXPLAIN, DEST_REFUSE_PRIVATE] {
+        let s = judged(&h, "https://vendor.example/", undefined, flags);
+        assert_eq!(
+            (s.outcome, s.value),
+            (Outcome::Refused, 0),
+            "`https://vendor.example/` under class {undefined}: {s:?}"
+        );
+        assert!(s.error.contains("BUSBAR-6014"), "{s:?}");
+        assert!(s.bytes.is_empty() && s.spans.is_empty(), "{s:?}");
     }
 }
 
