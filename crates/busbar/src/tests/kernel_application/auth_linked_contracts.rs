@@ -191,16 +191,60 @@ async fn actual_operator_and_signing_file_reload_preserves_governance_and_fails_
     assert!(gov
         .verify_token(fresh.expose(&busbar_kernel::seal::lend()), now, None)
         .is_some());
+    // A native admin node judges only a request it was handed: each credential is presented as
+    // the original charged request of an admission on the reloaded generation.
     for (credential, want) in [("tok-v1", true), ("tok-v2", false)] {
+        use busbar_kernel::inbound::request_snapshot::{ChargedRequestSnapshot, SnapshotInput};
+        use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
         let mut headers = axum::http::HeaderMap::new();
         headers.insert(
             "authorization",
             format!("Bearer {credential}").parse().unwrap(),
         );
+        let handle = Arc::new(busbar_kernel::state::AppHandle::new(Arc::new(next.clone())));
+        let selected = handle.load();
+        let id = busbar_kernel::state::InvocationId::from_request_id(
+            std::num::NonZeroU64::new(selected.next_request_id()).unwrap(),
+        );
+        let process = ProcessAdmission::new(2);
+        let lease = process.try_enter(AdmissionClass::Operator).unwrap();
+        let value = format!("Bearer {credential}");
+        let fields = [("authorization", value.as_bytes())];
+        let request = ChargedRequestSnapshot::capture(
+            SnapshotInput {
+                method: "GET",
+                path: "/api/v1/admin/audit",
+                query: "",
+                query_present: false,
+                authority: "",
+                headers: fields.iter().copied(),
+                peer: "",
+                tls_peer_cert: &[],
+                body: &[],
+                now_s: busbar_kernel::store::now(),
+            },
+            &lease,
+        )
+        .unwrap();
+        let invocation = busbar_kernel::auth::native_admin::Invocation {
+            handle,
+            selected,
+            id,
+            cx: busbar_kernel::auth::admin_call_context(id),
+            request,
+        };
+        let verdict = busbar_kernel::auth::admin_verdict_for(invocation, &headers).await;
+        let admitted = match verdict.claim {
+            Some(pending) => Some(pending.complete_admin().await.unwrap()),
+            None => None,
+        };
+        assert_eq!(admitted.is_some(), want, "{credential}");
         assert_eq!(
-            busbar_kernel::auth::dry_run_admin_scope(&next, &headers)
+            busbar_kernel::auth::dry_run_admin_scope_for(&next, &headers, admitted.as_ref())
+                .await
                 .allows(busbar_contract::authz::Scope::Full),
-            want
+            want,
+            "{credential}"
         );
     }
     std::fs::remove_file(&signing_path).unwrap();
