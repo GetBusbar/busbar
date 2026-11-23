@@ -3,7 +3,7 @@
 
 //! The auth step of a native ROUTE_UPGRADE request (§12.27 step 2, "core runs the route's auth
 //! class on the head exactly as for any request"). It runs the same steps a DATA request runs
-//! before money: the sender constraint (a DPoP proof judged, else the bound-carrier scan), chain verification, identity freshness, the governed key
+//! before money: the sender constraint (a proof of possession judged, else the bound-carrier scan), chain verification, identity freshness, the governed key
 //! under the live generation and the replay claim. An upgrade route selects no resources, opens no
 //! unit and charges nothing here; what follows is either core's refusal before any 101
 //! ([`crate::inbound::native::CompletingPhysicalRequest::refuse_upgrade`]) or the hand-over
@@ -39,7 +39,7 @@ pub struct NativeUpgradeRoute {
     /// The audience the route's plane is bound to: a bearer that states one must state this.
     audience: Option<Arc<str>>,
     /// Core's public URL as the route's plane instance is given it (`PortSeat::public_url`), kept
-    /// at bind: the origin a DPoP proof's `htu` names.
+    /// at bind: the origin a proof of possession names.
     public_url: Option<Arc<str>>,
 }
 
