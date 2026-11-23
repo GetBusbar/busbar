@@ -6,6 +6,7 @@ pub use super::auth_bindings;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use busbar_contract::caps::{Admittance, Grant, Hold, PrincipalId};
+use busbar_kernel::config::card::RateCardFields;
 use busbar_kernel::inflight::ArrivalDoor;
 
 #[must_use]
@@ -132,7 +133,7 @@ pub struct RootHistory {
     store: std::sync::OnceLock<Arc<crate::root::rate_card_history::PriceTableStore>>,
     /// The card the boot's configuration resolved: the history's opening entry, or the boot's own
     /// change, once the history is loaded.
-    boot_rate_card: Mutex<Option<busbar_kernel::config::card::RateCardFields>>,
+    boot_rate_card: Mutex<Option<RateCardFields>>,
 }
 
 /// Why the boot's rebuild of the dated history refused the boot.
@@ -226,11 +227,7 @@ impl RootHistory {
         self.store.get().is_some()
     }
 
-    pub(crate) fn rate_card_applied(
-        &self,
-        rate_card: &busbar_kernel::config::card::RateCardFields,
-        origin: &str,
-    ) {
+    pub(crate) fn rate_card_applied(&self, rate_card: &RateCardFields, origin: &str) {
         match self.rate_card_store() {
             Some(_) => {
                 // Live configuration publishes through the confirmed RateApply
@@ -588,7 +585,7 @@ pub struct PriceTableRepricer;
 impl busbar_kernel::rate_apply::RateApply for PriceTableRepricer {
     fn prepare_recovery<'a>(
         &'a self,
-        rate_card: &'a busbar_kernel::config::card::RateCardFields,
+        rate_card: &'a RateCardFields,
         rates: &'a busbar_kernel::rate_apply::RawRates<'_>,
         origin: &'a str,
     ) -> busbar_kernel::rate_apply::RateFuture<
@@ -604,7 +601,7 @@ impl busbar_kernel::rate_apply::RateApply for PriceTableRepricer {
     }
     fn prepare<'a>(
         &'a self,
-        rate_card: &'a busbar_kernel::config::card::RateCardFields,
+        rate_card: &'a RateCardFields,
         rates: &'a busbar_kernel::rate_apply::RawRates<'_>,
         origin: &'a str,
     ) -> busbar_kernel::rate_apply::RateFuture<
@@ -622,18 +619,14 @@ impl busbar_kernel::rate_apply::RateApply for PriceTableRepricer {
             ),
         }
     }
-    fn rate_card_was_applied(
-        &self,
-        rate_card: &busbar_kernel::config::card::RateCardFields,
-        origin: &str,
-    ) {
+    fn rate_card_was_applied(&self, rate_card: &RateCardFields, origin: &str) {
         ROOT_RATE_CARD.rate_card_applied(rate_card, origin);
     }
 }
 impl busbar_kernel::rate_apply::RateApply for RootHistory {
     fn prepare_recovery<'a>(
         &'a self,
-        rate_card: &'a busbar_kernel::config::card::RateCardFields,
+        rate_card: &'a RateCardFields,
         _rates: &'a busbar_kernel::rate_apply::RawRates<'_>,
         origin: &'a str,
     ) -> busbar_kernel::rate_apply::RateFuture<
@@ -655,7 +648,7 @@ impl busbar_kernel::rate_apply::RateApply for RootHistory {
     }
     fn prepare<'a>(
         &'a self,
-        rate_card: &'a busbar_kernel::config::card::RateCardFields,
+        rate_card: &'a RateCardFields,
         _rates: &'a busbar_kernel::rate_apply::RawRates<'_>,
         origin: &'a str,
     ) -> busbar_kernel::rate_apply::RateFuture<
@@ -680,11 +673,7 @@ impl busbar_kernel::rate_apply::RateApply for RootHistory {
             );
         }
     }
-    fn rate_card_was_applied(
-        &self,
-        rate_card: &busbar_kernel::config::card::RateCardFields,
-        origin: &str,
-    ) {
+    fn rate_card_was_applied(&self, rate_card: &RateCardFields, origin: &str) {
         RootHistory::rate_card_applied(self, rate_card, origin);
     }
 }
@@ -855,7 +844,7 @@ impl PriceTableForm {
 impl PriceTableForm {
     #[cfg(test)]
     #[must_use]
-    pub(crate) fn to_fields(&self) -> busbar_kernel::config::card::RateCardFields {
+    pub(crate) fn to_fields(&self) -> RateCardFields {
         let unpriced: std::collections::BTreeSet<&str> = self
             .cells
             .iter()
@@ -869,7 +858,7 @@ impl PriceTableForm {
                 composed.entry(lane.clone()).or_default();
             }
         }
-        let mut fields = busbar_kernel::config::card::RateCardFields::from_composed(
+        let mut fields = RateCardFields::from_composed(
             self.present.then_some(&composed),
             i64::try_from(self.flat).unwrap_or(i64::MAX),
             self.planes
@@ -905,10 +894,10 @@ fn micro_of(nanos: u64) -> f64 {
 
 #[must_use]
 pub(crate) fn cells_onto(
-    base: &busbar_kernel::config::card::RateCardFields,
+    base: &RateCardFields,
     cells: &[(String, String, u64)],
     fee: Option<i64>,
-) -> busbar_kernel::config::card::RateCardFields {
+) -> RateCardFields {
     let mut composed = base.composed().unwrap_or_default();
     for (lane, class, nanos) in cells {
         let entry = composed.entry(lane.clone()).or_default();
@@ -938,7 +927,7 @@ pub(crate) fn cells_onto(
         || !base.plane_rate_cards.is_empty()
         || !base.plugin_rate_cards.is_empty()
         || !cells.is_empty();
-    busbar_kernel::config::card::RateCardFields::from_composed(
+    RateCardFields::from_composed(
         present.then_some(&composed),
         fee.unwrap_or(base.per_request_fee),
         base.plane_fees.clone(),
