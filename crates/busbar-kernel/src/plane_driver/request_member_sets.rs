@@ -7,9 +7,6 @@
 //! same member sets.
 use super::*;
 
-/// Core's built-in scope kind (`ScopeRef::pool`), the only kind R5 applies to.
-const POOL_KIND: &str = "pool";
-
 /// One section member set: its member entries in configured order, its exhaustion fallback
 /// and its `member_granted` flag. Root reads it from the plane's section; it grants nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -23,9 +20,11 @@ impl RequestRoutes {
     // Root lends the seat's section member sets once per generation, off the request path
     // (`off_path::plane_request_admission`, `RequestRoutes::with_section_member_sets`).
 
-    /// R5 gates a member set on its members only for the core scope kind [`POOL_KIND`] (errata §2.3 R5).
+    /// R5 gates a member-granted set on its members whenever the seat declares a scope kind: the
+    /// key's grant of that kind names members. A seat that declares no kind grants no names, so the
+    /// flag has nothing to judge there. No kind is singled out (errata §2.3 R5, kind-generic).
     fn member_gated(&self, set: &SectionMemberSet) -> bool {
-        set.member_granted && self.scope_kind.as_deref() == Some(POOL_KIND)
+        set.member_granted && self.scope_kind.is_some()
     }
 
     /// Whether `item` is a member a member-granted section member set is granted on (#108, R5): the
@@ -33,12 +32,12 @@ impl RequestRoutes {
     pub(super) fn section_member_named(&self, item: &str) -> bool {
         self.section_member_sets
             .values()
-            .any(|pool| self.member_gated(pool) && pool.members.iter().any(|member| member == item))
+            .any(|set| self.member_gated(set) && set.members.iter().any(|member| member == item))
     }
 
-    /// Whether `key` may route over section member set `name` (`DoorPools::pool_granted`): an ordinary
-    /// member set on its own name; a member-granted member set on any member the key grants, never on its
-    /// name (#108, R5).
+    /// Whether `key` may route over section member set `name` (the 1.5.5 door's set grant rule):
+    /// an ordinary member set on its own name; a member-granted member set on any member the key
+    /// grants, never on its name (#108, R5).
     pub(super) fn section_member_set_admits(
         &self,
         key: &VirtualKey,
