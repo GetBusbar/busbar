@@ -315,7 +315,7 @@ impl AdminService {
                         snap.dead,
                     ),
                 };
-                MemberSetMemberStatusView {
+                MemberStatusView {
                     model: lane
                         .as_ref()
                         .map(|l| l.member.to_string())

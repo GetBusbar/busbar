@@ -184,7 +184,7 @@ pub(crate) fn resolve_projection(
                              not a data type. An auditor is a SINK whose projection includes the \
                              right streams (e.g. `streams: [logs, identity, {}, events, \
                              costs]`), which is strictly more expressive. The streams are: {}.",
-                            ExportStream::Decisions.as_token(),
+                            ExportStream::Rulings.as_token(),
                             ExportStream::vocabulary()
                         ))
                             .into(),

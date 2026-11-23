@@ -2583,7 +2583,7 @@ async fn build_app_native(
 
     // The issuer of core credentials, built on every boot and reload, block or none.
     let issuer = build_issuer(
-        cfg.issuance.as_ref(),
+        cfg.issuer.as_ref(),
         |reference| {
             secret_resolver
                 .resolve_string_at_config(

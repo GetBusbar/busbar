@@ -999,7 +999,7 @@ fn walk_tiers(read: Vec<u32>, set: &busbar_kernel::config::member_sets::MemberSe
 
 /// A plane section group's refusal under its own code (BUSBAR-3127).
 fn plane_group_invalid(detail: String) -> String {
-    busbar_kernel::diagnostics::coded::config_plane_pool_invalid(detail).to_string()
+    busbar_kernel::diagnostics::coded::config_plane_member_set_invalid(detail).to_string()
 }
 
 /// The top-level key plane instance `instance`'s section is written under (its root term,
