@@ -4,19 +4,8 @@
 //! Known wire captures for the loopback far end's verifier. OpenSSL HMAC/SHA-256
 //! and zlib CRC-32 produced these bytes independently of the plugin and verifier.
 
-mod common;
-mod e2e_support;
-#[path = "e2e_support/sigv4_eventstream.rs"]
-mod sigv4_eventstream;
+use super::{End, Stream, SIGNING};
 
-use sigv4_eventstream::{End, Signing, Stream};
-
-const SIGNING: Signing<'static> = Signing {
-    access_key: "AKIDEXAMPLE",
-    secret: "fixture-signing-material",
-    region: "us-east-1",
-    service: "fixture",
-};
 const OPEN: &str = "0000005a00000043f8541829103a6368756e6b2d7369676e617475726506002068c2c0db138374199f9110fed027d94769e7aa1bb81afa7a6c2c2daa7772f461053a6461746508000001a1fdfa46006f70656e696e67a2bc697c";
 const QUEUED: &str = "0000005900000043bff462f9103a6368756e6b2d7369676e6174757265060020ca243c01056366ff2d2e4b06305f581b1e60f47d03a392ec19dcb31be969b2bc053a6461746508000001a1fdfa4600717565756564c29807e9";
 const CALLER: &str = "0000005900000043bff462f9103a6368756e6b2d7369676e6174757265060020fbc7bc9bac6c3eb3c71c69b6b96484cf785e5956138d8f2ccc40e0385570e73c053a6461746508000001a1fdfa460063616c6c6572c3862dff";
@@ -66,7 +55,7 @@ fn both_crcs_and_the_chain_from_the_received_request_are_checked() {
     let mut opening = wire(&[OPEN]);
     opening[8] ^= 1;
     let crc_at = opening.len() - 4;
-    let crc = e2e_support::xdialect::crc32(&opening[..crc_at]);
+    let crc = crate::e2e_support::xdialect::crc32(&opening[..crc_at]);
     opening[crc_at..].copy_from_slice(&crc.to_be_bytes());
     assert_eq!(
         stream.verify(&opening, &[b"opening"], End::Cut),
@@ -78,6 +67,20 @@ fn both_crcs_and_the_chain_from_the_received_request_are_checked() {
     assert_eq!(
         stream.verify(&last, PAYLOADS, End::Orderly),
         Err("message CRC")
+    );
+
+    // Alter only the signed empty terminator and give it a valid message CRC.
+    let mut bad_last = wire(&[LAST]);
+    let signature_at = 12 + b"\x10:chunk-signature\x06\x00\x20".len();
+    bad_last[signature_at] ^= 1;
+    let crc_at = bad_last.len() - 4;
+    let crc = crate::e2e_support::xdialect::crc32(&bad_last[..crc_at]);
+    bad_last[crc_at..].copy_from_slice(&crc.to_be_bytes());
+    let mut forged = wire(&[OPEN, QUEUED, CALLER]);
+    forged.extend_from_slice(&bad_last);
+    assert_eq!(
+        stream.verify(&forged, PAYLOADS, End::Orderly),
+        Err("chunk signature")
     );
 
     // Removing the queued frame leaves all CRCs and expected payloads intact.

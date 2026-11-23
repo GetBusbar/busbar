@@ -10,6 +10,13 @@ use http::request::Parts;
 
 const MARKER: &str = "STREAMING-AWS4-HMAC-SHA256-EVENTS";
 
+pub const SIGNING: Signing<'static> = Signing {
+    access_key: "AKIDEXAMPLE",
+    secret: "fixture-signing-material",
+    region: "us-east-1",
+    service: "fixture",
+};
+
 #[derive(Clone, Copy)]
 pub struct Signing<'a> {
     pub access_key: &'a str,
@@ -40,9 +47,10 @@ pub enum End {
     Cut,
 }
 
+#[derive(Clone)]
 pub struct Stream<'a> {
     signing: Signing<'a>,
-    seed: [u8; 32],
+    prior: [u8; 32],
 }
 
 impl<'a> Stream<'a> {
@@ -107,7 +115,10 @@ impl<'a> Stream<'a> {
         if field("Signature=") != Some(hex::encode(seed).as_str()) {
             return Err("request signature");
         }
-        Ok(Self { signing, seed })
+        Ok(Self {
+            signing,
+            prior: seed,
+        })
     }
 
     /// Verify the complete body after the peer observes END_STREAM or RST_STREAM.
@@ -117,35 +128,44 @@ impl<'a> Stream<'a> {
         expected: &[&[u8]],
         end: End,
     ) -> Result<(), &'static str> {
-        let mut prior = self.seed;
+        let mut stream = self.clone();
         for payload in expected
             .iter()
             .copied()
             .chain((end == End::Orderly).then_some(&[][..]))
         {
-            let (frame, rest) = Frame::read(body)?;
-            if frame.payload != payload {
-                return Err("unexpected frame payload");
-            }
-            let (time, date) = amz_time(frame.epoch_ms / 1000);
-            let text = format!(
-                "AWS4-HMAC-SHA256-PAYLOAD\n{time}\n{}\n{}\n{}\n{}",
-                self.signing.scope(&date),
-                hex::encode(prior),
-                sha256_hex(frame.date_header),
-                sha256_hex(frame.payload)
-            );
-            prior = self.signing.signature(&date, &text)?;
-            if frame.signature != prior {
-                return Err("chunk signature");
-            }
-            body = rest;
+            body = stream.verify_one(body, payload)?;
         }
         if body.is_empty() {
             Ok(())
         } else {
             Err("bytes after expected frames")
         }
+    }
+    /// Authenticate a frame and advance its chain only after the signature matches.
+    pub fn verify_one<'b>(
+        &mut self,
+        body: &'b [u8],
+        payload: &[u8],
+    ) -> Result<&'b [u8], &'static str> {
+        let (frame, rest) = Frame::read(body)?;
+        if frame.payload != payload {
+            return Err("unexpected frame payload");
+        }
+        let (time, date) = amz_time(frame.epoch_ms / 1000);
+        let text = format!(
+            "AWS4-HMAC-SHA256-PAYLOAD\n{time}\n{}\n{}\n{}\n{}",
+            self.signing.scope(&date),
+            hex::encode(self.prior),
+            sha256_hex(frame.date_header),
+            sha256_hex(frame.payload)
+        );
+        let next = self.signing.signature(&date, &text)?;
+        if frame.signature != next {
+            return Err("chunk signature");
+        }
+        self.prior = next;
+        Ok(rest)
     }
 }
 
@@ -166,10 +186,8 @@ impl<'a> Frame<'a> {
             return Err("prelude CRC");
         }
         let (message, rest) = body.split_at_checked(total).ok_or("truncated frame")?;
-        let (covered, trailer) = message
-            .split_at_checked(total.checked_sub(4).ok_or("frame length")?)
-            .ok_or("frame length")?;
-        if crc32(covered).to_be_bytes() != trailer {
+        let (covered, trailer) = message.split_last_chunk::<4>().ok_or("frame length")?;
+        if crc32(covered).to_be_bytes() != *trailer {
             return Err("message CRC");
         }
         let (mut headers, payload) = covered
@@ -216,7 +234,21 @@ impl<'a> Frame<'a> {
 }
 
 fn take<const N: usize>(cursor: &mut &[u8]) -> Result<[u8; N], &'static str> {
-    let (bytes, tail) = cursor.split_first_chunk::<N>().ok_or("truncated frame")?;
+    let (bytes, tail) = (*cursor)
+        .split_first_chunk::<N>()
+        .ok_or("truncated frame")?;
     *cursor = tail;
     Ok(*bytes)
 }
+
+/// The distribution links the signer. Inspect the separately provisioned image
+/// without staging a second copy of the same plugin identity in the binary.
+pub fn require_sigv4_image() {
+    let path = std::env::var_os("BUSBAR_TEST_AUTH_SIGV4_CDYLIB")
+        .expect("root-tests must provision BUSBAR_TEST_AUTH_SIGV4_CDYLIB");
+    let image = crate::common::plugins::native_image(std::path::Path::new(&path));
+    assert_eq!(image.name, "busbar-auth-sigv4");
+}
+
+#[path = "sigv4_eventstream_vectors.rs"]
+mod vectors;
