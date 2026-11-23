@@ -165,7 +165,7 @@ pub fn route_auth_facts(
             configured,
             data_chain,
         ) else {
-            // Not served (no instance reads its header, or a name the listener refuses): no facts.
+            // Not served (a name the listener refuses): no facts.
             continue;
         };
         if chain.is_empty() {

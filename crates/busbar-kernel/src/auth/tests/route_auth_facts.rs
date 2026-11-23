@@ -89,12 +89,12 @@ fn each_route_states_its_bound_members_carriers_and_challenge() {
             signed: true,
             ..route(4)
         },
-        // 5: a credential header no configured instance reads is not served: no facts.
+        // 5: a credential header no configured instance reads chooses nothing (E01): the data chain.
         PlaneRoute {
             cred_header: Some("x-unread"),
             ..route(5)
         },
-        // 6: the header's readers, in opening order.
+        // 6: nor does a header an instance reads: unbound, the data chain.
         PlaneRoute {
             cred_header: Some("x-signature"),
             ..route(6)
@@ -122,7 +122,8 @@ fn each_route_states_its_bound_members_carriers_and_challenge() {
     let hooks =
         "{\"instance\":\"hooks\",\"carriers\":[{\"place\":\"header\",\"field\":\"x-signature\"}]}";
     // Compared as JSON values: the members of an object are unordered (RFC 8259 §4).
-    let expected = format!("{{\"1\":[{oidc},{keys},{anonymous}],\"2\":[{hooks}],\"6\":[{hooks}]}}");
+    let data = format!("[{oidc},{keys},{anonymous}]");
+    let expected = format!("{{\"1\":{data},\"2\":[{hooks}],\"5\":{data},\"6\":{data}}}");
     assert_eq!(
         facts,
         json::parse_value(expected.as_bytes()).expect("expected facts")
