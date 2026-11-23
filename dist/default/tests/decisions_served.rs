@@ -60,6 +60,7 @@ fn fixture_dir(tag: &str) -> PathBuf {
 }
 
 fn write_configs(dir: &Path, upstream: u16, data: u16, admin: u16) {
+    let admin_sha256 = busbar_contract::redacted::sha256_hex(ADMIN_TOKEN.as_bytes());
     std::fs::write(
         dir.join("providers.yaml"),
         format!("typesafe:\n  protocol: jev\n  base_url: \"http://127.0.0.1:{upstream}\"\n"),
@@ -74,14 +75,17 @@ fn write_configs(dir: &Path, upstream: u16, data: u16, admin: u16) {
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            r#"listen: "127.0.0.1:{data}"
+            r#"config_version: 1
+listen: "127.0.0.1:{data}"
 admin_listen: "127.0.0.1:{admin}"
+listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
+admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
 store: {{module: memory}}
 admin_require_mtls: false
 identity-providers:
   admin-tokens:
     module: admin-tokens
-    token: {{ env: BUSBAR_ADMIN_TOKEN }}
+    settings: {{ sha256: "{admin_sha256}" }}
 auth:
   chain:
     - keys
@@ -92,7 +96,6 @@ providers:
   typesafe:
     api_key: {{ env: JEV_PROVIDER_KEY }}
     auth: bearer
-models: {{}}
 decisions:
   # #297: the relay's upstream is plaintext loopback; only this plane's own acceptance admits it.
   insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
