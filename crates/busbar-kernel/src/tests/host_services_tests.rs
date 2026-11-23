@@ -1822,6 +1822,7 @@ fn entitled(r: &Rig, unit: u64, principal: Option<Arc<VirtualKey>>, target: &str
         UnitRecord {
             principal,
             depth: 0,
+            delegate: None,
         },
     );
     r.s.entitled(&caller("inst"), Some(unit), target)
@@ -2505,6 +2506,7 @@ async fn a_ticket_is_minted_for_the_units_principal_under_the_declared_prefix() 
         UnitRecord {
             principal: Some(Arc::clone(&principal)),
             depth: 0,
+            delegate: None,
         },
     );
 
@@ -2540,6 +2542,7 @@ async fn a_ticket_is_minted_for_the_units_principal_under_the_declared_prefix() 
         UnitRecord {
             principal: None,
             depth: 0,
+            delegate: None,
         },
     );
     let anonymous = ticket_result(&r.s, caller("minter"), Some(8), 600, b"{}").await;
@@ -2564,6 +2567,7 @@ fn a_take_hands_back_what_admitted_the_unit_once() {
             UnitRecord {
                 principal: None,
                 depth: 0,
+                delegate: None,
             },
         );
     };
@@ -2725,6 +2729,7 @@ async fn ticket_press_receives_the_exact_host_unit_caller_and_principal() {
         UnitRecord {
             principal: Some(Arc::clone(&principal)),
             depth: 0,
+            delegate: None,
         },
     );
     r.s = r.s.with_tickets(Arc::new(BoundPress { principal }));
@@ -2890,6 +2895,7 @@ async fn a_refused_mint_carries_the_presss_code_retry_and_reason() {
                     ..VirtualKey::default()
                 })),
                 depth: 0,
+                delegate: None,
             },
         );
         r.s = r.s.with_tickets(Arc::new(Saturated(refusal)));
@@ -2996,4 +3002,90 @@ fn trust_decision_authority_is_scoped_to_incarnation_ticket_counterparty_and_lif
     );
     drop(grant);
     assert_eq!(decide(&me, ticket, key).error, NO_TRUST_DECISION_GRANT);
+}
+
+/// A2-VERIFY-USE (review 2, item 2; S1-S2): the host's live re-check re-resolves a unit's
+/// principal by its key id (`GovResolve::resolve_by_sub`), which for a unit admitted on a
+/// delegated `bbd_` token names the ROOT. The row it answers is never the unit's principal: an
+/// entitlement is judged against the effective key rebuilt over it, so the delegate reaches
+/// only what its token names, and no path hands the unit the root's row.
+#[tokio::test]
+async fn a_delegated_unit_is_judged_as_its_effective_key_never_the_root_row() {
+    use crate::governance::delegate_token::{DelegateKeyset, DelegateMint, DelegateScopes};
+    use crate::governance::signing::{TokenSigner, DEFAULT_KID};
+    use crate::governance::{GovState, NewKeySpec};
+    use busbar_contract::records::ScopeRef;
+    const SECRET: [u8; 32] = [29; 32];
+    let mut r = rig();
+    let now = r.clock.load(Ordering::SeqCst) / 1_000;
+    let gov = Arc::new(
+        GovState::new_with_core(
+            crate::real_store::core().await,
+            None,
+            Some(TokenSigner::from_secret_bytes(&SECRET, DEFAULT_KID)),
+        )
+        .await
+        .expect("native governance"),
+    );
+    let item = |value: &str| ScopeRef {
+        kind: "item".into(),
+        value: value.into(),
+    };
+    let (root, _) = gov
+        .mint_signed_async(
+            NewKeySpec {
+                name: "delegating root".into(),
+                plane_scopes: Some(vec![item("one"), item("two")]),
+                ..Default::default()
+            },
+            now + 3_600,
+            now,
+        )
+        .await
+        .expect("root");
+    let sc: DelegateScopes = [("item".to_owned(), vec!["one".to_owned()])]
+        .into_iter()
+        .collect();
+    let token = DelegateKeyset::new(&SECRET, &[])
+        .expect("keyset")
+        .mint(&DelegateMint {
+            sub: &root.id,
+            g: crate::governance::binding_generation(&root.generation_hash),
+            ch: &[],
+            sc: &sc,
+            a: None,
+            iat: now,
+            exp: now + 600,
+            c: None,
+            via: None,
+        })
+        .expect("delegate")
+        .token;
+    let authority = match crate::auth::keys_arm_verdict(Some(&*gov), Some(&token), now, None) {
+        crate::auth::ChainVerdict::Identified {
+            signed_authority: Some(authority),
+            ..
+        } => authority,
+        _ => panic!("the delegate verifies on the data plane"),
+    };
+    assert!(r
+        .s
+        .units()
+        .pre_admitted_signed_for(81, &caller("inst"), authority, 0));
+    r.s = r.s.with_standing(crate::plane_driver::policy_standing(
+        Some(Arc::clone(&gov)),
+        Default::default(),
+    ));
+    assert!(
+        r.s.entitled(&caller("inst"), Some(81), "standing:"),
+        "the delegate stands while its root does"
+    );
+    assert!(
+        r.s.entitled(&caller("inst"), Some(81), "item:one"),
+        "the delegate reaches what its token names"
+    );
+    assert!(
+        !r.s.entitled(&caller("inst"), Some(81), "item:two"),
+        "the root's row is never the delegated unit's principal"
+    );
 }

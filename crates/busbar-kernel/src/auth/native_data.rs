@@ -455,6 +455,7 @@ impl NativeDataRoute {
                 crate::host_units::UnitRecord {
                     principal: Some(authorization.key.clone()),
                     depth: 0,
+                    delegate: authorization.delegate_shared(),
                 },
                 Some(gate),
             )
@@ -1590,6 +1591,14 @@ pub struct DataAuthorization {
     _issuing: Option<Serving>,
 }
 impl DataAuthorization {
+    /// The delegate claims when the principal was admitted on a delegated `bbd_` token: the
+    /// unit this authorization opens carries them, so its key is never re-read as the root's row.
+    fn delegate_shared(&self) -> Option<Arc<crate::governance::delegate_token::DelegateClaims>> {
+        self.prepared
+            .core_key()
+            .and_then(super::native_keys::CoreKey::delegate_claims)
+            .cloned()
+    }
     /// The record the plane stored with the ticket that admitted this request (empty when it
     /// stored none); `None` when a principal's credential did, not a ticket.
     pub fn ticket_record(&self) -> Option<&[u8]> {
@@ -1657,6 +1666,14 @@ impl DataAuthorization {
         self.prepared
             .issued()
             .map(|issued| (super::native_chain::ISSUED, issued.client.as_str()))
+    }
+
+    /// The delegate tail of the unit's record, when a delegated `bbd_` token admitted the request
+    /// (A2 v2 section 9): read off the verified claims, never a key row. `None` otherwise.
+    pub fn delegate_facts(&self) -> Option<busbar_kernel_audit::DelegateFacts> {
+        self.prepared
+            .core_key()
+            .and_then(super::native_keys::CoreKey::delegate_facts)
     }
 }
 
@@ -1862,6 +1879,7 @@ impl NativeDataAllocation {
                 crate::host_units::UnitRecord {
                     principal: Some(authorization.key.clone()),
                     depth: 0,
+                    delegate: authorization.delegate_shared(),
                 },
                 gate.clone(),
             )
@@ -1921,6 +1939,12 @@ impl NativeDataAllocation {
     /// issuer asserts it. `None` for every other credential. What the unit's record seals.
     pub fn minted_via(&self) -> Option<(&'static str, &str)> {
         self.authorization.minted_via()
+    }
+
+    /// The delegate tail of the unit's record, when a delegated `bbd_` token admitted the request
+    /// (A2 v2 section 9). `None` for every other credential.
+    pub fn delegate_facts(&self) -> Option<busbar_kernel_audit::DelegateFacts> {
+        self.authorization.delegate_facts()
     }
 
     /// Honour `on_exhaust: downgrade` on this unit's walk, judged by the governance book that
@@ -2317,6 +2341,14 @@ impl NativeDataPending {
     /// the key a role binding grants the verified identity), held from admission for ENTITLE.
     pub fn admitted_key(&self) -> &Arc<VirtualKey> {
         &self.key
+    }
+    /// Whether the principal was admitted on a delegated `bbd_` token: its admitted key is an
+    /// effective key whose id names the root, so no recoverable work is opened for it (a recovery
+    /// binding re-reads the root's row by that id).
+    pub fn delegated(&self) -> bool {
+        self.prepared
+            .core_key()
+            .is_some_and(super::native_keys::CoreKey::delegated)
     }
     pub(crate) fn pending(&self) -> &Arc<Pending> {
         &self.pending

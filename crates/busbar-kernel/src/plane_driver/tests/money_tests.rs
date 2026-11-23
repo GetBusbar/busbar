@@ -2730,7 +2730,7 @@ async fn a_laneless_failed_unit_checkpoint_leaves_the_key_and_group_priced() {
     r.money.open_admitted(
         unit,
         UnitMoney {
-            lane: String::new(),
+            lane: Default::default(),
             ..r.unit.clone()
         },
         grant,
@@ -3552,7 +3552,7 @@ async fn fleet_session(
         UnitMoney {
             key: key.clone(),
             cost: cost.clone(),
-            pool: String::new(),
+            member_set: String::new(),
             lane: "m".into(),
             classes: Arc::from(vec![
                 "input".to_string(),

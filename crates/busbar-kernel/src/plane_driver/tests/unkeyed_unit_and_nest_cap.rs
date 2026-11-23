@@ -291,6 +291,7 @@ impl NestRoute for NestsAgain {
             UnitRecord {
                 principal: nest.principal,
                 depth: nest.depth,
+                delegate: None,
             },
         );
         let child =
@@ -339,6 +340,7 @@ fn a_nest_past_the_depth_cap_is_refused() {
         UnitRecord {
             principal: Some(alice),
             depth: 0,
+            delegate: None,
         },
     );
 

@@ -434,37 +434,83 @@ fn read_unit_facts(r: &mut Reader<'_>, billing: bool) -> Option<UnitFacts> {
     if billing {
         unit.billing = Some(crate::record::billing::PartitionedBillingV1::read(r)?);
     }
-    // The optional delivery tail, last: present only when the record seals the answer's delivery.
+    // The optional delivery tail: present only when the record seals the answer's delivery.
     // Words that are not the frozen tags, or a reason that disagrees with the state, refuse it.
-    // Then the optional minted-via tail, last of all, behind its mark (which no delivery state is):
-    // a body reads the next text once, as the delivery state or as the mark, so each record has
-    // one spelling.
-    if !r.done() {
-        let mut next = r.bounded_text(16)?;
-        if next != crate::record::MINTED_VIA_MARK {
-            let reason = r.bounded_text(16)?;
-            let body_bytes = r.num()?;
-            unit.delivery = Some(crate::record::DeliveryFacts::new(
-                &next,
-                (!reason.is_empty()).then_some(reason.as_str()),
-                body_bytes,
-            )?);
-            if r.done() {
-                return Some(unit);
-            }
-            next = r.bounded_text(16)?;
-            if next != crate::record::MINTED_VIA_MARK {
-                return None;
-            }
+    // Then the optional minted-via tail behind its mark, then the optional delegate tail behind
+    // its own (no delivery state is either mark): a body reads each next text once, so each
+    // record has one spelling, and the tails stand only in that order.
+    if r.done() {
+        return Some(unit);
+    }
+    let mut next = r.bounded_text(16)?;
+    if next != crate::record::MINTED_VIA_MARK && next != crate::record::DELEGATE_MARK {
+        let reason = r.bounded_text(16)?;
+        let body_bytes = r.num()?;
+        unit.delivery = Some(crate::record::DeliveryFacts::new(
+            &next,
+            (!reason.is_empty()).then_some(reason.as_str()),
+            body_bytes,
+        )?);
+        if r.done() {
+            return Some(unit);
         }
+        next = r.bounded_text(16)?;
+    }
+    if next == crate::record::MINTED_VIA_MARK {
         let (issuer, client) = if billing {
             (r.bounded_text(4096)?, r.bounded_text(4096)?)
         } else {
             (r.text()?, r.text()?)
         };
         unit.minted_via = Some(crate::record::MintedVia { issuer, client });
+        if r.done() {
+            return Some(unit);
+        }
+        next = r.bounded_text(16)?;
     }
+    if next != crate::record::DELEGATE_MARK {
+        return None;
+    }
+    unit.delegate = Some(read_delegate_tail(r, billing)?);
     Some(unit)
+}
+
+/// The delegate tail after its mark, as [`crate::journal::journal_body`] writes it. More ancestor
+/// ids than [`crate::record::DELEGATE_CHAIN_SLOTS`], a present flag other than 0 or 1, a ceiling
+/// beside an absent flag or a digest that is not 32 bytes refuses the record.
+fn read_delegate_tail(r: &mut Reader<'_>, billing: bool) -> Option<crate::record::DelegateFacts> {
+    fn text(r: &mut Reader<'_>, billing: bool) -> Option<String> {
+        if billing {
+            r.bounded_text(4096)
+        } else {
+            r.text()
+        }
+    }
+    let id = text(r, billing)?;
+    let links = usize::try_from(r.num()?).ok()?;
+    if links > crate::record::DELEGATE_CHAIN_SLOTS {
+        return None;
+    }
+    let mut chain = Vec::with_capacity(links);
+    for _ in 0..links {
+        chain.push(text(r, billing)?);
+    }
+    let exp = r.num()?;
+    let audience = r.opt_text()?;
+    let ceiling = match (r.num()?, r.num()?) {
+        (0, 0) => None,
+        (1, micros) if micros != 0 => Some(micros),
+        _ => return None,
+    };
+    let scope_digest = r.bytes()?.try_into().ok()?;
+    Some(crate::record::DelegateFacts {
+        id,
+        chain,
+        exp,
+        audience,
+        ceiling,
+        scope_digest,
+    })
 }
 
 fn read_source(r: &mut Reader<'_>) -> Option<QuantitySource> {

@@ -113,6 +113,7 @@ fn historical_running_audit_does_not_invent_selected_identity() {
         user: Some("captured-user".into()),
         labels: vec![("purpose".into(), "original".into())],
         minted_via: None,
+        delegate: None,
     });
     let serialized = busbar_contract::json::to_vec(&audit).unwrap();
     let decoded: crate::root::durability::RunningAudit =
