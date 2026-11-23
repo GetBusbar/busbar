@@ -105,7 +105,7 @@ fn record(billing: PartitionedBillingV1) -> AuditRecord {
             billing: Some(billing),
             ..UnitFacts::at(20000)
         },
-        linked_ms: 21000,
+        chained_ms: 21000,
         seq: 1,
         prev_hash: String::new(),
         recipe: Recipe::V9,
@@ -263,7 +263,7 @@ fn v9_chain(n: u64) -> Vec<AuditRecord> {
             let mut line = record(PartitionedBillingV1::new(facts(2)).unwrap());
             line.what.unit_key = UnitKey::new(k);
             line.seq = k;
-            line.linked_ms = 21_000 + k;
+            line.chained_ms = 21_000 + k;
             line.prev_hash = std::mem::take(&mut previous);
             line.hash = digest_record(&line);
             previous.clone_from(&line.hash);

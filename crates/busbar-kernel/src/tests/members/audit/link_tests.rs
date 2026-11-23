@@ -108,7 +108,7 @@ fn a_link_line_is_sha256_over_its_content_then_its_position() {
         let seq = i as u64 + 1;
         assert_eq!(line.recipe, Recipe::V8);
         assert_eq!(line.recipe.name(), "busbar.audit.link.v1");
-        assert_eq!((line.seq, line.linked_ms), (seq, LINKED_AT + seq));
+        assert_eq!((line.seq, line.chained_ms), (seq, LINKED_AT + seq));
         assert_eq!(line.signature, None, "a link line is signed by no one");
         assert_eq!(line.key_id, None);
 
@@ -152,7 +152,7 @@ fn a_link_chain_walks_and_catches_an_edit() {
         kind: AuditBreakKind::DigestMismatch,
     });
     let mut edited = lines.clone();
-    edited[1].linked_ms += 1;
+    edited[1].chained_ms += 1;
     assert_eq!(AuditChain::verify_chain(&edited), digest_mismatch, "date");
     let mut edited = lines.clone();
     edited[1].wall += 1;

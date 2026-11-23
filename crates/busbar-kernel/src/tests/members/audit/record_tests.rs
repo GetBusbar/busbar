@@ -87,7 +87,7 @@ fn frozen_record() -> busbar_kernel_audit::record::AuditRecord {
     );
     // An older recipe carries no link date (SEALING-FIX §3.1: `linked_ms` is 0 on every recipe
     // before the link line), so the frozen v4 record is the one its fixed journal bytes decode to.
-    record.linked_ms = 0;
+    record.chained_ms = 0;
     record.usage.rate_card_version = None;
     record.recipe = busbar_kernel_audit::recipe::Recipe::V4 {
         legacy_rate_card_version: 3,

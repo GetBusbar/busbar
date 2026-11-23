@@ -30,7 +30,7 @@ fn golden() -> [NotaryKeyRecord; 2] {
     let mut first = NotaryKeyRecord {
         node: 11,
         seq: 1,
-        linked_ms: 123,
+        chained_ms: 123,
         prev_link: Fingerprint::ZERO,
         fingerprint: Fingerprint::ZERO,
         certificate,

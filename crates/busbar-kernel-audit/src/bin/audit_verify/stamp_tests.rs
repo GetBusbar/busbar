@@ -527,7 +527,7 @@ fn certificate(
     let mut record = busbar_kernel_audit::NotaryKeyRecord {
         node: 21,
         seq,
-        linked_ms: 1700000000000,
+        chained_ms: 1700000000000,
         prev_link,
         fingerprint: Fingerprint::ZERO,
         certificate,
