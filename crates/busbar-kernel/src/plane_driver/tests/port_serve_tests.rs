@@ -70,6 +70,8 @@ enum It {
     UpPath(&'static str),
     UpEnd,
     Usage(&'static str, u64),
+    /// The plane's EXPECT of a class, in whole units.
+    Expect(&'static str, u64),
     Audit(&'static str),
     Fact(u32, &'static str),
     /// The request's projected conversation (`PlaneOut::Conversation`), as a hook sees it.
@@ -111,6 +113,11 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 amount: *amount,
                 scale: 0,
                 source: SRC_REPORTED,
+            },
+            It::Expect(class, amount) => PlaneOut::Expect {
+                class,
+                amount: *amount,
+                scale: 0,
             },
             It::Fact(k, v) => PlaneOut::Fact(*k, FactRef::Text(v)),
             It::Conversation(bytes) => PlaneOut::Conversation(bytes),
