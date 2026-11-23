@@ -143,7 +143,7 @@ async fn a_whole_proof_for_this_request_is_proven() {
     let key = Key::new();
     let access = token(&plane, Some(&key)).await;
     assert!(
-        busbar_kernel::auth::dpop::is_dpop_bound(&access),
+        crate::sender::seam_bound(&access),
         "a token request that carried a proof mints a token bound to its key"
     );
     let proof = key.proof("POST", RESOURCE, Some(&ath(&access)), now());
@@ -337,7 +337,7 @@ async fn an_unbound_token_is_never_proven() {
     let plane = plane().await;
     let key = Key::new();
     let bearer = token(&plane, None).await;
-    assert!(!busbar_kernel::auth::dpop::is_dpop_bound(&bearer));
+    assert!(!crate::sender::seam_bound(&bearer));
     let proof = key.proof("POST", RESOURCE, Some(&ath(&bearer)), now());
     assert_eq!(
         judged(&plane, &bearer, &proof).await,
