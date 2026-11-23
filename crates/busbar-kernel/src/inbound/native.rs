@@ -496,6 +496,7 @@ impl PhysicalConnection {
             phase: Mutex::new(Phase::Pending),
             preparation: Mutex::new(PreparationState::Unused),
             cancelled: CancellationToken::new(),
+            ending: tokio::sync::watch::Sender::new(None),
             revocation: Mutex::new(None),
             _request: request.clone(),
         });
@@ -592,6 +593,7 @@ struct StreamState {
     phase: Mutex<Phase>,
     preparation: Mutex<PreparationState>,
     cancelled: CancellationToken,
+    ending: tokio::sync::watch::Sender<Option<crate::plane_driver::port_session::SessionEnding>>,
     /// The watch on the revocation of the subject this request was admitted on, held while the
     /// request is live: a cancelled or retired request no longer cuts its connection.
     revocation: Mutex<Option<RevocationWatch>>,
@@ -619,6 +621,18 @@ pub struct StreamOwner {
     flows: Flows,
 }
 impl StreamOwner {
+    /// Ask this request's session to finish before its physical owner is cancelled.
+    pub fn end_session(&self, ending: crate::plane_driver::port_session::SessionEnding) {
+        self.state.ending.send_if_modified(|current| {
+            if current.is_some() {
+                false
+            } else {
+                *current = Some(ending);
+                true
+            }
+        });
+    }
+
     fn retire(&self) -> bool {
         let removed = {
             let mut flows = self.flows.lock().unwrap_or_else(PoisonError::into_inner);
@@ -863,6 +877,13 @@ impl RequestBinding {
         )?;
         *saved = Some(snapshot.clone());
         Ok(snapshot)
+    }
+    /// The retained core end, observed by the request's plane session.
+    pub fn ending(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Option<crate::plane_driver::port_session::SessionEnding>>
+    {
+        self.state.ending.subscribe()
     }
     pub async fn cancelled(&self) {
         self.state.cancelled.cancelled().await;

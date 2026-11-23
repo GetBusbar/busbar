@@ -124,6 +124,7 @@ fn usage_group_cfg() -> GroupCfg {
         scope: pool.map(busbar_contract::records::ScopeRef::pool),
         on_exhaust: None,
         downgrade_to: None,
+        on_exhaustion: None,
     };
     GroupCfg {
         limits: vec![

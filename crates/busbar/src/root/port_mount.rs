@@ -664,6 +664,16 @@ struct Seeing {
 }
 
 impl ClientSink for Seeing {
+    fn ending(
+        &self,
+    ) -> Option<
+        tokio::sync::watch::Receiver<
+            Option<busbar_kernel::plane_driver::port_session::SessionEnding>,
+        >,
+    > {
+        self.inner.ending()
+    }
+
     fn poll_items(
         &self,
         cx: &mut std::task::Context<'_>,
@@ -944,7 +954,6 @@ async fn answer(
                                 receipt,
                                 classes,
                                 busbar_kernel::plane_driver::FeeRefund::PlaneFeeUnits(fee_units),
-                                busbar_kernel::config::groups::ExhaustionMode::FinishUnit,
                             )
                             .map_err(|error| match error {
                                 NativeAdmissionError::Blocked(blocked) => {

@@ -7,8 +7,44 @@ use crate::plane_driver::request_admission::AdmittedRequest;
 
 pub struct AdmittedView {
     pub budgets: Vec<busbar_contract::hooks::BudgetBucketState>,
+    /// The least of `budgets` remaining, split by what a dry limit does to a live session unit.
+    pub session: SessionRemaining,
     /// Ordinary original-chain headroom, not the selected-resource governor's current policy.
     pub rate_headroom: Option<f64>,
+}
+
+/// The least budget remaining, in micros, over a unit's budget limits, split by what a limit running
+/// dry does to a live SESSION or STREAM unit: a `hard` limit (the default) cuts it at the checkpoint,
+/// a `finish` limit (`on_exhaustion: finish`) lets it finish. `None` = no such capped limit.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionRemaining {
+    pub hard: Option<i64>,
+    pub finish: Option<i64>,
+    /// The id of the `finish` limit `finish` was read from (its group bucket,
+    /// `group:<name>@<window>[#<pool>]`): the limit a session's overshoot is recorded against.
+    pub finish_limit: Option<busbar_contract::kept::Text>,
+}
+
+impl SessionRemaining {
+    /// Split `states` by the `finish` flag of the chain bucket each was read from, in order.
+    pub(crate) fn of<'a>(
+        states: &[busbar_contract::hooks::BudgetBucketState],
+        buckets: impl Iterator<Item = crate::cost::ChainBucket<'a>>,
+    ) -> Self {
+        let mut out = Self::default();
+        for (state, bucket) in states.iter().zip(buckets) {
+            let Some(remaining) = state.remaining_micros else {
+                continue;
+            };
+            if !bucket.budget_finish {
+                out.hard = Some(out.hard.map_or(remaining, |held| held.min(remaining)));
+            } else if out.finish.is_none_or(|held| remaining < held) {
+                out.finish = Some(remaining);
+                out.finish_limit = bucket.bucket_text.cloned();
+            }
+        }
+        out
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +86,7 @@ impl GovState {
         let mut budgets =
             self.ordinary_budget_state_buckets(request.cost(), buckets(), request.arrived());
         self.apply_observation_liability(&mut budgets);
+        let session = SessionRemaining::of(&budgets, buckets());
         let rate_headroom = self.rate_headroom_on(buckets(), request.arrived());
         // A record can be retired during a synchronous cache read; do not publish its view then.
         if !request.is_live() {
@@ -57,6 +94,7 @@ impl GovState {
         }
         Ok(AdmittedView {
             budgets,
+            session,
             rate_headroom,
         })
     }

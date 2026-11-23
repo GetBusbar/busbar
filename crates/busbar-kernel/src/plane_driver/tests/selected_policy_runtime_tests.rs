@@ -17,7 +17,7 @@ use busbar_ports::plane::{PlanePort, PlaneSession, RouteInfo, UsageClass};
 use busbar_ports::CallCx;
 
 use crate::auth::ChainVerdict;
-use crate::config::groups::{ExhaustionMode, GroupCfg};
+use crate::config::groups::GroupCfg;
 use crate::cost::CostModel;
 use crate::governance::current_credential::CurrentCredentialRefusal;
 use crate::governance::selected_policy::{
@@ -500,7 +500,6 @@ fn signed_selected_preparation_rechecks_current_policy_and_revocation_before_han
                         generation,
                         NonZeroU32::new(2).unwrap(),
                         FeeRefund::CallerStatus,
-                        ExhaustionMode::FinishUnit,
                     )
                     .unwrap();
                 *terminal_out.lock().unwrap() = Some(selected.terminal_receipt().unwrap());
@@ -895,7 +894,6 @@ fn a_selected_catalog_attempt_records_its_instance_qualified_pool() {
                         generation,
                         NonZeroU32::new(2).unwrap(),
                         FeeRefund::CallerStatus,
-                        ExhaustionMode::FinishUnit,
                     )
                     .unwrap();
                 let rollback = billing.admission_rollback(selected.request()).unwrap();
