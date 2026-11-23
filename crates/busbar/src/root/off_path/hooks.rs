@@ -10,7 +10,7 @@
 //!
 //! Off the request path (`off_path`): [`publish_images`] runs once per image preparation
 //! (`boot::images`, the start and every config apply), and the [`HookImageFacts`] answers are read by
-//! the kernel's configuration validation (`preflight`: hook references, ranking words, linked
+//! the kernel's configuration validation (`preflight`: hook references, ordering words, linked
 //! hooks), never by a request.
 
 use std::collections::{BTreeMap, BTreeSet};
