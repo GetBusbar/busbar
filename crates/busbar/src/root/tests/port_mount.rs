@@ -907,6 +907,7 @@ mod native_route_plan {
             &[],
             &Default::default(),
             &[],
+            &[],
         )
     }
 
