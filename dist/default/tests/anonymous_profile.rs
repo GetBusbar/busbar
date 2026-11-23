@@ -384,8 +384,8 @@ fn write_config(
         String::new()
     };
     // The streaming plane's own provider `rt` beside the llm plane's `mock`: its member is on a provider
-    // speaking its own word. A granted mint dials it (D9105); it answers no GA mint, and core issues
-    // no ticket to an anonymous caller anyway.
+    // speaking its own word. An anonymous caller's mint is refused before it dials it (PM
+    // plane-pin-streaming-anon-mint (a)), granted or not.
     let (realtime_entry, realtime_keyed) = realtime_entries(&upstream.url(""));
     std::fs::write(
         dir.join("providers.yaml"),
@@ -734,6 +734,14 @@ fn anonymous_profile_every_plane_serves_within_the_binding_and_refuses_outside_i
             minted.text()
         ));
     }
+    // Refused before anything dials the provider (PM plane-pin-streaming-anon-mint (a)): no
+    // outbound mint, no provider-side session, no cost.
+    let dials = upstream.posts("/v1/realtime/client_secrets");
+    if dials != 0 {
+        failures.push(format!(
+            "streaming: an anonymous mint dialled the provider {dials} time(s), want none"
+        ));
+    }
     // MCP: the session revision, within the grant (`probe`) and outside it (`other`).
     let session = mcp_open(node.data);
     let listed = mcp(node.data, &session, "tools/list", json!({}));
@@ -881,6 +889,14 @@ fn anonymous_matrix_every_plane_serves_the_granted_caller_and_refuses_the_ungran
                 denied.text()
             ));
         }
+    }
+    // Neither anonymous caller, granted or not, made the provider mint anything (PM
+    // plane-pin-streaming-anon-mint (a)): the refusal comes before any dial.
+    let dials = upstream.posts("/v1/realtime/client_secrets");
+    if dials != 0 {
+        failures.push(format!(
+            "streaming: an anonymous mint dialled the provider {dials} time(s), want none"
+        ));
     }
     // MCP: a session opens for either caller; the tool call is served under the grant and refused
     // without it, and only the served one reaches the upstream.
