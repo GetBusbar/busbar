@@ -467,6 +467,45 @@ fn exact_pool_member_projection_refuses_unknown_or_model_like_resource_facts() {
 }
 
 #[test]
+fn a_registration_descriptor_must_match_the_configured_backend_protocol() {
+    use busbar_kernel::plane_driver::port_upstream::TargetIdentity;
+
+    let upstreams: Arc<dyn Upstreams> = Arc::new(ConfiguredUpstreams::from_definitions(
+        BTreeMap::from([("shared".into(), upstream())]),
+    ));
+    let targets: Targets = Arc::new(|_, _| {
+        Some(MemberTarget {
+            identity: TargetIdentity::RegistrationDialect("ag-ui".into()),
+            registered_upstream: Some("shared".into()),
+            ..MemberTarget::bare()
+        })
+    });
+    let inventory = |protocol: &str| {
+        let mut registration = fact("chat", 1);
+        registration.forwards[0].wire_format = protocol.into();
+        ResourceInventory::build(
+            &caller(),
+            7,
+            vec!["pool".into()],
+            vec![registration],
+            Arc::clone(&upstreams),
+            Arc::clone(&targets),
+            1 << 20,
+        )
+    };
+    assert!(matches!(inventory("a2a"), Err(ResourceError::Upstream)));
+    let admitted = inventory("ag-ui").expect("matching backend");
+    admitted
+        .descriptor(1)
+        .unwrap()
+        .candidate()
+        .with_target(1, "a2a", "agent", |target| {
+            assert_eq!(target.dialect, "ag-ui");
+            assert_eq!(target.model, "agent");
+        });
+}
+
+#[test]
 fn actual_target_resolves_one_selected_descriptor_and_never_guesses_an_ambiguous_path() {
     let owner = caller();
     let inventory = build(&owner, vec![fact("chat", 1)]).unwrap();

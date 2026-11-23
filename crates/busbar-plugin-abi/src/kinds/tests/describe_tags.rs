@@ -64,6 +64,10 @@ fn plane_describe_tags() -> Vec<(&'static str, u16)> {
         ("D_MOUNT", p::D_MOUNT),
         ("D_OUTPUT_CONTENT_TYPE", p::D_OUTPUT_CONTENT_TYPE),
         ("D_ROUTE_EMPTY_WALK", p::D_ROUTE_EMPTY_WALK),
+        (
+            "D_REGISTRATION_DEFAULT_DIALECT",
+            p::D_REGISTRATION_DEFAULT_DIALECT,
+        ),
         ("D_METRIC_LABEL", p::D_METRIC_LABEL),
         ("ML_SLOT", p::ML_SLOT),
         ("ML_WORD", p::ML_WORD),

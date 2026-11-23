@@ -145,4 +145,9 @@ pub struct UpstreamTls {
 }
 pub trait Upstreams: Send + Sync + 'static {
     fn get(&self, name: &str) -> Option<std::sync::Arc<UpstreamDef>>;
+
+    /// The configured destination and its resolved backend dialect, if the registration supplies one.
+    fn registration(&self, name: &str) -> Option<(std::sync::Arc<UpstreamDef>, Option<&str>)> {
+        self.get(name).map(|definition| (definition, None))
+    }
 }

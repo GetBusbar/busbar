@@ -23,7 +23,7 @@ pub(crate) struct Live;
 pub(crate) struct Plane {
     decline: bool,
     well: bool,
-    seen: Mutex<Vec<(u32, String, String)>>,
+    seen: Mutex<Vec<(u32, String, String, String)>>,
 }
 
 fn nope() -> PortError {
@@ -98,10 +98,12 @@ impl Calls for Plane {
         t: &TargetIn<'_>,
         sink: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<Live, PortError> {
-        self.seen
-            .lock()
-            .unwrap()
-            .push((t.attempt, t.upstream.into(), t.model.into()));
+        self.seen.lock().unwrap().push((
+            t.attempt,
+            t.upstream.into(),
+            t.model.into(),
+            t.dialect.into(),
+        ));
         if self.decline {
             sink(PlaneOut::Attempt {
                 verdict: ATT_DECLINE,
@@ -159,7 +161,9 @@ impl ProbeFar for Members {
         (member < 2).then(|| Candidate {
             member_set: "pool".into(),
             qualified_member: "fixture-member".into(),
-            identity: crate::plane_driver::port_upstream::TargetIdentity::Registration,
+            identity: crate::plane_driver::port_upstream::TargetIdentity::RegistrationDialect(
+                "ag-ui".into(),
+            ),
             resource: None,
             upstream: format!("m{member}").into(),
             provider: "{}".into(),
@@ -210,7 +214,12 @@ async fn a_probe_asks_the_plane_about_that_member_and_reports_what_it_found() {
     probes.probe(1, Duration::from_secs(1)).await;
     assert_eq!(
         *plane.seen.lock().unwrap(),
-        vec![(1, "m1".to_owned(), "probe-model".to_owned())]
+        vec![(
+            1,
+            "m1".to_owned(),
+            "probe-model".to_owned(),
+            "ag-ui".to_owned()
+        )]
     );
     assert_eq!(
         *far.reported.lock().unwrap(),

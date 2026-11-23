@@ -299,6 +299,7 @@ pub fn decode_describe(
     let mut charges: Vec<&[u8]> = Vec::new();
     let (mut public_url_path, mut caller_upstreams_path) = (false, false);
     let mut route_auth_path = false;
+    let mut registration_default = None;
     for rec in describe {
         let rec = rec.map_err(|_| DescribeInvalid("describe"))?;
         match rec.tag {
@@ -374,6 +375,15 @@ pub fn decode_describe(
                     return Err(bad);
                 }
                 d.dialects.push(word.into());
+            }
+            t::D_REGISTRATION_DEFAULT_DIALECT => {
+                let bad = DescribeInvalid("describe.registration_default_dialect");
+                if registration_default
+                    .replace(rec.text().map_err(|_| bad)?)
+                    .is_some()
+                {
+                    return Err(bad);
+                }
             }
             t::D_TICK_S => {
                 let bad = DescribeInvalid("describe.tick_s");
@@ -762,6 +772,9 @@ pub fn decode_describe(
         .all(|route| d.routes.iter().any(|r| r.route == *route))
     {
         return Err(DescribeInvalid("describe.refusal_envelope"));
+    }
+    if registration_default.is_some_and(|word| !d.dialects.iter().any(|d| d.as_ref() == word)) {
+        return Err(DescribeInvalid("describe.registration_default_dialect"));
     }
     if !d
         .route_spans
@@ -3399,6 +3412,27 @@ mod tests {
 
     fn bad(tag: u16) -> FaultReason {
         FaultReason::BadRecords(RecErr::Unknown(tag))
+    }
+
+    #[test]
+    fn the_registration_default_names_one_declared_dialect_in_any_order() {
+        let decode = |words: &[&str]| {
+            let mut r = Reply::new();
+            route(&mut r, 1, POST, 0, p::AUTH_PRINCIPAL, "/run");
+            for word in words {
+                r.put_text(t::D_REGISTRATION_DEFAULT_DIALECT, word).unwrap();
+            }
+            r.put_text(t::D_DIALECT, "ag-ui").unwrap();
+            r.put_text(t::D_DIALECT, "a2a").unwrap();
+            describe(&r, p::ALL, 0)
+        };
+        assert!(decode(&["a2a"]).is_ok());
+        for invalid in [&["missing"][..], &["a2a", "ag-ui"], &["a2a", "a2a"]] {
+            assert_eq!(
+                decode(invalid).unwrap_err(),
+                DescribeInvalid("describe.registration_default_dialect")
+            );
+        }
     }
 
     #[test]
