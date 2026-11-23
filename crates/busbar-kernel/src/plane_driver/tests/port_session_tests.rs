@@ -1849,3 +1849,60 @@ fn the_open_body_tag_outside_exchange_zero_of_a_message_session_on_a_carrier_wit
         "UP_OPEN in the request answer is BadRecords"
     );
 }
+
+/// A DATA unit drives the realtime call's rendezvous only: one RV_ACCEPT in the whole session, then
+/// RV_REMOTE for the leg mirroring it. Any other flag word, a second accept (in the same answer or a
+/// later one), and an RV_REMOTE before any accept are refused; an answer stating none is untouched.
+#[test]
+fn a_data_unit_drives_one_accepted_rendezvous_and_its_remote_answer_only() {
+    use super::super::port_intents::{Intent, Lent};
+    use super::Once;
+    use busbar_plugin_abi::plane::{RV_ACCEPT, RV_REMOTE};
+    let mut lent = Lent::default();
+    let description = lent.put(b"v=0\r\n");
+    let rv = |exchange: u32, flags: u32| Intent::Rendezvous {
+        exchange,
+        flags,
+        description,
+    };
+
+    // Taken: the accept, then the remote answer, as plane-streaming's call door states them.
+    let mut once = Once::default();
+    assert!(once.data_rendezvous(&[]), "no rendezvous: untouched");
+    assert!(
+        once.data_rendezvous(&[rv(1, RV_ACCEPT)]),
+        "the caller's offer"
+    );
+    assert!(
+        once.data_rendezvous(&[rv(0, RV_REMOTE)]),
+        "the far end's answer"
+    );
+    assert!(once.data_rendezvous(&[]), "no rendezvous after: untouched");
+    // Refused: a second accept in a later answer.
+    assert!(
+        !once.data_rendezvous(&[rv(2, RV_ACCEPT)]),
+        "a second accept"
+    );
+
+    // Taken: accept and remote in one answer.
+    let mut once = Once::default();
+    assert!(once.data_rendezvous(&[rv(1, RV_ACCEPT), rv(0, RV_REMOTE)]));
+
+    // Refused, each in a fresh session.
+    for (what, intents) in [
+        ("remote before any accept", vec![rv(0, RV_REMOTE)]),
+        (
+            "remote stated ahead of its accept",
+            vec![rv(0, RV_REMOTE), rv(1, RV_ACCEPT)],
+        ),
+        (
+            "two accepts in one answer",
+            vec![rv(1, RV_ACCEPT), rv(2, RV_ACCEPT)],
+        ),
+        ("no flag", vec![rv(1, 0)]),
+        ("both flags", vec![rv(1, RV_ACCEPT | RV_REMOTE)]),
+        ("an unknown flag", vec![rv(1, RV_ACCEPT | 4)]),
+    ] {
+        assert!(!Once::default().data_rendezvous(&intents), "{what}");
+    }
+}

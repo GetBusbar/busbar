@@ -2031,6 +2031,8 @@ enum Write {
     Delete(u32),
     /// A COMMIT of one REC_PUT carrying these flags.
     Commit(u32),
+    /// One RENDEZVOUS per flag word, in order, each with an SDP description.
+    Rendezvous(&'static [u32]),
 }
 
 /// The fixture plane, answering its request with one record write.
@@ -2075,6 +2077,15 @@ impl crate::plane_driver::port_session::Calls for WritingCalls {
                     check: 1,
                     ops: Records::new(ops.as_bytes()),
                 });
+            }
+            Write::Rendezvous(each) => {
+                for &flags in each {
+                    sink(PlaneOut::Rendezvous {
+                        exchange: 1,
+                        flags,
+                        description: "v=0\r\n",
+                    });
+                }
             }
         }
         sink(PlaneOut::Respond { status: 200 });
@@ -2151,69 +2162,93 @@ async fn native_data_record_writes_must_be_caller_scoped() {
         (Write::Delete(LK_CALLER), true),
         (Write::Commit(REC_CALLER), true),
     ] {
-        // One fixture per request: a replayed request would be refused before the plane is asked.
-        let f = fixture_with(true, false, Vec::new());
-        let (request, wire, cx, _owner) = arrival(&f, 1);
-        let authorized = f
-            .route
-            .prepare_test(request, wire, cx)
-            .await
-            .unwrap()
-            .complete()
-            .await
-            .unwrap();
-        let mut allocation = NativeDataAllocation::register(authorized).unwrap();
-        let audit = audit_custody(&mut allocation);
-        let pending = Arc::new(allocation.into_pending(|_| panic!("no money is asked here")));
-        let calls = WritingCalls(PlaneCalls(AtomicUsize::new(0), false), write);
-        let effects = DataEffects(&pending);
-        let withheld = pending.withheld();
-        let begun = pending
-            .snapshot()
-            .with_auth_input(|request| {
-                let lent: Vec<_> = request
-                    .headers
-                    .iter()
-                    .filter(|field| {
-                        !withheld
-                            .iter()
-                            .any(|carrier| carrier.eq_ignore_ascii_case(field.name.get()))
-                    })
-                    .copied()
-                    .collect();
-                crate::plane_driver::port_session::Task::begin(
-                    &calls,
-                    &busbar_ports::plane::PlaneIn {
-                        route: pending.route(),
-                        flags: 0,
-                        auth: AUTH_PRINCIPAL,
-                        method: request.method,
-                        path: request.path,
-                        query: request.query,
-                        headers: &lent,
-                        identity: pending.identity().identity_records(),
-                        request_id: pending.binding().invocation().request_id().get(),
-                        carrier: 0,
-                        work: "",
-                        ticket_record: &[],
-                    },
-                    request.body,
-                    &effects,
-                )
-                .map(|_| ())
-            })
-            .unwrap();
-        if taken {
-            assert!(begun.is_ok(), "{write:?}: {begun:?}");
-        } else {
-            assert!(
-                matches!(begun, Err(SessionError::NotDriven)),
-                "{write:?} is refused on a DATA unit: {begun:?}"
-            );
-        }
-        assert!(pending.execution().is_none(), "{write:?}: nothing ran");
-        drop(audit);
+        written_on_a_data_unit(write, taken).await;
     }
+}
+
+/// A DATA request's RENDEZVOUS (the realtime call's SDP door): the caller's one offer (RV_ACCEPT) is
+/// taken and held by the pending screen until admission; an RV_REMOTE with no accept before it, a
+/// second accept, and any other flag word end the session before anything is admitted.
+#[tokio::test]
+async fn native_data_rendezvous_is_one_accepted_offer() {
+    use busbar_plugin_abi::plane::{RV_ACCEPT, RV_REMOTE};
+    for (write, taken) in [
+        (Write::Rendezvous(&[RV_ACCEPT]), true),
+        (Write::Rendezvous(&[RV_ACCEPT, RV_REMOTE]), true),
+        (Write::Rendezvous(&[RV_REMOTE]), false),
+        (Write::Rendezvous(&[RV_ACCEPT, RV_ACCEPT]), false),
+        (Write::Rendezvous(&[0]), false),
+        (Write::Rendezvous(&[RV_ACCEPT | RV_REMOTE]), false),
+    ] {
+        written_on_a_data_unit(write, taken).await;
+    }
+}
+
+/// One DATA request whose plane answers with `write`: `taken` begins the session, else it ends with
+/// `NotDriven`; either way nothing runs.
+async fn written_on_a_data_unit(write: Write, taken: bool) {
+    // One fixture per request: a replayed request would be refused before the plane is asked.
+    let f = fixture_with(true, false, Vec::new());
+    let (request, wire, cx, _owner) = arrival(&f, 1);
+    let authorized = f
+        .route
+        .prepare_test(request, wire, cx)
+        .await
+        .unwrap()
+        .complete()
+        .await
+        .unwrap();
+    let mut allocation = NativeDataAllocation::register(authorized).unwrap();
+    let audit = audit_custody(&mut allocation);
+    let pending = Arc::new(allocation.into_pending(|_| panic!("no money is asked here")));
+    let calls = WritingCalls(PlaneCalls(AtomicUsize::new(0), false), write);
+    let effects = DataEffects(&pending);
+    let withheld = pending.withheld();
+    let begun = pending
+        .snapshot()
+        .with_auth_input(|request| {
+            let lent: Vec<_> = request
+                .headers
+                .iter()
+                .filter(|field| {
+                    !withheld
+                        .iter()
+                        .any(|carrier| carrier.eq_ignore_ascii_case(field.name.get()))
+                })
+                .copied()
+                .collect();
+            crate::plane_driver::port_session::Task::begin(
+                &calls,
+                &busbar_ports::plane::PlaneIn {
+                    route: pending.route(),
+                    flags: 0,
+                    auth: AUTH_PRINCIPAL,
+                    method: request.method,
+                    path: request.path,
+                    query: request.query,
+                    headers: &lent,
+                    identity: pending.identity().identity_records(),
+                    request_id: pending.binding().invocation().request_id().get(),
+                    carrier: 0,
+                    work: "",
+                    ticket_record: &[],
+                },
+                request.body,
+                &effects,
+            )
+            .map(|_| ())
+        })
+        .unwrap();
+    if taken {
+        assert!(begun.is_ok(), "{write:?}: {begun:?}");
+    } else {
+        assert!(
+            matches!(begun, Err(SessionError::NotDriven)),
+            "{write:?} is refused on a DATA unit: {begun:?}"
+        );
+    }
+    assert!(pending.execution().is_none(), "{write:?}: nothing ran");
+    drop(audit);
 }
 
 /// What a forwarded plane's piece answer opens beside exchange 0: a further exchange (UP_NEW), and
