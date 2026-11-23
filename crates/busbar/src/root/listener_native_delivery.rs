@@ -422,6 +422,10 @@ impl RegisteredResponse {
         // A4 design 3: the request's stamp (what the data chain's responders said) is written onto every
         // answer's head before it is composed: a plane's answer, core's refusal or the responded answer.
         let mut response = response;
+        let session_limit = response
+            .extensions()
+            .get::<Arc<super::handover::MessageKinds>>()
+            .map(|kinds| Arc::clone(kinds.limit()));
         if let Some(stamp) = binding.stamp() {
             super::answer::stamp_head(&mut response, stamp);
         }
@@ -472,6 +476,9 @@ impl RegisteredResponse {
                     continue;
                 }
                 outlet.send(piece).await?;
+            }
+            if session_limit.as_ref().is_some_and(|limit| limit.reached()) {
+                return Err(InputError::Delivery(ResponseStop::Deadline));
             }
             if !response.eof() {
                 return Err(InputError::Delivery(ResponseStop::Integrity));
@@ -547,19 +554,36 @@ impl RegisteredResponse {
         // request's effect gate (`NativeDataEffectGate`, `Phase::Executing`) follows the same
         // bound, else a session would be relayed past the time its usage can be stated
         // (ENGINE-OPEN-3).
-        let result = tokio::select! {
+        let mut result = tokio::select! {
             result = run => result,
             _ = binding.cancelled() => Err(InputError::Delivery(ResponseStop::Cancelled)),
             _ = tokio::time::sleep_until(deadline) => Err(InputError::Delivery(ResponseStop::Deadline)),
         };
+        let deadline_cut = matches!(
+            result,
+            Err(InputError::Delivery(ResponseStop::Deadline)) | Err(InputError::Body(_))
+        ) && session_limit.as_ref().is_some_and(|limit| limit.reached());
+        if deadline_cut {
+            // Publish all remaining pieces, then close this feed. The adopted driver sees
+            // its EOF only after flushing those pieces and closes CR_TIMEOUT there.
+            if let Err(error) = outlet.fed().await {
+                result = Err(error);
+            }
+        }
         // The selected branch has dropped/joined this sole reader and piece producer; no Drop is
         // reported as successful EOF. A stopped producer uses the separate retired observation.
         drop(outlet);
-        if result.is_err() {
+        if result.is_err() && !deadline_cut {
             finalizer.cancel().cancel(ResponseStop::Cancelled);
             input.retired();
         }
         let snapshot = delivery.watch.terminal().await;
+        if deadline_cut {
+            // Only the retired writer may release the request's owners after the last
+            // messages. Cancelling earlier could reset a feed with queued pieces.
+            finalizer.cancel().cancel(ResponseStop::Deadline);
+            input.retired();
+        }
         CompletedResponse {
             delivery,
             snapshot,
