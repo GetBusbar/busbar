@@ -210,6 +210,7 @@ fn binding(instance: &str, callback: Option<&str>) -> UpstreamAuth {
         caller: true,
         scoped: false,
         per_request: false,
+        framed: false,
     }
 }
 
