@@ -81,7 +81,7 @@ impl PortDoor {
         let parts = DoorParts {
             label: label.into(),
             timeout,
-            streams: stream_ids(port.streams()),
+            flows: stream_ids(port.streams()),
             routes: routes(port.scopes()),
             public_routes: public_routes(port.scopes()),
         };
