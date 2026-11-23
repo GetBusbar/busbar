@@ -26,9 +26,8 @@ mod e2e_support;
 
 use std::collections::BTreeSet;
 
-use busbar_contract::json::json;
+use busbar_contract::json::{json, JsonValueTrait as _, Value};
 use e2e_support::{chat_answer, post_json, Deployment, Key, Node, Scripted};
-use serde_json::Value;
 
 /// The model `e2e_support::llm` configures, and the pool over it.
 const MODEL: &str = "test-model";
@@ -58,7 +57,7 @@ fn chat(model: &str) -> Vec<u8> {
 /// One operator read on the admin listener, with its status and its body as JSON.
 fn admin(node: &Node, path: &str) -> (u16, Value) {
     let reply = node.operator("GET", path, None);
-    let body = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
+    let body = busbar_contract::json::parse_value(&reply.body).unwrap_or_default();
     (reply.status, body)
 }
 
@@ -93,7 +92,9 @@ fn served_node(tag: &str) -> (Scripted, Node, Key) {
 fn records(node: &Node, key: &Key) -> Vec<Value> {
     node.settled(key, DIRECT + THROUGH_POOL)
         .iter()
-        .map(|record| serde_json::from_str(&record.to_string()).expect("a record is JSON"))
+        .map(|record| {
+            busbar_contract::json::parse_value(record.to_string().as_bytes()).expect("a record is JSON")
+        })
         .collect()
 }
 
@@ -125,7 +126,7 @@ fn llm_kind_row(node: &Node) -> Value {
 fn declared(kind_row: &Value) -> BTreeSet<String> {
     kind_row["record_attributes"]["properties"]
         .as_object()
-        .map(|properties| properties.keys().cloned().collect())
+        .map(|properties| properties.iter().map(|(name, _)| name.to_owned()).collect())
         .unwrap_or_default()
 }
 
@@ -175,13 +176,14 @@ mod e2e_records_attributes {
                 );
             }
             assert!(
-                record["provider"].is_string() || record["provider"].is_null(),
+                record["provider"].is_str() || record["provider"].is_null(),
                 "`provider` stays a core member (the providers library, D.4): {record}"
             );
             let attributes = record["attributes"]
                 .as_object()
                 .unwrap_or_else(|| panic!("a record states its attributes: {record}"));
-            let held: BTreeSet<String> = attributes.keys().cloned().collect();
+            let held: BTreeSet<String> =
+                attributes.iter().map(|(name, _)| name.to_owned()).collect();
             assert!(
                 held.is_subset(&facts) && held.contains("model"),
                 "a record carries only the declared attributes, `model` always: {record}"
@@ -191,7 +193,7 @@ mod e2e_records_attributes {
                 Some(subject(record).as_str()),
                 "`model` is the member that served the unit, the subject of its lane: {record}"
             );
-            if attributes.get("pool").and_then(Value::as_str) == Some(POOL) {
+            if attributes.get(&"pool").and_then(Value::as_str) == Some(POOL) {
                 through_pool += 1;
             }
         }

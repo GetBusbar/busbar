@@ -231,6 +231,37 @@ pub fn installed_exporter_rows(manifest: &str) -> Vec<(String, Vec<String>)> {
     out
 }
 
+/// The manifest table that names, by its 1.5.5 telemetry role, the installed exporter a 1.x marker names.
+pub const INSTALLED_EXPORTER_ROLES_TABLE: &str = "package.metadata.busbar.installed-exporter-roles";
+
+/// The 1.5.5 telemetry roles [`INSTALLED_EXPORTER_ROLES_TABLE`] may state (`busbar_migrate::ExporterRoles`).
+pub const EXPORTER_ROLES: [&str; 2] = ["metrics", "traces"];
+
+/// THE INSTALLED EXPORTER ROLE TABLE: `(role, the 1.5.5 module word)` for each row of
+/// [`INSTALLED_EXPORTER_ROLES_TABLE`], in manifest order. A row is `<role> = "<word>"`: one of [`EXPORTER_ROLES`]
+/// and the `module:` word of the installed exporter that served it in 1.5.5, which the 1.x markers name.
+/// Refused: a role not in [`EXPORTER_ROLES`], a role stated twice, and a word no installed exporter row names.
+pub fn installed_exporter_role_rows(manifest: &str) -> Vec<(String, String)> {
+    let installed = installed_exporter_rows(manifest);
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (role, word) in metadata_map(manifest, INSTALLED_EXPORTER_ROLES_TABLE) {
+        assert!(
+            EXPORTER_ROLES.contains(&role.as_str()),
+            "Cargo.toml: `[{INSTALLED_EXPORTER_ROLES_TABLE}]` states `{role}`, not one of {EXPORTER_ROLES:?}"
+        );
+        assert!(
+            !out.iter().any(|(known, _)| *known == role),
+            "Cargo.toml: `[{INSTALLED_EXPORTER_ROLES_TABLE}]` states `{role}` twice"
+        );
+        assert!(
+            installed.iter().any(|(_, words)| words.contains(&word)),
+            "Cargo.toml: `[{INSTALLED_EXPORTER_ROLES_TABLE}]` role `{role}` names `{word}`, no installed exporter's word"
+        );
+        out.push((role, word));
+    }
+    out
+}
+
 /// The manifest table that names the plugins this distribution RETIRED (decision 16): what they did is now the
 /// engine's own, so a deployment that still names one is told so and is otherwise unaffected.
 pub const RETIRED_TABLE: &str = "package.metadata.busbar.retired-plugins";
@@ -599,6 +630,17 @@ pub fn linked_source(
         out.push_str(&format!(
             "    crate::root::migrate::InstalledExporter {{ identity: {identity:?}, words: &{words:?} }},\n"
         ));
+    }
+    out.push_str("];\n");
+
+    // THE INSTALLED EXPORTER ROLE TABLE: in every build, beside the installed exporter table it names words of.
+    out.push_str(
+        "/// The installed exporters the 1.x markers name, by 1.5.5 telemetry role\n\
+         /// (`[package.metadata.busbar.installed-exporter-roles]`): each role and its exporter's 1.5.5 word.\n\
+         static INSTALLED_EXPORTER_ROLES: &[(&str, &str)] = &[\n",
+    );
+    for (role, word) in installed_exporter_role_rows(manifest) {
+        out.push_str(&format!("    ({role:?}, {word:?}),\n"));
     }
     out.push_str("];\n");
 

@@ -199,7 +199,7 @@ impl KernelServices {
         // grant for another counterparty, or one whose verbs do not admit this ruling decides
         // nothing.
         let granted = self
-            .trust_decisions
+            .trust_rulings
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&(caller.incarnation().clone(), ticket))

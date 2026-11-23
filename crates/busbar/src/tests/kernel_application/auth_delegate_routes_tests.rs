@@ -19,7 +19,7 @@ const AUDIENCE: &str = "https://api.example.com/resource";
 
 /// The shipped root's deployment over the actual store, with `auth.policy` as given and the
 /// native data chain `keys` installed as root installs it.
-async fn deployment(name: &str, policy: serde_json::Value) -> Arc<busbar_kernel::state::App> {
+async fn deployment(name: &str, policy: json::Value) -> Arc<busbar_kernel::state::App> {
     crate::dist_root_install::install();
     let library_path = plugins::application_store_library();
     let module = plugins::native_image(&library_path).name;
@@ -35,7 +35,7 @@ async fn deployment(name: &str, policy: serde_json::Value) -> Arc<busbar_kernel:
     std::fs::write(&operator_secret, "admintok").expect("normal configured operator secret");
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([7u8; 32])).expect("write the configured signing key");
-    let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
+    let deploy = busbar_kernel::config::deploy_from_deserializer(&json::json!({
         "providers": {},
         "identity-providers": {
             (operator): { "module": operator, "settings": { "sha256": plugins::operator_sha256_of(&operator_secret) } }
@@ -91,8 +91,8 @@ async fn deployment(name: &str, policy: serde_json::Value) -> Arc<busbar_kernel:
 }
 
 /// `delegated_mint` enabled for every key carrying [`LABEL`].
-fn enabled() -> serde_json::Value {
-    serde_json::json!({
+fn enabled() -> json::Value {
+    json::json!({
         "delegated_mint": {
             "enabled": true,
             "principals": { "labels": { (LABEL.0): LABEL.1 } },
@@ -195,7 +195,7 @@ async fn answer(
 }
 
 fn ask(items: &[&str], ttl_secs: u64) -> Vec<u8> {
-    serde_json::to_vec(&serde_json::json!({
+    json::to_vec(&json::json!({
         "scopes": { KIND: items },
         "ttl_secs": ttl_secs,
     }))
@@ -330,7 +330,7 @@ async fn an_audience_bound_key_whose_audience_is_not_protected_is_the_one_401_at
 /// not an unknown route.
 #[tokio::test]
 async fn a_mint_with_delegated_mint_disabled_is_403_with_its_stable_code() {
-    let app = deployment("plane-a-delegate-disabled", serde_json::json!({})).await;
+    let app = deployment("plane-a-delegate-disabled", json::json!({})).await;
     let gov = app
         .governance
         .as_ref()

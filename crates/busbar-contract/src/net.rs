@@ -511,7 +511,7 @@ impl UrlFamily {
     #[must_use]
     pub fn of(scheme: &str) -> Self {
         // This is URL grammar, independent of which transport products are installed.
-        // `http` supplies the HTTP scheme vocabulary; RFC 6455 supplies its WebSocket twins.
+        // `http` supplies the HTTP scheme vocabulary; RFC 6455 supplies its ws and wss twins.
         static WEB: std::sync::LazyLock<[http::uri::Scheme; 4]> = std::sync::LazyLock::new(|| {
             [
                 http::uri::Scheme::HTTP,

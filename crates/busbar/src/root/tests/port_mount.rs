@@ -1042,6 +1042,7 @@ mod native_route_plan {
     /// fragment seated the served document is the core document byte for byte.
     #[tokio::test]
     async fn a_seated_planes_admin_routes_are_in_the_served_openapi_and_its_kinds_row() {
+        use busbar_contract::json::JsonValueTrait as _;
         let core = Arc::new(KernelServices::new());
         let mut stats = Plane::admin(&[(3, METHOD_GET, "/stats")]);
         Arc::get_mut(&mut stats).expect("unshared").openapi = Some(
@@ -1055,8 +1056,8 @@ mod native_route_plan {
             busbar_kernel::export::plugin::Exports::default(),
         )
         .expect("one plane's admin route is published");
-        let served: serde_json::Value = serde_json::from_str(
-            &busbar_core_admin::test_support::openapi_json_for(&published.port_seats),
+        let served = busbar_contract::json::parse_value(
+            busbar_core_admin::test_support::openapi_json_for(&published.port_seats).as_bytes(),
         )
         .expect("the served document is JSON");
         let path = busbar_kernel::api::ap("/stats");
@@ -1070,8 +1071,10 @@ mod native_route_plan {
             served["components"]["schemas"]["PlaneStats"]["type"], "object",
             "the plane's schemas are served"
         );
-        let core_doc: serde_json::Value =
-            serde_json::from_str(&busbar_core_admin::test_support::openapi_json()).unwrap();
+        let core_doc = busbar_contract::json::parse_value(
+            busbar_core_admin::test_support::openapi_json().as_bytes(),
+        )
+        .unwrap();
         for (core_path, item) in core_doc["paths"].as_object().unwrap() {
             assert_eq!(
                 &served["paths"][core_path], item,
@@ -1079,20 +1082,26 @@ mod native_route_plan {
             );
         }
 
-        let routes: serde_json::Value = serde_json::from_str(
-            &busbar_core_admin::test_support::plane_routes_json(&published.port_seats, "alpha"),
+        let routes = busbar_contract::json::parse_value(
+            busbar_core_admin::test_support::plane_routes_json(&published.port_seats, "alpha")
+                .as_bytes(),
         )
         .unwrap();
         assert_eq!(
             routes,
-            serde_json::json!([{ "route": 3, "path": path, "methods": ["GET"] }]),
+            busbar_contract::json::json!([{ "route": 3, "path": path, "methods": ["GET"] }]),
             "the plane's kinds row lists its admin routes"
         );
-        let none: serde_json::Value = serde_json::from_str(
-            &busbar_core_admin::test_support::plane_routes_json(&published.port_seats, "beta"),
+        let none = busbar_contract::json::parse_value(
+            busbar_core_admin::test_support::plane_routes_json(&published.port_seats, "beta")
+                .as_bytes(),
         )
         .unwrap();
-        assert_eq!(none, serde_json::json!([]), "another instance has none");
+        assert_eq!(
+            none,
+            busbar_contract::json::json!([]),
+            "another instance has none"
+        );
 
         let data_only = busbar_kernel::export::plugin::assemble_routes(
             app(ConfigTables::default()),

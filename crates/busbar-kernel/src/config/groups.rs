@@ -443,7 +443,7 @@ impl<'de> Deserialize<'de> for OnExhaust {
 }
 
 /// What a dry BUDGET limit does to a live SESSION or STREAM unit (a unit that opened a session:
-/// realtime voice, a framed session, a held stream). Absent, the default: the unit is CUT at
+/// a duplex session, a framed session, a held stream). Absent, the default: the unit is CUT at
 /// the usage checkpoint that dries the limit. `finish` is the per-limit opt-in that lets it finish
 /// (still bounded by `session_max_secs`); the overshoot is recorded. A request unit always finishes
 /// (W2f), whatever its limits say.

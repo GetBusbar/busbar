@@ -9,6 +9,7 @@ mod common;
 use std::path::PathBuf;
 
 use base64::Engine as _;
+use busbar_contract::json::JsonValueTrait as _;
 use common::chat_spend::{self, http, Gateway};
 
 const REQUEST: &str = r#"{"scopes":{"entry":["read"]},"ttl_secs":300}"#;
@@ -113,7 +114,7 @@ credentialproof: {{}}
         gateway.ready().expect("credential fixture node boots");
         let (status, json) = gateway.admin("POST", "/api/v1/admin/keys", Some(r#"{"name":"parent","allowed_credentialproof":["read","write"],"allowed_pools":["*"],"labels":{"team":"fixture"}}"#));
         assert!(status < 300, "parent mint HTTP {status}");
-        let body: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let body = busbar_contract::json::parse_value(json.as_bytes()).unwrap();
         let parent = body["token"].as_str().unwrap().to_owned();
         Self {
             gateway,
@@ -146,14 +147,14 @@ fn loaded_plane_mints_narrows_and_revokes() {
         .split_once('.')
         .unwrap()
         .0;
-    let claims: serde_json::Value = serde_json::from_slice(
+    let claims = busbar_contract::json::parse_value(
         &base64::engine::general_purpose::URL_SAFE_NO_PAD
             .decode(payload)
             .unwrap(),
     )
     .unwrap();
     assert_eq!(claims["via"], "plugin:credentialproof");
-    assert_eq!(claims["sc"], serde_json::json!({"entry":["read"]}));
+    assert_eq!(claims["sc"], busbar_contract::json::json!({"entry":["read"]}));
     assert_eq!(
         node.call("/proof/read", Some(token), ""),
         (200, "admitted".into())

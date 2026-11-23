@@ -304,7 +304,7 @@ fn row_counts(b: &UsageBreakdown) -> impl Iterator<Item = (&'static str, Count)>
     .filter(|(_, quantity)| !quantity.is_zero())
 }
 
-pub fn derive_spend_micros_row_at_card(
+pub fn derive_spend_micros_row_at_rate_card(
     view: &busbar_kernel::cost::HistoryView<'_>,
     arrived_ms: u64,
     _rate_card: &busbar_kernel::cost::RateCard,
@@ -321,7 +321,7 @@ pub fn derive_spend_micros_row_at_card(
     .spend_micros_in_view(arrived_ms, view)
 }
 
-pub fn derive_spend_micros_row_classes_at_card<C: Copy + Into<Count>>(
+pub fn derive_spend_micros_row_classes_at_rate_card<C: Copy + Into<Count>>(
     view: &busbar_kernel::cost::HistoryView<'_>,
     arrived_ms: u64,
     _rate_card: &busbar_kernel::cost::RateCard,
@@ -336,8 +336,9 @@ pub fn derive_spend_micros_row_classes_at_card<C: Copy + Into<Count>>(
 #[cfg(any(test, feature = "test-support"))]
 pub mod read_path_money {
     pub use super::{
-        derive_spend_micros_row, derive_spend_micros_row_at_card, derive_spend_micros_row_classes,
-        derive_spend_micros_row_classes_at_card, row_lane, row_priced_at_ms,
+        derive_spend_micros_row, derive_spend_micros_row_at_rate_card,
+        derive_spend_micros_row_classes, derive_spend_micros_row_classes_at_rate_card, row_lane,
+        row_priced_at_ms,
     };
 
     pub use crate::v1::contract::UsageBreakdown;

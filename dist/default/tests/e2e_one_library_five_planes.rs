@@ -40,6 +40,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use busbar_contract::json::{json, JsonValueMutTrait as _, JsonValueTrait as _, Value};
 use common::upstream;
 
 /// The operator's admin token; [`ADMIN_TOKEN_SHA256`] is its digest.
@@ -65,8 +66,8 @@ const REVISION: &str = "2025-06-18";
 const AGENT_ROOT_SEED: u8 = 15;
 
 /// The tool's input schema, as the MCP mock lists it.
-fn ping_schema() -> serde_json::Value {
-    serde_json::json!({
+fn ping_schema() -> Value {
+    json!({
         "type": "object",
         "properties": { "label": { "type": "string" } },
         "additionalProperties": false,
@@ -74,22 +75,20 @@ fn ping_schema() -> serde_json::Value {
 }
 
 /// The canonical text of `value`: object members in key order, no whitespace.
-fn canonical(value: &serde_json::Value) -> String {
-    match value {
-        serde_json::Value::Object(map) => {
-            let mut members: Vec<_> = map.iter().collect();
-            members.sort_by(|a, b| a.0.cmp(b.0));
-            let body: Vec<String> = members
-                .into_iter()
-                .map(|(k, v)| format!("{}:{}", serde_json::Value::from(k.as_str()), canonical(v)))
-                .collect();
-            format!("{{{}}}", body.join(","))
-        }
-        serde_json::Value::Array(items) => {
-            let body: Vec<String> = items.iter().map(canonical).collect();
-            format!("[{}]", body.join(","))
-        }
-        other => other.to_string(),
+fn canonical(value: &Value) -> String {
+    if let Some(map) = value.as_object() {
+        let mut members: Vec<_> = map.iter().collect();
+        members.sort_by(|a, b| a.0.cmp(b.0));
+        let body: Vec<String> = members
+            .into_iter()
+            .map(|(k, v)| format!("{}:{}", Value::from(k), canonical(v)))
+            .collect();
+        format!("{{{}}}", body.join(","))
+    } else if let Some(items) = value.as_array() {
+        let body: Vec<String> = items.iter().map(canonical).collect();
+        format!("[{}]", body.join(","))
+    } else {
+        value.to_string()
     }
 }
 
@@ -541,8 +540,8 @@ fn the_same_five_connections_written_inline_validate_without_a_library() {
 }
 
 /// The answer the llm entry's mock gives every chat call: one OpenAI completion with its usage.
-fn chat_completion() -> serde_json::Value {
-    serde_json::json!({
+fn chat_completion() -> Value {
+    json!({
         "id": "chatcmpl-one-library",
         "object": "chat.completion",
         "created": 0,
@@ -561,35 +560,35 @@ fn mcp_methods() -> BTreeMap<String, upstream::Answer> {
     BTreeMap::from([
         (
             "initialize".to_owned(),
-            upstream::Answer::Result(serde_json::json!({
+            upstream::Answer::Result(foreign(&json!({
                 "protocolVersion": REVISION,
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "lib-mcp", "version": "1" },
-            })),
+            }))),
         ),
         (
             "tools/list".to_owned(),
-            upstream::Answer::Result(serde_json::json!({ "tools": [{
+            upstream::Answer::Result(foreign(&json!({ "tools": [{
                 "name": TOOL, "description": TOOL_DESCRIPTION, "inputSchema": ping_schema(),
-            }] })),
+            }] }))),
         ),
         (
             "tools/call".to_owned(),
-            upstream::Answer::Result(serde_json::json!({
+            upstream::Answer::Result(foreign(&json!({
                 "content": [{ "type": "text", "text": "served by lib-mcp" }],
                 "isError": false,
-            })),
+            }))),
         ),
     ])
 }
 
 /// What the A2A entry's mock answers to a message, under the method name of either protocol version.
 fn a2a_methods() -> BTreeMap<String, upstream::Answer> {
-    let reply = upstream::Answer::Result(serde_json::json!({ "message": {
+    let reply = upstream::Answer::Result(foreign(&json!({ "message": {
         "messageId": "agent-reply-1",
         "role": "ROLE_AGENT",
         "parts": [{ "text": "served by lib-a2a" }],
-    }}));
+    }})));
     BTreeMap::from([
         ("message/send".to_owned(), reply.clone()),
         ("SendMessage".to_owned(), reply),
@@ -618,8 +617,8 @@ fn agent_card() -> String {
 }
 
 /// The answer the decisions entry's mock gives every decision: the relay's success shape, with its usage.
-fn decision() -> serde_json::Value {
-    serde_json::json!({
+fn decision() -> Value {
+    json!({
         "request_id": "req-one-library",
         "usage": { "units": 1 },
         "answers": { "decision": "served by lib-decisions" },
@@ -627,8 +626,17 @@ fn decision() -> serde_json::Value {
 }
 
 /// Every request the mock receives answered with this one HTTP answer.
-fn answering(status: u16, body: serde_json::Value) -> BTreeMap<String, upstream::Answer> {
+fn answering(status: u16, body: Value) -> BTreeMap<String, upstream::Answer> {
+    let body = foreign(&body);
     BTreeMap::from([(String::new(), upstream::Answer::Http { status, body })])
+}
+
+/// `value` as the mock's own answer tree (the mock's `Answer` is typed in its JSON library's tree).
+fn foreign<T: serde::de::DeserializeOwned>(value: &Value) -> T {
+    busbar_contract::json::parse_foreign(
+        &busbar_contract::json::to_vec(value).expect("the mock's answer is JSON"),
+    )
+    .expect("the mock's answer reads as its own tree")
 }
 
 /// One local TLS mock per entry, in [`ENTRIES`] order, each with its own private CA. The llm entry's mock
@@ -643,7 +651,7 @@ fn mocks() -> [upstream::Responder; 5] {
             "mcp" => mcp_methods(),
             "a2a" => a2a_methods(),
             "jev" => answering(200, decision()),
-            "openai_realtime" => answering(201, serde_json::json!({})),
+            "openai_realtime" => answering(201, json!({})),
             other => panic!("no mock is scripted for the protocol {other}"),
         };
         let mock = upstream::Responder::start_tls(methods);
@@ -710,7 +718,7 @@ impl Node {
     /// A data key the operator mints, granted every kind of every plane, so a request proves the plane's
     /// connection and never a missing grant; bound to `audience` (a plane's mount, RFC 8707) when one is named.
     fn mint(&self, audience: Option<&str>) -> String {
-        let mut spec = serde_json::json!({
+        let mut spec = json!({
             "name": "one-library",
             "allowed_pools": ["*"],
             "allowed_tools": ["*"],
@@ -719,7 +727,7 @@ impl Node {
             "allowed_streams": ["*"],
         });
         if let Some(audience) = audience {
-            spec["audience"] = serde_json::Value::from(audience);
+            spec["audience"] = Value::from(audience);
         }
         let (status, minted) = common::chat_spend::http(
             self.deployment.admin,
@@ -762,13 +770,13 @@ impl Node {
             "the operator connects `helper`: {said}; log:\n{}",
             self.log()
         );
-        let fingerprint = serde_json::from_str::<serde_json::Value>(&said)
+        let fingerprint = busbar_contract::json::parse_value(said.as_bytes())
             .ok()
             .and_then(|report| report["fingerprint"].as_str().map(str::to_owned))
             .unwrap_or_else(|| panic!("connect reports the card's fingerprint: {said}"));
         let (status, said) = self.operator(
             "/api/v1/admin/agents/helper/approve",
-            Some(&serde_json::json!({ "fingerprint": fingerprint }).to_string()),
+            Some(&json!({ "fingerprint": fingerprint }).to_string()),
         );
         assert_eq!(
             status,
@@ -848,7 +856,7 @@ fn one_governed_tool_call(node: &Node, key: &str) {
         key,
         "application/json",
         &[ACCEPT],
-        &serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "protocolVersion": REVISION, "capabilities": {},
             "clientInfo": { "name": "one-library", "version": "1" },
         } })
@@ -873,7 +881,7 @@ fn one_governed_tool_call(node: &Node, key: &str) {
             ("Mcp-Session-Id", session.as_str()),
             ("MCP-Protocol-Version", REVISION),
         ],
-        &serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+        &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
             "name": format!("learn_{TOOL}"), "arguments": { "label": "one-library" },
         } })
         .to_string(),
@@ -899,7 +907,7 @@ fn one_governed_message(node: &Node, key: &str) {
         key,
         "application/json",
         &[],
-        &serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {
             "message": { "role": "user", "parts": [{ "kind": "text", "text": "ping" }],
                          "messageId": "m1" },
         } })
@@ -955,12 +963,15 @@ a=fingerprint:sha-256 4A:AD:B9:B1:3F:82:18:3B:54:02:12:DF:3E:5D:49:6B:19:E5:7C:A
 a=setup:actpass\r\na=mid:1\r\na=sctp-port:5000\r\n";
 
 /// The client secret a mint answered with: the `ek_` text it states.
-fn client_secret(minted: &serde_json::Value) -> Option<String> {
-    match minted {
-        serde_json::Value::String(text) => text.starts_with("ek_").then(|| text.clone()),
-        serde_json::Value::Array(items) => items.iter().find_map(client_secret),
-        serde_json::Value::Object(members) => members.values().find_map(client_secret),
-        _ => None,
+fn client_secret(minted: &Value) -> Option<String> {
+    if let Some(text) = minted.as_str() {
+        text.starts_with("ek_").then(|| text.to_owned())
+    } else if let Some(items) = minted.as_array() {
+        items.iter().find_map(client_secret)
+    } else if let Some(members) = minted.as_object() {
+        members.iter().find_map(|(_, inner)| client_secret(inner))
+    } else {
+        None
     }
 }
 
@@ -983,7 +994,7 @@ fn one_governed_stream(node: &Node, key: &str) {
         "the client secret is minted: {minted}; log:\n{}",
         node.log()
     );
-    let secret = serde_json::from_str::<serde_json::Value>(&minted)
+    let secret = busbar_contract::json::parse_value(minted.as_bytes())
         .ok()
         .as_ref()
         .and_then(client_secret)
@@ -1094,7 +1105,7 @@ const PLANE_ROOTS: [&str; 5] = ["pools", "tools", "agents", "decisions", "stream
 const CONNECTION_MEMBERS: [&str; 5] = ["base_url", "url", "api_key", "tls", "trust_anchors"];
 
 /// One operator read on the admin listener, parsed: the call is answered 200 with a JSON document.
-fn read_back(node: &Node, path: &str) -> serde_json::Value {
+fn read_back(node: &Node, path: &str) -> Value {
     let (status, said) =
         common::chat_spend::http(node.deployment.admin, "GET", path, Some(ADMIN_TOKEN), None);
     assert_eq!(
@@ -1103,26 +1114,22 @@ fn read_back(node: &Node, path: &str) -> serde_json::Value {
         "the operator reads `{path}`: {said}; log:\n{}",
         node.log()
     );
-    serde_json::from_str(&said)
+    busbar_contract::json::parse_value(said.as_bytes())
         .unwrap_or_else(|e| panic!("`{path}` answers a JSON document ({e}): {said}"))
 }
 
 /// Every member name under `value`, each with the path it sits at.
-fn members_of(value: &serde_json::Value, at: &str, out: &mut Vec<(String, String)>) {
-    match value {
-        serde_json::Value::Object(map) => {
-            for (name, inner) in map {
-                let path = format!("{at}.{name}");
-                out.push((name.clone(), path.clone()));
-                members_of(inner, &path, out);
-            }
+fn members_of(value: &Value, at: &str, out: &mut Vec<(String, String)>) {
+    if let Some(map) = value.as_object() {
+        for (name, inner) in map {
+            let path = format!("{at}.{name}");
+            out.push((name.to_owned(), path.clone()));
+            members_of(inner, &path, out);
         }
-        serde_json::Value::Array(items) => {
-            for (i, inner) in items.iter().enumerate() {
-                members_of(inner, &format!("{at}[{i}]"), out);
-            }
+    } else if let Some(items) = value.as_array() {
+        for (i, inner) in items.iter().enumerate() {
+            members_of(inner, &format!("{at}[{i}]"), out);
         }
-        _ => {}
     }
 }
 
@@ -1178,7 +1185,7 @@ fn the_plane_visible_settings_of_every_plane_hold_no_url_credential_reference_or
             let mut description =
                 read_back(&node, &format!("/api/v1/admin/kinds/{kind}/instances/{id}"));
             if let Some(sections) = description["config"].as_object() {
-                described.extend(sections.keys().cloned());
+                described.extend(sections.iter().map(|(name, _)| name.to_owned()));
             }
             let mut members = Vec::new();
             members_of(&description["config"], "config", &mut members);
@@ -1191,8 +1198,8 @@ fn the_plane_visible_settings_of_every_plane_hold_no_url_credential_reference_or
             }
             // A schema may name a member a plane accepts; only what the plane is shown is read here.
             if let Some(map) = description.as_object_mut() {
-                map.remove("config_schema");
-                map.remove("state_schema");
+                map.remove(&"config_schema");
+                map.remove(&"state_schema");
             }
             let shown = format!("{instance}{description}");
             for text in &forbidden {

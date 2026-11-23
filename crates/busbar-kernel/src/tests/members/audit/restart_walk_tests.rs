@@ -43,10 +43,10 @@ fn pass() -> Pass<AuditStep> {
 fn link_at(chain: &mut AuditChain, unit0: u64, at: &[u64]) -> Vec<AuditRecord> {
     at.iter()
         .enumerate()
-        .map(|(i, linked_ms)| {
+        .map(|(i, chained_ms)| {
             let mut inputs = super::sign_tests::rich_inputs(unit0 + i as u64);
             inputs.what.incarnation = 3;
-            let line = chain.link(AuditChain::prepare(inputs, NODE), *linked_ms, &pass());
+            let line = chain.link(AuditChain::prepare(inputs, NODE), *chained_ms, &pass());
             chain.advance(&line);
             line.into_record()
         })
@@ -196,7 +196,7 @@ fn a_clean_tail_after_a_live_page_is_sealed() {
             assert_eq!(Some(fingerprint), Fingerprint::from_hex(&all[9].hash));
             assert_eq!(to_node_seq, journal.seq_of(10));
             assert_eq!(every, 1);
-            assert_eq!(down_from_ms, all[9].linked_ms);
+            assert_eq!(down_from_ms, all[9].chained_ms);
         }
         other => panic!("expected a clean tail, got {other:?}"),
     }
@@ -215,7 +215,7 @@ fn a_certificate_in_the_crash_tail_is_walked_as_a_linked_record() {
     let mut certificate = NotaryKeyRecord {
         node: NODE,
         seq: 2,
-        linked_ms: T0 + 2,
+        chained_ms: T0 + 2,
         prev_link: prev,
         fingerprint: Fingerprint::ZERO,
         certificate: bootstrap
@@ -748,7 +748,7 @@ fn a_page_under_a_certified_live_key_anchors_through_its_certificate_line() {
             assert_eq!(to_node_seq, tail_wal);
             assert_eq!(Some(fingerprint), Fingerprint::from_hex(&tail.hash));
             assert_eq!(every, 1);
-            assert_eq!(down_from_ms, tail.linked_ms);
+            assert_eq!(down_from_ms, tail.chained_ms);
         }
         other => panic!("expected the certified page to anchor a clean tail, got {other:?}"),
     }

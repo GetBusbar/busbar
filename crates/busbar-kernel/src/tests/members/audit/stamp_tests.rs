@@ -51,7 +51,7 @@ fn page(lines: &[AuditRecord], kind: StampKind) -> Stamp {
         sealer: NODE,
         host: "host-a".into(),
         every: 1,
-        stamped_ms: last.linked_ms + 1,
+        stamped_ms: last.chained_ms + 1,
         down_from_ms: 0,
         down_to_ms: 0,
         crypto: String::new(),
@@ -175,8 +175,8 @@ fn only_the_bootstrap_key_signs_a_restart_page() {
     }
     let mut draft = page(&lines, StampKind::AfterRestart);
     draft.key_cert = 5;
-    draft.down_from_ms = lines[1].linked_ms;
-    draft.down_to_ms = lines[1].linked_ms + 9_000;
+    draft.down_from_ms = lines[1].chained_ms;
+    draft.down_to_ms = lines[1].chained_ms + 9_000;
     let restart = bootstrap
         .sign_restart_page(draft)
         .expect("the Bootstrap key signs a restart page");
@@ -259,7 +259,7 @@ fn stamp_and_break_bodies_round_trip_and_are_not_records() {
             journal_from: 40,
             journal_to: 40,
             reason: BreakReason::Unanchored,
-            detected_ms: lines[1].linked_ms + 9_000,
+            detected_ms: lines[1].chained_ms + 9_000,
             host: "host-a".into(),
             crypto: String::new(),
             sig_alg: String::new(),
