@@ -106,7 +106,7 @@ pub struct MintRequest<'a> {
 
     /// The requested scopes, every kind, each judged under its own kind's ceiling. `None` = an
     /// unbounded grant (every item of every kind), the form a caller still holding the old
-    /// "omitted = all" grant model hands in. Access is deny by default (an absent grant field
+    /// "omitted = all" grant scheme hands in. Access is deny by default (an absent grant field
     /// reaches nothing), so a grant core builds never is `None`; a `None` is refused under any
     /// grant-capped ceiling, fail closed.
     pub requested_scopes: Option<&'a [busbar_contract::records::ScopeRef]>,
