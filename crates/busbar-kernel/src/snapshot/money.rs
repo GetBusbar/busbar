@@ -106,7 +106,7 @@ pub(super) async fn refresh_governance_gauges(
         );
         set_count_gauge(metrics::gauge!(KEY_TOKENS_TOTAL, base), view.usage.tokens);
 
-        for (member, tokens) in view.members {
+        for (member, tokens) in view.lanes {
             for (tier, v) in crate::governance::token_series(&member, &tokens) {
                 let mut series = Vec::with_capacity(labels.len() + 3);
                 series.push(metrics::Label::new("bucket", key.id.clone()));
@@ -163,7 +163,7 @@ pub(super) async fn refresh_governance_gauges(
                 remaining,
             );
         }
-        for (member, tokens) in view.members {
+        for (member, tokens) in view.lanes {
             for (tier, v) in crate::governance::token_series(&member, &tokens) {
                 set_count_gauge(
                     metrics::gauge!(

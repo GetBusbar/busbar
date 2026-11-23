@@ -85,7 +85,7 @@ pub fn generation_matches(generation_hash: &str, presented: Option<&str>) -> boo
 /// adds - no hashing, no allocation.
 #[derive(Clone)]
 pub(crate) struct LaneCell {
-    pub(crate) model: std::sync::Arc<str>,
+    pub(crate) lane: std::sync::Arc<str>,
     /// The rate card start and optional exact entry identity captured for these counts (Q14, #79).
     /// Only legacy zero is undated; a known opening entry remains distinct. One cell per
     /// (lane, era), including distinct entries that share a start.
@@ -130,7 +130,7 @@ mod lane_cell_seal {
                 return None;
             }
             Some(super::LaneCell {
-                model: lane,
+                lane,
                 era,
                 cur,
                 flushed,
@@ -178,7 +178,7 @@ pub(crate) struct BudgetCell {
     pub(crate) flushed_billable_requests: u64,
     /// Per-(lane, era, unit) counters + flush baselines. Small Vec (the lanes this bucket
     /// actually used), scanned linearly.
-    pub(crate) models: Vec<LaneCell>,
+    pub(crate) lanes: Vec<LaneCell>,
     /// The fee base split by the rate card era each billable request was admitted under, so each fee
     /// prices at the rate card in force when that request was admitted.
     pub(crate) fee_eras: RawFeeEras,
@@ -336,10 +336,10 @@ impl BudgetCell {
             units: &std::collections::BTreeMap<String, Count>,
         ) -> Result<(), CountError> {
             let held = cell
-                .models
+                .lanes
                 .iter()
-                .position(|m| &*m.model == lane && m.era == era)
-                .map(|i| &cell.models[i].cur);
+                .position(|m| &*m.lane == lane && m.era == era)
+                .map(|i| &cell.lanes[i].cur);
             for (k, v) in units {
                 if v.is_negative() {
                     return Err(CountError::Negative);
@@ -358,9 +358,9 @@ impl BudgetCell {
             units: &std::collections::BTreeMap<String, Count>,
         ) {
             let at = cell
-                .models
+                .lanes
                 .iter()
-                .position(|m| &*m.model == lane && m.era == era);
+                .position(|m| &*m.lane == lane && m.era == era);
             let checked = "sum checked before the cell changed";
             let Some(i) = at else {
                 // An all-zero accrual leaves the cell alone: a row with no count carries nothing,
@@ -373,7 +373,7 @@ impl BudgetCell {
                     }
                 }
                 if !cur.is_empty() {
-                    cell.models.extend(LaneCell::new(
+                    cell.lanes.extend(LaneCell::new(
                         lane.into(),
                         era,
                         cur,
@@ -383,7 +383,7 @@ impl BudgetCell {
                 }
                 return;
             };
-            let cur = &mut cell.models[i].cur;
+            let cur = &mut cell.lanes[i].cur;
             for (k, v) in units {
                 if v.is_zero() {
                     continue;
@@ -417,7 +417,7 @@ impl BudgetCell {
         let history = crate::rate_apply::dated_history();
         let dated = history.as_deref().map(DatedHistory::of);
         let fees = (self.fee_eras.split(self.billable_requests)).filter(|_| include_fee);
-        let rows = self.models.iter().map(|m| (&*m.model, m.era, &m.cur));
+        let rows = self.lanes.iter().map(|m| (&*m.lane, m.era, &m.cur));
         let start_ms = self.window_start.saturating_mul(1_000);
         price_dated_counts_raw(rows, fees, start_ms, cost.rate_card(), dated)
     }
@@ -432,13 +432,13 @@ impl BudgetCell {
     fn advance_model_baselines(&mut self, acked: &[LaneCell], dated: bool) {
         self.mutate(|cell| {
             for s in acked {
-                let at = (cell.models.iter()).position(|m| m.model == s.model && m.era == s.era);
+                let at = (cell.lanes.iter()).position(|m| m.lane == s.lane && m.era == s.era);
                 match at {
                     Some(i) => {
                         if dated {
-                            cell.models[i].flushed_era = s.cur.clone();
+                            cell.lanes[i].flushed_era = s.cur.clone();
                         } else {
-                            cell.models[i].flushed = s.cur.clone();
+                            cell.lanes[i].flushed = s.cur.clone();
                         }
                     }
                     None if has_units(&s.cur) => {
@@ -447,8 +447,8 @@ impl BudgetCell {
                         } else {
                             (s.cur.clone(), Default::default())
                         };
-                        cell.models.extend(LaneCell::new(
-                            s.model.clone(),
+                        cell.lanes.extend(LaneCell::new(
+                            s.lane.clone(),
                             s.era,
                             std::collections::BTreeMap::new(),
                             flushed,
@@ -463,17 +463,17 @@ impl BudgetCell {
     }
 
     fn total_tokens(&self) -> Count {
-        token_total(self.models.iter().map(|m| &m.cur))
+        token_total(self.lanes.iter().map(|m| &m.cur))
     }
 
     /// The count of the unit named `total` held in this window: every lane row's counts of the
     /// classes that count toward it on that row's lane ([`units::counts_toward`]). The generic
     /// twin of the fixed reader above; a unit's name comes from the declarations, never from core.
     pub(crate) fn unit_total(&self, total: &str) -> Count {
-        Count::total(self.models.iter().flat_map(|m| {
+        Count::total(self.lanes.iter().flat_map(|m| {
             m.cur
                 .iter()
-                .filter(|(class, _)| units::counts_toward(total, &m.model, class))
+                .filter(|(class, _)| units::counts_toward(total, &m.lane, class))
                 .map(|(_, n)| *n)
         }))
         .expect("total raw counts exceed Count range")
@@ -482,9 +482,9 @@ impl BudgetCell {
     #[cfg(test)]
     fn total_tier(&self, unit: &str) -> Count {
         Count::total(
-            self.models
+            self.lanes
                 .iter()
-                .map(|m| class_total(&m.model, &m.cur, unit).expect("validated class total")),
+                .map(|m| class_total(&m.lane, &m.cur, unit).expect("validated class total")),
         )
         .expect("total raw counts exceed Count range")
     }
@@ -1741,7 +1741,7 @@ impl MeterKeyRef<'_> {
         probe.0.push_str(self.key_id);
         probe.1 = self.bucket;
         probe.2.clear();
-        probe.2.push_str(self.model);
+        probe.2.push_str(self.lane);
         probe.3.clear();
         probe.3.push_str(self.provider);
         probe.4 = self.priced_from_ms;

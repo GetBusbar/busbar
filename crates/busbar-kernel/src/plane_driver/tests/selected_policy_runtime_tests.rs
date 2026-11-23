@@ -810,7 +810,7 @@ fn a_selected_catalog_attempt_records_its_instance_qualified_pool() {
         Arc::new(move |pool: &str, qualified: &str| {
             (pool == walk && qualified == "seat\u{1f}m").then(|| MemberTarget {
                 identity: crate::plane_driver::port_upstream::TargetIdentity::Catalog {
-                    wire_format: member.dialect.as_str().into(),
+                    wire_format: member.protocol.as_str().into(),
                     wire_name: member.wire_name.as_str().into(),
                 },
                 definition: Some(crate::plane_driver::port_egress::TargetDefinition::new(
