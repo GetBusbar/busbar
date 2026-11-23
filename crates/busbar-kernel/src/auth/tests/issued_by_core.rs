@@ -4,8 +4,8 @@
 //! OAUTH-CORE section 3 (OAC-3): a credential core's issuer issued is judged by core alone, through
 //! the chain's built-in member `keys`, and is never handed to a plugin instance. The issuer answers
 //! for it (live, dead, or unable to answer); its audience must be the route's exactly; its scopes
-//! are the roles it asserts under the reserved provider name `oauth_as`, mapped through
-//! `auth.role_bindings.oauth_as` like any provider's. The 401 of a route whose chain admits one is
+//! are the roles it asserts under the reserved provider name `issuer`, mapped through
+//! `auth.role_bindings.issuer` like any provider's. The 401 of a route whose chain admits one is
 //! core's to write: no plugin instance is involved in a core-issued credential, so none states its
 //! challenge, and the route's plane needs to state none.
 
@@ -21,8 +21,8 @@ const AUDIENCE: &str = crate::issuer::issuer_seam_tests::URL;
 /// Another resource of the same deployment.
 const OTHER: &str = "https://gw.example.com/resource/b";
 /// The reserved provider name a core-issued credential's scopes are bound under (DESIGN-REFINE
-/// R22: `auth.role_bindings.oauth_as.<scope>`).
-const RESERVED: &str = "oauth_as";
+/// R22: `auth.role_bindings.issuer.<scope>`).
+const RESERVED: &str = "issuer";
 const PLANE: &str =
     "Bearer resource_metadata=\"https://gw.example.com/.well-known/plane-stated/resource\"";
 
@@ -122,7 +122,7 @@ fn verified(f: &Fixture) -> usize {
 
 /// Chain `[keys, instance]`: a live token core's issuer granted for the route's audience is admitted
 /// by core, as the subject the issuer names, under the reserved provider name. The instance is
-/// never handed it, and its scope `read` earns what `role_bindings.oauth_as.read` grants.
+/// never handed it, and its scope `read` earns what `role_bindings.issuer.read` grants.
 #[tokio::test]
 async fn issued_token_is_never_handed_to_a_chain_instance() {
     let f = issued_route(true, Some(AUDIENCE), true);
@@ -138,7 +138,7 @@ async fn issued_token_is_never_handed_to_a_chain_instance() {
     assert_eq!(verified(&f), 0, "no chain instance is handed it");
 }
 
-/// A scope no `role_bindings.oauth_as` entry binds confers nothing: the caller is verified (core
+/// A scope no `role_bindings.issuer` entry binds confers nothing: the caller is verified (core
 /// judged its token) and holds no grant, so the request is refused at Approve (403), never handed to
 /// an instance that would grant it something else.
 #[tokio::test]
