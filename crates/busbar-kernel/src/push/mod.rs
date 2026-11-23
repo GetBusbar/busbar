@@ -112,10 +112,6 @@ pub struct StorePushQueue {
     store: Arc<CoreStore>,
     /// UNIX milliseconds: the local retry schedule (`next_at`), a hint each node keeps for itself.
     clock: fn() -> u64,
-    /// Whether a push's ttl is stamped and judged on the store's clock (production) or on `clock` (a rig
-    /// whose every node shares it). The ttl is shared by every node that may deliver the row, so it is never
-    /// judged on a node's wall clock (DES-345 §1).
-    store_timed: bool,
     policy: Arc<dyn RetryPolicy>,
     in_doubt: InDoubt,
     /// Resolves the `PUSH_TRUST` handle a plane names ([`trust::pinned`]); `None` = no plane can name one, and a
@@ -129,14 +125,10 @@ pub struct StorePushQueue {
 impl StorePushQueue {
     #[must_use]
     pub fn new(store: Arc<CoreStore>, policy: Arc<dyn RetryPolicy>) -> Self {
-        Self {
-            store_timed: true,
-            ..Self::with_clock(store, policy, crate::store::now_ms)
-        }
+        Self::with_clock(store, policy, crate::store::now_ms)
     }
 
-    /// `clock` answers UNIX milliseconds and times both the retry schedule and the ttl: for a rig whose every node
-    /// shares it. Production uses [`Self::new`], whose ttl is the store's clock.
+    /// `clock` supplies UNIX milliseconds for retry scheduling. The store supplies time for every push's TTL.
     #[must_use]
     pub fn with_clock(
         store: Arc<CoreStore>,
@@ -147,7 +139,6 @@ impl StorePushQueue {
             in_doubt: InDoubt::new(Arc::clone(&store)),
             store,
             clock,
-            store_timed: false,
             policy,
             binder: None,
             wakers: Mutex::new(HashMap::new()),
@@ -363,11 +354,7 @@ impl StorePushQueue {
     /// deliver the row shares, so a node running fast never drops a live push and one running slow never
     /// delivers past its ttl.
     async fn ttl_now(&self) -> Result<u64, RecordsDenied> {
-        if self.store_timed {
-            scoped::store_now(&self.store).await.map_err(denied)
-        } else {
-            Ok((self.clock)() / 1000)
-        }
+        scoped::store_now(&self.store).await.map_err(denied)
     }
 
     fn scoped(&self, who: &Caller<'_>) -> Result<ScopedStore, RecordsDenied> {

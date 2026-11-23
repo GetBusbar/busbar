@@ -1391,7 +1391,23 @@ where
             context,
         ));
     }
-    match cache.answers.probe(key.clone(), unit.at()) {
+    // The writer's cached answer and its durable claim share the same replay window.
+    let store_now = store.and_then(|store| store());
+    let at = match &store_now {
+        Some(store) => match durable::store_now(store).await {
+            Ok(at) => at,
+            Err(why) => {
+                tracing::error!(reason = ?why, "an Idempotency-Key could not be claimed in the store");
+                return Ok(own(refused_reason(
+                    "service_unavailable",
+                    "the store could not record this Idempotency-Key; nothing was done",
+                    &no_details(),
+                )));
+            }
+        },
+        None => unit.at(),
+    };
+    match cache.answers.probe(key.clone(), at) {
         Probe::Replay(value) if value.digest == digest => {
             Ok(replayed(value.answer, &scope, header, None, context))
         }
@@ -1399,23 +1415,6 @@ where
         Probe::InFlight => in_flight(),
         Probe::NoKey => effect().await.map(|outcome| outcome.answer),
         Probe::Reserved(mut reservation) => {
-            let store_now = store.and_then(|store| store());
-            // The replay window is judged on the store's clock, shared by every node (DES-345 §1): a node
-            // whose own clock runs ahead must replay a held answer, never run the effect again.
-            let at = match &store_now {
-                Some(store_now) => match durable::store_now(store_now).await {
-                    Ok(at) => at,
-                    Err(why) => {
-                        tracing::error!(reason = ?why, "an Idempotency-Key could not be claimed in the store");
-                        return Ok(own(refused_reason(
-                            "service_unavailable",
-                            "the store could not record this Idempotency-Key; nothing was done",
-                            &no_details(),
-                        )));
-                    }
-                },
-                None => unit.at(),
-            };
             let claim = match &store_now {
                 Some(store_now) => {
                     match durable::claim_held(store_now, reservation.key(), at).await {
@@ -1450,9 +1449,9 @@ where
                                             context,
                                         ))
                                     } else {
-                                        let answer = value.answer.clone();
-                                        reservation.commit(value, unit.at());
-                                        Ok(replayed(answer, &scope, header, None, context))
+                                        // Only the store knows when this peer's answer was written.
+                                        // Caching it as of this read would extend its replay window.
+                                        Ok(replayed(value.answer, &scope, header, None, context))
                                     }
                                 }
                                 Some(_) => other_body(),
@@ -1492,7 +1491,7 @@ where
                         receipt: None,
                     };
                     let settled = Settled::Answer(stored_answer(&value));
-                    reservation.commit(value, unit.at());
+                    reservation.commit(value, at);
                     (Ok(answer), settled)
                 }
                 Ok(EffectAnswer {
