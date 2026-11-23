@@ -9,8 +9,8 @@ use busbar_contract::surface::ADMIN_PREFIX;
 /// The transport this surface's one claim is made against: plain HTTP request/response, never a
 pub const TRANSPORT: &str = "http";
 
-/// The credential scheme this surface's claim authenticates under.
-const SCHEME: &str = "admin-token";
+/// The credential scheme this surface's claim authenticates under: the operator credential.
+const SCHEME: &str = "operator";
 
 /// The one alternative this surface's claim may narrow to: a bearer credential. The admin surface has
 const SCHEME_ALTS: &[&str] = &["bearer"];
