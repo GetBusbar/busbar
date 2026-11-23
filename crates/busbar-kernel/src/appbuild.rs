@@ -1743,7 +1743,7 @@ fn fetch_plugins(
 ///
 /// # Errors
 /// The first provider whose `api_key` does not resolve, by name and reference, never its value.
-fn provider_credentials_resolve(
+pub fn provider_credentials_resolve(
     providers: &config::ResolvedProviders,
     secret_resolver: &config::secret::SecretResolver,
 ) -> Result<(), String> {
