@@ -12,9 +12,12 @@ use busbar_contract::json::{self, SchemaCheck};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::config::member_sets::{read_sets, MemberRef, MemberSetCfg, MemberSetDecl, SchemaKeys};
+use crate::config::member_sets::{
+    read_members, read_sets, MemberCfg, MemberRef, MemberSetCfg, MemberSetDecl, SchemaKeys,
+    UPSTREAM_NAME_ROLE,
+};
 use crate::config::providers::{CORE_PROVIDER_KEYS, LIBRARY_CORE_KEYS};
-use crate::config::{DeployCfg, ModelCfg, ResolvedProviders};
+use crate::config::{DeployCfg, ResolvedProviders};
 use crate::plane_driver::provider_catalog::{
     CatalogMemberSet, CatalogPlan, ProviderAuthSelection, ProviderCatalogs, ProviderPlane,
     ResolvedMember, RouteKind,
@@ -73,14 +76,14 @@ fn name_ok(name: &str) -> bool {
 /// The wire format a member speaks: its entry's `protocol`, one fact in one place (DESIGN-REFINE PROVIDERS
 /// question 1). A member naming `provider:` states none; one that restates a different word is refused
 /// ([`restated_protocol`]), so the entry's binding is never presented a second way.
-fn wire_format<'a>(member_cfg: &'a ModelCfg, providers: &'a ResolvedProviders) -> Option<&'a str> {
+fn wire_format<'a>(member_cfg: &'a MemberCfg, providers: &'a ResolvedProviders) -> Option<&'a str> {
     providers.get(&member_cfg.provider).map(|p| p.dialect())
 }
 
 /// The refusal of a member at `at` that restates a protocol other than its entry's. An equal word is the
 /// entry's own and is left to the plane's migration to drop; a different one would rebind the entry's
 /// credential to another wire format. Names the member, the entry, both words and the fix, never a value.
-fn restated_protocol(at: &str, member_cfg: &ModelCfg, entry: &str) -> Option<String> {
+fn restated_protocol(at: &str, member_cfg: &MemberCfg, entry: &str) -> Option<String> {
     let word = member_cfg.protocol.as_deref()?;
     (word != entry).then(|| {
         format!(
@@ -169,12 +172,12 @@ fn omit_optional_nulls(value: &mut Value, schema: &Value) {
 }
 
 /// One plane's own provider-backed members and member sets (ROOT-TERM-CUT G4): the entries at its
-/// declared member paths, each read with core's member grammar ([`ModelCfg`]), the member sets at
-/// its declared set paths, each read by the one member-set reader ([`read_sets`]), and its block's
+/// declared member paths and the member sets at its declared set paths, each read by the one reader
+/// ([`read_members`], [`read_sets`]), and its block's
 /// all-set `upstream_credentials` default. They are served by that plane alone.
 #[derive(Default)]
 struct Own {
-    entries: BTreeMap<String, ModelCfg>,
+    entries: BTreeMap<String, MemberCfg>,
     /// Where each member is written, as its config key path (`<section key>.<path>.<name>`).
     written_at: BTreeMap<String, String>,
     groups: BTreeMap<String, MemberSetCfg>,
@@ -252,6 +255,16 @@ fn set_member_keys(plane: &ProviderPlane) -> SchemaKeys {
     )
 }
 
+/// The keys `plane`'s own settings schema states on one of its members (at its member paths): what
+/// the one reader keeps for the plane ([`MemberCfg::params`]) instead of refusing, and which of
+/// them names a member's far-end name ([`UPSTREAM_NAME_ROLE`]).
+fn member_keys(plane: &ProviderPlane) -> SchemaKeys {
+    SchemaKeys::of(
+        plane.settings_schema.as_deref(),
+        plane.member_paths.iter().map(String::as_str),
+    )
+}
+
 /// One opaque member param as the plane reads it: a flag or a number in its decimal text, a word
 /// as written. A list or a mapping is no param.
 fn param_text(value: &busbar_contract::yaml::Value) -> Option<String> {
@@ -320,19 +333,8 @@ fn own_members(deploy: &DeployCfg, plane: &ProviderPlane) -> Result<Own, Vec<Str
         .get(REGISTRATION_HOOKS_KEY)
         .and_then(|listed| busbar_contract::yaml::from_value(listed.clone()).ok())
         .unwrap_or_default();
-    for (name, at, entry) in
-        member_entries(block, &member_paths).map_err(|why| vec![format!("{key}: {why}")])?
-    {
-        match busbar_contract::yaml::from_value::<ModelCfg>(entry.clone()) {
-            Ok(member_cfg) => {
-                own.written_at.insert(name.clone(), key_path(key, &at));
-                own.entries.insert(name, member_cfg);
-            }
-            Err(why) => errors.push(format!("{key}{at}: {why}")),
-        }
-    }
-    // The plane's member sets, read by the one reader from where the plane says they sit, in its
-    // words; a set member key the plane's own schema states is kept for it.
+    // The plane's members and member sets, read by the one reader from where the plane says they
+    // sit, in its words; a member key the plane's own schema states is kept for it.
     let want_keys: Vec<&str> = plane.want_keys.iter().map(String::as_str).collect();
     let decl = MemberSetDecl {
         instance: plane.instance.as_str(),
@@ -343,6 +345,17 @@ fn own_members(deploy: &DeployCfg, plane: &ProviderPlane) -> Result<Own, Vec<Str
         words: plane.words,
         want_keys: &want_keys,
     };
+    for (name, at, _) in
+        member_entries(block, &member_paths).map_err(|why| vec![format!("{key}: {why}")])?
+    {
+        own.written_at.insert(name, key_path(key, &at));
+    }
+    let members = member_keys(plane);
+    let owns_member = |member_key: &str| members.owns(member_key);
+    match read_members(block, &decl, &owns_member) {
+        Ok(entries) => own.entries = entries,
+        Err(mut refused) => errors.append(&mut refused),
+    }
     let set_members = set_member_keys(plane);
     let owns = |member_key: &str| set_members.owns(member_key);
     match read_sets(block, &decl, &owns) {
@@ -396,7 +409,7 @@ pub fn reached_providers<'d>(deploy: &'d DeployCfg, planes: &[ProviderPlane]) ->
         .flatten()
         .filter_map(|(_, _, entry)| {
             entry
-                .get(busbar_contract::section::MODEL_PROVIDER_KEY)
+                .get(busbar_contract::member_set::MEMBER_PROVIDER_KEY)
                 .and_then(Yaml::as_str)
         })
         .collect();
@@ -526,13 +539,6 @@ pub(crate) fn resolve_advised(
                     member_cfg.provider,
                     spoken.join(", ")
                 ));
-            }
-            if member_cfg
-                .upstream_model
-                .as_ref()
-                .is_some_and(|m| !name_ok(m))
-            {
-                errors.push(format!("{at}.upstream_model: invalid model name"));
             }
             if let Some(ms) = member_cfg
                 .attempt_timeout_ms
@@ -768,10 +774,12 @@ pub(crate) fn resolve_advised(
             targets: BTreeMap::new(),
         };
         let own = owned.get(plane.instance.as_str());
+        let member_schema = member_keys(plane);
         let members = Members {
             entries: &|name| own.and_then(|own| own.entries.get(name)),
             credentials: own.and_then(|own| own.credentials),
             capacity_key: plane.want_keys.first().map(String::as_str),
+            wire_key: member_schema.with_role(UPSTREAM_NAME_ROLE),
         };
         for (name, group) in own.into_iter().flat_map(|own| own.groups.iter()) {
             add_member_set(
@@ -808,10 +816,13 @@ pub(crate) fn resolve_advised(
 /// Where a member set's members are read from: one plane's own members (ROOT-TERM-CUT G4), with its
 /// block's all-group `upstream_credentials` default.
 struct Members<'a> {
-    entries: &'a dyn Fn(&str) -> Option<&'a ModelCfg>,
+    entries: &'a dyn Fn(&str) -> Option<&'a MemberCfg>,
     credentials: Option<busbar_contract::config::UpstreamCreds>,
     /// The plane's first declared want key: the capacity its targets carry as their window.
     capacity_key: Option<&'a str>,
+    /// The member key the plane's own schema marks as a member's far-end name
+    /// ([`UPSTREAM_NAME_ROLE`]); a member that writes none is sent under its own name.
+    wire_key: Option<&'a str>,
 }
 
 /// What every member set of one resolve reads beside its members.
@@ -859,17 +870,17 @@ fn add_member_set(
         if let Some(path) = &provider.path {
             params.push(("path".into(), path.clone().into()));
         }
-        if let Some(cap) = member_cfg.default_max_tokens {
-            params.push(("default_max_tokens".into(), cap.to_string().into()));
+        // The plane's own keys of the registration reach it as params, except the far-end name (the
+        // target's wire name); a set member's own plane keys win over its registration's, and each
+        // capacity it carries reaches the plane under its want key.
+        for (param, value) in &member_cfg.params {
+            if Some(param.as_str()) == members.wire_key {
+                continue;
+            }
+            if let Some(text) = param_text(value) {
+                set_param(&mut params, param, text);
+            }
         }
-        if let Some(value) = member_cfg.reasoning {
-            params.push(("reasoning".into(), value.to_string().into()));
-        }
-        if let Some(value) = member_cfg.prompt_caching {
-            params.push(("prompt_caching".into(), value.to_string().into()));
-        }
-        // The set member's own plane keys win over its registration's; each capacity it carries
-        // reaches the plane under its want key.
         for (param, value) in &member.attrs {
             if let Some(text) = param_text(value) {
                 set_param(&mut params, param, text);
@@ -889,10 +900,11 @@ fn add_member_set(
                 auth_selection,
                 // The entry's word: a member restating another was refused in `resolve`.
                 dialect: provider.dialect().to_owned(),
-                wire_name: member_cfg
-                    .upstream_model
-                    .clone()
-                    .unwrap_or_else(|| member.name.clone()),
+                wire_name: members
+                    .wire_key
+                    .and_then(|wire| member_cfg.params.get(wire))
+                    .and_then(busbar_contract::yaml::ValueExt::as_str)
+                    .map_or_else(|| member.name.clone(), str::to_owned),
                 projection: Arc::clone(projection),
                 base_path: provider.path_base.clone().unwrap_or_default(),
                 params,

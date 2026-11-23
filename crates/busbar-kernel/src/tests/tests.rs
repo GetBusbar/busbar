@@ -863,18 +863,25 @@ pub(crate) fn pools_block(deploy: &crate::config::DeployCfg) -> busbar_contract:
         .expect("the document writes the llm plane's `pools:` block")
 }
 
-/// The member `name` of the llm plane's block, read with core's member grammar.
+/// The member keys the llm plane's schema owns on a model.
+pub(crate) const LLM_MEMBER_KEYS: [&str; 4] = [
+    "upstream_model",
+    "default_max_tokens",
+    "reasoning",
+    "prompt_caching",
+];
+
+/// The member `name` of the llm plane's block, read by the one member reader in its words.
 pub(crate) fn pools_model(
     deploy: &crate::config::DeployCfg,
     name: &str,
-) -> crate::config::ModelCfg {
-    use busbar_contract::yaml::ValueExt as _;
-    let entry = pools_block(deploy)
-        .get("models")
-        .and_then(|models| models.get(name))
-        .cloned()
-        .unwrap_or_else(|| panic!("`pools.models.{name}` is written"));
-    busbar_contract::yaml::from_value(entry).expect("core's member grammar reads it")
+) -> crate::config::member_sets::MemberCfg {
+    crate::config::member_sets::read_members(&pools_block(deploy), &LLM_SETS, &|key: &str| {
+        LLM_MEMBER_KEYS.contains(&key)
+    })
+    .unwrap_or_else(|why| panic!("the one member reader reads the block: {why:?}"))
+    .remove(name)
+    .unwrap_or_else(|| panic!("`pools.models.{name}` is written"))
 }
 
 /// The llm plane's settings schema, as much of it as says which member keys are the plane's own: a

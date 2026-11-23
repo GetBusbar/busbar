@@ -226,7 +226,10 @@ fn test_validate_rejects_oversized_inbound_and_webhook_concurrency_limits() {
 
 #[test]
 fn test_minimal_model_config_without_max_concurrent_deserializes() {
-    let m: config::ModelCfg = busbar_contract::yaml::from_str("provider: myprovider\n")
+    let deploy: busbar_contract::yaml::Value =
+        busbar_contract::yaml::from_str("models:\n  m:\n    provider: myprovider\n").unwrap();
+    let m = config::member_sets::read_members(&deploy, &crate::tests::LLM_SETS, &|_: &str| false)
+        .map(|mut members| members.remove("m").expect("the member is read"))
         .expect("a model config with only `provider` must load (max_concurrent is optional)");
     assert_eq!(m.provider, "myprovider");
     assert_eq!(
