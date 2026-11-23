@@ -154,6 +154,52 @@ async fn settle_is_durable_idempotent_and_drops_the_recovery_binding() {
 }
 
 #[tokio::test]
+async fn a_pending_settlement_cannot_confirm_a_duplicate_while_the_row_is_live() {
+    use crate::persistence::test_backend::{attach, Backend};
+    use futures::FutureExt;
+
+    let backend = Arc::new(Backend::default());
+    let core = Arc::new(attach(backend.clone()).await);
+    let work = StoreWork::new(core.clone(), Arc::new(binding_of), Arc::new(|| 1_000_000));
+    work.set_recovery_ready(true);
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let reference = work.open(&caller, &alice, "/jobs/1").await.unwrap();
+
+    backend.hang.store(true, Ordering::SeqCst);
+    let mut first = work.settle(&caller, &alice, &reference);
+    assert!(first.as_mut().now_or_never().is_none());
+    assert_eq!(
+        work.settle(&caller, &alice, &reference).await,
+        Err(R_UNSUPPORTED)
+    );
+    assert!(stored(&core, &reference).await.unwrap().live);
+}
+
+#[tokio::test]
+async fn a_stale_committed_book_cannot_confirm_a_swept_reference() {
+    let f = fixture().await;
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let reference = f.work.open(&caller, &alice, "/jobs/1").await.unwrap();
+    f.work.settle(&caller, &alice, &reference).await.unwrap();
+    let key = parse_reference(reference.as_bytes()).unwrap();
+    assert_eq!(
+        rows(&f.core)
+            .delete(WORK_SCHEMA.as_str(), &key)
+            .await
+            .unwrap(),
+        Outcome::Applied
+    );
+    assert_eq!(
+        f.work.settle(&caller, &alice, &reference).await,
+        Err(R_NOT_FOUND)
+    );
+}
+
+#[tokio::test]
 async fn a_new_process_finds_what_the_old_one_opened() {
     let f = fixture().await;
     let who = who();
