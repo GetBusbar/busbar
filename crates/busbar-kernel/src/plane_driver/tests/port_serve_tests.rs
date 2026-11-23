@@ -1759,6 +1759,7 @@ async fn route_policy_selections_and_rejections_counters_move() {
         name: Arc::from("ranking-instance"),
         port: Arc::new(Answers(answer(abi::VERB_PREFER, vec![0, 1], None))),
         timeout: std::time::Duration::from_secs(1),
+        output_window: crate::config::DEFAULT_OUTPUT_WINDOW_BYTES,
         prompt: PromptAccess::No,
         user: UserAccess::No,
         signals: crate::hooks::RequestedSignals::default(),
