@@ -486,8 +486,9 @@ impl Plan {
     /// The planned config.yaml with step 5's operator token digest applied: each
     /// operator definition's 1.5.5 `token:` resolved through [`Operator::digest`] and replaced by
     /// `settings: {sha256}`, exactly as [`write_settled`] writes it. `None` when the plan carries no
-    /// such definition. For `busbar --validate`, which judges the document boot writes and writes
-    /// nothing; call it once the secret instances are open. The digest is never reported.
+    /// such definition. The converting boot and `busbar --validate` read this document once the
+    /// secret instances are open, before judging it or opening auth instances. Nothing is written
+    /// here, and the digest is never reported.
     ///
     /// # Errors
     /// As step 5: CONFIG naming the definition, never a value, when the reference does not resolve;
@@ -793,11 +794,12 @@ fn rerun(plan: &Plan, settled: &[Settled], check: Check<'_>) -> Result<Rerun, Re
             )
         )));
     }
+    // The 1.5.5 operator token resolves only now that the secret instances
+    // are open. Convert before applying the settings settled by the auth instance:
+    // those settings already carry the digest and must not sit beside a legacy token.
+    again.text = operator_token::digest_operator_tokens(&again.text, &plan.facts)?;
     let applied = apply_settled(&again.text, &plan.path, settled, false, plan.facts.env)?;
     applied.text().clone_into(&mut again.text);
-    // The 1.5.5 operator token resolves only now that the secret instances
-    // are open; the written document carries its digest, never the reference.
-    again.text = operator_token::digest_operator_tokens(&again.text, &plan.facts)?;
     judge(&again, &plan.facts, check)?;
     Ok(Rerun::Ready(Box::new(Ready {
         now,

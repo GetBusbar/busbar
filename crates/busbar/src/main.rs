@@ -775,6 +775,26 @@ async fn run(
             root::exit::arm(&admitted);
         }
         if bootstrap_ready.converting() {
+            // The secret sources are open now. Read the operator credential in the digest
+            // shape the stamped boot uses, before validation or an auth instance opens.
+            let digested = if root::migrate::digest_for_read().unwrap_or_else(|error| die(error)) {
+                Some(
+                    busbar_kernel::load_config_from_disk_judged(
+                        &config_path,
+                        providers_override.as_deref(),
+                        ignore_overlay,
+                        config::EnvSubst::Strict,
+                        &config_rules,
+                    )
+                    .unwrap_or_else(|error| die(error)),
+                )
+            } else {
+                None
+            };
+            let (conversion_deploy, conversion_defs) = digested
+                .as_ref()
+                .map(|loaded| (&loaded.deploy, &loaded.defs))
+                .unwrap_or((&deploy, &defs));
             // The converting boot opens the deployment's own instances under its full resolved
             // configuration and provider catalogs, so every authored and implicit (provider) auth
             // binding opens and settles its converting CONFIG (a 1.5.5 key file among them). No
@@ -785,7 +805,9 @@ async fn run(
                 .unwrap_or_else(|error| die(error));
             let converting = tracing::subscriber::with_default(
                 tracing::subscriber::NoSubscriber::default(),
-                || config::resolve_with_provider_planes(&deploy, &defs, &provider_planes),
+                || config::resolve_with_provider_planes(
+                    conversion_deploy, conversion_defs, &provider_planes,
+                ),
             )
             .unwrap_or_else(|errs| die_list("config errors", errs));
             boot_instances
