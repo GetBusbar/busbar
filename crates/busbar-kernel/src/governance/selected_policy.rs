@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::config::groups::{valid_selected_identifier, GroupCfg, LimitCfg, LimitMetric};
+use crate::config::groups::{valid_selected_identifier, LimitMetric};
 use crate::cost::CostModel;
 use crate::plane_driver::port_upstream::TargetIdentity;
 use crate::plane_driver::PreparedRateAttempt;
@@ -17,7 +17,7 @@ use crate::state::App;
 use super::current_credential::CurrentCredentialRefusal;
 use super::selected_resource::RateMetric;
 
-const MAX_APPLICABLE: usize = 32;
+pub(crate) const MAX_APPLICABLE: usize = 32;
 
 pub use crate::plane_driver::image_identity::PlaneImageIdentity;
 
@@ -41,16 +41,16 @@ pub struct SelectedTargetConfig<'a> {
 }
 
 #[derive(Clone)]
-struct CompiledRule {
+pub(crate) struct CompiledRule {
     // Shared into every resolved request: resolution clones the handles, never the text.
-    group: Arc<str>,
-    id: Arc<str>,
-    instance: Box<str>,
-    resource: Box<str>,
-    metric: LimitMetric,
-    threshold: u64,
+    pub(crate) group: Arc<str>,
+    pub(crate) id: Arc<str>,
+    pub(crate) instance: Box<str>,
+    pub(crate) resource: Box<str>,
+    pub(crate) metric: LimitMetric,
+    pub(crate) threshold: u64,
     // None means this publication activates the scope. This avoids per-row mutation at swap.
-    activated_minute: Option<u64>,
+    pub(crate) activated_minute: Option<u64>,
 }
 
 /// Which (instance, resource) the generation's actual targets offer, and whether every target
@@ -58,25 +58,25 @@ struct CompiledRule {
 /// and shared by every policy of that generation: a group-only change (admin group create,
 /// replace, delete, mint auto-provisioning) keeps the same targets, so it re-prepares its rules
 /// against this, never against a guess. Holds no routing, member or credential fact.
-type Availability = BTreeMap<Box<str>, BTreeMap<Box<str>, bool>>;
+pub(crate) type Availability = BTreeMap<Box<str>, BTreeMap<Box<str>, bool>>;
 
 /// Configuration compiled before the publication gate. It retains only its predecessor's
 /// identity marker and its generation's availability, never a policy history, targets map or
 /// rate cells.
 pub struct PendingSelectedPolicy {
-    groups: BTreeMap<String, Vec<CompiledRule>>,
-    cost: Arc<CostModel>,
-    available: Arc<Availability>,
-    previous: Option<Arc<()>>,
+    pub(crate) groups: BTreeMap<String, Vec<CompiledRule>>,
+    pub(crate) cost: Arc<CostModel>,
+    pub(crate) available: Arc<Availability>,
+    pub(crate) previous: Option<Arc<()>>,
 }
 
 pub struct SelectedPolicy {
-    groups: BTreeMap<String, Vec<CompiledRule>>,
+    pub(crate) groups: BTreeMap<String, Vec<CompiledRule>>,
     cost: Arc<CostModel>,
-    available: Arc<Availability>,
+    pub(crate) available: Arc<Availability>,
     revision: u64,
-    activated_minute: u64,
-    identity: Arc<()>,
+    pub(crate) activated_minute: u64,
+    pub(crate) identity: Arc<()>,
 }
 
 /// Current-policy refusal occurs before the governor owns any reservation or prepared token.
@@ -245,174 +245,6 @@ impl SelectedPolicy {
         Ok(rows)
     }
 
-    /// Run against the same validated groups, CostModel and actual target set that the
-    /// candidate App will publish. Ordinary group and member validation remains with its owner.
-    pub fn compile(
-        groups: &BTreeMap<String, GroupCfg>,
-        cost: Arc<CostModel>,
-        targets: &[SelectedTargetConfig<'_>],
-        previous: Option<&Self>,
-    ) -> Result<PendingSelectedPolicy, Vec<String>> {
-        let mut errors = Vec::new();
-        // Temporary validation index, dropped before publication; actual target metadata
-        // remains solely in the candidate's existing routing/catalog owners.
-        let mut actual = BTreeMap::new();
-        let mut available = Availability::new();
-        for target in targets {
-            if !valid_selected_identifier(target.instance)
-                || target
-                    .resource
-                    .is_some_and(|resource| !valid_selected_identifier(resource))
-                || target.walk.is_empty()
-                || target.member.is_empty()
-            {
-                errors.push("selected target contains an invalid configured identity".into());
-                continue;
-            }
-            let key = (target.instance, target.kind, target.walk, target.member);
-            let value = (target.resource, target.attempt_accounting);
-            if actual.insert(key, value).is_some_and(|old| old != value) {
-                errors.push("one actual selected target has conflicting resource metadata".into());
-            }
-            if let Some(resource) = target.resource {
-                available
-                    .entry(target.instance.into())
-                    .or_default()
-                    .entry(resource.into())
-                    .and_modify(|supported| *supported &= target.attempt_accounting)
-                    .or_insert(target.attempt_accounting);
-            }
-        }
-        Self::compile_groups(groups, cost, Arc::new(available), previous, errors)
-    }
-
-    /// A group-only change: the candidate's groups and its CostModel, against the same actual
-    /// targets this policy was compiled for (their availability is unchanged by a group change).
-    /// Activation keeps each unchanged rule's activation minute, as a reload does.
-    pub fn regroup(
-        &self,
-        groups: &BTreeMap<String, GroupCfg>,
-        cost: Arc<CostModel>,
-    ) -> Result<PendingSelectedPolicy, Vec<String>> {
-        Self::compile_groups(
-            groups,
-            cost,
-            Arc::clone(&self.available),
-            Some(self),
-            Vec::new(),
-        )
-    }
-
-    /// The rules of `groups` against `available`; `target_errors` (the targets' own refusals)
-    /// are reported after the group checks, as one compile always reported them.
-    fn compile_groups(
-        groups: &BTreeMap<String, GroupCfg>,
-        cost: Arc<CostModel>,
-        available: Arc<Availability>,
-        previous: Option<&Self>,
-        target_errors: Vec<String>,
-    ) -> Result<PendingSelectedPolicy, Vec<String>> {
-        let mut errors = Vec::new();
-        crate::config::groups::validate_groups(groups, &|_| true, &mut errors);
-        if groups.len() != cost.groups().len() {
-            errors.push("selected policy and current group model differ".into());
-        }
-        for (name, group) in groups {
-            let matching = cost.group_named(name).is_some_and(|runtime| {
-                runtime.enabled == group.enabled
-                    && runtime
-                        .parent
-                        .and_then(|index| cost.groups().get(index))
-                        .map(|parent| parent.name.as_str())
-                        == group.parent.as_deref()
-            });
-            if !matching {
-                errors.push(
-                    crate::cold::governance::selected_policy::selected_policy_group_mismatch(name),
-                );
-            }
-        }
-        errors.extend(target_errors);
-        let mut compiled = BTreeMap::new();
-        for (name, group) in groups {
-            let mut rows = Vec::new();
-            for limit in &group.limits {
-                if let Some(row) = compile_row(name, limit, &available, &mut errors) {
-                    rows.push(row);
-                }
-            }
-            if let Some(template) = &group.child_default {
-                for limit in &template.limits {
-                    let _ = compile_row(name, limit, &available, &mut errors);
-                }
-            }
-            if let Some(old) = previous {
-                for row in &mut rows {
-                    row.activated_minute = old
-                        .groups
-                        .get(name)
-                        .and_then(|rules| {
-                            rules.iter().find(|old_row| {
-                                old_row.id == row.id
-                                    && old_row.instance == row.instance
-                                    && old_row.resource == row.resource
-                                    && old_row.metric == row.metric
-                            })
-                        })
-                        .map(|old_row| old_row.activated_minute.unwrap_or(old.activated_minute));
-                }
-            }
-            compiled.insert(name.clone(), rows);
-        }
-        // Invalid graph errors must precede a walk; never silently stop a cyclic traversal.
-        if !errors.is_empty() {
-            return Err(errors);
-        }
-        for name in groups.keys() {
-            let mut counts = BTreeMap::new();
-            let mut cursor = Some(name.as_str());
-            while let Some(group_name) = cursor {
-                if let Some(rows) = compiled.get(group_name) {
-                    for row in rows.iter() {
-                        *counts
-                            .entry((row.instance.as_ref(), row.resource.as_ref()))
-                            .or_insert(0usize) += 1;
-                    }
-                }
-                cursor = groups
-                    .get(group_name)
-                    .and_then(|group| group.parent.as_deref());
-            }
-            if counts.values().any(|count| *count > MAX_APPLICABLE) {
-                errors.push(
-                    crate::cold::governance::selected_policy::selected_policy_too_many_rules(name),
-                );
-            }
-            // A provisioned child inherits the nearest template plus this complete parent chain.
-            if let Some(template) = crate::config::groups::resolve_child_default(groups, name) {
-                for limit in &template.limits {
-                    if let Some(selected) = &limit.selected {
-                        *counts
-                            .entry((selected.instance(), selected.resource()))
-                            .or_insert(0) += 1;
-                    }
-                }
-                if counts.values().any(|count| *count > MAX_APPLICABLE) {
-                    errors.push(crate::cold::governance::selected_policy::selected_policy_child_too_many_rules(name));
-                }
-            }
-        }
-        if !errors.is_empty() {
-            return Err(errors);
-        }
-        Ok(PendingSelectedPolicy {
-            groups: compiled,
-            cost,
-            available,
-            previous: previous.map(|policy| Arc::clone(&policy.identity)),
-        })
-    }
-
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -520,46 +352,6 @@ fn compatible_definition(
             }
             _ => false,
         }
-}
-
-fn compile_row(
-    group: &str,
-    limit: &LimitCfg,
-    available: &Availability,
-    errors: &mut Vec<String>,
-) -> Option<CompiledRule> {
-    let selected = limit.selected.as_ref()?;
-    if !limit.valid_selected_shape() {
-        errors.push(crate::cold::governance::selected_policy::selected_policy_invalid_rule(group));
-        return None;
-    }
-    match available
-        .get(selected.instance())
-        .and_then(|resources| resources.get(selected.resource()))
-    {
-        None => errors.push(
-            crate::cold::governance::selected_policy::selected_policy_unavailable_target(
-                group,
-                selected.id(),
-            ),
-        ),
-        Some(false) if limit.metric == LimitMetric::Tokens => errors.push(
-            crate::cold::governance::selected_policy::selected_policy_token_accounting(
-                group,
-                selected.id(),
-            ),
-        ),
-        _ => {}
-    }
-    Some(CompiledRule {
-        group: group.into(),
-        id: selected.id().into(),
-        instance: selected.instance().into(),
-        resource: selected.resource().into(),
-        metric: limit.metric,
-        threshold: limit.amount,
-        activated_minute: None,
-    })
 }
 
 impl PendingSelectedPolicy {
