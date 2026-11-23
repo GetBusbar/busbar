@@ -33,7 +33,7 @@ crate::kind! {
         }
         pods {
         /// A replay claim (verify / verify_io answer). Tail = the claim key (≤ 256 bytes, e.g.
-        /// `standard-webhooks/<ts>/<id>`). ttl_s = how long a replay must be refused (clamped 1..=86_400).
+        /// `<style>/<ts>/<id>`). ttl_s = how long a replay must be refused (clamped 1..=86_400).
         pub struct ReplayRec {
             pub ttl_s: u64,
         }
