@@ -5807,12 +5807,32 @@ fn capitalize(s: &str) -> String {
 
 static OPENAPI_JSON_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/openapi.json.gz"));
 
+/// The gzip-compressed bytes of the document `GET /openapi.json` serves, installed once by the
+/// composition that owns the document ([`install_openapi_document_gz`]).
+static INSTALLED_OPENAPI_GZ: std::sync::OnceLock<&'static [u8]> = std::sync::OnceLock::new();
+
+/// Installs `gz` (the gzip-compressed bytes of one OpenAPI document) as the document this process
+/// serves. Set once: `true` when `gz` is now the served document (this call installed it, or the
+/// same bytes were installed before), `false` when `gz` is empty or a different document is already
+/// installed (that one stays).
+pub(crate) fn install_openapi_document_gz(gz: &'static [u8]) -> bool {
+    if gz.is_empty() {
+        return false;
+    }
+    let installed = INSTALLED_OPENAPI_GZ.get_or_init(|| gz);
+    std::ptr::eq(installed.as_ptr(), gz.as_ptr()) || *installed == gz
+}
+
 pub(crate) fn openapi_json() -> String {
     use std::io::Read;
+    let gz = INSTALLED_OPENAPI_GZ
+        .get()
+        .copied()
+        .unwrap_or(OPENAPI_JSON_GZ);
     let mut out = String::new();
-    flate2::read::GzDecoder::new(OPENAPI_JSON_GZ)
+    flate2::read::GzDecoder::new(gz)
         .read_to_string(&mut out)
-        .expect("embedded openapi.json.gz inflates (pinned by the drift tests)");
+        .expect("the served openapi.json.gz inflates (pinned by the drift tests)");
     out
 }
 

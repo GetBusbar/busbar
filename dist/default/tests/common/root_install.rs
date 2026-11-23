@@ -41,6 +41,8 @@ pub fn install() {
         // sender-constraint reading every native route consults), once per process: the seam is
         // process-wide and registers once, so every test that needs it takes it from here.
         busbar_core_oauth2::install::<crate::root::connector::AuthServerConns>();
+        // main's install of this build's admin API document, before any admin surface serves.
+        crate::install_admin_openapi();
         let deploy = busbar_kernel::config::deploy_from_yaml_str(
             "providers: {}\n",
             &crate::root::boot::axis_test_grammar(),
