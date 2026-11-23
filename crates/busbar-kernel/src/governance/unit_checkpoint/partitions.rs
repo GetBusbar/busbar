@@ -175,6 +175,9 @@ pub struct ProjectedPartition {
     pub transport: Option<Transport>,
     pub finality: Finality,
     pub classes: BTreeMap<Text, ProjectedClass>,
+    /// Whether some class is billed a count that is not zero: kept as the classes are projected,
+    /// so [`Self::has_bill`] reads it instead of walking the classes.
+    bill: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -265,28 +268,32 @@ impl ClassFacts {
     }
 }
 
+impl ProjectedClass {
+    /// The billed count when it is not zero: what the ledger is billed for this class.
+    fn billed_count(&self) -> Option<Count> {
+        self.billed
+            .map(|quantity| quantity.count)
+            .filter(|count| !count.is_zero())
+    }
+}
+
 impl ProjectedPartition {
     /// The partition's billed classes with a count that is not zero, as the ledger's owned map
     /// keys them.
     pub fn billed_counts(&self) -> BTreeMap<String, Count> {
         let mut billed = BTreeMap::new();
-        billed.extend(self.classes.iter().filter_map(|(class, facts)| {
-            facts
-                .billed
-                .filter(|quantity| !quantity.count.is_zero())
-                .map(|quantity| (class.as_str().to_owned(), quantity.count))
-        }));
+        for (class, facts) in &self.classes {
+            if let Some(count) = facts.billed_count() {
+                billed.insert(class.as_str().to_owned(), count);
+            }
+        }
         billed
     }
 
     /// Whether [`Self::billed_counts`] would hold anything: some class is billed a count that is
-    /// not zero. It reads the classes where they lie and builds no map.
+    /// not zero. The projection kept it as it built the classes, so nothing is walked.
     pub fn has_bill(&self) -> bool {
-        self.classes.values().any(|facts| {
-            facts
-                .billed
-                .is_some_and(|quantity| !quantity.count.is_zero())
-        })
+        self.bill
     }
 }
 
@@ -295,11 +302,14 @@ impl UsageProjection {
     pub fn billed_by_lane(&self) -> RecordStoreResult<BTreeMap<String, BTreeMap<String, Count>>> {
         let mut lanes = BTreeMap::<String, BTreeMap<String, Count>>::new();
         for partition in &self.partitions {
-            for (class, count) in partition.billed_counts() {
+            for (class, facts) in &partition.classes {
+                let Some(count) = facts.billed_count() else {
+                    continue;
+                };
                 let total = lanes
                     .entry(partition.identity.lane.as_str().to_owned())
                     .or_default()
-                    .entry(class)
+                    .entry(class.as_str().to_owned())
                     .or_default();
                 *total = total
                     .checked_add(count)
@@ -319,7 +329,7 @@ impl ValidatedSelectedCheckpoint<'_> {
     }
     pub fn project(&self) -> RecordStoreResult<UsageProjection> {
         let snapshot = self.snapshot;
-        let usage = self.usage;
+        let usage = self.usage();
         let eligible = match usage.disposition {
             Disposition::Failed => false,
             Disposition::Cancel { .. } => usage.far_end_answered && usage.caller_bytes_committed,
@@ -327,30 +337,79 @@ impl ValidatedSelectedCheckpoint<'_> {
         };
         // One partition's classes, projected over the class names it is read under: each name is
         // the record's own shared text, and the names are walked where they lie (the session's
-        // are the declared classes less the attempt classes, read without making that set).
+        // are the declared classes less the attempt classes, read without making that set). The
+        // second value is whether some class is billed a count that is not zero.
         fn project_classes<'c>(
             raw: &UsagePartition,
             classes: impl Iterator<Item = &'c Text>,
             billed: bool,
-        ) -> BTreeMap<Text, ProjectedClass> {
+        ) -> (BTreeMap<Text, ProjectedClass>, bool) {
             let mut projected = BTreeMap::new();
-            projected.extend(classes.map(|name| {
+            let mut bill = false;
+            for name in classes {
                 let facts = raw.classes.get(name).cloned().unwrap_or_default();
-                (
-                    name.clone(),
-                    ProjectedClass {
-                        selected: facts.selected(),
-                        billed: billed.then(|| facts.billable()).flatten(),
-                        rate_high_water: facts.rate_high_water,
-                    },
-                )
-            }));
-            projected
+                let class = ProjectedClass {
+                    selected: facts.selected(),
+                    billed: billed.then(|| facts.billable()).flatten(),
+                    rate_high_water: facts.rate_high_water,
+                };
+                bill |= class.billed_count().is_some();
+                projected.insert(name.clone(), class);
+            }
+            (projected, bill)
         }
-        let mut partitions =
-            Vec::with_capacity(usage.attempts.len() + usize::from(usage.session.is_some()));
+        let logical_request = if !snapshot.metered {
+            None
+        } else if let Some(preparation) = usage.final_target {
+            // Attempts are stored in strictly rising preparation order (validated), so the
+            // delivered preparation is found by key.
+            let attempt = usage
+                .attempts
+                .binary_search_by_key(&preparation, |a| a.preparation)
+                .ok()
+                .and_then(|at| usage.attempts.get(at))
+                .ok_or_else(|| invalid("selected final preparation is missing"))?;
+            Some(LogicalMeter {
+                identity: LogicalMeterIdentity::DeliveredPreparation(preparation),
+                lane: attempt.usage.lane.clone(),
+                provider: attempt.usage.provider.clone(),
+            })
+        } else {
+            Some(LogicalMeter {
+                identity: LogicalMeterIdentity::HostOrigin,
+                lane: usage.session_origin.lane.clone(),
+                provider: usage.session_origin.provider.clone(),
+            })
+        };
+        // The projection is the result: its partitions are written into it in place.
+        let mut projection = UsageProjection {
+            common: ProjectedCommon {
+                id: snapshot.id,
+                revision: snapshot.revision,
+                unit: snapshot.unit,
+                principal: snapshot.principal.clone(),
+                group: snapshot.group.clone(),
+                arrived: snapshot.arrived,
+                era: snapshot.era(),
+                targets: snapshot.targets.clone(),
+                request_pool: usage.request_pool.clone(),
+                routing_generation: usage.routing_generation,
+            },
+            partitions: Vec::with_capacity(
+                usage.attempts.len() + usize::from(usage.session.is_some()),
+            ),
+            logical_request,
+            disposition: usage.disposition.clone(),
+            fee: usage.fee.clone(),
+            session_origin: usage.session_origin.clone(),
+        };
         for attempt in &usage.attempts {
-            partitions.push(ProjectedPartition {
+            let (classes, bill) = project_classes(
+                &attempt.usage,
+                usage.attempt_classes.iter(),
+                attempt.transport == Transport::Committed && eligible,
+            );
+            projection.partitions.push(ProjectedPartition {
                 scope: PartitionScope::Attempt {
                     preparation: attempt.preparation,
                     dispatch: attempt.dispatch,
@@ -364,15 +423,17 @@ impl ValidatedSelectedCheckpoint<'_> {
                 },
                 transport: Some(attempt.transport),
                 finality: attempt.finality,
-                classes: project_classes(
-                    &attempt.usage,
-                    usage.attempt_classes.iter(),
-                    attempt.transport == Transport::Committed && eligible,
-                ),
+                classes,
+                bill,
             });
         }
         if let Some(session) = &usage.session {
-            partitions.push(ProjectedPartition {
+            let (classes, bill) = project_classes(
+                session,
+                usage.declared_classes.difference(&usage.attempt_classes),
+                eligible,
+            );
+            projection.partitions.push(ProjectedPartition {
                 scope: PartitionScope::Session,
                 identity: PartitionIdentity {
                     lane: session.lane.clone(),
@@ -388,52 +449,10 @@ impl ValidatedSelectedCheckpoint<'_> {
                     Disposition::RecoveredRunning => Finality::Unknown,
                     _ => Finality::Partial,
                 },
-                classes: project_classes(
-                    session,
-                    usage.declared_classes.difference(&usage.attempt_classes),
-                    eligible,
-                ),
+                classes,
+                bill,
             });
         }
-        let logical_request = if !snapshot.metered {
-            None
-        } else if let Some(preparation) = usage.final_target {
-            let attempt = usage
-                .attempts
-                .iter()
-                .find(|a| a.preparation == preparation)
-                .ok_or_else(|| invalid("selected final preparation is missing"))?;
-            Some(LogicalMeter {
-                identity: LogicalMeterIdentity::DeliveredPreparation(preparation),
-                lane: attempt.usage.lane.clone(),
-                provider: attempt.usage.provider.clone(),
-            })
-        } else {
-            Some(LogicalMeter {
-                identity: LogicalMeterIdentity::HostOrigin,
-                lane: usage.session_origin.lane.clone(),
-                provider: usage.session_origin.provider.clone(),
-            })
-        };
-        let projection = UsageProjection {
-            common: ProjectedCommon {
-                id: snapshot.id,
-                revision: snapshot.revision,
-                unit: snapshot.unit,
-                principal: snapshot.principal.clone(),
-                group: snapshot.group.clone(),
-                arrived: snapshot.arrived,
-                era: snapshot.era(),
-                targets: snapshot.targets.clone(),
-                request_pool: usage.request_pool.clone(),
-                routing_generation: usage.routing_generation,
-            },
-            partitions,
-            logical_request,
-            disposition: usage.disposition.clone(),
-            fee: usage.fee.clone(),
-            session_origin: usage.session_origin.clone(),
-        };
         projection.billed_by_lane()?;
         Ok(projection)
     }
@@ -541,7 +560,6 @@ impl PartitionedUsageV1 {
             || self.attempt_limit as usize > MAX_PREPARATIONS
             || self.attempts.len() > self.attempt_limit as usize
             || self.declared_classes.len() > MAX_CLASSES
-            || self.declared_classes.iter().any(|name| !class_name(name))
             || !self.attempt_classes.is_subset(&self.declared_classes)
             || !self.physical_classes.is_subset(&self.attempt_classes)
             || !identity(&self.request_pool)
@@ -574,6 +592,14 @@ impl PartitionedUsageV1 {
             return Err(invalid(
                 "invalid selected checkpoint representation or bound",
             ));
+        }
+        // Each declared class name is checked once, as the record's own text.
+        for name in &self.declared_classes {
+            if !class_name(name) {
+                return Err(invalid(
+                    "invalid selected checkpoint representation or bound",
+                ));
+            }
         }
         if let Disposition::Cancel { reason } = &self.disposition {
             if !identity(reason) {
@@ -613,37 +639,46 @@ impl PartitionedUsageV1 {
             }
             preparation = attempt.preparation;
             if let Some(ordinal) = attempt.dispatch {
-                dispatch += 1;
-                if ordinal != dispatch {
+                // Each dispatch ordinal is the one after the last attempt's.
+                if ordinal != dispatch + 1 {
                     return Err(invalid("selected dispatch ordinals are not consecutive"));
                 }
+                dispatch = ordinal;
             }
             validate_classes(
                 &attempt.usage,
                 |class| self.attempt_classes.contains(class),
                 &self.physical_classes,
             )?;
-            if attempt.finality == Finality::Complete
-                && (attempt.transport != Transport::Committed
-                    || self.physical_classes.iter().any(|class| {
-                        attempt
-                            .usage
-                            .classes
-                            .get(class)
-                            .is_none_or(|facts| facts.reported.is_none())
-                    }))
-            {
-                return Err(invalid(
-                    "selected complete usage lacks explicit reported coverage",
-                ));
+            if attempt.finality == Finality::Complete {
+                let uncovered =
+                    || invalid("selected complete usage lacks explicit reported coverage");
+                if attempt.transport != Transport::Committed {
+                    return Err(uncovered());
+                }
+                // Every physical class is read by key in the attempt's classes.
+                for class in &self.physical_classes {
+                    if attempt
+                        .usage
+                        .classes
+                        .get(class)
+                        .is_none_or(|facts| facts.reported.is_none())
+                    {
+                        return Err(uncovered());
+                    }
+                }
             }
         }
+        // The attempts are in strictly rising preparation order (checked above): the final
+        // target is found by key.
         if self.final_target.is_some_and(|preparation| {
-            !self.attempts.iter().any(|attempt| {
-                attempt.preparation == preparation
-                    && attempt.transport == Transport::Committed
-                    && attempt.dispatch.is_some()
-            })
+            self.attempts
+                .binary_search_by_key(&preparation, |attempt| attempt.preparation)
+                .ok()
+                .and_then(|at| self.attempts.get(at))
+                .is_none_or(|attempt| {
+                    attempt.transport != Transport::Committed || attempt.dispatch.is_none()
+                })
         }) {
             return Err(invalid(
                 "selected final target is not a committed preparation",
