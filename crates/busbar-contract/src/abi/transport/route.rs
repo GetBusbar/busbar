@@ -32,7 +32,10 @@ pub const METHOD_ANY: u32 = (1 << 9) - 1;
 
 /// The whole path equals the route's path.
 pub const PATH_EXACT: u32 = 1;
-/// A segment pattern: `/` separated, a `{name}` segment matches one segment of any value, a
+/// A `/`-separated pattern. Matching skips empty segments in both the pattern and the path.
+/// Literals match exactly. `{name}` matches one segment, a terminal `{*name}` matches all
+/// remaining segments (including zero), and `{name+}` matches one or more segments.
+/// At most one `{name+}` is allowed per pattern.
 pub const PATH_PATTERN: u32 = 2;
 /// Exactly one segment under the route's path (`/a` admits `/a/b`, never `/a`, `/ab` or `/a/b/c`).
 pub const PATH_PREFIX: u32 = 3;
@@ -175,7 +178,7 @@ pub fn method_bit(method: &str) -> u32 {
     }
 }
 
-/// A `PATH_PATTERN` spelling as segments borrowed from it; `None` when it breaks the syntax (a `{`
+/// Parses the [`PATH_PATTERN`] grammar into borrowed segments. Returns `None` for invalid syntax.
 #[must_use]
 pub fn pattern_segments(pattern: &str) -> Option<Vec<SegRef<'_>>> {
     let segs: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
