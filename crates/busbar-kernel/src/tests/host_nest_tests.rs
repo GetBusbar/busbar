@@ -85,14 +85,11 @@ impl Fixture {
             Ok(context) => context,
             Err(why) => return Ran::Now(Stored::refused(why)),
         };
-        match context.nest(
-            caller,
-            ask,
+        context.nest_child(
+            context.plane_nest(ask),
             Box::new(move |reply| later(nested_answer(reply))),
-        ) {
-            Ok(()) => Ran::Later,
-            Err(why) => Ran::Now(Stored::refused(why)),
-        }
+        );
+        Ran::Later
     }
 }
 fn services(seam: Arc<Seam>) -> Fixture {
