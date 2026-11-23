@@ -6,7 +6,7 @@ use busbar_contract::plugin_rows::PluginRows;
 
 /// Enumerate EVERY secret reference in the resolved config as `(what, &SecretRef)`, where `what` is
 /// the human-readable config path used in error messages. The SINGLE source of truth for which
-/// references are secrets: the structural check in `validate_cost_model` and the registry-backed
+/// references are secrets: the structural check in `config_validate`'s cost judgement and the registry-backed
 /// module-existence check in `registry_refusal_with` (deferred until the plugin registry exists)
 /// both walk this list, so a new secret-bearing field is covered by both the moment it is added here.
 ///
@@ -264,7 +264,7 @@ fn walk_secret_refs_with_boot_token<'a>(
 
         endpoint_resources: _,
 
-        oauth_as,
+        issuance,
 
         plane_defs,
 
@@ -276,7 +276,7 @@ fn walk_secret_refs_with_boot_token<'a>(
     if let Some(crate::config::CheckedIssuance {
         block: _,
         secret_refs,
-    }) = oauth_as
+    }) = issuance
     {
         refs.extend(secret_refs.iter().map(|(path, key)| (path.clone(), key)));
     }
