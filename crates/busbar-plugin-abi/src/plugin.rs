@@ -20,8 +20,8 @@ use crate::need::Destination;
 use crate::need::{ChainBytes, need_flag, op};
 use crate::records::put_parts_iter;
 use crate::records::{
-    EndpointRec, FormatsRec, Full, InstanceRec, MaskRec, MetricDecl, Nested, Out, Reply, U64Rec,
-    Writer, tag,
+    BOOT_LINE_INFO, BOOT_LINE_STDERR, BootLineRec, EndpointRec, FormatsRec, Full, InstanceRec,
+    MaskRec, MetricDecl, Nested, Out, PairRec, Records, Reply, U64Rec, Writer, tag,
 };
 use crate::slots::{ChainBox, Slots};
 use crate::types::{Bytes, Status};
@@ -31,9 +31,9 @@ use zerocopy::IntoBytes;
 /// holds `unsafe extern "C"` entries and raw table pointers, and only `plugin()` builds one. Re-exported here
 /// under their frozen paths; their `mechanism!` block is busbar-ffi's, folded into `CORE_FP` after this crate's.
 pub use busbar_ffi::header::{
-    ENTRIES_MAX, EntryFn, OPEN_DRY_RUN, PLUGIN_CANCEL_AT, PLUGIN_CLOSE_AT, PLUGIN_DESCRIBE_AT,
-    PLUGIN_ENTRIES_AT, PLUGIN_FORMER_NAMES_AT, PLUGIN_OPEN_AT, PLUGIN_RESUME_AT, PLUGIN_SIZE_AT,
-    PLUGIN_STAMP_AT, PLUGIN_TABLE_AT, Plugin, SYMBOL,
+    ENTRIES_MAX, EntryFn, OPEN_DRY_RUN, OPEN_NARRATE, PLUGIN_CANCEL_AT, PLUGIN_CLOSE_AT,
+    PLUGIN_DESCRIBE_AT, PLUGIN_ENTRIES_AT, PLUGIN_FORMER_NAMES_AT, PLUGIN_OPEN_AT,
+    PLUGIN_RESUME_AT, PLUGIN_SIZE_AT, PLUGIN_STAMP_AT, PLUGIN_TABLE_AT, Plugin, SYMBOL,
 };
 
 /// What the macros name, under one hidden path, so a plugin crate needs no busbar-ffi dependency of its own.
@@ -110,9 +110,76 @@ pub trait Open: Sized + Send + Sync + 'static {
     /// Round 32 (TRANSPORT-SECURITY-POLICY §2): states every endpoint this config will OPEN or FETCH, exactly as
     /// the Need will state it; the shim writes them as ENDPOINT records. A fact, not a permission (core judges).
     fn check(h: &Host, config: &[u8], ends: &mut Endpoints<'_>) -> Result<(), Fail>;
+    /// D295, provided: the sessionless pre-open `narrate` call (`OPEN_DRY_RUN | OPEN_NARRATE`, no I/O, no
+    /// instance): the boot lines this bag means, in the order core shows them, over `config` (the bag as `check`
+    /// sees it) and `lanes` (each lane's name and the base URL core holds for it, userinfo stripped). The default
+    /// writes nothing. A plugin that overrides it states `FMT_NARRATES` in its D_FORMATS; core calls no other
+    /// image, and refuses BOOT_LINE records from one.
+    fn narrate(
+        h: &Host,
+        config: &[u8],
+        lanes: Lanes<'_>,
+        lines: &mut BootLines<'_>,
+    ) -> Result<(), Full> {
+        let _ = (h, config, lanes, lines);
+        Ok(())
+    }
     /// Optional. The default declares the kind's REQUIRED methods and nothing else.
     fn describe(d: &mut Describe<'_>) {
         let _ = d;
+    }
+}
+
+/// D295: one lane `narrate` is told of: its name and the base URL core holds for it, userinfo stripped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lane<'a> {
+    pub name: &'a str,
+    pub base_url: &'a str,
+}
+
+/// D295: the lanes of a `narrate` request, read in place (the PAIR records after its CONFIG).
+#[derive(Clone, Copy)]
+pub struct Lanes<'a> {
+    recs: &'a [u8],
+}
+impl<'a> Lanes<'a> {
+    /// The lanes in request order. The shim checked every record before the call, so none is skipped.
+    pub fn iter(&self) -> impl Iterator<Item = Lane<'a>> + 'a {
+        Records::new(self.recs).filter_map(|rec| lane_of(&rec.ok()?))
+    }
+}
+
+/// One lane PAIR: lane name, then its base URL; both UTF-8.
+fn lane_of<'a>(rec: &crate::records::Rec<'a>) -> Option<Lane<'a>> {
+    if rec.tag != tag::PAIR {
+        return None;
+    }
+    let (head, tail) = rec.pod_tail::<PairRec>().ok()?;
+    let name_len = usize::try_from(head.name_len).ok()?;
+    let (name, url) = (tail.get(..name_len)?, tail.get(name_len..)?);
+    Some(Lane {
+        name: core::str::from_utf8(name).ok()?,
+        base_url: core::str::from_utf8(url).ok()?,
+    })
+}
+
+/// D295: the BOOT_LINE writer `narrate` receives. Each call is one line, in the order core shows them.
+pub struct BootLines<'a> {
+    out: Out<'a>,
+}
+impl BootLines<'_> {
+    /// A line core writes to stderr at boot.
+    pub fn stderr(&mut self, line: &str) -> Result<(), Full> {
+        self.line(BOOT_LINE_STDERR, line)
+    }
+    /// An info event core logs at boot.
+    pub fn info(&mut self, line: &str) -> Result<(), Full> {
+        self.line(BOOT_LINE_INFO, line)
+    }
+    fn line(&mut self, kind: u32, line: &str) -> Result<(), Full> {
+        let head = BootLineRec { kind, _r: 0 };
+        self.out
+            .put_parts(tag::BOOT_LINE, &[head.as_bytes(), line.as_bytes()])
     }
 }
 
@@ -477,6 +544,9 @@ pub fn open<T: Open>(
 ) -> busbar_ffi::shim::Opening<Outcome<T>, Inbox> {
     use busbar_ffi::shim::Opening;
     if flags & OPEN_DRY_RUN != 0 {
+        if flags & OPEN_NARRATE != 0 {
+            return Opening::Done(narrate::<T>(h, config.get(), out));
+        }
         return Opening::Done(check::<T>(h, config.get(), out));
     }
     Opening::Chain(
@@ -508,6 +578,32 @@ fn check<T: Open>(h: &Host, config: &[u8], out: &mut busbar_ffi::Out<'_>) -> Sta
         (Ok(()), None) => Ok(()),
     };
     bridge::answer_sync(out, answer)
+}
+
+/// D295, the `narrate` answer: the request is one CONFIG record (the bag) then one PAIR per lane; anything else
+/// is REFUSED R_INVALID before the plugin runs. `Open::narrate`'s BOOT_LINE records are the answer; a line that
+/// does not fit is FAILED F_LIMIT (the answer is whole or nothing).
+fn narrate<T: Open>(h: &Host, request: &[u8], out: &mut busbar_ffi::Out<'_>) -> Status {
+    let mut recs = Records::new(request);
+    let config = match recs.next() {
+        Some(Ok(rec)) if rec.tag == tag::CONFIG => rec.body,
+        _ => {
+            let why = "a narrate request starts with its CONFIG record";
+            return bridge::answer_sync(out, Err(Fail::refused_because(refused::R_INVALID, why)));
+        }
+    };
+    let lanes = &request[request.len() - recs.rest().len()..];
+    if Records::new(lanes).any(|rec| rec.ok().as_ref().and_then(lane_of).is_none()) {
+        let why = "a narrate lane is one PAIR of UTF-8 name and base URL";
+        return bridge::answer_sync(out, Err(Fail::refused_because(refused::R_INVALID, why)));
+    }
+    let written = {
+        let mut lines = BootLines {
+            out: Out::from(out.reborrow()),
+        };
+        crate::fail::in_check(|| T::narrate(h, config, Lanes { recs: lanes }, &mut lines))
+    };
+    bridge::answer_sync(out, written.map_err(Fail::from))
 }
 
 /// The byte offset of a record's body: after its 8-byte head.
@@ -650,3 +746,7 @@ macro_rules! plugin {
 #[cfg(all(test, feature = "host"))]
 #[path = "plugin_parts_tests.rs"]
 mod parts_tests;
+
+#[cfg(all(test, feature = "host"))]
+#[path = "plugin_narrate_tests.rs"]
+mod narrate_tests;

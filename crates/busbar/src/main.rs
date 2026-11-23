@@ -1308,6 +1308,7 @@ async fn run(
         deploy,
         definitions: defs,
         library_join: serving_ready.library_join(),
+        narration: serving_ready.narration(),
         base_hook_names,
         base_group_names,
         config_path: config_path.clone(),
