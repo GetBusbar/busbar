@@ -13,6 +13,8 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 const ADMIN_TOKEN: &str = "root-listeners-admin-token";
+/// SHA-256 of `ADMIN_TOKEN`: 1.6 takes the operator credential as a digest in `settings`.
+const ADMIN_TOKEN_SHA256: &str = "098f904f680eeab2ec57f60496615a048436be7e45e212caddd7ec6ad1064fea";
 
 const WORKERS: usize = 2;
 
@@ -50,7 +52,7 @@ admin_require_mtls: false
 identity-providers:
   admin-tokens:
     module: admin-tokens
-    token: {{ env: BUSBAR_ADMIN_TOKEN }}
+    settings: {{ sha256: "{ADMIN_TOKEN_SHA256}" }}
 auth:
   chain: [anonymous]
   admin_auth:
