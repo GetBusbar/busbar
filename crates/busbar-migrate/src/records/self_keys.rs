@@ -58,37 +58,34 @@ fn marker_epoch(key: &VirtualKey) -> Option<u64> {
     (id == key.id).then(|| epoch.parse().ok()).flatten()
 }
 
-/// KEY ACCESS = DENY BY DEFAULT (owner, the architecture rulings §7): a 1.6.0 key with no grant
-/// reaches nothing, and a 1.5.5 key with no grant reached every group (v1.5.5 `scope_allowed`:
+/// KEY ACCESS = DENY BY DEFAULT (owner, ARCH-DECISIONS.md §7): a 1.6.0 key with no grant reaches
+/// nothing, and a 1.5.5 key with no grant reached every group (v1.5.5 `scope_allowed`:
 /// `None` = all; one plane was its only kind). Such a key is carried with a grant of `["*"]`,
 /// the same reach; a stated list (`[]` included) is kept exactly, and no other kind is granted.
-/// `grant_kind` is the stored scope kind of a 1.5.5 grant (the only kind 1.5.5 judged): the scope
-/// kind the plane declaring the 1.5.5 shapes states, the same one the KEY row reader writes the
-/// row's grant under, never a literal of core's. `true` when the grant was written.
-pub fn keep_group_reach(key: &mut VirtualKey, grant_kind: &str) -> bool {
+/// `true` when the grant was written.
+pub fn keep_group_reach(key: &mut VirtualKey) -> bool {
     if key.allowed_scopes.is_some() {
         return false;
     }
-    key.allowed_scopes = Some(vec![ScopeRef::of(grant_kind, "*")]);
+    key.allowed_scopes = Some(vec![ScopeRef::pool("*")]);
     true
 }
+
+/// The kind of a 1.5.5 grant (the only kind 1.5.5 judged), as the stored record encodes it.
+const GROUP_KIND: &str = "pool";
 
 /// MIG-RENAME-GRANTS: the key's group grant after the groups the planes' migrate renamed
 /// (`(1.5.5 name, written name)`, as the settled document's role bindings are rewritten): a grant of
 /// the 1.5.5 name grants the written name, a grant of a written name (which named no 1.5.5 group) is
 /// removed, every other scope is kept as written. A key with no grant (every group) is untouched.
-/// `grant_kind` as [`keep_group_reach`] takes it. `true` when the grant changed.
-pub fn rename_group_grants(
-    key: &mut VirtualKey,
-    grant_kind: &str,
-    renamed: &[(String, String)],
-) -> bool {
+/// `true` when the grant changed.
+pub fn rename_group_grants(key: &mut VirtualKey, renamed: &[(String, String)]) -> bool {
     let Some(scopes) = key.allowed_scopes.as_mut() else {
         return false;
     };
     let groups: Vec<&str> = scopes
         .iter()
-        .filter(|scope| scope.kind == grant_kind)
+        .filter(|scope| scope.kind == GROUP_KIND)
         .map(|scope| scope.value.as_str())
         .collect();
     let Some(after) = crate::renamed_groups::grant_after(&groups, renamed) else {
@@ -97,22 +94,21 @@ pub fn rename_group_grants(
     let mut written = after.into_iter();
     let mut kept: Vec<ScopeRef> = Vec::with_capacity(scopes.len());
     for scope in scopes.drain(..) {
-        if scope.kind != grant_kind {
+        if scope.kind != GROUP_KIND {
             kept.push(scope);
         } else if let Some(name) = written.next() {
-            kept.push(ScopeRef::of(grant_kind, name));
+            kept.push(ScopeRef::pool(name));
         }
     }
-    kept.extend(written.map(|name| ScopeRef::of(grant_kind, name)));
+    kept.extend(written.map(ScopeRef::pool));
     *scopes = kept;
     true
 }
 
 /// Convert one KEY row in place: its 1.5.5 group reach kept ([`keep_group_reach`]), then a
-/// self-serve key resolved (`grant_kind` as [`keep_group_reach`] takes it). Idempotent: a
-/// converted row has `idp_subject`.
-pub fn convert(key: &mut VirtualKey, grant_kind: &str, self_id: Option<SelfId<'_>>) -> Verdict {
-    keep_group_reach(key, grant_kind);
+/// self-serve key resolved. Idempotent: a converted row has `idp_subject`.
+pub fn convert(key: &mut VirtualKey, self_id: Option<SelfId<'_>>) -> Verdict {
+    keep_group_reach(key);
     if key.idp_subject.is_some() {
         return Verdict::Converted;
     }
