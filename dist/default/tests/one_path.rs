@@ -773,9 +773,11 @@ fn tool_digest(name: &str, description: &str, schema: &Value) -> String {
     format!("sha256:{}", hex::encode(h.finish()))
 }
 
-/// The grant naming every target the cases use, by the kind each plane declares.
+/// The grant naming every target the cases use, by the kind each plane declares. A tool call needs
+/// both the server and the tool, so the one list names both (docs/configuration.md, the grant
+/// rule 6): `probe` and the tool the cases call on it, `probe_ping` (`{target}_{TOOL}`).
 const FULL_BINDING: &str =
-    "{ allowed_pools: [e2e, good, renewed, moved, elsewhere], allowed_agents: [conformance-agent, good, renewed, moved, elsewhere, unapproved], allowed_tools: [probe, good, renewed, moved, elsewhere, unapproved], allowed_decisions: [\"*\"], allowed_streams: [\"*\"] }";
+    "{ allowed_pools: [e2e, good, renewed, moved, elsewhere], allowed_agents: [conformance-agent, good, renewed, moved, elsewhere, unapproved], allowed_tools: [probe, probe_ping, good, renewed, moved, elsewhere, unapproved], allowed_decisions: [\"*\"], allowed_streams: [\"*\"] }";
 
 /// The registration of a checked-kind plane the operator never approves (Verify case).
 const UNAPPROVED: &str = "unapproved";
