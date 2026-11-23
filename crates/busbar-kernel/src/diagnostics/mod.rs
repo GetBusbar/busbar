@@ -352,6 +352,12 @@ diagnostics! {
         "An admitted auth plugin states the operator credential, but it is not first-party (not signed by a busbar release key), so it never becomes the operator credential. Nothing in the configuration references it, so it is ignored and the boot continues; each boot also writes an auth.operator.inert audit row naming it.",
         "Remove the plugin from plugins.dir, or narrow plugins.trust so it is not admitted. To make a plugin the operator credential, install the first-party operator credential plugin.";
 
+    /// A gate hook names no `on_error` (so it fails open) and no `timeout_ms` (so its deadline is 1 ms). Warned at boot and by `--validate`.
+    CONFIG_HOOK_FAILS_OPEN_DEFAULT_DEADLINE = 3173, Config, Actionable, "config-hook-fails-open-default-deadline", "1.6.0", false,
+        "A gate hook fails open under the default 1 ms deadline",
+        "A gate hook names no `on_error`, its prompt grant is not `rw`, and its `timeout_ms` is the 1 ms default (left out, or written as 1). It therefore runs under the defaults: a failure or a missed deadline lets the request through (`on_error: nothing`), and the deadline is 1 ms. A hook that does real work, or a host under load, misses a 1 ms deadline, so a slow security gate silently drops out and requests pass unchecked. The configuration is admitted and the defaults are unchanged; this is a warning, once per hook at boot and under `--validate`.",
+        "On every gate that must not be skipped, set `on_error: reject` and a `timeout_ms` the hook can meet under load. Set `on_error: nothing` explicitly where letting the request through is the intent; the warning then stops.";
+
     /// upstream_credentials: passthrough with a non-empty configured api_key on a provider; key is inert.
     CONFIG_PASSTHROUGH_UNUSED_APIKEY = 3013, Config, Actionable, "config-passthrough-unused-apikey", "1.6.0", false,
         "passthrough provider has a non-empty api_key that is never forwarded (inert config)",
@@ -1706,11 +1712,11 @@ diagnostics! {
         "RETIRED. Nothing emits this code: in 1.6 config.yaml holds the operator token's SHA-256 (`settings: {sha256: ...}`), never the token, so busbar cannot see the token's length at boot or reload. Its entropy is still the only thing between an online guesser and the admin API.",
         "Nothing emits this code. Use at least 32 random bytes for the operator token (for example `openssl rand -hex 32`) and configure its SHA-256.";
 
-    /// A DPoP-bound token or DPoP presentation was refused (RFC 9449). Emitted per refusal by `auth::dpop`, never with the token.
+    /// A key-bound token or a proof-of-possession presentation was refused. Emitted per refusal by `auth::sender`, never with the token.
     AUTH_SENDER_CONSTRAINT_REFUSED = 4032, Auth, Actionable, "auth-sender-constraint-refused", "1.6.0", false,
-        "Sender-constrained (DPoP) credential refused",
-        "A DPoP-bound token or DPoP presentation was refused because its sender constraint was not met or cannot be verified here",
-        "Have the client present a DPoP proof (with `oauth_as` configured) or an unbound token; if the IdP binds tokens for bearer-only clients, change the IdP client";
+        "Sender-constrained credential refused",
+        "A key-bound token or a proof-of-possession presentation was refused because its sender constraint was not met or cannot be verified here",
+        "Have the client present its key-bound token with the proof of possession the refusal names (an issuer that verifies such proofs must be configured) or an unbound token; if the IdP binds tokens for bearer-only clients, change the IdP client";
 
     /// A login-limits setting is out of range or malformed; boot refuses.
     CONFIG_LOGIN_LIMITS_INVALID = 3133, Config, Fatal, "config-login-limits-invalid", "1.6.0", false,
