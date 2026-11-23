@@ -106,7 +106,7 @@ impl LibraryView {
                     allow_private: provider
                         .table
                         .get(ALLOW_PRIVATE_KEY)
-                        .and_then(serde_json::Value::as_bool)
+                        .and_then(|value| value.as_bool())
                         .unwrap_or(false),
                     insecure_transport: None,
                     host: host_of(&provider.base_url),
