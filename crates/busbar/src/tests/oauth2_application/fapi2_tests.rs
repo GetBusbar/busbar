@@ -396,6 +396,13 @@ async fn serve(fapi2: bool) -> Subject {
         // CC-53: core protects only the settled `routes.<id>.audience` (the plane's own
         // `canonical_uri` is the plane's word, read by no one else), on the MCP routes 2, 3, 4.
         "tools": {
+            // Session initialization is answered by the plane without an upstream call. Keep
+            // an unapproved registration (no tools allowed) so its principal route is mounted.
+            "fapi-resource": {
+                "url": origin,
+                "allow_private": true,
+                "pin": { "mechanism": "unpinned" },
+            },
             "canonical_uri": origin,
             "routes": {
                 "2": { "audience": origin },
@@ -411,10 +418,10 @@ async fn serve(fapi2: bool) -> Subject {
         // identity provider (docs/configuration.md `outbound.block_private_addresses`).
         "outbound": { "block_private_addresses": false },
         "auth": {
-            "chain": ["oauth-resource"],
+            "chain": ["keys", "oauth-resource"],
             "admin_auth": [operator],
             "signing_key": { "file": signing_key },
-            "role_bindings": { "oauth-resource": { "read": {} } },
+            "role_bindings": { "oauth_as": { "read": { "allowed_tools": ["*"] } }, "oauth-resource": { "read": {} } },
         },
         "identity-providers": {
             "oauth-resource": {
