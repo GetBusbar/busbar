@@ -189,6 +189,15 @@ impl Destination {
     }
 }
 
+/// Whether a currently unresolved, stated hard-down affects the requested pool or any cell.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReportedHardDown {
+    /// The cell serving this pool, including the seed of a pool first encountered now.
+    pub pool: bool,
+    /// At least one cell of the destination.
+    pub destination: bool,
+}
+
 /// The destination map: a destination is a small integer, so `foldhash` spreads it over the table
 /// with one folded multiply where the default SipHash would spend a keyed hash per admission.
 type Destinations = foldhash::HashMap<DestinationId, Destination>;
@@ -388,7 +397,7 @@ impl BreakerUnit {
     pub fn cell(&self, member_set: &str, destination: DestinationId) -> Arc<BreakerCell> {
         self.cell_with(member_set, destination, |fresh, default| {
             if let Some(default) = default {
-                fresh.restore(inherited(default));
+                fresh.inherit_health(default);
                 fresh.carry_suppressed_since(default);
             }
         })
@@ -467,8 +476,7 @@ impl BreakerUnit {
 
     /// Trip EVERY existing member set cell for `destination` hard-down at once (the default `""`
     pub fn hard_down_all(&self, destination: DestinationId, now: u64) -> bool {
-        let cooldown = self.hard_down_cooldown_secs();
-        self.fan_out(destination, |_, cell| cell.hard_down(now, cooldown))
+        self.hard_down_stated(destination, None, now)
     }
 
     /// [`Self::hard_down_all`] on a definitive answer whose reading states `reason`: the reason is
@@ -488,7 +496,10 @@ impl BreakerUnit {
                 .or_default()
                 .hard_down_reason = Some(Box::from(reason));
         }
-        self.hard_down_all(destination, now)
+        let cooldown = self.hard_down_cooldown_secs();
+        self.fan_out(destination, |_, cell| {
+            cell.hard_down_reported(now, cooldown, reason.is_some())
+        })
     }
 
     /// The reason the last stated hard-down of `destination` gave, if one did (an off-path read).
@@ -498,6 +509,28 @@ impl BreakerUnit {
             .hard_down_reason
             .as_deref()
             .map(str::to_owned)
+    }
+
+    /// Current hard-down causes for health reporting, independent of the last diagnostic.
+    pub fn reported_hard_down(&self, pool: &str, destination: DestinationId) -> ReportedHardDown {
+        let read = self.read();
+        let Some(dest) = read.get(&destination) else {
+            return ReportedHardDown::default();
+        };
+        let default = dest
+            .default
+            .as_ref()
+            .is_some_and(|c| c.reported_hard_down());
+        let pool = dest
+            .member_sets
+            .get(pool)
+            .map_or(default, |c| c.reported_hard_down());
+        ReportedHardDown {
+            pool,
+            destination: default
+                || pool
+                || dest.member_sets.values().any(|c| c.reported_hard_down()),
+        }
     }
 
     /// Run `f` on `destination`'s default cell (created as [`Self::cell`] creates it), then on every
