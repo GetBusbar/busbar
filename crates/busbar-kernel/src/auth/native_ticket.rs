@@ -183,12 +183,7 @@ impl Unredeemed {
             // The full node's sweep, out of line: it runs only when the node's book is full.
             self.prune_all(now_s);
             if self.total >= self.caps.per_node {
-                let earliest = self
-                    .by_key
-                    .values()
-                    .filter_map(|held| held.keys().next().copied())
-                    .min()
-                    .unwrap_or(now_s);
+                let earliest = self.earliest_expiry(now_s);
                 return Err(MintRefusal::NodeSaturated {
                     retry_after_secs: retry_after(earliest, now_s),
                 });
