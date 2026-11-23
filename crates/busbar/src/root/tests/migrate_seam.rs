@@ -979,7 +979,7 @@ mod records_step {
 
     /// The pool grant the native key record `id` holds after the records step.
     fn native_pool_grant(store: &Store, id: &str) -> Option<Vec<String>> {
-        use busbar_contract::json::JsonValueTrait as _;
+        use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
 
         let key = busbar_contract::records::VirtualKey {
             id: id.to_owned(),
