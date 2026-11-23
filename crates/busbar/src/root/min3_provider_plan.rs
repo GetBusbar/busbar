@@ -29,7 +29,7 @@ pub(crate) struct Plan {
     pub(crate) styles: BTreeMap<Box<str>, AdmittedStyle>,
     /// Replace the configured Auth rows with this complete set before reserving instances.
     pub(crate) auth: Vec<Configured>,
-    pub(crate) pools: BTreeMap<String, BTreeMap<String, CatalogPool>>,
+    pub(crate) groups: BTreeMap<String, BTreeMap<String, CatalogPool>>,
 }
 
 impl Plan {
@@ -290,7 +290,7 @@ pub(crate) fn capture(
         bindings,
         styles: admitted,
         auth,
-        pools: catalogs
+        groups: catalogs
             .iter()
             .map(|(name, plan)| (name.clone(), plan.pools().clone()))
             .collect(),
