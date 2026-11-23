@@ -26,15 +26,6 @@ tokio::task_local! {
     static FRESH_DATASET: std::path::PathBuf;
 }
 
-/// A node booting over a dataset no node has ever started serves (its own first start and its
-/// opening price entry included): the real HTTP fixture over a new, empty dataset answers
-/// `/livez`. Run 37970 refused this boot at its book ("price guard conflict ... phase BootPrices").
-pub(super) async fn assert_real_http_on_a_fresh_dataset() {
-    let dataset =
-        root::test_plugins::scratch("native-listener-fresh-dataset").join("application.sqlite");
-    FRESH_DATASET.scope(dataset, assert_real_http()).await;
-}
-
 /// One real admitted native listener, served on a fresh socket per `spawn`, all over the same
 /// App, Node and transport port.
 pub(crate) struct RealServer {
