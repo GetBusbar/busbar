@@ -16,6 +16,11 @@ pub struct UnitRecord {
     /// How deep the unit is nested: `0` for a unit a caller sent, one more than its parent's for a
     /// unit `unit.nest` ran (the depth cap reads it).
     pub depth: u32,
+    /// The claims of the delegated `bbd_` token the unit was admitted on (`None`: a stored key, or
+    /// ungoverned). `principal` is then the effective key, and its id names the ROOT: whatever
+    /// re-reads a row by that id gets the root's row, never the unit's, so it rebuilds the
+    /// effective key over it from these claims or refuses. A nested unit carries its parent's.
+    pub delegate: Option<Arc<crate::governance::delegate_token::DelegateClaims>>,
 }
 
 /// What the kernel holds for one unit: its record and the
@@ -255,6 +260,7 @@ impl UnitRecords {
             record: Some(Arc::new(UnitRecord {
                 principal: Some(authority.original_key().clone()),
                 depth,
+                delegate: authority.delegate_claims().cloned(),
             })),
             signed_authority: Some(authority),
             invocation_owner: Some(caller.incarnation().clone()),
@@ -268,12 +274,13 @@ impl UnitRecords {
 
     /// Whether `unit` was admitted on a delegated `bbd_` token: its principal is an effective key
     /// whose id names the root, so nothing that re-reads a row by that id may be derived for it.
+    /// Read from the record, which every admission path (signed, native data, nested) states.
     pub(crate) fn delegated(&self, unit: u64) -> bool {
         self.lock(unit).get(&unit).is_some_and(|entry| {
             entry
-                .signed_authority
+                .record
                 .as_ref()
-                .is_some_and(|authority| authority.delegate_claims().is_some())
+                .is_some_and(|record| record.delegate.is_some())
         })
     }
 

@@ -16,7 +16,7 @@
 
 use super::delegate_token::{DelegateClaims, DELEGATE_TOKEN_PREFIX};
 use super::revocation::RevocationSync;
-use super::signing::{TokenClaims, VerifiedToken};
+use super::signing::{AudienceRule, TokenClaims, VerifiedToken};
 use super::{GovState, VirtualKey};
 use crate::plane_grants::grant::Grants;
 use busbar_contract::records::ScopeRef;
@@ -73,7 +73,8 @@ enum Proof {
 
 /// A verified delegated token, retained.
 struct DelegateProof {
-    claims: DelegateClaims,
+    /// Shared, not copied, with every unit admitted on this authority ([`crate::host_units::UnitRecord::delegate`]).
+    claims: Arc<DelegateClaims>,
     /// The root's standing claims (`sub`, `g`), built once at verify by [`root_standing_claims`]
     /// so the root row passes the stored key's standing policy unchanged.
     root: TokenClaims,
@@ -101,7 +102,7 @@ impl VerifiedKeyAuthority {
     pub(crate) fn delegate(&self) -> Option<&DelegateClaims> {
         match &self.proof {
             Proof::Key(_) => None,
-            Proof::Delegate(delegate) => Some(&delegate.claims),
+            Proof::Delegate(delegate) => Some(&*delegate.claims),
         }
     }
 
@@ -139,7 +140,7 @@ impl VerifiedKeyAuthority {
     /// token. Anything that would derive further authority from the unit's key id (a ticket, a
     /// recoverable work row) reads this first: the key id names the root, whose stored row
     /// carries more than the delegate was given.
-    pub(crate) fn delegate_claims(&self) -> Option<&DelegateClaims> {
+    pub(crate) fn delegate_claims(&self) -> Option<&Arc<DelegateClaims>> {
         match &self.proof {
             Proof::Key(_) => None,
             Proof::Delegate(delegate) => Some(&delegate.claims),
@@ -273,6 +274,24 @@ fn effective_key(row: &VirtualKey, claims: &DelegateClaims) -> VirtualKey {
     key
 }
 
+/// A delegated unit's key as it stands now, from `live`: what the registry answers today for the
+/// unit's key id, which is the ROOT's row. That row is never the unit's answer: it carries more
+/// than the delegate was given. The answer is the effective key rebuilt over it (narrowing,
+/// expiry `min(row, exp)` and no admin, as at verify), and `None` when the row is no longer the
+/// root the token names: another key id, or a binding generation other than the token's `g` (the
+/// root was rotated), or the token expired at `now`. Liveness of the row itself (present, enabled,
+/// unexpired) is the caller's re-resolution, which produced `live`.
+pub(crate) fn delegate_standing(
+    live: &VirtualKey,
+    claims: &DelegateClaims,
+    now: u64,
+) -> Option<VirtualKey> {
+    (claims.exp > now
+        && live.id == claims.sub
+        && super::generation_matches(&live.generation_hash, claims.g.as_deref()))
+    .then(|| effective_key(live, claims))
+}
+
 impl GovState {
     /// Schedule the existing bounded/coalesced refresh before entering the publication gate.
     pub(crate) fn refresh_current_credential(&self, now: u64) {
@@ -288,11 +307,22 @@ impl GovState {
         now: u64,
         expected_aud: Option<&str>,
     ) -> Option<VerifiedKeyAuthority> {
+        self.verify_token_authority_for(token, now, AudienceRule::Exact(expected_aud))
+    }
+
+    /// [`Self::verify_token_authority`] under an audience rule, for a `bbk_` and a `bbd_` token
+    /// alike. Only the delegate surface verifies with [`AudienceRule::Protected`].
+    pub fn verify_token_authority_for(
+        &self,
+        token: &str,
+        now: u64,
+        rule: AudienceRule<'_>,
+    ) -> Option<VerifiedKeyAuthority> {
         if token.starts_with(DELEGATE_TOKEN_PREFIX) {
-            return self.verify_delegate_authority(token, now, expected_aud);
+            return self.verify_delegate_authority(token, now, rule);
         }
         let material = self.signing_material()?;
-        let token = match material.verifier.verify_retained(token, now, expected_aud) {
+        let token = match material.verifier.verify_retained(token, now, rule) {
             Ok(token) => token,
             Err(error) => {
                 tracing::debug!(reason = %error, "signed-token verify rejected");
@@ -315,11 +345,11 @@ impl GovState {
         &self,
         token: &str,
         now: u64,
-        expected_aud: Option<&str>,
+        rule: AudienceRule<'_>,
     ) -> Option<VerifiedKeyAuthority> {
         let material = self.signing_material()?;
         let keyset = material.delegates()?;
-        let claims = match keyset.verify(token, now, expected_aud) {
+        let claims = match keyset.verify_for(token, now, rule) {
             Ok(claims) => claims,
             Err(error) => {
                 tracing::debug!(reason = %error, "delegated-token verify rejected");
@@ -341,7 +371,7 @@ impl GovState {
         let original = Arc::new(effective_key(&row, &claims));
         Some(VerifiedKeyAuthority {
             proof: Proof::Delegate(Box::new(DelegateProof {
-                claims,
+                claims: Arc::new(claims),
                 root,
                 public_key,
             })),

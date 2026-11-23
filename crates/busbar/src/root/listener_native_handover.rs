@@ -316,6 +316,16 @@ impl UpgradePipe {
 }
 
 impl ClientSink for UpgradePipe {
+    fn ending(
+        &self,
+    ) -> Option<
+        tokio::sync::watch::Receiver<
+            Option<busbar_kernel::plane_driver::port_session::SessionEnding>,
+        >,
+    > {
+        self.http.ending()
+    }
+
     fn poll_items(&self, cx: &mut Context<'_>, items: &mut Vec<ToClient>) -> Poll<bool> {
         let mut state = self.state();
         if state.switched && !self.caller.limited() && self.caller.poll_supervisor_limit(cx) {

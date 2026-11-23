@@ -267,6 +267,10 @@ pub struct PortSeat {
     /// Actual admitted image metadata retained by the same read that opened this seat.
     pub image: Arc<super::image_identity::PlaneImageIdentity>,
     pub instance: String,
+    /// The instance's own lane, `<instance><PLANE_LANE_SEP>` ([`PortSeat::instance_lane`]), built
+    /// once with the seat: the shared text a unit this seat bills reads as its member set and first
+    /// lane.
+    pub lane: busbar_contract::kept::Text,
     /// Exact catalog and registration request domains retained by this serving generation.
     pub request_routes: Arc<super::request_admission::RequestRoutes>,
     /// The same stable instance capacity used by this seat's channel driver.
@@ -2084,6 +2088,14 @@ async fn drive_session(
             .map(crate::auth::native_data::NativeDataPending::admitted_key)
             .or(effects.admitted_key.as_ref())
             .or(effects.line_key),
+    )
+    // A principal admitted on a delegated token opens no recoverable work (its subject names
+    // the root, whose row a recovery binding is captured from).
+    .with_delegated(
+        effects
+            .data
+            .as_deref()
+            .is_some_and(crate::auth::native_data::NativeDataPending::delegated),
     );
     let session = carrier.map(|carrier| {
         carrier

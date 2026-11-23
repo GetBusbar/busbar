@@ -28,6 +28,17 @@ pub(crate) fn boot_instant() -> Instant {
     Instant::now()
 }
 
+/// A plane instance's own lane, `<instance><PLANE_LANE_SEP>`, spelled once at its exact length as
+/// the instance is admitted: every unit of the instance reads this one shared text
+/// (the money `Lane::shared`) rather than spelling its own.
+pub(crate) fn instance_lane(instance: &str) -> busbar_contract::kept::Text {
+    let sep = crate::governance::PLANE_LANE_SEP;
+    let mut lane = String::with_capacity(instance.len() + sep.len_utf8());
+    lane.push_str(instance);
+    lane.push(sep);
+    busbar_contract::kept::Text::from(Arc::<str>::from(lane))
+}
+
 /// A served plane's ticket prefix, read once as its routes are built.
 pub(crate) fn ticket_prefix(facts: &InstanceFacts) -> Option<String> {
     facts.ticket_prefix.clone()

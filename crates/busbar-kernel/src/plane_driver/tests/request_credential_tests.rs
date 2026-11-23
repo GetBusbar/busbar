@@ -156,7 +156,8 @@ async fn concurrent_equal_key_requests_never_borrow_another_verification_occurre
         &caller,
         crate::host_units::UnitRecord {
             principal: Some(a.key().clone()),
-            depth: 0
+            depth: 0,
+            delegate: None,
         }
     ));
     let unsigned = InvocationContext::new(
@@ -235,7 +236,8 @@ async fn admitted_unit_exposes_audience_and_expiry_only_through_its_signed_autho
         &caller,
         crate::host_units::UnitRecord {
             principal: Some(ctx.principal().unwrap().clone()),
-            depth: 1
+            depth: 1,
+            delegate: None,
         }
     ));
     let child = InvocationContext::new(

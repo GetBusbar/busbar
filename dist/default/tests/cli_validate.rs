@@ -487,7 +487,10 @@ fn real_image(variable: &str) -> PathBuf {
 /// config names).
 /// The archive file name [`write_real_image`] drops for the image `variable` names.
 fn image_archive(variable: &str) -> String {
-    format!("{}.tar.gz", plugins::native_image(&real_image(variable)).name)
+    format!(
+        "{}.tar.gz",
+        plugins::native_image(&real_image(variable)).name
+    )
 }
 
 fn write_real_image(dir: &Path, kind: &str, variable: &str, manifest_abi: Option<u32>) -> String {
@@ -1142,7 +1145,11 @@ fn validate_fails_when_store_module_resolves_to_a_non_store_plugin_kind() {
         &dir,
         &format!(
             "{}store:\n  module: {alias}\n",
-            pinned_plugins_block(&dir, true, &image_archive("BUSBAR_TEST_HOOK_WEBREQUEST_CDYLIB"))
+            pinned_plugins_block(
+                &dir,
+                true,
+                &image_archive("BUSBAR_TEST_HOOK_WEBREQUEST_CDYLIB")
+            )
         ),
     );
     let (code, _stdout, stderr) = run_busbar(&dir, &["--validate"]);
@@ -2345,8 +2352,7 @@ fn validate_refuses_a_selected_plugin_built_for_another_host() {
     let (code, _stdout, stderr) = run_busbar(&dir, &["--validate"]);
     assert_eq!(code, 1);
     assert!(
-        stderr.contains(&name)
-            && stderr.contains("rebuild the plugin against the 1.6.0 SDK"),
+        stderr.contains(&name) && stderr.contains("rebuild the plugin against the 1.6.0 SDK"),
         "got {stderr}"
     );
     let _ = std::fs::remove_dir_all(&dir);

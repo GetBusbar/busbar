@@ -162,6 +162,7 @@ fn rig_with_core(store: Arc<CoreStore>, bounds: WorkBounds) -> Rig {
             UnitRecord {
                 principal: Some(key(who)),
                 depth: 0,
+                delegate: None,
             },
         );
     }
@@ -470,6 +471,7 @@ fn a_sweep_settles_a_handle_whose_units_have_ended() {
         UnitRecord {
             principal: Some(key("alice")),
             depth: 0,
+            delegate: None,
         },
     );
     assert_eq!(
@@ -528,6 +530,7 @@ fn the_owners_find_scopes_the_settle_of_a_handle_read_from_the_store() {
         UnitRecord {
             principal: Some(key("alice")),
             depth: 0,
+            delegate: None,
         },
     );
     assert_eq!(find(&r, "inst", 4, &reference).value, handle);
@@ -655,6 +658,7 @@ fn unit_write_needs_effects_before_any_work_is_opened_under_it() {
         UnitRecord {
             principal: Some(key("alice")),
             depth: 0,
+            delegate: None,
         },
     ));
     let (handle, reference) = open(&r, 1, b"alice's");
@@ -676,6 +680,7 @@ fn unit_write_needs_effects_before_any_work_is_opened_under_it() {
         UnitRecord {
             principal: Some(key("alice")),
             depth: 0,
+            delegate: None,
         },
     );
     let s = run(|l| r.s.work_open(&plane, Some(40), "job", b"r", l));
@@ -724,6 +729,7 @@ fn recovery_principal(r: &Rig) -> Arc<VirtualKey> {
         UnitRecord {
             principal: Some(key.clone()),
             depth: 0,
+            delegate: None,
         },
     );
     key
@@ -819,6 +825,88 @@ fn recovery_work_refuses_missing_standing_and_reissued_or_disabled_identity() {
     }
 }
 
+/// A2-VERIFY-USE (review 2, item 2): a unit admitted on a delegated `bbd_` token opens no
+/// recoverable work. Its principal is an effective key whose id names the root: the binding would
+/// be captured as the root's, and recovery restores the root's stored row by that id, so no path
+/// may return the root row to the delegate. The open is refused with a stable reason, no row is
+/// written, and the scheduler finds nothing to restore.
+#[test]
+fn a_unit_admitted_on_a_delegated_token_opens_no_recoverable_work() {
+    use crate::governance::delegate_token::{DelegateKeyset, DelegateMint, DelegateScopes};
+    use crate::governance::signing::{TokenSigner, DEFAULT_KID};
+    use crate::governance::{GovState, NewKeySpec};
+    const SECRET: [u8; 32] = [29; 32];
+    let r = rig();
+    r.s.set_recovery_scheduler_ready(true);
+    let authority = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let gov = GovState::new_with_core(
+                crate::real_store::core().await,
+                None,
+                Some(TokenSigner::from_secret_bytes(&SECRET, DEFAULT_KID)),
+            )
+            .await
+            .expect("native governance");
+            let (root, _) = gov
+                .mint_signed_async(
+                    NewKeySpec {
+                        name: "delegating root".into(),
+                        allowed_pools: Some(vec!["a".into()]),
+                        ..Default::default()
+                    },
+                    2_000,
+                    1_000,
+                )
+                .await
+                .expect("root");
+            let sc: DelegateScopes = [("pool".to_owned(), vec!["a".to_owned()])]
+                .into_iter()
+                .collect();
+            let token = DelegateKeyset::new(&SECRET, &[])
+                .expect("keyset")
+                .mint(&DelegateMint {
+                    sub: &root.id,
+                    g: crate::governance::binding_generation(&root.generation_hash),
+                    ch: &[],
+                    sc: &sc,
+                    a: None,
+                    iat: 1_000,
+                    exp: 2_000,
+                    c: None,
+                    via: None,
+                })
+                .expect("delegate")
+                .token;
+            match crate::auth::keys_arm_verdict(Some(&gov), Some(&token), 1_000, None) {
+                crate::auth::ChainVerdict::Identified {
+                    signed_authority: Some(authority),
+                    ..
+                } => authority,
+                _ => panic!("the delegate verifies on the data plane"),
+            }
+        });
+    assert!(r
+        .s
+        .units()
+        .pre_admitted_signed_for(7, &caller("inst"), authority, 0));
+    assert!(
+        !r.s.supports_unit_recovery(&caller("inst"), 7),
+        "a delegated unit is offered recovery"
+    );
+    let record = busbar_contract::abi::sdk::recovery::poll_record("/jobs/42").unwrap();
+    let s = run(|l| r.s.work_open(&caller("inst"), Some(7), "job", &record, l));
+    assert_eq!(
+        (s.outcome, s.error),
+        (Outcome::Refused, DELEGATED_OPENS_NO_WORK)
+    );
+    assert!(ready(r.s.recovery_work(&caller("inst")))
+        .unwrap()
+        .is_empty());
+}
+
 #[test]
 fn recovery_capability_is_absent_for_external_identity_without_verified_expiry() {
     let r = rig();
@@ -844,6 +932,7 @@ fn recovery_capability_is_absent_for_external_identity_without_verified_expiry()
         UnitRecord {
             principal: Some(key.clone()),
             depth: 0,
+            delegate: None,
         },
     );
     assert!(
@@ -856,6 +945,7 @@ fn recovery_capability_is_absent_for_external_identity_without_verified_expiry()
         UnitRecord {
             principal: Some(key),
             depth: 0,
+            delegate: None,
         },
     );
     assert!(r.s.supports_unit_recovery(&caller("inst"), 1));

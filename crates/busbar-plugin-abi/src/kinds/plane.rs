@@ -480,6 +480,10 @@ crate::kind! {
         pub struct EndingRec {
             pub reason: u32,
             pub _r: u32,
+            /// Remaining drain window in milliseconds, measured when core sends the notice.
+            /// Zero for other reasons or when no window remains. Readers accept the older
+            /// eight-byte prefix as zero; the reason and reserved word retain their offsets.
+            pub drain_remaining_ms: u64,
         }
         /// 1.6 growth, the bytes of `piece(FROM_CORE, 0, P_LOW_BALANCE)`: the budget limit's amount and
         /// what remains of it, in micros, and the limit's warn threshold in percent (1..=100).
@@ -1007,7 +1011,7 @@ crate::kind! {
             /// low-balance notice (`piece(FROM_CORE, 0, P_LOW_BALANCE, LowBalanceRec)`) on its live sessions.
             /// Absent: core sends neither and ends a held unit exactly as before (no last message from the
             /// plane). A describe written without it still loads.
-            D_ENDING = 0x01BA;
+            D_ENDING = 0x01B9;
             /// D168, additive describe fact: U32Rec (value = a declared Walk route's id, _r = 0), no tail,
             /// at most once per route. The route serves even when its configured walk has no member
             /// (for example a protocol's initialization and empty catalogue). This changes only the

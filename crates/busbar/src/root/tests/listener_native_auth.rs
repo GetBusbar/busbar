@@ -278,6 +278,7 @@ fn seat(
                 .expect("the plane image identity"),
         ),
         instance: name.into(),
+        lane: PortSeat::instance_lane(name),
         request_routes: Arc::new(
             busbar_kernel::plane_driver::request_admission::RequestRoutes::new(
                 name, None, None, None,

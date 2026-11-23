@@ -151,6 +151,7 @@ async fn neutral_runtime_custody_reserves_settles_and_reattaches_original_tariff
         crate::host_units::UnitRecord {
             principal: Some(key.clone()),
             depth: 0,
+            delegate: None,
         },
     );
     let caller = Caller::for_test("fixture".into(), KindCode::Plane);
@@ -306,6 +307,7 @@ async fn neutral_runtime_custody_reserves_settles_and_reattaches_original_tariff
         crate::host_units::UnitRecord {
             principal: Some(key),
             depth: 0,
+            delegate: None,
         },
     );
     kernel

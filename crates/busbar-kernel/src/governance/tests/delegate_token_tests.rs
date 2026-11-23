@@ -311,6 +311,50 @@ fn the_audience_must_match_the_boundary() {
     );
 }
 
+/// A2 section 10: a `bbd_` caller bound to X reaches the delegate surface when X is one of the
+/// issuer's protected resources, and no other unbound route.
+#[test]
+fn the_delegate_surface_rule_admits_a_protected_audience_only() {
+    let ks = keyset();
+    let sc = scopes();
+    let aud = "https://mcp.example/a";
+    let bound = ks
+        .mint(&DelegateMint {
+            a: Some(aud),
+            ..mint_req(&sc, &[])
+        })
+        .expect("mint");
+    let protects = |candidate: &str| candidate == aud;
+    let nothing = |_: &str| false;
+    assert!(ks
+        .verify_for(
+            &bound.token,
+            IAT,
+            signing::AudienceRule::Protected(&protects)
+        )
+        .is_ok());
+    assert_eq!(
+        ks.verify_for(
+            &bound.token,
+            IAT,
+            signing::AudienceRule::Protected(&nothing)
+        ),
+        Err(DelegateVerifyError::AudienceMismatch)
+    );
+    assert_eq!(
+        ks.verify_for(&bound.token, IAT, signing::AudienceRule::Exact(None)),
+        Err(DelegateVerifyError::AudienceMismatch)
+    );
+    let plain = mint(&ks);
+    assert!(ks
+        .verify_for(
+            &plain.token,
+            IAT,
+            signing::AudienceRule::Protected(&nothing)
+        )
+        .is_ok());
+}
+
 #[test]
 fn the_id_check_refuses_another_sub_and_an_altered_exp() {
     let ks = keyset();

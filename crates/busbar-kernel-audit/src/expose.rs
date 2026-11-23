@@ -82,6 +82,7 @@ const GROUPS: &[(&str, &str)] = &[
     ("billing_partitions_count", "billing_partitions"),
     ("billing_classes_count", "billing_classes"),
     ("labels_count", "labels"),
+    ("delegate_chain_count", "delegate_chain"),
 ];
 
 /// The array a count field opened, as the range read is filling it.

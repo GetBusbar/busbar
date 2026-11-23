@@ -381,6 +381,7 @@ async fn a_hook_is_heard_once_the_walk_is_resolved_and_never_before() {
                 ..Default::default()
             })),
             depth: 0,
+            delegate: None,
         }
     ));
     let context = InvocationContext::new(

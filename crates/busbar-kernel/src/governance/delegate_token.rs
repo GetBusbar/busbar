@@ -346,6 +346,21 @@ impl DelegateKeyset {
         now: u64,
         expected_aud: Option<&str>,
     ) -> Result<DelegateClaims, DelegateVerifyError> {
+        self.verify_for(
+            token,
+            now,
+            super::signing::AudienceRule::Exact(expected_aud),
+        )
+    }
+
+    /// [`Self::verify`] under an audience rule: the delegate surface verifies with
+    /// [`super::signing::AudienceRule::Protected`], every other route with `Exact`.
+    pub fn verify_for(
+        &self,
+        token: &str,
+        now: u64,
+        rule: super::signing::AudienceRule<'_>,
+    ) -> Result<DelegateClaims, DelegateVerifyError> {
         if token.len() > MAX_DELEGATE_TOKEN_BYTES {
             return Err(DelegateVerifyError::TooLarge);
         }
@@ -389,7 +404,7 @@ impl DelegateKeyset {
         if claims.iat > now {
             return Err(DelegateVerifyError::NotYetIssued);
         }
-        if claims.a.as_deref() != expected_aud {
+        if !rule.admits(claims.a.as_deref()) {
             return Err(DelegateVerifyError::AudienceMismatch);
         }
         Ok(claims)
@@ -537,6 +552,52 @@ fn chain_ok(ch: &[ChainLink], exp: u64) -> bool {
         })
 }
 
+/// The domain label the scope digest is framed under, so no other SHA-256 in the engine can stand
+/// for it.
+const DELEGATE_SCOPE_DIGEST_LABEL: &[u8] = b"busbar/delegate-sc/v1";
+
+/// SHA-256 OF A TOKEN'S CANONICAL SCOPES (design section 9): what the `credential.delegate` mint
+/// row and every audit record of a unit admitted on the token carry, so the scope lists are not
+/// repeated per record. Canonical is the order the token signs: kinds in key order (`sc` is a
+/// `BTreeMap`), each kind's scopes in the token's own order. Framed under its label, then the kind
+/// count and, per kind, its length-prefixed name, its scope count and each length-prefixed scope
+/// (lengths and counts as eight big-endian bytes), so no two scope sets frame alike.
+#[must_use]
+pub fn scope_digest(sc: &DelegateScopes) -> [u8; 32] {
+    let mut digest = crate::hashing::Sha256::new();
+    let mut frame = |bytes: &[u8]| {
+        digest.update((bytes.len() as u64).to_be_bytes());
+        digest.update(bytes);
+    };
+    frame(DELEGATE_SCOPE_DIGEST_LABEL);
+    frame(&(sc.len() as u64).to_be_bytes());
+    for (kind, scopes) in sc {
+        frame(kind.as_bytes());
+        frame(&(scopes.len() as u64).to_be_bytes());
+        for scope in scopes {
+            frame(scope.as_bytes());
+        }
+    }
+    digest.finalize()
+}
+
+impl DelegateClaims {
+    /// The delegate tail every audit record of a unit admitted on this token seals (design
+    /// section 9): the token id, the ancestor ids, `exp`, the audience, the token's own ceiling
+    /// and [`scope_digest`]. Built once per unit, off the verified claims; no key row is read.
+    #[must_use]
+    pub fn audit_facts(&self) -> busbar_kernel_audit::DelegateFacts {
+        busbar_kernel_audit::DelegateFacts {
+            id: self.j.clone(),
+            chain: self.ch.iter().map(|link| link.j.clone()).collect(),
+            exp: self.exp,
+            audience: self.a.clone(),
+            ceiling: self.c,
+            scope_digest: scope_digest(&self.sc),
+        }
+    }
+}
+
 /// At least one kind; each kind named and its list non-empty; each item named and never `*`, so
 /// no token ever reads as "all".
 fn scopes_ok(sc: &DelegateScopes) -> bool {
@@ -560,7 +621,7 @@ fn labelled_seed(label: &[u8], secret: &[u8; 32]) -> busbar_contract::secure::Se
 /// The delegate signing key: Ed25519 of `sha256("busbar/delegate/v1" || secret)`. PANIC: every
 /// 32-byte seed is a valid RFC 8032 seed, so this fails only if the crypto backend refuses
 /// Ed25519 outright, and a node without its signing keys cannot run.
-fn delegate_signing_key(secret: &[u8; 32]) -> SigningKey {
+pub(super) fn delegate_signing_key(secret: &[u8; 32]) -> SigningKey {
     let seed = labelled_seed(DELEGATE_SIGNING_LABEL, secret);
     SigningKey::from_seed(&seed)
         .unwrap_or_else(|e| panic!("crypto backend refused an Ed25519 seed: {e}"))

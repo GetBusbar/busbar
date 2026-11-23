@@ -797,9 +797,13 @@ async fn answered<K: Calls + ?Sized>(
 ) -> Result<(), SessionError> {
     match resolver {
         Some(resolver) if !answer.intents.is_empty() => {
-            for answer in task.resolve(answer, resolver, effects).await? {
+            let mut answers = task.lend_answers();
+            task.resolve(answer, &mut answers, resolver, effects)
+                .await?;
+            for answer in answers.drain(..) {
                 take(task, fed, answer);
             }
+            task.hand_back_answers(answers);
         }
         _ => take(task, fed, answer),
     }
@@ -891,16 +895,31 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
         .client()
         .and_then(|sink: &dyn ClientSink| sink.cut());
     loop {
-        let next = match &cut {
-            Some(cut) => tokio::select! {
-                biased;
-                () = cut.cancelled() => {
-                    fed.gone = true;
-                    return Ok(fed);
+        let next = tokio::select! {
+            biased;
+            ending = super::port_session::core_ending(effects) => {
+                reply.rest.close().await;
+                if let Some(last) = task.ending_with_drain(ending.reason, ending.remaining, effects) {
+                    answered(task, &mut fed, last, resolver, effects).await?;
+                    effects.observed_usage(task.usage());
+                    let screening = screen(task, &mut fed, resolver, effects, true).await?;
+                    if matches!(screening, Screen::Open | Screen::Ended) {
+                        hand_out(effects, &mut fed.client).await;
+                    }
                 }
-                next = reply.rest.next() => next,
-            },
-            None => reply.rest.next().await,
+                fed.gone = true;
+                return Ok(fed);
+            }
+            () = async {
+                match &cut {
+                    Some(cut) => cut.cancelled().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                fed.gone = true;
+                return Ok(fed);
+            }
+            next = reply.rest.next() => next,
         };
         match next {
             Ok(Some(Chunk::Body(bytes))) => {

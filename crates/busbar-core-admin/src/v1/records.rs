@@ -92,6 +92,9 @@ pub struct UnitRecord {
     /// Who minted the credential the unit was admitted on, when core's issuer did (sealed); null
     /// for every other credential and on a record sealed without it.
     pub minted_via: Option<UnitMintedVia>,
+    /// The delegated (`bbd_`) token the unit was admitted on (sealed); null for every other
+    /// credential and on a record sealed without it. The key is the root key it was minted under.
+    pub delegate: Option<UnitDelegate>,
     /// The end user, when `records.user` is on (null until the plane projects one).
     pub user: Option<String>,
     /// The allow-listed request labels (empty unless `records.labels` names some).
@@ -179,6 +182,26 @@ pub struct UnitMintedVia {
     pub issuer: String,
     /// The client the credential was issued to, as the issuer names it.
     pub client: String,
+}
+
+/// The delegated token a unit was admitted on, as its record sealed it: the token is never kept,
+/// only its claims. Its scopes are bound by `scope_digest`, the `sc_digest` of the token's
+/// `credential.delegate` mint row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
+pub struct UnitDelegate {
+    /// The token id (`dt_...`).
+    pub id: String,
+    /// The ancestor token ids, outermost first; empty when a stored key minted it.
+    pub chain: Vec<String>,
+    /// The token's expiry, Unix seconds.
+    pub exp: u64,
+    /// The audience the token is bound to, if any.
+    pub audience: Option<String>,
+    /// The token's own spend ceiling in micros, if any.
+    pub ceiling: Option<u64>,
+    /// SHA-256 over the token's canonical scopes, lowercase hex.
+    pub scope_digest: String,
 }
 
 /// A unit's timing, in microseconds; a member is null when it was not measured.

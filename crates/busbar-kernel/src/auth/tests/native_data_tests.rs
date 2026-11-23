@@ -1357,6 +1357,7 @@ fn assert_generic_effects_refused(f: &Fixture, context: &InvocationContext) {
         crate::host_units::UnitRecord {
             principal: context.principal().cloned(),
             depth: 0,
+            delegate: None,
         },
     );
     let published = call(ordinary, OUTBOUND_PUBLISH, 0);

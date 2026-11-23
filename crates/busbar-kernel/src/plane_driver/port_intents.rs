@@ -726,6 +726,9 @@ pub struct Resolver<'h> {
     /// The governed key request admission admitted the principal as, when it was admitted as one: what ENTITLE
     /// judges a role-bound principal (which holds no registry key) by.
     admitted: Option<&'h Arc<busbar_contract::records::VirtualKey>>,
+    /// The principal was admitted on a delegated `bbd_` token: its subject names the root key, whose
+    /// stored row a recovery binding is captured from and restored as, so it opens no WORK.
+    delegated: bool,
     route: u32,
     pending: Option<&'h super::port_admission::Pending>,
     deadline: Option<Instant>,
@@ -776,6 +779,7 @@ impl<'h> Resolver<'h> {
             channels: None,
             principal: None,
             admitted: None,
+            delegated: false,
             route: 0,
             pending: None,
             deadline: None,
@@ -878,6 +882,14 @@ impl<'h> Resolver<'h> {
         admitted: Option<&'h Arc<busbar_contract::records::VirtualKey>>,
     ) -> Self {
         self.admitted = admitted;
+        self
+    }
+
+    /// Whether request admission admitted the principal on a delegated `bbd_` token: a WORK_OPEN it
+    /// asks for is refused before the host hears of it (no recovery binding is captured for it).
+    #[must_use]
+    pub fn with_delegated(mut self, delegated: bool) -> Self {
+        self.delegated = delegated;
         self
     }
 
@@ -1699,6 +1711,15 @@ impl<'h> Resolver<'h> {
             let outcome = if self.subject.is_none() {
                 // §12.24: no verified principal (the anonymous one is none), no row to bind.
                 WorkOutcome::refused(R_DENIED)
+            } else if self.delegated && *op == WORK_OPEN {
+                // A delegate's subject names the root key: the binding the host would capture,
+                // and the row recovery would restore, are the root's.
+                tracing::info!(
+                    route = self.route,
+                    "{}",
+                    crate::host_work::DELEGATED_OPENS_NO_WORK
+                );
+                WorkOutcome::refused(R_DENIED)
             } else {
                 self.host.work(&asked).await
             };
@@ -1791,10 +1812,11 @@ impl<K: Calls + ?Sized> Task<'_, K> {
     pub async fn resolve_before_hooks(
         &mut self,
         first: Answer,
+        answers: &mut Vec<Answer>,
         resolver: &Resolver<'_>,
         effects: &dyn Effects,
-    ) -> Result<Vec<Answer>, SessionError> {
-        self.resolve_stage(first, resolver, effects, Screen::Hooks)
+    ) -> Result<(), SessionError> {
+        self.resolve_stage(first, answers, resolver, effects, Screen::Hooks)
             .await
     }
 
@@ -1807,10 +1829,11 @@ impl<K: Calls + ?Sized> Task<'_, K> {
     pub async fn resolve_before_unbilled_hooks(
         &mut self,
         first: Answer,
+        answers: &mut Vec<Answer>,
         resolver: &Resolver<'_>,
         effects: &dyn Effects,
-    ) -> Result<Vec<Answer>, SessionError> {
-        self.resolve_stage(first, resolver, effects, Screen::UnbilledHooks)
+    ) -> Result<(), SessionError> {
+        self.resolve_stage(first, answers, resolver, effects, Screen::UnbilledHooks)
             .await
     }
 
@@ -1825,35 +1848,38 @@ impl<K: Calls + ?Sized> Task<'_, K> {
     pub async fn resolve_before_admission(
         &mut self,
         first: Answer,
+        answers: &mut Vec<Answer>,
         resolver: &Resolver<'_>,
         effects: &dyn Effects,
-    ) -> Result<Vec<Answer>, SessionError> {
-        self.resolve_stage(first, resolver, effects, Screen::Admission)
+    ) -> Result<(), SessionError> {
+        self.resolve_stage(first, answers, resolver, effects, Screen::Admission)
             .await
     }
 
-    /// Resolves the intents of `first` and of every answer their results provoke. Answers come back in delivery
-    /// order, `first` first, each with its intents taken (resolved), so the caller applies their client items,
-    /// forward and facts as it would any answer.
+    /// Resolves the intents of `first` and of every answer their results provoke. The answers are appended to
+    /// `answers` (the caller's buffer, usually the task's own, lent by `Task::lend_answers`) in delivery order,
+    /// `first` first, each with its intents taken (resolved), so the caller applies their client items,
+    /// forward and facts as it would any answer. Every resolve stage appends the same way.
     pub async fn resolve(
         &mut self,
         first: Answer,
+        answers: &mut Vec<Answer>,
         resolver: &Resolver<'_>,
         effects: &dyn Effects,
-    ) -> Result<Vec<Answer>, SessionError> {
-        self.resolve_stage(first, resolver, effects, Screen::Off)
+    ) -> Result<(), SessionError> {
+        self.resolve_stage(first, answers, resolver, effects, Screen::Off)
             .await
     }
 
     async fn resolve_stage(
         &mut self,
         first: Answer,
+        out: &mut Vec<Answer>,
         resolver: &Resolver<'_>,
         effects: &dyn Effects,
         screen: Screen,
-    ) -> Result<Vec<Answer>, SessionError> {
+    ) -> Result<(), SessionError> {
         let screening = screen != Screen::Off;
-        let mut out = Vec::new();
         // The task's queue, lent to this stage; an error ends the session, so only a stage that finishes hands it back.
         let mut queue = std::mem::take(&mut self.queue);
         queue.clear();
@@ -1955,7 +1981,7 @@ impl<K: Calls + ?Sized> Task<'_, K> {
             }
         }
         self.queue = queue;
-        Ok(out)
+        Ok(())
     }
 }
 

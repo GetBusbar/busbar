@@ -532,6 +532,7 @@ fn pending_money_refusal(usage_facts: u64) {
                 ..Default::default()
             })),
             depth: 0,
+            delegate: None,
         }
     ));
     let context = InvocationContext::new(
@@ -2090,6 +2091,7 @@ fn an_upgrade_whose_money_is_refused_is_answered_before_any_dial_and_any_101() {
                 ..Default::default()
             })),
             depth: 0,
+            delegate: None,
         }
     ));
     let context = InvocationContext::new(

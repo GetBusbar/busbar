@@ -152,6 +152,33 @@ to, as the issuer states it.
 | 66 | `minted_via_issuer` | text | minted-via tail |
 | 67 | `minted_via_client` | text | minted-via tail |
 
+### The delegate tail
+
+Positions 68 to 77 follow the record's other content, after any minted-via tail, ONLY when
+the unit was admitted on a delegated `bbd_` token (A2 v2 section 9). A record without it has no
+delegate tail and keeps its digest byte for byte; a verifier frames the tail exactly when the
+published record carries `delegate`, whose value is always the text `delegate`. The subject stays
+the root key id; the tail names the token with no key row to resolve: `delegate_id` is the
+token id, `delegate_chain` its ancestor token ids outermost first (at most 2), `delegate_exp`
+its expiry in Unix seconds, `delegate_audience` its audience (empty, with
+`delegate_audience_present` `0`, when unbound), `delegate_ceiling` its own spend ceiling in
+micros (`0`, with `delegate_ceiling_present` `0`, when it has none) and
+`delegate_scope_digest` the SHA-256, as 64 lowercase hex characters, of the token's canonical
+scopes: the same digest the token's `credential.delegate` mint row carries as `sc_digest`.
+
+| Position | Field | Kind | Present |
+| --- | --- | --- | --- |
+| 68 | `delegate` | text | delegate tail |
+| 69 | `delegate_id` | text | delegate tail |
+| 70 | `delegate_chain_count` | number | delegate tail |
+| 71 | `delegate_chain[]` | text | delegate tail |
+| 72 | `delegate_exp` | number | delegate tail |
+| 73 | `delegate_audience_present` | number | delegate tail |
+| 74 | `delegate_audience` | text | delegate tail |
+| 75 | `delegate_ceiling_present` | number | delegate tail |
+| 76 | `delegate_ceiling` | number | delegate tail |
+| 77 | `delegate_scope_digest` | text | delegate tail |
+
 ## Key representation and validation
 
 The rate-card key is represented and validated exactly as in V5 and V6:

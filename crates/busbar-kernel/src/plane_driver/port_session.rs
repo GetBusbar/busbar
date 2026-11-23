@@ -690,9 +690,34 @@ impl Effects for Buffered<'_> {
     }
 }
 
-/// The client side of a streamed reply: items are handed over as they are decided, in the order the plane wrote
-/// them, instead of being joined into one answer.
+/// The core's requested session end, before request cancellation and transport close.
+#[derive(Clone, Copy, Debug)]
+pub struct SessionEnding {
+    pub reason: u32,
+    pub remaining: std::time::Duration,
+}
+
+/// Wait for a core end without treating a dropped sender as an ending reason.
+pub(super) async fn core_ending(effects: &dyn Effects) -> SessionEnding {
+    if let Some(mut ending) = effects.client().and_then(|sink| sink.ending()) {
+        let requested = match ending.wait_for(Option::is_some).await {
+            Ok(value) => *value,
+            Err(_) => None,
+        };
+        if let Some(requested) = requested {
+            return requested;
+        }
+    }
+    std::future::pending().await
+}
+
+/// The client side of a streamed reply, handed items in the plane's order.
 pub trait ClientSink: Send + Sync {
+    /// An end requested by core. The session writes its last allowed items before settling.
+    fn ending(&self) -> Option<tokio::sync::watch::Receiver<Option<SessionEnding>>> {
+        None
+    }
+
     /// Takes `items` from the front, in order, as the client side has room for them. `Pending` (with `cx`'s waker
     /// kept) while it has none: the session task waits there, which is the back-pressure; the items not yet taken
     /// stay in `items`. `Ready(true)` once every item was taken; `Ready(false)` = the client went away: nothing
@@ -1748,6 +1773,9 @@ pub struct Task<'k, K: Calls + ?Sized> {
     pub(super) held: Channels,
     /// The answers a resolve stage still has to resolve, reused stage to stage (`Task::resolve`).
     pub(super) queue: std::collections::VecDeque<Answer>,
+    /// The answers a resolve stage writes, lent to the caller that applies them and handed back emptied
+    /// ([`Self::lend_answers`], [`Self::hand_back_answers`]): one buffer reused stage to stage.
+    answers: Vec<Answer>,
     /// What the resolver reads from the host for this session's intents (a LOOKUP's hits, a TRUST_STATE's
     /// items, a TRUST_VERIFY's named member), reused intent to intent; empty until the first such intent.
     pub(super) reads: super::port_intents::Reads,
@@ -1920,6 +1948,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             told_ending: false,
             held: Channels::default(),
             queue: std::collections::VecDeque::new(),
+            answers: Vec::new(),
             reads: super::port_intents::Reads::default(),
             labels,
         };
@@ -1976,12 +2005,28 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             told_ending: false,
             held: Channels::default(),
             queue: std::collections::VecDeque::new(),
+            answers: Vec::new(),
             reads: super::port_intents::Reads::default(),
             labels: super::port_serve::Labels::new(),
         };
         let answer = task.checked(answer)?;
         buffered.release();
         Ok((task, answer))
+    }
+
+    /// The task's answer buffer, lent empty to a caller that resolves into it ([`Self::resolve`]); its
+    /// capacity is the one the last stage handed back. A second lend while one is out starts empty.
+    pub(crate) fn lend_answers(&mut self) -> Vec<Answer> {
+        std::mem::take(&mut self.answers)
+    }
+
+    /// A lent answer buffer handed back once its answers are applied: emptied, and kept when it holds
+    /// more room than the one the task has, for the next stage to resolve into.
+    pub(crate) fn hand_back_answers(&mut self, mut answers: Vec<Answer>) {
+        answers.clear();
+        if answers.capacity() > self.answers.capacity() {
+            self.answers = answers;
+        }
     }
 
     /// The request answer's label facts, taken once by the session's [`super::port_serve::Ran`].
@@ -2143,12 +2188,26 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
     /// record, an intent, a FORWARD), or was told already (the piece is sent at most once per session): the
     /// unit ends the same way, with no last message.
     pub fn ending(&mut self, reason: u32, effects: &dyn Effects) -> Option<Answer> {
+        self.ending_with_drain(reason, std::time::Duration::ZERO, effects)
+    }
+
+    /// End with the actual remaining drain window. Non-drain reasons always carry zero.
+    pub fn ending_with_drain(
+        &mut self,
+        reason: u32,
+        remaining: std::time::Duration,
+        effects: &dyn Effects,
+    ) -> Option<Answer> {
         if !self.calls.ending() || std::mem::replace(&mut self.told_ending, true) {
             return None;
         }
-        // EndingRec, `#[repr(C)]` little-endian: reason, then the reserved word (0).
+        // EndingRec, little-endian: the unchanged reason/reserved prefix, then the drain window.
         let mut rec = [0u8; std::mem::size_of::<busbar_plugin_abi::plane::EndingRec>()];
         rec[..4].copy_from_slice(&reason.to_le_bytes());
+        if reason == busbar_plugin_abi::plane::END_DRAINING {
+            let millis = u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX);
+            rec[8..16].copy_from_slice(&millis.to_le_bytes());
+        }
         let answer = self
             .piece(
                 FROM_CORE,

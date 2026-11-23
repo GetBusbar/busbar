@@ -291,7 +291,7 @@ pub(super) async fn write_channels<K: Calls + ?Sized>(
                         unavailable().as_bytes(),
                         effects,
                     )?;
-                    answers.extend(task.resolve(piece, resolver, effects).await?);
+                    task.resolve(piece, answers, resolver, effects).await?;
                 }
             }
         }
@@ -384,9 +384,12 @@ impl CarrierSession {
         effects: &dyn Effects,
         books: &dyn Books,
     ) -> Result<(), SessionError> {
-        let mut answers = task.resolve(answer, resolver, effects).await?;
+        let mut answers = task.lend_answers();
+        task.resolve(answer, &mut answers, resolver, effects)
+            .await?;
         write_channels(task, &mut answers, resolver, effects).await?;
-        absorb(ran, &mut None, answers, books);
+        absorb(ran, &mut None, answers.drain(..), books);
+        task.hand_back_answers(answers);
         Ok(())
     }
 
@@ -431,14 +434,23 @@ impl CarrierSession {
             if task.held.is_empty() && ran.wake_at.is_none() && signals.is_none() {
                 return Ok(());
             }
-            let event = self
-                .wait(
+            let event = tokio::select! {
+                biased;
+                ending = super::port_session::core_ending(effects) => {
+                    task.held.clear();
+                    if let Some(last) = task.ending_with_drain(ending.reason, ending.remaining, effects) {
+                        Self::apply(task, last, ran, resolver, effects, books).await?;
+                        Self::write_last(ran, effects).await;
+                    }
+                    return Ok(());
+                }
+                event = self.wait(
                     &mut task.held,
                     signals.as_mut().map(|(_, rx)| rx),
                     ran.wake_at,
                     expires,
-                )
-                .await;
+                ) => event,
+            };
             let answer = match event {
                 Event::Expired => {
                     // The held session reached its bound (its DETACH ttl, or HELD_MAX): core ends it,
