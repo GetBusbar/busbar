@@ -910,6 +910,11 @@ fn anonymous_profile_mcp_sessions_are_reached_only_by_their_own_id() {
 
 /// An anonymous A2A task is reached only by its id: a task id no anonymous caller holds (guessed,
 /// or another's) answers TASK_NOT_FOUND on the JSON-RPC binding, through admission like any other.
+/// The plane states its errors at the HTTP status A2A §5.4 binds to them, on JSON-RPC too
+/// (busbar-plane-a2a docs/a2a.md "The error vocabulary": `TaskNotFound` is `-32001` at 404), so
+/// the status alone does not tell the plane's answer from admission's. The body does: it is the
+/// plane's JSON-RPC envelope for this call (its id echoed) with the A2A code and reason, while a
+/// refusal core hands the plane is written as the implementation-defined `-32000`, never `-32001`.
 #[test]
 fn anonymous_profile_a2a_foreign_task_id_is_not_found() {
     let upstream = Scripted::start(200, &chat_answer(1, 1));
@@ -923,8 +928,15 @@ fn anonymous_profile_a2a_foreign_task_id_is_not_found() {
                  "params": { "id": "a2a-guessed-0123456789abcdef" } })
         .to_string(),
     );
+    let answer = reply.json();
+    let error = &answer["error"];
     assert!(
-        !refused(&reply) && reply.text().contains("-32001"),
+        reply.status == 404
+            && answer["jsonrpc"].as_str() == Some("2.0")
+            && answer["id"].as_i64() == Some(7)
+            && error["code"].as_i64() == Some(-32001)
+            && error["data"][0]["reason"].as_str() == Some("TASK_NOT_FOUND")
+            && error["data"][0]["domain"].as_str() == Some("a2a-protocol.org"),
         "a foreign task id is TASK_NOT_FOUND to an anonymous caller: {} {}",
         reply.status,
         reply.text()
