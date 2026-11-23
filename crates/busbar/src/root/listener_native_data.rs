@@ -76,6 +76,10 @@ pub(super) struct DataSettlement {
     log: Option<RequestLog>,
     /// The label facts of the unit's request answer, once its session has run.
     labels: busbar_kernel::plane_driver::port_serve::Labels,
+    /// The generation the request was answered on and the plane instance that served it: what
+    /// the answer's request series are recorded on and labelled with ([`Self::record_request`]).
+    app: Arc<busbar_kernel::state::App>,
+    plane: Arc<str>,
 }
 
 /// The generation a unit's request-log record is delivered on, and the id it carries.
@@ -122,6 +126,32 @@ fn refused_outcome(
 impl DataSettlement {
     pub(super) fn native_node_handle(&self) -> Option<NativeNodeHandle> {
         Some(self.node.clone())
+    }
+
+    /// The answer's request counter and duration distribution, timed from the request's arrival
+    /// reading to `ended_ns` and labelled with the serving plane instance, the wire format its
+    /// plane stated (the `ingress` label fact; `unresolved` when it stated none) and `member_set`
+    /// (`unresolved` for a refusal decided before a member set was).
+    fn record_request(&self, member_set: Option<&str>, ended_ns: u64) {
+        let ingress = self
+            .labels
+            .iter()
+            .find_map(|(name, value)| match value {
+                busbar_ports::FactVal::Text(text) if &**name == "ingress" => Some(&**text),
+                _ => None,
+            })
+            .unwrap_or(busbar_kernel::telemetry::MEMBER_SET_LABEL_UNRESOLVED);
+        let lasted = std::time::Duration::from_nanos(ended_ns.saturating_sub(self.arrived_ns));
+        busbar_kernel::telemetry::native_request_finished(
+            &self.app,
+            &self.plane,
+            ingress,
+            member_set
+                .filter(|set| !set.is_empty())
+                .unwrap_or(busbar_kernel::telemetry::MEMBER_SET_LABEL_UNRESOLVED),
+            self.status,
+            lasted.as_secs_f64(),
+        );
     }
 
     /// The unit request-log record, delivered as its line seals, with its member group,
@@ -291,6 +321,7 @@ impl DataSettlement {
                 .node
                 .seal_ended_reading(|inputs| self.sealed_facts(inputs))?;
             let facts = line.as_ref().and_then(Option::as_ref);
+            self.record_request(None, ended_ns);
             self.export_log(answered, None, facts);
             return Ok(());
         }
@@ -330,6 +361,7 @@ impl DataSettlement {
             self.ran,
             work_failed,
         )?;
+        self.record_request(Some(admitted.request.member_set()), ended_ns);
         let pool = Some(admitted.request.member_set());
         // This first cohort uses the adopted ordinary DATA callback. Selected activation
         // requires its finite route ceiling and actual Node audit admission producer.
@@ -939,6 +971,8 @@ pub(super) async fn prepare_for(
         .find(|seat| seat.driver.caller().same_incarnation(target.caller()))
         .cloned()
         .ok_or(InputError::Invalid)?;
+    // The plane instance the answer's request series are labelled with.
+    let serving_plane: Arc<str> = Arc::from(seat.instance.as_str());
     let billing = routes.served.billing.clone().ok_or(InputError::Invalid)?;
     let data_route = slot.data_for(&binding).map_err(|_| InputError::Invalid)?;
     let deadline = binding.deadline().ok_or(InputError::Invalid)?;
@@ -1314,6 +1348,8 @@ pub(super) async fn prepare_for(
                 refused,
                 log,
                 labels: Vec::new(),
+                app: Arc::clone(binding.app()),
+                plane: serving_plane,
             }),
         })
     }
