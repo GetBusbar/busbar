@@ -386,10 +386,15 @@ impl GovState {
     ) -> Result<(), KeyMutationError> {
         let _correction = self.correction_claims.claim_async(id.into()).await;
         self.settle_correction_for_delete_async(id).await?;
-        // The key was revoked by the caller: the requests it cut retire their fee observers.
-        self.await_fee_obligations_released(id).await;
         let _budget = self.hold_budget_flush_deletion(id);
-        self.settle_budget_flush_for_delete_async(id).await?;
+        if self.budget_fee_obligated(id) {
+            // Revocation cuts the live request, but its observer retains this cell until
+            // the flusher confirms its charge and refund. Tombstoning the key must not
+            // wait for that observer or discard the cell it still owns.
+            self.settle_budget_flights_for_delete_async(id).await?;
+        } else {
+            self.settle_budget_flush_for_delete_async(id).await?;
+        }
         let commit = self.core.identity().delete_key(id).await?;
         let revision = commit.revision;
         self.publish_identity(commit);
@@ -411,7 +416,10 @@ impl GovState {
         // Pending money custody was settled before the confirmed tombstone.
         // Only the local memo/cell is retired; historical ledgers stay durable.
         let mut cells = self.budget.write(id);
-        if !cells.get(id).is_some_and(|cell| cell.correction.is_some()) {
+        if !cells
+            .get(id)
+            .is_some_and(|cell| cell.correction.is_some() || cell.fee_obligations != 0)
+        {
             cells.remove(id);
         }
         drop(cells);
