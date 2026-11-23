@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! A gate that refuses is the caller's answer, and it answers before money: no unit is opened, no
-//! limit is spent, no provider is asked and nothing is minted. On a billed route (a chat request
-//! through a pool) and on a route that bills nothing (the realtime ticket mint).
+//! limit is spent, no provider is asked and nothing is minted. On a chat request through a pool and
+//! on the realtime client-secret mint, which mints at the provider (D9105) and so opens a unit.
 
 #![cfg(unix)]
 #![cfg(all(
@@ -19,8 +19,8 @@ mod e2e_support;
 
 use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{
-    abstain, chat_answer, llm, post_json, realtime, realtime_section, reject, unprompted_gate_hook,
-    Deployment, Scripted, CHAT, WEBREQUEST_HOOK_IMAGE,
+    abstain, chat_answer, llm, post_json, realtime, realtime_mint_answer, realtime_section, reject,
+    unprompted_gate_hook, Deployment, Scripted, CHAT, WEBREQUEST_HOOK_IMAGE,
 };
 
 const REFUSAL: &str = "refused by the e2e gate";
@@ -120,20 +120,20 @@ fn a_refusing_gate_answers_a_billed_route_before_any_money_moves() {
 }
 
 #[test]
-fn a_refusing_gate_answers_an_unbilled_route_before_anything_is_minted() {
+fn a_refusing_gate_answers_a_mint_before_any_provider_is_dialled() {
+    // The mint dials its provider once its gate allows it (D9105): the provider answers a GA mint.
+    let provider = Scripted::start(200, &realtime_mint_answer());
     let gate = Scripted::start(200, &reject(451, REFUSAL));
-    let node = realtime(
-        Deployment::new("gate-unbilled"),
-        // The mint dials nobody: a provider that is not there is never missed.
-        &format!("http://127.0.0.1:{}", e2e_support::closed_port()),
-    )
-    .staged_image("hook", WEBREQUEST_HOOK_IMAGE)
-    .section(&unprompted_gate_hook(&gate))
-    .section(&realtime_section("  hooks: [gate]\n"))
-    .boot();
+    let node = realtime(Deployment::new("gate-mint"), &provider.url(""))
+        .staged_image("hook", WEBREQUEST_HOOK_IMAGE)
+        .section(&unprompted_gate_hook(&gate))
+        .section(&realtime_section(
+            "  hooks: [gate]\n  insecure_transport: { accept: plaintext, reason: \"loopback test provider\" }\n",
+        ))
+        .boot();
     // Granted the stream it mints for (1.6 one-grant rule): only the gate may hold the mint back.
     let key = node.mint(&json!({
-        "name": "e2e-gate-unbilled",
+        "name": "e2e-gate-mint",
         "allowed_streams": ["test-model"]
     }));
     let mint = br#"{"session":{"type":"realtime","model":"test-model"}}"#;
@@ -153,7 +153,12 @@ fn a_refusing_gate_answers_an_unbilled_route_before_anything_is_minted() {
     );
     assert!(
         gate.posts("/decide") >= 1,
-        "the gate was asked about a route that bills nothing"
+        "the gate was asked about the mint"
+    );
+    assert_eq!(
+        provider.posts("/v1/realtime/client_secrets"),
+        0,
+        "a refused mint reached the provider"
     );
 
     // The same request once the gate has no opinion is served: the route was held by its gate.
@@ -168,24 +173,44 @@ fn a_refusing_gate_answers_an_unbilled_route_before_anything_is_minted() {
         "a served mint states one ticket: {}",
         served.text()
     );
-    // The one record of this key is the gate's refusal (`unbilled_hook_refusal_is_audited`): the
-    // served mint opened no unit and nothing of either request used anything.
-    let records = node.records_of(&key);
     assert_eq!(
-        records.len(),
+        provider.posts("/v1/realtime/client_secrets"),
         1,
-        "exactly one record, the gate's refusal: {records:?}"
+        "the served mint is minted at the provider once"
+    );
+    // Two lines under the key: the gate's refusal (`unbilled_hook_refusal_is_audited`'s line: it
+    // names the hook, used nothing and bills nothing) and the served mint's unit. The refused
+    // request opened no unit.
+    let records = node.settled(&key, 2);
+    assert_eq!(records.len(), 2, "{records:?}");
+    let (refused, served): (Vec<&Value>, Vec<&Value>) = records
+        .iter()
+        .partition(|record| record["outcome"] == "refused");
+    assert_eq!(
+        served.len(),
+        1,
+        "the refused mint opened no unit; only the served one did: {records:?}"
+    );
+    assert_eq!(served[0]["status"], 200, "{records:?}");
+    assert_eq!(refused.len(), 1, "{records:?}");
+    let refusal = refused[0];
+    assert_eq!(refusal["reason"]["code"], "hook_veto", "{refusal}");
+    assert_eq!(refusal["reason"]["hook"], "gate", "{refusal}");
+    assert_eq!(refusal["status"], 451, "{refusal}");
+    assert_eq!(
+        refusal["usage"]["classes"],
+        json!({}),
+        "a refusal before money used nothing: {refusal}"
     );
     assert!(
-        records.iter().all(|record| record["outcome"] == "refused"
-            && record["reason"]["hook"] == "gate"
-            && record["usage"]["classes"] == json!({})),
-        "a route that bills nothing opened a unit: {records:?}"
+        refusal.get("billing").is_none(),
+        "nothing billed: {refusal}"
     );
 }
 
-/// A gate's refusal on a route that opens no unit is written to the durable audit record, not
-/// only logged: one line under the caller's key, refused for the hook's veto, naming the hook
+/// A gate's refusal of a mint, answered before money (no unit is opened for it, and the provider
+/// is never dialled: it is a closed port here), is written to the durable audit record, not only
+/// logged: one line under the caller's key, refused for the hook's veto, naming the hook
 /// that refused and the status the caller was answered, with no usage and nothing billed.
 #[test]
 fn unbilled_hook_refusal_is_audited() {
