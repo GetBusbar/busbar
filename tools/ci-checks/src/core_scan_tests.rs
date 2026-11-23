@@ -162,7 +162,7 @@ fn core_scan_the_real_registry_declares_a_clean_vocabulary() {
         "llm",
         "mcp",
         "a2a",
-        "streams",
+        "streaming",
         "decisions",
         "pools",
         "tools",
@@ -171,6 +171,40 @@ fn core_scan_the_real_registry_declares_a_clean_vocabulary() {
     ] {
         assert!(vocab.concept.contains_key(word), "{word}");
     }
+    // PM ruling ZERO-WAVE R1: the word core's export and transport kinds define is no S2 concept word; it is
+    // still a branch word (S3) and an issuer-crate word (S12).
+    assert!(!vocab.concept.contains_key("streams"));
+    assert!(vocab.branch.contains("streams"));
+    assert!(vocab.kind_claimed.contains_key("streams"));
+}
+
+#[test]
+fn core_scan_s2_leaves_a_kind_word_to_core_and_s3_still_refuses_it_as_a_key() {
+    let yaml =
+        std::fs::read_to_string(super::repo_root().join("plugins.yaml")).expect("plugins.yaml");
+    let vocab = Vocab::new(&yaml, "");
+    let text = "/// What the sink subscribes to: its streams.\n\
+                pub struct Tail {\n    pub streams: u32,\n}\n\
+                pub fn is_block(key: &str) -> bool {\n    key == \"streams\"\n}\n\
+                // a streaming upstream\n";
+    let found = core_file_findings(
+        "crates/busbar-kernel/src/x.rs",
+        text,
+        &vocab,
+        &BTreeSet::new(),
+    );
+    // S2: the kind's own word passes in a comment and an identifier; the claiming entry's other word does not.
+    assert_eq!(
+        at(&found, "(S2 concept-words)"),
+        ["crates/busbar-kernel/src/x.rs:8"],
+        "{found:#?}"
+    );
+    // S3: the literal compared as a key is still the plane's.
+    assert_eq!(
+        at(&found, "(S3 no-plane-string-branch)"),
+        ["crates/busbar-kernel/src/x.rs:6"],
+        "{found:#?}"
+    );
 }
 
 // ---- S1-S6: core's tree --------------------------------------------------------------------------------------------
