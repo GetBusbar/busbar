@@ -1157,7 +1157,23 @@ impl Prepared {
             None => admin_router,
         };
 
-        // After `Ready`, as at boot: the planes start and the audit notary signs the money book.
+        // After `Ready`, as at boot (`main.rs`): the budget flusher (it confirms each unit's money
+        // checkpoint and enters the fee-debt association, without which an admitted native unit
+        // never retires from the node book), then the planes start and the audit notary signs the
+        // money book.
+        let (shutdown, _) = tokio::sync::broadcast::channel::<()>(1);
+        let drain_clock = busbar_kernel::governance::drain::DrainClock::new(
+            busbar_kernel::governance::drain::DRAIN_TIMEOUT,
+        );
+        let budget_flusher = handle.load().governance.clone().map(|gov| {
+            tokio::spawn(busbar_kernel::governance::run_budget_flusher(
+                gov,
+                shutdown.subscribe(),
+                Some(Arc::clone(&handle)),
+                Some(Arc::clone(&drain_clock)),
+                None,
+            ))
+        });
         busbar_kernel::boot::start_planes(&handle).expect("start the deployment's planes");
         if let Some((audit, book)) = book
             .as_ref()
@@ -1171,9 +1187,7 @@ impl Prepared {
             });
             audit.start_notary(
                 resolution.deploy.audit.seal_every,
-                busbar_kernel::governance::drain::DrainClock::new(
-                    busbar_kernel::governance::drain::DRAIN_TIMEOUT,
-                ),
+                Arc::clone(&drain_clock),
                 floor,
                 Arc::clone(&book.durability),
             );
@@ -1181,10 +1195,10 @@ impl Prepared {
         served.spawn_ticks();
 
         // One native listener per planned bind, each on a fresh loopback socket.
-        let (shutdown, _) = tokio::sync::broadcast::channel::<()>(1);
         let mut admin = None;
         let mut data = None;
         let mut tasks = vec![flusher];
+        tasks.extend(budget_flusher);
         for bind in plan.binds() {
             let supplier = plan
                 .supplier(&bind.at)
