@@ -288,14 +288,33 @@ impl AdminService {
         })
     }
 
-    fn routing_detail(&self, name: &str, members: &[(usize, u32)]) -> PoolDetailView {
+    /// `name`'s members as the breaker serving records into holds each one's cell of `name`
+    /// (`served`, read at `now`; D228 LANE-HEALTH-FROM-SERVING); a lane no seat walks keeps the
+    /// lane store's reading. Traffic counts, trips and concurrency are the lane store's.
+    fn routing_detail(
+        &self,
+        name: &str,
+        members: &[(usize, u32)],
+        served: &busbar_kernel::served_lanes::ServedLanes<'_>,
+        now: u64,
+    ) -> PoolDetailView {
         let view = self.app.engine_tables_view();
-        let now = busbar_kernel::store::now();
         let members = members
             .iter()
             .map(|&(idx, weight)| {
                 let snap = self.app.store.snapshot(idx, now);
                 let lane = view.lane_view(idx);
+                let cell = lane
+                    .as_ref()
+                    .and_then(|l| served.cell(name, l.member, l.route));
+                let (usable, cooldown_remaining_seconds, dead) = match cell {
+                    Some(cell) => (cell.usable, cell.cooldown_remaining_s, cell.dead()),
+                    None => (
+                        self.app.store.ready_in(name, idx, now),
+                        self.app.store.cooldown_remaining_in(name, idx, now),
+                        snap.dead,
+                    ),
+                };
                 PoolMemberStatusView {
                     model: lane
                         .as_ref()
@@ -307,17 +326,14 @@ impl AdminService {
                         .unwrap_or_default(),
                     weight,
 
-                    usable: self.app.store.ready_in(name, idx, now),
-                    cooldown_remaining_seconds: self
-                        .app
-                        .store
-                        .cooldown_remaining_in(name, idx, now),
+                    usable,
+                    cooldown_remaining_seconds,
                     available_concurrency: self.app.store.available_permits(idx),
                     inflight: snap.inflight,
                     latency_ms: self.app.store.lane_latency_ms(idx),
                     ok: snap.ok,
                     err: snap.err,
-                    dead: snap.dead,
+                    dead,
                     trip_count: snap.trips,
                     last_trip_at: (snap.last_trip_at > 0).then_some(snap.last_trip_at),
                 }
@@ -331,10 +347,13 @@ impl AdminService {
 
     pub(crate) async fn list_routing_detailed(&self) -> Result<Page<PoolDetailView>, AdminError> {
         let view = self.app.engine_tables_view();
+        let now = busbar_kernel::store::now();
+        // The breaker serving records into, folded once per listing by pool cell.
+        let served = busbar_kernel::served_lanes::ServedLanes::by_cell(&self.app, now);
         let mut details: Vec<PoolDetailView> = view
             .pools()
             .iter()
-            .map(|(name, _)| self.routing_detail(name, &view.pool_members(name)))
+            .map(|(name, _)| self.routing_detail(name, &view.pool_members(name), &served, now))
             .collect();
         details.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(Page::single(details))
@@ -2158,8 +2177,8 @@ fn price_metering_row(
                      classes: &std::collections::BTreeMap<String, Count>| {
         let metered = metered_row(cost, &lane, usage, classes);
         match match resolved {
-            Some((seq, rate_card)) => metered.exact_at_card_seq(seq, rate_card),
-            None => metered.exact_at_card(cost.card()),
+            Some((seq, rate_card)) => metered.exact_at_rate_card_seq(seq, rate_card),
+            None => metered.exact_at_rate_card(cost.card()),
         } {
             Ok(exact) => Ok(exact),
             Err(
@@ -2299,11 +2318,11 @@ fn price_selected_metering_row(
         } else {
             Err(usage_refusal(
                 "usage.price",
-                &MoneyError::NoCardInForce { at },
+                &MoneyError::NoRateCardInForce { at },
             ))
         };
     };
-    let mut tally = Tally::at_card_seq(key, rate_card);
+    let mut tally = Tally::at_rate_card_seq(key, rate_card);
     let result = match pricing {
         Pricing::SelectedUsage => tally.row(
             &lane,
@@ -2332,7 +2351,7 @@ fn price_selected_metering_row(
     }
     if matches!(pricing, Pricing::SelectedUsage) {
         for (class, count) in &classes {
-            let mut term = Tally::at_card_seq(key, rate_card);
+            let mut term = Tally::at_rate_card_seq(key, rate_card);
             term.row(
                 &lane,
                 0,
@@ -2416,7 +2435,7 @@ mod selected_meter_pricing_tests {
         history.append(PriceEntryDraft {
             effective_from: 0,
             effective_until: None,
-            card: RateCard::absent(7),
+            rate_card: RateCard::absent(7),
             appended_at: 0,
             author: Author::Config { policy_epoch: 0 },
         });

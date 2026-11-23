@@ -28,30 +28,32 @@ fn measurement_missing_rates_stay_unpriced_with_legacy_pricing_off() {
         absent.lane_pricing("legacy").class_price("input"),
         ClassPrice::Nanos(0)
     );
-    let card = absent.with_unit_rates([
+    let rate_card = absent.with_unit_rates([
         (LaneClass::new(&lane, "reads"), 125),
         (LaneClass::new(&lane, "bytes"), 0),
     ]);
-    assert!(!card.pricing_enabled());
+    assert!(!rate_card.pricing_enabled());
     assert_eq!(
-        card.lane_pricing(&lane).class_price("reads"),
+        rate_card.lane_pricing(&lane).class_price("reads"),
         ClassPrice::Nanos(125)
     );
     assert_eq!(
-        card.lane_pricing(&lane).class_price("bytes"),
+        rate_card.lane_pricing(&lane).class_price("bytes"),
         ClassPrice::Nanos(0)
     );
     assert_eq!(
-        card.lane_pricing(&lane).class_price("input"),
+        rate_card.lane_pricing(&lane).class_price("input"),
         ClassPrice::Unpriced
     );
     assert_eq!(
-        card.lane_pricing(&measurement_lane("store", "other"))
+        rate_card
+            .lane_pricing(&measurement_lane("store", "other"))
             .class_price("reads"),
         ClassPrice::Unpriced
     );
     assert_eq!(
-        card.lane_pricing(&measurement_lane("hook", "primary"))
+        rate_card
+            .lane_pricing(&measurement_lane("hook", "primary"))
             .class_price("reads"),
         ClassPrice::Unpriced
     );
@@ -60,15 +62,15 @@ fn measurement_missing_rates_stay_unpriced_with_legacy_pricing_off() {
 #[test]
 fn measurement_composition_does_not_install_legacy_zero_tiers() {
     let lane = measurement_lane("hook", "gate");
-    let card = RateCard::from_config(Some([(lane.as_str(), super::zero4())]), 0)
+    let rate_card = RateCard::from_config(Some([(lane.as_str(), super::zero4())]), 0)
         .with_unit_rates([(LaneClass::new(&lane, "input"), 123)]);
-    assert!(!card.pricing_enabled());
+    assert!(!rate_card.pricing_enabled());
     assert_eq!(
-        card.lane_pricing(&lane).class_price("input"),
+        rate_card.lane_pricing(&lane).class_price("input"),
         ClassPrice::Nanos(123)
     );
     assert_eq!(
-        card.lane_pricing(&lane).class_price("output"),
+        rate_card.lane_pricing(&lane).class_price("output"),
         ClassPrice::Unpriced
     );
     let present = RateCard::from_config(
@@ -98,14 +100,14 @@ fn measurement_changes_preserve_stale_history_and_corrections() {
     history.append(PriceEntryDraft {
         effective_from: 10,
         effective_until: None,
-        card: new,
+        rate_card: new,
         appended_at: 10,
         author: Author::Config { policy_epoch: 1 },
     });
     assert_eq!(
         history
             .current()
-            .card_at(9)
+            .rate_card_at(9)
             .unwrap()
             .1
             .lane_pricing(&lane)
@@ -115,7 +117,7 @@ fn measurement_changes_preserve_stale_history_and_corrections() {
     assert_eq!(
         history
             .current()
-            .card_at(10)
+            .rate_card_at(10)
             .unwrap()
             .1
             .lane_pricing(&lane)
@@ -128,7 +130,7 @@ fn measurement_changes_preserve_stale_history_and_corrections() {
 fn measurement_readback_uses_common_classes_without_legacy_request_fees() {
     use std::collections::BTreeMap;
     let lane = measurement_lane("hook", "gate");
-    let card = RateCard::absent(99).with_unit_rates([(LaneClass::new(&lane, "input"), 125)]);
+    let rate_card = RateCard::absent(99).with_unit_rates([(LaneClass::new(&lane, "input"), 125)]);
     let classes = BTreeMap::from([("input".to_string(), 8)]);
     let legacy_placeholders = BTreeMap::from([
         ("input".into(), 0),
@@ -137,5 +139,5 @@ fn measurement_readback_uses_common_classes_without_legacy_request_fees() {
         ("cache_write".into(), 0),
     ]);
     let row = crate::cost::MeteredRow::new(&lane, legacy_placeholders, 50, &classes);
-    assert_eq!(row.spend_micros_at_card(&card).unwrap(), 1);
+    assert_eq!(row.spend_micros_at_rate_card(&rate_card).unwrap(), 1);
 }
