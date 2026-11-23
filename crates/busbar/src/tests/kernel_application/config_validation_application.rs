@@ -1539,7 +1539,7 @@ fn test_validate_token_on_non_operator_entry_rejected() {
                 "BUSBAR-3115: auth chain entry 'keys' sets `token:`, which belongs to the \
                  built-in `{op}` module only; move it, e.g. See \
                  https://getbusbar.com/docs/1.6/errors/BUSBAR-3115\n\n    admin_auth:\n      - \
-                 {op}: {{ token: {{ env: BUSBAR_ADMIN_TOKEN }} }}\n"
+                 {op}: {{ token: {{ env: BUSBAR_OPERATOR_TOKEN }} }}\n"
             )),
         "expected the misplaced-token error with its relocation hint; got: {errs:?}"
     );

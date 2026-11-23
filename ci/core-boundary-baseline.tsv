@@ -1,10 +1,6 @@
 # core-boundary findings: <rule>\t<path>\t<count> (ci/scripts/boundary.sh); commit as ci/core-boundary-baseline.tsv
-S11:one-arrival	crates/busbar-artifact-verifier/src/sign.rs	1
 S11:one-arrival	crates/busbar-core-admin/src/v1/json/handlers.rs	5
 S11:one-arrival	crates/busbar-core-admin/src/v1/service_operations.rs	5
-S11:one-arrival	crates/busbar-kernel-audit/src/linked_record.rs	4
-S11:one-arrival	crates/busbar-kernel-audit/src/restart.rs	2
-S11:one-arrival	crates/busbar-kernel-audit/src/restart/backward.rs	2
 S11:one-arrival	crates/busbar-kernel/src/config/mod.rs	1
 S11:one-arrival	crates/busbar-kernel/src/config_validate/secret_refs.rs	5
 S11:one-arrival	crates/busbar-kernel/src/directory/ops.rs	6
@@ -112,10 +108,7 @@ S2:concept-words	crates/busbar-kernel-egress/src/off_path/pool.rs	2
 S2:concept-words	crates/busbar-kernel-egress/src/pool.rs	4
 S2:concept-words	crates/busbar-kernel-egress/src/ports.rs	4
 S2:concept-words	crates/busbar-kernel-egress/src/select.rs	9
-S2:concept-words	crates/busbar-kernel-egress/src/upstream.rs	2
 S2:concept-words	crates/busbar-kernel-egress/src/walk.rs	40
-S2:concept-words	crates/busbar-kernel-egress/src/wire.rs	3
-S2:concept-words	crates/busbar-kernel-identity/src/off_path/operator.rs	3
 S2:concept-words	crates/busbar-kernel-ledger/src/cost/history.rs	3
 S2:concept-words	crates/busbar-kernel-wal/src/journal.rs	1
 S2:concept-words	crates/busbar-kernel/src/admin/gate.rs	2
