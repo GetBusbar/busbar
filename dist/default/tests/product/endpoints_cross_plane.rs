@@ -52,6 +52,115 @@ fn vkey(allowed_pools: &[&str]) -> Arc<VirtualKey> {
     })
 }
 
+/// Boots `document` in the production order, as the native listener fixture does: the linked
+/// images' prepared read (their grammar and provider planes, so the config carries the provider
+/// catalogs the llm plane's models and pools are served from), the admitted Store, the serving
+/// preparation of every configured instance, then the boot App over that Store. `plugins` is the
+/// policy the document states and the Store is admitted under.
+async fn build_product(
+    mut document: serde_json::Value,
+    plugins: busbar_kernel::config::PluginsCfg,
+) -> (
+    App,
+    Option<busbar_kernel::GovCredentialRotation>,
+    busbar_kernel::InstalledLimits,
+    impl Sized,
+) {
+    document["plugins"] =
+        serde_json::to_value(crate::root::test_plugins::config_document(&plugins))
+            .expect("the plugin policy serializes");
+    // Every 1.6 deployment states its admin credential (BUSBAR-3115): the first-party operator
+    // credential, bound as the production boot binds it and named in `auth.admin_auth` with its
+    // 1.6 settings, as the native listener fixture states it.
+    busbar_kernel::preflight::install_operator(crate::root::auth_bindings::operator_binding());
+    let operator = busbar_kernel::test_hooks::operator::PROVIDER;
+    document["identity-providers"][operator] = serde_json::json!({
+        "module": operator,
+        "settings": { "sha256": busbar_kernel::test_hooks::operator::SETTINGS_SHA256 },
+    });
+    document["auth"]["admin_auth"] = serde_json::json!([operator]);
+    let process =
+        crate::root::min3_boot::fixture::resources().expect("the test process's resources");
+    let images = crate::root::boot::images::fixture(process, &plugins)
+        .expect("the fixture's admitted images supply its grammar");
+    // The document is typed under the read that holds the admitted images, as the boot types it:
+    // only that attached read retains the resolved provider catalogs the App's lane and pool
+    // tables are built from (a merely bound grammar retains none: no lanes, no pools).
+    let read = Arc::new(
+        images
+            .prepared_read(&busbar_kernel::config::grammar::PhaseOneIn::of(&plugins))
+            .expect("the admitted images' prepared read"),
+    );
+    let mut deploy = busbar_kernel::config::deploy_from_yaml_str(
+        &serde_json::to_string(&document).expect("the deployment serializes"),
+        read.grammar(),
+    )
+    .expect("the product deployment parses");
+    read.attach(&mut deploy)
+        .expect("the read attaches to the document parsed under it");
+    let protocol = crate::distribution::config_validation_application::proto_a();
+    let defs = std::collections::HashMap::from([(
+        "fixture".to_string(),
+        busbar_contract::yaml::from_str(&format!(
+            "protocol: {protocol}\nbase_url: https://api.fixture.example.com\nerror_map:\n  \"400\": client_error\n"
+        ))
+        .expect("provider definition"),
+    )]);
+    let provider_planes = crate::root::min3_provider_plan::descriptors(&images)
+        .expect("the admitted planes describe their providers");
+    // RootCfg is not Clone: each owner takes its own resolution of the one document.
+    let resolve = || {
+        let resolved =
+            busbar_kernel::config::resolve_with_provider_planes(&deploy, &defs, &provider_planes)
+                .expect("the product deployment resolves");
+        (
+            crate::root::test_plugins::plaintext_listeners(resolved.config),
+            resolved.catalogs,
+        )
+    };
+    let (cfg, catalogs) = resolve();
+    let guard = crate::root::connector::dest_judge(&cfg).guard().clone();
+    // The boot's own I/O executor (`process_io.handle()` in `main.rs`), not the test's runtime:
+    // the Store's work runs on it, so it neither waits on the one thread of a current-thread test
+    // runtime nor ends with the test that first built the shared topology App. These tests drive
+    // no listener, so the process node's terminal book is not rebound here.
+    crate::root::connector::install_io_reactor();
+    let (bootstrap, startup) = crate::root::min3_boot::prepare_bootstrap(
+        crate::root::connector::io_reactor(),
+        process,
+        images.clone(),
+        &cfg,
+        guard.clone(),
+        None,
+    )
+    .await
+    .expect("admit the signed application Store")
+    .expect("the configured Store is an admitted MIN-3 image");
+    let serving =
+        crate::root::min3_boot::prepare_serving(bootstrap, process, images, &cfg, &catalogs, guard)
+            .await
+            .expect("prepare every configured instance of the deployment");
+    let core = startup.store().expect("S6 retained the admitted Store");
+    let rules = Arc::new(crate::root::door_steps::Rules::default())
+        as Arc<dyn busbar_kernel::appbuild::RootRules>;
+    let (app, rotate, limits) =
+        busbar_kernel::appbuild::build_boot_app(busbar_kernel::appbuild::BootBuild {
+            cfg: resolve().0,
+            judged: None,
+            plugins_cfg: plugins,
+            overlay_path: None,
+            base_hook_names: Default::default(),
+            base_group_names: Default::default(),
+            config_paths: (None, None),
+            rules: &rules,
+            boot_store: core,
+            secret_resolver: serving.resolver(),
+        })
+        .await
+        .expect("the actual product builds the door deployment");
+    (app, rotate, limits, (startup, serving))
+}
+
 async fn topology_app() -> Arc<App> {
     static APP: tokio::sync::OnceCell<Arc<App>> = tokio::sync::OnceCell::const_new();
     APP.get_or_init(build_topology_app).await.clone()
@@ -95,37 +204,8 @@ pools:
     document["store"] = serde_json::json!({"module": module, "settings": settings});
     document["auth"] = serde_json::json!({"chain": []});
     document["advanced"] = serde_json::json!({});
-    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
-    crate::root::test_plugins::bind_operator();
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(
-        &deploy,
-        &std::collections::HashMap::from([(
-            "fixture".to_string(),
-            busbar_contract::yaml::from_str("protocol: openai\nbase_url: http://127.0.0.1:9\n")
-                .expect("provider definition"),
-        )]),
-    )
-    .expect("the product deployment resolves");
     let plugin_config = plugins::trusted_config(&directory);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual product builds the door deployment");
+    let (app, rotate, limits, booted) = build_product(document, plugin_config).await;
     limits.stage_boot();
     let _book = crate::root::boot::book(&app, "configured-store")
         .await
@@ -134,6 +214,8 @@ pools:
     if let Some(rotate) = rotate {
         rotate.await;
     }
+    // The cached App serves for the whole process: its Store owners live as long.
+    Box::leak(Box::new(booted));
     Arc::new(app)
 }
 
@@ -241,37 +323,8 @@ pools:
     document["store"] = serde_json::json!({"module": module, "settings": settings});
     document["auth"] = serde_json::json!({"chain": []});
     document["advanced"] = serde_json::json!({});
-    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
-    crate::root::test_plugins::bind_operator();
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(
-        &deploy,
-        &std::collections::HashMap::from([(
-            "fixture".to_string(),
-            busbar_contract::yaml::from_str("protocol: openai\nbase_url: http://127.0.0.1:9\n")
-                .expect("provider definition"),
-        )]),
-    )
-    .expect("the product deployment resolves");
     let plugin_config = plugins::trusted_config(&directory);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual product builds the door deployment");
+    let (app, rotate, limits, _booted) = build_product(document, plugin_config).await;
     limits.stage_boot();
     let _book = crate::root::boot::book(&app, "configured-store")
         .await
@@ -384,37 +437,8 @@ pools:
     document["store"] = serde_json::json!({"module": module, "settings": settings});
     document["auth"] = serde_json::json!({"chain": []});
     document["advanced"] = serde_json::json!({});
-    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
-    crate::root::test_plugins::bind_operator();
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(
-        &deploy,
-        &std::collections::HashMap::from([(
-            "fixture".to_string(),
-            busbar_contract::yaml::from_str("protocol: openai\nbase_url: http://127.0.0.1:9\n")
-                .expect("provider definition"),
-        )]),
-    )
-    .expect("the product deployment resolves");
     let plugin_config = plugins::trusted_config(&directory);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual product builds the door deployment");
+    let (app, rotate, limits, _booted) = build_product(document, plugin_config).await;
     limits.stage_boot();
     let _book = crate::root::boot::book(&app, "configured-store")
         .await
@@ -490,37 +514,8 @@ pools:
     document["store"] = serde_json::json!({"module": module, "settings": settings});
     document["auth"] = serde_json::json!({"chain": []});
     document["advanced"] = serde_json::json!({});
-    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
-    crate::root::test_plugins::bind_operator();
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(
-        &deploy,
-        &std::collections::HashMap::from([(
-            "fixture".to_string(),
-            busbar_contract::yaml::from_str("protocol: openai\nbase_url: http://127.0.0.1:9\n")
-                .expect("provider definition"),
-        )]),
-    )
-    .expect("the product deployment resolves");
     let plugin_config = plugins::trusted_config(&directory);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual product builds the door deployment");
+    let (app, rotate, limits, _booted) = build_product(document, plugin_config).await;
     limits.stage_boot();
     let _book = crate::root::boot::book(&app, "configured-store")
         .await
@@ -598,10 +593,13 @@ async fn test_v1_models_restricted_key_sees_only_reachable_names() {
         key: Some(vkey(&["pool-a"])),
     };
     let ids = models_ids(app, gov).await;
+    // A name is listed exactly when admission would approve the key's call of it (COMPLIANCE L2):
+    // a pool grant routes its members but does not make them callable by their own names.
     assert_eq!(
         ids,
-        ["pool-a", "model-a0", "model-a1"],
-        "hidden pool and its private lane must not leak; got {ids:?}"
+        ["pool-a"],
+        "hidden pool and its private lane must not leak, nor a member the key cannot call by \
+         name; got {ids:?}"
     );
 }
 
@@ -696,7 +694,7 @@ async fn test_v1_models_appends_its_own_plane_generations_listed_names() {
     };
     assert_eq!(
         models_ids(Arc::clone(&app), pools_only).await,
-        ["pool-a", "model-a0", "model-a1"],
+        ["pool-a"],
         "a key granting only pools sees no listed name"
     );
     let mut granted = (*vkey(&["pool-a"])).clone();
@@ -713,7 +711,7 @@ async fn test_v1_models_appends_its_own_plane_generations_listed_names() {
     };
     assert_eq!(
         models_ids(app, granted).await,
-        ["pool-a", "model-a0", "model-a1", "listed-a"],
+        ["pool-a", "listed-a"],
         "a grant of the plane's scope kind names what it sees"
     );
 }
@@ -848,37 +846,8 @@ pools:
     document["store"] = serde_json::json!({"module": module, "settings": settings});
     document["auth"] = serde_json::json!({"chain": []});
     document["advanced"] = serde_json::json!({});
-    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
-    crate::root::test_plugins::bind_operator();
     let plugin_config = plugins::trusted_config(&directory);
-    let read = crate::root::boot::axis_test_read(&plugin_config);
-    let mut deploy = busbar_kernel::config::deploy_from_deserializer(document, read.grammar())
-        .expect("the product deployment parses");
-    read.attach(&mut deploy)
-        .expect("the document was parsed under the admitted read");
-    let config = busbar_kernel::config::resolve(
-        &deploy,
-        &std::collections::HashMap::from([(
-            "fixture".to_string(),
-            busbar_contract::yaml::from_str("protocol: openai\nbase_url: http://127.0.0.1:9\n")
-                .expect("provider definition"),
-        )]),
-    )
-    .expect("the product deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual product builds the door deployment");
+    let (app, rotate, limits, _booted) = build_product(document, plugin_config).await;
     limits.stage_boot();
     let _book = crate::root::boot::book(&app, "configured-store")
         .await
