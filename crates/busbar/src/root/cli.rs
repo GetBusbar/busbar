@@ -622,7 +622,7 @@ async fn validate_read(
         }
         Err(other) => return Err(ValidateRefusal::Check(other)),
     };
-    let mut refusals = opened.outbound_refusals(&cfg).await;
+    let mut refusals = opened.outbound_refusals(&cfg, &unset_env_vars).await;
     refusals.extend(opened.export_refusals(&cfg).await);
     // A stamped config's plane sections are judged by each plane's own check over the bag boot opens it with, so
     // `--validate` refuses what boot refuses. An unstamped (1.5.5) config's planes are converted by the upgrade
