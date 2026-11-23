@@ -3400,15 +3400,30 @@ impl FarEnd for EgressFarEnd<'_> {
         let taken = {
             let mut w = self.lock();
             if w.live.is_some() || w.walking || w.retiring != 0 || self.probe_of.is_some() {
+                tracing::warn!(
+                    live = w.live.is_some(),
+                    ended = w.live.as_ref().is_some_and(|live| live.ended),
+                    walking = w.walking,
+                    retiring = w.retiring,
+                    probe = self.probe_of.is_some(),
+                    "a further exchange was refused before continuation"
+                );
                 return false;
             }
             let Some((member_set, member, call)) = w.completed.take() else {
+                tracing::warn!("a further exchange has no completed response to continue");
                 return false;
             };
             if call != token.call()
                 || member_set != request.member_set
                 || member.name != request.member
             {
+                tracing::warn!(
+                    same_call = call == token.call(),
+                    same_member_set = member_set == request.member_set,
+                    same_member = member.name == request.member,
+                    "a further exchange does not name its completed response"
+                );
                 return false;
             }
             // Shape consults this far end's locks, so call it outside the state lock.
@@ -3424,12 +3439,27 @@ impl FarEnd for EgressFarEnd<'_> {
                 .walk
                 .continue_member(&ports, &member_set, destination, self, token, at)
         else {
+            tracing::warn!(
+                expired = walking.walk.ctx().expired(secs_of(at)),
+                previously_taken = walking.walk.ctx().is_excluded(destination),
+                "a further exchange was refused by member admission"
+            );
             return false;
         };
         request.attempt_no = taken.attempt;
         self.admit_taken(taken, token.call());
         drop(walking);
-        self.send_attempt(token, request, None).await
+        let sent = self.send_attempt(token, request, None).await;
+        if !sent {
+            let w = self.lock();
+            tracing::warn!(
+                unsent = ?w.unsent,
+                refused = ?w.refused,
+                credential_refused = w.credential_refused,
+                "a further exchange was admitted but its send was refused"
+            );
+        }
+        sent
     }
 
     fn candidates(

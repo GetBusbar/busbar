@@ -1327,7 +1327,16 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
         } else {
             s.member_sent.set(true);
             s.open_attempt(far);
-            open_on(far, s.token, request, Some(&s.attempt)).await?
+            open_on(far, s.token, request, Some(&s.attempt))
+                .await
+                .inspect_err(|_| {
+                    tracing::warn!(
+                        failure = far.failure(s.token),
+                        unsent = ?far.unsent(s.token),
+                        credential_refused = far.credential_refused(s.token),
+                        "the first exchange's response did not open"
+                    );
+                })?
         };
         opened.rest.queued = queued;
         Ok(opened)
@@ -1349,7 +1358,14 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
         }
         let mut exchange = exchange;
         let queued = std::mem::take(&mut exchange.msgs);
-        let request = s.request(exchange).ok_or(SendFailed)?;
+        let id = exchange.id;
+        let request = s.request(exchange).ok_or_else(|| {
+            tracing::warn!(
+                exchange = id,
+                "a further exchange has no sendable HTTP request"
+            );
+            SendFailed
+        })?;
         // The exchange in hand was read to its end and the plane went on from it: it is judged answered, which
         // settles its dispatch and leaves its member the one a further exchange continues on.
         far.judged_stating(s.token, FAULT_NONE, None);
@@ -1364,7 +1380,16 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
             failed_over(far, s.token, Some(&s.attempt));
             return Err(SendFailed);
         }
-        let mut opened = read_open(far, s.token, Some(&s.attempt)).await?;
+        let mut opened = read_open(far, s.token, Some(&s.attempt))
+            .await
+            .inspect_err(|_| {
+                tracing::warn!(
+                    exchange = id,
+                    failure = far.failure(s.token),
+                    unsent = ?far.unsent(s.token),
+                    "a further exchange was sent but its response did not open"
+                );
+            })?;
         opened.rest.queued = queued;
         Ok(opened)
     }
