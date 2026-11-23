@@ -310,7 +310,7 @@ impl SegmentedUsage {
                 UsageSegment::Requests => plain.requests,
                 UsageSegment::Fee(_) => plain.billable_requests,
                 UsageSegment::Unit {
-                    model: lane, unit, ..
+                    lane: lane, unit, ..
                 } => plain
                     .models
                     .iter()
@@ -1127,7 +1127,7 @@ impl crate::governance::money_view::Inputs {
                 requests: cell.requests,
                 billable_requests: cell.billable_requests,
                 fee_eras: cell.fee_eras.clone(),
-                models: (cell.models.iter())
+                lanes: (cell.models.iter())
                     .map(|m| (m.model.clone(), m.era, m.cur.clone()))
                     .collect(),
             },

@@ -6,8 +6,8 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-pub mod card;
 pub mod measurement_rates;
+pub mod rate_card;
 pub use measurement_rates::PluginRateCards;
 pub mod overlay;
 mod overlay_native;

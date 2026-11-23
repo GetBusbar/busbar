@@ -56,7 +56,7 @@ fn kernel(
     });
     KernelServices::from_inputs(busbar_kernel::host_services::CoreServicesInputs {
         persistence: core,
-        pool: Arc::new(OffloadWorkers::new(
+        workers: Arc::new(OffloadWorkers::new(
             tokio::runtime::Handle::current(),
             QUEUE_CAP,
         )),

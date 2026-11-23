@@ -58,8 +58,8 @@ fn adjustment(lane: &str, delta: i128) -> UsageAdjustment {
 
 #[test]
 fn adjustments_at_one_timestamp_only_change_rows_of_their_recorded_entry() {
-    let first_history = History::opening(zero_cost().card().clone(), 0);
-    let second_history = History::opening(zero_cost().card().clone(), 1);
+    let first_history = History::opening(zero_cost().rate_card().clone(), 0);
+    let second_history = History::opening(zero_cost().rate_card().clone(), 1);
     let first_id = first_history.entries()[0].id();
     let second_id = second_history.entries()[0].id();
     assert_ne!(first_id, second_id);

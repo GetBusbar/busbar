@@ -1384,7 +1384,7 @@ fn fractional_metering_row_matches_canonical_tally_and_keeps_numeric_json() {
         usage_units: BTreeMap::new(),
     };
     let quantity = Count::parse("27.5").unwrap();
-    let mut tally = Tally::at_rate_card(cost.card());
+    let mut tally = Tally::at_rate_card(cost.rate_card());
     tally
         .row(
             "fractional-model",
@@ -1435,7 +1435,7 @@ fn submicro_metering_rows_project_once_per_final_usage_view() {
         0,
         &BTreeMap::new(),
     ));
-    let history = Arc::new(History::opening(cost.card().clone(), 0));
+    let history = Arc::new(History::opening(cost.rate_card().clone(), 0));
     let row = |key: String, micros: i128| MeteringRow {
         pricing: None,
         scale: 6,
@@ -1456,7 +1456,7 @@ fn submicro_metering_rows_project_once_per_final_usage_view() {
     for dated in [None, Some(history)] {
         for quantity in [31_250, 1_000_000] {
             let rows = vec![row("key".into(), quantity), row("key".into(), quantity)];
-            let mut tally = Tally::at_rate_card(cost.card());
+            let mut tally = Tally::at_rate_card(cost.rate_card());
             for r in &rows {
                 tally
                     .row(
@@ -1863,7 +1863,7 @@ fn class_parent_export_projects_counts_after_disjoint_pricing() {
     assert_eq!(view.by_key[0].usage.spend_micros, 26);
     // Original and later raw rows keep their own dated rates while parent counts add once.
     use busbar_kernel::cost::{Author, History, PriceEntryDraft};
-    let mut history = History::opening(cost.card().clone(), 0);
+    let mut history = History::opening(cost.rate_card().clone(), 0);
     let mut first = row.clone();
     first.pricing_version = history.entries()[0].id().metering_version();
     let newer = busbar_kernel::cost::CostBasis::resolve_parts(
@@ -1890,7 +1890,7 @@ fn class_parent_export_projects_counts_after_disjoint_pricing() {
     history.append(PriceEntryDraft {
         effective_from: 1000,
         effective_until: None,
-        rate_card: newer.card().clone(),
+        rate_card: newer.rate_card().clone(),
         appended_at: 1000,
         author: Author::Config { policy_epoch: 1 },
     });

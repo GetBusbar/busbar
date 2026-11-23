@@ -3419,7 +3419,7 @@ fn test_validate_rate_card_entry_omitting_a_class_is_accepted_and_never_bills_it
         );
         busbar_kernel_ledger::cost::price_ledger(
             &[entry],
-            &busbar_kernel_ledger::cost::History::opening(model.card().clone(), 0),
+            &busbar_kernel_ledger::cost::History::opening(model.rate_card().clone(), 0),
         )
     };
     let a_day_of_cache_reads =

@@ -1185,7 +1185,7 @@ fn native_record_drain_waits_for_admitted_unpolled_store_housekeeping() {
     let held = Arc::new(Held::default());
     let services = KernelServices::from_inputs(CoreServicesInputs {
         persistence: Arc::clone(&store),
-        pool: Arc::new(Arc::clone(&held)),
+        workers: Arc::new(Arc::clone(&held)),
         signer: None,
         demotions: demotions(&store),
         demotion_owner: None,

@@ -38,7 +38,7 @@ fn stored(
         base: None,
         writer: 42,
         set_fields: Vec::new(),
-        card,
+        rate_card: card,
         correction: None,
     }
 }

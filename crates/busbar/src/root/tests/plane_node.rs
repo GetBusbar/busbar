@@ -1197,7 +1197,7 @@ async fn a_planted_open_class_divergence_goes_red() {
 #[tokio::test]
 async fn binding_the_node_keeps_every_confirmed_card_in_the_native_store() {
     use crate::root::kernel::RootHistory;
-    use busbar_kernel::config::card::RateCardFields;
+    use busbar_kernel::config::rate_card::RateCardFields;
     let card = |input| RateCardFields {
         rate_card: Some(std::collections::BTreeMap::from([(
             "gpt".into(),

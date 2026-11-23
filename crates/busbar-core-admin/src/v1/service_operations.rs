@@ -2168,7 +2168,7 @@ fn price_metering_row(
         let metered = metered_row(cost, &lane, usage, classes);
         match match resolved {
             Some((seq, rate_card)) => metered.exact_at_rate_card_seq(seq, rate_card),
-            None => metered.exact_at_rate_card(cost.card()),
+            None => metered.exact_at_rate_card(cost.rate_card()),
         } {
             Ok(exact) => Ok(exact),
             Err(

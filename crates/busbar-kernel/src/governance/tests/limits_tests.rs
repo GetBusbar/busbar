@@ -1020,7 +1020,7 @@ async fn an_open_class_the_present_card_does_not_price_refuses_and_absent_reads_
         busbar_kernel_ledger::cost::LedgerEntry::new("rerank", 0).with_whole("search_units", 1);
     let priced = busbar_kernel_ledger::cost::price_ledger(
         &[entry],
-        &busbar_kernel_ledger::cost::History::opening(cm.card().clone(), 0),
+        &busbar_kernel_ledger::cost::History::opening(cm.rate_card().clone(), 0),
     );
     assert!(
         matches!(

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use crate::config::card::{origin, RateCardFields};
+use crate::config::rate_card::{origin, RateCardFields};
 use busbar_contract::billing::RawTierRates;
 
 pub struct RawRates<'r> {

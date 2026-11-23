@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use axum::response::Response;
-use busbar_kernel::config::card::RateCardFields;
+use busbar_kernel::config::rate_card::RateCardFields;
 use busbar_kernel::config::RateEntryCfg;
 use busbar_kernel::cost::{measurement_lane, EntryKey, HistoryView, RateCard, PLANE_LANE_SEP};
 use busbar_kernel::governance::persistence::prices::{EntryAuthor, Snapshot, StoredEntry};
@@ -375,7 +375,7 @@ fn row(
         correction,
         migrated_from,
         envelope: stored.correction.as_deref().map(hex::encode),
-        card: rate_card(&stored.card),
+        card: rate_card(&stored.rate_card),
     }
 }
 
