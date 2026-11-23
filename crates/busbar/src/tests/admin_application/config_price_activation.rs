@@ -138,10 +138,10 @@ async fn an_absent_card_and_unchanged_prices_allow_a_successful_settings_handler
         .unwrap()
         .core_store_handle()
         .expect("actual Store calls");
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .keep_in_store(calls.clone(), 103)
         .expect("actual rate history binds once");
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("actual rate history boots");
@@ -231,10 +231,10 @@ async fn reload_refuses_a_root_yaml_zero_cache_write() {
         .unwrap()
         .core_store_handle()
         .expect("actual Store calls");
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .keep_in_store(calls.clone(), 103)
         .expect("actual rate history binds once");
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("actual rate history boots");
@@ -533,15 +533,15 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
         );
 
         let price_faults = PriceStoreFaults::new(false).await;
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .keep_in_store(price_faults.core(), 103)
             .expect("actual rate history binds once");
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .boot_in_store(None)
             .await
             .expect("actual rate history boots");
-        let book = crate::root::kernel::ROOT_CARD
-            .card_store()
+        let book = crate::root::kernel::ROOT_RATE_CARD
+            .rate_card_store()
             .expect("actual loaded card history")
             .clone();
         let _opening = book
@@ -901,15 +901,15 @@ async fn config_refusal_or_unknown_reply_never_attempts_price_activation() {
         );
 
         let price_faults = PriceStoreFaults::new(false).await;
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .keep_in_store(price_faults.core(), 103)
             .expect("actual rate history binds once");
-        crate::root::kernel::ROOT_CARD
+        crate::root::kernel::ROOT_RATE_CARD
             .boot_in_store(None)
             .await
             .expect("actual rate history boots");
-        let book = crate::root::kernel::ROOT_CARD
-            .card_store()
+        let book = crate::root::kernel::ROOT_RATE_CARD
+            .rate_card_store()
             .expect("actual loaded card history")
             .clone();
         let _opening = book
@@ -1080,15 +1080,15 @@ async fn pending_activation_and_canceled_handler_keep_the_old_generation_until_c
     );
 
     let price_faults = PriceStoreFaults::new(false).await;
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .keep_in_store(price_faults.core(), 103)
         .expect("actual rate history binds once");
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("actual rate history boots");
-    let book = crate::root::kernel::ROOT_CARD
-        .card_store()
+    let book = crate::root::kernel::ROOT_RATE_CARD
+        .rate_card_store()
         .expect("actual loaded card history")
         .clone();
     let _opening = book
@@ -1377,15 +1377,15 @@ async fn callback_panics_preserve_one_coherent_published_price_generation() {
     );
 
     let price_faults = PriceStoreFaults::new(false).await;
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .keep_in_store(price_faults.core(), 103)
         .expect("actual rate history binds once");
-    crate::root::kernel::ROOT_CARD
+    crate::root::kernel::ROOT_RATE_CARD
         .boot_in_store(None)
         .await
         .expect("actual rate history boots");
-    let book = crate::root::kernel::ROOT_CARD
-        .card_store()
+    let book = crate::root::kernel::ROOT_RATE_CARD
+        .rate_card_store()
         .expect("actual loaded card history")
         .clone();
     let _opening = book
@@ -1499,7 +1499,7 @@ fn status_phase(bytes: &[u8]) -> String {
         .expect("native price status phase")
         .to_owned()
 }
-fn live_price(book: &crate::root::card_history::PriceTableStore) -> LivePrice {
+fn live_price(book: &crate::root::rate_card_history::PriceTableStore) -> LivePrice {
     LivePrice {
         fee: llm_fee(&book.in_force().expect("actual active card")),
         epoch: book
