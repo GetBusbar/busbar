@@ -712,11 +712,11 @@ busbar-plane-tools = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-m
 # 580aefa (integration head) refuses an unknown section member by name and renders the unverified 401 in the
 # route's dialect (D311).
 busbar-plane-decisions = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions", rev = "580aefa7fa664ad8aad3b2845f9c8bdc732b5231" }
-# Published MIN-3 A2A implementation, linked through its PLUGIN header. 31815b9 is the plane's integration head,
+# Published MIN-3 A2A implementation, linked through its PLUGIN header. c83fd75 (ARCH-E01 phase 2 over 31815b9),
 # 128 commits over 0332e5b (which it contains): its logic crate is busbar-plane-agents (PLANE-RENAME-NOUNS; the
 # alias a2a and identity busbar-plane-a2a stay former_names). It names busbar-contract and busbar-plugin-abi by
 # the github URL, which the [patch] below resolves to this tree's crates. The instance name stays `a2a`.
-busbar-plane-agents = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a", rev = "31815b9fb7c88c28d8d74afb5496d0e44863a37c" }
+busbar-plane-agents = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a", rev = "c83fd753709d02c57bae5acec08223fed38de76f" }
 # Published MIN-3 streaming implementation and its matching dropped-in artifact. 632c0a4 adds the
 # xdialect deploy correction (upstream_model) to 8f49dba: its far-end words (openai_realtime, gemini_live:
 # A3-STREAMS-OWN-WORDS) and session.model membership refusal (PV-7) are unchanged.
