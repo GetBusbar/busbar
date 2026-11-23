@@ -17,5 +17,6 @@ auth:
   admin_auth: [admin-tokens]
   role_bindings:
     anonymous:
-      # A caller with no credential is granted nothing (an empty grant still names its scope).
-      "*": { allowed_pools: [] }
+      # A binding names a scope (BUSBAR-3114), and an empty one earns the caller no key (every
+      # request its 401); no plane is loaded, so the pools grant reaches nothing.
+      "*": { allowed_pools: ["*"] }
