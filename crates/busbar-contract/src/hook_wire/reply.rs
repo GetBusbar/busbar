@@ -11,7 +11,7 @@ use serde::Deserialize;
 /// and busbar surfaces it on the admin API + the metrics exporter for any dashboard. Beyond `name`+`type`
 /// everything is optional, so the simplest hook sends `{name, type, value}` and a rich one uses the
 /// rest. Modeled as an ARRAY (not a name→value map) precisely so several entries can share a `name`
-/// and differ by `labels` — the per-dimension breakdown (per-strategy, per-model) a flat map cannot
+/// and differ by `labels` — the per-dimension breakdown (per-strategy, per-member) a flat map cannot
 /// carry and a real plugin dashboard needs first.
 ///
 /// Anti-exfiltration holds structurally: `name`/label KEYS are charset-enforced, every string
@@ -30,7 +30,7 @@ pub struct HookMetric {
     /// need not send it.
     #[serde(default)]
     pub value: f64,
-    /// METRIC DIMENSIONS (the per-strategy / per-model breakdown a dashboard drills into).
+    /// METRIC DIMENSIONS (the per-strategy / per-member breakdown a dashboard drills into).
     /// Several entries may share `name` and differ here. Keys `^[a-z][a-z0-9_]{0,63}$`, values
     /// sanitized ≤ 64 chars; ≤ [`MAX_METRIC_LABELS`] pairs (excess/invalid pairs dropped).
     #[serde(default)]
