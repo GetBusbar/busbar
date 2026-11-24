@@ -10,7 +10,7 @@ use axum::extract::Query;
 use busbar_kernel::audit::auditlog::PlaneAuditLog;
 use busbar_kernel::audit_ring::AuditEntry;
 
-use super::handlers::{get_audit, get_audit_on};
+use super::handlers::{get_audit, get_audit_on, get_audit_on_with};
 
 fn q(pairs: &[(&str, &str)]) -> Query<HashMap<String, String>> {
     Query(
@@ -23,14 +23,14 @@ fn q(pairs: &[(&str, &str)]) -> Query<HashMap<String, String>> {
 
 #[tokio::test]
 async fn audit_has_no_kinds_param() {
-    let response = get_audit(q(&[("kinds", "hook")])).await;
+    let response = get_audit(axum::http::HeaderMap::new(), q(&[("kinds", "hook")])).await;
     assert_eq!(response.status().as_u16(), 400, "`kinds=` does not exist");
 }
 
 #[tokio::test]
 async fn audit_severity_is_a_closed_set() {
     assert_eq!(
-        get_audit(q(&[("severity", "loud")]))
+        get_audit(axum::http::HeaderMap::new(), q(&[("severity", "loud")]))
             .await
             .status()
             .as_u16(),
@@ -260,4 +260,37 @@ async fn a_cursor_past_2_kb_is_refused_in_the_url() {
     let (status, refused) =
         page_of(get_audit_on(q(&[("order", "asc"), ("cursor", &cursor)]).0, &log).await).await;
     assert_eq!(status, 400, "{refused}");
+}
+
+/// Ruling (c): a cursor past 2 KB is taken in the `X-Busbar-Cursor` header (never in the URL, never
+/// in both), and an edited one is refused 400, never interpreted.
+#[tokio::test]
+async fn a_long_cursor_is_taken_in_the_header_and_an_edited_one_is_refused() {
+    let log = many_chains(60);
+    let asc = || q(&[("order", "asc"), ("limit", "1000")]).0;
+    let (_, page) = page_of(get_audit_on(asc(), &log).await).await;
+    let cursor = page["next_cursor"].as_str().unwrap().to_owned();
+    assert!(cursor.len() > 2048);
+    let (status, next) = page_of(get_audit_on_with(asc(), Some(&cursor), &log).await).await;
+    assert_eq!(status, 200, "{next}");
+    assert_eq!(next["items"].as_array().unwrap().len(), 0, "{next}");
+    assert!(next["next_cursor"].is_string());
+
+    let mut both = asc();
+    both.insert("cursor".into(), cursor.clone());
+    let (status, _) = page_of(get_audit_on_with(both, Some(&cursor), &log).await).await;
+    assert_eq!(status, 400, "the query or the header, never both");
+
+    let mut edited = cursor.clone().into_bytes();
+    let at = edited.len() - 10;
+    edited[at] = if edited[at] == b'A' { b'B' } else { b'A' };
+    let edited = String::from_utf8(edited).unwrap();
+    let (status, refused) = page_of(get_audit_on_with(asc(), Some(&edited), &log).await).await;
+    assert_eq!(status, 400, "an edited cursor is refused: {refused}");
+
+    // Bound to its read: the same cursor under other filters is refused.
+    let mut other = asc();
+    other.insert("action".into(), "hook".into());
+    let (status, _) = page_of(get_audit_on_with(other, Some(&cursor), &log).await).await;
+    assert_eq!(status, 400, "a cursor of another read is refused");
 }
