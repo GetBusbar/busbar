@@ -612,7 +612,7 @@ fn introduced_host_refused(name: &str, pointer: &str) -> OpenError {
         diag,
         instance = name,
         pointer,
-        "settled configuration names a host the operator did not write; nothing is written back"
+        "settled configuration names a host or port the operator did not write; nothing is written back"
     );
     plan_error(
         diag.coded(format!(
