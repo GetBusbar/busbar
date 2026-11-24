@@ -29,8 +29,8 @@ use crate::plane_driver::port_serve::{run_session, AuditOnly, Books, Drive};
 use crate::plane_driver::port_session::{finish, Calls, Effects};
 use crate::plane_driver::port_upstream::tests::NoIntents;
 use crate::plane_driver::stated_audit::{
-    limiter_principal, Stated, StatedAudits, ACTION_STATED_SUPPRESSED, BUDGET_ANONYMOUS,
-    BUDGET_VERIFIED, STATED_WINDOW_SECS,
+    limiter_principal, write_open_counts, Stated, StatedAudits, ACTION_STATED_SUPPRESSED,
+    BUDGET_ANONYMOUS, BUDGET_VERIFIED, STATED_WINDOW_SECS,
 };
 use crate::plane_driver::AuditSink;
 use crate::refusal::CoreRefusals;
@@ -694,5 +694,87 @@ fn an_anonymous_flood_never_suppresses_a_verified_principals_first_rejected_row(
             row("call", "agent-a", OUTCOME_REJECTED, "alice"),
         ],
         "one count row per gate, each naming its budget"
+    );
+}
+
+static CLOCK_STOP: AtomicU64 = AtomicU64::new(T0);
+
+fn clock_stop() -> u64 {
+    CLOCK_STOP.load(Ordering::Relaxed)
+}
+
+/// RED (designer 2B, 14:09 point 4): the node's stop does not drop the plane drivers (the node is a process
+/// static), so a count the limiter holds would go with the process. The stop writes every registered limiter's
+/// open counts, one row per gate, before its last audit flush; the limiter's own close then has nothing left to
+/// write, so no count is written twice.
+#[test]
+fn the_nodes_stop_writes_every_open_count_before_its_last_audit_flush() {
+    CLOCK_STOP.store(T0, Ordering::Relaxed);
+    let rows = Arc::new(Rows::default());
+    let limiter =
+        StatedAudits::with_clock(Arc::from(INSTANCE), sink_of(&rows), clock_stop).register();
+    {
+        let unbilled = AuditOnly {
+            sink: &*rows,
+            principal: None,
+        };
+        let anonymous_books = Stated {
+            books: &unbilled,
+            limiter: &*limiter,
+            sink: &*rows,
+            principal: None,
+        };
+        let alice_books = AuditOnly {
+            sink: &*rows,
+            principal: Some("alice"),
+        };
+        let alice = Stated {
+            books: &alice_books,
+            limiter: &*limiter,
+            sink: &*rows,
+            principal: Some("alice"),
+        };
+        for _ in 0..5 {
+            refuse(
+                &Refusing::rejected("call", "agent-a"),
+                &anonymous_books,
+                &[],
+                b"",
+            );
+        }
+        for _ in 0..2 {
+            refuse(&Refusing::rejected("call", "agent-a"), &alice, &[], b"");
+        }
+    }
+    assert_eq!(
+        rows.take(),
+        vec![
+            row("call", "agent-a", OUTCOME_REJECTED, &anonymous()),
+            row("call", "agent-a", OUTCOME_REJECTED, "alice"),
+        ]
+    );
+    write_open_counts();
+    assert_eq!(
+        rows.take(),
+        vec![
+            row(
+                ACTION_STATED_SUPPRESSED,
+                "4",
+                OUTCOME_REJECTED,
+                &anonymous_limiter()
+            ),
+            row(
+                ACTION_STATED_SUPPRESSED,
+                "1",
+                OUTCOME_REJECTED,
+                &limiter_principal(INSTANCE, BUDGET_VERIFIED)
+            ),
+        ],
+        "the node's stop writes each gate's open count"
+    );
+    drop(limiter);
+    assert!(
+        rows.take().is_empty(),
+        "a count the stop wrote is not written again at the close"
     );
 }
