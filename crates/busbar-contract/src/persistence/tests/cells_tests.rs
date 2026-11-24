@@ -49,6 +49,20 @@ fn every_kind_round_trips() {
     assert_eq!(decode(&k[1..]).unwrap(), [Cell::Text("b1"), Cell::Int(60)]);
 }
 
+#[test]
+fn repeated_appends_use_preallocated_space_without_readopting_its_spare_capacity() {
+    let mut out = Vec::with_capacity(128 * 1024);
+    out.push(table::KEY);
+    let allocation = out.as_ptr();
+    let wipes = crate::secure::wipe_counts();
+    for _ in 0..64 {
+        encode(&[Cell::Int(1)], &mut out);
+    }
+    assert_eq!(out.as_ptr(), allocation);
+    assert_eq!(crate::secure::wipe_counts(), wipes, "no SecureVec adoption");
+    assert_eq!(decode(&out[1..]).unwrap(), [Cell::Int(1); 64]);
+}
+
 /// A run that is not well-formed cells is refused, never read in part.
 #[test]
 fn malformed_runs_are_refused() {
@@ -87,6 +101,12 @@ fn malformed_runs_are_refused() {
 fn cells_never_print_their_text() {
     let text = format!("{:?}", [Cell::Text("v1:plain:secret"), Cell::Blob(b"k")]);
     assert!(!text.contains("secret") && !text.contains('k'), "{text}");
+}
+
+#[test]
+fn numeric_cells_print_only_their_kinds() {
+    assert_eq!(format!("{:?}", Cell::Int(-47)), "Int(..)");
+    assert_eq!(format!("{:?}", Cell::Real(47)), "Real(..)");
 }
 
 /// The SUMMARY row's width, and the import namespace is the reserved one.

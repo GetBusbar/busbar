@@ -385,15 +385,16 @@ impl crate::Connector {
 /// `target` without its userinfo: the authority's text up to and including its last `@` left out,
 /// cleared once, at declaration.
 pub(crate) fn without_userinfo(target: &str) -> Option<String> {
-    let parts = busbar_contract::net::url_authority(target);
-    parts.userinfo?;
-    Some(format!(
-        "{}{}{}{}",
-        parts.scheme.unwrap_or_default(),
-        if parts.scheme.is_some() { "://" } else { "" },
-        parts.host_port,
-        parts.tail
-    ))
+    busbar_contract::net::with_url_authority(target, |parts| {
+        parts.userinfo?;
+        Some(format!(
+            "{}{}{}{}",
+            parts.scheme.unwrap_or_default(),
+            if parts.scheme.is_some() { "://" } else { "" },
+            parts.host_port,
+            parts.tail
+        ))
+    })
 }
 
 /// The client TLS a need declared with the operator CA `pem` (`trust_from`, deprecated) dials

@@ -32,7 +32,7 @@ pub enum Rule {
     OverCap,
     /// A needed size on an outcome other than FAILED.
     NeededNotFailed,
-    /// FAILED with `0 < needed <= cap`: the re-call would be wasted.
+    /// A short reply for which every required size fits the supplied capacity.
     WastedRecall,
     /// A short answer that wrote something.
     WrittenOnShort,
@@ -84,7 +84,9 @@ pub enum Filled {
     Short,
 }
 
-/// A host-buffer result under the short-buffer rule: `written`, `needed`, the `cap` the host gave and the kind's
+/// Checks a single host-buffer result. A nonzero `needed` gives the full required size and must
+/// exceed `cap` while staying within `max`. This short result requires FAILED and zero `written`.
+/// When `needed` is zero, `written` must fit within `cap`.
 pub const fn result(
     outcome: Outcome,
     written: u64,
@@ -129,7 +131,10 @@ pub struct Dim {
     pub field: &'static str,
 }
 
-/// A multi-dimension host-buffer answer under the multi-buffer short-answer rule: the short answer is FAILED with
+/// Checks a group of host buffers. A nonzero `needed` in any dimension requires FAILED, zero
+/// `written` in every dimension, and each dimension's full required size in `needed`. At least
+/// one required size must exceed its capacity, and each must stay within its maximum. When all
+/// `needed` counts are zero, each `written` count must fit within its capacity.
 pub fn results(outcome: Outcome, group: &'static str, dims: &[Dim]) -> Result<Filled, Fault> {
     for d in dims {
         if d.needed > d.max {
@@ -181,17 +186,21 @@ pub fn bounded<T>(ptr: *const T, len: usize, field: &'static str) -> Result<(), 
     Ok(())
 }
 
-/// THE SLICE A PLUGIN REPORTED over a HOST buffer: `count` is checked against the `cap` the host
-/// passed, and a NULL pointer with a count refused, BEFORE any slice is built; only then is it
-/// made. The one way a validator's slice argument is built from a plugin-reported count.
+/// Borrows the first `count` elements of a host buffer after checking the plugin-reported count
+/// against the host-provided `cap`. A zero count returns an empty slice without using `ptr`.
 ///
 /// # Errors
 ///
-/// [`Rule::OverCap`] when `count > cap`; [`Rule::NullWithCount`] for a NULL buffer with a count.
+/// A count above `cap` returns [`Rule::OverCap`]. For a nonzero count within `cap`, a NULL pointer
+/// returns [`Rule::NullWithCount`]. With a non-NULL pointer, a count that cannot fit in `usize`
+/// returns [`Rule::OverCap`].
 ///
 /// # Safety
 ///
-/// A non-NULL `ptr` is the host's own buffer of at least `cap` live `T`s.
+/// When a nonzero `count` fits in both `cap` and `usize` and `ptr` is non-NULL, `ptr` must be
+/// aligned for `T` and valid for shared reads of `count` initialized `T`s for `'a`. The range
+/// must stay live and unmodified for `'a`. Any bytes in the range must lie within a single
+/// allocation, with total size at most `isize::MAX` and no address wraparound.
 pub unsafe fn reported<'a, T>(
     ptr: *const T,
     count: u64,
@@ -206,7 +215,7 @@ pub unsafe fn reported<'a, T>(
     }
     listed(ptr, 1, field)?;
     let n = usize::try_from(count).map_err(|_| fault(Rule::OverCap, field))?;
-    // SAFETY: the caller's contract; `n <= cap` elements of the host's own buffer.
+    // SAFETY: the caller guarantees that this range can be borrowed for `'a`.
     Ok(unsafe { core::slice::from_raw_parts(ptr, n) })
 }
 
@@ -358,7 +367,7 @@ pub fn check_marks(marks: u64, words: &[MarkWord]) -> Result<(), Fault> {
 abi_op! {
     /// One word mark: a known class, and named.
     fn check_mark_word(w: &MarkWord) as "mark_word" for w {
-        code(class, MARK_WORD_HOOK, MARK_WORD_ISSUED_SECRET_ALPHABET);
+        deny(!matches!(w.class, MARK_WORD_HOOK | MARK_WORD_ISSUED_SECRET_ALPHABET), UnknownCode, "mark_word.class");
         named(word);
     }
 }

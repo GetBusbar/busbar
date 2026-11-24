@@ -3,19 +3,32 @@
 
 //! Logical conditional record publication. The guest names no physical key or operation id.
 
+use core::fmt;
+
 use crate::abi::mechanism::{extensions, ticket::Ticket};
 use crate::abi::sdk::secret_bytes::SecretBytes;
 use crate::abi::sdk::wipe::wipe_bytes;
 use crate::secure::SecureVec;
 use zeroize::Zeroize;
 
+const REDACTED: &str = "<redacted>";
+
 /// The exact state a predicate requires.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Expected {
     /// No record at this address.
     Absent,
     /// Exactly these bytes at this address.
     Bytes(Vec<u8>),
+}
+
+impl fmt::Debug for Expected {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Absent => f.write_str("Absent"),
+            Self::Bytes(_) => f.debug_tuple("Bytes").field(&REDACTED).finish(),
+        }
+    }
 }
 
 impl Zeroize for Expected {
@@ -59,7 +72,7 @@ pub const OBSERVED: &str = "busbar.plane.record-transaction.observed";
 pub const INVALID: &str = "invalid conditional record exchange";
 
 /// One logical comparison under the instance's declared record kind.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct RecordPredicate {
     /// Declared kind index.
     pub kind: u32,
@@ -68,8 +81,19 @@ pub struct RecordPredicate {
     /// Required pre-state.
     pub expected: Expected,
 }
+
+impl fmt::Debug for RecordPredicate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RecordPredicate")
+            .field("kind", &self.kind)
+            .field("key", &REDACTED)
+            .field("expected", &self.expected)
+            .finish()
+    }
+}
+
 /// One logical record mutation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum RecordMutation {
     /// Put nonempty bytes.
     Put {
@@ -88,8 +112,27 @@ pub enum RecordMutation {
         key: Vec<u8>,
     },
 }
+
+impl fmt::Debug for RecordMutation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Put { kind, .. } => f
+                .debug_struct("Put")
+                .field("kind", kind)
+                .field("key", &REDACTED)
+                .field("value", &REDACTED)
+                .finish(),
+            Self::Delete { kind, .. } => f
+                .debug_struct("Delete")
+                .field("kind", kind)
+                .field("key", &REDACTED)
+                .finish(),
+        }
+    }
+}
+
 /// One logical chain operation, sealed by the kernel inside the same transaction.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum ChainMutation {
     /// Assert the original incarnation without changing the chain.
     Check {
@@ -121,6 +164,33 @@ pub enum ChainMutation {
         life: Expected,
     },
 }
+
+impl fmt::Debug for ChainMutation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Check { kind, life, .. } => f
+                .debug_struct("Check")
+                .field("kind", kind)
+                .field("scope", &REDACTED)
+                .field("life", life)
+                .finish(),
+            Self::Append { kind, life, .. } => f
+                .debug_struct("Append")
+                .field("kind", kind)
+                .field("scope", &REDACTED)
+                .field("life", life)
+                .field("content", &REDACTED)
+                .finish(),
+            Self::Drop { kind, life, .. } => f
+                .debug_struct("Drop")
+                .field("kind", kind)
+                .field("scope", &REDACTED)
+                .field("life", life)
+                .finish(),
+        }
+    }
+}
+
 /// Immutable guest intent; correlation is local to the current host ticket epoch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConditionalCandidate {
@@ -159,6 +229,15 @@ pub struct Capability {
     /// Host service epoch.
     pub epoch: u64,
 }
+impl Capability {
+    fn validate(self) -> Result<(), &'static str> {
+        if self.ticket.is_none() || self.epoch == 0 {
+            return Err(INVALID);
+        }
+        Ok(())
+    }
+}
+
 /// Fully owned intent copied while the answer lease lives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
@@ -265,7 +344,7 @@ fn wipe_list<T>(items: &mut Vec<T>, wipe: fn(&mut T)) {
 }
 
 /// A read-only chain incarnation observation bound to the host's current operation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Observation {
     /// Capability read from this crossing.
     pub capability: Capability,
@@ -275,6 +354,17 @@ pub struct Observation {
     pub kind: u32,
     /// Logical scope.
     pub scope: Vec<u8>,
+}
+
+impl fmt::Debug for Observation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Observation")
+            .field("capability", &self.capability)
+            .field("correlation", &self.correlation)
+            .field("kind", &self.kind)
+            .field("scope", &REDACTED)
+            .finish()
+    }
 }
 
 /// Original chain life, to retain before fresh reads and carry into the candidate.
@@ -287,7 +377,7 @@ pub struct ObservationResult {
 }
 
 /// An immutable original observation, retaining the logical address with its CAS bytes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ObservedChain {
     /// Declared chained record kind index.
     pub kind: u32,
@@ -297,23 +387,44 @@ pub struct ObservedChain {
     pub life: Expected,
 }
 
+impl fmt::Debug for ObservedChain {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ObservedChain")
+            .field("kind", &self.kind)
+            .field("scope", &REDACTED)
+            .field("life", &self.life)
+            .finish()
+    }
+}
+
 impl Observation {
-    /// Associate a decoded result with the exact logical address that requested it.
+    /// Associate the result from [`read_observed`] with the same observation used to decode it.
+    /// A detached result carries only its correlation. Keep it paired with that observation,
+    /// since another ticket or epoch can reuse the same correlation.
     pub fn observed(&self, result: ObservationResult) -> Result<ObservedChain, ConditionalFailure> {
-        if result.correlation != self.correlation {
+        self.capability
+            .validate()
+            .map_err(ConditionalFailure::Refused)?;
+        if self.correlation == 0 || result.correlation != self.correlation {
+            return Err(ConditionalFailure::Refused(INVALID));
+        }
+        let life = result.result?;
+        if matches!(&life, Expected::Bytes(bytes) if bytes.len() != 8) {
             return Err(ConditionalFailure::Refused(INVALID));
         }
         Ok(ObservedChain {
             kind: self.kind,
             scope: self.scope.clone(),
-            life: result.result?,
+            life,
         })
     }
 }
 
 trait Encode {
     fn extend_from_slice(&mut self, bytes: &[u8]);
-    fn push(&mut self, byte: u8);
+    fn push(&mut self, byte: u8) {
+        self.extend_from_slice(&[byte]);
+    }
 }
 
 impl Encode for SecretBytes {
@@ -322,6 +433,14 @@ impl Encode for SecretBytes {
     }
     fn push(&mut self, byte: u8) {
         SecretBytes::push(self, byte);
+    }
+}
+
+struct EncodedSize(usize);
+
+impl Encode for EncodedSize {
+    fn extend_from_slice(&mut self, bytes: &[u8]) {
+        self.0 = self.0.saturating_add(bytes.len());
     }
 }
 
@@ -349,9 +468,6 @@ fn count(out: &mut impl Encode, n: usize) -> Result<(), &'static str> {
     out.extend_from_slice(&u32::try_from(n).map_err(|_| INVALID)?.to_le_bytes());
     Ok(())
 }
-fn authority(out: &mut impl Encode, c: Capability) {
-    out.extend_from_slice(&authority_bytes(c));
-}
 /// The capability's wire form: version 1, ticket slot and generation, epoch.
 fn authority_bytes(c: Capability) -> [u8; 20] {
     let mut out = [0; 20];
@@ -367,22 +483,27 @@ fn blob_len(value: &[u8]) -> Result<[u8; 4], &'static str> {
         .map_err(|_| INVALID)?
         .to_le_bytes())
 }
-/// One extension entry whose value is `parts` in order, written once into the returned buffer:
-/// the bytes `extensions::encode(&[(key, value)])` writes for the joined value, and nothing when
-/// the key or value outgrows its length prefix (an entry `encode` skips).
-fn entry_of(key: &str, parts: &[&[u8]]) -> Vec<u8> {
-    let len = parts.iter().map(|part| part.len()).sum::<usize>();
-    let (Ok(key_len), Ok(value_len)) = (u16::try_from(key.len()), u32::try_from(len)) else {
-        return Vec::new();
-    };
-    let mut out = Vec::with_capacity(extensions::entry_len(key, &[]) + len);
+/// Encode one extension entry with a length prefix covering all its parts.
+fn entry_of(key: &str, parts: &[&[u8]]) -> Result<Vec<u8>, &'static str> {
+    let key_len = u16::try_from(key.len()).map_err(|_| INVALID)?;
+    let value_len = parts
+        .iter()
+        .try_fold(0u32, |total, part| {
+            total.checked_add(u32::try_from(part.len()).ok()?)
+        })
+        .ok_or(INVALID)?;
+    let capacity = extensions::entry_len(key, &[])
+        .checked_add(value_len as usize)
+        .ok_or(INVALID)?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(capacity).map_err(|_| INVALID)?;
     out.extend_from_slice(&key_len.to_le_bytes());
     out.extend_from_slice(key.as_bytes());
     out.extend_from_slice(&value_len.to_le_bytes());
     for part in parts {
         out.extend_from_slice(part);
     }
-    out
+    Ok(out)
 }
 struct Read<'a>(&'a [u8]);
 impl<'a> Read<'a> {
@@ -429,9 +550,7 @@ impl<'a> Read<'a> {
             },
             epoch: self.u64()?,
         };
-        if c.ticket.is_none() || c.epoch == 0 {
-            return Err(INVALID);
-        }
+        c.validate()?;
         Ok(c)
     }
     fn end(self) -> Result<(), &'static str> {
@@ -481,29 +600,28 @@ pub fn required_kinds(bytes: &[u8]) -> Result<Vec<u32>, &'static str> {
     }
     Ok(kinds)
 }
+fn kinds_value_len(n: u32) -> Result<u32, &'static str> {
+    n.checked_mul(4)
+        .and_then(|len| len.checked_add(4))
+        .ok_or(INVALID)
+}
+
 /// Encode the Statement's protocol support and guarded kind set together.
 pub fn statement(kinds: &[u32]) -> Result<Vec<u8>, &'static str> {
     let n = u32::try_from(kinds.len()).map_err(|_| INVALID)?;
-    // The kinds entry's value (count, then each index) is written straight into the returned
-    // buffer; a value past its `u32` length prefix is skipped, as `extensions::encode` skips it.
-    let value_len = kinds
-        .len()
-        .checked_mul(4)
-        .and_then(|len| len.checked_add(4))
-        .and_then(|len| u32::try_from(len).ok());
-    let kinds_len = value_len.map_or(0, |len| {
-        extensions::entry_len(REQUIRED_KINDS, &[]) + len as usize
-    });
-    let mut encoded = Vec::with_capacity(extensions::entry_len(CAPABILITY, b"1") + kinds_len);
+    let value_len = kinds_value_len(n)?;
+    let overhead =
+        extensions::entry_len(CAPABILITY, b"1") + extensions::entry_len(REQUIRED_KINDS, &[]);
+    let capacity = overhead.checked_add(value_len as usize).ok_or(INVALID)?;
+    let mut encoded = Vec::new();
+    encoded.try_reserve_exact(capacity).map_err(|_| INVALID)?;
     extensions::encode_into(&mut encoded, &[(CAPABILITY, b"1")]);
-    if let Some(len) = value_len {
-        encoded.extend_from_slice(&(REQUIRED_KINDS.len() as u16).to_le_bytes());
-        encoded.extend_from_slice(REQUIRED_KINDS.as_bytes());
-        encoded.extend_from_slice(&len.to_le_bytes());
-        encoded.extend_from_slice(&n.to_le_bytes());
-        for k in kinds {
-            encoded.extend_from_slice(&k.to_le_bytes());
-        }
+    encoded.extend_from_slice(&(REQUIRED_KINDS.len() as u16).to_le_bytes());
+    encoded.extend_from_slice(REQUIRED_KINDS.as_bytes());
+    encoded.extend_from_slice(&value_len.to_le_bytes());
+    encoded.extend_from_slice(&n.to_le_bytes());
+    for k in kinds {
+        encoded.extend_from_slice(&k.to_le_bytes());
     }
     required_kinds(&encoded)?;
     Ok(encoded)
@@ -512,6 +630,9 @@ pub fn statement(kinds: &[u32]) -> Result<Vec<u8>, &'static str> {
 /// Older hosts conservatively keep the original mandatory storage requirement.
 pub fn optional_statement(kinds: &[u32]) -> Result<Vec<u8>, &'static str> {
     let mut encoded = statement(kinds)?;
+    encoded
+        .try_reserve_exact(extensions::entry_len(OPTIONAL, b"1"))
+        .map_err(|_| INVALID)?;
     extensions::encode_into(&mut encoded, &[(OPTIONAL, b"1")]);
     Ok(encoded)
 }
@@ -549,54 +670,70 @@ pub fn read_capability(bytes: &[u8]) -> Result<Option<Capability>, &'static str>
     Ok(Some(c))
 }
 /// Encode one immutable pending candidate, bound to this crossing's capability.
+///
+/// The returned buffer contains the candidate's confidential bytes. The caller must zeroize
+/// the buffer after use and before dropping it.
 pub fn encode_request(request: &Request) -> Result<Vec<u8>, &'static str> {
     Ok(encode_request_held(request)?.into_vec())
 }
 
 pub(crate) fn encode_request_held(request: &Request) -> Result<SecureVec, &'static str> {
-    let mut out = SecretBytes::default();
-    authority(&mut out, request.capability);
-    let c = &request.candidate;
-    if c.correlation == 0 {
+    request.capability.validate()?;
+    if request.candidate.correlation == 0 {
         return Err(INVALID);
     }
+
+    // Measure with the same serializer before reserving or copying any candidate bytes.
+    let mut body = EncodedSize(0);
+    write_request_body(&mut body, request)?;
+    let total = extensions::entry_len(INTENT, &[])
+        .checked_add(body.0)
+        .ok_or(INVALID)?;
+    if total > crate::abi::mechanism::check::HARD_MAX_BYTES as usize {
+        return Err(INVALID);
+    }
+    let mut encoded = SecretBytes::with_capacity(total);
+    encoded.extend_from_slice(&(INTENT.len() as u16).to_le_bytes());
+    encoded.extend_from_slice(INTENT.as_bytes());
+    encoded.extend_from_slice(&u32::try_from(body.0).map_err(|_| INVALID)?.to_le_bytes());
+    write_request_body(&mut encoded, request)?;
+    Ok(encoded.into_secure())
+}
+
+fn write_request_body(out: &mut impl Encode, request: &Request) -> Result<(), &'static str> {
+    out.extend_from_slice(&authority_bytes(request.capability));
+    let c = &request.candidate;
     out.extend_from_slice(&c.correlation.to_le_bytes());
-    count(&mut out, c.predicates.len())?;
+    count(out, c.predicates.len())?;
     for p in &c.predicates {
         out.extend_from_slice(&p.kind.to_le_bytes());
-        blob(&mut out, &p.key)?;
-        match &p.expected {
-            Expected::Absent => out.push(0),
-            Expected::Bytes(b) => {
-                out.push(1);
-                blob(&mut out, b)?;
-            }
-        }
+        blob(out, &p.key)?;
+        expected(out, &p.expected)?;
     }
-    count(&mut out, c.mutations.len())?;
+    count(out, c.mutations.len())?;
     for m in &c.mutations {
         match m {
             RecordMutation::Put { kind, key, value } => {
                 out.push(1);
                 out.extend_from_slice(&kind.to_le_bytes());
-                blob(&mut out, key)?;
-                blob(&mut out, value)?;
+                blob(out, key)?;
+                blob(out, value)?;
             }
             RecordMutation::Delete { kind, key } => {
                 out.push(0);
                 out.extend_from_slice(&kind.to_le_bytes());
-                blob(&mut out, key)?;
+                blob(out, key)?;
             }
         }
     }
-    count(&mut out, c.chains.len())?;
+    count(out, c.chains.len())?;
     for m in &c.chains {
         match m {
             ChainMutation::Check { kind, scope, life } => {
                 out.push(2);
                 out.extend_from_slice(&kind.to_le_bytes());
-                blob(&mut out, scope)?;
-                expected(&mut out, life)?;
+                blob(out, scope)?;
+                expected(out, life)?;
             }
             ChainMutation::Append {
                 kind,
@@ -606,28 +743,19 @@ pub(crate) fn encode_request_held(request: &Request) -> Result<SecureVec, &'stat
             } => {
                 out.push(1);
                 out.extend_from_slice(&kind.to_le_bytes());
-                blob(&mut out, scope)?;
-                expected(&mut out, life)?;
-                blob(&mut out, content)?;
+                blob(out, scope)?;
+                expected(out, life)?;
+                blob(out, content)?;
             }
             ChainMutation::Drop { kind, scope, life } => {
                 out.push(0);
                 out.extend_from_slice(&kind.to_le_bytes());
-                blob(&mut out, scope)?;
-                expected(&mut out, life)?;
+                blob(out, scope)?;
+                expected(out, life)?;
             }
         }
     }
-    if extensions::entry_len(INTENT, &out) > crate::abi::mechanism::check::HARD_MAX_BYTES as usize {
-        return Err(INVALID);
-    }
-
-    let mut encoded = SecretBytes::with_capacity(extensions::entry_len(INTENT, &out));
-    encoded.extend_from_slice(&(INTENT.len() as u16).to_le_bytes());
-    encoded.extend_from_slice(INTENT.as_bytes());
-    encoded.extend_from_slice(&u32::try_from(out.len()).map_err(|_| INVALID)?.to_le_bytes());
-    encoded.extend_from_slice(&out);
-    Ok(encoded.into_secure())
+    Ok(())
 }
 
 fn request_digest(request: &Request) -> Result<[u8; 32], &'static str> {
@@ -772,10 +900,13 @@ pub fn encode_result(
     request: &Request,
     result: &ConditionalResult,
 ) -> Result<Vec<u8>, &'static str> {
-    Ok(entry_of(RESULT, &[&result_body(request, result)?]))
+    entry_of(RESULT, &[&result_body(request, result)?])
 }
 /// A result's fixed-size body: authority, correlation, request digest, decision.
 fn result_body(request: &Request, result: &ConditionalResult) -> Result<[u8; 61], &'static str> {
+    if result.correlation != request.candidate.correlation {
+        return Err(INVALID);
+    }
     let mut out = [0; 61];
     out[..20].copy_from_slice(&authority_bytes(request.capability));
     out[20..28].copy_from_slice(&result.correlation.to_le_bytes());
@@ -869,7 +1000,7 @@ pub fn encode_settlement(
     request: &Request,
     result: &ConditionalResult,
 ) -> Result<Vec<u8>, &'static str> {
-    Ok(entry_of(SETTLEMENT, &[&result_body(request, result)?]))
+    entry_of(SETTLEMENT, &[&result_body(request, result)?])
 }
 
 /// Decode an outcome-only receipt; match it to retained Request custody before local effects.
@@ -915,6 +1046,7 @@ pub fn encode_settlement_ack(settlement: &Settlement) -> Vec<u8> {
             &settlement.request_digest,
         ],
     )
+    .expect("fixed-size settlement acknowledgement")
 }
 
 /// Decode an outcome-only acknowledgement for the host's retained original request.
@@ -939,10 +1071,11 @@ pub fn read_settlement_ack(bytes: &[u8]) -> Result<Option<SettlementAck>, &'stat
 
 /// Encode an observation. Pend before any planning read; retain the result unchanged.
 pub fn encode_observation(request: &Observation) -> Result<Vec<u8>, &'static str> {
+    request.capability.validate()?;
     if request.correlation == 0 {
         return Err(INVALID);
     }
-    Ok(entry_of(
+    entry_of(
         OBSERVE,
         &[
             &authority_bytes(request.capability),
@@ -951,7 +1084,7 @@ pub fn encode_observation(request: &Observation) -> Result<Vec<u8>, &'static str
             &blob_len(&request.scope)?,
             &request.scope,
         ],
-    ))
+    )
 }
 /// Copy a read-only observation request while its answer lease lives.
 pub fn read_observation(bytes: &[u8]) -> Result<Option<Observation>, &'static str> {
@@ -979,6 +1112,10 @@ pub fn encode_observed(
     request: &Observation,
     result: &ObservationResult,
 ) -> Result<Vec<u8>, &'static str> {
+    request.capability.validate()?;
+    if request.correlation == 0 || result.correlation != request.correlation {
+        return Err(INVALID);
+    }
     // The result: `1` refused; `0` then the incarnation, `0` absent or `1` and its blob.
     const ZERO: &[u8] = &[0];
     const ONE: &[u8] = &[1];
@@ -987,12 +1124,15 @@ pub fn encode_observed(
     let (tag, life_tag, life_len, life) = match &result.result {
         Ok(Expected::Absent) => (ZERO, ZERO, NONE, NONE),
         Ok(Expected::Bytes(bytes)) => {
+            if bytes.len() != 8 {
+                return Err(INVALID);
+            }
             len_bytes = blob_len(bytes)?;
             (ZERO, ONE, &len_bytes[..], bytes.as_slice())
         }
         Err(_) => (ONE, NONE, NONE, NONE),
     };
-    Ok(entry_of(
+    entry_of(
         OBSERVED,
         &[
             &authority_bytes(request.capability),
@@ -1005,7 +1145,7 @@ pub fn encode_observed(
             life_len,
             life,
         ],
-    ))
+    )
 }
 /// Read the original observation only on its actual ticket, epoch and correlation.
 pub fn read_observed(
@@ -1016,23 +1156,29 @@ pub fn read_observed(
         return Ok(None);
     };
     let mut r = Read(bytes);
-    if r.capability()? != request.capability || r.u64()? != request.correlation {
+    if request.correlation == 0
+        || r.capability()? != request.capability
+        || r.u64()? != request.correlation
+    {
         return Err(INVALID);
     }
     if r.u32()? != request.kind || r.slice()? != request.scope.as_slice() {
         return Err(INVALID);
     }
     let result = match r.take(1)?[0] {
-        0 => Ok(r.expected()?),
+        0 => match r.take(1)?[0] {
+            0 => Ok(Expected::Absent),
+            1 => {
+                if r.u32()? != 8 {
+                    return Err(INVALID);
+                }
+                Ok(Expected::Bytes(r.take(8)?.to_vec()))
+            }
+            _ => return Err(INVALID),
+        },
         1 => Err(ConditionalFailure::Refused("chain observation refused")),
         _ => return Err(INVALID),
     };
-    if result
-        .as_ref()
-        .is_ok_and(|v| matches!(v,Expected::Bytes(bytes) if bytes.len()!=8))
-    {
-        return Err(INVALID);
-    }
     r.end()?;
     Ok(Some(ObservationResult {
         correlation: request.correlation,
@@ -1052,6 +1198,231 @@ mod tests {
             epoch: 13,
         }
     }
+    fn request(capability: Capability, correlation: u64) -> Request {
+        Request {
+            capability,
+            candidate: ConditionalCandidate {
+                correlation,
+                predicates: vec![],
+                mutations: vec![],
+                chains: vec![],
+            },
+        }
+    }
+
+    #[test]
+    fn debug_redacts_conditional_payloads() {
+        let payload = vec![211, 212, 213, 214, 215, 216, 217, 218];
+        let life = Expected::Bytes(payload.clone());
+        let request = Request {
+            capability: cap(),
+            candidate: ConditionalCandidate {
+                correlation: 42,
+                predicates: vec![RecordPredicate {
+                    kind: 1,
+                    key: payload.clone(),
+                    expected: life.clone(),
+                }],
+                mutations: vec![
+                    RecordMutation::Put {
+                        kind: 2,
+                        key: payload.clone(),
+                        value: payload.clone(),
+                    },
+                    RecordMutation::Delete {
+                        kind: 3,
+                        key: payload.clone(),
+                    },
+                ],
+                chains: vec![
+                    ChainMutation::Check {
+                        kind: 4,
+                        scope: payload.clone(),
+                        life: life.clone(),
+                    },
+                    ChainMutation::Append {
+                        kind: 5,
+                        scope: payload.clone(),
+                        life: life.clone(),
+                        content: payload.clone(),
+                    },
+                    ChainMutation::Drop {
+                        kind: 6,
+                        scope: payload.clone(),
+                        life: Expected::Absent,
+                    },
+                ],
+            },
+        };
+        let observation = Observation {
+            capability: cap(),
+            correlation: 43,
+            kind: 5,
+            scope: payload,
+        };
+        let result = ObservationResult {
+            correlation: 43,
+            result: Ok(life),
+        };
+        let observed = observation.observed(result.clone()).unwrap();
+
+        for value in [
+            &request as &dyn fmt::Debug,
+            &request.candidate,
+            &observation,
+            &result,
+            &observed,
+        ] {
+            for shown in [format!("{value:?}"), format!("{value:#?}")] {
+                assert!(shown.contains("<redacted>"), "{shown}");
+                assert!(!shown.contains("211"), "{shown}");
+            }
+        }
+
+        let shown = format!("{request:?}");
+        for detail in [
+            "correlation: 42",
+            "RecordPredicate { kind: 1",
+            "Put { kind: 2",
+            "Delete { kind: 3",
+            "Check { kind: 4",
+            "Append { kind: 5",
+            "Drop { kind: 6",
+            "life: Absent",
+            "Bytes(\"<redacted>\")",
+        ] {
+            assert!(shown.contains(detail), "{shown}");
+        }
+    }
+
+    #[test]
+    fn fallible_encoders_reject_invalid_authority_and_mismatched_correlations() {
+        for (capability, correlation, reply) in [
+            (
+                Capability {
+                    ticket: Ticket::NONE,
+                    ..cap()
+                },
+                1,
+                1,
+            ),
+            (Capability { epoch: 0, ..cap() }, 1, 1),
+            (cap(), 0, 0),
+            (cap(), 1, 2),
+        ] {
+            let request = request(capability, correlation);
+            let observation = Observation {
+                capability,
+                correlation,
+                kind: 1,
+                scope: vec![],
+            };
+            let result = ConditionalResult {
+                correlation: reply,
+                decision: Ok(Decision::Applied),
+            };
+            let observed = ObservationResult {
+                correlation: reply,
+                result: Ok(Expected::Absent),
+            };
+
+            if correlation == reply {
+                assert_eq!(encode_request(&request), Err(INVALID));
+                assert_eq!(encode_observation(&observation), Err(INVALID));
+            }
+            assert_eq!(encode_result(&request, &result), Err(INVALID));
+            assert_eq!(encode_settlement(&request, &result), Err(INVALID));
+            assert_eq!(encode_observed(&observation, &observed), Err(INVALID));
+            assert_eq!(
+                observation.observed(observed),
+                Err(ConditionalFailure::Refused(INVALID))
+            );
+        }
+    }
+
+    #[test]
+    fn observed_incarnation_width_is_checked_before_copying() {
+        let mut request = Observation {
+            capability: cap(),
+            correlation: 42,
+            kind: 3,
+            scope: vec![4],
+        };
+        let absent = ObservationResult {
+            correlation: 42,
+            result: Ok(Expected::Absent),
+        };
+        let encoded = encode_observed(&request, &absent).unwrap();
+        assert_eq!(read_observed(&encoded, &request), Ok(Some(absent)));
+        let body = entry(&encoded, OBSERVED).unwrap().unwrap();
+        for n in [0, 7, 9, 4096] {
+            let value = vec![0xff; n];
+            let malformed = entry_of(
+                OBSERVED,
+                &[
+                    &body[..body.len() - 1],
+                    &[1],
+                    &blob_len(&value).unwrap(),
+                    &value,
+                ],
+            )
+            .unwrap();
+            let (allocations, decoded) =
+                crate::alloc_counter::allocations_with(|| read_observed(&malformed, &request));
+            assert_eq!(decoded, Err(INVALID));
+            assert_eq!(allocations, 0);
+            let observed = ObservationResult {
+                correlation: 42,
+                result: Ok(Expected::Bytes(value)),
+            };
+            assert_eq!(encode_observed(&request, &observed), Err(INVALID));
+            assert_eq!(
+                request.observed(observed),
+                Err(ConditionalFailure::Refused(INVALID))
+            );
+        }
+
+        let mut body = body.to_vec();
+        body[20..28].copy_from_slice(&0u64.to_le_bytes());
+        request.correlation = 0;
+        assert_eq!(
+            read_observed(&entry_of(OBSERVED, &[&body]).unwrap(), &request),
+            Err(INVALID)
+        );
+    }
+
+    #[test]
+    fn length_overflow_cannot_erase_an_extension() {
+        assert_eq!(kinds_value_len(u32::MAX / 4 - 1), Ok(u32::MAX - 3));
+        assert_eq!(kinds_value_len(u32::MAX / 4), Err(INVALID));
+        // Reuse the same bytes to exercise a 4 GiB aggregate on either pointer width.
+        let part = vec![0; 65_536];
+        let parts = vec![part.as_slice(); 65_536];
+        assert_eq!(entry_of(OBSERVE, &parts), Err(INVALID));
+    }
+
+    #[test]
+    fn candidate_size_limit_counts_the_envelope_before_allocating() {
+        let mut request = request(cap(), 1);
+        request.candidate.predicates.push(RecordPredicate {
+            kind: 0,
+            key: vec![],
+            expected: Expected::Absent,
+        });
+        let overhead = encode_request(&request).unwrap().len();
+        let limit = crate::abi::mechanism::check::HARD_MAX_BYTES as usize;
+        request.candidate.predicates[0]
+            .key
+            .resize(limit - overhead + 1, 0);
+        let (allocations, result) =
+            crate::alloc_counter::allocations_with(|| encode_request(&request));
+        assert_eq!(result, Err(INVALID));
+        assert_eq!(allocations, 0);
+
+        request.candidate.predicates[0].key.pop();
+        assert_eq!(encode_request(&request).unwrap().len(), limit);
+    }
+
     #[test]
     fn logical_wire_copies_original_life_and_refuses_truncation_duplicates_and_wrong_receipts() {
         let request = Request {

@@ -927,6 +927,7 @@ impl Harness {
             limits: InstanceLimits::default(),
             public_url: None,
             caller_upstreams: &[],
+            token_exchange_upstreams: &[],
             route_auth: None,
         }
     }

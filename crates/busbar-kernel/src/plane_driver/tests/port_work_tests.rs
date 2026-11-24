@@ -154,6 +154,700 @@ async fn settle_is_durable_idempotent_and_drops_the_recovery_binding() {
 }
 
 #[tokio::test]
+async fn a_pending_settlement_cannot_confirm_a_duplicate_while_the_row_is_live() {
+    use crate::persistence::test_backend::{attach, Backend};
+    use futures::FutureExt;
+
+    let backend = Arc::new(Backend::default());
+    let core = Arc::new(attach(backend.clone()).await);
+    let work = StoreWork::new(core.clone(), Arc::new(binding_of), Arc::new(|| 1_000_000))
+        .with_bounds(WorkBounds {
+            max_live: 1,
+            ..WorkBounds::DEFAULT
+        });
+    work.set_recovery_ready(true);
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let reference = work.open(&caller, &alice, "/jobs/1").await.unwrap();
+
+    backend.hang.store(true, Ordering::SeqCst);
+    let mut first = work.settle(&caller, &alice, &reference);
+    assert!(first.as_mut().now_or_never().is_none());
+    assert_eq!(
+        work.settle(&caller, &alice, &reference).await,
+        Err(R_UNSUPPORTED)
+    );
+    assert!(stored(&core, &reference).await.unwrap().live);
+
+    assert_eq!(
+        core.settle_in_doubt(1).await.unwrap(),
+        0,
+        "the foreground caller still owns the attempt"
+    );
+    drop(first);
+    backend.hang.store(false, Ordering::SeqCst);
+    let sent = backend.state.lock().unwrap().sent.len();
+    for _ in 0..3 {
+        assert_eq!(
+            work.settle(&caller, &alice, &reference).await,
+            Err(R_UNSUPPORTED)
+        );
+        assert_eq!(core.pending_operations().unwrap(), 1);
+    }
+    assert_eq!(backend.state.lock().unwrap().sent.len(), sent);
+
+    // Maintenance replays the original attempt. A duplicate may now confirm its durable result.
+    assert_eq!(core.settle_in_doubt(1).await.unwrap(), 1);
+    assert_eq!(core.pending_operations().unwrap(), 0);
+    assert!(!stored(&core, &reference).await.unwrap().live);
+    work.settle(&caller, &alice, &reference).await.unwrap();
+    assert_eq!(backend.state.lock().unwrap().sent.len(), sent + 1);
+    assert_eq!(
+        work.find(&caller, &alice, &reference).await.unwrap().0,
+        WORK_SETTLED
+    );
+    work.open(&caller, &alice, "/jobs/2").await.unwrap();
+}
+
+#[tokio::test]
+async fn cancelling_the_receipt_read_releases_the_handle_before_a_native_write_exists() {
+    use crate::persistence::test_backend::{attach, Backend};
+    use futures::FutureExt;
+
+    let backend = Arc::new(Backend::default());
+    let core = Arc::new(attach(backend.clone()).await);
+    let work = StoreWork::new(core.clone(), Arc::new(binding_of), Arc::new(|| 1_000_000));
+    work.set_recovery_ready(true);
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let reference = work.open(&caller, &alice, "/jobs/1").await.unwrap();
+    let receipt_namespace = rows(&core).record_op().await.unwrap().receipt_namespace();
+    backend.state.lock().unwrap().hang_read_namespace = Some(receipt_namespace.0);
+    let sent = backend.state.lock().unwrap().sent.len();
+    let mut first = work.settle(&caller, &alice, &reference);
+    assert!(first.as_mut().now_or_never().is_none());
+    assert_eq!(
+        core.pending_operations().unwrap(),
+        1,
+        "the receipt planner is active"
+    );
+    assert_eq!(backend.state.lock().unwrap().sent.len(), sent);
+    drop(first);
+    backend.state.lock().unwrap().hang_read_namespace = None;
+
+    assert_eq!(core.pending_operations().unwrap(), 0);
+    assert!(stored(&core, &reference).await.unwrap().live);
+    work.settle(&caller, &alice, &reference).await.unwrap();
+    assert!(!stored(&core, &reference).await.unwrap().live);
+}
+
+#[tokio::test]
+async fn an_uncertain_reply_for_live_work_excludes_fresh_attempts_for_that_handle() {
+    use crate::persistence::test_backend::{attach, Backend};
+
+    let backend = Arc::new(Backend::default());
+    let core = Arc::new(attach(backend.clone()).await);
+    let work = StoreWork::new(core.clone(), Arc::new(binding_of), Arc::new(|| 1_000_000));
+    work.set_recovery_ready(true);
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let reference = work.open(&caller, &alice, "/jobs/1").await.unwrap();
+    backend.never_applies.store(true, Ordering::SeqCst);
+    assert_eq!(
+        work.settle(&caller, &alice, &reference).await,
+        Err(R_UNSUPPORTED)
+    );
+    assert!(stored(&core, &reference).await.unwrap().live);
+    let sent = backend.state.lock().unwrap().sent.len();
+    for _ in 0..3 {
+        assert_eq!(
+            work.settle(&caller, &alice, &reference).await,
+            Err(R_UNSUPPORTED)
+        );
+        assert_eq!(core.pending_operations().unwrap(), 1);
+    }
+    assert_eq!(backend.state.lock().unwrap().sent.len(), sent);
+    // The original exact replay proves it never applied. A live row can now be settled.
+    assert_eq!(core.settle_in_doubt(1).await.unwrap(), 1);
+    assert_eq!(core.pending_operations().unwrap(), 0);
+    assert!(stored(&core, &reference).await.unwrap().live);
+    work.settle(&caller, &alice, &reference).await.unwrap();
+    assert!(!stored(&core, &reference).await.unwrap().live);
+}
+
+#[tokio::test]
+async fn a_replacement_finds_the_original_pending_settlement_without_retaining_imported_live_handles(
+) {
+    use crate::persistence::test_backend::{attach, Backend};
+    use futures::FutureExt;
+
+    let backend = Arc::new(Backend::default());
+    let core = Arc::new(attach(backend.clone()).await);
+    let first = StoreWork::new(core.clone(), Arc::new(binding_of), Arc::new(|| 1_000_000));
+    let next = StoreWork::new(core.clone(), Arc::new(binding_of), Arc::new(|| 1_000_001));
+    first.set_recovery_ready(true);
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let reference = first.open(&caller, &alice, "/jobs/1").await.unwrap();
+    assert_eq!(
+        next.find(&caller, &alice, &reference).await.unwrap().0,
+        WORK_LIVE
+    );
+
+    backend.hang.store(true, Ordering::SeqCst);
+    assert!(first
+        .settle(&caller, &alice, &reference)
+        .now_or_never()
+        .is_none());
+    drop(first);
+    backend.hang.store(false, Ordering::SeqCst);
+    let sent = backend.state.lock().unwrap().sent.len();
+    for _ in 0..3 {
+        assert_eq!(
+            next.settle(&caller, &alice, &reference).await,
+            Err(R_UNSUPPORTED)
+        );
+        assert_eq!(core.pending_operations().unwrap(), 1);
+        assert_eq!(next.book.held(), 0);
+    }
+    assert_eq!(backend.state.lock().unwrap().sent.len(), sent);
+    assert_eq!(core.settle_in_doubt(1).await.unwrap(), 1);
+    assert_eq!(core.pending_operations().unwrap(), 0);
+    assert_eq!(
+        next.find(&caller, &alice, &reference).await.unwrap().0,
+        WORK_SETTLED
+    );
+    next.settle(&caller, &alice, &reference).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_unrevisited_imported_settlement_leaves_no_live_book_entry_and_its_terminal_can_be_swept(
+) {
+    use crate::persistence::test_backend::{attach, Backend};
+    use futures::FutureExt;
+    let backend = Arc::new(Backend::default());
+    let core = Arc::new(attach(backend.clone()).await);
+    let opener = StoreWork::new(core.clone(), Arc::new(binding_of), Arc::new(|| 1_000_000));
+    let importer = StoreWork::new(core.clone(), Arc::new(binding_of), Arc::new(|| 1_000_001))
+        .with_bounds(WorkBounds {
+            retain_ms: 0,
+            ..WorkBounds::DEFAULT
+        });
+    opener.set_recovery_ready(true);
+    importer.set_recovery_ready(true);
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let reference = opener.open(&caller, &alice, "/jobs/1").await.unwrap();
+
+    backend.hang.store(true, Ordering::SeqCst);
+    assert!(importer
+        .settle(&caller, &alice, &reference)
+        .now_or_never()
+        .is_none());
+    backend.hang.store(false, Ordering::SeqCst);
+    assert_eq!(importer.book.held(), 0);
+    assert_eq!(core.settle_in_doubt(1).await.unwrap(), 1);
+    assert_eq!(core.pending_operations().unwrap(), 0);
+    assert_eq!(importer.book.held(), 0);
+    assert!(importer.recoverable(&caller).await.unwrap().is_empty());
+    importer.open(&caller, &alice, "/jobs/2").await.unwrap();
+    assert!(stored(&core, &reference).await.is_none());
+}
+
+#[tokio::test]
+async fn first_open_in_a_new_generation_sweeps_preexisting_expired_terminal_rows() {
+    let f = fixture().await;
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let reference = f.work.open(&caller, &alice, "/jobs/1").await.unwrap();
+    f.work.settle(&caller, &alice, &reference).await.unwrap();
+    let next = StoreWork::new(f.store.clone(), f.binder.clone(), Arc::new(|| 1_000_001))
+        .with_bounds(WorkBounds {
+            retain_ms: 1,
+            ..WorkBounds::DEFAULT
+        });
+    next.set_recovery_ready(true);
+    next.open(&caller, &alice, "/jobs/2").await.unwrap();
+    assert!(stored(&f.core, &reference).await.is_none());
+}
+
+#[tokio::test]
+async fn a_definitive_no_effect_leaves_a_live_row_available_to_retry() {
+    use crate::persistence::test_backend::{attach, Backend};
+    let backend = Arc::new(Backend::default());
+    let core = Arc::new(attach(backend.clone()).await);
+    let work = StoreWork::new(core.clone(), Arc::new(binding_of), Arc::new(|| 1_000_000));
+    work.set_recovery_ready(true);
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let reference = work.open(&caller, &alice, "/jobs/1").await.unwrap();
+    backend.refuse_next.store(true, Ordering::SeqCst);
+    assert_eq!(
+        work.settle(&caller, &alice, &reference).await,
+        Err(R_UNSUPPORTED)
+    );
+    assert_eq!(core.pending_operations().unwrap(), 0);
+    assert!(stored(&core, &reference).await.unwrap().live);
+    work.settle(&caller, &alice, &reference).await.unwrap();
+    assert!(!stored(&core, &reference).await.unwrap().live);
+}
+
+#[tokio::test]
+async fn saturated_quota_batches_observations_and_shrinks_for_a_narrower_store() {
+    use crate::persistence::test_backend::{attach, Backend};
+
+    let backend = Arc::new(Backend::default());
+    // The fixture's Store policy admits at most two scan items in a window.
+    let core = Arc::new(attach(backend.clone()).await);
+    let work = StoreWork::new(core.clone(), Arc::new(binding_of), Arc::new(|| 1_000_000))
+        .with_bounds(WorkBounds {
+            max_live: 3,
+            ..WorkBounds::DEFAULT
+        });
+    work.set_recovery_ready(true);
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let first = work.open(&caller, &alice, "/jobs/1").await.unwrap();
+    work.open(&caller, &alice, "/jobs/2").await.unwrap();
+    work.open(&caller, &alice, "/jobs/3").await.unwrap();
+
+    for (limit, expected, verdict) in [
+        (None, vec![2, 1], R_RATE_LIMITED),
+        (Some(1), vec![2, 1, 1, 1], R_RATE_LIMITED),
+        (Some(0), vec![2, 1], R_UNSUPPORTED),
+    ] {
+        {
+            let mut state = backend.state.lock().unwrap();
+            state.max_read_keys = limit;
+            state.read_widths = Some(Vec::new());
+        }
+        assert_eq!(work.open(&caller, &alice, "/jobs/4").await, Err(verdict));
+        assert_eq!(
+            backend.state.lock().unwrap().read_widths.take().unwrap(),
+            expected
+        );
+        assert_eq!(work.book.held(), 3);
+    }
+    backend.state.lock().unwrap().max_read_keys = None;
+    let peer = StoreWork::new(core.clone(), Arc::new(binding_of), Arc::new(|| 1_000_001));
+    peer.settle(&caller, &alice, &first).await.unwrap();
+    backend.state.lock().unwrap().read_widths = Some(Vec::new());
+    let replacement = work.open(&caller, &alice, "/jobs/4").await.unwrap();
+    let widths = backend.state.lock().unwrap().read_widths.take().unwrap();
+    assert_eq!(widths, [2, 1]);
+    assert!(stored(&core, &replacement).await.unwrap().live);
+}
+
+#[tokio::test]
+async fn concurrent_saturated_opens_use_slots_released_in_different_read_batches() {
+    use crate::persistence::test_backend::{attach, Backend};
+    use futures::FutureExt;
+
+    let backend = Arc::new(Backend::default());
+    let core = Arc::new(attach(backend.clone()).await);
+    let work = StoreWork::new(core.clone(), Arc::new(binding_of), Arc::new(|| 1_000_000))
+        .with_bounds(WorkBounds {
+            max_live: 3,
+            ..WorkBounds::DEFAULT
+        });
+    work.set_recovery_ready(true);
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    for target in ["/jobs/1", "/jobs/2", "/jobs/3"] {
+        work.open(&caller, &alice, target).await.unwrap();
+    }
+    // The fixture reads two references per batch. Pick one reference from each
+    // according to the opening generation's actual iteration order.
+    let charges = work.book.published_at_bound(caller.name, 3);
+    let peer = StoreWork::new(core.clone(), Arc::new(binding_of), Arc::new(|| 1_000_001));
+    for index in [0, 2] {
+        peer.settle(&caller, &alice, &reference_text(&charges[index].0))
+            .await
+            .unwrap();
+    }
+
+    let (resume, pause) = tokio::sync::oneshot::channel();
+    backend.state.lock().unwrap().pause_next_read = Some(pause);
+    let mut first = work.open(&caller, &alice, "/jobs/4");
+    assert!(first.as_mut().now_or_never().is_none());
+    // Both callers have now seen the same original quota charges. The
+    // uninterrupted caller takes one slot before the paused caller reserves.
+    let second = work.open(&caller, &alice, "/jobs/5").await.unwrap();
+    resume.send(()).unwrap();
+    let first = first.await.unwrap();
+    assert!(stored(&core, &first).await.unwrap().live);
+    assert!(stored(&core, &second).await.unwrap().live);
+    assert_eq!(
+        work.open(&caller, &alice, "/jobs/6").await,
+        Err(R_RATE_LIMITED)
+    );
+}
+
+#[tokio::test]
+async fn a_pending_open_keeps_quota_until_its_caller_is_dropped_and_the_store_keeps_its_write() {
+    use crate::persistence::test_backend::{attach, Backend};
+    use futures::FutureExt;
+    let backend = Arc::new(Backend::default());
+    let core = Arc::new(attach(backend.clone()).await);
+    let work = StoreWork::new(core.clone(), Arc::new(binding_of), Arc::new(|| 1_000_000))
+        .with_bounds(WorkBounds {
+            max_live: 1,
+            ..WorkBounds::DEFAULT
+        });
+    work.set_recovery_ready(true);
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    backend.hang.store(true, Ordering::SeqCst);
+    let mut first = work.open(&caller, &alice, "/jobs/1");
+    assert!(first.as_mut().now_or_never().is_none());
+    assert_eq!(
+        work.open(&caller, &alice, "/jobs/2").await,
+        Err(R_RATE_LIMITED)
+    );
+
+    drop(first);
+    assert_eq!(
+        work.book.held(),
+        0,
+        "cancellation releases the local charge immediately"
+    );
+    assert_eq!(
+        core.pending_operations().unwrap(),
+        1,
+        "the Store owns the submitted write"
+    );
+    backend.hang.store(false, Ordering::SeqCst);
+    let delivered = work.open(&caller, &alice, "/jobs/2").await.unwrap();
+    assert!(stored(&core, &delivered).await.unwrap().live);
+    assert_eq!(core.settle_in_doubt(1).await.unwrap(), 1);
+    assert_eq!(core.pending_operations().unwrap(), 0);
+    let recovered = work.recoverable(&caller).await.unwrap();
+    let mut targets: Vec<_> = recovered.iter().map(RecoveryWork::target).collect();
+    targets.sort_unstable();
+    assert_eq!(targets, ["/jobs/1", "/jobs/2"]);
+}
+
+#[tokio::test]
+async fn dropping_an_open_during_expired_row_cleanup_leaves_the_delete_for_maintenance() {
+    use crate::persistence::test_backend::{attach, Backend};
+    use futures::FutureExt;
+
+    let backend = Arc::new(Backend::default());
+    let core = Arc::new(attach(backend.clone()).await);
+    let work = StoreWork::new(core.clone(), Arc::new(binding_of), Arc::new(|| 1_000_000))
+        .with_bounds(WorkBounds {
+            max_live: 1,
+            retain_ms: 0,
+        });
+    work.set_recovery_ready(true);
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let expired = work.open(&caller, &alice, "/jobs/1").await.unwrap();
+    work.settle(&caller, &alice, &expired).await.unwrap();
+
+    backend.hang.store(true, Ordering::SeqCst);
+    let mut cleanup = work.open(&caller, &alice, "/jobs/2");
+    assert!(cleanup.as_mut().now_or_never().is_none());
+    assert_eq!(core.work_domain().pending().unwrap(), 1);
+    assert_eq!(core.settle_in_doubt(1).await.unwrap(), 0);
+    drop(cleanup);
+    assert_eq!(core.pending_operations().unwrap(), 1);
+    assert!(!stored(&core, &expired).await.unwrap().live);
+    backend.hang.store(false, Ordering::SeqCst);
+    assert_eq!(core.settle_in_doubt(1).await.unwrap(), 1);
+    assert_eq!(core.pending_operations().unwrap(), 0);
+    assert!(stored(&core, &expired).await.is_none());
+    assert!(work.recoverable(&caller).await.unwrap().is_empty());
+    let replacement = work.open(&caller, &alice, "/jobs/3").await.unwrap();
+    assert!(stored(&core, &replacement).await.unwrap().live);
+}
+
+#[tokio::test]
+async fn maintenance_collects_retired_generations_within_its_budget_and_preserves_other_owners() {
+    use crate::persistence::facade::DomainOwner;
+    use crate::persistence::test_backend::{attach, Backend};
+    use futures::FutureExt;
+
+    let backend = Arc::new(Backend::default());
+    let core = Arc::new(attach(backend.clone()).await);
+    let other = DomainOwner::new(core.clone());
+    backend.lose_reply.store(true, Ordering::SeqCst);
+    let other_result = rows(&core)
+        .in_domain(&other)
+        .unwrap()
+        .put(WORK_SCHEMA.as_str(), b"unrelated", Secret::new(vec![7]))
+        .await
+        .unwrap();
+    assert!(matches!(other_result, Outcome::Pending(_)));
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let mut references = Vec::new();
+    for _ in 0..2 {
+        let generation = StoreWork::new(core.clone(), Arc::new(binding_of), Arc::new(|| 1_000_000));
+        generation.set_recovery_ready(true);
+        let reference = generation.open(&caller, &alice, "/jobs/1").await.unwrap();
+        backend.hang.store(true, Ordering::SeqCst);
+        assert!(generation
+            .settle(&caller, &alice, &reference)
+            .now_or_never()
+            .is_none());
+        backend.hang.store(false, Ordering::SeqCst);
+        references.push(reference);
+    }
+    assert_eq!(core.pending_operations().unwrap(), 3);
+    assert_eq!(core.settle_in_doubt(0).await.unwrap(), 0);
+    for _ in 0..3 {
+        let before = backend.state.lock().unwrap().sent.len();
+        assert_eq!(core.settle_in_doubt(1).await.unwrap(), 1);
+        assert_eq!(backend.state.lock().unwrap().sent.len(), before + 1);
+    }
+    assert_eq!(core.pending_operations().unwrap(), 1);
+    assert_eq!(other.pending().unwrap(), 1);
+    assert_eq!(core.slot_states().unwrap().resolved_uncollected, 1);
+    for reference in references {
+        assert!(!stored(&core, &reference).await.unwrap().live);
+    }
+    assert_eq!(other.settle(1).await.unwrap(), 0);
+    assert_eq!(core.pending_operations().unwrap(), 0);
+}
+
+#[tokio::test]
+async fn an_open_reclaims_capacity_after_a_lost_settlement_reply_without_a_find_or_duplicate() {
+    use crate::persistence::test_backend::{attach, Backend};
+    let backend = Arc::new(Backend::default());
+    let core = Arc::new(attach(backend.clone()).await);
+    let work = StoreWork::new(core.clone(), Arc::new(binding_of), Arc::new(|| 1_000_000))
+        .with_bounds(WorkBounds {
+            max_live: 1,
+            ..WorkBounds::DEFAULT
+        });
+    work.set_recovery_ready(true);
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let reference = work.open(&caller, &alice, "/jobs/1").await.unwrap();
+    backend.lose_reply.store(true, Ordering::SeqCst);
+    assert_eq!(
+        work.settle(&caller, &alice, &reference).await,
+        Err(R_UNSUPPORTED)
+    );
+    assert_eq!(core.settle_in_doubt(1).await.unwrap(), 1);
+    work.open(&caller, &alice, "/jobs/2").await.unwrap();
+    assert_eq!(
+        work.find(&caller, &alice, &reference).await.unwrap().0,
+        WORK_SETTLED
+    );
+}
+
+#[tokio::test]
+async fn find_discards_a_missing_abandoned_handle_and_its_capacity_charge() {
+    use crate::persistence::test_backend::{attach, Backend};
+
+    let backend = Arc::new(Backend::default());
+    let core = Arc::new(attach(backend.clone()).await);
+    let work = StoreWork::new(core.clone(), Arc::new(binding_of), Arc::new(|| 1_000_000))
+        .with_bounds(WorkBounds {
+            max_live: 1,
+            ..WorkBounds::DEFAULT
+        });
+    work.set_recovery_ready(true);
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let reference = work.open(&caller, &alice, "/jobs/1").await.unwrap();
+    backend.lose_reply.store(true, Ordering::SeqCst);
+    assert_eq!(
+        work.settle(&caller, &alice, &reference).await,
+        Err(R_UNSUPPORTED)
+    );
+    let key = parse_reference(reference.as_bytes()).unwrap();
+    assert_eq!(
+        rows(&core)
+            .delete(WORK_SCHEMA.as_str(), &key)
+            .await
+            .unwrap(),
+        Outcome::Applied
+    );
+    assert_eq!(
+        work.find(&caller, &alice, &reference).await,
+        Err(R_NOT_FOUND)
+    );
+    assert!(work.book.by_reference(caller.name, &key).is_none());
+    work.open(&caller, &alice, "/jobs/2").await.unwrap();
+    assert_eq!(core.settle_in_doubt(1).await.unwrap(), 1);
+    assert_eq!(core.pending_operations().unwrap(), 0);
+    assert!(stored(&core, &reference).await.is_none());
+}
+
+#[tokio::test]
+async fn a_stale_committed_book_cannot_confirm_a_swept_reference() {
+    let f = fixture().await;
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let reference = f.work.open(&caller, &alice, "/jobs/1").await.unwrap();
+    f.work.settle(&caller, &alice, &reference).await.unwrap();
+    let key = parse_reference(reference.as_bytes()).unwrap();
+    assert_eq!(
+        rows(&f.core)
+            .delete(WORK_SCHEMA.as_str(), &key)
+            .await
+            .unwrap(),
+        Outcome::Applied
+    );
+    assert_eq!(
+        f.work.settle(&caller, &alice, &reference).await,
+        Err(R_NOT_FOUND)
+    );
+}
+
+#[tokio::test]
+async fn a_peer_settlement_preserves_its_original_retention_deadline() {
+    use std::sync::atomic::AtomicU64;
+
+    let f = fixture().await;
+    let now = Arc::new(AtomicU64::new(1_000_001));
+    let clock = Arc::clone(&now);
+    let peer = StoreWork::new(
+        f.store.clone(),
+        f.binder.clone(),
+        Arc::new(move || clock.load(Ordering::SeqCst)),
+    )
+    .with_bounds(WorkBounds {
+        max_live: 1,
+        retain_ms: 10,
+    });
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let reference = f.work.open(&caller, &alice, "/jobs/1").await.unwrap();
+    assert_eq!(
+        peer.find(&caller, &alice, &reference).await.unwrap().0,
+        WORK_LIVE
+    );
+    f.work.settle(&caller, &alice, &reference).await.unwrap();
+
+    peer.settle(&caller, &alice, &reference).await.unwrap();
+    assert_eq!(
+        stored(&f.core, &reference).await.unwrap().settled_ms,
+        1_000_000
+    );
+    now.store(1_000_010, Ordering::SeqCst);
+    assert_eq!(
+        peer.settle(&caller, &alice, &reference).await,
+        Err(R_NOT_FOUND)
+    );
+}
+
+#[tokio::test]
+async fn a_cached_live_reference_cannot_recreate_a_row_swept_by_a_peer() {
+    let f = fixture().await;
+    let work = f.work.with_bounds(WorkBounds {
+        max_live: 1,
+        ..WorkBounds::DEFAULT
+    });
+    let peer = StoreWork::new(f.store.clone(), f.binder.clone(), Arc::new(|| 1_000_001))
+        .with_bounds(WorkBounds {
+            max_live: 1,
+            retain_ms: 0,
+        });
+    peer.set_recovery_ready(true);
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let reference = work.open(&caller, &alice, "/jobs/1").await.unwrap();
+    assert_eq!(
+        work.open(&caller, &alice, "/jobs/3").await,
+        Err(R_RATE_LIMITED),
+        "the durable live handle occupies the opening generation's only slot"
+    );
+    peer.settle(&caller, &alice, &reference).await.unwrap();
+    peer.open(&caller, &alice, "/jobs/2").await.unwrap();
+    assert!(stored(&f.core, &reference).await.is_none());
+
+    assert_eq!(
+        work.settle(&caller, &alice, &reference).await,
+        Err(R_NOT_FOUND)
+    );
+    assert!(stored(&f.core, &reference).await.is_none());
+    assert_eq!(
+        work.settle(&caller, &alice, &reference).await,
+        Err(R_NOT_FOUND)
+    );
+    let replacement = work.open(&caller, &alice, "/jobs/3").await.unwrap();
+    assert!(stored(&f.core, &replacement).await.unwrap().live);
+}
+
+#[tokio::test]
+async fn a_delayed_settlement_cannot_replace_a_peer_commit_after_its_live_read() {
+    use crate::persistence::test_backend::{attach, Backend};
+    use futures::FutureExt;
+
+    let backend = Arc::new(Backend::default());
+    let core = Arc::new(attach(backend.clone()).await);
+    let work = StoreWork::new(core.clone(), Arc::new(binding_of), Arc::new(|| 1_000_001));
+    let peer = StoreWork::new(
+        Arc::new(attach(backend.clone()).await),
+        Arc::new(binding_of),
+        Arc::new(|| 1_000_002),
+    );
+    work.set_recovery_ready(true);
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let reference = work.open(&caller, &alice, "/jobs/1").await.unwrap();
+
+    backend.hang.store(true, Ordering::SeqCst);
+    assert!(work
+        .settle(&caller, &alice, &reference)
+        .now_or_never()
+        .is_none());
+    backend.hang.store(false, Ordering::SeqCst);
+    peer.settle(&caller, &alice, &reference).await.unwrap();
+    assert_eq!(core.settle_in_doubt(1).await.unwrap(), 1);
+    assert_eq!(core.pending_operations().unwrap(), 0);
+    work.settle(&caller, &alice, &reference).await.unwrap();
+    assert_eq!(
+        stored(&core, &reference).await.unwrap().settled_ms,
+        1_000_002
+    );
+}
+
+#[tokio::test]
+async fn settlement_compares_the_original_bytes_of_a_readable_recovery_binding() {
+    let f = fixture().await;
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let reference = f.work.open(&caller, &alice, "/jobs/1").await.unwrap();
+    let key = parse_reference(reference.as_bytes()).unwrap();
+    let rows = rows(&f.core);
+    let schema = WORK_SCHEMA.as_str();
+    let original = rows.get(schema, &key).await.unwrap().unwrap();
+    let mut bytes = original.expose(&crate::seal::lend()).clone();
+    bytes.push(b' '); // Legal trailing JSON whitespace in the v2 recovery binding.
+    assert_eq!(
+        rows.put(schema, &key, Secret::new(bytes)).await.unwrap(),
+        Outcome::Applied
+    );
+
+    f.work.settle(&caller, &alice, &reference).await.unwrap();
+    assert!(!stored(&f.core, &reference).await.unwrap().live);
+}
+
+#[tokio::test]
 async fn a_new_process_finds_what_the_old_one_opened() {
     let f = fixture().await;
     let who = who();

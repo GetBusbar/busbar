@@ -80,6 +80,9 @@ async fn chooser_renders_0_1_n_buttons() {
                     .output()
                     .expect("run one independent hosted deployment in its own product process");
             let stdout = String::from_utf8_lossy(&output.stdout);
+            if busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&stdout) {
+                continue;
+            }
             assert!(
                 output.status.success()
                     && stdout.contains("running 1 test")

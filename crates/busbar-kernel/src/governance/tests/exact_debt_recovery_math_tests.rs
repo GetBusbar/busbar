@@ -40,6 +40,63 @@ fn net_positive_aggregate_does_not_hide_a_dependent_negative_era() {
 }
 
 #[test]
+fn recovery_capacity_keeps_known_days_and_the_undated_remainder_disjoint() {
+    let raw = RawRateEra::legacy(0);
+    let first = BudgetEra::at(raw, 0);
+    let second = BudgetEra::at(raw, SECS_PER_DAY);
+    let dated = |cohort, count| {
+        let mut delta = unit(&cohort_model(cohort, "model"), count);
+        delta.unit(
+            &cohort_tag(cohort),
+            ERA_FEE_UNIT,
+            count.signum() * 1_000_000,
+        );
+        delta
+    };
+    let plain = |count: i128| ExactUsageDelta {
+        billable_requests: count.signum(),
+        ..unit("model", count)
+    };
+    let positive = plain(i128::MAX);
+    let negative = plain(-i128::MAX);
+    let mut refund = SegmentedUsage::of(&negative, &dated(first, -i128::MAX)).unwrap();
+    for other in [dated(second, i128::MAX), ExactUsageDelta::default()] {
+        let capacity = SegmentedUsage::of(&positive, &other).unwrap();
+        assert!(refund.take_negatives(Some(&capacity)).is_zero());
+    }
+    let matched = SegmentedUsage::of(&positive, &dated(first, i128::MAX)).unwrap();
+    let (sent_plain, sent_dated) = refund.take_negatives(Some(&matched)).chunk();
+    assert_eq!(ExactUsageDelta::from_signed(&sent_plain), negative);
+    assert_eq!(
+        input(
+            &ExactUsageDelta::from_signed(&sent_dated),
+            &cohort_model(first, "model")
+        ),
+        -i128::MAX
+    );
+    assert_eq!(
+        sent_dated
+            .models
+            .iter()
+            .find(|row| row.model == cohort_tag(first))
+            .unwrap()
+            .usage_units[ERA_FEE_UNIT],
+        -1_000_000
+    );
+    assert!(refund.is_zero());
+}
+
+#[test]
+fn a_counted_unnamed_lane_keeps_its_source_day_in_custody() {
+    let name = cohort_model(BudgetEra::at(RawRateEra::legacy(0), 0), "");
+    let plain = unit("", 1);
+    let dated = unit(&name, 1);
+    let (sent_plain, sent_dated) = SegmentedUsage::of(&plain, &dated).unwrap().chunk();
+    assert_eq!(ExactUsageDelta::from_signed(&sent_plain), plain);
+    assert_eq!(ExactUsageDelta::from_signed(&sent_dated), dated);
+}
+
+#[test]
 fn signed_wire_chunks_preserve_era_cancellation_above_i64() {
     let a = era_lane(RawRateEra::legacy(1), "model");
     let b = era_lane(RawRateEra::legacy(2), "model");

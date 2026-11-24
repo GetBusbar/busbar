@@ -116,7 +116,10 @@ fn every_name(cancelled: bool) -> UnitCheckpoint {
 /// the same bytes, and read them back to the same record.
 #[test]
 fn selected_checkpoint_stored_bytes_are_the_bytes_written_before_shared_names() {
-    let snapshots = [every_name(false), every_name(true)];
+    let snapshots = [every_name(false), every_name(true)].map(|mut snapshot| {
+        snapshot.budget_by_arrival_day = false;
+        snapshot
+    });
     let written = snapshots
         .each_ref()
         .map(|snapshot| json::to_string(snapshot).unwrap());
@@ -523,6 +526,62 @@ async fn selected_replay_refuses_an_incomplete_or_changed_terminal_vector() {
     snapshot = original;
     snapshot.terminal.as_mut().unwrap()[0].payload.push(0);
     assert!(gov.validate_selected_terminal(&snapshot).is_err());
+}
+
+#[tokio::test]
+async fn terminal_budget_rows_use_the_signed_snapshot_recipe_and_preserve_old_operations() {
+    use crate::governance::{cohort_model, era_bucket, era_lane, BudgetEra};
+    let gov = governance().await;
+    let mut ordinary = unit(1);
+    ordinary.ended = true;
+    for snapshot in [ordinary, decode(&selected_value())] {
+        let fixture = fixture().await;
+        for dated in [false, true] {
+            let mut snapshot = snapshot.clone();
+            snapshot.budget_by_arrival_day = dated;
+            snapshot.id[0] = u8::from(dated);
+            // Place arrival on the last second of the epoch day, independent of the receipt clock.
+            snapshot.arrived = 86_399;
+            let events = gov.unit_terminal_events(&snapshot).unwrap();
+            let usage = events
+                .iter()
+                .filter(|e| e.kind == RecoveryKind::Usage)
+                .flat_map(|e| GovState::legacy_usage_values(e).unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(usage.len(), 2);
+            let (plain, dated_row) = (&usage[0], &usage[1]);
+            assert_eq!(dated_row.0, era_bucket(&plain.0));
+            assert_eq!(dated_row.1, plain.1);
+            assert!(!plain.2.models.is_empty());
+            assert_eq!(plain.2.models.len(), dated_row.2.models.len());
+            for (source, target) in plain.2.models.iter().zip(&dated_row.2.models) {
+                let name = if dated {
+                    cohort_model(BudgetEra::at(snapshot.era(), 86_399), &source.model)
+                } else {
+                    era_lane(snapshot.era(), &source.model)
+                };
+                assert_eq!(target.model, name);
+                assert_eq!(source.usage_units, target.usage_units);
+            }
+            snapshot.terminal = Some(events);
+            fixture.sink.persist(&snapshot).await.unwrap();
+            let recovered = fixture
+                .sink
+                .replay()
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|entry| entry.id == snapshot.id)
+                .unwrap();
+            assert_eq!(recovered, snapshot);
+            gov.validate_selected_terminal(&recovered).unwrap();
+            if recovered.partitions.is_some() {
+                let mut changed = recovered;
+                changed.budget_by_arrival_day = !dated;
+                assert!(gov.validate_selected_terminal(&changed).is_err());
+            }
+        }
+    }
 }
 
 #[tokio::test]

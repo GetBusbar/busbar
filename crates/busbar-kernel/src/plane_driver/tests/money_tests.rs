@@ -1302,33 +1302,32 @@ async fn a_sessions_line_carries_reported_and_floor_counts_never_an_estimate() {
 }
 
 #[tokio::test]
-async fn a_session_whose_open_failed_is_refunded_its_per_session_fee() {
+async fn a_delayed_session_refunds_only_the_fee_its_admission_charged() {
     use busbar_contract::plane::PER_SESSION;
     use busbar_kernel_ledger::cost::{plane_fee_lane, PlaneFees};
     let fees = crate::config::PlaneFeesMap::from([(
         "sp".to_string(),
         PlaneFees {
-            per_request: 0,
+            per_request: 3,
             per_session: 40,
         },
     )]);
-    let cost = Arc::new(cost_model(None, 0).with_plane_fees(&fees));
-    let pool = format!("sp{}", crate::governance::PLANE_LANE_SEP);
-    let spend = async |gov: &GovState| {
-        gov.derived_bucket_usage_async(&cost, "k", WINDOW_TOTAL, true, NOW)
-            .await
-            .expect("usage")
-            .spend_cents
-    };
+    let cost = Arc::new(cost_model(Some(10_000), 0).with_plane_fees(&fees));
+    let pool = plane_fee_lane("sp");
     let one = BTreeMap::from([(PER_SESSION.to_string(), 1)]);
-    for (answered, kept) in [(false, 0), (true, 40)] {
+    // The last second of November and the first of December, in UTC.
+    let next = 1_701_388_800;
+    let arrived = next - 1;
+    for answered in [false, true] {
         let gov = Arc::new(
             GovState::new_with_core(crate::real_store::core().await, None, None)
                 .await
                 .expect("gov"),
         );
         let money = PlaneMoney::new(gov.clone(), Arc::new(Posted::default()));
-        money.open(
+        let grant = gov.try_admit(&cost, &key(), &pool, arrived).unwrap();
+        let raw = grant.charge().raw_era();
+        money.open_admitted(
             UnitKey::new(1),
             UnitMoney {
                 key: key(),
@@ -1340,25 +1339,39 @@ async fn a_session_whose_open_failed_is_refunded_its_per_session_fee() {
                     "output".to_string(),
                     PER_SESSION.to_string(),
                 ]),
-                arrived: NOW,
+                arrived,
                 fee: plane_fees(),
                 charge: Default::default(),
             },
+            Arc::new(grant),
         );
-
-        gov.record_usage(&cost, &key(), "", &plane_fee_lane("sp"), &one, NOW);
-        assert_eq!(spend(&gov).await, 40, "the session fee charged");
         assert_eq!(money.session_opened(&ctx(1)), Ok(()));
+        // Both independent charges use the very same rate and fee lane. An aggregate lookup
+        // in the total wallet would find the old one; the group's original wallet has rolled.
+        for at in [arrived, next] {
+            gov.record_usage_served_in_era(&cost, &key(), "", &pool, None, &one, at, raw);
+        }
         if answered {
-            let _ = money.checkpoint(&ctx(1), &[fee_reported(1), reported(7)[0]]);
+            let _ = money.checkpoint(&ctx(1), &[fee_reported(1)]);
         }
         money.session_ended(&ctx(1));
         money.settle_end(UnitKey::new(1), 101);
-        assert_eq!(
-            spend(&gov).await,
-            kept,
-            "answered={answered}: refunded only when the far end never answered"
-        );
+        gov.flush_budgets().await;
+        let old_spend = if answered { 43 } else { 40 };
+        for (bucket, period, at, expected) in [
+            ("k", WINDOW_TOTAL, next, old_spend + 40),
+            ("group:g@month", "month", arrived, old_spend),
+            ("group:g@month", "month", next, 40),
+        ] {
+            let usage = gov
+                .derived_bucket_usage_async(&cost, bucket, period, true, at)
+                .await
+                .unwrap();
+            assert_eq!(
+                usage.spend_cents, expected,
+                "answered={answered}, {bucket} at {at}"
+            );
+        }
     }
 }
 

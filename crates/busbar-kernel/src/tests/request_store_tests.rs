@@ -48,6 +48,99 @@ pub(crate) fn missing_nonce_capacity_and_invalid_samples() {
 }
 
 #[test]
+fn full_length_declared_phase_round_trips_through_cell_and_scrape() {
+    use busbar_contract::plane::metric_labels::{pair_ok, MAX_WORD, PRODUCER_DRIVE};
+
+    static DRIVE_BYTES: [u8; MAX_WORD] = [b'd'; MAX_WORD];
+    let drive = std::str::from_utf8(&DRIVE_BYTES).unwrap();
+    assert!(pair_ok(PRODUCER_DRIVE, drive));
+    let observed = drive.to_owned();
+    let mut input = labels("long-drive");
+    input[1].1 = &observed;
+    assert!(parse_with_words(input, Some("pool"), Some("another_drive")).is_none());
+    let parsed = parse_with_words(input, Some("pool"), Some(drive)).unwrap();
+    drop(observed);
+
+    let store = RequestStore::new(false);
+    let cell = store.cell(&parsed).unwrap();
+    store.target(cell, parsed.outcome).record(0.001);
+    let snapshot = store.snapshot(32).unwrap();
+    assert_eq!(snapshot.identities[0].phase, drive);
+    assert_eq!(snapshot.identities[0].count, 1);
+    assert_eq!(snapshot.dropped, [0; 6]);
+
+    let mut output = Building::new();
+    store.put(&mut output).unwrap();
+    let count = output
+        .iter()
+        .find(|((_, name), _)| name.0 == REQUEST_COUNT)
+        .unwrap();
+    let sample = &count.1.values().next().unwrap().samples[0];
+    assert_eq!(sample.value, "1");
+    assert!(sample
+        .labels
+        .iter()
+        .any(|(key, value)| key == "phase" && value == drive));
+}
+
+#[test]
+fn malformed_native_producer_words_count_as_unregistered_labels() {
+    use crate::plane_driver::registry::{described_plane, publish_planes, DescribedPlane};
+    use busbar_contract::plane::metric_labels::{MAX_WORD, MEMBER_SET_LABEL, PRODUCER_DRIVE};
+
+    // Publishing native declarations changes the process-wide fallback used by other tests.
+    const CHILD: &str = "BUSBAR_TEST_NATIVE_PRODUCER_WORDS";
+    if std::env::var_os(CHILD).is_none() {
+        let full = concat!(
+            module_path!(),
+            "::malformed_native_producer_words_count_as_unregistered_labels"
+        );
+        let (_, name) = full.split_once("::").unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+
+    let store = RequestStore::new(false);
+    let oversized = "d".repeat(MAX_WORD + 1);
+    let invalid = ["", "bad\nword", "9drive", oversized.as_str()];
+    for word in invalid {
+        let plane = described_plane(&DescribedPlane {
+            instance: "native-producer",
+            section: "native-producer",
+            kinds: &[],
+            classes: &[],
+            legacy: true,
+            required_sections: &[],
+            record_attributes: &[],
+            dialects: &[],
+            metric_labels: &[(MEMBER_SET_LABEL, "pool"), (PRODUCER_DRIVE, word)],
+            member_paths: &[],
+            set_paths: &[],
+            want_keys: &[],
+        });
+        publish_planes(&[plane]);
+        assert_eq!(crate::telemetry::producer_drive(), Some(word));
+        let mut input = labels("native");
+        input[1].1 = word;
+        store.register(input).record(0.001);
+    }
+    store.register(labels("native")).record(0.001);
+    let snapshot = store.snapshot(32).unwrap();
+    assert_eq!(snapshot.dropped, [0, 0, 0, 0, 0, invalid.len() as u64]);
+    assert_eq!(snapshot.identities.len(), 1);
+    assert_eq!(
+        snapshot.identities[0].phase,
+        crate::telemetry::RESPONSE_READY
+    );
+    assert_eq!(snapshot.identities[0].count, 1);
+}
+
+#[test]
 fn permutations_reuse_cells_and_refused_keys_reuse_targets() {
     let store = RequestStore::new(false);
     let original = labels("permuted");

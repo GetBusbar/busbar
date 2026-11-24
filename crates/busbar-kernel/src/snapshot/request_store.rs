@@ -74,17 +74,50 @@ fn filled<T>(capacity: usize, mut make: impl FnMut() -> T) -> Vec<T> {
 }
 
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
+struct LabelValue {
+    bytes: [u8; 256],
+    length: u16,
+}
+
+impl LabelValue {
+    fn copy(value: &str) -> Option<Self> {
+        if value.len() > 256 || value.trim().is_empty() || value.chars().any(char::is_control) {
+            return None;
+        }
+        let mut bytes = [0; 256];
+        bytes[..value.len()].copy_from_slice(value.as_bytes());
+        Some(Self {
+            bytes,
+            length: u16::try_from(value.len()).expect("label is at most 256 bytes"),
+        })
+    }
+
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..usize::from(self.length)])
+            .expect("metadata copies validated UTF-8 strings")
+    }
+}
+
+// Field order is the identity order used by bounded captures.
+#[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
 struct Labels {
-    bytes: [[u8; 256]; 4],
-    lengths: [u16; 4],
-    /// The member set label's name, read once where the cell is interned.
+    plane: LabelValue,
+    // Both accepted phases are process-lifetime strings. Keep the canonical spelling by reference
+    // so even a full-length D_METRIC_LABEL word fits without a per-cell allocation.
+    phase: &'static str,
+    set: Option<LabelValue>,
+    protocol: LabelValue,
     member_set: Option<&'static str>,
 }
 
 impl Labels {
-    fn value(&self, index: usize) -> &str {
-        std::str::from_utf8(&self.bytes[index][..usize::from(self.lengths[index])])
-            .expect("metadata copies validated UTF-8 strings")
+    fn values(&self) -> [&str; 4] {
+        [
+            self.plane.as_str(),
+            self.phase,
+            self.set.as_ref().map_or("", LabelValue::as_str),
+            self.protocol.as_str(),
+        ]
     }
 
     fn key(&self) -> Key {
@@ -92,8 +125,8 @@ impl Labels {
             crate::telemetry::REQUEST_PHASE_DURATION,
             label_names(self.member_set)
                 .into_iter()
-                .enumerate()
-                .filter_map(|(i, name)| Some(metrics::Label::new(name?, self.value(i).to_owned())))
+                .zip(self.values())
+                .filter_map(|(name, value)| Some(metrics::Label::new(name?, value.to_owned())))
                 .collect::<Vec<_>>(),
         )
     }
@@ -106,54 +139,58 @@ struct Parsed {
 }
 
 fn parse<'a>(labels: impl IntoIterator<Item = (&'a str, &'a str)>) -> Option<Parsed> {
-    let member_set =
-        crate::telemetry::metric_word(busbar_contract::plane::metric_labels::MEMBER_SET_LABEL);
+    parse_with_words(
+        labels,
+        crate::telemetry::metric_word(busbar_contract::plane::metric_labels::MEMBER_SET_LABEL),
+        crate::telemetry::producer_drive(),
+    )
+}
+
+fn parse_with_words<'a>(
+    labels: impl IntoIterator<Item = (&'a str, &'a str)>,
+    member_set: Option<&'static str>,
+    producer_drive: Option<&'static str>,
+) -> Option<Parsed> {
+    use busbar_contract::plane::metric_labels::{pair_ok, PRODUCER_DRIVE};
+
     let names = label_names(member_set);
-    let mut result = Parsed {
-        labels: Labels {
-            bytes: [[0; 256]; 4],
-            lengths: [0; 4],
-            member_set,
-        },
-        outcome: 4,
-        order: 0,
-    };
-    let mut seen = 0u8;
+    let mut values = [None; 5];
+    let mut order = 0;
     for (count, (name, value)) in labels.into_iter().enumerate() {
         let index = if name == "outcome" {
             4
         } else {
             names.iter().position(|key| *key == Some(name))?
         };
-        if count >= 5 || seen & (1 << index) != 0 {
+        if values[index].replace(value).is_some() {
             return None;
         }
-        seen |= 1 << index;
-        result.order |= (u16::try_from(index).expect("five label indices") + 1) << (count * 3);
-        if index == 4 {
-            result.outcome = OUTCOMES[..4]
-                .iter()
-                .position(|outcome| *outcome == value)
-                .unwrap_or(4);
-        } else {
-            if value.len() > 256 || value.trim().is_empty() || value.chars().any(char::is_control) {
-                return None;
-            }
-            result.labels.bytes[index][..value.len()].copy_from_slice(value.as_bytes());
-            result.labels.lengths[index] =
-                u16::try_from(value.len()).expect("label is at most 256 bytes");
-        }
+        order |= (u16::try_from(index).expect("five label indices") + 1) << (count * 3);
     }
-    // Every named label once: the member set's only when the fallback plane states its word.
-    let required = if member_set.is_some() { 15 } else { 11 };
-    let phase = result.labels.value(1);
-    if seen & 15 != required
-        || !(phase == crate::telemetry::RESPONSE_READY
-            || crate::telemetry::producer_drive() == Some(phase))
-    {
-        return None;
-    }
-    Some(result)
+    let [plane, phase, set, protocol, outcome] = values;
+    let phase = match phase? {
+        crate::telemetry::RESPONSE_READY => crate::telemetry::RESPONSE_READY,
+        // A native plane can register its words without passing through the describe decoder.
+        value => producer_drive.filter(|word| pair_ok(PRODUCER_DRIVE, word) && *word == value)?,
+    };
+    Some(Parsed {
+        labels: Labels {
+            plane: LabelValue::copy(plane?)?,
+            phase,
+            set: if member_set.is_some() {
+                Some(LabelValue::copy(set?)?)
+            } else {
+                None
+            },
+            protocol: LabelValue::copy(protocol?)?,
+            member_set,
+        },
+        outcome: OUTCOMES[..4]
+            .iter()
+            .position(|&word| Some(word) == outcome)
+            .unwrap_or(4),
+        order,
+    })
 }
 
 #[derive(Clone, Default)]
@@ -453,8 +490,8 @@ impl RequestStore {
                     let labels = self.core.labels[row.index]
                         .get()
                         .expect("captured metadata");
-                    for index in 0..4 {
-                        bound.add(labels.value(index).len())?;
+                    for value in labels.values() {
+                        bound.add(value.len())?;
                     }
                 }
                 bound.reserve(scope)?;
@@ -472,11 +509,12 @@ impl RequestStore {
                             .get()
                             .expect("captured metadata");
                         let d = &row.distribution;
+                        let [plane, phase, member_set, ingress_protocol] = labels.values();
                         RequestIdentity {
-                            plane: labels.value(0).to_owned(),
-                            phase: labels.value(1).to_owned(),
-                            member_set: labels.value(2).to_owned(),
-                            ingress_protocol: labels.value(3).to_owned(),
+                            plane: plane.to_owned(),
+                            phase: phase.to_owned(),
+                            member_set: member_set.to_owned(),
+                            ingress_protocol: ingress_protocol.to_owned(),
                             count: d.count,
                             errors: d.errors,
                             client_errors: d.client_errors,
@@ -520,8 +558,8 @@ impl RequestStore {
                         {
                             let labels = label_names(labels.member_set)
                                 .into_iter()
-                                .enumerate()
-                                .filter_map(|(i, name)| Some((name?, labels.value(i))))
+                                .zip(labels.values())
+                                .filter_map(|(name, value)| Some((name?, value)))
                                 .chain([
                                     ("process_boot_nonce", nonce),
                                     ("upper_bound_ms", "120000"),

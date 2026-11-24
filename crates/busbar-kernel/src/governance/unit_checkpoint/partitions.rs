@@ -533,7 +533,9 @@ impl PartitionedUsageV1 {
         let text = MAX_IDENTITY_BYTES * 6;
         let class = 64 + 48 + 32;
         let raw = (attempts + 1) * (text * 5 + classes * (class + 4 * 48));
-        let budget = targets * (attempts + 1) * (text + classes * class) * 16;
+        // The dated lane carries the day prefix, up to twenty UTC-second digits and a separator.
+        let dated_lane = text + crate::governance::BUDGET_DAY_PREFIX.len() + 21;
+        let budget = targets * (attempts + 1) * (dated_lane + classes * class) * 16;
         let metering = (attempts + 3) * (text * 5 + classes * class) * 4;
         let overhead =
             MAX_AUDIT_BYTES * 4 + targets * (text * 2 + 128) + MAX_TERMINAL_EVENTS * 1024;
@@ -722,6 +724,7 @@ pub fn validate_successor(
         || before.principal != after.principal
         || before.group != after.group
         || before.arrived != after.arrived
+        || before.budget_by_arrival_day != after.budget_by_arrival_day
         || before.era_at != after.era_at
         || before.era_entry != after.era_entry
         || before.targets != after.targets

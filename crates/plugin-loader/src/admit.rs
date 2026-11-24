@@ -546,6 +546,11 @@ pub fn admit(
     admit_with(fd, manifest, trust, &CryptoFacts::FACADE)
 }
 
+/// Whether this platform loads plugin images dropped into the plugins directory: [`admit_bytes`], the one way a
+/// dropped-in image is admitted, exists on Linux only. Elsewhere the boot admits compiled-in images alone, and a
+/// test that needs a dropped-in library ends early (`test_host::needs_dropped_in_plugins`).
+pub const LOADS_DROPPED_IN_PLUGINS: bool = cfg!(target_os = "linux");
+
 /// `admit` over library bytes the caller already holds (the plugins directory's scan read them once): a sealed
 /// memfd of exactly those bytes, then every `admit` step, so the bytes verified and the bytes loaded are the same.
 #[cfg(target_os = "linux")]

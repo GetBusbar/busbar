@@ -647,7 +647,8 @@ impl<R: UpChunks> Relay<'_, R> {
         let timer = async {
             match wake_at {
                 Some(at) => {
-                    let now = crate::store::monotonic_ns();
+                    // WAKE_AT is absolute on the native plane's Host::mono clock.
+                    let now = busbar_plugin_abi::host_side::host_vt::vt::mono();
                     tokio::time::sleep(Duration::from_nanos(at.saturating_sub(now))).await;
                     Event::Timer
                 }

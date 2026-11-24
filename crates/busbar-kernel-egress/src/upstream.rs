@@ -29,19 +29,21 @@ pub const ERR_NET_CONNECT: &str = "connect";
 /// `err_type` recorded when the upstream did not answer within the attempt's deadline.
 pub const ERR_NET_TIMEOUT: &str = "timeout";
 
+/// The HTTP negotiation field the provider exchange sets independently of the caller.
+pub const ACCEPT_ENCODING: &str = "accept-encoding";
+
 /// The fields the upstream connection derives for itself, lower-case: busbar's own (`host`,
 /// `content-length`, `accept-encoding`), HTTP's hop-by-hop set (RFC 9110 §7.6.1 and the proxy
 /// pair), and the framer's own protocol handshake lines (IF §13 round 23: `upgrade`, `connection`,
 /// the handshake key and version headers, a closed list), which the framer writes after auth
 /// `outbound`, so no auth style sees or signs them and the wire never carries two of one.
 ///
-/// busbar asks an upstream for no content coding (as 1.5.5): a client's `accept-encoding` is
-/// dropped here and none is sent, so busbar never spends CPU or latency decoding what it reads
-/// to meter.
+/// A caller's `accept-encoding` is dropped here. The kernel's HTTP provider exchange supplies
+/// `identity` before completing the request head for signing and transport.
 pub(crate) const RE_DERIVED: &[&str] = &[
     "host",
     "content-length",
-    "accept-encoding",
+    ACCEPT_ENCODING,
     "connection",
     "keep-alive",
     "proxy-connection",
