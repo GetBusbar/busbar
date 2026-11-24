@@ -162,6 +162,13 @@ pub(crate) struct Bind<'a> {
 }
 
 impl Registry {
+    /// Whether `module` answers to an admitted image that is not compiled into this build. A module no image
+    /// answers to (a core-served source) is not dropped in.
+    fn dropped_in(&self, module: &str) -> bool {
+        self.resolve_module(module)
+            .is_some_and(|(identity, _, _)| !self.images.linked(identity))
+    }
+
     /// OPERATOR-INFRASTRUCTURE R1 at CHECK, after the DRY_RUN answer and before the freeze: the plain strings of
     /// the operator-written settings first; then, for any endpoint still unnamed, each reference the operator
     /// wrote, by its resolved value. `bound` is the bag the bind produced for instance `id` (D_REF_PATH values
@@ -234,7 +241,13 @@ impl Registry {
                 .binder
                 .secret(id, handle)
                 .ok_or_else(|| unresolvable(s.name, &pointer))?;
-            if reference.is_none() {
+            // R1-CHECK-ENDPOINTS point 3: a value a dropped-in secret image produces is that plugin's, not the
+            // operator's: it names nothing, and it is not resolved for the comparison.
+            if reference.is_none()
+                || reference
+                    .source_module()
+                    .is_some_and(|m| self.dropped_in(m))
+            {
                 continue;
             }
             let binding = COMPARISON_BINDING
