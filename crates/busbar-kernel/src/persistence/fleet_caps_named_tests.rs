@@ -361,6 +361,15 @@ async fn a_unit_listed_twice_is_refused() {
                 .is_err(),
             "and at the release"
         );
+        let renewals = [Renewal {
+            bucket: BUCKET,
+            window,
+            capped,
+            ask: ask.clone(),
+            floor: Figures::default(),
+        }];
+        let answers = store.renew(&renewals).await.unwrap();
+        assert!(answers[0].is_err(), "and at the tick's renewal");
         assert!(
             store
                 .read(&address(BUCKET, window))
@@ -429,4 +438,128 @@ async fn a_pre_release_record_on_a_lifetime_window_is_found_for_the_boot_refusal
         2,
         "every pre-release fleet cap record is found, so boot can refuse the store"
     );
+}
+
+// M10 COLD PATH (dark until the switch): the tick's renewal is ONE candidate of its own, fleet cap
+// rows only; a conflict re-reads and decides again on those rows alone.
+
+/// A renewal asking at least `need`, ideally `want`, of the count figure of the unit `count`.
+fn renewal<'a>(
+    bucket: &'a str,
+    count: &'static str,
+    units: &'a [(&'static str, u128)],
+    need: u128,
+    want: u128,
+) -> Renewal<'a> {
+    Renewal {
+        bucket,
+        window: 1,
+        capped: counting(count, 10, units),
+        ask: Ask {
+            need: exactly(need, &[]).need,
+            want: exactly(want, &[]).want,
+        },
+        floor: Figures::default(),
+    }
+}
+
+#[tokio::test]
+async fn a_renewal_conflict_rereads_and_retries_without_touching_the_line_batch() {
+    let core = crate::real_store::core().await;
+    let (node, other) = (
+        FleetCapStore::new(core.clone()),
+        FleetCapStore::new(core.clone()),
+    );
+    let none: [(&str, u128); 0] = [];
+    let renewals = [
+        renewal("group:bf-tick-w@day", WIDGETS, &none, 1, 4),
+        renewal("group:bf-tick-g@day", GADGETS, &none, 1, 3),
+    ];
+
+    // The plan holds one conditional row per renewing bucket-window and nothing else: no line,
+    // no audit head, no money cell rides it.
+    let plan = plan_renewals(&renewals, node.observe(&renewals).await.unwrap()).unwrap();
+    assert_eq!((plan.predicates.len(), plan.mutations.len()), (2, 2));
+    for predicate in &plan.predicates {
+        assert_eq!(predicate.address.namespace, NS.0, "a fleet cap row only");
+        assert!(matches!(predicate.expected, ExpectedValue::Absent));
+    }
+    for mutation in &plan.mutations {
+        match mutation {
+            Mutation::Put { address, .. } => {
+                assert_eq!(address.namespace, NS.0, "a fleet cap row only");
+            }
+            other => panic!("a renewal only puts fleet cap records, not {other:?}"),
+        }
+    }
+
+    // Another node is granted widgets after this node read the records.
+    let stale = node.observe(&renewals).await.unwrap();
+    let (claimed, _) = other
+        .claim_named(
+            "group:bf-tick-w@day",
+            1,
+            counting(WIDGETS, 10, &none),
+            &exactly(8, &[]),
+            &Figures::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(claimed, Claimed::Granted(exactly(8, &[]).want));
+    assert!(
+        node.renew_once(&renewals, stale).await.unwrap().is_none(),
+        "a renewal planned on a record another node changed conflicts"
+    );
+    assert_eq!(
+        node.granted_unit("group:bf-tick-g@day", 1, GADGETS)
+            .await
+            .unwrap(),
+        None,
+        "a conflicting renewal applies nothing, not even its other rows (one atomic candidate)"
+    );
+
+    // The renewal re-reads and decides again: widgets has 2 left of the 4 wanted, gadgets 3.
+    let answers = node.renew(&renewals).await.unwrap();
+    assert_eq!(answers.len(), 2);
+    match &answers[0] {
+        Ok((Claimed::Granted(granted), room)) => {
+            assert_eq!(granted.tokens_micros, 2, "only what is left under the cap");
+            assert_eq!(room.tokens_micros, 0);
+        }
+        other => panic!("widgets renewed on the fresh record, not {other:?}"),
+    }
+    match &answers[1] {
+        Ok((Claimed::Granted(granted), _)) => assert_eq!(granted.tokens_micros, 3),
+        other => panic!("gadgets renewed, not {other:?}"),
+    }
+    assert_eq!(
+        node.granted_unit("group:bf-tick-w@day", 1, WIDGETS)
+            .await
+            .unwrap(),
+        Some(10),
+        "the fleet never grants past the cap"
+    );
+    assert_eq!(
+        node.granted_unit("group:bf-tick-g@day", 1, GADGETS)
+            .await
+            .unwrap(),
+        Some(3)
+    );
+
+    // A pre-release record refuses its own bucket only: the other renewal is still planned.
+    assert!(node
+        .put_bytes(
+            address("group:bf-tick-old@day", 1),
+            None,
+            br#"{"granted":{"requests":0,"tokens_micros":0,"spend":0}}"#.to_vec(),
+        )
+        .await
+        .unwrap());
+    let mixed = [
+        renewal("group:bf-tick-old@day", WIDGETS, &none, 1, 1),
+        renewal("group:bf-tick-new@day", WIDGETS, &none, 1, 1),
+    ];
+    let answers = node.renew(&mixed).await.unwrap();
+    assert!(matches!(answers[0], Err(Error::PreRelease)));
+    assert!(matches!(answers[1], Ok((Claimed::Granted(_), _))));
 }
