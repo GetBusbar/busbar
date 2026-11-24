@@ -893,7 +893,7 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   until revoked. Each user is issued a new key at their first 1.6 sign-in. To keep one principal
   across the change, use the cold [principal transition](operations/principal-transition.md) with
   a DN to `entryUUID` or `objectGUID` export taken before the upgrade. Install the LDAP plugin
-  built from `busbar-auth-ldap` commit `568d3287fd` (the commit this release's
+  built from `busbar-auth-ldap` commit `9c55b021b4` (the commit this release's
   `scripts/ci-product-pins.json` pins) alongside 1.6.0; an older LDAP plugin build does not
   produce this subject form.
 - **Operator plugins are first-party only.** `plugins.trust.operator` is reserved; a
