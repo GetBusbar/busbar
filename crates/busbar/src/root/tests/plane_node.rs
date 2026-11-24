@@ -215,19 +215,19 @@ fn history_of(entries: &[(u64, f64)]) -> crate::root::kernel::PinnedHistory {
                 "lane",
                 [
                     (
-                        busbar_contract::records::UNIT_INPUT,
+                        busbar_contract::test_units::UNIT_INPUT,
                         busbar_kernel_ledger::cost::representable_nano_rate(0.0),
                     ),
                     (
-                        busbar_contract::records::UNIT_OUTPUT,
+                        busbar_contract::test_units::UNIT_OUTPUT,
                         busbar_kernel_ledger::cost::representable_nano_rate(*output),
                     ),
                     (
-                        busbar_contract::records::UNIT_CACHE_READ,
+                        busbar_contract::test_units::UNIT_CACHE_READ,
                         busbar_kernel_ledger::cost::representable_nano_rate(0.0),
                     ),
                     (
-                        busbar_contract::records::UNIT_CACHE_WRITE,
+                        busbar_contract::test_units::UNIT_CACHE_WRITE,
                         busbar_kernel_ledger::cost::representable_nano_rate(0.0),
                     ),
                 ],
@@ -255,7 +255,7 @@ fn report_of(output: u64) -> Report {
     Report {
         usage: busbar_contract::billing::ExactUsage {
             usage_units: std::collections::BTreeMap::from([(
-                busbar_contract::records::UNIT_OUTPUT.to_string(),
+                busbar_contract::test_units::UNIT_OUTPUT.to_string(),
                 output.into(),
             )]),
         },
@@ -293,19 +293,19 @@ async fn a_snapshot_pinned_at_admission_cannot_see_an_entry_appended_behind_it()
                 "lane",
                 [
                     (
-                        busbar_contract::records::UNIT_INPUT,
+                        busbar_contract::test_units::UNIT_INPUT,
                         busbar_kernel_ledger::cost::representable_nano_rate(0.0),
                     ),
                     (
-                        busbar_contract::records::UNIT_OUTPUT,
+                        busbar_contract::test_units::UNIT_OUTPUT,
                         busbar_kernel_ledger::cost::representable_nano_rate(1.0),
                     ),
                     (
-                        busbar_contract::records::UNIT_CACHE_READ,
+                        busbar_contract::test_units::UNIT_CACHE_READ,
                         busbar_kernel_ledger::cost::representable_nano_rate(0.0),
                     ),
                     (
-                        busbar_contract::records::UNIT_CACHE_WRITE,
+                        busbar_contract::test_units::UNIT_CACHE_WRITE,
                         busbar_kernel_ledger::cost::representable_nano_rate(0.0),
                     ),
                 ],
@@ -325,19 +325,19 @@ async fn a_snapshot_pinned_at_admission_cannot_see_an_entry_appended_behind_it()
                 "lane",
                 [
                     (
-                        busbar_contract::records::UNIT_INPUT,
+                        busbar_contract::test_units::UNIT_INPUT,
                         busbar_kernel_ledger::cost::representable_nano_rate(0.0),
                     ),
                     (
-                        busbar_contract::records::UNIT_OUTPUT,
+                        busbar_contract::test_units::UNIT_OUTPUT,
                         busbar_kernel_ledger::cost::representable_nano_rate(100.0),
                     ),
                     (
-                        busbar_contract::records::UNIT_CACHE_READ,
+                        busbar_contract::test_units::UNIT_CACHE_READ,
                         busbar_kernel_ledger::cost::representable_nano_rate(0.0),
                     ),
                     (
-                        busbar_contract::records::UNIT_CACHE_WRITE,
+                        busbar_contract::test_units::UNIT_CACHE_WRITE,
                         busbar_kernel_ledger::cost::representable_nano_rate(0.0),
                     ),
                 ],
@@ -393,7 +393,7 @@ async fn the_posting_carries_no_price_and_its_figure_is_the_lookups() {
     let priced = project_nanos(&history, at, &report).unwrap();
     assert_eq!(entry.arrived_ms, 4_000);
     assert_eq!(
-        entry.counts[busbar_contract::records::UNIT_OUTPUT],
+        entry.counts[busbar_contract::test_units::UNIT_OUTPUT],
         busbar_contract::Count::from(1_000u64)
     );
     assert_eq!(
@@ -496,19 +496,19 @@ fn fee_history_of(
                 "lane",
                 [
                     (
-                        busbar_contract::records::UNIT_INPUT,
+                        busbar_contract::test_units::UNIT_INPUT,
                         busbar_kernel_ledger::cost::representable_nano_rate(*input),
                     ),
                     (
-                        busbar_contract::records::UNIT_OUTPUT,
+                        busbar_contract::test_units::UNIT_OUTPUT,
                         busbar_kernel_ledger::cost::representable_nano_rate(*output),
                     ),
                     (
-                        busbar_contract::records::UNIT_CACHE_READ,
+                        busbar_contract::test_units::UNIT_CACHE_READ,
                         busbar_kernel_ledger::cost::representable_nano_rate(0.0),
                     ),
                     (
-                        busbar_contract::records::UNIT_CACHE_WRITE,
+                        busbar_contract::test_units::UNIT_CACHE_WRITE,
                         busbar_kernel_ledger::cost::representable_nano_rate(0.0),
                     ),
                 ],
@@ -536,13 +536,13 @@ fn split_report(input: u64, output: u64, fee_count: u32) -> Report {
     let mut units = std::collections::BTreeMap::new();
     if input != 0 {
         units.insert(
-            busbar_contract::records::UNIT_INPUT.to_string(),
+            busbar_contract::test_units::UNIT_INPUT.to_string(),
             input.into(),
         );
     }
     if output != 0 {
         units.insert(
-            busbar_contract::records::UNIT_OUTPUT.to_string(),
+            busbar_contract::test_units::UNIT_OUTPUT.to_string(),
             output.into(),
         );
     }
@@ -576,13 +576,20 @@ fn invoice_micros(
             .unwrap_or(busbar_contract::Count::ZERO)
     };
     let row = invoice::UsageBreakdown {
-        tokens_input: unit(busbar_contract::records::UNIT_INPUT),
-        tokens_output: unit(busbar_contract::records::UNIT_OUTPUT),
-        tokens_cache_read: unit(busbar_contract::records::UNIT_CACHE_READ),
-        tokens_cache_creation: unit(busbar_contract::records::UNIT_CACHE_WRITE),
         requests: u64::from(report.fee_count),
         spend_micros: 0,
-        classes: Default::default(),
+        classes: busbar_contract::test_units::RESERVED_UNITS
+            .into_iter()
+            .map(|class| {
+                (
+                    class.to_string(),
+                    invoice::ClassUsage {
+                        count: unit(class),
+                        cost: 0,
+                    },
+                )
+            })
+            .collect(),
     };
     let cost =
         busbar_kernel::cost::CostBasis::resolve_parts(None, 0, &std::collections::BTreeMap::new());
@@ -727,11 +734,11 @@ fn cache_silent_history() -> crate::root::kernel::PinnedHistory {
     let card = RateCard::from_micro_rates(
         [
             (
-                LaneClass::new("lane", busbar_contract::records::UNIT_INPUT),
+                LaneClass::new("lane", busbar_contract::test_units::UNIT_INPUT),
                 3.0,
             ),
             (
-                LaneClass::new("lane", busbar_contract::records::UNIT_OUTPUT),
+                LaneClass::new("lane", busbar_contract::test_units::UNIT_OUTPUT),
                 16.0,
             ),
         ],
@@ -748,7 +755,7 @@ async fn an_unpriced_class_on_a_present_card_keeps_its_counts_row_and_the_read_r
     let history = cache_silent_history();
     let mut report = split_report(1_000, 250, 1);
     report.usage.usage_units.insert(
-        busbar_contract::records::UNIT_CACHE_READ.to_string(),
+        busbar_contract::test_units::UNIT_CACHE_READ.to_string(),
         10_000_000u64.into(),
     );
     let at = Arrived::at(4_000, 7);
@@ -763,9 +770,9 @@ async fn an_unpriced_class_on_a_present_card_keeps_its_counts_row_and_the_read_r
     assert_eq!(
         counts,
         std::collections::BTreeMap::from([
-            (busbar_contract::records::UNIT_INPUT, 1_000),
-            (busbar_contract::records::UNIT_OUTPUT, 250),
-            (busbar_contract::records::UNIT_CACHE_READ, 10_000_000)
+            (busbar_contract::test_units::UNIT_INPUT, 1_000),
+            (busbar_contract::test_units::UNIT_OUTPUT, 250),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 10_000_000)
         ])
     );
     assert_eq!(entry.fee_count, busbar_contract::Count::from(1u64));
@@ -774,7 +781,7 @@ async fn an_unpriced_class_on_a_present_card_keeps_its_counts_row_and_the_read_r
         matches!(
             priced,
             Err(busbar_kernel_ledger::cost::MoneyError::ClassUnpriced { ref class, .. })
-                if class == busbar_contract::records::UNIT_CACHE_READ
+                if class == busbar_contract::test_units::UNIT_CACHE_READ
         ),
         "settlement priced a class the present card is silent about: {priced:?}"
     );
@@ -790,13 +797,25 @@ async fn an_unpriced_class_on_a_present_card_keeps_its_counts_row_and_the_read_r
     let view = history.view();
     let (_, card) = view.rate_card_at(at.ms()).expect("the card is in force");
     let row = invoice::UsageBreakdown {
-        tokens_input: 1_000u64.into(),
-        tokens_output: 250u64.into(),
-        tokens_cache_read: 10_000_000u64.into(),
-        tokens_cache_creation: 0u64.into(),
         requests: 1,
         spend_micros: 0,
-        classes: Default::default(),
+        classes: [
+            (busbar_contract::test_units::UNIT_INPUT, 1_000u64),
+            (busbar_contract::test_units::UNIT_OUTPUT, 250u64),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 10_000_000u64),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 0u64),
+        ]
+        .into_iter()
+        .map(|(class, count)| {
+            (
+                class.to_string(),
+                invoice::ClassUsage {
+                    count: count.into(),
+                    cost: 0,
+                },
+            )
+        })
+        .collect(),
     };
     let cost =
         busbar_kernel::cost::CostBasis::resolve_parts(None, 0, &std::collections::BTreeMap::new());
@@ -835,7 +854,7 @@ const SEARCH_UNITS: &str = "search_units";
 
 fn declare_test_classes() {
     let mut registration = crate::root::kernel::new_registration();
-    for class in busbar_contract::records::RESERVED_UNITS {
+    for class in busbar_contract::test_units::RESERVED_UNITS {
         let _ = registration.key(class);
     }
     let _ = registration.key(SEARCH_UNITS);
@@ -1022,11 +1041,11 @@ fn rerank_history_on(
     let card = RateCard::from_micro_rates(
         [
             (
-                LaneClass::new(lane, busbar_contract::records::UNIT_INPUT),
+                LaneClass::new(lane, busbar_contract::test_units::UNIT_INPUT),
                 3.0,
             ),
             (
-                LaneClass::new(lane, busbar_contract::records::UNIT_OUTPUT),
+                LaneClass::new(lane, busbar_contract::test_units::UNIT_OUTPUT),
                 16.0,
             ),
         ],
@@ -1058,7 +1077,7 @@ async fn an_unpriced_class_on_a_present_card_leaves_a_durable_counts_row_and_the
     let history = cache_silent_history();
     let mut report = split_report(1_000, 250, 1);
     report.usage.usage_units.insert(
-        busbar_contract::records::UNIT_CACHE_READ.to_string(),
+        busbar_contract::test_units::UNIT_CACHE_READ.to_string(),
         10_000_000u64.into(),
     );
     let at = Arrived::at(4_000, 7);
@@ -1071,10 +1090,10 @@ async fn an_unpriced_class_on_a_present_card_leaves_a_durable_counts_row_and_the
     assert_eq!(
         counts.classes,
         std::collections::BTreeMap::from([
-            (busbar_contract::records::UNIT_INPUT.to_string(), 1_000),
-            (busbar_contract::records::UNIT_OUTPUT.to_string(), 250),
+            (busbar_contract::test_units::UNIT_INPUT.to_string(), 1_000),
+            (busbar_contract::test_units::UNIT_OUTPUT.to_string(), 250),
             (
-                busbar_contract::records::UNIT_CACHE_READ.to_string(),
+                busbar_contract::test_units::UNIT_CACHE_READ.to_string(),
                 10_000_000
             ),
         ]),
@@ -1246,14 +1265,17 @@ async fn a_planted_open_class_divergence_goes_red() {
 async fn binding_the_node_keeps_every_confirmed_card_in_the_native_store() {
     use crate::root::kernel::RootHistory;
     use busbar_kernel::config::rate_card::RateCardFields;
-    let card = |input| RateCardFields {
-        rate_card: Some(std::collections::BTreeMap::from([(
-            "gpt".into(),
-            busbar_kernel::config::RateEntryCfg {
-                input_utok: input,
-                ..Default::default()
-            },
-        )])),
+    let card = |input: f64| RateCardFields {
+        rate_card: Some(std::collections::BTreeMap::from([("gpt".into(), {
+            let input = busbar_kernel_ledger::cost::representable_nano_rate(input)
+                .expect("a whole number of nano-units");
+            busbar_kernel::config::RateEntryCfg::of([
+                (busbar_contract::test_units::UNIT_INPUT, input),
+                (busbar_contract::test_units::UNIT_OUTPUT, 0),
+                (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+                (busbar_contract::test_units::UNIT_CACHE_WRITE, input),
+            ])
+        })])),
         ..Default::default()
     };
     let core = (crate::root::real_store::core()).await;
@@ -1344,7 +1366,7 @@ async fn a_class_no_plane_declared_is_refused_and_keeps_its_counts() {
     let counts = row.counts.as_ref().expect("the line carries the counts");
     assert_eq!(counts.classes.get("units_nobody_declared"), Some(&40));
     assert_eq!(
-        counts.classes.get(busbar_contract::records::UNIT_INPUT),
+        counts.classes.get(busbar_contract::test_units::UNIT_INPUT),
         Some(&1_000)
     );
     assert!(

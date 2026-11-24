@@ -57,37 +57,6 @@ pub(crate) fn mod_dated_delta(delta: &UsageDelta, cohort: impl Into<BudgetEra>) 
     }
 }
 
-/// `mod`: per-class reporting views of one lane's counts, for the metrics scrape and usage views.
-pub(crate) fn mod_token_series(
-    lane: &str,
-    counts: &BTreeMap<String, Count>,
-) -> Vec<(String, Count)> {
-    use crate::plane_driver::registry::TOKEN_FAMILY;
-    let owner = crate::governance::class_owner(lane);
-    let mut series: Vec<(String, Count)> = owner
-        .into_iter()
-        .flat_map(|d| {
-            (d.billable_classes.iter())
-                .filter(|c| c.family == TOKEN_FAMILY && !d.fee_units.contains(&c.class))
-                .map(|c| c.class)
-        })
-        .map(|class| {
-            (
-                class.to_string(),
-                crate::governance::class_total(lane, counts, class).expect("validated class total"),
-            )
-        })
-        .collect();
-    for (class, n) in counts {
-        if crate::governance::is_token_class(class)
-            && !series.iter().any(|(named, _)| named == class)
-        {
-            series.push((class.clone(), *n));
-        }
-    }
-    series
-}
-
 /// `mod`: per-class reporting views of the classes that count toward the unit named `total` on
 /// one lane, for usage views: first each class the lane's plane declared, with its descendants,
 /// then every other held class that counts toward the unit, as held.
@@ -708,7 +677,7 @@ pub(crate) async fn reload_native(
             crate::governance::CacheTurn::Reload => continue,
         }
     };
-    // Release both the cache write guard and the cache-order turn before awaiting store I/O.
+    // Release both the cache's write guard and the cache-order turn before awaiting store I/O.
     if lapsed_tokens {
         sweep_revoked_tokens(core).await;
     }

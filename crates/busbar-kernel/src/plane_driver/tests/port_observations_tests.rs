@@ -42,7 +42,6 @@ fn cost(rate: u64) -> Arc<CostBasis> {
                     busbar_kernel_ledger::cost::UnitRate::from_whole_micros(rate).unwrap(),
                 ),
             ]),
-            ..Default::default()
         },
     )]);
     let groups = BTreeMap::from([(

@@ -353,13 +353,13 @@ fn nanos_of_micro_text(text: &str) -> u64 {
 fn every_rate_and_fee_is_exact_decimal_text_that_reads_back_to_the_stored_figure() {
     let stored_card = br#"{
         "rate_card": {
-            "smart": {"input_utok": 0.1, "output_utok": 3.0, "cache_read_utok": 1.234,
-                      "cache_write_utok": 0.0005, "units": {"search_units": "1.5"}},
-            "big": {"input_utok": 123456789.123, "output_utok": 0.3, "cache_read_utok": 0.0}
+            "smart": {"units": {"input": "0.1", "output": 3, "cache_read": "1.234",
+                                "search_units": "1.5"}},
+            "big": {"units": {"input": "123456789.123", "output": "0.3", "cache_read": 0}}
         },
         "per_request_fee": 9007199254740993,
-        "planes": {"voice": {"rate_card": {"realtime": {"input_utok": 2.5, "output_utok": 7.0,
-                                                         "cache_read_utok": 0.0}},
+        "planes": {"voice": {"rate_card": {"realtime": {"units": {"input": "2.5", "output": 7,
+                                                                   "cache_read": 0}}},
                              "fees": {"per_request": 3, "per_session": 11}}}
     }"#;
     let fields = RateCardFields::from_bytes(stored_card).unwrap();
@@ -400,44 +400,31 @@ fn every_rate_and_fee_is_exact_decimal_text_that_reads_back_to_the_stored_figure
     ] {
         for lane in lanes.iter() {
             let entry = &cfg[&lane.lane];
-            let priced = entry.raw_tier_rates();
             for rate in &lane.rates {
-                let (stored, nanos) = match rate.class.as_str() {
-                    "input" => (Some(entry.input_utok), priced.input),
-                    "output" => (Some(entry.output_utok), priced.output),
-                    "cache_read" => (Some(entry.cache_read_utok), priced.cache_read),
-                    "cache_write" => (Some(entry.cache_write_rate()), priced.cache_write),
-                    class => {
-                        let unit = entry.units[class].nanos_per_unit();
-                        assert_eq!(rate.nanos_per_unit, Some(unit.to_string()));
-                        assert_eq!(nanos_of_micro_text(&rate.micro_per_unit), unit);
-                        checked += 1;
-                        continue;
-                    }
-                };
-                let stored = stored.expect("a served class is a stored class");
-                // Bit for bit: the text reads back to exactly the stored double.
+                // Every served rate is a unit the entry stores, as exact decimal text that reads
+                // back to the stored nanos, never with an exponent.
+                let unit = entry.units[rate.class.as_str()].nanos_per_unit();
                 assert_eq!(
-                    rate.micro_per_unit.parse::<f64>().unwrap().to_bits(),
-                    stored.to_bits(),
+                    rate.nanos_per_unit,
+                    Some(unit.to_string()),
                     "{} {}",
                     lane.lane,
                     rate.class
                 );
+                assert_eq!(nanos_of_micro_text(&rate.micro_per_unit), unit);
                 assert!(
                     !rate.micro_per_unit.contains(['e', 'E']),
                     "{}",
                     rate.micro_per_unit
                 );
-                assert_eq!(rate.nanos_per_unit, nanos.map(|n| n.to_string()));
-                if let Some(n) = nanos {
-                    assert_eq!(nanos_of_micro_text(&rate.micro_per_unit), n);
-                }
                 checked += 1;
             }
         }
     }
-    assert_eq!(checked, 4 + 1 + 4 + 4);
+    // smart: input, output, cache_read, search_units; big and realtime: three each. (The old fifth
+    // smart row, a write rate finer than a nano-unit served unpriced, can no longer be stored: the
+    // entry refuses it where it is read, below.)
+    assert_eq!(checked, 4 + 3 + 3);
 
     let smart = flat.lanes.iter().find(|l| l.lane == "smart").unwrap();
     let rates: BTreeMap<&str, (&str, Option<&str>)> = smart
@@ -453,17 +440,26 @@ fn every_rate_and_fee_is_exact_decimal_text_that_reads_back_to_the_stored_figure
     assert_eq!(rates["input"], ("0.1", Some("100")));
     assert_eq!(rates["output"], ("3", Some("3000")));
     assert_eq!(rates["cache_read"], ("1.234", Some("1234")));
-    assert_eq!(
-        rates["cache_write"],
-        ("0.0005", None),
-        "finer than a nano-unit: unpriced"
+    assert!(
+        RateCardFields::from_bytes(
+            br#"{"rate_card": {"smart": {"units": {"cache_write": "0.0005"}}}}"#
+        )
+        .is_err(),
+        "finer than a nano-unit: refused where it is stored, never served"
     );
     assert_eq!(rates["search_units"], ("1.5", Some("1500")));
     let big = flat.lanes.iter().find(|l| l.lane == "big").unwrap();
-    let write = big.rates.iter().find(|r| r.class == "cache_write").unwrap();
-    assert_eq!(write.micro_per_unit, "123456789.123");
-    assert_eq!(write.nanos_per_unit.as_deref(), Some("123456789123"));
-    assert_eq!(big.rates[0].nanos_per_unit.as_deref(), Some("123456789123"));
+    assert!(
+        big.rates.iter().all(|r| r.class != "cache_write"),
+        "an unconfigured cache_write is not invented"
+    );
+    assert_eq!(
+        big.rates
+            .iter()
+            .find(|r| r.class == "input")
+            .and_then(|r| r.nanos_per_unit.as_deref()),
+        Some("123456789123")
+    );
     assert_eq!(
         rate_card.plane_fees,
         vec![RateHistoryPlaneFees {

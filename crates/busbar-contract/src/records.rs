@@ -557,21 +557,12 @@ impl std::fmt::Debug for CredentialSecret {
     }
 }
 
-/// THE CANONICAL RESERVED UNIT NAMES (1.6.0 M1b). The reserved four pricing tiers are no longer a
-pub const UNIT_INPUT: &str = "input";
-pub const UNIT_OUTPUT: &str = "output";
-pub const UNIT_CACHE_READ: &str = "cache_read";
-pub const UNIT_CACHE_WRITE: &str = "cache_write";
-
-/// The reserved four, in canonical order — the set the pricer prices via the `RateNanos` tiers and
-pub const RESERVED_UNITS: [&str; 4] = [UNIT_INPUT, UNIT_OUTPUT, UNIT_CACHE_READ, UNIT_CACHE_WRITE];
-
 /// One lane's accumulated billable-unit counts inside a [`UsageLedger`]. RAW counts, never money:
 /// every dollar figure is DERIVED at read time as `units x current rate card` (units are the ledger;
 /// dollars are always derived, never stored as truth).
 ///
 /// (1.6.0 M1b) `usage_units` is the SOLE neutral usage representation: the reserved four
-/// (`input`/`output`/`cache_read`/`cache_write`) ride as ordinary map keys BESIDE every open
+/// (the legacy plane's four classes) ride as ordinary map keys BESIDE every open
 /// (non-reserved) keyed count. Opaque `key → count` DATA the store never interprets. An
 /// all-empty row serializes to `{"lane":…}` (the map is skipped when empty); a 1.5.x persisted row
 /// with the old scalar `tokens` field is read through plugin-loader's legacy adapter on a 1.5.x
@@ -637,20 +628,8 @@ impl UsageLedger {
             .map(LaneTokens::total)
     }
 
-    /// Total TOKENS across every lane — the reserved token classes only (the scalar `tokens`
-    pub fn total_tokens(&self) -> i128 {
-        RESERVED_UNITS
-            .iter()
-            .fold(0i128, |acc, u| acc.saturating_add(self.total_tier(u)))
-    }
-
-    /// Summed count of one reserved tier across every lane — the durable counterpart of the
-    fn total_tier(&self, unit: &str) -> i128 {
-        self.total_where(|_, class| class == unit)
-    }
-
     /// Summed count of every (lane, class) entry the caller's predicate counts, across every lane
-    /// row (saturating, like the other totals — counts are upstream-controlled). `counts` receives
+    /// row (saturating: counts are upstream-controlled). `counts` receives
     /// the lane name and the class name and answers "does this entry count toward the total". The
     /// contract crate never decides which classes count: the caller passes the declared rule (the
     /// kernel's `units::counts_toward`), so this reader holds no class names of its own.
@@ -661,11 +640,6 @@ impl UsageLedger {
                 .filter(|(class, _)| counts(m.lane.as_str(), class.as_str()))
                 .fold(acc, |acc, (_, v)| acc.saturating_add(*v))
         })
-    }
-
-    /// UNCACHED-INPUT tokens across every lane — the durable counterpart of the `tokens_input`
-    pub fn total_input(&self) -> i128 {
-        self.total_tier(UNIT_INPUT)
     }
 }
 

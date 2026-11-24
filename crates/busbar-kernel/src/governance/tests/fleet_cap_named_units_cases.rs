@@ -534,3 +534,49 @@ async fn a_child_is_not_refused_when_the_fleet_reaches_a_smaller_named_cap_of_th
         "the budget is far from spent: a child is not refused"
     );
 }
+
+/// A count cap that appears in the middle of a window counts what the window already holds. Node
+/// A works the window while the bucket caps only requests (the fleet record opens with no count
+/// figure), its counts reach the store, then the bucket gains a named count cap. Node B, which
+/// holds none of A's counts itself, may then admit only what is left under the cap: the fleet
+/// ledger raises the record's count figure to the window's ledgered count of the newly capped
+/// unit at the first claim under the cap. Without that, the record's figure stays at zero and B
+/// is granted the whole cap again.
+#[tokio::test]
+async fn a_count_cap_added_mid_window_counts_what_the_window_already_holds() {
+    install_fixture();
+    let store = crate::real_store::core().await;
+    let (a, b) = (node(&store).await, node(&store).await);
+    let k = key("vk_bfleet_cap_appears");
+    const BEFORE: u64 = 5;
+    const LATER_CAP: u64 = BEFORE + 2;
+    let uncapped = rates(vec![limit(LimitMetric::Requests, 1_000_000, None)]);
+    assert!(uncapped.groups()[0].buckets[0].unit_caps.is_empty());
+    for n in 1..=BEFORE {
+        assert!(
+            work_on(&a, &uncapped, &k).await,
+            "unit of work {n} is admitted with no count cap"
+        );
+    }
+    a.flush_budgets().await;
+
+    let capped = rates(vec![
+        limit(LimitMetric::Requests, 1_000_000, None),
+        limit(LimitMetric::Unit(POINTS), LATER_CAP, None),
+    ]);
+    let mut admitted = 0;
+    for _ in 0..3 * LATER_CAP {
+        if work_on(&b, &capped, &k).await {
+            admitted += 1;
+        }
+    }
+    assert!(
+        admitted <= LATER_CAP - BEFORE + 1,
+        "the window held {BEFORE} {POINTS} before the cap of {LATER_CAP} appeared, yet the \
+         fleet admitted {admitted} more units of work"
+    );
+    assert!(
+        admitted >= 1,
+        "what is left under the cap is still admitted"
+    );
+}

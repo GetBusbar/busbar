@@ -4550,7 +4550,7 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
                 "security": [{"bearerAuth": []}],
                 "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
                 RESPONSES_KEY: {
-                    "200": {"description": "Budget-window counters + `rate_headroom` (fraction of the tightest RPM/TPM cap left; null = uncapped)"},
+                    "200": {"description": "Budget-window counters + `rate_headroom` (fraction of the tightest rate cap left; null = uncapped)"},
                 }
             }
         }),

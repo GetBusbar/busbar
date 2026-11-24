@@ -282,21 +282,14 @@ fn row_rate_card<'a>(
         .ok_or(MoneyError::NoRateCardInForce { at: wall_at })
 }
 
-fn row_counts(b: &UsageBreakdown) -> impl Iterator<Item = (&'static str, Count)> + '_ {
-    [
-        (busbar_contract::records::UNIT_INPUT, b.tokens_input),
-        (busbar_contract::records::UNIT_OUTPUT, b.tokens_output),
-        (
-            busbar_contract::records::UNIT_CACHE_READ,
-            b.tokens_cache_read,
-        ),
-        (
-            busbar_contract::records::UNIT_CACHE_WRITE,
-            b.tokens_cache_creation,
-        ),
-    ]
-    .into_iter()
-    .filter(|(_, quantity)| !quantity.is_zero())
+/// The breakdown's own nonzero counts, class by class under the names its plane declared: core
+/// names no class. The read path prices a row before it fills `classes`, so a priced row's counts
+/// arrive through the separate class map alone, never twice.
+fn row_counts(b: &UsageBreakdown) -> impl Iterator<Item = (&str, Count)> + '_ {
+    b.classes
+        .iter()
+        .map(|(class, usage)| (class.as_str(), usage.count))
+        .filter(|(_, quantity)| !quantity.is_zero())
 }
 
 pub fn derive_spend_micros_row_at_rate_card(
@@ -336,7 +329,7 @@ pub mod read_path_money {
         row_priced_at_ms,
     };
 
-    pub use crate::v1::contract::UsageBreakdown;
+    pub use crate::v1::contract::{ClassUsage, UsageBreakdown};
 }
 
 /// Epoch milliseconds the process started, stamped once by [`mark_start`].

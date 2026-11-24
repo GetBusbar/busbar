@@ -22,11 +22,27 @@ struct GroupBucketRead {
     #[serde(rename = "pool")]
     scope: Option<String>,
     requests: u64,
-    tokens: u64,
+    units: Vec<UnitCountRead>,
     spend_cents: i64,
     requests_cap: Option<u64>,
     budget_cap: Option<i64>,
     budget_remaining_cents: Option<i64>,
+}
+#[derive(Debug, serde::Deserialize)]
+struct UnitCountRead {
+    unit: String,
+    count: u64,
+}
+
+impl GroupBucketRead {
+    /// The bucket's count of the LLM plane's declared sum (the 1.5.5 `tokens` member, now one
+    /// entry of `units`); zero when the read lists no count for it.
+    fn tokens(&self) -> u64 {
+        self.units
+            .iter()
+            .find(|entry| entry.unit == "tokens")
+            .map_or(0, |entry| entry.count)
+    }
 }
 
 fn usage_group_cfg() -> GroupCfg {
@@ -61,13 +77,12 @@ fn usage_cost(
 ) -> busbar_kernel::cost::CostBasis {
     let card = std::collections::BTreeMap::from([(
         super::admin_usage_history::llm_lane("m"),
-        busbar_kernel::config::RateEntryCfg {
-            input_utok: 10.0,
-            output_utok: 10.0,
-            cache_read_utok: 0.0,
-            cache_write_utok: Some(0.0),
-            ..Default::default()
-        },
+        busbar_kernel::config::RateEntryCfg::of([
+            (busbar_contract::test_units::UNIT_INPUT, 10000),
+            (busbar_contract::test_units::UNIT_OUTPUT, 10000),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 0),
+        ]),
     )]);
     busbar_kernel::cost::CostBasis::resolve_parts(Some(&card), 0, groups)
 }
@@ -92,7 +107,7 @@ fn usage_key(group: &str) -> VirtualKey {
 fn input_toks(n: u64) -> std::collections::BTreeMap<String, u64> {
     let mut m = std::collections::BTreeMap::new();
     if n != 0 {
-        m.insert(busbar_contract::records::UNIT_INPUT.to_string(), n);
+        m.insert(busbar_contract::test_units::UNIT_INPUT.to_string(), n);
     }
     m
 }
@@ -133,9 +148,7 @@ async fn get_group_usage_splits_window_pool_buckets_and_derives_remaining() {
     );
     let mut document = serde_json::json!({
         "providers": {},
-        "pools": {"rate_card": BTreeMap::from([("m", busbar_kernel::config::RateEntryCfg {
-            input_utok: 10.0, output_utok: 10.0, ..Default::default()
-        })])},
+        "pools": {"rate_card": BTreeMap::from([("m", super::admin_usage_history::token_entry(10_000, 10_000, 0, 10_000))])},
         "groups": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
@@ -212,21 +225,21 @@ async fn get_group_usage_splits_window_pool_buckets_and_derives_remaining() {
 
     let day = find("day", None);
     assert_eq!(day.requests, 2);
-    assert_eq!(day.tokens, 150_000);
+    assert_eq!(day.tokens(), 150_000);
     assert_eq!(day.requests_cap, Some(5));
     assert_eq!(day.budget_cap, None);
     assert_eq!(day.budget_remaining_cents, None);
 
     let month = find("month", None);
     assert_eq!(month.requests, 2);
-    assert_eq!(month.tokens, 150_000);
+    assert_eq!(month.tokens(), 150_000);
     assert_eq!(month.spend_cents, 150, "150k tokens at 1c/1k tokens");
     assert_eq!(month.budget_cap, Some(1_000));
     assert_eq!(month.budget_remaining_cents, Some(850));
 
     let frontier = find("month", Some("frontier"));
     assert_eq!(frontier.requests, 1);
-    assert_eq!(frontier.tokens, 100_000);
+    assert_eq!(frontier.tokens(), 100_000);
     assert_eq!(frontier.spend_cents, 100);
     assert_eq!(frontier.budget_cap, Some(500));
     assert_eq!(frontier.budget_remaining_cents, Some(400));
@@ -321,9 +334,7 @@ async fn get_group_usage_unknown_group_not_found() {
     );
     let mut document = serde_json::json!({
         "providers": {},
-        "pools": {"rate_card": BTreeMap::from([("m", busbar_kernel::config::RateEntryCfg {
-            input_utok: 10.0, output_utok: 10.0, ..Default::default()
-        })])},
+        "pools": {"rate_card": BTreeMap::from([("m", super::admin_usage_history::token_entry(10_000, 10_000, 0, 10_000))])},
         "groups": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
@@ -413,9 +424,7 @@ async fn get_group_usage_governance_off_zero_usage_caps_projected() {
     );
     let mut document = serde_json::json!({
         "providers": {},
-        "pools": {"rate_card": BTreeMap::from([("m", busbar_kernel::config::RateEntryCfg {
-            input_utok: 10.0, output_utok: 10.0, ..Default::default()
-        })])},
+        "pools": {"rate_card": BTreeMap::from([("m", super::admin_usage_history::token_entry(10_000, 10_000, 0, 10_000))])},
         "groups": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
@@ -466,7 +475,7 @@ async fn get_group_usage_governance_off_zero_usage_caps_projected() {
     );
     for b in &view.buckets {
         assert_eq!(b.requests, 0, "governance off = zero usage ({b:?})");
-        assert_eq!(b.tokens, 0);
+        assert_eq!(b.tokens(), 0);
         assert_eq!(b.spend_cents, 0);
         assert_eq!(
             b.budget_remaining_cents, b.budget_cap,

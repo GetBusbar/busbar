@@ -299,7 +299,7 @@ impl From<busbar_kernel::config::transaction::TxnError> for AdminError {
 /// at revision N reads `api_revision >= N`, and an engine that reports no `api_revision` predates
 /// revision 1. Prose changes (descriptions, summaries, examples, titles) do not move it. The test
 /// `api_revision_moves_with_the_document_shape` pins it to a digest of the document's structure.
-pub const ADMIN_API_REVISION: u32 = 22;
+pub const ADMIN_API_REVISION: u32 = 23;
 
 /// `GET /api/v1/admin/info`: this node's identity (ADMIN-API-1.6 §10.1), the admin API
 /// revision it serves and the compiled-in build proof. Every admin credential reads it, so it names
@@ -878,12 +878,9 @@ pub struct GroupBucketUsageView {
     pub member_set: Option<String>,
     /// Requests admitted this window (the requests-limit truth: failures are not refunded).
     pub requests: u64,
-    /// Total tokens ledgered this window (all tiers).
-    #[cfg_attr(
-        feature = "openapi-schema",
-        schemars(with = "f64", extend("x-busbar-count-scale" = 6))
-    )]
-    pub tokens: busbar_contract::count::Count,
+    /// The bucket's count this window of each sum a plane declares, in the unit list's order,
+    /// under the name the plane declares it.
+    pub units: Vec<UnitCountView>,
     /// Spend derived at read time from the ledger's counts, each priced at the rate card in force
     /// when it was earned, in minor units (hundredths of the cost unit), as a JSON integer
     /// truncated toward zero from the exact sum.
@@ -891,8 +888,8 @@ pub struct GroupBucketUsageView {
     /// The bucket's caps, when configured (absent = uncapped on that metric).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub requests_cap: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tokens_cap: Option<u64>,
+    /// Every count cap the bucket enforces, by its unit's name (empty when it caps none).
+    pub unit_caps: Vec<UnitCapView>,
     /// The budget cap, in minor units (hundredths of the cost unit), as configured; compared with
     /// `spend_cents`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -900,6 +897,45 @@ pub struct GroupBucketUsageView {
     /// Minor units left under `budget_cap` (floored at 0); absent when no budget cap is set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub budget_remaining_cents: Option<i64>,
+}
+
+/// One unit's count in a usage view: the unit's name as its plane declares it and its exact
+/// count.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
+pub struct UnitCountView {
+    /// The unit's name, as the plane that ledgers it declares it.
+    pub unit: String,
+    /// The unit's count, an exact scale-6 decimal quantity.
+    #[cfg_attr(
+        feature = "openapi-schema",
+        schemars(with = "f64", extend("x-busbar-count-scale" = 6))
+    )]
+    pub count: busbar_contract::count::Count,
+}
+
+impl UnitCountView {
+    /// The views of a usage read's per-unit counts, in their order.
+    #[must_use]
+    pub fn list(units: &[(&'static str, busbar_contract::count::Count)]) -> Vec<Self> {
+        units
+            .iter()
+            .map(|&(unit, count)| Self {
+                unit: unit.to_owned(),
+                count,
+            })
+            .collect()
+    }
+}
+
+/// One count cap of a bucket in a usage view: the unit it caps and the cap per window.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
+pub struct UnitCapView {
+    /// The capped unit's name, as the limit names it.
+    pub unit: String,
+    /// The cap per window, in whole units.
+    pub cap: u64,
 }
 
 /// The transport half of a `HookView`. As of 1.5.0 a hook is EITHER a compiled-in kind (no
@@ -1345,24 +1381,11 @@ pub struct ClassUsage {
 /// The raw consumption counts + the derived spend estimate: the one shape shared by `total`,
 /// `by_member` rows, and `by_key` rows, so a consumer writes ONE aggregation reader.
 ///
-/// The four `tokens_*` members are read-path accounting only (the legacy ledger columns the
-/// pricing reads, and their derived totals); they are never served. Every counted class,
-/// those four included under their unit words, is served in `classes` (D3, D4b).
+/// Every counted class is served in `classes` under the name its plane declared (D3, D4b); the
+/// breakdown names no class of its own.
 #[derive(Debug, Clone, Default, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 pub struct UsageBreakdown {
-    #[serde(skip)]
-    #[cfg_attr(feature = "openapi-schema", schemars(skip))]
-    pub tokens_input: busbar_contract::count::Count,
-    #[serde(skip)]
-    #[cfg_attr(feature = "openapi-schema", schemars(skip))]
-    pub tokens_output: busbar_contract::count::Count,
-    #[serde(skip)]
-    #[cfg_attr(feature = "openapi-schema", schemars(skip))]
-    pub tokens_cache_read: busbar_contract::count::Count,
-    #[serde(skip)]
-    #[cfg_attr(feature = "openapi-schema", schemars(skip))]
-    pub tokens_cache_creation: busbar_contract::count::Count,
     pub requests: u64,
     /// Busbar's derived cost estimate in MICRO-units of the ABSTRACT cost unit (1e-6 unit -
     /// integer math, sub-cent precise, no float drift), recomputed at read time from the counts x

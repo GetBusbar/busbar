@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
-use busbar_contract::records::UNIT_INPUT;
+use busbar_contract::test_units::UNIT_INPUT;
 use busbar_kernel::governance::{metering_bucket, SECS_PER_DAY, WINDOW_DAY};
 use busbar_kernel_ledger::cost::RawRateEra;
 
@@ -45,17 +45,19 @@ fn raw_cost_in(
             ..Default::default()
         },
     );
-    let card = BTreeMap::from([(
-        RAW_MODEL.to_string(),
-        busbar_kernel::config::RateEntryCfg {
-            input_utok: rate,
-            units: BTreeMap::from([(
-                OPEN_UNIT.to_string(),
-                busbar_kernel_ledger::cost::UnitRate::from_whole_micros(OPEN_UNIT_MICROS).unwrap(),
-            )]),
-            ..Default::default()
-        },
-    )]);
+    let card = BTreeMap::from([(RAW_MODEL.to_string(), {
+        // Every token class written, as a 1.5.5 entry pricing only its input became: output
+        // and cache reads at 0, cache writes at the input rate.
+        let input = busbar_kernel_ledger::cost::representable_nano_rate(rate)
+            .expect("a whole number of nano-units");
+        busbar_kernel::config::RateEntryCfg::of([
+            (UNIT_INPUT, input),
+            (busbar_contract::test_units::UNIT_OUTPUT, 0),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, input),
+            (OPEN_UNIT, OPEN_UNIT_MICROS * 1_000),
+        ])
+    })]);
     CostBasis::resolve_parts(Some(&card), fee, &groups)
 }
 
@@ -123,6 +125,9 @@ fn accrue(
 
 #[tokio::test]
 async fn exact_opening_and_same_timestamp_cards_survive_later_day_and_restart() {
+    // The reads below name the fallback plane's sum `tokens`, which a plane image declares in
+    // production: this case declares it (core derives no sum of its own).
+    busbar_kernel::governance::units::install_fixture_plane_units();
     let (holder, _serial) = holder_opening(raw_card(1.0, OPENING_FEE)).await;
     holder.1.store(true, std::sync::atomic::Ordering::Relaxed);
     let store = real_store::core().await;
@@ -169,7 +174,11 @@ async fn exact_opening_and_same_timestamp_cards_survive_later_day_and_restart() 
             .await
             .unwrap();
         assert_eq!(key_read, group_read);
-        (key_read.tokens, key_read.requests, key_read.spend_cents)
+        (
+            key_read.unit_count("tokens"),
+            key_read.requests,
+            key_read.spend_cents,
+        )
     };
     assert_eq!(
         reads(&gov).await,
@@ -327,6 +336,8 @@ async fn exact_opening_and_same_timestamp_cards_survive_later_day_and_restart() 
 
 #[tokio::test]
 async fn day_amendment_reprices_only_the_matching_part_of_month_and_lifetime_budgets() {
+    // The usage reads name the fallback plane's sum `tokens`: declared here, as a plane image would.
+    busbar_kernel::governance::units::install_fixture_plane_units();
     use busbar_kernel::config::groups::LimitWindow;
     use busbar_kernel::governance::WINDOW_MONTH;
 
@@ -359,7 +370,10 @@ async fn day_amendment_reprices_only_the_matching_part_of_month_and_lifetime_bud
             .unwrap();
         assert_eq!(key_view, month);
         assert_eq!(key_view.requests, 2);
-        assert_eq!(key_view.tokens, busbar_contract::Count::from(2 * RAW_COUNT));
+        assert_eq!(
+            key_view.unit_count("tokens"),
+            busbar_contract::Count::from(2 * RAW_COUNT)
+        );
         assert_eq!(key_view.spend_cents, cents);
     };
     assert_spend(&gov, 30).await;
@@ -462,6 +476,8 @@ async fn malformed_versioned_budget_provenance_refuses_instead_of_repricing_as_l
 
 #[tokio::test]
 async fn open_route_cancel_and_session_cleanup_keep_the_admissions_original_entry() {
+    // The usage read names the fallback plane's sum `tokens`: declared here, as a plane image would.
+    busbar_kernel::governance::units::install_fixture_plane_units();
     use busbar_contract::abi::plane::UnitCount;
     use busbar_contract::caps::{CallId, OriginKind, ReasonCode};
     use busbar_contract::measurement::UNITS_REPORTED;
@@ -555,7 +571,11 @@ async fn open_route_cancel_and_session_cleanup_keep_the_admissions_original_entr
         .unwrap()
         .unwrap();
     assert_eq!(
-        (usage.tokens, usage.requests, usage.spend_cents),
+        (
+            usage.unit_count("tokens"),
+            usage.requests,
+            usage.spend_cents
+        ),
         (busbar_contract::Count::from(4 * RAW_COUNT), 4, 81)
     );
     gov.flush_budgets_final().await;
@@ -581,6 +601,8 @@ async fn open_route_cancel_and_session_cleanup_keep_the_admissions_original_entr
 
 #[tokio::test]
 async fn scoped_pool_and_ancestor_buckets_keep_exact_raw_counts_and_partial_corrections() {
+    // The usage reads name the fallback plane's sum `tokens`: declared here, as a plane image would.
+    busbar_kernel::governance::units::install_fixture_plane_units();
     use busbar_contract::records::ScopeRef;
     use busbar_kernel::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
     const POOL: &str = "raw-pool";
@@ -696,7 +718,7 @@ async fn scoped_pool_and_ancestor_buckets_keep_exact_raw_counts_and_partial_corr
             .await
             .unwrap();
         assert_eq!(
-            (read.tokens, read.requests, read.spend_cents),
+            (read.unit_count("tokens"), read.requests, read.spend_cents),
             if other {
                 (busbar_contract::Count::ZERO, 0, 0)
             } else {
@@ -724,7 +746,11 @@ async fn scoped_pool_and_ancestor_buckets_keep_exact_raw_counts_and_partial_corr
         .unwrap()
         .unwrap();
     assert_eq!(
-        (usage.tokens, usage.requests, usage.spend_cents),
+        (
+            usage.unit_count("tokens"),
+            usage.requests,
+            usage.spend_cents
+        ),
         (busbar_contract::Count::from(CORRECTED_COUNT), 1, 9)
     );
 }
