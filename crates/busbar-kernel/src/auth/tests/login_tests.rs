@@ -1048,9 +1048,9 @@ fn a_step_past_the_deadline_warns_busbar_4069_not_4002() {
 
 /// Review 2B point 4: `POST /auth/token` enters the hosted credential-form seam only when this
 /// generation serves a credential (form) login: a bound method whose login kind is credential.
-/// With [`CREDENTIAL_LOGIN_OFFERED`] false the bind refuses every credential login, so no served
-/// generation has one and every POST goes straight to the headless exchange; a generation with no
-/// hosted login, or only redirect logins, enters it neither.
+/// A credential login is bound only when the bind accepted its image
+/// ([`CREDENTIAL_LOGIN_OFFERED`]); a generation with no hosted login, or only redirect logins,
+/// enters it neither, and every POST goes straight to the headless exchange.
 #[test]
 fn the_credential_form_seam_is_entered_only_for_a_bound_credential_login() {
     let mut none = (*crate::inbound::native::tests::app()).clone();
@@ -1062,7 +1062,7 @@ fn the_credential_form_seam_is_entered_only_for_a_bound_credential_login() {
     );
     assert!(
         credential_form_served(&bound_app(RecordingPort::new(FB_LOGIN_CREDENTIAL))),
-        "a bound credential login (offered, as the held LDAP pin bump offers it)"
+        "a bound credential login (offered)"
     );
 }
 

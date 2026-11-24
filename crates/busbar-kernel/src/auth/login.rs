@@ -330,18 +330,18 @@ pub fn unserved_at_validate(
     crate::off_path::auth::login::unserved_at_validate(auth, described)
 }
 
-/// FINISH-g4 point 8 (designer 2, 13:51): whether hosted credential (form) sign-in, LDAP's, is
-/// offered. `false` while the LDAP plugin's TLS-only bind and no-enumeration fixes sit on an
-/// unmerged plugin branch: the auth ABI carries no login contract version core could require, so
-/// the bind refuses `browser_login` for every credential login image (BUSBAR-3178). The held pin
-/// bump (engine `g4/ldap-pin-held`) sets it `true` with the pin that carries the fixes.
-pub const CREDENTIAL_LOGIN_OFFERED: bool = false;
+/// Whether hosted credential (form) sign-in, LDAP's, is offered. `true`: a `browser_login` on a
+/// provider whose native auth image declares a credential login binds like a redirect login, with
+/// the LDAP plugin version pinned in `scripts/ci-product-pins.json` (TLS-only bind, no user
+/// enumeration, stable subject). `false` would make the bind refuse `browser_login` for every
+/// credential login image (BUSBAR-3178).
+pub const CREDENTIAL_LOGIN_OFFERED: bool = true;
 
 /// Whether this generation serves a hosted credential (form) login: a bound method whose login
 /// kind is credential. Only then does `POST /auth/token` enter the credential-form seam; otherwise
 /// every POST is the headless exchange's, and no credential work (cookie, form body) is done for
-/// it. With [`CREDENTIAL_LOGIN_OFFERED`] false the bind refuses every credential login, so no
-/// served generation has one.
+/// it. A credential login is bound only when the bind accepted its image
+/// ([`CREDENTIAL_LOGIN_OFFERED`]); the router reads this once, when it is assembled.
 pub(crate) fn credential_form_served(app: &App) -> bool {
     app.login_methods.methods.values().any(|m| {
         m.door
@@ -405,8 +405,8 @@ pub fn loopback_http_host(host: &str) -> bool {
         || bare.eq_ignore_ascii_case("localhost")
 }
 
-/// [`bind_native_logins`] with hosted credential sign-in offered, as the held LDAP pin bump will
-/// offer it: the kernel's own tests of the credential door run against it.
+/// [`bind_native_logins`] with hosted credential sign-in offered explicitly, independent of
+/// [`CREDENTIAL_LOGIN_OFFERED`]: the kernel's own tests of the credential door run against it.
 #[cfg(test)]
 pub(crate) fn bind_native_logins_offering_credential<'a>(
     app: &App,

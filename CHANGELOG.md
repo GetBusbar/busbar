@@ -34,17 +34,14 @@ All notable changes to Busbar are documented here. The format is based on
 - **Hook signal, export stream and export field names are kind-generic.**
   1.6.0 Changed: core names kinds, never a plugin, so the names that carried a plugin word moved: signals `requested_model` to `requested_member` and `response_tokens_out` to `response_units_out`; streams `decisions` to `routing`, `prompts` to `request_content`, `completions` to `response_content`; fields `pool` to `member_set`, `model` to `member`, `model_requested` and `model_served` to `member_requested` and `member_served`, `tokens_in` and `tokens_out` to `units_in` and `units_out`, `messages` to `request_items`, `finish_reason` to `end_reason`. Stream numbers and field bits are unchanged. 1.6.0 Removed: the `request_tool_count` hook signal, the `REQUEST_HAS_TOOLS` request flag and the `PJ_TOOL_COUNT` projection fact (a plane states such a count as its own projection field); hook signal bits after it move down by one. Hook and export plugins rebuild; the full 1.5.5 to 1.6.0 table is in [the upgrade guide](docs/migration-1.6.md#hook-signal-export-stream-and-export-field-names) and [the plugin SDK guide](docs/migration-1.6.md#hook-signal-export-stream-and-export-field-names).
 
-- **Hosted GitHub and OIDC sign-in through native auth plugins.**
+- **Hosted GitHub, OIDC and LDAP sign-in through native auth plugins.**
   1.6.0 Changed: a native auth plugin that declares login serves hosted sign-in at `/auth/token`
   when its provider has a `browser_login` block. GitHub and OIDC sign in by redirect: Busbar
   creates the state and nonce and checks the state before the plugin is called; the plugin checks the
   nonce against the identity provider's answer. Busbar accepts each sign-in once, sends the browser
   only to the origin of the authorization endpoint the provider's settings name (`authorize_base`,
   `authorization_endpoint` or `authorize_url`; no other setting qualifies, an OIDC `issuer` included), limits redirect sign-in begins per source, and
-  returns the browser to `<public_url>/auth/token`. Hosted LDAP sign-in (Busbar's
-  username and password form) is not offered in this release: a `browser_login` on a provider
-  whose plugin offers a credential form login is refused at boot and reload (BUSBAR-3178) until
-  the LDAP plugin version with its TLS-only bind and no-enumeration fixes ships. Hosted sign-in needs top-level `public_url` set to
+  returns the browser to `<public_url>/auth/token`. LDAP signs in through Busbar's username and password form, which forwards only those two fields to the plugin. Hosted sign-in needs top-level `public_url` set to
   an absolute `https` URL (`http` only for a loopback host) and `auth.signing_key`; boot and reload
   are refused without either. A provider whose plugin declares no login is refused at boot and reload while it has
   `browser_login`; a redirect provider whose settings name no authorization endpoint (GitHub: set
@@ -131,7 +128,7 @@ All notable changes to Busbar are documented here. The format is based on
   set `client_address.trusted_proxies` and select the forwarded header with `client_address.header`
   so the limiter can identify each client. [Client address](docs/configuration.md#client_address)
 
-  The hosted credential form at `/auth/token`, which this release does not offer for LDAP, has
+  The hosted credential form at `/auth/token` (LDAP's) has
   these protections:
   - Hosted credential sign-in refuses the 4th failed attempt for one account within 15 minutes with 429 "Too many sign-in attempts" and Retry-After, without contacting the directory.
   - Hosted credential sign-in limits each client source (20 failures per 15 minutes per IPv4 address or IPv6 /64, with /48 and /32 aggregates, 30 submissions per minute) and answers 429 with Retry-After.
