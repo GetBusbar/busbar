@@ -183,6 +183,11 @@ async fn exchange<P: Reply>(
     admission: &dyn Admission,
     reply: &mut P,
 ) -> Result<(), NeedErr> {
+    // PLUGIN-URL-CREDENTIAL, the second lock: no userinfo and no '@' after the authority would end, whatever
+    // the WHATWG reading of the URL makes of it.
+    if busbar_contract::net::dest_holds_userinfo(req.need.url) {
+        return Err(NeedErr::Invalid);
+    }
     let url = super::judge::parse_fetch_url(req.need.url)?;
     let https = match url.scheme() {
         "https" => true,
