@@ -1111,8 +1111,7 @@ fn a_providers_insecure_transport_is_its_binding_s_accept_for_a_loopback_token_u
          insecure_transport: { accept: plaintext, reason: \"catalog\" }\n",
         &crate::config::Grammar::empty(),
     )
-    .err()
-    .expect("a catalog stating insecure_transport is refused")
+    .expect_err("a catalog stating insecure_transport is refused")
     .to_string();
     assert!(
         refusal.contains("`p.insecure_transport`")

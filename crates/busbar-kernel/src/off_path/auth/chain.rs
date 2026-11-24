@@ -203,14 +203,6 @@ impl AuthMiddleware {
         names
     }
 
-    #[must_use]
-    pub fn position_calls(&self, provider: &str) -> Option<std::sync::Arc<dyn AuthCalls>> {
-        self.chain
-            .iter()
-            .find(|e| e.provider == provider)
-            .map(|e| std::sync::Arc::clone(&e.calls))
-    }
-
     /// The instances the chain holds for `provider` (all, for `None`), in chain order: the admin
     /// flush refreshes each distinct one once ([`instances::flush_distinct`]).
     pub(crate) fn chain_instances<'a>(

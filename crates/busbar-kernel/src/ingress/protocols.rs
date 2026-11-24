@@ -10,11 +10,6 @@ pub fn residual_default_wire_format() -> Option<&'static str> {
     None
 }
 
-pub fn vendor_auth_failure_message(proto: &str) -> &'static str {
-    let _ = proto;
-    "authentication failed"
-}
-
 pub fn quota_exceeded_status(proto: &str) -> u16 {
     let _ = proto;
     429
