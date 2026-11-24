@@ -316,7 +316,12 @@ impl GovState {
         use crate::off_path::governance::correction_cells::NodeCorrectionCells;
         // The correction writes THIS node's correction rows (C2): the node boot took and
         // published. Before boot has published one, nothing can be written: refused, unapplied.
-        let Some(node) = crate::persistence::boot_identity::live().map(|live| live.node()) else {
+        let live = crate::persistence::boot_identity::live().map(|live| live.node());
+        // The kernel's own tests boot no node (boot publishes it in the root crate): there a
+        // GovState corrects as journal node [`KERNEL_TEST_NODE`]. Every other build: boot's node.
+        #[cfg(test)]
+        let live = live.or(Some(KERNEL_TEST_NODE));
+        let Some(node) = live else {
             return Ok(Err(AdjustRefused::Preparation {
                 reason: "usage correction refused: this process has no node yet (boot takes one)"
                     .into(),
@@ -388,6 +393,10 @@ pub(crate) fn nonzero(
         .filter(|(_, count)| **count != Count::ZERO)
         .map(|(class, count)| (class.as_str(), *count))
 }
+
+/// The journal node a kernel test's GovState corrects as (no boot publishes one there; never 0).
+#[cfg(test)]
+pub(crate) const KERNEL_TEST_NODE: u64 = 1;
 
 pub(crate) fn check_epoch(at: u64, now: u64) -> Result<(), AdjustRefused> {
     if at > now {
