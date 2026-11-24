@@ -205,6 +205,13 @@ pub enum Format {
 /// is whether the record-format chain has a step from `f`.
 #[must_use]
 pub fn classify(bytes: &[u8], has_step: impl Fn(u32) -> bool) -> Format {
+    classify_as(bytes, RECORD_FORMAT, has_step)
+}
+
+/// [`classify`] as a build that writes record format `reader` judges it: the same rule every build
+/// runs, so a test can show what a build at the previous format (2, before THE MONEY SWITCH) makes
+/// of a store this build opened ([`Format::Newer`]: refused before any write).
+fn classify_as(bytes: &[u8], reader: u32, has_step: impl Fn(u32) -> bool) -> Format {
     if bytes.len() != 80 {
         return Format::Corrupt;
     }
@@ -223,11 +230,11 @@ pub fn classify(bytes: &[u8], has_step: impl Fn(u32) -> bool) -> Format {
         return Format::Corrupt;
     }
     let tail = word(72);
-    if format > RECORD_FORMAT || tail > RECORD_FORMAT {
+    if format > reader || tail > reader {
         return Format::Newer;
     }
     match tail {
-        0 if format == RECORD_FORMAT => Format::Current,
+        0 if format == reader => Format::Current,
         0 if has_step(format) => Format::Older(format),
         to if to == format + 1 && has_step(format) => Format::Migrating { from: format, to },
         0 => Format::Unsupported,

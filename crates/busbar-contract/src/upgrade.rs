@@ -59,7 +59,8 @@ pub const RELEASES: &[Release] = &[
     Release {
         release: "1.6.0",
         config: 1,
-        records: 2,
+        // 3: THE MONEY SWITCH (busbar-migrate `RECORD_FORMAT`; a pre-switch build refuses it).
+        records: 3,
         oldest: 0,
     },
 ];

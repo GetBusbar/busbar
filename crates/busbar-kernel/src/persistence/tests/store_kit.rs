@@ -646,12 +646,14 @@ impl Side {
 
 // ---- #319 r4: record-format migration over the store's own serialization -------------------
 
-/// The kit exercises a 1 -> 2 opening, payload page and final publication on each backend.
+/// The kit exercises a 1 -> 2 opening, payload page and final publication on each backend. It
+/// claims every step from 1 to [`RECORD_FORMAT`] (admission opens a format only when the whole
+/// chain to the current one is there; 3 since THE MONEY SWITCH) and publishes from the 1 -> 2 step.
 struct KitChain;
 
 impl FormatChain for KitChain {
     fn has_step(&self, from: u32) -> bool {
-        from == 1
+        (1..RECORD_FORMAT).contains(&from)
     }
     fn initial_cursor(&self, from: u32) -> Option<Vec<u8>> {
         (from == 1).then(|| b"kit-cursor@0".to_vec())
