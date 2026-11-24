@@ -86,9 +86,16 @@ fn install_auth_plugin(dir: &Path) {
 /// The MCP plane's own section: `format: 2`, its resource facts, then `servers` (the upstream
 /// registrations). The plane refuses settings that carry no `format` (plane-tools `migrate::settle`),
 /// so each registration (written at the section's indent) is indented once more under `servers`.
+/// With no registrations `servers` is left out: a bare `servers:` is YAML null, and the kernel
+/// refuses a registration map that is not an object (BUSBAR-9007 `/servers/*`).
 fn plane_section(servers: &str) -> String {
+    let section =
+        include_str!("fixtures/stdio_plane_section.yaml").replace("{canonical}", canonical());
+    if servers.trim().is_empty() {
+        return section;
+    }
     let servers: String = servers.lines().map(|line| format!("  {line}\n")).collect();
-    include_str!("fixtures/stdio_plane_section.yaml").replace("{canonical}", canonical()) + &servers
+    section + "  servers:\n" + &servers
 }
 
 /// The budget battery's one registration (`ws`, its operator prompt asking the caller first).
