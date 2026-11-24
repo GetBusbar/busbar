@@ -18,34 +18,34 @@ fn rejected_display_carries_the_reason() {
 
 #[test]
 fn fips_backend_stays_linked_until_the_last_guard_is_dropped() {
-    assert!(!fips_backend_linked());
+    assert!(!fips_backend_selected());
     let first = FipsBackend::link();
     let second = FipsBackend::link();
-    assert!(fips_backend_linked());
+    assert!(fips_backend_selected());
 
     drop(first);
-    assert!(fips_backend_linked());
+    assert!(fips_backend_selected());
 
     drop(second);
-    assert!(!fips_backend_linked());
+    assert!(!fips_backend_selected());
 }
 
 #[test]
 fn fips_backend_guard_is_local_to_the_thread_that_links_it() {
     let parent = FipsBackend::link();
     std::thread::spawn(|| {
-        assert!(!fips_backend_linked());
+        assert!(!fips_backend_selected());
         let child = FipsBackend::link();
-        assert!(fips_backend_linked());
+        assert!(fips_backend_selected());
         drop(child);
-        assert!(!fips_backend_linked());
+        assert!(!fips_backend_selected());
     })
     .join()
     .expect("FIPS guard assertions failed on child thread");
 
-    assert!(fips_backend_linked());
+    assert!(fips_backend_selected());
     drop(parent);
-    assert!(!fips_backend_linked());
+    assert!(!fips_backend_selected());
 }
 
 #[test]
