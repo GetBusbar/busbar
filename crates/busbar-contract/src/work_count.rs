@@ -77,6 +77,26 @@ static SHARED_LOCKS: AtomicU64 = AtomicU64::new(0);
 static PLANE_ANSWERS: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "test-support")]
 static PLANE_ANSWER_WALKS: AtomicU64 = AtomicU64::new(0);
+/// Store round trips answered on a thread [`tag_this_thread`] marked (MAIN-RUNTIME: the main thread).
+#[cfg(feature = "test-support")]
+static STORE_ROUND_TRIPS_TAGGED: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "test-support")]
+thread_local! {
+    static TAGGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Mark the calling thread: from now on its store round trips are also counted in
+/// [`tagged_store_round_trips`]. A test tags the thread that drives `main`'s `block_on`.
+#[cfg(feature = "test-support")]
+pub fn tag_this_thread() {
+    TAGGED.with(|tagged| tagged.set(true));
+}
+
+/// Store round trips answered on a tagged thread, process-wide.
+#[cfg(feature = "test-support")]
+pub fn tagged_store_round_trips() -> u64 {
+    STORE_ROUND_TRIPS_TAGGED.load(Ordering::Relaxed)
+}
 #[cfg(feature = "test-support")]
 static UPSTREAM_CONNECTS: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "test-support")]
@@ -110,8 +130,13 @@ pub fn tally(work: Work) {
                 let slot = crate::kinds::codes::KindCode::from_raw(code).map_or(0, |k| k as usize);
                 &CROSSINGS_OF[slot]
             }
-            Work::StoreRoundTrip => &STORE_ROUND_TRIPS,
             Work::StoreCommit => &STORE_COMMITS,
+            Work::StoreRoundTrip => {
+                if TAGGED.with(std::cell::Cell::get) {
+                    STORE_ROUND_TRIPS_TAGGED.fetch_add(1, Ordering::Relaxed);
+                }
+                &STORE_ROUND_TRIPS
+            }
             Work::ClockRead => &CLOCK_READS,
             Work::SharedLock => &SHARED_LOCKS,
             Work::PlaneAnswer => &PLANE_ANSWERS,
