@@ -136,15 +136,15 @@ pub(crate) fn distribution_line() -> String {
     distribution_text(env!("BUSBAR_DISTRIBUTION"), env!("BUSBAR_LINKED_PLUGINS"))
 }
 
-pub(crate) fn distribution_text(package: &str, linked: &str) -> String {
-    let linked: Vec<&str> = linked.split_whitespace().collect();
-    if linked.is_empty() {
+pub(crate) fn distribution_text(package: &str, images: &str) -> String {
+    let names: Vec<&str> = images.split_whitespace().collect();
+    if names.is_empty() {
         format!("distribution: core-host package={package} linked=0 (no plugin linked; plugins load from plugins.dir)")
     } else {
         format!(
             "distribution: {package} linked={} {}",
-            linked.len(),
-            linked.join(" ")
+            names.len(),
+            names.join(" ")
         )
     }
 }
