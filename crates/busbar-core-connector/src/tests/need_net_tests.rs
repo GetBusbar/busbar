@@ -369,6 +369,85 @@ async fn a_peer_that_hangs_up_mid_handshake_is_closed_not_a_tls_failure() {
         "a hang-up during the handshake is no TLS-failure observation"
     );
 }
+
+/// BUSBAR-5047 is a verification failure's line only: a far end that hangs up mid-handshake is a
+/// dropped connection, and writes no 5047 line and no `egress.tls_verification_failed` record.
+#[tokio::test]
+async fn a_hang_up_mid_handshake_writes_no_5047() {
+    crate::conns::egress_audit::capture::install();
+    let (l, addr) = listener().await;
+    tokio::spawn(async move {
+        let (mut s, _) = l.accept().await.unwrap();
+        let mut hello = [0u8; 64];
+        let _ = s.read(&mut hello).await;
+        drop(s);
+    });
+    let io = test_io();
+    let addrs = [addr];
+    let dest = "hang-up-5047.test:443";
+    let got = io
+        .dial(Dial {
+            instance: 7,
+            dest,
+            route: super::super::judge::Route {
+                addrs: addrs.to_vec(),
+                tunnel: None,
+            },
+            unix: None,
+            tls: Some(plan("hang-up-5047.test", None, false)),
+            timeout: BUDGET,
+        })
+        .await;
+    assert_eq!(got.err(), Some(NeedErr::Closed));
+    assert_eq!(
+        crate::conns::egress_audit::capture::of(dest),
+        Vec::new(),
+        "a hang-up is no verification failure"
+    );
+}
+
+/// BUSBAR-5047 on the need path (docs/diagnostics.md): a far end whose certificate chains to no root the
+/// need trusts is refused as a TLS failure, and the refusal writes one coded line naming the dialled host,
+/// no matched `advanced.tls.destinations` entry, the bundled roots and never a certificate body.
+#[tokio::test]
+async fn a_need_dial_to_an_untrusted_certificate_writes_5047() {
+    crate::conns::egress_audit::capture::install();
+    let (_ca, acceptor) = tls_server(&["untrusted-5047.test"]);
+    let (l, addr) = listener().await;
+    serve_tls_echo(l, acceptor);
+    let io = test_io();
+    let addrs = [addr];
+    // Its own host: the per-host limiter is process-wide, and no other test dials this one.
+    let dest = "untrusted-5047.test:443";
+    let got = io
+        .dial(Dial {
+            instance: 7,
+            dest,
+            route: super::super::judge::Route {
+                addrs: addrs.to_vec(),
+                tunnel: None,
+            },
+            unix: None,
+            tls: Some(plan("untrusted-5047.test", None, false)),
+            timeout: BUDGET,
+        })
+        .await;
+    assert_eq!(got.err(), Some(NeedErr::Tls), "a private CA is not trusted");
+
+    let host = crate::conns::egress_audit::shown(dest);
+    let lines = crate::conns::egress_audit::capture::of(host);
+    assert_eq!(lines.len(), 1, "one BUSBAR-5047 line for {host}: {lines:?}");
+    let line = &lines[0];
+    assert_eq!(line.matched, "-", "no destination entry matched");
+    assert_eq!(line.anchors, "roots", "no operator anchor is in force");
+    assert!(!line.reason.is_empty(), "the line states why: {line:?}");
+    for body in ["BEGIN CERTIFICATE", "MII"] {
+        assert!(
+            !line.reason.contains(body) && !line.message.contains(body),
+            "no certificate body is written: {line:?}"
+        );
+    }
+}
 #[tokio::test]
 async fn a_peer_that_does_not_speak_tls_is_a_tls_failure() {
     let (l, addr) = listener().await;

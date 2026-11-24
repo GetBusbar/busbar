@@ -3826,6 +3826,115 @@ mod anchor_seals {
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(far.accepted.load(Ordering::SeqCst), 2);
     }
+
+    /// The far end's `host:port`, as a BUSBAR-5047 line names it.
+    fn shown_host(target: &str) -> String {
+        crate::conns::egress_audit::shown(target).to_owned()
+    }
+
+    /// BUSBAR-5047 (docs/diagnostics.md): a far end whose certificate chains to no root the connector trusts is
+    /// refused at the security stage, and the refusal writes one coded line naming the host, no matched
+    /// `advanced.tls.destinations` entry, the bundled roots and never a certificate body.
+    #[tokio::test]
+    async fn a_native_dial_to_an_untrusted_certificate_writes_5047() {
+        crate::conns::egress_audit::capture::install();
+        let untrusted = Pki::new();
+        let leaf = untrusted.leaf("localhost");
+        let far = tls_far_end(&leaf, None);
+        // Dialled by its address: no destination entry another test installs for `localhost` applies to it.
+        let target = far.target.replacen("localhost", "127.0.0.1", 1);
+        let host = shown_host(&target);
+        let c = anchoring(EgressTrust::default(), false, ReusePosture::NONE);
+        let conn = open_as(&c, (OWNER, NEED), &target, "").expect("opens");
+        assert!(
+            land(&c, OWNER, conn).await.is_err(),
+            "a certificate no trusted root issued is refused"
+        );
+        assert_eq!(
+            c.failure_cause(OWNER, conn).map(|cause| cause.stage),
+            Some(super::super::native_dial::stage::SECURITY),
+            "refused at the security stage"
+        );
+        c.close(OWNER, conn).expect("closed");
+        assert_eq!(far.app_bytes(), 0);
+
+        let lines = crate::conns::egress_audit::capture::of(&host);
+        assert_eq!(lines.len(), 1, "one BUSBAR-5047 line for {host}: {lines:?}");
+        let line = &lines[0];
+        assert_eq!(line.matched, "-", "no destination entry matched");
+        assert_eq!(line.anchors, "roots", "no operator anchor is in force");
+        assert!(!line.reason.is_empty(), "the line states why: {line:?}");
+        for body in ["BEGIN CERTIFICATE", "MII"] {
+            assert!(
+                !line.reason.contains(body) && !line.message.contains(body),
+                "no certificate body is written: {line:?}"
+            );
+        }
+    }
+
+    /// BUSBAR-5047 on a pin mismatch: the destination's sealed key pin names another key than the one the far
+    /// end serves; the dial is refused and the line names the matched `advanced.tls.destinations` entry and the
+    /// fingerprint of the operator anchor in force for it.
+    #[tokio::test]
+    async fn a_pin_mismatch_writes_5047_with_the_anchor_fingerprint() {
+        crate::conns::egress_audit::capture::install();
+        let pki = Pki::new();
+        let served = pki.leaf("localhost");
+        let far = tls_far_end(&served, None);
+        let host = shown_host(&far.target);
+        let c = anchoring(pki.trust(), false, ReusePosture::NONE);
+        // The operator's destination entry for the host, its anchor the far end's own root.
+        let cfg: busbar_kernel::config::tls::OutboundTlsCfg =
+            busbar_contract::yaml::from_str(&format!(
+                "destinations:\n  - match: localhost\n    trust_anchors: [{:?}]\n",
+                pki.pem
+            ))
+            .expect("outbound.tls parses");
+        let store =
+            crate::tls::store::TrustStore::build(&cfg, std::time::SystemTime::now(), &|_: &str| {
+                None
+            })
+            .expect("the trust store");
+        c.install_trust_store(Arc::new(store));
+        c.anchor(
+            OWNER,
+            NEED,
+            "",
+            &far.target,
+            &pinned(&pki.leaf("localhost")),
+        )
+        .expect("sealed to another key");
+        let conn = open_as(&c, (OWNER, NEED), &far.target, "").expect("opens");
+        assert!(
+            land(&c, OWNER, conn).await.is_err(),
+            "held to the pin, not to the chain"
+        );
+        assert_eq!(
+            c.failure_cause(OWNER, conn).map(|cause| cause.stage),
+            Some(super::super::native_dial::stage::SECURITY)
+        );
+        c.close(OWNER, conn).expect("closed");
+        assert_eq!(far.app_bytes(), 0);
+
+        let fingerprint = format!(
+            "sha256:{}",
+            busbar_contract::crypto::sha256(&pki.der)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        );
+        let lines = crate::conns::egress_audit::capture::of(&host);
+        assert_eq!(lines.len(), 1, "one BUSBAR-5047 line for {host}: {lines:?}");
+        let line = &lines[0];
+        assert_eq!(
+            line.matched, "localhost",
+            "the matched destination entry: {line:?}"
+        );
+        assert_eq!(
+            line.anchors, fingerprint,
+            "the operator anchor in force: {line:?}"
+        );
+    }
 }
 
 /// LEDGER S-R16 (`dest_judge_asks_the_deployments_one_guard`, on the native open): a native open is judged by the
