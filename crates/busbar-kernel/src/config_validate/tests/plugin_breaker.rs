@@ -175,3 +175,34 @@ fn an_unknown_instance_or_key_is_refused() {
         "{refused:?}"
     );
 }
+
+/// Designer 2 on N3, point 4: self-closing is bounded. A plugin cell's cooldown ceiling written in
+/// `plugins.breakers.<instance>` may not pass `PLUGIN_COOLDOWN_CEILING_SECS` (one hour): a ceiling of days
+/// would be a quarantine by configuration. At the bound it is accepted; above it, refused under the same
+/// code, naming the kind and the instance. A plugin states no wait of its own today (its faults record
+/// none), so no plugin-stated wait can pass the ceiling either.
+#[test]
+fn a_plugin_cooldown_ceiling_is_bounded_at_one_hour() {
+    use busbar_kernel_breaker::cfg::PLUGIN_COOLDOWN_CEILING_SECS;
+    assert_eq!(PLUGIN_COOLDOWN_CEILING_SECS, 3_600);
+    let instances = BTreeMap::from([("corp", Kind::Auth)]);
+    let mut errors = Vec::new();
+    check_plugin_breakers(
+        &breakers("breakers:\n  corp: { max_cooldown_secs: 3600 }\n"),
+        &instances,
+        &mut errors,
+    );
+    assert!(errors.is_empty(), "one hour is accepted: {errors:?}");
+    let mut errors = Vec::new();
+    check_plugin_breakers(
+        &breakers("breakers:\n  corp: { max_cooldown_secs: 3601 }\n"),
+        &instances,
+        &mut errors,
+    );
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].contains("auth plugin 'corp' breaker max_cooldown_secs")
+            && errors[0].contains("3600"),
+        "{errors:?}"
+    );
+}
