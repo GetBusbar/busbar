@@ -34,7 +34,7 @@ pub(crate) fn mod_dated_delta(delta: &UsageDelta, cohort: impl Into<BudgetEra>) 
         .lanes
         .iter()
         .map(|model| LaneTokensDelta {
-            lane: crate::governance::cohort_model(cohort, &model.lane),
+            lane: crate::governance::cohort_lane(cohort, &model.lane),
             scale: model.scale,
             usage_units: model.usage_units.clone(),
         })

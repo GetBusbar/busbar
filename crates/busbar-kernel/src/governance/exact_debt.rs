@@ -188,7 +188,7 @@ impl ExactUsageDelta {
                 }
                 let name = if dated {
                     era_name
-                        .get_or_insert_with(|| cohort_model(lane.cohort(), &lane.lane))
+                        .get_or_insert_with(|| cohort_lane(lane.cohort(), &lane.lane))
                         .as_str()
                 } else {
                     &*lane.lane
