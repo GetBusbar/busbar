@@ -50,12 +50,13 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use busbar_contract::abi::auth::{AuthPoint, AuthPoints, STYLE_NEEDS_HEADERS};
+use busbar_contract::abi::auth::{AuthPoint, AuthPoints};
 use busbar_contract::abi::host::conn::connector::CAUSE_FRAMER;
 use busbar_contract::abi::plane::RefusalCode;
 use busbar_contract::abi::transport::{
     FAULT_NONE, STATUS_CALLER_FAULT, STATUS_FAR_END_FAULT, STATUS_OTHER, STATUS_SUCCESS,
 };
+use busbar_contract::auth_calls::codes::STYLE_NEEDS_HEADERS;
 use busbar_contract::auth_calls::{AuthField, Fields, FieldsRequest, OutboundAuth};
 use busbar_contract::caps::{CallId, Pass, ReasonCode, Route};
 use busbar_contract::clock::{Deadline, HostClock, Reading as HostReading};
@@ -2188,11 +2189,11 @@ impl EgressFarEnd<'_> {
         let mut kept = 0;
         for at in 0..request.fields.len() {
             let (name, value) = &mut request.fields[at];
-            if busbar_contract::abi::auth::is_scope_field(name) {
+            if busbar_contract::auth_calls::codes::is_scope_field(name) {
                 if scope.is_none() {
                     scope = Some(std::mem::take(value));
                 }
-            } else if busbar_contract::abi::auth::is_no_member_auth_field(name) {
+            } else if busbar_contract::auth_calls::codes::is_no_member_auth_field(name) {
                 waived = true;
             } else if busbar_contract::abi::host::conn::connector::is_within_field(name) {
                 pin = Some(std::mem::take(value));
@@ -2203,7 +2204,7 @@ impl EgressFarEnd<'_> {
         }
         request.fields.truncate(kept);
         let scope = scope.or_else(|| request.scope.take());
-        let extensions = busbar_contract::abi::auth::scope_extensions(scope.as_deref());
+        let extensions = busbar_contract::auth_calls::codes::scope_extensions(scope.as_deref());
 
         let live = {
             let w = self.lock();

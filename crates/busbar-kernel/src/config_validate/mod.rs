@@ -2083,7 +2083,7 @@ fn validate_providers_with(
         // endpoint included). The declaring auth image states every endpoint it dials in `check`;
         // the loader refuses a plaintext one (BUSBAR-3160) and a cloud-metadata one (BUSBAR-3132)
         // when the instance opens, and the FETCH guard judges each dial again.
-        if style_flags & busbar_contract::abi::auth::STYLE_ENDPOINT_FROM_CREDENTIAL != 0
+        if style_flags & busbar_contract::auth_calls::codes::STYLE_ENDPOINT_FROM_CREDENTIAL != 0
             && provider_cfg.api_key.is_none()
         {
             errors.push(
