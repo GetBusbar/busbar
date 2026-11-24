@@ -11973,14 +11973,6 @@
         "http": 401,
         "retryable": false
       },
-      "currency_change": {
-        "code": "conflict",
-        "details_schema": {
-          "type": "object"
-        },
-        "http": 409,
-        "retryable": false
-      },
       "cursor_expired": {
         "code": "invalid_request",
         "details_schema": {
@@ -12094,14 +12086,6 @@
           "type": "object"
         },
         "http": 428,
-        "retryable": false
-      },
-      "instance_not_configured": {
-        "code": "not_found",
-        "details_schema": {
-          "type": "object"
-        },
-        "http": 404,
         "retryable": false
       },
       "insufficient_scope": {
@@ -12454,14 +12438,6 @@
         "http": 400,
         "retryable": false
       },
-      "read_budget": {
-        "code": "rate_limited",
-        "details_schema": {
-          "type": "object"
-        },
-        "http": 429,
-        "retryable": true
-      },
       "rebind_target_missing": {
         "code": "invalid_request",
         "details_schema": {
@@ -12484,14 +12460,6 @@
           "type": "object"
         },
         "http": 413,
-        "retryable": false
-      },
-      "restart_required": {
-        "code": "conflict",
-        "details_schema": {
-          "type": "object"
-        },
-        "http": 409,
         "retryable": false
       },
       "restart_unreachable": {
