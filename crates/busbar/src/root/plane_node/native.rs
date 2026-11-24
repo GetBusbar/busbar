@@ -1267,7 +1267,12 @@ impl Node {
         let admitted = terminal.admission().is_some();
         if admitted {
             // Lock order Node entry -> slot -> money -> checkpoint. Failure retains intent.
-            let _ = native.billing.drive_ordinary_terminal(&native.ordinary);
+            crate::root::money_result::money_result(
+                &crate::root::money_result::SITE_NODE_STAGE,
+                key,
+                native.ordinary.money_refusals_logged(),
+                &native.billing.drive_ordinary_terminal(&native.ordinary),
+            );
         }
         if native.frozen.is_none() && native.staged.is_none() {
             let report = if admitted {
