@@ -1103,7 +1103,7 @@ impl DatagramSession {
     }
 
     /// What a path's security produced: records to send on the path, opened data and keying for the transport,
-    /// or its failure (the security is dropped, PATH_REJECTED, a certificate mismatch audited).
+    /// or its failure (the security is dropped, PATH_REJECTED, a certificate mismatch audited, the path closed).
     fn steps(&mut self, path: PathId, steps: Vec<SecureStep>, fx: &mut Vec<Effect>) {
         for step in steps {
             match step {
@@ -1123,6 +1123,9 @@ impl DatagramSession {
                         self.rules.audit.fingerprint_mismatch(self.rules.route);
                     }
                     self.tell(path, wire::PATH_REJECTED);
+                    // The path is closed: unbound and forgotten, so what its address still sends is a new,
+                    // unbound path and never keeps the session alive past its silence.
+                    self.paths.remove(path);
                     return;
                 }
             }
