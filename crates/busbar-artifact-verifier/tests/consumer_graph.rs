@@ -63,7 +63,7 @@ fn consumer_graph(host: bool, all_features: bool) {
         .unwrap();
     let workspace = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
     let patches = workspace
-        .split("[patch.crates-io]")
+        .split("\n[patch.crates-io]\n")
         .nth(1)
         .unwrap()
         .lines()
