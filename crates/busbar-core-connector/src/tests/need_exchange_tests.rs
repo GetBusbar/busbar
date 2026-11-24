@@ -252,6 +252,9 @@ async fn a_url_that_carries_credentials_or_a_foreign_scheme_is_invalid_before_an
     for url in [
         format!("http://user:pw@127.0.0.1:{}/", addr.port()),
         format!("http://user@127.0.0.1:{}/", addr.port()),
+        // PLUGIN-URL-CREDENTIAL: an '@' after the authority would end is refused too.
+        format!("http://127.0.0.1:{}/tok/en@vault.example/v1/", addr.port()),
+        format!("http://127.0.0.1:{}?x@vault.example", addr.port()),
         format!("ftp://127.0.0.1:{}/", addr.port()),
         "not a url".to_owned(),
     ] {
