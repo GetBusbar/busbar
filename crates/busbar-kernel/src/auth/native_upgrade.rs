@@ -210,26 +210,35 @@ impl NativeUpgradeRoute {
             return Err(DataRefused::Credential);
         };
         let mut key = None;
-        // The reason the gate's closure refused for (the gate reports only that it did): a key
-        // without the grant is row 10, a disabled key row 3, as on the data path.
-        let mut refused = DataRefused::Policy;
+        // The reason the closure refused for: a key without the grant is row 10, a disabled key
+        // row 3, as on the data path.
         let lease = binding
             .handle()
             .admit_current(binding.app(), binding.invocation(), |app| {
+                // A pass may be discarded and run again: each starts from a clean capture.
+                key = None;
                 let now = crate::store::now();
                 prepared.fresh(now).map_err(|_| DataRefused::Policy)?;
                 if !prepared.belongs_to(&self.chain)
                     || app.config_generation.load(Ordering::Acquire) != self.chain.epoch()
                 {
-                    return Err(DataRefused::Binding);
+                    // Answered as Policy on this route, as it was before the gate's reason was
+                    // the closure's own.
+                    return Err(DataRefused::Policy);
                 }
-                key = Some(
-                    super::native_data::governed_key(app, &prepared, &self.chain, now)
-                        .inspect_err(|reason| refused = *reason)?,
-                );
+                key = Some(super::native_data::governed_key(
+                    app,
+                    &prepared,
+                    &self.chain,
+                    now,
+                )?);
                 Ok(())
             })
-            .map_err(|_| refused)?;
+            .map_err(|refusal| match refusal {
+                // Refused stale, the closure's last pass discarded: the stale answer.
+                crate::state::AdmissionRefusal::StaleGeneration => DataRefused::Policy,
+                crate::state::AdmissionRefusal::Policy(reason) => reason,
+            })?;
         match prepared.claim_classified().await {
             super::native_admin::NativeReplayClaim::Claimed => {}
             super::native_admin::NativeReplayClaim::Duplicate => return Err(DataRefused::Replay),
