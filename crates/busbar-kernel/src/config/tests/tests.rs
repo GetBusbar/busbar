@@ -2047,6 +2047,7 @@ fn test_group_limits_malformed_rejected() {
 
 #[test]
 fn test_group_limit_pool_qualifier() {
+    crate::tests::bind_llm_plane();
     use crate::config::groups::LimitCfg;
 
     let l: LimitCfg =
@@ -2074,6 +2075,7 @@ fn test_group_limit_pool_qualifier() {
 
 #[test]
 fn test_group_limit_on_exhaust_qualifier() {
+    crate::tests::bind_llm_plane();
     use crate::config::groups::{LimitCfg, OnExhaust};
 
     let l: LimitCfg = busbar_contract::yaml::from_str(
