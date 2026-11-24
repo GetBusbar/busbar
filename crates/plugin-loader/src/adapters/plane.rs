@@ -4854,6 +4854,75 @@ mod tests {
         assert_eq!(run(Call::Request, &both), Err(bad(t::FORWARD)));
     }
 
+    /// INTERFACE-MOVE row 25, M1/M2: the walk an accept states is stated once, beside one accept, and only in words
+    /// core reads. Each W_* key at most once (a second W_MEMBER, naming another member or the same, is a fault);
+    /// wants beside two accepts, or an accept after the wants, state no one walk; an unknown W_* key, a text W_STREAM
+    /// or a number W_MEMBER is a fault; at most 16 needs.
+    #[test]
+    fn an_accepts_walk_is_stated_once_and_only_in_words_core_reads() {
+        fn accept(r: &mut Reply) {
+            r.put_pod_tail(
+                t::RENDEZVOUS,
+                &p::RendezvousRec {
+                    exchange: 1,
+                    flags: p::RV_ACCEPT,
+                },
+                b"offer",
+            )
+            .unwrap();
+        }
+        for second in ["voice-b", "voice-a"] {
+            let mut r = Reply::new();
+            accept(&mut r);
+            r.put_fact_text(p::W_MEMBER, "voice-a").unwrap();
+            r.put_fact_text(p::W_MEMBER, second).unwrap();
+            assert_eq!(run(Call::Request, &r), Err(bad(g::FACT_TEXT)), "{second}");
+        }
+        let mut two = Reply::new();
+        accept(&mut two);
+        accept(&mut two);
+        two.put_fact_text(p::W_MEMBER, "voice-a").unwrap();
+        assert_eq!(run(Call::Request, &two), Err(bad(g::FACT_TEXT)));
+        let mut late = Reply::new();
+        accept(&mut late);
+        late.put_fact_text(p::W_MEMBER, "voice-a").unwrap();
+        accept(&mut late);
+        assert_eq!(
+            run(Call::Piece(p::FROM_CORE), &late),
+            Err(bad(t::RENDEZVOUS))
+        );
+        let mut unknown = Reply::new();
+        accept(&mut unknown);
+        unknown.put_fact_text(p::W_MEMBER, "voice-a").unwrap();
+        unknown.put_fact_text(0x01F0, "x").unwrap();
+        assert_eq!(run(Call::Request, &unknown), Err(bad(g::FACT_TEXT)));
+        let mut text_stream = Reply::new();
+        accept(&mut text_stream);
+        text_stream.put_fact_text(p::W_STREAM, "1").unwrap();
+        assert_eq!(run(Call::Request, &text_stream), Err(bad(g::FACT_TEXT)));
+        let mut number_member = Reply::new();
+        accept(&mut number_member);
+        number_member.put_fact(p::W_MEMBER, 1).unwrap();
+        assert_eq!(run(Call::Request, &number_member), Err(bad(g::FACT)));
+        let keys: [Box<str>; 1] = [Box::from("window")];
+        let needs = |count: usize| {
+            let mut r = Reply::new();
+            accept(&mut r);
+            r.put_fact_text(p::W_MEMBER, "voice-a").unwrap();
+            r.put_fact(p::W_STREAM, 1).unwrap();
+            for _ in 0..count {
+                r.put_fact_text(p::W_NEEDS, "window=900").unwrap();
+            }
+            run_wanting(Call::Request, &keys, &r)
+        };
+        assert_eq!(
+            needs(16).map(|seen| seen.len()),
+            Ok(19),
+            "the bound is a walk"
+        );
+        assert_eq!(needs(17), Err(bad(g::FACT_TEXT)));
+    }
+
     #[test]
     fn work_and_judge_answer_in_request_and_piece_only() {
         let mut r = Reply::new();
