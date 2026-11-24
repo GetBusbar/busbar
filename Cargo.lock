@@ -391,6 +391,7 @@ dependencies = [
  "busbar-count",
  "busbar-crypto",
  "busbar-json",
+ "busbar-plugin-test",
  "busbar-seal",
  "busbar-secure",
  "bytes",

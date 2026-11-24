@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE KEPT BLOCKS ALLOCATE NOTHING after warm-up (GROUP-records K0): counted with the SDK's
-//! `Watch` allocator, on this thread, while armed.
+//! THE KEPT BLOCKS ALLOCATE NOTHING after warm-up (GROUP-records K0): counted with the one audited
+//! test allocator (busbar-ffi `test_watch::Watch`, through busbar-plugin-test), on this thread, while armed.
 
-use busbar_contract::abi::sdk::test_support::watch::Watch;
+use busbar_plugin_test::Watch;
 use busbar_contract::kept::off_path::{book, text, window};
 use busbar_contract::kept::{set_bytes, set_text, Kept, Slots, Text, TextList};
 
