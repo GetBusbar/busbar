@@ -351,7 +351,7 @@ impl MoneyWriter {
         if node == 0 {
             return Err(MoneyCommitError::NodeZero);
         }
-        if read_watermark(&store, node).await?.is_some() && node == u64::MAX {
+        if read_watermark(&store, node).await?.is_some() {
             return Err(MoneyCommitError::NotFresh);
         }
         Ok(Self {
@@ -395,15 +395,6 @@ impl MoneyWriter {
     pub async fn tick(&mut self, tails: impl IntoIterator<Item = MoneyTail>) -> TickOutcome {
         self.queue
             .extend(tails.into_iter().filter(|tail| !tail.is_empty()));
-        // RED: the stub commits nothing (the green commit drives the batches).
-        if self.stuck.is_none() {
-            return TickOutcome {
-                chunks: 0,
-                tails: 0,
-                end: TickEnd::Applied,
-                watermark: self.watermark,
-            };
-        }
         let (mut chunks, mut taken) = (0u32, 0usize);
         let end = loop {
             if let Some(stuck) = &self.stuck {
