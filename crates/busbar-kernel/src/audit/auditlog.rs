@@ -492,6 +492,7 @@ pub const AUDIT_ACTIONS: &[&str] = &[
     "plugin.refusals",
     "plugin.reload",
     "plugin.remove",
+    "plugin.reopen",
     "plugin.rollback",
     "plugin.trust",
     "principal_held",

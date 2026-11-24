@@ -423,7 +423,9 @@ There is no break-glass credential: no spare account, role or configuration key.
 plugin that faults recovers on its own through the breaker probe, and while it is down the admin API
 answers `503` with a `Retry-After` header. If it cannot recover (it was stopped for an integrity
 failure, or its configuration is wrong), every admin call is refused, including
-`POST /config/reload` and `POST /plugins/reload`, because they need the admin API. The way out is on
+`POST /config/reload`, `POST /plugins/reload` and the reopen verb
+(`POST /api/v1/admin/plugins/{kind}/{name}/reopen`, which reopens an open instance and never a
+stopped one), because they need the admin API. The way out is on
 the host: stop the process, fix the cause, start it again.
 
 1. Read the cause. The audit row and the critical diagnostic written when the plugin stopped name

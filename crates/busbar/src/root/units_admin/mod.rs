@@ -1073,6 +1073,14 @@ impl busbar_core_admin::governance::Governance for CoreGovernance {
                 )
                 .await;
             }
+            KernelVerb::PostPluginsKindNameReopen => {
+                // A mutation like every other: current authority must still admit it.
+                let _effect = match self.admit_effect().await {
+                    Ok(guard) => guard,
+                    Err(answer) => return Ok(answer),
+                };
+                return Ok(reopen_answer(self.request.path()));
+            }
             _ => {}
         }
         Ok(self.run().await)
@@ -2719,6 +2727,51 @@ fn recovery_verb(verb: KernelVerb) -> Option<RecoveryVerb> {
         KernelVerb::ChainBreak => Some(RecoveryVerb::ChainBreak),
         KernelVerb::StoreRestore => Some(RecoveryVerb::StoreRestore),
         _ => None,
+    }
+}
+
+/// PLUGIN-FAULT-POLICY v3 N10 (designer 2A B3): `POST /plugins/{kind}/{name}/reopen`, the operator's reopen of an OPEN
+/// plugin instance by the kind's manifest word and the configured name ([`busbar_plugin_loader::instance::reopen_instance`]).
+/// 204 reopened; 404 no such kind or instance; 409 not open, or stopped (an integrity stop is never cleared in
+/// place); 503 before the node has plugin instances. Every answer is core's fixed text: nothing the caller sent is
+/// echoed. The verb's own audit row (`plugin.reopen`, with the principal) is the root's seal.
+fn reopen_answer(target: &str) -> AdminAnswer {
+    use busbar_plugin_loader::instance::Reopen;
+    let path = target.split(['?', '#']).next().unwrap_or(target);
+    let named = path
+        .strip_prefix(busbar_contract::surface::ADMIN_PREFIX)
+        .and_then(|rel| rel.strip_prefix("/plugins/"))
+        .and_then(|rel| rel.strip_suffix("/reopen"))
+        .and_then(|rel| rel.split_once('/'));
+    let not_found = || {
+        admin_mount::error_answer_with_message(
+            404,
+            "not_found",
+            "no running plugin instance of that kind has that name",
+        )
+    };
+    let Some((kind, name)) = named.filter(|(_, name)| !name.contains('/')) else {
+        return not_found();
+    };
+    match busbar_plugin_loader::instance::reopen_instance(kind, name) {
+        Some(Ok(Reopen::Reopened)) => applied_answer(),
+        Some(Ok(Reopen::Unknown) | Err(_)) => not_found(),
+        Some(Ok(Reopen::NotOpen)) => admin_mount::error_answer_with_message(
+            409,
+            "state_conflict",
+            "the plugin instance is not open: it serves already",
+        ),
+        Some(Ok(Reopen::Stopped)) => admin_mount::error_answer_with_message(
+            409,
+            "state_conflict",
+            "the plugin instance is stopped on integrity evidence: only a restart or a reload that opens it \
+             again clears it",
+        ),
+        None => admin_mount::error_answer_with_message(
+            503,
+            "unavailable",
+            "this node has no plugin instances yet",
+        ),
     }
 }
 
