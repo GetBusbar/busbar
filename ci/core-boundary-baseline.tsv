@@ -6,7 +6,6 @@ S11:one-arrival	crates/busbar/src/root/min3_boot.rs	2
 S2:concept-words	crates/busbar-contract/src/abi/export/mod.rs	22
 S2:concept-words	crates/busbar-contract/src/abi/hook/mod.rs	4
 S2:concept-words	crates/busbar-contract/src/abi/host/conn/connector.rs	2
-S2:concept-words	crates/busbar-contract/src/abi/mechanism/rendering/tail.rs	22
 S2:concept-words	crates/busbar-contract/src/abi/plane/check.rs	9
 S2:concept-words	crates/busbar-contract/src/abi/plane/mod.rs	35
 S2:concept-words	crates/busbar-contract/src/config/outbound_styles.rs	4

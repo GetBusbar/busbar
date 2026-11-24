@@ -85,7 +85,6 @@
 2	tools/ci-checks/src/migrate_size_tests.rs
 2	dist/default/tests/store_boots_through_min3.rs
 2	dist/default/tests/linked/mod.rs
-2	crates/plugin-loader/src/tests/sign_tests.rs
 2	crates/plugin-loader/src/boot.rs
 2	crates/busbar/src/tests/kernel_application/central2_inbound_signed.rs
 2	crates/busbar/src/tests/kernel_application/central2_inbound_refusals.rs
@@ -247,7 +246,6 @@
 1	crates/busbar-core-admin/src/tests/metrics_text_tests.rs
 1	crates/busbar-core-admin/src/metrics_text.rs
 1	crates/busbar-contract/tests/plane_streaming_media.rs
-1	crates/busbar-contract/tests/plane_class_parents.rs
 1	crates/busbar-contract/tests/open_transport_claims.rs
 1	crates/busbar-contract/tests/kept_allocations.rs
 1	crates/busbar-contract/tests/exchange_request_wipe.rs

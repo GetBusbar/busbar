@@ -25,8 +25,7 @@ crates/busbar-contract/src/abi/mechanism/layout.rs	48	abi::mechanism::layout	2
 crates/busbar-contract/src/abi/mechanism/lifecycle.rs	278	abi::mechanism::lifecycle	2
 crates/busbar-contract/src/abi/mechanism/mod.rs	138	abi::mechanism	63
 crates/busbar-contract/src/abi/mechanism/observe.rs	351	abi::mechanism::observe	2
-crates/busbar-contract/src/abi/mechanism/rendering/mod.rs	315	abi::mechanism::rendering	8
-crates/busbar-contract/src/abi/mechanism/rendering/tail.rs	905	abi::mechanism::rendering::tail	0
+crates/busbar-contract/src/abi/mechanism/rendering/mod.rs	12	abi::mechanism::rendering	8
 crates/busbar-contract/src/abi/mechanism/route.rs	71	abi::mechanism::route	3
 crates/busbar-contract/src/abi/mechanism/ticket.rs	115	abi::mechanism::ticket	8
 crates/busbar-contract/src/abi/mod.rs	355	abi::mod	0
