@@ -273,3 +273,12 @@ impl std::fmt::Debug for AddressRefusal {
         }
     }
 }
+
+#[test]
+fn equivalent_ipv6_list_entries_share_one_numeric_address() {
+    let entries = [String::from("[2001:db8::1234]")];
+    let addresses = HostSet::parse(&entries);
+    let expected = "2001:db8::1234".parse::<std::net::Ipv6Addr>().unwrap();
+    assert_eq!(addresses.v6.len(), 1);
+    assert!(addresses.v6.contains(&expected));
+}
