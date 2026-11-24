@@ -2360,16 +2360,17 @@ mod native_retained_memory;
 
 #[cfg(all(test, unix))]
 #[test]
-fn root_listeners_keep_the_connector_connection_bound() {
-    assert_eq!(
-        ROOT_BIND_LIMITS.max_conns,
-        busbar_core_connector::listen::DEFAULT_MAX_CONNS,
-        "root data and admin binds must not disable connection admission"
+fn root_listeners_keep_a_connection_bound_and_honour_the_operators() {
+    assert!(
+        native_bind_limits(u64::MAX, ROOT_BIND_LIMITS.handshake_timeout).max_conns < usize::MAX,
+        "an unset cap (u64::MAX) keeps a connection admission bound, never unlimited IO"
     );
+    // PERF-3: 1.5.5 had no connection cap and held 10,000 idle keep-alive connections; a cap an
+    // operator states above the old fixed 1,024 is the cap they get.
     assert_eq!(
-        native_bind_limits(u64::MAX, ROOT_BIND_LIMITS.handshake_timeout).max_conns,
-        busbar_core_connector::listen::DEFAULT_MAX_CONNS,
-        "native root declarations must retain the connector connection admission bound"
+        native_bind_limits(20_000, ROOT_BIND_LIMITS.handshake_timeout).max_conns,
+        20_000,
+        "a declared connection cap is honoured as written, above 1,024 too"
     );
     assert_eq!(
         native_bind_limits(1, ROOT_BIND_LIMITS.handshake_timeout).max_conns,
