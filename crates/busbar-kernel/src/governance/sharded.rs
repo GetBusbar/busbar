@@ -204,11 +204,6 @@ impl<V, K> Sharded<V, K> {
     }
 
     #[cfg(test)]
-    pub(super) fn flagged_at(&self, index: usize) -> bool {
-        self.shards[index].maybe_dirty.load(Ordering::Acquire)
-    }
-
-    #[cfg(test)]
     pub(super) fn shard_lock_for(&self, key_id: &str) -> &RwLock<HashMap<K, V>> {
         &self.shard_for(key_id).map
     }

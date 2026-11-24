@@ -93,6 +93,10 @@ advances the dataset manifest and preserves existing ledger and recovery records
 byte. Historical budget aggregates retain their recorded time precision. A binary that
 writes format 1 refuses to open a dataset once conversion to format 2 begins.
 
+Core record format 3 (the money switch) moves money to per-node rows; its 2→3 step advances
+only the manifest. A binary that writes format 2 refuses a dataset at format 3 ([BUSBAR-9007](errors/1.6/BUSBAR-9007.md),
+NEWER).
+
 The maintenance procedure for a core record-format change requires a full stop, including
 readers. A configuration stamp and a plugin's physical database migration are separate from core record-format admission.
 

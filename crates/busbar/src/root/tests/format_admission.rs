@@ -4,7 +4,7 @@
 //! #319 r4 §5 and §13 ("production root S6 reachability"): through the gateway's own admission
 //! path, an older record format reaches the conversion before ordinary admission, every row is
 //! converted, the final publication admits ordinarily, and a process of the old epoch is fenced.
-//! The synthetic 0 -> 1 payload conversion is followed by the production 1 -> 2 manifest step.
+//! The synthetic 0 -> 1 payload conversion is followed by the production 1 -> 2 and 2 -> 3 manifest steps.
 
 use busbar_contract::persistence::{witness, NamespaceId};
 use busbar_contract::secure::SecureVec;
@@ -20,13 +20,14 @@ fn to_one(_: NamespaceId, _: &[u8], value: &[u8]) -> Result<SecureVec, Refusal> 
     Ok(SecureVec::from(out))
 }
 
-static STEPS: [RecordStep; 2] = [
+static STEPS: [RecordStep; 3] = [
     RecordStep {
         from: 0,
         namespaces: &[DATA_NS],
         convert: to_one,
     },
     busbar_migrate::records::RECORD_STEPS[0],
+    busbar_migrate::records::RECORD_STEPS[1],
 ];
 
 /// A runtime that drives the store while the test thread blocks, as the boot's runtime drives it
@@ -41,12 +42,12 @@ fn runtime() -> tokio::runtime::Runtime {
 
 #[test]
 fn an_older_format_is_converted_before_ordinary_admission() {
-    exercise_conversion(0, b"1:v", 2);
+    exercise_conversion(0, b"1:v", 3);
 }
 
 #[test]
 fn format_one_reopens_through_production_boot_with_its_original_rows() {
-    exercise_conversion(1, b"v", 1);
+    exercise_conversion(1, b"v", 2);
 }
 
 fn exercise_conversion(from: u32, expected: &[u8], audit_count: usize) {
@@ -99,7 +100,10 @@ fn exercise_conversion(from: u32, expected: &[u8], audit_count: usize) {
     assert_eq!(keys, (0..5u8).map(|key| vec![key]).collect::<Vec<_>>());
     assert!(rows.iter().all(|(_, value)| value.to_vec() == expected));
     let published = now.read(ns, &manifest.key).unwrap().unwrap().to_vec();
-    assert_eq!(published[8..12], 2u32.to_le_bytes());
+    assert_eq!(
+        published[8..12],
+        busbar_migrate::records::RECORD_FORMAT.to_le_bytes()
+    );
     assert_eq!(published[72..76], [0; 4]);
     assert_eq!(now.read(ns, b"step").unwrap().map(|c| c.to_vec()), None);
     let evolved = now
