@@ -61,16 +61,15 @@ async fn metered_entry(store: &CoreStore, key: &VirtualKey, era: RawRateEra, now
             bucket: super::super::metering_bucket(now),
             lane: MODEL.into(),
             provider: String::new(),
-            tokens_input: i128::from(INITIAL_INPUT),
-            tokens_output: 0,
-            tokens_cache_read: 0,
-            tokens_cache_write: 0,
             requests: 1,
             billable_requests: 1,
             key_group_at_use: String::new(),
             pricing_version: era.entry_id.unwrap().metering_version(),
             priced_from_ms: era.effective_from,
-            usage_units: Default::default(),
+            usage_units: BTreeMap::from([(
+                busbar_contract::records::UNIT_INPUT.to_string(),
+                i128::from(INITIAL_INPUT),
+            )]),
         })
         .await
         .unwrap();
@@ -1351,10 +1350,6 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
             bucket: super::super::metering_bucket(now),
             lane: lane.clone(),
             provider: String::new(),
-            tokens_input: 0,
-            tokens_output: 0,
-            tokens_cache_read: 0,
-            tokens_cache_write: 0,
             requests: 0,
             billable_requests: 0,
             key_group_at_use: String::new(),

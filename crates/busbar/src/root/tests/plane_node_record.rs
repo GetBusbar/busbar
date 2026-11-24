@@ -344,7 +344,7 @@ fn pinned(entries: Vec<(u64, Author)>) -> crate::root::kernel::PinnedHistory {
             effective_from,
             effective_until: None,
             rate_card: crate::root::kernel::rate_card_from_config(
-                std::iter::empty::<(&str, busbar_contract::billing::RawTierRates)>(),
+                std::iter::empty::<(&str, busbar_contract::billing::ClassRates)>(),
                 0,
                 false,
             ),

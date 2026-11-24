@@ -553,15 +553,17 @@ pub(crate) fn config_dir(config: &Path) -> PathBuf {
 /// units a 1.5.5 `rate_card` lane priced at nothing), and every key the 1.6.0 providers catalog
 /// reads (the catalog grammar's and the installed planes' declared keys).
 ///
-/// The images are the linked ones, prepared as the start stage prepares them: a 1.5.5 deployment
-/// carries no 1.6 native plane image (a 1.5.5 plugin is refused at boot), so its unqualified lanes
-/// belong to the linked plane that declares legacy names. The same images state the boundary moves
-/// ([`moves_of`]). `Err`: the images could not be read, or their moves contradict each other, and
-/// nothing is planned (an open unit is never dropped by default).
+/// The images are the ones the start stage admitted ([`admitted`]): the plane that served the 1.5.5
+/// lanes may be linked or dropped into `plugins/`, and its unqualified lanes belong to whichever
+/// admitted plane declares legacy names. The same images state the boundary moves ([`moves_of`]);
+/// the price table is required to have that plane (`Moves::legacy_required`), so a 1.5.5 rate card
+/// no admitted plane declares names for refuses rather than staying at the root. `Err`: the images
+/// could not be read, or their moves contradict each other, and nothing is planned (an open unit is
+/// never dropped by default).
 fn facts() -> Result<busbar_migrate::Facts, String> {
-    let files = linked_files()?;
+    let (units, moves) = admitted()?;
     let mut open_units: Vec<String> = Vec::new();
-    for plane in plane_units(&files).iter().filter(|plane| plane.legacy) {
+    for plane in units.iter().filter(|plane| plane.legacy) {
         for class in plane.open_classes() {
             if !open_units.iter().any(|unit| unit == class) {
                 open_units.push(class.to_owned());
@@ -579,7 +581,8 @@ fn facts() -> Result<busbar_migrate::Facts, String> {
         "the retired launch variable table names no providers variable".to_owned()
     })?;
     let mut facts = busbar_migrate::Facts::of_process(open_units, catalog_keys, providers_env);
-    facts.moves = moves_of(&files)?;
+    facts.moves = moves;
+    facts.moves.legacy_required = true;
     facts.moves.installed_exporters = installed_exporters(crate::INSTALLED_EXPORTERS);
     facts.exporter_roles = exporter_roles(crate::INSTALLED_EXPORTER_ROLES);
     Ok(facts)
@@ -599,6 +602,71 @@ fn exporter_roles(table: &[(&str, &str)]) -> busbar_migrate::ExporterRoles {
     busbar_migrate::ExporterRoles {
         metrics: word("metrics"),
         traces: word("traces"),
+    }
+}
+
+/// What the startup upgrade reads of the admitted plane images: each one's declared billable
+/// classes ([`plane_units`]) and the boundary moves they declare ([`moves_of`], the legacy names
+/// (`D_LEGACY_CLASS`) among them).
+pub(crate) type Declared = (
+    Vec<busbar_kernel::config_validate::PlaneUnits>,
+    busbar_migrate::Moves,
+);
+
+/// [`Declared`] of `files`.
+///
+/// # Errors
+/// [`moves_of`]'s refusal.
+pub(crate) fn declared_of(
+    files: &crate::root::boot::images::FileImages,
+) -> Result<Declared, String> {
+    Ok((plane_units(files), moves_of(files)?))
+}
+
+/// The declarations of the images the start stage admitted and published (every linked image and
+/// each image the configured `plugins:` block admits; `boot::images::publish_start`, beside
+/// `publish_planes`), recorded by [`remember_admitted`].
+#[cfg(not(test))]
+static ADMITTED: std::sync::Mutex<Option<Result<Declared, String>>> = std::sync::Mutex::new(None);
+
+// A test binary runs its cases on threads of one process: there the record is the recording
+// thread's own, so one case's admitted images never reach another case.
+#[cfg(test)]
+thread_local! {
+    static ADMITTED: std::cell::RefCell<Option<Result<Declared, String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Record the start stage's admitted declarations, replacing any recorded before.
+pub(crate) fn remember_admitted(declared: Result<Declared, String>) {
+    #[cfg(not(test))]
+    {
+        *ADMITTED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(declared);
+    }
+    #[cfg(test)]
+    ADMITTED.with(|recorded| *recorded.borrow_mut() = Some(declared));
+}
+
+/// What the startup upgrade reads of the planes: the declarations the start stage recorded for the
+/// images it admitted ([`remember_admitted`]), linked and dropped in alike. A process whose start
+/// stage recorded nothing (a step called on its own) reads the linked images, prepared as the start
+/// stage prepares them with no readable `plugins:` block.
+///
+/// # Errors
+/// The recorded refusal ([`moves_of`]'s), or the linked images' prepare refusal.
+fn admitted() -> Result<Declared, String> {
+    #[cfg(not(test))]
+    let recorded = ADMITTED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    #[cfg(test)]
+    let recorded = ADMITTED.with(|recorded| recorded.borrow().clone());
+    match recorded {
+        Some(declared) => declared,
+        None => declared_of(&linked_files()?),
     }
 }
 
@@ -746,7 +814,7 @@ fn linked_plane_units() -> Result<Vec<busbar_kernel::config_validate::PlaneUnits
 
 /// The one admitted plane's map from the 1.5.5 count columns it owned to its declared classes
 /// (`D_LEGACY_CLASS`), with its root term (the qualifier of its 1.5.5 lanes): what the records
-/// step converts legacy usage rows by. `None` when no admitted plane declares one.
+/// step converts legacy usage rows and the fixed count columns by.
 pub(crate) struct LegacyMap {
     /// The plane's root term.
     pub(crate) term: String,
@@ -803,9 +871,14 @@ fn legacy_map(files: &crate::root::boot::images::FileImages) -> Result<Option<Le
     Ok(found)
 }
 
-/// [`legacy_map`] of the linked images, prepared as [`linked_plane_units`] prepares them.
-pub(crate) fn linked_legacy_map() -> Result<Option<LegacyMap>, String> {
-    legacy_map(&linked_files()?)
+/// [`legacy_map`] of the images the start stage admitted ([`admitted`]), linked and dropped in
+/// alike: the map the records step converts the 1.5.5 count columns by. `None` when no admitted
+/// plane declares one; the records step then refuses a stored count rather than pick a class.
+pub(crate) fn admitted_legacy_map() -> Result<Option<LegacyMap>, String> {
+    Ok(admitted()?.1.legacy.map(|plane| LegacyMap {
+        term: plane.term,
+        columns: plane.classes,
+    }))
 }
 
 /// The composition root's [`busbar_kernel::config_validate::DeclaredUnits`]: the units the plane
@@ -1033,6 +1106,10 @@ pub(crate) fn config_text() -> Option<String> {
 #[cfg(test)]
 #[path = "tests/migrate_plane_carry.rs"]
 mod migrate_plane_carry;
+
+#[cfg(test)]
+#[path = "tests/migrate_admitted.rs"]
+mod migrate_admitted;
 
 /// Read before canonical instances open, so normalization never overwrites a later operator edit.
 pub(crate) fn normalization_source() -> Result<Option<(PathBuf, SecureString)>, String> {

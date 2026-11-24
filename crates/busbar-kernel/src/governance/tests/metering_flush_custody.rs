@@ -88,7 +88,6 @@ fn metering_changes(prepared: &PreparedCandidate) -> Vec<MeteringDelta> {
                     ExpectedValue::Absent => None,
                     ExpectedValue::Exact(value) => Some(meter(value)),
                 });
-            let old = |read: fn(&MeteringRow) -> i128| before.as_ref().map(read).unwrap_or(0);
             let units = after
                 .usage_units
                 .iter()
@@ -109,10 +108,6 @@ fn metering_changes(prepared: &PreparedCandidate) -> Vec<MeteringDelta> {
                 bucket: u64::from_be_bytes((*bucket).try_into().unwrap()),
                 lane: after.lane.clone(),
                 provider: after.provider.clone(),
-                tokens_input: after.tokens_input - old(|r| r.tokens_input),
-                tokens_output: after.tokens_output - old(|r| r.tokens_output),
-                tokens_cache_read: after.tokens_cache_read - old(|r| r.tokens_cache_read),
-                tokens_cache_write: after.tokens_cache_write - old(|r| r.tokens_cache_write),
                 requests: after.requests - before.as_ref().map(|r| r.requests).unwrap_or(0),
                 billable_requests: after.billable_requests
                     - before.as_ref().map(|r| r.billable_requests).unwrap_or(0),
@@ -193,7 +188,10 @@ fn accrue_raw(gov: &GovState, input: u64, era: RawRateEra) {
         "provider",
         MeterCounts {
             requests: 1,
-            tokens_input: whole_count(input),
+            usage_units: std::collections::BTreeMap::from([(
+                "input".to_string(),
+                whole_count(input),
+            )]),
             ..Default::default()
         },
         NOW,
@@ -239,9 +237,11 @@ async fn unknown_and_unwound_flushes_keep_exact_same_timestamp_entry_identity() 
     assert_eq!(rows.len(), 2);
     assert_eq!(
         rows.iter()
-            .map(|row| Count::from_stored(row.tokens_input, row.scale)
-                .unwrap()
-                .whole_for_test())
+            .map(
+                |row| Count::from_stored(row.usage_units["input"], row.scale)
+                    .unwrap()
+                    .whole_for_test()
+            )
             .sum::<u64>(),
         8
     );
@@ -272,7 +272,7 @@ async fn ordinary_refusal_requeues_the_original_exact_provenance() {
             .find(|row| row.pricing_version == era.entry_id.unwrap().metering_version())
             .unwrap();
         assert_eq!(
-            Count::from_stored(row.tokens_input, row.scale).unwrap(),
+            Count::from_stored(row.usage_units["input"], row.scale).unwrap(),
             whole_count(count)
         );
         assert_eq!(row.requests, 1);
@@ -314,7 +314,7 @@ async fn lost_ack_then_unknown_replays_exact_body_before_fresh_arrivals() {
         assert_eq!(calls[0], calls[1]);
         assert_eq!(calls[0], calls[2]);
         assert_eq!(
-            Count::from_stored(calls[0].1[0].tokens_input, calls[0].1[0].scale).unwrap(),
+            Count::from_stored(calls[0].1[0].usage_units["input"], calls[0].1[0].scale).unwrap(),
             whole_count(3)
         );
         assert_eq!(calls[0].1[0].priced_from_ms, 123);
@@ -326,7 +326,7 @@ async fn lost_ack_then_unknown_replays_exact_body_before_fresh_arrivals() {
     assert_eq!(rows.len(), 2, "historical pricing instants remain distinct");
     assert_eq!(
         rows.iter()
-            .map(|r| Count::from_stored(r.tokens_input, r.scale)
+            .map(|r| Count::from_stored(r.usage_units["input"], r.scale)
                 .unwrap()
                 .whole_for_test())
             .sum::<u64>(),

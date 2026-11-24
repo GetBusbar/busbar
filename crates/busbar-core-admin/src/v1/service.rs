@@ -161,17 +161,12 @@ fn fold_adjustments_inner(
     rows: &mut [busbar_kernel::governance::MeteringRow],
     adjustments: &[busbar_kernel::governance::UsageAdjustment<Count>],
 ) -> Result<(), String> {
+    // Every class is a `usage_units` entry: none is held apart.
     fn column<'r>(
         row: &'r mut busbar_kernel::governance::MeteringRow,
         class: &str,
     ) -> &'r mut i128 {
-        match class {
-            busbar_contract::records::UNIT_INPUT => &mut row.tokens_input,
-            busbar_contract::records::UNIT_OUTPUT => &mut row.tokens_output,
-            busbar_contract::records::UNIT_CACHE_READ => &mut row.tokens_cache_read,
-            busbar_contract::records::UNIT_CACHE_WRITE => &mut row.tokens_cache_write,
-            other => row.usage_units.entry(other.to_string()).or_insert(0),
-        }
+        row.usage_units.entry(class.to_string()).or_insert(0)
     }
     for row in rows.iter_mut() {
         row.normalize_scale6()

@@ -30,7 +30,8 @@ use std::time::{Duration, Instant};
 use busbar_plugin_abi::fail::failed::F_UNAVAILABLE;
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_abi::plane::{
-    FROM_CORE, FROM_UPSTREAM, MSG_ASK, P_CLIENT_GONE, P_ERROR, P_FIN, P_TEXT, P_TIMER,
+    FROM_CORE, FROM_UPSTREAM, MSG_ASK, P_BODY, P_CLIENT_GONE, P_END, P_ERROR, P_FIN, P_HEAD,
+    P_TEXT, P_TIMER, P_TRAILERS,
 };
 use busbar_plugin_abi::records::Reply;
 use busbar_ports::codec::plane::encode_refusal;
@@ -40,9 +41,11 @@ use super::port_channels::{Channels, UpstreamHost};
 use super::port_intents::{Detach, Namespace, Resolver};
 use super::port_serve::{absorb, Books, Ran};
 use super::port_session::{
-    hand_out, policy_end, screen_out, Answer, Calls, Effects, SessionError, Task,
+    hand_out, policy_end, screen_out, Answer, Calls, Effects, SessionError, Task, UpExchange,
 };
-use super::port_upstream::{Candidate, Failure, Members, Wants};
+use super::port_upstream::{
+    head_piece, trailer_piece, Candidate, Chunk, Failure, Members, UpChunks, UpSend, Wants,
+};
 use crate::channels::signals::{Registered, SignalRegistry, Signalled};
 use crate::channels::{ChannelMsg, UpstreamChannels};
 use crate::upstreams::{UpstreamDef, Upstreams};
@@ -244,6 +247,25 @@ enum Event {
     Expired,
 }
 
+/// The walk's carrier and the member it served, lent to the session it leaves held: an upstream exchange its plane
+/// opens after the walk (UP_NEW in a delivery's answer) is sent to that member through [`UpSend::follow`], one at a
+/// time, and its reply is delivered as `piece(FROM_UPSTREAM, exchange, P_HEAD | P_BODY | P_TRAILERS | P_END)`, as
+/// the walk delivers a further exchange's. Kind-generic: any plane whose upstream answers on a held reply (a
+/// channel) what the plane sends it on separate requests uses it; a session lent none (no walk, a selected
+/// attempt) answers every such exchange `P_ERROR`.
+pub struct Follow<'a, S: UpSend> {
+    pub send: &'a mut S,
+    pub member: &'a Candidate,
+}
+
+/// The REFUSAL a plane reads on a further exchange a held session could not send or whose reply was cut.
+fn not_sent(text: &str) -> Reply {
+    let mut reply = Reply::new();
+    let put = encode_refusal(&mut reply, 502, F_UNAVAILABLE, text);
+    debug_assert!(put.is_ok(), "a REFUSAL fits a Reply");
+    reply
+}
+
 /// The REFUSAL a plane reads on an exchange whose channel or media session is gone.
 fn unavailable() -> Reply {
     let mut reply = Reply::new();
@@ -376,6 +398,8 @@ impl CarrierSession {
         }
     }
 
+    /// Resolves one delivery's answer and takes what it and the answers it provoked hand the client. Returns the
+    /// upstream exchanges they opened (UP_NEW), in the order they began, for [`Self::carry`].
     async fn apply<K: Calls + ?Sized>(
         task: &mut Task<'_, K>,
         answer: Answer,
@@ -383,13 +407,101 @@ impl CarrierSession {
         resolver: &Resolver<'_>,
         effects: &dyn Effects,
         books: &dyn Books,
-    ) -> Result<(), SessionError> {
+    ) -> Result<Vec<UpExchange>, SessionError> {
         let mut answers = task.lend_answers();
         task.resolve(answer, &mut answers, resolver, effects)
             .await?;
         write_channels(task, &mut answers, resolver, effects).await?;
+        let opened: Vec<UpExchange> = answers
+            .iter_mut()
+            .flat_map(|answer| answer.exchanges.drain(..))
+            .collect();
         absorb(ran, &mut None, answers.drain(..), books);
         task.hand_back_answers(answers);
+        Ok(opened)
+    }
+
+    /// Sends the exchanges a delivery opened (`opened`), and every one their replies' answers open after them,
+    /// one at a time to the member `follow` names, delivering each reply to the plane as it arrives (the same
+    /// piece tags as the walk's further exchanges). Only one is ever in flight: the next goes out once the reply in
+    /// hand has ended (the far end continues from a completed reply, `UpSend::follow`). A session lent no member
+    /// tells the plane `P_ERROR` on the exchange; so does one whose exchange could not be sent, or whose reply was cut.
+    async fn carry<K: Calls + ?Sized, S: UpSend>(
+        task: &mut Task<'_, K>,
+        ran: &mut Ran,
+        resolver: &Resolver<'_>,
+        effects: &dyn Effects,
+        books: &dyn Books,
+        follow: &mut Option<Follow<'_, S>>,
+        opened: Vec<UpExchange>,
+    ) -> Result<(), SessionError> {
+        let mut queue: std::collections::VecDeque<UpExchange> = opened.into();
+        while let Some(exchange) = queue.pop_front() {
+            // SECURITY-MONEY: a unit its money cut sends nothing more; the pump ends it `R_BUDGET` next (as a walk
+            // stops reading once cut, `within_budget`). Every exchange sent is a dial of the unit and is admitted by the
+            // far end as a further exchange on the served member (`UpSend::follow`), budgets and limits included.
+            if ran.finished || effects.budget_cut() {
+                return Ok(());
+            }
+            let id = exchange.id;
+            // An UP_CUT names no exchange in flight here (each reply was read to its end): nothing to send.
+            if exchange.cut && exchange.method.is_none() {
+                continue;
+            }
+            let lent = follow
+                .as_mut()
+                .filter(|_| id != 0 && !exchange.cut && !task.selected_attempts());
+            let Some(lent) = lent else {
+                tracing::debug!(
+                    exchange = id,
+                    "a held session opened an upstream exchange with no member to send it to"
+                );
+                let refused = not_sent("no upstream exchange can be sent from this session");
+                let answer = task.piece(FROM_UPSTREAM, id, P_ERROR, refused.as_bytes(), effects)?;
+                queue.extend(Self::apply(task, answer, ran, resolver, effects, books).await?);
+                continue;
+            };
+            effects.dialled();
+            let Ok(mut reply) = lent.send.follow(lent.member, exchange).await else {
+                tracing::warn!(
+                    exchange = id,
+                    "a held session's upstream exchange was not sent"
+                );
+                let refused = not_sent("the upstream exchange could not be sent");
+                let answer = task.piece(FROM_UPSTREAM, id, P_ERROR, refused.as_bytes(), effects)?;
+                queue.extend(Self::apply(task, answer, ran, resolver, effects, books).await?);
+                continue;
+            };
+            let head = head_piece(reply.status, &reply.headers)?;
+            let answer = task.piece(FROM_UPSTREAM, id, P_HEAD, head.as_bytes(), effects)?;
+            queue.extend(Self::apply(task, answer, ran, resolver, effects, books).await?);
+            loop {
+                if ran.finished || effects.budget_cut() {
+                    reply.rest.close(false).await;
+                    return Ok(());
+                }
+                let (flags, bytes) = match reply.rest.next().await {
+                    Ok(Some(Chunk::Body(bytes))) if bytes.is_empty() => continue,
+                    Ok(Some(Chunk::Body(bytes))) => (P_BODY, bytes),
+                    Ok(Some(Chunk::Trailers(block))) => {
+                        (P_TRAILERS, trailer_piece(&block)?.as_bytes().to_vec())
+                    }
+                    Ok(None) => (P_END, Vec::new()),
+                    Err(_) => (
+                        P_ERROR,
+                        not_sent("the upstream failed before its reply ended")
+                            .as_bytes()
+                            .to_vec(),
+                    ),
+                };
+                let answer = task.piece(FROM_UPSTREAM, id, flags, &bytes, effects)?;
+                queue.extend(Self::apply(task, answer, ran, resolver, effects, books).await?);
+                effects.observed_usage(task.usage());
+                if flags & (P_END | P_ERROR) != 0 {
+                    break;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -405,7 +517,8 @@ impl CarrierSession {
         hand_out(effects, &mut ran.client).await;
     }
 
-    /// The session loop of a held session (see the module docs), on the session's own task.
+    /// The session loop of a held session (see the module docs), on the session's own thread of work, lent no member:
+    /// an upstream exchange its plane opens is answered `P_ERROR` ([`Self::pump_with`]).
     ///
     /// # Errors
     /// The plane refused, failed or faulted, or broke a once rule, answering a delivery.
@@ -416,6 +529,24 @@ impl CarrierSession {
         resolver: &Resolver<'_>,
         effects: &dyn Effects,
         books: &dyn Books,
+    ) -> Result<(), SessionError> {
+        self.pump_with::<K, super::port_serve::NoWalk>(task, ran, resolver, effects, books, None)
+            .await
+    }
+
+    /// [`Self::pump`] with the walk's carrier and served member lent ([`Follow`]): the upstream exchanges the
+    /// plane opens while the session is held go to that member, one at a time ([`Self::carry`]).
+    ///
+    /// # Errors
+    /// The plane refused, failed or faulted, or broke a once rule, answering a delivery.
+    pub async fn pump_with<K: Calls + ?Sized, S: UpSend>(
+        &self,
+        task: &mut Task<'_, K>,
+        ran: &mut Ran,
+        resolver: &Resolver<'_>,
+        effects: &dyn Effects,
+        books: &dyn Books,
+        mut follow: Option<Follow<'_, S>>,
     ) -> Result<(), SessionError> {
         if task.held.is_empty() && ran.wake_at.is_none() && ran.detach.is_none() {
             return Ok(());
@@ -504,7 +635,9 @@ impl CarrierSession {
                     task.piece(FROM_CORE, 0, P_TIMER, &[], effects)?
                 }
             };
-            Self::apply(task, answer, ran, resolver, effects, books).await?;
+            let opened = Self::apply(task, answer, ran, resolver, effects, books).await?;
+            // The upstream exchanges the delivery opened go out now, one at a time, each reply delivered as it comes.
+            Self::carry(task, ran, resolver, effects, books, &mut follow, opened).await?;
             effects.observed_usage(task.usage());
             // OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md sections 3, 4): on a unit whose selection holds an output
             // gate a delivery's items go out only once its gates allowed what the plane stated of them.

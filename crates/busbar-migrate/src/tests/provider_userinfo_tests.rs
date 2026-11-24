@@ -53,7 +53,9 @@ fn a_userinfo_with_no_credential_becomes_a_basic_binding_and_a_0600_secret_file(
         "the password, percent-decoded"
     );
     let file = secrets[0].path().to_str().expect("utf-8");
-    assert!(file.starts_with("/etc/busbar/"), "{file}");
+    // In config.yaml's directory, made absolute (on Windows, `<drive>:\etc\busbar`).
+    let dir = std::path::absolute(Path::new("/etc/busbar")).expect("absolute");
+    assert!(secrets[0].path().starts_with(&dir), "{file}");
     assert_eq!(
         instance.at("settings").at("credential").at("file").as_str(),
         Some(file)

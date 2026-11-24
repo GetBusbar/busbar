@@ -166,6 +166,9 @@ pub struct UnitBudget {
     pub finish: bool,
     /// `downgrade_to`'s value as shared text, made once when the rates are resolved.
     pub(crate) downgrade_text: Option<Text>,
+    /// `unit` as a shared handle, made once when the rates are resolved: a hold on the unit's
+    /// capped window (`governance::unit_window`) names the unit by sharing it, never by copying.
+    pub(crate) unit_text: std::sync::Arc<str>,
 }
 
 /// Fold one `{ budget: amount, of: unit }` limit into `budgets`: the first limit naming the unit
@@ -194,6 +197,7 @@ fn min_unit_budget(
                 downgrade_to: None,
                 finish: false,
                 downgrade_text: None,
+                unit_text: std::sync::Arc::from(unit),
             };
             governs(&mut budget);
             budgets.push(budget);
@@ -313,44 +317,33 @@ impl CostBasis {
         per_request_fee: i64,
         groups_cfg: &std::collections::BTreeMap<String, crate::config::GroupCfg>,
     ) -> Self {
-        let sheet = busbar_kernel_ledger::cost::RateCard::from_config(
-            rate_card.map(|lanes| {
-                lanes
-                    .iter()
-                    .map(|(lane, r)| (lane.as_str(), r.raw_tier_rates().units()))
+        // Every unit each lane prices, under the name its plane declared (`class_rates`).
+        let card = busbar_kernel_ledger::cost::RateCard::from_config(
+            rate_card.map(|card| {
+                card.iter()
+                    .map(|(lane, r)| (lane.as_str(), r.class_rates()))
             }),
             per_request_fee,
-        )
-        .with_unit_rates(rate_card.into_iter().flatten().flat_map(|(lane, r)| {
-            r.units.iter().map(move |(class, rate)| {
-                (
-                    busbar_kernel_ledger::cost::LaneClass::new(lane, class),
-                    rate.nanos_per_unit(),
-                )
-            })
-        }));
+        );
         let (groups, group_idx) = Self::project_groups(groups_cfg);
         Self {
             capped_bucket_ids: Self::capped_bucket_ids(&groups),
             generation: crate::trust::validate::next_generation(),
-            rate_card: sheet,
+            rate_card: card,
             routing_prices: std::sync::Arc::new(
                 rate_card
                     .into_iter()
                     .flatten()
                     .map(|(lane, entry)| {
-                        // The token classes as the lane prices them: by `units` on a 1.6.0 lane
-                        // (a class it leaves out has no price), else by the 1.5.5 fields.
-                        let prices = busbar_contract::records::RESERVED_UNITS
+                        // Every class the lane prices, as its generic price view names it, in
+                        // micro-units per unit. A rate the rate card cannot hold has no entry: it
+                        // refuses that class, so `routing_price` answers None for it either way.
+                        let prices = entry
+                            .class_rates()
                             .iter()
-                            .filter_map(|class| {
-                                entry
-                                    .token_micro_rate(class)
-                                    .map(|price| ((*class).to_owned(), price))
+                            .filter_map(|(class, nanos)| {
+                                nanos.map(|nanos| (class.to_owned(), nanos as f64 / 1_000.0))
                             })
-                            .chain(entry.units.iter().map(|(class, price)| {
-                                (class.clone(), price.nanos_per_unit() as f64 / 1_000.0)
-                            }))
                             .collect();
                         (lane.clone(), prices)
                     })

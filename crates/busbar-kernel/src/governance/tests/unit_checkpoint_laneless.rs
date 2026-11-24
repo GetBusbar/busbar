@@ -567,7 +567,10 @@ async fn metering(gov: &GovState, key: &VirtualKey, now: u64) -> Vec<(u64, i128,
         .unwrap()
         .into_iter()
         .filter(|row| row.key_id == key.id)
-        .map(|row| (row.requests, row.tokens_input, row.scale))
+        .map(|row| {
+            let input = row.usage_units.get("input").copied().unwrap_or(0);
+            (row.requests, input, row.scale)
+        })
         .collect()
 }
 

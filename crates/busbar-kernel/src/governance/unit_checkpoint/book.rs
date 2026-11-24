@@ -82,6 +82,12 @@ pub(crate) struct Pending {
     awaiting_terminal_reader: bool,
     terminal_signal: Option<Arc<super::TerminalSignal>>,
     ordinary_signal: Option<Arc<super::ordinary_completion::OrdinarySignal>>,
+    /// A selected unit's hold on the capped windows of its budgets of a unit (design d), owned
+    /// here from its terminal transfer until the apply that posts its counts gives it back, under
+    /// the shard guards that published them. Dropped with the entry otherwise: an entry that
+    /// leaves the book without its counts applied here (its durable custody reloaded them first)
+    /// gives the hold back exactly once.
+    unit_hold: Option<crate::governance::unit_window::UnitHold>,
 }
 
 /// One entry's custody facts at a non-retired exit (SHUTDOWN-HANG §5).
@@ -128,7 +134,23 @@ impl Pending {
             awaiting_terminal_reader: false,
             terminal_signal: None,
             ordinary_signal: None,
+            unit_hold: None,
         }
+    }
+
+    /// The entry owns `hold` (a selected unit's, handed over at its terminal transfer).
+    pub(super) fn with_unit_hold(
+        mut self,
+        hold: Option<crate::governance::unit_window::UnitHold>,
+    ) -> Self {
+        self.unit_hold = hold;
+        self
+    }
+
+    /// The hold this entry owns, taken out (nothing is released): the caller gives it back
+    /// under the shard guards of the cells it holds.
+    pub(crate) fn take_unit_hold(&mut self) -> Option<crate::governance::unit_window::UnitHold> {
+        self.unit_hold.take()
     }
 
     pub(super) fn with_ordinary_signal(
@@ -527,6 +549,16 @@ impl PendingEdit<'_> {
     }
     pub(super) fn is_memory_selected(&self) -> bool {
         self.entry.memory_selected
+    }
+    /// The hold the entry owns, taken out for the apply that posts its counts.
+    pub(super) fn take_unit_hold(&mut self) -> Option<crate::governance::unit_window::UnitHold> {
+        self.entry.unit_hold.take()
+    }
+    /// The hold handed back to the entry: the apply was refused, so the counts are still to post.
+    pub(super) fn put_unit_hold(&mut self, hold: Option<crate::governance::unit_window::UnitHold>) {
+        if hold.is_some() {
+            self.entry.unit_hold = hold;
+        }
     }
     pub(super) fn resolve_fee(&mut self) -> Result<bool, super::RecordStoreError> {
         let result = self.resolve_fee_inner();
