@@ -554,6 +554,8 @@ fn rendered<K: Calls + ?Sized>(
         Err(error) => {
             tracing::warn!(
                 ?error,
+                status = refusal.status,
+                code = refusal.code,
                 "a plane could not render a refusal; core's answer is used"
             );
             None
