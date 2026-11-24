@@ -293,13 +293,17 @@ impl GovState {
     /// path: read by boot attach, the operator recovery list, raw and correction recovery resume,
     /// and the background flushers' custody capture.
     pub(crate) fn selected_recovery_events(&self) -> Vec<RecoveryEvent> {
-        self.recovery_book
+        let events: Vec<RecoveryEvent> = self
+            .recovery_book
             .entries
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .values()
             .filter_map(|entry| entry.selected.clone())
-            .collect()
+            .collect();
+        #[cfg(test)]
+        crate::governance::recovery::note_book_event_clones(events.len());
+        events
     }
 
     /// The recovery Store's boot restore, for `attach_recovery_sink` once the book holds its
