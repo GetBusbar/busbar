@@ -47,9 +47,11 @@ fn bound_jwt() -> String {
     ))
 }
 
-/// A JWT the audience pre-filter refuses is judged by one walk of the head and, by the engine,
-/// one decode: the owner's sender-constraint reading decodes it once more (its seam is handed a
-/// token, not a decode), so two in all. Before CRED-ONCE: 3 walks and 3 decodes.
+/// A JWT the audience pre-filter refuses is judged by one walk of the head. Its decodes stay as
+/// before (3: the owner's sender-constraint reading, the bound-carrier scan asking the owner's
+/// `bound`, the audience pre-filter): the designer refused skipping the bound decode on the
+/// constraint's `Unbound` answer (2026-11-24), and the seam returns no per-line verdict. Before
+/// CRED-ONCE: 3 walks and 3 decodes.
 #[tokio::test(flavor = "current_thread")]
 async fn a_jwt_request_walks_its_head_once_and_decodes_its_token_once_per_reader() {
     crate::issuer::issuer_seam_tests::owner();
@@ -60,8 +62,8 @@ async fn a_jwt_request_walks_its_head_once_and_decodes_its_token_once_per_reader
     assert_eq!(judged, Err(DataRefused::Credential));
     assert_eq!(walks, 1, "one walk of the credential head");
     assert_eq!(
-        decodes, 2,
-        "one decode by the engine, one by the owner's constraint reading"
+        decodes, 3,
+        "the owner's constraint reading, the bound scan and the audience pre-filter each decode"
     );
     assert_eq!(port.calls.load(Ordering::SeqCst), 0);
 }
@@ -187,4 +189,374 @@ async fn every_edge_line_keeps_its_judges_outcome() {
         admitted,
         "only an admitted row reaches the verifier"
     );
+}
+
+/// An owner whose two answers DISAGREE (its constraint reading says `Unbound`, its `bound` says
+/// key-bound, for the same token): the request is refused, by the bound-carrier scan asking
+/// `bound` itself (designer ruling on CRED-ONCE, 2026-11-24). The token otherwise passes: it is
+/// a JWT for this plane's audience, which the chain admits.
+#[tokio::test(flavor = "current_thread")]
+async fn an_owner_whose_two_answers_disagree_is_refused() {
+    crate::issuer::issuer_seam_tests::owner();
+    let (f, port) = bound_route();
+    let own = minted_for(PLANE_A);
+    let (signed, _) = own.rsplit_once('.').expect("a JWT");
+    let disagreeing = format!(
+        "{signed}.{}",
+        crate::issuer::issuer_seam_tests::DISAGREEING_SIGNATURE
+    );
+    let as_bearer = format!("Bearer {disagreeing}");
+    // The control: the same claims with an ordinary signature segment are admitted.
+    assert_eq!(
+        outcome(&f, 1, &[("authorization", bearer_line(&own).as_bytes())]).await,
+        Ok(())
+    );
+    for (stream, fields) in [
+        (2, vec![("authorization", as_bearer.as_bytes())]),
+        (3, vec![("x-api-key", disagreeing.as_bytes())]),
+    ] {
+        assert_eq!(
+            outcome(&f, stream, &fields).await,
+            Err(DataRefused::Credential),
+            "a token the owner's bound calls key-bound is refused, whatever its constraint read"
+        );
+    }
+    assert_eq!(port.calls.load(Ordering::SeqCst), 1, "only the control");
+}
+
+fn bearer_line(token: &str) -> String {
+    format!("Bearer {token}")
+}
+
+/// What every judge of the CRED-ONCE.md edge table answers for one head: each cell of a row.
+#[derive(Debug, PartialEq, Eq)]
+struct Cells {
+    /// The owner's sender-constraint reading (variant and refusal reason).
+    constraint: String,
+    /// The bound-carrier scan refusing core-signed tokens (a chain without `keys`).
+    bound_scan: Result<(), DataRefused>,
+    /// The same scan letting core-signed tokens through (a chain with `keys`).
+    sender_bound_scan: Result<(), DataRefused>,
+    /// The audience pre-filter for this plane.
+    audience: Result<(), DataRefused>,
+    /// The keys scan (`Presented`), as it reads.
+    presented: String,
+    /// The issued scan: its plain core bearers and the other credentials beside them.
+    issued: (Vec<String>, usize),
+}
+
+/// THE ORACLE: every judge as it read the head before CRED-ONCE (dev 6f800dadc4,
+/// `native_sender.rs` ~158, `native_data.rs` ~1034-1080 and ~1206-1250, `native_keys.rs`
+/// ~288-320 and ~404-447), each over its own `with_auth_input` view or `headers()`, verbatim.
+fn cells_before(
+    snapshot: &crate::inbound::request_snapshot::ChargedRequestSnapshot,
+    chain: &NativeChain,
+    audience: &str,
+) -> Cells {
+    let constraint = format!(
+        "{:?}",
+        crate::issuer::seam::constraint(snapshot.headers(), |name| chain.reads_header(name))
+    );
+    let bound = |refuse_core_signed: bool| -> Result<(), DataRefused> {
+        snapshot
+            .with_auth_input(|request| {
+                for field in request.headers {
+                    let name = field.name.get();
+                    let Ok(value) = std::str::from_utf8(field.value.get()) else {
+                        continue;
+                    };
+                    let token = if name.eq_ignore_ascii_case("authorization") {
+                        let Some((scheme, token)) = value.split_once(' ') else {
+                            continue;
+                        };
+                        if crate::issuer::seam::proof_scheme()
+                            .is_some_and(|proof| scheme.eq_ignore_ascii_case(proof))
+                        {
+                            return Err(DataRefused::Credential);
+                        }
+                        if !scheme.eq_ignore_ascii_case("Bearer") {
+                            continue;
+                        }
+                        token.trim()
+                    } else if chain.reads_header(name) {
+                        value
+                    } else {
+                        continue;
+                    };
+                    if crate::issuer::seam::bound(token)
+                        || (refuse_core_signed
+                            && crate::governance::delegate_token::is_core_signed(token))
+                    {
+                        return Err(DataRefused::Credential);
+                    }
+                }
+                Ok(())
+            })
+            .map_err(|_| DataRefused::Capacity)?
+    };
+    let audience = snapshot
+        .with_auth_input(|request| {
+            for field in request.headers {
+                let name = field.name.get();
+                let token = if name.eq_ignore_ascii_case("authorization") {
+                    let Ok(value) = std::str::from_utf8(field.value.get()) else {
+                        continue;
+                    };
+                    let Some((scheme, token)) = value.split_once(' ') else {
+                        continue;
+                    };
+                    if !scheme.eq_ignore_ascii_case("Bearer") {
+                        continue;
+                    }
+                    token
+                } else if chain.reads_header(name) {
+                    if field.value.get().is_empty() {
+                        continue;
+                    }
+                    let Ok(value) = std::str::from_utf8(field.value.get()) else {
+                        return Err(DataRefused::Credential);
+                    };
+                    value
+                } else {
+                    continue;
+                };
+                match crate::auth::audience::inspect_bearer(token.trim(), audience) {
+                    crate::auth::audience::Binding::Mismatch
+                    | crate::auth::audience::Binding::Opaque => {
+                        return Err(DataRefused::Credential)
+                    }
+                    crate::auth::audience::Binding::Bound
+                    | crate::auth::audience::Binding::Deferred => {}
+                }
+            }
+            Ok(())
+        })
+        .map_err(|_| DataRefused::Capacity)
+        .and_then(|judged| judged);
+    let presented = snapshot
+        .with_auth_input(|request| {
+            format!(
+                "{:?}",
+                crate::auth::native_keys::Presented::scan(
+                    request
+                        .headers
+                        .iter()
+                        .map(|field| (field.name.get(), field.value.get())),
+                    |name| chain.reads_header(name),
+                )
+            )
+        })
+        .expect("a view of the head");
+    let issued = snapshot
+        .with_auth_input(|request| {
+            let bearers: Vec<String> = request
+                .headers
+                .iter()
+                .filter(|field| field.name.get().eq_ignore_ascii_case("authorization"))
+                .filter_map(|field| crate::auth::native_keys::bearer_of(field.value.get()))
+                .map(str::to_owned)
+                .collect();
+            let authorizations = request
+                .headers
+                .iter()
+                .filter(|field| field.name.get().eq_ignore_ascii_case("authorization"))
+                .count();
+            let others = authorizations - bearers.len()
+                + request
+                    .headers
+                    .iter()
+                    .filter(|field| !field.name.get().eq_ignore_ascii_case("authorization"))
+                    .filter(|field| {
+                        !field.value.get().is_empty() && chain.reads_header(field.name.get())
+                    })
+                    .count();
+            (bearers, others)
+        })
+        .expect("a view of the head");
+    Cells {
+        constraint,
+        bound_scan: bound(true),
+        sender_bound_scan: bound(false),
+        audience,
+        presented,
+        issued,
+    }
+}
+
+/// The same cells read the CRED-ONCE way: one walk ([`HeadCredentials`]) and every judge over it.
+fn cells_after(
+    snapshot: &Arc<crate::inbound::request_snapshot::ChargedRequestSnapshot>,
+    chain: &NativeChain,
+    audience: &str,
+) -> Cells {
+    let head = crate::auth::native_keys::HeadCredentials::read(Arc::clone(snapshot), chain)
+        .expect("the lines are paid for");
+    let (bearers, others) = crate::auth::native_keys::issued_lines(&head);
+    Cells {
+        constraint: format!(
+            "{:?}",
+            crate::issuer::seam::constraint(head.fields(), |name| chain.reads_header(name))
+        ),
+        bound_scan: scan_bound_carriers(&head, chain, true, false),
+        sender_bound_scan: refuse_sender_bound(&head, chain, None),
+        audience: refuse_foreign_audience(&head, chain, audience),
+        presented: format!(
+            "{:?}",
+            crate::auth::native_keys::Presented::scan(head.fields(), |name| chain
+                .reads_header(name))
+        ),
+        issued: (bearers.into_iter().map(str::to_owned).collect(), others),
+    }
+}
+
+/// DIFFERENTIAL (designer condition 1): every cell of every edge row, old reading and new, on the
+/// same head. The rows are the edge table's, plus a carrier value longer than a listener head
+/// (64 KiB, `ADOPTED_HEAD_MAX`) and more carrier lines than any plugin may name (300, past
+/// `MAX_PLUGIN_HEADERS` 64), a disagreeing owner's token, a proven-shape DPoP head, and a
+/// core-signed token beside a plain one.
+#[tokio::test(flavor = "current_thread")]
+async fn every_cell_of_every_edge_row_reads_as_before() {
+    crate::issuer::issuer_seam_tests::owner();
+    let (f, _port) = bound_route();
+    let chain = Arc::clone(&f.route.owners.chain);
+    let own = minted_for(PLANE_A);
+    let own_bearer = format!("Bearer {own}");
+    let foreign_bearer = format!("Bearer {}", minted_for(PLANE_B));
+    let bound = bound_jwt();
+    let bound_bearer = format!("Bearer {bound}");
+    let padded_bound = format!(" {bound} ");
+    let dpop = format!("DPoP {bound}");
+    let (signed, _) = own.rsplit_once('.').expect("a JWT");
+    let disagreeing = format!(
+        "Bearer {signed}.{}",
+        crate::issuer::issuer_seam_tests::DISAGREEING_SIGNATURE
+    );
+    let long_carrier = format!("{own}{}", " ".repeat(64 * 1024));
+    let not_text: &[u8] = b"\xff\xfe";
+    let mut many_carriers: Vec<(&str, &[u8])> = vec![("authorization", own_bearer.as_bytes())];
+    many_carriers.extend(std::iter::repeat_n(("x-api-key", own.as_bytes()), 300));
+    let rows: Vec<(&str, Vec<(&str, &[u8])>)> = vec![
+        ("no credential", vec![("x-other", &b"v"[..])]),
+        (
+            "non-utf8 carrier",
+            vec![
+                ("authorization", own_bearer.as_bytes()),
+                ("x-api-key", not_text),
+            ],
+        ),
+        (
+            "non-utf8 authorization",
+            vec![("authorization", not_text), ("x-api-key", own.as_bytes())],
+        ),
+        (
+            "empty carrier",
+            vec![
+                ("authorization", own_bearer.as_bytes()),
+                ("x-api-key", &b""[..]),
+            ],
+        ),
+        ("empty bearer", vec![("authorization", &b"Bearer "[..])]),
+        (
+            "decoy first bearer",
+            vec![
+                ("authorization", own_bearer.as_bytes()),
+                ("authorization", foreign_bearer.as_bytes()),
+            ],
+        ),
+        (
+            "bound bearer on a later line",
+            vec![
+                ("authorization", own_bearer.as_bytes()),
+                ("authorization", bound_bearer.as_bytes()),
+            ],
+        ),
+        (
+            "padded bound carrier",
+            vec![("x-api-key", padded_bound.as_bytes())],
+        ),
+        (
+            "dpop presentation",
+            vec![("authorization", dpop.as_bytes()), ("dpop", &b"a.b.c"[..])],
+        ),
+        (
+            "core-signed on authorization",
+            vec![("authorization", &b"Bearer bbk_e30.c2ln"[..])],
+        ),
+        (
+            "core-signed on a carrier",
+            vec![("x-api-key", &b"bbd_e30.c2ln"[..])],
+        ),
+        (
+            "core-signed beside a plain bearer",
+            vec![
+                ("authorization", &b"Bearer bbk_e30.c2ln"[..]),
+                ("x-api-key", own.as_bytes()),
+            ],
+        ),
+        (
+            "duplicate carriers",
+            vec![("x-api-key", own.as_bytes()), ("x-api-key", own.as_bytes())],
+        ),
+        (
+            "a disagreeing owner's token",
+            vec![("authorization", disagreeing.as_bytes())],
+        ),
+        (
+            "a carrier longer than a listener head",
+            vec![("x-api-key", long_carrier.as_bytes())],
+        ),
+        ("more carriers than any plugin names", many_carriers.clone()),
+    ];
+    for (stream, (row, fields)) in (1_u64..).zip(rows) {
+        let fields: Vec<(String, Vec<u8>)> = fields
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), value.to_vec()))
+            .collect();
+        let (request, _wire, _cx, _owner) = arrival_with(&f, stream, fields, b"admin-body");
+        let snapshot = request.binding().snapshot().expect("a snapshot");
+        let before = cells_before(&snapshot, &chain, PLANE_A);
+        let after = cells_after(&snapshot, &chain, PLANE_A);
+        assert_eq!(after, before, "{row}: every judge reads the head as before");
+    }
+}
+
+/// The up-front charge (designer condition 2): a request that cannot pay for its kept lines is
+/// refused 503 (`DataRefused::Capacity`, the reason each view gave; answered by the engine's
+/// own-fault path, no refusal-table row) before any judge decodes its token, so it is not a
+/// cheaper way to make the engine work.
+#[tokio::test(flavor = "current_thread")]
+async fn a_request_that_cannot_pay_for_its_lines_is_refused_before_any_decode() {
+    crate::issuer::issuer_seam_tests::owner();
+    let (f, port) = bound_route();
+    let foreign = format!("Bearer {}", minted_for(PLANE_B));
+    let fields = vec![("authorization".to_owned(), foreign.into_bytes())];
+    let (mut request, _wire, cx, _owner) = arrival_with(&f, 1, fields, b"admin-body");
+    // The head's snapshot is taken (and charged) now; then everything the process has left is
+    // held, so the kept lines cannot be paid for.
+    let snapshot = request.binding().snapshot().expect("a snapshot");
+    let preparation = request.begin_data_preparation().unwrap();
+    let (total, data) = f.budget.used();
+    let left = ((1_usize << 20) - total).min((1 << 20) - (1 << 18) - data);
+    let _held = request
+        .binding()
+        .request()
+        .try_reserve(left)
+        .expect("hold the rest");
+    let before = busbar_contract::work_count::auth_reads_here();
+    let judged = f
+        .route
+        .prepare(preparation, cx)
+        .await
+        .map(drop)
+        .map_err(|failed| failed.reason());
+    let after = busbar_contract::work_count::auth_reads_here();
+    assert_eq!(judged, Err(DataRefused::Capacity));
+    assert_eq!(
+        DataRefused::Capacity.refusal(true),
+        None,
+        "the engine's 503"
+    );
+    assert_eq!(after.1 - before.1, 0, "no token was decoded");
+    assert_eq!(port.calls.load(Ordering::SeqCst), 0);
+    drop(snapshot);
 }
