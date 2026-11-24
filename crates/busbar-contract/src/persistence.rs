@@ -556,6 +556,12 @@ pub trait PersistenceBackend: Send + Sync {
     fn commit(&self, candidate: PreparedCandidate, key: CommitKey) -> Call<'_, Decision>;
     /// Observe authoritative UTC seconds; not a substitute for atomic time guards.
     fn clock(&self, dataset: DatasetId) -> Call<'_, ClockObservation>;
+    /// M16: the largest encoded `commit` request this backend accepts, when it declares one (a plugin store's
+    /// describe `max_out`: a larger candidate is refused `Overloaded` before it is sent). Core sizes the commits
+    /// it builds under it. `None`: this backend declares no bound.
+    fn max_commit_bytes(&self) -> Option<usize> {
+        None
+    }
 }
 
 #[cfg(test)]
