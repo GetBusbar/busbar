@@ -29,7 +29,6 @@ pub struct RoutingRequest<'a> {
     pub total_chars: usize,
     /// System-prompt text chars only. RESERVED for the hook seam (no reader yet).
     pub system_chars: usize,
-    pub max_tokens: Option<u32>,
     pub stream: bool,
     /// The request's prompt content — `Some` ONLY when the hook was granted `prompt: ro` or `rw`
     /// (default `no`). The default projection is shape-only; this is the operator-granted exception

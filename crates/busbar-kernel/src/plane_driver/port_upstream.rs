@@ -27,8 +27,8 @@ use busbar_kernel_egress::ports::Outcome;
 use busbar_plugin_abi::fail::refused::{R_CONNECT_REQUIRED, R_NO_ROUTE};
 use busbar_plugin_abi::plane::{
     ATT_DECLINE, ATT_HARD, ATT_RETRY, FC_SERVER, FROM_UPSTREAM, F_PROBE_OK, P_BODY, P_END, P_ERROR,
-    P_HEAD, P_TRAILERS, TGT_CALLER_OWNED, W_AFFINITY, W_CAPABILITY, W_MAX_TOKENS, W_MEMBER,
-    W_MODEL, W_NEEDS, W_SIGHT, W_STICKY, W_STREAM, W_UPSTREAM,
+    P_HEAD, P_TRAILERS, TGT_CALLER_OWNED, W_AFFINITY, W_CAPABILITY, W_MEMBER, W_MODEL, W_NEEDS,
+    W_SIGHT, W_STICKY, W_STREAM, W_UPSTREAM,
 };
 use busbar_plugin_abi::records::{self, Reply, Writer};
 use busbar_plugin_abi::types::{Bytes, Pair, Str};
@@ -57,7 +57,6 @@ pub struct Wants {
     pub member: Option<Box<str>>,
     pub stream: bool,
     pub capability: Option<Box<str>>,
-    pub max_tokens: Option<u64>,
     /// W_UPSTREAM: the walk tries only this member and never reroutes.
     pub upstream: Option<Box<str>>,
     /// W_STICKY (or the older W_AFFINITY): the sticky-routing key (≤ 256 bytes).
@@ -185,7 +184,6 @@ impl Wants {
                 (W_MODEL, FactVal::Text(t)) => legacy_member = Some(t.clone()),
                 (W_STREAM, FactVal::U(n)) => wants.stream = *n != 0,
                 (W_CAPABILITY, FactVal::Text(t)) => wants.capability = Some(t.clone()),
-                (W_MAX_TOKENS, FactVal::U(n)) => wants.max_tokens = Some(*n),
                 (W_UPSTREAM, FactVal::Text(t)) => wants.upstream = Some(t.clone()),
                 (W_SIGHT, FactVal::U(n)) => wants.sight = *n != 0,
                 (W_NEEDS, FactVal::Text(t)) => {
