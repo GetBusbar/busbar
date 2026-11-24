@@ -124,7 +124,7 @@ async fn apply_refuses_unrecoverable_store_overlay_before_replacing_security_sta
                 let mut head = json::parse_value(raw.expose(&busbar_kernel::seal::lend())).unwrap();
                 let generation: [u8; 16] = json::from_value(&head["generation"]).unwrap();
                 let bytes = json::to_vec(&doc.authoring(&busbar_kernel::seal::acquire())).unwrap();
-                assert!(bytes.len() <= busbar_contract::MAX_RECORD_BYTES);
+                assert!(bytes.len() <= busbar_contract::bounded::MAX_RECORD_BYTES);
                 let mut chunk = b"chunk:".to_vec();
                 chunk.extend_from_slice(&generation);
                 chunk.extend_from_slice(&0_u64.to_be_bytes());
@@ -357,7 +357,7 @@ async fn settings_preserves_a_large_store_overlay_across_reload() {
             .unwrap()
             .expect("actual stored overlay bytes")
             .len()
-            > busbar_contract::MAX_RECORD_BYTES
+            > busbar_contract::bounded::MAX_RECORD_BYTES
     );
     served.server.abort();
     drop(served);

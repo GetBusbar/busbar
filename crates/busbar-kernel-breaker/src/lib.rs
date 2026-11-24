@@ -40,7 +40,7 @@ use cell::{
 use cfg::BreakerCfg;
 
 /// The member locator, as the contract crate defines it. The egress unit names the same one,
-pub use busbar_contract::DestinationId;
+pub use busbar_contract::dest::DestinationId;
 pub use cell::ProbeDispatch;
 
 /// The default sticky cooldown applied by a hard-down trip (1.5.5's `DEFAULT_HARD_DOWN_COOLDOWN_SECS`).

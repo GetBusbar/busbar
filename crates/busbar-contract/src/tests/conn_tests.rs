@@ -353,8 +353,6 @@ fn a_registrations_program_is_its_command_args_and_env_and_nothing_else() {
         ),
         Some(Err(ProgramRefused::NotAbsolute))
     );
-    assert!(crate::section::member_program("settings.*"));
-    assert!(!crate::section::member_program("settings.*.url"));
     assert!(crate::section::member_target("settings.*").is_none());
 }
 

@@ -2239,7 +2239,7 @@ impl EgressFarEnd<'_> {
                 && self.may_relay_caller_credential()
             {
                 Some(self.route.caller_credential.as_ref().map_or_else(
-                    busbar_contract::SharedSecret::default,
+                    busbar_contract::redacted::SharedSecret::default,
                     crate::auth::CallerCredential::lend,
                 ))
             } else {
@@ -4245,7 +4245,7 @@ impl FarEnd for EgressFarEnd<'_> {
                     context_max: None,
                     tier: facts.and_then(|f| f.tier.clone()),
                     cost_per_mtok: facts.and_then(|f| f.cost_per_mtok),
-                    route_cost: busbar_contract::SignalBag::new(),
+                    route_cost: busbar_contract::signal::SignalBag::new(),
                     tags: facts.map(|f| Arc::clone(&f.tags)).unwrap_or_default(),
                     latency_ms: standing.latency_ms,
                     available_concurrency: standing.available_concurrency,

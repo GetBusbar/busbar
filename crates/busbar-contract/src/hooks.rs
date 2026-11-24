@@ -36,13 +36,13 @@ pub struct RoutingRequest<'a> {
     /// governance virtual-key `id`/`name` and the body's end-user field. NEVER the caller's
     /// secret/token, regardless of configuration.
     pub identity: Option<CallerIdentity>,
-    /// The declared-signal bag: request-phase [`crate::Signal`] entries a
+    /// The declared-signal bag: request-phase [`crate::signal::Signal`] entries a
     /// consumer explicitly declared (see `busbar::hooks::RequestedSignals`), computed ONLY when
     /// declared — EMPTY (never allocated past the inline `SmallVec` capacity) on the default path,
     /// where the wire's `#[serde(flatten)]` renders it as zero additional keys. ADDITIVE: every
     /// existing typed field above is unchanged; a consumer that reads only them sees the identical
     /// projection it always has.
-    pub signals: crate::SignalBag,
+    pub signals: crate::signal::SignalBag,
     /// The request's session, opaque octets the plane named (the memory ABI's
     /// `RequestView::session`); `None` = no session.
     /// Never on the 1.5.5 JSON wire (no JSON request-wire builder reads it): only the memory
@@ -155,10 +155,10 @@ pub struct Candidate<'a> {
     /// so this value is currently the same across a request's candidates, but the field is
     /// per-candidate so a future per-lane rate signal drops in without a contract change.
     pub rate_headroom: Option<f64>,
-    /// The declared-signal bag: candidate-phase [`crate::Signal`] entries a
+    /// The declared-signal bag: candidate-phase [`crate::signal::Signal`] entries a
     /// consumer explicitly declared (e.g. `CandidateBreakerState`/`CandidateErrorRate`), computed
     /// ONLY when declared. See [`RoutingRequest::signals`] for the full contract; identical here.
-    pub signals: crate::SignalBag,
+    pub signals: crate::signal::SignalBag,
 }
 
 /// One bucket of the request's BUDGET-CHAIN state, exposed read-only into the pre-forward routing
