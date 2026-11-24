@@ -500,6 +500,9 @@ struct Book {
     /// The members put on their not-trusted hold, in order (`Breaker::hold_untrusted`); each held one is
     /// also in `cooldown`, so the walk passes it over until the hold is lifted.
     held: Mutex<Vec<DestinationId>>,
+    /// The member set each hold was put under, with its member: the breaker's cells are per member set
+    /// and destination, so `held_untrusted` answers for the member set it is asked about only.
+    held_in: Mutex<Vec<(String, DestinationId)>>,
     spent: AtomicU64,
     refunded: AtomicU64,
     on_refund: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -599,15 +602,20 @@ impl Breaker for Book {
         }
         self.probed.lock().unwrap().push((d, o));
     }
-    fn hold_untrusted(&self, _: &str, d: DestinationId, now: u64) {
+    fn hold_untrusted(&self, set: &str, d: DestinationId, now: u64) {
         self.held.lock().unwrap().push(d);
+        self.held_in.lock().unwrap().push((set.to_owned(), d));
         self.cooldown
             .lock()
             .unwrap()
             .insert(d, now.saturating_add(15));
     }
-    fn held_untrusted(&self, _: &str, d: DestinationId) -> bool {
-        self.held.lock().unwrap().contains(&d)
+    fn held_untrusted(&self, set: &str, d: DestinationId) -> bool {
+        self.held_in
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(held, at)| held == set && *at == d)
     }
     fn release_probe(&self, _: &str, _: DestinationId, _: u64, _: u64) {}
     fn spend_budget(&self, _: DestinationId) -> bool {
@@ -7280,6 +7288,65 @@ async fn a_walk_with_one_member_not_trusted_and_one_breaker_open_is_the_ordinary
     assert_eq!(
         refusal, None,
         "one member down for an ordinary reason: the ordinary 503, not 403"
+    );
+}
+
+/// UNTRUSTED-HOLD-SET (designer 2A-SEC: a per-set rule is not a per-walk rule): the not-trusted hold is
+/// put under the member set the member was taken from, so a walk that spills `on_exhausted: fallback`
+/// reads its exhaustion's holds under the member sets it walked, not only under the request's own. The
+/// request's member set holds m0, its fallback holds m1, both far ends not trusted. The first walk dials
+/// both (each held under its own member set); the next walk passes both over held and is refused not
+/// trusted (403), never the ordinary 503.
+#[tokio::test]
+async fn a_walk_that_falls_back_to_a_member_set_whose_member_is_held_not_trusted_is_refused_not_trusted(
+) {
+    use busbar_plugin_abi::fail::refused::R_NOT_TRUSTED;
+    let mut r = rig(
+        &[("a.test", pin_moved()), ("b.test", pin_moved())],
+        OnExhausted::Status503,
+        None,
+    );
+    let failover = || Failover {
+        timeout_secs: 30,
+        max_hops: 3,
+        exclusions: Vec::new(),
+    };
+    let mut primary = MemberSet::new(POOL, vec![Member::new(DestinationId::new(1), "m0", 1)]);
+    primary.set_failover(failover());
+    primary.on_exhausted = OnExhausted::FallbackMemberSet("fb".into());
+    let mut fallback = MemberSet::new("fb", vec![Member::new(DestinationId::new(2), "m1", 1)]);
+    fallback.set_failover(failover());
+    r.egress.member_sets.insert(POOL.into(), primary);
+    r.egress.member_sets.insert("fb".into(), fallback);
+
+    assert_eq!(
+        walk_end_on(&r).await.0,
+        Some(R_NOT_TRUSTED),
+        "the first walk dials both members, each refused not trusted"
+    );
+    assert_eq!(r.table.opened.lock().unwrap().len(), 2, "two dials");
+    assert_eq!(
+        *r.book.held_in.lock().unwrap(),
+        vec![
+            (POOL.to_owned(), DestinationId::new(1)),
+            ("fb".to_owned(), DestinationId::new(2)),
+        ],
+        "each member is held under the member set it was taken from"
+    );
+    assert_eq!(
+        walk_end_on(&r).await.0,
+        Some(R_NOT_TRUSTED),
+        "a walk whose every member, the fallback's included, is held not trusted is refused not trusted, not 503"
+    );
+    assert_eq!(
+        r.table.opened.lock().unwrap().len(),
+        2,
+        "no held member is dialled again within its hold"
+    );
+    assert_eq!(
+        charged(&r),
+        Vec::<DestinationId>::new(),
+        "and none is charged to its breaker"
     );
 }
 
