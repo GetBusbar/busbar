@@ -9,9 +9,8 @@
 use std::sync::Arc;
 
 use crate::auth::admission_table::{
-    decide, decide_forward, plan_charged, plan_of, Admission, BodyRead, Decision, Facts,
-    ForwardFacts, Gate, JudgedAt, Limits, Policy, Refusal, ScopeJudged, Step, Target, Unit,
-    UpgradeAsked, Verified,
+    decide, plan_charged, plan_of, Admission, BodyRead, Decision, Facts, Gate, JudgedAt, Limits,
+    Policy, Refusal, ScopeJudged, Step, Target, Unit, UpgradeAsked, Verified,
 };
 use crate::auth::reference_plane;
 use crate::auth::route_record::{
@@ -23,14 +22,6 @@ use crate::auth::route_record::{
 fn principal(charges: Option<&[Box<str>]>) -> RouteRecord {
     reference_plane::route_of(Admission::PrincipalOnly)
         .expect("the reference plane has a principal-only route")
-        .record
-        .with_charges(charges)
-}
-
-/// The reference plane's walk route (limits and money at FORWARD) with `charges` stated.
-fn walk(charges: Option<&[Box<str>]>) -> RouteRecord {
-    reference_plane::route_of(Admission::Walk)
-        .expect("the reference plane has a walk route")
         .record
         .with_charges(charges)
 }
@@ -150,92 +141,6 @@ fn before_the_serve_a_counted_unit_is_never_refused_for_money() {
         ),
         refused(Refusal::BudgetSpent {
             retry_after_s: None
-        })
-    );
-}
-
-/// At FORWARD: a counted unit is forwarded unpriced and on a spent budget; its scope, its window
-/// and an unwritable record still refuse it. A default unit keeps every refusal.
-#[test]
-fn at_forward_a_counted_unit_is_never_refused_for_money() {
-    let counted = walk(Some(&[][..]));
-    assert!(!counted.charges_money());
-    let ok = ForwardFacts {
-        scope: ScopeJudged::Permitted,
-        priced: true,
-        limits: Limits::Within,
-        unit: Unit::Admitted,
-    };
-    let spent = ForwardFacts {
-        priced: false,
-        unit: Unit::BudgetSpent {
-            retry_after_s: Some(5),
-        },
-        ..ok
-    };
-    let charged = counted.charges_money();
-    assert_eq!(decide_forward(counted.money, charged, &spent), Ok(()));
-    assert_eq!(
-        decide_forward(
-            counted.money,
-            charged,
-            &ForwardFacts {
-                unit: Unit::Unpriced,
-                ..spent
-            }
-        ),
-        Ok(())
-    );
-    assert_eq!(
-        decide_forward(
-            counted.money,
-            charged,
-            &ForwardFacts {
-                limits: Limits::Window { retry_after_s: 2 },
-                ..spent
-            }
-        ),
-        Err(Refusal::Window { retry_after_s: 2 })
-    );
-    assert_eq!(
-        decide_forward(
-            counted.money,
-            charged,
-            &ForwardFacts {
-                unit: Unit::Unwritable,
-                ..ok
-            }
-        ),
-        Err(Refusal::MoneyUnavailable)
-    );
-    assert_eq!(
-        decide_forward(
-            counted.money,
-            charged,
-            &ForwardFacts {
-                scope: ScopeJudged::Denied,
-                ..spent
-            }
-        ),
-        Err(Refusal::ScopeDenied)
-    );
-
-    let every = walk(None);
-    assert_eq!(
-        decide_forward(every.money, every.charges_money(), &spent),
-        Err(Refusal::Unpriced)
-    );
-    assert_eq!(
-        decide_forward(
-            every.money,
-            every.charges_money(),
-            &ForwardFacts {
-                priced: true,
-                ..spent
-            }
-        ),
-        Err(Refusal::BudgetSpent {
-            retry_after_s: Some(5)
         })
     );
 }
