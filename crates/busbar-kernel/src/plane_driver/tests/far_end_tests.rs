@@ -6666,4 +6666,121 @@ mod credential_owner_split {
             "the caller's own rejected grant records nothing against the member"
         );
     }
+
+    /// HOST-DEL-OUTBOUND guard: deleting the host-held prepared-body slot took the far end's
+    /// `protected` term out of the dial's secure-connection requirement. That term was true only
+    /// for a prepared body (`take_prepared`), which nothing in the product ever filled. Every
+    /// credential the far end can still present carries its own requirement: a configured binding's
+    /// field, a configured passthrough relaying the caller's own key (bring your own key), a native
+    /// binding's answer and a caller-mode connection grant. Each such dial is refused on a
+    /// connector that is not secure (nothing dialled, nothing recorded against the member) and goes
+    /// out once the connector is secure.
+    #[tokio::test]
+    async fn every_credential_bearing_dial_still_requires_a_secure_connection() {
+        use crate::auth_bindings::native::{NativeRouteBindings, SelectedCredential};
+        use crate::auth_bindings::native_tests::{native_binding, NativePort};
+        const CALLER_KEY: &[u8] = b"caller-own-provider-key";
+        for case in [
+            "configured",
+            "configured passthrough",
+            "native",
+            "caller-mode grant",
+        ] {
+            for secured in [false, true] {
+                let mut r = rig(
+                    &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
+                    OnExhausted::Status503,
+                    None,
+                );
+                r.table.secured.store(secured, Ordering::SeqCst);
+                r.auth.require_secure.store(true, Ordering::SeqCst);
+                let auth = Arc::clone(&r.auth) as Arc<dyn OutboundAuth>;
+                let binding = match case {
+                    "configured" => None,
+                    "configured passthrough" => Some(AuthBinding::Configured(
+                        crate::plane_driver::ConfiguredAuthBinding {
+                            auth,
+                            handle: 1,
+                            style_flags: busbar_contract::auth_calls::codes::STYLE_NEEDS_HEADERS,
+                            points: AuthPoints::HEAD,
+                            passthrough: true,
+                            per_request: None,
+                        },
+                    )),
+                    "native" => Some(AuthBinding::Native(
+                        NativeRouteBindings::new([(
+                            "p".into(),
+                            "m0".into(),
+                            DestinationId::new(1),
+                            SelectedCredential::Required(native_binding(
+                                Arc::new(NativePort::default()),
+                                0,
+                                1,
+                            )),
+                        )])
+                        .unwrap(),
+                    )),
+                    _ => Some(granted_caller_mode().await),
+                };
+                if let Some(binding) = binding {
+                    r.egress
+                        .routes
+                        .get_mut(&DestinationId::new(1))
+                        .expect("m0's route")
+                        .auth = Some(binding);
+                }
+                let unit = match case {
+                    "configured passthrough" => UnitRoute {
+                        caller_credential: Some(
+                            crate::auth::CallerCredential::adopted(busbar_contract::Secret::new(
+                                CALLER_KEY.to_vec(),
+                            ))
+                            .foreign_to_busbar(),
+                        ),
+                        ..route()
+                    },
+                    "caller-mode grant" => alices_unit(),
+                    _ => route(),
+                };
+                let t = token();
+                let far = r.egress.unit(unit);
+                assert!(
+                    matches!(far.member(&t, 1).await, Pick::Member { .. }),
+                    "{case}: a member"
+                );
+                let sent = far.send(&t, request()).await;
+                let opened = r.table.opened.lock().unwrap().clone();
+                if secured {
+                    assert!(sent, "{case}: sent on a secure connector");
+                    assert_eq!(opened.len(), 1, "{case}: dialled once");
+                    assert!(
+                        opened[0]
+                            .1
+                            .iter()
+                            .any(|(n, _)| n.eq_ignore_ascii_case("authorization")),
+                        "{case}: the dial carries a credential: {:?}",
+                        opened[0].1
+                    );
+                    let _ = drain(&far, &t).await;
+                } else {
+                    assert!(
+                        !sent,
+                        "{case}: a credential is never sent on a plaintext connector"
+                    );
+                    assert!(opened.is_empty(), "{case}: nothing dialled");
+                    assert!(
+                        r.book.observed.lock().unwrap().is_empty(),
+                        "{case}: the refusal is not blamed on the member"
+                    );
+                }
+                if case == "configured passthrough" && secured {
+                    assert_eq!(
+                        *r.auth.callers.lock().unwrap(),
+                        vec![Some(CALLER_KEY.to_vec())],
+                        "the caller's own key is what the passthrough binding was lent"
+                    );
+                }
+            }
+        }
+    }
 }
