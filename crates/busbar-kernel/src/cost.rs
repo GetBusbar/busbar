@@ -329,7 +329,7 @@ impl CostBasis {
         Self {
             capped_bucket_ids: Self::capped_bucket_ids(&groups),
             generation: crate::trust::validate::next_generation(),
-            card: sheet,
+            card,
             routing_prices: std::sync::Arc::new(
                 rate_card
                     .into_iter()

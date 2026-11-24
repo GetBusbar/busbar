@@ -505,7 +505,7 @@ impl GovState {
     /// its grant with others settles it only when the last of them has its counts posted.
     pub fn record_counts_settled(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         grant: &AdmitGrant,
         pool: &str,
@@ -546,7 +546,7 @@ impl GovState {
     /// zero), so nothing was published and `after_publish` did not run.
     fn record_counts_then(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         chain: Option<&crate::cost::ChainPlan>,
         pool: &str,
@@ -1501,7 +1501,7 @@ impl GovState {
     /// grant's drop on every other end.
     pub fn try_admit_estimated(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         pool: &str,
         now: u64,
@@ -1516,7 +1516,7 @@ impl GovState {
     /// and they reserve its estimates as any unit's.
     pub(crate) fn try_admit_estimated_as(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         pool: &str,
         now: u64,
@@ -1905,7 +1905,7 @@ impl GovState {
     /// held nothing reserves afresh. Nothing is charged: the unit was admitted once.
     pub fn resize_unit_hold(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         grant: &AdmitGrant,
         pool: &str,
@@ -2010,7 +2010,7 @@ impl GovState {
     /// own bucket, never to a held window.
     pub(crate) fn settle_unit_hold(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         grant: &AdmitGrant,
         pool: &str,
