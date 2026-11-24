@@ -3,7 +3,7 @@
 
 use busbar_plugin_abi::fail::fact::{
     PJ_END_USER, PJ_MAX_TOKENS, PJ_MESSAGE_COUNT, PJ_MODEL, PJ_STREAM, PJ_SYSTEM_CHARS,
-    PJ_TEXT_COMPLETE, PJ_TOOL_COUNT, PJ_TOTAL_CHARS,
+    PJ_TEXT_COMPLETE, PJ_TOTAL_CHARS,
 };
 use busbar_ports::{FactRef, FactVal};
 
@@ -23,7 +23,6 @@ fn field_name(key: u32) -> Option<&'static str> {
         PJ_MODEL => "model",
         PJ_TOTAL_CHARS => "total_chars",
         PJ_MESSAGE_COUNT => "message_count",
-        PJ_TOOL_COUNT => "tool_count",
         PJ_SYSTEM_CHARS => "system_chars",
         PJ_STREAM => "stream",
         PJ_MAX_TOKENS => "max_tokens",
@@ -41,8 +40,7 @@ pub(super) fn lends_field(name: &str, identity: bool, content: bool) -> bool {
 }
 
 /// The request projection fields of one call, from exactly the facts [`signals`] lent it (so a field
-/// the call is not granted is never among them), plus the request's ingress protocol and
-/// `has_tools` (`1` when the request declares a tool), then the fields the plane stated by its own
+/// the call is not granted is never among them), plus the request's ingress protocol, then the fields the plane stated by its own
 /// names that [`lends_field`] lends (`identity`: the call receives the caller; `content`: it
 /// receives the content). A name the plane stated replaces core's name for a generic key.
 pub(super) fn fields<'a>(
@@ -68,11 +66,6 @@ pub(super) fn fields<'a>(
         };
         if stated(name) {
             continue;
-        }
-        if let (PJ_TOOL_COUNT, FactRef::U(count)) = (key, value) {
-            if !stated("has_tools") {
-                out.push(("has_tools", FactRef::U(u64::from(count > 0))));
-            }
         }
         out.push((name, value));
     }
@@ -177,7 +170,6 @@ mod tests {
             (PJ_MODEL, FactVal::Text("asked-model".into())),
             (PJ_TOTAL_CHARS, FactVal::U(21)),
             (PJ_MESSAGE_COUNT, FactVal::U(2)),
-            (PJ_TOOL_COUNT, FactVal::U(1)),
             (PJ_SYSTEM_CHARS, FactVal::U(4)),
             (PJ_STREAM, FactVal::U(0)),
             (PJ_MAX_TOKENS, FactVal::U(64)),
@@ -213,8 +205,6 @@ mod tests {
                 ("model", "asked-model".to_owned()),
                 ("total_chars", "21".to_owned()),
                 ("message_count", "2".to_owned()),
-                ("has_tools", "1".to_owned()),
-                ("tool_count", "1".to_owned()),
                 ("system_chars", "4".to_owned()),
                 ("stream", "0".to_owned()),
                 ("max_tokens", "64".to_owned()),
@@ -230,7 +220,7 @@ mod tests {
         let shown = named(&fields(&lent, &[], true, true, "alpha-chat"));
         assert!(shown.contains(&("end_user", "end-user-9".to_owned())));
         assert!(shown.contains(&("request_text_complete", "1".to_owned())));
-        assert_eq!(shown.len(), 11);
+        assert_eq!(shown.len(), 9);
     }
 
     /// E01 phase 2 item 5 (ARCH-E13): the fields a plane states by its own names (PROJECT_FIELD)
