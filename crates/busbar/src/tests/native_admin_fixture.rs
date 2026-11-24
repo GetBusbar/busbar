@@ -34,6 +34,10 @@ use busbar_contract::json::JsonContainerTrait as _;
 use busbar_contract::json::JsonValueTrait as _;
 use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
 
+/// The stored audit chain verified end to end as a third party would (hash links, stamp signatures).
+#[path = "support/audit_chain.rs"]
+pub(crate) mod audit_chain;
+
 /// An edit applied to the built boot App before its admin authority and listener slots are
 /// assembled over it (what the files it was started from say, a section it serves).
 type Edit = Box<dyn FnOnce(&mut busbar_kernel::state::App)>;
@@ -1602,7 +1606,7 @@ mod native_candidate_factory_tests {
 /// seam the contract tests need; it may be RED on today's dev if the shutdown sequence itself
 /// leaves counts unflushed. That would be a product finding, not a fixture one.
 #[cfg(test)]
-mod graceful_stop_tests {
+pub(crate) mod graceful_stop_tests {
     use super::*;
     use busbar_contract::json::{self, JsonValueTrait as _};
 
@@ -1616,7 +1620,7 @@ mod graceful_stop_tests {
     const MARK: &str = "graceful-stop: answered=";
     /// A phase that ran its body to the end prints this.
     const DONE: &str = "graceful-stop: done";
-    const OPERATOR: &str = "admintok";
+    pub(crate) const OPERATOR: &str = "admintok";
     /// A made-up pool; every call on it pays a flat per-request fee, so every answer is billable.
     const POOL: &str = "widgets";
     const ANSWER: &str = r#"{"id":"chatcmpl-graceful","object":"chat.completion","created":1,"model":"m0","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}}"#;
@@ -1641,8 +1645,9 @@ mod graceful_stop_tests {
         url
     }
 
-    /// Serve the deployment over the Store in `store` (staged again on a restart).
-    async fn deploy(store: &std::path::Path) -> ServedAdmin {
+    /// Serve a priced deployment (pool [`POOL`], a flat per-request fee, a 30 s usage interval)
+    /// over the Store in `store` (staged again on a restart). Operator token: [`OPERATOR`].
+    pub(crate) async fn deploy(store: &std::path::Path) -> ServedAdmin {
         crate::dist_root_install::install();
         let [module] = <[String; 1]>::try_from(crate::root::test_plugins::stage(
             store,
@@ -1701,7 +1706,7 @@ mod graceful_stop_tests {
     }
 
     /// A data key granted [`POOL`], minted through the admin API.
-    async fn mint(client: &reqwest::Client, served: &ServedAdmin) -> String {
+    pub(crate) async fn mint(client: &reqwest::Client, served: &ServedAdmin) -> String {
         let response = client
             .post(format!("http://{}/api/v1/admin/keys", served.addr))
             .bearer_auth(OPERATOR)
@@ -1718,6 +1723,21 @@ mod graceful_stop_tests {
             .as_str()
             .expect("the mint's token")
             .to_owned()
+    }
+
+    /// One billable call on [`POOL`] that must be answered 200.
+    pub(crate) async fn chat_ok(client: &reqwest::Client, served: &ServedAdmin, bearer: &str) {
+        let response = client
+            .post(format!("http://{}/v1/chat/completions", served.data_addr))
+            .bearer_auth(bearer)
+            .header("content-type", "application/json")
+            .body(BODY)
+            .send()
+            .await
+            .expect("the data listener answers");
+        let status = response.status().as_u16();
+        let body = response.text().await.unwrap_or_default();
+        assert_eq!(status, 200, "the billable call is served: {body}");
     }
 
     /// The requests the admin usage view counts.
@@ -1809,17 +1829,7 @@ mod graceful_stop_tests {
                 const N: u64 = 3;
                 let bearer = mint(&client, &served).await;
                 for _ in 0..N {
-                    let response = client
-                        .post(format!("http://{}/v1/chat/completions", served.data_addr))
-                        .bearer_auth(&bearer)
-                        .header("content-type", "application/json")
-                        .body(BODY)
-                        .send()
-                        .await
-                        .expect("the data listener answers");
-                    let status = response.status().as_u16();
-                    let body = response.text().await.unwrap_or_default();
-                    assert_eq!(status, 200, "the billable call is served: {body}");
+                    chat_ok(&client, &served, &bearer).await;
                 }
                 let code = tokio::time::timeout(Duration::from_secs(40), served.stop_gracefully())
                     .await
