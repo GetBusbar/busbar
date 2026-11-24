@@ -746,7 +746,7 @@ fn retiring_routes_keep_inflight_and_stats_readers_until_the_final_binding_drops
     staged.unit.count_ok(staged_id);
     candidate.name_lanes(&staged, [(pos, "beta")]);
     assert!(live.read_lane("beta").is_none());
-    assert_eq!(live.read_lane("alpha").unwrap().0, 1);
+    assert_eq!(live.read_lane("alpha").unwrap().ok, 1);
     drop((candidate, staged));
     assert!(registry.unit.lifetime(staged_id).is_none());
 
