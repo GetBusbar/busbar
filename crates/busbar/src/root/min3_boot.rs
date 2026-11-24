@@ -4495,7 +4495,7 @@ pub(crate) mod fixture;
 /// The store kit's open path (DES-STOREKIT r2 §2.1): S6's Needs, registry and seal, with default
 /// limits and a new instance per handle; harness builds only.
 #[cfg(feature = "test-harness")]
-#[path = "min3_store_kit.rs"]
+#[path = "tests/min3_store_kit.rs"]
 pub(crate) mod store_kit;
 
 /// `--validate`'s offline opener (LEDGER S-R38, P077). The configured secret instances whose images are LINKED
