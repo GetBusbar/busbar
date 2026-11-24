@@ -91,23 +91,38 @@ fn allowed_root_term_is_the_grant_name_of_every_plane() {
                 "{field}: the minted key does not state it: {minted}"
             ));
         }
-        let misnamed: Vec<String> = minted
+        // The view states every loaded plane's grant (`[]` where the key holds none of it); any
+        // other `allowed_*` member is a grant under a name no plane declares.
+        let grant_names: Vec<String> = ROOT_TERMS.iter().map(|t| format!("allowed_{t}")).collect();
+        let mut misnamed = Vec::new();
+        let mut leaked = Vec::new();
+        let members: Vec<(String, Value)> = minted
             .as_object()
             .map(|members| {
                 members
                     .iter()
-                    .map(|(member, _)| member.to_string())
-                    .filter(|member| {
-                        member.starts_with("allowed_")
-                            && member != "allowed_pools"
-                            && member != &field
-                    })
+                    .map(|(member, value)| (member.to_string(), value.clone()))
                     .collect()
             })
             .unwrap_or_default();
+        for (member, value) in members {
+            if !member.starts_with("allowed_") || member == field {
+                continue;
+            }
+            if !grant_names.contains(&member) {
+                misnamed.push(member);
+            } else if value != json!([]) {
+                leaked.push(format!("{member}: {value}"));
+            }
+        }
         if !misnamed.is_empty() {
             failures.push(format!(
                 "{field}: the minted key states a grant under another name {misnamed:?}: {minted}"
+            ));
+        }
+        if !leaked.is_empty() {
+            failures.push(format!(
+                "{field}: the minted key holds another plane's grant it was not given {leaked:?}: {minted}"
             ));
         }
     }
