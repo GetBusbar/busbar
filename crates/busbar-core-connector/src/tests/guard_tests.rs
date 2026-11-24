@@ -785,3 +785,52 @@ fn resolved_route_reach_never_bypasses_blocked_metadata_host_names() {
         Some(DEST_METADATA)
     );
 }
+
+/// R2: the unspecified, broadcast and multicast addresses, and their mapped, compatible and NAT64
+/// forms, are never a destination: refused in every class, with block_private_addresses off and under
+/// a member's allow_private reach.
+#[test]
+fn unspecified_broadcast_and_multicast_are_refused_in_every_class_and_under_reach() {
+    let lax = guard(false);
+    let strict_default = guard(true);
+    let never = [
+        "0.0.0.0",
+        "::",
+        "255.255.255.255",
+        "224.0.0.1",
+        "239.255.255.250",
+        "ff02::1",
+        "ff05::c",
+        "::ffff:0.0.0.0",
+        "::ffff:255.255.255.255",
+        "::ffff:224.0.0.1",
+        "::224.0.0.1",
+        "64:ff9b::224.0.0.1",
+        "64:ff9b::255.255.255.255",
+    ];
+    for a in never {
+        for class in EVERY_CLASS {
+            for g in [&lax, &strict_default] {
+                assert_eq!(
+                    verdict(g.judge_answer("svc.test", &[ip(a)], class)),
+                    Some(DEST_INTERNAL),
+                    "{a} class {class}"
+                );
+                assert_eq!(
+                    verdict(g.judge_answer_with("svc.test", &[ip(a)], class, false, true)),
+                    Some(DEST_INTERNAL),
+                    "{a} class {class} under allow_private"
+                );
+            }
+        }
+    }
+}
+
+/// R2 control: an ordinary private address stays admitted in the operator class.
+#[test]
+fn a_private_address_stays_admitted_in_the_operator_class() {
+    assert_eq!(
+        guard(true).judge_answer("svc.test", &[ip("10.0.0.5")], EGRESS_OPERATOR_INFRASTRUCTURE),
+        Ok(())
+    );
+}
