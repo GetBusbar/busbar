@@ -205,8 +205,8 @@ pub struct FrameMeta {
     /// layer that no longer has the answer's arrival instant.
     pub retry_after_secs: Option<u64>,
     /// The frame's bytes are a TEXT message, not a binary one, on a wire whose messages are one or
-    /// the other (ws's TEXT and BINARY opcodes). THE BIT'S ONE HOME: a framer states it as
-    /// [`crate::transport::codes::PIECE_TEXT`], the host reads it here, and a reader of the frame
+    /// the other (ws's TEXT and BINARY opcodes). THE BIT'S ONE HOME: a framer states it as the
+    /// text-message bit on its frame piece, the host reads it here, and a reader of the frame
     /// reads nothing else. `false` (the [`Default`]) is binary, the meaning every transport whose
     /// wire draws no such line keeps; it is not serialized, so a binary frame's record is unchanged.
     #[serde(skip_serializing_if = "core::ops::Not::not")]
