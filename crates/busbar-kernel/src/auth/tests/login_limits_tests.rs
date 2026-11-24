@@ -1172,3 +1172,106 @@ fn the_global_begin_ceiling_refuses_past_its_cap_whatever_the_sources() {
         "the node ceiling holds even with the per-source limiter disabled"
     );
 }
+
+// ---- FINISH-g4 round 3 (6, 7, 10): each limiter warns under its own published code ----------
+
+/// The warns `f` logs on this thread, each its fields by name.
+fn warns_of(f: impl FnOnce()) -> Vec<std::collections::BTreeMap<String, String>> {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    type Fields = std::collections::BTreeMap<String, String>;
+    #[derive(Clone, Default)]
+    struct Warns(std::sync::Arc<Mutex<Vec<Fields>>>);
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Warns {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if *event.metadata().level() != tracing::Level::WARN {
+                return;
+            }
+            struct Values(Fields);
+            impl tracing::field::Visit for Values {
+                fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                    self.0.insert(field.name().into(), value.into());
+                }
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    self.0.insert(field.name().into(), format!("{value:?}"));
+                }
+            }
+            let mut values = Values(Fields::new());
+            event.record(&mut values);
+            lock(&self.0).push(values.0);
+        }
+    }
+    let warns = Warns::default();
+    let subscriber = tracing_subscriber::registry().with(warns.clone());
+    tracing::subscriber::with_default(subscriber, f);
+    let out = lock(&warns.0).clone();
+    out
+}
+
+/// BUSBAR-4070 / 4071 / 4033: the node begin ceiling, the per-source callback throttle and the
+/// per-source begin throttle each warn under their own code on their first refusal of the minute,
+/// with the limiter that refused.
+#[test]
+fn the_begin_ceiling_and_the_callback_throttle_warn_their_own_codes() {
+    let mut policy = LoginLimitsPolicy::default();
+    policy.source.submissions_per_minute = 2;
+    let ceiling = policy.begin_ceiling_per_minute();
+    let source = |i: u32| ClientSource::Known(std::net::IpAddr::V4((0x0b00_0000 + i).into()));
+
+    let node = LoginGuard::with_sink(no_audit);
+    node.configure(policy.clone());
+    let warns = warns_of(|| {
+        for i in 0..ceiling {
+            assert_eq!(node.begin_throttled("corp-sso", source(i), T0), None);
+        }
+        assert!(node
+            .begin_throttled("corp-sso", source(ceiling), T0 + 1)
+            .is_some());
+        assert!(node
+            .begin_throttled("corp-sso", source(ceiling + 1), T0 + 1)
+            .is_some());
+    });
+    assert_eq!(warns.len(), 1, "the first ceiling refusal warns: {warns:?}");
+    assert_eq!(
+        warns[0].get("diag").map(String::as_str),
+        Some("BUSBAR-4070")
+    );
+    assert_eq!(warns[0].get("limiter").map(String::as_str), Some("ceiling"));
+    assert_eq!(warns[0].get("method").map(String::as_str), Some("corp-sso"));
+
+    let per_source = LoginGuard::with_sink(no_audit);
+    per_source.configure(policy.clone());
+    let begins = source(1);
+    let callbacks = source(2);
+    let warns = warns_of(|| {
+        for _ in 0..2 {
+            assert_eq!(per_source.begin_throttled("corp-sso", begins, T0), None);
+            assert_eq!(
+                per_source.callback_throttled("corp-sso", callbacks, T0),
+                None
+            );
+        }
+        assert!(per_source
+            .begin_throttled("corp-sso", begins, T0 + 1)
+            .is_some());
+        assert!(per_source
+            .callback_throttled("corp-sso", callbacks, T0 + 1)
+            .is_some());
+    });
+    let code_of = |limiter: &str| {
+        warns
+            .iter()
+            .find(|w| w.get("limiter").map(String::as_str) == Some(limiter))
+            .and_then(|w| w.get("diag").cloned())
+    };
+    assert_eq!(warns.len(), 2, "one warn per refused source: {warns:?}");
+    assert_eq!(code_of("begin").as_deref(), Some("BUSBAR-4033"));
+    assert_eq!(code_of("callback").as_deref(), Some("BUSBAR-4071"));
+}
