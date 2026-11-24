@@ -511,34 +511,12 @@ impl Drop for FeeParticipation {
             })
         };
         if result == Some(FeeResult::Refunded) {
-            let m = &self.account.money;
-            let observer = self.account.observer.as_deref();
-            self.account.gov.refund_charge_observed(&m.charge, observer);
-            if let FeeRefund::PlaneFeeUnits(fees) = &m.fee {
-                for unit in fees
-                    .iter()
-                    .filter_map(|c| m.classes.get(*c as usize))
-                    .filter(|u| u.as_str() != busbar_contract::plane::PER_REQUEST)
-                {
-                    match observer {
-                        // Observed: refund exactly the legs the original charge reached.
-                        Some(observer) => self.account.gov.refund_fee_unit_observed(
-                            &m.member_set,
-                            unit,
-                            Some(m.charge.raw_era()),
-                            observer,
-                        ),
-                        None => self.account.gov.refund_fee_unit_in_era(
-                            &m.cost,
-                            &m.key,
-                            &m.member_set,
-                            m.arrived,
-                            unit,
-                            Some(m.charge.raw_era()),
-                        ),
-                    }
-                }
-            }
+            // Fee reports decide whether this admission earned its charge. Only the charge
+            // receipt identifies which counts this owner actually paid on each wallet.
+            self.account.gov.refund_charge_observed(
+                &self.account.money.charge,
+                self.account.observer.as_deref(),
+            );
         }
         // Counts alone are not completion: publish only after the existing refund mutations.
         if let Some(result) = result {
@@ -1523,6 +1501,7 @@ impl PlaneMoney {
             provider: open.provider.clone(),
             era_at: era.effective_from,
             era_entry: era.entry_id.map(|entry| entry.0),
+            budget_by_arrival_day: true,
             units,
             targets,
             metered,

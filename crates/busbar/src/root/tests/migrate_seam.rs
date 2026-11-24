@@ -1177,11 +1177,11 @@ store: {module: memory}
     }
 
     /// Step 3 (§6a, red (h) with the production chain): a store whose format record a newer busbar
-    /// wrote (format 2, or format 1 migrating to 2) is refused NEWER at admission, before any write.
+    /// wrote (format 3, or format 2 migrating to 3) is refused NEWER at admission, before any write.
     #[test]
     fn a_newer_format_record_is_refused_newer() {
         let rt = runtime();
-        for (format, tail) in [(2u32, 0u32), (1, 2)] {
+        for (format, tail) in [(3u32, 0u32), (2, 3)] {
             let backend = rt.block_on(crate::root::real_store::native_backend());
             let core = rt.block_on(crate::root::real_store::core_over(backend.clone()));
             let store = Store::new(core, rt.handle().clone());

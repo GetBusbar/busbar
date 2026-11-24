@@ -59,7 +59,7 @@ pub const RELEASES: &[Release] = &[
     Release {
         release: "1.6.0",
         config: 1,
-        records: 1,
+        records: 2,
         oldest: 0,
     },
 ];

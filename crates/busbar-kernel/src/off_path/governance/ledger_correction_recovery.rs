@@ -6,7 +6,7 @@
 use super::*;
 use crate::off_path::governance::ledger::{RawCell, RawDebt, RawEra, RawModel, RawTarget};
 
-type RawFeeEras = busbar_kernel_ledger::usage::FeeEras<RawRateEra>;
+type RawFeeEras = busbar_kernel_ledger::usage::FeeEras<BudgetEra>;
 
 fn change_unit(debt: &mut ExactUsageDelta, model: &str, unit: &str, change: i128) {
     if change == 0 {
@@ -172,7 +172,7 @@ fn positive_current(
         accepted.models.iter().map(|model| model.cur.len()).sum(),
     );
     for model in &accepted.models {
-        if model.era != RawRateEra::legacy(0) && model.flushed != model.flushed_era {
+        if model.cohort() != BudgetEra::from(0) && model.flushed != model.flushed_era {
             return Err(unresolved("common raw model baselines diverged"));
         }
         for (unit, current) in &model.cur {
@@ -186,7 +186,7 @@ fn positive_current(
                     before
                         .models
                         .iter()
-                        .find(|raw| raw.model == model.model && raw.era == model.era)
+                        .find(|raw| raw.model == model.model && raw.cohort() == model.cohort())
                         .map_or(Ok(Count::ZERO), |raw| {
                             raw.cur
                                 .get(unit)
@@ -202,15 +202,15 @@ fn positive_current(
                 continue;
             }
             change_unit(&mut plain, &model.model, unit, amount.micros());
-            if model.era != RawRateEra::legacy(0) {
+            if model.cohort() != BudgetEra::from(0) {
                 change_unit(
                     &mut dated,
-                    &era_model(model.era, &model.model),
+                    &cohort_model(model.cohort(), &model.model),
                     unit,
                     amount.micros(),
                 );
             }
-            transfers.push((model.model.clone(), model.era, unit.clone(), amount));
+            transfers.push((model.model.clone(), model.cohort(), unit.clone(), amount));
         }
     }
     plain.requests = i128::from(accepted.requests.saturating_sub(accepted.flushed_requests));
@@ -244,7 +244,7 @@ fn positive_current(
             plain.billable_requests += common_count;
             change_unit(
                 &mut dated,
-                &era_tag(era),
+                &cohort_tag(era),
                 ERA_FEE_UNIT,
                 common_count * 1_000_000,
             );
@@ -266,11 +266,11 @@ fn positive_current(
             let raw = branch
                 .models
                 .iter_mut()
-                .find(|raw| raw.model == *model && raw.era == *era)
+                .find(|raw| raw.model == *model && raw.cohort() == *era)
                 .ok_or_else(|| unresolved("common raw model missing from one branch"))?;
             let baseline = raw.flushed.entry(unit.clone()).or_default();
             *baseline = baseline.checked_add(*amount).map_err(unresolved)?;
-            if *era != RawRateEra::legacy(0) {
+            if *era != BudgetEra::from(0) {
                 let baseline = raw.flushed_era.entry(unit.clone()).or_default();
                 *baseline = baseline.checked_add(*amount).map_err(unresolved)?;
             }
@@ -324,20 +324,16 @@ impl RawDebt {
 /// no count is refused. The rows are checked where they lie and the split is built from them
 /// once.
 fn fee_split(rows: Vec<(RawEra, u64)>) -> RecordStoreResult<RawFeeEras> {
-    for (at, (era, count)) in rows.iter().enumerate() {
-        let era = RawRateEra::from(*era);
-        if rows[..at]
-            .iter()
-            .any(|(seen, _)| RawRateEra::from(*seen) == era)
-            || era == RawRateEra::legacy(0)
+    RawFeeEras::try_of(rows.iter().enumerate().map(|(index, (era, count))| {
+        let cohort = era.cohort()?;
+        if rows[..index].iter().any(|(previous, _)| previous == era)
+            || cohort == BudgetEra::from(0)
             || *count == 0
         {
             return Err(unresolved("invalid raw fee era in custody"));
         }
-    }
-    Ok(RawFeeEras::of(
-        rows.into_iter().map(|(era, count)| (era.into(), count)),
-    ))
+        Ok((cohort, *count))
+    }))
 }
 
 impl RawCell {
@@ -354,7 +350,7 @@ impl RawCell {
                 .iter()
                 .map(|model| RawModel {
                     model: model.model.to_string(),
-                    era: model.era.into(),
+                    era: model.cohort().into(),
                     current: model.cur.clone(),
                     flushed: model.flushed.clone(),
                     flushed_era: model.flushed_era.clone(),
@@ -394,7 +390,7 @@ impl RawCell {
             // name is copied to tell two rows apart.
             let mut identities = std::collections::BTreeSet::new();
             for model in &self.models {
-                if !identities.insert((model.model.as_str(), RawRateEra::from(model.era))) {
+                if !identities.insert((model.model.as_str(), model.era.cohort()?)) {
                     return Err(unresolved("duplicate raw model era in custody"));
                 }
             }
@@ -402,9 +398,9 @@ impl RawCell {
         let mut models = Vec::new();
         let mut dropped = 0usize;
         for model in self.models {
-            match ModelCell::new(
+            match ModelCell::in_cohort(
                 model.model.into(),
-                model.era.into(),
+                model.era.cohort()?,
                 model.current,
                 model.flushed,
                 model.flushed_era,
@@ -1186,7 +1182,7 @@ pub(super) fn apply_selected_cut(
             if let Some(base) = cut
                 .models
                 .iter()
-                .find(|base| base.model == model.model && base.era == model.era)
+                .find(|base| base.model == model.model && base.cohort() == model.cohort())
             {
                 model.flushed.clone_from(&base.cur);
                 model.flushed_era.clone_from(&base.cur);
@@ -1197,13 +1193,13 @@ pub(super) fn apply_selected_cut(
             if !live
                 .models
                 .iter()
-                .any(|model| model.model == base.model && model.era == base.era)
+                .any(|model| model.model == base.model && model.cohort() == base.cohort())
             {
                 let (flushed, flushed_era) =
                     ledger_off_path::ledger_correction_baselines(&base.cur);
-                live.models.extend(ModelCell::new(
+                live.models.extend(ModelCell::in_cohort(
                     base.model.clone(),
-                    base.era,
+                    base.cohort(),
                     BTreeMap::new(),
                     flushed,
                     flushed_era,

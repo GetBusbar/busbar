@@ -1473,9 +1473,7 @@ async fn amend_rate_history_outcome(
             crate::root::kernel::AmendRefused::CutsRow(boundary) => {
                 tracing::warn!(
                     boundary,
-                    "amend_rate_history refused: the correction's boundary falls inside a metering \
-                     row (a UTC day per price era) and would reprice all of it or none of it; \
-                     correct from a UTC day boundary or the start of the rate card in force"
+                    "amend_rate_history refused: both ends of a correction must be UTC day boundaries"
                 );
                 GovernanceError::Validation
             }

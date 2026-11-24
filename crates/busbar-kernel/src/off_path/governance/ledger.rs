@@ -14,7 +14,7 @@ use busbar_contract::records::{RecordStoreError, RecordStoreResult, UsageLedger}
 use busbar_kernel_ledger::cost::{EntryId, RawRateEra};
 
 use crate::governance::recovery::RecoveryChild;
-use crate::governance::UsageAdjustment;
+use crate::governance::{BudgetEra, UsageAdjustment};
 
 /// `ledger_adjust`: an adjustment's raw slot name, `key SEP lane SEP era`. Off the request path:
 /// rendered once per operator usage correction (`correct_usage_with_parent`, `check_metered`).
@@ -286,28 +286,42 @@ pub(crate) fn ledger_correction_recovery_owners(owners: &BTreeSet<String>) -> BT
 }
 
 /// A count era as correction custody stores it.
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawEra {
     effective_from: u64,
     entry_id: Option<[u8; 12]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    day: Option<u64>,
 }
 
-impl From<RawRateEra> for RawEra {
-    fn from(era: RawRateEra) -> Self {
+impl From<BudgetEra> for RawEra {
+    fn from(cohort: BudgetEra) -> Self {
         Self {
-            effective_from: era.effective_from,
-            entry_id: era.entry_id.map(|id| id.0),
+            effective_from: cohort.raw.effective_from,
+            entry_id: cohort.raw.entry_id.map(|id| id.0),
+            day: cohort.day,
         }
     }
 }
 
-impl From<RawEra> for RawRateEra {
-    fn from(era: RawEra) -> Self {
-        Self {
-            effective_from: era.effective_from,
-            entry_id: era.entry_id.map(EntryId),
+impl RawEra {
+    pub(crate) fn cohort(self) -> RecordStoreResult<BudgetEra> {
+        if self
+            .day
+            .is_some_and(|day| crate::governance::metering_bucket(day) != day)
+        {
+            return Err(RecordStoreError::fixed(
+                "invalid budget day in correction custody",
+            ));
         }
+        Ok(BudgetEra {
+            raw: RawRateEra {
+                effective_from: self.effective_from,
+                entry_id: self.entry_id.map(EntryId),
+            },
+            day: self.day,
+        })
     }
 }
 

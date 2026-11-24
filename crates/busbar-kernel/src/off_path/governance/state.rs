@@ -14,7 +14,8 @@ use busbar_contract::records::{ModelTokensDelta, ScopeRef};
 use busbar_kernel_ledger::cost::RawRateEra;
 
 use crate::governance::{
-    BudgetCell, MeterCounts, ModelCell, RecordStoreError, RecordStoreResult, UsageDelta, VirtualKey,
+    BudgetCell, BudgetEra, MeterCounts, ModelCell, RecordStoreError, RecordStoreResult, UsageDelta,
+    VirtualKey,
 };
 
 /// `mod`: a ledger row's stored name, rendered once per durable row write, read or correction.
@@ -24,15 +25,16 @@ pub(crate) fn mod_era_text(name: &dyn std::fmt::Display) -> String {
 
 /// `mod`: a usage delta re-keyed under its rate card era, built for a budget flush or a failed
 /// request's refund into a rolled window.
-pub(crate) fn mod_dated_delta(delta: &UsageDelta, era: RawRateEra) -> UsageDelta {
-    if era == RawRateEra::legacy(0) {
+pub(crate) fn mod_dated_delta(delta: &UsageDelta, cohort: impl Into<BudgetEra>) -> UsageDelta {
+    let cohort = cohort.into();
+    if cohort == BudgetEra::from(0) {
         return UsageDelta::default();
     }
     let mut models: Vec<_> = delta
         .models
         .iter()
         .map(|model| ModelTokensDelta {
-            model: crate::governance::era_model(era, &model.model),
+            model: crate::governance::cohort_model(cohort, &model.model),
             scale: model.scale,
             usage_units: model.usage_units.clone(),
         })
@@ -44,7 +46,7 @@ pub(crate) fn mod_dated_delta(delta: &UsageDelta, era: RawRateEra) -> UsageDelta
             i128::from(delta.billable_requests),
         );
         models.push(ModelTokensDelta {
-            model: crate::governance::era_tag(era),
+            model: crate::governance::cohort_tag(cohort),
             scale: 0,
             usage_units,
         });
@@ -415,13 +417,15 @@ pub(crate) fn state_durable_cell(
     eras: busbar_contract::records::UsageLedger,
     window: u64,
 ) -> RecordStoreResult<BudgetCell> {
-    use crate::governance::{parse_era_tag, rendered_error, ERA_FEE_UNIT, ERA_MODEL_SEP};
+    use crate::governance::{parse_cohort_tag, rendered_error, ERA_FEE_UNIT, ERA_MODEL_SEP};
     let mut cell = BudgetCell::fresh(window);
     cell.requests = row.requests;
     cell.billable_requests = row.billable_requests;
     cell.flushed_requests = row.requests;
     cell.flushed_billable_requests = row.billable_requests;
     cell.models = state_durable_segments(bucket_id, row.models)?;
+    // Only aggregate rows hold a remainder. A dated legacy-zero row is a separate cohort.
+    let aggregate_rows = cell.models.len();
     let (mut fees, mut undated_fees) = (Vec::new(), row.billable_requests);
     for e in eras.models {
         for raw in e.usage_units.values() {
@@ -435,10 +439,10 @@ pub(crate) fn state_durable_cell(
             Some((era, model)) => (era, Some(model)),
             None => (e.model.as_str(), None),
         };
-        let Some(era) = parse_era_tag(era)? else {
+        let Some(cohort) = parse_cohort_tag(era)? else {
             continue;
         };
-        if era == RawRateEra::legacy(0) {
+        if cohort == BudgetEra::from(0) {
             continue;
         }
         let Some(model) = model else {
@@ -454,11 +458,12 @@ pub(crate) fn state_durable_cell(
                 .map_err(|e| rendered_error(RecordStoreError::from, e))?
                 .min(undated_fees);
             undated_fees -= n;
-            fees.push((era, n));
+            fees.push((cohort, n));
             continue;
         };
-        let rest =
-            (cell.models.iter_mut()).find(|m| m.era == RawRateEra::legacy(0) && *m.model == *model);
+        let rest = cell.models[..aggregate_rows]
+            .iter_mut()
+            .find(|m| *m.model == *model);
         let Some(rest) = rest else {
             continue;
         };
@@ -483,9 +488,9 @@ pub(crate) fn state_durable_cell(
             cur.insert(unit, n);
         }
         let model = rest.model.clone();
-        cell.models.extend(ModelCell::new(
+        cell.models.extend(ModelCell::in_cohort(
             model,
-            era,
+            cohort,
             cur,
             BTreeMap::new(),
             BTreeMap::new(),
