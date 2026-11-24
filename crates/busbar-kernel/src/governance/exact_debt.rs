@@ -477,6 +477,62 @@ impl SegmentedUsage {
         }
         taken
     }
+
+    /// Hold this usage's negatives against custody that could still charge: a negative is
+    /// first held by positive capacity in its own segment, exactly as [`Self::take_negatives`];
+    /// a dated negative (a fee or unit segment with an era) still unheld once its own dated
+    /// capacity is spent then falls back to the remaining UNDATED capacity of the same kind
+    /// (the fee, or the same lane and unit). Undated custody (an old host or a recovery child
+    /// that knows only aggregate totals) covers any day. Never the reverse: an undated negative
+    /// is held only by undated capacity, and it is served before any dated fallback.
+    ///
+    /// Capacity is consumed as it is used, so each unit of capacity holds at most one unit of
+    /// refund: in total, held = min(negatives, eligible capacity), with no double use. The held
+    /// amounts keep their own segments, so the deferred debt keeps its day.
+    pub(crate) fn take_negatives_with_undated_cover(&mut self, capacity: &Self) -> Self {
+        let mut left = capacity.clone().positive();
+        let mut taken = Self::default();
+        for fallback in [false, true] {
+            for (segment, count) in &mut self.0 {
+                if *count >= 0 {
+                    continue;
+                }
+                let source = if fallback {
+                    match segment {
+                        UsageSegment::Fee(Some(_)) => UsageSegment::Fee(None),
+                        UsageSegment::Unit {
+                            lane,
+                            unit,
+                            era: Some(_),
+                        } => UsageSegment::Unit {
+                            lane: lane.clone(),
+                            unit: unit.clone(),
+                            era: None,
+                        },
+                        _ => continue,
+                    }
+                } else {
+                    segment.clone()
+                };
+                let Some(available) = left.0.get_mut(&source) else {
+                    continue;
+                };
+                // `left` holds only positive segments, and each is only ever reduced to zero.
+                let amount = i128::try_from(count.unsigned_abs().min(available.unsigned_abs()))
+                    .expect("raw segment capacity fits signed Count");
+                if amount == 0 {
+                    continue;
+                }
+                *available -= amount;
+                *count = count
+                    .checked_add(amount)
+                    .expect("bounded raw segment refund");
+                let held = taken.0.entry(segment.clone()).or_default();
+                *held = held.checked_sub(amount).expect("bounded raw segment hold");
+            }
+        }
+        taken
+    }
     pub(crate) fn is_zero(&self) -> bool {
         crate::off_path::governance::runtime::exact_debt_all_zero(&self.0)
     }
