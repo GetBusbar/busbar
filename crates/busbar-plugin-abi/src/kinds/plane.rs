@@ -1031,6 +1031,13 @@ crate::kind! {
             /// one route or `_r` != 0 is DescribeInvalid (`describe.route_issues`). Absent: no route of the plane
             /// issues.
             D_ROUTE_ISSUES = 0x01CB;
+            /// 1.6 wave 2 (SECURITY, Z2-16 step 2), describe, additive, at most 16: one head field the plane's upstream
+            /// protocol carries a credential in. Body: TEXT, a lowercase exact name `[a-z0-9-]{1,128}` (no prefix), no
+            /// duplicate (`upstream_carrier_ok`). Core unions the names into its declared carrier set: such a field is
+            /// never lent to a plane, never labelled, never seen by a hook, whatever a D_HEAD_READ prefix states. A bad
+            /// body, a 17th item or a duplicate is DescribeInvalid (`describe.upstream_carrier`). Absent: the plane
+            /// declares no upstream carrier.
+            D_UPSTREAM_CARRIER = 0x01CC;
             /// 1.6 growth, describe: RFC 6901 pointer (same grammar and rules as D_UPSTREAM_PATH) to this plane's
             /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
             /// and names no group key of its own. At most four.
@@ -1573,6 +1580,20 @@ crate::kind! {
             /// States one D_HEAD_READ item: a client head field this plane reads (see the tag).
             pub fn head_read(d: &mut crate::plugin::Describe<'_>, name: &str) {
                 d.item(tag::D_HEAD_READ, name.as_bytes());
+            }
+
+            /// Whether `name` is one D_UPSTREAM_CARRIER body: a lowercase exact head field name `[a-z0-9-]{1,128}`.
+            pub fn upstream_carrier_ok(name: &str) -> bool {
+                (1..=128).contains(&name.len())
+                    && name
+                        .bytes()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+            }
+
+            /// States one D_UPSTREAM_CARRIER item: a head field the plane's upstream protocol carries a credential
+            /// in (see the tag).
+            pub fn upstream_carrier(d: &mut crate::plugin::Describe<'_>, name: &str) {
+                d.item(tag::D_UPSTREAM_CARRIER, name.as_bytes());
             }
 
             /// States one D_ROUTE_ISSUES item: the units of declared route `route` issue a credential (see the tag).

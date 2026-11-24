@@ -761,3 +761,23 @@ fn route_issues_takes_a_free_describe_number() {
         assert_ne!(p::D_ROUTE_ISSUES, other);
     }
 }
+
+/// SECURITY (Z2-16 step 2): the plane's upstream credential carriers take the next free describe number; the
+/// grammar is exact lowercase names only (no prefix: a carrier is one field).
+#[test]
+fn upstream_carrier_takes_a_free_describe_number() {
+    use plane::tag as p;
+    assert_eq!(p::D_UPSTREAM_CARRIER, 0x01CC);
+    assert!(is_describe(p::D_UPSTREAM_CARRIER) && p::LIST.contains(&p::D_UPSTREAM_CARRIER));
+    assert!(!plane::RETIRED_TAGS.contains(&p::D_UPSTREAM_CARRIER));
+    for other in [p::D_HEAD_READ, p::D_ROUTE_ISSUES, p::D_ROUTE_MEDIA] {
+        assert_ne!(p::D_UPSTREAM_CARRIER, other);
+    }
+    for ok in ["x-api-key", "api-key", "a", "x-amz-security-token"] {
+        assert!(plane::upstream_carrier_ok(ok), "{ok}");
+    }
+    for bad in ["", "*", "x-*", "X-Api-Key", "x_a", "x y", &"a".repeat(129)] {
+        assert!(!plane::upstream_carrier_ok(bad), "{bad}");
+    }
+    assert!(plane::upstream_carrier_ok(&"a".repeat(128)));
+}

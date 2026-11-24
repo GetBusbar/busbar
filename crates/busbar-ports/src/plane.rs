@@ -610,6 +610,12 @@ pub trait PlanePort: Send + Sync + 'static {
     fn head_read(&self) -> &[Box<str>] {
         &[]
     }
+    /// D_UPSTREAM_CARRIER: the head fields the plane's upstream protocol carries a credential in (lowercase exact
+    /// names, at most 16). Core unions them into its declared carrier set: never lent, never labelled, never seen
+    /// by a hook. Empty (the default, and a port that predates the item): the plane declares none.
+    fn upstream_carriers(&self) -> &[Box<str>] {
+        &[]
+    }
     /// D_REFUSAL_ENVELOPE: whether the plane renders every refusal on `route` in its dialect, those
     /// core decides before any caller is verified included. Additive: a port that predates the item
     /// renders none of them, and core writes its own envelope there.
