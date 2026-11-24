@@ -847,11 +847,15 @@ fn the_record_format_chain_converts_in_pages_and_flips_atomically() {
     );
 }
 
-/// The production chain advances 1 -> 2 without reading or rewriting any payload row.
+/// The production chain advances 1 -> 2 -> 3 without reading or rewriting any payload row. 3 is
+/// THE MONEY SWITCH's store marker (SW-FLIPK, doctor ruling: the format-2 pin moves to 3): a
+/// pre-switch store (format 2) is converted by the manifest-only 2 -> 3 step, and a pre-switch
+/// build (format 2) refuses a store this build wrote as NEWER (the kernel's `Format::Newer`,
+/// reported at boot under BUSBAR-9007).
 #[test]
 fn the_production_chain_preserves_payloads_and_refuses_future_formats() {
-    assert_eq!(RECORD_FORMAT, 2);
-    assert!(!has_step(0) && has_step(1) && !has_step(2));
+    assert_eq!(RECORD_FORMAT, 3);
+    assert!(!has_step(0) && has_step(1) && has_step(2) && !has_step(3));
     let mem = evolve_store(3, 1, 2);
     mem.put(
         MANIFEST_NS,
@@ -859,8 +863,54 @@ fn the_production_chain_preserves_payloads_and_refuses_future_formats() {
         initial_cursor(RECORD_STEPS, 1).unwrap(),
     );
     assert_eq!(evolve_once(&mem, RECORD_STEPS, RECORD_FORMAT), Ok(Some(0)));
-    assert_eq!(manifest_of(&mem), manifest_bytes(2, 0));
+    assert_eq!(manifest_of(&mem), manifest_bytes(3, 0));
     assert_eq!(mem.scans.get(), 0);
+    assert_eq!(
+        *mem.audit.borrow(),
+        vec![
+            Audit::RecordsEvolved {
+                from: 1,
+                to: 2,
+                rows: 0
+            },
+            Audit::RecordsEvolved {
+                from: 2,
+                to: 3,
+                rows: 0
+            },
+        ]
+    );
+    // A pre-switch store: the manifest-only 2 -> 3 step alone.
+    let pre_switch = evolve_store(3, 2, 3);
+    pre_switch.put(
+        MANIFEST_NS,
+        CURSOR_KEY.to_vec(),
+        initial_cursor(RECORD_STEPS, 2).unwrap(),
+    );
+    assert_eq!(
+        evolve_once(&pre_switch, RECORD_STEPS, RECORD_FORMAT),
+        Ok(Some(0))
+    );
+    assert_eq!(manifest_of(&pre_switch), manifest_bytes(3, 0));
+    assert_eq!(pre_switch.scans.get(), 0);
+    assert_eq!(
+        *pre_switch.audit.borrow(),
+        vec![Audit::RecordsEvolved {
+            from: 2,
+            to: 3,
+            rows: 0
+        }]
+    );
+    // A pre-switch build (writes 2, its chain the 1 -> 2 step only) refuses a switched store and
+    // a 2 -> 3 step under way, NEWER, with nothing written.
+    for (format, tail) in [(3, 0), (2, 3)] {
+        let mem = evolve_store(3, format, tail);
+        assert_eq!(
+            evolve_once(&mem, &RECORD_STEPS[..1], 2).unwrap_err().word(),
+            "NEWER"
+        );
+        assert_eq!(mem.commits.get(), 0);
+    }
     for i in 0..3 {
         assert_eq!(
             mem.rows
@@ -869,7 +919,7 @@ fn the_production_chain_preserves_payloads_and_refuses_future_formats() {
             Some(&b"v".to_vec())
         );
     }
-    for (format, tail) in [(2, 3), (3, 0)] {
+    for (format, tail) in [(3, 4), (4, 0)] {
         let mem = evolve_store(3, format, tail);
         assert_eq!(
             evolve_once(&mem, RECORD_STEPS, RECORD_FORMAT)
@@ -879,7 +929,7 @@ fn the_production_chain_preserves_payloads_and_refuses_future_formats() {
         );
         assert_eq!(mem.commits.get(), 0);
     }
-    let mem = evolve_store(3, 2, 0);
+    let mem = evolve_store(3, 3, 0);
     assert_eq!(evolve_once(&mem, RECORD_STEPS, RECORD_FORMAT), Ok(None));
     assert_eq!((mem.scans.get(), mem.commits.get()), (0, 0));
 }
