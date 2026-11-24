@@ -185,6 +185,33 @@ pub(crate) fn decode_usage_row(bytes: &Secret<Vec<u8>>) -> RecordStoreResult<Usa
 pub(crate) fn metering_partition(day: u64) -> NamespaceId {
     time_namespace(METERING, day)
 }
+/// Test-only: the Put of a shared usage row at its address, in the bytes `put_usage` stores
+/// (a mover's candidate writes the base and the node rows together).
+#[cfg(test)]
+pub(crate) fn usage_row_put(
+    bucket: &str,
+    window: u64,
+    row: &UsageLedger,
+) -> RecordStoreResult<Mutation> {
+    let put = || -> Result<Mutation> {
+        Ok(Mutation::Put {
+            address: usage_address(bucket, window)?,
+            value: Secret::new(encode(row)?),
+        })
+    };
+    put().map_err(Into::into)
+}
+/// Test-only: the Put of a shared metering row of UTC day `day` at its address.
+#[cfg(test)]
+pub(crate) fn metering_row_put(day: u64, row: &MeteringRow) -> RecordStoreResult<Mutation> {
+    let put = || -> Result<Mutation> {
+        Ok(Mutation::Put {
+            address: meter_address(day, row)?,
+            value: Secret::new(encode(row)?),
+        })
+    };
+    put().map_err(Into::into)
+}
 /// The logical receipt's address of `op` (`busbar.logical1`).
 pub(crate) fn receipt_row_address(op: OpId) -> RecordStoreResult<Address> {
     receipt_address(op).map_err(Into::into)

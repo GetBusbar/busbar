@@ -195,6 +195,11 @@ pub async fn metering_totals(store: &CoreStore, day: u64) -> RecordStoreResult<V
     Ok(metering_totals_and_deficits(store, day).await?.0)
 }
 
+/// Metering totals read below zero since the process started (RED stub: not counted yet).
+pub fn metering_below_zero_reads() -> u64 {
+    0
+}
+
 /// [`metering_totals`] and every metering total of the day that read below zero, with its
 /// deficit (ruling M10-REFUND-AFTER-CORRECTION).
 pub async fn metering_totals_and_deficits(
