@@ -26,6 +26,40 @@ pub struct BufferBudget {
     pub bytes: usize,
 }
 
+/// M16: what one journal record adds to a `commit` request above its value bytes, bounded: its PREDICATE
+/// (record head, `PredicateRec`, key) and its MUTATION (record head, `MutationRec`, key, padding), with room for
+/// an audit head sample beside it.
+pub const COMMIT_RECORD_HEADROOM: usize = 512;
+/// M16: the fixed parts of an append candidate: CAND_HEAD, the fences, the head and owner rows, the audit tip and
+/// RESULT.
+pub const COMMIT_FIXED_HEADROOM: usize = 64 * 1024;
+
+/// M16: `limits` sized under the store's declared request bound (`PersistenceBackend::max_commit_bytes`), so a
+/// group of `scan_items` records of `scan_bytes` value bytes, with their encoding headroom and the fixed parts of
+/// a candidate, fits what the store accepts and is never refused `Overloaded` for its size. `scan_items` is
+/// lowered only when the bound cannot hold that many records' headroom. No bound: `limits` unchanged.
+#[must_use]
+pub fn within_commit_bound(
+    limits: crate::persistence::facade::Limits,
+    bound: Option<usize>,
+) -> crate::persistence::facade::Limits {
+    let Some(bound) = bound else {
+        return limits;
+    };
+    let room = bound.saturating_sub(COMMIT_FIXED_HEADROOM);
+    let scan_items = limits
+        .scan_items
+        .min((room / (2 * COMMIT_RECORD_HEADROOM)).max(1));
+    let scan_bytes = limits
+        .scan_bytes
+        .min(room.saturating_sub(scan_items.saturating_mul(COMMIT_RECORD_HEADROOM)));
+    crate::persistence::facade::Limits {
+        scan_items,
+        scan_bytes,
+        ..limits
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeError {
     Invalid,
@@ -785,12 +819,19 @@ impl RuntimeJournal {
         self.stage(entries, Some((chain_seq, fp)))
     }
 
+    /// M16: the store's limits under its declared request bound ([`within_commit_bound`]): a staged run and a
+    /// group are sized by these, so neither can exceed what the store accepts.
+    fn commit_limits(&self) -> crate::persistence::facade::Limits {
+        within_commit_bound(self.store.limits(), self.store.backend().max_commit_bytes())
+    }
+
     fn stage(
         &self,
         entries: &[Entry],
         line: Option<(u64, [u8; 32])>,
     ) -> std::result::Result<Arc<StagedRun>, RuntimeError> {
-        if entries.is_empty() || entries.len() > self.store.limits().scan_items {
+        let limits = self.commit_limits();
+        if entries.is_empty() || entries.len() > limits.scan_items {
             return Err(RuntimeError::Budget);
         }
         let mut bytes = 0usize;
@@ -800,7 +841,7 @@ impl RuntimeJournal {
                 .and_then(|n| n.checked_add(busbar_kernel_wal::journal::JOURNAL_HEADER_BYTES))
                 .ok_or(RuntimeError::Budget)?;
         }
-        if bytes > self.store.limits().scan_bytes {
+        if bytes > limits.scan_bytes {
             return Err(RuntimeError::Budget);
         }
         let mut state = self.held_state().map_err(|_| RuntimeError::Corrupt)?;
@@ -1450,7 +1491,7 @@ impl RuntimeJournal {
         target: u64,
     ) -> std::result::Result<(), RuntimeError> {
         let journal = StoreJournal::new(&self.store, self.node).map_err(RuntimeError::from)?;
-        let limits = self.store.limits();
+        let limits = self.commit_limits();
         loop {
             let (proof, group, head, records_seal, heads) = {
                 let mut state = self.held_state().map_err(|_| RuntimeError::Corrupt)?;

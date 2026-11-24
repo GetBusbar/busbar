@@ -109,8 +109,9 @@ pub(crate) async fn admit_format_with(
         startup::{Progress, Startup},
     };
     let stored = backend.clone();
-    let mut startup = Startup::new(
-        backend,
+    // M16: core's own sizing, clamped under the request bound the store declares (its describe `max_out`), so
+    // no commit core builds is larger than the store accepts and none is refused `Overloaded` for its size.
+    let limits = busbar_kernel::persistence::journal::runtime::within_commit_bound(
         Limits {
             pending_operations: 4096,
             conflict_retries: 16,
@@ -118,6 +119,11 @@ pub(crate) async fn admit_format_with(
             // Include framing above the existing 16-MiB issuer logical cell.
             scan_bytes: 32 * 1024 * 1024,
         },
+        backend.max_commit_bytes(),
+    );
+    let mut startup = Startup::new(
+        backend,
+        limits,
         // The configured adapter may initialize only a proven wholly empty
         // dataset. An existing legacy or incomplete dataset is never relabelled.
         initialize_empty,

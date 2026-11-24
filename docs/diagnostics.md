@@ -1299,6 +1299,17 @@ A plane route has a media listen address (`<plane>.routes.<id>.media.listen`), s
 
 **What to do:** Serve media sessions on a plane instance no hook reaches: remove the route's `media.listen`, or remove the hooks that reach that plane instance (its section `hooks`, the global hooks, and the gates and ordering strategy of the member sets it walks).
 
+<a id="config-store-not-atomic"></a>
+### BUSBAR-3180 — A store does not declare that one commit applies whole or not at all
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `config-store-not-atomic`
+
+The configured store image's describe facts do not carry `FB_ATOMIC_COMMIT`, the store interface's declaration that one commit applies its slot row, every fence and condition and every write together or none of them, on any error, timeout, cancellation or lost connection, and a candidate it does not apply leaves none of its writes behind. Busbar keeps spend, budgets and its journal in the store, and a commit that could land in part could count a charge twice or lose it, so such a store is refused by its own declaration at `--validate` and at boot, before any read or write. The message names the instance and the module.
+
+**What to do:** Install a release of the store plugin built for this busbar that declares `FB_ATOMIC_COMMIT`, or select another store with `store.module`.
+
 <a id="migrate-path-missing"></a>
 ### BUSBAR-3401 — The retired migration command was given no file to migrate — RETIRED *(retired)*
 
