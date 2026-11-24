@@ -1864,6 +1864,150 @@ mod declare_open_refusals {
         connector.close(other, conn).unwrap();
     }
 
+    /// NO HEAD FIELD RE-TARGETS ITS REQUEST: the HTTP/2 and HTTP/3 `:authority`, and every other pseudo-field a
+    /// framer would read as the request's own (`:path`, `:scheme`, `:method`, `:protocol`), in any spelling, is
+    /// refused before the target is judged or dialled, as `host` is; each such refusal is counted. A framing
+    /// refusal is not a re-targeting one and is not counted with them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_authority_or_any_pseudo_field_is_refused_and_counted_before_any_dial() {
+        let (listener, addr) = far_end();
+        let judge = Recording::new(None);
+        let connector = judged_by(&judge);
+        declare(&connector, NEED, &need(), None).expect("the need");
+        let far = format!("http://{addr}/v1");
+        let retargeting = [
+            ":authority",
+            ":Authority",
+            " :authority",
+            ":path",
+            ":scheme",
+            ":method",
+            ":protocol",
+            "host",
+        ];
+        for name in retargeting {
+            let fields: &[(&str, &[u8])] = &[(name, b"elsewhere.example.com".as_slice())];
+            assert_eq!(
+                open(
+                    &connector,
+                    OWNER,
+                    NEED,
+                    &OpenDesc {
+                        fields,
+                        ..desc(&far)
+                    }
+                ),
+                Err(ConnError::Refused),
+                "the opener's own {name:?} field"
+            );
+        }
+        let counted = u64::try_from(retargeting.len()).unwrap();
+        assert_eq!(
+            connector.retargets_refused(),
+            counted,
+            "each re-targeting head is counted"
+        );
+        let framing: &[(&str, &[u8])] = &[("content-length", b"0".as_slice())];
+        assert_eq!(
+            open(
+                &connector,
+                OWNER,
+                NEED,
+                &OpenDesc {
+                    fields: framing,
+                    ..desc(&far)
+                }
+            ),
+            Err(ConnError::Refused)
+        );
+        assert_eq!(
+            connector.retargets_refused(),
+            counted,
+            "a framing refusal is not counted as a re-targeting one"
+        );
+        assert_eq!(judge.count(), 0, "a refused head reaches no judge");
+        assert!(!dialled(&listener, SETTLE), "a refused head dials nothing");
+    }
+
+    /// `x-forwarded-host` and `forwarded` are plain fields: core neither refuses nor reads them. The request is
+    /// judged and dialled at its own target, never at a host they name, and nothing is counted as re-targeting.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_forwarded_host_field_stays_a_plain_field_never_the_authority() {
+        let (listener, addr) = far_end();
+        let judge = Recording::new(None);
+        let connector = judged_by(&judge);
+        declare(&connector, NEED, &need(), None).expect("the need");
+        let far = format!("http://{addr}/v1");
+        let fields: &[(&str, &[u8])] = &[
+            ("x-forwarded-host", b"elsewhere.example.com".as_slice()),
+            ("X-Forwarded-Host", b"169.254.169.254".as_slice()),
+            ("forwarded", b"host=elsewhere.example.com".as_slice()),
+        ];
+        let conn = connector
+            .open(
+                OWNER,
+                NEED,
+                &OpenDesc {
+                    fields,
+                    ..desc(&far)
+                },
+            )
+            .expect("a plain forwarded field opens");
+        assert!(dialled(&listener, LANDS), "the target itself is dialled");
+        connector.close(OWNER, conn).unwrap();
+        assert_eq!(
+            judge.asked(),
+            vec![(addr.to_string(), EGRESS_DEFAULT)],
+            "judged at its own target, never at a host a field names"
+        );
+        assert_eq!(connector.retargets_refused(), 0);
+    }
+
+    /// A re-targeting refusal is audited (one BUSBAR-5051 line and one `egress.dial_refused` record under the fixed
+    /// reason `RETARGETING_FIELD`) once per destination per window: after the first, the egress limiter holds the
+    /// destination however many refusals follow, and another destination is its own. Only the destination's host
+    /// and the fixed reason reach the record: no field name or value is handed to it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_retargeting_refusal_is_audited_once_per_destination_per_window() {
+        let (_listener, addr) = far_end();
+        let judge = Recording::new(None);
+        let connector = judged_by(&judge);
+        declare(&connector, NEED, &need(), None).expect("the need");
+        let far = format!("http://{addr}/v1");
+        for value in [b"one.example".as_slice(), b"two.example".as_slice()] {
+            let fields: &[(&str, &[u8])] = &[("host", value)];
+            assert_eq!(
+                open(
+                    &connector,
+                    OWNER,
+                    NEED,
+                    &OpenDesc {
+                        fields,
+                        ..desc(&far)
+                    }
+                ),
+                Err(ConnError::Refused)
+            );
+        }
+        assert_eq!(connector.retargets_refused(), 2);
+        assert!(
+            !crate::cold::egress::due(
+                &addr.to_string(),
+                crate::conns::RETARGETING_FIELD,
+                &mut None
+            ),
+            "the destination was audited within this window and is held"
+        );
+        assert!(
+            crate::cold::egress::due(
+                "another.destination.test:443",
+                crate::conns::RETARGETING_FIELD,
+                &mut None
+            ),
+            "another destination is its own"
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_settings_derived_target_is_declared_without_its_userinfo() {
         const USER: &str = "the-user";
