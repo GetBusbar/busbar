@@ -3,21 +3,208 @@
 
 //! The host-service numbers and inspection shapes core's seams speak.
 //!
-//! These names are core's own. Until the old plugin interface is deleted they are still defined inside `abi/`;
-//! this module is their one path for every caller, and their definitions move here when `abi/` goes
-//! (`K0-HOMES.md`). Nothing here is part of the plugin interface.
+//! These names are core's own. The span, destination-verdict, work, signed-document, snapshot,
+//! disk, unit, refusal and outbound numbers and shapes are defined here, moved out of the old
+//! plugin interface folder `abi/` (`abi::host::service`); the legacy service codes still defined
+//! there are named through [`service`]. Nothing here is part of the plugin interface.
 
-pub use crate::abi::host::service;
-pub use crate::abi::host::service::{
-    DEST_INTERNAL, DEST_METADATA, DEST_NO_ADDRESSES, DEST_NO_HOST, DEST_OBFUSCATED, DEST_PLAINTEXT,
-    DEST_SCHEME, DEST_UNRESOLVABLE, DISK_APPEND_FAILED, DISK_OPEN_FAILED, DISK_RENAME_FAILED,
-    DISK_RETENTION_FAILED, DISK_SHIFT_FAILED, MAX_SPANS, MAX_WORK_RECORD, OUTBOUND_BIND,
-    OUTBOUND_PREPARE, OUTBOUND_PUBLISH, OUTBOUND_PUBLISH_BODY, OUTBOUND_REVOKE,
-    REFUSE_CHECK_FAILED, REFUSE_STOPPED, SCHEME_UNDECLARED, SNAPSHOT_SCOPE_HOOKS,
-    SNAPSHOT_SCOPE_WHOLE, WORK_LIVE, WORK_SETTLED, WORK_STATUS_ABSENT, WORK_STATUS_LIVE,
-    WORK_STATUS_SETTLED, WORK_STATUS_SETTLING,
-};
+use crate::abi::mechanism::call::Span;
+
+/// One named range of a result's bytes: a key and a value, each a [`Span`] into the bytes
+/// written, or absent (`offset` = [`SPAN_ABSENT`](crate::abi::mechanism::check::SPAN_ABSENT), `len` = `0`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ItemSpan {
+    /// The key.
+    pub key: Span,
+    /// The value.
+    pub value: Span,
+}
+
+impl ItemSpan {
+    /// THE EMPTY DECLARATION: every field zero (NULL lists, empty strings, no flags). A plugin
+    pub const ZERO: Self = Self {
+        key: Span::ZERO,
+        value: Span::ZERO,
+    };
+}
+
+/// The most spans one result may carry.
+pub const MAX_SPANS: u64 = 1024;
+
+/// [`DestJudgeIn::flags`]: resolve a name and judge every address it answers, and write the
+pub const DEST_RESOLVE: u32 = 1;
+/// [`DestJudgeIn::flags`]: refuse every private address (and loopback name) under this judgement,
+pub const DEST_REFUSE_PRIVATE: u32 = 2;
+/// [`DestJudgeIn::flags`], with [`DEST_RESOLVE`]: on a refusal an address or the resolution
+pub const DEST_EXPLAIN: u32 = 4;
+/// [`DestJudgeIn::flags`] (appended in 1.6.0): judge only THE PLAINTEXT RULE for `dest`, the
+/// destination a plugin is about to reach WITHOUT TLS (a database URL with
+/// TLS disabled, a cache URL, a directory URL without StartTLS): [`DEST_ALLOWED`] only
+/// when an exact `advanced.tls.destinations` entry admits plaintext to that host or IP (no loopback
+/// address or name is exempt), else [`DEST_PLAINTEXT`]. The class and the other flags are not read; the
+/// destination itself is judged again at the dial. A plugin refuses its setting on
+/// [`DEST_PLAINTEXT`] (a dial that went ahead would be refused, BUSBAR-5051 verdict `plaintext`).
+/// A host from before this flag answers FAULT (an unknown flag bit), so a plugin that needs the
+/// answer pins a core that has it.
+pub const DEST_PLAINTEXT_INTENT: u32 = 8;
+
+/// `dest.judge` verdict: admissible.
+pub const DEST_ALLOWED: u64 = 0;
+/// `dest.judge` verdict: not an admitted scheme.
+pub const DEST_SCHEME: u64 = 1;
+/// `dest.judge` verdict: no usable host.
+pub const DEST_NO_HOST: u64 = 2;
+/// `dest.judge` verdict: a cloud metadata host, by name, address or list.
+pub const DEST_METADATA: u64 = 3;
+/// `dest.judge` verdict: an alternate spelling of an address.
+pub const DEST_OBFUSCATED: u64 = 4;
+/// `dest.judge` verdict: an internal host the class does not admit.
+pub const DEST_INTERNAL: u64 = 5;
+/// `dest.judge` verdict: plaintext the class does not admit.
+pub const DEST_PLAINTEXT: u64 = 6;
+/// `dest.judge` verdict: the name did not resolve.
+pub const DEST_UNRESOLVABLE: u64 = 7;
+/// `dest.judge` verdict: the name resolved to nothing.
+pub const DEST_NO_ADDRESSES: u64 = 8;
+
+/// The most bytes a work handle's record carries (the body lives in the plugin's own records; the
+pub const MAX_WORK_RECORD: usize = 256;
+
+/// `work.find`'s state byte: the handle is live.
+pub const WORK_LIVE: u8 = 1;
+/// `work.find`'s state byte: the handle is settled.
+pub const WORK_SETTLED: u8 = 2;
+
+/// No retained work in the calling instance's namespace; never settlement proof.
+pub const WORK_STATUS_ABSENT: u64 = 0;
+/// The owned work is live.
+pub const WORK_STATUS_LIVE: u64 = 1;
+/// The owned work has a confirmed durable settlement.
+pub const WORK_STATUS_SETTLED: u64 = 2;
+/// A settlement write is in flight and not yet confirmed.
+pub const WORK_STATUS_SETTLING: u64 = 3;
+
+/// `trust.verify` verdict: a signature verified against the root key.
+pub const SIGNED_VERIFIED: u64 = 0;
+/// `trust.verify` verdict: the document carries no signature.
+pub const SIGNED_NONE: u64 = 1;
+/// `trust.verify` verdict: more signatures than one document needs.
+pub const SIGNED_TOO_MANY: u64 = 2;
+/// `trust.verify` verdict: a protected header that is not an encoded object.
+pub const SIGNED_MALFORMED_HEADER: u64 = 3;
+/// `trust.verify` verdict: a header algorithm other than the root key's; the bytes name it.
+pub const SIGNED_ALGORITHM: u64 = 4;
+/// `trust.verify` verdict: a critical header member this verifier does not implement, named.
+pub const SIGNED_CRITICAL: u64 = 5;
+/// `trust.verify` verdict: a signature that is not one encoded signature of the key's size.
+pub const SIGNED_MALFORMED_SIGNATURE: u64 = 6;
+/// `trust.verify` verdict: well-formed, and no signature is the root key's.
+pub const SIGNED_NOT_BY_ROOT: u64 = 7;
+/// `trust.verify` verdict: the declared root key is not a key this verifier reads.
+pub const SIGNED_MALFORMED_ROOT: u64 = 8;
+
+/// [`SnapshotReadIn::scope`]: the host recorder's WHOLE snapshot, in its order (kind, then name),
+pub const SNAPSHOT_SCOPE_WHOLE: u32 = 0;
+/// [`SnapshotReadIn::scope`]: the families the configured hooks REPORT (each hook's own metrics,
+pub const SNAPSHOT_SCOPE_HOOKS: u32 = 1;
+
+/// [`DiskWritten::faults`]: dropping the oldest archive failed (the archive series may exceed the
+pub const DISK_RETENTION_FAILED: u8 = 1;
+/// [`DiskWritten::faults`]: shifting an archive up one slot failed (it was left in place).
+pub const DISK_SHIFT_FAILED: u8 = 2;
+/// [`DiskWritten::faults`]: renaming the live file to its first archive failed (the append went to
+pub const DISK_RENAME_FAILED: u8 = 4;
+/// A FAILED `disk.append`'s `ServiceOut::value`: the file could not be opened for the append.
+pub const DISK_OPEN_FAILED: u64 = 1;
+/// A FAILED `disk.append`'s `ServiceOut::value`: the file opened, and writing the bytes failed.
+pub const DISK_APPEND_FAILED: u64 = 2;
+
+/// One request's unit, as the kernel binds it at the ABI (#74): minted on the request's first
+/// crossing, verified on every later one.
+///
+/// The kernel mints it on the request's first `auth.call` (or at `unit.hand_in` for a
+/// line whose auth is `none`), before any verdict, and the transport hands it back on every later
+/// crossing of that request. `mac` is the kernel's keyed MAC over (the request's own kernel secret,
+/// generation, owner, line, `id`): a unit replayed from another request, presented by another owner
+/// or for another line is REFUSED. All zero ([`UnitRef::NONE`]) = no unit yet.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct UnitRef {
+    /// The unit.
+    pub id: u64,
+    /// The kernel's MAC over (request secret, generation, owner, line, `id`).
+    pub mac: u64,
+}
+
+impl std::fmt::Debug for UnitRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UnitRef")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl UnitRef {
+    /// No unit yet.
+    pub const NONE: Self = Self { id: 0, mac: 0 };
+
+    /// Whether this names no unit.
+    #[must_use]
+    pub const fn is_none(self) -> bool {
+        self.id == 0
+    }
+}
+
+/// [`HeadView::scheme`]: not declared. Refused off the peer point; never read as plain.
+pub const SCHEME_UNDECLARED: u8 = 0;
+
+/// [`UnitRefuseIn::cause`]: an auth call answered stop.
+pub const REFUSE_STOPPED: u32 = 4;
+/// [`UnitRefuseIn::cause`]: `unit.hand_in` answered stop.
+pub const REFUSE_CHECK_FAILED: u32 = 5;
+
+/// Publish or replace host-held outbound credential custody.
+pub const OUTBOUND_PUBLISH: u32 = 1;
+/// Bind an existing custody revision to the serving unit.
+pub const OUTBOUND_BIND: u32 = 2;
+/// Revoke custody, including a revision-zero tombstone for an absent connection.
+pub const OUTBOUND_REVOKE: u32 = 3;
+/// Prepare a sealed request body for one governed dispatch by the serving unit.
+pub const OUTBOUND_PREPARE: u32 = 4;
+/// Publish a reusable sealed request body in host-held connection custody.
+pub const OUTBOUND_PUBLISH_BODY: u32 = 5;
+
+/// The host-service numbers under their old module name: the ones defined above and the legacy
+/// service codes still defined in `abi::host::service`, as one path for the host's callers.
+pub mod service {
+    pub use super::{
+        ItemSpan, UnitRef, DEST_ALLOWED, DEST_EXPLAIN, DEST_INTERNAL, DEST_METADATA,
+        DEST_NO_ADDRESSES, DEST_NO_HOST, DEST_OBFUSCATED, DEST_PLAINTEXT, DEST_PLAINTEXT_INTENT,
+        DEST_REFUSE_PRIVATE, DEST_RESOLVE, DEST_SCHEME, DEST_UNRESOLVABLE, DISK_APPEND_FAILED,
+        DISK_OPEN_FAILED, DISK_RENAME_FAILED, DISK_RETENTION_FAILED, DISK_SHIFT_FAILED, MAX_SPANS,
+        MAX_WORK_RECORD, OUTBOUND_BIND, OUTBOUND_PREPARE, OUTBOUND_PUBLISH, OUTBOUND_PUBLISH_BODY,
+        OUTBOUND_REVOKE, REFUSE_CHECK_FAILED, REFUSE_STOPPED, SCHEME_UNDECLARED, SIGNED_ALGORITHM,
+        SIGNED_CRITICAL, SIGNED_MALFORMED_HEADER, SIGNED_MALFORMED_ROOT,
+        SIGNED_MALFORMED_SIGNATURE, SIGNED_NONE, SIGNED_NOT_BY_ROOT, SIGNED_TOO_MANY,
+        SIGNED_VERIFIED, SNAPSHOT_SCOPE_HOOKS, SNAPSHOT_SCOPE_WHOLE, WORK_LIVE, WORK_SETTLED,
+        WORK_STATUS_ABSENT, WORK_STATUS_LIVE, WORK_STATUS_SETTLED, WORK_STATUS_SETTLING,
+    };
+    pub use crate::abi::host::service::*;
+}
+
 pub use crate::abi::mechanism::inspection::{
     InspectionError, InspectionObservation, InspectionQuery, InspectionResult, SessionObservation,
     WorkObservation,
 };
+
+#[cfg(test)]
+mod handle_debug_tests {
+    use super::UnitRef;
+
+    #[test]
+    fn handles_format_only_the_identifier() {
+        let unit = UnitRef { id: 12, mac: 345 };
+        assert_eq!(format!("{unit:?}"), "UnitRef { id: 12, .. }");
+    }
+}

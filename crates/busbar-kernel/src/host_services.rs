@@ -6,12 +6,12 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use busbar_contract::abi::host::service::{self as svc, ItemSpan, MAX_SPANS};
 use busbar_contract::abi::mechanism::call::{Outcome, Span};
 use busbar_contract::caps::IdempotencyKey;
 use busbar_contract::ids::RecordSchemaId;
 use busbar_contract::kinds::RecordBytes;
 use busbar_contract::records::Retention;
+use busbar_contract::services::codes::service::{self as svc, ItemSpan, MAX_SPANS};
 use busbar_contract::services::{
     merge_list, Caller, CredentialRead, Later, NestAsk, Ran, Reading, RecordsList, Stored,
 };

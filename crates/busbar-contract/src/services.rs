@@ -7,9 +7,9 @@ pub mod codes;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::abi::host::service::ItemSpan;
 use crate::abi::mechanism::call::Outcome;
 use crate::kinds::codes::KindCode;
+use crate::services::codes::ItemSpan;
 
 /// A reading of the kernel's one clock: defined in [`crate::clock`], named here for the services
 /// that hand it out.
