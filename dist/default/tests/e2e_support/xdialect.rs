@@ -874,6 +874,13 @@ pub struct Received {
 }
 
 impl Received {
+    /// A discovery fetch of the far end's agent card (the A2A 1.0 and 0.3 well-known paths).
+    fn is_discovery(&self) -> bool {
+        self.method == "GET"
+            && (self.target.ends_with("/.well-known/agent-card.json")
+                || self.target.ends_with("/.well-known/agent.json"))
+    }
+
     fn is_grpc(&self) -> bool {
         self.headers.iter().any(|(name, value)| {
             name == "content-type"
@@ -1300,9 +1307,7 @@ fn serve_http(
     let Some(request) = read_request(&mut conn) else {
         return;
     };
-    let discovery = request.method == "GET"
-        && (request.target.ends_with("/.well-known/agent-card.json")
-            || request.target.ends_with("/.well-known/agent.json"));
+    let discovery = request.is_discovery();
     received
         .lock()
         .expect("the far end's requests")
@@ -1819,6 +1824,36 @@ pub struct AnswerExpect {
 pub struct Messages<'a> {
     pub items: &'a [Value],
     pub kind: MessageKind,
+}
+
+/// The two events Anthropic's streaming guide documents outside the pinned `MessageStreamEvent`
+/// union, each under its own SSE event name: `ping` (exactly `{"type":"ping"}`) and `error` (the
+/// document's own `ErrorResponse`). Real Anthropic streams carry them and the plane writes them on a
+/// translated Anthropic stream (busbar-plane-models docs/protocols.md:398-405, "Spec fidelity").
+/// `Some(verdict)` for such a frame of an Anthropic caller's stream; `None` for every other frame,
+/// which still holds to the union.
+fn streaming_guide_event(
+    shapes: &Shapes,
+    cell: &Cell,
+    name: Option<&str>,
+    event: &Value,
+) -> Option<Result<(), String>> {
+    if cell.caller != "anthropic" {
+        return None;
+    }
+    match name {
+        Some("ping") => {
+            let exact =
+                json::to_vec(event).ok().as_deref() == Some(br#"{"type":"ping"}"#.as_slice());
+            exact.then_some(Ok(()))
+        }
+        Some("error") => Some(
+            shapes
+                .check(&cell.caller, &cell.op, MessageKind::Error, event)
+                .map(|_| ()),
+        ),
+        _ => None,
+    }
 }
 
 /// CHECK 3. The scripted upstream answer is the upstream's documented answer (a bad case if
@@ -3850,7 +3885,16 @@ impl<'t> Matrix<'t> {
         let mut elsewhere = Vec::new();
         let mut dialled = 0;
         for (dialect, far_end) in &self.far_ends {
-            let got = far_end.since(before.get(dialect).copied().unwrap_or(0));
+            let mut got = far_end.since(before.get(dialect).copied().unwrap_or(0));
+            if *dialect == cell.upstream {
+                // A registration with `reverify_ttl: 0s` has its card looked at before every call
+                // (plane docs/a2a.md "Which card"; plane-agents/src/lib.rs `reverify_ns`): the card
+                // fetches ahead of the operation are that documented look, not the operation. Only
+                // those leading ones are set aside; a discovery after the operation began stays a
+                // request the far end received, held to the route by check 2.
+                let leading = got.iter().take_while(|r| r.is_discovery()).count();
+                got.drain(..leading);
+            }
             dialled += got.len();
             if *dialect == cell.upstream {
                 received_here = got;
@@ -4045,7 +4089,23 @@ impl<'t> Matrix<'t> {
                             continue;
                         }
                         match frame.json() {
-                            Some(event) => events.push(event),
+                            Some(event) => match streaming_guide_event(
+                                shapes,
+                                cell,
+                                frame.name.as_deref(),
+                                &event,
+                            ) {
+                                Some(Ok(())) => {}
+                                Some(Err(why)) => faults.push(Fault::product(
+                                    3,
+                                    format!(
+                                        "event {at} the caller read is not {}'s documented \
+                                         streaming-guide event: {why}",
+                                        cell.caller
+                                    ),
+                                )),
+                                None => events.push(event),
+                            },
                             None => faults.push(Fault::product(
                                 3,
                                 format!("event {at} the caller read is not JSON"),
@@ -4274,6 +4334,17 @@ async fn ws_session(
     Ok(read)
 }
 
+/// The words (lower case) of a node log line DIAG-XD-BENCH shows: the breaker, a bench or cooldown,
+/// an exhausted walk, a no-route refusal.
+const BENCH_WORDS: &[&str] = &[
+    "breaker",
+    "bench",
+    "cooldown",
+    "walk exhausted",
+    "r_no_route",
+    "no_route",
+];
+
 /// THE RUN of one plane's table (the five plane tests): every cell, one line each, then the counts.
 /// A plane whose pinned checkout has no table fails here: the red-first record its plane card
 /// (XD-2 to XD-6) turns green.
@@ -4291,6 +4362,7 @@ pub fn run(plane: &str) {
     // DIAGNOSTIC: the node's own words for the first failing stream cell, printed once (the test
     // can end on its time limit, when no panic prints the node's log).
     let mut stream_log_shown = false;
+    let mut bench_log_shown = false;
     for cell in &table.cells {
         let log_before = matrix.node.log().len();
         let faults = matrix.cell(cell);
@@ -4305,6 +4377,36 @@ pub fn run(plane: &str) {
             );
             for line in during.lines().take(120) {
                 println!("  node| {line}");
+            }
+        }
+        // DIAG-XD-BENCH: for the first stream cell whose far end was never dialled, the node's lines
+        // on the breaker, a bench or cooldown, and an exhausted walk, since boot (a bench is armed by
+        // an earlier cell's failure, so the cell's own lines alone cannot show it). Diagnostic only.
+        if !bench_log_shown
+            && cell.mode == Mode::Stream
+            && faults
+                .iter()
+                .any(|fault| fault.line().contains("never dialled"))
+        {
+            bench_log_shown = true;
+            let log = matrix.node.log();
+            let lines: Vec<&str> = log
+                .lines()
+                .filter(|line| {
+                    let lower = line.to_ascii_lowercase();
+                    BENCH_WORDS.iter().any(|word| lower.contains(word))
+                })
+                .collect();
+            let shown = &lines[lines.len().saturating_sub(80)..];
+            println!(
+                "DIAG-XD-BENCH {plane} {}: the far end was never dialled; the node's last {} of {} \
+                 breaker/bench/cooldown/walk lines since boot:",
+                cell.label(),
+                shown.len(),
+                lines.len()
+            );
+            for line in shown {
+                println!("DIAG-XD-BENCH   node| {line}");
             }
         }
         results.push((cell, faults));

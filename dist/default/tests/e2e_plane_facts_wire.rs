@@ -937,9 +937,26 @@ fn a2a_message(node: &Node, key: &Key, text: &str) {
         "the message `{text}` is served: {}",
         reply.text()
     );
+    // A fresh task id is Busbar's own (22-char unpadded base64url); the far end's never crosses.
+    let answer = busbar_contract::json::parse_value(&reply.body).unwrap_or_else(|why| {
+        panic!(
+            "the message `{text}` answers JSON ({why}): {}",
+            reply.text()
+        )
+    });
+    let task_id = answer["result"]["task"]["id"].as_str().unwrap_or_default();
     assert!(
-        reply.text().contains("task-"),
-        "the message `{text}` is answered with the agent's task: {}",
+        task_id.len() == 22
+            && task_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+        "the message `{text}` is answered with Busbar's own task id: {}",
+        reply.text()
+    );
+    // The fixture agent names every task `task-<n>` (`Agent::start`).
+    assert!(
+        !reply.text().contains("\"task-"),
+        "the message `{text}` is answered without the agent's own task id: {}",
         reply.text()
     );
 }

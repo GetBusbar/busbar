@@ -69,7 +69,7 @@ const LEDGER_BOOT_WORDS: &[&str] = &[
 #[test]
 fn no_ledger_series_and_no_keyset_lines_without_data_dir() {
     let upstream = Scripted::start(200, &message_answer());
-    let node = Deployment::new("no-data-dir")
+    let node = Deployment::new("neutrality")
         .keyless_provider("mock", "anthropic", &upstream.url(""))
         .section(POOLS)
         .staged_release_image("export", PROMETHEUS_IMAGE)

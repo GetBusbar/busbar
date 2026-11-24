@@ -628,11 +628,27 @@ mod routed {
     }
 
     fn charge(b: &Book, key: &Arc<VirtualKey>, unit: u64, selector: &str) -> Charged {
+        charge_as(b, key, unit, selector, false)
+    }
+
+    /// [`charge`], the unit's route charging no money unit when `counted`.
+    fn charge_as(
+        b: &Book,
+        key: &Arc<VirtualKey>,
+        unit: u64,
+        selector: &str,
+        counted: bool,
+    ) -> Charged {
         let (ctx, lease) = context(unit, key);
         let walk = RequestWalk::new(&ctx).unwrap();
         let allocation = RequestAllocation::new(ctx, Arc::clone(&b.cost), NOW)
             .unwrap()
             .with_downgrades(b.billing.governance());
+        let allocation = if counted {
+            allocation.counted()
+        } else {
+            allocation
+        };
         let receipt = match allocation.forward(&b.routes, &walk, Some(selector)) {
             Ok(receipt) => receipt,
             Err(error) => {
@@ -1171,5 +1187,25 @@ mod routed {
         );
         assert_eq!(usage(&b, "k"), (1, FEE));
         assert_eq!(usage(&b, &pool_bucket("frontier")), (1, FEE));
+    }
+
+    /// A counted unit (its route charges no money unit) is still judged by the group's request
+    /// limit: the first is admitted and counted, the second is refused on the limit.
+    #[test]
+    fn a_counted_unit_is_still_refused_by_a_request_limit() {
+        let b = book(vec![limit(LimitMetric::Requests, 1, None)]);
+        let key = team_key(EVERY_POOL);
+        let first = charge_as(&b, &key, 1, "frontier", true);
+        admitted(&first);
+        let second = charge_as(&b, &key, 2, "frontier", true);
+        assert!(
+            matches!(budget_refusal(&second), LimitBlocked::Limit { .. }),
+            "a counted unit is refused by the request limit"
+        );
+        assert_eq!(
+            usage(&b, "k").0,
+            1,
+            "only the first counted unit was counted"
+        );
     }
 }
