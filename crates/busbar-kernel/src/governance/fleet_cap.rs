@@ -32,7 +32,7 @@
 
 use super::{budget_window, whole_count, BudgetCell, GovState};
 use crate::persistence::fleet_caps::{
-    Ask, Capped, Caps, Claimed, Figures, FleetCapStore, UnitFigures,
+    Ask, Capped, Caps, Claimed, Figures, FleetCapStore, Renewal, UnitFigures,
 };
 use busbar_kernel_ledger::cost::{Money, MICROS_PER_CENT};
 use foldhash::HashMap;
@@ -43,6 +43,9 @@ use std::sync::{Arc, Mutex};
 #[derive(Debug, Clone)]
 struct Lease {
     window: u64,
+    /// The bucket's window word ([`crate::cost::ChainBucket::window`]): the tick renews a lease only
+    /// while `window` is the one this word names now.
+    kind: &'static str,
     caps: Caps,
     /// The name of the unit whose count the lease's count figure holds ([`unit_of`]).
     unit: &'static str,
@@ -353,6 +356,7 @@ impl GovState {
                             // the old lease left unspent stays counted against the fleet.
                             *lease = Lease::open_with(
                                 window,
+                                bucket.window,
                                 caps,
                                 unit,
                                 extras.clone(),
@@ -367,8 +371,14 @@ impl GovState {
                         )
                     }
                     None => {
-                        let lease =
-                            Lease::open_with(window, caps, unit, extras.clone(), current.clone());
+                        let lease = Lease::open_with(
+                            window,
+                            bucket.window,
+                            caps,
+                            unit,
+                            extras.clone(),
+                            current.clone(),
+                        );
                         let opened = (
                             lease.base.clone(),
                             lease.granted.clone(),
@@ -485,6 +495,207 @@ impl GovState {
             }
         }
     }
+
+    /// M10 COLD PATH (dark until the switch): admission's half with NO store call. Open, in
+    /// memory, this node's lease on every capped bucket on `key`'s chain for the window `now`
+    /// falls in (a lease of another window or of changed caps restarts, its unspent credit left
+    /// counted against the fleet). A lease opens holding nothing: admission ([`FleetCaps::check`])
+    /// spends only credit a tick renewed into it ([`Self::renew_fleet_grants`]), so a node holding
+    /// no grant refuses rather than overshoots.
+    pub fn open_fleet_leases(
+        &self,
+        cost: &crate::cost::CostBasis,
+        key: &busbar_contract::records::VirtualKey,
+        now: u64,
+    ) {
+        if !self.fleet.enabled() {
+            return;
+        }
+        let Ok(chain) = cost.chain_carried(key, None) else {
+            return;
+        };
+        for bucket in chain.iter() {
+            let Some(caps) = caps_of(bucket) else {
+                continue;
+            };
+            let unit = unit_of(bucket);
+            let extras = extras_of(bucket);
+            let window = budget_window(bucket.window, now);
+            let current = {
+                let cells = self.budget.read(bucket.bucket_id);
+                figures_with(
+                    &caps,
+                    unit,
+                    &extras,
+                    cells.get(bucket.bucket_id),
+                    window,
+                    cost,
+                )
+            };
+            let Some(current) = current else {
+                continue;
+            };
+            let mut leases = self.fleet.leases();
+            match leases.get_mut(bucket.bucket_id) {
+                Some(lease) if lease.serves(window, caps, unit, &extras) => {}
+                Some(lease) => {
+                    *lease = Lease::open_with(window, bucket.window, caps, unit, extras, current);
+                }
+                None => {
+                    let lease =
+                        Lease::open_with(window, bucket.window, caps, unit, extras, current);
+                    leases.insert(bucket.bucket_id.to_owned(), lease);
+                }
+            }
+        }
+    }
+
+    /// M10 COLD PATH (dark until the switch): THE TICK'S FLEET GRANT RENEWAL. From this node's
+    /// in-memory spend on each lease it holds for the current window, ask the fleet ledger for what
+    /// one more admission charging `fee` needs plus as much again as the node has used (renewing
+    /// AHEAD, so admission finds credit already held and makes no store call), and commit every
+    /// ask as ONE candidate of its own, fleet cap rows only, keyed by (bucket, window) with every
+    /// count under its unit's name ([`FleetCapStore::renew`]): grants never ride the line batch,
+    /// and a conflict re-reads and retries those rows alone. Answers how many leases were granted
+    /// more. An exhausted lease is not renewed: it waits out its window, as today.
+    ///
+    /// THE STRANDED BOUND: a grant counts against the fleet from the moment it commits. A node
+    /// that dies holding unspent credit never returns it, so the fleet admits less than its cap in
+    /// that window, by at most what the dead node held unspent, and never more; the window's end
+    /// retires the record, and the next window is granted from nothing.
+    pub async fn renew_fleet_grants(
+        &self,
+        cost: &crate::cost::CostBasis,
+        fee: i64,
+        now: u64,
+    ) -> Result<usize, crate::persistence::fleet_caps::Error> {
+        if !self.fleet.enabled() {
+            return Ok(0);
+        }
+        let held: Vec<(String, Lease)> = self
+            .fleet
+            .leases()
+            .iter()
+            .filter(|(_, lease)| !lease.exhausted && lease.window == budget_window(lease.kind, now))
+            .map(|(bucket_id, lease)| (bucket_id.clone(), lease.clone()))
+            .collect();
+        let mut asks = Vec::with_capacity(held.len());
+        for (bucket_id, lease) in held {
+            let current = {
+                let cells = self.budget.read(&bucket_id);
+                figures_with(
+                    &lease.caps,
+                    lease.unit,
+                    &lease.extras,
+                    cells.get(bucket_id.as_str()),
+                    lease.window,
+                    cost,
+                )
+            };
+            // A spend that cannot be derived is refused at admission; there is nothing to ask.
+            let Some(current) = current else {
+                continue;
+            };
+            let used = current.less(&lease.base);
+            let Some(ask) = renewal_ask(&lease.caps, &lease.extras, &used, &lease.granted, fee)
+            else {
+                continue;
+            };
+            // Only a lease holding nothing reads its floor, as a top-up does.
+            let floor = if lease.granted.is_zero() {
+                match self.stored_cell_async(&bucket_id, lease.window).await {
+                    Ok(stored) => figures_with(
+                        &lease.caps,
+                        lease.unit,
+                        &lease.extras,
+                        Some(&stored),
+                        lease.window,
+                        cost,
+                    )
+                    .unwrap_or_else(|| current.clone())
+                    .max(&lease.base),
+                    Err(error) => {
+                        tracing::warn!(bucket = %bucket_id, %error, "fleet cap: the store's spend for this window could not be read; no credit renewed");
+                        continue;
+                    }
+                }
+            } else {
+                lease.base.clone()
+            };
+            asks.push((bucket_id, lease, ask, floor));
+        }
+        if asks.is_empty() {
+            return Ok(0);
+        }
+        let renewals: Vec<Renewal<'_>> = asks
+            .iter()
+            .map(|(bucket_id, lease, ask, floor)| Renewal {
+                bucket: bucket_id,
+                window: lease.window,
+                capped: Capped {
+                    caps: lease.caps,
+                    count: lease.unit,
+                    units: &lease.extras,
+                },
+                ask: ask.clone(),
+                floor: floor.clone(),
+            })
+            .collect();
+        let answers = FleetCapStore::new(self.core.clone())
+            .renew(&renewals)
+            .await?;
+        let mut renewed = 0;
+        let mut leases = self.fleet.leases();
+        for ((bucket_id, held, ask, _), answer) in asks.iter().zip(answers) {
+            // Credit the ledger granted this node is this node's: it goes to the lease that still
+            // serves what was asked for (a lease restarted since leaves it counted, unspent).
+            let Some(lease) = leases
+                .get_mut(bucket_id.as_str())
+                .filter(|lease| lease.serves(held.window, held.caps, held.unit, &held.extras))
+            else {
+                continue;
+            };
+            match answer {
+                Ok((Claimed::Granted(more), room)) => {
+                    if !more.is_zero() {
+                        renewed += 1;
+                    }
+                    lease.granted = lease.granted.plus(&more);
+                    lease.exhausted = false;
+                    lease.exhausted_on = None;
+                    lease.room_spend = Some(room.spend);
+                }
+                Ok((Claimed::Exhausted(_), room)) => {
+                    lease.exhausted = true;
+                    lease.exhausted_on =
+                        short_metric(&held.caps, held.unit, &held.extras, &ask.need, &room);
+                    lease.room_spend = Some(room.spend);
+                }
+                Err(error) => {
+                    tracing::warn!(bucket = %bucket_id, %error, "fleet cap: no credit renewed; admissions on this bucket spend only what the node already holds");
+                }
+            }
+        }
+        Ok(renewed)
+    }
+}
+
+/// The tick's ask on one lease (M10 cold path), from `used`, what this node has charged since the
+/// lease opened, and `granted`, what it holds: at least what one more admission charging `fee`
+/// needs (`need`, zero when the lease already covers it), ideally that plus as much again as the
+/// node has used (`want`, renewing ahead). `None`: nothing to ask.
+fn renewal_ask(
+    caps: &Caps,
+    extras: &[(&'static str, u128)],
+    used: &Figures,
+    granted: &Figures,
+    fee: i64,
+) -> Option<Ask> {
+    let used = mask(caps, extras, used);
+    let need_total = demand(caps, extras, &used, fee);
+    let need = mask(caps, extras, &need_total.less(granted));
+    let want = mask(caps, extras, &need_total.plus(&used).less(granted)).max(&need);
+    (!want.is_zero()).then_some(Ask { need, want })
 }
 
 /// The ledger refused `bucket_id` for the lease's window whatever is retried: mark the lease and
@@ -509,11 +720,12 @@ fn refuse_bucket(
 impl Lease {
     #[cfg(test)]
     fn open(window: u64, caps: Caps, unit: &'static str, base: Figures) -> Self {
-        Self::open_with(window, caps, unit, Extras::new(), base)
+        Self::open_with(window, "", caps, unit, Extras::new(), base)
     }
 
     fn open_with(
         window: u64,
+        kind: &'static str,
         caps: Caps,
         unit: &'static str,
         extras: Extras,
@@ -521,6 +733,7 @@ impl Lease {
     ) -> Self {
         Self {
             window,
+            kind,
             caps,
             unit,
             extras,
