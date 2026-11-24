@@ -332,6 +332,8 @@ impl Node {
             if stopping || !self.final_flush.admits_flush() {
                 return;
             }
+            // The tick timer's latch judgement, then the tick.
+            self.tails.observe();
             let _committed = self.tails.commit().await;
         }
     }
@@ -342,7 +344,6 @@ impl Node {
     /// authority (nothing later can apply); anything else is unavailable, retried by
     /// `FinalFlush::run` until its bound.
     pub(crate) async fn final_pass(&self) -> busbar_kernel::governance::batch::final_flush::Pass {
-        use crate::root::durability::money_tails::MoneyCommitted;
         use busbar_kernel::governance::batch::final_flush::Pass;
         use busbar_kernel::persistence::journal::runtime::RuntimeError;
         let (audit, money) = tokio::join!(self.flush_cores(), self.tails.commit());
@@ -351,17 +352,16 @@ impl Node {
             .get()
             .and_then(|journal| journal.failed())
             .is_some_and(|failed| matches!(failed, RuntimeError::Authority));
+        // MW maps a sticky refusal to Fenced (terminal), never Unavailable.
         match (audit, money) {
-            (_, MoneyCommitted::Fenced(why)) => Pass::Fenced(format!("money commit: {why}")),
+            (_, Pass::Fenced(why)) => Pass::Fenced(format!("money commit: {why}")),
             _ if audit_fenced => Pass::Fenced("the audit journal lost its writer authority".into()),
-            (Ok(()), MoneyCommitted::Applied) if !self.tails.holds() => Pass::Applied,
-            (Ok(()), MoneyCommitted::Applied) => {
+            (Ok(()), Pass::Applied) if !self.tails.holds() => Pass::Applied,
+            (Ok(()), Pass::Applied) => {
                 Pass::Unavailable("money tails were handed during the final pass".into())
             }
             (Err(why), _) => Pass::Unavailable(why),
-            (Ok(()), MoneyCommitted::Unavailable(why)) => {
-                Pass::Unavailable(format!("money commit: {why}"))
-            }
+            (Ok(()), Pass::Unavailable(why)) => Pass::Unavailable(format!("money commit: {why}")),
         }
     }
 }

@@ -11,12 +11,12 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
-use busbar_kernel::governance::batch::final_flush::commit::MoneyWriter;
+use busbar_kernel::governance::batch::final_flush::commit::{MoneyLatch, MoneyWriter};
 use busbar_kernel::governance::batch::seam::{Built, TailEvent};
 use busbar_kernel::governance::batch::{CellKey, MoneyTail, Segment};
 
 use crate::root::durability::core_audit::stall_limit;
-use crate::root::durability::money_tails::TailBook;
+
 use crate::root::plane_node::Node;
 use crate::root::store_double::NativeFaults;
 
@@ -71,11 +71,12 @@ async fn a_failing_money_writer_past_the_stall_limit_refuses_billable_counted_co
 ) {
     let faults = NativeFaults::open().await;
     let core = crate::root::real_store::core_over(faults.clone()).await;
-    let writer = MoneyWriter::open(core, 9100)
+    let latch = crate::root::durability::money_tails::new_latch();
+    let writer = MoneyWriter::open(core, 9100, Arc::clone(&latch))
         .await
         .expect("a fresh money node");
     let node = Node::new();
-    node.tails.bind(writer).expect("bound once");
+    node.tails.bind(writer, latch).expect("bound once");
     let node = Arc::new(node);
     assert!(
         node.lane.get().is_none(),
@@ -119,7 +120,7 @@ async fn a_failing_money_writer_past_the_stall_limit_refuses_billable_counted_co
         for _ in 0..3 {
             if matches!(
                 node.tails.commit().await,
-                crate::root::durability::money_tails::MoneyCommitted::Applied
+                busbar_kernel::governance::batch::final_flush::Pass::Applied
             ) {
                 break;
             }
@@ -144,19 +145,25 @@ async fn a_failing_money_writer_past_the_stall_limit_refuses_billable_counted_co
 
 #[tokio::test]
 async fn the_money_outbox_bound_refuses_billable_and_counts_each_refusal() {
-    let mut node = Node::new();
-    node.tails = Arc::new(TailBook::with_bound(2));
-    node.tails.hand(tail(1));
-    assert!(node.money_gate().is_ok(), "under the bound");
-    node.tails.hand(tail(2));
+    // MW's one latch with an outbox bound of 2: two billable opens are admitted (each holds an
+    // outbox place until its tail commits), the next ones are refused, every one counted.
+    let faults = NativeFaults::open().await;
+    let core = crate::root::real_store::core_over(faults.clone()).await;
+    let latch = MoneyLatch::new(Duration::from_millis(100), 2, tokio::time::Instant::now());
+    let writer = MoneyWriter::open(core, 9101, Arc::clone(&latch))
+        .await
+        .expect("a fresh money node");
+    let node = Node::new();
+    node.tails
+        .bind(writer, Arc::clone(&latch))
+        .expect("bound once");
+    assert!(node.money_gate().is_ok(), "one under the bound");
+    assert!(node.money_gate().is_ok(), "two at the bound");
     let before = node.money_refusals();
     for _ in 0..2 {
         node.money_gate()
-            .expect_err("at the outbox bound billable work is refused");
+            .expect_err("past the outbox bound billable work is refused");
     }
-    assert_eq!(node.money_refusals() - before, 2);
-    assert!(
-        node.tails.holds(),
-        "a refusal never drops a tail already handed"
-    );
+    assert_eq!(node.money_refusals() - before, 2, "each refusal is counted");
+    assert_eq!(latch.refused(), 2, "and counted by the latch");
 }
