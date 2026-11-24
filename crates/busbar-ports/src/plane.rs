@@ -252,11 +252,6 @@ pub enum PlaneOut<'o> {
         resource: &'o str,
         record: Option<&'o [u8]>,
     },
-    Sign {
-        check: u32,
-        flags: u32,
-        payload: &'o [u8],
-    },
     /// A credential operation under the original caller's authority.
     Credential {
         check: u32,

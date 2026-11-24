@@ -76,7 +76,6 @@ impl Told {
                 }
             }
             PlaneOut::Finish => self.finished = true,
-            PlaneOut::Sign { .. } => self.unserved.push("SIGN"),
             PlaneOut::Rendezvous { .. } => self.unserved.push("RENDEZVOUS"),
             PlaneOut::Trust { .. } | PlaneOut::TrustVerify { .. } | PlaneOut::Sight { .. } => {
                 self.unserved.push("TRUST")

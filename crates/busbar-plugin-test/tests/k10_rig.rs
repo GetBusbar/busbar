@@ -13,7 +13,6 @@ mod memory_backend;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use busbar_contract::crypto::LocalSigner;
 use busbar_contract::secure::SecureVec;
 use busbar_kernel::channels::SessionSignals;
 use busbar_kernel::connections::{pkce, ConnectLogins, StoreConnections};
@@ -21,7 +20,7 @@ use busbar_kernel::persistence::facade::{CoreStore, Limits};
 use busbar_kernel::persistence::startup::{Progress, Startup};
 use busbar_kernel::plane_driver::port_intents::{Intent, KernelIntents, Lent, Namespace, Resolver};
 use busbar_kernel::plane_driver::port_services::Services;
-use busbar_kernel::plane_grants::{CoreJwsSigner, GrantResolver, RequestGrants, SealedTickets};
+use busbar_kernel::plane_grants::{GrantResolver, RequestGrants, SealedTickets};
 use busbar_kernel::plugin_records::StoreRecords;
 use busbar_kernel::push::StorePushQueue;
 use busbar_kernel::upstreams::{UpstreamAuth, UpstreamDef, UpstreamTls, Upstreams};
@@ -308,8 +307,7 @@ impl Deployment {
     }
 
     /// The production intent host of plane instance (`PLANE_PLUGIN`, `PLANE_NAME`) over K10's services: ENTITLE
-    /// grants `chat` and `realtime:calls`, I_ISSUE_FOR_RESOURCE seals with a host key, SIGN uses an Ed25519 host
-    /// signer, and `connections` is the caller-connection store.
+    /// grants `chat` and `realtime:calls`, I_ISSUE_FOR_RESOURCE seals with a host key, and `connections` is the caller-connection store.
     pub fn intents(
         &self,
         connections: Arc<StoreConnections<Arc<StoreRecords>>>,
@@ -320,11 +318,9 @@ impl Deployment {
             busbar_kernel::store::now,
         )
         .expect("a 32-byte host key");
-        let signer = LocalSigner::from_seed(&[3u8; 32]).expect("an Ed25519 seed");
         let services = Services {
             entitlements: Some(Arc::new(RequestGrants::new(Chat))),
             tickets: Some(Arc::new(tickets)),
-            signer: Some(Arc::new(CoreJwsSigner::new(Arc::new(signer)))),
             connections: Some(connections),
             ..Services::default()
         };
@@ -378,18 +374,13 @@ pub(crate) struct Piece {
     pub(crate) bytes: Vec<u8>,
 }
 
-/// One plane answer with a SIGN, an I_ISSUE_FOR_RESOURCE, an ENTITLE and a LOOKUP (after the STORE it reads), stated
+/// One plane answer with an I_ISSUE_FOR_RESOURCE, an ENTITLE and a LOOKUP (after the STORE it reads), stated
 /// in the reverse of the §8.6 delivery order, resolved by core as the verified `SUBJECT`. Called off the runtime
 /// (the production host blocks on it, as it does from `spawn_blocking`).
 /// The intents are resolved on `rt`, as a request's task resolves them.
 pub fn resolve(rt: &tokio::runtime::Runtime, host: &KernelIntents<StoreRecords>) -> Vec<Piece> {
     let mut lent = Lent::default();
     let answer = vec![
-        Intent::Sign {
-            check: 4,
-            flags: busbar_plugin_abi::plane::SIGN_JWS_COMPACT,
-            payload: lent.put(br#"{"name":"agent-card"}"#),
-        },
         Intent::Issue {
             check: 3,
             flags: busbar_plugin_abi::plane::ISSUE_ONCE,
@@ -439,8 +430,8 @@ pub fn order(pieces: &[Piece]) -> Vec<u32> {
 
 /// The §8.6 order of the result kinds this answer produces.
 pub fn if_order() -> Vec<u32> {
-    use busbar_plugin_abi::plane::{P_ENTITLE, P_ISSUED, P_LOOKUP, P_SIGNED};
-    vec![P_LOOKUP, P_ENTITLE, P_ISSUED, P_SIGNED]
+    use busbar_plugin_abi::plane::{P_ENTITLE, P_ISSUED, P_LOOKUP};
+    vec![P_LOOKUP, P_ENTITLE, P_ISSUED]
 }
 
 /// The bytes of the one piece with `flags`.

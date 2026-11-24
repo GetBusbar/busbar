@@ -1033,6 +1033,12 @@ diagnostics! {
         "Plane isolation is enforced: a unit may nest only into routes its own plane instance claims. A nest whose selected route is claimed by another plane instance, with no operator `child_dispatch` grant naming that route, is refused before anything runs, opens money or reserves input, whatever that route's auth class. Each refusal is audited as `nest_refused` (verdict `refused`) under the parent's principal, naming the parent unit, the asking and the selected instance.",
         "If the plane is meant to call another plane's route, the operator grants it explicitly with a hook `child_dispatch` grant naming that plane, operation and target. Otherwise fix the plane to nest only into its own routes.";
 
+    /// A plane answer stated a retired interface word (INTERFACE-MOVE coded refusal); the loader refuses the answer.
+    PLANE_RETIRED_WORD = 7115, Plane, Actionable, "plane-retired-word", "1.6.0", false,
+        "A plane stated a word the plugin interface retired (its answer is refused)",
+        "A plane answer stated a record number or a value the plugin interface retired in 1.6.0 (the host-signing intent and its answer, the usage-observation intents and their answers, or a usage source estimated or floor). A retired number is never read as what it once meant: the answer is refused as a plane fault, the plane sees only that generic fault, and nothing in the answer takes effect. busbar logs this code with the instance name and the retired word (never the answer's bytes) on the first refusal and on each power of two after it, with the running count.",
+        "Rebuild the plane against this release's plugin interface. A plane that signed with the host key, kept usage-observation custody or stated estimated or floor usage now states usage it read (reported), marks usage it could not read with the usage-unread record, and states a long run's final usage once with the run-usage record.";
+
     TRUST_VERIFY_REFUSED_ON_DRIFT = 7097, Plane, BenignRecurring, "trust-verify-refused-on-drift", "1.6.0", true,
         "Verify-on-call refused a call because the upstream's advertised surface drifted — RETIRED",
         "RETIRED. Nothing emits this code: the verify-on-call gate that refused a drifted call is deleted (Q128 p8#3); a registration whose upstream drifted is demoted by the trust book.",

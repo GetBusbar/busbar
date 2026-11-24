@@ -327,18 +327,6 @@ crate::kind! {
             pub exchange: u32,
             pub flags: u32,
         }
-        /// "Sign this with the host's key" (core picks key, alg and kid). flags = SIGN_JWS_COMPACT (tail =
-        /// payload bytes; answer = compact JWS) or SIGN_JWS_DETACHED (tail = payload; answer = nested
-        /// SG_PROTECTED + SG_SIGNATURE, the JWS JSON pieces).
-        pub struct SignRec {
-            pub check: u32,
-            pub flags: u32,
-        }
-        /// Core-built. status 0 = signed (tail as SignRec.flags says), else a REFUSED code.
-        pub struct SignedRec {
-            pub check: u32,
-            pub status: u32,
-        }
         /// The session outlives its client response: core keeps driving its upstream exchanges, WAKE_AT and
         /// FROM_CORE pieces until FINISH or `ttl_s` (clamped) passes, then calls `end`. Tail = signal key
         /// (may be empty): a SIGNAL with that key from any session of this instance **in this process**
@@ -649,14 +637,10 @@ crate::kind! {
             ENTITLE_ANS = 0x011A;
             RENDEZVOUS = 0x011B;
             EX_MSG = 0x011C;
-            SIGN = 0x011F;
-            SIGNED = 0x0120;
             /// session lifetime.
             DETACH = 0x0123;
             SIGNAL = 0x0124;
             FINISH = 0x0125;
-            SG_PROTECTED = 0x012A;
-            SG_SIGNATURE = 0x012B;
             /// atomic record commit (intent) and its core-built answer.
             COMMIT = 0x012C;
             COMMITTED = 0x012D;
@@ -1084,7 +1068,7 @@ crate::kind! {
         /// FROM_UPSTREAM P_HEAD bytes: H_STATUS, PAIR*, then core-written generic FACT(FACT_TLS_PIN)? and
         /// FACT(FACT_TLS_CLIENT_ID)? (§4.1) for an upstream with a configured pin / client identity.
         /// FROM_CORE (exchange 0 unless noted): LOOKUP results (LOOKUP_HIT*), a STORE/DELETE not applied
-        /// (bytes = the key), the WAKE_AT time passed (empty), ENTITLE_ANS*, SIGNED*,
+        /// (bytes = the key), the WAKE_AT time passed (empty), ENTITLE_ANS*,
         /// a SIGNAL's key (round 18: with P_TEXT set, the bytes are instead one DX_BROADCAST channel message,
         /// §12.19), the client went away while DETACHed (empty). P_RENDEZVOUS: exchange = the
         /// rendezvous exchange, bytes = the local description text; P_RV_FAILED: bytes = one REFUSAL.
@@ -1097,7 +1081,8 @@ crate::kind! {
             P_RENDEZVOUS: u32 = 0x1000;
             P_RV_FAILED: u32 = 0x2000;
         /// 1.6.0: 0x4000 and 0x1_0000 were the FROM_CORE bits of the retired ticket-mint and caller-connect
-        /// answers. Core never sets them; the names stay only so the bits are never reused.
+        /// answers, 0x8000 that of the retired host-signing answer (INTERFACE-MOVE row 8). Core never sets
+        /// them; the names stay only so the bits are never reused.
             P_MINTED: u32 = 0x4000;
             P_SIGNED: u32 = 0x8000;
             P_CONNECT: u32 = 0x1_0000;
@@ -1236,8 +1221,6 @@ crate::kind! {
             RENDER_CATALOG: u32 = 2;
             RV_ACCEPT: u32 = 1;
             RV_REMOTE: u32 = 2;
-            SIGN_JWS_COMPACT: u32 = 1;
-            SIGN_JWS_DETACHED: u32 = 2;
         /// usage sources (map 1:1 to the ledger's existing sources, §12.4) and units.
             SRC_REPORTED: u32 = 1;
             SRC_ESTIMATED: u32 = 2;
@@ -1484,15 +1467,18 @@ crate::kind! {
         // 0x0127, 0x014F, 0x0150; the caller-connect intent 0x0121, 0x0122 and its nested 0x0128, 0x0129;
         // the old forward facts 0x016E, 0x016F, 0x0172; the old protocol word 0x0181; the outbound
         // presentation rows 0x0186..=0x018D; the route credential header 0x018E; the route challenge
-        // 0x019B. Never reused; one seen in a describe or an answer is refused.
+        // 0x019B. INTERFACE-MOVE row 8: the host-signing intent 0x011F, its answer 0x0120 and their nested
+        // 0x012A, 0x012B (no production signer was ever wired). Never reused; one seen in a describe or an
+        // answer is refused.
         retired {
             0x0107, 0x0108, 0x0109, 0x0115, 0x011D, 0x011E, 0x0121, 0x0122, 0x0126, 0x0127, 0x0128,
             0x0129, 0x014F, 0x0150, 0x016E, 0x016F, 0x0172, 0x0181, 0x0186, 0x0187, 0x0188, 0x0189,
             0x018A, 0x018B, 0x018C, 0x018D, 0x018E, 0x019B,
+            0x011F, 0x0120, 0x012A, 0x012B,
         }
         /// Start one request. Answer (after the shim's TOKEN) is one of: RESPOND+PAIR*+(BODY*|MSG*)+(TRAILERS+PAIR*)?+END
         /// (answered locally); FORWARD + wants (core picks candidates, then calls `upstream`); intents alone
-        /// (LOOKUP*, ENTITLE*, JUDGE*, SIGN*, COMMIT*, TRUST*, WORK*, CHANNEL*, RENDEZVOUS: core resolves them and calls `piece(FROM_CORE)`
+        /// (LOOKUP*, ENTITLE*, JUDGE*, COMMIT*, TRUST*, WORK*, CHANNEL*, RENDEZVOUS: core resolves them and calls `piece(FROM_CORE)`
         /// before anything else, e.g. a protocol session, a task lookup, list filtering, a signalling door). With
         /// RQ_PROJECT it also carries PJ_* facts and one CONVERSATION. With FORWARD it may carry EXPECT* (this
         /// request's expected usage per class, for candidate cost recipes). OBS_SCOPE*/OBSERVE* are intents like

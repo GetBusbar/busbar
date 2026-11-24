@@ -2869,6 +2869,17 @@ Plane isolation is enforced: a unit may nest only into routes its own plane inst
 
 **What to do:** If the plane is meant to call another plane's route, the operator grants it explicitly with a hook `child_dispatch` grant naming that plane, operation and target. Otherwise fix the plane to nest only into its own routes.
 
+<a id="plane-retired-word"></a>
+### BUSBAR-7115 — A plane stated a word the plugin interface retired (its answer is refused)
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `plane-retired-word`
+
+A plane answer stated a record number or a value the plugin interface retired in 1.6.0 (the host-signing intent and its answer, the usage-observation intents and their answers, or a usage source estimated or floor). A retired number is never read as what it once meant: the answer is refused as a plane fault, the plane sees only that generic fault, and nothing in the answer takes effect. busbar logs this code with the instance name and the retired word (never the answer's bytes) on the first refusal and on each power of two after it, with the running count.
+
+**What to do:** Rebuild the plane against this release's plugin interface. A plane that signed with the host key, kept usage-observation custody or stated estimated or floor usage now states usage it read (reported), marks usage it could not read with the usage-unread record, and states a long run's final usage once with the run-usage record.
+
 ## 8xxx — Governance & cost
 
 <a id="revocation-resync-outstanding"></a>

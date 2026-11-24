@@ -16,7 +16,7 @@ use super::plane_judge::PlaneJudge;
 use super::port_channels::Held;
 use crate::channels::ChannelMsg;
 use crate::media::{DatagramCarrier, MediaBridge, Rendezvous};
-use crate::plane_grants::{Entitlements, HostSigner, Tickets};
+use crate::plane_grants::{Entitlements, Tickets};
 use crate::plugin_records::RecordsDenied;
 
 /// The services behind the intents. `Default` installs none.
@@ -28,8 +28,6 @@ pub struct Services {
     pub judge: Option<PlaneJudge>,
     /// I_ISSUE_FOR_RESOURCE (§12.11): the credential issuing store.
     pub tickets: Option<Arc<dyn Tickets>>,
-    /// SIGN (§12.11).
-    pub signer: Option<Arc<dyn HostSigner>>,
     /// The connections store behind RF_CONNECT_URL and connection status (§12.12).
     pub connections:
         Option<Arc<crate::connections::StoreConnections<Arc<crate::plugin_records::StoreRecords>>>>,
