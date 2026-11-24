@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The 1.5.5 to 1.6.0 mapping of the wire names that live in this crate: the hook signals, the export
-//! streams and the export fields.
+//! The 1.5.5 to 1.6.0 mapping of the wire names that live in this crate: the hook signals, the hook
+//! rewrite reply keys, the export streams and the export fields.
 //!
 //! 1.6.0 is a breaking release and core names kinds, never a plugin, so some 1.5.5 names moved. This test
 //! replaces the old rule that a 1.5.5 name never moves with a rule that nothing is dropped: the committed
@@ -17,10 +17,15 @@ use std::collections::HashSet;
 
 use busbar_contract::abi::export::ExportField;
 use busbar_contract::export_stream::ExportStream;
+use busbar_contract::hook_wire::reply::{parse_rewrite, REWRITE_REPLY_KEYS};
 use busbar_contract::signal::Signal;
 
 const WAS: &str = include_str!("../../busbar-plugin-abi/tests/fixtures/abi-1.5.5.tsv");
 const MAP: &str = include_str!("../../busbar-plugin-abi/tests/fixtures/abi-1.5.5-to-1.6.0.tsv");
+
+/// The 1.5.5 rewrite reply keys at their position in the reply (1.5.5 `hook_wire/reply.rs`). They are JSON
+/// keys, not rows of the binary ABI fixture, so the table that is the 1.5.5 record lives here.
+const WAS_REWRITE_REPLY_KEYS: [(&str, &str); 2] = [("messages", "0"), ("tools", "1")];
 
 /// One mapping row.
 struct Row {
@@ -66,6 +71,11 @@ fn was() -> Vec<(&'static str, &'static str, &'static str)> {
             };
             Some((kind, name, number))
         })
+        .chain(
+            WAS_REWRITE_REPLY_KEYS
+                .iter()
+                .map(|&(name, number)| ("hook-reply", name, number)),
+        )
         .collect()
 }
 
@@ -83,6 +93,11 @@ fn now(kind: &str) -> Vec<(&'static str, i64)> {
         "export-field" => ExportField::ALL
             .iter()
             .map(|&f| (f.as_token(), i64::from(f.bit())))
+            .collect(),
+        "hook-reply" => REWRITE_REPLY_KEYS
+            .iter()
+            .zip(0_i64..)
+            .map(|(&key, position)| (key, position))
             .collect(),
         other => panic!("no vocabulary {other}"),
     }
@@ -255,7 +270,7 @@ fn every_number_and_bit_in_the_table_is_the_one_in_the_1_5_5_fixture_and_no_two_
         }
     }
     // Numbers are unique within one vocabulary too: two names never share a position.
-    for kind in ["hook-signal", "export-stream", "export-field"] {
+    for kind in ["hook-signal", "hook-reply", "export-stream", "export-field"] {
         let mut numbers: Vec<&str> = rows
             .iter()
             .filter(|r| r.kind == kind && r.now != "-")
@@ -266,4 +281,38 @@ fn every_number_and_bit_in_the_table_is_the_one_in_the_1_5_5_fixture_and_no_two_
         numbers.dedup();
         assert_eq!(numbers.len(), held, "{kind}: a number is held by two names");
     }
+}
+
+#[test]
+fn a_rewrite_reply_carrying_a_renamed_1_5_5_key_is_refused_not_ignored() {
+    let renamed: Vec<Row> = mapping()
+        .into_iter()
+        .filter(|row| row.kind == "hook-reply" && row.now != row.was)
+        .collect();
+    assert!(!renamed.is_empty());
+    for row in renamed {
+        for held in [
+            serde_json::json!([]),
+            serde_json::json!(null),
+            serde_json::json!([{}]),
+        ] {
+            let mut reply = serde_json::json!({"messages": [{}]});
+            reply[row.was] = held.clone();
+            assert!(
+                parse_rewrite(&reply).is_none(),
+                "hook-reply {} -> {}: a reply carrying the 1.5.5 key ({held}) is refused",
+                row.was,
+                row.now
+            );
+            if row.now != "-" {
+                reply[row.now] = serde_json::json!([]);
+                assert!(
+                    parse_rewrite(&reply).is_none(),
+                    "hook-reply {}: the old key beside the new one is refused",
+                    row.was
+                );
+            }
+        }
+    }
+    assert!(parse_rewrite(&serde_json::json!({"messages": [{}], "definitions": []})).is_some());
 }
