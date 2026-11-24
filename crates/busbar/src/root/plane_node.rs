@@ -12,6 +12,8 @@ use busbar_contract::caps::{
 use busbar_contract::kept::Text;
 use busbar_contract::{LaneId, UnitKey};
 use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
+#[path = "plane_node/retire_queue.rs"]
+mod retire_queue;
 #[path = "plane_node/terminal_book.rs"]
 mod terminal_book;
 use busbar_kernel::teller::{Ended, UnitCtx};
@@ -30,6 +32,12 @@ impl RetainedBook {
     fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, Option<TerminalBook>>> {
         self.0.lock()
     }
+
+    fn try_lock(
+        &self,
+    ) -> std::sync::TryLockResult<std::sync::MutexGuard<'_, Option<TerminalBook>>> {
+        self.0.try_lock()
+    }
 }
 
 #[path = "plane_node/money_gate.rs"]
@@ -38,6 +46,8 @@ mod money_gate;
 mod native;
 #[cfg(test)]
 pub(crate) use native::retained_fixture;
+#[cfg(test)]
+pub(crate) use native::RETAINED_UNIT_BYTES;
 pub(crate) use native::{
     deliver_original_page, fee_debt_owner, fund_original_page, NativeNodeHandle,
 };
@@ -115,6 +125,15 @@ pub(crate) struct Node {
 
     #[cfg(test)]
     lanes: Arc<Mutex<Registration>>,
+    /// Test-only (PERF-1b): fee transfers the retirement sweep resolved for an entry the notary had
+    /// not yet receipted, work the entry could not retire on.
+    #[cfg(test)]
+    pub(crate) fees_resolved_unreceipted: AtomicU64,
+    /// Test-only (PERF-1 A, T-A2): book lock rounds and awaits the retirement passes took.
+    #[cfg(test)]
+    pub(crate) retire_locks: AtomicU64,
+    #[cfg(test)]
+    pub(crate) retire_awaits: AtomicU64,
 
     next_key: Arc<busbar_kernel::door::UnitKeyMint>,
 
@@ -188,6 +207,12 @@ impl Node {
             door: crate::root::kernel::AdmissionDoor,
             #[cfg(test)]
             lanes: Arc::new(Mutex::new(crate::root::kernel::new_registration())),
+            #[cfg(test)]
+            fees_resolved_unreceipted: AtomicU64::new(0),
+            #[cfg(test)]
+            retire_locks: AtomicU64::new(0),
+            #[cfg(test)]
+            retire_awaits: AtomicU64::new(0),
             next_key: Arc::default(),
             lost: Arc::new(RetainedBook(Mutex::new(Self::fixture_terminal_book()))),
             mono: AtomicU64::new(0),
@@ -295,6 +320,7 @@ impl Node {
                         receipt: None,
                         credit: None,
                     },
+                    queued: retire_queue::Queued::Out,
                 },
             )
             .ok()?;
@@ -739,6 +765,8 @@ pub(crate) struct Report {
 pub(super) struct RetainedUnit {
     call: CallId,
     state: RetainedState,
+    /// Which retirement deque holds this unit's item (PERF-1 A), if any.
+    queued: retire_queue::Queued,
 }
 
 /// A reserved terminal-book entry: dropping it removes the entry it reserved.
@@ -782,6 +810,27 @@ impl RetainedUnit {
     /// Whether this entry holds a live native unit (the terminal book counts these).
     fn is_native(&self) -> bool {
         matches!(self.state, RetainedState::Native(_))
+    }
+
+    /// Whether the retirement pipeline can hold this entry: a native unit, or a notary fixture
+    /// installed with its line staged. Fixed for the entry's life (its room is reserved for it).
+    fn queues(&self) -> bool {
+        match &self.state {
+            RetainedState::Native(_) => true,
+            #[cfg(test)]
+            RetainedState::Original { staged, .. } => staged.is_some(),
+        }
+    }
+
+    /// The chain seq of the entry's staged line, where it has one.
+    fn staged_seq(&self) -> Option<u64> {
+        match &self.state {
+            RetainedState::Native(native) => native.staged_seq(),
+            #[cfg(test)]
+            RetainedState::Original { staged, .. } => {
+                staged.as_ref().map(|staged| staged.line().chain_seq)
+            }
+        }
     }
 }
 
@@ -1101,7 +1150,43 @@ impl serde::Serialize for HookFacts<'_> {
     }
 }
 
+impl NodeEndPost {
+    /// A row about unit `unit`: kept in the unit's own custody (PERF-1-AUDIT C.2), else held by
+    /// the admin audit queue. Never dropped, never waited for.
+    fn keep_unit_row(&self, unit: UnitKey, row: busbar_kernel::audit::auditlog::UnitAuditRow) {
+        let row = match self.node() {
+            Some(node) => match node.hold_unit_row(unit, row) {
+                Ok(()) => return,
+                Err(row) => row,
+            },
+            None => row,
+        };
+        row.hold();
+    }
+}
+
+/// The plane driver's audit sink of this Node's units: a unit's rows stay in its custody.
+impl busbar_kernel::plane_driver::AuditSink for NodeEndPost {
+    fn record(&self, action: &str, resource: &str, outcome: &'static str, principal: &str) {
+        busbar_kernel::plane_driver::AuditSink::record(
+            &busbar_kernel::plane_driver::CoreAudit,
+            action,
+            resource,
+            outcome,
+            principal,
+        );
+    }
+
+    fn record_unit(&self, unit: UnitKey, row: busbar_kernel::audit::auditlog::UnitAuditRow) {
+        self.keep_unit_row(unit, row);
+    }
+}
+
 impl busbar_kernel::plane_driver::EndPost for NodeEndPost {
+    fn audit_unit(&self, unit: UnitKey, row: busbar_kernel::audit::auditlog::UnitAuditRow) {
+        self.keep_unit_row(unit, row);
+    }
+
     fn checkpoint_decoded(&self, key: UnitKey, class: OpClassId) {
         if let Some(open) = self.lock(key).get_mut(&key) {
             open.checkpoint_class = Some(class);

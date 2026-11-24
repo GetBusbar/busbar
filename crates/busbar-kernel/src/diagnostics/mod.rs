@@ -918,10 +918,10 @@ diagnostics! {
         "The observer could not yet confirm its retained first-loss evidence, or an exporter called it after shutdown observation intake closed. The original remains retained; an accepted native audit original is never replaced by a retry. Shutdown cannot report successful observation settlement while evidence or a late callback is unresolved.",
         "Restore native audit availability and allow settlement within the existing shutdown budget. A callback after producer quiescence indicates a runtime lifecycle defect. Preserve stderr and the incomplete-shutdown report.";
 
-    PLANE_AUDITLOG_WRITE_FAILED = 2044, Audit, Actionable, "plane-auditlog-write-failed", "1.6.0", false,
-        "Admin audit record could not be written through the durable journal seam (evidence lost)",
-        "The admin audit record could NOT be written through the durable journal seam, so this mutation is being served but its evidence is being lost on that path. The chain position is unchanged, so the chain stays contiguous — what is missing is this one record, not the ones after it. This can recur per mutation during a store outage, so it warns on the transition into the failing state and holds subsequent occurrences at debug.",
-        "Restore the durable governance store's write path. Once writes succeed again the latch resets and a future outage re-warns.";
+    PLANE_AUDITLOG_WRITE_FAILED = 2044, Audit, Actionable, "plane-auditlog-write-failed", "1.6.0", true,
+        "Admin audit record could not be written through the durable journal seam (evidence lost) — RETIRED",
+        "RETIRED. Nothing emits this code: the admin audit queue has no dropping path. A row its bound refuses is held by its owner, in order, or the operator mutation is refused 503 audit_unavailable before it acts; each refusal counts in busbar_audit_queue_refusals_total and raises the coalesced audit.backpressure event.",
+        "Nothing emits this code. Watch busbar_audit_queue_refusals_total and the audit.backpressure event; a sustained rate means the store is not keeping up with audit appends.";
 
     PLANE_CALLLOG_ROW_UNREADABLE = 2045, Audit, Actionable, "plane-calllog-row-unreadable", "1.6.0", true,
         "Persisted plane per-call record could not be decoded on restore (skipped, not dropped) — RETIRED",
