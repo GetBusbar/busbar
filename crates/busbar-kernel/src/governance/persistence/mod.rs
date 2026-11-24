@@ -3,4 +3,6 @@
 
 //! Staged core-owned governance records; runtime attachment is a separate cutover. None of it
 //! runs per request, so the code lives in `crate::off_path::governance::persistence`.
-pub use crate::off_path::governance::persistence::{identity, ledger, prices, recovery};
+pub use crate::off_path::governance::persistence::{
+    custody_leftover, identity, ledger, prices, recovery,
+};
