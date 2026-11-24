@@ -659,8 +659,8 @@ impl Ledger<'_> {
             },
         ))
     }
-    /// RESOLVE-EVIDENCE: whether each named ledger cell holds a row, usage cells first, then
-    /// metering cells, in order. A raw operation writes every cell it names in one CAS, and a row
+    /// RESOLVE-EVIDENCE: each named ledger cell's address and whether it holds a row, usage cells
+    /// first, then metering cells, in order. A raw operation writes every cell it names in one CAS, and a row
     /// is deleted only by the dated-usage horizon prune, so an absent cell that prune cannot have
     /// reached proves the operation never applied. A present cell proves nothing either way:
     /// cells are aggregates every writer adds to, with no per-operation mark.
@@ -668,7 +668,7 @@ impl Ledger<'_> {
         &self,
         usage: &[(&str, u64)],
         metering: &[MeteringDelta],
-    ) -> RecordStoreResult<Vec<bool>> {
+    ) -> RecordStoreResult<Vec<(Address, bool)>> {
         let addresses = || -> Result<Vec<Address>> {
             let mut addresses = Vec::new();
             addresses
@@ -694,7 +694,7 @@ impl Ledger<'_> {
             .backend()
             .read(Arc::new(Read {
                 dataset: self.store.info().dataset,
-                addresses,
+                addresses: addresses.clone(),
                 time: None,
             }))
             .await
@@ -710,7 +710,10 @@ impl Ledger<'_> {
         if observed_at.authority != self.store.info().clock_authority || values.len() != count {
             return Err(RecordStoreError("invalid ledger cell observation".into()));
         }
-        Ok(values.iter().map(Option::is_some).collect())
+        Ok(addresses
+            .into_iter()
+            .zip(values.iter().map(Option::is_some))
+            .collect())
     }
     async fn change(
         &self,

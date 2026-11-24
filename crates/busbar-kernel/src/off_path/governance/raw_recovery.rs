@@ -17,6 +17,7 @@ use crate::governance::{
     era_bucket, json_digest, rendered_error, GovState, MeteringDelta, RecordStoreError,
     RecordStoreResult, UsageDelta,
 };
+use busbar_contract::persistence::{ExpectedValue, Predicate};
 use serde::{Deserialize, Serialize};
 
 /// RESOLVE-EVIDENCE: what the ledger proves about one usage or metering operation
@@ -31,6 +32,28 @@ pub(crate) enum LedgerEvidence {
     /// Its receipt is absent and every cell it writes holds a row: the aggregate cells cannot
     /// tell whether it landed. Only an operator may decide; posting it could charge it twice.
     Unknown,
+}
+
+/// RESOLVE-EVIDENCE: [`LedgerEvidence`] with the observations it rests on, as Store predicates.
+pub(crate) struct LedgerJudgement {
+    pub(crate) evidence: LedgerEvidence,
+    /// The receipt as read: Absent unless the evidence is [`LedgerEvidence::Applied`].
+    pub(crate) receipt: Predicate,
+    /// Each proof cell read empty, expected Absent: what [`LedgerEvidence::NeverApplied`] rests on.
+    pub(crate) empty_cells: Vec<Predicate>,
+}
+
+impl LedgerJudgement {
+    /// The receipt and every empty proof cell: a post that relies on
+    /// [`LedgerEvidence::NeverApplied`] commits under all of them, so a write that lands in between
+    /// (a late apply by the old owner, another adopter's post) fails it instead of being posted
+    /// over.
+    pub(crate) fn absent_guards(self) -> Vec<Predicate> {
+        let mut guards = Vec::with_capacity(self.empty_cells.len() + 1);
+        guards.push(self.receipt);
+        guards.extend(self.empty_cells);
+        guards
+    }
 }
 
 /// RESOLVE-EVIDENCE: whether an empty usage cell in `window`, read at `now`, proves an operation
@@ -881,7 +904,7 @@ impl GovState {
     pub(crate) async fn raw_ledger_evidence(
         store: &crate::persistence::facade::CoreStore,
         event: &RecoveryEvent,
-    ) -> RecordStoreResult<Option<LedgerEvidence>> {
+    ) -> RecordStoreResult<Option<LedgerJudgement>> {
         use busbar_contract::records::{dedupe::Dedupe, OpId};
         let (digest, usage, metering) = match event.kind {
             RecoveryKind::Usage => {
@@ -904,11 +927,15 @@ impl GovState {
             RecoveryKind::Correction => return Ok(None),
         };
         let ledger = store.ledger();
-        let (receipt, _) = ledger
+        let (receipt, receipt_guard) = ledger
             .recovery_receipt(OpId(event.operation_id), digest)
             .await?;
         if receipt.is_some() {
-            return Ok(Some(LedgerEvidence::Applied));
+            return Ok(Some(LedgerJudgement {
+                evidence: LedgerEvidence::Applied,
+                receipt: receipt_guard,
+                empty_cells: Vec::new(),
+            }));
         }
         let usage: Vec<(&str, u64)> = usage
             .iter()
@@ -923,27 +950,36 @@ impl GovState {
             .iter()
             .map(|(_, window)| usage_window_is_proof(*window, now))
             .chain(metering.iter().map(|_| true));
-        Ok(Some(
-            if unprunable
-                .zip(present)
-                .any(|(unprunable, present)| unprunable && !present)
-            {
-                LedgerEvidence::NeverApplied
-            } else {
+        let empty_cells: Vec<Predicate> = unprunable
+            .zip(present)
+            .filter(|(unprunable, (_, present))| *unprunable && !present)
+            .map(|(_, (address, _))| Predicate {
+                address,
+                expected: ExpectedValue::Absent,
+            })
+            .collect();
+        Ok(Some(LedgerJudgement {
+            evidence: if empty_cells.is_empty() {
                 LedgerEvidence::Unknown
+            } else {
+                LedgerEvidence::NeverApplied
             },
-        ))
+            receipt: receipt_guard,
+            empty_cells,
+        }))
     }
 
     /// RESOLVE-EVIDENCE: a not-landed verdict re-posts the operation's chunk under a fresh
     /// operation id, so it is admitted only when the ledger itself proves the original never
     /// applied ([`Self::raw_ledger_evidence`] reads [`LedgerEvidence::NeverApplied`]); a present
     /// receipt or cells that all hold rows refuse it: the strictest rule the aggregate cells
-    /// support. A correction is not judged here.
+    /// support. Admitted, it answers the predicates the verdict relied on (the receipt and the
+    /// empty proof cells, each expected Absent): the handover that re-posts must commit under them,
+    /// never read-then-write. A correction is not judged here and answers none.
     pub(crate) async fn refuse_not_landed_over_ledger(
         &self,
         event: &RecoveryEvent,
-    ) -> Result<(), RecoveryError> {
+    ) -> Result<Vec<Predicate>, RecoveryError> {
         let unavailable =
             |error: RecordStoreError| rendered_error(RecoveryError::Unavailable, error);
         let store = self.core_store().map_err(unavailable)?;
@@ -951,10 +987,11 @@ impl GovState {
             .await
             .map_err(unavailable)?
         {
-            None | Some(LedgerEvidence::NeverApplied) => Ok(()),
-            Some(LedgerEvidence::Applied | LedgerEvidence::Unknown) => {
-                Err(RecoveryError::Conflict(NOT_LANDED_LEDGER_REFUSAL.into()))
+            None => Ok(Vec::new()),
+            Some(judged) if judged.evidence == LedgerEvidence::NeverApplied => {
+                Ok(judged.absent_guards())
             }
+            Some(_) => Err(RecoveryError::Conflict(NOT_LANDED_LEDGER_REFUSAL.into())),
         }
     }
 
