@@ -780,7 +780,7 @@ mod carriers {
         fn routes(&self) -> &[RouteInfo] {
             &self.routes
         }
-        fn dialects(&self) -> &[Box<str>] {
+        fn protocols(&self) -> &[Box<str>] {
             &[]
         }
         fn usage_classes(&self) -> &[UsageClass] {
@@ -1685,7 +1685,7 @@ mod carriers {
         let planes = [crate::plane_driver::provider_catalog::ProviderPlane {
             instance: "chat".into(),
             image: "image-chat".into(),
-            dialects: ["wire-a".to_owned()].into(),
+            protocols: ["wire-a".to_owned()].into(),
             schema: SCHEMA.into(),
             member_paths: vec!["/models/*".into()],
             group_paths: vec!["/*".into()],

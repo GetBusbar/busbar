@@ -351,7 +351,7 @@ impl NativeDataRoute {
         // D168: a route may explicitly state that it serves an empty walk, such as protocol
         // initialization with an empty catalogue. All the admission rules above still apply.
         if admission_of(record) == Admission::Walk
-            && !seat.driver.port().dialects().is_empty()
+            && !seat.driver.port().protocols().is_empty()
             && !seat.request_routes.walks_any_member()
             && !seat.driver.port().route_serves_empty_walk(mounted.route)
         {

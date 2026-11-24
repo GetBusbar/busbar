@@ -2561,7 +2561,7 @@ fn supported_provider_dialects(
     let mut supported: Vec<&str> = crate::plane_driver::dispatch::provider_dialects();
     for dialect in planes
         .iter()
-        .flat_map(|plane| plane.dialects.iter().map(String::as_str))
+        .flat_map(|plane| plane.protocols.iter().map(String::as_str))
     {
         if !supported.contains(&dialect) {
             supported.push(dialect);

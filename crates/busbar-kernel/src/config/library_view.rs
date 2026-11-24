@@ -156,7 +156,7 @@ impl LibraryView {
             entry.plane = join
                 .planes
                 .iter()
-                .find(|(_, dialects)| dialects.iter().any(|word| *word == entry.protocol))
+                .find(|(_, protocols)| protocols.iter().any(|word| *word == entry.protocol))
                 .map(|(block, _)| block.clone());
         }
         for (path, name) in &join.references {

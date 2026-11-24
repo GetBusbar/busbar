@@ -124,7 +124,7 @@ pub trait Calls {
 
     /// The protocol words the plane declares (D_PROVIDER_PROTOCOL), in describe order: the only words a
     /// translation fact may name (F_TRANSLATION_FROM, F_TRANSLATION_TO).
-    fn dialects(&self) -> &[Box<str>] {
+    fn protocols(&self) -> &[Box<str>] {
         &[]
     }
 
@@ -221,8 +221,8 @@ impl<'p> Calls for dyn PlanePort + 'p {
         PlanePort::fact_keys(self)
     }
 
-    fn dialects(&self) -> &[Box<str>] {
-        PlanePort::dialects(self)
+    fn protocols(&self) -> &[Box<str>] {
+        PlanePort::protocols(self)
     }
 
     fn ending(&self) -> bool {
@@ -2544,9 +2544,9 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             _ => return Err(SessionError::Violation(Violation::BadRecords)),
         };
         let calls = self.calls;
-        let dialects = calls.dialects();
+        let protocols = calls.protocols();
         let declared = |value: &FactVal| match value {
-            FactVal::Text(word) => dialects.iter().find(|held| **held == *word),
+            FactVal::Text(word) => protocols.iter().find(|held| **held == *word),
             FactVal::U(_) => None,
         };
         let (Some(from), Some(to)) = (declared(from), declared(to)) else {

@@ -109,7 +109,7 @@ pub struct DescribedPlane<'a> {
     pub record_attributes: &'a [(&'a str, busbar_contract::plane::AttributeSource)],
     /// The upstream dialect words it declares (`D_PROVIDER_PROTOCOL`), in declared order: the words a
     /// provider entry's `protocol` names this plane by ([`DialectWords`]).
-    pub dialects: &'a [&'a str],
+    pub protocols: &'a [&'a str],
     /// The metric words it states on core's series (`D_METRIC_LABEL`): `(slot, word)`, in declared
     /// order, each slot once (`busbar_contract::plane::metric_labels`): its row's `metric_labels`.
     pub metric_labels: &'a [(&'a str, &'a str)],
@@ -140,7 +140,7 @@ impl DialectWords {
     /// of them, naming both images and the word; nothing of `plane` is recorded then. A word one
     /// image repeats never reaches here: its describe is refused (`DescribeInvalid`).
     pub fn admit(&mut self, plane: &DescribedPlane<'_>) -> Result<(), String> {
-        let taken = plane.dialects.iter().find_map(|word| {
+        let taken = plane.protocols.iter().find_map(|word| {
             self.declared
                 .iter()
                 .find(|(declared, _)| **declared == **word)
@@ -154,7 +154,7 @@ impl DialectWords {
             ));
         }
         self.declared.extend(
-            (plane.dialects.iter()).map(|word| (Box::from(*word), Box::from(plane.instance))),
+            (plane.protocols.iter()).map(|word| (Box::from(*word), Box::from(plane.instance))),
         );
         Ok(())
     }

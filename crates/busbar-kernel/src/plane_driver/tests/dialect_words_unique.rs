@@ -14,7 +14,7 @@ use busbar_plugin_loader::adapters::plane::{decode_describe, DescribeInvalid};
 use super::{DescribedPlane, DialectWords};
 
 /// A stub plane image admitted as `instance`, declaring `dialects` and nothing else.
-fn stub<'a>(instance: &'a str, dialects: &'a [&'a str]) -> DescribedPlane<'a> {
+fn stub<'a>(instance: &'a str, protocols: &'a [&'a str]) -> DescribedPlane<'a> {
     DescribedPlane {
         instance,
         section: instance,
@@ -27,7 +27,7 @@ fn stub<'a>(instance: &'a str, dialects: &'a [&'a str]) -> DescribedPlane<'a> {
         member_paths: &[],
         set_paths: &[],
         want_keys: &[],
-        dialects,
+        protocols,
     }
 }
 
@@ -73,7 +73,7 @@ fn one_image_declaring_a_dialect_word_twice_stays_describe_invalid() {
         for word in words {
             r.put_text(t::D_PROVIDER_PROTOCOL, word).unwrap();
         }
-        decode_describe(Records::new(r.as_bytes()), p::ALL, 0).map(|d| d.dialects.len())
+        decode_describe(Records::new(r.as_bytes()), p::ALL, 0).map(|d| d.protocols.len())
     };
     assert_eq!(describe(&["x"]), Ok(1));
     assert_eq!(

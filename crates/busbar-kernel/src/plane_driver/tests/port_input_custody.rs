@@ -50,7 +50,7 @@ impl PlanePort for CustodyPlane {
     fn routes(&self) -> &[RouteInfo] {
         &self.routes
     }
-    fn dialects(&self) -> &[Box<str>] {
+    fn protocols(&self) -> &[Box<str>] {
         &[]
     }
     fn usage_classes(&self) -> &[UsageClass] {

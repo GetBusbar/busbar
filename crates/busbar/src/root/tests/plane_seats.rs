@@ -51,7 +51,7 @@ impl PlanePort for Quiet {
     fn routes(&self) -> &[RouteInfo] {
         &[]
     }
-    fn dialects(&self) -> &[Box<str>] {
+    fn protocols(&self) -> &[Box<str>] {
         &[]
     }
     fn usage_classes(&self) -> &[UsageClass] {
@@ -388,7 +388,7 @@ async fn catalog_allocated(collision: bool, rotated: bool) -> (CatalogSeat, Stri
         &[ProviderPlane {
             instance: "mcp".into(),
             image: "admitted-kind-fixture".into(),
-            dialects: ["wire".to_owned()].into(),
+            protocols: ["wire".to_owned()].into(),
             schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
             member_paths: vec!["/models/*".to_owned()],
             group_paths: Vec::new(),
@@ -2244,7 +2244,7 @@ fn red_3g_deals_a_root_pool_named_after_a_knob_as_a_pool() {
             busbar_kernel::plane_driver::provider_catalog::ProviderPlane {
                 instance: "llm".into(),
                 image: "busbar-plane-llm".into(),
-                dialects: ["dialect-a".to_owned()].into(),
+                protocols: ["dialect-a".to_owned()].into(),
                 schema: r#"{"type":"object","additionalProperties":false}"#.into(),
                 member_paths: vec!["/models/*".into()],
                 group_paths: vec!["/*".into()],

@@ -78,7 +78,7 @@ pub(crate) fn descriptors(files: &FileImages) -> Result<Vec<ProviderPlane>, Stri
         out.push(ProviderPlane {
             instance: instance.clone(),
             image: identity.clone(),
-            dialects: described
+            protocols: described
                 .paths(busbar_plugin_abi::plane::tag::D_PROVIDER_PROTOCOL)
                 .map(str::to_owned)
                 .collect(),

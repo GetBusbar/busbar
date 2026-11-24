@@ -1536,7 +1536,7 @@ const CATALOG_REFUSED_KEYS: &[&str] = &[
 #[derive(Clone, Copy)]
 pub struct LibraryPlane<'a> {
     pub block: &'a str,
-    pub dialects: &'a [&'a str],
+    pub protocols: &'a [&'a str],
     pub schema: Option<&'a busbar_contract::provider_keys::ProviderKeys>,
 }
 
@@ -1685,7 +1685,7 @@ pub fn refuse_shared_dialect_words(planes: &[LibraryPlane<'_>]) -> Result<(), St
     let mut declarer: std::collections::BTreeMap<&str, &str> = std::collections::BTreeMap::new();
     let mut shared: Option<(&str, &str, &str)> = None;
     for plane in planes {
-        for &word in plane.dialects {
+        for &word in plane.protocols {
             match declarer.entry(word) {
                 std::collections::btree_map::Entry::Vacant(slot) => {
                     slot.insert(plane.block);
@@ -1714,11 +1714,11 @@ pub fn refuse_shared_dialect_words(planes: &[LibraryPlane<'_>]) -> Result<(), St
 }
 
 /// The words a plane declares, for a refusal: "`a`, `b`", or "no dialect word".
-fn words(dialects: &[&str]) -> String {
-    if dialects.is_empty() {
+fn words(protocols: &[&str]) -> String {
+    if protocols.is_empty() {
         return "no dialect word".to_owned();
     }
-    dialects
+    protocols
         .iter()
         .map(|w| format!("`{w}`"))
         .collect::<Vec<_>>()
@@ -1737,11 +1737,11 @@ fn owned_word(
 ) -> Result<String, String> {
     let plane = &referrer.plane;
     match protocol {
-        Some(word) if plane.dialects.contains(&word) => Ok(word.to_owned()),
+        Some(word) if plane.protocols.contains(&word) => Ok(word.to_owned()),
         Some(word) => match referrer
             .admitted
             .iter()
-            .find(|other| other.dialects.contains(&word))
+            .find(|other| other.protocols.contains(&word))
         {
             Some(owner) => Err(format!(
                 "`{at}` is written in `{}`, but `{entry_at}` speaks protocol `{word}`, which the plane of \
@@ -1750,16 +1750,16 @@ fn owned_word(
                 plane.block,
                 owner.block,
                 owner.block,
-                words(plane.dialects)
+                words(plane.protocols)
             )),
             None => Err(format!(
                 "`{entry_at}` (referenced by `{at}`) speaks protocol `{word}`, which no admitted plane \
                  declares; the plane of `{}` speaks {}",
                 plane.block,
-                words(plane.dialects)
+                words(plane.protocols)
             )),
         },
-        None => match plane.dialects {
+        None => match plane.protocols {
             [one] => Ok((*one).to_owned()),
             many => Err(format!(
                 "`{entry_at}` (referenced by `{at}`) states no `{LIBRARY_PROTOCOL_KEY}`, and the plane of `{}` \
@@ -1934,7 +1934,7 @@ pub fn judge_library(
         let Some(word) = parts.protocol else {
             continue;
         };
-        match admitted.iter().find(|p| p.dialects.contains(&word.as_str())) {
+        match admitted.iter().find(|p| p.protocols.contains(&word.as_str())) {
             Some(_) if parts.plane.is_empty() => {}
             Some(owner) => match owner.schema {
                 Some(schema) => {

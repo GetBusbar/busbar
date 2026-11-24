@@ -519,8 +519,8 @@ pub(crate) fn resolve_advised(
             if let Some(refusal) = restated_protocol(&at, member_cfg, wire_format) {
                 errors.push(refusal);
             }
-            if wire_format.is_empty() || !plane.dialects.contains(wire_format) {
-                let spoken: Vec<&str> = plane.dialects.iter().map(String::as_str).collect();
+            if wire_format.is_empty() || !plane.protocols.contains(wire_format) {
+                let spoken: Vec<&str> = plane.protocols.iter().map(String::as_str).collect();
                 errors.push(format!(
                     "{at}.provider '{}' resolves to protocol '{wire_format}', but this plane speaks only: {}. \
                      Point it at a provider whose protocol resolves to one of those, or remove the reference.",
@@ -584,7 +584,7 @@ pub(crate) fn resolve_advised(
                             ))
                             .into(),
                         ),
-                        Some(d) => unserved |= !plane.dialects.contains(d),
+                        Some(d) => unserved |= !plane.protocols.contains(d),
                     },
                 }
                 if !members.insert(member_name) {
@@ -612,7 +612,7 @@ pub(crate) fn resolve_advised(
         let protocol = provider.dialect();
         let owners: Vec<&PlaneSchema<'_>> = schemas
             .iter()
-            .filter(|s| s.plane.dialects.contains(protocol))
+            .filter(|s| s.plane.protocols.contains(protocol))
             .collect();
         let mut referenced = false;
         for schema in &schemas {
@@ -624,8 +624,8 @@ pub(crate) fn resolve_advised(
                 // A member whose word its plane does not speak was refused above; one that names its own
                 // plane's word beside `provider:` still reaches only an entry its plane owns.
                 let spoken = wire_format(member_cfg, providers)
-                    .is_some_and(|d| schema.plane.dialects.contains(d));
-                if !spoken || schema.plane.dialects.contains(protocol) {
+                    .is_some_and(|d| schema.plane.protocols.contains(d));
+                if !spoken || schema.plane.protocols.contains(protocol) {
                     continue;
                 }
                 let at =
