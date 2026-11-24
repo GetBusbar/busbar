@@ -695,3 +695,46 @@ fn core_scan_skips_vendored_third_party_but_still_reads_crates() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// G06b (designer 1, BOUNDARY-DESIGN-GROUPS 11:57: "do not rename core KIND words"): the plane kind's ABI
+/// items the registry lists under `core_kind_items:` name kinds core owns, so S5 passes exactly those
+/// identifiers; an authn word in any other item, a literal or a longer name holding a listed one still fails.
+#[test]
+fn core_scan_s5_passes_only_the_listed_core_kind_items() {
+    let yaml =
+        std::fs::read_to_string(super::repo_root().join("plugins.yaml")).expect("plugins.yaml");
+    assert_eq!(
+        parse_registry(&yaml).core_kind_items,
+        [
+            "auth",
+            "ticket_record",
+            "D_PROTOCOL_AUTH",
+            "D_ROUTE_AUTH_PATH",
+            "FC_AUTH"
+        ]
+    );
+    let vocab = Vocab::new(&yaml, "");
+    let rel = "crates/busbar-plugin-abi/src/kinds/plane.rs";
+    let listed = "pub struct PlaneReq {\n    pub auth: u32,\n    pub ticket_record: u32,\n}\n\
+                  pub const D_PROTOCOL_AUTH: u32 = 0x01BD;\n\
+                  pub const D_ROUTE_AUTH_PATH: u32 = 0x4004;\n\
+                  pub const FC_AUTH: u32 = 2;\n";
+    let found = core_file_findings(rel, listed, &vocab, &BTreeSet::new());
+    assert!(at(&found, "(S5 abi-kind-neutral)").is_empty(), "{found:#?}");
+    let unlisted = "pub struct PlaneReq {\n    pub auth_scheme: u32,\n    pub ticket: u32,\n}\n\
+                    pub const D_ROUTE_CRED: u32 = 0x4005;\n\
+                    pub const FC_AUTH_EXPIRED: u32 = 9;\n\
+                    pub const NAME: &str = \"auth\";\n";
+    let found = core_file_findings(rel, unlisted, &vocab, &BTreeSet::new());
+    assert_eq!(
+        at(&found, "(S5 abi-kind-neutral)"),
+        [
+            format!("{rel}:2"),
+            format!("{rel}:3"),
+            format!("{rel}:5"),
+            format!("{rel}:6"),
+            format!("{rel}:7")
+        ],
+        "{found:#?}"
+    );
+}

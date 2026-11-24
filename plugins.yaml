@@ -97,6 +97,14 @@ core_compounds: [rate_card]
 # refuses them in an issuer crate (it has no sink and no connection of its own).
 core_kind_words: [stream, streams]
 
+# The plane kind's ABI items that name kinds core owns (designer 1, BOUNDARY-DESIGN-GROUPS G06b, 24 Nov 11:57:
+# "do not rename core KIND words; fix the checker data instead"): the auth kind's verdict on the request
+# (`auth`), the native ticket desk's record (`ticket_record`), the auth-kind binding a protocol word states
+# (`D_PROTOCOL_AUTH`), a route's auth-kind chain (`D_ROUTE_AUTH_PATH`) and the fault class of an upstream that
+# refused the credentials (`FC_AUTH`). core-boundary S5 passes exactly these identifiers in the plane kind's ABI;
+# any other authn word there (a new item, a literal, a longer name holding one of these) is still a finding.
+core_kind_items: [auth, ticket_record, D_PROTOCOL_AUTH, D_ROUTE_AUTH_PATH, FC_AUTH]
+
 # Repositories matching plugin naming that are deliberately not plugins.
 excluded_repos:
   - hindsight-hook # design docs only — no crate, no workflows, private

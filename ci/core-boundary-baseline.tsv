@@ -79,4 +79,3 @@ S3:no-plane-string-branch	crates/busbar-kernel/src/plane_grants/grant.rs	2
 S3:no-plane-string-branch	crates/busbar/src/linked_gen.rs	2
 S3:no-plane-string-branch	crates/busbar/src/root/min3_framers.rs	5
 S5:abi-kind-neutral	crates/busbar-contract/src/plane/codes.rs	1
-S5:abi-kind-neutral	crates/busbar-plugin-abi/src/kinds/plane.rs	5
