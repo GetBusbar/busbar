@@ -11786,6 +11786,13 @@
         },
         "noun": "plugin"
       },
+      "plugin.authorization_origin_changed": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "plugin"
+      },
       "plugin.credential.revoke": {
         "data_schema": {
           "additionalProperties": true,
