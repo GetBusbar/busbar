@@ -1140,6 +1140,12 @@ struct Seen {
     /// A RENDEZVOUS RV_ACCEPT stood in a `request` or `piece(FROM_CORE)` answer: the W_* wants of the walk the
     /// session will forward after its answer may follow it (MEDIA-ANSWER-FIRST, INTERFACE-MOVE row 25).
     accepted: bool,
+    /// More than one RV_ACCEPT stood in this answer: wants beside them state no one walk.
+    accepted_twice: bool,
+    /// A want followed the accept: the walk is stated, and no accept may follow it.
+    accept_stated: bool,
+    /// The W_* keys stated beside the accept, one bit each (`key & 0x1F`; W_NEEDS repeats): each once.
+    accept_keys: u32,
     expect: bool,
     intent: bool,
     client: bool,
@@ -1744,8 +1750,15 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         t::LOOKUP | t::ENTITLE | t::JUDGE | t::SIGN | t::TRUST => s.intent = true,
         t::RENDEZVOUS => {
             s.intent = true;
-            s.accepted |= matches!(call, Call::Request | Call::Piece(p::FROM_CORE))
-                && rec.pod_tail::<p::RendezvousRec>().map_err(fault)?.0.flags == p::RV_ACCEPT;
+            if matches!(call, Call::Request | Call::Piece(p::FROM_CORE))
+                && rec.pod_tail::<p::RendezvousRec>().map_err(fault)?.0.flags == p::RV_ACCEPT
+            {
+                // The wants after an accept are its walk alone (row 25): an accept after them states no one walk.
+                if s.accept_stated {
+                    return bad;
+                }
+                s.accepted_twice |= core::mem::replace(&mut s.accepted, true);
+            }
         }
         t::WORK | t::CHANNEL | t::OBS_SCOPE | t::OBSERVE => s.intent = true,
         t::I_ISSUE_FOR_RESOURCE | t::MEMBER_SET_HEALTH | t::CREDENTIAL => s.intent = true,
@@ -1771,6 +1784,20 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
                         return bad;
                     }
                     s.raised = true;
+                } else if !s.forward {
+                    // Beside the accept the walk is stated once (row 25, M1): beside one accept, each want once
+                    // (W_NEEDS may repeat), never resolved to the first or the last.
+                    if s.accepted_twice {
+                        return bad;
+                    }
+                    s.accept_stated = true;
+                    if key != p::W_NEEDS {
+                        let bit = 1_u32 << (key & 0x1F);
+                        if s.accept_keys & bit != 0 {
+                            return bad;
+                        }
+                        s.accept_keys |= bit;
+                    }
                 }
             }
         }

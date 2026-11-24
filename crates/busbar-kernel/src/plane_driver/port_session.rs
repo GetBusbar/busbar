@@ -1065,6 +1065,9 @@ pub struct Once {
     bridge_held: bool,
     /// The session's one FORWARD came after its client response was complete ([`Once::answers_first`]).
     answered_first: bool,
+    /// MEDIA-ANSWER-FIRST (INTERFACE-MOVE row 25): the walk the session's accept stated beside it, read once
+    /// ([`Task::accept_walk`]); its admission and its deferred FORWARD are that walk.
+    accept_walk: Option<super::port_upstream::Wants>,
 }
 
 impl Once {
@@ -2487,6 +2490,55 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         self.once.forwarded
     }
 
+    /// MEDIA-ANSWER-FIRST on a pending admission (INTERFACE-MOVE row 25): the walk a session that accepted an offer
+    /// (RV_ACCEPT) and has not forwarded is admitted on, with its request: the W_* wants its accept stated, read
+    /// once ([`Self::accept_walk`]); an accept that named no member, the route's unnamed walk. `None`: the session
+    /// accepted no offer.
+    #[must_use]
+    pub(crate) fn answers_first_walk(&self) -> Option<super::port_upstream::Wants> {
+        (!self.once.media_accepted.is_empty())
+            .then(|| self.once.accept_walk.clone().unwrap_or_default())
+    }
+
+    /// The walk `answer` states beside its RV_ACCEPT (W_* wants with no FORWARD; a raised need rides an ATTEMPT
+    /// instead), judged as the session's one statement of it: beside the one accept of that answer, the session's
+    /// first (`accepted_before`: its accepts before this answer), before the unit's admission and before any
+    /// FORWARD, each want once ([`super::port_upstream::Wants::stated`]). It is kept for the admission and the
+    /// deferred FORWARD. `Err`: the static why of the plane's fault.
+    fn accept_walk(&mut self, answer: &Answer, accepted_before: usize) -> Result<(), &'static str> {
+        let accepts = answer
+            .intents
+            .iter()
+            .filter(|intent| {
+                matches!(intent, Intent::Rendezvous { flags, .. }
+                    if *flags == busbar_plugin_abi::plane::RV_ACCEPT)
+            })
+            .count();
+        if accepts == 0
+            || answer.forward.is_some()
+            || answer.attempt.is_some()
+            || !answer
+                .facts
+                .iter()
+                .any(|(key, _)| super::port_upstream::is_want(*key))
+        {
+            return Ok(());
+        }
+        if accepts != 1 {
+            return Err("the walk's wants stand beside more than one accept");
+        }
+        if accepted_before != 0 || self.once.accept_walk.is_some() {
+            return Err("a later accept states the session's walk again");
+        }
+        if self.admitted.is_some() || self.once.forwarded {
+            return Err("the walk is stated after the session's admission or its FORWARD");
+        }
+        let wants = super::port_upstream::Wants::stated(&answer.facts)
+            .ok_or("the accept's wants are not one statement core reads")?;
+        self.once.accept_walk = Some(wants);
+        Ok(())
+    }
+
     /// The session holds an accepted rendezvous exchange that is still open: an exchange it accepted an offer
     /// on (`Once::media`) whose bridge is still held.
     #[must_use]
@@ -2878,12 +2930,24 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         }
         // Media sessions are declared: every session's RENDEZVOUS and datagram legs meet its route's media
         // rule, DATA or not ([`Once::media`]). A refusal drops the session and is audited with a static why.
+        let accepted_before = self.once.media_accepted.len();
         if let Err(why) = self.once.media(&answer.intents, &answer.exchanges) {
             self.session = None;
             tracing::warn!(why, "a session's rendezvous is not one its route declares");
             // Its `media_session_refused` row goes on the session's books (`take_media_refusal`).
             self.once.media_refused = Some(why);
             return Err(SessionError::NotDriven);
+        }
+        // MEDIA-ANSWER-FIRST (INTERFACE-MOVE row 25): the walk an accept states beside it is the session's one
+        // statement of it ([`Self::accept_walk`]); anything else is the plane's fault, never resolved to part of it.
+        if let Err(why) = self.accept_walk(&answer, accepted_before) {
+            self.session = None;
+            tracing::warn!(
+                audit = "accept_walk_refused",
+                why,
+                "a session's accept states its walk out of place: the plane is faulted"
+            );
+            return Err(SessionError::Violation(Violation::AcceptWalk));
         }
         // A message session (an upgrade request's, `Self::message_session`) carries MSG, UP_MSG on exchange 0
         // and WAKE_AT: the relay drives exactly those. Everything else a DATA unit does not drive stays
