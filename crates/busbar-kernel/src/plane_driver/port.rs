@@ -925,6 +925,20 @@ impl PortDriver {
         self.port.retain_max().unwrap_or(0)
     }
 
+    /// The routes this instance declares D_ROUTE_MEDIA on, with their declarations (the resolver's re-check
+    /// before the media service, `KernelIntents::with_media_routes`), fixed for the generation. Read once at
+    /// boot; empty when the image declares none.
+    #[must_use]
+    pub fn media_routes(&self) -> Box<[(u32, busbar_ports::plane::RouteMedia)]> {
+        let port = self.port.as_ref();
+        port.routes()
+            .iter()
+            .filter_map(|route| {
+                PlanePort::route_media(port, route.route).map(|policy| (route.route, policy))
+            })
+            .collect()
+    }
+
     /// One `admin(ADMIN_TICK)` (§8.6): the plane's EMITs are written to their carriers at once (an ended carrier,
     /// or one another instance owns, drops it and counts), and its PUSHes are returned for the push queue, which
     /// belongs to the caller (it enqueues them under the instance's namespace, §12.9).
