@@ -3,7 +3,7 @@
 
 //! The host-service numbers and inspection shapes core's seams speak.
 //!
-//! These names are core's own. The span, destination-verdict, work, signed-document, snapshot,
+//! These names are core's own. The span, destination-verdict, work, signed-document,
 //! disk, unit, refusal and outbound numbers and shapes are defined here, moved out of the old
 //! plugin interface folder `abi/` (`abi::host::service`); the legacy service codes, moved with
 //! them into the private `legacy` file, are named through [`service`]. Nothing here is part of the plugin interface.
@@ -110,11 +110,6 @@ pub const SIGNED_NOT_BY_ROOT: u64 = 7;
 /// `trust.verify` verdict: the declared root key is not a key this verifier reads.
 pub const SIGNED_MALFORMED_ROOT: u64 = 8;
 
-/// [`SnapshotReadIn::scope`]: the host recorder's WHOLE snapshot, in its order (kind, then name),
-pub const SNAPSHOT_SCOPE_WHOLE: u32 = 0;
-/// [`SnapshotReadIn::scope`]: the families the configured hooks REPORT (each hook's own metrics,
-pub const SNAPSHOT_SCOPE_HOOKS: u32 = 1;
-
 /// [`DiskWritten::faults`]: dropping the oldest archive failed (the archive series may exceed the
 pub const DISK_RETENTION_FAILED: u8 = 1;
 /// [`DiskWritten::faults`]: shifting an archive up one slot failed (it was left in place).
@@ -186,9 +181,8 @@ pub mod service {
         OUTBOUND_BIND, OUTBOUND_PREPARE, OUTBOUND_PUBLISH, OUTBOUND_PUBLISH_BODY, OUTBOUND_REVOKE,
         REFUSE_CHECK_FAILED, REFUSE_STOPPED, SCHEME_UNDECLARED, SIGNED_ALGORITHM, SIGNED_CRITICAL,
         SIGNED_MALFORMED_HEADER, SIGNED_MALFORMED_ROOT, SIGNED_MALFORMED_SIGNATURE, SIGNED_NONE,
-        SIGNED_NOT_BY_ROOT, SIGNED_TOO_MANY, SIGNED_VERIFIED, SNAPSHOT_SCOPE_HOOKS,
-        SNAPSHOT_SCOPE_WHOLE, WORK_LIVE, WORK_SETTLED, WORK_STATUS_ABSENT, WORK_STATUS_LIVE,
-        WORK_STATUS_SETTLED, WORK_STATUS_SETTLING,
+        SIGNED_NOT_BY_ROOT, SIGNED_TOO_MANY, SIGNED_VERIFIED, WORK_LIVE, WORK_SETTLED,
+        WORK_STATUS_ABSENT, WORK_STATUS_LIVE, WORK_STATUS_SETTLED, WORK_STATUS_SETTLING,
     };
 }
 
