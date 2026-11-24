@@ -431,7 +431,7 @@ pub struct RootCfg {
     pub providers: ResolvedProviders,
     /// The RUNTIME hook registry, LOWERED by `resolve` from the top-level `hooks:` NAMED-DEFINITION
     /// map (1.5.3: [`DeployCfg::hooks`] — a hook is DEFINED once and REFERENCED by bare name from
-    /// `pools.hooks:` / `pools.<p>.hooks:`). Admin-registered hooks land here too.
+    /// a plane section's `hooks:` and a registration's own `hooks:`). Admin-registered hooks land here too.
     pub hooks: HashMap<String, HookCfg>,
     /// The ADMIN auth chain module names (from `auth.admin_auth:`, in order) gating
     /// `/api/v1/admin/*`. Default: the operator credential (`default_admin_auth_names`). `[]` = OPEN
@@ -808,7 +808,7 @@ pub type PlaneInsecureTransport = std::collections::BTreeMap<String, busbar_cont
 pub type PlaneRoutes = std::collections::BTreeMap<String, busbar_contract::yaml::Value>;
 
 /// Each plane section's top-level core words as written, by instance name: its `hooks`,
-/// `upstream_credentials`, `usage_observations`, `pools` and `work`
+/// `upstream_credentials`, `usage_observations`, member sets and `work`
 /// ([`prepass::PLANE_SECTION_CORE_WORDS`]), each a mapping of the words the section wrote. Lifted off
 /// the section by the pre-pass so the plane never sees them (ARCH-PLAN D1); core reads them through
 /// [`DeployCfg::core_sections`].
@@ -897,7 +897,7 @@ pub struct DeployCfg {
     pub config: ConfigMgmtCfg,
     /// Optional pointer to the providers CATALOG file (`providers_file:`, 1.5.3). Relative paths
     /// resolve against the config.yaml directory. Absent ⇒ `providers.yaml` next to the resolved
-    /// config.yaml. The `--providers <path>` CLI flag overrides this (1.6.0). The two-file model is
+    /// config.yaml. The `--providers <path>` CLI flag overrides this (1.6.0). The two-file layout is
     /// preserved: this names the vetted, shippable catalog that config.yaml's `providers:` map
     /// references.
     #[serde(default)]
@@ -909,7 +909,7 @@ pub struct DeployCfg {
     /// keeps the filter in force (`info` at boot); it never refuses the configuration.
     #[serde(default)]
     pub log: Option<String>,
-    /// `issuer:` — busbar AS an OAuth 2.1 authorization server, for the deployment that has no
+    /// `issuer:` — busbar AS an authorization server (the core issuer), for the deployment that has no
     /// identity provider (or has one that will not do dynamic registration). ABSENT BY DEFAULT, and
     /// absent means nothing is built: see `crate::issuer`.
     #[serde(default, deserialize_with = "busbar_contract::yaml::untyped_option")]
@@ -1031,7 +1031,7 @@ pub struct DeployCfg {
     /// sink, no tracer).
     ///
     /// 1.5.3 also DELETED the `observability:` block outright: its last remaining field
-    /// (`otlp_url`) is now an `export:` instance of the trace exporter (`settings.url`). A config still carrying
+    /// (the trace collector URL) is now an `export:` instance of the trace exporter (`settings.url`). A config still carrying
     /// `observability:` LOUD-FAILS by name.
     #[serde(default)]
     pub export: ExportDefs,
@@ -1302,7 +1302,7 @@ pub use busbar_kernel::config::sections::{RecordsCfg, RecordsUser, RECORDS_LABEL
 
 /// The top-level `plugins:` block — the ONLY configuration surface of the dynamic plugin subsystem.
 /// A plugin is a plugin: store, auth, and hook plugins share this one block (one directory, one
-/// trust model, one master switch); the manifest `kind` inside each signed tarball selects which
+/// trust policy, one master switch); the manifest `kind` inside each signed tarball selects which
 /// engine subsystem consumes it.
 #[cfg_attr(
     feature = "openapi-schema",
@@ -2050,7 +2050,7 @@ fn resolve_advised(
         if is_reserved_hook_name(name) {
             errors.push(
                 coded::config_hook_invalid(format!(
-                "hooks.{name}: '{name}' is a reserved name (an on_error terminal, built-in ranking \
+                "hooks.{name}: '{name}' is a reserved name (an on_error terminal, built-in ordering \
                  strategy, or built-in auth module) and cannot name a hook definition"
             ))
                 .into(),
@@ -2089,14 +2089,14 @@ fn resolve_advised(
     // The section `hooks` is core's word, lifted off the plane's bag: judged from core's view.
     let core_sections = deploy.core_sections();
     for (instance, written) in &core_sections {
-        // `models` is the uniform member map (name -> entry) every plane's catalog and door read
+        // The reserved member key holds the uniform member map (name -> entry) every plane's catalog and door read
         // as a mapping: any other shape would be silently read as "no members", never refused.
         if busbar_contract::yaml::ValueExt::get(
             written,
             busbar_contract::section::RESERVED_MODELS_KEY,
         )
-        .is_some_and(|models| {
-            !models.is_null() && !busbar_contract::yaml::ValueExt::is_mapping(models)
+        .is_some_and(|members| {
+            !members.is_null() && !busbar_contract::yaml::ValueExt::is_mapping(members)
         }) {
             let section = deploy
                 .grammar
@@ -2386,7 +2386,7 @@ fn resolve_advised(
             }
         }
     }
-    // A provider a model reaches names a protocol some admitted plane declares (step E7). Judged
+    // A provider a member reaches names a protocol some admitted plane declares (step E7). Judged
     // here, against the planes this read admitted, because this is the one place every serving
     // configuration is resolved with them; core keeps no list of its own.
     let supported = supported_provider_protocols(planes);
@@ -2560,12 +2560,12 @@ fn supported_provider_protocols(
     planes: &[crate::plane_driver::provider_catalog::ProviderPlane],
 ) -> Vec<&str> {
     let mut supported: Vec<&str> = crate::plane_driver::dispatch::provider_protocols();
-    for dialect in planes
+    for protocol in planes
         .iter()
         .flat_map(|plane| plane.protocols.iter().map(String::as_str))
     {
-        if !supported.contains(&dialect) {
-            supported.push(dialect);
+        if !supported.contains(&protocol) {
+            supported.push(protocol);
         }
     }
     supported
