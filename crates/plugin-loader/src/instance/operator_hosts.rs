@@ -40,7 +40,7 @@ use busbar_plugin_abi::fail::refused;
 use busbar_plugin_abi::need::egress;
 use busbar_plugin_abi::records::tag;
 use busbar_ports::binder::{BindError, NetworkEndpoint, RefSource};
-use busbar_ports::codec::endpoint_paths::{EndpointPath, Purpose};
+use busbar_ports::codec::endpoint_paths::{pointer_tokens, EndpointPath, Purpose};
 
 use super::{DeclaredEndpoint, InstanceSpec, OpenError, Registry};
 use crate::chains::Unresolved;
@@ -320,6 +320,10 @@ fn fetch_values(
 /// 2A withdrew the join). The first pointer of `settled` naming an authority `operator` does not; None when every
 /// one is the operator's. `operator` None (not JSON) names nothing. Both bags are read by [`fetch_values`], the
 /// one reading the CHECK judgement uses.
+///
+/// Designer 2A-move E2: a secret reference at a `fetch` position counts by its resolved value on the next boot,
+/// so the settled bag may hold one there only when the operator's own bag holds that same reference at one of
+/// the image's `fetch` positions (moved, never new and never another): the pointer of the first one that is not.
 pub(crate) fn settled_unwritten_host(
     operator: Option<&Value>,
     settled: &Value,
@@ -333,10 +337,25 @@ pub(crate) fn settled_unwritten_host(
         .into_iter()
         .map(|(_, host, port)| (host, port))
         .collect();
-    fetch_values(settled, paths, &secret)
+    if let Some(at) = fetch_values(settled, paths, &secret)
         .into_iter()
         .find(|(_, host, port)| !written.iter().any(|(h, p)| h == host && p == port))
         .map(|(at, _, _)| at)
+    {
+        return Some(at);
+    }
+    let is_reference = |node: &Value| matches!(node.get_type(), JsonType::Object);
+    let references: Vec<&Value> = operator
+        .map(|doc| at_fetch_positions(doc, paths))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(_, node)| node)
+        .filter(|node| is_reference(*node))
+        .collect();
+    at_fetch_positions(settled, paths)
+        .into_iter()
+        .find(|(_, node)| is_reference(*node) && !references.contains(node))
+        .map(|(at, _)| pointer_of(&at))
 }
 
 /// Drop from `open` every endpoint (`host`, `port`) names; the `host:port` of each one dropped.
@@ -771,29 +790,9 @@ fn names(pattern: &[String], at: &[String]) -> bool {
             .all(|(p, a)| p == "*" || p == a)
 }
 
-/// The unescaped RFC 6901 tokens of `pointer` (`""` = the whole document). None: not a JSON Pointer.
+/// The unescaped RFC 6901 tokens of a describe pointer, read by the one parser the endpoint paths are judged with
+/// ([`pointer_tokens`]). None: not a JSON Pointer, or `""` (the whole bag, which is never a position a value at a
+/// declared endpoint position lies at).
 fn tokens(pointer: &str) -> Option<Vec<String>> {
-    if pointer.is_empty() {
-        return Some(Vec::new());
-    }
-    pointer
-        .strip_prefix('/')?
-        .split('/')
-        .map(|raw| {
-            let mut out = String::with_capacity(raw.len());
-            let mut chars = raw.chars();
-            while let Some(c) = chars.next() {
-                if c != '~' {
-                    out.push(c);
-                    continue;
-                }
-                match chars.next() {
-                    Some('0') => out.push('~'),
-                    Some('1') => out.push('/'),
-                    _ => return None,
-                }
-            }
-            Some(out)
-        })
-        .collect()
+    pointer_tokens(pointer).map(|tokens| tokens.iter().map(|t| t.to_string()).collect())
 }
