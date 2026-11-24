@@ -729,6 +729,34 @@ struct ChainEvictions {
 }
 
 impl Ring {
+    /// Re-place `chain`'s kept rows at its running instant over (seq, hash) order, as `place`
+    /// places a Store read, after a row landed before rows the chain already placed. A row only
+    /// ever moves later (its earlier placement, which may carry an evicted predecessor's instant,
+    /// is the floor), then the ring is re-sorted into fleet order.
+    fn replace_chain(&mut self, chain: &str) {
+        let mut rows: Vec<usize> = (0..self.kept.len())
+            .filter(|&i| self.kept[i].entry.chain == chain)
+            .collect();
+        rows.sort_by(|&a, &b| {
+            let (a, b) = (&self.kept[a].entry, &self.kept[b].entry);
+            (a.seq, &a.hash).cmp(&(b.seq, &b.hash))
+        });
+        let mut running = 0u64;
+        for i in rows {
+            let kept = &mut self.kept[i];
+            kept.at_ms = kept.at_ms.max(running);
+            running = kept.at_ms;
+        }
+        self.kept.make_contiguous().sort_by(|a, b| {
+            (a.at_ms, &a.entry.chain, a.entry.seq, &a.entry.hash).cmp(&(
+                b.at_ms,
+                &b.entry.chain,
+                b.entry.seq,
+                &b.entry.hash,
+            ))
+        });
+    }
+
     fn retain_chain(&mut self, chain: &str) {
         if let Some(history) = self.chains.get_mut(chain) {
             if history.live == 0 {
@@ -1093,13 +1121,27 @@ impl PlaneAuditLog {
         if restoring && ring.kept.iter().any(|kept| kept.identity == identity) {
             return;
         }
-        // Placed at its chain's running instant: the latest of its own and its kept predecessors'.
+        // Placed as `place` places a Store read: at its chain's running instant over the chain in
+        // (seq, hash) order, the latest of its own and its kept predecessors' (a same-seq fork with a
+        // lower hash is a predecessor).
+        let chain_order = |kept: &KeptAuditEntry| (kept.entry.seq, kept.entry.hash.as_str());
+        let own_order = (entry.seq, entry.hash.as_str());
         let at_ms = ring
             .kept
             .iter()
-            .filter(|kept| kept.entry.chain == entry.chain && kept.entry.seq < entry.seq)
+            .filter(|kept| kept.entry.chain == entry.chain && chain_order(kept) < own_order)
             .map(|kept| kept.at_ms)
             .fold(entry.order_ms(), u64::max);
+        // A late fork (restored, or a sibling arriving out of order) lands before rows the chain
+        // already placed: those are re-placed at the new running instant below, so the ring reads
+        // in the Store's order. A re-placement only ever moves a row later, and a fleet cursor
+        // compares by the instant it was handed, so a row moved past a held fleet cursor is served
+        // to it again (at-least-once) and no row already after it is passed over.
+        let replace_chain = ring
+            .kept
+            .iter()
+            .any(|kept| kept.entry.chain == entry.chain && chain_order(kept) > own_order)
+            .then(|| entry.chain.clone());
         let key = (at_ms, entry.chain.as_str(), entry.seq, entry.hash.as_str());
         let comes_before = |kept: &KeptAuditEntry| {
             (
@@ -1123,6 +1165,9 @@ impl PlaneAuditLog {
                 at_ms,
             },
         );
+        if let Some(chain) = replace_chain {
+            ring.replace_chain(&chain);
+        }
         while ring.kept.len() > MAX_AUDIT_ENTRIES {
             if let Some(evicted) = ring.kept.pop_front() {
                 let at = Placed {
