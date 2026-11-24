@@ -24,9 +24,33 @@
 # connector's drives.
 
 [buffered]
-# allocations, plugin_crossings, store_round_trips, connector_clock_reads: measured on the first
-# run, then written here.
+# Measured on dev pipelines 40217 and 40215 (job traces, WORK-COUNT lines; the highest of the runs seen,
+# since a few counts wobble by a few between runs). Numbers only go down. shared_locks, digest_calls,
+# digest_bytes, digest_bytes_before_answer and store_round_trips_before_answer are not budgeted until
+# CI prints them.
+allocations = 7156
+plugin_crossings = 283
+store_round_trips = 269
+connector_clock_reads = 16
+crossings_auth = 0
+crossings_export = 0
+crossings_hook = 0
+crossings_plane = 6
+crossings_secret = 0
+crossings_store = 269
+crossings_transport = 8
+crossings_unknown = 0
 
 [streamed]
-# allocations, plugin_crossings, store_round_trips, connector_clock_reads: measured on the first
-# run, then written here.
+allocations = 7128
+plugin_crossings = 283
+store_round_trips = 269
+connector_clock_reads = 16
+crossings_auth = 0
+crossings_export = 0
+crossings_hook = 0
+crossings_plane = 6
+crossings_secret = 0
+crossings_store = 269
+crossings_transport = 8
+crossings_unknown = 0
