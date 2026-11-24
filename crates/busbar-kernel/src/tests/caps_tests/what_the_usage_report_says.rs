@@ -23,7 +23,7 @@ fn a_report_hands_back_the_lines_it_was_given() {
             class: MeterClassId::new("tokens"),
             quantity: 900.into(),
             source: QuantitySource::Locator {
-                direction: busbar_contract::ClassDirection::Response,
+                direction: busbar_contract::ids::ClassDirection::Response,
                 ptr: LocatorPtr::new("/usage/total_tokens"),
             },
             estimated: false,
