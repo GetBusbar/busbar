@@ -621,6 +621,15 @@ fn wildcard_refusal(plane: Option<&[busbar_contract::records::ScopeRef]>) -> Opt
         })
 }
 
+/// BYOK K4: the refusal of a caller-credential grant naming no Caller-source member set of `live`.
+#[cfg_attr(not(test), allow(dead_code))]
+fn caller_grant_refusal(
+    _live: &[&str],
+    _plane: Option<&[busbar_contract::records::ScopeRef]>,
+) -> Option<String> {
+    None
+}
+
 pub(crate) fn lift_plane_grants(
     body: Value,
 ) -> Option<(Value, Option<Vec<busbar_contract::records::ScopeRef>>)> {
@@ -2815,3 +2824,7 @@ mod key_answer_wipe_tests;
 #[cfg(test)]
 #[path = "tests/key_grant_generated_tests.rs"]
 mod key_grant_generated_tests;
+
+#[cfg(test)]
+#[path = "tests/key_caller_grant_tests.rs"]
+mod key_caller_grant_tests;
