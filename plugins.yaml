@@ -342,7 +342,7 @@ plugins:
     service: none
     release_gate: optional
     gate: suite
-    description: "The AD/LDAP auth plugin implements the auth ABI's credential-login capability. This release does not offer it as a sign-in form: that waits for the plugin version with its TLS-only bind and no-enumeration fixes."
+    description: "The AD/LDAP auth plugin implements the auth ABI's credential-login capability. Busbar serves its credential login as the hosted sign-in form at /auth/token."
     ci_service: "openldap"
     busbar_checkout: true
     # The macOS fixture starts an isolated OpenLDAP directory for its governed conformance scope.

@@ -24,7 +24,7 @@
     {
       "repo": "busbar-auth-ldap",
       "url": "https://github.com/GetBusbar/busbar-auth-ldap",
-      "commit": "8ac2e3aa47f264fb67000d0ecc662b131e59b290",
+      "commit": "568d3287fdbcbfdd4f234de15007bd856e57b18f",
       "package": "busbar-auth-ldap-plugin",
       "kind": "auth",
       "alias": "ldap",

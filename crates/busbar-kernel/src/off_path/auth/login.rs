@@ -180,7 +180,7 @@ fn pinned_redirect_origins(
 /// origin ([`pinned_redirect_origins`]) is left unserved, warned once under BUSBAR-3177 naming it,
 /// and the others bind. A method already bound to the same port stays bound; one bound to another
 /// port refuses. A credential (form) login refuses unless `offer_credential`
-/// ([`crate::auth::login::CREDENTIAL_LOGIN_OFFERED`]).
+/// ([`crate::auth::login::CREDENTIAL_LOGIN_OFFERED`], `true`).
 pub(crate) fn bind<'a>(
     methods: &LoginMethods,
     public_url: Option<&str>,
@@ -237,8 +237,7 @@ pub(crate) fn bind<'a>(
                 name,
                 &format!(
                     "the `kind: auth` image '{}' offers a credential (form) login, and this \
-                     release does not serve hosted credential sign-in (LDAP) until the plugin \
-                     version with its TLS-only bind and no-enumeration fixes ships; remove \
+                     build does not serve hosted credential sign-in (LDAP); remove \
                      `browser_login` to use '{name}' as a verifier only",
                     instance.who.plugin
                 ),

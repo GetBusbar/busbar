@@ -501,7 +501,7 @@ fn bind(app: &crate::state::App, opened: &OpenedAuth) -> Result<BoundLogins, Str
     bind_native_logins(app, std::iter::once(("corp-sso", opened)))
 }
 
-/// [`bind`] with hosted credential sign-in offered, as the held LDAP pin bump offers it.
+/// [`bind`] with hosted credential sign-in offered explicitly.
 fn bind_offering_credential(
     app: &crate::state::App,
     opened: &OpenedAuth,
@@ -966,17 +966,34 @@ fn an_oidc_redirect_login_naming_only_its_issuer_is_left_unserved_naming_authori
     );
 }
 
-/// FINISH-g4 round 4 (8): hosted credential (form) sign-in, LDAP's, is not offered while the LDAP
-/// plugin's TLS-only bind and no-enumeration fixes sit on an unmerged plugin branch. The auth ABI
-/// carries no login contract version to require, so on this branch the bind refuses `browser_login`
-/// for every credential login image under BUSBAR-3178, naming the provider; the held pin bump
-/// (engine `g4/ldap-pin-held`) offers it again. A redirect login is unaffected.
+/// Hosted credential (form) sign-in, LDAP's, is offered ([`CREDENTIAL_LOGIN_OFFERED`]): the
+/// production bind binds a credential login image as a hosted login, and a redirect login is
+/// unaffected. The gate itself still holds: the bind with credential sign-in not offered refuses
+/// the image under BUSBAR-3178, naming the provider, and binds nothing.
 #[test]
-fn a_credential_login_image_is_refused_as_hosted_login_while_the_ldap_pin_is_held() {
+fn a_credential_login_image_binds_as_hosted_login_and_the_not_offered_bind_still_refuses() {
+    assert!(
+        crate::auth::login::CREDENTIAL_LOGIN_OFFERED,
+        "hosted credential sign-in is offered"
+    );
     let built = login(&native_hosted_login()).expect("builds");
     let app = app_with(built, Some("https://busbar.example"));
-    let Err(refusal) = bind(&app, &opened(FB_LOGIN_CREDENTIAL, M_LOGIN)) else {
-        panic!("a credential login image bound as a hosted login");
+    bind(&app, &opened(FB_LOGIN_CREDENTIAL, M_LOGIN)).expect("a credential login image binds");
+    assert!(
+        login_method(&app, "corp-sso").is_some(),
+        "the form is offered"
+    );
+
+    let built = login(&native_hosted_login()).expect("builds");
+    let app = app_with(built, Some("https://busbar.example"));
+    let opened_credential = opened(FB_LOGIN_CREDENTIAL, M_LOGIN);
+    let Err(refusal) = crate::off_path::auth::login::bind(
+        &app.login_methods,
+        app.public_url.as_deref(),
+        std::iter::once(("corp-sso", &opened_credential)),
+        false,
+    ) else {
+        panic!("a credential login image bound with credential sign-in not offered");
     };
     assert!(
         refusal.starts_with("BUSBAR-3178: identity-providers.corp-sso.browser_login: ")
@@ -987,6 +1004,7 @@ fn a_credential_login_image_is_refused_as_hosted_login_while_the_ldap_pin_is_hel
         login_method(&app, "corp-sso").is_none(),
         "no form is offered"
     );
+
     let built = login(&native_hosted_login()).expect("builds");
     let app = app_with(built, Some("https://busbar.example"));
     bind(&app, &opened(FB_LOGIN_REDIRECT, M_LOGIN)).expect("a redirect login still binds");
