@@ -239,13 +239,13 @@ pub const ISSUED: &str = "issuer";
 pub const EMPTY_CHAIN_REFUSED: &str = "auth.chain is empty: no verifier, so nobody could be admitted. To run an open relay, name it: \
      `chain: [anonymous]`, and grant it under `role_bindings.anonymous`";
 
-/// BUSBAR-3175 for a chain member that declares the proof field as a credential header. Spelled
+/// BUSBAR-3181 for a chain member that declares the proof field as a credential header. Spelled
 /// whole here because a chain refusal is a `&'static str`; the text is the catalog template's
 /// (`diagnostics::coded::config_auth_carrier_proof_field`) with this member's place in it.
-pub const CARRIER_IS_PROOF_FIELD: &str = "BUSBAR-3175: a data chain member's declared credential \
+pub const CARRIER_IS_PROOF_FIELD: &str = "BUSBAR-3181: a data chain member's declared credential \
      headers name the field a proof of possession is carried in; a proof is not a credential, so \
      use a member that reads its credential from another header. See \
-     https://getbusbar.com/docs/1.6/errors/BUSBAR-3175";
+     https://getbusbar.com/docs/1.6/errors/BUSBAR-3181";
 
 impl NativeChain {
     /// Assemble the existing operator preparation from actual opened owners and frozen policy.

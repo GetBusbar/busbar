@@ -1047,7 +1047,7 @@ impl AuthCfg {
                     .collect::<Option<Vec<_>>>()
             })
             .ok_or_else(|| format!("{at} must be a list of field names"))?;
-        // The proof-of-possession field is no credential carrier (BUSBAR-3175): refused here,
+        // The proof-of-possession field is no credential carrier (BUSBAR-3181): refused here,
         // where every apply reads the carriers, never as a refusal of each request carrying it.
         if let Some(field) = crate::issuer::seam::proof_field() {
             if let Some(named) = names.iter().find(|name| name.eq_ignore_ascii_case(field)) {
