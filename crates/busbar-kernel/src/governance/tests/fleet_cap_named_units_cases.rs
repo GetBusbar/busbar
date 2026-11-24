@@ -24,6 +24,8 @@ const PLANE: &str = "bfleet-named-units";
 const POINTS: &str = "bfleet_widget_points";
 /// Gadgets only.
 const GADGET_POINTS: &str = "bfleet_gadget_points";
+/// Widgets only.
+const WIDGET_POINTS: &str = "bfleet_widget_only_points";
 const CAP: u64 = 5;
 const NOW: u64 = 1_700_000_000;
 
@@ -40,6 +42,12 @@ fn install_fixture() {
             plane: PLANE.into(),
             fallback: false,
             classes: vec![Box::<str>::from("gadgets")].into(),
+        },
+        UnitSum {
+            name: WIDGET_POINTS.into(),
+            plane: PLANE.into(),
+            fallback: false,
+            classes: vec![Box::<str>::from("widgets")].into(),
         },
     ])
     .expect("the fixture sums install");
@@ -600,5 +608,131 @@ async fn a_count_cap_added_mid_window_counts_what_the_window_already_holds() {
     assert!(
         admitted >= 1,
         "what is left under the cap is still admitted"
+    );
+}
+
+/// One unit of work on `node` settling one `class` (a made-up unit), as [`work_on`] makes it.
+async fn work_of(node: &GovState, cm: &CostBasis, key: &VirtualKey, class: &str) -> bool {
+    node.prepare_fleet_caps(cm, key, "", NOW).await;
+    if node.try_admit(cm, key, "", NOW).is_err() {
+        return false;
+    }
+    let mut one = BTreeMap::new();
+    one.insert(String::from(class), 1_u64);
+    node.record_usage(cm, key, "", &lane(), &one, NOW);
+    true
+}
+
+/// Alternate `attempts` units of work settling `class` over the two nodes; the number admitted.
+async fn split_work_of(
+    nodes: [&GovState; 2],
+    cm: &CostBasis,
+    key: &VirtualKey,
+    class: &str,
+    attempts: u64,
+) -> u64 {
+    let mut admitted = 0;
+    for i in 0..attempts {
+        if work_of(nodes[usize::from(i % 2 == 1)], cm, key, class).await {
+            admitted += 1;
+        }
+    }
+    admitted
+}
+
+/// The names of the bucket's named caps, in the bucket's order.
+fn cap_order(cm: &CostBasis) -> Vec<&'static str> {
+    cm.groups()[0].buckets[0]
+        .unit_caps
+        .iter()
+        .map(|&(name, _)| name)
+        .collect()
+}
+
+/// 2B-UNITS U2: the fleet record keeps each unit's granted count under the unit's NAME, never in
+/// a slot that belongs to whichever cap the bucket lists first. Two nodes spend widgets to their
+/// cap under the order (widgets, gadgets); the operator then lists gadgets first mid-window. The
+/// widgets cap stays exhausted fleet-wide: neither node is granted widgets again (with a
+/// positional slot the old widgets figure is read as gadgets, widgets reads only this node's own
+/// count, and the fleet grants widgets past the cap).
+#[tokio::test]
+async fn a_reordered_unit_cap_list_never_grants_past_either_cap() {
+    install_fixture();
+    let store = crate::real_store::core().await;
+    let (a, b) = (node(&store).await, node(&store).await);
+    let k = key("vk_bfleet_reordered");
+    let widgets_first = rates(vec![
+        limit(LimitMetric::Unit(WIDGET_POINTS), CAP, None),
+        limit(LimitMetric::Unit(GADGET_POINTS), 1_000_000, None),
+    ]);
+    assert_eq!(cap_order(&widgets_first), [WIDGET_POINTS, GADGET_POINTS]);
+    let mut widgets = split_work_of([&a, &b], &widgets_first, &k, "widgets", 4 * CAP).await;
+    assert!(
+        (CAP..=CAP + 1).contains(&widgets),
+        "the fleet spends widgets to its cap of {CAP}: {widgets}"
+    );
+
+    // Mid-window the operator lists gadgets first.
+    let gadgets_first = rates(vec![
+        limit(LimitMetric::Unit(GADGET_POINTS), 1_000_000, None),
+        limit(LimitMetric::Unit(WIDGET_POINTS), CAP, None),
+    ]);
+    assert_eq!(cap_order(&gadgets_first), [GADGET_POINTS, WIDGET_POINTS]);
+    widgets += split_work_of([&a, &b], &gadgets_first, &k, "widgets", 4 * CAP).await;
+    assert!(
+        widgets <= CAP + 1,
+        "the widgets cap of {CAP} was spent before the reorder, yet the fleet admitted {widgets} \
+         units of widgets work in the window"
+    );
+    let unit = u128::try_from(whole_count(1).micros()).unwrap();
+    assert!(
+        fleet_granted_micros(&store, WIDGET_POINTS).await <= u128::from(CAP) * unit,
+        "the fleet ledger never grants widgets past their cap"
+    );
+    for n in [&a, &b] {
+        n.prepare_fleet_caps(&gadgets_first, &k, "", NOW).await;
+        assert_eq!(
+            metric_of(&n.try_admit(&gadgets_first, &k, "", NOW).unwrap_err()),
+            WIDGET_POINTS,
+            "the refusal names widgets, the unit the fleet spent, not the cap listed first"
+        );
+    }
+}
+
+/// 2B-UNITS U2, the other half: a cap that takes the first place in the list starts from its OWN
+/// count, never from the count of the cap that held that place. Widgets are spent to their cap
+/// under (widgets, gadgets); the operator then replaces the list with a gadgets cap alone. No
+/// gadget was ever counted, so the fleet still admits gadgets work up to the gadgets cap (with a
+/// positional slot gadgets inherit the spent widgets figure and are refused at once).
+#[tokio::test]
+async fn a_replaced_first_unit_cap_starts_from_its_own_count() {
+    install_fixture();
+    let store = crate::real_store::core().await;
+    let (a, b) = (node(&store).await, node(&store).await);
+    let k = key("vk_bfleet_replaced_first");
+    let widgets_first = rates(vec![
+        limit(LimitMetric::Unit(WIDGET_POINTS), CAP, None),
+        limit(LimitMetric::Unit(GADGET_POINTS), CAP, None),
+    ]);
+    let widgets = split_work_of([&a, &b], &widgets_first, &k, "widgets", 4 * CAP).await;
+    assert!((CAP..=CAP + 1).contains(&widgets));
+
+    // Mid-window the first cap is replaced: the bucket now caps gadgets alone.
+    let gadgets_only = rates(vec![limit(LimitMetric::Unit(GADGET_POINTS), CAP, None)]);
+    assert_eq!(cap_order(&gadgets_only), [GADGET_POINTS]);
+    let gadgets = split_work_of([&a, &b], &gadgets_only, &k, "gadgets", 4 * CAP).await;
+    assert!(
+        gadgets >= 1,
+        "no gadget was counted in the window: gadgets work is admitted under its own cap, not \
+         refused on the widgets figure its place in the list once held"
+    );
+    assert!(
+        gadgets <= CAP + 1,
+        "the fleet admitted {gadgets} units of gadgets work past a cap of {CAP}"
+    );
+    let unit = u128::try_from(whole_count(1).micros()).unwrap();
+    assert!(
+        fleet_granted_micros(&store, GADGET_POINTS).await <= u128::from(CAP) * unit,
+        "the fleet ledger never grants gadgets past their cap"
     );
 }
