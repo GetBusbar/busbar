@@ -187,11 +187,7 @@ pub(crate) fn residue_closed(instance: Option<(u32, &str)>, now: std::time::Inst
     let Some((slot, name)) = instance else {
         return;
     };
-    let epoch = *RESIDUE_EPOCH.get_or_init(|| now);
-    let window = now.saturating_duration_since(epoch).as_secs() / RESIDUE_WINDOW_S;
-    let mark = (1 << 63) | (u64::from(slot & 0x00FF_FFFF) << 39) | (window & ((1 << 39) - 1));
-    let cell = &RESIDUE_AUDITED[usize::try_from(slot).unwrap_or(0) % RESIDUE_AUDITED.len()];
-    if cell.swap(mark, Ordering::Relaxed) == mark {
+    if !residue_due(slot, now) {
         return;
     }
     tracing::warn!(
@@ -204,4 +200,16 @@ pub(crate) fn residue_closed(instance: Option<(u32, &str)>, now: std::time::Inst
         busbar_kernel::audit_ring::OUTCOME_REJECTED,
         "system",
     );
+}
+
+/// Whether the instance in `slot` writes its warning and audit record of a residue close now: once
+/// per window, judged by the call's reading `now`.
+#[cold]
+pub(crate) fn residue_due(slot: u32, now: std::time::Instant) -> bool {
+    use std::sync::atomic::Ordering;
+    let epoch = *RESIDUE_EPOCH.get_or_init(|| now);
+    let window = now.saturating_duration_since(epoch).as_secs() / RESIDUE_WINDOW_S;
+    let mark = (1 << 63) | (u64::from(slot & 0x00FF_FFFF) << 39) | (window & ((1 << 39) - 1));
+    let cell = &RESIDUE_AUDITED[usize::try_from(slot).unwrap_or(0) % RESIDUE_AUDITED.len()];
+    cell.swap(mark, Ordering::Relaxed) != mark
 }
