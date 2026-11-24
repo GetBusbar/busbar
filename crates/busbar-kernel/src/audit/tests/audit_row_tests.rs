@@ -889,14 +889,6 @@ const VERB_TABLE_ACTIONS: &[&str] = &[
     "trust_revoke",
 ];
 
-/// Published ahead of their emitters (section 17's engine events): listed, not yet written.
-const PUBLISHED_AHEAD: &[&str] = &[
-    "plugin.health",
-    "plugin.reloaded",
-    "store.connected",
-    "store.disconnected",
-];
-
 /// One production source file: `text` with its comments blanked, and `shape`, the same bytes with
 /// the inside of every string and char literal also blanked, so structure is read from `shape` and a
 /// literal's value from `text` at the same offsets.
@@ -1385,7 +1377,7 @@ fn audit_action_catalogue_closed() {
         }
     }
     for action in AUDIT_ACTIONS {
-        if !written.contains(*action) && !PUBLISHED_AHEAD.contains(action) {
+        if !written.contains(*action) {
             problems.push(format!("`{action}` is catalogued but nothing writes it"));
         }
     }
