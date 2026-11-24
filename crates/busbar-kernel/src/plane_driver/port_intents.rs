@@ -1531,19 +1531,18 @@ impl<'h> Resolver<'h> {
     }
 
     /// The dial seam's re-check, asked before `media.dial` for a datagram leg of this request's session
-    /// ([`recheck_media_dial`] on the request's route), and refusing the anonymous caller outright
-    /// (D-ANON-MINT-NO-DIAL: an anonymous caller never causes a dial). `Err` = `Unavailable`, audited
-    /// `media_session_refused`; nothing is dialled.
+    /// ([`recheck_media_dial`] on the request's route), and refusing outright a caller that may not cause a media
+    /// session ([`Self::media_caller`], D-ANON-MINT-NO-DIAL: the anonymous caller, or a session with no verified
+    /// principal, never causes a dial). `Err` = `Unavailable`; nothing is dialled. [`Self::dial`] audits the
+    /// refusal, once.
     pub fn recheck_media_dial(
         &self,
         opening: &crate::media::DialOpening,
     ) -> Result<(), RecordsDenied> {
-        if self.anonymous {
-            tracing::warn!(
-                audit = "media_session_refused",
+        if !self.media_caller() {
+            tracing::info!(
                 route = self.route,
-                why = "the anonymous caller never causes a dial",
-                "a datagram leg was refused before its dial"
+                "a datagram leg refused: its caller is not a verified principal"
             );
             return Err(RecordsDenied::Unavailable);
         }

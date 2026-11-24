@@ -2433,7 +2433,8 @@ fn a_far_end_answer_for_an_exchange_with_no_bridge_is_p_rv_failed() {
             description: "far answer",
         },
     ]]);
-    run(&script, &media_host(&[0]), None).unwrap();
+    // A verified caller (D-ANON-MINT-NO-DIAL): its offer reaches the carrier.
+    run_as(&script, &media_host(&[0]), b"ID").unwrap();
     let got = script.got();
     assert_eq!(got.len(), 2);
     assert_eq!((got[0].0, got[0].1), (FROM_CORE, P_RENDEZVOUS));
@@ -2474,10 +2475,13 @@ fn the_resolver_refuses_an_accept_on_an_undeclared_route_without_a_media_call() 
         media: declared(),
         ..Script::default()
     };
+    // A verified caller throughout (D-ANON-MINT-NO-DIAL), so only the route decides.
     let host = media_host(&[7]);
     let script = accept();
     let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
-    let resolver = Resolver::new(&host, None).with_route(3);
+    let resolver = Resolver::new(&host, None)
+        .with_route(3)
+        .with_principal("alice", b"");
     finish(task.resolve(first, &mut Vec::new(), &resolver, &Quiet)).unwrap();
     assert!(host.seen().is_empty(), "the media service is never asked");
     let got = script.got();
@@ -2491,7 +2495,9 @@ fn the_resolver_refuses_an_accept_on_an_undeclared_route_without_a_media_call() 
     // The declared route is accepted by the same host.
     let script = accept();
     let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
-    let resolver = Resolver::new(&host, None).with_route(7);
+    let resolver = Resolver::new(&host, None)
+        .with_route(7)
+        .with_principal("alice", b"");
     finish(task.resolve(first, &mut Vec::new(), &resolver, &Quiet)).unwrap();
     assert_eq!(host.seen(), ["accept route=7 offer=offer"]);
     assert_eq!(script.got()[0].1, P_RENDEZVOUS);
@@ -2531,12 +2537,16 @@ fn the_dial_recheck_refuses_what_the_route_does_not_declare() {
         Ok(())
     );
 
-    // Through the resolver, on the request's route as the host declares it.
+    // Through the resolver, on the request's route as the host declares it, for a verified caller.
     let host = media_host(&[7]);
-    let resolver = Resolver::new(&host, None).with_route(7);
+    let resolver = Resolver::new(&host, None)
+        .with_route(7)
+        .with_principal("alice", b"");
     assert_eq!(resolver.recheck_media_dial(&mirror), Ok(()));
     assert_eq!(resolver.recheck_media_dial(&lines), refused);
-    let resolver = Resolver::new(&host, None).with_route(3);
+    let resolver = Resolver::new(&host, None)
+        .with_route(3)
+        .with_principal("alice", b"");
     assert_eq!(resolver.recheck_media_dial(&mirror), refused);
     assert_eq!(super::recheck_media_dial(&host, 7, &mirror), Ok(()));
     assert_eq!(super::recheck_media_dial(&host, 3, &mirror), refused);
@@ -2546,6 +2556,9 @@ fn the_dial_recheck_refuses_what_the_route_does_not_declare() {
     let resolver = Resolver::new(&host, None)
         .with_route(7)
         .with_principal(crate::auth::native_chain::ANONYMOUS, b"");
+    assert_eq!(resolver.recheck_media_dial(&mirror), refused);
+    // Nor does a session with no verified principal at all (`Resolver::media_caller`, the stricter rule).
+    let resolver = Resolver::new(&host, None).with_route(7);
     assert_eq!(resolver.recheck_media_dial(&mirror), refused);
 }
 
