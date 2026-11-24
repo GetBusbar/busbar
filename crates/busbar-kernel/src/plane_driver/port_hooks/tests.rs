@@ -486,7 +486,7 @@ fn rewrites_drop_stale_shape_and_overlay_only_actual_plane_facts() {
         (PJ_TOTAL_CHARS, FactVal::U(900)),
         (PJ_MESSAGE_COUNT, FactVal::U(7)),
         (PJ_TEXT_COMPLETE, FactVal::U(1)),
-        (PJ_MODEL, FactVal::Text("m".into())),
+        (PJ_MEMBER, FactVal::Text("m".into())),
     ]);
     let mut answer = Answer::default();
     answer.facts = vec![(PJ_TOTAL_CHARS, FactVal::U(3))];
@@ -502,7 +502,7 @@ fn rewrites_drop_stale_shape_and_overlay_only_actual_plane_facts() {
         .any(|(key, _)| matches!(*key, PJ_MESSAGE_COUNT | PJ_TEXT_COMPLETE)));
     assert!(projected
         .facts
-        .contains(&(PJ_MODEL, FactVal::Text("m".into()))));
+        .contains(&(PJ_MEMBER, FactVal::Text("m".into()))));
     projected.shape();
     assert!(projected.conversation.is_none());
     assert!(!projected.facts.iter().any(|(key, _)| *key == PJ_END_USER));

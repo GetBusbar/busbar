@@ -265,7 +265,7 @@ pub enum PlaneOut<'o> {
     },
     /// POOL_HEALTH: the live health of `pool` (1..=128 bytes of UTF-8), a pool of this instance's own block, for
     /// the plane's admin views. Answered by POOL_HEALTH_ANS in `piece(FROM_CORE, 0, P_POOL)`.
-    PoolHealth {
+    MemberSetHealth {
         check: u32,
         pool: &'o str,
     },
@@ -459,7 +459,7 @@ pub struct WorkAnswer<'a> {
 /// One answer core encodes for P_POOL (`encode_pool_answers`), in intent order. `status` 0 = answered, else a
 /// generic REFUSED code (the encoder then writes every count as 0).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PoolAnswer {
+pub struct MemberSetAnswer {
     pub check: u32,
     pub status: u32,
     /// Any member of the pool can take a call now.

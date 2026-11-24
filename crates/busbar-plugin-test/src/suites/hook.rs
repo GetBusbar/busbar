@@ -20,9 +20,9 @@
 use busbar_plugin_abi::hook::{
     self, C_HAS_BUDGET, C_HAS_CONTEXT_MAX, C_HAS_COST, C_HAS_LATENCY, C_HAS_RATE_HEADROOM,
     FB_WANTS_PROMPT, M_ON, M_ON_IO, POINT_NOTIFY, POINT_REWRITE, POINT_ROUTE, STAGE_CANDIDATE,
-    STAGE_RESPONSE, STAGE_ROUTING, S_ATTEMPT, S_INGRESS_PROTOCOL, S_KEY_ID, S_KEY_NAME, S_POOL,
-    S_REMAINING_CANDIDATES, S_ROUTING_POLICY, S_STAGE, S_STAGE_MODEL, S_USER_SUBJECT, VERB_ABSTAIN,
-    VERB_PREFER, VERB_PRIORITIZE, VERB_REJECT, VERB_RESTRICT, VERB_REWRITE,
+    STAGE_RESPONSE, STAGE_ROUTING, S_ATTEMPT, S_INGRESS_PROTOCOL, S_KEY_ID, S_KEY_NAME,
+    S_REMAINING_CANDIDATES, S_ROUTING_POLICY, S_SET, S_STAGE, S_STAGE_MODEL, S_USER_SUBJECT,
+    VERB_ABSTAIN, VERB_PREFER, VERB_PRIORITIZE, VERB_REJECT, VERB_RESTRICT, VERB_REWRITE,
 };
 use busbar_plugin_abi::host_side::caller::CallStack;
 use busbar_plugin_abi::plugin::Plugin;
@@ -349,7 +349,7 @@ fn all_flags() -> u32 {
 fn base(_point: u32, facts: u64) -> Case {
     Case {
         signals: vec![
-            (S_POOL, OwnedFact::Text("default")),
+            (S_SET, OwnedFact::Text("default")),
             (S_INGRESS_PROTOCOL, OwnedFact::Text("alpha-chat")),
             (S_ATTEMPT, OwnedFact::U(1)),
             (S_REMAINING_CANDIDATES, OwnedFact::U(2)),

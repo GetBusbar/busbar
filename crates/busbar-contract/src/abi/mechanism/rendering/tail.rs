@@ -328,7 +328,7 @@ unsafe fn plane_tail(o: &mut Out, t: &plane::PlaneTail) -> Result<(), RenderErro
         signing_kid_prefix,
         cli_help,
         dialects,
-        dialects_len,
+        protocols_len,
         dialect_auth,
         dialect_auth_len,
         scope_kinds,
@@ -379,7 +379,7 @@ unsafe fn plane_tail(o: &mut Out, t: &plane::PlaneTail) -> Result<(), RenderErro
         text(o, signing_domain, "plane.signing_domain")?;
         text(o, signing_kid_prefix, "plane.signing_kid_prefix")?;
         text(o, cli_help, "plane.cli_help")?;
-        texts(o, dialects, dialects_len, "plane.dialects")?;
+        texts(o, dialects, protocols_len, "plane.protocols")?;
         let l = list(dialect_auth, dialect_auth_len, "plane.dialect_auth")?;
         o.len(l.len(), "plane.dialect_auth")?;
         for d in l {

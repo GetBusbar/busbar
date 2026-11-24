@@ -126,7 +126,7 @@ crate::kind! {
         /// round 6 (FACT_TEXT): the request's pool (operator name), its ingress protocol (the plane dialect
         /// text, e.g. "alpha"), and the calling API key's id and name (operator vocabulary; absent for
         /// unkeyed callers). S_REMAINING_CANDIDATES (FACT): candidates left after this attempt.
-            S_POOL: u32 = 0x10F;
+            S_SET: u32 = 0x10F;
             S_INGRESS_PROTOCOL: u32 = 0x110;
             S_KEY_ID: u32 = 0x111;
             S_KEY_NAME: u32 = 0x112;

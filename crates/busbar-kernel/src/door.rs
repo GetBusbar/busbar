@@ -158,7 +158,7 @@ impl VerifyRefusal<'_> {
     #[must_use]
     pub fn reason(&self) -> ReasonCode {
         match self {
-            VerifyRefusal::NotAuthorized => ReasonCode::PoolNotPermitted,
+            VerifyRefusal::NotAuthorized => ReasonCode::MemberSetNotPermitted,
             VerifyRefusal::NoRate { .. } => ReasonCode::NoRate,
         }
     }

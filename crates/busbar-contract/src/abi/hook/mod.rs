@@ -280,7 +280,7 @@ pub struct RequestView {
     /// The `pool`.
     pub pool: AbiStr,
     /// The dialect the request arrived in.
-    pub ingress_dialect: AbiStr,
+    pub ingress_protocol: AbiStr,
     /// The `message_count`.
     pub message_count: u64,
     /// The `total_chars`.
