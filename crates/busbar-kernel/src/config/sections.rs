@@ -842,9 +842,10 @@ impl RateEntryCfg {
         }
     }
 
-    /// THE PRICE VIEW of this entry: every unit it prices, at exact integer nano-units per unit,
-    /// under the name the declaration gives it; exactly its `units` map. A unit it leaves out is
-    /// absent, so unpriced.
+    /// This entry AS WRITTEN: every unit its `units` map names, at exact integer nano-units per
+    /// unit, a sum under the sum's own name. A unit it leaves out is absent. Money never reads this
+    /// view: the rate card is built from [`RateEntryCfg::class_rates_on`], which prices a sum
+    /// through its member classes.
     #[must_use]
     pub fn class_rates(&self) -> busbar_contract::billing::ClassRates {
         busbar_contract::billing::ClassRates::from_pairs(
@@ -852,6 +853,78 @@ impl RateEntryCfg {
                 .iter()
                 .map(|(class, rate)| (class.as_str(), Some(rate.nanos_per_unit()))),
         )
+    }
+
+    /// THE PRICE VIEW of this entry on the rate card key `lane` (`<plane><SEP><lane>`, or an
+    /// unqualified lane of the fallback plane): every class it prices, at exact integer nano-units
+    /// per unit ([`RateEntryCfg::priced_on`]). A sum the lane's plane declared is priced as each of
+    /// its member classes at the sum's rate, so a count of the sum times the rate is exactly the
+    /// members' counts times it and nothing is charged twice. A class the entry prices twice at two
+    /// rates (a sum and its member: refused by validation) holds a rate the rate card cannot hold,
+    /// so a hit refuses instead of charging either. A class it leaves out is absent, so unpriced.
+    #[must_use]
+    pub fn class_rates_on(&self, lane: &str) -> busbar_contract::billing::ClassRates {
+        busbar_contract::billing::ClassRates::from_pairs(
+            self.priced_on(lane)
+                .into_iter()
+                .map(|(class, rate)| (class, Some(rate.nanos_per_unit()))),
+        )
+    }
+
+    /// Every `(class, rate)` this entry prices on the rate card key `lane`, in `units` order: a unit
+    /// that names a sum the lane's plane declared (`governance::units::declared_sums`, a sum that
+    /// owns the lane) gives each of the sum's member classes at its rate; any other unit gives
+    /// itself. A common measurement lane prices its classes as written. A class appears more than
+    /// once exactly when the entry prices it through more than one unit
+    /// ([`RateEntryCfg::priced_twice`]), or two same-named sums of the plane add it.
+    #[must_use]
+    pub fn priced_on<'a>(&'a self, lane: &str) -> Vec<(&'a str, UnitRate)> {
+        let measured = busbar_kernel_ledger::cost::split_measurement_lane(lane).is_some();
+        let mut out = Vec::with_capacity(self.units.len());
+        for (unit, rate) in &self.units {
+            let mut summed = false;
+            for sum in crate::governance::units::declared_sums()
+                .iter()
+                .filter(|sum| !measured && *sum.name == **unit && sum.owns(lane))
+            {
+                summed = true;
+                out.extend(sum.classes.iter().map(|class| (&**class, *rate)));
+            }
+            if !summed {
+                out.push((unit.as_str(), *rate));
+            }
+        }
+        out
+    }
+
+    /// Every class this entry prices on `lane` through more than one of its units, with those
+    /// units in `units` order: a sum and one of its members, or two sums that both add the class.
+    /// Validation refuses each, naming the class and the units.
+    #[must_use]
+    pub fn priced_twice<'a>(&'a self, lane: &str) -> Vec<(&'a str, Vec<&'a str>)> {
+        let measured = busbar_kernel_ledger::cost::split_measurement_lane(lane).is_some();
+        let mut by_class: Vec<(&'a str, Vec<&'a str>)> = Vec::new();
+        for unit in self.units.keys() {
+            let mut classes: Vec<&'a str> = crate::governance::units::declared_sums()
+                .iter()
+                .filter(|sum| !measured && *sum.name == **unit && sum.owns(lane))
+                .flat_map(|sum| sum.classes.iter().map(|class| &**class))
+                .collect();
+            if classes.is_empty() {
+                classes.push(unit.as_str());
+            }
+            for class in classes {
+                match by_class.iter_mut().find(|(seen, _)| *seen == class) {
+                    Some((_, units)) if units.contains(&unit.as_str()) => {}
+                    Some((_, units)) => units.push(unit.as_str()),
+                    None => by_class.push((class, vec![unit.as_str()])),
+                }
+            }
+        }
+        by_class
+            .into_iter()
+            .filter(|(_, units)| units.len() > 1)
+            .collect()
     }
 }
 
