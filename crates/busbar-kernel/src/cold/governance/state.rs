@@ -50,6 +50,13 @@ pub(crate) fn state_key_bucket_name(id: &str) -> Text {
     Text::from(Arc::<str>::from(id))
 }
 
+/// `state`: a capped window's bucket named by a fixed word rather than the resolved rates' shared
+/// name (no resolved bucket is): its handle is made here.
+#[cold]
+pub(crate) fn state_shared_name(word: &str) -> Arc<str> {
+    Arc::from(word)
+}
+
 /// `state`: a bucket learns an owning group once, the first time it is charged through it.
 #[cold]
 pub(crate) fn state_owner_first(owners: &mut BTreeSet<String>, group: &str) {

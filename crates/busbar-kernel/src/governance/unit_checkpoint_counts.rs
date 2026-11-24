@@ -253,17 +253,29 @@ impl GovState {
         &self,
         snapshot: &UnitCheckpoint,
     ) -> Result<(), CountError> {
+        self.apply_unit_checkpoint_live_then(snapshot, || {})
+    }
+
+    /// [`Self::apply_unit_checkpoint_live`], then, for an ordinary unit, `after_publish` once its
+    /// counts are published, under every target's shard guard: the admission's last unit gives
+    /// its hold on capped windows back there (design d). Not run when the accrual is refused,
+    /// nor for a selected unit (whose admission holds nothing).
+    pub(super) fn apply_unit_checkpoint_live_then(
+        &self,
+        snapshot: &UnitCheckpoint,
+        after_publish: impl FnOnce(),
+    ) -> Result<(), CountError> {
         if snapshot.partitions.is_some() {
             return self.apply_selected_checkpoint_counts(snapshot, true);
         }
-        self.accrue_count_targets(
+        self.accrue_lanes_targets(
             &snapshot.targets,
-            &snapshot.lane,
+            &[(snapshot.lane.as_str(), &snapshot.units)],
             snapshot.era(),
-            &snapshot.units,
             snapshot.arrived,
             true,
             || Ok(()),
+            after_publish,
         )
     }
 
@@ -277,7 +289,39 @@ impl GovState {
         durable: bool,
         before_commit: impl FnOnce() -> Result<(), CountError>,
     ) -> Result<(), CountError> {
-        self.accrue_lanes_targets(targets, &[(lane, units)], era, now, durable, before_commit)
+        self.accrue_lanes_targets(
+            targets,
+            &[(lane, units)],
+            era,
+            now,
+            durable,
+            before_commit,
+            || {},
+        )
+    }
+
+    /// [`Self::accrue_count_targets`], then `after_publish` once every cell is published, while
+    /// every target's shard guard is still held: a settled unit of work gives back its hold there
+    /// (`unit_window`'s lock rule). Not run when the accrual is refused: nothing was posted.
+    pub(super) fn accrue_count_targets_then<T: CountTarget>(
+        &self,
+        targets: &[T],
+        lane: &str,
+        era: RawRateEra,
+        units: &std::collections::BTreeMap<String, Count>,
+        now: u64,
+        before_commit: impl FnOnce() -> Result<(), CountError>,
+        after_publish: impl FnOnce(),
+    ) -> Result<(), CountError> {
+        self.accrue_lanes_targets(
+            targets,
+            &[(lane, units)],
+            era,
+            now,
+            false,
+            before_commit,
+            after_publish,
+        )
     }
 
     fn apply_selected_checkpoint_counts(
@@ -302,6 +346,7 @@ impl GovState {
                 snapshot.arrived,
                 true,
                 || Ok(()),
+                || {},
             )
         } else {
             let meters = selected_meter_counts(&projection);
@@ -315,6 +360,7 @@ impl GovState {
                     self.pending_metering
                         .try_accrue_selected(&snapshot.principal, meters)
                 },
+                || {},
             )
         }
     }
@@ -334,6 +380,7 @@ impl GovState {
         now: u64,
         durable: bool,
         before_commit: impl FnOnce() -> Result<G, CountError>,
+        after_publish: impl FnOnce(),
     ) -> Result<(), CountError> {
         // A count-free unit (e.g. a member set 503 before any member bound its lane) adds no row and no
         // count, matching `record_counts_served_in_era`, so the served and checkpoint bills agree
@@ -396,11 +443,12 @@ impl GovState {
                 durable: bool,
             ) -> Result<(), CountError> {
                 // Totals used for caps must also remain representable; refuse before any bucket changes.
+                // Name-free: the total of every class of every row must fit a Count, which bounds any
+                // total a cap or sum can read over a subset of them.
                 Count::total(
                     cell.models
                         .iter()
                         .flat_map(|m| m.cur.iter())
-                        .filter(|(k, _)| is_token_class(k))
                         .map(|(_, n)| *n),
                 )?;
                 // Validate changed raw classes and their derived caps before publishing,
@@ -469,6 +517,9 @@ impl GovState {
             crate::governance::sharded::put(&mut guards[index], bucket, cell);
         }
         drop(publication);
+        // Every cell is published and every guard still held: what must follow the counts under
+        // the same locks (a settled unit giving back its hold) runs here.
+        after_publish();
         Ok(())
     }
 }

@@ -190,6 +190,19 @@ pub struct BudgetBucketState {
     pub window_start: u64,
     /// This bucket's own window kind: `minute` | `hour` | `day` | `month` | `total` (nouns).
     pub budget_period: String,
+    /// For the state of a budget of a UNIT (`{ budget: N, of: <unit> }`): the unit's name, as the
+    /// plane that ledgers it declared it. `None` on a money row. Additive: absent on the wire reads
+    /// as `None`, and a money row serializes without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// For the state of a budget of a unit: the unit's count used so far this window, exact
+    /// decimal. `None` on a money row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<crate::count::Count>,
+    /// For the state of a budget of a unit: the count of the unit remaining under the budget's
+    /// cap this window, exact decimal, never below zero. `None` on a money row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<crate::count::Count>,
 }
 
 /// Read-only context a policy may consult beyond the request + candidates themselves.

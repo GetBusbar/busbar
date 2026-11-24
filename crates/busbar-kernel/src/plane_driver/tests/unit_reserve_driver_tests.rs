@@ -1,0 +1,963 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! A BUDGET OF A UNIT IS HARD FOR REAL TRAFFIC (design d, row S8). Each test drives whole
+//! sessions over the port ([`super::run_session`]) through a real pending admission whose money is
+//! the real [`PlaneMoney`] over a real [`GovState`]: the scripted plane FORWARDs and states its
+//! EXPECT in its `request` answer, the request's one admission reserves that estimate on the
+//! group's `{ budget: N, of: widget_points, per: month }` (a made-up sum, on a plane name only
+//! these tests use), the far end answers, the plane states its USAGE, and the unit is settled as
+//! the listener settles it (`port_mount::Settle`). The window is read under the bucket's shard
+//! guard: the settled count of the sum and the live holds on it.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use busbar_contract::count::Count;
+use busbar_contract::records::{ScopeRef, VirtualKey};
+use busbar_plugin_abi::host_side::caller::BoxFut;
+use busbar_plugin_abi::plane::{FROM_CORE, SRC_REPORTED, W_MODEL};
+use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn, UsageClass};
+use busbar_ports::{FactRef, PortError};
+
+use super::{Drive, Ran};
+use crate::config::groups::{GroupCfg, LimitCfg};
+use crate::cost::CostModel;
+use crate::governance::unit_window::CellKey;
+use crate::governance::units::{install_unit_sums, UnitSum};
+use crate::governance::{budget_window, whole_count, GovState};
+use crate::host_services::{
+    InvocationContext, KernelServices, NativeInvocationAdmission, Nest, NestDone, NestRoute,
+    ServingGeneration,
+};
+use crate::plane_driver::port::Unit;
+use crate::plane_driver::port_admission::{AdmittedUnit, Pending};
+use crate::plane_driver::port_billing::end_of;
+use crate::plane_driver::port_intents::{IntentHost, Looked, Resolver, WorkIntent, WorkOutcome};
+use crate::plane_driver::port_money::PortMoney;
+use crate::plane_driver::port_session::{Calls, Effects, SessionError, UpExchange, UsageMetadata};
+use crate::plane_driver::port_upstream::{
+    Candidate, Failure, Members, SendFailed, TargetIdentity, UpOpen, UpReply, UpSend, Wants, Whole,
+};
+use crate::plane_driver::request_admission::{
+    AdmittedRequest, RequestAllocation, RequestMemberSetReceipt, RequestRoutes, RequestWalk,
+};
+use crate::plane_driver::usage::{estimate_of_default, estimate_scaled, UnitEstimates};
+use crate::plane_driver::{CoreAudit, EndPost, FeeRefund, PlaneMoney};
+use crate::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope};
+use crate::refusal::{ClientRefusal, CoreRefusals};
+use crate::registry::Generation;
+use crate::teller::{Ended, UnitCtx};
+
+/// The plane instance: the sum's declaring plane and the seat's name, unique to these tests.
+const INSTANCE: &str = "s8reserveseat";
+const SUM: &str = "widget_points";
+/// 2023-11-14 22:13:20 UTC: mid-month.
+const NOW: u64 = 1_700_000_000;
+
+fn install_fixture() {
+    install_unit_sums(vec![UnitSum {
+        name: SUM.into(),
+        plane: INSTANCE.into(),
+        fallback: false,
+        classes: vec!["widgets".into(), "gadgets".into()].into_boxed_slice(),
+    }])
+    .expect("the fixture sum installs");
+}
+
+/// The plane's declared classes, in its declaration's order: a count's class indexes them.
+fn classes() -> Arc<[String]> {
+    Arc::from(vec!["widgets".to_string(), "gadgets".to_string()])
+}
+
+fn n(count: u64) -> Count {
+    whole_count(count)
+}
+
+// ---------------------------------------------------------------------------------------------
+// The scripted plane. A request's body states `<expect> <actual>`: the plane EXPECTs `expect`
+// widgets in its `request` answer, FORWARDs to member `m`, and states `actual` widgets used.
+// ---------------------------------------------------------------------------------------------
+
+/// One session: what it stated and how many far-end pieces it has answered.
+struct Live {
+    actual: u64,
+    pieces: u32,
+}
+
+struct Plane {
+    gov: Arc<GovState>,
+    /// The window (settled, reserved) as each `upstream` call found it, in call order.
+    upstreams: Mutex<Vec<(Count, Count)>>,
+}
+
+impl Plane {
+    fn upstreams(&self) -> Vec<(Count, Count)> {
+        self.upstreams.lock().unwrap().clone()
+    }
+}
+
+fn stated(body: &[u8]) -> (u64, u64) {
+    let text = std::str::from_utf8(body).expect("a fixture body is text");
+    let mut words = text.split_whitespace();
+    let mut next = || {
+        words
+            .next()
+            .and_then(|word| word.parse().ok())
+            .expect("a fixture body states two counts")
+    };
+    let expect = next();
+    let actual = next();
+    (expect, actual)
+}
+
+/// The plane's cumulative USAGE of `actual` widgets.
+fn usage(actual: u64, sink: &mut dyn FnMut(PlaneOut<'_>)) {
+    sink(PlaneOut::Usage {
+        class: "widgets",
+        amount: actual,
+        scale: 0,
+        source: SRC_REPORTED,
+    });
+}
+
+fn refused() -> PortError {
+    PortError::Refused {
+        code: 1,
+        text: "no".into(),
+        error: None,
+    }
+}
+
+impl Calls for Plane {
+    type Session = Live;
+
+    fn usage_metadata(&self) -> UsageMetadata {
+        let declared: Vec<UsageClass> = ["widgets", "gadgets"]
+            .into_iter()
+            .map(|class| UsageClass {
+                class: class.into(),
+                unit: 0,
+                expected_units: None,
+            })
+            .collect();
+        (0, declared.into(), Arc::default())
+    }
+
+    fn request(
+        &self,
+        _: &PlaneIn<'_>,
+        body: &[u8],
+        sink: &mut dyn FnMut(PlaneOut<'_>),
+    ) -> Result<Live, PortError> {
+        let (expect, actual) = stated(body);
+        sink(PlaneOut::Forward { stream: false });
+        sink(PlaneOut::Want(W_MODEL, FactRef::Text("m")));
+        sink(PlaneOut::Expect {
+            class: "widgets",
+            amount: expect,
+            scale: 0,
+        });
+        Ok(Live { actual, pieces: 0 })
+    }
+
+    fn piece(
+        &self,
+        live: &mut Live,
+        from: u32,
+        _: u32,
+        _: u32,
+        _: &[u8],
+        sink: &mut dyn FnMut(PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        // Core's own pieces (the walk exhausted) are answered with nothing: core renders.
+        if from == FROM_CORE {
+            return Ok(());
+        }
+        live.pieces += 1;
+        match live.pieces {
+            // The HEAD: the running usage.
+            1 => usage(live.actual, sink),
+            // The BODY: nothing.
+            2 => {}
+            // The END: the whole reply and the final usage.
+            _ => {
+                sink(PlaneOut::Respond { status: 200 });
+                sink(PlaneOut::Body(b"ok"));
+                sink(PlaneOut::End);
+                usage(live.actual, sink);
+            }
+        }
+        Ok(())
+    }
+
+    fn rewrite(
+        &self,
+        _: &mut Live,
+        _: &[u8],
+        _: &mut dyn FnMut(PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        Ok(())
+    }
+
+    fn end(&self, _: Live, _: &mut dyn FnMut(PlaneOut<'_>)) -> Result<(), PortError> {
+        Ok(())
+    }
+
+    fn probe(&self, _: &TargetIn<'_>, _: &mut dyn FnMut(PlaneOut<'_>)) -> Result<Live, PortError> {
+        Err(refused())
+    }
+
+    fn render(
+        &self,
+        _: &PlaneIn<'_>,
+        _: u32,
+        _: &[u8],
+        _: &mut dyn FnMut(PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        Err(refused())
+    }
+
+    fn upstream(
+        &self,
+        _: &mut Live,
+        _: &TargetIn<'_>,
+        sink: &mut dyn FnMut(PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        self.upstreams.lock().unwrap().push(used(&self.gov));
+        sink(PlaneOut::UpMethod("POST"));
+        sink(PlaneOut::UpPath("/p"));
+        sink(PlaneOut::UpEnd);
+        Ok(())
+    }
+}
+
+fn req() -> PlaneIn<'static> {
+    PlaneIn {
+        route: 1,
+        flags: 0,
+        auth: 1,
+        method: "POST",
+        path: "/x",
+        query: "",
+        headers: &[],
+        identity: &[],
+        request_id: 1,
+        carrier: 0,
+        work: "",
+        ticket_record: &[],
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The walk, its far end, the records the session's intents would use.
+// ---------------------------------------------------------------------------------------------
+
+fn candidate(member: &str) -> Candidate {
+    Candidate {
+        member_set: "m".into(),
+        qualified_member: member.into(),
+        identity: TargetIdentity::Registration,
+        resource: None,
+        upstream: member.into(),
+        provider: "{}".into(),
+        base_path: "/v1".into(),
+        flags: 0,
+        params: Vec::new(),
+    }
+}
+
+/// The admitted request's walk over `queue`, in order.
+struct Walk {
+    queue: VecDeque<Candidate>,
+    request: Option<RequestWalk>,
+    failed: usize,
+}
+
+impl Members for Walk {
+    fn request_walk(&self) -> Option<&RequestWalk> {
+        self.request.as_ref()
+    }
+    fn select_request(&mut self, receipt: &RequestMemberSetReceipt, _: &Wants) -> bool {
+        receipt.walk_key().is_some()
+    }
+    fn admit_request(&mut self, _: &AdmittedRequest) -> bool {
+        true
+    }
+    async fn next(&mut self, _: &Wants) -> Option<Candidate> {
+        self.queue.pop_front()
+    }
+    fn declined(&mut self, _: &Candidate) {}
+    fn failed(&mut self, _: &Candidate, _: &Failure) {
+        self.failed += 1;
+    }
+    fn served(&mut self, _: &Candidate) {}
+}
+
+/// The far end: its first `failing` sends fail before any reply, every later one answers 200.
+struct Far {
+    failing: usize,
+    opened: usize,
+}
+
+impl Far {
+    fn answering() -> Self {
+        Self {
+            failing: 0,
+            opened: 0,
+        }
+    }
+
+    fn failing(failing: usize) -> Self {
+        Self { failing, opened: 0 }
+    }
+}
+
+impl UpSend for Far {
+    type Rest<'a> = Whole;
+
+    async fn open<'a>(
+        &'a mut self,
+        _: &'a Candidate,
+        _: UpExchange,
+    ) -> Result<UpOpen<Whole>, SendFailed> {
+        self.opened += 1;
+        if self.opened <= self.failing {
+            return Err(SendFailed);
+        }
+        Ok(UpReply {
+            status: 200,
+            headers: Vec::new(),
+            body: b"ok".to_vec(),
+        }
+        .opened())
+    }
+}
+
+struct Store;
+
+impl IntentHost for Store {
+    fn lookup<'a>(
+        &'a self,
+        _: Scope,
+        _: u32,
+        _: u32,
+        key: &'a [u8],
+        looked: &'a mut Looked,
+    ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        looked.push(&[key], b"v");
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn store<'a>(
+        &'a self,
+        _: Scope,
+        _: u32,
+        _: u64,
+        _: &'a [u8],
+        _: &'a [u8],
+    ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn delete<'a>(&'a self, _: Scope, _: &'a [u8]) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn commit<'a>(
+        &'a self,
+        _: Scope,
+        _: &'a [CommitOp<'a>],
+    ) -> BoxFut<'a, Result<CommitOutcome, RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(CommitOutcome::Applied)))
+    }
+    fn work<'a>(&'a self, _: &'a WorkIntent<'a>) -> BoxFut<'a, WorkOutcome<'a>> {
+        Box::pin(std::future::ready(WorkOutcome::unsupported()))
+    }
+    fn push<'a>(&'a self, _: u64, _: &'a [u8]) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn signal(&self, _: &[u8], _: Option<[u8; 32]>) {}
+}
+
+// ---------------------------------------------------------------------------------------------
+// The money: the seat's catalog, the group's budget of the sum, the real plane money.
+// ---------------------------------------------------------------------------------------------
+
+struct NoChildren;
+impl NestRoute for NoChildren {
+    fn nest(&self, _: InvocationContext, _: Nest, _: NestDone) {
+        panic!("no child in these sessions");
+    }
+}
+
+struct Posted;
+impl EndPost for Posted {
+    fn post(&self, _: &UnitCtx, _: Ended) {}
+}
+
+/// The seat's catalog, written in the existing fixture grammar (`crate::tests::pools_grammar`):
+/// one member `m`; the key is granted every item of the seat's scope kind.
+fn routes() -> RequestRoutes {
+    use crate::config::{self, providers};
+    use crate::plane_driver::provider_catalog::ProviderPlane;
+    let grammar = crate::tests::pools_grammar(INSTANCE);
+    let definitions = providers::catalog_from_str(
+        "provider:\n  protocol: wire\n  base_url: https://upstream.example\n",
+        &grammar,
+    )
+    .unwrap();
+    let deployment = config::deploy_from_yaml_str(
+        "providers:\n  provider: {api_key: none}\npools:\n  models:\n    m:\n      provider: provider\n      upstream_model: wire-m\n  p: {members: [m]}\n",
+        &grammar,
+    )
+    .unwrap();
+    let mut resolved = config::resolve_with_provider_planes(
+        &deployment,
+        &definitions,
+        &[ProviderPlane {
+            instance: INSTANCE.into(),
+            image: "image".into(),
+            dialects: ["wire".into()].into(),
+            schema: r#"{"type":"object","additionalProperties":false}"#.into(),
+            member_paths: vec!["/models/*".into()],
+            group_paths: vec!["/*".into()],
+        }],
+    )
+    .unwrap();
+    RequestRoutes::new(
+        INSTANCE,
+        Some(Arc::from("pool")),
+        Some(Arc::new(resolved.catalogs.remove(INSTANCE).unwrap())),
+        None,
+    )
+    .unwrap()
+}
+
+/// Group `g` with a hard monthly budget of `cap` of the sum, through the limit grammar.
+fn budget(cap: u64) -> Arc<CostModel> {
+    let limit = format!("{{ budget: {cap}, of: {SUM}, per: month }}");
+    let groups = BTreeMap::from([(
+        "g".to_string(),
+        GroupCfg {
+            enabled: true,
+            limits: vec![busbar_contract::yaml::from_str::<LimitCfg>(&limit).expect("parses")],
+            ..Default::default()
+        },
+    )]);
+    Arc::new(CostModel::resolve_parts(None, 0, &groups))
+}
+
+struct Rig {
+    gov: Arc<GovState>,
+    money: Arc<PlaneMoney>,
+    cost: Arc<CostModel>,
+    key: Arc<VirtualKey>,
+    routes: Arc<RequestRoutes>,
+    plane: Plane,
+}
+
+async fn rig(id: &str, cap: u64) -> Rig {
+    install_fixture();
+    let gov = Arc::new(
+        GovState::new_with_core(crate::real_store::core().await, None, None)
+            .await
+            .expect("gov"),
+    );
+    let money = Arc::new(PlaneMoney::new(Arc::clone(&gov), Arc::new(Posted)));
+    let key = Arc::new(VirtualKey {
+        id: id.into(),
+        generation_hash: format!("h:{id}"),
+        name: id.into(),
+        enabled: true,
+        group: Some("g".into()),
+        allowed_scopes: Some(vec![ScopeRef::pool(crate::plane_grants::grant::ALL_ITEMS)]),
+        revision: 1,
+        ..Default::default()
+    });
+    Rig {
+        plane: Plane {
+            gov: Arc::clone(&gov),
+            upstreams: Mutex::new(Vec::new()),
+        },
+        gov,
+        money,
+        cost: budget(cap),
+        key,
+        routes: Arc::new(routes()),
+    }
+}
+
+/// The group's monthly window of the sum, read under its bucket's shard guard (the lock that
+/// guards the settled count): (settled, reserved).
+fn used(gov: &GovState) -> (Count, Count) {
+    let bucket = crate::cost::group_bucket_id("g", "month", None);
+    let cell = CellKey {
+        bucket: Arc::from(bucket.as_str()),
+        window: budget_window("month", NOW),
+        unit: Arc::from(SUM),
+    };
+    let map = gov.budget.shard_at(gov.budget.shard_index(&bucket)).read();
+    let settled = map
+        .get(bucket.as_str())
+        .filter(|held| held.window_start == cell.window)
+        .map_or(Count::ZERO, |held| held.unit_total(SUM));
+    let reserved = gov.unit_windows.reserved(&cell);
+    drop(map);
+    (settled, reserved)
+}
+
+/// One request as its session finds it on the native path: registered under the rig's key, its
+/// walk over `members`, its money the rig's. A money refusal is noted in `refused`.
+struct Request {
+    pending: Pending,
+    walk: Walk,
+    refused: Arc<Mutex<Option<String>>>,
+    _lease: NativeInvocationAdmission,
+}
+
+fn request(rig: &Rig, unit: u64, members: &[&str]) -> Request {
+    let core = Arc::new(KernelServices::new());
+    let caller = busbar_contract::services::Caller::for_test(
+        Arc::from(INSTANCE),
+        busbar_contract::kinds::codes::KindCode::Plane,
+    );
+    let lease = core.admit_native_invocation(&caller).unwrap();
+    assert!(core.units().pre_admitted_for(
+        unit,
+        &caller,
+        crate::host_units::UnitRecord {
+            principal: Some(Arc::clone(&rig.key)),
+            depth: 0,
+            delegate: None,
+        }
+    ));
+    let context = InvocationContext::new(
+        Arc::new(ServingGeneration::new(core, Arc::new(NoChildren))),
+        caller,
+        unit,
+    )
+    .unwrap();
+    let walk = Walk {
+        queue: members.iter().map(|member| candidate(member)).collect(),
+        request: Some(RequestWalk::new(&context).unwrap()),
+        failed: 0,
+    };
+    let allocation = RequestAllocation::new(context, Arc::clone(&rig.cost), NOW).unwrap();
+    let refused = Arc::new(Mutex::new(None));
+    let noted = Arc::clone(&refused);
+    let money = Arc::clone(&rig.money);
+    let unavailable = || ClientRefusal {
+        status: 503,
+        code: busbar_plugin_abi::fail::refused::R_POLICY,
+        text: "unavailable".into(),
+    };
+    // The listener's ordinary commit (`port_mount`): the real admission, its rollback, its unit.
+    let pending = Pending::new(allocation, Arc::clone(&rig.routes), None, move |receipt| {
+        let committing = receipt.begin().map_err(|_| unavailable())?;
+        let request = money
+            .admit_existing(committing, classes(), FeeRefund::CallerStatus)
+            .map_err(|error| {
+                *noted.lock().unwrap() = Some(format!("{error:?}"));
+                ClientRefusal {
+                    status: 429,
+                    code: busbar_plugin_abi::fail::refused::R_BUDGET,
+                    text: "budget exhausted".into(),
+                }
+            })?;
+        let rollback = money
+            .admission_rollback(&request)
+            .map_err(|_| unavailable())?;
+        let unit = Unit {
+            ctx: UnitCtx {
+                call: busbar_contract::caps::CallId::UNBOUND,
+                key: request.unit(),
+                origin: busbar_contract::caps::OriginKind::Client,
+                session: None,
+                generation: Generation::FIRST,
+                admin_listener: false,
+                kernel_verb_only: false,
+            },
+            money: PortMoney::new(money.clone(), classes(), Arc::new(CoreAudit)),
+            journal: None,
+        };
+        AdmittedUnit::ordinary(request, unit, rollback).map_err(|_| unavailable())
+    });
+    Request {
+        pending,
+        walk,
+        refused,
+        _lease: lease,
+    }
+}
+
+/// The session's effects on the native path: the pending admission and its invocation.
+struct Admitting<'a>(&'a Pending);
+impl Effects for Admitting<'_> {
+    fn admission(&self) -> Option<&Pending> {
+        Some(self.0)
+    }
+    fn invocation(&self) -> Option<&InvocationContext> {
+        Some(self.0.context())
+    }
+    fn emit(&self, _: u64, _: &[u8]) {}
+}
+
+/// One whole session of `request` stating `body` (`<expect> <actual>`), over `far`.
+async fn serve(
+    rig: &Rig,
+    request: &mut Request,
+    body: &[u8],
+    far: &mut Far,
+) -> Result<Ran, SessionError> {
+    let store = Store;
+    let resolver = Resolver::new(&store, Some([1; 32]));
+    let refusals = CoreRefusals::new();
+    let effects = Admitting(&request.pending);
+    super::run_session(
+        &rig.plane,
+        &req(),
+        body,
+        Drive {
+            resolver: &resolver,
+            members: Some(&mut request.walk),
+            send: Some(far),
+            dialect: "wire",
+            refusals: &refusals,
+            effects: &effects,
+            books: &request.pending,
+            carrier: None,
+        },
+    )
+    .await
+}
+
+/// The unit's settlement as the listener makes it (`port_mount::Settle`): `status`, `ran`.
+fn settle(rig: &Rig, request: &Request, status: u32, ran: bool) {
+    let unit = request
+        .pending
+        .admitted()
+        .expect("the request was admitted")
+        .request
+        .unit();
+    rig.money.settle_end_as(unit, end_of(status, ran));
+}
+
+fn admitted(request: &Request) -> bool {
+    request.pending.admitted().is_some()
+}
+
+// ---------------------------------------------------------------------------------------------
+// The tests.
+// ---------------------------------------------------------------------------------------------
+
+/// Two units in flight, each estimating 40 widgets, against a budget of 50: the first holds 40
+/// before its upstream is asked; the second's admission finds 0 settled + 40 reserved + 40 > 50
+/// and is refused as the dry budget, before its `upstream` is ever called and with nothing held.
+/// Settling the first posts its 30 and gives its 40 back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_unit_whose_estimate_does_not_fit_is_refused_before_its_upstream() {
+    let rig = rig("vk_s8_second", 50).await;
+    let mut first = request(&rig, 801, &["m1"]);
+    serve(&rig, &mut first, b"40 30", &mut Far::answering())
+        .await
+        .expect("the first unit runs");
+    assert!(admitted(&first));
+    assert_eq!(
+        rig.plane.upstreams(),
+        [(n(0), n(40))],
+        "the first unit held its estimate before its upstream was asked"
+    );
+    assert_eq!(used(&rig.gov), (n(0), n(40)), "in flight until it settles");
+
+    let mut second = request(&rig, 802, &["m1"]);
+    let refused = serve(&rig, &mut second, b"40 30", &mut Far::answering()).await;
+    assert!(
+        matches!(refused, Err(SessionError::AdmissionRefused(_))),
+        "{refused:?}"
+    );
+    assert!(!admitted(&second));
+    let why = second
+        .refused
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("the money said why");
+    assert!(why.contains("Blocked") && why.contains(SUM), "{why}");
+    assert_eq!(
+        rig.plane.upstreams().len(),
+        1,
+        "the second unit's upstream was never called"
+    );
+    assert_eq!(used(&rig.gov), (n(0), n(40)), "the refusal holds nothing");
+
+    settle(&rig, &first, 200, true);
+    assert_eq!(
+        used(&rig.gov),
+        (n(30), n(0)),
+        "the settle posted the actual, then gave the hold back"
+    );
+    assert_eq!(rig.gov.unit_windows.live_cells(), 0);
+}
+
+/// A unit whose upstream fails (its only member's send fails before any reply) used nothing: its
+/// settle posts nothing and gives its whole hold back, so the whole cap is free again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_upstream_gives_back_its_whole_hold() {
+    let rig = rig("vk_s8_failed", 50).await;
+    let mut failed = request(&rig, 811, &["m1"]);
+    let _ = serve(&rig, &mut failed, b"40 30", &mut Far::failing(usize::MAX)).await;
+    assert!(admitted(&failed));
+    assert_eq!(failed.walk.failed, 1, "its one member failed");
+    assert_eq!(rig.plane.upstreams(), [(n(0), n(40))]);
+    assert_eq!(used(&rig.gov), (n(0), n(40)), "held until the unit settles");
+
+    // As the listener settles a session that failed: a gateway failure that ran nothing.
+    settle(&rig, &failed, 502, false);
+    assert_eq!(
+        used(&rig.gov),
+        (n(0), n(0)),
+        "nothing posted, the whole hold given back"
+    );
+    assert_eq!(rig.gov.unit_windows.live_cells(), 0);
+
+    let mut whole = request(&rig, 812, &["m1"]);
+    serve(&rig, &mut whole, b"50 0", &mut Far::answering())
+        .await
+        .expect("the whole cap is free again");
+    assert!(admitted(&whole));
+    settle(&rig, &whole, 200, true);
+    assert_eq!(used(&rig.gov), (n(0), n(0)));
+}
+
+/// A unit that uses less than it estimated frees the difference at its settle: 40 estimated, 10
+/// used, so a next unit estimating 40 fits (10 + 40 = 50), which it would not with the first
+/// unit's 40 still held, and one more estimating 1 does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_actual_below_the_estimate_frees_the_difference_at_settle() {
+    let rig = rig("vk_s8_below", 50).await;
+    let mut first = request(&rig, 821, &["m1"]);
+    serve(&rig, &mut first, b"40 10", &mut Far::answering())
+        .await
+        .expect("the first unit runs");
+    assert_eq!(used(&rig.gov), (n(0), n(40)));
+    settle(&rig, &first, 200, true);
+    assert_eq!(used(&rig.gov), (n(10), n(0)), "10 settled, 30 freed");
+
+    let mut next = request(&rig, 822, &["m1"]);
+    serve(&rig, &mut next, b"40 40", &mut Far::answering())
+        .await
+        .expect("10 settled + 40 fits 50");
+    assert!(admitted(&next));
+    assert_eq!(used(&rig.gov), (n(10), n(40)));
+
+    let mut over = request(&rig, 823, &["m1"]);
+    let refused = serve(&rig, &mut over, b"1 1", &mut Far::answering()).await;
+    assert!(
+        matches!(refused, Err(SessionError::AdmissionRefused(_))),
+        "{refused:?}"
+    );
+    settle(&rig, &next, 200, true);
+    assert_eq!(used(&rig.gov), (n(50), n(0)));
+}
+
+/// A unit's walk retries: its first member's send fails and its second serves. The unit was
+/// admitted once and holds its estimate once: both attempts' `upstream` found exactly 40 held,
+/// and its settle posts the actual once and gives the one hold back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retried_unit_holds_its_estimate_once() {
+    let rig = rig("vk_s8_retry", 50).await;
+    let mut retried = request(&rig, 831, &["m1", "m2"]);
+    serve(&rig, &mut retried, b"40 35", &mut Far::failing(1))
+        .await
+        .expect("the second member serves");
+    assert_eq!(retried.walk.failed, 1, "the first member failed");
+    assert_eq!(
+        rig.plane.upstreams(),
+        [(n(0), n(40)), (n(0), n(40))],
+        "each attempt found the one hold, never a second"
+    );
+    assert_eq!(used(&rig.gov), (n(0), n(40)));
+    settle(&rig, &retried, 200, true);
+    assert_eq!(used(&rig.gov), (n(35), n(0)));
+    settle(&rig, &retried, 200, true);
+    assert_eq!(
+        used(&rig.gov),
+        (n(35), n(0)),
+        "a second settlement posts nothing again"
+    );
+    assert_eq!(rig.gov.unit_windows.live_cells(), 0);
+}
+
+/// The race on the driver path: six threads each serve twelve whole sessions at once, every
+/// actual at most its estimate, each admitted unit settled (twice: the second finds nothing),
+/// while two checkers read the window under its shard guard all the while. Settled + reserved
+/// never passes the cap, and at the end the ledger holds exactly the actuals of the admitted units
+/// (nothing charged twice), no hold is left and no unit is open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn racing_units_on_the_driver_path_never_pass_the_cap_nor_charge_twice() {
+    const CAP: u64 = 120;
+    const THREADS: u64 = 6;
+    const UNITS: u64 = 12;
+    const CHECKERS: usize = 2;
+    let rig = rig("vk_s8_race", CAP).await;
+    let posted = AtomicU64::new(0);
+    let over = AtomicU64::new(0);
+    let served = AtomicU64::new(0);
+    let left = AtomicUsize::new(THREADS as usize);
+
+    tokio::task::block_in_place(|| {
+        std::thread::scope(|s| {
+            for _ in 0..CHECKERS {
+                let (rig, over, left) = (&rig, &over, &left);
+                s.spawn(move || {
+                    while left.load(Ordering::SeqCst) > 0 {
+                        let (settled, reserved) = used(&rig.gov);
+                        if settled.checked_add(reserved).expect("in range") > n(CAP) {
+                            over.fetch_add(1, Ordering::SeqCst);
+                        }
+                        std::thread::yield_now();
+                    }
+                });
+            }
+            for t in 0..THREADS {
+                let (rig, posted, served, left) = (&rig, &posted, &served, &left);
+                s.spawn(move || {
+                    // A worker that ends on any path, a panic included, stops the checkers.
+                    struct Done<'a>(&'a AtomicUsize);
+                    impl Drop for Done<'_> {
+                        fn drop(&mut self) {
+                            self.0.fetch_sub(1, Ordering::SeqCst);
+                        }
+                    }
+                    let _done = Done(left);
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .expect("a worker runtime");
+                    for k in 0..UNITS {
+                        let seed = t * 31 + k * 7;
+                        let estimate = 5 + seed % 16;
+                        let actual = (seed * 13) % (estimate + 1);
+                        let body = format!("{estimate} {actual}");
+                        // The whole unit on the worker's runtime: registered, served, settled.
+                        runtime.block_on(async {
+                            let mut unit = request(rig, 10_000 + t * 100 + k, &["m1"]);
+                            let _ =
+                                serve(rig, &mut unit, body.as_bytes(), &mut Far::answering()).await;
+                            if admitted(&unit) {
+                                settle(rig, &unit, 200, true);
+                                settle(rig, &unit, 200, true);
+                                posted.fetch_add(actual, Ordering::SeqCst);
+                                served.fetch_add(1, Ordering::SeqCst);
+                            }
+                        });
+                        std::thread::yield_now();
+                    }
+                });
+            }
+        });
+    });
+
+    assert!(served.load(Ordering::SeqCst) > 0, "some units were served");
+    assert_eq!(
+        over.load(Ordering::SeqCst),
+        0,
+        "settled + reserved passed the cap while every actual was within its estimate"
+    );
+    assert_eq!(
+        used(&rig.gov),
+        (n(posted.load(Ordering::SeqCst)), n(0)),
+        "the ledger holds exactly the actuals posted, once each, and no hold is left"
+    );
+    assert_eq!(rig.gov.unit_windows.live_cells(), 0);
+    assert_eq!(rig.money.open_units(), 0, "every admitted unit settled");
+}
+
+// ---------------------------------------------------------------------------------------------
+// The estimate as a count: rounded up, never down; nothing stated is no estimate.
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn an_expect_becomes_a_count_rounded_up_to_the_count_scale() {
+    assert_eq!(estimate_scaled(40, 0), Some(n(40)));
+    assert_eq!(estimate_scaled(15, 1), Some(Count::from_micros(1_500_000)));
+    assert_eq!(estimate_scaled(7, 6), Some(Count::from_micros(7)));
+    assert_eq!(
+        estimate_scaled(1, 9),
+        Some(Count::from_micros(1)),
+        "a quantity finer than the scale rounds up to one micro-unit, never down to nothing"
+    );
+    assert_eq!(estimate_scaled(1_001, 9), Some(Count::from_micros(2)));
+    assert_eq!(estimate_scaled(2_000, 9), Some(Count::from_micros(2)));
+    assert_eq!(estimate_scaled(0, 9), Some(Count::ZERO));
+    assert_eq!(
+        estimate_scaled(1, 10),
+        None,
+        "a scale past 9 states no count"
+    );
+}
+
+#[test]
+fn a_declared_default_becomes_a_count_rounded_up_and_a_non_count_is_none() {
+    assert_eq!(estimate_of_default(4.0), Some(n(4)));
+    assert_eq!(estimate_of_default(0.0000001), Some(Count::from_micros(1)));
+    assert_eq!(
+        estimate_of_default(2.5),
+        Some(Count::from_micros(2_500_000))
+    );
+    assert_eq!(estimate_of_default(0.0), Some(Count::ZERO));
+    for none in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0, -0.000001] {
+        assert_eq!(estimate_of_default(none), None, "{none} is no estimate");
+    }
+    assert_eq!(
+        estimate_of_default(1e300),
+        Some(Count::MAX),
+        "past the range: the range's end, which no cap admits"
+    );
+}
+
+#[test]
+fn an_expect_wins_over_the_declared_default_and_a_class_with_neither_has_none() {
+    let declared: Arc<[UsageClass]> = Arc::from(vec![
+        UsageClass {
+            class: "widgets".into(),
+            unit: 0,
+            expected_units: Some(99.0),
+        },
+        UsageClass {
+            class: "gadgets".into(),
+            unit: 0,
+            expected_units: Some(4.0),
+        },
+        UsageClass {
+            class: "sprockets".into(),
+            unit: 0,
+            expected_units: None,
+        },
+        UsageClass {
+            class: "cogs".into(),
+            unit: 0,
+            expected_units: Some(f64::NAN),
+        },
+    ]);
+    let stated = [
+        ("widgets", 3_u64, 0_u32),
+        ("widgets", 5, 0),
+        ("undeclared", 7, 0),
+    ];
+    let estimates = UnitEstimates::of(&declared, stated.iter().copied());
+    let each: Vec<(&str, Count)> = estimates.each().collect();
+    assert_eq!(
+        each,
+        [("widgets", n(5)), ("gadgets", n(4))],
+        "the largest EXPECT, else the default; no default, NaN and an undeclared class: none"
+    );
+    let none = UnitEstimates::of(
+        &Arc::from(vec![UsageClass {
+            class: "widgets".into(),
+            unit: 0,
+            expected_units: None,
+        }]),
+        std::iter::empty(),
+    );
+    assert!(none.is_empty(), "settle-only: nothing is reserved");
+}
