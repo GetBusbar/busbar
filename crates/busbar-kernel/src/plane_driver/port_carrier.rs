@@ -341,6 +341,8 @@ fn let_all_go(held: &mut Channels, books: &dyn Books, route: u32, end: MediaEnd)
 /// nothing is dropped (debug); a write that fails ends that channel and the plane is told (`P_ERROR` on its exchange);
 /// the answers to those pieces are appended to `answers`, after the ones written (their own EX_MSG items are not
 /// written here). Returns how many answers were written: `answers[..n]` are the ones given, the rest provoked.
+/// A media session whose write fails is closed through its unit's end path ([`media_closed`], audited
+/// `media_session_closed` with `failed` on `books`) before the plane is told.
 ///
 /// # Errors
 /// The plane failed or broke a once rule answering a `P_ERROR`.
@@ -349,6 +351,7 @@ pub(super) async fn write_channels<K: Calls + ?Sized>(
     answers: &mut Vec<Answer>,
     resolver: &Resolver<'_>,
     effects: &dyn Effects,
+    books: &dyn Books,
 ) -> Result<usize, SessionError> {
     let written = answers.len();
     for at in 0..written {
@@ -378,7 +381,10 @@ pub(super) async fn write_channels<K: Calls + ?Sized>(
                 }
                 Err(denied) => {
                     tracing::warn!(?denied, exchange, "a channel write failed");
-                    task.held.remove(&exchange);
+                    // A media session ends through its unit's end path: its leg closed, its end audited.
+                    if let Some(ended) = task.held.remove(&exchange) {
+                        media_closed(ended, books, resolver.route(), MediaEnd::Failed);
+                    }
                     let piece = task.piece(
                         FROM_CORE,
                         exchange,
@@ -484,7 +490,7 @@ impl CarrierSession {
         let mut answers = task.lend_answers();
         task.resolve(answer, &mut answers, resolver, effects)
             .await?;
-        write_channels(task, &mut answers, resolver, effects).await?;
+        write_channels(task, &mut answers, resolver, effects, books).await?;
         let opened: Vec<UpExchange> = answers
             .iter_mut()
             .flat_map(|answer| answer.exchanges.drain(..))

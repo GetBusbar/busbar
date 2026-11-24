@@ -46,7 +46,7 @@ pub enum MediaEnd {
     ClientGone,
     /// The plane finished, or the held session ended with the bridge still held.
     Ended,
-    /// The session failed (the plane failed or broke a rule).
+    /// The session failed (the plane failed or broke a rule, or a write to its leg failed).
     Failed,
 }
 
