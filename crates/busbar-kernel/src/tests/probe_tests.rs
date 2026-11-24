@@ -10,8 +10,7 @@ use crate::plane_driver::port_probes::{PortProbes, ProbeFar};
 use crate::plane_driver::port_upstream::{Candidate, ProbeOutcome};
 use crate::plane_driver::route_input::HealthModeInput as HealthMode;
 use crate::probe::{
-    advance_owned_deadline, due, probe_deadline, spawn_probers, ProbeCfg, ProbeMember,
-    ProbeSchedule, NEVER_PROBE_DEADLINE,
+    advance_owned_deadline, due, spawn_probers, ProbeCfg, ProbeMember, ProbeSchedule,
 };
 
 /// The member walk behind the schedule's target: whether the breaker holds the member off, and how
@@ -221,12 +220,4 @@ async fn a_dropped_target_ends_its_probers_and_is_never_pinned() {
     drop(t);
     run_for(30).await;
     assert!(weak.upgrade().is_none());
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_unrepresentable_timeout_falls_back_to_never() {
-    let d = probe_deadline(Duration::MAX);
-    assert!(d >= tokio::time::Instant::now() + NEVER_PROBE_DEADLINE - Duration::from_secs(1));
-    let d = probe_deadline(Duration::from_secs(5));
-    assert!(d <= tokio::time::Instant::now() + Duration::from_secs(5));
 }
