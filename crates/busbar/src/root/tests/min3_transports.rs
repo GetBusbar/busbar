@@ -17,6 +17,10 @@ struct Framer {
     slots: Box<[Box<str>]>,
     alpn: Box<[Box<str>]>,
     facts: u64,
+    /// D_MESSAGES: the framer frames messages, not a byte stream.
+    messages: bool,
+    /// D_OWNED_HEAD: the head fields the framer writes itself on an opening.
+    owned_head: Box<[Box<str>]>,
 }
 
 pub(crate) fn framer(protocols: &[&str]) -> Arc<dyn TransportPort> {
@@ -26,6 +30,8 @@ pub(crate) fn framer(protocols: &[&str]) -> Arc<dyn TransportPort> {
         slots: Box::default(),
         alpn: Box::default(),
         facts: 0,
+        messages: false,
+        owned_head: Box::default(),
     })
 }
 
@@ -38,6 +44,8 @@ pub(crate) fn upgrader(words: &[&str]) -> Arc<dyn TransportPort> {
         slots: Box::default(),
         alpn: Box::default(),
         facts: 0,
+        messages: false,
+        owned_head: Box::default(),
     })
 }
 
@@ -52,6 +60,12 @@ fn unanswered() -> PortError {
 impl TransportPort for Framer {
     fn upgrade_words(&self) -> &[Box<str>] {
         &self.upgrade_words
+    }
+    fn messages(&self) -> bool {
+        self.messages
+    }
+    fn owned_head(&self) -> &[Box<str>] {
+        &self.owned_head
     }
     fn listener_slots(&self) -> &[Box<str>] {
         &self.slots
@@ -267,6 +281,30 @@ pub(crate) fn with_facts(instance: &str, facts: u64) -> ServedTransport {
             slots: Box::default(),
             alpn: Box::default(),
             facts,
+            messages: false,
+            owned_head: Box::default(),
+        }),
+    }
+}
+
+/// An opened instance with these roles that declares its framing: whether it frames messages (D_MESSAGES) and
+/// the head fields it owns on an opening (D_OWNED_HEAD). The carrier table reads both from the declaration only.
+pub(crate) fn declaring_framing(
+    instance: &str,
+    facts: u64,
+    messages: bool,
+    owned_head: &[&str],
+) -> ServedTransport {
+    ServedTransport {
+        instance: Arc::from(instance),
+        port: Arc::new(Framer {
+            protocols: Box::default(),
+            upgrade_words: Box::default(),
+            slots: Box::default(),
+            alpn: Box::default(),
+            facts,
+            messages,
+            owned_head: owned_head.iter().map(|name| Box::from(*name)).collect(),
         }),
     }
 }
@@ -280,6 +318,8 @@ pub(crate) fn initial(instance: &str, slots: &[&str]) -> ServedTransport {
             slots: slots.iter().map(|slot| Box::from(*slot)).collect(),
             alpn: Box::new([Box::from("h2"), Box::from("http/1.1")]),
             facts: busbar_plugin_abi::transport::FB_SERVER,
+            messages: false,
+            owned_head: Box::default(),
         }),
     }
 }
