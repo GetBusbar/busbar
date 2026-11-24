@@ -244,9 +244,12 @@ pub fn grant_field_of_term(term: &str) -> Option<String> {
 static DESCRIBED: std::sync::RwLock<Vec<(&'static str, &'static [&'static str])>> =
     std::sync::RwLock::new(Vec::new());
 
-/// How many times [`DESCRIBED`] has changed: a grant read before a change may be narrower than one
-/// read after it, so what is computed from the declared kinds is kept only for the epoch it was
-/// computed in (`state::bound_keys`). Advanced under `DESCRIBED`'s write lock, after the change.
+/// How many times the declared grant kinds have changed: [`DESCRIBED`], or the process plane list
+/// a grant also reads its kinds from (`plane_driver::registry`, replaced whole by a publication of
+/// the registered or described planes, which can add a kind or take one away). A grant read before
+/// a change may differ from one read after it, so what is computed from the declared kinds is kept
+/// only for the epoch it was computed in (`state::bound_keys`). Advanced after each change is in
+/// place ([`advance_described_epoch`]).
 static DESCRIBED_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The epoch of the declared grant kinds now (see [`DESCRIBED_EPOCH`]): read it BEFORE reading
@@ -254,6 +257,13 @@ static DESCRIBED_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 #[must_use]
 pub fn described_epoch() -> u64 {
     DESCRIBED_EPOCH.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Mark the declared grant kinds changed. Called by every writer of a source of the kinds, AFTER
+/// its change is in place: a reader that sees the new epoch then reads the new kinds, and one that
+/// read the old epoch keeps what it computed only under the old one.
+pub(crate) fn advance_described_epoch() {
+    DESCRIBED_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
 }
 
 /// Record that the plane whose root term is `term` declares `kinds`: from then on its grant is
@@ -287,7 +297,7 @@ pub fn declare_root_term<'a>(term: &str, kinds: impl IntoIterator<Item = &'a str
             described.push((term, merged));
         }
     }
-    DESCRIBED_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    advance_described_epoch();
 }
 
 /// The loaded planes' declarations, `(root term, scope kinds)`: the registered planes, then the planes
