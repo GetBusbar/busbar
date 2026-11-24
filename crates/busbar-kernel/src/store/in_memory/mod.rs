@@ -132,7 +132,6 @@ impl HealthState {
     }
 
     pub(crate) fn member_set_cell(&self, member_set: &str, lane: usize) -> Arc<FsmCell> {
-        let _t = crate::timeit!("store_cell_lookup");
         {
             let cells = read_recover(&self.member_set_cells);
             if let Some(per_lane) = cells.get(&lane) {
