@@ -705,9 +705,19 @@ pub(crate) fn rate_card_from_raw(
     .with_plane_fees(rates.plane_fees.iter().map(|(p, f)| (p.as_str(), *f)))
 }
 
+/// The classes a 1.5.5 lane's four rate fields price under, read off an all-default entry's
+/// generic price view ([`busbar_kernel::config::RateEntryCfg::class_rates`]): for each field the
+/// class a plane declared for its earlier name, else (until row R-final) the class at the same
+/// position as before. In field order; every rate in it is zero and unread.
+#[must_use]
+pub(crate) fn legacy_field_classes() -> busbar_contract::billing::ClassRates {
+    busbar_kernel::config::RateEntryCfg::default().class_rates()
+}
+
 pub(crate) fn register_classes(rates: &busbar_kernel::rate_apply::RawRates<'_>) {
     let mut registration = new_registration();
-    for class in busbar_contract::records::RESERVED_UNITS {
+    let legacy = legacy_field_classes();
+    for (class, _) in legacy.iter() {
         let _ = registration.key(class);
     }
 
@@ -726,9 +736,6 @@ pub(crate) fn register_classes(rates: &busbar_kernel::rate_apply::RawRates<'_>) 
 
 #[cfg(test)]
 pub(crate) const RATE_CARD_APPLIED_TAG: &str = "busbar/rate-card-applied/v1";
-
-#[cfg(test)]
-const RESERVED_CLASSES: [&str; 4] = busbar_contract::records::RESERVED_UNITS;
 
 #[cfg(test)]
 /// **ONE APPLIED CARD, IN INTEGERS** — what the card priced, read off the card the apply built, so a
@@ -764,6 +771,8 @@ impl PriceTableForm {
         card: &busbar_kernel_ledger::cost::RateCard,
     ) -> Self {
         let lanes: Vec<String> = rates.lanes.iter().map(|(lane, _)| lane.clone()).collect();
+        let legacy = legacy_field_classes();
+        let legacy = &legacy;
         let cells = if rates.present {
             lanes
                 .iter()
@@ -772,13 +781,13 @@ impl PriceTableForm {
                         .1
                         .is_empty()
                 })
-                .flat_map(|key| {
-                    RESERVED_CLASSES.iter().map(move |class| {
+                .flat_map(move |key| {
+                    legacy.iter().map(move |(class, _)| {
                         let nanos = card
                             .lane_rates(key)
                             .filter(|rates| rates.class_priced(class))
                             .map(|rates| rates.nanos_per_unit(class));
-                        (key.clone(), (*class).to_string(), nanos)
+                        (key.clone(), class.to_string(), nanos)
                     })
                 })
                 .collect()
@@ -818,14 +827,15 @@ impl PriceTableForm {
             .collect();
         let kept = |lane: &str| !unpriced.contains(lane);
         let figure = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
+        let legacy = legacy_field_classes();
         let base = if self.present {
             RateCard::from_config(
-                Some(self.lanes.iter().filter(|lane| kept(lane)).map(|lane| {
-                    (
-                        lane.as_str(),
-                        busbar_contract::billing::RawTierRates::default().units(),
-                    )
-                })),
+                Some(
+                    self.lanes
+                        .iter()
+                        .filter(|lane| kept(lane))
+                        .map(|lane| (lane.as_str(), legacy.iter())),
+                ),
                 figure(self.flat),
             )
         } else {
