@@ -66,7 +66,7 @@ fn the_metering_row_counts_its_request_and_carries_no_card_instant() {
     assert_eq!(
         (
             row.key_id.as_str(),
-            row.model.as_str(),
+            row.lane.as_str(),
             row.provider.as_str()
         ),
         ("k1", "lane-a", "prov")
