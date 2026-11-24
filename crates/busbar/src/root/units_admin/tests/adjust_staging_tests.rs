@@ -170,7 +170,6 @@ impl Fixture {
             "lane".into(),
             busbar_kernel::config::RateEntryCfg {
                 units: BTreeMap::from([("search_units".into(), Default::default())]),
-                ..Default::default()
             },
         )]);
         let cost = Arc::new(CostBasis::resolve_parts(Some(&rates), 0, &BTreeMap::new()));

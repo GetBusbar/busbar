@@ -892,7 +892,7 @@ pub(crate) fn the_rest_free(
     let entry = units
         .as_object_mut()
         .expect("a card entry's units are a mapping");
-    for class in llm.open_classes() {
+    for class in llm.priced_classes() {
         if !entry.contains_key(&class) {
             entry.insert(&class, busbar_contract::json::json!(0));
         }
@@ -1154,7 +1154,11 @@ pub(crate) async fn charged(
         )
         .await
         .expect("the key's bucket reads");
-    (usage.requests, usage.tokens, usage.spend_cents)
+    (
+        usage.requests,
+        usage.unit_count("tokens"),
+        usage.spend_cents,
+    )
 }
 
 /// The chat answer the scripted upstream gives every call.

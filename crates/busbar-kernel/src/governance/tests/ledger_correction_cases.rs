@@ -37,7 +37,7 @@ fn input(row: &UsageLedger) -> u64 {
         .map(|row| {
             Count::from_stored(
                 row.usage_units
-                    .get(busbar_contract::records::UNIT_INPUT)
+                    .get(busbar_contract::test_units::UNIT_INPUT)
                     .copied()
                     .unwrap_or(0),
                 row.scale,
@@ -48,7 +48,10 @@ fn input(row: &UsageLedger) -> u64 {
         .sum()
 }
 fn delta() -> BTreeMap<String, i64> {
-    BTreeMap::from([(busbar_contract::records::UNIT_INPUT.into(), SUBTRACT_INPUT)])
+    BTreeMap::from([(
+        busbar_contract::test_units::UNIT_INPUT.into(),
+        SUBTRACT_INPUT,
+    )])
 }
 
 async fn metered_entry(store: &CoreStore, key: &VirtualKey, era: RawRateEra, now: u64) {
@@ -67,7 +70,7 @@ async fn metered_entry(store: &CoreStore, key: &VirtualKey, era: RawRateEra, now
             pricing_version: era.entry_id.unwrap().metering_version(),
             priced_from_ms: era.effective_from,
             usage_units: BTreeMap::from([(
-                busbar_contract::records::UNIT_INPUT.to_string(),
+                busbar_contract::test_units::UNIT_INPUT.to_string(),
                 i128::from(INITIAL_INPUT),
             )]),
         })
@@ -77,7 +80,8 @@ async fn metered_entry(store: &CoreStore, key: &VirtualKey, era: RawRateEra, now
 
 #[tokio::test]
 async fn correcting_one_day_drains_its_share_before_using_historical_capacity_by_class() {
-    use busbar_contract::records::{LaneTokensDelta, UNIT_INPUT, UNIT_OUTPUT};
+    use busbar_contract::records::LaneTokensDelta;
+    use busbar_contract::test_units::{UNIT_INPUT, UNIT_OUTPUT};
     let store = crate::real_store::core().await;
     let gov = GovState::new_with_core(store.core(), None, None)
         .await
@@ -292,7 +296,7 @@ async fn correction_acceptance_durably_captures_unflushed_raw_counts_and_fee_epo
             .await
             .unwrap()
             .unwrap()
-            .tokens
+            .unit_count("tokens")
             .whole_for_test(),
         CORRECTED_INPUT
     );
@@ -331,7 +335,7 @@ async fn correction_captures_u64_local_facts_without_signed_saturation() {
     let now = crate::store::now();
     gov.record_usage(&cm, &key, "", MODEL, &toks(ABOVE_SIGNED_COUNT, 0), now);
     metered(&gov, &key.id, MODEL, ABOVE_SIGNED_COUNT, now).await;
-    let delta = BTreeMap::from([(busbar_contract::records::UNIT_INPUT.into(), -1)]);
+    let delta = BTreeMap::from([(busbar_contract::test_units::UNIT_INPUT.into(), -1)]);
     gov.adjust_usage_async(&cm, &correction(&key, &delta, now))
         .await
         .unwrap()
@@ -635,7 +639,7 @@ async fn a_future_usage_epoch_refuses_both_signs_without_changing_recorded_facts
             )
         };
         let before = facts().await;
-        let delta = BTreeMap::from([(busbar_contract::records::UNIT_INPUT.into(), change)]);
+        let delta = BTreeMap::from([(busbar_contract::test_units::UNIT_INPUT.into(), change)]);
         let adj = super::super::Adjustment {
             rate_card_epoch_ms: future,
             ..correction(&key, &delta, now)
@@ -757,7 +761,7 @@ async fn correction_common_positives_keep_same_timestamp_fee_refunds_in_both_raw
             .unwrap();
         let mut accepted = before.clone();
         accepted.lanes[0].cur.insert(
-            busbar_contract::records::UNIT_INPUT.into(),
+            busbar_contract::test_units::UNIT_INPUT.into(),
             whole_count(CORRECTED_INPUT),
         );
         accepted.lanes[0].flushed = accepted.lanes[0].cur.clone();
@@ -797,14 +801,14 @@ async fn correction_common_positives_keep_same_timestamp_fee_refunds_in_both_raw
             micros / 1_000_000
         };
         assert_eq!(
-            units(&positive, MODEL, busbar_contract::records::UNIT_INPUT),
+            units(&positive, MODEL, busbar_contract::test_units::UNIT_INPUT),
             i128::from(CONCURRENT_INPUT)
         );
         assert_eq!(
             units(
                 &dated,
                 &era_lane(new, MODEL),
-                busbar_contract::records::UNIT_INPUT
+                busbar_contract::test_units::UNIT_INPUT
             ),
             i128::from(CONCURRENT_INPUT)
         );
@@ -949,7 +953,7 @@ async fn restarted_unlanded_correction_revalidates_foreign_usage_before_repostin
                     scale: 0,
                     lane: MODEL.into(),
                     usage_units: BTreeMap::from([(
-                        busbar_contract::records::UNIT_INPUT.into(),
+                        busbar_contract::test_units::UNIT_INPUT.into(),
                         i128::from(FOREIGN_INPUT),
                     )]),
                 }],
@@ -967,7 +971,7 @@ async fn restarted_unlanded_correction_revalidates_foreign_usage_before_repostin
             .await
             .unwrap()
             .unwrap()
-            .tokens
+            .unit_count("tokens")
             .whole_for_test(),
         FOREIGN_INPUT,
         "fresh Store counts remain authoritative while old branches are quarantined separately"
@@ -1038,7 +1042,7 @@ async fn restarted_unlanded_correction_revalidates_foreign_usage_before_repostin
             .await
             .unwrap()
             .unwrap()
-            .tokens
+            .unit_count("tokens")
             .whole_for_test(),
         CORRECTED_INPUT + FOREIGN_INPUT + CONCURRENT_INPUT
     );
@@ -1125,7 +1129,7 @@ async fn restarted_landed_correction_keeps_foreign_basis_and_does_not_reapply_th
                     scale: 0,
                     lane: MODEL.into(),
                     usage_units: BTreeMap::from([(
-                        busbar_contract::records::UNIT_INPUT.into(),
+                        busbar_contract::test_units::UNIT_INPUT.into(),
                         i128::from(CONCURRENT_INPUT),
                     )]),
                 }],
@@ -1172,7 +1176,7 @@ async fn restarted_landed_correction_keeps_foreign_basis_and_does_not_reapply_th
             .await
             .unwrap()
             .unwrap()
-            .tokens
+            .unit_count("tokens")
             .whole_for_test(),
         CORRECTED_INPUT + CONCURRENT_INPUT + NEXT_WINDOW_INPUT
     );
@@ -1312,7 +1316,7 @@ async fn checkpointed_common_positive_survives_lost_handoff_ack_and_posts_once_b
                     scale: 0,
                     lane: MODEL.into(),
                     usage_units: BTreeMap::from([(
-                        busbar_contract::records::UNIT_INPUT.into(),
+                        busbar_contract::test_units::UNIT_INPUT.into(),
                         i128::from(FOREIGN_INPUT),
                     )]),
                 }],
@@ -1333,7 +1337,7 @@ async fn checkpointed_common_positive_survives_lost_handoff_ack_and_posts_once_b
             .await
             .unwrap()
             .unwrap()
-            .tokens
+            .unit_count("tokens")
             .whole_for_test(),
         hydrated
     );
@@ -1382,7 +1386,7 @@ async fn checkpointed_common_positive_survives_lost_handoff_ack_and_posts_once_b
             .await
             .unwrap()
             .unwrap()
-            .tokens
+            .unit_count("tokens")
             .whole_for_test(),
         hydrated,
         "posting common raw work never installs the old whole before/accepted aggregates into hydrated RAM"
@@ -1663,7 +1667,7 @@ async fn exact_scale_six_adjustment_survives_store_readback() {
     );
     metered_entry(store.core().as_ref(), &key, era, now).await;
     let delta = BTreeMap::from([(
-        busbar_contract::records::UNIT_INPUT.into(),
+        busbar_contract::test_units::UNIT_INPUT.into(),
         Count::parse("-0.000001").unwrap(),
     )]);
     let adj = super::super::Adjustment {
@@ -1684,7 +1688,7 @@ async fn exact_scale_six_adjustment_survives_store_readback() {
     let raw = rows.lanes.iter().find(|row| row.lane == MODEL).unwrap();
     assert_eq!(raw.scale, 6);
     assert_eq!(
-        raw.usage_units[busbar_contract::records::UNIT_INPUT],
+        raw.usage_units[busbar_contract::test_units::UNIT_INPUT],
         i128::from(INITIAL_INPUT) * 1_000_000 - 1
     );
     let restarted = GovState::new_with_core(store.core(), None, None)
@@ -1695,7 +1699,7 @@ async fn exact_scale_six_adjustment_survives_store_readback() {
         .await
         .unwrap();
     assert_eq!(
-        adjustments[0].delta[busbar_contract::records::UNIT_INPUT],
+        adjustments[0].delta[busbar_contract::test_units::UNIT_INPUT],
         Count::parse("-0.000001").unwrap()
     );
 }

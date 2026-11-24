@@ -277,7 +277,6 @@ impl RateCard {
     }
 
     /// Every configured cell this rate card could not represent, in the order it was configured. Empty
-    #[cfg(test)]
     pub fn refused_cells(&self) -> &[LaneClass] {
         &self.refused
     }

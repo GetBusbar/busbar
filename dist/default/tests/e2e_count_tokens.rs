@@ -28,7 +28,7 @@ const MODEL: &str = "count-model";
 /// What the scripted far end counts.
 const INPUT_TOKENS: u64 = 12;
 
-/// The model's per-token prices, in micro-units (`input_utok`, `output_utok`).
+/// The model's per-token prices, in micro-units per token (`units.input`, `units.output`).
 const INPUT_UTOK: u128 = 2000;
 const OUTPUT_UTOK: u128 = 8000;
 

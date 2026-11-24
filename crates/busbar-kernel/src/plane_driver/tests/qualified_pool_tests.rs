@@ -34,6 +34,12 @@ struct Rig {
 }
 
 fn rig() -> Rig {
+    // The `tp` plane declares the same sum the fixture plane does, so its lanes count toward it as
+    // the bare lanes do (core derives no sum of its own).
+    crate::governance::units::install_unit_sums(vec![crate::test_hooks::fixture_unit_sum(
+        "tp", false,
+    )])
+    .expect("the tp plane's sum installs");
     // Core's member set table is the plane's whose root term is `pools` (kind `pool`).
     crate::test_hooks::member_sets::declare_grant("pools", &["pool"]);
     let limit = |amount, pool: Option<&str>| LimitCfg {
@@ -64,10 +70,17 @@ fn rig() -> Rig {
             },
         ),
     ]);
-    let rate = || crate::config::RateEntryCfg {
-        input_utok: 1.0,
-        units: BTreeMap::from([("bytes".into(), UnitRate::from_whole_micros(2).unwrap())]),
-        ..Default::default()
+    let rate = || {
+        crate::config::RateEntryCfg::of([
+            (busbar_contract::test_units::UNIT_INPUT, 1000),
+            (busbar_contract::test_units::UNIT_OUTPUT, 0),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 1000),
+            (
+                "bytes",
+                UnitRate::from_whole_micros(2).unwrap().nanos_per_unit(),
+            ),
+        ])
     };
     let card = BTreeMap::from([
         ("m".into(), rate()),
@@ -168,7 +181,7 @@ fn admitted_qualified_pool_accrues_and_refunds_the_same_scope_as_a_bare_pool() {
                         .derived_bucket_usage_async(&r.cost, bucket, WINDOW_TOTAL, true, NOW)
                 )
                 .unwrap()
-                .tokens,
+                .unit_count("tokens"),
                 10_000
             );
         }
