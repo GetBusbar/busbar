@@ -397,8 +397,10 @@ impl EndPost for Posted {
 /// The seat's catalog, written in the existing fixture grammar (`crate::tests::pools_grammar`):
 /// one member `m`; the key is granted every item of the seat's scope kind.
 fn routes() -> RequestRoutes {
+    // The seat is the models plane under its own instance: it declares the scope kind `pool` the
+    // key is granted under.
+    crate::tests::bind_llm_plane_as(INSTANCE);
     use crate::config::{self, providers};
-    use crate::plane_driver::provider_catalog::ProviderPlane;
     let grammar = crate::tests::pools_grammar(INSTANCE);
     let definitions = providers::catalog_from_str(
         "provider:\n  protocol: wire\n  base_url: https://upstream.example\n",
@@ -413,22 +415,9 @@ fn routes() -> RequestRoutes {
     let mut resolved = config::resolve_with_provider_planes(
         &deployment,
         &definitions,
-        &[ProviderPlane {
-            instance: INSTANCE.into(),
-            image: "image".into(),
-            protocols: ["wire".into()].into(),
-            schema: r#"{"type":"object","additionalProperties":false}"#.into(),
-            member_paths: vec!["/models/*".into()],
-            group_paths: vec!["/*".into()],
-            words: busbar_contract::member_set::MemberSetWords {
-                set: "pool",
-                sets: "pools",
-                member: "model",
-                members: "models",
-            },
-            want_keys: Vec::new(),
-            settings_schema: None,
-        }],
+        // The models plane owns `upstream_model` on its members (its settings schema states it); a
+        // plane stating no settings schema owns no member key, so the reader would refuse it.
+        &[crate::tests::pools_plane(INSTANCE, &["wire"])],
     )
     .unwrap();
     RequestRoutes::new(

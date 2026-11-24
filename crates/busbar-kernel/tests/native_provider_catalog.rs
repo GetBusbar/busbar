@@ -35,7 +35,18 @@ fn read_model(source: &str) -> Result<MemberCfg, Vec<String>> {
 
 #[test]
 fn configured_model_accepts_its_adopted_dialect_override() {
-    for key in ["protocol", "dialect"] {
+    // ZW-131: `protocol` is the one member key; 1.5.5 had no member-level dialect key, so the
+    // pre-release alias `dialect` is refused as an unknown key.
+    let refused = read_model("provider: deployment\ndialect: second-dialect\n")
+        .expect_err("`dialect` is no member key");
+    assert!(
+        refused
+            .iter()
+            .any(|why| why.contains("unknown field `dialect`")),
+        "{refused:?}"
+    );
+    {
+        let key = "protocol";
         let source =
             format!("provider: deployment\nupstream_model: wire-model\n{key}: second-dialect\n");
         let model =
@@ -105,7 +116,8 @@ fn selected_resource_is_shared_by_actual_direct_and_pool_targets() {
 fn a_member_naming_provider_speaks_its_entrys_protocol_alone() {
     let planes = [plane("chat", &["wire-a", "wire-b"], SCHEMA)];
     let member = "    m1:\n      provider: p\n";
-    for key in ["protocol", "dialect"] {
+    {
+        let key = "protocol";
         let equal = DEPLOY.replace(member, &format!("{member}      {key}: wire-a\n"));
         let result = resolved(CATALOG, &equal, &planes);
         let plan = &result.catalogs["chat"];
