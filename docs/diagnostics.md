@@ -2259,13 +2259,13 @@ This node started as many redirect sign-ins in the current minute as its begin c
 **What to do:** If the traffic is real, spread sign-ins over more nodes; if it is a flood, block its sources upstream. Configure `client_address.trusted_proxies` so per-source limits see real client addresses.
 
 <a id="login-callback-throttled"></a>
-### BUSBAR-4071 — Hosted sign-in callback throttled: the client's source spent its budget
+### BUSBAR-4071 — Hosted sign-in callback throttled: the source or the node spent its budget
 
 - **Severity:** benign_recurring
 - **Since:** 1.6.0
 - **Slug:** `login-callback-throttled`
 
-One client source sent more sign-in callbacks in the minute than its per-source budget, replayed or mismatched ones included (for example one login cookie replayed for its whole life). The callback is answered 429 with Retry-After before the state claim, the store or the plugin is reached. The first refusal per source and minute is logged at warn and audited; later ones log at debug.
+One client source sent more sign-in callbacks in the minute than its per-source budget, replayed or mismatched ones included (for example one login cookie replayed for its whole life), or this node took as many callbacks in the minute as its callback ceiling allows (20 x per_source.max_submissions_per_minute, whatever their sources and also with the per-source limiter disabled; counted apart from sign-in begins, so a begin flood never refuses a callback). The callback is answered 429 with Retry-After before the state claim, the store or the plugin is reached. The first refusal per source and minute (for the ceiling, per minute under source node) is logged at warn and audited; later ones log at debug.
 
 **What to do:** None for a single client. If every user arrives from one address (an ingress or load balancer), configure `client_address.trusted_proxies` so busbar sees the real client address.
 
