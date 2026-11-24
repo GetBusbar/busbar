@@ -2311,7 +2311,10 @@ fn a_client_offer_is_accepted_on_the_requests_route_and_the_local_answer_comes_b
     };
     let host = media_host(&[7]);
     let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
-    let resolver = Resolver::new(&host, None).with_route(7);
+    // A media session is caused only by a verified principal (D-ANON-MINT-NO-DIAL).
+    let resolver = Resolver::new(&host, None)
+        .with_route(7)
+        .with_principal("alice", &[]);
     finish(task.resolve(first, &mut Vec::new(), &resolver, &Quiet)).unwrap();
     assert_eq!(host.seen(), ["accept route=7 offer=v=0 offer"]);
     assert_eq!(
@@ -2340,7 +2343,9 @@ fn an_offer_that_cannot_be_accepted_is_p_rv_failed_with_a_refusal_on_that_exchan
         ..media_host(&[0])
     };
     let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
-    finish(task.resolve(first, &mut Vec::new(), &Resolver::new(&host, None), &Quiet)).unwrap();
+    // A verified caller (D-ANON-MINT-NO-DIAL), so the carrier is reached and its own refusal is what is told.
+    let resolver = Resolver::new(&host, None).with_principal("alice", &[]);
+    finish(task.resolve(first, &mut Vec::new(), &resolver, &Quiet)).unwrap();
     let got = script.got();
     assert_eq!((got[0].0, got[0].1), (FROM_CORE, P_RV_FAILED));
     let (status, code, text) = refusal_of_piece(&got[0].2);
@@ -2377,6 +2382,7 @@ fn the_far_ends_answer_goes_to_the_held_bridge_and_a_mirror_failure_is_p_rv_fail
             mirrored,
             ..media_host(&[0])
         };
+        // A verified caller (D-ANON-MINT-NO-DIAL): its offer reaches the carrier.
         let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
         task.held.insert(
             0,
@@ -2385,7 +2391,8 @@ fn the_far_ends_answer_goes_to_the_held_bridge_and_a_mirror_failure_is_p_rv_fail
                 mirrored,
             }),
         );
-        finish(task.resolve(first, &mut Vec::new(), &Resolver::new(&host, None), &Quiet)).unwrap();
+        let resolver = Resolver::new(&host, None).with_principal("alice", &[]);
+        finish(task.resolve(first, &mut Vec::new(), &resolver, &Quiet)).unwrap();
         (host.seen(), script.got())
     };
     let (seen, got) = remote(None);
