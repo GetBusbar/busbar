@@ -20,14 +20,21 @@
 //! native dial's post-handshake pin check, and the need path's handshake. A read or I/O error, an
 //! alert the peer sends, a protocol fault and the end-of-stream read never write one.
 //!
-//! Lines and records are rate-limited together per (host, reason) so a retry storm writes one a
-//! minute; the limiter never makes the audit silently lossy: every repeat it holds is counted, and
-//! the next record (and line) written for that key states `suppressed=<n>`, the repeats held since
-//! the previous one. A key the limiter forgets to stay within its bound (4096 keys) still holding a
-//! count is reported in one summary record per action (`dest:*:...:suppressed=<n>`) as it goes.
+//! Lines and records are rate-limited together per (host, reason), a refused handshake's reason
+//! being its trigger, so a retry storm writes one a minute and one trigger never silences another;
+//! and every 5047 and 5051 row together is held to ONE budget per minute (`cold::egress::BUDGET`),
+//! because a host is chosen by whoever dials (a plugin's open-web need names its own) and distinct
+//! hosts must not each buy a durable row. The limiter never makes the audit silently lossy: every
+//! repeat it holds is counted, and the next record (and line) written for that key states
+//! `suppressed=<n>`, the repeats held since the previous one; what no key's own record states (the
+//! count of a key whose minute is over and is not refused again, a key forgotten to stay within the
+//! 4096 it remembers, the rows the budget refused) is written in one summary record per action,
+//! `dest:*:...:suppressed=<n>:over_budget=<n>`, as it goes, on the root's timer pass
+//! ([`flush_held`]) and at the orderly shutdown. A flood of new hosts never resets a host still in
+//! force: past the bound only keys whose minute is over are forgotten.
 //! The line's reason is the handshake's words bounded by the one bounding the kernel's `upstream_untrusted`
 //! line and `/stats` reason also use (`busbar_kernel::diagnostics::bounded_words`): at most 256
-//! characters, control characters and newlines escaped. No record or line carries a certificate
+//! characters, control characters, newlines and bidi or invisible format characters escaped. No record or line carries a certificate
 //! body, the peer's key, a credential or any part of the caller's request. The lines, records and
 //! limiter are cold (`crate::cold::egress`): they run only when a dial is refused or fails.
 
