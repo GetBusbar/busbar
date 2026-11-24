@@ -4,6 +4,10 @@
 //! `governance` off-path code, one section per governance area: what runs once per boot,
 //! recovery, configuration or operator-issued control-plane operation, never per request.
 
+// M10 cold path (plan step C1), wired at SW: test-only until then, as the dead-code escape
+// ratchet (tests/arch/escapes.json) admits no new `expect(dead_code)`.
+#[cfg(test)]
+pub(crate) mod correction_candidate;
 pub(crate) mod drain;
 pub(crate) mod ledger;
 pub(crate) mod ledger_correction;
