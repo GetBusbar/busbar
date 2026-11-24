@@ -262,6 +262,20 @@ impl StoreRecords {
                 if !writes {
                     return Ok(CommitOutcome::Applied);
                 }
+                // A relative TTL is stamped from a store clock read taken after the judgement, not
+                // from the predicate read's clock, which is older by a round trip and by whatever
+                // the commit waited: a replay claim must not expire that much early. The commit
+                // path carries no clock guard of its own, so this keeps dev's stamp age exactly
+                // (RECORDS-CLOCK binding 1); a bare commit's clock already is such a read.
+                let stamp = if !seen.is_empty()
+                    && ops
+                        .iter()
+                        .any(|op| matches!(op.kind, Kind::Put(_, ttl_s) if ttl_s != 0))
+                {
+                    self.now().await?
+                } else {
+                    now
+                };
                 Request {
                     op: self.operation().await?,
                     predicates: seen
@@ -279,7 +293,7 @@ impl StoreRecords {
                             Kind::Put(value, ttl_s) => Some(Mutation::Put {
                                 schema: RECORDS.to_string(),
                                 key: op.key.clone(),
-                                value: envelope(expiry(now, ttl_s), value),
+                                value: envelope(expiry(stamp, ttl_s), value),
                             }),
                             Kind::PutUntil(value, until) => Some(Mutation::Put {
                                 schema: RECORDS.to_string(),
