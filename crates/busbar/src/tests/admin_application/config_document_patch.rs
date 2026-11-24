@@ -1424,3 +1424,53 @@ async fn test_admin_v1_config_settings_unopened_plane_write_refused_on_ephemeral
     drop(fixture);
     println!("{WITNESS}");
 }
+
+/// SEC-01 follow-up (2): a document edit that writes `upstream_credentials: passthrough` on a plane
+/// that does not take a caller's own upstream key (the agents plane) is refused by resolve, and the
+/// operator is told why: the 4xx names `upstream_credentials: passthrough`, not only generic text.
+/// Nothing is installed and nothing is written to the overlay.
+#[cfg(linked_section_agents)]
+#[tokio::test]
+async fn test_admin_v1_config_document_passthrough_refusal_names_its_reason() {
+    const CHILD: &str = "BUSBAR_ADMIN_DOCUMENT_PASSTHROUGH_REASON_CHILD";
+    const WITNESS: &str = "document passthrough refusal assertions completed";
+    if ran_in_child(CHILD, WITNESS) {
+        return;
+    }
+    let fixture = configured_admin("admin-document-passthrough-reason", |rules| rules, false).await;
+    let client = crate::root::test_plugins::operator_client();
+    let endpoint = format!("http://{}/api/v1/admin/config/settings", fixture.addr);
+    let before = fixture.handle.load();
+    let response = put(
+        &client,
+        &endpoint,
+        &current_etag(&client, &endpoint).await,
+        &patch(
+            "/agents",
+            json::json!({"format": 2, "upstream_credentials": "passthrough"}),
+        ),
+    )
+    .await;
+    let status = response.status();
+    let body = response.text().await.unwrap();
+    assert!(
+        status.is_client_error(),
+        "an agents passthrough edit is refused as the operator's error: {status}: {body}"
+    );
+    assert!(
+        body.contains("upstream_credentials: passthrough"),
+        "the refusal names its reason, not only generic text: {body}"
+    );
+    assert!(
+        Arc::ptr_eq(&before, &fixture.handle.load()),
+        "no generation installed"
+    );
+    assert!(
+        busbar_kernel::config::overlay::read_async(&fixture.overlay)
+            .await
+            .is_none_or(|doc| doc.document_patch.is_none()),
+        "nothing was written to the overlay"
+    );
+    drop(fixture);
+    println!("{WITNESS}");
+}
