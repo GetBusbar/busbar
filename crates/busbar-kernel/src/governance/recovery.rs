@@ -452,6 +452,23 @@ impl RecoveryBook {
         Ok(event)
     }
 
+    /// K4A: the custody fact `stage` records for a revision-0 Intent it builds, for one built
+    /// outside the book by a live terminal seal. Only an unselected, unadopted operation is
+    /// marked: a selection replayed or adopted from the Store keeps its unknown landing.
+    fn mark_sent_here(&self, event: &RecoveryEvent) {
+        if event.revision != 0
+            || event.state != RecoveryState::Intent
+            || event.first_sent_at_ms.is_none()
+        {
+            return;
+        }
+        let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = entries.entry(event.operation_id).or_default();
+        if entry.selected.is_none() && entry.adoption.is_none() {
+            entry.sent_here = true;
+        }
+    }
+
     pub(crate) async fn keep(&self, event: &RecoveryEvent) -> Result<(), RecoveryError> {
         let sink = self
             .sink
@@ -1347,10 +1364,24 @@ impl super::GovState {
 
     /// One keep phase of a flush pass (SHUTDOWN-HANG F3.1, F3.3): every event in one sink call, a
     /// result per event in order. A batch of one is `keep_recovery_event`.
+    ///
+    /// K4A: `sent_here[i]` states that `events[i]` comes from a terminal vector this process
+    /// sealed (a live terminal snapshot). Such an unselected revision-0 Intent with a first-send
+    /// time is marked sent here, as `RecoveryBook::stage` marks one it builds. Every other event,
+    /// a terminal replayed from the Store or an adopted selection, keeps its unknown landing.
     pub(crate) async fn keep_recovery_events(
         &self,
         events: &[RecoveryEvent],
+        sent_here: &[bool],
     ) -> Vec<super::RecordStoreResult<()>> {
+        debug_assert_eq!(events.len(), sent_here.len());
+        for (event, _) in events
+            .iter()
+            .zip(sent_here)
+            .filter(|(_, sent_here)| **sent_here)
+        {
+            self.recovery_book.mark_sent_here(event);
+        }
         self.recovery_book.keep_batch(events).await
     }
 }
