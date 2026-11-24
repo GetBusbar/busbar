@@ -14,7 +14,6 @@ pub use crate::abi::sdk::inspection_wire as inspection;
 pub mod observe;
 pub mod rendering;
 pub mod route;
-pub mod ticket;
 
 /// The seven kind WORDS: what a signed manifest's `kind` states, one per [`KindCode`]
 pub mod kind {
