@@ -30,6 +30,7 @@ pub mod budget;
 pub mod liveness;
 pub mod paths;
 pub mod proof;
+pub mod target;
 
 pub use paths::{Path, Paths};
 
