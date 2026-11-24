@@ -510,3 +510,65 @@ impl tracing::Subscriber for Capture {
     fn enter(&self, _: &tracing::span::Id) {}
     fn exit(&self, _: &tracing::span::Id) {}
 }
+
+/// R1-CHECK-ENDPOINTS points 1 and 5 on a resolved value: it names a host only as an absolute URL, a `host:port`
+/// or an IP literal (a bare name, or `user@host` with no scheme, names nothing), and only in the canonical form
+/// the freeze dials (ASCII letters, digits, `-` and `.`, any case): a percent-encoded host is never decoded, so
+/// no unwiped decode of a resolved secret is made.
+#[test]
+fn a_resolved_value_names_a_host_only_as_a_canonical_url_or_host_port() {
+    for value in [
+        "db.internal",
+        "ops@db.internal",
+        "postgres://u:p@db%2Einternal:5432/x",
+    ] {
+        let outcome = check(AT_SECRET, REFERENCE, "named", Some(value));
+        let text = refusal(&outcome);
+        assert!(
+            text.starts_with("auth.reach (module reach-secret-position) declares"),
+            "{value}: {text}"
+        );
+        assert!(outcome.frozen.is_empty(), "{value}: nothing frozen");
+    }
+    let upper = check(
+        AT_SECRET,
+        REFERENCE,
+        "named",
+        Some("postgres://u:p@DB.Internal:5432/x"),
+    );
+    assert_eq!(
+        upper.result.as_ref().ok(),
+        Some(&vec!["db.internal:5432".to_owned()]),
+        "{:?}",
+        upper.result.as_ref().err()
+    );
+}
+
+/// R1-CHECK-ENDPOINTS point 4: `--validate` never says Ok for what it did not judge. A private-reach endpoint
+/// only an unresolvable secret reference may name is reported, per endpoint, as not judged and resolved at open
+/// (fixed core text, no host), and the open still judges it.
+#[test]
+fn validate_reports_a_deferred_endpoint_as_not_judged() {
+    let custody = Arc::new(Custody {
+        frozen: Mutex::new(Vec::new()),
+    });
+    let registry = registry(&custody);
+    let config = br#"{"url":{"env":"OPS_DB_URL"},"declare":"named"}"#;
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let result = tracing::subscriber::with_default(Capture(Arc::clone(&logs)), || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("runtime")
+            .block_on(registry.check(&spec(AT_SECRET, config)))
+    });
+    result.expect("--validate defers the comparison");
+    let logs = logs.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let notes: Vec<&String> = logs
+        .iter()
+        .filter(|line| line.contains("not judged: resolved at open"))
+        .collect();
+    assert_eq!(notes.len(), 1, "one note per deferred endpoint: {logs:?}");
+    assert!(notes[0].contains("auth.reach"), "{}", notes[0]);
+    assert_no_value(notes[0], "the note");
+}
