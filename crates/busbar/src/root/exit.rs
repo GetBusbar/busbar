@@ -237,6 +237,15 @@ fn failed(writer: &str, reason: &str) {
     );
 }
 
+/// A test's first step when it needs a dropped-in plugin library (`test_host::needs_dropped_in_plugins`): where
+/// the platform cannot load one the test ends here, through this module's [`exit`], handed to the test host,
+/// so the loader has no exit of its own.
+#[cfg(test)]
+pub(crate) fn needs_dropped_in_plugins(needs: &str) {
+    busbar_plugin_loader::test_host::hand_in_exit(exit);
+    busbar_plugin_loader::test_host::needs_dropped_in_plugins(needs);
+}
+
 #[cfg(test)]
 #[path = "tests/exit.rs"]
 mod tests;
