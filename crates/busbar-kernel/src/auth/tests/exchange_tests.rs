@@ -659,3 +659,30 @@ async fn a_successful_exchange_admission_writes_no_refusal_row() {
         assert!(rows_for(&f.resource(reason)).await.is_empty(), "{reason}");
     }
 }
+
+#[tokio::test]
+async fn suppressed_exchange_refusal_repeats_are_counted_not_lost() {
+    crate::audit::auditlog::ensure_global_audit_stream_registered().await;
+    const S: u64 = 1_000_000_000;
+    let f = Fixture::new("count");
+    let at =
+        |secs: u64| audit_exchange_refusal_at(&ExchangeError::Unbound, &f.module, &f.id, secs * S);
+    at(100);
+    at(101);
+    at(130);
+    at(159);
+    assert_eq!(
+        rows_for(&f.resource("unbound")).await.len(),
+        1,
+        "one row for the window"
+    );
+    at(161);
+    let rows = rows_for(&f.resource("unbound;suppressed=3")).await;
+    assert_eq!(rows.len(), 1, "the next row states suppressed=3: {rows:?}");
+    at(230);
+    assert_eq!(
+        rows_for(&f.resource("unbound")).await.len(),
+        2,
+        "the count was reset after it was stated"
+    );
+}
