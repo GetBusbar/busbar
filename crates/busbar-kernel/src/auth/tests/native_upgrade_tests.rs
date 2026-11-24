@@ -378,14 +378,14 @@ fn arrival_at(
     let mut head = crate::inbound::Head::default();
     head.method = "GET".into();
     head.target = target.into();
-    head.fields = vec![
+    let mut lines: Vec<(String, Vec<u8>)> = vec![
         ("connection".into(), b"Upgrade".to_vec()),
         ("upgrade".into(), b"websocket".to_vec()),
     ];
     for (name, value) in fields {
-        head.fields
-            .push(((*name).into(), value.as_bytes().to_vec()));
+        lines.push(((*name).into(), value.as_bytes().to_vec()));
     }
+    head.fields = lines.into();
     let (request, owner) = f
         .connection
         .head(

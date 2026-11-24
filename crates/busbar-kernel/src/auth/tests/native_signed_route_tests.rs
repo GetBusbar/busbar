@@ -381,7 +381,7 @@ fn arrival(
                 let mut head = crate::inbound::Head::default();
                 head.method = "POST".into();
                 head.target = "/hooks/provider".into();
-                head.fields = fields;
+                head.fields = fields.into();
                 head
             },
             f.budget.try_enter(AdmissionClass::Data).unwrap(),
