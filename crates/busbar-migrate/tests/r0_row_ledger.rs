@@ -1294,7 +1294,7 @@ fn r0_row_ledger_the_1_5_5_lane_column_spelling_converts_with_every_value_identi
         })
         .flat_map(|cell| cell.lanes.iter().map(|(lane, _)| lane.as_str()))
         .collect();
-    lanes.sort_unstable();
+    lanes.sort();
     assert_eq!(lanes, ["claude", "gpt-4o"], "{written:?}");
     // Everything consumed: IMPORT is empty, as after any completed records step.
     assert!(

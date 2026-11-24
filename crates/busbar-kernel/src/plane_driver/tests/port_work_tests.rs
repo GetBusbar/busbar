@@ -533,7 +533,7 @@ async fn a_pending_open_keeps_quota_until_its_caller_is_dropped_and_the_store_ke
     assert_eq!(core.pending_operations().unwrap(), 0);
     let recovered = work.recoverable(&caller).await.unwrap();
     let mut targets: Vec<_> = recovered.iter().map(RecoveryWork::target).collect();
-    targets.sort_unstable();
+    targets.sort();
     assert_eq!(targets, ["/jobs/1", "/jobs/2"]);
 }
 

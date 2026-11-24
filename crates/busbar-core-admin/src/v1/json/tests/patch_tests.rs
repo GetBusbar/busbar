@@ -229,6 +229,7 @@ fn hook_admin_writes_require_canonical_module_and_phase() {
 /// and the view's limit written back in the compact form is the same group. It runs in a child
 /// process: the made-up sum it installs joins that process's one list of units, which the
 /// generated forms read, and never reaches the document the other tests generate.
+#[cfg(feature = "openapi-schema")]
 #[test]
 fn a_budget_of_a_unit_round_trips_through_the_admin_write_and_read_paths() {
     use serde_json::json;
