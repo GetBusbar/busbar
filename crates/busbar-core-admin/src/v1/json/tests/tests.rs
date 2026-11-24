@@ -98,6 +98,46 @@ fn openapi_doc_is_31_and_v1_prefixed() {
     );
 }
 
+/// O2 / C5: a document member built from a declared plane word is omitted where no plane declares
+/// one. This crate's test process seats no plane, so its document must still name no member "" and
+/// require none: the whole document, not one form.
+#[cfg(feature = "openapi-schema")]
+#[test]
+fn openapi_document_names_no_empty_member_where_no_plane_is_seated() {
+    fn walk(at: &str, value: &serde_json::Value, found: &mut Vec<String>) {
+        match value {
+            serde_json::Value::Object(members) => {
+                for (key, member) in members {
+                    if key.is_empty() {
+                        found.push(format!("{at}/\"\""));
+                    }
+                    if key == "required"
+                        && member
+                            .as_array()
+                            .is_some_and(|items| items.iter().any(|item| item.as_str() == Some("")))
+                    {
+                        found.push(format!("{at}/required names \"\""));
+                    }
+                    walk(&format!("{at}/{key}"), member, found);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    walk(&format!("{at}/{index}"), item, found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let doc = openapi_doc();
+    let mut found = Vec::new();
+    walk("", &doc, &mut found);
+    assert!(
+        found.is_empty(),
+        "the document names an empty member where no plane declares its word: {found:#?}"
+    );
+}
+
 #[cfg(feature = "openapi-schema")]
 #[test]
 fn emit_openapi_artifact() {
