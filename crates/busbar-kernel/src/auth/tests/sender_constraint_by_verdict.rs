@@ -29,8 +29,6 @@ fn deployment(linked: bool) -> Arc<crate::state::App> {
         keys_in_chain: false,
         native: false,
         chain: Vec::new(),
-        readers: Vec::new(),
-        reader_by_carrier: Default::default(),
         carriers: vec![AUTHORIZATION],
         issued: crate::issued::IssuedShapes::default(),
     });
