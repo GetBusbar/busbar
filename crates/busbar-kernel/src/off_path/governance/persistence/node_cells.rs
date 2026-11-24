@@ -28,8 +28,11 @@
 //!   `N | NODE_USAGE | bucket | window_be8` returns every node's rows of that bucket-window.
 //!
 //! VALUE: `0x01 | scale(1) | total_i128_be16` (18 bytes). The scale is 0 for request counters
-//! (whole requests) and 6 for unit counters (exact micro-units, `Count` mantissas). Totals are
-//! never negative; a sum that leaves i128 is an error, never a wrap or a clamp.
+//! (whole requests) and 6 for unit counters (exact micro-units, `Count` mantissas). A stored total is
+//! SIGNED (a correction debits another node's usage in the correcting node's own row); readers sum
+//! every node before they check, and only the sum is never negative. The writer below still refuses
+//! a negative own total until the step that writes corrections lifts it. A sum that leaves i128 is
+//! an error, never a wrap or a clamp.
 use std::collections::{BTreeMap, BTreeSet};
 
 use busbar_contract::{
@@ -331,7 +334,9 @@ fn decode_total(counter: &Counter, bytes: &[u8]) -> RecordStoreResult<i128> {
     let total = <[u8; 16]>::try_from(rest)
         .map(i128::from_be_bytes)
         .map_err(|_| corrupt())?;
-    if *scale != counter.scale() || total < 0 {
+    // Signed: a correction of usage another node accrued is a negative delta in the correcting
+    // node's own row (money doctor decision 1). Readers sum every node first and check the sum.
+    if *scale != counter.scale() {
         return Err(corrupt());
     }
     Ok(total)
