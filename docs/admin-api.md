@@ -195,36 +195,48 @@ means rows are missing inside the range. In the fleet view `returned_*` and
 
 **Rows that arrive behind a cursor are served, never skipped** (revision 24). A row can arrive
 behind a cursor already handed out: a fork of a `seq` the reader read (evidence of split brain, a
-restored node or tampering), a lagging node's row stamped below the cursor, or a whole chain whose
-clock is behind. An ascending cursor therefore carries, for every chain with rows behind it, the
-chain's newest row it passed and a fixed-size count and digest of that chain's off-line rows (rows
-not on the `prev_hash` line of that row). When a read finds them changed, it re-reads that chain:
-every such row of it behind the cursor, in `(seq, hash)` order, first on the page, before any row
+restored node or tampering), a lagging node's row stamped below the cursor, a row its node
+committed out of order (filling a gap in what the reader passed, or below it), or a whole chain
+whose clock is behind. An ascending cursor therefore carries, for every chain with rows behind it,
+the runs of that chain's `prev_hash` line it passed (at most 8 per chain, each its newest row and
+the lowest `seq` it reaches) and a fixed-size count and digest of the chain's other rows behind it.
+A row arriving later lies off every run (a run never reaches below its lowest `seq`), so it
+changes that count and digest. When a read finds them changed, it re-reads that chain: every row
+of it behind the cursor off the runs, in `(seq, hash)` order, first on the page, before any row
 past the cursor. The page then says `late: true`, and `late_rows` (a decimal string) counts those
-first items, which are out of time order. Rows the reader already holds may repeat, byte-identical;
-none is skipped: the fleet view is at-least-once, the chain view (`chain=`) delivers each `(seq,
-hash)` once except on such a re-read. A re-read resumes where its page ended, so a reader always
-finishes it; a row arriving during it is served by it or by exactly one more re-read. A chain
-holding more than 32 such rows is served complete, its line too, in `(seq, hash)` order, with
-`overflow: true`, so the reader can rebuild it whole. No re-read ends in `410 cursor_expired`. Each
-re-read logs one WARN naming the chain, and every row served this way counts in
-`busbar_audit_late_rows_served_total{view}` (`fleet` or `chain`): alert on any increase.
+first items, which are out of time order. A row that fills a gap is served once. Rows the reader
+already holds may repeat, byte-identical (the other forks of a re-read chain, and the rows of a
+chain with more than 8 gaps below its eighth run); none is skipped: the fleet view is
+at-least-once, the chain view (`chain=`) delivers each `(seq, hash)` once except on such a
+re-read. A re-read resumes where its page ended, so a reader always finishes it; a row arriving
+during it is served by it or by exactly one more re-read. A chain holding more than 32 such rows is
+served complete, its line too, in `(seq, hash)` order, with `overflow: true`, so the reader can
+rebuild it whole. No re-read ends in `410 cursor_expired`. Each re-read logs one WARN naming the
+chain, and every row served this way counts in `busbar_audit_late_rows_served_total{view}`
+(`fleet` or `chain`): alert on any increase.
 
-**The feed cursor.** An ascending page's `next_cursor` is `k2.audit.<filter-digest>.<base64url>`:
+**The feed cursor.** Every `/audit` `next_cursor` is `k2.audit.<filter-digest>.<base64url>`:
 opaque binary, encoded once, tagged (HMAC-SHA256) with a key derived from `auth.signing_key`, for
-the read and filters it was issued under. Every node with the same signing key accepts it; no
-cursor state is kept on a server. An edited cursor, or one sent with other filters, is `400
+the read and filters it was issued under. It is signed, not encrypted: a client can read the chain
+names, counts and row hashes in it. Every node with the same signing key accepts it; no cursor
+state is kept on a server. An edited cursor, or one sent with other filters, is `400
 invalid_request` (`malformed_cursor` or `cursor_mismatch`), never interpreted. After a signing-key
 rotation the cursors of the last 16 keys stay accepted. A node without a signing key tags with one
 random key per process: its cursors do not survive a restart (`400 malformed_cursor`: restart the
 walk). The cursor grows with the number of chains behind it (about 60 bytes each). `?cursor=`
 carries at most 2048 bytes; a longer cursor is sent in the `X-Busbar-Cursor` request header instead
-(any cursor may be), never in both (`400 malformed_cursor`). Cursors from before revision 24 (`k1`
-on `/audit`) and the `oldest_available` of a `410` keep their old meaning: they resume strictly
-after their position, and their first page answers a `k2` cursor. On the `/audit/stream` event
-stream the id of the last event of each batch is such a full cursor (tagged for that chain's
-stream); the ids of the other events are plain positions, which resume like a pre-revision-24
-cursor. Resume with the last id you received.
+(any cursor may be), never in both (`400 malformed_cursor`); the header carries at most 64 KiB, and
+the server never mints a cursor past 60 KiB. Where the cursor a fleet page would carry does not fit
+(about a thousand chains behind it), no cursor is minted and nothing is served: the read is `409
+conflict` with `error.reason: cursor_capacity`; read each chain with `chain=` (one chain's cursor
+always fits), as `/audit/stream` does. There is one cursor format: a `k1` cursor on `/audit` (every
+cursor from before revision 24) is never read: ascending, it is `410 cursor_expired` with
+`details.oldest_available`, a `k2` cursor that restarts the walk from the oldest retained row;
+descending, it is `400 malformed_cursor` (restart the walk without `cursor`). The
+`oldest_available` of every `410` is a `k2` cursor too. On the `/audit/stream` event stream every
+event id is such a full cursor after its event (tagged for that chain's stream), so a reconnect
+after any event resumes exactly after it; an id from before revision 24 is answered `410
+cursor_expired` with an `oldest_available` that restarts the stream.
 
 
 `GET /audit/range?from=F&to=T` reads the **separate sealed unit audit chain**, in

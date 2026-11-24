@@ -12,7 +12,8 @@
 //! A sort key that is already opaque base64url binary (the `/audit` feed cursor) is carried as
 //! `k2.<op>.<filter-digest>.<base64url>`, encoded once, never hex over base64. Such a list takes
 //! a cursor of at most 2048 bytes in the URL and a longer one only in the `X-Busbar-Cursor`
-//! request header ([`window_with`]).
+//! request header ([`window_with`]). Such a list mints only `k2` and never reads a `k1` cursor bound
+//! to it ([`Window::legacy`]: one from before it did); it answers that list's restart instead.
 //!
 //! `limit` has one rule on every list: absent is the list's default; a decimal integer is clamped
 //! to `1..=LIST_LIMIT_MAX`; anything else (`abc`, `-1`, `2.5`, empty) is 400 `invalid_query_value`.
@@ -106,6 +107,9 @@ pub const CURSOR_HEADER: &str = "x-busbar-cursor";
 
 /// The longest cursor [`CURSOR_HEADER`] carries.
 pub const HEADER_CURSOR_MAX: usize = 64 * 1024;
+
+// The header carries every cursor `/audit` mints: the kernel's longest key in its `k2` wrapper.
+const _: () = assert!(HEADER_CURSOR_MAX >= busbar_kernel::audit::cursor::KEY_MAX + 256);
 
 #[cfg(feature = "fuzz")]
 fn decode(raw: &str) -> Option<(&str, &str, String)> {

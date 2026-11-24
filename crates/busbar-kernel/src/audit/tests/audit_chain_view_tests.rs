@@ -1292,7 +1292,7 @@ const CURSOR_CAP: usize = 64 * 1024;
 
 /// The key the server mints for `position` under `scope`, or `None` where it refuses to mint one.
 fn minted(position: &AuditPosition, scope: &str) -> Option<String> {
-    Some(position.key_in(scope))
+    position.mint(scope)
 }
 
 /// Designer 2 CHANGE (13:28) point 3: the server never mints a cursor it would refuse. Over 2,000
@@ -1346,4 +1346,116 @@ fn a_fleet_cursor_over_2000_chains_never_outgrows_its_cap() {
         after = Some(at);
     }
     panic!("the walk did not finish");
+}
+
+/// Designer 2 CHANGE (13:28) point 3, the worst case: evidence of the largest shape a cursor can
+/// carry (every chain with the most runs, the largest counts and floors, a re-read in progress with
+/// a marker, overflowed) under the longest position (a fork hash and a fleet restart), over ever
+/// more chains. The key minted is always within its cap, or none is minted at all; a key minted
+/// reads back exactly.
+#[test]
+fn the_worst_case_cursor_encodes_within_its_cap() {
+    use crate::audit::cursor::{
+        ChainEvidence, CursorEvidence, ForkPass, Segment, KEY_MAX, MAX_SEGMENTS,
+    };
+    let scope = "audit.0123456789abcdef";
+    let far = || AuditPosition {
+        at_ms: u64::MAX,
+        chain: format!("node_{:016x}", u64::MAX),
+        seq: u64::MAX,
+        fork_hash: Some("f".repeat(64)),
+        ..AuditPosition::default()
+    };
+    let worst = |chains: u64| AuditPosition {
+        fleet_resume: Some(Box::new(far())),
+        evidence: Some(Box::new(CursorEvidence {
+            chains: (0..chains)
+                .map(|i| ChainEvidence {
+                    chain: format!("node_{i:016x}"),
+                    segments: vec![
+                        Segment {
+                            head: [0xff; 16],
+                            floor: u64::MAX,
+                        };
+                        MAX_SEGMENTS
+                    ],
+                    forks: u64::MAX,
+                    digest: [0xff; 16],
+                    pass: Some(ForkPass {
+                        marker: Some((u64::MAX, "f".repeat(64))),
+                        forks: u64::MAX,
+                        digest: [0xff; 16],
+                        overflow: true,
+                    }),
+                })
+                .collect(),
+        })),
+        ..far()
+    };
+    let mut fitted = 0;
+    for chains in [0, 1, 10, 50, 100, 150, 200, 1000, 2000] {
+        let position = worst(chains);
+        match position.mint(scope) {
+            Some(key) => {
+                assert!(key.len() <= KEY_MAX, "{chains} chains: {} bytes", key.len());
+                assert_eq!(AuditPosition::parse_in(&key, scope), Some(position));
+                fitted = chains;
+            }
+            None => assert!(chains > 0, "a cursor with nothing behind it always fits"),
+        }
+    }
+    assert!(
+        fitted >= 100,
+        "the worst shape still fits a hundred chains ({fitted})"
+    );
+    assert_eq!(
+        worst(2000).mint(scope),
+        None,
+        "past its cap, none is minted"
+    );
+    // A key longer than the cap is refused unread.
+    let long = format!("v4:{}", "A".repeat(KEY_MAX));
+    assert_eq!(AuditPosition::parse_in(&long, scope), None);
+}
+
+/// The gap bound ([`crate::audit::cursor::MAX_SEGMENTS`]), its defined behaviour: node_a holds
+/// every odd seq 1..=19 (ten runs of its line, two past the eight a cursor names, so 1 and 3 ride
+/// in the digest). Late, seq 2 fills a gap below the last named run and seq 18 one inside them.
+/// Both are delivered, flagged late; the rows below the last named run repeat with them
+/// (byte-identical), none is skipped, and the reader finishes. Both views.
+#[test]
+fn a_chain_with_more_gaps_than_a_cursor_names_repeats_never_skips() {
+    let held: Vec<AuditEntry> = (1..=19u64)
+        .step_by(2)
+        .map(|seq| row("node_a", seq, seq * 1000, &format!("a.{seq}")))
+        .collect();
+    let mut rows = held.clone();
+    rows.extend([
+        row("node_a", 2, 2000, "a.2"),
+        row("node_a", 18, 18_000, "a.18"),
+    ]);
+    for chain in [None, Some("node_a")] {
+        let query = &AuditQuery {
+            chain,
+            limit: 10,
+            ..Default::default()
+        };
+        let first = store_page(&held, query);
+        assert_eq!(first.items.len(), 10);
+        let pages = read_to_end(
+            |after| store_page(&rows, &AuditQuery { after, ..*query }),
+            first.last_position.clone(),
+            10,
+        );
+        let served: Vec<&str> = pages.iter().flat_map(|page| actions(page)).collect();
+        assert_eq!(
+            served,
+            ["a.1", "a.2", "a.3", "a.18"],
+            "{chain:?}: every late row, with the rows below the last named run"
+        );
+        assert!(pages.iter().all(|page| page.late), "{chain:?}");
+        let mut union = vec![first];
+        union.extend(pages);
+        assert_union_holds(&union, &rows);
+    }
 }
