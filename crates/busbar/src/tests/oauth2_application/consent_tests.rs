@@ -56,7 +56,7 @@ pub(super) async fn serve_at(scopes: &[&str]) -> (String, String, ServedAdmin) {
         "public_url": origin,
         "issuer": oauth.authoring(&busbar_kernel::seal::acquire()),
         // The protected resource the issuer issues for (its audience); with none it issues nothing.
-        "tools": { "canonical_uri": origin },
+        "tools": { "format": 2, "canonical_uri": origin },
         "store": { "module": store_module, "settings": store_settings },
         "plugins": crate::root::test_plugins::config_document(&trusted()),
         // The deliberate public posture on the data listener: the anonymous caller, bound to a key (an
