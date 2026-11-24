@@ -70,10 +70,10 @@ fn rig() -> Rig {
     ]);
     let rate = || {
         crate::config::RateEntryCfg::of([
-            (busbar_contract::records::UNIT_INPUT, 1000),
-            (busbar_contract::records::UNIT_OUTPUT, 0),
-            (busbar_contract::records::UNIT_CACHE_READ, 0),
-            (busbar_contract::records::UNIT_CACHE_WRITE, 1000),
+            (busbar_contract::test_units::UNIT_INPUT, 1000),
+            (busbar_contract::test_units::UNIT_OUTPUT, 0),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 1000),
             (
                 "bytes",
                 UnitRate::from_whole_micros(2).unwrap().nanos_per_unit(),

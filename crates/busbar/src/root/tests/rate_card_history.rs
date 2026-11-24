@@ -14,10 +14,10 @@ fn card(input: f64, fee: i64) -> CardFields {
                     .expect("a whole number of nano-units")
             };
             RateEntryCfg::of([
-                (busbar_contract::records::UNIT_INPUT, nanos(input)),
-                (busbar_contract::records::UNIT_OUTPUT, nanos(input * 2.0)),
-                (busbar_contract::records::UNIT_CACHE_READ, 0),
-                (busbar_contract::records::UNIT_CACHE_WRITE, nanos(input)),
+                (busbar_contract::test_units::UNIT_INPUT, nanos(input)),
+                (busbar_contract::test_units::UNIT_OUTPUT, nanos(input * 2.0)),
+                (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+                (busbar_contract::test_units::UNIT_CACHE_WRITE, nanos(input)),
             ])
         })])),
         per_request_fee: fee,

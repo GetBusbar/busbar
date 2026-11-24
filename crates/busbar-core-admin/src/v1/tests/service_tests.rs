@@ -583,12 +583,12 @@ mod dated_rate_card_history {
                 LANE,
                 [
                     (
-                        busbar_contract::records::UNIT_INPUT,
+                        busbar_contract::test_units::UNIT_INPUT,
                         Some((micro_per_token * 1000.0).round() as u64),
                     ),
-                    (busbar_contract::records::UNIT_OUTPUT, Some(0)),
-                    (busbar_contract::records::UNIT_CACHE_READ, Some(0)),
-                    (busbar_contract::records::UNIT_CACHE_WRITE, Some(0)),
+                    (busbar_contract::test_units::UNIT_OUTPUT, Some(0)),
+                    (busbar_contract::test_units::UNIT_CACHE_READ, Some(0)),
+                    (busbar_contract::test_units::UNIT_CACHE_WRITE, Some(0)),
                 ],
             )]),
             0,
@@ -599,10 +599,10 @@ mod dated_rate_card_history {
         let rates = std::collections::BTreeMap::from([(
             LANE.to_string(),
             busbar_kernel::config::RateEntryCfg::of([
-                (busbar_contract::records::UNIT_INPUT, 1000),
-                (busbar_contract::records::UNIT_OUTPUT, 0),
-                (busbar_contract::records::UNIT_CACHE_READ, 0),
-                (busbar_contract::records::UNIT_CACHE_WRITE, 0),
+                (busbar_contract::test_units::UNIT_INPUT, 1000),
+                (busbar_contract::test_units::UNIT_OUTPUT, 0),
+                (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+                (busbar_contract::test_units::UNIT_CACHE_WRITE, 0),
             ]),
         )]);
         busbar_kernel::cost::CostModel::resolve_parts(
@@ -1353,17 +1353,18 @@ fn an_admin_view_shows_only_declared_public_setting_values() {
 #[test]
 fn fractional_metering_row_matches_canonical_tally_and_keeps_numeric_json() {
     use busbar_contract::count::Count;
-    use busbar_contract::records::{MeteringRow, UNIT_INPUT};
+    use busbar_contract::records::MeteringRow;
+    use busbar_contract::test_units::UNIT_INPUT;
     use busbar_kernel::cost::{CostModel, Tally, STANDARD_TIER_BP};
     use std::collections::BTreeMap;
     let cost = CostModel::resolve_parts(
         Some(&BTreeMap::from([(
             "fractional-model".into(),
             busbar_kernel::config::RateEntryCfg::of([
-                (busbar_contract::records::UNIT_INPUT, 16000),
-                (busbar_contract::records::UNIT_OUTPUT, 0),
-                (busbar_contract::records::UNIT_CACHE_READ, 0),
-                (busbar_contract::records::UNIT_CACHE_WRITE, 16000),
+                (busbar_contract::test_units::UNIT_INPUT, 16000),
+                (busbar_contract::test_units::UNIT_OUTPUT, 0),
+                (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+                (busbar_contract::test_units::UNIT_CACHE_WRITE, 16000),
             ]),
         )])),
         0,
@@ -1420,17 +1421,18 @@ fn fractional_metering_row_matches_canonical_tally_and_keeps_numeric_json() {
 #[test]
 fn submicro_metering_rows_project_once_per_final_usage_view() {
     use busbar_contract::count::Count;
-    use busbar_contract::records::{MeteringRow, UNIT_INPUT};
+    use busbar_contract::records::MeteringRow;
+    use busbar_contract::test_units::UNIT_INPUT;
     use busbar_kernel::cost::{CostModel, History, Tally, STANDARD_TIER_BP};
     use std::collections::BTreeMap;
     let cost = Arc::new(CostModel::resolve_parts(
         Some(&BTreeMap::from([(
             "fractional-model".into(),
             busbar_kernel::config::RateEntryCfg::of([
-                (busbar_contract::records::UNIT_INPUT, 16000),
-                (busbar_contract::records::UNIT_OUTPUT, 0),
-                (busbar_contract::records::UNIT_CACHE_READ, 0),
-                (busbar_contract::records::UNIT_CACHE_WRITE, 16000),
+                (busbar_contract::test_units::UNIT_INPUT, 16000),
+                (busbar_contract::test_units::UNIT_OUTPUT, 0),
+                (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+                (busbar_contract::test_units::UNIT_CACHE_WRITE, 16000),
             ]),
         )])),
         0,
@@ -1588,10 +1590,10 @@ fn full_range_free_usage_projects_all_classes_and_exact_inverse() {
         Some(&BTreeMap::from([(
             "wide-model".into(),
             busbar_kernel::config::RateEntryCfg::of([
-                (busbar_contract::records::UNIT_INPUT, 0),
-                (busbar_contract::records::UNIT_OUTPUT, 0),
-                (busbar_contract::records::UNIT_CACHE_READ, 0),
-                (busbar_contract::records::UNIT_CACHE_WRITE, 0),
+                (busbar_contract::test_units::UNIT_INPUT, 0),
+                (busbar_contract::test_units::UNIT_OUTPUT, 0),
+                (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+                (busbar_contract::test_units::UNIT_CACHE_WRITE, 0),
                 ("seconds", 0),
             ]),
         )])),
@@ -1802,19 +1804,19 @@ fn class_parent_export_projects_counts_after_disjoint_pricing() {
                 // input at 1000 micro-units, output and cache_read at 0, cache_write at the input rate.
                 units: BTreeMap::from([
                     (
-                        busbar_contract::records::UNIT_INPUT.into(),
+                        busbar_contract::test_units::UNIT_INPUT.into(),
                         serde_json::from_value(serde_json::json!(1000)).unwrap(),
                     ),
                     (
-                        busbar_contract::records::UNIT_OUTPUT.into(),
+                        busbar_contract::test_units::UNIT_OUTPUT.into(),
                         serde_json::from_value(serde_json::json!(0)).unwrap(),
                     ),
                     (
-                        busbar_contract::records::UNIT_CACHE_READ.into(),
+                        busbar_contract::test_units::UNIT_CACHE_READ.into(),
                         serde_json::from_value(serde_json::json!(0)).unwrap(),
                     ),
                     (
-                        busbar_contract::records::UNIT_CACHE_WRITE.into(),
+                        busbar_contract::test_units::UNIT_CACHE_WRITE.into(),
                         serde_json::from_value(serde_json::json!(1000)).unwrap(),
                     ),
                     (
@@ -1887,19 +1889,19 @@ fn class_parent_export_projects_counts_after_disjoint_pricing() {
                 // input at 1000 micro-units, output and cache_read at 0, cache_write at the input rate.
                 units: BTreeMap::from([
                     (
-                        busbar_contract::records::UNIT_INPUT.into(),
+                        busbar_contract::test_units::UNIT_INPUT.into(),
                         serde_json::from_value(serde_json::json!(1000)).unwrap(),
                     ),
                     (
-                        busbar_contract::records::UNIT_OUTPUT.into(),
+                        busbar_contract::test_units::UNIT_OUTPUT.into(),
                         serde_json::from_value(serde_json::json!(0)).unwrap(),
                     ),
                     (
-                        busbar_contract::records::UNIT_CACHE_READ.into(),
+                        busbar_contract::test_units::UNIT_CACHE_READ.into(),
                         serde_json::from_value(serde_json::json!(0)).unwrap(),
                     ),
                     (
-                        busbar_contract::records::UNIT_CACHE_WRITE.into(),
+                        busbar_contract::test_units::UNIT_CACHE_WRITE.into(),
                         serde_json::from_value(serde_json::json!(1000)).unwrap(),
                     ),
                     (
@@ -1952,10 +1954,10 @@ fn observation_export_merges_once_and_preserves_original_accounting() {
             Some(&BTreeMap::from([(
                 "ordinary".into(),
                 busbar_kernel::config::RateEntryCfg::of([
-                    (busbar_contract::records::UNIT_INPUT, rate),
-                    (busbar_contract::records::UNIT_OUTPUT, 0),
-                    (busbar_contract::records::UNIT_CACHE_READ, 0),
-                    (busbar_contract::records::UNIT_CACHE_WRITE, rate),
+                    (busbar_contract::test_units::UNIT_INPUT, rate),
+                    (busbar_contract::test_units::UNIT_OUTPUT, 0),
+                    (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+                    (busbar_contract::test_units::UNIT_CACHE_WRITE, rate),
                 ]),
             )])),
             0,

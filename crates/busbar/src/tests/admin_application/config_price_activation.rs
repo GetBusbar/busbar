@@ -248,10 +248,10 @@ async fn reload_refuses_a_retired_rate_field_and_keeps_the_running_card() {
     let running = std::collections::BTreeMap::from([(
         "test-model".to_string(),
         busbar_kernel::config::RateEntryCfg::of([
-            (busbar_contract::records::UNIT_INPUT, 2500),
-            (busbar_contract::records::UNIT_OUTPUT, 10000),
-            (busbar_contract::records::UNIT_CACHE_READ, 0),
-            (busbar_contract::records::UNIT_CACHE_WRITE, 2500),
+            (busbar_contract::test_units::UNIT_INPUT, 2500),
+            (busbar_contract::test_units::UNIT_OUTPUT, 10000),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 2500),
         ]),
     )]);
     app.cost = Arc::new(busbar_kernel::cost::CostModel::resolve_parts(
