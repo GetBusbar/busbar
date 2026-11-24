@@ -38,8 +38,8 @@ crate::kind! {
         }
         consts {
             REQUIRED: u64 = 0b1;
-            /// Fact: the backend's lease length in seconds (vault). Core decides the cache TTL.
-            /// E.9: keep, implemented by secret-vault (leases are what Vault returns).
+            /// Fact: the backend's lease length in seconds. Core decides the cache TTL.
+            /// E.9: keep, implemented by a leasing secret backend (a lease is what such a backend returns).
             F_LEASE_S: u32 = 0x100;
             /// SugarRec.role: none; FILL = the source `${NAME}` template placeholders are filled from (env);
             /// PATH = the source a bare file-path position reads from (file). Each role is declared by at most one
