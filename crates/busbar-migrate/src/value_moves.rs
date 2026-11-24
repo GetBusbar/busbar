@@ -252,6 +252,67 @@ fn walk(
     }
 }
 
+/// Every value in `root` that a row names under its 1.5.5 spelling: a config stamped 1.6.0 that
+/// still carries one was not migrated, and is refused naming the new word (or, for a value 1.6.0
+/// removed, saying so) rather than parsed with the word ignored. One line per hit, in row order.
+/// The old and new words come from the rows (the migrator's data), never from this source.
+pub fn stale_words(root: &Pairs, rows: &[ValueMove]) -> Vec<String> {
+    let mut hits = Vec::new();
+    for row in rows {
+        let mut walked: Vec<String> = Vec::new();
+        find(root, &row.path, &mut walked, row, &mut hits);
+    }
+    hits
+}
+
+fn find(
+    at: &Pairs,
+    path: &[String],
+    walked: &mut Vec<String>,
+    row: &ValueMove,
+    hits: &mut Vec<String>,
+) {
+    let Some((first, rest)) = path.split_first() else {
+        return;
+    };
+    for (key, value) in at.iter() {
+        let Value::Text(name) = key else { continue };
+        if first != WILDCARD && name != first {
+            continue;
+        }
+        if rest.is_empty() {
+            let held = match value {
+                Value::Text(text) => *text == row.old,
+                Value::Array(items) => items
+                    .iter()
+                    .any(|item| matches!(item, Value::Text(text) if *text == row.old)),
+                _ => false,
+            };
+            if held {
+                let shown = shown_path(walked, name);
+                let old = escape_control(&row.old);
+                hits.push(match &row.new {
+                    Some(new) => format!(
+                        "`{shown}`: `{old}` is the 1.5.5 spelling and is not read; 1.6.0 calls \
+                         it `{}`. Write `{}`, or let busbar upgrade the file",
+                        escape_control(new),
+                        escape_control(new)
+                    ),
+                    None => format!(
+                        "`{shown}`: `{old}` no longer exists in 1.6.0 and is not read: {}. \
+                         Remove it",
+                        escape_control(&row.note)
+                    ),
+                });
+            }
+        } else if let Value::Map(inner) = value {
+            walked.push(name.clone());
+            find(inner, rest, walked, row, hits);
+            walked.pop();
+        }
+    }
+}
+
 /// A dotted path for a report, control characters escaped.
 fn shown_path(walked: &[String], last: &str) -> String {
     walked

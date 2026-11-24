@@ -24,7 +24,7 @@
 # table of ABI wave 2, published in docs/migration-1.6.md.
 config	hooks.*.signals	requested_model	requested_member	hook signal renamed (kind-generic member wording)
 config	hooks.*.signals	response_tokens_out	response_units_out	hook signal renamed (kind-generic units wording)
-config	hooks.*.signals	request_tool_count	-	hook signal removed: a plane states a count of its own definitions as its own projection field
+config	hooks.*.signals	request_tool_count	-	hook signal removed, so this hook's policy input is GONE and the operator must act: a plane states a count of its own definitions as its own projection field, and this hook must read that instead
 config	export.*.streams	decisions	routing	export stream renamed
 config	export.*.streams	prompts	request_content	export stream renamed
 config	export.*.streams	completions	response_content	export stream renamed
