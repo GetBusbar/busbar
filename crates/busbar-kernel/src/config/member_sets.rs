@@ -187,9 +187,9 @@ pub struct SchemaKeys {
 }
 
 /// The schema annotation that marks one member property as the member's far-end name.
-pub const SCHEMA_ROLE_KEY: &str = "x-busbar-role";
+const SCHEMA_ROLE_KEY: &str = "x-busbar-role";
 
-/// The [`SCHEMA_ROLE_KEY`] value of the property naming a member's far-end name.
+/// The `SCHEMA_ROLE_KEY` value of the property naming a member's far-end name.
 pub const UPSTREAM_NAME_ROLE: &str = "upstream-name";
 
 /// How deep the schema walk follows `$ref` and combinators before it stops (a cycle ends here).

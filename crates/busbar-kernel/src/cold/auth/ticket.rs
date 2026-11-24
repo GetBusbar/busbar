@@ -50,6 +50,7 @@ impl Unredeemed {
 impl Binding<'_> {
     /// The row: the mark, the expiry, the door, the key record, then the plane's record. The key
     /// record is written into the row in place; its length word is filled in after it.
+    #[inline(never)]
     pub(crate) fn seal(&self, plane_record: &[u8]) -> Option<Vec<u8>> {
         let door = self.door.as_bytes();
         if plane_record.len() > PLANE_RECORD_MAX {

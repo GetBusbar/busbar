@@ -257,18 +257,7 @@ fn fallback_request_finished_in(
     outcome
 }
 
-pub fn upstream_attempt(app: &App, member_set_label: &str, lane_idx: usize) {
-    upstream_attempt_in(&app.tslots, member_set_label, lane_idx, || {
-        upstream_attempt_on(
-            member_set_label,
-            app.engine_tables_view()
-                .lane_view(lane_idx)
-                .map(|lane| lane.member)
-                .unwrap_or(""),
-        )
-    });
-}
-
+#[cfg(test)]
 fn upstream_attempt_in(
     slots: &AppSlots,
     member_set_label: &str,
@@ -281,24 +270,7 @@ fn upstream_attempt_in(
     }
 }
 
-pub fn upstream_failure(
-    app: &App,
-    member_set_label: &str,
-    lane_idx: usize,
-    disposition: &'static str,
-) {
-    upstream_failure_in(&app.tslots, member_set_label, lane_idx, disposition, || {
-        upstream_failure_on(
-            member_set_label,
-            app.engine_tables_view()
-                .lane_view(lane_idx)
-                .map(|lane| lane.member)
-                .unwrap_or(""),
-            disposition,
-        )
-    });
-}
-
+#[cfg(test)]
 fn upstream_failure_in(
     slots: &AppSlots,
     member_set_label: &str,
