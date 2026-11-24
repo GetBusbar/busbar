@@ -618,7 +618,8 @@ fn invoke<K: Kind>(inst: &Instance<K>, slot: usize, call: &Call<'_>, out: &mut R
     // `inst` holds; that instance is alive (borrowed here, and `close` runs only in `Instance::drop`);
     // `call` and `out` are borrowed for the call. A live session or chain token reaches a call only
     // through `Session` or `Chain` (`Call::on` is private), each under its own `&mut` (I6); the callers
-    // of an async start keep every blob in the chain's `ChainBufs` (`Instance::start` checks it).
+    // of an async start keep every blob in the chain's `ChainBufs` (`Instance::start` checks it). A blob
+    // the call marks a pair list is that list itself: `Call::pairs_at` is the only marker and checks it.
     unsafe { entry(inst.ptr(), inst.host, call, out) }
 }
 

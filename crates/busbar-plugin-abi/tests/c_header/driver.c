@@ -66,8 +66,18 @@ static bb_raw_out fresh(size_t cap) {
 int main(void) {
     const bb_host host = {sizeof(bb_host), 9, NULL, zero, zero, random_, crypto, log_, log_level, grow, deployment, service};
     const bb_plugin *p = busbar_plugin();
+    /* FFI-ARGS-PAIRS-UNSOUND: bb_call_pairs reads only a blob the host marked a pair list (bit i of pairs). */
+    {
+        const bb_pair list[1] = {{{(const uint8_t *)"accept", 6}, {(const uint8_t *)"*/*", 3}}};
+        const bb_bytes lent[2] = {{(const uint8_t *)list, sizeof list}, {(const uint8_t *)list, sizeof list}};
+        const bb_call marked = {0, 0, {NULL, 0}, {NULL, 0}, {lent, 2}, 1u};
+        const bb_pair *got = NULL;
+        size_t n = 0;
+        if (!bb_call_pairs(&marked, 0, &got, &n) || n != 1 || got != list) return 6;
+        if (bb_call_pairs(&marked, 1, &got, &n) || bb_call_pairs(&marked, 2, &got, &n)) return 6;
+    }
     bb_raw_out o = fresh(16); /* small, so describe grows */
-    const bb_call none = {0, 0, {NULL, 0}, {NULL, 0}, {NULL, 0}};
+    const bb_call none = {0, 0, {NULL, 0}, {NULL, 0}, {NULL, 0}, 0};
     bb_status s = p->describe(NULL, &host, &none, &o);
     printf("describe %u ", (unsigned)s);
     hex(o.ptr, o.len);
@@ -77,7 +87,7 @@ int main(void) {
     o = fresh(4096);
     bb_bytes config = {(const uint8_t *)"{}", 2};
     uint32_t flags = 0;
-    const bb_call opening = {0, 0, {(const uint8_t *)&flags, sizeof flags}, {NULL, 0}, {&config, 1}};
+    const bb_call opening = {0, 0, {(const uint8_t *)&flags, sizeof flags}, {NULL, 0}, {&config, 1}, 0};
     if (p->entries != BB_SECRET_ENTRIES || p->size != sizeof(bb_plugin)) return 5;
     if (p->open(NULL, &host, &opening, &o) != BB_OK || o.len != sizeof(bb_rec_head) + sizeof(bb_instance_rec)) return 3;
     bb_instance_rec inst;
@@ -86,7 +96,7 @@ int main(void) {
 
     o = fresh(4096);
         bb_bytes reference = {(const uint8_t *)"{\"name\":\"numbered\"}", 19};
-    const bb_call resolving = {0, 0, {NULL, 0}, {NULL, 0}, {&reference, 1}};
+    const bb_call resolving = {0, 0, {NULL, 0}, {NULL, 0}, {&reference, 1}, 0};
     s = p->table[0]((const void *)(uintptr_t)inst.inst, &host, &resolving, &o);
     bool zeroed = true;
     for (size_t i = o.len; i < o.cap; i++) zeroed = zeroed && !o.ptr[i];
