@@ -1185,7 +1185,7 @@ pub(crate) mod tickets;
 pub(crate) use crate::off_path::governance::state::{
     legacy_ticket_authorizes, legacy_ticket_expiry,
 };
-pub(crate) use tickets::{legacy_ticket_record, legacy_ticket_token, VerifiedTicket};
+pub(crate) use tickets::VerifiedTicket;
 pub use tickets::{
     TicketRefusal, DELEGATED_MINTS_NO_TICKET, TICKET_RECORD_KIND, TICKET_SPENT_KIND,
 };

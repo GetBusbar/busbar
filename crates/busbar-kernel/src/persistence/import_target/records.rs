@@ -70,28 +70,12 @@ pub mod bootstrap {
 pub mod trust {}
 pub mod ticket {
     use super::*;
-    pub fn legacy_ticket_record(
-        id: &str,
-        expires_at: u64,
-        body: &[u8],
-    ) -> Result<(Address, Secret<Vec<u8>>), &'static str> {
-        crate::governance::legacy_ticket_record(id, expires_at, body)
-            .map_err(|_| "invalid imported ticket")
-    }
     pub fn legacy_ticket_expiry(
         id: &str,
         expires_at: u64,
     ) -> Result<(Address, Secret<Vec<u8>>), &'static str> {
         crate::governance::legacy_ticket_expiry(id, expires_at)
             .map_err(|_| "invalid imported ticket expiry")
-    }
-    pub fn legacy_ticket_token(
-        kind: &str,
-        id: &str,
-        expires_at: u64,
-    ) -> Result<(Address, Secret<Vec<u8>>), &'static str> {
-        crate::governance::legacy_ticket_token(kind, id, expires_at)
-            .map_err(|_| "invalid imported ticket token")
     }
     pub fn legacy_ticket_authorizes(address: &Address) -> bool {
         crate::governance::legacy_ticket_authorizes(address)
