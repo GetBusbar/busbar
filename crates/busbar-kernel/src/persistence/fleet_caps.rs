@@ -31,7 +31,10 @@
 //! that reads a version-3 record finds neither its `count` nor its `granted` member, refuses it as
 //! corrupt and grants nothing over it.
 
-use super::{commit::SubmitResult, facade::CoreStore};
+use super::{
+    commit::SubmitResult,
+    facade::{AccessError, CoreStore, PendingId},
+};
 use busbar_contract::persistence::{
     Address, Candidate, Decision, ExpectedValue, Mutation, NamespaceId, Predicate,
     PreparedCandidate, Read, ReadResult, CANDIDATE_VERSION,
@@ -213,8 +216,10 @@ pub enum Error {
     /// The cap list names this unit twice (or a name no unit can have): two caps would share one
     /// entry, so nothing is granted, returned or written for it.
     UnitList(&'static str),
-    /// The commit's outcome is unknown or was refused: treated as nothing granted (credit it may
-    /// have recorded stays counted against the fleet, never handed out twice).
+    /// The commit's outcome is unknown or was refused: nothing is granted to the caller now. A
+    /// tick's renewal in doubt is RETAINED and re-driven identically before anything new is
+    /// planned ([`FleetCapStore::redrive`]), so its credit is adopted once or never, never granted
+    /// twice; credit a commit recorded that no node adopts stays counted against the fleet.
     Unsettled,
     Store(super::facade::AccessError),
     Backend(busbar_contract::persistence::Failure),
@@ -604,15 +609,119 @@ pub fn plan_renewals(
     Ok(plan)
 }
 
+/// A tick's renewal sent and not yet settled: the facade's retained attempt (its id; the facade
+/// holds the exact candidate under its writer, slot and sequence), the answers it was planned to
+/// give, and the caller's context for adopting them.
+struct InDoubt<C> {
+    id: PendingId,
+    answers: Vec<Renewed>,
+    context: C,
+}
+
+/// THE RETAINED RENEWAL (ruling 4: an uncertain outcome re-drives the IDENTICAL candidate). At
+/// most one tick renewal is held here, from just before its first crossing until the store's
+/// answer is known, across ticks: [`FleetCapStore::redrive`] re-sends it, and nothing new is
+/// planned while it is held ([`FleetCapStore::renew_retaining`] refuses). Its credit is adopted by
+/// exactly the one caller the facade hands the decision to (a concurrent re-drive is answered
+/// `Busy`), so it is adopted once or never. It lives in memory only and dies with the process: a
+/// restart is a new writer and a new node, and a grant that landed but was never adopted stays
+/// counted against the fleet until its window ends (under-admission, never past a cap).
+pub struct RenewalCustody<C> {
+    held: std::sync::Mutex<Option<InDoubt<C>>>,
+}
+
+impl<C> Default for RenewalCustody<C> {
+    fn default() -> Self {
+        Self {
+            held: std::sync::Mutex::new(None),
+        }
+    }
+}
+
+impl<C> std::fmt::Debug for RenewalCustody<C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RenewalCustody")
+            .field("in_doubt", &self.in_doubt())
+            .finish()
+    }
+}
+
+impl<C> RenewalCustody<C> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<InDoubt<C>>> {
+        self.held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether a renewal is held in doubt.
+    #[must_use]
+    pub fn in_doubt(&self) -> bool {
+        self.lock().is_some()
+    }
+
+    fn held_id(&self) -> Option<PendingId> {
+        self.lock().as_ref().map(|held| held.id)
+    }
+
+    /// Hold `attempt`; handed back when another renewal is already held.
+    fn retain(&self, attempt: InDoubt<C>) -> Result<(), InDoubt<C>> {
+        let mut held = self.lock();
+        if held.is_some() {
+            return Err(attempt);
+        }
+        *held = Some(attempt);
+        Ok(())
+    }
+
+    /// Take the held renewal out, only if it is still the attempt `id`.
+    fn settle(&self, id: PendingId) -> Option<InDoubt<C>> {
+        let mut held = self.lock();
+        if held.as_ref().is_some_and(|held| held.id == id) {
+            held.take()
+        } else {
+            None
+        }
+    }
+}
+
+/// What re-driving the retained renewal settled ([`FleetCapStore::redrive`]).
+#[derive(Debug)]
+pub enum Redriven<C> {
+    /// No renewal was held: plan the tick's renewals.
+    Clear,
+    /// The identical candidate APPLIED (its first evaluation now, or the store's replay of the
+    /// same writer, slot and sequence): adopt `answers` for `context`, once. Nothing else is
+    /// planned for them this tick.
+    Applied { context: C, answers: Vec<Renewed> },
+    /// The store decided the identical candidate did NOT apply (a definite conflict: the store's
+    /// slot row is read before any predicate and records every verdict, so a candidate that had
+    /// applied replays `Applied`, never a conflict; the record cannot hold its grant). Plan afresh
+    /// from the record as stored, under a new attempt id.
+    NotApplied,
+    /// Still in doubt (unanswered again): it stays held; adopt nothing, plan nothing new.
+    InDoubt,
+    /// Another caller is driving it right now and adopts its answer: adopt nothing, plan nothing.
+    Driven,
+    /// The writer was fenced while the renewal was in doubt (a takeover), or the store answered
+    /// it some other refusal: STOP, adopt nothing. A fenced writer's renewal is never re-planned:
+    /// every later candidate it stamps is refused. A grant it landed stays counted, unadopted.
+    Stopped,
+}
+
 #[derive(Clone)]
 pub struct FleetCapStore {
     store: Arc<CoreStore>,
+    /// [`Self::renew`]'s retained renewal, keyed by the (bucket, window)s it renews.
+    custody: Arc<RenewalCustody<Vec<(Box<str>, u64)>>>,
 }
 
 impl FleetCapStore {
     #[must_use]
     pub fn new(store: Arc<CoreStore>) -> Self {
-        Self { store }
+        Self {
+            store,
+            custody: Arc::default(),
+        }
     }
 
     /// Grant the claiming node more credit on `(bucket, window)`. An absent record opens at
@@ -787,7 +896,9 @@ impl FleetCapStore {
     /// ONE attempt at the tick's renewal on the records as `observed` ([`Self::observe`]): the
     /// candidate [`plan_renewals`] builds, submitted on its own. `Ok(Some(answers))`: it applied
     /// (or had nothing to write), one answer per renewal in order; `Ok(None)`: another writer
-    /// changed a record since it was observed, and NOTHING applied (one atomic candidate).
+    /// changed a record since it was observed, and NOTHING applied (one atomic candidate). It
+    /// retains nothing: an uncertain outcome is [`Error::Unsettled`] and is not re-driven, so the
+    /// tick renews through [`Self::renew`] or [`Self::renew_retaining`], never through this.
     pub async fn renew_once(
         &self,
         renewals: &[Renewal<'_>],
@@ -814,17 +925,153 @@ impl FleetCapStore {
     /// fleet cap rows only ([`plan_renewals`]). A conflict means another node's grant or return
     /// committed first: the records are read again and the renewals decided again under a new
     /// attempt id, never past a cap, up to [`RENEW_ATTEMPTS`] times; the line batch is never
-    /// touched. One answer per renewal, in order. An uncertain outcome is not re-decided:
-    /// [`Error::Unsettled`], nothing held this tick; whatever it may have recorded stays counted
-    /// against the fleet until the window ends (under-admission, never overshoot).
+    /// touched. One answer per renewal, in order.
+    ///
+    /// EXACTLY ONCE: an uncertain outcome is [`Error::Unsettled`] now and its attempt is RETAINED
+    /// by this ledger handle (and its clones). The next call first re-drives that IDENTICAL
+    /// candidate ([`Self::redrive`]) before reading or planning anything: applied, it answers that
+    /// attempt's planned answers when it renewed the same (bucket, window)s as this call, so a
+    /// caller repeating the renewals it was not answered adopts the grant once; a definite
+    /// conflict plans afresh; still in doubt, driven elsewhere or fenced, it answers
+    /// [`Error::Unsettled`] and plans nothing. A re-driven grant for OTHER (bucket, window)s than
+    /// this call names cannot be answered here and stays counted, unadopted (a caller that
+    /// changes its renewals between ticks uses [`Self::renew_retaining`] with its own context).
     pub async fn renew(&self, renewals: &[Renewal<'_>]) -> Result<Vec<Renewed>, Error> {
         if renewals.is_empty() {
             return Ok(Vec::new());
         }
+        let mut keys = Vec::with_capacity(renewals.len());
+        for renewal in renewals {
+            keys.push((Box::<str>::from(renewal.bucket), renewal.window));
+        }
+        match self.redrive(&self.custody).await? {
+            Redriven::Clear | Redriven::NotApplied => {}
+            Redriven::Applied { context, answers } if context == keys => return Ok(answers),
+            Redriven::Applied { .. } | Redriven::InDoubt | Redriven::Driven | Redriven::Stopped => {
+                return Err(Error::Unsettled)
+            }
+        }
+        self.renew_retaining(&self.custody, renewals, keys).await
+    }
+
+    /// RULING 4, FIRST: re-drive the renewal `custody` holds, the IDENTICAL candidate under its
+    /// own writer, slot and sequence ([`CoreStore::retry`]), before anything new is read or
+    /// planned for its buckets. See [`Redriven`] for what each answer settles; `Applied` hands the
+    /// held answers and context to this caller alone, and takes them out of `custody`.
+    pub async fn redrive<C>(&self, custody: &RenewalCustody<C>) -> Result<Redriven<C>, Error> {
+        let Some(id) = custody.held_id() else {
+            return Ok(Redriven::Clear);
+        };
+        let submission = match self.store.retry(id).await {
+            Ok(submission) => submission,
+            // The facade no longer holds it: another caller took its decision and settles it.
+            Err(AccessError::UnknownOperation) => return Ok(Redriven::Driven),
+            Err(error) => return Err(error.into()),
+        };
+        Ok(match submission.result {
+            SubmitResult::Decided(decision) => match decision.as_ref() {
+                Decision::Applied(_) => match custody.settle(id) {
+                    Some(held) => Redriven::Applied {
+                        context: held.context,
+                        answers: held.answers,
+                    },
+                    None => Redriven::Driven,
+                },
+                Decision::ConditionConflict => {
+                    custody.settle(id);
+                    Redriven::NotApplied
+                }
+                _ => {
+                    custody.settle(id);
+                    Redriven::Stopped
+                }
+            },
+            // Applied nothing on a send with no earlier uncertainty: the facade freed it.
+            SubmitResult::NoEffect(_) => {
+                custody.settle(id);
+                Redriven::NotApplied
+            }
+            SubmitResult::Uncertain => Redriven::InDoubt,
+            SubmitResult::Busy => Redriven::Driven,
+            SubmitResult::Reconcile => Redriven::Stopped,
+        })
+    }
+
+    /// The tick's renewal as [`Self::renew`] decides it, RETAINED in `custody` with `context`
+    /// from just before its first crossing (so a tick abandoned mid-send leaves it held) until
+    /// the store's answer is known. Applied: the planned answers, and `custody` is empty again. A
+    /// conflict re-reads and decides again under a new attempt id, up to [`RENEW_ATTEMPTS`]
+    /// times. Uncertain (or fenced in doubt): [`Error::Unsettled`], and the attempt stays held
+    /// for [`Self::redrive`]. A renewal already held: [`Error::Unsettled`], nothing sent (the
+    /// caller re-drives it first).
+    pub async fn renew_retaining<C>(
+        &self,
+        custody: &RenewalCustody<C>,
+        renewals: &[Renewal<'_>],
+        mut context: C,
+    ) -> Result<Vec<Renewed>, Error> {
         for _ in 0..RENEW_ATTEMPTS {
+            if custody.in_doubt() {
+                return Err(Error::Unsettled);
+            }
             let observed = self.observe(renewals).await?;
-            if let Some(answers) = self.renew_once(renewals, observed).await? {
-                return Ok(answers);
+            let plan = plan_renewals(renewals, observed)?;
+            if plan.mutations.is_empty() {
+                return Ok(plan.answers);
+            }
+            let candidate = PreparedCandidate::new(Candidate {
+                id: self.store.next_id()?,
+                codec: CANDIDATE_VERSION,
+                predicates: plan.predicates,
+                mutations: plan.mutations,
+                time: None,
+                result: Secret::new(b"fleetcap".to_vec()),
+            })
+            .map_err(|_| Error::Corrupt)?;
+            // The facade keys its retained attempt by the candidate's operation id.
+            let id = PendingId(candidate.candidate().id.operation);
+            if custody
+                .retain(InDoubt {
+                    id,
+                    answers: plan.answers,
+                    context,
+                })
+                .is_err()
+            {
+                return Err(Error::Unsettled);
+            }
+            let submission = match self.store.submit(candidate).await {
+                Ok(submission) => submission,
+                Err(error) => {
+                    // Not admitted: nothing crossed.
+                    custody.settle(id);
+                    return Err(error.into());
+                }
+            };
+            match submission.result {
+                SubmitResult::Decided(decision) => match decision.as_ref() {
+                    Decision::Applied(_) => {
+                        return custody
+                            .settle(id)
+                            .map(|held| held.answers)
+                            .ok_or(Error::Unsettled);
+                    }
+                    Decision::ConditionConflict => match custody.settle(id) {
+                        Some(held) => context = held.context,
+                        None => return Err(Error::Unsettled),
+                    },
+                    _ => {
+                        custody.settle(id);
+                        return Err(Error::Unsettled);
+                    }
+                },
+                SubmitResult::NoEffect(failure) => {
+                    custody.settle(id);
+                    return Err(Error::Backend(failure));
+                }
+                SubmitResult::Uncertain | SubmitResult::Reconcile | SubmitResult::Busy => {
+                    return Err(Error::Unsettled);
+                }
             }
         }
         Err(Error::Unsettled)

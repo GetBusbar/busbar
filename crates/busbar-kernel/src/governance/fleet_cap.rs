@@ -32,7 +32,8 @@
 
 use super::{budget_window, whole_count, BudgetCell, GovState};
 use crate::persistence::fleet_caps::{
-    Ask, Capped, Caps, Claimed, Figures, FleetCapStore, Renewal, UnitFigures,
+    Ask, Capped, Caps, Claimed, Figures, FleetCapStore, Redriven, Renewal, RenewalCustody, Renewed,
+    UnitFigures,
 };
 use busbar_kernel_ledger::cost::{Money, MICROS_PER_CENT};
 use foldhash::HashMap;
@@ -88,6 +89,21 @@ pub(crate) struct FleetCaps {
     /// One preparation through admission at a time: credit seen by a preparation must still
     /// cover that request when its synchronous admission runs.
     claiming: Arc<tokio::sync::Mutex<()>>,
+    /// M10 cold path: the tick's renewal left in doubt, with the asks it was planned for, re-driven
+    /// identically by the next tick before anything new is planned
+    /// ([`GovState::renew_fleet_grants`]). In memory only: it dies with the process.
+    renewal: RenewalCustody<Vec<Asked>>,
+}
+
+/// One lease's ask in a tick's renewal, kept with the renewal while it is in doubt so its answer
+/// is adopted against what was asked, whenever it settles.
+#[derive(Debug, Clone)]
+struct Asked {
+    bucket_id: String,
+    /// The lease as it was when asked: the answer goes to the lease only while it still serves
+    /// the same window, caps and units.
+    lease: Lease,
+    ask: Ask,
 }
 
 impl FleetCaps {
@@ -555,9 +571,16 @@ impl GovState {
     /// one more admission charging `fee` needs plus as much again as the node has used (renewing
     /// AHEAD, so admission finds credit already held and makes no store call), and commit every
     /// ask as ONE candidate of its own, fleet cap rows only, keyed by (bucket, window) with every
-    /// count under its unit's name ([`FleetCapStore::renew`]): grants never ride the line batch,
-    /// and a conflict re-reads and retries those rows alone. Answers how many leases were granted
-    /// more. An exhausted lease is not renewed: it waits out its window, as today.
+    /// count under its unit's name ([`FleetCapStore::renew_retaining`]): grants never ride the
+    /// line batch, and a conflict re-reads and retries those rows alone. Answers how many leases
+    /// were granted more. An exhausted lease is not renewed: it waits out its window, as today.
+    ///
+    /// EXACTLY ONCE (ruling 4): a renewal whose outcome is uncertain answers
+    /// [`crate::persistence::fleet_caps::Error::Unsettled`] and is kept, with its asks, in this
+    /// node's fleet caps; the next tick re-drives that IDENTICAL candidate before it reads or
+    /// plans anything ([`FleetCapStore::redrive`]), so a grant is adopted once or never, and never
+    /// granted a second time on a record that already holds it. A second tick racing a renewal in
+    /// flight sends nothing. A writer fenced while its renewal is in doubt adopts nothing.
     ///
     /// THE STRANDED BOUND: a grant counts against the fleet from the moment it commits. A node
     /// that dies holding unspent credit never returns it, so the fleet admits less than its cap in
@@ -571,6 +594,22 @@ impl GovState {
     ) -> Result<usize, crate::persistence::fleet_caps::Error> {
         if !self.fleet.enabled() {
             return Ok(0);
+        }
+        let ledger = FleetCapStore::new(self.core.clone());
+        // RULING 4, BEFORE reading or planning anything: a renewal left in doubt by an earlier
+        // tick is re-driven as the IDENTICAL candidate. Applied: adopt its answers, once, against
+        // the asks it was planned for. A definite conflict: it never applied, so plan afresh from
+        // the records as stored. Still in doubt or driven by another tick: nothing new this tick.
+        // Fenced (a takeover): stop and adopt nothing.
+        match ledger.redrive(&self.fleet.renewal).await? {
+            Redriven::Clear | Redriven::NotApplied => {}
+            Redriven::Applied { context, answers } => {
+                return Ok(self.adopt_redriven(&context, answers));
+            }
+            Redriven::Driven => return Ok(0),
+            Redriven::InDoubt | Redriven::Stopped => {
+                return Err(crate::persistence::fleet_caps::Error::Unsettled);
+            }
         }
         // The leases to renew, copied out: no lock is held across the store.
         let mut held: Vec<(String, Lease)> = Vec::new();
@@ -642,43 +681,93 @@ impl GovState {
                 floor: floor.clone(),
             });
         }
-        let answers = FleetCapStore::new(self.core.clone())
-            .renew(&renewals)
+        let mut asked: Vec<Asked> = Vec::with_capacity(asks.len());
+        for (bucket_id, lease, ask, _) in &asks {
+            asked.push(Asked {
+                bucket_id: bucket_id.clone(),
+                lease: lease.clone(),
+                ask: ask.clone(),
+            });
+        }
+        let answers = ledger
+            .renew_retaining(&self.fleet.renewal, &renewals, asked)
             .await?;
         let mut renewed = 0;
         let mut leases = self.fleet.leases();
         for ((bucket_id, held, ask, _), answer) in asks.iter().zip(answers) {
-            // Credit the ledger granted this node is this node's: it goes to the lease that still
-            // serves what was asked for (a lease restarted since leaves it counted, unspent).
-            let Some(lease) = leases
-                .get_mut(bucket_id.as_str())
-                .filter(|lease| lease.serves(held.window, held.caps, held.unit, &held.extras))
-            else {
-                continue;
-            };
-            match answer {
-                Ok((Claimed::Granted(more), room)) => {
-                    if !more.is_zero() {
-                        renewed += 1;
-                    }
-                    lease.granted = lease.granted.plus(&more);
-                    lease.exhausted = false;
-                    lease.exhausted_on = None;
-                    lease.room_spend = Some(room.spend);
-                }
-                Ok((Claimed::Exhausted(_), room)) => {
-                    lease.exhausted = true;
-                    lease.exhausted_on =
-                        short_metric(&held.caps, held.unit, &held.extras, &ask.need, &room);
-                    lease.room_spend = Some(room.spend);
-                }
-                Err(error) if error.refuses_bucket() => refuse_bucket(lease, bucket_id, &error),
-                Err(error) => {
-                    tracing::warn!(bucket = %bucket_id, %error, "fleet cap: no credit renewed; admissions on this bucket spend only what the node already holds");
-                }
-            }
+            renewed += adopt(&mut leases, bucket_id, held, ask, answer);
         }
         Ok(renewed)
+    }
+
+    /// Adopt the answers of a re-driven renewal that applied, against the asks it was planned
+    /// for (not this tick's): its credit is this node's, once.
+    fn adopt_redriven(&self, asked: &[Asked], answers: Vec<Renewed>) -> usize {
+        let mut renewed = 0;
+        let mut leases = self.fleet.leases();
+        for (asked, answer) in asked.iter().zip(answers) {
+            renewed += adopt(
+                &mut leases,
+                &asked.bucket_id,
+                &asked.lease,
+                &asked.ask,
+                answer,
+            );
+        }
+        renewed
+    }
+}
+
+/// One renewal's answer adopted into this node's lease on `bucket_id`: credit the ledger granted
+/// this node is this node's, and goes to the lease that still serves what was asked for (`held`,
+/// the lease as it was when asked; a lease restarted since leaves it counted, unspent). Answers 1
+/// when the lease was granted more.
+///
+/// A REFUSED BUCKET AND A RETAINED RENEWAL. A refusal ([`Error::refuses_bucket`]) is an answer
+/// with no row: the candidate never claims for that bucket, and the lease is marked refused once
+/// here, so no later tick plans a claim for it in its window. A renewal already SENT is still
+/// re-driven whole whatever its leases have become (it is one atomic candidate; the store may
+/// have applied it), so a grant that landed is adopted once or proven not landed. A landed grant
+/// adopted into a lease refused since is credit the ledger counted for this node: spending it
+/// stays within the cap, and the refusal still stops every further claim.
+///
+/// [`Error::refuses_bucket`]: crate::persistence::fleet_caps::Error::refuses_bucket
+fn adopt(
+    leases: &mut HashMap<String, Lease>,
+    bucket_id: &str,
+    held: &Lease,
+    ask: &Ask,
+    answer: Renewed,
+) -> usize {
+    let Some(lease) = leases
+        .get_mut(bucket_id)
+        .filter(|lease| lease.serves(held.window, held.caps, held.unit, &held.extras))
+    else {
+        return 0;
+    };
+    match answer {
+        Ok((Claimed::Granted(more), room)) => {
+            lease.granted = lease.granted.plus(&more);
+            lease.exhausted = false;
+            lease.exhausted_on = None;
+            lease.room_spend = Some(room.spend);
+            usize::from(!more.is_zero())
+        }
+        Ok((Claimed::Exhausted(_), room)) => {
+            lease.exhausted = true;
+            lease.exhausted_on =
+                short_metric(&held.caps, held.unit, &held.extras, &ask.need, &room);
+            lease.room_spend = Some(room.spend);
+            0
+        }
+        Err(error) if error.refuses_bucket() => {
+            refuse_bucket(lease, bucket_id, &error);
+            0
+        }
+        Err(error) => {
+            tracing::warn!(bucket = %bucket_id, %error, "fleet cap: no credit renewed; admissions on this bucket spend only what the node already holds");
+            0
+        }
     }
 }
 
