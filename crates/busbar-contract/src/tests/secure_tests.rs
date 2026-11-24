@@ -441,7 +441,7 @@ fn secure_string_serde_round_trip_and_constant_time_eq() {
     )
     .unwrap();
     assert_eq!(s.as_str(), "tok-1");
-    assert_eq!(serde_saphyr::to_string(&s).unwrap().trim(), "tok-1");
+    assert_eq!(serde_saphyr::to_string(&s).unwrap().trim(), "<redacted>");
     assert_eq!(s, SecureString::from("tok-1"));
     assert_ne!(s, SecureString::from("tok-2"));
     assert_eq!(s.clone(), s);
