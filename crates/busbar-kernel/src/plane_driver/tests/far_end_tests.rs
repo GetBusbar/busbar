@@ -6235,3 +6235,392 @@ fn test_a_slash_target_leaves_the_configured_endpoint_path_unchanged() {
 
 #[path = "frame_auth_tests.rs"]
 mod frame_auth_tests;
+
+/// E3 (R3): the two meanings `passthrough` once carried apart. A caller-mode binding presents a grant
+/// core holds for the verified caller: the upstream credential is the caller's (the breaker's reading),
+/// but it never forwards the credential the caller presented to Busbar.
+mod credential_owner_split {
+    use super::*;
+
+    struct NoUpstreams;
+
+    impl crate::upstreams::Upstreams for NoUpstreams {
+        fn get(&self, _: &str) -> Option<Arc<crate::upstreams::UpstreamDef>> {
+            None
+        }
+    }
+
+    async fn caller_mode() -> AuthBinding {
+        let no_logins: Vec<(&str, Arc<dyn busbar_ports::auth::AuthPort>)> = Vec::new();
+        let connections = crate::connections::StoreConnections::new(
+            Arc::new(crate::plugin_records::StoreRecords::new(
+                crate::real_store::core().await,
+            )),
+            &[9u8; 32],
+            Arc::new(NoUpstreams),
+            Arc::new(crate::connections::ConnectLogins::new(no_logins)),
+            "https://busbar.example",
+        )
+        .expect("a 32-byte at-rest key");
+        AuthBinding::Caller(crate::auth_bindings::native::CallerRouteBinding {
+            upstream: "upstream-x".into(),
+            grants: Arc::new(crate::connections::SeatGrants::new(
+                Arc::new(connections),
+                crate::plane_driver::port_intents::Namespace {
+                    plugin: Arc::from("plane-a"),
+                    name: Arc::from("tools"),
+                    instance: 3,
+                    slot: 0,
+                },
+            )),
+        })
+    }
+
+    fn configured(passthrough: bool) -> AuthBinding {
+        AuthBinding::Configured(crate::plane_driver::ConfiguredAuthBinding {
+            auth: Arc::new(ByHandle::default()) as Arc<dyn OutboundAuth>,
+            handle: 1,
+            style_flags: 0,
+            points: AuthPoints::HEAD,
+            passthrough,
+            per_request: None,
+        })
+    }
+
+    #[tokio::test]
+    async fn a_caller_mode_binding_holds_the_callers_credential_but_forwards_none() {
+        let binding = caller_mode().await;
+        assert!(
+            binding.credential_is_callers(),
+            "a caller-mode attempt presents the caller's own grant: its 401/403 is the caller's"
+        );
+        assert!(
+            !binding.forwards_caller_credential(),
+            "a caller-mode member never forwards the credential the caller presented to Busbar"
+        );
+    }
+
+    #[test]
+    fn a_configured_passthrough_binding_is_both() {
+        let binding = configured(true);
+        assert!(binding.credential_is_callers());
+        assert!(binding.forwards_caller_credential());
+    }
+
+    #[test]
+    fn a_configured_binding_not_passthrough_is_neither() {
+        let binding = configured(false);
+        assert!(!binding.credential_is_callers());
+        assert!(!binding.forwards_caller_credential());
+    }
+
+    /// The caller's Busbar credential the unit carries: marked foreign so SEC-01 would admit a
+    /// relay, which a caller-mode member must still never make.
+    const BUSBAR_KEY: &[u8] = b"alice-busbar-key";
+    /// The connection's grant core holds for alice, and the credential the auth port mints from it.
+    const GRANT: &[u8] = b"alice-connection-grant";
+    const PRESENTED: &[u8] = b"Bearer alice-connected-upstream-token";
+
+    fn unsupported(code: u32) -> busbar_ports::PortError {
+        busbar_ports::PortError::Refused {
+            code,
+            text: "unsupported".into(),
+            error: None,
+        }
+    }
+
+    /// A caller-mode auth instance: answers a credential only for the grant core passed it.
+    struct GrantPort;
+
+    impl busbar_ports::auth::AuthPort for GrantPort {
+        fn facts(&self) -> u64 {
+            busbar_plugin_abi::auth::FB_LOGIN_REDIRECT
+        }
+        fn cred_headers(&self) -> &[Box<str>] {
+            &[]
+        }
+        fn issued_kind(&self) -> Option<&str> {
+            None
+        }
+        fn verify<'a>(
+            &'a self,
+            _: busbar_ports::CallCx,
+            _: &busbar_ports::auth::AuthIn<'_>,
+            _: Option<&[u8]>,
+        ) -> busbar_ports::auth::Verify<'a> {
+            busbar_ports::auth::Verify::Done(Err(unsupported(
+                busbar_plugin_abi::fail::refused::R_UNSUPPORTED,
+            )))
+        }
+        fn login<'a>(
+            &'a self,
+            _: busbar_ports::CallCx,
+            _: busbar_ports::auth::LoginIn<'a>,
+        ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+            'a,
+            Result<busbar_ports::auth::LoginAnswer, busbar_ports::PortError>,
+        > {
+            Box::pin(async { Err(unsupported(busbar_plugin_abi::fail::refused::R_UNSUPPORTED)) })
+        }
+        fn outbound<'a>(
+            &'a self,
+            _: busbar_ports::CallCx,
+            req: &'a busbar_ports::auth::UpstreamIn<'a>,
+        ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+            'a,
+            Result<busbar_ports::auth::OutboundAnswer, busbar_ports::PortError>,
+        > {
+            assert!(
+                req.caller_cred.is_empty(),
+                "a caller-mode presentation is never handed the caller's own credential"
+            );
+            let answer = match req.caller_grant {
+                Some(grant) if grant == GRANT => Ok(busbar_ports::auth::OutboundAnswer {
+                    headers: vec![(
+                        "authorization".into(),
+                        busbar_contract::secure::SecureVec::from(PRESENTED),
+                    )],
+                    query: Vec::new(),
+                    cache_s: 0,
+                    grant_update: None,
+                    chain_seed: None,
+                }),
+                _ => Err(unsupported(busbar_plugin_abi::fail::refused::R_UNSUPPORTED)),
+            };
+            Box::pin(async move { answer })
+        }
+        fn refresh<'a>(
+            &'a self,
+            _: busbar_ports::CallCx,
+        ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+            'a,
+            Result<Option<u32>, busbar_ports::PortError>,
+        > {
+            Box::pin(async { Err(unsupported(busbar_plugin_abi::fail::refused::R_UNSUPPORTED)) })
+        }
+        fn serve<'a>(
+            &'a self,
+            _: busbar_ports::CallCx,
+            _: &'a busbar_ports::auth::ServeIn<'a>,
+        ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+            'a,
+            Result<busbar_ports::auth::ServeOut, busbar_ports::PortError>,
+        > {
+            Box::pin(async { Err(unsupported(busbar_plugin_abi::fail::refused::R_UNSUPPORTED)) })
+        }
+    }
+
+    /// `upstream-x`, bound caller-mode to [`GrantPort`].
+    struct OneUpstream(Arc<crate::upstreams::UpstreamDef>);
+
+    impl crate::upstreams::Upstreams for OneUpstream {
+        fn get(&self, name: &str) -> Option<Arc<crate::upstreams::UpstreamDef>> {
+            (name == "upstream-x").then(|| Arc::clone(&self.0))
+        }
+    }
+
+    /// A caller-mode binding whose seat holds [`GRANT`] for `alice`.
+    async fn granted_caller_mode() -> AuthBinding {
+        let upstream = Arc::new(crate::upstreams::UpstreamDef {
+            name: "upstream-x".into(),
+            resource: None,
+            allow_private: false,
+            insecure_transport: None,
+            url: Some("https://a.test".into()),
+            command: None,
+            tls: crate::upstreams::UpstreamTls {
+                pin_spki: Vec::new(),
+                client_identity: None,
+                trust: None,
+            },
+            auth: Some(crate::upstreams::UpstreamAuth {
+                instance: "grant-port".into(),
+                cache_max_s: None,
+                connect_callback: Some("/connect/x/callback".into()),
+                caller: true,
+                scoped: false,
+                per_request: false,
+                framed: false,
+            }),
+        });
+        let logins: Vec<(&str, Arc<dyn busbar_ports::auth::AuthPort>)> =
+            vec![("grant-port", Arc::new(GrantPort))];
+        let connections = Arc::new(
+            crate::connections::StoreConnections::new(
+                Arc::new(crate::plugin_records::StoreRecords::new(
+                    crate::real_store::core().await,
+                )),
+                &[9u8; 32],
+                Arc::new(OneUpstream(upstream)),
+                Arc::new(crate::connections::ConnectLogins::new(logins)),
+                "https://busbar.example",
+            )
+            .expect("a 32-byte at-rest key"),
+        );
+        let who = crate::plane_driver::port_intents::Namespace {
+            plugin: Arc::from("plane-a"),
+            name: Arc::from("tools"),
+            instance: 3,
+            slot: 0,
+        };
+        connections
+            .update(&who.caller(), "alice", "upstream-x", GRANT)
+            .await
+            .expect("alice's connection grant is stored");
+        AuthBinding::Caller(crate::auth_bindings::native::CallerRouteBinding {
+            upstream: "upstream-x".into(),
+            grants: Arc::new(crate::connections::SeatGrants::new(connections, who)),
+        })
+    }
+
+    fn alices_unit() -> UnitRoute {
+        UnitRoute {
+            subject: Some(Arc::from("alice")),
+            caller_credential: Some(
+                crate::auth::CallerCredential::adopted(busbar_contract::Secret::new(
+                    BUSBAR_KEY.to_vec(),
+                ))
+                .foreign_to_busbar(),
+            ),
+            ..route()
+        }
+    }
+
+    fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+        haystack.windows(needle.len()).any(|w| w == needle)
+    }
+
+    /// REVIEW (1): the far end of a caller-connection member is sent the connection's grant and no
+    /// byte sequence of the caller's Busbar credential, though the unit carries one marked foreign.
+    #[tokio::test]
+    async fn a_caller_mode_member_is_sent_the_connection_grant_and_never_the_callers_busbar_key() {
+        let mut r = rig(
+            &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
+            OnExhausted::Status503,
+            None,
+        );
+        r.egress
+            .routes
+            .get_mut(&DestinationId::new(1))
+            .expect("m0's route")
+            .auth = Some(granted_caller_mode().await);
+        let t = token();
+        let far = r.egress.unit(alices_unit());
+        assert!(matches!(far.member(&t, 1).await, Pick::Member { ref name, .. } if name == "m0"));
+        assert!(far.send(&t, request()).await, "alice's grant is presented");
+        let _ = drain(&far, &t).await;
+        let opened = r.table.opened.lock().unwrap().clone();
+        assert_eq!(opened.len(), 1, "dialled once");
+        let (target, head, body, _) = &opened[0];
+        assert!(
+            head.iter()
+                .any(|(n, v)| n.eq_ignore_ascii_case("authorization") && v.as_slice() == PRESENTED),
+            "the connection's grant is presented: {head:?}"
+        );
+        assert!(!contains(target.as_bytes(), BUSBAR_KEY), "{target}");
+        assert!(!contains(body, BUSBAR_KEY));
+        for (name, value) in head {
+            assert!(
+                !contains(name.as_bytes(), BUSBAR_KEY) && !contains(value, BUSBAR_KEY),
+                "the caller's Busbar credential reached the far end in `{name}`"
+            );
+        }
+        assert!(
+            r.auth.callers.lock().unwrap().is_empty(),
+            "no configured binding was lent the caller's credential"
+        );
+    }
+
+    /// REVIEW (2): a member configured passthrough AND caller-bound is refused by the caller-mode
+    /// presentation guard before anything is dialled; the same member not marked passthrough reaches
+    /// the caller's grant (here: none held, so connect-required).
+    #[tokio::test]
+    async fn a_member_both_passthrough_and_caller_bound_is_refused_before_the_dial() {
+        for marked in [true, false] {
+            let mut r = rig(
+                &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
+                OnExhausted::Status503,
+                None,
+            );
+            r.egress
+                .routes
+                .get_mut(&DestinationId::new(1))
+                .expect("m0's route")
+                .auth = Some(caller_mode().await);
+            r.egress
+                .member_sets
+                .get_mut(POOL)
+                .unwrap()
+                .edit_members(|members| members[0].passthrough = marked);
+            let t = token();
+            let far = r.egress.unit(UnitRoute {
+                subject: None,
+                ..alices_unit()
+            });
+            assert!(
+                matches!(far.member(&t, 1).await, Pick::Member { ref name, .. } if name == "m0")
+            );
+            assert!(
+                !far.send(&t, request()).await,
+                "marked={marked}: nothing sent"
+            );
+            if marked {
+                assert!(
+                    far.connect_required(&t).is_none() && !far.credential_refused(&t),
+                    "the guard refuses before any grant is asked"
+                );
+            } else {
+                assert!(
+                    far.connect_required(&t).is_some() && far.credential_refused(&t),
+                    "a caller-mode member not marked passthrough answers connect-required"
+                );
+            }
+            assert_eq!(
+                far.member(&t, 2).await,
+                Pick::Refused(busbar_contract::caps::ReasonCode::CredentialUnavailable),
+                "marked={marked}: the unit is refused, not failed over"
+            );
+            assert!(
+                r.table.opened.lock().unwrap().is_empty(),
+                "marked={marked}: nothing dialled"
+            );
+            assert!(
+                r.auth.callers.lock().unwrap().is_empty(),
+                "marked={marked}: nothing lent"
+            );
+        }
+    }
+
+    /// REVIEW (3): a caller's own 401 on a caller-mode member is the caller's: relayed, and nothing
+    /// is recorded against the member (no hard-down), as on a configured passthrough member.
+    #[tokio::test]
+    async fn a_callers_own_401_on_a_caller_mode_member_does_not_hard_down_the_member() {
+        let mut r = rig(
+            &[("a.test", Script::Answer(401, None, vec![b"your grant"]))],
+            OnExhausted::Status503,
+            None,
+        );
+        r.egress
+            .routes
+            .get_mut(&DestinationId::new(1))
+            .expect("m0's route")
+            .auth = Some(granted_caller_mode().await);
+        let t = token();
+        let far = r.egress.unit(alices_unit());
+        let Pick::Member { passthrough, .. } = far.member(&t, 1).await else {
+            panic!("a member")
+        };
+        assert!(passthrough, "the plane is told the attempt is caller-owned");
+        assert!(far.send(&t, request()).await);
+        let p = far.next(&t).await.expect("a piece");
+        assert!(!p.fail_over, "{p:?}");
+        assert_eq!(p.status, Some((401, 2)));
+        assert_eq!(p.bytes, b"your grant");
+        // Retirement publishes the deferred transport verdict; inspect after that publication.
+        drop(far);
+        assert!(
+            r.book.observed.lock().unwrap().is_empty(),
+            "the caller's own rejected grant records nothing against the member"
+        );
+    }
+}

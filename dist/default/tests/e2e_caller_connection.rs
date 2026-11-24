@@ -83,6 +83,8 @@ fn schema() -> Value {
 
 /// Every request that reached the upstream: its JSON-RPC method and its `authorization` field.
 type Seen = Arc<Mutex<Vec<(String, Option<String>)>>>;
+/// Every request that reached the upstream, head and body, byte for byte.
+type Wire = Arc<Mutex<Vec<Vec<u8>>>>;
 
 #[derive(Default)]
 struct OAuth {
@@ -93,6 +95,8 @@ struct OAuth {
 struct Upstream {
     port: u16,
     seen: Seen,
+    /// Every request that reached the upstream, its head and body as they came on the wire.
+    wire: Wire,
     pin: String,
     ca_pem: String,
     oauth: Arc<Mutex<OAuth>>,
@@ -140,11 +144,14 @@ impl Upstream {
             .port();
         let seen: Seen = Arc::default();
         let state = Arc::clone(&seen);
+        let wire: Wire = Arc::default();
+        let wired = Arc::clone(&wire);
         let oauth = Arc::new(Mutex::new(OAuth::default()));
         let auth = Arc::clone(&oauth);
         std::thread::spawn(move || {
             for conn in listener.incoming().flatten() {
                 let state = Arc::clone(&state);
+                let wired = Arc::clone(&wired);
                 let tls = Arc::clone(&tls);
                 let auth = Arc::clone(&auth);
                 std::thread::spawn(move || {
@@ -153,13 +160,19 @@ impl Upstream {
                     conn.set_write_timeout(Some(Duration::from_secs(20)))
                         .expect("a write timeout");
                     let session = rustls::ServerConnection::new(tls).expect("a TLS session");
-                    serve_one(rustls::StreamOwned::new(session, conn), &state, &auth, port);
+                    serve_one(
+                        rustls::StreamOwned::new(session, conn),
+                        (&state, &wired),
+                        &auth,
+                        port,
+                    );
                 });
             }
         });
         Upstream {
             port,
             seen,
+            wire,
             pin,
             ca_pem: ca.pem(),
             oauth,
@@ -168,6 +181,10 @@ impl Upstream {
 
     fn url(&self) -> String {
         format!("https://127.0.0.1:{}{DOOR}", self.port)
+    }
+
+    fn wire(&self) -> Vec<Vec<u8>> {
+        self.wire.lock().expect("the upstream's wire").clone()
     }
 
     fn seen(&self) -> Vec<(String, Option<String>)> {
@@ -237,6 +254,8 @@ struct Request {
     method: String,
     target: String,
     authorization: Option<String>,
+    /// The request as it came: its head and its body.
+    raw: Vec<u8>,
     body: Vec<u8>,
 }
 
@@ -247,6 +266,7 @@ fn read_request(conn: &mut impl Read) -> Option<Request> {
         conn.read_exact(&mut byte).ok()?;
         head.push(byte[0]);
     }
+    let raw_head = head.clone();
     let head = String::from_utf8(head).ok()?;
     let mut line = head.lines().next()?.split_whitespace();
     let method = line.next()?.to_owned();
@@ -265,6 +285,7 @@ fn read_request(conn: &mut impl Read) -> Option<Request> {
         method,
         target,
         authorization: field("authorization"),
+        raw: [raw_head.as_slice(), body.as_slice()].concat(),
         body,
     })
 }
@@ -279,13 +300,16 @@ fn query(url: &url::Url, name: &str) -> String {
 
 fn serve_one(
     mut conn: rustls::StreamOwned<rustls::ServerConnection, TcpStream>,
-    seen: &Mutex<Vec<(String, Option<String>)>>,
+    (seen, wire): (&Mutex<Vec<(String, Option<String>)>>, &Mutex<Vec<Vec<u8>>>),
     oauth: &Mutex<OAuth>,
     port: u16,
 ) {
     let Some(request) = read_request(&mut conn) else {
         return;
     };
+    wire.lock()
+        .expect("the upstream's wire")
+        .push(request.raw.clone());
     let issuer = format!("https://127.0.0.1:{port}");
     let url = url::Url::parse(&format!("{issuer}{}", request.target)).expect("request URL");
     if url.path() == "/authorize" {
@@ -905,4 +929,60 @@ async fn e2e_caller_connection_a_key_bound_to_another_audience_cannot_visit_the_
         status, 303,
         "the refused visit left the address unspent for its caller: {location:?}"
     );
+}
+
+/// Whether `raw` carries any 16-byte run of `key` (the whole key when it is shorter).
+fn carries(raw: &[u8], key: &[u8]) -> bool {
+    let run = key.len().min(16);
+    key.windows(run)
+        .any(|piece| raw.windows(run).any(|seen| seen == piece))
+}
+
+/// R3 REVIEW (1): the caller-connection server is sent the connection's grant, and no request that
+/// reaches the upstream (tool calls, discovery, the token exchange) carries any run of the caller's
+/// Busbar key, before or after the connection is made.
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_caller_connection_the_upstream_sees_the_connection_grant_and_never_the_callers_busbar_key(
+) {
+    let upstream = Upstream::start();
+    let node = boot("connect-no-leak", &upstream);
+    let alice = mint(&node, "e2e-caller-connection-alice").await;
+
+    let (status, body) = call(&node, &alice).await;
+    let address = connect_url(&node, status, &body);
+    let (status, location) = visit(&address, &alice).await;
+    let location = location.unwrap_or_default();
+    assert_eq!(
+        status, 303,
+        "alice is sent to the upstream's login: {location}"
+    );
+    let callback = upstream.authorize(&location);
+    let completed = client()
+        .get(&callback)
+        .send()
+        .await
+        .expect("public callback");
+    assert_eq!(completed.status().as_u16(), 303, "the login completes");
+    connected_call(&node, &alice).await;
+
+    let seen = upstream.seen();
+    assert!(
+        seen.iter().any(|(method, _)| method == "tools/call"),
+        "the connected call reached the server"
+    );
+    for (method, authorization) in &seen {
+        assert_eq!(
+            authorization.as_deref(),
+            Some(format!("Bearer {ACCESS_TOKEN}").as_str()),
+            "`{method}` carries the connection's grant, nothing else"
+        );
+    }
+    let wire = upstream.wire();
+    assert!(!wire.is_empty(), "the upstream saw the exchange");
+    for (n, raw) in wire.iter().enumerate() {
+        assert!(
+            !carries(raw, alice.as_bytes()),
+            "request {n} to the upstream carries the caller's Busbar key"
+        );
+    }
 }
