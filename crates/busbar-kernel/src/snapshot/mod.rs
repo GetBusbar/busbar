@@ -293,6 +293,10 @@ pub const AUDIT_STAGE_FAILURES_TOTAL: &str = "busbar_audit_stage_failures_total"
 /// Rows the admin audit queue refused, by class (`operator`: a mutation refused before it acted;
 /// `unit`, `engine`, `background`: a row its owner now holds). Never a loss (PERF-1-AUDIT C.4).
 pub const AUDIT_QUEUE_REFUSALS_TOTAL: &str = "busbar_audit_queue_refusals_total";
+
+/// Audit rows served to a reader after arriving behind its cursor, by `view` (`fleet` | `chain`)
+/// (M6-audit-late-fork): an integrity event, never a skip.
+pub const AUDIT_LATE_ROWS_SERVED_TOTAL: &str = "busbar_audit_late_rows_served_total";
 pub const EXPORT_DROPPED_TOTAL: &str = "busbar_export_dropped_total";
 pub const EXPORT_CAPTURE_REFUSALS_TOTAL: &str = "busbar_export_capture_refusals_total";
 pub const EXPORT_INTEGRITY_FAILURES_TOTAL: &str = "busbar_export_audit_integrity_failures_total";

@@ -1020,6 +1020,11 @@ fn page_of(mut view: Vec<Placed<'_>>, query: &AuditQuery<'_>) -> crate::audit_ri
         }
     }
     let late_rows = chosen.len();
+    if late_rows > 0 {
+        let view = if chain_view { "chain" } else { "fleet" };
+        metrics::counter!(crate::snapshot::AUDIT_LATE_ROWS_SERVED_TOTAL, "view" => view)
+            .increment(late_rows as u64);
+    }
     if !has_more {
         let mut order = view.iter();
         loop {
