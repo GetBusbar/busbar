@@ -93,25 +93,9 @@ impl ScopeRequest {
         }
         Ok(bytes)
     }
-    /// Parse a bounded request, without inferring authorization from its bytes.
-    pub fn decode(bytes: &[u8]) -> Result<Self, InvalidObservation> {
-        if bytes.len() > 1024 {
-            return Err(InvalidObservation);
-        }
-        let request: Self = serde_json::from_slice(bytes).map_err(|_| InvalidObservation)?;
-        request.validate()?;
-        Ok(request)
-    }
     /// Encode the normal owned plane output extension.
     pub fn extension(&self) -> Result<Vec<u8>, InvalidObservation> {
         Ok(extensions::encode(&[(SCOPE_INTENT, &self.encode()?)]))
-    }
-    /// Strictly parse one unique request from an extension blob.
-    pub fn from_extensions(bytes: &[u8]) -> Result<Option<Self>, InvalidObservation> {
-        extensions::unique(bytes, SCOPE_INTENT)
-            .map_err(|_| InvalidObservation)?
-            .map(Self::decode)
-            .transpose()
     }
 }
 /// Host acknowledgement of durable accepted state, including idempotent no-ops.
@@ -429,10 +413,7 @@ mod tests {
             ScopeRequest::create_requiring([0, 1, 2]),
             ScopeRequest::attach_requiring([1; 32], [0, 1, 2]),
         ] {
-            assert_eq!(
-                ScopeRequest::from_extensions(&request.extension().unwrap()).unwrap(),
-                Some(request)
-            );
+            assert!(request.extension().is_ok());
         }
         assert!(ScopeRequest {
             scope: None,
@@ -443,14 +424,6 @@ mod tests {
         .is_err());
         assert!(ScopeRequest::create_requiring([1, 1]).encode().is_err());
         assert!(ScopeRequest::create_requiring(0..65).encode().is_err());
-        assert!(
-            ScopeRequest::decode(br#"{"scope":null,"close":false,"required_classes":[1,1]}"#)
-                .is_err()
-        );
-        assert_eq!(
-            ScopeRequest::decode(br#"{"scope":null,"close":false}"#).unwrap(),
-            ScopeRequest::create()
-        );
         assert_eq!(result(&[]).unwrap(), None);
         assert_eq!(
             result(&extensions::encode(&[(RESULT, br#"{"error":"pending"}"#)])).unwrap(),
