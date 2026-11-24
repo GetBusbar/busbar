@@ -159,6 +159,126 @@ impl CoreKey {
     }
 }
 
+/// The lines of one request's head its credential judges read, found by ONE walk of the head
+/// (CRED-ONCE; 1.5.5 extracted the caller's credential once, `auth/mod.rs` `extract_client_token`):
+/// every `authorization` line, every header the route's chain reads (D_CARRIER), and every proof
+/// field (`issuer::seam::proof_field`), in head order, each occurrence its own line. Each judge
+/// keeps its own rule for every line (a line that is not text, an empty line, a scheme it does not
+/// read): only the walk is shared, never a judgement. Holds the head it was read from; a head
+/// restated after a proven presentation (`native_sender::as_bearer`) is read again, never judged
+/// by these lines. The open relay reads no credential, so no line is kept for it.
+pub(crate) struct HeadCredentials {
+    // Declaration order: the lines retire before their credit.
+    lines: Vec<HeadLine>,
+    _credit: Option<crate::limits::process_admission::ByteCredit>,
+    snapshot: Arc<ChargedRequestSnapshot>,
+}
+
+/// Where one kept line is in the head's header block.
+struct HeadLine {
+    name: std::ops::Range<usize>,
+    value: std::ops::Range<usize>,
+    authorization: bool,
+    carrier: bool,
+}
+
+/// One line of a head's credentials, lent from the head.
+#[derive(Clone, Copy)]
+pub(crate) struct CredentialLine<'h> {
+    pub(crate) name: &'h str,
+    pub(crate) value: &'h [u8],
+    /// The line is `authorization`.
+    pub(crate) authorization: bool,
+    /// The line is another header the chain reads.
+    pub(crate) carrier: bool,
+}
+
+impl HeadCredentials {
+    /// Walk `snapshot`'s head once for `chain`. The kept lines are charged to the request, as
+    /// each view of the head they replace was; a request that cannot pay is refused (503).
+    pub(crate) fn read(
+        snapshot: Arc<ChargedRequestSnapshot>,
+        chain: &NativeChain,
+    ) -> Result<Self, DataRefused> {
+        if chain.is_open() {
+            return Ok(Self {
+                lines: Vec::new(),
+                _credit: None,
+                snapshot,
+            });
+        }
+        busbar_contract::work_count::tally(busbar_contract::work_count::Work::HeaderWalk);
+        let spans = snapshot.header_spans();
+        let count = spans.len();
+        let extent = count
+            .checked_mul(std::mem::size_of::<HeadLine>())
+            .ok_or(DataRefused::Capacity)?;
+        let credit = snapshot
+            .request()
+            .try_reserve_unreported(extent)
+            .map_err(|_| DataRefused::Capacity)?;
+        let mut lines = crate::fallible::vec_exact(count).map_err(|_| DataRefused::Capacity)?;
+        let block = snapshot.header_block();
+        let proof = crate::issuer::seam::proof_field();
+        for (name, value) in spans {
+            let text = std::str::from_utf8(&block[name.clone()])
+                .expect("snapshot header name came from str");
+            let authorization = text.eq_ignore_ascii_case("authorization");
+            let carrier = !authorization && chain.reads_header(text);
+            if authorization
+                || carrier
+                || proof.is_some_and(|field| text.eq_ignore_ascii_case(field))
+            {
+                lines.push(HeadLine {
+                    name,
+                    value,
+                    authorization,
+                    carrier,
+                });
+            }
+        }
+        Ok(Self {
+            lines,
+            _credit: Some(credit),
+            snapshot,
+        })
+    }
+
+    /// The head these lines were read from.
+    pub(crate) fn snapshot(&self) -> &Arc<ChargedRequestSnapshot> {
+        &self.snapshot
+    }
+
+    /// The head these lines were read from, once no line of it is judged any more.
+    pub(crate) fn into_snapshot(self) -> Arc<ChargedRequestSnapshot> {
+        self.snapshot
+    }
+
+    /// Every kept line, proof fields included, as (name, value), in head order: what an
+    /// owner's sender-constraint reading reads (`issuer::seam::constraint`).
+    pub(crate) fn fields(&self) -> impl Iterator<Item = (&str, &[u8])> {
+        self.lines().map(|line| (line.name, line.value))
+    }
+
+    /// The credential lines: `authorization` and the chain's carriers, in head order, every
+    /// occurrence.
+    pub(crate) fn credentials(&self) -> impl Iterator<Item = CredentialLine<'_>> {
+        self.lines()
+            .filter(|line| line.authorization || line.carrier)
+    }
+
+    fn lines(&self) -> impl Iterator<Item = CredentialLine<'_>> {
+        let block = self.snapshot.header_block();
+        self.lines.iter().map(move |line| CredentialLine {
+            name: std::str::from_utf8(&block[line.name.clone()])
+                .expect("snapshot header name came from str"),
+            value: &block[line.value.clone()],
+            authorization: line.authorization,
+            carrier: line.carrier,
+        })
+    }
+}
+
 /// What a head presents on the carriers a route reads, as far as core's own tokens go.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Presented<'h> {
@@ -265,30 +385,25 @@ pub(crate) fn admit_for(
     }))
 }
 
-/// [`admit_for`] over a request's frozen head. `cred_header`: the route's own credential header.
+/// [`admit_for`] over a request's credential lines ([`HeadCredentials`]). `cred_header`:
+/// retired (1.6.0, D_ROUTE_CRED_HEADER is gone): every caller passes `None`; the carriers are the
+/// chain's own (D_CARRIER).
 pub(crate) fn judge(
-    snapshot: &ChargedRequestSnapshot,
+    head: &HeadCredentials,
     chain: &NativeChain,
-    cred_header: Option<&str>,
+    _cred_header: Option<&str>,
     gov: Option<&GovState>,
     audience: Option<&str>,
     now: u64,
 ) -> Result<Option<CoreKey>, DataRefused> {
-    judge_for(
-        snapshot,
-        chain,
-        cred_header,
-        gov,
-        AudienceRule::Exact(audience),
-        now,
-    )
+    judge_for(head, chain, None, gov, AudienceRule::Exact(audience), now)
 }
 
 /// [`judge`] under an audience rule: the delegate surface judges with `Protected`.
 pub(crate) fn judge_for(
-    snapshot: &ChargedRequestSnapshot,
+    head: &HeadCredentials,
     chain: &NativeChain,
-    cred_header: Option<&str>,
+    _cred_header: Option<&str>,
     gov: Option<&GovState>,
     rule: AudienceRule<'_>,
     now: u64,
@@ -297,21 +412,8 @@ pub(crate) fn judge_for(
     if chain.is_open() {
         return Ok(None);
     }
-    snapshot
-        .with_auth_input(|request| {
-            let presented = Presented::scan(
-                request
-                    .headers
-                    .iter()
-                    .map(|field| (field.name.get(), field.value.get())),
-                |name| {
-                    chain.reads_header(name)
-                        || cred_header.is_some_and(|header| header.eq_ignore_ascii_case(name))
-                },
-            );
-            admit_for(gov, &presented, chain.admits_keys(), rule, now)
-        })
-        .map_err(|_| DataRefused::Capacity)?
+    let presented = Presented::scan(head.fields(), |name| chain.reads_header(name));
+    admit_for(gov, &presented, chain.admits_keys(), rule, now)
 }
 
 /// Whether `key` carries the scope `record` requires at all, judged by the one grant judgement
@@ -399,13 +501,13 @@ fn bearer_of(value: &[u8]) -> Option<&str> {
 /// this (`native_sender::judge`, [`super::native_sender::Sender::Proven`]), and a bound token presented
 /// as a bearer was refused.
 ///
-/// Each bearer is copied once to cross the judgement (a head is lent only for a synchronous
-/// reading) and wiped when the answer is in.
+/// Each bearer is lent from the head ([`HeadCredentials`], which holds the head across the
+/// judgement): no copy of it is made.
 pub(crate) async fn issued(
     app: &App,
-    snapshot: &ChargedRequestSnapshot,
+    head: &HeadCredentials,
     chain: &NativeChain,
-    cred_header: Option<&str>,
+    _cred_header: Option<&str>,
 ) -> Result<Option<Issued>, DataRefused> {
     let Some(issuer) = app.issuer.as_ref() else {
         return Ok(None);
@@ -414,38 +516,23 @@ pub(crate) async fn issued(
     if chain.is_open() {
         return Ok(None);
     }
-    let (bearers, others) = snapshot
-        .with_auth_input(|request| {
-            let bearers: Vec<busbar_contract::secure::SecureString> = request
-                .headers
-                .iter()
-                .filter(|field| field.name.get().eq_ignore_ascii_case("authorization"))
-                .filter_map(|field| bearer_of(field.value.get()))
-                .map(busbar_contract::secure::SecureString::from)
-                .collect();
-            let authorizations = request
-                .headers
-                .iter()
-                .filter(|field| field.name.get().eq_ignore_ascii_case("authorization"))
-                .count();
-            // Another credential beside the bearers: an `authorization` that is not a plain core
-            // bearer, or a header the chain reads or the credential header names.
-            let others = authorizations - bearers.len()
-                + request
-                    .headers
-                    .iter()
-                    .filter(|field| !field.name.get().eq_ignore_ascii_case("authorization"))
-                    .filter(|field| {
-                        let name = field.name.get();
-                        !field.value.get().is_empty()
-                            && (chain.reads_header(name)
-                                || cred_header
-                                    .is_some_and(|header| header.eq_ignore_ascii_case(name)))
-                    })
-                    .count();
-            (bearers, others)
-        })
-        .map_err(|_| DataRefused::Capacity)?;
+    let snapshot = head.snapshot();
+    let mut bearers: Vec<&str> = Vec::new();
+    let mut authorizations = 0usize;
+    let mut carriers = 0usize;
+    for line in head.credentials() {
+        if line.authorization {
+            authorizations += 1;
+            if let Some(bearer) = bearer_of(line.value) {
+                bearers.push(bearer);
+            }
+        } else if !line.value.is_empty() {
+            carriers += 1;
+        }
+    }
+    // Another credential beside the bearers: an `authorization` that is not a plain core
+    // bearer, or a header the chain reads that is not empty.
+    let others = authorizations - bearers.len() + carriers;
     // The URL the request was received at (a bearer carries no proof, so nothing is proven
     // against it).
     let url = app
@@ -455,7 +542,7 @@ pub(crate) async fn issued(
         .unwrap_or_default();
     let mut found = None;
     for bearer in &bearers {
-        let fields = [("authorization", bearer.as_str())];
+        let fields = [("authorization", *bearer)];
         let presented = crate::issuer::seam::Presentation {
             method: snapshot.method(),
             url: &url,

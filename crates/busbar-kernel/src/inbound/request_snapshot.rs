@@ -365,6 +365,28 @@ impl ChargedRequestSnapshot {
         }
     }
 
+    /// The packed header block the ranges of [`Self::header_spans`] index.
+    pub(crate) fn header_block(&self) -> &[u8] {
+        self.slice(&self.headers)
+    }
+
+    /// Each header's name and value as ranges of [`Self::header_block`], in head order: one walk
+    /// of the head, for a reader that keeps where its lines are without borrowing the snapshot
+    /// (`auth::native_keys::HeadCredentials`).
+    pub(crate) fn header_spans(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (Range<usize>, Range<usize>)> + '_ {
+        let base = self.header_block().as_ptr() as usize;
+        self.headers().map(move |(name, value)| {
+            let name_at = name.as_ptr() as usize - base;
+            let value_at = value.as_ptr() as usize - base;
+            (
+                name_at..name_at + name.len(),
+                value_at..value_at + value.len(),
+            )
+        })
+    }
+
     /// Each simultaneous ABI view owns a separate reservation. A denied view never calls `f`.
     /// Reservations here never call metrics/recorders: policy may view beneath a publication guard.
     /// The outer admission boundary reports capacity failures after releasing that guard.
