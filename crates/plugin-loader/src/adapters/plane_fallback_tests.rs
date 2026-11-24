@@ -14,7 +14,7 @@ fn declared() -> PlaneDescribe {
             t::D_USAGE_CLASS,
             &p::UsageClassRec {
                 unit: p::UNIT_COUNT,
-                _r: 0,
+                flags: 0,
                 expected_units: f64::NAN,
             },
             b"tokens.in",
