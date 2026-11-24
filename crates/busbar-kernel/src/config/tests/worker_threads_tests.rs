@@ -117,3 +117,43 @@ fn a_settings_patch_naming_the_key_is_refused_as_1_5_5_refused_it() {
         "{error}"
     );
 }
+
+/// DT1-WORKER-CAP: one cap for every source, as 1.5.5 and the August tree held it (128). A count
+/// stated above it by the key, `BUSBAR_WORKER_THREADS` or `TOKIO_WORKER_THREADS` runs 128; 128 runs
+/// 128; the key is not refused above it (a 1.5.5 configuration that stated 256 must still boot).
+#[test]
+fn a_stated_count_above_128_runs_128_from_every_source() {
+    let n = |v: usize| std::num::NonZeroUsize::new(v);
+    for stated in [129, 200, 10_000, 65_535] {
+        let key = advanced(&format!("worker_threads: {stated}\n"))
+            .unwrap_or_else(|e| panic!("the key {stated} loads, it is held at run time: {e}"));
+        assert_eq!(
+            key.worker_threads,
+            n(stated),
+            "the key keeps what was stated"
+        );
+        assert_eq!(
+            data_workers_for(n(stated), None, None),
+            128,
+            "launch variable {stated}"
+        );
+        assert_eq!(
+            data_workers_for(None, key.worker_threads, None),
+            128,
+            "key {stated}"
+        );
+        assert_eq!(
+            data_workers_for(None, None, n(stated)),
+            128,
+            "fallback variable {stated}"
+        );
+    }
+    assert_eq!(data_workers_for(n(128), None, None), 128);
+    assert_eq!(data_workers_for(None, n(128), None), 128);
+    assert_eq!(data_workers_for(None, None, n(128)), 128);
+    assert_eq!(
+        data_workers_for(n(127), None, None),
+        127,
+        "below the cap is run as stated"
+    );
+}
