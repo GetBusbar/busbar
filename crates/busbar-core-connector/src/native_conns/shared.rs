@@ -220,6 +220,8 @@ impl Shared {
                 conn.finish(stream);
             }
             let _ = conn.stream_over(stream, false);
+            // The reset (or the credit) this leave queued goes out now: no drive may follow it.
+            conn.write_queued();
         });
         self.forget_reader(stream);
         // The last stream left: the connection's idle time starts now.
