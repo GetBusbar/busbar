@@ -34,10 +34,11 @@ use std::sync::Arc;
 
 use super::ported_support::*;
 use crate::governance::batch::seam;
-use crate::governance::batch::{MoneyTail, Segment, TailEvent};
-use crate::governance::{budget_window, GovState};
+use crate::governance::batch::{metering_totals, MoneyTail, Segment, TailEvent};
+use crate::governance::{budget_window, metering_bucket, GovState};
 use crate::off_path::governance::persistence::node_cells::{usage_ledger, Counter, UsageCell};
 use crate::plane_driver::MoneySeam;
+use busbar_contract::count::Count;
 use busbar_contract::records::{LaneTokens, UsageLedger};
 use busbar_contract::UnitKey;
 
@@ -178,6 +179,17 @@ async fn a_laneless_trip_then_refusal_then_serve_counts_three_and_bills_the_serv
         .expect("the bucket stays admissible");
 }
 
+/// LITERAL: what `n` ended units leave in the Store: `n` requests, `n` x 100 widgets.
+fn ended_rows(n: i128) -> BTreeMap<UsageCell, i128> {
+    BTreeMap::from([
+        (usage_at(BUCKET, WINDOW, "", Counter::Requests, None), n),
+        (
+            usage_at(BUCKET, WINDOW, LANE, Counter::Unit("widgets".into()), None),
+            n * 100_000_000,
+        ),
+    ])
+}
+
 /// One ended unit's tail: one request, 100 widgets.
 fn ended_unit() -> MoneyTail {
     tail_of(&[
@@ -191,7 +203,7 @@ fn ended_unit() -> MoneyTail {
 #[tokio::test]
 async fn a_restart_charges_the_committed_prefix_exactly_once_as_a_fresh_node() {
     let (store, faults) = fault_store().await;
-    let once = expected(&[ended_unit()]);
+    let once = ended_rows(1);
 
     // The first process: one unit ended and committed; a second unit's money is still in memory
     // (its tail never reached a committed batch) when the process dies.
@@ -224,7 +236,7 @@ async fn a_restart_charges_the_committed_prefix_exactly_once_as_a_fresh_node() {
         second.flush(&[ended_unit()]).await.unwrap(),
         Flushed::Applied
     );
-    let twice = expected(&[ended_unit(), ended_unit()]);
+    let twice = ended_rows(2);
     assert_eq!(
         stored(&store, BUCKET).await,
         twice,
@@ -268,13 +280,13 @@ async fn two_passes_over_one_pulled_range_bill_it_once() {
     let _ = store.submit_traced(sent[0].clone()).await;
     assert_eq!(
         stored(&store, BUCKET).await,
-        expected(&range),
+        ended_rows(4),
         "each unit billed exactly once"
     );
     assert_eq!(node.stored_head().await, head, "the watermark did not move");
     assert_eq!(node.flush(&[]).await.unwrap(), Flushed::Applied);
     assert_eq!(node.chunks(), 0, "nothing left to send");
-    assert_eq!(stored(&store, BUCKET).await, expected(&range));
+    assert_eq!(stored(&store, BUCKET).await, ended_rows(4));
 }
 
 /// The admitted requests the in-memory cell of (bucket, window) holds, if it is loaded.
@@ -286,22 +298,26 @@ fn requests_in_memory(g: &GovState, bucket: &str, window: u64) -> Option<u64> {
         .map(|cell| cell.requests)
 }
 
-/// laneless.rs:585 (the source restarts AND re-hydrates): a restarted process reloads the
-/// committed cells into memory through the boot hydrate, exactly once, and a second restart the
-/// same; the reloaded book admits.
+/// laneless.rs:585 (the source restarts AND re-hydrates, then asserts spend, metering and tokens):
+/// three units, each served 100 widgets on a priced lane, commit through THE REAL WRITER; each of
+/// two restarted processes reloads the committed cells into memory through the boot hydrate,
+/// exactly once: per bucket 3 requests and 300 widgets' spend at the current rate (literal), one
+/// metering row of the key with 3 requests and 300 widgets, and the reloaded book admits.
 #[tokio::test]
 async fn a_restarted_process_reloads_the_committed_cells_into_memory_once() {
-    let r = rig().await;
+    const UNITS: u64 = 3;
+    const WIDGETS: u64 = 100;
+    let r = priced_rig().await;
     r.store.identity().put_key(&r.key).await.expect("the key");
     let capture = seam::capture();
     let mut tails = Vec::new();
     let mut buckets = BTreeSet::new();
-    for unit in 1..=3u64 {
+    for unit in 1..=UNITS {
         let charge = admit(&r, unit, LANE);
         buckets.extend(buckets_of(&charge));
         tails.push(only(capture.take(), TailEvent::Alone));
+        let _ = r.money.checkpoint(&ctx(unit), &[reported(0, WIDGETS)]);
         r.money.settle_end(UnitKey::new(unit), 200);
-        // A 2xx end with nothing reported keeps the fee and moves nothing more.
         for built in capture.take() {
             tails.push(built.tail.expect("built"));
         }
@@ -310,6 +326,7 @@ async fn a_restarted_process_reloads_the_committed_cells_into_memory_once() {
     let mut node = Node::fresh(&r.store, 41).await;
     assert_eq!(node.flush(&tails).await.unwrap(), Flushed::Applied);
     drop(node);
+    let spend = i64::try_from(UNITS * WIDGETS).expect("small") * MICROS_PER_UNIT;
     for incarnation in [42u64, 43] {
         let restarted = GovState::new_with_core(Arc::clone(&r.store), None, None)
             .await
@@ -321,10 +338,37 @@ async fn a_restarted_process_reloads_the_committed_cells_into_memory_once() {
         for (bucket, window) in &buckets {
             assert_eq!(
                 requests_in_memory(&restarted, bucket, *window),
-                Some(3),
+                Some(UNITS),
                 "incarnation {incarnation}: {bucket} reloaded, once"
             );
         }
+        let states = restarted.budget_state(&r.cost, &r.key, NOW);
+        assert!(!states.is_empty(), "the chain has budget states");
+        for state in &states {
+            assert_eq!(
+                state.spend_micros_at_current_rate, spend,
+                "incarnation {incarnation}: bucket `{}` spends the 300 widgets once",
+                state.bucket_id
+            );
+        }
+        let billed: Vec<_> = metering_totals(&r.store, metering_bucket(NOW))
+            .await
+            .expect("the metering facade reads")
+            .into_iter()
+            .filter(|row| row.key_id == KEY)
+            .collect();
+        assert_eq!(billed.len(), 1, "one metering row: {billed:?}");
+        assert_eq!(billed[0].requests, UNITS, "three requests billed");
+        let widgets = billed[0].usage_units.get("widgets").map(|n| {
+            Count::from_stored(*n, billed[0].scale)
+                .expect("a count")
+                .micros()
+        });
+        assert_eq!(
+            widgets,
+            Some(i128::from(UNITS * WIDGETS) * 1_000_000),
+            "the widgets billed exactly once"
+        );
         restarted
             .try_admit(&r.cost, &r.key, "", NOW)
             .expect("the reloaded book admits");
@@ -332,10 +376,11 @@ async fn a_restarted_process_reloads_the_committed_cells_into_memory_once() {
 }
 
 /// laneless.rs:247: a Store whose frozen shared rows hold a count-free unnamed-lane row loads,
-/// leaves no unnamed-lane row in memory, and the group still admits.
+/// leaves no unnamed-lane row in memory, PRICES AT ZERO on a priced card (every bucket of the
+/// chain has a spend state and spends 0: no LaneUnpriced), and the group still admits.
 #[tokio::test]
 async fn a_store_poisoned_by_an_unnamed_lane_row_loads_and_the_group_still_admits() {
-    let r = rig().await;
+    let r = priced_rig().await;
     r.store.identity().put_key(&r.key).await.expect("the key");
     let chain: Vec<(String, u64)> = r
         .cost
@@ -383,6 +428,15 @@ async fn a_store_poisoned_by_an_unnamed_lane_row_loads_and_the_group_still_admit
                 "bucket `{bucket}` holds an unnamed-lane row after the load"
             );
         }
+    }
+    let states = g.budget_state(&r.cost, &r.key, NOW);
+    assert!(!states.is_empty(), "the chain has budget states");
+    for state in states {
+        assert_eq!(
+            state.spend_micros_at_current_rate, 0,
+            "bucket `{}` must price (no LaneUnpriced) at zero spend",
+            state.bucket_id
+        );
     }
     g.try_admit(&r.cost, &r.key, "", NOW)
         .expect("the healed group admits");
