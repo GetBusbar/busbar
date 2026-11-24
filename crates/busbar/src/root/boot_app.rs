@@ -960,6 +960,27 @@ mod awaiting_restart_tests {
     }
 }
 
+/// THE SWITCH (D1, B5D's NEEDS): the boot's answer to the pre-release custody scan, before the
+/// cold path writes anything. `Ok(None)`: the store holds no 1.6.0-dev custody. `Ok(Some(_))`:
+/// refused with BUSBAR-9029 and its two ways out. `Err(_)` (a store failure, or a StaleScan after
+/// the scan's bounded retries): refused too, as a scan that could not complete, never read as
+/// "none found". The caller's boot refusal codes it (BUSBAR-9007 at `main::die`).
+pub(crate) fn refuse_leftover_custody(
+    scanned: Result<
+        Option<busbar_kernel::governance::persistence::custody_leftover::CustodyLeftover>,
+        busbar_contract::kinds::StoreError,
+    >,
+) -> Result<(), String> {
+    match scanned {
+        Ok(None) => Ok(()),
+        Ok(Some(leftover)) => Err(leftover.refusal().to_string()),
+        Err(error) => Err(format!(
+            "pre-release custody scan could not complete, so the store cannot be proven free of \
+             1.6.0-dev custody (nothing was found because nothing could be read): {error:?}"
+        )),
+    }
+}
+
 #[cfg(test)]
 #[path = "tests/switch_boot.rs"]
 mod switch_boot_tests;
