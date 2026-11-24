@@ -80,11 +80,10 @@ fn begin_with_an_unrepresentable_authorize_url_fails_closed_not_panics() {
             "provider",
             None,
             "https://busbar.example.com",
-            "verifier".into(),
             "state".into(),
             "nonce".into(),
             false,
-            LoginOutcome::Authorize(bad.to_string()),
+            redirect_to(bad),
         );
         assert_eq!(
             resp.status().as_u16(),
@@ -227,12 +226,112 @@ fn body_of(resp: Response) -> String {
 fn door_cookie() -> LoginCookie {
     LoginCookie {
         method: "idp".into(),
-        code_verifier: "the-verifier".into(),
+        code_verifier: String::new(),
         state: "st".into(),
         nonce: "the-core-nonce".into(),
+        plugin_state: SEALED.into(),
         refresh: false,
         iat: NOW,
     }
+}
+
+/// The plugin STATE as the kernel sealed it (opaque here).
+const SEALED: &str = "the-sealed-plugin-state";
+
+const REDIRECT_URI: &str = "https://busbar.example.com/auth/token";
+
+/// A redirect begin whose plugin answered `url`, its STATE already sealed by the kernel.
+fn redirect_to(url: &str) -> Begun {
+    Begun::Redirect(RedirectStart {
+        url: url.into(),
+        sealed_state: SEALED.into(),
+    })
+}
+
+/// One COMPLETE as the fake door received it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Completed {
+    method: String,
+    query: String,
+    plugin_state: String,
+    state: String,
+    nonce: String,
+    redirect_uri: String,
+}
+
+/// A fake generation for the redirect callback: it counts and records every COMPLETE (the only
+/// step that reaches the plugin), answers the claim and the completion it was given, and keeps
+/// the audit rows written.
+struct FakeDoor {
+    bound: bool,
+    claim: StateClaim,
+    answer: LoginJudged,
+    seen: std::sync::Mutex<Vec<Completed>>,
+    rows: std::sync::Mutex<Vec<LoginAudit>>,
+}
+
+impl FakeDoor {
+    fn answering(answer: LoginJudged) -> Self {
+        Self {
+            bound: true,
+            claim: StateClaim::Fresh,
+            answer,
+            seen: std::sync::Mutex::default(),
+            rows: std::sync::Mutex::default(),
+        }
+    }
+    fn seen(&self) -> Vec<Completed> {
+        self.seen.lock().unwrap().clone()
+    }
+    fn completes(&self) -> usize {
+        self.seen.lock().unwrap().len()
+    }
+    fn rows(&self) -> Vec<LoginAudit> {
+        self.rows.lock().unwrap().clone()
+    }
+}
+
+impl CallbackDoor for FakeDoor {
+    fn bound(&self, _: &str) -> bool {
+        self.bound
+    }
+    fn claim<'a>(&'a self, _: &'a LoginCookie) -> DoorFuture<'a, StateClaim> {
+        let claim = self.claim;
+        Box::pin(async move { claim })
+    }
+    fn complete<'a>(
+        &'a self,
+        cookie: &'a LoginCookie,
+        callback_query: &'a str,
+        redirect_uri: &'a str,
+    ) -> DoorFuture<'a, LoginJudged> {
+        self.seen.lock().unwrap().push(Completed {
+            method: cookie.method.clone(),
+            query: callback_query.into(),
+            plugin_state: cookie.plugin_state.clone(),
+            state: cookie.state.clone(),
+            nonce: cookie.nonce.clone(),
+            redirect_uri: redirect_uri.into(),
+        });
+        let answer = self.answer.clone();
+        Box::pin(async move { answer })
+    }
+    fn audit(&self, row: &LoginAudit) {
+        self.rows.lock().unwrap().push(row.clone());
+    }
+}
+
+/// The callback over `door`, with `query` as the browser sent it.
+async fn run_callback(
+    door: &FakeDoor,
+    cookie: Option<String>,
+    query: &str,
+) -> Result<(LoginCookie, Principal), Box<Response>> {
+    let state = parse_query(query)
+        .into_iter()
+        .find(|(k, _)| k == "state")
+        .map(|(_, v)| v);
+    redirect_callback(door, &seal(), cookie, query, state.as_deref(), REDIRECT_URI).await
 }
 
 #[test]
@@ -242,11 +341,10 @@ fn a_door_login_begins_with_the_plugins_authorize_url() {
         "idp",
         None,
         "https://busbar.example.com",
-        "verifier".into(),
         "state".into(),
         "nonce".into(),
         false,
-        LoginOutcome::Authorize("https://idp.example.com/authorize?x=1".into()),
+        redirect_to("https://idp.example.com/authorize?x=1"),
     );
     assert_eq!(resp.status().as_u16(), 302);
     assert_eq!(
@@ -260,32 +358,37 @@ fn a_door_login_begins_with_the_plugins_authorize_url() {
         .any(|v| v.to_str().unwrap_or("").starts_with("__Host-busbar_login=")));
 }
 
-#[test]
-fn a_door_callback_hands_the_plugin_the_cookies_state_and_nonce() {
-    let request = callback_request(
-        &door_cookie(),
-        "the-code".into(),
-        "https://busbar.example.com/auth/token".into(),
-    );
-    assert_eq!(request.state, "st");
-    assert_eq!(request.nonce.as_deref(), Some("the-core-nonce"));
-    assert_eq!(request.login.code.as_deref(), Some("the-code"));
+#[tokio::test]
+async fn a_door_callback_hands_the_plugin_the_cookies_state_and_nonce() {
+    let door = FakeDoor::answering(LoginJudged::Plugin(LoginOutcome::Identify(
+        Principal::from_id("alice"),
+    )));
+    let cookie = door_cookie().encode(&seal());
+    let (finished, principal) = run_callback(&door, Some(cookie), "code=the-code&state=st")
+        .await
+        .ok()
+        .expect("an identified principal passes through");
+    assert_eq!(principal.id, "alice");
+    assert_eq!(finished.method, "idp");
     assert_eq!(
-        request.login.redirect_uri.as_deref(),
-        Some("https://busbar.example.com/auth/token")
+        door.seen(),
+        vec![Completed {
+            method: "idp".into(),
+            query: "code=the-code&state=st".into(),
+            plugin_state: SEALED.into(),
+            state: "st".into(),
+            nonce: "the-core-nonce".into(),
+            redirect_uri: REDIRECT_URI.into(),
+        }],
+        "one COMPLETE, with the cookie's state, nonce and sealed plugin STATE"
     );
-    assert_eq!(request.login.code_verifier.as_deref(), Some("the-verifier"));
     assert!(
-        request.login.token_response.is_none(),
-        "the core runs no token exchange for a door plugin"
+        door_cookie().code_verifier.is_empty(),
+        "the core mints no PKCE verifier for a door plugin: the plugin keeps its own in STATE"
     );
     assert!(
-        request.login.submitted.is_empty(),
-        "no credentials ride a callback"
-    );
-    assert!(
-        !format!("{request:?}").contains("REAL-SECRET-XYZ"),
-        "not in the complete_login the plugin is handed"
+        !format!("{:?}", door.seen()).contains("REAL-SECRET-XYZ"),
+        "not in the complete the plugin is handed"
     );
 }
 
@@ -366,11 +469,10 @@ fn a_rejected_begin_callback_and_credential_keep_their_original_response_statuse
         "idp",
         None,
         "https://busbar.example.com",
-        "verifier".into(),
         "state".into(),
         "nonce".into(),
         false,
-        LoginOutcome::Reject,
+        Begun::Refused,
     );
     let called = callback_outcome("idp", LoginOutcome::Reject).unwrap_err();
     let submitted = credential_outcome("test-login-double", LoginOutcome::Reject).unwrap_err();
@@ -464,11 +566,10 @@ fn credential_prompt_uses_declared_label_and_keeps_private_form_transport() {
         "unrelated-instance",
         Some(&presentation),
         "https://host.example",
-        String::new(),
         "state\"value".into(),
         String::new(),
         false,
-        LoginOutcome::Prompt(LoginForm {
+        Begun::Prompt(LoginForm {
             fields: vec![LoginField {
                 name: "password".into(),
                 label: "Password".into(),
@@ -541,11 +642,10 @@ fn the_login_cookie_is_host_prefixed_with_path_root() {
         "idp",
         None,
         "https://busbar.example.com",
-        "verifier".into(),
         "state".into(),
         "nonce".into(),
         false,
-        LoginOutcome::Authorize("https://idp.example.com/authorize".into()),
+        redirect_to("https://idp.example.com/authorize"),
     );
     let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
     assert!(cookie.starts_with("__Host-busbar_login="), "{cookie}");
@@ -691,11 +791,10 @@ fn credential_prompt_refuses_framing() {
         "unrelated-instance",
         None,
         "https://host.example",
-        String::new(),
         "state".into(),
         String::new(),
         false,
-        LoginOutcome::Prompt(LoginForm {
+        Begun::Prompt(LoginForm {
             fields: vec![LoginField {
                 name: "password".into(),
                 label: "Password".into(),
@@ -709,4 +808,432 @@ fn credential_prompt_refuses_framing() {
         response.headers()[header::CONTENT_SECURITY_POLICY],
         "frame-ancestors 'none'"
     );
+}
+
+// ---- FINISH-g4-plugin-login (E): the hosted flow drives the native doors ----
+
+fn login_cookie_set(resp: &Response) -> bool {
+    resp.headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .any(|v| v.to_str().unwrap_or("").starts_with("__Host-busbar_login="))
+}
+
+/// (a) P3: core sends the browser only to an absolute `https` URL, or `http` on a loopback host,
+/// with no user info. Anything else a plugin answers is a 502 and no login cookie.
+#[test]
+fn a_plugin_authorize_url_must_be_https_or_loopback_http_without_userinfo() {
+    for bad in [
+        "javascript:alert(1)",
+        "/relative",
+        "http://idp.example.com/a",
+        "https://u:p@idp.example.com/",
+        "https://u@idp.example.com/",
+        "//idp.example.com/a",
+        "data:text/html,hi",
+        "https:/\\idp.example.com/a",
+        "https://idp.example.com/a b",
+        "",
+    ] {
+        let resp = begin_outcome(
+            &seal(),
+            "idp",
+            None,
+            "https://busbar.example.com",
+            "state".into(),
+            "nonce".into(),
+            false,
+            redirect_to(bad),
+        );
+        assert_eq!(resp.status().as_u16(), 502, "{bad:?}");
+        assert!(resp.headers().get(header::LOCATION).is_none(), "{bad:?}");
+        assert!(!login_cookie_set(&resp), "no login cookie for {bad:?}");
+        assert_branded_error_page(&body_of(resp), "Sign-in unavailable");
+    }
+    for good in [
+        "https://idp.example.com/a",
+        "HTTPS://idp.example.com/a",
+        "http://127.0.0.1:9/a",
+        "http://[::1]:9/a",
+    ] {
+        let resp = begin_outcome(
+            &seal(),
+            "idp",
+            None,
+            "https://busbar.example.com",
+            "state".into(),
+            "nonce".into(),
+            false,
+            redirect_to(good),
+        );
+        assert_eq!(resp.status().as_u16(), 302, "{good:?}");
+        assert_eq!(resp.headers()[header::LOCATION], good);
+        assert!(login_cookie_set(&resp), "{good:?}");
+    }
+}
+
+/// (b) P7: the cookie written on the 302 carries the plugin's STATE as the kernel sealed it,
+/// inside the cookie's MAC, and never the plaintext STATE.
+#[test]
+fn the_redirect_cookie_carries_the_sealed_plugin_state_never_the_plaintext() {
+    use base64::Engine as _;
+    use busbar_kernel::auth::login_seal::{binding, LoginSeal};
+    const STATE: &[u8] = b"pkce-verifier=PLAINTEXT-PLUGIN-STATE";
+    let key = LoginSeal::derive(&[9; 32]).expect("a seal key");
+    let sealed = key
+        .seal(&binding("idp", "core-state"), STATE)
+        .expect("the STATE seals");
+    let resp = begin_outcome(
+        &seal(),
+        "idp",
+        None,
+        "https://busbar.example.com",
+        "core-state".into(),
+        "core-nonce".into(),
+        false,
+        Begun::Redirect(RedirectStart {
+            url: "https://idp.example.com/authorize".into(),
+            sealed_state: sealed.clone(),
+        }),
+    );
+    assert_eq!(resp.status().as_u16(), 302);
+    let set = resp.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let value = set
+        .strip_prefix("__Host-busbar_login=")
+        .and_then(|v| v.split(';').next())
+        .expect("the login cookie value");
+    let cookie = LoginCookie::decode(value, &seal()).expect("an honest cookie decodes");
+    assert_eq!(
+        cookie.plugin_state, sealed,
+        "the sealed STATE rides the cookie"
+    );
+    assert_eq!(cookie.state, "core-state");
+    assert_eq!(cookie.nonce, "core-nonce");
+    assert!(
+        cookie.code_verifier.is_empty(),
+        "no core PKCE for a door method"
+    );
+    let (payload, _) = value.split_once('.').unwrap();
+    let json = String::from_utf8(B64.decode(payload).unwrap()).unwrap();
+    for text in [value, json.as_str(), set.as_str()] {
+        assert!(!text.contains("PLAINTEXT-PLUGIN-STATE"), "{text}");
+        assert!(!text.contains(&B64.encode(STATE)), "{text}");
+    }
+    assert_eq!(
+        key.open(&binding("idp", "core-state"), &cookie.plugin_state)
+            .expect("the cookie's STATE opens for its own method and state")
+            .as_slice(),
+        STATE
+    );
+}
+
+/// An empty sealed STATE is no redirect start (fail closed: the callback could not complete it).
+#[test]
+fn a_redirect_without_a_sealed_state_is_refused() {
+    let resp = begin_outcome(
+        &seal(),
+        "idp",
+        None,
+        "https://busbar.example.com",
+        "state".into(),
+        "nonce".into(),
+        false,
+        Begun::Redirect(RedirectStart {
+            url: "https://idp.example.com/authorize".into(),
+            sealed_state: String::new(),
+        }),
+    );
+    assert_eq!(resp.status().as_u16(), 502);
+    assert!(!login_cookie_set(&resp));
+}
+
+/// (c) P4: a callback whose query state is not the cookie's is refused before the plugin.
+#[tokio::test]
+async fn a_callback_with_a_foreign_state_is_refused_without_a_plugin_call() {
+    let door = FakeDoor::answering(LoginJudged::Plugin(LoginOutcome::Identify(
+        Principal::from_id("alice"),
+    )));
+    let cookie = door_cookie().encode(&seal());
+    for query in [
+        "code=the-code&state=other",
+        "code=the-code",
+        "code=the-code&state=",
+    ] {
+        let resp = run_callback(&door, Some(cookie.clone()), query)
+            .await
+            .err()
+            .expect("refused");
+        assert_eq!(resp.status().as_u16(), 400, "{query}");
+        assert_branded_error_page(&body_of(*resp), "Sign-in couldn't be verified");
+    }
+    assert_eq!(door.completes(), 0, "the plugin is never called");
+    assert_eq!(
+        door.rows(),
+        vec![
+            LoginAudit::Failed {
+                method: "idp".into(),
+                reason: FailReason::State,
+            };
+            3
+        ]
+    );
+}
+
+/// (d) P7/P8: a cookie with no sealed STATE, or whose STATE was edited, completes nothing.
+#[tokio::test]
+async fn a_cookie_with_an_empty_or_tampered_plugin_state_makes_no_plugin_call() {
+    use base64::Engine as _;
+    let door = FakeDoor::answering(LoginJudged::Plugin(LoginOutcome::Identify(
+        Principal::from_id("alice"),
+    )));
+    let mut empty = door_cookie();
+    empty.plugin_state = String::new();
+    let resp = run_callback(&door, Some(empty.encode(&seal())), "code=c&state=st")
+        .await
+        .err()
+        .expect("refused");
+    assert_eq!(resp.status().as_u16(), 400);
+    assert_branded_error_page(&body_of(*resp), "Sign-in couldn't be verified");
+    assert_eq!(
+        door.rows(),
+        vec![LoginAudit::Failed {
+            method: "idp".into(),
+            reason: FailReason::SecurityCheck,
+        }]
+    );
+
+    let honest = door_cookie().encode(&seal());
+    let (payload, tag) = honest.split_once('.').unwrap();
+    let mut edited: json::Value = json::parse_value(&B64.decode(payload).unwrap()).unwrap();
+    edited["plugin_state"] = json::Value::from("another-logins-sealed-state");
+    let tampered = format!("{}.{tag}", B64.encode(json::to_vec(&edited).unwrap()));
+    let resp = run_callback(&door, Some(tampered), "code=c&state=st")
+        .await
+        .err()
+        .expect("refused");
+    assert_eq!(resp.status().as_u16(), 400);
+
+    assert_eq!(door.completes(), 0, "the plugin is never called");
+}
+
+/// (e) The plugin parses its own callback: it gets the query exactly as the browser sent it.
+#[tokio::test]
+async fn the_callback_hands_the_door_the_raw_query_unchanged() {
+    let door = FakeDoor::answering(LoginJudged::Plugin(LoginOutcome::Identify(
+        Principal::from_id("alice"),
+    )));
+    let query = "code=a%2Fb+c&state=st&iss=https%3A%2F%2Fidp.example.com&session_state=x%3Dy&&bare";
+    run_callback(&door, Some(door_cookie().encode(&seal())), query)
+        .await
+        .ok()
+        .expect("signed in");
+    let seen = door.seen();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].query, query);
+}
+
+/// A replayed cookie and an unreachable claim store are refused before the plugin.
+#[tokio::test]
+async fn a_replayed_or_unclaimable_callback_makes_no_plugin_call() {
+    for (claim, status, reason) in [
+        (StateClaim::Replayed, 400, FailReason::Replayed),
+        (StateClaim::Unavailable, 503, FailReason::Outage),
+    ] {
+        let mut door = FakeDoor::answering(LoginJudged::Plugin(LoginOutcome::Identify(
+            Principal::from_id("alice"),
+        )));
+        door.claim = claim;
+        let resp = run_callback(
+            &door,
+            Some(door_cookie().encode(&seal())),
+            "code=c&state=st",
+        )
+        .await
+        .err()
+        .expect("refused");
+        assert_eq!(resp.status().as_u16(), status, "{claim:?}");
+        assert_eq!(door.completes(), 0, "{claim:?}");
+        assert_eq!(
+            door.rows(),
+            vec![LoginAudit::Failed {
+                method: "idp".into(),
+                reason,
+            }],
+            "{claim:?}"
+        );
+    }
+}
+
+/// A method no longer bound after a reload completes nothing.
+#[tokio::test]
+async fn a_callback_for_an_unbound_method_makes_no_plugin_call() {
+    let mut door = FakeDoor::answering(LoginJudged::Plugin(LoginOutcome::Identify(
+        Principal::from_id("alice"),
+    )));
+    door.bound = false;
+    let resp = run_callback(
+        &door,
+        Some(door_cookie().encode(&seal())),
+        "code=c&state=st",
+    )
+    .await
+    .err()
+    .expect("refused");
+    assert_eq!(resp.status().as_u16(), 400);
+    assert_branded_error_page(&body_of(*resp), "Sign-in method not found");
+    assert_eq!(door.completes(), 0);
+}
+
+/// P10: a faulted plugin is declined; one never run is unavailable.
+#[tokio::test]
+async fn a_faulted_or_unrun_completion_renders_declined_or_unavailable() {
+    for (judged, status, heading, reason) in [
+        (
+            LoginJudged::Faulted,
+            401,
+            "Sign-in was declined",
+            FailReason::Declined,
+        ),
+        (
+            LoginJudged::NotRun,
+            503,
+            "Couldn't reach your provider",
+            FailReason::Outage,
+        ),
+        (
+            LoginJudged::Plugin(LoginOutcome::SecurityCheckFailed),
+            400,
+            "Sign-in couldn't be verified",
+            FailReason::SecurityCheck,
+        ),
+        (
+            LoginJudged::Plugin(LoginOutcome::Outage {
+                retry_after_secs: Some(30),
+            }),
+            503,
+            "Couldn't reach your provider",
+            FailReason::Outage,
+        ),
+    ] {
+        let door = FakeDoor::answering(judged.clone());
+        let resp = run_callback(
+            &door,
+            Some(door_cookie().encode(&seal())),
+            "code=c&state=st",
+        )
+        .await
+        .err()
+        .expect("refused");
+        assert_eq!(resp.status().as_u16(), status, "{judged:?}");
+        assert!(
+            resp.headers()
+                .get_all(header::SET_COOKIE)
+                .iter()
+                .any(|v| v.to_str().unwrap().contains("Max-Age=0")),
+            "{judged:?} clears the cookie"
+        );
+        assert_branded_error_page(&body_of(*resp), heading);
+        assert_eq!(door.completes(), 1, "{judged:?}");
+        assert_eq!(
+            door.rows(),
+            vec![LoginAudit::Failed {
+                method: "idp".into(),
+                reason,
+            }],
+            "{judged:?}"
+        );
+    }
+}
+
+/// (f) P11: one audit row per redirect completion, and none carries the code, the state, the
+/// nonce or the plugin's STATE.
+#[tokio::test]
+async fn a_redirect_completion_writes_one_audit_row_without_secret_material() {
+    use busbar_kernel::audit_ring::{OUTCOME_APPLIED, OUTCOME_REJECTED};
+    let cookie = || {
+        LoginCookie {
+            state: "CORE-STATE-789".into(),
+            nonce: "CORE-NONCE-456".into(),
+            plugin_state: "SEALED-STATE-321".into(),
+            ..door_cookie()
+        }
+        .encode(&seal())
+    };
+    let secrets = [
+        "THE-CODE-123",
+        "CORE-STATE-789",
+        "CORE-NONCE-456",
+        "SEALED-STATE-321",
+    ];
+    let query = "code=THE-CODE-123&state=CORE-STATE-789";
+
+    let door = FakeDoor::answering(LoginJudged::Plugin(LoginOutcome::Identify(
+        Principal::from_id("alice"),
+    )));
+    run_callback(&door, Some(cookie()), query)
+        .await
+        .ok()
+        .expect("signed in");
+    let rows = door.rows();
+    assert_eq!(
+        rows,
+        vec![LoginAudit::Succeeded {
+            method: "idp".into(),
+            subject: "alice".into(),
+        }]
+    );
+    let written = audit_row(&rows[0]);
+    assert_eq!(written.action, "auth.login_succeeded");
+    assert_eq!(written.resource, "login:idp");
+    assert_eq!(written.outcome, OUTCOME_APPLIED);
+    assert_eq!(written.principal, "alice");
+
+    let door = FakeDoor::answering(LoginJudged::Plugin(LoginOutcome::Reject));
+    run_callback(&door, Some(cookie()), query)
+        .await
+        .err()
+        .expect("declined");
+    let rows = door.rows();
+    assert_eq!(
+        rows,
+        vec![LoginAudit::Failed {
+            method: "idp".into(),
+            reason: FailReason::Declined,
+        }]
+    );
+    let refused = audit_row(&rows[0]);
+    assert_eq!(refused.action, "auth.login_failed");
+    assert_eq!(refused.resource, "login:idp");
+    assert_eq!(refused.outcome, OUTCOME_REJECTED);
+    assert_eq!(refused.principal, "anonymous");
+    assert!(refused.message.contains("declined"), "{refused:?}");
+
+    for row in [written, refused] {
+        let text = format!("{row:?}");
+        for secret in secrets {
+            assert!(!text.contains(secret), "{secret} in {text}");
+        }
+    }
+    for reason in [
+        FailReason::State,
+        FailReason::Replayed,
+        FailReason::SecurityCheck,
+        FailReason::Declined,
+        FailReason::Outage,
+    ] {
+        let row = audit_row(&LoginAudit::Failed {
+            method: "idp".into(),
+            reason,
+        });
+        assert_eq!(row.action, "auth.login_failed");
+        assert_eq!(row.principal, "anonymous");
+        assert!(row.message.contains(reason.as_str()), "{row:?}");
+        assert!(
+            ["state", "replayed", "security_check", "declined", "outage"]
+                .contains(&reason.as_str())
+        );
+    }
 }
