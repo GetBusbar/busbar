@@ -315,7 +315,8 @@ const REFUSAL_AUDIT_WINDOW_NS: u64 = 60_000_000_000;
 /// row is never skipped), so a flood of distinct principals cannot grow memory.
 const REFUSAL_AUDIT_KEYS: usize = 4096;
 
-type RefusalWindows = std::collections::BTreeMap<(String, String, &'static str), (u64, u64)>;
+type RefusalKey = (String, String, &'static str);
+type RefusalWindows = std::collections::BTreeMap<RefusalKey, (u64, u64)>;
 
 static REFUSAL_WINDOWS: std::sync::Mutex<RefusalWindows> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
@@ -346,6 +347,7 @@ fn refusal_class(
 #[cold]
 #[inline(never)]
 fn audit_exchange_refusal(error: &ExchangeError, module: &str, principal: &str) {
+    keep_refusal_sweep();
     audit_exchange_refusal_at(
         &REFUSAL_WINDOWS,
         error,
@@ -377,9 +379,10 @@ fn audit_exchange_refusal_at(
         ""
     };
     crate::diag_debug!(diag, module = %module, reason, "token-exchange refused");
-    // Repeats inside a window are counted, never dropped: the next row written for the key states
-    // `suppressed=<n>`. A key the full table cannot hold is written unlimited, never skipped.
-    let suppressed = {
+    // Repeats inside a window are counted, never dropped: the count is written when the key is
+    // next written, or by the sweep once the window has expired. A key the full table cannot hold
+    // is written unlimited, never skipped.
+    let (suppressed, owed) = {
         let mut windows = windows.lock().unwrap_or_else(|e| e.into_inner());
         let key = (module.to_string(), principal.to_string(), reason);
         if let Some((at, count)) = windows.get_mut(&key) {
@@ -390,21 +393,28 @@ fn audit_exchange_refusal_at(
             let carried = *count;
             *at = now;
             *count = 0;
-            carried
+            (carried, Vec::new())
         } else {
-            if windows.len() >= REFUSAL_AUDIT_KEYS {
-                // Expired windows that suppressed nothing owe no count; those that did stay
-                // until their key is next written.
-                windows.retain(|_, (at, count)| {
-                    *count > 0 || now.saturating_sub(*at) < REFUSAL_AUDIT_WINDOW_NS
-                });
-            }
+            // A full table first gives up its expired windows, each owed count written below.
+            let owed = if windows.len() >= REFUSAL_AUDIT_KEYS {
+                take_expired(&mut windows, now)
+            } else {
+                Vec::new()
+            };
             if windows.len() < REFUSAL_AUDIT_KEYS {
                 windows.insert(key, (now, 0));
             }
-            0
+            (0, owed)
         }
     };
+    write_owed(owed);
+    write_refusal_row(module, principal, reason, suppressed);
+}
+
+/// The one `self_serve.mint` rejected row for (module, principal, reason), with the repeats its
+/// window suppressed (`;suppressed=<n>` on the resource when there were any). An empty principal
+/// (an unsafe subject) is written as the host.
+fn write_refusal_row(module: &str, principal: &str, reason: &str, suppressed: u64) {
     let resource = if suppressed == 0 {
         format!("exchange:{module}#{reason}")
     } else {
@@ -422,10 +432,72 @@ fn audit_exchange_refusal_at(
     );
 }
 
+/// Remove every window expired at `now`; answer those that owe a suppressed count.
+fn take_expired(windows: &mut RefusalWindows, now: u64) -> Vec<(RefusalKey, u64)> {
+    let mut owed = Vec::new();
+    windows.retain(|key, (at, count)| {
+        let open = now.saturating_sub(*at) < REFUSAL_AUDIT_WINDOW_NS;
+        if !open && *count > 0 {
+            owed.push((key.clone(), *count));
+        }
+        open
+    });
+    owed
+}
+
+/// Write each owed count, outside the table's lock.
+fn write_owed(owed: Vec<(RefusalKey, u64)>) {
+    for ((module, principal, reason), suppressed) in owed {
+        write_refusal_row(&module, &principal, reason, suppressed);
+    }
+}
+
 /// Write, then drop, every window of `windows` that has expired at `now`.
 #[cold]
 #[inline(never)]
-fn sweep_refusal_windows_at(_windows: &std::sync::Mutex<RefusalWindows>, _now: u64) {}
+fn sweep_refusal_windows_at(windows: &std::sync::Mutex<RefusalWindows>, now: u64) {
+    let owed = take_expired(&mut windows.lock().unwrap_or_else(|e| e.into_inner()), now);
+    write_owed(owed);
+}
+
+/// At shutdown, before the audit queue's last drain: every count still owed is written and the
+/// table is emptied (each window is treated as expired).
+#[cold]
+#[inline(never)]
+pub fn write_owed_refusal_counts() {
+    sweep_refusal_windows_at(&REFUSAL_WINDOWS, u64::MAX);
+}
+
+/// The sweep the host's refresher runs once a window, so a window expired at `t` is written and
+/// gone by `t` plus one window: an owed count is written at most two windows after its key's row.
+struct RefusalSweep;
+
+impl crate::refresh::Refreshable for RefusalSweep {
+    fn refresh(&self, now: std::time::Instant) -> std::time::Instant {
+        sweep_refusal_windows_at(&REFUSAL_WINDOWS, crate::store::monotonic_ns());
+        now + std::time::Duration::from_nanos(REFUSAL_AUDIT_WINDOW_NS)
+    }
+}
+
+/// Keep the one [`RefusalSweep`] in the host's refresher, the first time a refusal is audited.
+fn keep_refusal_sweep() {
+    static SWEEP: std::sync::OnceLock<Arc<RefusalSweep>> = std::sync::OnceLock::new();
+    SWEEP.get_or_init(|| {
+        let sweep = Arc::new(RefusalSweep);
+        let kept = Arc::downgrade(&sweep) as std::sync::Weak<dyn crate::refresh::Refreshable>;
+        let due = std::time::Instant::now()
+            + std::time::Duration::from_nanos(REFUSAL_AUDIT_WINDOW_NS);
+        if let Err(why) = crate::refresh::keep(kept, due) {
+            // The refresher's own start failure: owed counts are then written when a full table
+            // sweeps and at shutdown.
+            tracing::error!(
+                reason = why,
+                "the token-exchange refusal sweep is not running: owed refusal counts are written at shutdown"
+            );
+        }
+        sweep
+    });
+}
 
 fn refusal(e: &ExchangeError, presented: bool) -> Response {
     let (status, msg): (StatusCode, std::borrow::Cow<'static, str>) = match e {

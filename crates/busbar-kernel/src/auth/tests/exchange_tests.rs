@@ -930,3 +930,15 @@ async fn a_lost_replay_is_actionable_and_warned_once_per_window() {
         "a lost replay still answers the one unverified 401"
     );
 }
+
+/// CODES-C4 (designer 1, point 2): the refresher's sweep runs once a window, so a window expired at
+/// `t` is written and gone by `t` plus one window (an owed count waits at most two windows).
+#[test]
+fn the_refusal_sweep_is_due_again_within_one_window() {
+    use crate::refresh::Refreshable as _;
+    let now = std::time::Instant::now();
+    assert_eq!(
+        RefusalSweep.refresh(now),
+        now + std::time::Duration::from_nanos(REFUSAL_AUDIT_WINDOW_NS)
+    );
+}
