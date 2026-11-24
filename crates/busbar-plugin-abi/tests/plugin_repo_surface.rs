@@ -11,9 +11,9 @@ use busbar_plugin_abi::memio::records::{self, Buf, RecordPut};
 use busbar_plugin_abi::memio::reference::Checker;
 use busbar_plugin_abi::memio::{MemIo, Output};
 
-type RecordFn<W> = fn(&mut W) -> Result<(), <W as RecordPut>::Full>;
+type RecordFn<W, Full> = fn(&mut W) -> Result<(), Full>;
 
-fn records_written<W: RecordPut>() -> [RecordFn<W>; 2] {
+fn records_written<W: RecordPut>() -> [RecordFn<W, W::Full>; 2] {
     [
         records::put_stream_busy::<W>,
         records::put_no_new_streams::<W>,
@@ -22,7 +22,7 @@ fn records_written<W: RecordPut>() -> [RecordFn<W>; 2] {
 
 #[test]
 fn the_plugin_facing_memio_surface_keeps_its_signatures() {
-    let _: [RecordFn<Buf>; 2] = records_written::<Buf>();
+    let _: [RecordFn<Buf, <Buf as RecordPut>::Full>; 2] = records_written::<Buf>();
     let _: fn(&mut MemIo) = MemIo::retire_tasks;
     let _: fn(&mut Output, u64, bool) = Output::engine_end;
     let _: fn(&mut Output, u64) = Output::engine_reset;
