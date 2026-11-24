@@ -90,6 +90,8 @@ pub struct MediaHeld {
     bridge: MediaBridge,
     /// The streams whose P_HEAD reached the plane and whose P_END has not: the only ones a message is delivered on.
     headed: foldhash::HashSet<u64>,
+    /// When the media session opened: its unit's ceiling runs from here, and its closed row states how long it lasted.
+    opened: std::time::Instant,
 }
 
 impl MediaHeld {
@@ -98,6 +100,7 @@ impl MediaHeld {
         Self {
             bridge,
             headed: foldhash::HashSet::default(),
+            opened: std::time::Instant::now(),
         }
     }
 
@@ -183,5 +186,13 @@ impl Held for MediaHeld {
                 );
             }
         })
+    }
+
+    fn media_opened(&self) -> Option<std::time::Instant> {
+        Some(self.opened)
+    }
+
+    fn close_now(&mut self) {
+        self.bridge.close();
     }
 }

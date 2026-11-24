@@ -149,6 +149,12 @@ pub trait Calls {
         false
     }
 
+    /// D_SESSION_CEILING_S: the longest the plane's sessions may last, in whole seconds; `0` = it states none
+    /// (`super::port::session_ceiling_secs`). A held media session ends at it.
+    fn session_ceiling_secs(&self) -> u64 {
+        0
+    }
+
     fn request(
         &self,
         req: &PlaneIn<'_>,
@@ -247,6 +253,10 @@ impl<'p> Calls for dyn PlanePort + 'p {
 
     fn ending(&self) -> bool {
         PlanePort::ending(self)
+    }
+
+    fn session_ceiling_secs(&self) -> u64 {
+        PlanePort::session_ceiling_s(self).unwrap_or(0)
     }
 
     fn request(
@@ -2603,6 +2613,11 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
     /// The last USAGE per (class, source) any answer of this session stated (IF §12.4).
     pub fn usage(&self) -> &SessionUsage {
         &self.usage
+    }
+
+    /// The session ceiling the plane states (D_SESSION_CEILING_S), in whole seconds; `0` = none.
+    pub(super) fn session_ceiling_secs(&self) -> u64 {
+        self.calls.session_ceiling_secs()
     }
 
     pub(crate) fn selected_attempts(&self) -> bool {

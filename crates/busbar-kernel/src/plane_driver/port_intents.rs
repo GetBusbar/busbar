@@ -903,6 +903,20 @@ impl<'h> Resolver<'h> {
         self
     }
 
+    /// The mounted route the request arrived on ([`Self::with_route`]): the route a media unit is audited on.
+    #[must_use]
+    pub fn route(&self) -> u32 {
+        self.route
+    }
+
+    /// D-ANON-MINT-NO-DIAL: whether this session's caller may cause a media session, an accept or a dial
+    /// (`crate::media::unit::caller_may_reach_carrier`): a verified principal that is not the anonymous one.
+    /// Asked before any carrier is reached; `false` = the carrier is never called.
+    #[must_use]
+    pub fn media_caller(&self) -> bool {
+        crate::media::unit::caller_may_reach_carrier(self.principal.is_some(), self.anonymous)
+    }
+
     pub fn with_admission(mut self, pending: Option<&'h super::port_admission::Pending>) -> Self {
         self.pending = pending;
         self
@@ -1406,6 +1420,15 @@ impl<'h> Resolver<'h> {
                     "an offer reached the resolver on a route that declares no media session"
                 );
                 Some(rv_failed(exchange, &RecordsDenied::Unavailable, None))
+            }
+            // D-ANON-MINT-NO-DIAL: a caller that is not a verified principal (the anonymous one, or none) never
+            // reaches a carrier: its offer is refused here and nothing is accepted or held.
+            RV_ACCEPT if !self.media_caller() => {
+                tracing::info!(
+                    route = self.route,
+                    "a media session refused: its caller is not a verified principal"
+                );
+                Some(media_caller_refused(exchange))
             }
             RV_ACCEPT => match self.host.rendezvous_accept(self.route, description).await {
                 Ok((local, bridge)) => {
@@ -1954,6 +1977,23 @@ fn rv_failed<'i>(exchange: u32, denied: &RecordsDenied, text: Option<&str>) -> P
     };
     let mut reply = Reply::new();
     let put = encode_refusal(&mut reply, status, code, text.unwrap_or(fixed));
+    debug_assert!(put.is_ok(), "a REFUSAL fits a Reply");
+    Piece {
+        exchange,
+        flags: P_RV_FAILED,
+        bytes: PieceBytes::Records(reply),
+    }
+}
+
+/// The P_RV_FAILED of an offer whose caller may not cause a media session (D-ANON-MINT-NO-DIAL).
+fn media_caller_refused<'i>(exchange: u32) -> Piece<'i> {
+    let mut reply = Reply::new();
+    let put = encode_refusal(
+        &mut reply,
+        403,
+        R_DENIED,
+        "a media session needs a verified caller",
+    );
     debug_assert!(put.is_ok(), "a REFUSAL fits a Reply");
     Piece {
         exchange,

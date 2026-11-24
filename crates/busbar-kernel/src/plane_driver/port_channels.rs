@@ -85,6 +85,15 @@ pub trait Held: Send {
     fn recv(&mut self) -> BoxFut<'_, Option<ChannelMsg>> {
         Box::pin(std::future::pending())
     }
+    /// When the media session this holds opened; `None` = it holds none (a channel). A held media session makes
+    /// its session's unit a media unit (`crate::media::unit`): bounded by its plane's ceiling, live for its money,
+    /// and audited at its end.
+    fn media_opened(&self) -> Option<std::time::Instant> {
+        None
+    }
+    /// Core ends what this holds now, before letting it go: a media bridge closes its leg. The default does
+    /// nothing beyond the drop that follows.
+    fn close_now(&mut self) {}
 }
 
 /// The channels of one session, by exchange.
