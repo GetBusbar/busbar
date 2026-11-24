@@ -3940,7 +3940,7 @@ mod anchor_seals {
     //
     // A refused upstream handshake leaves exactly one `egress.tls_verification_failed` row in the admin
     // audit ring (what an operator's audit read returns), outcome `rejected`, principal `system`, its
-    // resource `dest:<host>:trigger=<pin_mismatch|name_mismatch|other>:matched=<entries|->:anchors=<
+    // resource `dest:<host>:trigger=<pin_mismatch|name_mismatch|unknown_issuer|other>:matched=<entries|->:anchors=<
     // fingerprints|roots>:suppressed=<n>`. The kernel's `upstream_untrusted` is a log line and a metric,
     // never a second row. Each test dials its own loopback port, so the per-host limiter and the
     // process-wide ring never mix two tests' rows.
@@ -3970,8 +3970,8 @@ mod anchor_seals {
     }
 
     /// C5 binding test 1: a native dial to a far end whose certificate chains to no root the connector
-    /// trusts leaves exactly ONE durable row, outcome rejected, principal system, trigger `other` (an
-    /// unknown issuer is not the not-trusted class), no matched entry and the bundled roots.
+    /// trusts leaves exactly ONE durable row, outcome rejected, principal system, trigger `unknown_issuer` (an
+    /// unknown issuer is not trusted, PM-DECIDES-1124 (6)), no matched entry and the bundled roots.
     #[tokio::test]
     async fn a_native_unknown_issuer_leaves_one_durable_5047_row() {
         crate::conns::egress_audit::capture::install();
@@ -3994,7 +3994,7 @@ mod anchor_seals {
         assert_eq!(row.principal, "system");
         assert_eq!(
             row.resource,
-            format!("dest:{host}:trigger=other:matched=-:anchors=roots:suppressed=0")
+            format!("dest:{host}:trigger=unknown_issuer:matched=-:anchors=roots:suppressed=0")
         );
     }
 

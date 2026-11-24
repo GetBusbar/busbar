@@ -505,7 +505,7 @@ async fn a_carried_fetch_refused_at_its_handshake_names_the_need_networks_own_st
     assert_eq!(
         rows[0].resource,
         format!(
-            "dest:{host}:trigger=other:matched=carried-5047.test:anchors={fingerprint}:suppressed=0"
+            "dest:{host}:trigger=unknown_issuer:matched=carried-5047.test:anchors={fingerprint}:suppressed=0"
         ),
         "the row names the store that judged the dial"
     );
