@@ -52,7 +52,7 @@ use std::time::Duration;
 
 use busbar_contract::auth_calls::codes::STYLE_NEEDS_HEADERS;
 use busbar_contract::auth_calls::{AuthField, Fields, FieldsRequest, OutboundAuth};
-use busbar_contract::caps::{CallId, Pass, ReasonCode, Route};
+use busbar_contract::caps::{CallId, Pass, ReasonCode, RefusalCode, Route};
 use busbar_contract::clock::{Deadline, HostClock, Reading as HostReading};
 use busbar_contract::conn::codes::CAUSE_FRAMER;
 use busbar_contract::conn::codes::CAUSE_PROXY;
@@ -60,7 +60,6 @@ use busbar_contract::conn::{
     ConnCause, ConnError, ConnId, InstanceId, NeedId, OpenDesc, PieceKind,
 };
 use busbar_contract::kept::Text;
-use busbar_contract::plane::codes::RefusalCode;
 use busbar_contract::route::{AuthPoint, AuthPoints};
 use busbar_contract::secure::SecureVec;
 use busbar_contract::transport::codes::{
