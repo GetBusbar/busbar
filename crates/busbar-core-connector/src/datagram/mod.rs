@@ -5,11 +5,11 @@
 //! a transport-kind image frames. Core knows the kind, never the protocol: it binds one UDP port per session
 //! (no demultiplexing key, no packet parsing), judges every far address a session names (PATH_TARGET) with the
 //! egress guard, accepts a session's own reachability proof (PATH_PROVEN) only for an address core itself heard
-//! from, holds sends to an unproven path to a small budget, secures datagrams on a proven path (SECURE: datagram
-//! TLS with the host certificate, the far certificate checked against the digest the session stated) and ends a
-//! session whose bound path falls silent. The kernel's [`busbar_kernel::media`] rules sit in front of it; this
-//! module implements its [`DatagramCarrier`](busbar_kernel::media::DatagramCarrier) and
-//! [`DatagramLeg`](busbar_kernel::media::DatagramLeg).
+//! from after core first sent to it, holds sends to an unproven path to a small budget, secures datagrams on a
+//! proven path (SECURE: datagram TLS with the host certificate, the far certificate checked against the digest
+//! the session stated) and ends a session whose bound path falls silent. The kernel's
+//! [`busbar_kernel::media`] rules sit in front of it; this module implements its
+//! [`DatagramCarrier`](busbar_kernel::media::DatagramCarrier) and [`DatagramLeg`](busbar_kernel::media::DatagramLeg).
 //!
 //! The shared vocabulary of the rows that build it lives here; each row owns one file:
 //!
@@ -92,8 +92,8 @@ pub const SESSION_UNPROVEN_PER_SECOND: u32 = 100;
 pub enum PathRefusal {
     /// PATH_TARGET named an address the egress guard refuses (audit `datagram_target_denied`).
     Denied,
-    /// PATH_PROVEN for a path core never heard from since it was made, an unknown path, a bind of a path that is
-    /// not verified, or SECURE on a path that is not verified.
+    /// PATH_PROVEN for a path core never heard from after it first sent to it, an unknown path, a bind of a path
+    /// that is not verified, or SECURE on a path that is not verified.
     Rejected,
     /// The session already holds [`MAX_PATHS`] paths, or a PATH_TARGET past the [`MAX_TARGETED_PATHS`] the session
     /// made in its life.
