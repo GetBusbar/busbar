@@ -949,6 +949,62 @@ mod routed {
         assert_eq!(usage(&b, &pool_bucket("value")), (1, FEE));
     }
 
+    /// DECIDE-ONCE 4/8 (XRAY-ROUND2 section 10 item 8): which limits apply is decided once per
+    /// request. A book whose budgets declare no `on_exhaust: downgrade` has no up-front downgrade
+    /// read in its pipeline (decided when the rates are resolved at config apply), so a unit's
+    /// key chain is resolved exactly once, by its admission's plan, whether it is admitted or
+    /// refused on the plain budget block. The refusal is unchanged: it names the pool and no
+    /// downgrade.
+    #[test]
+    fn a_book_with_no_downgrade_resolves_each_units_chain_once() {
+        use busbar_contract::stage_probe::{Derive, Scope};
+        let b = book(vec![limit(LimitMetric::Budget, 25, Some("frontier"))]);
+        let key = team_key(EVERY_POOL);
+        let mut held = Vec::new();
+        for unit in 1..=2 {
+            let scope = Scope::open();
+            let c = charge(&b, &key, unit, "frontier");
+            assert_eq!(
+                scope.count(Derive::ChainFor),
+                1,
+                "unit {unit}: one chain resolution per request, the admission's plan"
+            );
+            drop(scope);
+            assert_eq!(c.downgraded, None);
+            assert_eq!(
+                admitted(&c).member_set(),
+                format!("seat{SEP}frontier"),
+                "unit {unit}"
+            );
+            held.push(c);
+        }
+        assert_eq!(usage(&b, &pool_bucket("frontier")), (2, 20));
+
+        let scope = Scope::open();
+        let refused = charge(&b, &key, 3, "frontier");
+        assert_eq!(
+            scope.count(Derive::ChainFor),
+            1,
+            "the refused unit also resolves its chain once: no up-front downgrade read"
+        );
+        drop(scope);
+        assert_eq!(refused.downgraded, None);
+        assert!(
+            matches!(
+                budget_refusal(&refused),
+                LimitBlocked::Limit {
+                    metric: "budget",
+                    scope: Some(pool),
+                    downgrade_to: None,
+                    ..
+                } if pool == "frontier"
+            ),
+            "the plain budget refusal naming the pool, no downgrade"
+        );
+        assert_eq!(usage(&b, &pool_bucket("frontier")), (2, 20));
+        assert_eq!(b.money.open_units(), 2);
+    }
+
     /// Row 281: a routed unit whose every member answered 503 (its far end dialled, the plane's
     /// refusal answered) is refused, counts its request, spends nothing (its fee is refunded) and
     /// leaves no lane row: nothing was served, so no member lane and no unpriced lane holds usage.
