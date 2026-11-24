@@ -949,6 +949,17 @@ pub fn check_plugin_breakers(
             continue;
         };
         let merged = crate::config::sets::plugin_breaker_cfg(kind, Some(block));
+        if merged.max_cooldown_secs > busbar_kernel_breaker::cfg::PLUGIN_COOLDOWN_CEILING_SECS {
+            errors.push(
+                coded::member_set_breaker_invalid(format!(
+                    "{kind} plugin '{instance}' breaker max_cooldown_secs must be <= {} (got {}); a plugin \
+                     breaker closes by itself, and a longer ceiling is a quarantine by configuration",
+                    busbar_kernel_breaker::cfg::PLUGIN_COOLDOWN_CEILING_SECS,
+                    merged.max_cooldown_secs
+                ))
+                .into(),
+            );
+        }
         let judged = crate::config::BreakerCfg {
             base_cooldown_secs: merged.base_cooldown_secs,
             max_cooldown_secs: merged.max_cooldown_secs,
