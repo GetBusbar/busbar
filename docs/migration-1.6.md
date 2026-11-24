@@ -207,13 +207,14 @@ from the launcher when convenient. An empty `BUSBAR_PROVIDERS` counts as unset.
 | Retired variable | What 1.6 does with it | Current configuration |
 |---|---|---|
 | `BUSBAR_PROVIDERS` | read as the catalog path, as 1.5.5 did, unless `--providers` names one | `providers_file:` or `--providers` |
-| `BUSBAR_WORKER_THREADS` | ignored | `advanced.worker_threads` |
-| `TOKIO_WORKER_THREADS` | ignored | `advanced.worker_threads` |
+| `BUSBAR_WORKER_THREADS` | chooses the data worker count, as 1.5.5 did: it wins over the key | `advanced.worker_threads` |
+| `TOKIO_WORKER_THREADS` | chooses the data worker count when the key is unset, as 1.5.5 did | `advanced.worker_threads` |
 | `BUSBAR_UPSTREAM_HTTP1_ONLY` | applied over the key, as 1.5.5 did (`0` or empty off) | `outbound.http1_only` |
 | `BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE` | applied over the key, as 1.5.5 did (`0` or empty off) | `outbound.h2_prior_knowledge` |
 
-The data worker count is `advanced.worker_threads` (1 to 65,535), as in 1.5.5; the two worker
-variables no longer set it. Without the key, 1.6.0 runs one data worker per CPU core the process
+The data worker count is chosen as in 1.5.5: `BUSBAR_WORKER_THREADS`, then `advanced.worker_threads`
+(1 to 65,535), then `TOKIO_WORKER_THREADS`; a variable that is not a positive integer is said once
+and the next source decides. With none of them, 1.6.0 runs one data worker per CPU core the process
 may use (its CPU affinity and container CPU limit).
 
 `BUSBAR_CONFIG_OVERLAY` is read only on the one-time upgrade boot, to select the old overlay file
@@ -637,7 +638,7 @@ them, except the following, which changed. Update log searches and alerts that m
 
 | 1.5.5 line | 1.6.0 line |
 |---|---|
-| `busbar starting version="<v>"` | `busbar starting version="<v>" crypto_backend="<backend>" crypto_module="<module>" data_workers=<n>`: the same line, with the crypto backend and module in use and the number of data workers (`advanced.worker_threads`, else one per usable core). |
+| `busbar starting version="<v>"` | `busbar starting version="<v>" crypto_backend="<backend>" crypto_module="<module>" data_workers=<n>`: the same line, with the crypto backend and module in use and the number of data workers (`BUSBAR_WORKER_THREADS`, `advanced.worker_threads`, `TOKIO_WORKER_THREADS`, in 1.5.5's order, else one per usable core). |
 | `pool exhaustion policy pool=<pool> on_exhausted=<policy>` | Not said. A pool's exhaustion policy is the setting written in its plane's section of `config.yaml`. |
 | `shutdown signal received; draining in-flight requests` | `shutdown signal received`, followed by one `shutdown drain: phase=<phase> remaining={...}` line per drain phase (`requests`, `settle`, `records`, `money`, `seal`, `journal`, `retire`). |
 | `budget shutdown flush completed flushed=<n>` and `metering shutdown flush completed flushed=<n>` | Not said. Spend and metering are flushed in the drain's `money` phase; its `shutdown drain: phase=money` line reports what remains (`budget_flights=`, `metering=`). |
@@ -826,7 +827,9 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
 - `advanced.worker_threads` still sets the data worker count, as in 1.5.5, read once at start: the
   upgrade carries a 1.5.5 value unchanged (a `0`, which 1.5.5 ignored, is removed with one report
   line). 1.6.0 refuses a value outside 1 to 65,535, naming the key and the range (1.5.5 ran a larger
-  value as 128). Without the key, one data worker runs per CPU core the process may use.
+  value as 128). `BUSBAR_WORKER_THREADS` still wins over the key and `TOKIO_WORKER_THREADS` still stands
+  in for an unset key, as in 1.5.5 (a variable above 65,535 runs 65,535; 1.5.5 ran above 128 as
+  128). Without any of them, one data worker runs per CPU core the process may use.
 - Operator settings left `advanced` for their own sections: `advanced.upstream_http1_only` and
   `advanced.upstream_h2_prior_knowledge` (1.5.5 keys) are `outbound.http1_only` and
   `outbound.h2_prior_knowledge`; `advanced.response_headers.server_timing` (1.5.5) is
