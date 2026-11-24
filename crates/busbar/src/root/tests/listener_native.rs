@@ -631,3 +631,64 @@ async fn a_declared_length_over_the_cap_is_refused_on_the_head() {
         .unwrap()
         .is_none());
 }
+
+/// HEADER-COPY (XRAY-DEVIATIONS DEV-16): a decoded head's field lines are copied once, into one
+/// allocation however many there are (1.5.5 kept them as refcounted slices of the read buffer), and
+/// are charged to the request exactly what the per-field form charged: every name and value byte
+/// plus one `(String, Vec<u8>)` descriptor per field, never less.
+#[cfg(not(target_env = "msvc"))]
+#[test]
+fn native_head_fields_are_one_allocation_charged_as_before() {
+    fn wire(count: usize) -> (Reply, usize) {
+        let mut wire = Reply::new();
+        wire.put_text(tag::H_METHOD, "GET").unwrap();
+        wire.put_text(tag::H_PATH, "/p?q=1").unwrap();
+        wire.put_text(tag::H_AUTHORITY, "a.test").unwrap();
+        let mut field_bytes = 0;
+        for at in 0..count {
+            let (name, value) = (format!("x-field-{at}"), format!("value-{at}"));
+            field_bytes += name.len() + value.len();
+            wire.put_pair(tag::PAIR, &name, value.as_bytes()).unwrap();
+        }
+        (wire, field_bytes)
+    }
+    // Fewest allocations over a few decodes (the count is process-wide), and the charge held.
+    fn decoded(wire: &Reply) -> (u64, usize) {
+        let (_budget, request) = request_budget(1 << 20);
+        let mut least = u64::MAX;
+        let mut charged = 0;
+        for _ in 0..8 {
+            let before = crate::GLOBAL.stats();
+            let decoded = decode_head(wire.as_bytes(), &request).unwrap();
+            let after = crate::GLOBAL.stats();
+            let made = (after.allocations + after.reallocations)
+                - (before.allocations + before.reallocations);
+            least = least.min(made as u64);
+            charged = decoded.credit.len();
+            drop(decoded);
+        }
+        (least, charged)
+    }
+    let identity = "GET".len() + "/p".len() + "q=1".len() + "a.test".len();
+    let descriptor = std::mem::size_of::<(String, Vec<u8>)>();
+    let mut made = Vec::new();
+    for count in [0, 1, 16] {
+        let (wire, field_bytes) = wire(count);
+        let (allocations, charged) = decoded(&wire);
+        assert_eq!(
+            charged,
+            identity + field_bytes + count * descriptor,
+            "{count} fields: the head is charged every byte plus one descriptor per field"
+        );
+        made.push(allocations);
+    }
+    assert_eq!(
+        made[1],
+        made[0] + 1,
+        "one field line costs one allocation for all the fields: {made:?}"
+    );
+    assert_eq!(
+        made[2], made[1],
+        "sixteen field lines share that one allocation: {made:?}"
+    );
+}
