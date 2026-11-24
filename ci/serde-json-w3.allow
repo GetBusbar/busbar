@@ -248,4 +248,3 @@ dist/default/tests/provider_key_never_surfaces.rs                               
 tools/openapi-gen/src/doc.rs                                                               # D
 tools/openapi-gen/src/named_map_doc.rs                                                     # D
 tools/openapi-gen/src/product_docs.rs                                                      # D
-tools/openapi-gen/tests/committed_file.rs                                                  # D
