@@ -278,3 +278,44 @@ async fn a_served_priced_call_leaves_no_memory_behind() {
     })
     .await;
 }
+
+/// PERF-1b: the retirement sweep does no money work for an entry that cannot retire yet. An entry
+/// retires only once the notary has delivered its original receipt; before that, every sweep used
+/// to resolve its fee transfers again (an awaited Store read per entry per sweep, on the control
+/// runtime), so a sweep cost every held entry and the main thread saturated as the book grew.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_sweep_resolves_no_fees_for_an_entry_the_notary_has_not_receipted() {
+    const UNITS: usize = 400;
+    let upstream = kept_alive_upstream().await;
+    let card = RateCard {
+        lanes: busbar_contract::json::json!({ MODEL: { "units": llm_lane_units(2000, 8000, 0, 2000) } }),
+        per_request_fee: 0,
+    };
+    with_native_fixture(deployment(card, &upstream), |fixture| async move {
+        let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
+        let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
+        let client = reqwest::Client::builder()
+            .pool_max_idle_per_host(CLIENTS)
+            .build()
+            .expect("the client builds");
+
+        serve(&client, addr, POOL, true, UNITS).await;
+        let (_, held) = settled_heap(&fixture).await;
+        let premature = fixture
+            .node
+            .fees_resolved_unreceipted
+            .load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            premature, 0,
+            "the sweep resolved fee transfers {premature} times for entries the notary had not \
+             receipted, over {UNITS} served units ({held})"
+        );
+
+        shutdown_tx.send(()).expect("signal the listener to stop");
+        tokio::time::timeout(Duration::from_secs(2), serving)
+            .await
+            .expect("the listener stops once shutdown fires")
+            .expect("the listener task joins");
+    })
+    .await;
+}
