@@ -2639,3 +2639,203 @@ async fn a_refused_nested_child_does_not_release_its_running_parents_request_cou
         true,
     );
 }
+
+/// The billing rig the nested-child request-count tests below share: one group `g` with one
+/// requests limit, a plane money and its port billing on one governor.
+struct NestRig {
+    gov: std::sync::Arc<GovState>,
+    cost: std::sync::Arc<CostBasis>,
+    money: std::sync::Arc<crate::plane_driver::PlaneMoney>,
+    billing: crate::plane_driver::port_billing::PortBilling,
+    key: std::sync::Arc<VirtualKey>,
+}
+
+struct NestPosted;
+impl crate::plane_driver::EndPost for NestPosted {
+    fn post(&self, _: &crate::teller::UnitCtx, _: crate::teller::Ended) {}
+}
+
+impl NestRig {
+    async fn new(amount: u64, per: LimitWindow) -> Self {
+        use std::sync::Arc;
+        let gov = Arc::new(gov().await);
+        let cost = Arc::new(model_with_card(
+            &[(
+                "g",
+                group_cfg(
+                    None,
+                    true,
+                    vec![limit(LimitMetric::Requests, amount, Some(per))],
+                ),
+            )],
+            0,
+            &[],
+        ));
+        let money = Arc::new(crate::plane_driver::PlaneMoney::new(
+            Arc::clone(&gov),
+            Arc::new(NestPosted),
+        ));
+        let billing = crate::plane_driver::port_billing::PortBilling::new(
+            Arc::clone(&money),
+            Arc::clone(&gov),
+            Arc::new(crate::door::UnitKeyMint::default()),
+            Arc::new(crate::plane_driver::CoreAudit),
+        );
+        let key = Arc::new(key("vk_widgets", Some("g")));
+        Self {
+            gov,
+            cost,
+            money,
+            billing,
+            key,
+        }
+    }
+
+    fn open(&self, now: u64) -> crate::plane_driver::port::Unit {
+        self.billing
+            .open(crate::plane_driver::port_billing::Admit {
+                lane: crate::plane_driver::port::PortSeat::instance_lane("widgets"),
+                classes: std::sync::Arc::from(vec!["widgets".to_string()]),
+                key: std::sync::Arc::clone(&self.key),
+                cost: std::sync::Arc::clone(&self.cost),
+                arrived: now,
+            })
+            .expect("the request is within the limit")
+    }
+
+    fn child(&self, parent: &crate::plane_driver::port::Unit) -> crate::plane_driver::port::Unit {
+        self.billing
+            .child(
+                parent.ctx.key,
+                &self.key,
+                &crate::plane_driver::port::PortSeat::instance_lane("gadgets"),
+                std::sync::Arc::from(vec!["gadgets".to_string()]),
+            )
+            .expect("a child nests under the live parent")
+    }
+
+    /// The group bucket's live request count.
+    fn requests(&self) -> u64 {
+        let bucket = self.cost.groups()[0].buckets[0].bucket_id.as_str();
+        self.gov.budget.read(bucket)[bucket].requests
+    }
+
+    /// What the group bucket's parked debt for `window` holds in requests (`None`: nothing parked).
+    fn parked_requests(&self, window: u64) -> Option<i128> {
+        let bucket = self.cost.groups()[0].buckets[0].bucket_id.as_str();
+        self.gov.budget.read(bucket)[bucket]
+            .rolled
+            .iter()
+            .find(|(at, _)| *at == window)
+            .map(|(_, debt)| debt.requests)
+    }
+}
+
+/// A parent refused before it ran gives its own request back; a refused child of it gives
+/// nothing back. Two admitted requests (the refused parent and another that ran) end at one.
+#[tokio::test]
+async fn a_refused_parent_with_a_refused_child_releases_its_request_exactly_once() {
+    use crate::plane_driver::port_billing::end_of;
+    let r = NestRig::new(10, LimitWindow::Day).await;
+    let now = 1_700_000_000;
+    let parent = r.open(now);
+    let other = r.open(now);
+    let child = r.child(&parent);
+    assert_eq!(r.requests(), 2, "precondition: two admitted requests");
+    r.billing.settle(child.ctx.key, end_of(503, false));
+    r.billing.settle(parent.ctx.key, end_of(503, false));
+    r.billing.settle(other.ctx.key, end_of(200, true));
+    assert_eq!(r.money.open_units(), 0);
+    assert_eq!(
+        r.requests(),
+        1,
+        "the refused parent released its one request once; the request that ran stays counted"
+    );
+}
+
+/// Any number of refused children of one running parent leave its one request counted.
+#[tokio::test]
+async fn n_refused_children_of_a_running_parent_leave_its_request_counted() {
+    use crate::plane_driver::port_billing::end_of;
+    let r = NestRig::new(10, LimitWindow::Day).await;
+    let now = 1_700_000_000;
+    let parent = r.open(now);
+    let children: Vec<_> = (0..5).map(|_| r.child(&parent)).collect();
+    for child in &children {
+        r.billing.settle(child.ctx.key, end_of(503, false));
+    }
+    r.billing.settle(parent.ctx.key, end_of(200, true));
+    assert_eq!(r.money.open_units(), 0);
+    assert_eq!(
+        r.requests(),
+        1,
+        "the parent ran: its one request stays counted"
+    );
+}
+
+/// A child refused after its parent's window rolled parks no request debt into the rolled window:
+/// the rolled window's parked requests are what they were before the child ended.
+#[tokio::test]
+async fn a_refused_child_after_the_window_rolled_parks_no_request_debt() {
+    use crate::plane_driver::port_billing::end_of;
+    let r = NestRig::new(10, LimitWindow::Minute).await;
+    let now = 1_700_000_000;
+    let old = budget_window("minute", now);
+    let parent = r.open(now);
+    let child = r.child(&parent);
+    // A request in the next minute rolls the group's cell past the parent's window.
+    let later = r.open(old + 60);
+    let parked = r.parked_requests(old);
+    r.billing.settle(child.ctx.key, end_of(503, false));
+    assert_eq!(
+        r.parked_requests(old),
+        parked,
+        "the refused child parked nothing into the parent's rolled window"
+    );
+    r.billing.settle(parent.ctx.key, end_of(200, true));
+    r.billing.settle(later.ctx.key, end_of(200, true));
+    assert_eq!(r.parked_requests(old), parked);
+    assert_eq!(
+        r.requests(),
+        1,
+        "the later minute holds only its own request"
+    );
+}
+
+/// Many refused children of one parent end on their own threads while the parent ends on
+/// another: whatever the interleaving, the parent's request count is released by nobody but its
+/// owner, so after every round the window holds exactly one request per running parent.
+#[tokio::test]
+async fn refused_children_racing_their_parents_end_leave_the_request_count_exact() {
+    use crate::plane_driver::port_billing::end_of;
+    const ROUNDS: u64 = 16;
+    const CHILDREN: usize = 8;
+    let r = NestRig::new(10_000, LimitWindow::Day).await;
+    let now = 1_700_000_000;
+    for round in 1..=ROUNDS {
+        let parent = r.open(now);
+        let children: Vec<_> = (0..CHILDREN).map(|_| r.child(&parent).ctx.key).collect();
+        let parent = parent.ctx.key;
+        let start = std::sync::Barrier::new(CHILDREN + 1);
+        std::thread::scope(|scope| {
+            for &child in &children {
+                let (billing, start) = (&r.billing, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    billing.settle(child, end_of(503, false));
+                });
+            }
+            let (billing, start) = (&r.billing, &start);
+            scope.spawn(move || {
+                start.wait();
+                billing.settle(parent, end_of(200, true));
+            });
+        });
+        assert_eq!(r.money.open_units(), 0);
+        assert_eq!(
+            r.requests(),
+            round,
+            "round {round}: each running parent's request stays counted exactly once"
+        );
+    }
+}
