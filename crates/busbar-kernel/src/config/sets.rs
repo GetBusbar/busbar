@@ -203,31 +203,9 @@ pub fn default_max_hops() -> usize {
 /// the plane declares for its sets (so each plane's customers write their own word).
 const FALLBACK_KEY_PREFIX: &str = "fallback_";
 
-std::thread_local! {
-    /// The member-set noun of the plane whose configuration is being read ON THIS THREAD, if the
-    /// reader stated one ([`with_member_set_noun`]).
-    static MEMBER_SET_NOUN: std::cell::RefCell<Option<String>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// Run one synchronous document read with `noun` (the plane's declared member-set noun) as the word
-/// an `on_exhausted:` fallback reference is spelled with: the key must then be exactly
-/// `fallback_<noun>` and every refusal names that word. Without a scope any `fallback_<word>` key is
-/// read and refusals use the neutral placeholder `<set>`.
-pub fn with_member_set_noun<T>(noun: &str, body: impl FnOnce() -> T) -> T {
-    struct Reset(Option<String>);
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            MEMBER_SET_NOUN.with(|current| current.replace(self.0.take()));
-        }
-    }
-    let _reset = Reset(MEMBER_SET_NOUN.with(|current| current.replace(Some(noun.to_string()))));
-    body()
-}
-
-fn member_set_noun() -> Option<String> {
-    MEMBER_SET_NOUN.with(|current| current.borrow().clone())
-}
+/// The one structured fallback key (`fallback_set`, core's kind word; a 1.5.5 `fallback_pool` is
+/// moved to it once by the migrator's key-move data, never read here).
+const FALLBACK_KEY_WORD: &str = "set";
 
 /// A member set's STRUCTURED `on_exhausted:` (a keyword stays bare, a reference is structured).
 /// `<set>` below is the member-set noun the plane declares:
@@ -278,19 +256,13 @@ impl<'de> Deserialize<'de> for OnExhaustedCfg {
             queue: QueueInner,
         }
 
-        let declared = member_set_noun();
-        let noun = declared.as_deref().unwrap_or("<set>");
+        let noun = FALLBACK_KEY_WORD;
         let fallback_key = format!("{FALLBACK_KEY_PREFIX}{noun}");
         let shapes = format!(
             "on_exhausted is `reject`, `least_bad`, `{{ {fallback_key}: <{noun}> }}`, or \
              `{{ queue: {{ max_ms: <ms> }} }}`"
         );
-        let is_fallback_key = |key: &str| match &declared {
-            Some(_) => key == fallback_key,
-            None => key
-                .strip_prefix(FALLBACK_KEY_PREFIX)
-                .is_some_and(|word| !word.is_empty()),
-        };
+        let is_fallback_key = |key: &str| key == fallback_key;
 
         let value = busbar_contract::yaml::untyped(deserializer)?;
         match value {

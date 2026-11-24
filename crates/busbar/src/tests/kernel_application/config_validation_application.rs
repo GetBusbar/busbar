@@ -2207,7 +2207,7 @@ fn test_validate_rejects_self_referential_fallback_pool() {
     assert!(
         !errs
             .iter()
-            .any(|e| e.contains("fallback_pool cycle detected")),
+            .any(|e| e.contains("fallback_set cycle detected")),
         "a self-loop must be reported once by Rule 7, not again by Rule 7b's cycle detector; got: {errs:?}"
     );
 }
@@ -2221,7 +2221,7 @@ fn test_validate_rejects_two_pool_fallback_cycle() {
         .expect_err("an A<->B fallback cycle must fail validation");
     let cycle_errs: Vec<&String> = errs
         .iter()
-        .filter(|e| e.contains("fallback_pool cycle detected"))
+        .filter(|e| e.contains("fallback_set cycle detected"))
         .collect();
     assert_eq!(
         cycle_errs.len(),
@@ -2246,7 +2246,7 @@ fn test_validate_rejects_three_pool_fallback_cycle() {
         .expect_err("a 3-pool fallback cycle must fail validation");
     let cycle_errs: Vec<&String> = errs
         .iter()
-        .filter(|e| e.contains("fallback_pool cycle detected"))
+        .filter(|e| e.contains("fallback_set cycle detected"))
         .collect();
     assert_eq!(
         cycle_errs.len(),
