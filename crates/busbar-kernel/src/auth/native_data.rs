@@ -1800,7 +1800,7 @@ pub async fn judge_unrouted(
     };
     let prepared = match core_or_chain(app, chain, cx, head, proven).await {
         Ok(NativePreparedAnswer::Identity(prepared)) => prepared,
-        Err(DataRefused::Unavailable | DataRefused::Capacity) => {
+        Err(DataRefused::Unavailable | DataRefused::Capacity | DataRefused::UnpaidCredentials) => {
             return (Some(Verified::Unavailable), None)
         }
         Ok(_) | Err(_) => return (Some(Verified::Denied), None),

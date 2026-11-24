@@ -178,10 +178,11 @@ impl CoreKey {
 ///
 /// Charge (designer condition 2): one line record per head line, no larger than the ABI `Pair`
 /// each `with_auth_input` view charged per line, reserved before any judge reads a line or decodes
-/// a token. A request that cannot pay is refused `DataRefused::Capacity` (the reason every view
-/// gave, so the same outcome per caller: no refusal-table row, the data route ends the request
-/// unanswered, the unrouted judgement denies it on its 401 path, the delegate surface answers
-/// 503), before any decode.
+/// a token. A request that cannot pay is refused `DataRefused::UnpaidCredentials`, its own reason
+/// (told apart from every other `Capacity` so only it is counted as `credential_budget`), with the
+/// outcome per caller every view's `Capacity` gave: no refusal-table row, the data route ends the
+/// request unanswered, the unrouted judgement denies it on its 401 path, the exchange and the
+/// delegate surface answer 503; before any decode.
 pub(crate) struct HeadCredentials {
     // Declaration order: the lines retire before their credit.
     lines: Vec<HeadLine>,
@@ -264,7 +265,7 @@ pub(crate) struct CredentialLine<'h> {
 impl HeadCredentials {
     /// Walk `snapshot`'s head once for `chain`. The kept lines are charged to the request, as
     /// each view of the head they replace was; a request that cannot pay is refused
-    /// (`DataRefused::Capacity`).
+    /// (`DataRefused::UnpaidCredentials`).
     pub(crate) fn read(
         snapshot: Arc<ChargedRequestSnapshot>,
         chain: &NativeChain,
@@ -280,12 +281,13 @@ impl HeadCredentials {
         let count = spans.len();
         let extent = count
             .checked_mul(std::mem::size_of::<HeadLine>())
-            .ok_or(DataRefused::Capacity)?;
+            .ok_or(DataRefused::UnpaidCredentials)?;
         let credit = snapshot
             .request()
             .try_reserve_unreported(extent)
-            .map_err(|_| DataRefused::Capacity)?;
-        let mut lines = crate::fallible::vec_exact(count).map_err(|_| DataRefused::Capacity)?;
+            .map_err(|_| DataRefused::UnpaidCredentials)?;
+        let mut lines =
+            crate::fallible::vec_exact(count).map_err(|_| DataRefused::UnpaidCredentials)?;
         let block = snapshot.header_block();
         let proof = crate::issuer::seam::proof_field();
         for (name, value) in spans {
@@ -298,8 +300,8 @@ impl HeadCredentials {
                 || proof.is_some_and(|field| text.eq_ignore_ascii_case(field))
             {
                 lines.push(HeadLine {
-                    name: span(name).ok_or(DataRefused::Capacity)?,
-                    value: span(value).ok_or(DataRefused::Capacity)?,
+                    name: span(name).ok_or(DataRefused::UnpaidCredentials)?,
+                    value: span(value).ok_or(DataRefused::UnpaidCredentials)?,
                     authorization,
                     carrier,
                     verdict: std::sync::atomic::AtomicU8::new(Verdict::Unasked.stored()),

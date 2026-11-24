@@ -1359,7 +1359,7 @@ pub(super) fn refuse_prepared(
     // names no layer at all.
     let reason = failed.reason();
     let busbar_kernel::auth::native_data::DataPreparationFailed::Denied(denial) = failed else {
-        if reason == busbar_kernel::auth::native_data::DataRefused::Capacity {
+        if reason == busbar_kernel::auth::native_data::DataRefused::UnpaidCredentials {
             // A request that cannot pay for its credential lines (CRED-ONCE) ends unanswered:
             // answering would cost memory it does not have. Warned at most once a window per
             // listener, naming how many were held back since the last warning.
