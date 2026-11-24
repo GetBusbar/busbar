@@ -2386,6 +2386,10 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
 
     /// The selected command callback runs once, after the same request's admission and hooks.
     /// Attempt zero is reserved for this callback: it is not an HTTP preparation ordinal.
+    /// A command has no prepared selected send, so it is the ordinary cohort's: a native DATA unit
+    /// drives it only when the unit carries no resource selection (its money is the ordinary unit
+    /// its pending admission committed), the same rule as the ordinary walk
+    /// ([`super::port_upstream::attempts_driven`]).
     pub(crate) fn command(
         &mut self,
         wants: &super::port_upstream::Wants,
@@ -2393,6 +2397,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         effects: &dyn Effects,
     ) -> Result<Answer, SessionError> {
         let (request, routes) = self.admitted.as_ref().ok_or(SessionError::NotDriven)?;
+        let data = self.data.as_ref().map(|data| data.selected().is_some());
         if self.command_called
             || !request.is_live()
             || !self
@@ -2400,7 +2405,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 .as_ref()
                 .is_some_and(|context| context.same_unit(request.context()))
             || !request.accepts_forward(routes, wants.member.as_deref(), wants.upstream.as_deref())
-            || self.data.is_some()
+            || !super::port_upstream::attempts_driven(data, false)
         {
             return Err(SessionError::NotDriven);
         }
