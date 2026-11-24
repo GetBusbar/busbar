@@ -14,7 +14,9 @@ use super::*;
 use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
 use crate::cost::CostBasis;
 use crate::governance::{FeeCharge, GovState, MeterIdentity, VirtualKey};
-use crate::plane_driver::{EndPost, FeeRefund, MoneySeam, PlaneMoney, UnitEnd, UnitMoney};
+use crate::plane_driver::{
+    CancelBill, EndPost, FeeRefund, MoneySeam, PlaneMoney, UnitEnd, UnitMoney,
+};
 use crate::registry::Generation;
 use crate::teller::{Ended, UnitCtx};
 use busbar_contract::caps::OriginKind;
@@ -733,6 +735,72 @@ async fn a_grant_reports_its_charge_once_at_its_end_or_else_at_its_drop() {
     assert!(
         capture.take().is_empty(),
         "the drop skips a reported charge"
+    );
+}
+
+/// DESIGNER RULING on finding (1): an ORDINARY unit (not a held session) cancelled after usage
+/// bills its cancel in memory as today, but its tail waits for the unit's settlement: exactly ONE
+/// tail, at the settle, carrying the usage and the netted fee; nothing at the cancel (a crash in
+/// between loses that accrual, which the contract allows). The cells are today's.
+#[tokio::test]
+async fn an_ordinary_unit_cancelled_after_usage_emits_one_tail_at_its_settle_and_nothing_at_cancel()
+{
+    let r = rig().await;
+    let capture = seam::capture();
+    let charge = admit(&r, 1, "", LANE, FeeRefund::CallerStatus);
+    let buckets = buckets_of(&charge);
+    let before = BTreeMap::new();
+    let _ = r
+        .money
+        .checkpoint(&ctx(1), &[micros(0, 1_500_000), micros(1, 1)]);
+    let bill = CancelBill {
+        cause: busbar_contract::caps::ReasonCode::ClientGone,
+        disposition: busbar_contract::plane::codes::CANCEL_OK_PARTIAL,
+        far_end_answered: true,
+        streamed: true,
+        billed: vec![
+            (0, Count::from_micros(2_000_000)),
+            (1, Count::from_micros(1)),
+        ],
+        unread: None,
+    };
+    r.money.cancelled(&ctx(1), &bill);
+    assert!(
+        capture.take().is_empty(),
+        "an ordinary unit's cancel builds no tail: it waits for the settle"
+    );
+    r.money.settle_end(UnitKey::new(1), 200);
+    let built = capture.take();
+    assert_eq!(built.len(), 1, "ONE tail for the unit: {built:?}");
+    let tail = only(built, TailEvent::UnitEnd { unit: 1 });
+    for (cell, units) in build::unit_counts(&tail) {
+        let units: BTreeMap<String, Count> = units
+            .into_iter()
+            .map(|(unit, n)| (unit, Count::from_micros(n)))
+            .collect();
+        assert_eq!(
+            units,
+            counts(&[("widgets", "2"), ("gadgets", "0.000001")]),
+            "the cancel's usage on {cell:?}"
+        );
+    }
+    assert_eq!(build::unit_counts(&tail).len(), 3, "every chain bucket");
+    for (bucket, window) in &charge.cells {
+        assert_eq!(
+            build::fee_count(&tail, bucket.as_str(), *window),
+            1,
+            "the fee, netted, in the same tail"
+        );
+    }
+    let folded: BTreeMap<CellKey, i128> = fold(std::iter::once(&tail))
+        .expect("folds")
+        .cells()
+        .map(|(k, n)| (k.clone(), n))
+        .collect();
+    assert_eq!(
+        folded,
+        moved(&before, &held(&r.g, &buckets)),
+        "the one tail is the unit's effect on the cells"
     );
 }
 
