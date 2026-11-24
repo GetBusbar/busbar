@@ -27,14 +27,14 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 pub mod budget;
+pub mod carrier;
 pub mod liveness;
 pub mod paths;
-pub mod proof;
-pub mod target;
-pub mod secure;
-pub mod carrier;
 pub mod port;
+pub mod proof;
+pub mod secure;
 pub mod session;
+pub mod target;
 
 pub use paths::{Path, Paths};
 
@@ -53,6 +53,12 @@ pub const UNPROVEN_MAX_DATAGRAM: usize = 600;
 
 /// How many datagrams per second core sends to one path that is not verified (row "unproven-path caps").
 pub const UNPROVEN_PER_SECOND: u32 = 20;
+
+/// The most datagram sessions one carrier (one per plane instance) holds at once: each holds one UDP port and
+/// one task. A further accept or dial is refused as capacity (`RecordsDenied::Quota`, the kernel's 429 "the
+/// media session limit is reached") before any port is bound; a session's slot comes back when its task ends.
+/// An attack bound with a red test, not a tuning knob: the route's media config names an address, no range.
+pub const MAX_DATAGRAM_SESSIONS: usize = 1024;
 
 /// Why core refused a path step. Each refusal is answered to the session as EV_PATH(PATH_DENIED) (egress) or
 /// EV_PATH(PATH_REJECTED) (everything else), and audited.
