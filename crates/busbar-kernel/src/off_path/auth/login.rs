@@ -57,6 +57,50 @@ pub(crate) fn public_url_refusal(name: &str, public_url: Option<&str>) -> Option
     ))
 }
 
+/// The origins a redirect login of a provider may send the browser to: those of the absolute `https`
+/// URLs (`http` only on a loopback IP) with no user info among the top-level text settings the
+/// provider names (its issuer, its authorization endpoint or base), deduplicated in settings order.
+/// A credential-like key (a secret, a password, a token) is never read, nor is any nested value.
+pub(crate) fn declared_origins(
+    settings: &busbar_contract::plugin_settings::Settings,
+) -> Arc<[Box<str>]> {
+    let public: std::collections::BTreeSet<String> = settings
+        .key_names()
+        .into_iter()
+        .filter(|key| !busbar_contract::settings_public::credential_name(key))
+        .collect();
+    let view = settings.public_view(&crate::seal::acquire(), &public);
+    let Ok(serde_json::Value::Object(map)) = serde_json::to_value(&view) else {
+        return Arc::from(Vec::new());
+    };
+    let mut origins: Vec<Box<str>> = Vec::new();
+    for value in map.values() {
+        let serde_json::Value::String(text) = value else {
+            continue;
+        };
+        let Ok(parsed) = url::Url::parse(text) else {
+            continue;
+        };
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            continue;
+        }
+        let allowed = match (parsed.scheme(), parsed.host()) {
+            ("https", Some(_)) => true,
+            ("http", Some(url::Host::Ipv4(ip))) => ip.is_loopback(),
+            ("http", Some(url::Host::Ipv6(ip))) => ip.is_loopback(),
+            _ => false,
+        };
+        if !allowed {
+            continue;
+        }
+        let origin: Box<str> = parsed.origin().ascii_serialization().into();
+        if !origins.contains(&origin) {
+            origins.push(origin);
+        }
+    }
+    Arc::from(origins)
+}
+
 /// [`crate::auth::login::bind_native_logins`]: every method of `methods` is checked against
 /// `public_url` and its opened instance first, and only when all pass is each bound, so a refused
 /// generation binds nothing. A method already bound to the same port stays bound; one bound to
@@ -108,6 +152,18 @@ pub(crate) fn bind<'a>(
                 ));
             }
         };
+        if kind == busbar_contract::auth::LoginKind::Redirect && method.authorize_origins.is_empty()
+        {
+            return Err(browser_login_refusal(
+                name,
+                &format!(
+                    "a redirect login sends the browser only to an origin the provider's settings \
+                     declare, and these name none: set the identity provider's absolute `https` URL \
+                     in `identity-providers.{name}.settings` (for example `issuer`, \
+                     `authorization_endpoint` or `authorize_base`)"
+                ),
+            ));
+        }
         if let Some(bound) = method.door.get() {
             if !std::ptr::addr_eq(Arc::as_ptr(&bound.port), Arc::as_ptr(&instance.port)) {
                 return Err(browser_login_refusal(
@@ -139,7 +195,13 @@ impl LoginMethods {
         for (name, mc) in &cfg.methods {
             if crate::preflight::native_auth_answers(&mc.module) {
                 if mc.browser_login.is_some() {
-                    methods.insert(name.clone(), LoginMethod::unbound());
+                    methods.insert(
+                        name.clone(),
+                        LoginMethod {
+                            authorize_origins: declared_origins(&mc.settings),
+                            ..LoginMethod::unbound()
+                        },
+                    );
                 }
                 continue;
             }

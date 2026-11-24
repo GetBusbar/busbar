@@ -50,16 +50,38 @@ pub(crate) struct LoginMethod {
     /// what the browser (or a forged cookie) sent. Lives on this generation's method, so a reload
     /// drops it.
     pub(crate) form: Arc<RwLock<Option<LoginForm>>>,
+    /// The only origins (`scheme://host[:port]`, as [`url::Origin::ascii_serialization`] spells
+    /// them) a redirect login of this method may send the browser to: those of the absolute
+    /// `https` URLs (`http` on a loopback host) the provider's own settings name (its issuer, its
+    /// authorization endpoint or base). A redirect login that declares none is refused at bind; an
+    /// authorization URL the plugin answers on any other origin is refused at BEGIN.
+    pub(crate) authorize_origins: Arc<[Box<str>]>,
 }
 
 impl LoginMethod {
-    /// A method with a button and an empty door.
+    /// A method with a button, an empty door and no declared origin.
     pub(crate) fn unbound() -> Self {
         Self {
             has_button: true,
             door: Arc::default(),
             form: Arc::default(),
+            authorize_origins: Arc::from(Vec::new()),
         }
+    }
+
+    /// Whether `url` is on an origin this method declared.
+    fn declares_origin_of(&self, url: &str) -> bool {
+        let Ok(parsed) = url::Url::parse(url) else {
+            return false;
+        };
+        let origin = parsed.origin();
+        if !origin.is_tuple() {
+            return false;
+        }
+        let origin = origin.ascii_serialization();
+        self.authorize_origins
+            .iter()
+            .any(|declared| **declared == *origin)
     }
 }
 
@@ -321,7 +343,10 @@ pub(crate) async fn begin_redirect_judged(
     state_key: &str,
     nonce: &str,
 ) -> Result<RedirectStart, LoginJudged> {
-    let Some(door) = bound_door(app, method) else {
+    let Some(row) = app.login_methods.methods.get(method) else {
+        return Err(LoginJudged::NotRun);
+    };
+    let Some(door) = row.door.get() else {
         return Err(LoginJudged::NotRun);
     };
     if !offers(door.kind, LOGIN_BEGIN) {
@@ -340,6 +365,22 @@ pub(crate) async fn begin_redirect_judged(
     };
     match run_door(method, "begin_login", &*door.port, step).await? {
         Ok(LoginAnswer::Redirect { url, state }) => {
+            let url = String::from(url);
+            if !row.declares_origin_of(&url) {
+                // Only the origin is logged: the path and query carry the login's state and nonce.
+                let origin = url::Url::parse(&url).map_or_else(
+                    |_| String::from("(not an absolute URL)"),
+                    |parsed| parsed.origin().ascii_serialization(),
+                );
+                tracing::warn!(
+                    method = %method,
+                    origin = %origin,
+                    "hosted sign-in refused: the login plugin answered an authorization URL on an \
+                     origin the provider's settings do not declare (identity-providers.<name>.settings \
+                     names the identity provider's https URLs); the browser is sent nowhere"
+                );
+                return Err(LoginJudged::Plugin(LoginOutcome::SecurityCheckFailed));
+            }
             let Some(sealed_state) =
                 seal_key(app).seal(&binding(method, state_key), state.as_slice())
             else {
@@ -347,10 +388,7 @@ pub(crate) async fn begin_redirect_judged(
                     retry_after_secs: None,
                 }));
             };
-            Ok(RedirectStart {
-                url: String::from(url),
-                sealed_state,
-            })
+            Ok(RedirectStart { url, sealed_state })
         }
         Ok(LoginAnswer::Identity(_) | LoginAnswer::Grant(_)) => {
             Err(LoginJudged::Plugin(LoginOutcome::Reject))
