@@ -42,6 +42,45 @@ async fn an_unquiesced_capture_producer_keeps_native_journal_intake_open() {
     seen.still_admitted().await;
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn worker_failure_prevents_retirement() {
+    for panics in [false, true] {
+        let fixture = Fixture::new(16).await;
+        let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
+        let (mut post, seen) = fixture.post(false, None, &shutdown_tx, None);
+        post.threads.push(std::thread::spawn(move || {
+            assert!(!panics, "test worker panic");
+            false
+        }));
+        let drain = seen.drain(DrainClock::new(SHORT));
+        coordinate_test(&drain, &shutdown_tx);
+        assert_eq!(finished(post, &drain).await.0, 75);
+        seen.still_admitted().await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_stalled_core_flusher_keeps_journal_staging_open() {
+    let fixture = Fixture::new(16).await;
+    let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
+    let (mut post, seen) = fixture.post(false, None, &shutdown_tx, None);
+    let (release, held) = tokio::sync::oneshot::channel::<()>();
+    post.core_flusher = tokio::spawn(async {
+        let _ = held.await;
+    });
+    let drain = seen.drain(DrainClock::new(SHORT));
+    coordinate_test(&drain, &shutdown_tx);
+    assert_eq!(finished(post, &drain).await.0, 75);
+    seen.journal
+        .stage_run(&[busbar_kernel_wal::Entry::new(
+            busbar_kernel_wal::RecordClass::Load,
+            vec![3; 24],
+        )])
+        .expect("the flusher may still stage retained originals");
+    release.send(()).unwrap();
+    seen.still_admitted().await;
+}
+
 /// Runs `finish` and returns its code and how long it took.
 async fn finished(post: PostServe<'static>, drain: &ShutdownDrain) -> (i32, Duration) {
     let started = std::time::Instant::now();

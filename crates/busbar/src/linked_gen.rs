@@ -319,24 +319,6 @@ pub fn retired_rows(manifest: &str) -> Vec<(String, Vec<String>, String)> {
     out
 }
 
-pub fn metadata_value(manifest: &str, table: &str, key: &str) -> Option<String> {
-    let header = format!("[{table}]");
-    let mut in_table = false;
-    for line in manifest.lines() {
-        let code = line.split('#').next().unwrap_or("").trim();
-        if code.starts_with('[') {
-            in_table = code == header;
-            continue;
-        }
-        if let (true, Some((k, v))) = (in_table, code.split_once('=')) {
-            if k.trim().trim_matches('"') == key {
-                return Some(v.trim().trim_matches('"').to_string());
-            }
-        }
-    }
-    None
-}
-
 pub const SEAMS: &[(&str, &str)] = &[("egress", "linked_egress")];
 
 include!("manifest_rows.rs");

@@ -133,3 +133,39 @@ fn the_failure_text_is_scrubbed_whole_and_then_cut() {
     assert!(text.len() <= FAIL_TEXT_SHOWN);
     assert!(!text.contains(&secret[..8]));
 }
+
+#[test]
+fn resolve_records_generic_metrics_only_for_accepted_completions() {
+    use busbar_plugin_abi::records::metric::{MX_ADD, MX_COUNTER};
+    use busbar_plugin_abi::types::KindCode;
+    use busbar_ports::metric::{MetricDecl, Recorder, Scope, Value};
+
+    let recorder = Recorder::new(|_, _, _| panic!("unexpected refused metric"));
+    let sink = recorder
+        .declare(
+            KindCode::Secret,
+            "memory",
+            &[MetricDecl {
+                id: 9,
+                kind: MX_COUNTER,
+                name: "lookups",
+                label_keys: &[],
+            }],
+        )
+        .unwrap();
+    let mut reply = ok(Some(b"value"), &[]);
+    reply.put_metric(9, MX_ADD, 3.0, &[]).unwrap();
+    let answer = Answer::parse(Status::OK, reply.as_bytes()).unwrap();
+    decode_accepted(&Scrub::new(), &answer, None, Some(&sink)).unwrap();
+    assert_eq!(
+        recorder.snapshot(Scope::Metrics)[0].samples[0].value,
+        Value::Counter(3.0)
+    );
+    reply.put(tag::VALUE, b"second").unwrap();
+    let rejected = Answer::parse(Status::OK, reply.as_bytes()).unwrap();
+    assert!(decode_accepted(&Scrub::new(), &rejected, None, Some(&sink)).is_err());
+    assert_eq!(
+        recorder.snapshot(Scope::Metrics)[0].samples[0].value,
+        Value::Counter(3.0)
+    );
+}

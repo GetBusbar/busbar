@@ -24,6 +24,13 @@ pub(crate) fn prepare(
     process: &ProcessResources,
     input: &PhaseOneIn<'_>,
 ) -> Result<FileImages, GrammarRefusal> {
+    prepare_with_registry(process, input).map(|(images, _)| images)
+}
+
+fn prepare_with_registry(
+    process: &ProcessResources,
+    input: &PhaseOneIn<'_>,
+) -> Result<(FileImages, super::PluginRegistry), GrammarRefusal> {
     let mut plugins = input.plugins.clone();
     plugins.dir = input.dir.to_string_lossy().into_owned();
     for (name, version) in input.pins {
@@ -87,12 +94,15 @@ pub(crate) fn prepare(
     .map_err(GrammarRefusal)?;
     let grammar =
         with_http_instances(grammar, &aliases, &proofs, &images).map_err(GrammarRefusal)?;
-    Ok(FileImages {
-        images,
-        aliases,
-        grammar,
-        proofs,
-    })
+    Ok((
+        FileImages {
+            images,
+            aliases,
+            grammar,
+            proofs,
+        },
+        metadata,
+    ))
 }
 
 /// The part of a D_SCHEMA that decides whether it admits any module-level setting.
@@ -745,13 +755,18 @@ pub(crate) fn prepare_boot(
     prepare(process, input)
 }
 
-pub(crate) fn publish_start() -> Result<(), String> {
+pub(crate) fn publish_start(
+    configured: Option<&busbar_kernel::config::PluginsCfg>,
+) -> Result<super::PluginRegistry, String> {
     let process = process()?;
-    let plugins = super::configured_block().unwrap_or_else(|| busbar_kernel::config::PluginsCfg {
-        enabled: false,
-        ..Default::default()
-    });
-    let prepared = prepare(&process, &PhaseOneIn::of(&plugins)).map_err(|refusal| refusal.0)?;
+    let plugins = configured
+        .cloned()
+        .unwrap_or_else(|| busbar_kernel::config::PluginsCfg {
+            enabled: false,
+            ..Default::default()
+        });
+    let (prepared, registry) =
+        prepare_with_registry(&process, &PhaseOneIn::of(&plugins)).map_err(|refusal| refusal.0)?;
     if scans_no_directory(&PhaseOneIn::of(&plugins)) {
         *START_PREPARED
             .lock()
@@ -767,7 +782,7 @@ pub(crate) fn publish_start() -> Result<(), String> {
     prepared.publish_operator();
     prepared.publish_native_auth()?;
     let _ = START_IMAGES_GRAMMAR.set(prepared.grammar.clone());
-    Ok(())
+    Ok(registry)
 }
 
 /// The recognizer's plane instance names and their section keys (each admitted plane's described

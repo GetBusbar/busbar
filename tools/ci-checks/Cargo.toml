@@ -13,6 +13,7 @@ path = "src/main.rs"
 bench = false
 
 [dependencies]
+toml_edit = { version = "0.22.27", default-features = false, features = ["parse"] }
 busbar-contract = { workspace = true }
 proc-macro2 = { workspace = true }
 syn = { workspace = true }

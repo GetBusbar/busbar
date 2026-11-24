@@ -37,13 +37,22 @@ fn metadata_options(command: &[String]) -> Result<Vec<String>, String> {
     )?;
     let mut options = Vec::new();
     for key in SELECTORS {
-        let Some(at) = command.iter().position(|word| word == key) else {
+        let mut matches = command.iter().enumerate().filter_map(|(at, word)| {
+            if word == key {
+                Some(command.get(at + 1).map(String::as_str))
+            } else {
+                word.strip_prefix(key)
+                    .and_then(|rest| rest.strip_prefix('='))
+                    .map(Some)
+            }
+        });
+        let Some(first) = matches.next() else {
             continue;
         };
-        require(
-            command.iter().filter(|word| *word == key).count() == 1 && at + 1 < command.len(),
-            "duplicate build selection",
-        )?;
+        require(matches.next().is_none(), "duplicate build selection")?;
+        let value = first
+            .filter(|v| !v.is_empty() && !v.starts_with("--"))
+            .ok_or_else(|| format!("missing value for {key}"))?;
         options.push(
             if key == "--target" {
                 "--filter-platform"
@@ -52,7 +61,7 @@ fn metadata_options(command: &[String]) -> Result<Vec<String>, String> {
             }
             .to_owned(),
         );
-        options.push(command[at + 1].clone());
+        options.push(value.to_owned());
     }
     for key in SWITCHES {
         if command.iter().any(|word| word == key) {
@@ -160,4 +169,36 @@ fn record(
         metadata(options)? == before,
         "resolved Cargo metadata changed during build",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::metadata_options;
+
+    #[test]
+    fn equals_form_selectors_match_separate_arguments() {
+        let parse = |args: &[&str]| {
+            metadata_options(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+        };
+        let separate = [
+            "build",
+            "--locked",
+            "--features",
+            "example",
+            "--target",
+            "target",
+            "--manifest-path",
+            "example/Cargo.toml",
+        ];
+        let equals = [
+            "build",
+            "--locked",
+            "--features=example",
+            "--target=target",
+            "--manifest-path=example/Cargo.toml",
+        ];
+        assert_eq!(parse(&equals).unwrap(), parse(&separate).unwrap());
+        assert!(parse(&["build", "--locked", "--features=a", "--features", "b"]).is_err());
+        assert!(parse(&["build", "--locked", "--target="]).is_err());
+    }
 }

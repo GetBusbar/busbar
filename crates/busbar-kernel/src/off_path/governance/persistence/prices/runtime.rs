@@ -31,6 +31,12 @@ fn error(error: super::Error) -> String {
 }
 
 #[derive(Debug)]
+pub enum ObservationError {
+    Store(super::Error),
+    Conflict(String),
+}
+
+#[derive(Debug)]
 pub enum AmendError {
     StaleBase,
     Store(String),
@@ -602,6 +608,12 @@ impl PriceTableStore {
         Ok(())
     }
     pub async fn rescan(&self, _deadline: Option<Instant>) -> Result<bool, String> {
+        self.observe().await.map_err(|failure| match failure {
+            ObservationError::Store(cause) => error(cause),
+            ObservationError::Conflict(message) => message,
+        })
+    }
+    pub async fn observe(&self) -> Result<bool, ObservationError> {
         let held = {
             let state = self.lock();
             if state.pending.is_empty() && state.voiding.is_empty() {
@@ -633,7 +645,12 @@ impl PriceTableStore {
                 }
             }
         }
-        let mut snapshot = self.store.prices().snapshot().await.map_err(error)?;
+        let mut snapshot = self
+            .store
+            .prices()
+            .snapshot()
+            .await
+            .map_err(ObservationError::Store)?;
         let mut state = self.lock();
         for (key, intent) in &snapshot.intents {
             if state
@@ -646,7 +663,9 @@ impl PriceTableStore {
                     .get(key)
                     .is_some_and(|held| held.entry != intent.entry)
             {
-                return Err(format!("conflicting immutable rate-card entry {key}"));
+                return Err(ObservationError::Conflict(format!(
+                    "conflicting immutable rate-card entry {key}"
+                )));
             }
         }
         for (key, activation) in &snapshot.activations {
@@ -656,7 +675,9 @@ impl PriceTableStore {
                 .get(key)
                 .is_some_and(|held| held != activation)
             {
-                return Err(format!("conflicting immutable price activation {key}"));
+                return Err(ObservationError::Conflict(format!(
+                    "conflicting immutable price activation {key}"
+                )));
             }
         }
         // A canonical read cannot confirm a local pending operation or publish a

@@ -663,7 +663,8 @@ mod reuse_tests {
     #[test]
     fn a_secret_refills_in_place() {
         let mut value = Secret::new(b"longer-value".to_vec());
-        value.refill(b"short");
+        let (allocations, ()) = crate::alloc_counter::allocations_with(|| value.refill(b"short"));
+        assert_eq!(allocations, 0);
         assert_eq!(value, Secret::new(b"short".to_vec()));
     }
 }

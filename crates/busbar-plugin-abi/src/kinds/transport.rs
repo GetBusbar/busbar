@@ -292,7 +292,8 @@ crate::kind! {
             /// 1.6 growth, describe: SchemeRec + TEXT scheme (`[a-z][a-z0-9+.-]{0,31}`): a URL scheme this
             /// transport dials or serves (SCH_* flags, default port). At most 8.
             D_SCHEME = 0x0183;
-            /// 1.6 growth, describe: TEXT, an HTTP upgrade token this transport takes a conn over for. At most 4.
+            /// 1.6 growth, describe: TEXT, a 1..=64-byte HTTP upgrade token this transport takes a conn over for.
+            /// At most 4 distinct words (compared case-insensitively).
             D_UPGRADE_WORD = 0x0184;
             /// 1.6 growth, describe, empty: the transport frames messages (MSG_*), not a byte stream.
             D_MESSAGES = 0x0185;

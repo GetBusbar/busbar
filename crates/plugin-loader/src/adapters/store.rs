@@ -91,6 +91,7 @@ pub struct StoreAdapter<N: Needs> {
 struct State<N: Needs> {
     /// None only inside `Drop`, which hands a lane instance's last proxy (and so its `close`) to the lane.
     proxy: Option<Proxy>,
+    metrics: Option<std::sync::Arc<busbar_ports::metric::InstanceMetrics>>,
     needs: Arc<N>,
     info: BackendInfo,
     lane: Option<StoreLane>,
@@ -116,15 +117,29 @@ impl<N: Needs> StoreAdapter<N> {
         rt: &tokio::runtime::Handle,
         seal: Box<dyn KernelSeal + Send + Sync>,
     ) -> Result<Self, OpenError> {
+        Self::new_recording(proxy, needs, rt, seal, None)
+    }
+
+    pub(crate) fn new_recording(
+        proxy: Proxy,
+        needs: Arc<N>,
+        rt: &tokio::runtime::Handle,
+        seal: Box<dyn KernelSeal + Send + Sync>,
+        metrics: Option<std::sync::Arc<busbar_ports::metric::InstanceMetrics>>,
+    ) -> Result<Self, OpenError> {
         let inst: &Instance = proxy.instance();
         let facts = inst.facts;
         let info = sync_bufs(inst.max_out, |_, out| {
             let answer = proxy.info(out).map_err(OpenError::Call)?;
-            info_answer(&answer, inst)
+            let info = info_answer(&answer, inst)?;
+            durability(facts, &info)?;
+            super::record_metrics(&answer, metrics.as_deref())
+                .map_err(|e| OpenError::Call(CallError::Fault(e)))?;
+            Ok::<_, OpenError>(info)
         })?;
-        durability(facts, &info)?;
         let state = State {
             proxy: Some(proxy),
+            metrics,
             needs,
             info,
             lane: lane_for(facts, rt),
@@ -154,33 +169,45 @@ impl<N: Needs> PersistenceBackend for StoreAdapter<N> {
 
     fn scan(&self, request: Arc<Scan>) -> Call<'_, Page> {
         let operation = Op::Scan(request.clone());
-        Box::pin(self.state.call(operation, move |a, _| {
-            match codec::decode_scan(a, &request).map_err(|_| Failure::Corrupt)? {
+        Box::pin(async move {
+            match self
+                .state
+                .call(operation, move |a, _| {
+                    codec::decode_scan(a, &request).map_err(|_| Failure::Corrupt)
+                })
+                .await?
+            {
                 ScanOutcome::Page(page) => Ok(page),
                 ScanOutcome::Stale => Err(Failure::StaleScan),
             }
-        }))
+        })
     }
 
     fn commit(&self, candidate: PreparedCandidate, key: CommitKey) -> Call<'_, Decision> {
-        Box::pin(self.state.call(Op::Commit(candidate, key), |a, info| {
-            let decision = match codec::decode_commit_verdict(a).map_err(|_| Failure::Unknown)? {
-                CommitVerdict::Decided(decision) => decision,
-                // Rolled back at capacity: nothing committed; surfaced as a refusal, never as success
-                // and never as a stale slot.
-                CommitVerdict::CapacityRefused { authority }
-                    if authority == info.clock_authority =>
-                {
-                    return Err(Failure::Refused)
-                }
-                // A refusal naming another authority is not this store's verdict.
-                CommitVerdict::CapacityRefused { .. } => return Err(Failure::Unknown),
-            };
-            if let Decision::TimeGuardFailed { observed_at } = &decision {
-                authority(info, observed_at, true)?;
+        Box::pin(async move {
+            let verdict = self
+                .state
+                .call(Op::Commit(candidate, key), |a, info| {
+                    let verdict = codec::decode_commit_verdict(a).map_err(|_| Failure::Unknown)?;
+                    match &verdict {
+                        CommitVerdict::Decided(Decision::TimeGuardFailed { observed_at }) => {
+                            authority(info, observed_at, true)?;
+                        }
+                        CommitVerdict::CapacityRefused { authority }
+                            if *authority != info.clock_authority =>
+                        {
+                            return Err(Failure::Unknown);
+                        }
+                        _ => {}
+                    }
+                    Ok(verdict)
+                })
+                .await?;
+            match verdict {
+                CommitVerdict::Decided(decision) => Ok(decision),
+                CommitVerdict::CapacityRefused { .. } => Err(Failure::Refused),
             }
-            Ok(decision)
-        }))
+        })
     }
 
     fn clock(&self, dataset: DatasetId) -> Call<'_, ClockObservation> {
@@ -242,7 +269,15 @@ impl<N: Needs> State<N> {
         if answer.status != Status::OK {
             return Err(status_failure(answer.status, commit));
         }
-        decode(&answer, &self.info)
+        let result = decode(&answer, &self.info)?;
+        super::record_metrics(&answer, self.metrics.as_deref()).map_err(|_| {
+            if commit {
+                Failure::Unknown
+            } else {
+                Failure::Corrupt
+            }
+        })?;
+        Ok(result)
     }
 }
 

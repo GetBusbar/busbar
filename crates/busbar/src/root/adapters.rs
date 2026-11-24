@@ -104,12 +104,12 @@ pub struct BreakerAdapter {
     /// generation's destinations to the retained destination of the same route. A destination it
     /// does not hold is no route of this generation: it is refused, and nothing is recorded for it.
     retained: Option<Arc<GenerationRoutes>>,
-    /// Each retained destination to the OTHER retained destinations of this generation that dial
+    /// Each retained destination to the shared list of retained destinations of this generation that dial
     /// the same member of the same upstream endpoint from another walk group (a member sitting in
     /// several walk groups): a definitive hard-down is a fact about the shared upstream, so it trips
     /// them all (docs/circuit-breaker.md "Breaker cell"). Empty for an adapter of its own
     /// destinations.
-    siblings: foldhash::HashMap<DestinationId, Vec<DestinationId>>,
+    siblings: foldhash::HashMap<DestinationId, Arc<[DestinationId]>>,
 }
 
 impl BreakerAdapter {
@@ -167,7 +167,13 @@ impl BreakerAdapter {
         if matches!(attempt.outcome, Outcome::HardDown) {
             let tripped = unit.hard_down_stated(at, attempt.reason, now);
             // The same member reached through another group shares the definitive failure.
-            for sibling in self.siblings.get(&at).into_iter().flatten() {
+            for sibling in self
+                .siblings
+                .get(&at)
+                .into_iter()
+                .flat_map(|group| group.iter())
+                .filter(|&&other| other != at)
+            {
                 unit.hard_down_stated(*sibling, attempt.reason, now);
             }
             return tripped;
@@ -309,10 +315,11 @@ impl RetainedBreaker {
                 .rsplit(busbar_kernel::governance::PLANE_LANE_SEP)
                 .next()
                 .unwrap_or(name);
-            let held = lanes.entry(registration.into()).or_default();
-            if !held.contains(&at) {
-                held.push(at);
-            }
+            lanes.entry(registration.into()).or_default().push(at);
+        }
+        for destinations in lanes.values_mut() {
+            destinations.sort_unstable();
+            destinations.dedup();
         }
         *self.lanes.lock().unwrap_or_else(PoisonError::into_inner) = NamedLanes {
             by_name: lanes,
@@ -343,13 +350,30 @@ impl RetainedBreaker {
 /// Every plane instance's retained breaker, as `/stats` reads the served path through them
 /// ([`busbar_kernel::breaker_readout::BreakerReadout`], D5008): registered on the App by the root
 /// with the seats that record into them.
-pub(crate) struct SeatBreakers(pub(crate) std::collections::BTreeMap<String, Arc<RetainedBreaker>>);
+pub(crate) struct SeatBreakers(HashMap<Box<str>, Vec<Arc<RetainedBreaker>>>);
+
+impl SeatBreakers {
+    pub(crate) fn new(seats: impl IntoIterator<Item = Arc<RetainedBreaker>>) -> Self {
+        let mut index = HashMap::<Box<str>, Vec<Arc<RetainedBreaker>>>::default();
+        for seat in seats {
+            let lanes = seat.lanes.lock().unwrap_or_else(PoisonError::into_inner);
+            for lane in lanes.by_name.keys() {
+                index
+                    .entry(lane.clone())
+                    .or_default()
+                    .push(Arc::clone(&seat));
+            }
+        }
+        Self(index)
+    }
+}
 
 impl busbar_kernel::breaker_readout::BreakerReadout for SeatBreakers {
     fn lane(&self, key: &str) -> Option<busbar_kernel::breaker_readout::LaneReading> {
         let (ok, err, state) = self
             .0
-            .values()
+            .get(key)?
+            .iter()
             .filter_map(|retained| retained.read_lane(key))
             .reduce(|(ok, err, state), (o, e, s)| {
                 (ok.saturating_add(o), err.saturating_add(e), state.worse(s))
@@ -431,14 +455,12 @@ impl RetainedBreaker {
                 shared.entry(endpoint).or_default().push(at);
             }
         }
-        let mut siblings: foldhash::HashMap<DestinationId, Vec<DestinationId>> =
+        let mut siblings: foldhash::HashMap<DestinationId, Arc<[DestinationId]>> =
             foldhash::HashMap::default();
-        for ats in shared.values().filter(|ats| ats.len() > 1) {
-            for at in ats {
-                siblings.insert(
-                    *at,
-                    ats.iter().copied().filter(|other| other != at).collect(),
-                );
+        for group in shared.into_values().filter(|group| group.len() > 1) {
+            let group: Arc<[DestinationId]> = group.into();
+            for &at in group.iter() {
+                siblings.insert(at, Arc::clone(&group));
             }
         }
         if let Some(destination) = budgets

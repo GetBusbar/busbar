@@ -220,7 +220,7 @@ fn unpack_with_framing_budget(bytes: &[u8], framing_budget: u64) -> Result<Unpac
         }) {
             return Err(format!(
                 "archive entry '{}' has an unsafe path (absolute or parent reference)",
-                path.display()
+                crate::refusal::diagnostic_label(&path.to_string_lossy())
             ));
         }
         let name = path
@@ -237,8 +237,10 @@ fn unpack_with_framing_budget(bytes: &[u8], framing_budget: u64) -> Result<Unpac
         } else {
             if let Some((previous_name, _)) = &lib {
                 return Err(format!(
-                    "archive contains more than one library member ('{previous_name}' and '{name}'); \
-                     a plugin tarball holds exactly one"
+                    "archive contains more than one library member ('{}' and '{}'); \
+                     a plugin tarball holds exactly one",
+                    crate::refusal::diagnostic_label(previous_name),
+                    crate::refusal::diagnostic_label(&name)
                 ));
             }
             (MAX_LIB_BYTES, "library")

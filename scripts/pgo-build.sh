@@ -282,14 +282,22 @@ rm -f "$PROF_DIR"/*.profraw
 # (run<N>_%m_%p.profraw) so each run's flush is a checkable fact. Any failure in any run is fatal:
 # multi-run does not soften fail-closed.
 log "phase 2/3: training ($TRAIN_RUNS runs via scripts/pgo-workload.sh)"
+has_serving_profile() {
+  local profile
+  for profile in "$PROF_DIR"/run"$1"_*.profraw; do
+    [ -f "$profile" ] && [ -s "$profile" ] && return 0
+  done
+  return 1
+}
 for RUN in $(seq 1 "$TRAIN_RUNS"); do
-  LLVM_PROFILE_FILE="$PROF_DIR/run${RUN}_%m_%p.profraw" PGO_PORT="$PORT" PGO_MOCK_PORT="$MOCK_PORT" \
+  LLVM_PROFILE_FILE="$PROF_DIR/setup${RUN}_%m_%p.profraw" \
+    PGO_SERVING_PROFILE_FILE="$PROF_DIR/run${RUN}_%m_%p.profraw" PGO_PORT="$PORT" PGO_MOCK_PORT="$MOCK_PORT" \
     scripts/pgo-workload.sh --binary "$INSTRUMENTED" --run "$RUN" --runs "$TRAIN_RUNS" \
     || pgo_fail "run $RUN/$TRAIN_RUNS: the training workload failed (see [pgo-workload] above)"
   # Per-run flush proof: the run's gateway must have written its named .profraw set. A run that
   # served traffic but flushed nothing would silently thin the merge below the designed three
   # samples - fail closed here, attributed to the run that lost its profile.
-  ls "$PROF_DIR"/run"${RUN}"_*.profraw >/dev/null 2>&1 \
+  has_serving_profile "$RUN" \
     || pgo_fail "run $RUN/$TRAIN_RUNS flushed no .profraw (gateway exited without writing its profile)"
   log "  run $RUN/$TRAIN_RUNS complete (.profraw flushed)"
 done
@@ -303,11 +311,9 @@ ls "$PROF_DIR"/*.profraw >/dev/null 2>&1 \
   || pgo_fail "no .profraw files produced (instrumented run flushed nothing)"
 # Re-verify every trainer run's named .profraw set still exists at merge time (each run already
 # asserted its own flush; this catches anything deleting profiles between training and merge).
-# Note the raw-file COUNT is not a per-run invariant: the keygen/--validate invocations use the
-# toolchain's default %m-only pattern, under which same-binary processes online-merge into one
-# locked file - only the run<N>_ sets are guaranteed one-per-run.
+# Only the serving invocation receives the run<N>_ pattern; setup profiles merge separately.
 for RUN in $(seq 1 "$TRAIN_RUNS"); do
-  ls "$PROF_DIR"/run"${RUN}"_*.profraw >/dev/null 2>&1 \
+  has_serving_profile "$RUN" \
     || pgo_fail "run $RUN/$TRAIN_RUNS .profraw set missing at merge time"
 done
 RAW_COUNT="$(find "$PROF_DIR" -maxdepth 1 -name '*.profraw' -type f | wc -l | tr -d ' ')"

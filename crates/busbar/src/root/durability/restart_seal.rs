@@ -308,13 +308,12 @@ async fn stage_stamp(
     stamp: &Stamp,
     pending: &mut Option<PendingBootJob>,
 ) -> Result<(), String> {
+    stage_one(durability, restart_entry(stamp)?, pending).await
+}
+
+pub(super) fn restart_entry(stamp: &Stamp) -> Result<Entry, &'static str> {
     let body = stamp_body(stamp).map_err(|_| "a restart page exceeds the journal field bound")?;
-    stage_one(
-        durability,
-        Entry::new(RecordClass::Transaction, body).at(stamp.stamped_ms / 1000, 0),
-        pending,
-    )
-    .await
+    Ok(Entry::new(RecordClass::Transaction, body).at(stamp.stamped_ms / 1000, 0))
 }
 
 async fn stage_break(
@@ -322,13 +321,12 @@ async fn stage_break(
     notice: &BreakNotice,
     pending: &mut Option<PendingBootJob>,
 ) -> Result<(), String> {
+    stage_one(durability, break_entry(notice)?, pending).await
+}
+
+pub(super) fn break_entry(notice: &BreakNotice) -> Result<Entry, &'static str> {
     let body = break_body(notice).map_err(|_| "a break notice exceeds the journal field bound")?;
-    stage_one(
-        durability,
-        Entry::new(RecordClass::Transaction, body).at(notice.detected_ms / 1000, 0),
-        pending,
-    )
-    .await
+    Ok(Entry::new(RecordClass::Transaction, body).at(notice.detected_ms / 1000, 0))
 }
 
 async fn stage_one(

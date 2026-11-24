@@ -51,8 +51,28 @@ mkdir -p "$CACHE"
 # environment leaks into the build.
 PASS=()
 for v in BUSBAR_RELEASE_PUBKEY SOURCE_DATE_EPOCH PGO_TARGET PGO_TRAIN_ONLY BUSBAR_ARM64_BASELINE CYCLONEDX \
-         CARGO_PROFILE_DEV_DEBUG CARGO_INCREMENTAL; do
+         PGO_BENCH_ENGINE_PIN CARGO_PROFILE_DEV_DEBUG CARGO_INCREMENTAL; do
   if [ -n "${!v+x}" ]; then PASS+=(-e "$v"); fi
+done
+
+# Bind just the named inputs, including the profile receipt read by pgo-build.sh.
+# Docker parses --mount as CSV; quote the whole source field and double embedded quotes.
+mount_input() {
+  local src="$1" dst="$2"
+  [ -f "$src" ] && [ -r "$src" ] || { echo "in-baseline.sh: missing or unreadable input: $src" >&2; exit 1; }
+  src="$(realpath -e -- "$src")"
+  src="${src//\"/\"\"}"
+  PASS+=(--mount "type=bind,\"src=$src\",dst=$dst,readonly")
+}
+if [ -n "${PGO_PROFILE:-}" ]; then
+  mount_input "$PGO_PROFILE" /pgo-input/profile.profdata
+  mount_input "${PGO_PROFILE%.profdata}.manifest" /pgo-input/profile.manifest
+  PASS+=(-e PGO_PROFILE=/pgo-input/profile.profdata)
+fi
+for v in PGO_BENCH_MOCK PGO_BENCH_OTB; do
+  [ -n "${!v:-}" ] || continue
+  mount_input "${!v}" "/pgo-input/$v"
+  PASS+=(-e "$v=/pgo-input/$v")
 done
 
 echo "[in-baseline] $IMAGE ($ARCH): $*"

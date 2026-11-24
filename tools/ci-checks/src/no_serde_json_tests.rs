@@ -40,12 +40,26 @@ fn manifest_rows_are_found() {
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_json_canonicalizer = "0.4"
+[build-dependencies]
 serde_json.workspace = true
 
 [dev-dependencies.serde_json]
 version = "1"
 "#;
-    assert_eq!(manifest_uses(manifest), [3, 5, 7]);
+    assert_eq!(manifest_uses(manifest).expect("manifest"), [3, 6, 8]);
+}
+
+#[test]
+fn manifest_rows_find_renamed_dependencies() {
+    let manifest = r#"[workspace.dependencies]
+wire = { package = "serde_json", version = "1" }
+[package.metadata.publisher]
+package = "serde_json"
+[target.'cfg(unix)'.dev-dependencies.codec]
+package = 'serde_json'
+version = '1'
+"#;
+    assert_eq!(manifest_uses(manifest).expect("manifest"), [2, 5]);
 }
 
 #[test]

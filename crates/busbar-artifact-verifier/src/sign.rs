@@ -56,7 +56,10 @@ impl SigningKey {
     }
 
     /// The key whose RFC 8032 seed is `seed`, or why the backend refused it.
-    fn try_from_seed(seed: &[u8; 32]) -> Result<Self, crypto::Error> {
+    ///
+    /// # Errors
+    /// Returns the crypto backend's error if it cannot import the seed.
+    pub fn try_from_seed(seed: &[u8; 32]) -> Result<Self, crypto::Error> {
         ed25519::SigningKey::from_seed(seed).map(Self)
     }
 
@@ -260,12 +263,23 @@ pub(crate) fn parse_release_keys_guarded(
 
 #[must_use]
 pub fn embedded_release_keys() -> Vec<FirstPartyKey> {
-    option_env!("BUSBAR_RELEASE_PUBKEY")
-        .and_then(|spec| parse_release_keys(spec).ok())
-        .unwrap_or_default()
+    try_embedded_release_keys().unwrap_or_default()
+}
+
+/// Resolve the embedded trust anchors, reporting invalid build-time configuration.
+pub fn try_embedded_release_keys() -> Result<Vec<FirstPartyKey>, String> {
+    configured_roots(option_env!("BUSBAR_RELEASE_PUBKEY"))
+}
+
+fn configured_roots(spec: Option<&str>) -> Result<Vec<FirstPartyKey>, String> {
+    Ok(spec
+        .map(parse_release_keys)
+        .transpose()?
+        .unwrap_or_default())
 }
 
 /// The parse error of a malformed build-time release-key spec (`None` when absent or valid).
+#[cfg(any(test, feature = "test-support"))]
 fn release_key_parse_error(spec: Option<&str>) -> Option<String> {
     spec.and_then(|s| parse_release_keys(s).err())
         .map(|e| e.to_string())
@@ -426,6 +440,8 @@ pub struct Manifest {
     /// The FORMER NAMES the plugin answers to beside `name` and `alias`: the manifest names its
     /// earlier releases carried, so configurations using a prior name still resolve the
     /// same plugin after a rename.
+    /// Native manifests include the alias exactly once among at most eight names of at most
+    /// 64 bytes each. Legacy manifests omit the alias from this list.
     /// Each is a reference the registry resolves exactly as it resolves the alias, and each is held
     /// to the alias's rules (lowercase `[a-z0-9-]+`) and to phase 3's collision checks. SIGNED like
     /// every field; `busbar-plugin-pack --former-name` (repeatable) writes it from plugins.yaml's
@@ -460,26 +476,24 @@ impl Manifest {
             .transpose()
     }
 
-    fn decode_statement(&self) -> Result<Option<rendering::Read>, String> {
+    fn checked_statement(&self) -> Result<Option<(Vec<u8>, rendering::Read)>, String> {
         self.stated_rendering()?
             .map(|b| {
-                rendering::read(&b).map_err(|e| {
+                let stated = rendering::read(&b).map_err(|e| {
                     format!(
                         "manifest statement is not a Statement rendering: byte {} is not {}",
                         e.at, e.what
                     )
-                })
+                })?;
+                statement_schema(&stated.settings_schema)?;
+                stated.reference_fields()?;
+                Ok((b, stated))
             })
             .transpose()
     }
 
     pub fn stated(&self) -> Result<Option<rendering::Read>, String> {
-        let stated = self.decode_statement()?;
-        if let Some(stated) = &stated {
-            statement_schema(&stated.settings_schema)?;
-            stated.reference_fields()?;
-        }
-        Ok(stated)
+        Ok(self.checked_statement()?.map(|(_, stated)| stated))
     }
 
     /// A schema declared in the Statement takes precedence over the legacy manifest field.
@@ -795,6 +809,11 @@ pub struct TrustInput<'a> {
 
 impl TrustPolicy {
     pub fn from_config(i: TrustInput<'_>) -> Result<Self, String> {
+        Self::from_config_with_roots(i, option_env!("BUSBAR_RELEASE_PUBKEY"))
+    }
+
+    fn from_config_with_roots(i: TrustInput<'_>, spec: Option<&str>) -> Result<Self, String> {
+        let first_party_keys = configured_roots(spec)?;
         let mut publishers = BTreeMap::new();
         let mut public_keys = BTreeSet::new();
         for (name, allowed, configured_keys) in i.publishers {
@@ -842,8 +861,11 @@ impl TrustPolicy {
             publishers.insert(name.to_string(), PublisherTrust { plugins, keys });
         }
         Ok(TrustPolicy {
-            first_party_key: embedded_release_pubkey(),
-            first_party_keys: embedded_release_keys(),
+            first_party_key: first_party_keys.iter().find_map(|root| match &root.key {
+                ReleaseKey::Ed25519(key) => Some(*key),
+                ReleaseKey::P256(_) => None,
+            }),
+            first_party_keys,
             revoked: revoked_digests(),
             release_keys_floor: 0,
             release_clock: None,
@@ -987,12 +1009,62 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 pub fn canonical_manifest_bytes(m: &Manifest) -> Vec<u8> {
-    let value = json::to_value(m).expect("manifest is serializable");
-    let obj = value
-        .as_object()
-        .expect("manifest serializes to a JSON object");
-    let sorted: BTreeMap<&str, &json::Value> =
-        obj.iter().filter(|(k, _)| *k != "signature").collect();
+    // Exhaustive destructuring makes a new manifest field a compile-time decision here.
+    let Manifest {
+        name,
+        alias,
+        kind,
+        version,
+        publisher,
+        abi_version,
+        sha256,
+        signature: _,
+        description,
+        homepage,
+        license,
+        needs,
+        settings_schema,
+        schema_derived,
+        host,
+        declares,
+        statement,
+        former_names,
+    } = m;
+    let mut sorted = BTreeMap::new();
+    macro_rules! include {
+        ($($field:ident),+) => {$(
+            sorted.insert(stringify!($field), json::to_value($field).expect("manifest field is serializable"));
+        )+};
+    }
+    include!(
+        name,
+        alias,
+        kind,
+        version,
+        publisher,
+        abi_version,
+        sha256,
+        description,
+        homepage,
+        license,
+        needs,
+        schema_derived
+    );
+    if host.is_some() {
+        include!(host);
+    }
+    if settings_schema.is_some() {
+        include!(settings_schema);
+    }
+    if !declares.is_empty() {
+        include!(declares);
+    }
+    if statement.is_some() {
+        include!(statement);
+    }
+    if !former_names.is_empty() {
+        include!(former_names);
+    }
     json::to_vec(&sorted).expect("canonical manifest serializes")
 }
 
@@ -1215,7 +1287,7 @@ fn first_party_sealed<'k>(
     (&'k FirstPartyKey, crate::release_trust::Verified),
     FirstPartyUnverified,
 > {
-    use crate::release_trust::{Seal, SealRefusal, Subject};
+    use crate::release_trust::{Seal, SealRefusal};
     let trusted_keys = || keys.iter().map(|k| k.id.clone()).collect::<Vec<_>>();
     let lib_sha256 = verifier
         .sha256_hex(bytes)
@@ -1233,31 +1305,56 @@ fn first_party_sealed<'k>(
         }),
         trusted_keys: trusted_keys(),
     })?;
+    verify_bound_release(
+        verifier,
+        manifest,
+        &lib_sha256,
+        keys,
+        checks,
+        crate::release_trust::ReleaseDocuments::Encoded(Seal {
+            keys: &keys_doc,
+            targets: &targets_doc,
+        }),
+        target,
+    )
+}
+
+fn verify_bound_release<'k>(
+    verifier: &Verifier<'_>,
+    manifest: &Manifest,
+    lib_sha256: &str,
+    keys: &'k [FirstPartyKey],
+    checks: crate::release_trust::Checks,
+    documents: crate::release_trust::ReleaseDocuments<'_>,
+    target: &str,
+) -> crate::verification::Result<
+    (&'k FirstPartyKey, crate::release_trust::Verified),
+    FirstPartyUnverified,
+> {
+    use crate::release_trust::Subject;
+    let trusted_keys = || keys.iter().map(|k| k.id.clone()).collect::<Vec<_>>();
     let canonical = verifier
         .sha256_hex(&canonical_manifest_bytes(manifest))
         .map_err(|error| error.map_refused(FirstPartyUnverified::Malformed))?;
-    let verified = verifier
-        .verify_release(
-            keys,
-            Seal {
-                keys: &keys_doc,
-                targets: &targets_doc,
-            },
-            Subject {
-                name: &manifest.name,
-                version: &manifest.version,
-                target,
-                sha256: &canonical,
-                lib_sha256: &lib_sha256,
-            },
-            checks,
-        )
-        .map_err(|error| {
-            error.map_refused(|refusal| FirstPartyUnverified::Release {
-                refusal: Box::new(refusal),
-                trusted_keys: trusted_keys(),
-            })
-        })?;
+    let verified = crate::release_trust::verify_release_guarded(
+        verifier,
+        keys,
+        documents,
+        Subject {
+            name: &manifest.name,
+            version: &manifest.version,
+            target,
+            sha256: &canonical,
+            lib_sha256,
+        },
+        checks,
+    )
+    .map_err(|error| {
+        error.map_refused(|refusal| FirstPartyUnverified::Release {
+            refusal: Box::new(refusal),
+            trusted_keys: trusted_keys(),
+        })
+    })?;
     Ok((
         keys.iter()
             .find(|k| k.id == verified.root)
@@ -1266,34 +1363,29 @@ fn first_party_sealed<'k>(
     ))
 }
 
-fn bound_signature(
-    verifier: &Verifier<'_>,
-    manifest: &Manifest,
-    bytes: &[u8],
-) -> crate::verification::Result<[u8; 64]> {
-    if verifier.sha256_hex(bytes)? != manifest.sha256.to_ascii_lowercase() {
-        return Err("library hash does not match the manifest".into());
-    }
-    let sig_bytes =
-        hex::decode(&manifest.signature).map_err(|e| format!("signature not hex: {e}"))?;
-    sig_bytes
-        .as_slice()
+fn publisher_signature(manifest: &Manifest) -> crate::verification::Result<[u8; 64]> {
+    let sig = hex::decode(&manifest.signature).map_err(|e| format!("signature not hex: {e}"))?;
+    sig.as_slice()
         .try_into()
         .map_err(|_| "signature must be 64 bytes".into())
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn signature_ok_guarded(
     verifier: &Verifier<'_>,
     manifest: &Manifest,
     bytes: &[u8],
     key: &VerifyingKey,
 ) -> crate::verification::Result<()> {
-    let sig = bound_signature(verifier, manifest, bytes)?;
+    if verifier.sha256_hex(bytes)? != manifest.sha256.to_ascii_lowercase() {
+        return Err("library hash does not match the manifest".into());
+    }
+    let signature = publisher_signature(manifest)?;
     if verifier
         .verify(
             &ReleaseKey::Ed25519(*key),
             &canonical_manifest_bytes(manifest),
-            &sig,
+            &signature,
         )
         .map_err(VerificationError::Unavailable)?
     {
@@ -1356,7 +1448,7 @@ pub(crate) fn validate_structure_guarded(
     host_identity: &str,
 ) -> crate::verification::Result<()> {
     let native = native_stamp(lib_bytes)?;
-    validate_identity_for(m, host_identity, native.is_some())?;
+    let statement = validate_identity_for(m, host_identity, native.is_some())?;
     if m.sha256.len() != 64 || !m.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(format!("manifest sha256 '{}' is not a 64-char hex digest", m.sha256).into());
     }
@@ -1368,13 +1460,15 @@ pub(crate) fn validate_structure_guarded(
         );
     }
     match native {
-        Some(stamp) => validate_native_manifest(m, &stamp).map_err(VerificationError::Refused),
+        Some(stamp) => {
+            validate_native_manifest(m, &stamp, statement).map_err(VerificationError::Refused)
+        }
         None => validate_abi(m, supported_abi).map_err(VerificationError::Refused),
     }
 }
 
 pub fn validate_identity(m: &Manifest, host_identity: &str) -> Result<(), String> {
-    validate_identity_for(m, host_identity, false)
+    validate_identity_for(m, host_identity, false).map(|_| ())
 }
 
 /// Classify the actual image bytes, never a manifest claim. A broken native stamp is not legacy.
@@ -1389,6 +1483,7 @@ pub fn native_stamp(bytes: &[u8]) -> Result<Option<busbar_plugin_abi::stamp::Sta
 fn validate_native_manifest(
     m: &Manifest,
     stamp: &busbar_plugin_abi::stamp::Stamp,
+    statement: Option<(Vec<u8>, rendering::Read)>,
 ) -> Result<(), String> {
     let kind = busbar_plugin_abi::types::KindCode::from_raw(stamp.kind)
         .ok_or("native stamp names an unknown kind")?;
@@ -1418,9 +1513,9 @@ fn validate_native_manifest(
     // A native statement states nothing the image does not: it must be exactly the native
     // rendering of this stamp and of the schema it carries. The loader holds that schema to the
     // image's own describe when it admits the image.
-    if let Some(stated) = m.stated()? {
+    if let Some((bytes, stated)) = statement {
         let own = native_statement(stamp, &stated.settings_schema.bytes)?;
-        if m.stated_rendering()?.as_deref() != Some(own.as_slice()) {
+        if bytes != own {
             return Err(
                 "native manifest statement is not the native rendering of its validated stamp"
                     .into(),
@@ -1483,7 +1578,11 @@ pub fn native_statement(
     write(&stated).map_err(|e| format!("native Statement {} does not render", e.what))
 }
 
-fn validate_identity_for(m: &Manifest, host_identity: &str, native: bool) -> Result<(), String> {
+fn validate_identity_for(
+    m: &Manifest,
+    host_identity: &str,
+    native: bool,
+) -> Result<Option<(Vec<u8>, rendering::Read)>, String> {
     const NATIVE_FORMER_NAMES_ERROR: &str = "native former_names must contain the alias exactly once and at most eight words of at most 64 bytes";
 
     if !valid_name(&m.name) {
@@ -1547,7 +1646,7 @@ fn validate_identity_for(m: &Manifest, host_identity: &str, native: bool) -> Res
         return Err("manifest publisher is empty".to_string());
     }
 
-    m.stated()?;
+    let statement = m.checked_statement()?;
 
     if let Some(host) = m.host.as_deref() {
         if host != host_identity {
@@ -1558,7 +1657,7 @@ fn validate_identity_for(m: &Manifest, host_identity: &str, native: bool) -> Res
             ));
         }
     }
-    Ok(())
+    Ok(statement)
 }
 
 pub fn validate_abi(
@@ -1864,9 +1963,17 @@ pub(crate) fn evaluate_against_with_evidence(
         std::borrow::Cow::Borrowed(policy.first_party_keys.as_slice())
     };
     let checks = crate::release_trust::Checks {
-        now: policy
-            .release_clock
-            .unwrap_or_else(crate::release_trust::now),
+        now: match policy.release_clock {
+            Some(now) => now,
+            None if policy.release_enforce_expiry
+                && manifest.publisher == FIRST_PARTY_PUBLISHER =>
+            {
+                crate::release_trust::try_now().map_err(|e| {
+                    Rejected::new(RejectKind::VerificationUnavailable, e.to_string())
+                })?
+            }
+            None => 0,
+        },
         keys_floor: policy.release_keys_floor,
         enforce_expiry: policy.release_enforce_expiry,
     };
@@ -1878,8 +1985,8 @@ pub(crate) fn evaluate_against_with_evidence(
         )
         .into());
     }
-    let mut expired_seal = false;
-    if let Some(seal) = crate::release_trust::wire::read_seal(&manifest.signature) {
+    let parsed_seal = if let Some(seal) = crate::release_trust::wire::read_seal(&manifest.signature)
+    {
         let malformed = |why| {
             Rejected::new(
                 RejectKind::Tampered,
@@ -1891,8 +1998,10 @@ pub(crate) fn evaluate_against_with_evidence(
             .read_keys(&keys)
             .map_err(|error| error.map_refused(malformed))?;
         let targets = crate::release_trust::wire::read_targets(&targets).map_err(malformed)?;
-        expired_seal = keys.doc.expires <= checks.now || targets.doc.expires <= checks.now;
-    }
+        Some((keys, targets))
+    } else {
+        None
+    };
     let mut verification = Verification::default();
     let mut attest = None;
     let trusted_or_untrusted: Result<bool, Untrusted> = if manifest.publisher
@@ -1907,20 +2016,30 @@ pub(crate) fn evaluate_against_with_evidence(
             )
             .into());
         }
+        let verify = |checks| {
+            let (keys, targets) = parsed_seal.as_ref().ok_or_else(|| FirstPartyUnverified::Malformed(
+                "Busbar artifacts require a release seal; embedded roots sign keys documents, not artifacts".into(),
+            ))?;
+            verify_bound_release(
+                verifier,
+                manifest,
+                &digest,
+                &roots,
+                checks,
+                crate::release_trust::ReleaseDocuments::Parsed(keys, targets),
+                crate::release_trust::PLUGIN_TARGET,
+            )
+        };
+        let expired_seal = parsed_seal.as_ref().is_some_and(|(keys, targets)| {
+            keys.doc.expires <= checks.now || targets.doc.expires <= checks.now
+        });
         // Expiry cannot hide an authenticated revocation or rollback refusal.
         if checks.enforce_expiry && expired_seal {
             let installed = crate::release_trust::Checks {
                 enforce_expiry: false,
                 ..checks
             };
-            let refusal = match first_party_signer_evidence(
-                verifier,
-                manifest,
-                bytes,
-                &roots,
-                installed,
-                crate::release_trust::PLUGIN_TARGET,
-            ) {
+            let refusal = match verify(installed) {
                 Err(VerificationError::Unavailable(error)) => {
                     return Err(VerificationError::Unavailable(error))
                 }
@@ -1947,14 +2066,7 @@ pub(crate) fn evaluate_against_with_evidence(
                 }
             }
         }
-        match first_party_signer_evidence(
-            verifier,
-            manifest,
-            bytes,
-            &roots,
-            checks,
-            crate::release_trust::PLUGIN_TARGET,
-        ) {
+        match verify(checks) {
             Ok((root, verified)) => {
                 attest = verified.attest;
                 verification = Verification {
@@ -1996,15 +2108,15 @@ pub(crate) fn evaluate_against_with_evidence(
             .into());
         }
         let mut verified = None;
-        for key in &publisher.keys {
-            match signature_ok_guarded(verifier, manifest, bytes, &key.key) {
-                Ok(()) => {
+        if let Ok(signature) = publisher_signature(manifest) {
+            let canonical = canonical_manifest_bytes(manifest);
+            for key in &publisher.keys {
+                if verifier
+                    .verify(&ReleaseKey::Ed25519(key.key), &canonical, &signature)
+                    .map_err(VerificationError::Unavailable)?
+                {
                     verified = Some(key);
                     break;
-                }
-                Err(VerificationError::Refused(_)) => {}
-                Err(VerificationError::Unavailable(error)) => {
-                    return Err(VerificationError::Unavailable(error))
                 }
             }
         }
@@ -2024,7 +2136,7 @@ pub(crate) fn evaluate_against_with_evidence(
         })
     } else {
         Err(Untrusted::ThirdParty {
-            publisher: manifest.publisher.clone(),
+            publisher: crate::refusal::diagnostic_label(&manifest.publisher),
         })
     };
 

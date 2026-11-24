@@ -846,3 +846,37 @@ fn overlapping_generations_record_with_their_own_limits_on_shared_destinations()
         assert_eq!(cell.cooldown_until(), later + max_wait);
     }
 }
+
+#[test]
+fn member_groups_share_one_list_and_lane_lookup_visits_only_serving_seats() {
+    let seat = Arc::new(RetainedBreaker::new());
+    let routes = (0..8).map(|i| {
+        (
+            DestinationId::new(i),
+            RouteIdentity::Member {
+                group: i.to_string(),
+                member: "member".into(),
+                provider: "provider".into(),
+                base_url: "upstream".into(),
+            },
+        )
+    });
+    let breaker = seat
+        .generation(routes, BreakerPolicy::new(), (60, 60), HashMap::default())
+        .unwrap();
+    let group = &breaker.siblings[&breaker.at(DestinationId::new(0)).unwrap()];
+    assert_eq!(group.len(), 8);
+    assert!(breaker
+        .siblings
+        .values()
+        .all(|other| Arc::ptr_eq(group, other)));
+    seat.name_lanes(&breaker, [(DestinationId::new(0), "alpha"); 2]);
+    let unrelated = Arc::new(RetainedBreaker::new());
+    let index = SeatBreakers::new([Arc::clone(&seat), unrelated]);
+    assert_eq!(index.0["alpha"].len(), 1);
+    assert!(Arc::ptr_eq(&index.0["alpha"][0], &seat));
+    breaker.unit.count_ok(group[0]);
+    use busbar_kernel::breaker_readout::BreakerReadout;
+    assert_eq!(index.lane("alpha").unwrap().ok, 1);
+    assert!(index.lane("other").is_none());
+}

@@ -179,11 +179,12 @@ impl CoreFlusher {
         let cores = std::mem::take(&mut *self.cores.lock().unwrap_or_else(PoisonError::into_inner));
         let mut kept = Vec::with_capacity(cores.len());
         for core in cores {
-            let drained = core.records.drain();
-            // Only this pull holds a released core: nothing can append to it after this drain.
+            // Check ownership before taking records. A producer that appends and drops
+            // during this pull leaves its core registered for the next pull.
             if Arc::strong_count(&core) > 1 {
                 kept.push(Arc::clone(&core));
             }
+            let drained = core.records.drain();
             for count in core.drain_refusals() {
                 match pulled.refusals.iter_mut().find(|seen| {
                     seen.step == count.step

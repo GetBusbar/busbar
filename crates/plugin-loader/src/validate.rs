@@ -43,7 +43,8 @@ fn judged<T>(
     if !ok_only(a) {
         return Ok(());
     }
-    decode().map(drop).map_err(fault)
+    decode().map(drop).map_err(fault)?;
+    busbar_plugin_abi::host_side::answer::decode_metrics(a, &mut |_| {})
 }
 
 /// Store: `read`, `scan`, `commit`, `clock`, `info`.
@@ -115,13 +116,14 @@ pub mod auth {
 
 /// Hook: `on`, `on_io` (one grammar).
 pub mod hook {
-    use super::{judged, Answer, FaultReason};
+    use super::{ok_only, Answer, FaultReason};
     use busbar_plugin_abi::host_side::scrub::Scrub;
 
     pub fn on(a: &Answer<'_>, scrub: &Scrub) -> Result<(), FaultReason> {
-        judged(a, || {
-            crate::adapters::hook::decode_answer(a.records(), scrub)
-        })
+        if ok_only(a) {
+            crate::adapters::hook::decode_ok(a, scrub, None)?;
+        }
+        Ok(())
     }
 }
 

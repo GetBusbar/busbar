@@ -10,16 +10,16 @@ checksum of the archive, and refuses to install on any mismatch.
 
 ## The keys
 
-| Key | Signs | Where it lives | Where you get it |
+| Key | Signs | Verification details | Where you get it |
 |---|---|---|---|
-| **Engine artifacts key** (ECDSA P-256, cosign) | `SHA256SUMS` (bundle `SHA256SUMS.sigstore.json`), the build provenance over it (`busbar-v<V>.provenance.sigstore.json`), and the container images on Docker Hub | A protected variable of the release pipeline's production environment. The release jobs refuse to sign unless the key's public half equals the committed public key | [`release/engine-artifacts.pub`](../release/engine-artifacts.pub), at the release tag |
-| **Plugin root keys** `busbar-plugins-root` and `busbar-plugins-2026a` (ECDSA P-256) | Plugin **keys documents** only: each names the current plugin release signer, with an expiry and a version that only rises, and carries signed revocations | Cosign keys, one per environment (dev, qa, prod), held as protected, environment-scoped variables of the release pipeline, with passphrases kept in the maintainer's Keychain. No KMS, HSM or hardware token holds them. Dev and qa signatures are not release signatures | **Compiled into the busbar binary** at build time from the `BUSBAR_RELEASE_PUBKEY` build input (a CI variable, not a committed file; [`.cargo/config.toml`](../.cargo/config.toml) says so), embedded verbatim, so `strings busbar \| grep busbar-plugins-` shows it. Take the list to compare against from the release notes |
-| **Plugin release signer** (named by the current keys document) | One **release manifest** per release, listing every first-party plugin artefact (name, version, target, SHA-256) | A P-256 key in our CI's secret store, vouched for by a keys document that expires after 90 days. Replacing it needs a new keys document, not a new busbar binary | Inside every plugin tarball, in the keys document a root signed ([design](design/release-trust.md)) |
+| **Engine artifacts key** (ECDSA P-256, cosign) | `SHA256SUMS` (bundle `SHA256SUMS.sigstore.json`), the build provenance over it (`busbar-v<V>.provenance.sigstore.json`), and the container images on Docker Hub | The release jobs refuse to sign unless the key's public half equals the committed public key | [`release/engine-artifacts.pub`](../release/engine-artifacts.pub), at the release tag |
+| **Plugin root keys** `busbar-plugins-root` and `busbar-plugins-2026a` (ECDSA P-256) | Plugin **keys documents** only: each names the current plugin release signer, with an expiry and a version that only rises, and carries signed revocations | Use the roots embedded in the production release binary to verify the keys document | **Compiled into the busbar binary** at build time from the `BUSBAR_RELEASE_PUBKEY` build input (a CI variable, not a committed file; [`.cargo/config.toml`](../.cargo/config.toml) says so), embedded verbatim, so `strings busbar \| grep busbar-plugins-` shows it. Take the list to compare against from the release notes |
+| **Plugin release signer** (named by the current keys document) | One **release manifest** per release, listing every first-party plugin artefact (name, version, target, SHA-256) | The signed keys document authorizes the P-256 signer for 90 days. Replacing it needs a new keys document, not a new busbar binary | Inside every plugin tarball, in the keys document a root signed ([design](design/release-trust.md)) |
 
 A stolen copy of the plugin release signer is bounded by its keys document's 90-day expiry and is
 revoked by the next keys document a root signs, with no new busbar binary.
 
-Releases up to 1.5.5 trust an older plugin key, `b18395a3…`, which was held as a CI secret. 1.6.0
+Releases up to 1.5.5 trust an older plugin key, `b18395a3…`. 1.6.0
 refuses a plugin signed by it. Upgrade rather than keep a 1.5.x binary that trusts it.
 
 ## A binary
@@ -88,10 +88,11 @@ spec:
 ## A plugin
 
 **At load.** Busbar verifies every first-party plugin when it loads it, through its chain: the
-plugin's keys document must be signed by a root key compiled into the binary, unexpired, and no
+plugin's keys document must be signed by a root key compiled into the binary and be no
 older than one this deployment has accepted; the release manifest must be signed by the release
 signer that keys document names, and must list the plugin, for this binary's target, under its exact
-SHA-256. A plugin that is unsigned, tampered with, unlisted, built for another target, revoked, or
+SHA-256. Installation, fetch and update also check expiry on both documents. Booting an already
+installed plugin checks signatures, revocations and rollback regardless of expiry. A plugin that is unsigned, tampered with, unlisted, built for another target, revoked, or
 signed by any other key is refused, and the refusal names the reason and its audit code
 ([design](design/release-trust.md)). Nothing is configured for this, and turning on
 `plugins.trust.allow_untrusted` is the only way to load an unsigned plugin.

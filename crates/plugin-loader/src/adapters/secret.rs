@@ -32,6 +32,7 @@ use crate::instance::ErrorBook;
 /// The secret port over one instance's proxy.
 pub struct SecretAdapter<N: Needs> {
     proxy: Proxy,
+    metrics: Option<std::sync::Arc<busbar_ports::metric::InstanceMetrics>>,
     needs: Arc<N>,
     /// The image's `ErrorBook` (§11.2), for the ERROR number of a REFUSED or FAILED answer.
     errors: &'static ErrorBook,
@@ -44,10 +45,18 @@ impl<N: Needs> SecretAdapter<N> {
     pub fn new(proxy: Proxy, needs: Arc<N>, errors: &'static ErrorBook) -> Self {
         Self {
             proxy,
+            metrics: None,
             needs,
             errors,
             latch: AtomicBool::new(false),
         }
+    }
+    pub(crate) fn recording(
+        mut self,
+        metrics: Option<std::sync::Arc<busbar_ports::metric::InstanceMetrics>>,
+    ) -> Self {
+        self.metrics = metrics;
+        self
     }
 }
 
@@ -94,7 +103,7 @@ impl<N: Needs> SecretPort for SecretAdapter<N> {
                 .map_err(PortError::Call)?;
             let answer = owned.answer();
             let error = self.errors.resolve(answer.fail_error(), &self.latch);
-            match decode_answer(&inst.scrub, &answer, error) {
+            match decode_accepted(&inst.scrub, &answer, error, self.metrics.as_deref()) {
                 Ok(answer) => Ok(answer),
                 Err(e @ PortError::Call(_)) => {
                     inst.quarantine();
@@ -104,6 +113,16 @@ impl<N: Needs> SecretPort for SecretAdapter<N> {
             }
         })
     }
+}
+
+fn decode_accepted(
+    scrub: &Scrub,
+    answer: &Answer<'_>,
+    error: Option<PluginCode>,
+    metrics: Option<&busbar_ports::metric::InstanceMetrics>,
+) -> Result<SecretAnswer, PortError> {
+    let value = decode_answer(scrub, answer, error)?;
+    super::accepted(answer, metrics, value)
 }
 
 /// The answer to a `PortError` or a `SecretAnswer`: REFUSED and FAILED become the port's refusal and failure
@@ -141,6 +160,7 @@ pub fn answer_value(recs: Records<'_>) -> Result<SecretAnswer, RecErr> {
     for rec in recs {
         let rec = rec?;
         match rec.tag {
+            busbar_plugin_abi::records::tag::METRIC => {}
             tag::VALUE if value.is_none() => {
                 let mut v = SecureVec::new();
                 v.extend_from_slice(rec.body);

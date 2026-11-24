@@ -460,7 +460,7 @@ pub struct CheckInstance {
 pub struct CheckIn {
     /// The head.
     pub head: InHead,
-    /// [`CHECK_PHASE_LIMITS`] | [`CHECK_PHASE_INSTANCES`] | `CHECK_PHASE_RECORDER`.
+    /// [`CHECK_PHASE_LIMITS`] or [`CHECK_PHASE_INSTANCES`].
     pub phase: u32,
     /// Alignment padding.
     pub _reserved: u32,

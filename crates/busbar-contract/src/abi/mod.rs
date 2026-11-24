@@ -4,18 +4,9 @@
 //! Legacy memory-ABI types, rendering and compatibility helpers for the retained Statement format.
 //! The native plugin interface and its record-based protocol live in the `busbar-plugin-abi` crate.
 //!
-//! # The shared root (this module)
-//!
-//! The cross-boundary discipline, hoisted here so there is one definition:
-//!
-//! 1. **The airlock preamble** (`AbiPreamble`) — a `#[repr(C)]` header FROZEN
-//!    FOR ALL TIME. Its three fields (`magic`, `abi_major`, `abi_minor`) may NEVER be reordered,
-//!    resized, or removed. A major mismatch or a magic mismatch is fail-closed (the seam refuses),
-//!    so an incompatible peer can never be reached across the boundary.
-//! 2. **Sized-struct / append-only discipline** — a cross-boundary POD struct that LEADS with a
-//!    `size` is read field by field only where `size` proves the sender wrote it (see
-//!    [`field_present`] / [`read_sized_field`]). New fields may ONLY be appended; a peer that
-//!    predates a field simply never reads it. Reorder/resize/insert = a MAJOR airlock bump.
+//! A retained POD structure that advertises a size can grow by appending fields. Read a field
+//! only when [`field_present`] confirms its end lies within that size. Existing fields keep
+//! their offsets and widths.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 

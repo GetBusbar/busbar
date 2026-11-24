@@ -237,6 +237,46 @@ fn out_of_order_histogram_observations_fill_a_missing_live_bucket() {
     assert_eq!((rolling.count, rolling.sum), (4, 10.0));
 }
 
+#[test]
+fn host_metrics_keep_their_family_and_component_wire_names() {
+    let family = |name: &str, kind, samples: &[&str]| Family {
+        name: name.into(),
+        help: None,
+        unit: None,
+        kind,
+        samples: samples
+            .iter()
+            .map(|&sample| Sample {
+                name: sample.into(),
+                labels: vec![],
+                value: "1".into(),
+            })
+            .collect(),
+    };
+    let mut host = vec![
+        family("requests", SCRAPE_KIND_COUNTER, &["requests"]),
+        family(
+            "latency",
+            SCRAPE_KIND_SUMMARY,
+            &["latency", "latency_sum", "latency_count", "latency_sum"],
+        ),
+    ];
+    let plugins = vec![
+        family("requests_total", SCRAPE_KIND_GAUGE, &["requests_total"]),
+        family("other", SCRAPE_KIND_GAUGE, &["other"]),
+        family(
+            "latency_sum_total",
+            SCRAPE_KIND_COUNTER,
+            &["latency_sum_total"],
+        ),
+    ];
+    append_plugin_families(&mut host, plugins, &mut None).unwrap();
+    assert_eq!(
+        host.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+        ["requests", "latency", "other"]
+    );
+}
+
 fn identity_source() -> &'static Source {
     Box::leak(Box::new(Source::isolated(
         crate::snapshot::GAUGE_IDLE_TIMEOUT,

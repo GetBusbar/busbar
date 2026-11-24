@@ -101,6 +101,7 @@ async fn boot_jobs_confirm_restart_before_certifying_live_key() {
         restart.sealer = restart.node;
         restart.fingerprint = Fingerprint::from_hex(held.record.head()).unwrap();
     }
+    restart.stamped_ms = 23_456;
     restart.kind = StampKind::AfterRestart;
     restart.key_cert = 0;
     let jobs = vec![PendingBootJob::Restart(restart)];
@@ -119,15 +120,16 @@ async fn boot_jobs_confirm_restart_before_certifying_live_key() {
         })
         .await
         .unwrap();
-    let restart_at = rows
+    let restart_row = rows
         .iter()
         .find(|row| {
             busbar_kernel_audit::stamp_from_journal_body(&row.body)
                 .unwrap()
                 .is_some()
         })
-        .unwrap()
-        .node_seq;
+        .unwrap();
+    assert_eq!(restart_row.wall, 23);
+    let restart_at = restart_row.node_seq;
     let certificate = rows
         .iter()
         .find(|row| {

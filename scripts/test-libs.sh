@@ -84,11 +84,11 @@ test_lib() { # test_lib <name> <variable> <repository>
   built=$out/debug/$image
   test -f "$built" || { echo "test-libs: $package built no $image"; return 1; }
   export "$variable=$built"
-  mkdir -p "$root/ci-reports/house"
-  sha256sum "$built" > "$root/ci-reports/house/$name.sha256"
+  mkdir -p "$root/ci-reports/house" || return 1
+  sha256sum "$built" > "$root/ci-reports/house/$name.sha256" || return 1
   jq -n --arg name "$name" --arg variable "$variable" --arg repo "$repo" --arg commit "$revision" --arg sdk "$sdk" --arg contract "$contract" \
     '{name:$name,variable:$variable,repo:$repo,commit:$commit,sdk:$sdk,contract:$contract,profile:"debug",features:["dropped-in"],trust:"actual test fixture; not signed shipping evidence"}' \
-    >> "$root/ci-reports/house/source.jsonl"
+    >> "$root/ci-reports/house/source.jsonl" || return 1
   echo "test-libs: $variable=$built ($repo@$revision, built against this tree's contract $contract)"
 }
 
@@ -224,8 +224,8 @@ test_replacement_hook() {
   image=$out/debug/examples/libreplacement_hook.so
   test -f "$image" || { echo "test-libs: busbar-plugin-test built no $image"; return 1; }
   export BUSBAR_TEST_HOOK_REPLACEMENT_CDYLIB=$image
-  mkdir -p "$root/ci-reports/house"
-  sha256sum "$image" > "$root/ci-reports/house/replacement-hook.sha256"
+  mkdir -p "$root/ci-reports/house" || return 1
+  sha256sum "$image" > "$root/ci-reports/house/replacement-hook.sha256" || return 1
   echo "test-libs: BUSBAR_TEST_HOOK_REPLACEMENT_CDYLIB=$image (built from this tree; not shipping evidence)"
 }
 
@@ -258,13 +258,13 @@ test_issuer_squat_plane() {
   image=$out/debug/examples/libissuer_squat_plane.so
   test -f "$image" || { echo "test-libs: busbar-plugin-test built no $image"; return 1; }
   export BUSBAR_TEST_PLANE_ISSUER_SQUAT_CDYLIB=$image
-  mkdir -p "$root/ci-reports/house"
-  sha256sum "$image" > "$root/ci-reports/house/issuer-squat-plane.sha256"
+  mkdir -p "$root/ci-reports/house" || return 1
+  sha256sum "$image" > "$root/ci-reports/house/issuer-squat-plane.sha256" || return 1
   echo "test-libs: BUSBAR_TEST_PLANE_ISSUER_SQUAT_CDYLIB=$image (built from this tree; not shipping evidence)"
   delegate=$out/debug/examples/libdelegate_squat_plane.so
   test -f "$delegate" || { echo "test-libs: busbar-plugin-test built no $delegate"; return 1; }
   export BUSBAR_TEST_PLANE_DELEGATE_SQUAT_CDYLIB=$delegate
-  sha256sum "$delegate" > "$root/ci-reports/house/delegate-squat-plane.sha256"
+  sha256sum "$delegate" > "$root/ci-reports/house/delegate-squat-plane.sha256" || return 1
   echo "test-libs: BUSBAR_TEST_PLANE_DELEGATE_SQUAT_CDYLIB=$delegate (built from this tree; not shipping evidence)"
 }
 
@@ -293,8 +293,8 @@ test_widgets_plane() {
   image=$out/debug/examples/libwidgets_plane.so
   test -f "$image" || { echo "test-libs: busbar-plugin-test built no $image"; return 1; }
   export BUSBAR_TEST_PLANE_WIDGETS_CDYLIB=$image
-  mkdir -p "$root/ci-reports/house"
-  sha256sum "$image" > "$root/ci-reports/house/widgets-plane.sha256"
+  mkdir -p "$root/ci-reports/house" || return 1
+  sha256sum "$image" > "$root/ci-reports/house/widgets-plane.sha256" || return 1
   echo "test-libs: BUSBAR_TEST_PLANE_WIDGETS_CDYLIB=$image (built from this tree; not shipping evidence)"
 }
 
@@ -311,8 +311,8 @@ test_recording_plane() {
   image=$out/debug/examples/librecording_plane.so
   test -f "$image" || { echo "test-libs: busbar-plugin-test built no $image"; return 1; }
   export BUSBAR_TEST_PLANE_RECORDING_CDYLIB=$image
-  mkdir -p "$root/ci-reports/house"
-  sha256sum "$image" > "$root/ci-reports/house/recording-plane.sha256"
+  mkdir -p "$root/ci-reports/house" || return 1
+  sha256sum "$image" > "$root/ci-reports/house/recording-plane.sha256" || return 1
   echo "test-libs: BUSBAR_TEST_PLANE_RECORDING_CDYLIB=$image (built from this tree; not shipping evidence)"
 }
 
@@ -362,8 +362,8 @@ test_native_listener_fixture() {
         fetch: [{url: $url, sha256: $sha}]}}' > "$dir/config.yaml" || return 1
   printf '%s\n' "$identity" > "$dir/transport-identity" || return 1
   export BUSBAR_NATIVE_LISTENER_FIXTURE=$dir
-  mkdir -p "$root/ci-reports/house"
-  sha256sum "$archive" > "$root/ci-reports/house/native-listener-fixture.sha256"
+  mkdir -p "$root/ci-reports/house" || return 1
+  sha256sum "$archive" > "$root/ci-reports/house/native-listener-fixture.sha256" || return 1
   echo "test-libs: BUSBAR_NATIVE_LISTENER_FIXTURE=$dir ($repo as $alias, http carrier $identity; test-key signed; not shipping evidence)"
 }
 
@@ -386,8 +386,8 @@ test_ref_plane() {
   BUSBAR_SIGN_KEY=$TEST_REF_PLANE_SEED "$out/debug/busbar-plugin-pack" pack --lib "$image" \
     --name reference-plane --alias reference-plane --kind plane --publisher busbar-test --out "$pack" || return 1
   export BUSBAR_TEST_REF_PLANE_PACK=$pack
-  mkdir -p "$root/ci-reports/house"
-  sha256sum "$pack" > "$root/ci-reports/house/ref-plane.sha256"
+  mkdir -p "$root/ci-reports/house" || return 1
+  sha256sum "$pack" > "$root/ci-reports/house/ref-plane.sha256" || return 1
   echo "test-libs: BUSBAR_TEST_REF_PLANE_PACK=$pack (test-key signed; not shipping evidence)"
 }
 

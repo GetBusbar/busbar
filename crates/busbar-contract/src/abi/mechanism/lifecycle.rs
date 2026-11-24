@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE LIFECYCLE: the slot set every kind's table leads with ([`OpsHead`]), and the `in`/`out` of
+//! Lifecycle slots and retained output frames of the legacy memory ABI.
+//! The current record-based calls are defined in `busbar-plugin-abi`.
 
 use super::call::{Op, OutHead};
 
-/// [`InHead::op`] of each lifecycle slot, in table order. A kind's own ops number on from
+/// Lifecycle operation numbers in table order. Kind-specific operations follow these slots.
 pub mod slot {
     /// `validate`.
     pub const VALIDATE: u32 = 0;
@@ -25,9 +26,9 @@ pub mod slot {
     pub const RELEASE: u32 = 7;
     /// `close`.
     pub const CLOSE: u32 = 8;
-    /// `ready`: the door's optional tail op ([`super::super::door::Door::ready`]), NOT a table
+    /// `ready`: the door's optional tail op ([`crate::abi::mechanism::door::Door::ready`]), outside the table.
     pub const READY: u32 = u32::MAX;
-    /// `migrate`: the door's optional tail op ([`super::super::door::Door::migrate`]), NOT a table
+    /// `migrate`: the door's optional tail op ([`crate::abi::mechanism::door::Door::migrate`]), outside the table.
     pub const MIGRATE: u32 = u32::MAX - 1;
 }
 
@@ -42,23 +43,23 @@ pub struct OpsHead {
     pub size: u32,
     /// How many slots the whole kind table holds, lifecycle included; equal to the host's.
     pub slots: u32,
-    /// Pure validation of a settings blob. In `ValidateIn`, out [`OutHead`].
+    /// Pure validation of a settings blob. Returns [`OutHead`].
     pub validate: Option<Op>,
-    /// Boot, on the control lane; may pend. In `OpenIn`, out [`OpenOut`].
+    /// Boot, on the control lane; may pend. Returns [`OpenOut`].
     pub open: Option<Op>,
-    /// Reload with the new config; may pend. In `RefreshIn`, out [`OutHead`].
+    /// Reload with the new config; may pend. Returns [`OutHead`].
     pub refresh: Option<Op>,
-    /// After the RCU drain of a generation. In `GenIn`, out [`OutHead`].
+    /// After the RCU drain of a generation. Returns [`OutHead`].
     pub retire: Option<Op>,
-    /// The kernel clock. In `TickIn`, out [`TickOut`].
+    /// The kernel clock. Returns [`TickOut`].
     pub tick: Option<Op>,
-    /// A driver ticket woke. In `DriveIn`, out [`OutHead`].
+    /// A driver ticket woke. Returns [`OutHead`].
     pub drive: Option<Op>,
-    /// A deadline, or a client drop on a request-path op. In `CancelIn`, out [`CancelOut`].
+    /// A deadline, or a client drop on a request-path op. Returns [`CancelOut`].
     pub cancel: Option<Op>,
-    /// The host is done with off-path or secret bytes. In `ReleaseIn`, out [`OutHead`].
+    /// The host is done with off-path or secret bytes. Returns [`OutHead`].
     pub release: Option<Op>,
-    /// Shutdown, or a retired instance. In [`InHead`], out [`OutHead`].
+    /// Shutdown, or a retired instance. Returns [`OutHead`].
     pub close: Option<Op>,
 }
 
@@ -70,8 +71,8 @@ pub struct OpenOut {
     pub head: OutHead,
     /// The instance every later call is made on.
     pub instance: *mut std::os::raw::c_void,
-    /// For an `open` that did not answer READY: how many bytes of [`OpenIn::err_buf`] its reason
-    /// fills; `0` = none. More than [`OpenIn::err_cap`] is a malformed answer (FAULT).
+    /// Bytes of refusal text written to the caller’s error buffer when open did not return READY.
+    /// Zero means no text. A length above the buffer capacity is a fault.
     pub err_len: usize,
 }
 

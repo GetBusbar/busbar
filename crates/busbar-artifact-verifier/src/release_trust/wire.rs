@@ -3,7 +3,9 @@
 
 use super::{Attest, KeysDoc, ReleaseKey, Role, Signed, Target, TargetsDoc};
 use crate::verification::Verifier;
-use busbar_json::{self as json, JsonContainerTrait, JsonValueTrait, Map, Value};
+use busbar_json::{
+    self as json, JsonContainerTrait, JsonValueMutTrait, JsonValueTrait, Map, Value,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 const SPEC_VERSION: &str = "0.1-provisional";
@@ -189,21 +191,23 @@ type KeyedSigs = Vec<(String, Vec<u8>)>;
 pub type SealBytes = (Vec<u8>, Vec<u8>);
 
 fn read_envelope(bytes: &[u8], what: &str) -> Result<(Value, Vec<u8>, KeyedSigs), String> {
-    let v = json::parse_value(bytes).map_err(|e| format!("the {what} is not JSON: {e}"))?;
+    let mut v = json::parse_value(bytes).map_err(|e| format!("the {what} is not JSON: {e}"))?;
     let obj = v
-        .as_object()
+        .as_object_mut()
         .ok_or_else(|| format!("the {what} is not an object"))?;
     if let Some(k) = obj
         .iter()
         .map(|(k, _)| k)
         .find(|k| *k != "signed" && *k != "signatures")
     {
-        return Err(format!("the {what} envelope has an unknown field '{k}'"));
+        return Err(format!(
+            "the {what} envelope has an unknown field '{}'",
+            crate::refusal::diagnostic_label(k)
+        ));
     }
     let signed = obj
-        .get(&"signed")
-        .ok_or_else(|| format!("the {what} has no `signed`"))?
-        .clone();
+        .remove(&"signed")
+        .ok_or_else(|| format!("the {what} has no `signed`"))?;
     let signed_bytes = canonical(&signed).map_err(|e| format!("the {what}: {e}"))?;
     let mut sigs = Vec::new();
     for s in obj
@@ -250,7 +254,10 @@ fn u64_field(obj: &Map, k: &str) -> Result<u64, String> {
 
 fn only_fields(obj: &Map, known: &[&str], what: &str) -> Result<(), String> {
     match obj.iter().map(|(k, _)| k).find(|k| !known.contains(k)) {
-        Some(k) => Err(format!("the {what} has an unknown field '{k}'")),
+        Some(k) => Err(format!(
+            "the {what} has an unknown field '{}'",
+            crate::refusal::diagnostic_label(k)
+        )),
         None => Ok(()),
     }
 }

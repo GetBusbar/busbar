@@ -3616,9 +3616,6 @@ pub(super) async fn finish_with_store(
         caller_grants: None,
         journal: Arc::clone(&journal),
     };
-    // The served path's breakers, as `/stats` reads them: the same retained units the seats record into.
-    let breaker_readout: Arc<dyn busbar_kernel::breaker_readout::BreakerReadout> =
-        Arc::new(super::adapters::SeatBreakers(seat.breakers.clone()));
     let mut steps = Steps {
         images: &images,
         registry: &built.registry,
@@ -4239,7 +4236,9 @@ pub(super) async fn finish_with_store(
         channel_accounts,
         staged_budgets: Mutex::new(Some(next_budgets)),
         resolver: Arc::clone(candidate_secrets.resolver()),
-        breakers: breaker_readout,
+        breakers: Arc::new(super::adapters::SeatBreakers::new(
+            steps.seat.breakers.into_values(),
+        )),
         registry: built.registry,
         _bootstrap_registry,
         framers,
@@ -4256,7 +4255,9 @@ pub(super) async fn finish_with_store(
         deployment: walked.deployment,
         work: Arc::clone(&shared.work),
         staged_trust,
-        metrics: Mutex::new(Some(staged_metrics)),
+        metrics: Mutex::new(Some(
+            staged_metrics.configured(instances.iter().map(|i| (i.kind, i.name.as_str()))),
+        )),
         journal,
     });
     // Retain dormant maintenance until root has published the serving routes.

@@ -480,3 +480,22 @@ fn a_plane_with_a_manifest_alias_parses_under_the_alias_at_start_and_at_reload()
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn startup_judges_the_published_capture_even_if_the_directory_changes() {
+    let (config, dir) = deployment("captured-judgement", "");
+    let plugins = super::PluginsCfg {
+        enabled: true,
+        dir: dir.display().to_string(),
+        ..Default::default()
+    };
+    let captured = super::scanned_registry(&plugins).unwrap();
+    // A fresh scan now encounters a regular file where the directory was.
+    std::fs::remove_dir(&dir).unwrap();
+    std::fs::write(&dir, "replaced").unwrap();
+    assert!(super::scanned_registry(&plugins).is_err());
+    let (scan, refusal) = super::judge_start(Some(plugins), Ok(captured));
+    assert!(refusal.is_none());
+    assert!(scan.scanned.unwrap().is_some());
+    std::fs::remove_dir_all(config.parent().unwrap()).unwrap();
+}

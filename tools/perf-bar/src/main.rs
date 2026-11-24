@@ -84,6 +84,36 @@ type Fault = Box<dyn std::error::Error + Send + Sync>;
 trait Wire: Read + Write + Send {}
 impl<T: Read + Write + Send> Wire for T {}
 
+/// Refresh the readiness socket timeout before each underlying I/O, including TLS records.
+struct Until {
+    tcp: TcpStream,
+    deadline: Instant,
+}
+
+fn remaining(deadline: Instant) -> std::io::Result<Duration> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|d| !d.is_zero())
+        .ok_or_else(|| std::io::ErrorKind::TimedOut.into())
+}
+
+impl Read for Until {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.tcp.set_read_timeout(Some(remaining(self.deadline)?))?;
+        self.tcp.read(buf)
+    }
+}
+impl Write for Until {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.tcp
+            .set_write_timeout(Some(remaining(self.deadline)?))?;
+        self.tcp.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.tcp.flush()
+    }
+}
+
 #[derive(Clone)]
 struct Tls {
     config: Arc<rustls::ClientConfig>,
@@ -144,6 +174,21 @@ impl Target {
         let tcp = TcpStream::connect(SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, last), self.port))?;
         let connect = t0.elapsed().as_nanos() as u64;
         tcp.set_nodelay(true)?;
+        self.stream(tcp, connect)
+    }
+
+    fn open_until(&self, deadline: Instant) -> Result<Box<dyn Wire>, Fault> {
+        let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, self.port);
+        let tcp = TcpStream::connect_timeout(&address.into(), remaining(deadline)?)?;
+        tcp.set_nodelay(true)?;
+        Ok(self.stream(Until { tcp, deadline }, 0)?.0)
+    }
+
+    fn stream<S: Wire + 'static>(
+        &self,
+        tcp: S,
+        connect: u64,
+    ) -> Result<(Box<dyn Wire>, u64), Fault> {
         match &self.tls {
             None => Ok((Box::new(tcp), connect)),
             Some(tls) => {
@@ -238,39 +283,47 @@ fn response(s: &mut dyn Wire, buf: &mut Vec<u8>) -> (u16, Option<Instant>) {
     (status, first)
 }
 
-fn cpu_ns(pid: u32) -> u64 {
+fn cpu_ns(pid: u32) -> Result<Option<u64>, Fault> {
     if pid == 0 {
-        return 0;
+        return Ok(None);
     }
-    let ticks_per_s: u64 = std::env::var("PERF_CLK_TCK")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(100);
-    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-        return 0;
+    let rate: u64 = match std::env::var("PERF_CLK_TCK") {
+        Ok(value) => value.parse()?,
+        Err(std::env::VarError::NotPresent) => 100,
+        Err(error) => return Err(error.into()),
     };
-    // The command name may hold spaces: the numbered fields start after its closing bracket.
-    let Some(at) = stat.rfind(')') else {
-        return 0;
-    };
-    let f: Vec<&str> = stat[at + 1..].split_whitespace().collect();
-    // utime and stime: fields 14 and 15 of the line, 11 and 12 after the name.
-    let ticks: u64 = [11usize, 12]
-        .iter()
-        .filter_map(|&i| f.get(i).and_then(|v| v.parse::<u64>().ok()))
-        .sum();
-    ticks * (1_000_000_000 / ticks_per_s)
+    let path = format!("/proc/{pid}/stat");
+    let stat = std::fs::read_to_string(&path).map_err(|error| format!("{path}: {error}"))?;
+    parse_cpu(&stat, rate)
+        .map(Some)
+        .map_err(|error| format!("{path}: {error}").into())
 }
 
-fn rss_kib(pid: u32) -> u64 {
-    std::fs::read_to_string(format!("/proc/{pid}/status"))
-        .ok()
-        .and_then(|s| {
-            s.lines()
-                .find(|l| l.starts_with("VmRSS:"))
-                .and_then(|l| l.split_whitespace().nth(1)?.parse().ok())
-        })
-        .unwrap_or(0)
+fn parse_cpu(stat: &str, rate: u64) -> Result<u64, Fault> {
+    if rate == 0 {
+        return Err("PERF_CLK_TCK must be positive".into());
+    }
+    let (_, fields) = stat.rsplit_once(')').ok_or("missing process name")?;
+    let mut ticks = fields.split_whitespace().skip(11);
+    let user = ticks.next().ok_or("missing utime")?.parse::<u64>()?;
+    let system = ticks.next().ok_or("missing stime")?.parse::<u64>()?;
+    let ns = (u128::from(user) + u128::from(system)) * 1_000_000_000 / u128::from(rate);
+    Ok(u64::try_from(ns)?)
+}
+
+fn rss_kib(pid: u32) -> Result<u64, Fault> {
+    let path = format!("/proc/{pid}/status");
+    let status = std::fs::read_to_string(&path).map_err(|error| format!("{path}: {error}"))?;
+    let mut fields = status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmRSS:"))
+        .ok_or_else(|| format!("{path}: missing VmRSS"))?
+        .split_whitespace();
+    let kib = fields.next().ok_or("missing VmRSS value")?.parse()?;
+    if fields.next() != Some("kB") {
+        return Err(format!("{path}: unexpected VmRSS unit").into());
+    }
+    Ok(kib)
 }
 
 /// The baseline's percentile: the value at rank ceil(n * p).
@@ -382,7 +435,7 @@ fn drive(mode: &str, args: &[String]) -> Result<(), Fault> {
     for handle in handles {
         outs.push(handle.join().map_err(|_| "a client thread panicked")??);
     }
-    let cpu1 = cpu_ns(pid);
+    let cpu_samples = cpu0?.zip(cpu_ns(pid)?);
 
     let sorted = |pick: fn(&Out) -> &Vec<u64>| {
         let mut all: Vec<u64> = outs.iter().flat_map(|o| pick(o).iter().copied()).collect();
@@ -407,7 +460,7 @@ fn drive(mode: &str, args: &[String]) -> Result<(), Fault> {
         pct(&first, 0.99),
         pct(&connect, 0.50),
         pct(&connect, 0.99),
-        cpu1.saturating_sub(cpu0) / reqs.max(1),
+        cpu_samples.map(|(a, b)| b.saturating_sub(a) / reqs.max(1)).map(|v| v.to_string()).unwrap_or_default(),
     );
     // A run in which the server closed a kept connection or answered other than 200 is not a
     // measurement of the route: it fails the run, as an unmeasured figure fails the verdict.
@@ -431,13 +484,13 @@ fn hold(args: &[String]) -> Result<(), Fault> {
     let target = Target::parse(port, rest.first())?;
     let (route, request) = request_of(route)?;
 
-    let before = rss_kib(pid);
+    let before = rss_kib(pid)?;
     let mut held = Vec::with_capacity(connections);
     for i in 0..connections {
         held.push(target.open(1 + (i % 200) as u8)?.0);
     }
     std::thread::sleep(Duration::from_secs(3));
-    let idle = rss_kib(pid);
+    let idle = rss_kib(pid)?;
     let mut buf = Vec::new();
     let mut answered = 0usize;
     for s in &mut held {
@@ -446,7 +499,7 @@ fn hold(args: &[String]) -> Result<(), Fault> {
         }
     }
     std::thread::sleep(Duration::from_secs(3));
-    let used = rss_kib(pid);
+    let used = rss_kib(pid)?;
     let per = |after: u64| after.saturating_sub(before) * 1024 / connections.max(1) as u64;
     println!(
         "{label}\thold\t{route}\t{}\t1\t{connections}\t\t\t\t\t\t\t\t\t{}\t0\t{before}\t{idle}\t{used}\t{}\t{}",
@@ -470,7 +523,7 @@ fn wait(args: &[String]) -> Result<(), Fault> {
     let deadline = Instant::now() + Duration::from_secs(60);
     let mut buf = Vec::new();
     loop {
-        if let Ok((mut s, _)) = target.open(1) {
+        if let Ok(mut s) = target.open_until(deadline) {
             if s.write_all(HEALTHZ).is_ok() && response(s.as_mut(), &mut buf).0 == 200 {
                 return Ok(());
             }
@@ -478,7 +531,9 @@ fn wait(args: &[String]) -> Result<(), Fault> {
         if Instant::now() >= deadline {
             return Err(format!("port {port} never answered /healthz").into());
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(
+            Duration::from_millis(50).min(deadline.saturating_duration_since(Instant::now())),
+        );
     }
 }
 
@@ -721,6 +776,8 @@ impl Rendered {
         }
         let log = run.join("engine.log");
         let out = std::fs::File::create(&log)?;
+        let port = read("port")?;
+        let _: u16 = port.parse()?;
         let child = std::process::Command::new(read("bin")?)
             .current_dir(&run)
             .env("BUSBAR_CONFIG", run.join("config.yaml"))
@@ -730,11 +787,7 @@ impl Rendered {
             .stdout(out.try_clone()?)
             .stderr(out)
             .spawn()?;
-        Ok(Engine {
-            child,
-            port: read("port")?,
-            log,
-        })
+        Ok(Engine { child, port, log })
     }
 }
 
@@ -989,11 +1042,18 @@ fn run(args: &[String]) -> Result<(), Fault> {
 /// `per_idle_connection_bytes per_used_connection_bytes` of hold rows. `Ok(true)`: nothing failed
 /// and nothing is unmeasured.
 fn compare(args: &[String]) -> Result<bool, Fault> {
-    use std::collections::BTreeMap;
     let [rows, base, cand] = args else {
         return Err("compare <rows.tsv> <baseline label> <candidate label>".into());
     };
-    let (base, cand) = (base.as_str(), cand.as_str());
+    let rows = std::fs::read_to_string(rows)?;
+    compare_rows(&rows, base, cand)
+}
+
+fn compare_rows(rows: &str, base: &str, cand: &str) -> Result<bool, Fault> {
+    use std::collections::BTreeMap;
+    if base == cand {
+        return Err("baseline and candidate labels must differ".into());
+    }
     let names: Vec<&str> = HEADER.split('\t').collect();
     let column = |name: &str| {
         names
@@ -1006,7 +1066,7 @@ fn compare(args: &[String]) -> Result<bool, Fault> {
     // (mode, route, transport, threads, quantity) -> (baseline values, candidate values)
     type Key = (String, String, String, String, &'static str);
     let mut seen: BTreeMap<Key, (Vec<u64>, Vec<u64>)> = BTreeMap::new();
-    for line in std::fs::read_to_string(rows)?.lines() {
+    for line in rows.lines() {
         if line.starts_with('#') || line.starts_with("label\t") {
             continue;
         }
@@ -1022,13 +1082,20 @@ fn compare(args: &[String]) -> Result<bool, Fault> {
             "hold" => &held,
             _ => continue,
         };
+        for outcome in ["not_200", "closed_by_server"] {
+            if field
+                .get(column(outcome))
+                .and_then(|s| s.parse::<u64>().ok())
+                != Some(0)
+            {
+                return Err(format!("{label} {mode}: invalid or failed {outcome}").into());
+            }
+        }
         for quantity in quantities {
-            let Some(value) = field
+            let value = field
                 .get(column(quantity))
                 .and_then(|text| text.parse::<u64>().ok())
-            else {
-                continue;
-            };
+                .ok_or_else(|| format!("{label} {mode}: missing or invalid {quantity}"))?;
             let key = (
                 (*mode).to_owned(),
                 field.get(2).copied().unwrap_or_default().to_owned(),
@@ -1043,6 +1110,9 @@ fn compare(args: &[String]) -> Result<bool, Fault> {
                 entry.1.push(value);
             }
         }
+    }
+    if !seen.values().any(|(baseline, _)| !baseline.is_empty()) {
+        return Err(format!("no measurements for baseline {base}").into());
     }
     // The middle repetition: the value at rank ceil(n / 2) of the sorted repetitions.
     let middle = |values: &mut Vec<u64>| {
@@ -1110,5 +1180,38 @@ fn main() {
     if let Err(fault) = done {
         eprintln!("perf-bar: {fault}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn incomplete_process_stats_and_clock_rates_are_errors() {
+        assert!(parse_cpu("15 (fixture) S", 100).is_err());
+        assert!(parse_cpu("15 (fixture) S", 0).is_err());
+        let stat = "15 (fixture worker) S 0 0 0 0 0 0 0 0 0 0 2 3";
+        assert_eq!(parse_cpu(stat, 100).unwrap(), 50_000_000);
+    }
+
+    #[test]
+    fn empty_and_candidate_only_rows_cannot_establish_a_baseline() {
+        assert!(compare_rows(HEADER, "base", "candidate").is_err());
+        let row = "candidate\tkeep\thealthz\tplain\t1\t1\t5\t6\t5\t5\t6\t1\t1\t2\t0\t0";
+        assert!(compare_rows(row, "base", "candidate").is_err());
+        let both = format!("{}\n{row}", row.replace("candidate", "base"));
+        assert!(compare_rows(&both, "base", "candidate").unwrap());
+        assert!(
+            compare_rows(&both.replace("\t2\t0\t0", "\t2\t1\t0"), "base", "candidate").is_err()
+        );
+    }
+
+    #[test]
+    fn expired_readiness_budget_is_a_timeout() {
+        assert_eq!(
+            remaining(Instant::now()).unwrap_err().kind(),
+            std::io::ErrorKind::TimedOut
+        );
     }
 }

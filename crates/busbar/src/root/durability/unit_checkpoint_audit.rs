@@ -212,6 +212,7 @@ pub(super) async fn recover(
     book: &Arc<Mutex<Durability>>,
     evidence: &UnitCheckpointEvidence,
     snapshot: &UnitCheckpoint,
+    mut lookup: Option<&mut busbar_kernel::governance::unit_checkpoint_store::AuditLookup>,
 ) -> RecordStoreResult<()> {
     let Some(encoded) = &snapshot.audit else {
         return Err(error(
@@ -225,7 +226,7 @@ pub(super) async fn recover(
         ));
     }
     if let Some((_node_seq, audit)) = evidence
-        .find_audit(snapshot.unit, facts.incarnation)
+        .lookup_audit(snapshot.unit, facts.incarnation, lookup.as_deref_mut())
         .await?
     {
         selected_matches(snapshot, &facts, &audit)?;
@@ -245,7 +246,9 @@ pub(super) async fn recover(
         {
             return Err(error("pending recovered audit identity differs"));
         }
-        let node_seq = evidence.append_audit(pending.clone()).await?;
+        let node_seq = evidence
+            .append_audit_in_batch(pending.clone(), lookup)
+            .await?;
         publish(book, pending, node_seq);
         return Ok(());
     }
@@ -418,7 +421,9 @@ pub(super) async fn recover(
         book.record.advance(&linked);
         linked.into_record()
     };
-    let node_seq = evidence.append_audit(record.clone()).await?;
+    let node_seq = evidence
+        .append_audit_in_batch(record.clone(), lookup)
+        .await?;
     publish(book, record, node_seq);
     Ok(())
 }

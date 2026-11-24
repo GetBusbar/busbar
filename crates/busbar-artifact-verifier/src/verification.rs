@@ -58,7 +58,7 @@ impl<'a> Verifier<'a> {
             crypto: Context::new(authority),
         }
     }
-    /// Explicit software caller policy with no additional authority restriction.
+    /// Use the compile-selected backend with no additional caller authority restriction.
     pub fn unrestricted() -> Self {
         Self {
             crypto: Context::unrestricted(),
@@ -96,7 +96,13 @@ impl<'a> Verifier<'a> {
         subject: release::Subject<'_>,
         checks: release::Checks,
     ) -> Result<release::Verified, release::SealRefusal> {
-        release::verify_release_guarded(self, roots, seal, subject, checks)
+        release::verify_release_guarded(
+            self,
+            roots,
+            release::ReleaseDocuments::Encoded(seal),
+            subject,
+            checks,
+        )
     }
     /// Verify exact artifact bytes and find their authenticated first-party root.
     pub fn first_party_signer_for<'k>(
