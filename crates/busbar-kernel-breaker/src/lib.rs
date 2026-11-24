@@ -189,10 +189,10 @@ impl Destination {
     }
 }
 
-/// Whether a currently unresolved, stated hard-down affects the requested pool or any cell.
+/// Whether a currently unresolved, stated hard-down affects the requested member set or any cell.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReportedHardDown {
-    /// The cell serving this pool, including the seed of a pool first encountered now.
+    /// The cell serving this member set, including the seed of a member set first encountered now.
     pub pool: bool,
     /// At least one cell of the destination.
     pub destination: bool,
@@ -512,7 +512,11 @@ impl BreakerUnit {
     }
 
     /// Current hard-down causes for health reporting, independent of the last diagnostic.
-    pub fn reported_hard_down(&self, pool: &str, destination: DestinationId) -> ReportedHardDown {
+    pub fn reported_hard_down(
+        &self,
+        member_set: &str,
+        destination: DestinationId,
+    ) -> ReportedHardDown {
         let read = self.read();
         let Some(dest) = read.get(&destination) else {
             return ReportedHardDown::default();
@@ -521,14 +525,14 @@ impl BreakerUnit {
             .default
             .as_ref()
             .is_some_and(|c| c.reported_hard_down());
-        let pool = dest
+        let member_set_down = dest
             .member_sets
-            .get(pool)
+            .get(member_set)
             .map_or(default, |c| c.reported_hard_down());
         ReportedHardDown {
-            pool,
+            pool: member_set_down,
             destination: default
-                || pool
+                || member_set_down
                 || dest.member_sets.values().any(|c| c.reported_hard_down()),
         }
     }
