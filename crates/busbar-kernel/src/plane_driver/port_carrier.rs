@@ -57,6 +57,10 @@ use crate::upstreams::{UpstreamDef, Upstreams};
 /// clamped to it, and a session that is not detached is released at it.
 const HELD_MAX: Duration = Duration::from_secs(3600);
 
+/// MEDIA-ANSWER-FIRST R3: how long a session that answered its caller first (it holds an accepted rendezvous
+/// exchange, its response ended, no FORWARD yet) has to state its FORWARD (or FINISH) before core ends it.
+pub(super) const FORWARD_WINDOW: Duration = Duration::from_secs(15);
+
 /// How many signals a detached session buffers (a full one drops, counted by the registry).
 const SIGNAL_QUEUE: usize = 32;
 
@@ -332,7 +336,7 @@ fn let_media_go(held: &mut Channels, books: &dyn Books, route: u32, end: MediaEn
 
 /// Lets go of everything `held` holds: its media sessions first, each closed and audited with `end`, so no more
 /// media flows, then its channels.
-fn let_all_go(held: &mut Channels, books: &dyn Books, route: u32, end: MediaEnd) {
+pub(super) fn let_all_go(held: &mut Channels, books: &dyn Books, route: u32, end: MediaEnd) {
     let_media_go(held, books, route, end);
     held.clear();
 }
@@ -358,6 +362,11 @@ pub(super) async fn write_channels<K: Calls + ?Sized>(
         for item in 0..answers[at].ex_msgs.len() {
             let message = &answers[at].ex_msgs[item];
             let exchange = message.exchange;
+            // MEDIA-ANSWER-FIRST R2: until a walk of the session admitted a member, nothing goes toward an
+            // accepted rendezvous exchange: the window carries no content either way.
+            if task.inert(exchange) {
+                return Err(SessionError::Violation(Violation::BadRecords));
+            }
             // D-MEDIA-GENERIC-PATH: a flush or a paced frame names a media stream of a rendezvous exchange (one
             // whose core-written head stated SK_MEDIA); anywhere else (a channel, nothing held, a stream with no
             // head or a channel stream of a rendezvous) it is the plane's FAULT. An ask is a channel's only.
@@ -495,8 +504,15 @@ impl CarrierSession {
             .iter_mut()
             .flat_map(|answer| answer.exchanges.drain(..))
             .collect();
-        absorb(ran, &mut None, answers.drain(..), books);
+        let mut forward = None;
+        absorb(ran, &mut forward, answers.drain(..), books);
         task.hand_back_answers(answers);
+        // Answer first: the one FORWARD a held media session states after its client response is complete
+        // (`Task::answered_first`) goes back to the session, which walks it ([`Ran`]'s late forward). Any other
+        // FORWARD a held session's answer carries is not walked here, as before.
+        if task.answered_first() && ran.late_forward.is_none() {
+            ran.late_forward = forward;
+        }
         Ok(opened)
     }
 
@@ -644,6 +660,10 @@ impl CarrierSession {
         let pumped = self
             .pump_held(task, ran, resolver, effects, books, follow)
             .await;
+        // Answer first: the hold pauses for the walk of its late FORWARD (`port_serve`); its bridges stay held.
+        if ran.late_forward.is_some() && matches!(pumped, Ok(None)) {
+            return Ok(());
+        }
         let end = match &pumped {
             Ok(Some(why)) => *why,
             Ok(None) => MediaEnd::Ended,
@@ -672,13 +692,25 @@ impl CarrierSession {
         // one's: the checkpoint that dries a hard budget limit cuts it (SESSION-BUDGET-CUT), where a request
         // unit would finish. The usage already stated was judged as a request unit's: it is judged again now,
         // so a budget the request already dried cuts the hold before its first wait.
-        effects.session_live();
+        // Answer first: a hold that resumes after the walk of its late FORWARD is the same hold, committed once,
+        // with the bound it began with.
+        let started = match ran.held_since {
+            Some(started) => started,
+            None => {
+                effects.session_live();
+                let started = super::timing::traced_now();
+                ran.held_since = Some(started);
+                started
+            }
+        };
         effects.observed_usage(task.usage());
         let route = resolver.route();
-        let started = super::timing::traced_now();
         let mut signals: Option<(Registered, mpsc::Receiver<Signalled>)> = None;
         let mut registered = false;
         let mut expires = started + HELD_MAX;
+        // MEDIA-ANSWER-FIRST R3: a session holding an accepted rendezvous exchange whose response has ended and
+        // that has not forwarded states its FORWARD (or FINISH) within FORWARD_WINDOW, else core ends it.
+        let mut window: Option<Instant> = None;
         // What `expires` is: the cause a media session the held session holds at that bound ends with.
         let mut bound = MediaEnd::HeldMax;
         let mut gone = false;
@@ -706,6 +738,11 @@ impl CarrierSession {
                         bound = cause;
                     }
                 }
+            }
+            // Answer first: a delivery's answers stated the session's late FORWARD; the session walks it
+            // (`port_serve`) and then holds again.
+            if ran.late_forward.is_some() {
+                return Ok(None);
             }
             // The report that crossed the ceiling can precede the first wait. An idle
             // provider need never send another frame to wake this session.
@@ -738,6 +775,14 @@ impl CarrierSession {
             if task.held.is_empty() && ran.wake_at.is_none() && signals.is_none() {
                 return Ok(None);
             }
+            if window.is_none()
+                && !task.forwarded()
+                && task.response_ended()
+                && task.holds_accepted()
+            {
+                window = Some(super::timing::traced_now() + FORWARD_WINDOW);
+            }
+            let deadline = window.map_or(expires, |at| at.min(expires));
             let event = tokio::select! {
                 biased;
                 ending = super::port_session::core_ending(effects) => {
@@ -753,11 +798,26 @@ impl CarrierSession {
                     &mut task.held,
                     signals.as_mut().map(|(_, rx)| rx),
                     ran.wake_at,
-                    expires,
+                    deadline,
                 ) => event,
             };
             let answer = match event {
                 Event::Expired => {
+                    // MEDIA-ANSWER-FIRST R3: no FORWARD within the window after the response: core ends the
+                    // session itself, its bridges closed, the plane told why once; nothing was walked, nothing
+                    // is billed, and the outcome is the unit's.
+                    if window.is_some_and(|at| at <= expires) {
+                        let_all_go(&mut task.held, books, route, MediaEnd::Deadline);
+                        if let Some(last) = task
+                            .ending_after_answer(busbar_plugin_abi::plane::END_DEADLINE, effects)?
+                        {
+                            Self::apply(task, last, ran, resolver, effects, books).await?;
+                        }
+                        ran.after_answer = Some(super::timing::Reason::Failed(
+                            busbar_plugin_abi::fail::failed::F_TIMEOUT,
+                        ));
+                        return Ok(None);
+                    }
                     // The held session reached its bound (the plane's session ceiling, its DETACH ttl, or
                     // HELD_MAX): core ends it. Its media sessions close first (each leg closed, audited with
                     // the bound's cause), then the last messages its plane writes for the reason (D_ENDING,
@@ -778,6 +838,18 @@ impl CarrierSession {
                 Event::Channel(exchange, Some(ChannelMsg::Piece { from, flags, bytes }))
                     if exchange != 0 =>
                 {
+                    // MEDIA-ANSWER-FIRST R2, the inert window: until a walk admitted a member, only the
+                    // core-written stream heads of an accepted rendezvous exchange reach the plane; the
+                    // caller's payloads are dropped and counted.
+                    if task.inert(exchange) && flags & P_HEAD == 0 {
+                        ran.inert_dropped += 1;
+                        tracing::debug!(
+                            exchange,
+                            dropped = ran.inert_dropped,
+                            "a caller piece in the inert window was not delivered"
+                        );
+                        continue;
+                    }
                     task.piece(from, exchange, flags, &bytes, effects)?
                 }
                 Event::Channel(exchange, _) => {
