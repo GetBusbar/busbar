@@ -1345,6 +1345,14 @@ impl Registry {
         let owned = OwnedSpec::new(s);
         Box::pin(async move {
             let spec = owned.spec();
+            // Ruling 3 (M17, BUSBAR-3174): a store image that does not declare `FB_ATOMIC_COMMIT` is refused from
+            // its describe facts here, before its dry run, so `--validate` refuses what the open would.
+            if let Some(e) = self
+                .entry_of(spec.identity)
+                .filter(|e| e.described.kind == KindCode::Store)
+            {
+                crate::adapters::store::atomic_commit(e.described.facts, spec.name, &e.identity)?;
+            }
             match self.entry_of(spec.identity).map(|e| e.described.kind) {
                 Some(KindCode::Store) => self.dry_run::<k::Store>(&spec, &*refs).await,
                 Some(KindCode::Secret) => self.dry_run::<k::Secret>(&spec, &*refs).await,
