@@ -14,7 +14,7 @@
 //! session stated (HANDLE, [`handle_scope`]). Without one core answers the refusal itself and the host is never
 //! asked (it would otherwise answer from the shared namespace).
 //!
-//! The grant, trust, media and custody intents (`Entitle`, `Judge`, `Issue`, `Sign`, `Sight`, `Trust*`,
+//! The grant, trust, media and custody intents (`Entitle`, `Judge`, `Issue`, `Sight`, `Trust*`,
 //! `Rendezvous`, `Obs*`) are driven the same way, each onto its kernel service (`port_services::Services`); a service
 //! not installed answers its fail-closed value. WORK is decided by [`DurableDecider`] over [`DurableWork`]; with no
 //! decider installed [`NoWork`] answers `R_UNSUPPORTED`, the fail-closed answer the IF defines, so a plane refuses
@@ -31,16 +31,16 @@ use busbar_plugin_abi::host_side::caller::{BoxFut, CallStack, Caller, InstanceLi
 use busbar_plugin_abi::plane::{
     DEST_INTERNAL, DISTRUST_UNKNOWN, FROM_CORE, ISSUE_ONCE, LK_CALLER, LK_CHAIN, LK_PREFIX,
     LK_RETAIN, OBS_REFUSED, P_CHANNEL, P_COMMITTED, P_ENTITLE, P_ERROR, P_ISSUED, P_JUDGED,
-    P_LOOKUP, P_OBSERVED, P_RENDEZVOUS, P_RV_FAILED, P_SET, P_SIGNAL, P_SIGNED, P_STORE_FAILED,
-    P_TRUST, P_WORK, RV_ACCEPT, RV_REMOTE, SIGNED_MALFORMED_ROOT, SIGN_JWS_DETACHED, TRUST_SERVES,
-    TRUST_STATE, WORK_FIND, WORK_LIVE, WORK_OPEN, WORK_SETTLE, WORK_SETTLED,
+    P_LOOKUP, P_OBSERVED, P_RENDEZVOUS, P_RV_FAILED, P_SET, P_SIGNAL, P_STORE_FAILED, P_TRUST,
+    P_WORK, RV_ACCEPT, RV_REMOTE, SIGNED_MALFORMED_ROOT, TRUST_SERVES, TRUST_STATE, WORK_FIND,
+    WORK_LIVE, WORK_OPEN, WORK_SETTLE, WORK_SETTLED,
 };
 use busbar_plugin_abi::records::{commit, tag, RecDelRec, RecPredRec, RecPutRec, Records, Reply};
 use busbar_plugin_abi::types::KindCode;
 use busbar_ports::codec::plane::{
     encode_chain_state, encode_chan_attach, encode_committed, encode_entitle_answers,
     encode_issued, encode_judged, encode_lookup_hits, encode_observed, encode_refusal,
-    encode_set_answers, encode_signed, encode_trust_answers, encode_work_answers, SignedAnswer,
+    encode_set_answers, encode_trust_answers, encode_work_answers,
 };
 use busbar_ports::plane::{MemberSetAnswer, ObservedAnswer, TrustAnswer, TrustItem, WorkAnswer};
 
@@ -50,7 +50,7 @@ use super::port_services::{MediaHeld, ObservationIn, Services};
 use super::port_session::{Answer, Calls, Effects, SessionError, Task, Violation};
 use crate::channels::SessionSignals;
 use crate::hashing::Sha256;
-use crate::plane_grants::{SignedJws, TicketMint};
+use crate::plane_grants::TicketMint;
 use crate::plugin_records::{
     CommitOp, CommitOutcome, PluginRecords, RecordsDenied, Scope, MAX_KEY, MAX_VALUE,
 };
@@ -207,12 +207,6 @@ pub enum Intent {
         ttl_s: u64,
         resource: Span,
         record: Option<Span>,
-    },
-    /// SIGN: sign `payload` with the host's key (§12.11); `flags` = SIGN_JWS_COMPACT or SIGN_JWS_DETACHED.
-    Sign {
-        check: u32,
-        flags: u32,
-        payload: Span,
     },
     /// RENDEZVOUS: `flags` = RV_ACCEPT (a client's offer, accepted as client exchange `exchange`) or RV_REMOTE
     /// (the far end's answer for upstream exchange `exchange`); `description` = the session description (§12.13).
@@ -571,14 +565,6 @@ pub trait IntentHost: Send + Sync {
     /// ([`record_issue`]). The default writes the row to the kernel's own audit chain.
     fn issue_recorded(&self, issue: &IssueRecord<'_>) {
         record_issue(&super::CoreAudit, issue);
-    }
-    /// SIGN `payload` with the host key as a JWS, or the generic REFUSED code. The default is `R_UNSUPPORTED`.
-    fn sign<'a>(
-        &'a self,
-        _payload: &'a [u8],
-        _detached: bool,
-    ) -> BoxFut<'a, Result<SignedJws, u32>> {
-        Box::pin(std::future::ready(Err(R_UNSUPPORTED)))
     }
     /// SIGHT: record that `party` offered `items` (name, digest), under the listing's `catalog` hash. A sighting
     /// the book cannot record is logged; the plane is not told (SIGHT has no answer). The default records nothing.
@@ -1195,7 +1181,6 @@ impl<'h> Resolver<'h> {
                 | Intent::Credential { .. }
                 | Intent::MemberSetHealth { .. }
                 | Intent::Issue { .. }
-                | Intent::Sign { .. }
                 | Intent::Handle { .. } => {}
             }
         }
@@ -1219,7 +1204,6 @@ impl<'h> Resolver<'h> {
                 self.trusts(intents, lent, &mut reads.trust_items, &mut reads.named),
             ),
             records_piece(P_ISSUED, self.issues(intents, lent).await),
-            records_piece(P_SIGNED, self.signs(intents, lent).await),
         ];
         pieces.extend(kinds.into_iter().flatten());
         pieces.extend(channel_pieces);
@@ -1813,48 +1797,6 @@ impl<'h> Resolver<'h> {
                 Err(status) => encode_issued(reply, &[(*check, *status, 0, "")]),
             };
             debug_assert!(put.is_ok(), "I_ISSUED records fit a Reply");
-        }
-        reply
-    }
-
-    /// The SIGNED of every SIGN of the answer, in intent order; `None` when it has none.
-    async fn signs(&self, intents: &[Intent], lent: &Lent) -> Option<Reply> {
-        let mut reply: Option<Reply> = None;
-        for intent in intents {
-            let Intent::Sign {
-                check,
-                flags,
-                payload,
-            } = intent
-            else {
-                continue;
-            };
-            let detached = *flags == SIGN_JWS_DETACHED;
-            let jws = self.host.sign(lent.bytes(*payload), detached).await;
-            let answer = match &jws {
-                Ok(SignedJws::Compact(jws)) if !detached => {
-                    SignedAnswer::Compact { check: *check, jws }
-                }
-                Ok(SignedJws::Detached {
-                    protected,
-                    signature,
-                }) if detached => SignedAnswer::Detached {
-                    check: *check,
-                    protected,
-                    signature,
-                },
-                // A signer that answers the other form than the one asked is a core bug, never a signature.
-                Ok(_) => SignedAnswer::Refused {
-                    check: *check,
-                    status: R_DENIED,
-                },
-                Err(status) => SignedAnswer::Refused {
-                    check: *check,
-                    status: *status,
-                },
-            };
-            let put = encode_signed(reply.get_or_insert_with(Reply::new), &[answer]);
-            debug_assert!(put.is_ok(), "SIGNED records fit a Reply");
         }
         reply
     }
@@ -2842,17 +2784,6 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
             let who = self.who.caller();
             tickets
                 .mint(&who, m)
-                .await
-                .map_err(|denied| denied_status(&denied))
-        })
-    }
-
-    fn sign<'a>(&'a self, payload: &'a [u8], detached: bool) -> BoxFut<'a, Result<SignedJws, u32>> {
-        Box::pin(async move {
-            let signer = self.services.signer.as_ref().ok_or(R_UNSUPPORTED)?;
-            let who = self.who.caller();
-            signer
-                .sign_jws(&who, payload, detached)
                 .await
                 .map_err(|denied| denied_status(&denied))
         })

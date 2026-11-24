@@ -1765,15 +1765,6 @@ impl Answer {
                     record,
                 });
             }
-            PlaneOut::Sign {
-                check,
-                flags,
-                payload,
-            } => self.intents.push(Intent::Sign {
-                check,
-                flags,
-                payload: self.lent.put(payload),
-            }),
             PlaneOut::Rendezvous {
                 exchange,
                 flags,

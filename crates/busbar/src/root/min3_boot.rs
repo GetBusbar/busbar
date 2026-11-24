@@ -214,8 +214,7 @@ mod entitle;
 /// ([`KernelServices::plane_trust_book`]), the one the admin trust verbs decide in; `None` (no kernel, or no Store
 /// attached to the record) answers unknown for every check. ENTITLE is not built here: the seat adds it over the
 /// serving generation's standing re-check ([`entitle::install`]), and without one it answers no. CONNECTIONS is the
-/// seat's caller connections (`RF_CONNECT_URL`) ([`Steps::caller_connections`]), `None` without them. SIGN has no
-/// production owner at boot yet (no host signing key is built here), so it answers its fail-closed value.
+/// seat's caller connections (`RF_CONNECT_URL`) ([`Steps::caller_connections`]), `None` without them.
 /// RENDEZVOUS is each seat's own ([`seat_media`]), set over these by the seat; here it is `None`. The member-set
 /// health reader is the serving kernel's reader of the published App's lanes ([`KernelServices::plane_sets`]);
 /// `None` answers `R_UNSUPPORTED` to every member-set health ask.
