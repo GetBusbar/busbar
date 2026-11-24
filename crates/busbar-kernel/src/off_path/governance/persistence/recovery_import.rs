@@ -320,8 +320,25 @@ impl StoreRecovery {
         }
     }
 
+    /// RESOLVE-EVIDENCE: publish the operations this pass held: the held set and its gauge.
+    fn publish_held(&self, held: BTreeSet<[u8; 16]>) {
+        let count = held.len();
+        *self.held.lock().unwrap_or_else(|p| p.into_inner()) = held;
+        metrics::gauge!(crate::snapshot::RECOVERY_ADOPTION_HELD_OPERATIONS).set(count as f64);
+    }
+
+    /// RESOLVE-EVIDENCE: `operation` was handed over to this node: it is no longer held.
+    pub(super) fn release_held(&self, operation: [u8; 16]) {
+        let mut held = self.held.lock().unwrap_or_else(|p| p.into_inner());
+        if held.remove(&operation) {
+            metrics::gauge!(crate::snapshot::RECOVERY_ADOPTION_HELD_OPERATIONS)
+                .set(held.len() as f64);
+        }
+    }
+
     async fn adopt_native_foreign(&self) -> Result<(), RecoveryError> {
         use busbar_contract::records::{dedupe::Dedupe, OpId};
+        let mut held = BTreeSet::new();
         for (operation, scanned_tip) in heads(&self.store).await? {
             if scanned_tip.node == self.node {
                 continue;
@@ -426,6 +443,7 @@ impl StoreRecovery {
                              ledger cannot tell whether it landed. Resolve it with the admin \
                              recovery verb: landed when its cells hold its effect"
                         );
+                        held.insert(operation);
                         continue;
                     }
                 },
@@ -489,6 +507,7 @@ impl StoreRecovery {
                 }
             }
         }
+        self.publish_held(held);
         Ok(())
     }
 }

@@ -1087,6 +1087,9 @@ pub struct StoreRecovery {
     retirements: crate::persistence::boot_identity::WriterRetirements,
     /// Serialises batch drivers: one batch attempt at a time (F3.2).
     batching: tokio::sync::Mutex<()>,
+    /// RESOLVE-EVIDENCE: the retired writers' operations the last adoption pass held for an operator
+    /// (the `busbar_recovery_adoption_held_operations` gauge); one leaves when it is handed over.
+    held: Mutex<BTreeSet<[u8; 16]>>,
 }
 struct Driving<'a> {
     sink: &'a StoreRecovery,
@@ -1121,6 +1124,7 @@ impl StoreRecovery {
             verified: Mutex::new(None),
             retirements: Default::default(),
             batching: tokio::sync::Mutex::new(()),
+            held: Mutex::new(BTreeSet::new()),
         })
     }
     /// Test probe: the evidence carried for this node's own original `seq`.
@@ -1957,6 +1961,7 @@ impl StoreRecovery {
                     .adopted_selection(&current, resolution, transitions)
                     .await?;
                 self.verify_checkpoint_at(&result.selected, true).await?;
+                self.release_held(resolution.operation_id);
                 return Ok(result);
             }
             let selected = self.selection(&resolution.operation_id, &current).await?;
@@ -2116,6 +2121,7 @@ impl StoreRecovery {
             .unwrap_or_else(|p| p.into_inner())
             .adoptions
             .remove(&resolution.operation_id);
+        self.release_held(resolution.operation_id);
         Ok(result)
     }
 }
