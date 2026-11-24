@@ -6,7 +6,7 @@
 use super::*;
 use crate::plane_driver::cancel::Checkpoint;
 use crate::plane_driver::usage::SessionUsage;
-use busbar_plugin_abi::plane::{SRC_ESTIMATED, SRC_FLOOR, SRC_REPORTED};
+use busbar_plugin_abi::plane::SRC_REPORTED;
 
 impl NativeRequestMoney {
     /// Called only after validating the complete answer, before any output or paid effect.
@@ -62,16 +62,14 @@ impl NativeRequestMoney {
                 crate::plane_driver::usage::scaled(report.amount, report.scale)
                     .ok_or(NativeAttemptError::Usage)?;
             rounded |= was_rounded;
-            if !matches!(report.source, SRC_REPORTED | SRC_FLOOR | SRC_ESTIMATED) {
+            // INTERFACE-MOVE row 20: reported is the one source (the loader refuses the retired ones).
+            if report.source != SRC_REPORTED {
                 return Err(NativeAttemptError::Usage);
             }
             if open.money.fee.is_fee(index) {
                 continue;
             }
-            if report.source != SRC_ESTIMATED
-                && !quantity.is_zero()
-                && open.observation_classes.contains(&index)
-            {
+            if !quantity.is_zero() && open.observation_classes.contains(&index) {
                 return Err(NativeAttemptError::Usage);
             }
             // The class's name is the checkpoint's own declared one, shared: a report copies none.
@@ -79,12 +77,7 @@ impl NativeRequestMoney {
                 return Err(NativeAttemptError::Binding);
             };
             let facts = session.classes.entry(class.clone()).or_default();
-            match report.source {
-                SRC_REPORTED => facts.reported = Some(quantity),
-                SRC_FLOOR => facts.floor = Some(quantity),
-                SRC_ESTIMATED => facts.estimated = Some(quantity),
-                _ => unreachable!(),
-            }
+            facts.reported = Some(quantity);
         }
         if !session.classes.is_empty() {
             parts.session = Some(session);
