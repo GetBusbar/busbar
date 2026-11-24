@@ -398,9 +398,18 @@ impl RunReceipt {
 /// THE RECEIPT DIGEST (amendment F): the run id and each stated (class, count), in class order,
 /// zero classes left out. Nothing else: no evidence, no node, no window, no price.
 pub fn receipt_digest(run: &RunId, units: &BTreeMap<String, Count>) -> [u8; 32] {
-    // RED stub (IX-D): the digest is not computed yet.
-    let _ = (run, units, RECEIPT_DOMAIN, sha256);
-    [0; 32]
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(RECEIPT_DOMAIN);
+    push_part(&mut bytes, run.instance.as_bytes());
+    bytes.extend_from_slice(&run.reference);
+    for (class, n) in units {
+        if n.is_zero() {
+            continue;
+        }
+        push_part(&mut bytes, class.as_bytes());
+        bytes.extend_from_slice(&n.micros().to_be_bytes());
+    }
+    sha256(&bytes)
 }
 
 /// ONE RUN_USAGE STATEMENT: the answer's USAGE rows (class, count) are the final usage of `run`.
@@ -445,14 +454,65 @@ impl RunTail {
         reading: &RunReading,
         node: u64,
     ) -> Result<Self, RunError> {
-        // RED stub (IX-D): nothing is addressed to the binding yet.
-        let _ = (binding, reading, MAX_METER_UNITS);
-        Ok(Self::closed(
-            usage.run.clone(),
-            UnreadReason::Unreadable,
-            usage.evidence,
-            node,
-        ))
+        let mut units = BTreeMap::new();
+        for (class, n) in &usage.units {
+            check_text(class)?;
+            if n.is_negative() {
+                return Err(RunError::Units);
+            }
+            if !n.is_zero() {
+                units.insert(class.clone(), *n);
+            }
+        }
+        if units.len() > MAX_METER_UNITS {
+            return Err(RunError::Units);
+        }
+        let mut tail = MoneyTail::new();
+        if !units.is_empty() {
+            for bucket in &binding.chain {
+                let window = *reading
+                    .windows
+                    .get(bucket)
+                    .ok_or_else(|| RunError::Window(bucket.clone()))?;
+                for (class, n) in &units {
+                    let key = CellKey {
+                        bucket: bucket.clone(),
+                        window,
+                        segment: Segment::Unit {
+                            lane: binding.lane.clone(),
+                            unit: class.clone(),
+                            era: reading.era.clone(),
+                        },
+                    };
+                    tail.add_cell(key, n.micros()).map_err(RunError::Tail)?;
+                }
+            }
+            if let Some(meter) = &reading.meter {
+                if meter.0 != binding.member || meter.2 != binding.lane {
+                    return Err(RunError::Payer);
+                }
+                let identity = MeterIdentity {
+                    common: meter.clone(),
+                    role: None,
+                };
+                let delta = MeterDelta {
+                    pricing: None,
+                    requests: 0,
+                    usage_units: units.clone(),
+                };
+                tail.add_meter(identity, delta).map_err(RunError::Tail)?;
+            }
+        }
+        Ok(Self {
+            receipt: RunReceipt {
+                mark: RunMark::Billed,
+                digest: receipt_digest(&usage.run, &units),
+                evidence: usage.evidence,
+                node,
+            },
+            run: usage.run.clone(),
+            tail,
+        })
     }
 
     /// A run closed ONCE with its usage unread: no money (the create fee is already billed), the
@@ -557,9 +617,28 @@ impl RunEntry {
 
     /// The verdict of the stored row `seen` (`None` = absent) on this entry.
     pub fn judge(&self, seen: Option<&[u8]>) -> Verdict {
-        // RED stub (IX-D): no stored row is judged yet.
-        let _ = seen;
-        Verdict::Fresh
+        let Some(seen) = seen else {
+            return Verdict::Fresh;
+        };
+        match self {
+            Self::Bind { binding, .. } => match RunBinding::decode(seen) {
+                Ok(held) if held == *binding => Verdict::AlreadyApplied,
+                Ok(_) => Verdict::Refused(RunConflict::Rebound),
+                Err(_) => Verdict::Refused(RunConflict::Corrupt),
+            },
+            Self::Close(tail) => match RunReceipt::decode(seen) {
+                Err(_) => Verdict::Refused(RunConflict::Corrupt),
+                // Closed unread first (the ceiling, or unreadable): any later final bills nothing.
+                Ok(held) if matches!(held.mark, RunMark::Unread(_)) => Verdict::AlreadyApplied,
+                // A close after the final: the final stands.
+                Ok(_) if matches!(tail.receipt.mark, RunMark::Unread(_)) => Verdict::AlreadyApplied,
+                Ok(held) if held.digest == tail.receipt.digest => Verdict::AlreadyApplied,
+                Ok(held) => Verdict::Refused(RunConflict::Restated {
+                    held: held.digest,
+                    stated: tail.receipt.digest,
+                }),
+            },
+        }
     }
 }
 
