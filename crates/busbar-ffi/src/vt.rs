@@ -332,4 +332,25 @@ mod tests {
         assert!(args.blobs_from(5).is_empty());
         assert!(Call::EMPTY.head().is_empty());
     }
+
+    /// FFI-ARGS-PAIRS-UNSOUND: a blob the host did not build as a pair list (request bytes) is never
+    /// retyped as pairs, even when it is aligned and a whole number of pairs long. The answer is only
+    /// tested for `None`; nothing is read through it.
+    #[test]
+    fn pairs_refuses_a_blob_the_host_did_not_mark_as_a_pair_list() {
+        #[repr(C, align(8))]
+        struct Aligned([u8; 64]);
+        let mut request = Aligned([b' '; 64]);
+        let line = b"GET /admin HTTP/1.1\r\nHost: victim\r\nX-Forwarded-For: 1.2.3.4\r\n";
+        request.0[..line.len()].copy_from_slice(line);
+        assert!(request.0.len().is_multiple_of(size_of::<Pair<'static>>()));
+        let blobs = [Bytes::new(&request.0)];
+        let call = Call::new(0, &[], &[], &blobs);
+        let args = Args::new(&call);
+        assert_eq!(args.blob(0).map(Bytes::len), Some(64));
+        assert!(
+            args.pairs(0).is_none(),
+            "an unmarked request blob was retyped as pointer-and-length pairs"
+        );
+    }
 }
