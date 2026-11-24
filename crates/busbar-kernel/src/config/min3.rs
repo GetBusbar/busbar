@@ -5,7 +5,8 @@
 //! per-instance `insecure_transport`, and the auth `provisioning:` block (IF §12.1, §12.18, §12.29;
 //! TRANSPORT-SECURITY-POLICY §4). Every key is additive (PRD-4: a 1.5.5 config parses unchanged). W1-K7 parses the
 //! upstreams section and `insecure_transport` into [`RootCfg::min3`](super::RootCfg::min3) at load
-//! ([`parse_min3`], called by `config::resolve`, which also calls W1-K6's [`check_upstream_credentials`] hook);
+//! ([`parse_min3`], called by `config::resolve`, which also refuses a registration's `passthrough` outside the catalog
+//! planes through `passthrough_registrations`);
 //! There is no per-instance `limits` key and no `routes` section: an instance
 //! runs at its kind's defaults, and the plugin's settled LIMITS answer is applied in memory at its open.
 
@@ -936,11 +937,51 @@ pub fn parse_provisioning(
     }
 }
 
-/// The `upstream_credentials` refusals (IF §12.18 round 22, (i)-(iii)), run at config load once the bindings are
-/// resolved (consumer W1-K6); Err = the refusal texts. W0-ABI stub: refuses nothing.
-pub fn check_upstream_credentials(min3: &Min3Config) -> Result<(), Vec<String>> {
-    let _ = min3;
-    Ok(())
+/// Every registration of plane section `section` (its bag `bag`, as written) at the registration pointers
+/// `pointers` (`D_UPSTREAM_PATH`, RFC 6901, last token `*`) that states `upstream_credentials: passthrough`: its
+/// member path as the operator reads it (`<section>.<parent>.<member>`), in document order. A pointer that is not a
+/// registration pointer, or a block with no member map there, holds none.
+pub(crate) fn passthrough_registrations(
+    section: &str,
+    bag: &YamlValue,
+    pointers: &[&str],
+) -> Vec<String> {
+    use busbar_contract::yaml::MappingExt as _;
+    let mut found = Vec::new();
+    for pointer in pointers {
+        let Some(parent) = registration_parent(pointer) else {
+            continue;
+        };
+        let Some(members) = parent
+            .iter()
+            .try_fold(bag, |node, token| ValueExt::get(node, token.as_str()))
+            .and_then(ValueExt::as_mapping)
+        else {
+            continue;
+        };
+        for (member, entry) in members {
+            let Some(member) = member.as_str() else {
+                continue;
+            };
+            let passthrough = entry
+                .as_mapping()
+                .and_then(|entry| entry.get_key(busbar_contract::section::UPSTREAM_CREDENTIALS_KEY))
+                .filter(|mode| !mode.is_null())
+                .and_then(|mode| {
+                    busbar_contract::yaml::from_value::<UpstreamCreds>(mode.clone()).ok()
+                })
+                .is_some_and(|mode| mode == UpstreamCreds::Passthrough);
+            if passthrough {
+                let mut path = section.to_owned();
+                for token in parent.iter().map(String::as_str).chain([member]) {
+                    path.push('.');
+                    path.push_str(token);
+                }
+                found.push(path);
+            }
+        }
+    }
+    found
 }
 
 /// The longest a reason may be (TRANSPORT-SECURITY-POLICY §4).
