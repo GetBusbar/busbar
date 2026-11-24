@@ -1,0 +1,637 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! M10 COLD PATH, THE TICK'S FLEET GRANT RENEWAL IS EXACTLY ONCE (ruling 4: an uncertain outcome
+//! re-drives the IDENTICAL candidate). A renewal whose store answer is lost, never comes, races
+//! another tick, or is overtaken by a writer takeover grants its credit ONCE: the fleet cap record
+//! and this node's lease hold the same grant, never a second one planned on a record that already
+//! holds the first. The proof is what the STORE answered ([`Faulty`] records each crossing and the
+//! namespace's generation: a slot replay applies nothing), not an in-process flag.
+//!
+//! The store is the real in-tree memory backend (fences, slot-row replay, generations) behind a
+//! fault wrapper that hits only commits writing the fleet cap namespace, so writer registration,
+//! budget flushes and takeover pass untouched. Fixtures count gadgets on a made-up plane.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use busbar_contract::persistence::{
+    BackendInfo, Call, ClockObservation, CommitKey, DatasetId, Decision, Failure, Mutation,
+    NamespaceId, Page, PersistenceBackend, PreparedCandidate, Read, ReadResult, Scan,
+};
+
+use super::*;
+use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
+use crate::cost::CostBasis;
+use crate::governance::units::{install_unit_sums, UnitSum};
+use crate::governance::{VirtualKey, PLANE_LANE_SEP};
+use crate::persistence::facade::CoreStore;
+use crate::real_store::memory_backend::MemoryBackend;
+
+/// The fleet cap records' namespace (`persistence::fleet_caps`), restated: the wrapper arms it.
+const FLEET: NamespaceId = NamespaceId(*b"busbar.fleetcap1");
+/// The plane that declares the fixture sum: unique to these cases.
+const PLANE: &str = "bfleet-renewal-retry";
+/// Gadgets only.
+const GADGETS: &str = "bfleet_retry_gadget_points";
+const CAP: u64 = 20;
+const NOW: u64 = 1_700_000_000;
+
+// --- The fault wrapper over the real in-tree store ---------------------------------------------
+
+/// What the wrapper does to the next commit that writes a fleet cap record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    /// The store applies; its reply is lost (`Unknown`).
+    ApplyLoseReply,
+    /// The store applies; the reply never comes.
+    ApplyNeverAnswer,
+    /// The send waits (in flight, unanswered) until `release`, then reaches the store.
+    Hold,
+}
+
+/// What the STORE PORT answered at one crossing (not what the facade made of it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Seen {
+    Applied,
+    Conflict,
+    Fenced,
+    Stale,
+    OpIdConflict,
+    TimeGuard,
+    Failed,
+}
+impl Seen {
+    fn of(answer: &Result<Decision, Failure>) -> Self {
+        match answer {
+            Ok(Decision::Applied(_)) => Self::Applied,
+            Ok(Decision::ConditionConflict) => Self::Conflict,
+            Ok(Decision::Fenced) => Self::Fenced,
+            Ok(Decision::Stale) => Self::Stale,
+            Ok(Decision::OpIdConflict) => Self::OpIdConflict,
+            Ok(Decision::TimeGuardFailed { .. }) => Self::TimeGuard,
+            Err(_) => Self::Failed,
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The real in-tree memory store behind faults that hit only commits writing a fleet cap record.
+struct Faulty {
+    inner: Arc<MemoryBackend>,
+    armed: Mutex<Vec<Fault>>,
+    /// The store port's answer to every commit that wrote a fleet cap record, in order.
+    crossed: Mutex<Vec<Seen>>,
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+impl Faulty {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: Arc::new(MemoryBackend::default()),
+            armed: Mutex::new(Vec::new()),
+            crossed: Mutex::new(Vec::new()),
+            entered: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        })
+    }
+    fn arm(&self, fault: Fault) {
+        lock(&self.armed).push(fault);
+    }
+    /// The store port's answers to every commit that wrote a fleet cap record, in order.
+    fn crossings(&self) -> Vec<Seen> {
+        lock(&self.crossed).clone()
+    }
+    /// How many commits have mutated the fleet namespace (the store's own generation count): a
+    /// replay that applied nothing leaves it where it was.
+    fn generation(&self) -> u64 {
+        lock(&self.inner.state)
+            .generations
+            .get(&FLEET.0)
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
+fn writes_fleet(prepared: &PreparedCandidate) -> bool {
+    prepared
+        .candidate()
+        .mutations
+        .iter()
+        .any(|mutation| match mutation {
+            Mutation::Put { address, .. } => address.namespace == FLEET.0,
+            Mutation::Delete(address) => address.namespace == FLEET.0,
+            Mutation::DeleteRange { namespace, .. } => *namespace == FLEET,
+        })
+}
+
+impl PersistenceBackend for Faulty {
+    fn info(&self) -> BackendInfo {
+        self.inner.info()
+    }
+    fn read(&self, request: Arc<Read>) -> Call<'_, ReadResult> {
+        self.inner.read(request)
+    }
+    fn scan(&self, request: Arc<Scan>) -> Call<'_, Page> {
+        self.inner.scan(request)
+    }
+    fn clock(&self, dataset: DatasetId) -> Call<'_, ClockObservation> {
+        self.inner.clock(dataset)
+    }
+    fn commit(&self, prepared: PreparedCandidate, key: CommitKey) -> Call<'_, Decision> {
+        Box::pin(async move {
+            let fleet = writes_fleet(&prepared);
+            let fault = if fleet {
+                let mut armed = lock(&self.armed);
+                (!armed.is_empty()).then(|| armed.remove(0))
+            } else {
+                None
+            };
+            if fault == Some(Fault::Hold) {
+                self.entered.notify_one();
+                self.release.notified().await;
+            }
+            let answer = self.inner.commit(prepared, key).await;
+            if fleet {
+                lock(&self.crossed).push(Seen::of(&answer));
+            }
+            match fault {
+                Some(Fault::ApplyLoseReply) => Err(Failure::Unknown),
+                Some(Fault::ApplyNeverAnswer) => {
+                    std::future::pending::<Result<Decision, Failure>>().await
+                }
+                _ => answer,
+            }
+        })
+    }
+}
+
+/// One process start over the shared store: a freshly registered writer with its first start
+/// published, so a second writer can register over the same store at once.
+async fn started_over(faulty: &Arc<Faulty>) -> Arc<CoreStore> {
+    let backend: Arc<dyn PersistenceBackend> = faulty.clone();
+    let core = crate::real_store::core_over(backend).await;
+    if let Some(proof) = core.first_start() {
+        proof
+            .freeze(Vec::new())
+            .await
+            .expect("freeze an empty plan");
+        proof.publish().await.expect("publish the first start");
+    }
+    core
+}
+
+/// WRITER TAKEOVER, in process: `successor` closes `predecessor`'s writer row for good in one
+/// commit it stamps itself (production's `persistence::fences::writer` transition to the closed
+/// row, which deletes the predecessor's epoch rows and slot records). From then on every candidate
+/// the predecessor stamps fails its fence: the store answers `Fenced`.
+async fn take_over(
+    successor: &CoreStore,
+    predecessor: crate::persistence::facade::WriterAuthority,
+) {
+    use busbar_contract::persistence::control;
+    let observed = successor
+        .backend()
+        .read(Arc::new(Read {
+            dataset: successor.info().dataset,
+            addresses: vec![crate::persistence::startup::writer_address(
+                predecessor.writer,
+            )],
+            time: None,
+        }))
+        .await
+        .expect("read the predecessor's writer row");
+    let ReadResult::Values { mut values, .. } = observed else {
+        panic!("the writer-row read answered no values");
+    };
+    let row = values
+        .pop()
+        .flatten()
+        .expect("the predecessor has a writer row");
+    let old = control::Writer::decode(row.expose(&crate::seal::lend()))
+        .expect("the predecessor's writer row decodes");
+    let closed = control::Writer {
+        retired_through: u64::MAX,
+        admitted_through: u64::MAX,
+    };
+    let id = successor.next_id().expect("the successor stamps");
+    let fence = crate::persistence::fences::writer(id, predecessor.writer, Some(old), closed)
+        .expect("the takeover candidate");
+    let submission = successor
+        .submit(fence)
+        .await
+        .expect("the takeover is admitted");
+    match submission.result {
+        crate::persistence::commit::SubmitResult::Decided(decision)
+            if matches!(*decision, Decision::Applied(_)) => {}
+        other => panic!("the takeover did not apply: {other:?}"),
+    }
+}
+
+// --- Fixtures -----------------------------------------------------------------------------------
+
+fn install_fixture() {
+    install_unit_sums(vec![UnitSum {
+        name: GADGETS.into(),
+        plane: PLANE.into(),
+        fallback: false,
+        classes: vec![Box::<str>::from("gadgets")].into(),
+    }])
+    .expect("the fixture sum installs");
+}
+
+fn lane() -> String {
+    let mut lane = String::from(PLANE);
+    lane.push(PLANE_LANE_SEP);
+    lane.push_str("line-1");
+    lane
+}
+
+/// Group `fleet` capping `CAP` gadgets a day.
+fn rates() -> CostBasis {
+    let mut groups = BTreeMap::new();
+    groups.insert(
+        String::from("fleet"),
+        GroupCfg {
+            parent: None,
+            enabled: true,
+            limits: vec![LimitCfg {
+                selected: None,
+                of: None,
+                metric: LimitMetric::Unit(GADGETS),
+                amount: CAP,
+                per: Some(LimitWindow::Day),
+                scope: None,
+                on_exhaust: None,
+                downgrade_to: None,
+                on_exhaustion: None,
+            }],
+            ..Default::default()
+        },
+    );
+    CostBasis::resolve_parts(None, 0, &groups)
+}
+
+fn key(id: &str) -> VirtualKey {
+    VirtualKey {
+        id: String::from(id),
+        generation_hash: String::from("h:") + id,
+        name: String::from(id),
+        allowed_scopes: None,
+        enabled: true,
+        created_at: 0,
+        group: Some(String::from("fleet")),
+        labels: BTreeMap::new(),
+        expires_at: None,
+        deleted_at: None,
+        revision: 1,
+        ..Default::default()
+    }
+}
+
+async fn node(store: &Arc<CoreStore>) -> GovState {
+    let node = GovState::new_with_core(store.clone(), None, None)
+        .await
+        .expect("native Store constructs");
+    node.enable_fleet_caps();
+    node
+}
+
+fn bucket() -> String {
+    crate::cost::group_bucket_id("fleet", "day", None)
+}
+
+/// One unit of work on `node` settling one gadget, as the cold path makes it: the lease opened in
+/// memory (no store call), admission spending only credit the node holds.
+fn work_held(node: &GovState, cm: &CostBasis, key: &VirtualKey) -> bool {
+    node.open_fleet_leases(cm, key, NOW);
+    if node.try_admit(cm, key, "", NOW).is_err() {
+        return false;
+    }
+    let mut one = BTreeMap::new();
+    one.insert(String::from("gadgets"), 1_u64);
+    node.record_usage(cm, key, "", &lane(), &one, NOW);
+    true
+}
+
+/// The tick's grant renewal on `node`; its answer is not what these cases judge.
+async fn tick(node: &GovState, cm: &CostBasis) {
+    let _ = node.renew_fleet_grants(cm, 0, NOW).await;
+}
+
+/// The credit (gadget micro-units) THIS node's lease holds: what admission may spend.
+fn held_micros(node: &GovState) -> u128 {
+    node.fleet
+        .leases()
+        .get(&bucket())
+        .map_or(0, |lease| lease.granted.tokens_micros)
+}
+
+/// The credit (gadget micro-units) the fleet cap record says the fleet was granted.
+async fn record_micros(store: &Arc<CoreStore>) -> u128 {
+    crate::persistence::fleet_caps::FleetCapStore::new(store.clone())
+        .granted_unit(&bucket(), budget_window("day", NOW), GADGETS)
+        .await
+        .expect("the fleet record reads")
+        .unwrap_or(0)
+}
+
+fn unit_micros() -> u128 {
+    u128::try_from(whole_count(1).micros()).unwrap()
+}
+
+// --- (1) the store applies, its reply is lost ---------------------------------------------------
+
+/// The renewal applies at the store and its reply is lost. The next tick re-drives the IDENTICAL
+/// candidate (same writer, slot and sequence), which the store answers from its slot row: the
+/// node adopts the grant once. Exactly one grant is in the record and in memory, and the second
+/// crossing applied nothing (the namespace's generation did not move). RED on B5 5552d0d3b1: the
+/// next tick re-decides from the record that already holds the first grant and grants AGAIN.
+#[tokio::test]
+async fn a_renewal_whose_reply_is_lost_is_adopted_once_by_the_next_tick() {
+    install_fixture();
+    let faulty = Faulty::new();
+    let store = started_over(&faulty).await;
+    let a = node(&store).await;
+    let cm = rates();
+    let k = key("vk_bfleet_retry_lost_reply");
+    a.open_fleet_leases(&cm, &k, NOW);
+
+    faulty.arm(Fault::ApplyLoseReply);
+    tick(&a, &cm).await;
+    assert_eq!(faulty.crossings(), [Seen::Applied], "the store granted");
+    let landed = record_micros(&store).await;
+    assert!(landed > 0, "the grant is in the record");
+    assert_eq!(held_micros(&a), 0, "in doubt: nothing is adopted yet");
+
+    tick(&a, &cm).await;
+    assert_eq!(
+        record_micros(&store).await,
+        landed,
+        "the next tick resolves the uncertain grant; it never grants it a second time"
+    );
+    assert_eq!(
+        held_micros(&a),
+        landed,
+        "the node adopts the grant that landed, exactly once"
+    );
+    assert_eq!(
+        faulty.crossings(),
+        [Seen::Applied, Seen::Applied],
+        "the identical candidate was re-driven and answered from the store's slot row"
+    );
+    assert_eq!(faulty.generation(), 1, "the replay applied nothing");
+
+    // Settled: the node spends and renews normally from here, and memory keeps matching the
+    // record.
+    for _ in 0..3 {
+        work_held(&a, &cm, &k);
+        tick(&a, &cm).await;
+    }
+    assert_eq!(held_micros(&a), record_micros(&store).await);
+}
+
+// --- (2) the store never answers, then recovers -------------------------------------------------
+
+/// The renewal's send never answers (the tick gives up on it); the store had applied it. The next
+/// tick re-drives it: one grant, adopted once. Then the same with a send that never reached the
+/// store at all: the re-drive is its first evaluation, and it applies once.
+#[tokio::test]
+async fn a_renewal_the_store_never_answers_is_adopted_once_when_the_store_recovers() {
+    install_fixture();
+    let faulty = Faulty::new();
+    let store = started_over(&faulty).await;
+    let a = node(&store).await;
+    let cm = rates();
+    let k = key("vk_bfleet_retry_never_answers");
+    a.open_fleet_leases(&cm, &k, NOW);
+
+    faulty.arm(Fault::ApplyNeverAnswer);
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(200),
+            a.renew_fleet_grants(&cm, 0, NOW)
+        )
+        .await
+        .is_err(),
+        "the store never answers: the tick gives up"
+    );
+    assert_eq!(faulty.crossings(), [Seen::Applied], "the store granted");
+    let landed = record_micros(&store).await;
+    assert!(landed > 0);
+    assert_eq!(held_micros(&a), 0);
+
+    tick(&a, &cm).await;
+    assert_eq!(
+        record_micros(&store).await,
+        landed,
+        "the recovered store holds the one grant"
+    );
+    assert_eq!(held_micros(&a), landed, "adopted exactly once");
+    assert_eq!(faulty.generation(), 1, "the re-drive applied nothing new");
+
+    // A send that never reached the store: the tick gives up while it waits in flight.
+    assert!(work_held(&a, &cm, &k), "the adopted grant is spent");
+    faulty.arm(Fault::Hold);
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(200),
+            a.renew_fleet_grants(&cm, 0, NOW)
+        )
+        .await
+        .is_err(),
+        "the send waits unanswered: the tick gives up"
+    );
+    let before = record_micros(&store).await;
+    assert_eq!(before, landed, "the abandoned send never reached the store");
+    tick(&a, &cm).await;
+    let after = record_micros(&store).await;
+    assert!(after > before, "the re-drive grants");
+    assert_eq!(
+        held_micros(&a),
+        after,
+        "the record and the node hold the same grants: none stranded, none twice"
+    );
+    assert_eq!(faulty.generation(), 2, "exactly one more grant applied");
+}
+
+// --- (3) two ticks race the same renewal --------------------------------------------------------
+
+/// A second tick starts while the first tick's renewal is in flight. It must not plan a renewal
+/// of its own on the record the first is about to change: it finds the first attempt retained,
+/// is told that attempt is being driven, and adopts nothing. The first adopts its answer once.
+/// One crossing, one grant, in the record and in memory.
+#[tokio::test]
+async fn two_ticks_racing_one_renewal_grant_it_once() {
+    install_fixture();
+    let faulty = Faulty::new();
+    let store = started_over(&faulty).await;
+    let a = node(&store).await;
+    let cm = rates();
+    let k = key("vk_bfleet_retry_race");
+    a.open_fleet_leases(&cm, &k, NOW);
+
+    faulty.arm(Fault::Hold);
+    let first = a.renew_fleet_grants(&cm, 0, NOW);
+    let second = async {
+        faulty.entered.notified().await;
+        let raced = a.renew_fleet_grants(&cm, 0, NOW).await;
+        faulty.release.notify_one();
+        raced
+    };
+    let (first, _second) = tokio::join!(first, second);
+    assert!(first.is_ok(), "the first tick settles: {first:?}");
+    let granted = record_micros(&store).await;
+    assert!(granted > 0);
+    assert_eq!(
+        faulty.crossings(),
+        [Seen::Applied],
+        "one renewal crossed: the racing tick sent nothing of its own"
+    );
+    assert_eq!(held_micros(&a), granted, "one grant, adopted once");
+
+    tick(&a, &cm).await;
+    assert_eq!(
+        held_micros(&a),
+        record_micros(&store).await,
+        "later ticks keep memory and record equal"
+    );
+}
+
+// --- (4) a takeover between the send and the re-drive -------------------------------------------
+
+/// The renewal applies and its reply is lost; then another process takes this node's writer over
+/// (its slot records are deleted, its epoch closed). The re-drive is FENCED: the node stops and
+/// adopts nothing, and it never plans a new renewal either (every later candidate of a fenced
+/// writer is refused). The grant that landed is in the record once, held by no live node: it is
+/// stranded until the window ends (under-admission, never past the cap).
+#[tokio::test]
+async fn a_takeover_before_the_redrive_stops_the_renewal_and_adopts_nothing() {
+    install_fixture();
+    let faulty = Faulty::new();
+    let store = started_over(&faulty).await;
+    let a = node(&store).await;
+    let cm = rates();
+    let k = key("vk_bfleet_retry_takeover");
+    a.open_fleet_leases(&cm, &k, NOW);
+
+    faulty.arm(Fault::ApplyLoseReply);
+    tick(&a, &cm).await;
+    let landed = record_micros(&store).await;
+    assert!(landed > 0);
+
+    let successor = started_over(&faulty).await;
+    take_over(
+        &successor,
+        store.authority().expect("the writer's authority"),
+    )
+    .await;
+
+    tick(&a, &cm).await;
+    tick(&a, &cm).await;
+    assert_eq!(held_micros(&a), 0, "a fenced writer adopts nothing");
+    assert_eq!(record_micros(&store).await, landed, "the grant landed once");
+    assert_eq!(
+        faulty.crossings(),
+        [Seen::Applied, Seen::Fenced],
+        "the identical candidate was re-driven once and fenced; nothing new was planned after it"
+    );
+    assert!(
+        !work_held(&a, &cm, &k),
+        "the fenced node holds no credit to admit on"
+    );
+}
+
+// --- (5) RACE: admissions spend while the renewal is re-driven ----------------------------------
+
+/// Admissions spend this node's credit on other threads while the tick re-drives an uncertain
+/// renewal (held in flight at the store, then answered) and keeps renewing afterwards. No grant is
+/// ever counted twice: at the end the node holds exactly what the record granted, every admission
+/// was covered by credit the record granted, and the node never admitted past the cap.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn admissions_racing_a_redriven_renewal_never_see_credit_twice() {
+    install_fixture();
+    let faulty = Faulty::new();
+    let store = started_over(&faulty).await;
+    let a = Arc::new(node(&store).await);
+    let cm = Arc::new(rates());
+    let k = key("vk_bfleet_retry_admissions");
+    a.open_fleet_leases(&cm, &k, NOW);
+
+    faulty.arm(Fault::ApplyLoseReply);
+    tick(&a, &cm).await;
+    assert!(record_micros(&store).await > 0, "the store granted");
+    assert_eq!(held_micros(&a), 0, "in doubt");
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let admitted = Arc::new(AtomicU64::new(0));
+    // The spenders race the TICK, not each other: a gadget settles after its admission, so two
+    // admissions on one node in flight together may both pass on one unit of credit (the
+    // settle-only overshoot every count cap has). One unit of work at a time keeps that out of
+    // what this case judges.
+    let serial = Arc::new(Mutex::new(()));
+    let mut spenders = Vec::new();
+    for _ in 0..3 {
+        let (a, cm, k) = (a.clone(), cm.clone(), k.clone());
+        let (stop, admitted, serial) = (stop.clone(), admitted.clone(), serial.clone());
+        spenders.push(tokio::task::spawn_blocking(move || {
+            while !stop.load(AtomicOrdering::Acquire) {
+                let worked = {
+                    let _one = lock(&serial);
+                    work_held(&a, &cm, &k)
+                };
+                if worked {
+                    admitted.fetch_add(1, AtomicOrdering::AcqRel);
+                }
+                std::thread::sleep(Duration::from_micros(200));
+            }
+        }));
+    }
+
+    // The re-drive is held in flight at the store while the spenders run, then answered.
+    faulty.arm(Fault::Hold);
+    let release = async {
+        faulty.entered.notified().await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        faulty.release.notify_one();
+    };
+    let (_, ()) = tokio::join!(a.renew_fleet_grants(&cm, 0, NOW), release);
+    // The node keeps renewing while the spenders spend.
+    for _ in 0..4 * CAP {
+        tick(&a, &cm).await;
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    stop.store(true, AtomicOrdering::Release);
+    for spender in spenders {
+        spender.await.expect("a spender finishes");
+    }
+
+    let admitted = u128::from(admitted.load(AtomicOrdering::Acquire));
+    let record = record_micros(&store).await;
+    assert_eq!(
+        held_micros(&a),
+        record,
+        "the node holds exactly what the record granted: no grant adopted twice, none planned \
+         twice"
+    );
+    assert!(
+        admitted.saturating_sub(1) * unit_micros() < record,
+        "every admission was covered by credit the record granted: {admitted} admitted on \
+         {record} micros"
+    );
+    assert!(
+        admitted <= u128::from(CAP),
+        "the node admitted {admitted} units of work past a cap of {CAP}"
+    );
+    assert!(
+        record <= u128::from(CAP) * unit_micros(),
+        "never past the cap"
+    );
+}
