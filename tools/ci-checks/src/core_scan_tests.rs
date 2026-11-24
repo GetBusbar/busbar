@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use super::boundary::{
-    core_file_findings, declares_fs_need, listed_in, lock_findings, normalize, scan_core,
-    scan_plugin_repo, words_of, Vocab,
+    core_file_findings, declares_fs_need, external_crates, listed_in, lock_findings, normalize,
+    scan_core, scan_plugin_repo, words_of, Vocab,
 };
 use super::fleet::{parse_registry, vocabulary_findings};
 
@@ -844,4 +844,68 @@ fn core_scan_s2_skips_only_a_retired_values_table() {
         [format!("{rel}:4"), format!("{rel}:10")],
         "{found:#?}"
     );
+}
+
+/// G15 (boundary plan BP-06; recommended YES by the security doctor): a `use` path whose first segment is a
+/// third-party crate of the file's own `Cargo.toml` names that crate's API (core-connector's
+/// `windows_sys::Win32::System::Diagnostics::ToolHelp`), which core cannot rename, so S2 does not read its
+/// segments. An `as` alias, a path into a path or workspace-path dependency (core's own crates), a core
+/// identifier holding the word and the same `use` in a crate that does not depend on the crate still fail.
+#[test]
+fn core_scan_s2_leaves_a_use_path_into_a_third_party_crate() {
+    let yaml =
+        std::fs::read_to_string(super::repo_root().join("plugins.yaml")).expect("plugins.yaml");
+    let vocab = Vocab::new(&yaml, "");
+    let root = scan_scratch("external-use");
+    scan_put(
+        &root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/*\"]\n\n[workspace.dependencies]\n\
+         busbar-ports = { path = \"crates/busbar-ports\" }\nsyn = \"2\"\n",
+    );
+    scan_put(
+        &root,
+        "crates/conn/Cargo.toml",
+        "[package]\nname = \"conn\"\n\n[dependencies]\nbusbar-ports = { workspace = true }\n\
+         local-thing = { path = \"../local-thing\" }\nsyn = { workspace = true }\n\n\
+         [target.'cfg(windows)'.dependencies]\n\
+         windows-sys = { version = \"0.61\", features = [\"Win32_System_Diagnostics_ToolHelp\"] }\n",
+    );
+    let lib = "use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, THREADENTRY32};\n\
+               use windows_sys::Win32::System::Diagnostics::ToolHelp as ToolKit;\n\
+               use busbar_ports::tool::Seat;\n\
+               use local_thing::tool::Seat2;\n\
+               pub fn tool_count() -> usize {\n    0\n}\n";
+    scan_put(&root, "crates/conn/src/lib.rs", lib);
+    scan_put(
+        &root,
+        "crates/other/Cargo.toml",
+        "[package]\nname = \"other\"\n",
+    );
+    scan_put(
+        &root,
+        "crates/other/src/lib.rs",
+        "use windows_sys::Win32::System::Diagnostics::ToolHelp::THREADENTRY32;\n",
+    );
+    let found = scan_core(&root, &vocab).expect("the tree scans");
+    assert_eq!(
+        at(&found, "(S2 concept-words)"),
+        [
+            "crates/conn/src/lib.rs:2",
+            "crates/conn/src/lib.rs:3",
+            "crates/conn/src/lib.rs:4",
+            "crates/conn/src/lib.rs:5",
+            "crates/other/src/lib.rs:1",
+        ],
+        "{found:#?}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    // The manifest reading: a path dependency, here or through the workspace, is core's own crate.
+    let workspace = "[workspace.dependencies]\nbusbar-ports = { path = \"crates/busbar-ports\" }\n";
+    let manifest =
+        "[dependencies]\nbusbar-ports = { workspace = true }\nlocal = { path = \"../l\" }\n\
+                    serde = \"1\"\n[dev-dependencies]\ntokio.workspace = true\n\
+                    [target.'cfg(windows)'.dependencies]\nwindows-sys = \"0.61\"\n";
+    let external: Vec<String> = external_crates(manifest, workspace).into_iter().collect();
+    assert_eq!(external, ["serde", "tokio", "windows_sys"]);
 }
