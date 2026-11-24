@@ -25,20 +25,74 @@ use busbar_kernel::plane_driver::dispatch::LaneQualifier;
 use busbar_kernel::plane_driver::port::{HttpHead, HttpIn, PortSeat, ServeError, ServeIn, Served};
 use busbar_kernel::plane_driver::port_auth::{Credentials, Principal, Subject};
 use busbar_kernel_audit::HookApplied;
-use tokio::task::JoinHandle;
 
 use super::data::{self, ClientPipe};
 use super::InputError;
 
-/// What the listener holds until the response has gone: the session's task. It is joined, never
-/// dropped: dropping a JoinHandle cannot establish that the session stopped.
-pub(super) struct UnbilledWork(Option<JoinHandle<Result<Served, ServeError>>>);
+/// What the listener holds until the response has gone: the session, still running. It is run to
+/// its end, never dropped running, beside its answer's delivery (`Prepared::send`).
+pub(super) struct UnbilledWork(Option<Session>);
 
 impl UnbilledWork {
     pub(super) async fn finish(self) {
-        if let Some(work) = self.0 {
-            let _ = work.await;
+        if let Some(mut work) = self.0 {
+            work.run().await;
         }
+    }
+}
+
+/// What a plane session ended with.
+type SessionEnd = Result<Served, ServeError>;
+
+/// THE PLANE SESSION OF A REQUEST THAT OPENS NO UNIT, run in place on its connection's task: no
+/// task of its own (XRAY-155 principle 7; 1.5.5 served a request inside its connection's task,
+/// v155 `src/tls.rs:597-599`). It is polled beside the wait for its head (`serve`) and then
+/// beside its answer's delivery (`UnbilledWork::finish`), as its own task ran beside both. A
+/// panic in it is caught as the task's was (`JoinError`): it has then ended with nothing served.
+struct Session {
+    /// The session while it runs; `None` once it has ended.
+    running: Option<std::pin::Pin<Box<dyn std::future::Future<Output = SessionEnd> + Send>>>,
+    /// What it served, once it has ended (`None` too when it panicked, or once taken).
+    end: Option<SessionEnd>,
+}
+
+impl Session {
+    fn start(work: impl std::future::Future<Output = SessionEnd> + Send + 'static) -> Self {
+        Self {
+            running: Some(Box::pin(work)),
+            end: None,
+        }
+    }
+
+    fn ended(&self) -> bool {
+        self.running.is_none()
+    }
+
+    fn poll_run(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+        let Some(work) = self.running.as_mut() else {
+            return std::task::Poll::Ready(());
+        };
+        let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            std::future::Future::poll(work.as_mut(), cx)
+        }));
+        match polled {
+            Ok(std::task::Poll::Pending) => return std::task::Poll::Pending,
+            Ok(std::task::Poll::Ready(end)) => self.end = Some(end),
+            Err(_) => {}
+        }
+        self.running = None;
+        std::task::Poll::Ready(())
+    }
+
+    /// Drive the session to its end.
+    async fn run(&mut self) {
+        std::future::poll_fn(|cx| self.poll_run(cx)).await;
+    }
+
+    /// Drive the session to its end: what it served (`None`: it panicked).
+    async fn join(&mut self) -> Option<SessionEnd> {
+        self.run().await;
+        self.end.take()
     }
 }
 
@@ -358,11 +412,10 @@ async fn serve(
         Some(binding.cancellation()),
     );
     let executing = Arc::clone(&owner);
-    // The registration lives until the session's task has ended (it is joined, never dropped
+    // The registration lives until the session has ended (it is run to its end, never dropped
     // running): the hooks are heard under it for exactly that long.
     let registered = hooked.clone();
-    busbar_contract::work_count::tally(busbar_contract::work_count::Work::TaskSpawn);
-    let mut work = tokio::spawn(async move {
+    let mut work = Session::start(async move {
         let served = if executing.check_executing().is_ok() {
             seat.driver
                 // A request a core ticket admitted is handed to its plane as that ticket.
@@ -406,16 +459,21 @@ async fn serve(
         served
     });
     let mut pipe = pipe;
-    let head = tokio::select! {
-        biased;
-        head = &mut pipe.head => Some(head),
-        () = binding.cancelled() => None,
-        () = tokio::time::sleep_until(deadline.into()) => None,
+    // The session runs here, in place, until its head is published (or it ends without one: its
+    // producer's close then answers the head).
+    let head = loop {
+        tokio::select! {
+            biased;
+            head = &mut pipe.head => break Some(head),
+            () = work.run(), if !work.ended() => {}
+            () = binding.cancelled() => break None,
+            () = tokio::time::sleep_until(deadline.into()) => break None,
+        }
     };
     let Some(head) = head else {
-        // No response was published: close the receivers, then join the session's task.
+        // No response was published: close the receivers, then run the session to its end.
         drop(pipe);
-        let _ = work.await;
+        let _ = work.join().await;
         return Err(InputError::Invalid);
     };
     let mut hook_refusal = None;
@@ -423,7 +481,7 @@ async fn serve(
         Ok(head) => (pipe.response(head), Some(work)),
         Err(_) => {
             drop(pipe);
-            match (&mut work).await.ok().and_then(Result::ok) {
+            match work.join().await.and_then(Result::ok) {
                 // Refused, already rendered: by the plane (its own client error), or by one of
                 // the route's hooks at the hook's own status, before anything of the plane's
                 // answer was released.

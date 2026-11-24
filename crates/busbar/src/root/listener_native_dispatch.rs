@@ -80,8 +80,22 @@ impl Prepared {
         }
     }
     pub(super) async fn send(self, feeds: &mpsc::Sender<Feed>) -> CompletedResponse {
-        let mut completed = self.registered.send_http(self.response, feeds).await;
-        match self.settlement {
+        let Self {
+            response,
+            registered,
+            settlement,
+        } = self;
+        let sending = registered.send_http(response, feeds);
+        // A session that opened no unit runs in place, on this task, beside its answer's delivery
+        // (it writes the body the delivery sends), and is run to its end before the completion.
+        let settlement = match settlement {
+            Some(Settlement::Unbilled(work)) => {
+                return tokio::join!(sending, work.finish()).0;
+            }
+            settlement => settlement,
+        };
+        let mut completed = sending.await;
+        match settlement {
             // The completion keeps the original physical execution and input retirement guard
             // until the same Task's selected monetary terminal has consumed the genuine delivery
             // receipt.
