@@ -2181,6 +2181,7 @@ diagnostics! {
         "One unit's money tail was refused and its money was not billed",
         "The money writer refused one unit's money tail on its own: alone it is larger than the store's commit bound (shown by its encoding, or by the store refusing it for size again after accepting a smaller commit), its counts or the node's total with it leave the exact range, it names a refused kind, or its rows are not a valid commit. The unit was already served: its money is NOT billed and nothing of it is written. Every other tail of the batch commits, and the refusal is counted in the money writer's refused tails. The log line names the node, the unit, the reason, every cell with its signed delta, and every metering row with its key, day, lane, provider, group, pricing version and counts.",
         "Correct the bill from the log line: apply its cells and deltas to the named buckets, and its metering rows under their pricing version. A single refusal needs nothing more. A repeat means one unit's money exceeds the store's commit bound: raise the store's request limit.";
+
     /// A ledger segment total read below zero: read as zero there; a usage segment is repaired once, a metering total is counted.
     LEDGER_TOTAL_READ_BELOW_ZERO = 8037, Governance, Actionable, "ledger-total-read-below-zero", "1.6.0", false,
         "A ledger segment total read below zero and was read as zero",
