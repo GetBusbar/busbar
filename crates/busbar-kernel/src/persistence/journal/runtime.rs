@@ -309,6 +309,10 @@ pub struct RuntimeJournal {
     store: Arc<CoreStore>,
     node: u64,
     budget: BufferBudget,
+    /// M16: core's limits sized under the store's declared request bound ([`within_commit_bound`]),
+    /// decided ONCE when this journal opened (the bound is fixed per store instance): every staged run
+    /// and group is sized by this one value, never re-derived on the request path.
+    commit_limits: crate::persistence::facade::Limits,
     state: Mutex<State>,
     /// Unix ms `state.refusal(..)` became `Some`, 0 while it is `None`; stored under the `state`
     /// lock by every change that can move it ([`Self::mark`]), so the request path reads it with
@@ -377,6 +381,8 @@ impl RuntimeJournal {
         if budget.records == 0 || budget.bytes == 0 {
             return Err(RuntimeError::Invalid);
         }
+        // M16: the declared bound is fixed per store instance: decided here, once.
+        let commit_limits = within_commit_bound(store.limits(), store.request_bound());
         let journal = StoreJournal::new(&store, node).map_err(RuntimeError::from)?;
         let ephemeral =
             store.info().durability == busbar_contract::persistence::Durability::Ephemeral;
@@ -430,6 +436,7 @@ impl RuntimeJournal {
             store,
             node,
             budget,
+            commit_limits,
             state: Mutex::new(State {
                 indices: Vec::new(),
                 accepting: true,
@@ -828,9 +835,11 @@ impl RuntimeJournal {
     }
 
     /// M16: the store's limits under its declared request bound ([`within_commit_bound`]): a staged run and a
-    /// group are sized by these, so neither can exceed what the store accepts.
-    fn commit_limits(&self) -> crate::persistence::facade::Limits {
-        within_commit_bound(self.store.limits(), self.store.request_bound())
+    /// group are sized by these, so neither can exceed what the store accepts. Decided once, when this journal
+    /// opened (the bound is fixed per store instance): a read of one field, never a re-derivation.
+    #[must_use]
+    pub fn commit_limits(&self) -> crate::persistence::facade::Limits {
+        self.commit_limits
     }
 
     fn stage(
