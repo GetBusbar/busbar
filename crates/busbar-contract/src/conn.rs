@@ -336,7 +336,8 @@ pub struct ConnCause {
     /// read. Such a fault is the host's own: no member can cure it and none is to blame for it.
     pub outbound: bool,
     /// HOST-ONLY, never lowered to the ABI: raised only with `CAUSE_SECURITY`, when the far end's
-    /// handshake was refused because it is not the destination the operator configured ([`Untrusted`]).
+    /// handshake was refused because it is not the destination the operator configured, or is one no trust
+    /// the destination holds vouches for ([`Untrusted`]).
     /// A possible interception, never an outage: the walk refuses the unit as not trusted and
     /// charges no breaker for it. `None` for every other failure.
     pub untrusted: Option<Untrusted>,
@@ -352,6 +353,10 @@ pub enum Untrusted {
     PinMismatch,
     /// The far end's certificate does not name the host it was dialled at.
     NameMismatch,
+    /// The far end's certificate chains to no root the destination trusts (none configured for it, nor the
+    /// bundled public roots): an issuer the dial does not know, a chain whose intermediate is unknown, or a
+    /// TLS-intercepting proxy presenting its own CA (PM-DECIDES-1124 (6): an unknown issuer is not trusted).
+    UnknownIssuer,
 }
 
 impl Untrusted {
@@ -361,6 +366,7 @@ impl Untrusted {
         match self {
             Self::PinMismatch => "pin_mismatch",
             Self::NameMismatch => "name_mismatch",
+            Self::UnknownIssuer => "unknown_issuer",
         }
     }
 }

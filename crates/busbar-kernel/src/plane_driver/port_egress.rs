@@ -1022,7 +1022,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
             return Some(busbar_plugin_abi::fail::refused::R_NOT_TRUSTED);
         }
         // A member's far end was refused at its handshake as not the destination configured (its key moved
-        // from its pin, or its certificate does not name the host): a possible interception is refused as not
+        // from its pin, its certificate does not name the host, or it chains to no root the destination trusts): a possible interception is refused as not
         // trusted, never answered as an outage (OWNER RULING 6).
         if s.far.get().is_some_and(|far| far.untrusted(s.token)) {
             return Some(busbar_plugin_abi::fail::refused::R_NOT_TRUSTED);

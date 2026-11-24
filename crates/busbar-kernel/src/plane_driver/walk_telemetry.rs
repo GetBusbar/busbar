@@ -160,7 +160,7 @@ impl WalkTelemetry {
     }
 
     /// A member's dial was refused as not trusted (OWNER RULING 6): its far end's key moved from its
-    /// pin, or its certificate does not name the host (`why`; `text` the handshake's own words).
+    /// pin, its certificate does not name the host, or it chains to no root the destination trusts (`why`; `text` the handshake's own words).
     /// Counted on `busbar_upstream_untrusted_total` under the member set (the plane's kind-level
     /// member-set label, as `busbar_failovers_total` carries it), the lane and the trigger, and held
     /// for `/stats` until a far end of the member answers again

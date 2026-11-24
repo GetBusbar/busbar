@@ -399,7 +399,7 @@ pub const REQUESTS_TOTAL: &str = "busbar_requests_total";
 pub use crate::telemetry::{UPSTREAM_ATTEMPTS_TOTAL, UPSTREAM_FAILURES_TOTAL};
 pub const BREAKER_TRIPS_TOTAL: &str = "busbar_breaker_trips_total";
 pub const FAILOVERS_TOTAL: &str = "busbar_failovers_total";
-/// Upstream dials refused as not trusted (a key moved from its pin, a certificate not naming the host), by the member
+/// Upstream dials refused as not trusted (a key moved from its pin, a certificate not naming the host or chaining to no root the destination trusts), by the member
 /// set (the plane's member-set word), `lane` and `trigger`.
 pub const UPSTREAM_UNTRUSTED_TOTAL: &str = "busbar_upstream_untrusted_total";
 pub const REQUEST_DURATION_SECONDS: &str = "busbar_request_duration_seconds";

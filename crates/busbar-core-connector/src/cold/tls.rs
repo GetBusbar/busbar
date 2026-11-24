@@ -33,11 +33,15 @@ pub(crate) fn handshake_refusal(e: &rustls::Error) -> String {
     words.push_str(more);
     words
 }
-
 /// THE NOT-TRUSTED CLASS of a refused handshake: the far end's certificate does not name the host it
-/// was dialled at, or its key is not one the destination is pinned to ([`PIN_REFUSED`], the
-/// pinned-key verifier's refusal). `None` for every other refusal (an unknown issuer, an expired
-/// certificate, a protocol fault): those stay the destination's ordinary connection-security failure.
+/// was dialled at, its key is not one the destination is pinned to ([`PIN_REFUSED`], the pinned-key
+/// verifier's refusal), or its certificate chains to no root the destination trusts (an unknown issuer:
+/// PM-DECIDES-1124 (6); rustls checks the chain before the name and the pinned verifier checks it before
+/// the pin, so a TLS-intercepting proxy with its own CA lands here even on a pinned destination, as does a
+/// chain whose intermediate the far end does not send and the dial does not hold). `None` for every other
+/// refusal (an expired or not-yet-valid certificate, a bad encoding, a protocol fault): those stay the
+/// destination's ordinary connection-security failure. Revocation is not checked on an upstream dial (no
+/// CRL or OCSP is configured), so a revoked certificate is never refused as such.
 ///
 /// [`PIN_REFUSED`]: crate::tls::client::PIN_REFUSED
 #[cold]
@@ -49,6 +53,9 @@ pub(crate) fn untrusted(e: &rustls::Error) -> Option<busbar_contract::conn::Untr
         Error::InvalidCertificate(
             CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
         ) => Some(Untrusted::NameMismatch),
+        Error::InvalidCertificate(CertificateError::UnknownIssuer) => {
+            Some(Untrusted::UnknownIssuer)
+        }
         Error::General(text) if text == crate::tls::client::PIN_REFUSED => {
             Some(Untrusted::PinMismatch)
         }
@@ -56,9 +63,9 @@ pub(crate) fn untrusted(e: &rustls::Error) -> Option<busbar_contract::conn::Untr
     }
 }
 
-/// The trigger word a refused handshake `e` is recorded under (BUSBAR-5047): `pin_mismatch` or
-/// `name_mismatch` where [`untrusted`] classes it so, `other` for every other refusal. Taken from the
-/// rustls variant, never from free text.
+/// The trigger word a refused handshake `e` is recorded under (BUSBAR-5047): `pin_mismatch`,
+/// `name_mismatch` or `unknown_issuer` where [`untrusted`] classes it so, `other` for every other
+/// refusal. Taken from the rustls variant, never from free text.
 #[cold]
 #[must_use]
 pub(crate) fn trigger(e: &rustls::Error) -> &'static str {

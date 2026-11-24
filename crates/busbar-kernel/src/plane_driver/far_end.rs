@@ -93,9 +93,9 @@ const WRITE_PAUSE_MAX_MS: u64 = 64;
 pub const DEFAULT_ERROR_BODY_MAX: usize = 256 * 1024;
 
 /// The `action` word of the WARN log line (target `busbar::audit`) a member's far end refused at its handshake
-/// as not the destination configured writes: its key moved from its pin or its certificate does not name the
-/// host (OWNER RULING 6). The line names the member set, the member, the `trigger` (`pin_mismatch`,
-/// `name_mismatch`) and the handshake's own words. It is a log line and a metric, NOT a durable audit record:
+/// as not the destination configured writes: its key moved from its pin, its certificate does not name the
+/// host, or it chains to no root the destination trusts (OWNER RULING 6). The line names the member set, the member, the `trigger` (`pin_mismatch`,
+/// `name_mismatch`, `unknown_issuer`) and the handshake's own words. It is a log line and a metric, NOT a durable audit record:
 /// the one durable record of the refused handshake is the connector's `egress.tls_verification_failed`
 /// (BUSBAR-5047), written once per refusal with the same trigger word.
 pub const AUDIT_UPSTREAM_UNTRUSTED: &str = "upstream_untrusted";
