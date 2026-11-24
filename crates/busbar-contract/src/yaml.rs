@@ -232,6 +232,26 @@ pub mod prelude {
 }
 
 /// The parser options, pinned to 1.5.5's meaning. The one place they are set.
+///
+/// The config reader is a security boundary, so every option that is a security decision is
+/// written out here with its value, never left to the crate's default (a default can change in
+/// an upgrade without a line of this file changing), and each has a named test in
+/// `tests/yaml_security_options.rs`:
+/// - duplicate keys: `DuplicateKeyPolicy::PassThrough`, each repeat reaches the reader, which
+///   refuses it (untyped read, struct) or keeps the last value (a typed map), as 1.5.5 did;
+/// - merge keys: `<<` is an ordinary key, never expanded;
+/// - a byte order mark inside a document: content (`bom_inside_document_as_content`);
+/// - implicit typing: `yes`/`no`/`on`/`off` are strings (`strict_booleans`), `0644` is a string
+///   and never octal (`leading_zero_numbers_as_strings`, `legacy_octal_numbers: false`), `1_000`
+///   is a string (`underscored_numbers_as_strings`), `0XFF` is a string
+///   (`lowercase_radix_prefixes_only`), a quoted scalar is never a number or a boolean;
+/// - application tags are accepted (`reject_unsupported_tags: false`);
+/// - the alias and anchor expansion limits of [`alias_limits`] and the depth, size and count
+///   limits of [`budget`].
+///
+/// Console reads its own files with serde-saphyr too; the shared vectors in `tests/yaml_vectors/`
+/// (`expected.tsv`) hold both readers to the same answer for each security decision, and name
+/// the rows where the two readers still answer differently.
 #[must_use]
 pub fn options() -> serde_saphyr::Options {
     use serde_saphyr::{DuplicateKeyPolicy, MergeKeyPolicy, NonFiniteFloatPolicy};
@@ -245,30 +265,84 @@ pub fn options() -> serde_saphyr::Options {
         null_tag_requires_null_text: true,
         // serde_yaml's placement: a missing field is reported at its mapping's start.
         missing_field_at_mapping_start: true,
+        // SECURITY: `0XFF` is a string when inferred and refused for an integer field.
         lowercase_radix_prefixes_only: true,
+        // SECURITY: a byte order mark after the first character is content, as libyaml read it.
         bom_inside_document_as_content: true,
         // libyaml's rule: an auto-detected block scalar is indented at least one column.
         block_scalar_indent_at_least_one: true,
-        // serde_yaml's rule: each repeated entry reaches the reader, which decides (a struct
-        // refuses it, a map keeps the last value, an untyped read refuses it; see `untyped`).
+        // SECURITY: serde_yaml's rule: each repeated entry reaches the reader, which decides (a
+        // struct refuses it, a map keeps the last value, an untyped read refuses it; see
+        // `untyped`).
         duplicate_keys: DuplicateKeyPolicy::PassThrough,
+        // SECURITY: `<<` is a literal key; a merge never pulls keys in from elsewhere.
         merge_keys: MergeKeyPolicy::AsOrdinary,
+        // SECURITY: only `true`/`false` (any case) are booleans; `yes`, `no`, `on`, `off`, `y`,
+        // `n` are strings.
         strict_booleans: true,
+        // SECURITY: `0644` is never octal.
         legacy_octal_numbers: false,
+        // SECURITY: `0644` is a string when inferred.
         leading_zero_numbers_as_strings: true,
+        // SECURITY: `1_000` is a string when inferred.
         underscored_numbers_as_strings: true,
         ignore_binary_tag_for_string: true,
+        // SECURITY: an application tag (`!Tag value`) is accepted, as 1.5.5 accepted it.
         reject_unsupported_tags: false,
         non_finite_float_policy: NonFiniteFloatPolicy::PassThrough,
+        // SECURITY: a refusal never quotes the source (it may hold an interpolated secret).
         with_snippet: false,
-        // serde_yaml's recursion limit: 128 nested sequences or mappings read, the 129th
-        // refused (serde-saphyr's default budget stops at 64).
-        budget: serde_saphyr::budget! { max_depth: MAX_DEPTH },
+        // SECURITY: alias replay limits.
+        alias_limits: alias_limits(),
+        // SECURITY: depth, size and count limits.
+        budget: Some(budget()),
     }
 }
 
 /// How deep sequences and mappings may nest, as serde_yaml's `remaining_depth` allowed.
-const MAX_DEPTH: usize = 128;
+pub const MAX_DEPTH: usize = 128;
+
+/// The resource limits of one read, every field written out ([`options`]). The figures are
+/// serde-saphyr 2.x's defaults except `max_depth` (serde_yaml's 128, not 64); writing them here
+/// keeps them when a later release changes a default. Each has a named test in
+/// `tests/yaml_security_options.rs`.
+#[must_use]
+pub fn budget() -> serde_saphyr::Budget {
+    let budget = serde_saphyr::budget! {
+        // Reader input only (busbar reads text it already holds); still bounded.
+        max_reader_input_bytes: Some(256 * 1024 * 1024),
+        simple_key_max_lookahead: 1_024,
+        flow_nesting_limit: 255,
+        max_events: 1_000_000,
+        max_aliases: 50_000,
+        max_anchors: 50_000,
+        max_recorded_anchor_events: 1_000_000,
+        max_recorded_anchor_bytes: 64 * 1024 * 1024,
+        max_depth: MAX_DEPTH,
+        // No `!include` is resolved (no resolver is set).
+        max_inclusion_depth: 24,
+        max_documents: 1_024,
+        max_nodes: 250_000,
+        max_total_scalar_bytes: 64 * 1024 * 1024,
+        // Merge keys are never expanded (`merge_keys: AsOrdinary`); bounded either way.
+        max_merge_keys: 10_000,
+        enforce_alias_anchor_ratio: true,
+        alias_anchor_min_aliases: 100,
+        alias_anchor_ratio_multiplier: 10,
+    };
+    budget.unwrap_or_default()
+}
+
+/// The alias replay limits of one read ([`options`]), every field written out. Each has a named
+/// test in `tests/yaml_security_options.rs`.
+#[must_use]
+pub fn alias_limits() -> serde_saphyr::options::AliasLimits {
+    serde_saphyr::alias_limits! {
+        max_total_replayed_events: 1_000_000,
+        max_replay_stack_depth: 64,
+        max_alias_expansions_per_anchor: usize::MAX,
+    }
+}
 
 /// Whether libyaml's reader accepted `c` in a YAML stream: YAML's printable set. Any other
 /// character anywhere in the text (a scalar, a comment, a key) made 1.5.5 refuse the whole
@@ -300,6 +374,7 @@ fn refuse_control_characters(text: &str) -> Result<(), Error> {
                 path: None,
                 location: located(line, column),
                 placed_suffix: true,
+                category: "control-character",
             });
         }
         if c == '\r' || c == '\n' {
@@ -336,6 +411,9 @@ pub struct Error {
     location: Option<Location>,
     /// Whether `Display` appends the position (false when the message already carries one).
     placed_suffix: bool,
+    /// What kind of refusal this is, in words that do not change with the parser's wording
+    /// ([`Error::category`]).
+    category: &'static str,
 }
 
 impl Error {
@@ -345,6 +423,29 @@ impl Error {
         self.location
     }
 
+    /// What kind of refusal this is, in words that stay the same when the parser's wording
+    /// changes: `syntax`, `duplicate-key`, `budget` (a depth, size, count or alias limit),
+    /// `unknown-anchor`, `multiple-documents`, `missing-field`, `unknown-field`,
+    /// `unknown-variant`, `invalid-length`, `invalid-value`, `invalid-type`,
+    /// `control-character` (refused before parsing), or `message` (a reader's own refusal, whose
+    /// text is the refusal: busbar's config readers, serde's derived ones).
+    #[must_use]
+    pub fn category(&self) -> &'static str {
+        self.category
+    }
+
+    /// The document path to the failing node (`a.b[0].c`), when below the root.
+    #[must_use]
+    pub fn path(&self) -> Option<&str> {
+        self.path.as_deref()
+    }
+
+    /// The refusal's text without its path and position (`Display` adds both).
+    #[must_use]
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
     fn unplaced(message: impl fmt::Display) -> Self {
         Self {
             writer_source: None,
@@ -352,6 +453,7 @@ impl Error {
             path: None,
             location: None,
             placed_suffix: false,
+            category: "message",
         }
     }
 }
@@ -424,6 +526,7 @@ impl From<serde_saphyr::Error> for Error {
             path: None,
             location,
             placed_suffix,
+            category: category_of(&error),
         }
     }
 }
@@ -496,6 +599,45 @@ impl Error {
 
 /// How serde_yaml began its refusal of a repeated key in an untyped mapping.
 const DUPLICATE_ENTRY: &str = "duplicate entry ";
+
+/// [`Error::category`] of a serde-saphyr refusal, by its kind. A reader's own refusal reaches
+/// the parser as `custom` text (`Message`); busbar's repeated-key refusal is one of those.
+fn category_of(error: &serde_saphyr::Error) -> &'static str {
+    use serde_saphyr::Error as E;
+    match error {
+        E::DuplicateMappingKey { .. } => "duplicate-key",
+        E::Budget { .. }
+        | E::AliasReplayCounterOverflow { .. }
+        | E::AliasReplayLimitExceeded { .. }
+        | E::AliasExpansionLimitExceeded { .. }
+        | E::AliasReplayStackDepthExceeded { .. } => "budget",
+        E::UnknownAnchor { .. } => "unknown-anchor",
+        E::MultipleDocuments { .. } => "multiple-documents",
+        E::SerdeMissingField { .. } => "missing-field",
+        E::SerdeUnknownField { .. } => "unknown-field",
+        E::SerdeUnknownVariant { .. } => "unknown-variant",
+        E::SerdeInvalidLength { .. } => "invalid-length",
+        E::SerdeInvalidValue { .. } => "invalid-value",
+        E::SerdeInvalidType { .. }
+        | E::InvalidBooleanStrict { .. }
+        | E::InvalidScalar { .. }
+        | E::NullIntoString { .. }
+        | E::InvalidCharNull { .. }
+        | E::InvalidCharNotSingleScalar { .. }
+        | E::BytesNotSupportedMissingBinaryTag { .. }
+        | E::UnexpectedValueForUnit { .. }
+        | E::ExpectedEmptyMappingForUnitStruct { .. }
+        | E::NonFiniteFloat { .. }
+        | E::TaggedScalarCannotDeserializeIntoString { .. }
+        | E::UnexpectedValueForUnitEnumVariant { .. }
+        | E::TaggedEnumMismatch { .. }
+        | E::UnsupportedTag { .. }
+        | E::TaggedStructFieldName { .. } => "invalid-type",
+        E::Message { msg, .. } if msg.starts_with(DUPLICATE_ENTRY) => "duplicate-key",
+        E::Message { .. } | E::ExternalMessage { .. } => "message",
+        _ => "syntax",
+    }
+}
 
 /// serde_yaml's refusal of a repeated mapping key, naming the key as it did.
 fn duplicate_entry(key: &Value) -> String {
