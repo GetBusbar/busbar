@@ -24,7 +24,9 @@ use busbar_plugin_abi::host_side::driver::Image;
 use busbar_plugin_abi::host_side::driver::LoadedImage;
 use busbar_plugin_abi::stamp::{Stamp, STAMP_OUT_OF_PROCESS};
 use busbar_plugin_abi::types::KindCode;
-use busbar_plugin_abi::versions::{contract_of, EngineVersion, Version, CORE_CONTRACT, ENGINE};
+use busbar_plugin_abi::versions::{
+    contract_of, Additions, EngineVersion, Version, CORE_CONTRACT, ENGINE,
+};
 
 use crate::agree::{Agreed, Claim, Claims};
 use crate::refusal::{Refusal, RefusalCode};
@@ -134,6 +136,9 @@ pub struct Admitted {
     /// The native Statement rendering the signed manifest carries (a dropped-in image packed with
     /// it): the registry holds it to the rendering of the image's own describe. `None` when linked.
     statement: Option<Vec<u8>>,
+    /// The ADDED items of its kind this image may receive (row 24 C), assembled once at admission from
+    /// the stamp's `kind_revision`: none above that revision is ever sent to it.
+    additions: Additions,
 }
 
 impl Admitted {
@@ -153,6 +158,15 @@ impl Admitted {
             core_second: self.stamp.core_minor,
             kind_second: self.stamp.kind_minor,
         }
+    }
+
+    /// The ADDED items of its kind this image may receive (INTERFACE-MOVE row 24 C), assembled once at
+    /// admission from the revision its stamp states. Core never sends it an item outside this set; an
+    /// absent added answer from it reads as not stated; an unknown tag from it stays a grammar fault.
+    /// Read where the instance is assembled, never per request. Empty today: every item is BASE.
+    #[must_use]
+    pub fn additions(&self) -> Additions {
+        self.additions
     }
 
     /// Who vouched for this image in this admission.
@@ -311,12 +325,17 @@ pub(crate) fn compatible(stamp: &Stamp, facts: &CryptoFacts) -> Result<KindCode,
 /// `compatible`, keeping what was agreed: the second numbers the image was built for, which the
 /// instance carries so nothing introduced later is ever sent to it.
 pub(crate) fn agreed(stamp: &Stamp, facts: &CryptoFacts) -> Result<Agreed, Refusal> {
+    checked(stamp, facts).map(|(agreed, _)| agreed)
+}
+
+/// `agreed`, with the ADDED items the image may receive (row 24 C): what admission keeps.
+pub(crate) fn checked(stamp: &Stamp, facts: &CryptoFacts) -> Result<(Agreed, Additions), Refusal> {
     let name = scan::text(&stamp.name);
     let refuse = |code: RefusalCode,
                   field: &'static str,
                   have: String,
                   want: String|
-     -> Result<Agreed, Refusal> {
+     -> Result<(Agreed, Additions), Refusal> {
         Err(Refusal::new(code, field, have, want).named(name))
     };
     let Some(kind) = KindCode::from_raw(stamp.kind) else {
@@ -334,6 +353,16 @@ pub(crate) fn agreed(stamp: &Stamp, facts: &CryptoFacts) -> Result<Agreed, Refus
         &claims(stamp, kind),
         &CORE_CONTRACT,
         &contract_of(kind, kind_fp(kind)),
+    )
+    .map_err(|no| no.refusal().named(name))?;
+    // Row 24 B: the kind fingerprint is equal (above); the image's kind revision must not be above this
+    // engine's. Decided here, once; the ADDED items it may receive are assembled from the same number.
+    let additions = crate::agree::revised(
+        kind.word(),
+        claims(stamp, kind).of_kind,
+        stamp.kind_revision,
+        busbar_plugin_abi::versions::revision_of(kind),
+        busbar_plugin_abi::versions::added_of(kind),
     )
     .map_err(|no| no.refusal().named(name))?;
     let target = busbar_plugin_abi::stamp::target_now();
@@ -365,7 +394,7 @@ pub(crate) fn agreed(stamp: &Stamp, facts: &CryptoFacts) -> Result<Agreed, Refus
         facts,
     )
     .map_err(|r| r.named(name))?;
-    Ok(agreed)
+    Ok((agreed, additions))
 }
 
 /// Why busbar-ffi refused an image, as a refusal.
@@ -588,6 +617,8 @@ pub(crate) struct Verified {
     pub(crate) signer: Signer,
     /// The signed manifest's native Statement rendering (validated against the stamp).
     pub(crate) statement: Option<Vec<u8>>,
+    /// What admission assembled from the stamp's kind revision (row 24 C).
+    pub(crate) additions: Additions,
 }
 
 #[cfg(unix)]
@@ -615,6 +646,7 @@ fn admit_with(
             plugin: r.plugin,
             signer: v.signer,
             statement: v.statement,
+            additions: v.additions,
         });
     }
     let (opened, staged) = open_checked(&v)?;
@@ -641,6 +673,7 @@ fn admit_with(
         plugin,
         signer: v.signer,
         statement: v.statement,
+        additions: v.additions,
     })
 }
 
@@ -729,7 +762,8 @@ pub(crate) fn verify(
     let stamp = scan::stamp(&bytes).map_err(|e| e.refusal().named(manifest_name))?;
     let name = scan::text(&stamp.name).to_string();
     // 4-6 on the stamp; 7 against the signed manifest.
-    let kind = compatible(&stamp, facts)?;
+    let (agreed, additions) = checked(&stamp, facts)?;
+    let kind = agreed.kind;
     manifest_matches(&stamp, kind, manifest)?;
     let former_names = joined(manifest);
     let statement = manifest.stated_rendering().map_err(|why| {
@@ -750,6 +784,7 @@ pub(crate) fn verify(
         former_names,
         signer: Signer::Dropped { verdict, proof },
         statement,
+        additions,
     })
 }
 
@@ -840,7 +875,8 @@ fn stamp_bytes(s: &Stamp) -> [u8; scan::STAMP_SIZE] {
     put(48, &s.core_layout.to_le_bytes());
     put(56, &s.kind_minor.to_le_bytes());
     put(60, &s.core_minor.to_le_bytes());
-    put(64, &s._reserved2);
+    put(64, &s.kind_revision.to_le_bytes());
+    put(68, &s._reserved2);
     for (at, v) in [(72, s.engine_min), (80, s.engine_max)] {
         put(at, &v.major.to_le_bytes());
         put(at + 2, &v.minor.to_le_bytes());
@@ -880,13 +916,14 @@ fn admit_header_with(
 ) -> Result<Admitted, Refusal> {
     let header = header.map_err(|e| image_refusal(&e))?;
     let stamp = scan::check(&header.stamp().0).map_err(scan::StampScanErr::refusal)?;
-    compatible(&stamp, facts)?;
+    let (_, additions) = checked(&stamp, facts)?;
     Ok(Admitted {
         stamp,
         image: Arc::new(Image::Linked),
         plugin: header,
         signer: Signer::Linked,
         statement: None,
+        additions,
     })
 }
 
