@@ -290,3 +290,45 @@ fn a_unit_its_output_gates_refused_ends_rejected_by_gate() {
     );
     assert_eq!(served.reason, None);
 }
+
+/// MEDIA-ANSWER-FIRST R6: a session that answered its caller first and that core ended after (a walk that
+/// served no member, or no FORWARD within the window) is one line: the delivered answer as delivered (its
+/// status) and the walk's outcome as the unit's, elected once. A served answer-first walk completes.
+#[test]
+fn an_answer_first_unit_states_the_delivered_answer_and_the_walks_outcome() {
+    use crate::plane_driver::port_serve::Ran;
+    use crate::plane_driver::port_session::ToClient;
+    use crate::plane_driver::timing::Reason;
+    use busbar_plugin_abi::fail::{failed::F_TIMEOUT, refused::R_BUDGET};
+    let answered = || {
+        vec![
+            ToClient::Head {
+                status: 201,
+                fields: Vec::new(),
+            },
+            ToClient::End,
+        ]
+    };
+    for (after, outcome) in [
+        (Reason::Refused(R_BUDGET), "refused"),
+        (Reason::Failed(F_TIMEOUT), "failed"),
+    ] {
+        let ran = Ok(Ran {
+            client: answered(),
+            after_answer: Some(after),
+            ..Ran::default()
+        });
+        let ending = super::session_ending(&ran);
+        assert_eq!(ending.outcome, outcome);
+        assert_eq!(ending.reason, Some(after));
+        if let Ok(ran) = &ran {
+            assert_eq!(super::first_status(&ran.client), Some(201), "as delivered");
+        }
+    }
+    let served = super::session_ending(&Ok(Ran {
+        client: answered(),
+        member: Some("member".into()),
+        ..Ran::default()
+    }));
+    assert_eq!(served.outcome, "completed");
+}
