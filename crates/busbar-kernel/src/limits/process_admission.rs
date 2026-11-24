@@ -55,6 +55,9 @@ pub struct ProcessAdmission {
     data_byte_limit: u32,
     /// Low word: all bytes. High word: Data bytes. Both change in one transaction.
     bytes: AtomicU64,
+    /// Test tally: read-modify-writes on `bytes`, the line every core shares.
+    #[cfg(test)]
+    shared_rmw: std::sync::atomic::AtomicUsize,
 }
 
 impl ProcessAdmission {
@@ -100,6 +103,8 @@ impl ProcessAdmission {
             byte_limit,
             data_byte_limit: byte_limit - operator_bytes,
             bytes: AtomicU64::new(0),
+            #[cfg(test)]
+            shared_rmw: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -199,6 +204,8 @@ impl ProcessAdmission {
 
     fn reserve(&self, class: AdmissionClass, bytes: usize) -> Result<u32, CapacityDenied> {
         let bytes = u32::try_from(bytes).map_err(|_| CapacityDenied)?;
+        #[cfg(test)]
+        self.shared_rmw.fetch_add(1, Ordering::Relaxed);
         self.bytes
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |held| {
                 let (total, data) = unpack(held);
@@ -221,6 +228,8 @@ impl ProcessAdmission {
     }
 
     fn release(&self, class: AdmissionClass, bytes: u32) {
+        #[cfg(test)]
+        self.shared_rmw.fetch_add(1, Ordering::Relaxed);
         // Each credit owns exactly this quantity in both words; the low-word subtraction
         // cannot borrow from the high word. One atomic release preserves the class invariant.
         self.bytes.fetch_sub(
@@ -605,3 +614,7 @@ impl std::fmt::Debug for OwnedInput {
 #[cfg(test)]
 #[path = "tests/process_admission_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/process_admission_credit_tests.rs"]
+mod credit_tests;
