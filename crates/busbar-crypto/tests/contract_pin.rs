@@ -22,6 +22,12 @@
 //! - (d) the pin file on origin's `dev` tip is a line-prefix of this one (an absent file is the empty
 //!   prefix), so a released line is never edited in place.
 //!
+//! The DTLS growth beside the contract (src/contract_dtls.rs, the facade's `dtls` feature) is hashed
+//! the same way, over that file and the `dimpl` requirement line, and pinned in the same file on its
+//! own lines, `dtls <DTLS_API> 0x<hash>`: the last `dtls` line is this tree's, the first is
+//! DTLS_API 1 and each later one raises it by one, and the current release section names
+//! `busbar-crypto-backend DTLS_API <DTLS_API>`. The `backend` checks above read only `backend` lines.
+//!
 //! Every `pub use` through the backend in busbar-crypto/src must be named in contract.rs, so no backend
 //! item reaches the facade's surface outside the hashed contract.
 //!
@@ -40,6 +46,10 @@ const PIN: &str = "ci/crypto-api.pin";
 const ANCHOR_REF: &str = "refs/busbar-test/crypto-api-anchor";
 /// The facade's third-party contract crates (the tls block names their types).
 const THIRD_PARTY: [&str; 2] = ["rustls", "rustls-pki-types"];
+/// The DTLS block's third-party contract crate (src/contract_dtls.rs names its types).
+const DTLS_THIRD_PARTY: [&str; 1] = ["dimpl"];
+/// The first DTLS contract the pin records.
+const FIRST_DTLS_API: u32 = 1;
 /// The first contract the pin records: 1.6.0's (CA-17: one backend contract break, 2 to 3).
 const FIRST_API: u32 = 3;
 
@@ -141,9 +151,9 @@ fn hashed_items(contract: &str) -> Result<Vec<String>, String> {
     Ok(parts)
 }
 
-/// The whitespace-stripped `<name> = ...` line of each third-party crate in `[dependencies]`.
-fn requirement_lines(manifest: &str) -> Result<Vec<String>, String> {
-    THIRD_PARTY
+/// The whitespace-stripped `<name> = ...` line of each crate of `names` in `[dependencies]`.
+fn requirement_lines(manifest: &str, names: &[&str]) -> Result<Vec<String>, String> {
+    names
         .iter()
         .map(|name| {
             let mut section = "";
@@ -166,33 +176,75 @@ fn requirement_lines(manifest: &str) -> Result<Vec<String>, String> {
 /// The contract hash of `contract` (contract.rs) and `manifest` (busbar-crypto/Cargo.toml).
 fn contract_hash(contract: &str, manifest: &str) -> Result<u64, String> {
     let mut parts = hashed_items(contract)?;
-    parts.extend(requirement_lines(manifest)?);
+    parts.extend(requirement_lines(manifest, &THIRD_PARTY)?);
     Ok(fp_parts(&parts))
 }
 
-/// The pin's lines as `(API, line)`; a line not of the form `backend <API> 0x<16 hex>` is an error.
-fn pin_lines(pin: &str) -> Result<Vec<(u32, &str)>, String> {
-    pin.lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|line| {
-            let mut w = line.split(' ');
-            let api = match (w.next(), w.next(), w.next(), w.next()) {
-                (Some("backend"), Some(api), Some(hash), None)
-                    if hash.len() == 18
-                        && hash.starts_with("0x")
-                        && hash[2..]
-                            .bytes()
-                            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) =>
-                {
-                    api.parse::<u32>().ok()
-                }
-                _ => None,
-            };
-            api.map(|api| (api, line)).ok_or_else(|| {
-                format!("{PIN}: `{line}` is not `backend <API> 0x<16 lowercase hex>`")
-            })
-        })
-        .collect()
+/// The DTLS contract hash of `contract` (contract_dtls.rs) and `manifest` (busbar-crypto/Cargo.toml).
+fn dtls_contract_hash(contract: &str, manifest: &str) -> Result<u64, String> {
+    let mut parts = hashed_items(contract)?;
+    parts.extend(requirement_lines(manifest, &DTLS_THIRD_PARTY)?);
+    Ok(fp_parts(&parts))
+}
+
+/// The pin's `kind` lines (`backend` or `dtls`) as `(API, line)`; a line not of the form
+/// `backend|dtls <API> 0x<16 hex>` is an error.
+fn pin_lines<'a>(pin: &'a str, kind: &str) -> Result<Vec<(u32, &'a str)>, String> {
+    let mut out = Vec::new();
+    for line in pin.lines().filter(|l| !l.trim().is_empty()) {
+        let mut w = line.split(' ');
+        let parsed = match (w.next(), w.next(), w.next(), w.next()) {
+            (Some(k @ ("backend" | "dtls")), Some(api), Some(hash), None)
+                if hash.len() == 18
+                    && hash.starts_with("0x")
+                    && hash[2..]
+                        .bytes()
+                        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) =>
+            {
+                api.parse::<u32>().ok().map(|api| (k, api))
+            }
+            _ => None,
+        };
+        let (k, api) = parsed.ok_or_else(|| {
+            format!("{PIN}: `{line}` is not `backend|dtls <API> 0x<16 lowercase hex>`")
+        })?;
+        if k == kind {
+            out.push((api, line));
+        }
+    }
+    Ok(out)
+}
+
+/// The `kind` lines of `pin` start at `first_api`, raise it by one each, and end at `want`.
+fn check_lines(
+    pin: &str,
+    kind: &str,
+    first_api: u32,
+    want: &str,
+    changed: &str,
+) -> Result<(), String> {
+    let lines = pin_lines(pin, kind)?;
+    let Some(&(first, _)) = lines.first() else {
+        return Err(format!("{PIN} records no {kind} contract; {changed}"));
+    };
+    if first != first_api {
+        return Err(format!(
+            "{PIN}'s {kind} lines must start at API {first_api}, the 1.6.0 contract; they start at {first}"
+        ));
+    }
+    for pair in lines.windows(2) {
+        if pair[1].0 != pair[0].0 + 1 {
+            return Err(format!(
+                "{PIN}: each {kind} line raises the API by exactly one: `{}` follows `{}`",
+                pair[1].1, pair[0].1
+            ));
+        }
+    }
+    let (_, last) = lines[lines.len() - 1];
+    if last != want {
+        return Err(format!("{PIN}'s last {kind} line is `{last}`; {changed}"));
+    }
+    Ok(())
 }
 
 /// (a) and (b).
@@ -204,39 +256,34 @@ fn check_pin(pin: &str, api: u32, hash: u64) -> Result<(), String> {
          heading (this tree's contract is `{want}`)",
         next = api + 1
     );
-    let lines = pin_lines(pin)?;
-    let Some(&(first, _)) = lines.first() else {
-        return Err(format!("{PIN} records no contract; {changed}"));
-    };
-    if first != FIRST_API {
-        return Err(format!(
-            "{PIN} must start at API {FIRST_API}, the 1.6.0 contract; it starts at {first}"
-        ));
-    }
-    for pair in lines.windows(2) {
-        if pair[1].0 != pair[0].0 + 1 {
-            return Err(format!(
-                "{PIN}: each line raises the API by exactly one: `{}` follows `{}`",
-                pair[1].1, pair[0].1
-            ));
-        }
-    }
-    let (_, last) = lines[lines.len() - 1];
-    if last != want {
-        return Err(format!("{PIN} ends `{last}`; {changed}"));
-    }
-    Ok(())
+    check_lines(pin, "backend", FIRST_API, &want, &changed)
+}
+
+/// (a) and (b) for the DTLS block: its own `dtls` lines, from DTLS_API 1.
+fn check_dtls_pin(pin: &str, dtls_api: u32, hash: u64) -> Result<(), String> {
+    let want = format!("dtls {dtls_api} 0x{hash:016x}");
+    let changed = format!(
+        "the DTLS contract changed: raise busbar_crypto_backend::DTLS_API to {next} and the \
+         contract_dtls.rs assert, append `dtls {next} 0x...` to {PIN}, add a CHANGELOG line under the \
+         current release heading (this tree's DTLS contract is `{want}`)",
+        next = dtls_api + 1
+    );
+    check_lines(pin, "dtls", FIRST_DTLS_API, &want, &changed)
 }
 
 /// (c): the section from the first `## [` heading to the next names `busbar-crypto-backend API {api}`.
 fn check_changelog(changelog: &str, api: u32) -> Result<(), String> {
+    check_changelog_names(changelog, &format!("busbar-crypto-backend API {api}"))
+}
+
+/// The section from the first `## [` heading to the next names `needle`, not followed by a digit.
+fn check_changelog_names(changelog: &str, needle: &str) -> Result<(), String> {
     let mut lines = changelog.lines().skip_while(|l| !l.starts_with("## ["));
     let heading = lines
         .next()
         .ok_or("CHANGELOG.md has no `## [` release heading")?;
-    let needle = format!("busbar-crypto-backend API {api}");
     let named = lines.take_while(|l| !l.starts_with("## [")).any(|l| {
-        l.match_indices(&needle)
+        l.match_indices(needle)
             .any(|(at, _)| !l[at + needle.len()..].starts_with(|c: char| c.is_ascii_digit()))
     });
     if named {
@@ -355,6 +402,60 @@ fn the_backend_contract_is_pinned_in_ci_crypto_api_pin() {
         unnamed.is_empty(),
         "the facade re-exports backend items the contract does not name:\n{}",
         unnamed.join("\n")
+    );
+}
+
+const CONTRACT_DTLS: &str = include_str!("../src/contract_dtls.rs");
+
+#[test]
+fn the_dtls_contract_is_pinned_beside_the_backend_contract() {
+    let dtls_api = busbar_crypto_backend::DTLS_API;
+    let hash = dtls_contract_hash(CONTRACT_DTLS, MANIFEST).unwrap_or_else(|e| panic!("{e}"));
+    let pin = std::fs::read_to_string(root().join(PIN)).unwrap_or_default();
+    check_dtls_pin(&pin, dtls_api, hash).unwrap_or_else(|e| panic!("(a)/(b) dtls: {e}"));
+    let changelog = read(&root().join("CHANGELOG.md"));
+    check_changelog_names(
+        &changelog,
+        &format!("busbar-crypto-backend DTLS_API {dtls_api}"),
+    )
+    .unwrap_or_else(|e| panic!("(c) dtls: {e}"));
+}
+
+#[test]
+fn dtls_lines_are_their_own_sequence_and_leave_the_backend_lines_alone() {
+    let h = |n: u64| format!("0x{n:016x}");
+    let pin = format!("backend 3 {}\nbackend 4 {}\ndtls 1 {}\n", h(1), h(2), h(7));
+    assert_eq!(check_pin(&pin, 4, 2), Ok(()), "a dtls line after it");
+    assert_eq!(check_dtls_pin(&pin, 1, 7), Ok(()));
+    assert!(check_dtls_pin(&pin, 1, 8).is_err(), "a moved DTLS hash");
+    assert!(
+        check_dtls_pin(&pin, 2, 7).is_err(),
+        "a raised DTLS_API with no line"
+    );
+    assert!(
+        check_dtls_pin(&format!("backend 3 {}\ndtls 2 {}\n", h(1), h(7)), 2, 7).is_err(),
+        "dtls lines start at 1"
+    );
+    assert!(
+        check_dtls_pin(&format!("dtls 1 {}\ndtls 3 {}\n", h(1), h(7)), 3, 7).is_err(),
+        "each dtls line raises by one"
+    );
+    assert!(check_dtls_pin(&format!("backend 3 {}\n", h(1)), 1, 7).is_err());
+    assert!(check_pin(&format!("other 3 {}\n", h(1)), 3, 1).is_err());
+    let moved = MANIFEST.replacen(
+        "dimpl = { version = \"=0.7.6\"",
+        "dimpl = { version = \"=0.7.7\"",
+        1,
+    );
+    assert_ne!(moved, MANIFEST, "the dimpl edit applies");
+    assert_ne!(
+        dtls_contract_hash(CONTRACT_DTLS, &moved),
+        dtls_contract_hash(CONTRACT_DTLS, MANIFEST)
+    );
+    assert_eq!(
+        contract_hash(CONTRACT, &moved),
+        contract_hash(CONTRACT, MANIFEST),
+        "the backend contract does not hash dimpl"
     );
 }
 

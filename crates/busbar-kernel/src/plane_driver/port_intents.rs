@@ -462,6 +462,20 @@ impl WorkOutcome<'_> {
 /// A rendezvous accept answer: the local session description and the bridge the session holds.
 pub type RendezvousAnswer = (Box<str>, Box<dyn Held>);
 
+/// A datagram leg's dial on the services' media rendezvous (`Services::media`): the local offer and the dialled
+/// bridge held as a [`MediaHeld`]. No media service = `Unavailable`, and nothing is dialled.
+pub fn dial_on<'a>(
+    media: Option<&'a crate::media::Rendezvous<dyn crate::media::DatagramCarrier>>,
+    route: u32,
+    opening: &'a [u8],
+) -> BoxFut<'a, Result<RendezvousAnswer, RecordsDenied>> {
+    Box::pin(async move {
+        let media = media.ok_or(RecordsDenied::Unavailable)?;
+        let (offer, bridge) = media.dial(route, opening).await?;
+        Ok((offer, Box::new(MediaHeld::new(bridge)) as Box<dyn Held>))
+    })
+}
+
 /// What resolving an intent needs from core. A call that reaches the store, the push queue or a kernel service is
 /// awaited on the session's task (`BoxFut`: the host is a trait object the seat holds, so its future is boxed, one
 /// allocation per intent the plane states; a session that states none pays none). The pure reads stay synchronous.
@@ -598,12 +612,27 @@ pub trait IntentHost: Send + Sync {
     ) -> u32 {
         SIGNED_MALFORMED_ROOT
     }
+    /// The media declaration `route` holds (D_ROUTE_MEDIA of the mounted generation), asked before
+    /// [`Self::rendezvous_accept`] and before a dial ([`recheck_media_dial`]), so a session gate bug cannot open
+    /// a media session on its own. The default holds none: closed.
+    fn route_media(&self, _route: u32) -> Option<busbar_ports::plane::RouteMedia> {
+        None
+    }
     /// RENDEZVOUS(RV_ACCEPT) on `route`: the local session description and the bridge the session holds under the
     /// exchange. The default is unavailable.
     fn rendezvous_accept<'a>(
         &'a self,
         _route: u32,
         _offer: &'a str,
+    ) -> BoxFut<'a, Result<RendezvousAnswer, RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+    }
+    /// A datagram leg's dial on `route` with `opening` (an upstream exchange on CARRIER_DATAGRAM, §12.13): the
+    /// local offer and the dialled bridge the session holds under the exchange. The default is unavailable.
+    fn rendezvous_dial<'a>(
+        &'a self,
+        _route: u32,
+        _opening: &'a [u8],
     ) -> BoxFut<'a, Result<RendezvousAnswer, RecordsDenied>> {
         Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
     }
@@ -762,6 +791,9 @@ pub struct Resolver<'h> {
     anonymous: bool,
     /// The anonymous caller's scope, from the session's HANDLE (the session's, so it outlives one answer).
     handle: std::sync::Mutex<Handle>,
+    /// The session's books ([`Self::with_books`]): where its media rows (`media_session_opened`,
+    /// `media_session_refused`) go, the audit chain its `media_session_closed` goes to. `None`: traced only.
+    books: Option<&'h dyn super::port_serve::Books>,
 }
 
 /// What the session's HANDLE intents made of the anonymous caller's caller reference.
@@ -812,6 +844,7 @@ impl<'h> Resolver<'h> {
             deadline: None,
             anonymous: false,
             handle: std::sync::Mutex::new(Handle::Unset),
+            books: None,
         }
     }
 
@@ -872,6 +905,59 @@ impl<'h> Resolver<'h> {
     pub fn with_route(mut self, route: u32) -> Self {
         self.route = route;
         self
+    }
+
+    /// The session's books: its media rows are written there (`Books::audit`), on the same audit chain as the
+    /// media session's end.
+    #[must_use]
+    pub fn with_books(mut self, books: &'h dyn super::port_serve::Books) -> Self {
+        self.books = Some(books);
+        self
+    }
+
+    /// One media row (`crate::media::unit`: opened or refused) on the session's books, and in the trace.
+    #[cold]
+    fn media_audit(&self, verdict: u32, action: &'static str, resource: String) {
+        tracing::info!(audit = action, route = self.route, resource = %resource, "a media session row");
+        if let Some(books) = self.books {
+            books.audit(&super::port_money::AuditRow {
+                verdict,
+                action: action.into(),
+                resource: resource.into(),
+            });
+        }
+    }
+
+    /// `media_session_refused` for `why` (static) on this request's route.
+    fn media_refused(&self, why: &'static str) {
+        self.media_audit(
+            busbar_plugin_abi::plane::AUDIT_REJECTED,
+            crate::media::unit::MEDIA_SESSION_REFUSED,
+            crate::media::unit::refused_resource(self.route, why),
+        );
+    }
+
+    /// `media_session_opened` for the session held under `exchange` on this request's route.
+    fn media_opened(&self, exchange: u32) {
+        self.media_audit(
+            busbar_plugin_abi::plane::AUDIT_APPLIED,
+            crate::media::unit::MEDIA_SESSION_OPENED,
+            crate::media::unit::opened_resource(self.route, exchange),
+        );
+    }
+
+    /// The mounted route the request arrived on ([`Self::with_route`]): the route a media unit is audited on.
+    #[must_use]
+    pub fn route(&self) -> u32 {
+        self.route
+    }
+
+    /// D-ANON-MINT-NO-DIAL: whether this session's caller may cause a media session, an accept or a dial
+    /// (`crate::media::unit::caller_may_reach_carrier`): a verified principal that is not the anonymous one.
+    /// Asked before any carrier is reached; `false` = the carrier is never called.
+    #[must_use]
+    pub fn media_caller(&self) -> bool {
+        crate::media::unit::caller_may_reach_carrier(self.principal.is_some(), self.anonymous)
     }
 
     pub fn with_admission(mut self, pending: Option<&'h super::port_admission::Pending>) -> Self {
@@ -1368,8 +1454,20 @@ impl<'h> Resolver<'h> {
         description: &str,
     ) -> Option<Piece<'i>> {
         match flags {
+            // Defence in depth: the route must hold a declaration, whatever the session gate let through.
+            RV_ACCEPT if self.host.route_media(self.route).is_none() => {
+                self.media_refused("the route holds no media declaration");
+                Some(rv_failed(exchange, &RecordsDenied::Unavailable, None))
+            }
+            // D-ANON-MINT-NO-DIAL: a caller that is not a verified principal (the anonymous one, or none) never
+            // reaches a carrier: its offer is refused here and nothing is accepted or held.
+            RV_ACCEPT if !self.media_caller() => {
+                self.media_refused("the caller is not a verified principal");
+                Some(media_caller_refused(exchange))
+            }
             RV_ACCEPT => match self.host.rendezvous_accept(self.route, description).await {
                 Ok((local, bridge)) => {
+                    self.media_opened(exchange);
                     held.insert(exchange, bridge);
                     Some(Piece {
                         exchange,
@@ -1388,6 +1486,93 @@ impl<'h> Resolver<'h> {
             },
             _ => Some(rv_failed(exchange, &RecordsDenied::Invalid, None)),
         }
+    }
+
+    /// The datagram leg of upstream exchange `exchange` (opened on CARRIER_DATAGRAM, §12.13 round 27), its PAIR*
+    /// (`pairs`) the opening: `piece(FROM_CORE, exchange, P_RENDEZVOUS)` with the local offer, the dialled
+    /// bridge now held under `exchange` (a leg held there before is let go), or P_RV_FAILED in core's fixed
+    /// text, nothing dialled. Runs only where an exchange is sent: after the unit's admission.
+    pub async fn dial<'i>(
+        &self,
+        held: &mut Channels,
+        exchange: u32,
+        pairs: &[(Vec<u8>, Vec<u8>)],
+    ) -> Piece<'i> {
+        match self.dial_leg(held, exchange, pairs).await {
+            Ok((offer, bridge)) => {
+                self.media_opened(exchange);
+                held.insert(exchange, bridge);
+                Piece {
+                    exchange,
+                    flags: P_RENDEZVOUS,
+                    bytes: PieceBytes::Owned(offer.into_boxed_bytes()),
+                }
+            }
+            Err(denied) => {
+                tracing::warn!(
+                    route = self.route,
+                    exchange,
+                    ?denied,
+                    "a datagram leg was not dialled"
+                );
+                self.media_refused("the datagram leg was not dialled");
+                rv_failed(exchange, &denied, None)
+            }
+        }
+    }
+
+    /// [`Self::dial`]'s checks, in order, then the dial: the opening resolves (`mirror` alone, or lines), the
+    /// route declares this leg (row k1's `recheck_media_dial`: D_ROUTE_MEDIA, MS_MIRROR_ONLY refuses lines); a
+    /// `mirror` names another exchange of this session holding an accepted media bridge, whose caller lines
+    /// have settled into a non-empty opening. Only then the media service is asked.
+    async fn dial_leg(
+        &self,
+        held: &mut Channels,
+        exchange: u32,
+        pairs: &[(Vec<u8>, Vec<u8>)],
+    ) -> Result<RendezvousAnswer, RecordsDenied> {
+        let mut named: smallvec::SmallVec<[(&str, &[u8]); 4]> = smallvec::SmallVec::new();
+        for (name, value) in pairs {
+            let name = core::str::from_utf8(name).map_err(|_| RecordsDenied::Invalid)?;
+            named.push((name, value.as_slice()));
+        }
+        let stated = crate::media::resolve(named)?;
+        // Row k1's re-check (D_ROUTE_MEDIA, MS_MIRROR_ONLY, no anonymous dial), before anything is opened: the
+        // route itself must declare this leg, whatever the session gate let through.
+        self.recheck_media_dial(&stated)?;
+        let opening = match stated {
+            crate::media::DialOpening::Mirror(of) => {
+                let of = u32::try_from(of).map_err(|_| RecordsDenied::Invalid)?;
+                if of == exchange {
+                    return Err(RecordsDenied::Invalid);
+                }
+                let accepted = held.get_mut(&of).ok_or(RecordsDenied::Invalid)?;
+                accepted.opening().await?
+            }
+            crate::media::DialOpening::Lines(lines) => lines.write()?,
+        };
+        // A leg an earlier attempt dialled on this exchange is let go before the next is dialled.
+        held.remove(&exchange);
+        self.host.rendezvous_dial(self.route, &opening).await
+    }
+
+    /// The dial seam's re-check, asked before `media.dial` for a datagram leg of this request's session
+    /// ([`recheck_media_dial`] on the request's route), and refusing outright a caller that may not cause a media
+    /// session ([`Self::media_caller`], D-ANON-MINT-NO-DIAL: the anonymous caller, or a session with no verified
+    /// principal, never causes a dial). `Err` = `Unavailable`; nothing is dialled. [`Self::dial`] audits the
+    /// refusal, once.
+    pub fn recheck_media_dial(
+        &self,
+        opening: &crate::media::DialOpening,
+    ) -> Result<(), RecordsDenied> {
+        if !self.media_caller() {
+            tracing::info!(
+                route = self.route,
+                "a datagram leg refused: its caller is not a verified principal"
+            );
+            return Err(RecordsDenied::Unavailable);
+        }
+        recheck_media_dial(self.host, self.route, opening)
     }
 
     /// The OBS_SCOPE_ANS and OBS_RECEIPT of the answer's OBS_SCOPE and OBSERVE, in intent order; `None` when it
@@ -1763,6 +1948,45 @@ fn channel_ready_refused<'i>(exchange: u32, denied: &RecordsDenied) -> Piece<'i>
     }
 }
 
+/// Whether a route whose media declaration is `policy` may dial a datagram leg opened by `opening`: it declares
+/// one, with MS_REMOTE (a dialled leg exists for the far end's answer, RV_REMOTE), and under MS_MIRROR_ONLY the
+/// leg opens by `mirror` only. The session gate (`Once::media`) judged the same answer first; this is the
+/// resolver-side re-check, so a gate bug cannot dial on its own. `Err` = `Unavailable`.
+pub fn media_dial_permitted(
+    policy: Option<busbar_ports::plane::RouteMedia>,
+    opening: &crate::media::DialOpening,
+) -> Result<(), RecordsDenied> {
+    use busbar_plugin_abi::plane::{MS_MIRROR_ONLY, MS_REMOTE};
+    let refused = |why: &'static str| {
+        // The caller (`Resolver::dial`) writes the one `media_session_refused` row of the refused dial.
+        tracing::info!(why, "a datagram leg was refused before its dial");
+        Err(RecordsDenied::Unavailable)
+    };
+    let Some(policy) = policy else {
+        return refused("the route holds no media declaration");
+    };
+    if policy.flags & MS_REMOTE == 0 {
+        return refused("the route declares no remote leg");
+    }
+    if policy.flags & MS_MIRROR_ONLY != 0
+        && !matches!(opening, crate::media::DialOpening::Mirror(_))
+    {
+        return refused("a datagram leg on a mirror-only route opens by lines");
+    }
+    Ok(())
+}
+
+/// The dial seam's re-check before `media.dial` on `route`: [`media_dial_permitted`] over the declaration
+/// `host` holds for the route ([`IntentHost::route_media`]). The caller asks it with the leg's resolved
+/// opening and dials only on `Ok`.
+pub fn recheck_media_dial(
+    host: &dyn IntentHost,
+    route: u32,
+    opening: &crate::media::DialOpening,
+) -> Result<(), RecordsDenied> {
+    media_dial_permitted(host.route_media(route), opening)
+}
+
 /// P_RV_FAILED's bytes: one REFUSAL in core's own fixed text for the cause (§12.15), or `mirrored`'s text when the
 /// media bridge says why the far end's answer was refused.
 fn rv_failed<'i>(exchange: u32, denied: &RecordsDenied, text: Option<&str>) -> Piece<'i> {
@@ -1775,6 +1999,23 @@ fn rv_failed<'i>(exchange: u32, denied: &RecordsDenied, text: Option<&str>) -> P
     };
     let mut reply = Reply::new();
     let put = encode_refusal(&mut reply, status, code, text.unwrap_or(fixed));
+    debug_assert!(put.is_ok(), "a REFUSAL fits a Reply");
+    Piece {
+        exchange,
+        flags: P_RV_FAILED,
+        bytes: PieceBytes::Records(reply),
+    }
+}
+
+/// The P_RV_FAILED of an offer whose caller may not cause a media session (D-ANON-MINT-NO-DIAL).
+fn media_caller_refused<'i>(exchange: u32) -> Piece<'i> {
+    let mut reply = Reply::new();
+    let put = encode_refusal(
+        &mut reply,
+        403,
+        R_DENIED,
+        "a media session needs a verified caller",
+    );
     debug_assert!(put.is_ok(), "a REFUSAL fits a Reply");
     Piece {
         exchange,
@@ -1946,6 +2187,29 @@ impl<K: Calls + ?Sized> Task<'_, K> {
             out.push(answer);
             if intents.is_empty() {
                 continue;
+            }
+            // MEDIA-ANSWER-FIRST R4, money before the answer: an accept on a session that has not forwarded
+            // binds a port and leads to an answer before any walk judges the unit's money, so the unit's
+            // request-level money gate is judged now, as the hold commit judges it (the unit marked a live
+            // session's, its usage judged again). A dried budget: no media session, no port, and the caller
+            // is answered the budget refusal.
+            if !self.forwarded()
+                && intents.iter().any(
+                    |intent| matches!(intent, Intent::Rendezvous { flags, .. } if *flags == RV_ACCEPT),
+                )
+            {
+                effects.session_live();
+                effects.observed_usage(self.usage());
+                if effects.budget_cut() {
+                    tracing::warn!(
+                        audit = "media_session_refused",
+                        why = "the unit's budget is exhausted before its answer",
+                        "an offer was refused before it was accepted"
+                    );
+                    return Err(SessionError::CoreRefused(
+                        busbar_plugin_abi::fail::refused::R_BUDGET,
+                    ));
+                }
             }
             rounds += 1;
             if rounds > MAX_ROUNDS {
@@ -2175,6 +2439,9 @@ pub struct KernelIntents<R: PluginRecords> {
     retain_max: u64,
     /// The instance's ROUTE_ADMIN route ids: the set-health intent is answered only on one of them.
     admin_routes: Box<[u32]>,
+    /// The instance's routes that declare D_ROUTE_MEDIA, with their declarations: an offer is accepted and a
+    /// leg dialled only on one of them. Empty (the default): no route opens a media session.
+    media_routes: Box<[(u32, busbar_ports::plane::RouteMedia)]>,
 }
 
 /// Decides WORK intents (§12.24).
@@ -2335,6 +2602,7 @@ impl<R: PluginRecords> KernelIntents<R> {
             who,
             retain_max: 0,
             admin_routes: Box::default(),
+            media_routes: Box::default(),
         }
     }
 
@@ -2365,6 +2633,18 @@ impl<R: PluginRecords> KernelIntents<R> {
     #[must_use]
     pub fn with_admin_routes(mut self, routes: Box<[u32]>) -> Self {
         self.admin_routes = routes;
+        self
+    }
+
+    /// The instance's routes that declare D_ROUTE_MEDIA (`PortDriver::media_routes`): an offer on any other
+    /// route is P_RV_FAILED before the media service is asked, and no leg is dialled for one. None (the
+    /// default): every route is closed.
+    #[must_use]
+    pub fn with_media_routes(
+        mut self,
+        routes: Box<[(u32, busbar_ports::plane::RouteMedia)]>,
+    ) -> Self {
+        self.media_routes = routes;
         self
     }
 }
@@ -2633,6 +2913,13 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
             .set_health(set)
     }
 
+    fn route_media(&self, route: u32) -> Option<busbar_ports::plane::RouteMedia> {
+        self.media_routes
+            .iter()
+            .find(|(declared, _)| *declared == route)
+            .map(|(_, policy)| *policy)
+    }
+
     fn rendezvous_accept<'a>(
         &'a self,
         route: u32,
@@ -2647,6 +2934,14 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
             let (local, bridge) = media.accept(route, offer).await?;
             Ok((local, Box::new(MediaHeld::new(bridge)) as Box<dyn Held>))
         })
+    }
+
+    fn rendezvous_dial<'a>(
+        &'a self,
+        route: u32,
+        opening: &'a [u8],
+    ) -> BoxFut<'a, Result<RendezvousAnswer, RecordsDenied>> {
+        dial_on(self.services.media.as_deref(), route, opening)
     }
 
     fn obs_scope<'a>(

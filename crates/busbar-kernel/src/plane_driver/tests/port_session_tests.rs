@@ -1853,60 +1853,184 @@ fn the_open_body_tag_outside_exchange_zero_of_a_message_session_on_a_carrier_wit
     );
 }
 
-/// A DATA unit drives the realtime call's rendezvous only: one RV_ACCEPT in the whole session, then
-/// RV_REMOTE for the leg mirroring it. Any other flag word, a second accept (in the same answer or a
-/// later one), and an RV_REMOTE before any accept are refused; an answer stating none is untouched.
-#[test]
-fn a_data_unit_drives_one_accepted_rendezvous_and_its_remote_answer_only() {
-    use super::super::port_intents::{Intent, Lent};
-    use super::Once;
-    use busbar_plugin_abi::plane::{RV_ACCEPT, RV_REMOTE};
-    let mut lent = Lent::default();
-    let description = lent.put(b"v=0\r\n");
-    let rv = |exchange: u32, flags: u32| Intent::Rendezvous {
-        exchange,
-        flags,
-        description,
+/// Media sessions are a declared route capability (D_ROUTE_MEDIA): the session gate (`Once::media`) over the
+/// RENDEZVOUS intents and the datagram legs one answer states, the same on every unit (DATA or not).
+mod media_sessions {
+    use super::super::{MediaRule, Once, UpExchange};
+    use crate::plane_driver::port_intents::{Intent, Lent, Span};
+    use busbar_plugin_abi::plane::{
+        CARRIER_DATAGRAM, CARRIER_DEFAULT, MS_MIRROR_ONLY, MS_REMOTE, RV_ACCEPT, RV_REMOTE,
+    };
+    use busbar_ports::plane::RouteMedia;
+
+    /// A call route: one accept, the remote leg mirroring it.
+    const CALL: RouteMedia = RouteMedia {
+        accepts: 1,
+        flags: MS_REMOTE | MS_MIRROR_ONLY,
     };
 
-    // Taken: the accept, then the remote answer, as plane-streaming's call door states them.
-    let mut once = Once::default();
-    assert!(once.data_rendezvous(&[]), "no rendezvous: untouched");
-    assert!(
-        once.data_rendezvous(&[rv(1, RV_ACCEPT)]),
-        "the caller's offer"
-    );
-    assert!(
-        once.data_rendezvous(&[rv(0, RV_REMOTE)]),
-        "the far end's answer"
-    );
-    assert!(once.data_rendezvous(&[]), "no rendezvous after: untouched");
-    // Refused: a second accept in a later answer.
-    assert!(
-        !once.data_rendezvous(&[rv(2, RV_ACCEPT)]),
-        "a second accept"
-    );
+    fn description() -> Span {
+        Lent::default().put(b"v=0\r\n")
+    }
 
-    // Taken: accept and remote in one answer.
-    let mut once = Once::default();
-    assert!(once.data_rendezvous(&[rv(1, RV_ACCEPT), rv(0, RV_REMOTE)]));
+    fn rv(exchange: u32, flags: u32) -> Intent {
+        Intent::Rendezvous {
+            exchange,
+            flags,
+            description: description(),
+        }
+    }
 
-    // Refused, each in a fresh session.
-    for (what, intents) in [
-        ("remote before any accept", vec![rv(0, RV_REMOTE)]),
-        (
-            "remote stated ahead of its accept",
-            vec![rv(0, RV_REMOTE), rv(1, RV_ACCEPT)],
-        ),
-        (
-            "two accepts in one answer",
-            vec![rv(1, RV_ACCEPT), rv(2, RV_ACCEPT)],
-        ),
-        ("no flag", vec![rv(1, 0)]),
-        ("both flags", vec![rv(1, RV_ACCEPT | RV_REMOTE)]),
-        ("an unknown flag", vec![rv(1, RV_ACCEPT | 4)]),
-    ] {
-        assert!(!Once::default().data_rendezvous(&intents), "{what}");
+    /// An exchange opened CARRIER_DATAGRAM with these opening lines.
+    fn leg(id: u32, pairs: &[(&str, &str)]) -> UpExchange {
+        UpExchange {
+            id,
+            carrier: CARRIER_DATAGRAM,
+            headers: pairs
+                .iter()
+                .map(|(name, value)| (name.as_bytes().to_vec(), value.as_bytes().to_vec()))
+                .collect(),
+            ..UpExchange::default()
+        }
+    }
+
+    fn gate(rule: MediaRule) -> Once {
+        Once {
+            media: rule,
+            ..Once::default()
+        }
+    }
+
+    /// The call, answer by answer: the caller's offer accepted as client exchange 1 (request), the datagram
+    /// leg on exchange 0 mirroring it (upstream), the far end's answer for exchange 0 (piece).
+    #[test]
+    fn a_declared_route_drives_one_accept_its_mirrored_leg_and_its_remote() {
+        let mut once = gate(MediaRule::Declared(CALL));
+        assert_eq!(once.media(&[], &[]), Ok(()), "nothing stated");
+        assert_eq!(once.media(&[rv(1, RV_ACCEPT)], &[]), Ok(()));
+        assert_eq!(once.media(&[], &[leg(0, &[("mirror", "1")])]), Ok(()));
+        assert_eq!(once.media(&[rv(0, RV_REMOTE)], &[]), Ok(()));
+        assert_eq!(once.media(&[], &[]), Ok(()), "nothing after");
+        // The declaration's one accept is spent.
+        assert!(once.media(&[rv(2, RV_ACCEPT)], &[]).is_err());
+
+        // All in one answer.
+        let mut once = gate(MediaRule::Declared(CALL));
+        assert_eq!(
+            once.media(
+                &[rv(1, RV_ACCEPT), rv(0, RV_REMOTE)],
+                &[leg(0, &[("mirror", "1")])]
+            ),
+            Ok(())
+        );
+        // An exchange on another carrier is none of the gate's business.
+        let mut once = gate(MediaRule::Declared(CALL));
+        let plain = UpExchange {
+            id: 3,
+            carrier: CARRIER_DEFAULT,
+            ..UpExchange::default()
+        };
+        assert_eq!(once.media(&[], &[plain]), Ok(()));
+    }
+
+    /// Each refusal in a fresh session of the declared call route; a refusal commits nothing.
+    #[test]
+    fn a_declared_route_refuses_what_it_does_not_declare() {
+        let mirrored = || leg(0, &[("mirror", "1")]);
+        let rows: Vec<(&str, Vec<Intent>, Vec<UpExchange>)> = vec![
+            (
+                "two accepts in one answer",
+                vec![rv(1, RV_ACCEPT), rv(2, RV_ACCEPT)],
+                vec![],
+            ),
+            ("remote before any accept", vec![rv(0, RV_REMOTE)], vec![]),
+            (
+                "remote stated ahead of its accept",
+                vec![rv(0, RV_REMOTE), rv(1, RV_ACCEPT)],
+                vec![mirrored()],
+            ),
+            (
+                "remote on an exchange no leg mirrors",
+                vec![rv(1, RV_ACCEPT), rv(2, RV_REMOTE)],
+                vec![mirrored()],
+            ),
+            (
+                "remote with no leg at all",
+                vec![rv(1, RV_ACCEPT), rv(0, RV_REMOTE)],
+                vec![],
+            ),
+            (
+                "remote on the accepted exchange itself",
+                vec![rv(1, RV_ACCEPT), rv(1, RV_REMOTE)],
+                vec![],
+            ),
+            (
+                "a leg mirroring an exchange never accepted",
+                vec![rv(1, RV_ACCEPT)],
+                vec![leg(0, &[("mirror", "5")])],
+            ),
+            (
+                "a leg opened by lines on a mirror-only route",
+                vec![rv(1, RV_ACCEPT)],
+                vec![leg(0, &[("media", "audio")])],
+            ),
+            (
+                "a leg whose opening is no opening",
+                vec![rv(1, RV_ACCEPT)],
+                vec![leg(0, &[("mirror", "1"), ("media", "audio")])],
+            ),
+            ("no flag", vec![rv(1, 0)], vec![]),
+            ("both flags", vec![rv(1, RV_ACCEPT | RV_REMOTE)], vec![]),
+            ("an unknown flag", vec![rv(1, RV_ACCEPT | 4)], vec![]),
+        ];
+        for (what, intents, exchanges) in rows {
+            let mut once = gate(MediaRule::Declared(CALL));
+            assert!(once.media(&intents, &exchanges).is_err(), "{what}");
+            // Nothing was committed: the session's accept is still unspent.
+            assert_eq!(
+                once.media(&[rv(1, RV_ACCEPT)], &[]),
+                Ok(()),
+                "{what}: a refused answer spends nothing"
+            );
+        }
+        // A route that declares no remote leg opens no datagram leg and states no RV_REMOTE.
+        let accepts_only = RouteMedia {
+            accepts: 1,
+            flags: MS_MIRROR_ONLY,
+        };
+        let mut once = gate(MediaRule::Declared(accepts_only));
+        assert_eq!(once.media(&[rv(1, RV_ACCEPT)], &[]), Ok(()));
+        assert!(
+            once.media(&[], &[mirrored()]).is_err(),
+            "a leg needs MS_REMOTE"
+        );
+        assert!(
+            once.media(&[rv(0, RV_REMOTE)], &[]).is_err(),
+            "RV_REMOTE needs MS_REMOTE"
+        );
+        // A leg stated before any accept mirrors nothing.
+        let mut once = gate(MediaRule::Declared(CALL));
+        assert!(once.media(&[], &[mirrored()]).is_err());
+    }
+
+    /// A route that declares no media session states no RENDEZVOUS and opens no datagram leg, whatever
+    /// its unit; an answer stating neither is untouched. Closed is the default: there is no fallback.
+    #[test]
+    fn an_undeclared_route_states_no_rendezvous_and_opens_no_datagram_leg() {
+        assert_eq!(MediaRule::default(), MediaRule::Closed);
+        assert_eq!(Once::default().media, MediaRule::Closed);
+        let mut once = gate(MediaRule::Closed);
+        assert_eq!(once.media(&[], &[]), Ok(()));
+        let plain = UpExchange {
+            id: 3,
+            carrier: CARRIER_DEFAULT,
+            ..UpExchange::default()
+        };
+        assert_eq!(once.media(&[], &[plain]), Ok(()));
+        assert!(once.media(&[rv(1, RV_ACCEPT)], &[]).is_err());
+        assert!(once.media(&[rv(0, RV_REMOTE)], &[]).is_err());
+        assert!(once.media(&[], &[leg(0, &[("mirror", "1")])]).is_err());
+        assert!(once.media(&[], &[leg(2, &[("media", "audio")])]).is_err());
     }
 }
 

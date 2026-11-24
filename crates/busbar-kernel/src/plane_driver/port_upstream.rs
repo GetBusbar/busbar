@@ -1037,6 +1037,33 @@ async fn connect_refused<K: Calls + ?Sized>(
     Ok((answered && !failing(fed.attempt.as_ref())).then_some(fed.client))
 }
 
+/// Whether `exchange` is a datagram leg (CARRIER_DATAGRAM, §12.13): dialled through the media rendezvous, never a
+/// far-end request (it never reaches the carrier's `open` or `follow`).
+pub(super) fn datagram_leg(exchange: &UpExchange) -> bool {
+    exchange.carrier == busbar_plugin_abi::plane::CARRIER_DATAGRAM
+}
+
+/// Dials the datagram leg `exchange` ([`Resolver::dial`]: its PAIR* the opening, the dialled bridge held under its
+/// id) and hands the plane the outcome, `piece(FROM_CORE, exchange, P_RENDEZVOUS | P_RV_FAILED)`: the plane's
+/// answer to it, unresolved.
+pub(super) async fn dial_leg<K: Calls + ?Sized>(
+    task: &mut Task<'_, K>,
+    exchange: &UpExchange,
+    resolver: &Resolver<'_>,
+    effects: &dyn Effects,
+) -> Result<super::port_session::Answer, SessionError> {
+    let piece = resolver
+        .dial(&mut task.held, exchange.id, &exchange.headers)
+        .await;
+    task.piece(
+        busbar_plugin_abi::plane::FROM_CORE,
+        piece.exchange,
+        piece.flags,
+        piece.bytes.as_bytes(),
+        effects,
+    )
+}
+
 fn exchange_zero(exchanges: Vec<UpExchange>) -> Result<UpExchange, SessionError> {
     exchanges
         .into_iter()
@@ -1092,7 +1119,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
     // The wants the later members are walked under, once a walk-continuing failure raised a need.
     let mut raised: Option<Wants> = None;
     routed(effects, None);
-    loop {
+    'attempts: loop {
         let Some(member) = members.next(raised.as_ref().unwrap_or(wants)).await else {
             return Ok(Attempted::Exhausted {
                 attempts,
@@ -1165,75 +1192,106 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 }
             }
         } else {
-            let answer = member.with_target(attempts, wire_format, wire_name, |t| {
-                task.upstream(t, effects)
-            })?;
-            if answer
-                .attempt
-                .as_ref()
-                .is_some_and(|a| a.verdict == ATT_DECLINE)
-            {
-                members.declined(&member);
-                continue;
-            }
-            let exchange = exchange_zero(answer.exchanges)?;
-            effects.dialled();
-            let Ok(reply) = crate::router::timed_upstream(send.open(&member, exchange)).await
-            else {
-                tracing::warn!(member = %member.upstream, attempt = attempts, unsent = ?members.unsent(), "the upstream send ended before its first reply");
-                if let Some(url) = members.connect_required() {
-                    if let Some(client) = connect_refused(task, &url, resolver, effects).await? {
-                        return Ok(Attempted::Refused { client, attempts });
-                    }
-                }
-                members.failed(&member, &unsent);
-                continue;
-            };
-            task.answered_attempt()?;
-            routed(effects, Some(&*member.upstream));
-            let mut fed = feed(task, reply, Some(resolver), effects).await?;
-            // The plane opened more exchanges while it read this reply (UP_NEW: the call a look cleared):
-            // each goes out once the one in hand has ended, and its reply is fed on its own id.
-            while let Some(next) = fed.follow.pop_front() {
-                if fed.broken
-                    || fed.gone
-                    || fed.blocked.is_some()
-                    || fed.window.refused
-                    || failing(fed.attempt.as_ref())
+            'sent: {
+                let answer = member.with_target(attempts, wire_format, wire_name, |t| {
+                    task.upstream(t, effects)
+                })?;
+                if answer
+                    .attempt
+                    .as_ref()
+                    .is_some_and(|a| a.verdict == ATT_DECLINE)
                 {
-                    break;
+                    members.declined(&member);
+                    continue 'attempts;
                 }
-                // OUTPUT-GATE (a window per exchange): what the reply in hand left held is screened as its
-                // own window and handed on before the further exchange opens, so the follow reply's content
-                // never rides a window whose OUTPUT was stated for the reply before it.
-                if fed.client.iter().any(super::port_session::content) {
-                    let screening = screen(task, &mut fed, Some(resolver), effects, true).await?;
-                    if screening == Screen::Blocked {
-                        break;
+                let exchange = exchange_zero(answer.exchanges)?;
+                // The attempt's exchange 0 a datagram leg (§12.13): it is dialled through the media rendezvous, never
+                // sent to the far end. The plane is handed its outcome and the first exchange its answer opens (the
+                // call that carries the local offer) is the attempt's send; none = nothing goes to the far end.
+                let (exchange, mut fed) = if datagram_leg(&exchange) {
+                    let answer = dial_leg(task, &exchange, resolver, effects).await?;
+                    let mut fed = Fed::default();
+                    answered(task, &mut fed, answer, Some(resolver), effects).await?;
+                    let next = fed.follow.pop_front();
+                    if let Some(next) = next.as_ref() {
+                        fed.on = next.id;
                     }
-                    let releasing = effects.client().is_some() && !fed.client.is_empty();
-                    if !hand_out(effects, &mut fed.client).await {
-                        fed.gone = true;
-                        break;
-                    }
-                    fed.window.released |= releasing;
-                    fed.window.handed(&fed.client);
-                    if screening == Screen::Ended {
-                        break;
-                    }
-                }
-                // The reply to a follow exchange is content of the same answer: the END that closed the
-                // reply in hand closed its window, not the unit's screening, so it opens a new one.
-                fed.window.ended = false;
-                effects.dialled();
-                fed.on = next.id;
-                let Ok(reply) = send.follow(&member, next).await else {
-                    fed.broken = true;
-                    break;
+                    (next, fed)
+                } else {
+                    (Some(exchange), Fed::default())
                 };
-                fed = feed_on(task, reply, fed, Some(resolver), effects).await?;
+                let Some(exchange) = exchange.filter(|exchange| !datagram_leg(exchange)) else {
+                    // Nothing for the far end: the plane answered the dial alone (a refused call, a failing verdict).
+                    fed.began |= !fed.client.is_empty();
+                    break 'sent fed;
+                };
+                effects.dialled();
+                let Ok(reply) = crate::router::timed_upstream(send.open(&member, exchange)).await
+                else {
+                    tracing::warn!(member = %member.upstream, attempt = attempts, unsent = ?members.unsent(), "the upstream send ended before its first reply");
+                    if let Some(url) = members.connect_required() {
+                        if let Some(client) = connect_refused(task, &url, resolver, effects).await?
+                        {
+                            return Ok(Attempted::Refused { client, attempts });
+                        }
+                    }
+                    members.failed(&member, &unsent);
+                    continue 'attempts;
+                };
+                task.answered_attempt()?;
+                routed(effects, Some(&*member.upstream));
+                let mut fed = feed_on(task, reply, fed, Some(resolver), effects).await?;
+                // The plane opened more exchanges while it read this reply (UP_NEW: the call a look cleared):
+                // each goes out once the one in hand has ended, and its reply is fed on its own id.
+                while let Some(next) = fed.follow.pop_front() {
+                    if fed.broken
+                        || fed.gone
+                        || fed.blocked.is_some()
+                        || fed.window.refused
+                        || failing(fed.attempt.as_ref())
+                    {
+                        break;
+                    }
+                    // A further datagram leg (UP_NEW on CARRIER_DATAGRAM) is dialled, never sent: the plane is handed
+                    // its outcome on its own exchange.
+                    if datagram_leg(&next) {
+                        let answer = dial_leg(task, &next, resolver, effects).await?;
+                        answered(task, &mut fed, answer, Some(resolver), effects).await?;
+                        continue;
+                    }
+                    // OUTPUT-GATE (a window per exchange): what the reply in hand left held is screened as its
+                    // own window and handed on before the further exchange opens, so the follow reply's content
+                    // never rides a window whose OUTPUT was stated for the reply before it.
+                    if fed.client.iter().any(super::port_session::content) {
+                        let screening =
+                            screen(task, &mut fed, Some(resolver), effects, true).await?;
+                        if screening == Screen::Blocked {
+                            break;
+                        }
+                        let releasing = effects.client().is_some() && !fed.client.is_empty();
+                        if !hand_out(effects, &mut fed.client).await {
+                            fed.gone = true;
+                            break;
+                        }
+                        fed.window.released |= releasing;
+                        fed.window.handed(&fed.client);
+                        if screening == Screen::Ended {
+                            break;
+                        }
+                    }
+                    // The reply to a follow exchange is content of the same answer: the END that closed the
+                    // reply in hand closed its window, not the unit's screening, so it opens a new one.
+                    fed.window.ended = false;
+                    effects.dialled();
+                    fed.on = next.id;
+                    let Ok(reply) = send.follow(&member, next).await else {
+                        fed.broken = true;
+                        break;
+                    };
+                    fed = feed_on(task, reply, fed, Some(resolver), effects).await?;
+                }
+                fed
             }
-            fed
         };
         if fed.broken {
             routed(effects, None);
@@ -1376,3 +1434,7 @@ pub fn probe_wait(policy: &dyn RetryPolicy, attempt: u32, error: &PortError) -> 
 #[cfg(test)]
 #[path = "tests/port_upstream_tests.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "tests/port_dial_tests.rs"]
+mod dial_tests;

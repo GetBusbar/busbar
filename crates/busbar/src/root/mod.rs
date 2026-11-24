@@ -146,6 +146,8 @@ pub(crate) mod min3_candidate;
 pub(crate) mod min3_candidate_secrets;
 pub(crate) mod min3_framers;
 pub(crate) mod min3_listener_plan;
+/// The datagram carrier each plane seat's RENDEZVOUS is built over, decided once per boot generation.
+pub(crate) mod min3_media;
 pub(crate) mod min3_physical;
 pub(crate) mod min3_provider_catalog;
 pub(crate) mod min3_provider_plan;

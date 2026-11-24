@@ -187,6 +187,28 @@ pools:
 - Each name must be an instance defined under `identity-providers:`; an empty list, an unknown name
   or a route id the plane instance does not serve refuses the configuration, naming the route.
 
+#### A route's media listener (`<plane>.routes.<id>.media.listen`)
+
+A plane route that declares media sessions (a caller's session description answered with a datagram
+session) is served only when core has a datagram listener for it. The listener is core configuration,
+keyed like `auth_instances` by the plane instance's section and the route's id:
+
+```yaml
+streams:
+  routes:
+    "2": { media: { listen: "203.0.113.5" } }
+```
+
+- `listen` is an **IP address with no port**. Each media session binds its own UDP port (port 0) on that
+  address, so a written port, a host name or an empty value refuses the configuration, naming the path.
+- Media sessions also need the build's datagram transport and a crypto provider with datagram TLS. When
+  any of these is missing, or the route declares no media sessions, the route still serves its requests
+  but every session description it would accept is refused as unavailable.
+- Every far address a media session names is judged by the destination policy (`advanced`) before a byte
+  is sent to it. Each refusal is an audit row: `datagram_target_denied`, `dtls_fingerprint_mismatch`
+  (the far certificate did not match the digest its session stated) and `datagram_session_ended` (core
+  ended the session, with its reason).
+
 ---
 
 ## Environment interpolation
@@ -1793,7 +1815,7 @@ Rename the registration; any other name works.
 | `hooks` | The all-section hook attach list: hooks listed here run for every registration in the section, in addition to each registration's own `hooks:`. Never part of the plane's settings. |
 | `upstream_credentials` | The all-section default credential mode (`own` or `passthrough`) for upstream calls; a registration may override it. Core applies it to the members its provider catalog serves (the `pools:` block's models); on a plane section with no such members, any mode but `own` is refused, because nothing would honour it. Never part of the plane's settings. |
 | `usage_observations` | Durable usage accounting policy keyed by configured member (accounting namespace, usage classes, reservation). Host-owned; never a registration. Never part of the plane's settings. |
-| `routes` | Core's per-route settings, by route id: `routes.<id>.auth_instances` binds a route to the auth instances that judge it (see [Binding a route to its auth instances](#binding-a-route-to-its-auth-instances-planeroutesidauth_instances)). Never part of the plane's settings. |
+| `routes` | Core's per-route settings, by route id: `routes.<id>.auth_instances` binds a route to the auth instances that judge it (see [Binding a route to its auth instances](#binding-a-route-to-its-auth-instances-planeroutesidauth_instances)); `routes.<id>.media.listen` is the address its media sessions bind on (see [A route's media listener](#a-routes-media-listener-planeroutesidmedialisten)). Never part of the plane's settings. |
 | `insecure_transport` | The block's audited plaintext acceptance (`{ accept: plaintext, reason: "..." }`, BUSBAR-3160): core's, read by core before the plane sees the block, never part of the plane's settings. |
 
 ### Reserved settings Busbar owns
