@@ -3157,7 +3157,7 @@ mod transport_endpoint_tests;
 mod facts;
 /// The recognizer's plane instance names and the `--stdio` judgement (WP1-GAP r3).
 pub mod plane_sections;
-pub use facts::{AuthStyle, PublicSettings};
+pub use facts::PublicSettings;
 
 #[cfg(test)]
 mod needs_tests;
