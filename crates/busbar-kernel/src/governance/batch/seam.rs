@@ -14,7 +14,18 @@
 //! today the appliers report nothing, build nothing and touch no thread state: the pipeline is
 //! unchanged. A kernel test turns building on for its own thread (`capture`) and reads the tails
 //! the seam built; the switch replaces the capture with the core's outbox.
+//!
+//! HELD SESSIONS (M10 B2b): with [`sessions_publish`] on, every accepted running report of a held
+//! session publishes its delta since the session's last published total (cells, metering, and a
+//! [`TailEvent::Running`] tail-only item, opened by [`running`]), so a crash loses at most what was
+//! reported since the last flush; the session's end then publishes only the remainder.
 
+#[cfg(test)]
+#[path = "tests/session_tests.rs"]
+mod session_tests;
+
+#[cfg(test)]
+use std::cell::Cell;
 use std::cell::RefCell;
 
 use super::tail::{MoneyTail, TailError};
@@ -34,6 +45,11 @@ pub enum TailEvent {
     /// by an admission's last participant after its owner ended, an admission rolled back before
     /// its unit opened, or an accrual outside the plane driver. A TAIL-ONLY outbox item.
     Alone,
+    /// A HELD SESSION's accepted running report (M10 B2b): the delta of its cumulative usage
+    /// since the session's last published total, published to the cells at once. The session has
+    /// no audit line per report, so this is a TAIL-ONLY outbox item; the session's end tail then
+    /// carries only the remainder beside its line.
+    Running { unit: u64 },
 }
 
 /// One tail the seam built: the event, and the tail or the reason it could not be built.
@@ -53,6 +69,10 @@ thread_local! {
     static OPEN: RefCell<Vec<Open>> = const { RefCell::new(Vec::new()) };
     /// The tails built on this thread while building is on; `None`: off.
     static BUILT: RefCell<Option<Vec<Built>>> = const { RefCell::new(None) };
+    /// Whether this thread's held sessions publish each running report (M10 B2b); only while
+    /// building.
+    #[cfg(test)]
+    static SESSIONS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Whether this thread builds tails. False outside the kernel's tests until the switch: the
@@ -77,6 +97,23 @@ static REFUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new
 /// How many tails the seam built refused since the process started.
 pub fn refused_tails() -> u64 {
     REFUSED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether a HELD SESSION publishes each accepted running report on this thread (M10 B2b): the
+/// delta since its last published total goes to the cells, the metering rows and a tail-only
+/// item at once, and its end publishes only the remainder. False outside the kernel's tests
+/// until the switch (SW turns it on with [`building`]); a kernel test turns it on for its own
+/// thread with `publish_sessions`. Off, a running report publishes nothing (B2's dark seam).
+#[inline]
+pub fn sessions_publish() -> bool {
+    #[cfg(not(test))]
+    {
+        false
+    }
+    #[cfg(test)]
+    {
+        building() && SESSIONS.with(Cell::get)
+    }
 }
 
 fn finish(built: Built) {
@@ -128,8 +165,8 @@ pub fn add(apply: impl FnOnce(&mut MoneyTail) -> Result<(), TailError>) {
     }
 }
 
-/// A unit end open on this thread: what the appliers report until it is dropped is that unit's
-/// tail. Dropping it closes the tail.
+/// A unit end (or a held session's running report, [`running`]) open on this thread: what the
+/// appliers report until it is dropped is that event's tail. Dropping it closes the tail.
 ///
 /// NOT `Send`: the tail is collected on a thread-local stack, so it is correct only if nothing
 /// awaits between opening the guard and dropping it. The marker makes the compiler refuse a guard
@@ -155,21 +192,27 @@ impl UnitEnd {
 
 /// Open unit `unit`'s end on this thread (a no-op when not building).
 pub fn unit_end(unit: u64) -> UnitEnd {
-    let open = building();
-    if open {
-        OPEN.with(|held| {
-            held.borrow_mut().push(Open {
-                event: TailEvent::UnitEnd { unit },
-                tail: Ok(MoneyTail::new()),
-            });
-        });
+    open_event(TailEvent::UnitEnd { unit })
+}
+
+/// Open held session `unit`'s running report on this thread (a no-op when not building): what
+/// the appliers report until the guard drops is that report's TAIL-ONLY tail
+/// ([`TailEvent::Running`]). Nothing applied, nothing built (no empty item).
+pub fn running(unit: u64) -> UnitEnd {
+    open_event(TailEvent::Running { unit })
+}
+
+fn open_event(event: TailEvent) -> UnitEnd {
+    if building() {
+        open(event)
+    } else {
+        UnitEnd::held(false)
     }
-    UnitEnd::held(open)
 }
 
 /// Unit `unit`'s money, applied where its end may already be open on this thread (a host
-/// measurement's hand-off): JOINS that end's tail when the
-/// innermost open end is this unit's, else opens one (a no-op when not building).
+/// measurement's hand-off): JOINS that end's tail when the innermost open end is this unit's, else
+/// opens one (a no-op when not building).
 pub fn within_unit(unit: u64) -> UnitEnd {
     if !building() {
         return UnitEnd::held(false);
@@ -193,8 +236,9 @@ fn open(event: TailEvent) -> UnitEnd {
     UnitEnd::held(true)
 }
 
-/// Money applied with no unit end of its own (a rolled-back admission, system work): everything reported until the guard drops is ONE tail-only item, however many
-/// appliers report (a no-op when not building).
+/// Money applied with no unit end of its own (a rolled-back admission, system work): everything
+/// reported until the guard drops is ONE tail-only item, however many appliers report (a no-op
+/// when not building).
 pub fn tail_only() -> UnitEnd {
     if building() {
         open(TailEvent::Alone)
@@ -242,6 +286,15 @@ pub(crate) fn capture() -> Capture {
     Capture(())
 }
 
+/// Turn on, for this thread and while `capture` lives, the held sessions' publishing of each
+/// running report ([`sessions_publish`]; kernel tests only). B2's capture alone keeps today's
+/// running reports publishing nothing.
+#[cfg(test)]
+pub(crate) fn publish_sessions(capture: &Capture) {
+    let _ = capture;
+    SESSIONS.with(|on| on.set(true));
+}
+
 #[cfg(test)]
 impl Capture {
     /// The tails built since the capture started or since the last take, in the order built.
@@ -257,5 +310,6 @@ impl Drop for Capture {
     fn drop(&mut self) {
         BUILT.with(|built| *built.borrow_mut() = None);
         OPEN.with(|open| open.borrow_mut().clear());
+        SESSIONS.with(|on| on.set(false));
     }
 }

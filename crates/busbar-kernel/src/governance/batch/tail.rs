@@ -342,6 +342,19 @@ impl MoneyTail {
         Ok(())
     }
 
+    /// Add one metering row of a HELD SESSION'S SIGNED REMAINDER (designer
+    /// M10-SESSION-END-BELOW-PUBLISHED option 1; the doctor's ruling allows a negative metering
+    /// class here and nowhere else): a class may be negative, it returns what the session's running
+    /// tails published under the same identity. A class that nets to zero leaves the row; a row
+    /// that nets to nothing leaves the tail. A refused add changes nothing.
+    pub fn add_session_meter(
+        &mut self,
+        identity: MeterIdentity,
+        delta: MeterDelta,
+    ) -> Result<(), TailError> {
+        self.add_meter(identity, delta)
+    }
+
     /// The cell deltas, in key order.
     pub fn cells(&self) -> std::collections::btree_map::Iter<'_, CellKey, i128> {
         self.cells.iter()
