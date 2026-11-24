@@ -387,3 +387,34 @@ fn every_record_row_names_a_head_role() {
         assert!(RECORD_SCOPES.contains(&row.scope[0].as_str()), "{row:?}");
     }
 }
+
+/// A stored 1.5.5 usage row and metering row carry `model`: the record step's rename reads the
+/// head as `lane`, no `model` is left, and the cell at that position (the lane the row counts) is
+/// untouched, so the row reads back with the same value under the new name.
+#[test]
+fn a_1_5_5_usage_and_metering_row_read_back_with_the_same_lane_value() {
+    let rows = shipped().expect("parses");
+    let cases: [(&str, &[&str], &[&str]); 2] = [
+        (
+            "usage",
+            &["window_start", "bucket_id", "model", "requests"],
+            &["1700000040", "vk_team", "claude", "7"],
+        ),
+        (
+            "metering",
+            &["bucket", "key_id", "provider", "model", "tokens_input"],
+            &["19675", "vk_team", "anthropic", "gpt-4o", "800"],
+        ),
+    ];
+    for (kind, head, cells) in cases {
+        let at = head.iter().position(|name| *name == "model").expect("old");
+        let mut renamed = names(head);
+        rename_columns(kind, &mut renamed, rows).expect("renamed");
+        assert!(!renamed.iter().any(|name| name == "model"), "{kind}");
+        assert_eq!(renamed[at], "lane", "{kind}: the same position");
+        assert_eq!(cells[at], if kind == "usage" { "claude" } else { "gpt-4o" });
+        for (i, name) in head.iter().enumerate().filter(|(i, _)| *i != at) {
+            assert_eq!(renamed[i], *name, "{kind}: every other column untouched");
+        }
+    }
+}
