@@ -19,6 +19,7 @@ mod code_flow_tests;
 mod consent_tests;
 mod device_tests;
 mod fapi2_tests;
+mod hosted_oidc_login_tests;
 mod hosted_provider_tests;
 mod hosted_routes_tests;
 mod mount_tests;
