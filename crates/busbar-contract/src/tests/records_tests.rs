@@ -367,11 +367,14 @@ fn serialize_roundtrip_is_faithful_for_persistence() {
     let cred = sample_credential();
     let json = crate::json::to_string(&cred).unwrap();
     assert!(
-        json.contains("s3cr3t-signing-key"),
-        "persistence must keep the secret material"
+        !json.contains("s3cr3t-signing-key"),
+        "serialization must not carry the secret material"
     );
-    let back: CredentialSecret = crate::json::parse_str(&json).unwrap();
-    assert_eq!(cred, back);
+    assert!(json.contains("<redacted>"), "the fixed marker stands in");
+    assert!(
+        crate::json::parse_str::<CredentialSecret>(&json).is_err(),
+        "the marker never reads back as a secret"
+    );
 }
 
 /// The minimal pure-auth JSON round-trips, and the optional fields default: a row with no
