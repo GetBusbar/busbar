@@ -2104,3 +2104,289 @@ async fn a_stored_sum_entry_prices_its_recorded_members_whatever_sum_is_installe
         "a stored entry is priced by the members it recorded, never by the sum installed now"
     );
 }
+
+// AMENDSUM: an amendment of ONE member class on a lane whose entry prices that class through a
+// sum corrects that class alone. The amended entry prices the amended class at the amended rate
+// and every other member of the sum at the sum's rate, each under its own key; the sum key leaves
+// that lane's entry (and its recorded members), so no class is priced twice and nothing is read
+// from the installed sums later. The stored path, the store-less draft and the sealed card agree.
+
+/// The amended window: `[0, AMENDSUM_UNTIL)`.
+const AMENDSUM_UNTIL: u64 = 86_400_000;
+/// An instant inside the amended window.
+const AMENDSUM_INSIDE: u64 = 1;
+/// An instant after it, priced by the opening entry.
+const AMENDSUM_OUTSIDE: u64 = AMENDSUM_UNTIL + 1;
+/// Ten of each member class.
+const AMENDSUM_USAGE: [(&str, u64); 2] = [("widgets", 10), ("gadgets", 10)];
+
+/// Declare `plane`'s sum `widget_points` of `[widgets, gadgets]`, and the card pricing it at 7 on
+/// the plane's lane `m`, with that lane's rate card key.
+fn amendsum_plane(plane: &str) -> (busbar_kernel::config::card::RateCardFields, String) {
+    busbar_kernel::governance::units::install_unit_sums(vec![sumsnap_sum(
+        plane,
+        "widget_points",
+        &["widgets", "gadgets"],
+    )])
+    .expect("the plane's sum installs");
+    (
+        sumsnap_card(plane, "widget_points", 7),
+        format!("{plane}\u{1f}m"),
+    )
+}
+
+/// A store-less holder whose opening entry is `card` as the history prices it.
+fn amendsum_memory_holder(
+    card: &busbar_kernel::config::card::RateCardFields,
+) -> &'static RootHistory {
+    let holder: &'static RootHistory = Box::leak(Box::default());
+    let _ = holder.apply(
+        crate::root::rate_card_history::rate_card_of(&card.with_sums_recorded()),
+        0,
+    );
+    holder
+}
+
+/// Amend `[0, AMENDSUM_UNTIL)` of `lane` with `cells`, in that order; the digest of the card the
+/// amendment sealed.
+async fn amendsum_amend(holder: &RootHistory, lane: &str, cells: &[(&str, u64)]) -> [u8; 32] {
+    let mut sealed = None;
+    holder
+        .amend(
+            &super::Correction {
+                effective_from: 0,
+                effective_until: Some(AMENDSUM_UNTIL),
+                appended_at: 20_000,
+                author: busbar_kernel_ledger::cost::Author::Amend {
+                    reason_hash: [9; 32],
+                },
+                cells: cells
+                    .iter()
+                    .map(|(class, nanos)| {
+                        (
+                            busbar_kernel_ledger::cost::LaneClass::new(lane, *class),
+                            *nanos,
+                        )
+                    })
+                    .collect(),
+                fee: None,
+                fee_plane: None,
+            },
+            |card, _| {
+                sealed = Some(card.digest());
+                Ok::<(), ()>(())
+            },
+        )
+        .await
+        .expect("the amendment lands");
+    sealed.expect("the amendment sealed a card")
+}
+
+/// Each class of `expected` is priced at exactly its rate on `lane` at `at` (never unpriced).
+fn amendsum_priced(holder: &RootHistory, lane: &str, at: u64, expected: &[(&str, u64)]) {
+    let history = holder.history().expect("a history");
+    let view = history.current();
+    let (_, card) = view.rate_card_at(at).expect("a card covers the instant");
+    for (class, nanos) in expected {
+        assert_eq!(
+            card.lane_pricing(lane).class_price(class),
+            busbar_kernel_ledger::cost::ClassPrice::Nanos(*nanos),
+            "{class} at {at}"
+        );
+    }
+}
+
+/// The stored amendment entry.
+fn amendsum_entry(
+    holder: &RootHistory,
+) -> busbar_kernel::governance::persistence::prices::StoredEntry {
+    holder
+        .rate_card_store()
+        .expect("the history is kept in the store")
+        .entries()
+        .into_iter()
+        .find(|entry| {
+            matches!(
+                entry.author,
+                busbar_kernel::governance::persistence::prices::EntryAuthor::Amend { .. }
+            )
+        })
+        .expect("the amendment is stored")
+}
+
+/// The amended entry writes each member under its own key and neither writes nor records the sum
+/// on the lane; the card the history prices for the window is the card the amendment sealed.
+fn amendsum_written(holder: &RootHistory, plane: &str, lane: &str, sealed: [u8; 32]) {
+    let entry = amendsum_entry(holder);
+    let units: Vec<String> = entry.card.plane_rate_cards[plane]["m"]
+        .units
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(
+        units,
+        ["gadgets", "widgets"],
+        "each member is its own key; the sum key is gone"
+    );
+    assert!(
+        entry
+            .card
+            .sums
+            .as_ref()
+            .and_then(|sums| sums.get(lane))
+            .is_none_or(|members| !members.contains_key("widget_points")),
+        "the amended entry records no members for a sum it no longer prices: {:?}",
+        entry.card.sums
+    );
+    let history = holder.history().expect("a history");
+    assert_eq!(
+        history
+            .current()
+            .entry_at(AMENDSUM_INSIDE)
+            .expect("the amended entry")
+            .rate_card()
+            .digest(),
+        sealed,
+        "the history prices the card the amendment sealed"
+    );
+}
+
+/// Base: the stored amended entry kept `widget_points` beside the new `widgets` key, so `widgets`
+/// had two rates and `ClassRates::from_pairs` made it unpriced: the window billed 70 (gadgets
+/// only) instead of 180, and the card the history priced was not the card the amendment sealed.
+/// The store-less draft already priced 180 (its card is in classes); it must keep doing so.
+#[tokio::test]
+async fn an_amendment_of_one_member_of_a_priced_sum_reprices_that_member_alone() {
+    const PLANE: &str = "amendsum_member";
+    let (card, lane) = amendsum_plane(PLANE);
+    let core = crate::root::real_store::core().await;
+    let holder = price_holder(core, &card).await;
+    assert_eq!(
+        sumsnap_spend_at(holder, &lane, AMENDSUM_INSIDE, &AMENDSUM_USAGE),
+        140,
+        "the sum prices both members at its rate"
+    );
+    let sealed = amendsum_amend(holder, &lane, &[("widgets", 11)]).await;
+    let memory = amendsum_memory_holder(&card);
+    amendsum_amend(memory, &lane, &[("widgets", 11)]).await;
+    for holder in [holder, memory] {
+        amendsum_priced(
+            holder,
+            &lane,
+            AMENDSUM_INSIDE,
+            &[("widgets", 11), ("gadgets", 7)],
+        );
+        amendsum_priced(
+            holder,
+            &lane,
+            AMENDSUM_OUTSIDE,
+            &[("widgets", 7), ("gadgets", 7)],
+        );
+        assert_eq!(
+            sumsnap_spend_at(holder, &lane, AMENDSUM_INSIDE, &AMENDSUM_USAGE),
+            10 * 11 + 10 * 7,
+            "inside the window: the amended member at its new rate, the other at the sum's"
+        );
+        assert_eq!(
+            sumsnap_spend_at(holder, &lane, AMENDSUM_OUTSIDE, &AMENDSUM_USAGE),
+            20 * 7,
+            "outside the window the sum is untouched"
+        );
+    }
+    amendsum_written(holder, PLANE, &lane, sealed);
+}
+
+/// Base: after a restart on the same store, and from the stored entry's bytes read back, the
+/// amended window billed 70 instead of 180 (`widgets` unpriced: the stored entry priced it twice).
+#[tokio::test]
+async fn an_amendment_of_one_member_of_a_priced_sum_survives_a_restart_and_a_reread() {
+    const PLANE: &str = "amendsum_restart";
+    let (card, lane) = amendsum_plane(PLANE);
+    let core = crate::root::real_store::core().await;
+    let holder = price_holder(core.clone(), &card).await;
+    let sealed = amendsum_amend(holder, &lane, &[("widgets", 11)]).await;
+    let restarted = price_holder(core, &card).await;
+    amendsum_priced(
+        restarted,
+        &lane,
+        AMENDSUM_INSIDE,
+        &[("widgets", 11), ("gadgets", 7)],
+    );
+    amendsum_priced(
+        restarted,
+        &lane,
+        AMENDSUM_OUTSIDE,
+        &[("widgets", 7), ("gadgets", 7)],
+    );
+    assert_eq!(
+        sumsnap_spend_at(restarted, &lane, AMENDSUM_INSIDE, &AMENDSUM_USAGE),
+        10 * 11 + 10 * 7
+    );
+    assert_eq!(
+        sumsnap_spend_at(restarted, &lane, AMENDSUM_OUTSIDE, &AMENDSUM_USAGE),
+        20 * 7
+    );
+    amendsum_written(restarted, PLANE, &lane, sealed);
+
+    let entry = amendsum_entry(restarted);
+    let reread = busbar_kernel::governance::persistence::prices::StoredEntry::from_value(
+        entry.key,
+        &entry.value(),
+    )
+    .expect("the amended entry reads back");
+    let rebuilt = crate::root::rate_card_history::rate_card_of(&reread.card);
+    assert_eq!(
+        sumsnap_spend(&rebuilt, &lane, &AMENDSUM_USAGE),
+        10 * 11 + 10 * 7,
+        "the stored bytes price the amendment the same on every node"
+    );
+    assert_eq!(rebuilt.digest(), sealed);
+}
+
+/// One correction naming the sum AND one of its members, in either order: deterministic and
+/// never double-priced. The sum's cell sets the sum's rate first; the member's explicit rate then
+/// wins for that member and the sum's (new) rate applies to every other member, each under its own
+/// key. Base: the stored entry priced `widgets` twice (unpriced), billing 130 instead of 240; the
+/// store-less draft set a cell for the sum's name (a class nothing ledgers) and left `gadgets` at
+/// the old 7, billing 180 instead of 240.
+#[tokio::test]
+async fn an_amendment_naming_a_sum_and_one_member_prices_the_member_explicitly_and_the_rest_at_the_sum(
+) {
+    const PLANE: &str = "amendsum_both";
+    let (card, lane) = amendsum_plane(PLANE);
+    let orders: [[(&str, u64); 2]; 2] = [
+        [("widget_points", 13), ("widgets", 11)],
+        [("widgets", 11), ("widget_points", 13)],
+    ];
+    for cells in orders {
+        let core = crate::root::real_store::core().await;
+        let holder = price_holder(core, &card).await;
+        let sealed = amendsum_amend(holder, &lane, &cells).await;
+        let memory = amendsum_memory_holder(&card);
+        amendsum_amend(memory, &lane, &cells).await;
+        for holder in [holder, memory] {
+            amendsum_priced(
+                holder,
+                &lane,
+                AMENDSUM_INSIDE,
+                &[("widgets", 11), ("gadgets", 13)],
+            );
+            amendsum_priced(
+                holder,
+                &lane,
+                AMENDSUM_OUTSIDE,
+                &[("widgets", 7), ("gadgets", 7)],
+            );
+            assert_eq!(
+                sumsnap_spend_at(holder, &lane, AMENDSUM_INSIDE, &AMENDSUM_USAGE),
+                10 * 11 + 10 * 13,
+                "{cells:?}: the member at its explicit rate, the rest at the sum's new rate"
+            );
+            assert_eq!(
+                sumsnap_spend_at(holder, &lane, AMENDSUM_OUTSIDE, &AMENDSUM_USAGE),
+                20 * 7
+            );
+        }
+        amendsum_written(holder, PLANE, &lane, sealed);
+    }
+}
