@@ -747,7 +747,10 @@ macro_rules! plugin {
                     ::core::option_env!("BUSBAR_PLUGIN_NAME"),
                     ::core::env!("CARGO_PKG_NAME"),
                 ),
-                version: ::core::env!("CARGO_PKG_VERSION"),
+                version: $crate::stamp::pick_version(
+                    ::core::env!("CARGO_PKG_VERSION"),
+                    ::core::option_env!("BUSBAR_RELEASE_VERSION"),
+                ),
                 build_id: ::core::option_env!("BUSBAR_BUILD_ID"),
                 crypto: $crate::plugin!(@if [$($oop)?] { ::core::env!("BUSBAR_PLUGIN_CRYPTO") } { "host" }),
             });
