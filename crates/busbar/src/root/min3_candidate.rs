@@ -477,7 +477,8 @@ fn native_served(
                 money,
                 Arc::clone(governance),
                 node.kernel_and_keys().1,
-                Arc::new(busbar_kernel::plane_driver::CoreAudit),
+                // A unit's audit rows stay in its custody until it retires (PERF-1-AUDIT C.2).
+                Arc::clone(&post) as Arc<dyn busbar_kernel::plane_driver::AuditSink>,
             )
             .with_journal(Arc::clone(&post) as Arc<dyn busbar_kernel::plane_driver::HookJournal>),
         );
