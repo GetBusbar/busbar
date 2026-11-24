@@ -1574,11 +1574,21 @@ impl Registry {
             .chain(described.paths(tag::D_TRUST_PATH))
             .collect();
         let ref_paths: Vec<&str> = described.paths(tag::D_REF_PATH).collect();
+        // Core's own values core writes into the bag (the plane's D_PUBLIC_URL_PATH = core's `public_url`, which
+        // the operator wrote in core's settings): echoed back unchanged at that position they add no host.
+        let core_written: Vec<(&str, &str)> = match s.public_url {
+            Some(url) if described.kind == KindCode::Plane => described
+                .paths(busbar_plugin_abi::plane::tag::D_PUBLIC_URL_PATH)
+                .map(|pointer| (pointer, url))
+                .collect(),
+            _ => Vec::new(),
+        };
         if let Some(pointer) = crate::instance::operator_hosts::introduced_host(
             operator.as_ref(),
             &settled,
             &opaque,
             &ref_paths,
+            &core_written,
         ) {
             return Err(introduced_host_refused(s.name, &pointer));
         }
