@@ -226,13 +226,52 @@ fn client_identity(
     let Some(leaf) = cert_chain.first() else {
         return Err(NOT_AN_IDENTITY);
     };
-    let key = PrivateKeyDer::from_pem_slice(pem).map_err(|_| NOT_AN_IDENTITY)?;
-    busbar_contract::crypto::tls::identity_keys_match(&CertificateDer::from(leaf.as_slice()), &key)
+    let (kind, der) = private_key_der(pem).ok_or(NOT_AN_IDENTITY)?;
+    {
+        // A borrowed view of the held buffer: the match reads it in place, no copy of ours.
+        use rustls_pki_types::pem::SectionKind;
+        let der = der.expose(&seal).as_slice();
+        let key = match kind {
+            SectionKind::RsaPrivateKey => PrivateKeyDer::Pkcs1(der.into()),
+            SectionKind::EcPrivateKey => PrivateKeyDer::Sec1(der.into()),
+            _ => PrivateKeyDer::Pkcs8(der.into()),
+        };
+        busbar_contract::crypto::tls::identity_keys_match(
+            &CertificateDer::from(leaf.as_slice()),
+            &key,
+        )
         .map_err(|_| NOT_ITS_KEY)?;
+    }
     Ok(busbar_contract::transport::trust::ClientIdentity {
         cert_chain,
-        private_key: busbar_contract::Secret::new(key.secret_der().to_vec()),
+        private_key: der,
     })
+}
+
+/// The first private key section of `pem` (PKCS#8, PKCS#1 or SEC1): its kind and its decoded DER, MOVED into
+/// wiping storage (the decoded buffer itself, never a copy). Every other section decoded on the way is wiped as it
+/// drops, and so is the key on every refusal after this.
+fn private_key_der(
+    pem: &[u8],
+) -> Option<(
+    rustls_pki_types::pem::SectionKind,
+    busbar_contract::Secret<Vec<u8>>,
+)> {
+    use rustls_pki_types::pem::{PemObject as _, SectionKind};
+    type Section = (SectionKind, Vec<u8>);
+    for section in <Section>::pem_slice_iter(pem) {
+        let Ok((kind, der)) = section else {
+            return None;
+        };
+        let der = busbar_contract::Secret::new(der);
+        if matches!(
+            kind,
+            SectionKind::PrivateKey | SectionKind::RsaPrivateKey | SectionKind::EcPrivateKey
+        ) {
+            return Some((kind, der));
+        }
+    }
+    None
 }
 
 /// How a configured upstream reads as the plane's `Target` (§6.1): an upstream the instance's table names is a
