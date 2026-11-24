@@ -4,6 +4,7 @@
 use super::{
     BUCKET_BUDGET_REMAINING_CENTS, BUCKET_SPEND_CENTS, BUCKET_UNITS, GOVERNED_ADMISSIONS_LIVE,
     KEY_SPEND_CENTS, KEY_UNITS_TOTAL, UNIT_CHECKPOINTS_TERMINAL,
+    UNIT_CHECKPOINTS_TERMINAL_OLDEST_AGE_SECONDS,
 };
 use crate::diagnostics::{
     diag_debug, diag_warn, METRICS_KEY_GAUGE_LIMIT_EXCEEDED,
@@ -95,6 +96,10 @@ pub(super) async fn refresh_governance_gauges(
     // The admission gate first: in memory, so a store outage below never hides it.
     let gate = gov.admissions();
     set_gauge(metrics::gauge!(UNIT_CHECKPOINTS_TERMINAL), gate.terminal());
+    set_gauge(
+        metrics::gauge!(UNIT_CHECKPOINTS_TERMINAL_OLDEST_AGE_SECONDS),
+        gate.terminal_oldest_age_secs(now),
+    );
     set_gauge(metrics::gauge!(GOVERNED_ADMISSIONS_LIVE), gate.live());
     let keys = match gov.all_keys_async().await {
         Ok(ks) => ks,

@@ -99,8 +99,6 @@ pub mod duration;
 pub mod export_calls;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod export_stream;
-/// HOST-SIDE: core's own, not part of the plugin interface; a plugin-facing module never names it.
-pub mod framing_scope;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod grammar;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.

@@ -9,7 +9,7 @@ pub use busbar_plugin_abi::need::need::{
     credential_mint, credential_revoke, decode_credential_answer, CredentialResult,
 };
 use busbar_plugin_abi::plane::{self, tag};
-use busbar_plugin_abi::records::{tag as generic, Full, Pod, RecErr, Records, U32Rec, Writer};
+use busbar_plugin_abi::records::{tag as generic, Full, RecErr, Records, U32Rec, Writer};
 use busbar_plugin_abi::types::Pair;
 use zerocopy::IntoBytes;
 
