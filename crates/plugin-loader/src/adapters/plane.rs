@@ -296,6 +296,14 @@ pub fn decode_describe(
     methods: u64,
     facts: u64,
 ) -> Result<PlaneDescribe, DescribeInvalid> {
+    // CN1 (designer ruling DELETE): attempt usage and prepared estimates are not served. A plane
+    // that declares either fact is refused at load, and the refusal names the fact.
+    if facts & p::FB_ATTEMPT_USAGE != 0 {
+        return Err(DescribeInvalid("describe.attempt_usage"));
+    }
+    if facts & p::FB_PREPARED_ESTIMATES != 0 {
+        return Err(DescribeInvalid("describe.prepared_estimates"));
+    }
     let mut d = PlaneDescribe::default();
     // The two class lists grow here as the describe is read and become the describe's shared
     // lists once it is whole.

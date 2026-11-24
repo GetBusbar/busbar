@@ -683,3 +683,51 @@ async fn selected_priced_session_checks_the_exact_hard_and_finish_boundaries() {
         }
     }
 }
+
+/// A SELECTED SESSION IS NEVER SERVED UNPRICED. The plane declares `gadgets` as a session class;
+/// session usage is filed on the session origin's lane, and the request's present rate card cannot
+/// price `gadgets` there. The group has no money limit, so no checkpoint would ever ask for a price:
+/// the admission itself refuses the unit with its named code, before any hold or checkpoint. With
+/// no rate card at all (billing off, as for an ordinary unit) the same unit is admitted.
+#[tokio::test]
+async fn a_selected_session_that_cannot_be_priced_is_refused_at_admission() {
+    use busbar_kernel_ledger::cost::UnitRate;
+    let mut rig = rig("sel-session-unpriced", 10).await;
+    let groups = std::collections::BTreeMap::from([(
+        "g".to_string(),
+        GroupCfg {
+            enabled: true,
+            limits: vec![busbar_contract::yaml::from_str::<LimitCfg>(&format!(
+                "{{ budget: 10, of: {SUM}, per: month }}"
+            ))
+            .unwrap()],
+            ..Default::default()
+        },
+    )]);
+    let rates = std::collections::BTreeMap::from([(
+        crate::plane_driver::port::PortSeat::instance_lane(INSTANCE).to_string(),
+        crate::config::RateEntryCfg {
+            units: std::collections::BTreeMap::from([(
+                "gadgets".into(),
+                UnitRate::from_whole_micros(10_000).unwrap(),
+            )]),
+        },
+    )]);
+    rig.cost = Arc::new(CostBasis::resolve_parts(Some(&rates), 0, &groups));
+    let (refused_unit, _refused_lease) = context(&rig, 395);
+    let refused = admit(&rig, &refused_unit, 3).err();
+    assert!(
+        matches!(refused, Some(NativeAdmissionError::SelectedSessionUnpriced)),
+        "{refused:?}"
+    );
+    let key = UnitKey::new(refused_unit.unit());
+    assert!(
+        rig.money.shard(key).get(&key).is_none(),
+        "no unit is opened"
+    );
+    assert_eq!(used(&rig.gov), (n(0), n(0)), "no estimate is held");
+
+    rig.cost = budget(10);
+    let (context, _lease) = context(&rig, 396);
+    assert!(admit(&rig, &context, 3).is_ok(), "billing off admits it");
+}
