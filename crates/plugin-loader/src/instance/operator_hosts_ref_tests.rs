@@ -572,3 +572,91 @@ fn validate_reports_a_deferred_endpoint_as_not_judged() {
     assert!(notes[0].contains("auth.reach"), "{}", notes[0]);
     assert_no_value(notes[0], "the note");
 }
+
+/// The production registry of [`registry`] with an `env` secret image admitted under `signer`: the module the
+/// fixture reference names.
+fn registry_with_env(custody: &Arc<Custody>, signer: crate::admit::Signer) -> Registry {
+    let process = crate::test_host::shared_process().expect("the process plugin resources");
+    let mut images = ImagesBuilder::new(
+        &busbar_plugin_abi::host_side::host_vt::HOST,
+        Arc::clone(process.slots()),
+        Ceilings::DEFAULT,
+    );
+    for plugin in [&at_secret::PLUGIN, &at_ref::PLUGIN] {
+        let admitted =
+            crate::test_host::admit_linked(plugin).expect("the linked auth image admits");
+        images.admit(admitted).expect("the auth image is added");
+    }
+    images
+        .admit_described(
+            "env",
+            &[0; 64],
+            &[],
+            signer,
+            crate::instance::Described {
+                kind: crate::instance::KindCode::Secret,
+                methods: 0,
+                facts: 0,
+                items: Vec::new(),
+                schema: None,
+                metrics: Vec::new(),
+            },
+        )
+        .expect("the env secret image is added");
+    Registry::new(
+        images.finish(),
+        Arc::clone(custody) as Arc<dyn ConfigBinder>,
+        Arc::clone(process.ids()),
+    )
+}
+
+/// R1-CHECK-ENDPOINTS point 3: only operator-written values count. A reference resolved through a dropped-in
+/// secret image yields a value that plugin produced: it names nothing and is not even resolved for the
+/// comparison (the thing checked must not write its own allow-list). A compiled-in source still counts.
+#[test]
+fn a_reference_through_a_dropped_in_secret_source_names_no_host() {
+    let run = |signer: crate::admit::Signer| {
+        let custody = Arc::new(Custody {
+            frozen: Mutex::new(Vec::new()),
+        });
+        let registry = registry_with_env(&custody, signer);
+        let source = Arc::new(Source {
+            value: Some(VALUE),
+            calls: AtomicUsize::new(0),
+        });
+        let refs: Arc<dyn RefSource> = Arc::clone(&source) as Arc<dyn RefSource>;
+        let config = br#"{"url":{"env":"OPS_DB_URL"},"declare":"named"}"#;
+        let result = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("runtime")
+            .block_on(registry.check_endpoints_with_refs(&spec(AT_SECRET, config), &refs));
+        (result, source.calls.load(Ordering::SeqCst))
+    };
+    let dropped = crate::admit::Signer::Dropped {
+        verdict: crate::sign::Verdict::Trusted {
+            publisher: "acme".into(),
+            first_party: false,
+        },
+        proof: busbar_artifact_metadata::rows::Verification::default(),
+    };
+    let (refused, resolves) = run(dropped);
+    match refused {
+        Err(OpenError::Config { code, text, .. }) => {
+            assert_eq!(code, R_CONFIG, "{text}");
+            assert!(
+                text.starts_with("auth.reach (module reach-secret-position) declares"),
+                "{text}"
+            );
+            assert_no_value(&text, "the refusal");
+        }
+        other => panic!("a dropped-in source's value names no host: {other:?}"),
+    }
+    assert_eq!(
+        resolves, 0,
+        "a dropped-in source is not resolved for the comparison"
+    );
+    let (linked, resolves) = run(crate::admit::Signer::Linked);
+    assert!(linked.is_ok(), "a compiled-in source counts: {linked:?}");
+    assert_eq!(resolves, 1);
+}
