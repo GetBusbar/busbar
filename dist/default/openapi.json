@@ -12133,6 +12133,7 @@
               ]
             },
             "text": {
+              "description": "The plugin's own words, scrubbed: lossy UTF-8, at most 512 characters, control and bidirectional format characters removed; never in `message`. On `plugin_rejected` from a plane admin route the status is core's closed map: 400, 403, 404, 409, 412, 413, 415, 422 and 429 kept, any other 4xx (401 and 407 included) 400.",
               "type": [
                 "string",
                 "null"
@@ -12475,6 +12476,40 @@
         "retryable": false
       },
       "plugin_rejected": {
+        "also": [
+          {
+            "code": "forbidden",
+            "http": 403
+          },
+          {
+            "code": "not_found",
+            "http": 404
+          },
+          {
+            "code": "conflict",
+            "http": 409
+          },
+          {
+            "code": "invalid_request",
+            "http": 412
+          },
+          {
+            "code": "request_too_large",
+            "http": 413
+          },
+          {
+            "code": "invalid_request",
+            "http": 415
+          },
+          {
+            "code": "invalid_request",
+            "http": 422
+          },
+          {
+            "code": "rate_limited",
+            "http": 429
+          }
+        ],
         "code": "invalid_request",
         "details_schema": {
           "properties": {
@@ -12491,6 +12526,7 @@
               ]
             },
             "text": {
+              "description": "The plugin's own words, scrubbed: lossy UTF-8, at most 512 characters, control and bidirectional format characters removed; never in `message`. On `plugin_rejected` from a plane admin route the status is core's closed map: 400, 403, 404, 409, 412, 413, 415, 422 and 429 kept, any other 4xx (401 and 407 included) 400.",
               "type": [
                 "string",
                 "null"
