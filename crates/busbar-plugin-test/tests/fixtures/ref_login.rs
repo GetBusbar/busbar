@@ -15,7 +15,9 @@
 //!   `ok.` + L_NONCE; otherwise it answers the configured subject (and group). So a host that forwards a
 //!   foreign state, drops or swaps the sealed STATE, or loses the nonce fails the login.
 //! - [`RefLoginCredential`] (M_LOGIN + FB_LOGIN_CREDENTIAL). CREDENTIAL with `alice` / `right` answers the
-//!   subject `alice` in group `eng`; anything else is REFUSED BAD_CREDENTIAL.
+//!   subject `alice` in group `eng`; anything else is REFUSED BAD_CREDENTIAL. An optional `url` names a directory
+//!   as busbar-auth-ldap's `url` does, and `check` states it as the one OPEN endpoint the way that image states
+//!   it (`ldaps://` TLS_REQUIRED, plain `ldap://` TLS_NONE), so core judges its transport. The image never dials it.
 //!
 //! Each image appends one line to a file under its `capture_to` directory per call the host makes of the step
 //! that judges a login (`complete.calls` for COMPLETE, `credential.calls` for CREDENTIAL), before it judges, so a
@@ -29,7 +31,8 @@ use busbar_plugin_abi::auth::{self, tag as auth_tag};
 use busbar_plugin_abi::fail::refused::{R_CONFIG, R_INVALID};
 use busbar_plugin_abi::fail::{failed, Fail};
 use busbar_plugin_abi::host::{ct_eq, Host};
-use busbar_plugin_abi::need::ChainBytes;
+use busbar_plugin_abi::need::need_flag::{TLS_NONE, TLS_REQUIRED};
+use busbar_plugin_abi::need::{egress, ChainBytes};
 use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
 use busbar_plugin_abi::records::{tag as record, Records, Reply, Writer};
 use busbar_plugin_abi::Auth;
@@ -49,7 +52,7 @@ pub const COMPLETE_CALLS: &str = "complete.calls";
 pub const CREDENTIAL_CALLS: &str = "credential.calls";
 
 const REDIRECT_SCHEMA: &str = r#"{"type":"object","required":["subject","capture_to"],"additionalProperties":false,"properties":{"subject":{"type":"string","minLength":1},"group":{"type":"string","minLength":1},"capture_to":{"type":"string","minLength":1},"authorize_url":{"type":"string","minLength":1},"answer_url":{"type":"string","minLength":1}}}"#;
-const CREDENTIAL_SCHEMA: &str = r#"{"type":"object","required":["capture_to"],"additionalProperties":false,"properties":{"capture_to":{"type":"string","minLength":1}}}"#;
+const CREDENTIAL_SCHEMA: &str = r#"{"type":"object","required":["capture_to"],"additionalProperties":false,"properties":{"capture_to":{"type":"string","minLength":1},"url":{"type":"string","minLength":1}}}"#;
 
 /// The settings as a flat text map; any other shape is refused R_CONFIG with `rule`.
 fn bag(config: &[u8], rule: &'static str) -> Result<HashMap<String, String>, Fail> {
@@ -273,20 +276,49 @@ impl Auth for RefLoginRedirect {
 /// The credential login image.
 pub struct RefLoginCredential {
     capture_to: PathBuf,
+    /// The directory `url` names, as the OPEN endpoint `check` states it: `host:port` and the TLS mode.
+    directory: Option<(String, u32)>,
 }
 
-const CREDENTIAL_RULE: &str = "config must be {\"capture_to\": absolute directory}";
+const CREDENTIAL_RULE: &str = "config must be {\"capture_to\": absolute directory, \"url\"?: ldap://host[:port] or ldaps://host[:port]}";
+
+/// A directory URL read as busbar-auth-ldap reads its scheme: `ldaps://` is TLS_REQUIRED (port 636 when none is
+/// written), plain `ldap://` is TLS_NONE (port 389). Any other form is refused.
+fn directory_of(url: &str) -> Result<(String, u32), Fail> {
+    let (rest, tls, port) = if let Some(rest) = url.strip_prefix("ldaps://") {
+        (rest, TLS_REQUIRED, "636")
+    } else if let Some(rest) = url.strip_prefix("ldap://") {
+        (rest, TLS_NONE, "389")
+    } else {
+        return Err(Fail::refused_because(R_CONFIG, CREDENTIAL_RULE));
+    };
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    if authority.is_empty() || authority.contains('/') {
+        return Err(Fail::refused_because(R_CONFIG, CREDENTIAL_RULE));
+    }
+    let dest = if authority.contains(':') {
+        authority.to_owned()
+    } else {
+        format!("{authority}:{port}")
+    };
+    Ok((dest, tls))
+}
 
 fn read_credential(config: &[u8]) -> Result<RefLoginCredential, Fail> {
     let mut bag = bag(config, CREDENTIAL_RULE)?;
     let Some(capture_to) = bag.remove("capture_to") else {
         return Err(Fail::refused_because(R_CONFIG, CREDENTIAL_RULE));
     };
+    let directory = match bag.remove("url") {
+        Some(url) => Some(directory_of(&url)?),
+        None => None,
+    };
     if !bag.is_empty() {
         return Err(Fail::refused_because(R_CONFIG, CREDENTIAL_RULE));
     }
     Ok(RefLoginCredential {
         capture_to: capture_dir(capture_to, CREDENTIAL_RULE)?,
+        directory,
     })
 }
 
@@ -320,8 +352,13 @@ impl Open for RefLoginCredential {
         Ok(image)
     }
 
-    fn check(_h: &Host, config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
-        read_credential(config).map(|_| ())
+    /// States the directory `url` names, as busbar-auth-ldap does; whether it is admitted is core's verdict.
+    fn check(_h: &Host, config: &[u8], ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+        let image = read_credential(config)?;
+        if let Some((dest, tls)) = &image.directory {
+            ends.open(dest, *tls, egress::OPERATOR_INFRASTRUCTURE);
+        }
+        Ok(())
     }
 
     fn describe(d: &mut Describe<'_>) {
