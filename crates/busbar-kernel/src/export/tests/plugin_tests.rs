@@ -1315,7 +1315,12 @@ async fn capture_drain_includes_projection_already_entered_before_fence() {
 async fn projection_panic_after_an_accepted_sink_keeps_integrity_and_incomplete_capture() {
     let (mut exports, seen, _, _) = held_capture().await;
     let (second, second_seen) = double();
-    let (s, _) = opened("second-capture", second).await;
+    let (mut s, _) = opened("second-capture", second).await;
+    // A projection of its own, so the second sink renders its own record (a shared one is rendered once).
+    s.projection = Projection::for_test(
+        &[ExportStream::Logs],
+        &[busbar_contract::export_calls::codes::ExportField::Outcome],
+    );
     start_one(&s);
     Arc::get_mut(&mut exports).unwrap().sinks.push(s);
     let mut rendered = 0;
