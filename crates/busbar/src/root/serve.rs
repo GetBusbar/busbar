@@ -70,7 +70,6 @@ fn kernel(
         ),
         judge: dest,
     })
-    .with_mono_clock(Arc::new(busbar_kernel::store::monotonic_ns))
 }
 
 /// Mint authority retained by the serving generation that admitted the unit.
