@@ -1005,18 +1005,26 @@ fn page_of(mut view: Vec<Placed<'_>>, query: &AuditQuery<'_>) -> crate::audit_ri
         late_passes(&view, evidence, behind_cursor)
     });
     let mut chosen: Vec<Placed<'_>> = Vec::with_capacity(limit.min(view.len()));
+    // The view index of each row served past the cursor, and, in one chain's view, the re-read's
+    // state after each late row served (so each event id resumes exactly after its row).
+    let mut chosen_at: Vec<usize> = Vec::new();
+    let mut late_marks: Vec<(cursor::ForkPass, bool)> = Vec::new();
     let mut has_more = false;
     'late: for pass in &mut passes {
         while let Some(&i) = pass.rows.get(pass.walked) {
             let placed = view[i];
-            if query_admits(query, placed.entry) {
-                if chosen.len() == limit {
-                    has_more = true;
-                    break 'late;
-                }
-                chosen.push(placed);
+            let admitted = query_admits(query, placed.entry);
+            if admitted && chosen.len() == limit {
+                has_more = true;
+                break 'late;
             }
             pass.walk(placed.entry);
+            if admitted {
+                chosen.push(placed);
+                if chain_view {
+                    late_marks.push((pass.state.clone(), pass.done()));
+                }
+            }
         }
     }
     let late_rows = chosen.len();
@@ -1026,14 +1034,14 @@ fn page_of(mut view: Vec<Placed<'_>>, query: &AuditQuery<'_>) -> crate::audit_ri
             .increment(late_rows as u64);
     }
     if !has_more {
-        let mut order = view.iter();
+        let mut order = view.iter().enumerate();
         loop {
             let next = if query.descending {
                 order.next_back()
             } else {
                 order.next()
             };
-            let Some(placed) = next else { break };
+            let Some((i, placed)) = next else { break };
             if (query.after.is_none() || past(placed) == wanted)
                 && query_admits(query, placed.entry)
             {
@@ -1042,19 +1050,23 @@ fn page_of(mut view: Vec<Placed<'_>>, query: &AuditQuery<'_>) -> crate::audit_ri
                     break;
                 }
                 chosen.push(*placed);
+                chosen_at.push(i);
             }
         }
     }
     // An ascending cursor carries the evidence of what this page handed over, at its position: the
     // last row past the old cursor it served, or the old cursor when it served late rows only.
-    let cursor_at = |at: AuditPosition| -> AuditPosition {
-        let evidence = evidence_at(
+    let evidence_of = |at: &AuditPosition| -> cursor::CursorEvidence {
+        evidence_at(
             &view,
-            |placed| past_of(placed, &at, chain_view) != Ordering::Greater,
+            |placed| past_of(placed, at, chain_view) != Ordering::Greater,
             behind_cursor,
             prior,
             &passes,
-        );
+        )
+    };
+    let cursor_at = |at: AuditPosition| -> AuditPosition {
+        let evidence = evidence_of(&at);
         AuditPosition {
             fleet_resume: None,
             evidence: Some(Box::new(evidence)),
@@ -1062,6 +1074,42 @@ fn page_of(mut view: Vec<Placed<'_>>, query: &AuditQuery<'_>) -> crate::audit_ri
         }
     };
     let mut positions: Vec<AuditPosition> = chosen.iter().map(Placed::position).collect();
+    if chain_view && !query.descending {
+        // One chain's view is what a live stream reads: every event id is a full cursor, so a
+        // reader reconnecting after any event resumes exactly after it (nothing repeated, nothing
+        // skipped). A late row's id is the old cursor with the re-read advanced past that row.
+        let chain = query.chain.unwrap_or_default();
+        let held = prior.and_then(|evidence| evidence.chain(chain));
+        for (slot, (state, done)) in positions.iter_mut().zip(&late_marks) {
+            let Some(after) = &query.after else { break };
+            let evidence = if *done {
+                evidence_of(after)
+            } else {
+                cursor::CursorEvidence {
+                    chains: vec![carried(chain, held, state.clone())],
+                }
+            };
+            *slot = AuditPosition {
+                fleet_resume: None,
+                evidence: Some(Box::new(evidence)),
+                ..after.clone()
+            };
+        }
+        // A row past the cursor: its evidence is recomputed, unless every row up to it extends
+        // the line the previous event's evidence heads (the common case: one cheap step per row).
+        let mut previous: Option<(usize, u64, cursor::CursorEvidence)> = None;
+        for (slot, &i) in positions[late_rows..].iter_mut().zip(&chosen_at) {
+            let extended = previous
+                .take()
+                .and_then(|(from, seq, evidence)| extend_line(&view, from, i, seq, evidence));
+            let evidence = match extended {
+                Some(evidence) => evidence,
+                None => evidence_of(slot),
+            };
+            previous = Some((i, view[i].entry.seq, evidence.clone()));
+            slot.evidence = Some(Box::new(evidence));
+        }
+    }
     let mut last_position = positions.last().cloned();
     let mut scanned_to = view.last().map(Placed::position);
     if !query.descending {
@@ -1071,13 +1119,13 @@ fn page_of(mut view: Vec<Placed<'_>>, query: &AuditQuery<'_>) -> crate::audit_ri
                 (false, Some(after)) => Some(after.clone()),
                 (false, None) => None,
             };
-            last_position = at.map(cursor_at);
+            last_position = at.map(&cursor_at);
             if let (Some(slot), Some(at)) = (positions.last_mut(), &last_position) {
                 // A live stream's last event of a page names this full cursor.
                 slot.clone_from(at);
             }
         } else if !has_more {
-            scanned_to = scanned_to.map(cursor_at);
+            scanned_to = scanned_to.map(&cursor_at);
         }
     }
     let overflow = passes
@@ -1277,13 +1325,7 @@ fn evidence_at<'a>(
         let held = prior.and_then(|evidence| evidence.chain(chain));
         let pass = passes.iter().find(|pass| pass.chain == chain);
         if let Some(pass) = pass.filter(|pass| !pass.done()) {
-            chains.push(cursor::ChainEvidence {
-                chain: chain.to_owned(),
-                head: held.and_then(|held| held.head),
-                forks: held.map_or(0, |held| held.forks),
-                digest: held.map_or([0; 16], |held| held.digest),
-                pass: Some(pass.state.clone()),
-            });
+            chains.push(carried(chain, held, pass.state.clone()));
             continue;
         }
         let newly: Vec<usize> = rows
@@ -1317,6 +1359,52 @@ fn evidence_at<'a>(
         });
     }
     cursor::CursorEvidence { chains }
+}
+
+/// A chain whose re-read is not finished: what the cursor held of it, carried as it stands, with
+/// the re-read's state.
+fn carried(
+    chain: &str,
+    held: Option<&cursor::ChainEvidence>,
+    state: cursor::ForkPass,
+) -> cursor::ChainEvidence {
+    cursor::ChainEvidence {
+        chain: chain.to_owned(),
+        head: held.and_then(|held| held.head),
+        forks: held.map_or(0, |held| held.forks),
+        digest: held.map_or([0; 16], |held| held.digest),
+        pass: Some(state),
+    }
+}
+
+/// One chain's view: `evidence` (that of the cursor at the row `view[from]`, seq `seq`, which
+/// heads the chain's line) moved to the row `view[to]`, when every row after `from` up to `to`
+/// extends that line by one `prev_hash` link: [`evidence_at`] at `to` would then differ only in
+/// the head. `None` otherwise (the caller recomputes it).
+fn extend_line(
+    view: &[Placed<'_>],
+    from: usize,
+    to: usize,
+    mut seq: u64,
+    mut evidence: cursor::CursorEvidence,
+) -> Option<cursor::CursorEvidence> {
+    let [chain] = evidence.chains.as_mut_slice() else {
+        return None;
+    };
+    if chain.pass.is_some() {
+        return None;
+    }
+    let mut head = chain.head?;
+    for placed in view.get(from + 1..=to)? {
+        let entry = placed.entry;
+        if entry.seq <= seq || cursor::row_tag(&entry.prev_hash) != head {
+            return None;
+        }
+        head = cursor::row_tag(&entry.hash);
+        seq = entry.seq;
+    }
+    chain.head = Some(head);
+    Some(evidence)
 }
 
 /// Whether age retention purged rows a reader at `after` had not yet read: a chain's oldest

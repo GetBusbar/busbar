@@ -457,6 +457,27 @@ fn stream_scope(chain: &str) -> String {
     format!("audit-stream.{chain}")
 }
 
+/// `410 cursor_expired`: resume `chain`'s stream from `restart`, named by a tagged v4 id like
+/// every other id this stream hands out.
+fn audit_restart(restart: &AuditPosition, chain: &str) -> Response {
+    let Some(id) = restart.mint(&stream_scope(chain)) else {
+        return busbar_kernel::admin::gate::admin_error_envelope_with(
+            503,
+            "unavailable",
+            None,
+            "the audit stream is unavailable",
+            &json::json!({}),
+        );
+    };
+    busbar_kernel::admin::gate::admin_error_envelope_with(
+        410,
+        "invalid_request",
+        Some("cursor_expired"),
+        "the `Last-Event-ID` is older than the rows still held; resume from `oldest_available`",
+        &json::json!({ "oldest_available": id }),
+    )
+}
+
 /// The audit feed: `GET /audit`'s ascending keyset read of one chain, after the last row served.
 pub(crate) struct AuditFeed {
     chain: String,
@@ -493,18 +514,20 @@ impl AuditFeed {
             }
             return Ok(None);
         }
-        let events = page
-            .items
-            .iter()
-            .zip(&page.positions)
-            .filter_map(|(entry, at)| {
-                Some(Event {
-                    id: at.key_in(&stream_scope(&self.chain)),
+        let scope = stream_scope(&self.chain);
+        let mut events = Vec::with_capacity(page.items.len());
+        for (entry, at) in page.items.iter().zip(&page.positions) {
+            // Every event id is a tagged v4 cursor; one that cannot be minted ends the stream
+            // (Unavailable) rather than name an event by something a reconnect would refuse.
+            let id = at.mint(&scope).ok_or(AuditReadError::Unavailable)?;
+            if let Ok(data) = json::to_vec(entry) {
+                events.push(Event {
+                    id,
                     name: "audit",
-                    data: json::to_vec(entry).ok()?,
-                })
-            })
-            .collect();
+                    data,
+                });
+            }
+        }
         if let Some(last) = page.positions.last() {
             self.after = Some(last.clone());
         }
@@ -605,6 +628,14 @@ pub(crate) async fn audit_stream(
         .map(|key| AuditPosition::parse_in(key, &stream_scope(&chain)))
     {
         None => None,
+        // One cursor format: an id of a form from before v4 is never read; the stream restarts.
+        Some(None) if last.as_deref().is_some_and(AuditPosition::is_legacy_key) => {
+            let start = AuditPosition {
+                chain: chain.clone(),
+                ..AuditPosition::walk_start()
+            };
+            return audit_restart(&start, &chain);
+        }
         Some(None) => {
             return refused(
                 400,
@@ -647,16 +678,7 @@ pub(crate) async fn audit_stream(
         Err(AuditReadError::Unavailable) => {
             return stream_answer(Ended(Some(End::Unavailable)), limit, stall, drain)
         }
-        Err(AuditReadError::Expired(restart)) => {
-            return busbar_kernel::admin::gate::admin_error_envelope_with(
-                410,
-                "invalid_request",
-                Some("cursor_expired"),
-                "the `Last-Event-ID` is older than the rows still held; resume from \
-                 `oldest_available`",
-                &json::json!({"oldest_available": restart.key()}),
-            );
-        }
+        Err(AuditReadError::Expired(restart)) => return audit_restart(&restart, &feed.chain),
         Ok(events) => feed.opened = events.unwrap_or_default(),
     }
     stream_answer(feed, limit, stall, drain)

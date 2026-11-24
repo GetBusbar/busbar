@@ -1969,6 +1969,17 @@ pub(super) async fn get_audit_on_with(
     );
     // The reader scope a feed cursor is tagged for: this read and its filters.
     let scope = format!("audit.{filter}");
+    // Every cursor this read hands out is a tagged `k2`; where the evidence a position carries
+    // does not fit one, none is minted and the read is refused with its published answer.
+    let mint = |at: &AuditPosition| {
+        at.mint(&scope)
+            .map(|key| cursor::encode_key("audit", &filter, &key))
+            .ok_or_else(cursor::capacity)
+    };
+    let restart_at = |at: &AuditPosition| match mint(at) {
+        Ok(restart) => cursor::expired(restart),
+        Err(refused) => refused,
+    };
     let w = ok_or_respond!(boxed cursor::window_with(
         &q,
         header_cursor,
@@ -2006,6 +2017,21 @@ pub(super) async fn get_audit_on_with(
             _ => return invalid("wait: expected 0..30 seconds"),
         },
     };
+    // One cursor format: a `k1` cursor (from before every `/audit` cursor was a tagged `k2`) is
+    // never read. An ascending walk restarts from the published restart answer; a descending one
+    // restarts without `cursor`.
+    if w.legacy {
+        if descending {
+            return err_json_cond(
+                &AdminError::Validation(
+                    "this `cursor` is from before revision 24; restart the walk without `cursor`"
+                        .into(),
+                ),
+                Cond::MalformedCursor,
+            );
+        }
+        return restart_at(&AuditPosition::walk_start());
+    }
     let after = match &w.after {
         None => None,
         Some(key) => match AuditPosition::parse_in(key, &scope) {
@@ -2050,9 +2076,7 @@ pub(super) async fn get_audit_on_with(
                     "the audit Store is unavailable".into(),
                 ))
             }
-            Err(AuditReadError::Expired(restart)) => {
-                return cursor::expired(cursor::encode("audit", &filter, &restart.key()))
-            }
+            Err(AuditReadError::Expired(restart)) => return restart_at(&restart),
             Ok(page) if !page.items.is_empty() || descending || wait == 0 => break page,
             Ok(page) => {
                 let left = deadline.saturating_duration_since(std::time::Instant::now());
@@ -2067,19 +2091,24 @@ pub(super) async fn get_audit_on_with(
     };
     // A list ends with a null cursor. A feed always carries one: past the last row served, or, when
     // nothing matched, past everything scanned, so the next read never repeats a row.
-    let next_cursor = if descending {
+    let minted = if descending {
         page.truncated
             .then_some(page.last_position.as_ref())
             .flatten()
-            .map(|at| cursor::encode_key("audit", &filter, &at.key_in(&scope)))
+            .map(&mint)
+            .transpose()
     } else {
         let past = page
             .last_position
             .clone()
             .or_else(|| page.scanned_to.clone())
             .or_else(|| read.after.clone())
-            .unwrap_or_default();
-        Some(cursor::encode_key("audit", &filter, &past.key_in(&scope)))
+            .unwrap_or_else(AuditPosition::walk_start);
+        mint(&past).map(Some)
+    };
+    let next_cursor = match minted {
+        Ok(next_cursor) => next_cursor,
+        Err(refused) => return refused,
     };
     let mut body = json!(page);
     body["next_cursor"] = json!(next_cursor);
