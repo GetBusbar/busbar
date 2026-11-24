@@ -83,7 +83,7 @@ use crate::governance::{
     LaneCell, ERA_FEE_UNIT, ERA_LANE_SEP,
 };
 use crate::off_path::governance::persistence::node_cells::{
-    self, Counter, MeterCell, NodeRows, UsageCell,
+    self, checked_total, Counter, MeterCell, NodeRows, UsageCell,
 };
 use crate::persistence::facade::CoreStore;
 use crate::persistence::observations::{BudgetTotal, ObservationStore};
@@ -122,7 +122,7 @@ pub async fn bucket_totals(
     window: u64,
 ) -> RecordStoreResult<BucketTotals> {
     let read = BucketRead::of(store, bucket, window).await?;
-    let (plain, dated) = read.with(&read.rows.sum()?)?;
+    let (plain, dated) = read.with(&read.rows.node_sums()?)?;
     let observed = match observation_store(store).await? {
         Some(observations) => observations
             .budget(&crate::plane_driver::observation_budget_id(bucket, window))
@@ -143,7 +143,7 @@ pub async fn bucket_totals(
 /// is refused: its fee evidence (`MeteringPricingV1`) has no slot in the per-node layout yet.
 pub async fn metering_totals(store: &CoreStore, day: u64) -> RecordStoreResult<Vec<MeteringRow>> {
     let shared = store.ledger().list_metering(day).await?;
-    let nodes = node_cells::read_metering(store, day).await?.sum()?;
+    let nodes = node_cells::read_metering(store, day).await?.node_sums()?;
     with_meters(shared, &nodes)
 }
 
@@ -204,46 +204,72 @@ fn node_era(tag: &str) -> RecordStoreResult<Option<&str>> {
     }
 }
 
-/// Signed micro-unit counts per lane, in the order the lanes were first seen (the base's order,
-/// then new lanes as node rows name them).
-struct Lanes(Vec<LaneTokens>);
+/// Micro-unit counts per lane, in the order the lanes were first seen (the base's order, then new
+/// lanes as node rows name them). Each count is kept as its ADDENDS (the frozen base's count, then
+/// every node sum added to it) and totalled once, by [`checked_total`], in [`Lanes::checked`].
+struct Lanes(Vec<(LaneTokens, BTreeMap<String, Vec<i128>>)>);
 
 impl Lanes {
+    fn of(base: &[LaneTokens]) -> Self {
+        Self(
+            base.iter()
+                .map(|row| (row.clone(), BTreeMap::new()))
+                .collect(),
+        )
+    }
+
     fn add(&mut self, lane: &str, unit: &str, count: i128) -> RecordStoreResult<()> {
         if count == 0 {
             return Ok(());
         }
-        let row = match self.0.iter().position(|row| row.lane == lane) {
-            Some(at) => &mut self.0[at],
+        let at = match self.0.iter().position(|(row, _)| row.lane == lane) {
+            Some(at) => at,
             None => {
-                self.0.push(LaneTokens {
-                    scale: COUNT_SCALE,
-                    lane: lane.to_owned(),
-                    usage_units: BTreeMap::new(),
-                });
-                let last = self.0.len() - 1;
-                &mut self.0[last]
+                self.0.push((
+                    LaneTokens {
+                        scale: COUNT_SCALE,
+                        lane: lane.to_owned(),
+                        usage_units: BTreeMap::new(),
+                    },
+                    BTreeMap::new(),
+                ));
+                self.0.len() - 1
             }
         };
+        let (row, added) = &mut self.0[at];
         if row.scale != COUNT_SCALE {
             row.normalize_scale6()
                 .map_err(|error| RecordStoreError::from(format!("usage row scale: {error}")))?;
         }
-        let slot = row.usage_units.entry(unit.to_owned()).or_default();
-        *slot = slot.checked_add(count).ok_or_else(overflow)?;
+        added.entry(unit.to_owned()).or_default().push(count);
         Ok(())
     }
 
+    /// Every count's total (base first, then its added node sums), each checked once.
     fn checked(self) -> RecordStoreResult<Vec<LaneTokens>> {
-        if self
-            .0
-            .iter()
-            .any(|row| row.usage_units.values().any(|count| *count < 0))
-        {
-            return Err(negative());
+        let mut lanes = Vec::with_capacity(self.0.len());
+        for (mut row, mut added) in self.0 {
+            for (unit, count) in &mut row.usage_units {
+                let mut addends = vec![*count];
+                addends.extend(added.remove(unit).unwrap_or_default());
+                *count = checked_total(&addends)?;
+            }
+            for (unit, addends) in added {
+                row.usage_units.insert(unit, checked_total(&addends)?);
+            }
+            lanes.push(row);
         }
-        Ok(self.0)
+        Ok(lanes)
     }
+}
+
+/// A whole counter's reader total: the frozen base and its node addends, summed and checked once
+/// ([`checked_total`]).
+fn whole_total(base: u64, addends: &[i128]) -> RecordStoreResult<u64> {
+    let mut all = Vec::with_capacity(addends.len() + 1);
+    all.push(i128::from(base));
+    all.extend_from_slice(addends);
+    u64::try_from(checked_total(&all)?).map_err(|_| overflow())
 }
 
 fn whole(base: u64, add: i128) -> RecordStoreResult<u64> {
@@ -265,16 +291,16 @@ fn with_node_sums(
     if sums.is_empty() {
         return Ok((plain.clone(), dated.clone()));
     }
-    let (mut requests, mut billable) = (0i128, 0i128);
-    let mut lanes = Lanes(plain.lanes.clone());
-    let mut eras = Lanes(dated.lanes.clone());
+    let (mut requests, mut billable) = (Vec::new(), Vec::new());
+    let mut lanes = Lanes::of(&plain.lanes);
+    let mut eras = Lanes::of(&dated.lanes);
     for (cell, total) in sums {
         let total = *total;
         let era = node_era(&cell.era)?;
         match &cell.counter {
-            Counter::Requests => requests = requests.checked_add(total).ok_or_else(overflow)?,
+            Counter::Requests => requests.push(total),
             Counter::BillableRequests => {
-                billable = billable.checked_add(total).ok_or_else(overflow)?;
+                billable.push(total);
                 if let Some(tag) = era {
                     let micros = total
                         .checked_mul(Count::ONE.micros())
@@ -292,8 +318,8 @@ fn with_node_sums(
         }
     }
     let plain = UsageLedger {
-        requests: whole(plain.requests, requests)?,
-        billable_requests: whole(plain.billable_requests, billable)?,
+        requests: whole_total(plain.requests, &requests)?,
+        billable_requests: whole_total(plain.billable_requests, &billable)?,
         lanes: lanes.checked()?,
     };
     let dated = UsageLedger {
@@ -381,17 +407,14 @@ fn with_meters(
                 "metering row is not at the exact scale",
             ));
         }
-        row.requests = whole(row.requests, sum.requests)?;
-        row.billable_requests = whole(row.billable_requests, sum.billable)?;
+        row.requests = whole_total(row.requests, &[sum.requests])?;
+        row.billable_requests = whole_total(row.billable_requests, &[sum.billable])?;
         for (unit, count) in sum.units {
             if count == 0 {
                 continue;
             }
             let slot = row.usage_units.entry(unit).or_default();
-            *slot = slot.checked_add(count).ok_or_else(overflow)?;
-            if *slot < 0 {
-                return Err(negative());
-            }
+            *slot = checked_total(&[*slot, count])?;
         }
     }
     // `list_metering`'s order.
@@ -723,7 +746,7 @@ async fn others_of(
     node: u64,
 ) -> RecordStoreResult<(BTreeMap<Segment, i128>, BTreeMap<Segment, i128>)> {
     let read = BucketRead::of(store, bucket, window).await?;
-    let (plain, dated) = read.with(&read.rows.sum()?)?;
+    let (plain, dated) = read.with(&read.rows.node_sums()?)?;
     let total = segments(&durable_cell(bucket, plain, dated, window)?, false)?;
     let mut others = total.clone();
     for (cell, count) in read.rows.own(node) {
@@ -777,7 +800,7 @@ impl GovState {
             if !read.rows.own(node).is_empty() {
                 return Err(HydrateRefusal::NodeNotFresh(node));
             }
-            let (plain, dated) = read.with(&read.rows.sum()?)?;
+            let (plain, dated) = read.with(&read.rows.node_sums()?)?;
             self.observed_as_today(&bucket_id, window).await?;
             let mut cell = durable_cell(&bucket_id, plain, dated, window)?;
             reads.buckets.insert(

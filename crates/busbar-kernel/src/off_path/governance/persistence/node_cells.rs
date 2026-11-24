@@ -30,9 +30,10 @@
 //! VALUE: `0x01 | scale(1) | total_i128_be16` (18 bytes). The scale is 0 for request counters
 //! (whole requests) and 6 for unit counters (exact micro-units, `Count` mantissas). Totals are
 //! SIGNED (money doctor decision 1): a correction of usage another node accrued is a negative delta
-//! in the correcting node's own row, so ONE node's row may be negative; only the sum across nodes
-//! never is, and every reader sums before it checks for negatives ([`NodeRows::sum`]). A sum that
-//! leaves i128 is an error, never a wrap or a clamp.
+//! in the correcting node's own row, so ONE node's row may be negative, and so may the sum of every
+//! node's rows; only a reader's TOTAL (the frozen shared base plus that sum, plus any later addend)
+//! never is, checked once in [`checked_total`] after every addend is summed. A sum that leaves
+//! i128 is an error, never a wrap or a clamp.
 use std::collections::{BTreeMap, BTreeSet};
 
 use busbar_contract::{
@@ -405,22 +406,47 @@ pub(crate) fn node_cell_puts<'a, K: NodeCell + 'a>(
     Ok(NodeCellWrite { mutations, totals })
 }
 
+/// The coded error of a negative ledger total ([`checked_total`]).
+pub(crate) const NEGATIVE_TOTAL: &str =
+    "a ledger total (frozen base plus every node's rows) is below zero";
+
+/// THE ONE PLACE a negative ledger total is refused (JOIN2b ruling). A reader's total of one cell
+/// (per bucket, window, lane, unit and era; per metering identity and counter) is the sum of its
+/// ADDENDS: the frozen shared base, the signed sum of every node's rows ([`NodeRows::node_sums`]),
+/// and any later addend of its own kind (correction rows). Only that total may not be negative;
+/// an addend may be (node rows alone may sum negative). A total that leaves i128 is an error,
+/// never a wrap or a clamp.
+pub(crate) fn checked_total(addends: &[i128]) -> RecordStoreResult<i128> {
+    let mut total = 0i128;
+    for addend in addends {
+        total = total.checked_add(*addend).ok_or_else(overflow)?;
+    }
+    if total < 0 {
+        return Err(RecordStoreError::fixed(NEGATIVE_TOTAL));
+    }
+    Ok(total)
+}
+
 /// Every node's row of every cell one read covers: cell -> node -> that node's total.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NodeRows<K> {
     rows: BTreeMap<K, BTreeMap<u64, i128>>,
 }
 impl<K: NodeCell> NodeRows<K> {
-    /// The fleet total per cell: the sum over every node (boot hydrate, admin views). One node's
-    /// row may be negative (signed rows); the sum may not, and is refused when it is.
+    /// The fleet total per cell when every node's rows are its ONLY addend (no frozen base): the
+    /// sum over every node, checked by [`checked_total`]. One node's row may be negative (signed
+    /// rows); the total may not. A reader with a frozen base takes [`Self::node_sums`] instead.
     pub(crate) fn sum(&self) -> RecordStoreResult<BTreeMap<K, i128>> {
-        let sums = self.sum_where(|_| true)?;
-        if sums.values().any(|total| *total < 0) {
-            return Err(RecordStoreError::fixed(
-                "a per-node ledger cell sums below zero across nodes",
-            ));
-        }
-        Ok(sums)
+        self.node_sums()?
+            .into_iter()
+            .map(|(cell, sum)| Ok((cell, checked_total(&[sum])?)))
+            .collect()
+    }
+    /// The signed sum per cell over every node: ONE addend of a reader's total, unchecked for
+    /// sign (it may be negative); the total is checked once all its addends are known
+    /// ([`checked_total`]).
+    pub(crate) fn node_sums(&self) -> RecordStoreResult<BTreeMap<K, i128>> {
+        self.sum_where(|_| true)
     }
     /// Every other node's spend per cell (the per-tick cold read for soft budgets). A partial sum:
     /// it may be negative when this node's own row is above the fleet total.
