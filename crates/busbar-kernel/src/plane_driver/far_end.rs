@@ -127,7 +127,7 @@ pub struct MemberRoute {
     pub spelled: BTreeMap<NeedId, String>,
     /// The need [`Self::ride_messages`] bound as the member's framed ride, kept as it binds it:
     /// what [`Self::message_ride`] answers before the member's own `base_url`. `None` = none bound.
-    pub websocket: Option<NeedId>,
+    pub message_need: Option<NeedId>,
     /// The member's connection's own `insecure_transport.accept` (`UpstreamDef::insecure_transport`): what
     /// every dial to this member is judged by in place of the unit's ([`UnitRoute::accept`], its plane
     /// section's). `None` = the connection states none, and the unit's acceptance judges the dial.
@@ -161,14 +161,14 @@ impl MemberRoute {
         if need == self.need || self.rides.contains_key(&need) {
             return false;
         }
-        let Some(spelled) = crate::config_validate::schemes::websocket_spelling(&self.base_url)
+        let Some(spelled) = crate::config_validate::schemes::message_spelling(&self.base_url)
         else {
             return false;
         };
         self.rides.insert(need, self.keep.clone());
         self.spelled.insert(need, spelled);
         // The first framed ride bound is the one a framed request rides.
-        self.websocket.get_or_insert(need);
+        self.message_need.get_or_insert(need);
         true
     }
 
@@ -181,12 +181,13 @@ impl MemberRoute {
     pub fn message_ride(&self) -> Option<u32> {
         fn message_transport(url: &str) -> bool {
             crate::config_validate::schemes::dial_scheme_of_url(url).is_ok_and(|scheme| {
-                scheme.carrier(busbar_plugin_abi::plane::CARRIER_DEFAULT)
-                    == Ok(busbar_ports::plane::core_carrier::FRAMED_DUPLEX)
+                crate::config_validate::schemes::message_carrier().is_some_and(|message| {
+                    scheme.carrier(busbar_plugin_abi::plane::CARRIER_DEFAULT) == Ok(message)
+                })
             })
         }
         // [`Self::ride_messages`] keeps the need it bound with a framed spelling.
-        if let Some(need) = self.websocket {
+        if let Some(need) = self.message_need {
             return need.0.checked_add(1);
         }
         message_transport(&self.base_url).then_some(0)

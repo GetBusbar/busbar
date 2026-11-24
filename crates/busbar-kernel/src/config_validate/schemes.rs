@@ -113,6 +113,8 @@ pub struct SchemeTable {
     /// The protocol words the assigned transports declare (`D_PROTOCOL`, lower case), each with the carrier of
     /// the transport that declares it ([`Self::with_protocols`]).
     protocols: Vec<(Arc<str>, u32)>,
+    /// The carrier whose transport frames messages (`D_MESSAGES`), when one is assigned.
+    message_carrier: Option<u32>,
 }
 
 /// A scheme word a transport may declare: `[a-z][a-z0-9+.-]{0,31}` (RFC 3986 section 3.1, lower case).
@@ -189,6 +191,7 @@ impl SchemeTable {
             rows,
             accepted: Arc::from(accepted),
             protocols: Vec::new(),
+            message_carrier: carriers.iter().find(|one| one.messages).map(|one| one.carrier),
         })
     }
 
@@ -266,6 +269,12 @@ impl SchemeTable {
                 accepted: Arc::clone(&self.accepted),
             })?;
         self.dial_scheme(scheme)
+    }
+
+    /// The carrier whose assigned transport frames messages (`D_MESSAGES`), by this table; `None` when none does.
+    #[must_use]
+    pub fn message_carrier(&self) -> Option<u32> {
+        self.message_carrier
     }
 
     /// The same destination spelled in the scheme whose own carrier is `carrier` and that is secured as the
@@ -378,6 +387,7 @@ fn bridge() -> SchemeTable {
         rows: Vec::new(),
         accepted: Arc::from("no scheme"),
         protocols: Vec::new(),
+        message_carrier: None,
     })
 }
 
@@ -405,11 +415,17 @@ pub fn carrier_of_protocol(word: &str) -> u32 {
     table().carrier_of_protocol(word).unwrap_or(UNCARRIED)
 }
 
-/// The same destination spelled for the plane interface's message carrier (phase 1: the framed carrier, which
-/// a plane's `T_PROTOCOL` replaces in phase 2), by the process table ([`SchemeTable::spelled_for`]).
+/// The carrier whose assigned transport frames messages (`D_MESSAGES`), by the process table.
 #[must_use]
-pub fn websocket_spelling(url: &str) -> Option<String> {
-    table().spelled_for(url, busbar_ports::plane::core_carrier::FRAMED_DUPLEX)
+pub fn message_carrier() -> Option<u32> {
+    table().message_carrier()
+}
+
+/// The same destination spelled for the carrier whose transport frames messages (`D_MESSAGES`), by the process
+/// table ([`SchemeTable::spelled_for`]); `None` when no transport frames messages.
+#[must_use]
+pub fn message_spelling(url: &str) -> Option<String> {
+    table().spelled_for(url, table().message_carrier()?)
 }
 
 #[cfg(test)]

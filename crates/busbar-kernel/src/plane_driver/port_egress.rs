@@ -969,8 +969,8 @@ fn request_of(
     attempt: u32,
     exchange: UpExchange,
 ) -> Option<OutboundRequest> {
-    let websocket = exchange.carrier == core_carrier::FRAMED_DUPLEX;
-    if !websocket && !matches!(exchange.carrier, CARRIER_DEFAULT | core_carrier::HTTP) {
+    let framed = exchange.carrier == core_carrier::FRAMED_DUPLEX;
+    if !framed && !matches!(exchange.carrier, CARRIER_DEFAULT | core_carrier::HTTP) {
         return None;
     }
     let UpExchange {
@@ -983,12 +983,12 @@ fn request_of(
         open: open_body,
         ..
     } = exchange;
-    if websocket && !body.is_empty() {
+    if framed && !body.is_empty() {
         return None;
     }
     let verb = match method {
         Some(method) => method.into_boxed_bytes().into_vec(),
-        None if websocket => b"GET".to_vec(),
+        None if framed => b"GET".to_vec(),
         None => return None,
     };
     Some(OutboundRequest {
@@ -999,7 +999,7 @@ fn request_of(
         target: path?.into_boxed_bytes().into_vec(),
         fields,
         body,
-        need: if websocket { RIDE_MESSAGES } else { 0 },
+        need: if framed { RIDE_MESSAGES } else { 0 },
         text: false,
         scope: scope.map(|scope| scope.into_boxed_bytes().into_vec()),
         no_member_auth: outbound == OUTBOUND_NONE,
