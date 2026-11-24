@@ -29,8 +29,8 @@ use busbar_plugin_abi::host_side::out_bufs::{sync_bufs, BufQueues};
 use busbar_plugin_abi::host_side::scrub::fail_text;
 use busbar_plugin_abi::kinds::export::export::{
     tag, CustodyRec, RecorderRec, ScopeRec, CUSTODY_ACCEPTED, FB_SPAN_RECORDS, M_CONFIRM, M_RENDER,
-    STREAM_COMPLETIONS, STREAM_CONTENT, STREAM_COSTS, STREAM_COUNT, STREAM_DECISIONS,
-    STREAM_EVENTS, STREAM_IDENTITY, STREAM_LOGS, STREAM_METRICS, STREAM_PROMPTS, STREAM_TRACES,
+    STREAM_CONTENT, STREAM_COSTS, STREAM_COUNT, STREAM_EVENTS, STREAM_IDENTITY, STREAM_LOGS,
+    STREAM_METRICS, STREAM_REQUEST_CONTENT, STREAM_RESPONSE_CONTENT, STREAM_ROUTING, STREAM_TRACES,
 };
 use busbar_plugin_abi::records::Records;
 use busbar_plugin_abi::records::{tag as generic, RecErr};
@@ -53,11 +53,11 @@ const _: () = {
     assert!(STREAM_LOGS == ExportStream::Logs as u32);
     assert!(STREAM_TRACES == ExportStream::Traces as u32);
     assert!(STREAM_COSTS == ExportStream::Costs as u32);
-    assert!(STREAM_DECISIONS == ExportStream::Rulings as u32);
+    assert!(STREAM_ROUTING == ExportStream::Rulings as u32);
     assert!(STREAM_EVENTS == ExportStream::Events as u32);
     assert!(STREAM_IDENTITY == ExportStream::Identity as u32);
-    assert!(STREAM_PROMPTS == ExportStream::ReservedRequest as u32);
-    assert!(STREAM_COMPLETIONS == ExportStream::ReservedResponse as u32);
+    assert!(STREAM_REQUEST_CONTENT == ExportStream::ReservedRequest as u32);
+    assert!(STREAM_RESPONSE_CONTENT == ExportStream::ReservedResponse as u32);
     assert!(STREAM_CONTENT == ExportStream::Content as u32);
     assert!(ExportStream::ALL.len() == STREAM_COUNT as usize);
 };

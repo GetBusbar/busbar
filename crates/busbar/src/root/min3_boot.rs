@@ -4123,71 +4123,74 @@ pub(super) async fn finish_with_store(
     }
     let mut next_budgets = RequestBudgets::new();
     let mut next_limits = std::collections::BTreeMap::new();
-    let mut retained_slots = channel_accounts
-        .member_slots
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    retained_slots.retain(|_, weak| weak.strong_count() != 0);
-    for (name, staged) in staged_catalogs {
-        let groups = provider_plan
-            .groups
-            .get(&name)
-            .ok_or("staged catalog has no retained member group policy")?
-            .clone();
-        let plan = provider_catalogs
-            .remove(&name)
-            .ok_or("staged catalog lost its exact resolved plan")?;
-        let mut sealed = staged.seal(&outbound)?;
-        for (pair, target) in plan.targets() {
-            let destination = sealed
-                .associations
-                .get(pair)
-                .ok_or("catalog member has no sealed destination")?
-                .destination;
-            let slots = sealed
-                .capacity
-                .get_mut(&destination)
-                .ok_or("catalog member has no concurrency account")?;
-            let identity = (
-                plan.image.clone(),
-                plan.instance.clone(),
-                target.member.clone(),
-            );
-            let retained = retained_slots.entry(identity.clone()).or_default();
-            if let Some(shared) = retained.upgrade() {
-                *slots = shared;
-            } else {
-                *retained = Arc::downgrade(slots);
+    // The member-slot lock is held in this block alone: it is a std guard, and the candidate's
+    // finish future (which must be `Send`) awaits trust admission right after it.
+    {
+        let mut retained_slots = channel_accounts
+            .member_slots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        retained_slots.retain(|_, weak| weak.strong_count() != 0);
+        for (name, staged) in staged_catalogs {
+            let groups = provider_plan
+                .groups
+                .get(&name)
+                .ok_or("staged catalog has no retained member group policy")?
+                .clone();
+            let plan = provider_catalogs
+                .remove(&name)
+                .ok_or("staged catalog lost its exact resolved plan")?;
+            let mut sealed = staged.seal(&outbound)?;
+            for (pair, target) in plan.targets() {
+                let destination = sealed
+                    .associations
+                    .get(pair)
+                    .ok_or("catalog member has no sealed destination")?
+                    .destination;
+                let slots = sealed
+                    .capacity
+                    .get_mut(&destination)
+                    .ok_or("catalog member has no concurrency account")?;
+                let identity = (
+                    plan.image.clone(),
+                    plan.instance.clone(),
+                    target.member.clone(),
+                );
+                let retained = retained_slots.entry(identity.clone()).or_default();
+                if let Some(shared) = retained.upgrade() {
+                    *slots = shared;
+                } else {
+                    *retained = Arc::downgrade(slots);
+                }
+                next_limits.entry(identity).or_insert_with(|| {
+                    (
+                        target
+                            .max_concurrent
+                            .unwrap_or(tokio::sync::Semaphore::MAX_PERMITS),
+                        Arc::clone(slots),
+                    )
+                });
             }
-            next_limits.entry(identity).or_insert_with(|| {
-                (
-                    target
-                        .max_concurrent
-                        .unwrap_or(tokio::sync::Semaphore::MAX_PERMITS),
-                    Arc::clone(slots),
-                )
-            });
+            let key = (plan.image.clone(), plan.instance.clone());
+            let (members, budgets) = {
+                let published = channel_accounts
+                    .request_budgets
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                super::plane_seats::lifetime_budgets(&plan, &sealed, published.get(&key))?
+            };
+            if !members.is_empty() {
+                next_budgets.insert(key, members);
+            }
+            let catalog = super::plane_seats::CatalogSeat {
+                plan: Arc::new(plan),
+                sealed,
+                groups,
+                budgets,
+            };
+            steps.seat.catalogs.insert(name, Arc::new(catalog));
         }
-        let key = (plan.image.clone(), plan.instance.clone());
-        let (members, budgets) = {
-            let published = channel_accounts
-                .request_budgets
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            super::plane_seats::lifetime_budgets(&plan, &sealed, published.get(&key))?
-        };
-        if !members.is_empty() {
-            next_budgets.insert(key, members);
-        }
-        let catalog = super::plane_seats::CatalogSeat {
-            plan: Arc::new(plan),
-            sealed,
-            groups,
-            budgets,
-        };
-        steps.seat.catalogs.insert(name, Arc::new(catalog));
     }
-    drop(retained_slots);
     let hooks = hooks.ok_or("native planes have no frozen hook construction inputs")?;
     for (index, who, port) in opened_planes {
         let (_, spec) = specs

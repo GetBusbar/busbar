@@ -5,7 +5,7 @@
 //! its kind's range, and every item the growth replaces is on its kind's retired list. The second half stays red
 //! until the retire phase removes the old items from their blocks.
 
-use crate::{auth, export, hook, plane, store, transport};
+use crate::{auth, export, hook, plane, secret, store, transport};
 
 /// Call records: 0x0100..=0x017F and 0x0200..=0x3FFF (interface revision D.2).
 fn is_call(tag: u16) -> bool {
@@ -210,6 +210,15 @@ fn every_growth_item_has_its_frozen_number_in_its_kind_range() {
         ],
     );
     assert_eq!((transport::SCH_TLS, transport::SCH_DATAGRAM), (1, 2));
+
+    use secret::tag as s;
+    check(
+        "secret",
+        s::LIST,
+        secret::RETIRED_TAGS,
+        &[],
+        &[("D_RESOLVES_OFFLINE", s::D_RESOLVES_OFFLINE, 0x0182)],
+    );
     // The idle notice is a piece of its own, outside every other piece and flag.
     assert_eq!(transport::E_IDLE, 256);
     assert_eq!(
@@ -607,4 +616,172 @@ fn output_gate_items() {
         ]
         .contains(&hook::STAGE_OUTPUT)
     );
+}
+
+/// GENERIC-UNITS: the request cap is named by the plane (`PROJECT_FIELD`), never by the contract. 0x103 (the
+/// want), 0x16 (the projection key) and bit 0 of the hook request flags are reserved, never reused.
+#[test]
+fn the_request_cap_numbers_are_retired_and_never_reused() {
+    assert!(plane::RETIRED_VALUES.contains(&("W_MAX_TOKENS", 0x103)));
+    // 0x100 was W_MODEL (the member a request names is W_MEMBER 0x106): reserved, never reused.
+    assert!(plane::RETIRED_VALUES.contains(&("W_MODEL", 0x100)));
+    assert_ne!(plane::W_MEMBER, 0x100);
+    assert!(crate::fail::fact::RETIRED_VALUES.contains(&("PJ_MAX_TOKENS", 0x16)));
+    for live in [
+        plane::W_STREAM,
+        plane::W_CAPABILITY,
+        plane::W_UPSTREAM,
+        plane::W_AFFINITY,
+        plane::W_MEMBER,
+        plane::W_NEEDS,
+        plane::W_STICKY,
+        plane::W_SIGHT,
+    ] {
+        assert!(plane::RETIRED_VALUES.iter().all(|(_, v)| *v != live));
+    }
+}
+
+/// GENERIC-UNITS: unit 2 was `UNIT_TOKENS`, retired and never reused. Every counted class is `UNIT_COUNT`
+/// (or a physical unit); a total of classes is a `D_UNIT_SUM` the plane names.
+#[test]
+fn the_token_unit_is_retired_and_never_reused() {
+    assert!(plane::RETIRED_VALUES.contains(&("UNIT_TOKENS", 2)));
+    for live in [
+        plane::UNIT_COUNT,
+        plane::UNIT_BYTES,
+        plane::UNIT_MILLISECONDS,
+        plane::UNIT_CHARACTERS,
+    ] {
+        assert_ne!(live, 2);
+    }
+    assert!(plane::tag::LIST.contains(&plane::tag::D_UNIT_SUM));
+}
+
+/// D-MEDIA-GENERIC-PATH (media sessions as a declared plane capability, PT2-MEDIA-SESSIONS): the route's
+/// media declaration, the stream head record core writes on a declared route's rendezvous streams, the
+/// flush and pacing words and the transport's describe items gating them, each the next free number of
+/// its range (D_UNIT_SUM holds 0x01C8; numbers are never renumbered once landed).
+#[test]
+fn media_session_words_take_free_numbers() {
+    use plane::tag as p;
+    assert_eq!(p::D_ROUTE_MEDIA, 0x01C9);
+    assert!(is_describe(p::D_ROUTE_MEDIA) && p::LIST.contains(&p::D_ROUTE_MEDIA));
+    assert!(!plane::RETIRED_TAGS.contains(&p::D_ROUTE_MEDIA));
+    assert_ne!(p::D_ROUTE_MEDIA, p::D_UNIT_SUM);
+    assert_eq!(core::mem::size_of::<plane::RouteMediaRec>(), 16);
+    assert_eq!((plane::MS_REMOTE, plane::MS_MIRROR_ONLY), (1, 2));
+
+    assert_eq!(p::STREAM_KIND, 0x017E);
+    assert!(is_call(p::STREAM_KIND) && p::LIST.contains(&p::STREAM_KIND));
+    assert!(!plane::RETIRED_TAGS.contains(&p::STREAM_KIND));
+    assert_eq!(core::mem::size_of::<plane::StreamKindRec>(), 8);
+    assert_eq!((plane::SK_MEDIA, plane::SK_CHANNEL), (1, 2));
+
+    assert_eq!((plane::MSG_FLUSH, plane::MSG_PACED), (16, 32));
+    let before = plane::MSG_TEXT | plane::MSG_BINARY | plane::MSG_FIN | plane::MSG_ASK;
+    assert_eq!(
+        before, 0b1111,
+        "the four older message bits keep their numbers"
+    );
+    assert_eq!((plane::MSG_FLUSH | plane::MSG_PACED) & before, 0);
+
+    assert_eq!((transport::E_FLUSH, transport::E_PACED), (512, 1024));
+    let pieces = transport::E_TOGETHER
+        | transport::E_RESET
+        | transport::E_REFUSE
+        | transport::E_CLOSE
+        | transport::E_CONSUMED
+        | transport::E_IDLE
+        | transport::E_REFUSE_HEAD_SENT;
+    assert_eq!((transport::E_FLUSH | transport::E_PACED) & pieces, 0);
+    use transport::tag as t;
+    check(
+        "transport",
+        t::LIST,
+        transport::RETIRED_TAGS,
+        &[
+            ("PATH_TARGET", t::PATH_TARGET, 0x011F),
+            ("PATH_PROVEN", t::PATH_PROVEN, 0x0120),
+        ],
+        &[
+            ("D_FLUSH", t::D_FLUSH, 0x0188),
+            ("D_PACED", t::D_PACED, 0x0189),
+        ],
+    );
+}
+
+/// D-MEDIA-GENERIC-PATH (G2): core names no connectivity-check protocol. The session's check credentials
+/// and the far end's candidate lines are retired (their numbers never reused); a far address is a
+/// PATH_TARGET core judges, and a path is proven by the session and accepted by core only on what it heard.
+#[test]
+fn the_check_protocol_items_are_retired() {
+    for gone in [0x0110_u16, 0x0111] {
+        assert!(
+            transport::RETIRED_TAGS.contains(&gone),
+            "{gone:#06x} is retired"
+        );
+        assert!(!transport::tag::LIST.contains(&gone));
+    }
+    assert_ne!(transport::tag::PATH_TARGET, transport::tag::PATH_BIND);
+    assert_ne!(transport::tag::PATH_PROVEN, transport::tag::PATH_REBIND);
+}
+
+/// SECURITY (Z2-16): the plane's client head field allow-list takes the next free describe number.
+#[test]
+fn head_read_takes_a_free_describe_number() {
+    use plane::tag as p;
+    assert_eq!(p::D_HEAD_READ, 0x01CA);
+    assert!(is_describe(p::D_HEAD_READ) && p::LIST.contains(&p::D_HEAD_READ));
+    assert!(!plane::RETIRED_TAGS.contains(&p::D_HEAD_READ));
+    assert_ne!(p::D_HEAD_READ, p::D_ROUTE_MEDIA);
+    for ok in ["x-a", "a", "x-*", "a1-b2", "a*"] {
+        assert!(plane::head_read_ok(ok), "{ok}");
+    }
+    for bad in [
+        "",
+        "*",
+        "A",
+        "x_a",
+        "a*b",
+        "a**",
+        "*a",
+        "x y",
+        &"a".repeat(129),
+    ] {
+        assert!(!plane::head_read_ok(bad), "{bad}");
+    }
+    assert!(plane::head_read_ok(&"a".repeat(128)));
+}
+
+/// SECURITY + money (RETRO-ISSUE-GATE G2): a route's declaration that its units issue takes the next free
+/// describe number, so core can judge the issuing caller before money and before any dial.
+#[test]
+fn route_issues_takes_a_free_describe_number() {
+    use plane::tag as p;
+    assert_eq!(p::D_ROUTE_ISSUES, 0x01CB);
+    assert!(is_describe(p::D_ROUTE_ISSUES) && p::LIST.contains(&p::D_ROUTE_ISSUES));
+    assert!(!plane::RETIRED_TAGS.contains(&p::D_ROUTE_ISSUES));
+    for other in [p::D_HEAD_READ, p::D_ROUTE_MEDIA, p::D_ROUTE_EMPTY_WALK] {
+        assert_ne!(p::D_ROUTE_ISSUES, other);
+    }
+}
+
+/// SECURITY (Z2-16 step 2): the plane's upstream credential carriers take the next free describe number; the
+/// grammar is exact lowercase names only (no prefix: a carrier is one field).
+#[test]
+fn upstream_carrier_takes_a_free_describe_number() {
+    use plane::tag as p;
+    assert_eq!(p::D_UPSTREAM_CARRIER, 0x01CC);
+    assert!(is_describe(p::D_UPSTREAM_CARRIER) && p::LIST.contains(&p::D_UPSTREAM_CARRIER));
+    assert!(!plane::RETIRED_TAGS.contains(&p::D_UPSTREAM_CARRIER));
+    for other in [p::D_HEAD_READ, p::D_ROUTE_ISSUES, p::D_ROUTE_MEDIA] {
+        assert_ne!(p::D_UPSTREAM_CARRIER, other);
+    }
+    for ok in ["x-api-key", "api-key", "a", "x-amz-security-token"] {
+        assert!(plane::upstream_carrier_ok(ok), "{ok}");
+    }
+    for bad in ["", "*", "x-*", "X-Api-Key", "x_a", "x y", &"a".repeat(129)] {
+        assert!(!plane::upstream_carrier_ok(bad), "{bad}");
+    }
+    assert!(plane::upstream_carrier_ok(&"a".repeat(128)));
 }

@@ -242,6 +242,9 @@ allow-git = [
     # The webrtc image's media stack: str0m 0.24.1 plus `set_fill` (Host-random ICE credentials), not yet
     # proposed upstream; exact revision in dist/default's [patch.crates-io] rows and lock.
     "https://github.com/MattJackson/str0m",
+    # The webrtc image's data channel stack: sctp-proto 0.10.8 with its `rand` default off and a host fill
+    # (busbar-transport-webrtc#9; upstream algesten/sctp-proto#84); exact revision in dist/default's rows and lock.
+    "https://github.com/MattJackson/sctp-proto",
     # dist/default resolves these first-party plane plugins from the canonical GitLab host at their pinned revs
     # (the github.com rows above are the mirror URLs); busbar#429.
     "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a",

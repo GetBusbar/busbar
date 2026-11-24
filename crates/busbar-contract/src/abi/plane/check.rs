@@ -51,7 +51,7 @@ pub struct Caps {
 pub struct Bounds {
     /// `op_classes_len`.
     pub op_classes: u64,
-    /// The length of the tail's protocol-word list.
+    /// `protocols_len`.
     pub protocols: u64,
     /// `billable_classes_len`.
     pub billable_classes: u64,
@@ -65,7 +65,7 @@ impl Bounds {
     pub fn of(t: &PlaneTail) -> Self {
         Self {
             op_classes: t.op_classes_len as u64,
-            protocols: t.dialects_len as u64,
+            protocols: t.protocols_len as u64,
             billable_classes: t.billable_classes_len as u64,
             record_kinds: t.record_kinds_len as u64,
         }
@@ -207,11 +207,11 @@ pub fn check_claims(claims: &[Claim], protocols_len: u64) -> Result<(), Fault> {
             ),
             "claim.flags",
         )?;
-        if protocols_len > 0 || c.refusal_dialect != 0 {
+        if protocols_len > 0 || c.refusal_protocol != 0 {
             index(
-                u32::from(c.refusal_dialect),
+                u32::from(c.refusal_protocol),
                 protocols_len,
-                "claim.refusal_dialect",
+                "claim.refusal_protocol",
             )?;
         }
         if c.flags & CLAIM_EXACT != 0 && c.flags & CLAIM_PATTERN != 0 {
@@ -340,8 +340,7 @@ pub fn check_tail(t: &PlaneTail) -> Result<(), Fault> {
     ] {
         text(s, field)?;
     }
-    listed(t.dialects, t.dialects_len, "tail.dialects")?;
-    listed(t.dialect_auth, t.dialect_auth_len, "tail.dialect_auth")?;
+    listed(t.protocols, t.protocols_len, "tail.protocols")?;
     listed(t.scope_kinds, t.scope_kinds_len, "tail.scope_kinds")?;
     listed(t.op_classes, t.op_classes_len, "tail.op_classes")?;
     listed(

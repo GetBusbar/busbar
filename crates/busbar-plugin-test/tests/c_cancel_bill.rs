@@ -9,14 +9,14 @@
 
 use busbar_contract::caps::ReasonCode;
 use busbar_kernel::plane_driver::usage::{bill, Bill, Ending, SessionUsage, CANCEL_RULES};
-use busbar_plugin_abi::plane::{UsageRec, SRC_ESTIMATED, SRC_REPORTED, UNIT_TOKENS};
+use busbar_plugin_abi::plane::{UsageRec, SRC_ESTIMATED, SRC_REPORTED, UNIT_COUNT};
 use busbar_ports::plane::UsageClass;
 
 /// A session whose plane described one class, `tokens` (NEEDS 142: every session declares its classes).
 fn tokens_session() -> SessionUsage {
     SessionUsage::declared(std::sync::Arc::from([UsageClass {
         class: "tokens".into(),
-        unit: UNIT_TOKENS,
+        unit: UNIT_COUNT,
         expected_units: None,
     }]))
 }

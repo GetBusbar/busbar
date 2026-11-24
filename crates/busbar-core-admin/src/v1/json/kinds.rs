@@ -1054,7 +1054,7 @@ fn add_provider_members(
         .collect();
     let words = plane_protocols(
         &instance.id,
-        ports.iter().map(|(name, port)| (*name, port.dialects())),
+        ports.iter().map(|(name, port)| (*name, port.protocols())),
         (decl.provider_protocols)(decl),
     );
     members.insert(

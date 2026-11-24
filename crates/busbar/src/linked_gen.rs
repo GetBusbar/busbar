@@ -81,8 +81,8 @@ pub const CARRIERS_TABLE: &str = "package.metadata.busbar.carriers";
 #[rustfmt::skip]
 pub const CARRIER_KEYS: &[(&str, &str)] = &[
     ("http", "::busbar_ports::plane::core_carrier::HTTP"),
-    ("grpc", "::busbar_ports::plane::core_carrier::GRPC"),
-    ("websocket", "::busbar_ports::plane::core_carrier::WEBSOCKET"),
+    ("grpc", "::busbar_ports::plane::core_carrier::FRAMED_MESSAGES"),
+    ("websocket", "::busbar_ports::plane::core_carrier::FRAMED_DUPLEX"),
     ("rtc", "::busbar_plugin_abi::plane::CARRIER_DATAGRAM"),
 ];
 

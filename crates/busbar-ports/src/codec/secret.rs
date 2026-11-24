@@ -81,6 +81,23 @@ fn decode_one(body: &[u8]) -> Result<SugarDecl, RecErr> {
     })
 }
 
+/// Whether the describe states D_RESOLVES_OFFLINE: an empty-body item, at most one. A second item or a body
+/// is `Size`.
+pub fn decode_resolves_offline(describe: Records<'_>) -> Result<bool, RecErr> {
+    let mut stated = false;
+    for rec in describe {
+        let rec = rec?;
+        if rec.tag != secret::tag::D_RESOLVES_OFFLINE {
+            continue;
+        }
+        if stated || !rec.body.is_empty() {
+            return Err(RecErr::Size);
+        }
+        stated = true;
+    }
+    Ok(stated)
+}
+
 fn word_ok(word: &str) -> bool {
     let b = word.as_bytes();
     b.len() <= WORD_MAX
@@ -127,6 +144,25 @@ mod tests {
         assert_eq!(r.tag, generic::CONFIG);
         assert_eq!(r.body, br#"{"name":"db"}"#);
         assert!(recs.next_rec().is_none());
+    }
+
+    #[test]
+    fn resolves_offline_is_one_empty_item() {
+        let mut r = Reply::new();
+        assert!(!decode_resolves_offline(Records::new(r.as_bytes())).unwrap());
+        r.put(tag::D_RESOLVES_OFFLINE, &[]).unwrap();
+        assert!(decode_resolves_offline(Records::new(r.as_bytes())).unwrap());
+        r.put(tag::D_RESOLVES_OFFLINE, &[]).unwrap();
+        assert_eq!(
+            decode_resolves_offline(Records::new(r.as_bytes())),
+            Err(RecErr::Size)
+        );
+        let mut body = Reply::new();
+        body.put(tag::D_RESOLVES_OFFLINE, &[1]).unwrap();
+        assert_eq!(
+            decode_resolves_offline(Records::new(body.as_bytes())),
+            Err(RecErr::Size)
+        );
     }
 
     #[test]

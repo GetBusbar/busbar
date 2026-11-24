@@ -39,6 +39,7 @@ mod files;
 mod former_builtins;
 pub mod key_moves;
 mod legacy_credentials;
+pub mod value_moves;
 pub use legacy_credentials::{Mark, MIGRATED};
 mod legacy_markers;
 mod listen;

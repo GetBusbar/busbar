@@ -84,3 +84,48 @@ fn linked_first_party_and_trusted_are_read_from_one_signer() {
     let images = images.finish();
     assert!(!images.linked("tp") && !images.first_party("tp") && images.trusted("tp"));
 }
+
+fn secret_stating_resolves_offline() -> Described {
+    Described {
+        kind: KindCode::Secret,
+        items: vec![(
+            busbar_plugin_abi::secret::tag::D_RESOLVES_OFFLINE,
+            Vec::new(),
+        )],
+        ..described()
+    }
+}
+
+/// W2 secret-offline (b): a dropped-in secret image stating D_RESOLVES_OFFLINE is refused at admission
+/// (`describe.resolves_offline`, naming the image); a linked one stating it is admitted.
+#[test]
+fn a_dropped_in_secret_image_stating_resolves_offline_is_refused_and_a_linked_one_admitted() {
+    let mut images = builder();
+    let refused = images
+        .admit_described(
+            "dropped-secret",
+            &[0; 64],
+            &[],
+            third_party(),
+            secret_stating_resolves_offline(),
+        )
+        .expect_err("a dropped-in image may not state D_RESOLVES_OFFLINE");
+    assert_eq!(refused.code, RefusalCode::DescribeInvalid);
+    assert_eq!(refused.field, "describe.resolves_offline");
+    assert_eq!(refused.plugin.as_deref(), Some("dropped-secret"));
+    assert!(refused.have.contains("dropped-secret"));
+    images
+        .admit_described(
+            "linked-secret",
+            &[0; 64],
+            &[],
+            Signer::Linked,
+            secret_stating_resolves_offline(),
+        )
+        .expect("a linked image may state it");
+    let images = images.finish();
+    assert_eq!(images.identities().count(), 1);
+    assert!(images
+        .described("linked-secret")
+        .is_some_and(|d| d.resolves_offline()));
+}

@@ -319,8 +319,8 @@ pub(crate) mod fixture {
         Target {
             attempt: variant,
             flags: 0,
-            dialect: Str::new("openai"),
-            model: Str::EMPTY,
+            protocol: Str::new("openai"),
+            member: Str::EMPTY,
             base_path: Str::EMPTY,
             upstream: Str::new("member-0"),
             provider: Str::EMPTY,
@@ -597,8 +597,8 @@ mod fixed_piece {
             let target = TargetIn {
                 attempt,
                 flags: 0,
-                dialect: "mcp",
-                model: "",
+                protocol: "mcp",
+                member: "",
                 base_path: "",
                 upstream: "member-0",
                 provider: "",

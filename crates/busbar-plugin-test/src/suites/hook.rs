@@ -11,7 +11,7 @@
 //!   independent, and `points` / `facts` agree with describe;
 //! - on: for every served point, over request-stage views, a candidate view (presence bits clear and set, tier,
 //!   tags, priced and unpriced cost terms, budgets), the S_ROUTING_POLICY word of every D_WORD, every stage tap
-//!   (S_STAGE, the stage-member signal) and the prompt/body/identity parts the hook asked for (FB_*): the answer is a
+//!   (S_STAGE, S_STAGE_MEMBER) and the prompt/body/identity parts the hook asked for (FB_*): the answer is a
 //!   legal verdict (C-REFUSAL-MAP: a failure is a Refused or Failed, never a fault; reject status in range;
 //!   ORDER indices in range and distinct; RESTRICT and REWRITE only with their verb);
 //! - C-COST-TERMS / C_HAS_*: a view with an unpriced class and a candidate with no latency sample never makes the
@@ -21,11 +21,9 @@ use busbar_plugin_abi::hook::{
     self, C_HAS_BUDGET, C_HAS_CONTEXT_MAX, C_HAS_COST, C_HAS_LATENCY, C_HAS_RATE_HEADROOM,
     FB_WANTS_PROMPT, M_ON, M_ON_IO, POINT_NOTIFY, POINT_REWRITE, POINT_ROUTE, STAGE_CANDIDATE,
     STAGE_RESPONSE, STAGE_ROUTING, S_ATTEMPT, S_INGRESS_PROTOCOL, S_KEY_ID, S_KEY_NAME,
-    S_REMAINING_CANDIDATES, S_ROUTING_POLICY, S_STAGE, S_USER_SUBJECT, VERB_ABSTAIN, VERB_PREFER,
-    VERB_PRIORITIZE, VERB_REJECT, VERB_RESTRICT, VERB_REWRITE,
+    S_REMAINING_CANDIDATES, S_ROUTING_POLICY, S_SET, S_STAGE, S_STAGE_MEMBER, S_USER_SUBJECT,
+    VERB_ABSTAIN, VERB_PREFER, VERB_PRIORITIZE, VERB_REJECT, VERB_RESTRICT, VERB_REWRITE,
 };
-// The member-set and stage-member signals; their ABI names change in ABI wave 2.
-use busbar_plugin_abi::hook::{S_POOL as S_MEMBER_SET, S_STAGE_MODEL as S_STAGE_MEMBER};
 use busbar_plugin_abi::host_side::caller::CallStack;
 use busbar_plugin_abi::plugin::Plugin;
 use busbar_plugin_abi::types::KindCode;
@@ -351,7 +349,7 @@ fn all_flags() -> u32 {
 fn base(_point: u32, facts: u64) -> Case {
     Case {
         signals: vec![
-            (S_MEMBER_SET, OwnedFact::Text("default".to_owned())),
+            (S_SET, OwnedFact::Text("default".to_owned())),
             (S_INGRESS_PROTOCOL, OwnedFact::Text("alpha-wire".to_owned())),
             (S_ATTEMPT, OwnedFact::U(1)),
             (S_REMAINING_CANDIDATES, OwnedFact::U(2)),

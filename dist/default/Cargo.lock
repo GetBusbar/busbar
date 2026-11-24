@@ -100,7 +100,7 @@ dependencies = [
  "asn1-rs-derive",
  "asn1-rs-impl",
  "displaydoc",
- "nom 7.1.3",
+ "nom",
  "num-traits",
  "rusticata-macros",
  "thiserror",
@@ -365,7 +365,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-oauth"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-auth-oauth?rev=5d3c414504a681343553785fad44a8f3791a3003#5d3c414504a681343553785fad44a8f3791a3003"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-auth-oauth?rev=d061a5b919c40b678ec98c8de8b76b70d121c854#d061a5b919c40b678ec98c8de8b76b70d121c854"
 dependencies = [
  "base64 0.22.1",
  "busbar-plugin-abi",
@@ -779,9 +779,10 @@ dependencies = [
 [[package]]
 name = "busbar-plane-agents"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a?rev=b130b02f047098727d963d9f5b81c2f62ea6a60d#b130b02f047098727d963d9f5b81c2f62ea6a60d"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a?rev=4c356ee4919e0f63b4236148a0d9750e8a6e18ef#4c356ee4919e0f63b4236148a0d9750e8a6e18ef"
 dependencies = [
  "agui-sdk",
+ "base64 0.22.1",
  "busbar-contract",
  "busbar-plugin-abi",
  "pbjson",
@@ -797,7 +798,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-decisions"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions?rev=4dba8788a83007b781358872a689018adc94521e#4dba8788a83007b781358872a689018adc94521e"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions?rev=cba9ca6465273aeff91d2f9d0cd52b9dbb6668ff#cba9ca6465273aeff91d2f9d0cd52b9dbb6668ff"
 dependencies = [
  "base64 0.22.1",
  "busbar-plugin-abi",
@@ -809,7 +810,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-models"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-llm?rev=fb2ffafbc817351cdf113ab98d19aaef044e8f8a#fb2ffafbc817351cdf113ab98d19aaef044e8f8a"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-llm?rev=1eca3f67df27f8ea80f13cc185a375bef4518619#1eca3f67df27f8ea80f13cc185a375bef4518619"
 dependencies = [
  "agui-sdk",
  "base64 0.22.1",
@@ -830,7 +831,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-streams"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming?rev=406abe45ffb3420b86ab6d49767c1c53cfb4e399#406abe45ffb3420b86ab6d49767c1c53cfb4e399"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming?rev=9255d62b467a72ce72888bee697f85426e4d5c3d#9255d62b467a72ce72888bee697f85426e4d5c3d"
 dependencies = [
  "base64 0.22.1",
  "bumpalo",
@@ -847,12 +848,13 @@ dependencies = [
 [[package]]
 name = "busbar-plane-tools"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp?rev=8a03a12b36db7a60d15b16e6a9301954095f3fb7#8a03a12b36db7a60d15b16e6a9301954095f3fb7"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp?rev=b32b7f69e5bb4c95240ed2d918a78dff240489b8#b32b7f69e5bb4c95240ed2d918a78dff240489b8"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
  "busbar-plugin-abi",
  "foldhash 0.2.0",
+ "httpdate",
  "indexmap",
  "jsonschema",
  "percent-encoding",
@@ -941,7 +943,7 @@ version = "1.6.0"
 [[package]]
 name = "busbar-secret-env"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-secret-env?rev=81c1e6ce9ae50870aec27923edd30775d68847e8#81c1e6ce9ae50870aec27923edd30775d68847e8"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-secret-env?rev=388bdd71c87afecb41db27d30e2da50b32d38d24#388bdd71c87afecb41db27d30e2da50b32d38d24"
 dependencies = [
  "busbar-plugin-abi",
  "sonic-rs",
@@ -950,7 +952,7 @@ dependencies = [
 [[package]]
 name = "busbar-secret-file"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-secret-file?rev=7205b1da912177a023ac59dee06d6d7cea526d46#7205b1da912177a023ac59dee06d6d7cea526d46"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-secret-file?rev=d2c59896e062c081d54f6e1fc8f038f041fb13a2#d2c59896e062c081d54f6e1fc8f038f041fb13a2"
 dependencies = [
  "busbar-plugin-abi",
  "libc",
@@ -1022,10 +1024,11 @@ dependencies = [
 [[package]]
 name = "busbar-transport-webrtc"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-webrtc?rev=a07bbb43b31df0801dd683072d1433938e31aaa8#a07bbb43b31df0801dd683072d1433938e31aaa8"
+source = "git+https://github.com/GetBusbar/busbar-transport-webrtc?rev=7cc443140921b35f848f08fa6870bab43f401809#7cc443140921b35f848f08fa6870bab43f401809"
 dependencies = [
  "busbar-plugin-abi",
  "foldhash 0.2.0",
+ "sctp-proto",
  "str0m",
  "str0m-proto",
 ]
@@ -1282,7 +1285,7 @@ checksum = "07da5016415d5a3c4dd39b11ed26f915f52fc4e0dc197d87908bc916e51bc1a6"
 dependencies = [
  "asn1-rs",
  "displaydoc",
- "nom 7.1.3",
+ "nom",
  "num-bigint",
  "num-traits",
  "rusticata-macros",
@@ -1324,21 +1327,6 @@ dependencies = [
  "block-buffer 0.12.1",
  "crypto-common 0.2.2",
  "zeroize",
-]
-
-[[package]]
-name = "dimpl"
-version = "0.7.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07d467d37bfdcc290bb8dcbedc8ca356eb730e46459b1687f98c3bae28aa6814"
-dependencies = [
- "arrayvec",
- "log",
- "nom 8.0.0",
- "once_cell",
- "rand",
- "subtle",
- "time",
 ]
 
 [[package]]
@@ -1957,7 +1945,7 @@ checksum = "d98f6fed1fde3f8c21bc40a1abb88dd75e67924f9cffc3ef95607bad8017f8e2"
 [[package]]
 name = "is"
 version = "0.11.1"
-source = "git+https://github.com/MattJackson/str0m?rev=36833da71bb86b5dfc9a88e3f56afa3353bb70db#36833da71bb86b5dfc9a88e3f56afa3353bb70db"
+source = "git+https://github.com/MattJackson/str0m?rev=245700604d971660eaa591a4e7ef5154aefc9801#245700604d971660eaa591a4e7ef5154aefc9801"
 dependencies = [
  "crc",
  "serde",
@@ -2270,15 +2258,6 @@ checksum = "d273983c5a657a70a3e8f2a01329822f3b8c8172b73826411a55751e404a0a4a"
 dependencies = [
  "memchr",
  "minimal-lexical",
-]
-
-[[package]]
-name = "nom"
-version = "8.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df9761775871bdef83bee530e60050f7e54b1105350d6884eb0fb4f46c2f9405"
-dependencies = [
- "memchr",
 ]
 
 [[package]]
@@ -3049,7 +3028,7 @@ version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "faf0c4a6ece9950b9abdb62b1cfcf2a68b3b67a10ba445b3bb85be2a293d0632"
 dependencies = [
- "nom 7.1.3",
+ "nom",
 ]
 
 [[package]]
@@ -3151,13 +3130,11 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 [[package]]
 name = "sctp-proto"
 version = "0.10.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "28aca56f649fa088cbdda778a5121f2227995ed057e77de462112b2e5890d591"
+source = "git+https://github.com/MattJackson/sctp-proto?rev=660c47ff8244567b0ea215feffe7a80b9b657987#660c47ff8244567b0ea215feffe7a80b9b657987"
 dependencies = [
  "bytes",
  "crc",
  "log",
- "rand",
  "rustc-hash",
  "slab",
  "thiserror",
@@ -3422,12 +3399,11 @@ checksum = "5c0e04424e733e69714ca1bbb9204c1a57f09f5493439520f9f68c132ad25eec"
 [[package]]
 name = "str0m"
 version = "0.24.1"
-source = "git+https://github.com/MattJackson/str0m?rev=36833da71bb86b5dfc9a88e3f56afa3353bb70db#36833da71bb86b5dfc9a88e3f56afa3353bb70db"
+source = "git+https://github.com/MattJackson/str0m?rev=245700604d971660eaa591a4e7ef5154aefc9801#245700604d971660eaa591a4e7ef5154aefc9801"
 dependencies = [
  "arrayvec",
  "base64ct",
  "combine",
- "dimpl",
  "is",
  "sctp-proto",
  "serde",
@@ -3440,13 +3416,13 @@ dependencies = [
 [[package]]
 name = "str0m-proto"
 version = "0.7.0"
-source = "git+https://github.com/MattJackson/str0m?rev=36833da71bb86b5dfc9a88e3f56afa3353bb70db#36833da71bb86b5dfc9a88e3f56afa3353bb70db"
+source = "git+https://github.com/MattJackson/str0m?rev=245700604d971660eaa591a4e7ef5154aefc9801#245700604d971660eaa591a4e7ef5154aefc9801"
 dependencies = [
  "base64ct",
- "dimpl",
  "serde",
  "subtle",
  "time",
+ "zeroize",
 ]
 
 [[package]]
@@ -4213,7 +4189,7 @@ dependencies = [
  "data-encoding",
  "der-parser",
  "lazy_static",
- "nom 7.1.3",
+ "nom",
  "oid-registry",
  "rusticata-macros",
  "thiserror",

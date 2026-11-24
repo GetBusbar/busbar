@@ -840,7 +840,7 @@ impl Opening<'_> {
         }
         let answer = OpenAnswer {
             id,
-            pooled: c.pooled,
+            idle: c.pooled,
             flags,
             alpn: c.alpn.clone(),
         };

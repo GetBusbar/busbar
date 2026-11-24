@@ -45,8 +45,7 @@
 //! before any answer is read and the refused dial is audited (`tests/bind_refusal_audited.rs`); its 3xx rule is proved in its own repository
 //! (`export-webhook/src/tests.rs` `the_verdict_table`: a 301 is dropped, never resent), and the host
 //! fetch never follows (`tests/plugins_fetch_download.rs`
-//! `the_plugins_fetch_download_refuses_to_follow_a_redirect`). The card-fetch exception is
-//! PROOF-A2A-SEC's (`crates/busbar-plugin-test/tests/c_a2a_card_redirect.rs`).
+//! `the_plugins_fetch_download_refuses_to_follow_a_redirect`).
 //!
 //! C32, `docs/routing.md:252`: "By default the payload contains only this projection: shapes, not
 //! content, no prompt text, no message bodies, no caller identity." `docs/routing.md:260`: "**The

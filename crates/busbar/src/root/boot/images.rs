@@ -174,6 +174,16 @@ impl FileImages {
                     })
                 })
                 .map(String::as_str),
+            self.proofs
+                .iter()
+                .filter(|(identity, proof)| {
+                    proof.digest.is_none()
+                        && self
+                            .images
+                            .described(identity)
+                            .is_some_and(|described| described.resolves_offline())
+                })
+                .map(|(identity, _)| identity.as_str()),
         );
     }
 
@@ -228,12 +238,11 @@ impl FileImages {
     }
 
     /// The unit family a declared usage class counts in, from the ABI unit it states
-    /// (`D_USAGE_CLASS`): the family words of the contract's billable classes (`token`, `count`,
-    /// `byte`, `duration`, `character`). A token class counts toward a `tokens:` cap.
+    /// (`D_USAGE_CLASS`): the family words of the contract's billable classes (`count`, `byte`,
+    /// `duration`, `character`). A total over classes is the plane's own `D_UNIT_SUM`, never a family.
     fn unit_family(unit: u32) -> &'static str {
         use busbar_plugin_abi::plane as p;
         match unit {
-            p::UNIT_TOKENS => busbar_kernel::plane_driver::registry::TOKEN_FAMILY,
             p::UNIT_BYTES => "byte",
             p::UNIT_MILLISECONDS => "duration",
             p::UNIT_CHARACTERS => "character",

@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use busbar_contract::Count;
-use busbar_plugin_abi::plane::{FB_ATTEMPT_USAGE, UNIT_COUNT, UNIT_TOKENS};
+use busbar_plugin_abi::plane::{FB_ATTEMPT_USAGE, UNIT_COUNT};
 use busbar_ports::codec::fallback_usage::{
     AttemptEnd, AttemptUsage, Completeness, Declaration, UsageSource,
 };
@@ -22,7 +22,7 @@ fn classes() -> Vec<UsageClass> {
     vec![
         UsageClass {
             class: "tokens.in".into(),
-            unit: UNIT_TOKENS,
+            unit: UNIT_COUNT,
             expected_units: None,
         },
         UsageClass {
@@ -135,7 +135,7 @@ fn complete_requires_reported_coverage_for_every_physical_class() {
     let mut classes = classes();
     classes.push(UsageClass {
         class: "tokens.out".into(),
-        unit: UNIT_TOKENS,
+        unit: UNIT_COUNT,
         expected_units: None,
     });
     let attempt_classes = vec!["tokens.in".into(), "tokens.out".into()];

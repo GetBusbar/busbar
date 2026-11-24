@@ -11,7 +11,7 @@ use crate::{CallCx, FactRef, PortError};
 /// What core puts in a hook view (encoded once per decision point by `hook::encode_view`, §8.8).
 /// Round 17: K8 puts S_STAGE (FACT, `abi::hook::STAGE_*`) in `signals` for every stage tap (from today's
 /// `HookStage::{Candidate, Routing, Response}`, kernel config/hooks.rs:190-195) and, on a routing tap, the
-/// attempt's member as S_STAGE_MEMBER (FACT_TEXT; the frozen legacy stage-member fact carries the same name until E01 phase 2);
+/// attempt's member as S_STAGE_MEMBER (FACT_TEXT);
 /// neither on a request-stage call. No field is added: they ride `signals`.
 pub struct HookView<'a> {
     pub signals: &'a [(u32, FactRef<'a>)],

@@ -33,8 +33,8 @@ pools:
 EOF
 
 export ANTHROPIC_KEY=sk-ant-...
-export BUSBAR_ADMIN_TOKEN=$(openssl rand -base64 32)   # send as Authorization: Bearer
-export ADMIN_TOKEN_SHA256=$(printf %s "$BUSBAR_ADMIN_TOKEN" | openssl dgst -sha256 -r | cut -d' ' -f1)
+export ADMIN_TOKEN=$(openssl rand -base64 32)   # send as Authorization: Bearer
+export ADMIN_TOKEN_SHA256=$(printf %s "$ADMIN_TOKEN" | openssl dgst -sha256 -r | cut -d' ' -f1)
 ./busbar --config ./config.yaml --validate
 ./busbar --config ./config.yaml &
 

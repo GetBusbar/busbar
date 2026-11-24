@@ -42,12 +42,8 @@ pub fn fold(reg: PlaneRegistration) -> Result<&'static PlaneDecl, String> {
     }
     let named = busbar_kernel::config::plane_sections::NAMED_MAP_SECTIONS.contains(&reg.section);
     let hooks = door_hooks(named, !reg.owns.is_empty(), !reg.admin_routes.is_empty());
-    let provider_formats: &'static [&'static str] = (reg.protocols.iter())
-        .zip(&reg.protocol_flags)
-        .filter(|(_, f)| *f & busbar_contract::plane::codes::PROVIDER_PROTOCOL != 0)
-        .map(|(d, _)| *d)
-        .collect::<Vec<_>>()
-        .leak();
+    let provider_formats: &'static [&'static str] =
+        reg.protocols.iter().copied().collect::<Vec<_>>().leak();
     let door: &'static DoorRow = Box::leak(Box::new(DoorRow {
         reg,
         provider_formats,

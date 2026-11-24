@@ -75,7 +75,7 @@ The thousands digit is the area.
 | [BUSBAR-3017](/docs/1.6/errors/BUSBAR-3017/) | Config-settings read found the overlay unreadable/corrupt (reported no root overrides) | 1.6.0 |
 | [BUSBAR-3018](/docs/1.6/errors/BUSBAR-3018/) | Config-settings read found a newer-busbar overlay (reported no root overrides) | 1.6.0 |
 | [BUSBAR-3019](/docs/1.6/errors/BUSBAR-3019/) | Config-settings overlay read task failed to join (500 rather than a fabricated 200) — RETIRED *(retired)* | 1.6.0 |
-| [BUSBAR-3020](/docs/1.6/errors/BUSBAR-3020/) | rate_card entry prices a lane at ALL ZERO (metered as free, uncapped) | 1.6.0 |
+| [BUSBAR-3020](/docs/1.6/errors/BUSBAR-3020/) | All configured usage rates for this lane are zero | 1.6.0 |
 | [BUSBAR-3021](/docs/1.6/errors/BUSBAR-3021/) | A deprecated environment variable is set and still honored — RETIRED *(retired)* | 1.5.0 |
 | [BUSBAR-3023](/docs/1.6/errors/BUSBAR-3023/) | Config overlay rejected at read (the reason, naming the key and the file) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-3024](/docs/1.6/errors/BUSBAR-3024/) | A metadata host-list entry names no host (it matches nothing and is dropped) — RETIRED *(retired)* | 1.6.0 |

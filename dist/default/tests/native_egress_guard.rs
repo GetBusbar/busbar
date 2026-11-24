@@ -638,17 +638,17 @@ fn styles(endpoint: &str) -> Vec<(&'static str, busbar_contract::json::Value)> {
             }),
         ),
         (
-            "oauth-token-exchange",
+            "token-exchange",
             json!({
-                "style": "oauth-token-exchange",
+                "style": "token-exchange",
                 "credential": {"env": "BUSBAR_TEST_OAUTH_CREDENTIAL"},
                 "settings": {"token_url": endpoint, "resource": "https://upstream.example"}
             }),
         ),
         (
-            "oauth-connection",
+            "caller-connection",
             json!({
-                "style": "oauth-connection",
+                "style": "caller-connection",
                 "settings": {
                     "issuer": "https://idp.example",
                     "resource": "https://upstream.example",
@@ -675,8 +675,8 @@ fn styles(endpoint: &str) -> Vec<(&'static str, busbar_contract::json::Value)> {
 /// proved above.
 const MINTING: [&str; 3] = [
     "oauth-client-credentials",
-    "oauth-token-exchange",
-    "oauth-connection",
+    "token-exchange",
+    "caller-connection",
 ];
 
 /// A caller's held connection, expired, with a refresh token: its `outbound` refreshes at the token endpoint.
@@ -969,7 +969,7 @@ impl AuthRig {
                 body_sha256: None,
                 caller_cred: &[],
                 scope: None,
-                caller_grant: (style == "oauth-connection").then_some(EXPIRED_GRANT),
+                caller_grant: (style == "caller-connection").then_some(EXPIRED_GRANT),
                 min_valid_s: 0,
                 framed: false,
             };

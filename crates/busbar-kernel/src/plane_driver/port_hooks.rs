@@ -167,9 +167,12 @@ fn wipe_field(field: Option<(Box<str>, Box<str>)>) {
 impl Projection {
     fn absorb(&mut self, answer: &Answer) {
         for (key, value) in &answer.facts {
-            if (busbar_plugin_abi::fail::fact::PJ_MODEL
+            if (busbar_plugin_abi::fail::fact::PJ_MEMBER
                 ..=busbar_plugin_abi::fail::fact::PJ_TEXT_COMPLETE)
                 .contains(key)
+                && !busbar_plugin_abi::fail::fact::RETIRED_VALUES
+                    .iter()
+                    .any(|(_, retired)| retired == key)
             {
                 wipe_fact(take_one(&mut self.facts, |(held, _)| held == key));
                 self.facts.push((*key, value.clone()));
@@ -200,7 +203,6 @@ impl Projection {
         for stale in [
             PJ_TOTAL_CHARS,
             PJ_MESSAGE_COUNT,
-            PJ_TOOL_COUNT,
             PJ_SYSTEM_CHARS,
             PJ_TEXT_COMPLETE,
         ] {

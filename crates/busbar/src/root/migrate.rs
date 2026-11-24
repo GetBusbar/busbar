@@ -103,6 +103,7 @@ pub(crate) fn run_in(
         &parse_planned,
     )?
     else {
+        refuse_stale_words(&text)?;
         return Ok(());
     };
     // The converting boot judges the planned document before the write can resolve a 1.5.5 admin
@@ -211,6 +212,7 @@ pub(crate) fn plan_for_validate(
         false,
     )?
     else {
+        refuse_stale_words(&text)?;
         return Ok(Vec::new());
     };
     // The 1.5.5 operator token reference becomes boot's `settings: {sha256}` shape without being
@@ -231,6 +233,35 @@ pub(crate) fn plan_for_validate(
     ));
     let _ = PENDING.set(plan);
     Ok(lines)
+}
+
+/// A config stamped 1.6.0 that still holds a 1.5.5 value (a hook signal, export stream or field, or
+/// outbound style word named under its old spelling) was not migrated: it is refused at boot and at
+/// `--validate`, naming the new word, never read with the value ignored. The old and new words are
+/// the migrator's value-move data ([`busbar_migrate::value_moves`]); the kernel cannot depend on
+/// the migrator, so this composition root, which holds both, is where the check lives.
+///
+/// # Errors
+/// The refusal text, one line per stale value.
+pub(crate) fn refuse_stale_words(text: &str) -> Result<(), String> {
+    if busbar_contract::upgrade::config_version(text) != Ok(busbar_migrate::CONFIG_FORMAT) {
+        return Ok(());
+    }
+    let Ok(document) = busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>(text) else {
+        return Ok(());
+    };
+    let Some(root) = busbar_contract::yaml::ValueExt::as_mapping(&document) else {
+        return Ok(());
+    };
+    let rows = busbar_migrate::value_moves::shipped().map_err(|e| e.clone())?;
+    let hits = busbar_migrate::value_moves::stale_words(root, rows);
+    if hits.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "config.yaml is stamped for 1.6.0 but still uses 1.5.5 words, which 1.6.0 does not read:\n  - {}",
+        hits.join("\n  - ")
+    ))
 }
 
 /// The `${NAME}` interpolations config.yaml writes, as `--validate` read them before planning.
@@ -1356,3 +1387,7 @@ fn changed_sections(before: &str, after: &str) -> String {
     );
     changed.join(",")
 }
+
+#[cfg(test)]
+#[path = "tests/migrate_stale_words.rs"]
+mod stale_words_tests;

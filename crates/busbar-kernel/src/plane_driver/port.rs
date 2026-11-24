@@ -2518,7 +2518,7 @@ async fn drive_session(
         Some(session) => resolver.with_channels(&session.host),
         None => resolver,
     };
-    let protocol = port.dialects().first().map_or("", |p| &**p);
+    let protocol = port.protocols().first().map_or("", |p| &**p);
     // Core's `forward` span: the admitted session runs inside it, beneath the arrival's entry
     // span where there is one, and each attempt's `forward_once` opens beneath it.
     let forward = spans.forward(req.request_id);
@@ -2936,7 +2936,7 @@ mod forward_span {
         fn routes(&self) -> &[RouteInfo] {
             &self.routes
         }
-        fn dialects(&self) -> &[Box<str>] {
+        fn protocols(&self) -> &[Box<str>] {
             &[]
         }
         fn usage_classes(&self) -> &[UsageClass] {

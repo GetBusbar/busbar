@@ -39,6 +39,7 @@ use busbar_contract::conn::{
     ConnError, ConnId, DeclaredConns, InstanceId, NeedId, OpenDesc, OwnedHead, PieceKind, PollConns,
 };
 use busbar_contract::secret_ref::SecretRef;
+use busbar_contract::secure::SecureVec;
 use busbar_contract::services::Caller;
 use busbar_contract::transport::trust::Anchors;
 use busbar_contract::transport::wire::WireStatusClass;
@@ -753,9 +754,12 @@ struct HeldBody {
 impl HeldBody {
     /// Reads the response head: a 2xx opens the body, anything else (or no head) is `Unavailable`.
     async fn head(&mut self) -> Result<(), RecordsDenied> {
+        // The head is judged by its status alone; a field block the connector moves aside is
+        // dropped with this buffer.
+        let mut fields = SecureVec::new();
         let piece = std::future::poll_fn(|cx| {
             self.conns
-                .poll_read(self.owner, self.conn, cx, &mut self.buf)
+                .poll_read_fields(self.owner, self.conn, cx, &mut self.buf, &mut fields)
         })
         .await
         .map_err(|_| RecordsDenied::Unavailable)?;
@@ -795,10 +799,16 @@ impl AsyncRead for HeldBody {
             if this.done {
                 return Poll::Ready(Ok(()));
             }
-            let piece = match this
-                .conns
-                .poll_read(this.owner, this.conn, cx, &mut this.buf)
-            {
+            // Only body bytes stream out; a field block (head or trailers) is not, and each piece
+            // reads into a fresh field buffer.
+            let mut fields = SecureVec::new();
+            let piece = match this.conns.poll_read_fields(
+                this.owner,
+                this.conn,
+                cx,
+                &mut this.buf,
+                &mut fields,
+            ) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Ok(piece)) => piece,
                 Poll::Ready(Err(_)) => {
@@ -960,7 +970,7 @@ fn section_member_sets(
         words,
         want_keys: &want_keys,
     };
-    let sets = read_sets_folded(section, &decl, &owns).map_err(|refused| {
+    let mut sets = read_sets_folded(section, &decl, &owns).map_err(|refused| {
         refused
             .iter()
             .map(|why| plane_group_invalid(format!("{key}: {why}")))
@@ -1837,7 +1847,7 @@ fn probes_of(
         })
         .collect();
     let wire_form = port
-        .dialects()
+        .protocols()
         .first()
         .map(ToString::to_string)
         .unwrap_or_default();

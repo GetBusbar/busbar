@@ -13,7 +13,7 @@ fn declared() -> PlaneDescribe {
         .put_pod_tail(
             t::D_USAGE_CLASS,
             &p::UsageClassRec {
-                unit: p::UNIT_TOKENS,
+                unit: p::UNIT_COUNT,
                 _r: 0,
                 expected_units: f64::NAN,
             },
@@ -33,7 +33,7 @@ fn declared() -> PlaneDescribe {
 fn actual_describe_preserves_the_attempt_subset() {
     let declaration = declared();
     assert_eq!(&*declaration.attempt_classes[0], "tokens.in");
-    assert_eq!(declaration.usage_classes[0].unit, p::UNIT_TOKENS);
+    assert_eq!(declaration.usage_classes[0].unit, p::UNIT_COUNT);
 }
 
 #[test]

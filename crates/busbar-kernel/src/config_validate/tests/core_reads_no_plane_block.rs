@@ -29,7 +29,7 @@ fn core_validation_parses_no_auth_credential_format() {
 }
 
 /// E08 (core validates only core): one `context_max` per model across pools is a plane's check over its own block
-/// (a plane's `exchange/settings.rs`, `pools_block::the_plane_refuses_what_core_refused`, BUSBAR-3102),
+/// (a plane's `exchange/settings.rs`, `pools_block::the_plane_refuses_what_core_refused`, BUSBAR-busbar-plane-models-3102),
 /// run on the root's validate path. `context_max` is a key of one plane's member entry; core's group
 /// grammar names no such key, so the refusal is never stated twice.
 #[test]

@@ -4,8 +4,8 @@
 use super::*;
 
 fn labels(pool: &str) -> [(&str, &str); 5] {
-    // The member set label is the bound fallback plane's word (D298).
-    crate::test_hooks::bind_metric_words_plane();
+    // The member set label is the word of the plane the series names (D287, D298).
+    crate::test_hooks::bind_metric_words_plane_as("synthetic");
     [
         ("plane", "synthetic"),
         ("phase", "MountedResponseReady"),
@@ -269,6 +269,9 @@ fn supported_layout_and_fixed_target_count_fit_the_adopted_compartments() {
         assert!(allocated.get() - before <= TARGET_CHARGE as u64);
         drop(target);
         let rejected = [("unregistered", "not-retained")];
+        // The first registration folds the process plane list once (a one-time, leaked
+        // allocation the registry makes on its first read); the steady state is measured.
+        drop(store.register(rejected));
         let before = allocated.get();
         for _ in 0..1000 {
             drop(store.register(rejected));

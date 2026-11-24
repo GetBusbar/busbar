@@ -322,9 +322,6 @@ pub const TAIL_REFUSED_PIECE: u32 = 1 << 3;
 /// The plane can resolve `ROUTE_AUTHENTICATED` through its optional continuation.
 pub const TAIL_AUTHENTICATED_ROUTE: u32 = 1 << 4;
 
-/// The default-auth-style row's flags: a provider's `protocol` may name this protocol word.
-pub const DIALECT_PROVIDER: u32 = 1;
-
 /// [`Claim::flags`]: the route takes no inbound credential; the kernel admits an arrival on it
 pub const CLAIM_OPEN: u32 = 1;
 /// [`Claim::flags`]: the target matches exactly. Without it (and without [`CLAIM_PATTERN`]), the
@@ -812,35 +809,6 @@ pub const fn class_of(reason: ReasonCode) -> RefusalClass {
     reason.class()
 }
 
-/// A protocol word's default auth style (the 1.5.5 per-protocol defaults), as data.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct DialectAuth {
-    /// Index into the tail's protocol words.
-    pub dialect: u32,
-    /// The provider-may-name bit above; any other bit refuses the load. The word was the line's
-    /// alignment padding, so an older line states `0`:
-    /// a protocol word no provider may name.
-    pub flags: u32,
-    /// The style, an open string.
-    pub style: AbiStr,
-    /// The style's parameters for this protocol, a [`super::mechanism::call::BLOB_JSON`] object handed
-    /// to the auth instance as its settings, verbatim: core reads no key of it and resolves nothing
-    /// in it (D-CORE-KNOWS-KINDS; the plugin interface's form of this is the plane's
-    /// `D_PROTOCOL_AUTH`). [`Blob::ABSENT`]: the style takes none.
-    pub params: Blob,
-}
-
-impl DialectAuth {
-    /// THE EMPTY DECLARATION: every field zero (NULL lists, empty strings, no flags). A plugin
-    pub const ZERO: Self = Self {
-        dialect: 0,
-        flags: 0,
-        style: AbiStr::ZERO,
-        params: Blob::ZERO,
-    };
-}
-
 /// One operation class the plane serves one level down, and the display name a refusal naming the
 /// plane reads.
 #[repr(C)]
@@ -986,8 +954,8 @@ impl PinMechanism {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RefusalStatus {
-    /// Index into the tail's protocol words, or the any-protocol index.
-    pub dialect: u32,
+    /// Index into [`PlaneTail::protocols`], or the any-protocol index.
+    pub protocol: u32,
     /// The reason's code (`reason_code`).
     pub reason: u32,
     /// The status number, 400 to 599.
@@ -1106,13 +1074,9 @@ pub struct PlaneTail {
     /// The plane's command-line help text, in the [`cli_help`] grammar.
     pub cli_help: AbiStr,
     /// Its protocol words; each per-call protocol index names one.
-    pub dialects: *const AbiStr,
+    pub protocols: *const AbiStr,
     /// How many.
-    pub dialects_len: usize,
-    /// The protocol words' default auth styles.
-    pub dialect_auth: *const DialectAuth,
-    /// How many.
-    pub dialect_auth_len: usize,
+    pub protocols_len: usize,
     /// The grant kinds that admit traffic, `scope`'s first.
     pub scope_kinds: *const AbiStr,
     /// How many.
@@ -1220,10 +1184,8 @@ impl PlaneTail {
         signing_domain: AbiStr::ZERO,
         signing_kid_prefix: AbiStr::ZERO,
         cli_help: AbiStr::ZERO,
-        dialects: std::ptr::null(),
-        dialects_len: 0,
-        dialect_auth: std::ptr::null(),
-        dialect_auth_len: 0,
+        protocols: std::ptr::null(),
+        protocols_len: 0,
         scope_kinds: std::ptr::null(),
         scope_kinds_len: 0,
         op_classes: std::ptr::null(),
@@ -1280,10 +1242,8 @@ impl PlaneTail {
         signing_domain: AbiStr::ABSENT,
         signing_kid_prefix: AbiStr::ABSENT,
         cli_help: AbiStr::ABSENT,
-        dialects: std::ptr::null(),
-        dialects_len: 0,
-        dialect_auth: std::ptr::null(),
-        dialect_auth_len: 0,
+        protocols: std::ptr::null(),
+        protocols_len: 0,
         scope_kinds: std::ptr::null(),
         scope_kinds_len: 0,
         op_classes: std::ptr::null(),
@@ -1320,9 +1280,7 @@ impl PlaneTail {
     };
 
     abi_lists! {
-        dialects, dialects_len: AbiStr => dialects_ptr, with_dialects, with_raw_dialects;
-        dialect_auth, dialect_auth_len: DialectAuth
-            => dialect_auth_ptr, with_dialect_auth, with_raw_dialect_auth;
+        protocols, protocols_len: AbiStr => protocols_ptr, with_protocols, with_raw_protocols;
         scope_kinds, scope_kinds_len: AbiStr
             => scope_kinds_ptr, with_scope_kinds, with_raw_scope_kinds;
         op_classes, op_classes_len: OpClass => op_classes_ptr, with_op_classes, with_raw_op_classes;
@@ -1376,7 +1334,7 @@ pub struct Claim {
     /// route into the refusal's protocol index (`RefusalIn`) (the kernel authenticates and sizes
     /// a request before the plane reads it, and picks no protocol of its own). `0` for a plane
     /// with no protocol words.
-    pub refusal_dialect: u16,
+    pub refusal_protocol: u16,
     /// Alignment padding.
     pub _pad: u16,
 }
@@ -1388,7 +1346,7 @@ impl Claim {
         target: AbiStr::ZERO,
         carrier: AbiStr::ZERO,
         flags: 0,
-        refusal_dialect: 0,
+        refusal_protocol: 0,
         _pad: 0,
     };
 }
@@ -1538,8 +1496,8 @@ pub struct ArriveOut {
     pub op_class: u32,
     /// `PRINCIPAL_*`.
     pub principal_need: u32,
-    /// Index into the tail's protocol words.
-    pub dialect: u32,
+    /// Index into [`PlaneTail::protocols`].
+    pub protocol: u32,
     /// Expected units written to `units_buf` (the admission estimate).
     pub units_written: u32,
     /// Short answer: the units `units_buf` needs.
@@ -1571,8 +1529,8 @@ pub struct ArriveOut {
     ///: a member set or a direct member, as [`ArriveOut::route`] says. The kernel
     /// resolves (plane key, entry) and never parses the name; none named is refused. Plane memory,
     /// valid until the instance's next call. A tail addition; absent on every other outcome.
-    pub pool: AbiStr,
-    /// On READY: the member-set route or `ROUTE_DIRECT`, what the entry above names, or
+    pub set: AbiStr,
+    /// On READY: the member-set route or `ROUTE_DIRECT`, what [`ArriveOut::set`] names, or
     /// `ROUTE_LOCAL`, `ROUTE_SCOPE` or `ROUTE_SCOPE_LOCAL` with no entry named
     /// (the scope's two naming their candidates there), or `ROUTE_AUTHENTICATED` with
     /// no entry to request the declared authenticated continuation. A tail addition;
@@ -1697,7 +1655,7 @@ pub struct OnPieceOut {
     /// zero length = none, and the kernel keeps its own (the walk's member set). The kernel takes it
     /// only from a bounded set — a member-set label or an entry name the unit's route can reach — and a word
     /// outside it falls back to its own and is counted refused. UTF-8. A tail addition.
-    pub metric_pool: Span,
+    pub metric_set: Span,
     /// The same for the `lane` label: an entry name the unit's route can reach, or a word of the
     /// plane's declared [`PlaneTail::metric_lanes`]; anything else falls back to the kernel's own
     /// (the member's qualified entry) and is counted refused. A tail addition.
@@ -1874,8 +1832,7 @@ pub const PROJECT_FAULT_UNPARSEABLE: u32 = 1 << 31;
 pub const PROJECT_REWRITE_NOT_APPLICABLE: u32 = 1 << 30;
 
 const _: () = assert!(one_bit_each(&[
-    super::hook::REQUEST_HAS_MAX_TOKENS,
-    super::hook::REQUEST_HAS_TOOLS,
+    super::hook::REQUEST_RETIRED_FLAGS,
     super::hook::REQUEST_STREAM,
     super::hook::REQUEST_TEXT_COMPLETE,
     PROJECT_REWRITE_NOT_APPLICABLE,

@@ -49,7 +49,6 @@ fn registration(key: &'static str, section: &'static str) -> PlaneRegistration {
         audit_kind: "fleet_member",
         signing: Some(("fleet/signing/v1", "fleet-")),
         protocols: vec!["first", "second"],
-        protocol_flags: vec![0, 0],
         scope_kinds: vec!["member"],
         billable_classes: vec![("bytes", "byte")],
         class_parents: vec![],
@@ -272,7 +271,6 @@ fn two_folds_under_one_key_are_two_rows_each_reading_its_own_door() {
     let first = fold(registration("door-fold-twice", NAMED)).expect("folds");
     let second = fold(PlaneRegistration {
         protocols: vec!["third"],
-        protocol_flags: vec![busbar_contract::plane::codes::PROVIDER_PROTOCOL],
         ..registration("door-fold-twice", NAMED)
     })
     .expect("folds");
@@ -283,7 +281,7 @@ fn two_folds_under_one_key_are_two_rows_each_reading_its_own_door() {
     );
     assert!(!std::ptr::eq(a, b), "each row carries its own door");
     assert_eq!((first.wire_format_names)(first), &["first", "second"]);
-    assert!((first.provider_protocols)(first).is_empty());
+    assert_eq!((first.provider_protocols)(first), &["first", "second"]);
     assert_eq!((second.wire_format_names)(second), &["third"]);
     assert_eq!((second.provider_protocols)(second), &["third"]);
     for decl in [first, second] {
@@ -703,9 +701,9 @@ fn a_doors_probe_is_handed_its_referenced_providers_dialect_facts() {
         |_: &[u8],
          _: &[u8],
          _: Option<&str>,
-         dialects: &[busbar_contract::plane_calls::ProtocolFacts]| {
+         protocols: &[busbar_contract::plane_calls::ProtocolFacts]| {
             Ok(busbar_contract::plane_calls::DoorFacing {
-                claims: dialects
+                claims: protocols
                     .iter()
                     .map(|d| {
                         let map = String::from_utf8_lossy(d.error_map.as_deref().unwrap_or(b"-"));
@@ -790,11 +788,11 @@ fn a_refused_facing_keeps_only_the_same_successful_serving_slot() {
     let facing = Arc::clone(&reg.facing);
     reg.facing = Arc::new({
         let refuse = Arc::clone(&refuse);
-        move |settings, owned, public_url, dialects| {
+        move |settings, owned, public_url, protocols| {
             if refuse.load(Ordering::SeqCst) {
                 Err("the candidate facing is refused".into())
             } else {
-                facing(settings, owned, public_url, dialects)
+                facing(settings, owned, public_url, protocols)
             }
         }
     });

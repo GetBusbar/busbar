@@ -486,7 +486,7 @@ fn rewrites_drop_stale_shape_and_overlay_only_actual_plane_facts() {
         (PJ_TOTAL_CHARS, FactVal::U(900)),
         (PJ_MESSAGE_COUNT, FactVal::U(7)),
         (PJ_TEXT_COMPLETE, FactVal::U(1)),
-        (PJ_MODEL, FactVal::Text("m".into())),
+        (PJ_MEMBER, FactVal::Text("m".into())),
     ]);
     let mut answer = Answer::default();
     answer.facts = vec![(PJ_TOTAL_CHARS, FactVal::U(3))];
@@ -502,7 +502,7 @@ fn rewrites_drop_stale_shape_and_overlay_only_actual_plane_facts() {
         .any(|(key, _)| matches!(*key, PJ_MESSAGE_COUNT | PJ_TEXT_COMPLETE)));
     assert!(projected
         .facts
-        .contains(&(PJ_MODEL, FactVal::Text("m".into()))));
+        .contains(&(PJ_MEMBER, FactVal::Text("m".into()))));
     projected.shape();
     assert!(projected.conversation.is_none());
     assert!(!projected.facts.iter().any(|(key, _)| *key == PJ_END_USER));
@@ -1329,4 +1329,18 @@ fn each_units_least_remaining_budget_is_lent_by_name_and_no_plane_can_state_it()
         .fields
         .iter()
         .all(|(name, _)| view::lends_field(name, false, false)));
+}
+
+/// 0x16 was the client output cap (`PJ_MAX_TOKENS`): retired. A plane answering it states a fact core
+/// copies nowhere; the plane states the cap under its own `PROJECT_FIELD` name.
+#[test]
+fn a_retired_projection_key_is_not_absorbed() {
+    use busbar_plugin_abi::fail::fact::*;
+    let (_, retired) = RETIRED_VALUES[0];
+    let mut projected = projection();
+    let mut answer = Answer::default();
+    answer.facts = vec![(retired, FactVal::U(64)), (PJ_TOTAL_CHARS, FactVal::U(3))];
+    projected.absorb(&answer);
+    assert!(projected.facts.contains(&(PJ_TOTAL_CHARS, FactVal::U(3))));
+    assert!(!projected.facts.iter().any(|(key, _)| *key == retired));
 }

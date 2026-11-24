@@ -505,8 +505,8 @@ fn a_registration_descriptor_must_match_the_configured_backend_protocol() {
         .unwrap()
         .candidate()
         .with_target(1, "alpha", "agent", |target| {
-            assert_eq!(target.dialect, "ag-ui");
-            assert_eq!(target.model, "agent");
+            assert_eq!(target.protocol, "ag-ui");
+            assert_eq!(target.member, "agent");
         });
 }
 

@@ -31,7 +31,7 @@ use busbar_plugin_abi::host_side::caller::{BoxFut, CallStack, Caller, InstanceLi
 use busbar_plugin_abi::plane::{
     DEST_INTERNAL, DISTRUST_UNKNOWN, FROM_CORE, ISSUE_ONCE, LK_CALLER, LK_CHAIN, LK_PREFIX,
     LK_RETAIN, OBS_REFUSED, P_CHANNEL, P_COMMITTED, P_ENTITLE, P_ERROR, P_ISSUED, P_JUDGED,
-    P_LOOKUP, P_OBSERVED, P_POOL, P_RENDEZVOUS, P_RV_FAILED, P_SIGNAL, P_SIGNED, P_STORE_FAILED,
+    P_LOOKUP, P_OBSERVED, P_RENDEZVOUS, P_RV_FAILED, P_SET, P_SIGNAL, P_SIGNED, P_STORE_FAILED,
     P_TRUST, P_WORK, RV_ACCEPT, RV_REMOTE, SIGNED_MALFORMED_ROOT, SIGN_JWS_DETACHED, TRUST_SERVES,
     TRUST_STATE, WORK_FIND, WORK_LIVE, WORK_OPEN, WORK_SETTLE, WORK_SETTLED,
 };
@@ -39,10 +39,10 @@ use busbar_plugin_abi::records::{commit, tag, RecDelRec, RecPredRec, RecPutRec, 
 use busbar_plugin_abi::types::KindCode;
 use busbar_ports::codec::plane::{
     encode_chain_state, encode_chan_attach, encode_committed, encode_entitle_answers,
-    encode_issued, encode_judged, encode_lookup_hits, encode_observed, encode_pool_answers,
-    encode_refusal, encode_signed, encode_trust_answers, encode_work_answers, SignedAnswer,
+    encode_issued, encode_judged, encode_lookup_hits, encode_observed, encode_refusal,
+    encode_set_answers, encode_signed, encode_trust_answers, encode_work_answers, SignedAnswer,
 };
-use busbar_ports::plane::{ObservedAnswer, PoolAnswer, TrustAnswer, TrustItem, WorkAnswer};
+use busbar_ports::plane::{MemberSetAnswer, ObservedAnswer, TrustAnswer, TrustItem, WorkAnswer};
 
 use super::plane_judge::PlaneJudge;
 use super::port_channels::{ChannelAttach, ChannelHost, Channels, Held};
@@ -195,7 +195,7 @@ pub enum Intent {
         argument: Span,
     },
     /// The set-health intent: the live health of `set`, a member set of the instance's own block, for its admin views.
-    PoolHealth {
+    MemberSetHealth {
         check: u32,
         set: Span,
     },
@@ -424,7 +424,7 @@ pub struct WorkIntent<'a> {
 
 /// What the set-health intent reads of one member set from core's lane state, at one clock reading.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct PoolHealth {
+pub struct MemberSetHealth {
     /// Any member of the set can take a call now.
     pub usable: bool,
     /// The calls now running on the set's members (sum).
@@ -545,7 +545,7 @@ pub trait IntentHost: Send + Sync {
     /// The set-health intent: the live health of `set` for the plane's admin view on `route`, or the generic REFUSED
     /// code (`R_NOT_FOUND`: no such member set of this instance; `R_DENIED`: `route` is not an operator's admin route).
     /// The default is the fail-closed `R_UNSUPPORTED`: no member reported usable, no count.
-    fn set_health(&self, _route: u32, _set: &str) -> Result<PoolHealth, u32> {
+    fn set_health(&self, _route: u32, _set: &str) -> Result<MemberSetHealth, u32> {
         Err(R_UNSUPPORTED)
     }
     /// Seal a ticket for the verified `m.subject` (I_ISSUE_FOR_RESOURCE): the client-facing ticket text and
@@ -1107,7 +1107,7 @@ impl<'h> Resolver<'h> {
                 | Intent::Entitle { .. }
                 | Intent::Judge { .. }
                 | Intent::Credential { .. }
-                | Intent::PoolHealth { .. }
+                | Intent::MemberSetHealth { .. }
                 | Intent::Issue { .. }
                 | Intent::Sign { .. }
                 | Intent::Handle { .. } => {}
@@ -1123,7 +1123,7 @@ impl<'h> Resolver<'h> {
             records_piece(P_WORK, self.works(intents, lent).await),
             records_piece(P_ENTITLE, self.entitles(intents, lent)),
             records_piece(P_JUDGED, self.judges(intents, lent).await),
-            records_piece(P_POOL, self.set_health_answers(intents, lent)),
+            records_piece(P_SET, self.set_health_answers(intents, lent)),
             records_piece(
                 busbar_plugin_abi::plane::P_CREDENTIAL,
                 super::port_credential::answers(self.credential.as_ref(), intents, lent).await,
@@ -1335,24 +1335,24 @@ impl<'h> Resolver<'h> {
     fn set_health_answers(&self, intents: &[Intent], lent: &Lent) -> Option<Reply> {
         let mut reply: Option<Reply> = None;
         for intent in intents {
-            let Intent::PoolHealth { check, set } = intent else {
+            let Intent::MemberSetHealth { check, set } = intent else {
                 continue;
             };
             let answer = match self.host.set_health(self.route, lent.text(*set)) {
-                Ok(h) => PoolAnswer {
+                Ok(h) => MemberSetAnswer {
                     check: *check,
                     status: 0,
                     usable: h.usable,
                     inflight: h.inflight,
                     trip_count: h.trip_count,
                 },
-                Err(status) => PoolAnswer {
+                Err(status) => MemberSetAnswer {
                     check: *check,
                     status,
-                    ..PoolAnswer::default()
+                    ..MemberSetAnswer::default()
                 },
             };
-            let put = encode_pool_answers(reply.get_or_insert_with(Reply::new), &[answer]);
+            let put = encode_set_answers(reply.get_or_insert_with(Reply::new), &[answer]);
             debug_assert!(put.is_ok(), "set-health answer records fit a Reply");
         }
         reply
@@ -2100,7 +2100,7 @@ fn prerequisite(intent: &Intent) -> bool {
         Intent::Lookup { .. }
             | Intent::Entitle { .. }
             | Intent::Judge { .. }
-            | Intent::PoolHealth { .. }
+            | Intent::MemberSetHealth { .. }
             | Intent::Work { op: WORK_FIND, .. }
     ) || verifies_destination(intent)
 }
@@ -2622,7 +2622,7 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
         book.verify(&self.who.caller(), party, payload, signatures, named)
     }
 
-    fn set_health(&self, route: u32, set: &str) -> Result<PoolHealth, u32> {
+    fn set_health(&self, route: u32, set: &str) -> Result<MemberSetHealth, u32> {
         if !self.admin_routes.contains(&route) {
             return Err(R_DENIED);
         }

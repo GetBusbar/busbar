@@ -9,9 +9,9 @@
 
 use busbar_contract::export_stream::ExportStream;
 use busbar_plugin_abi::kinds::export::export::{
-    tag, FB_SPAN_RECORDS, M_DELIVER, STREAM_COMPLETIONS, STREAM_CONTENT, STREAM_COSTS,
-    STREAM_COUNT, STREAM_DECISIONS, STREAM_EVENTS, STREAM_IDENTITY, STREAM_LOGS, STREAM_METRICS,
-    STREAM_PROMPTS, STREAM_TRACES,
+    tag, FB_SPAN_RECORDS, M_DELIVER, STREAM_CONTENT, STREAM_COSTS, STREAM_COUNT, STREAM_EVENTS,
+    STREAM_IDENTITY, STREAM_LOGS, STREAM_METRICS, STREAM_REQUEST_CONTENT, STREAM_RESPONSE_CONTENT,
+    STREAM_ROUTING, STREAM_TRACES,
 };
 use busbar_plugin_abi::records::{Records, Reply, Writer};
 use busbar_plugin_loader::adapters::export::decode_describe;
@@ -23,11 +23,11 @@ fn the_const_block_matches_export_stream() {
         (STREAM_LOGS, ExportStream::Logs),
         (STREAM_TRACES, ExportStream::Traces),
         (STREAM_COSTS, ExportStream::Costs),
-        (STREAM_DECISIONS, ExportStream::Rulings),
+        (STREAM_ROUTING, ExportStream::Rulings),
         (STREAM_EVENTS, ExportStream::Events),
         (STREAM_IDENTITY, ExportStream::Identity),
-        (STREAM_PROMPTS, ExportStream::ReservedRequest),
-        (STREAM_COMPLETIONS, ExportStream::ReservedResponse),
+        (STREAM_REQUEST_CONTENT, ExportStream::ReservedRequest),
+        (STREAM_RESPONSE_CONTENT, ExportStream::ReservedResponse),
         (STREAM_CONTENT, ExportStream::Content),
     ];
     for (id, stream) in pairs {
@@ -37,27 +37,30 @@ fn the_const_block_matches_export_stream() {
     assert_eq!(ExportStream::ALL.len(), STREAM_COUNT as usize);
 }
 
-/// PROMPTS (7) and COMPLETIONS (8) are reserved, never produced (the config-load refusal of a
+/// REQUEST_CONTENT (7) and RESPONSE_CONTENT (8) are reserved, never produced (the config-load refusal of a
 /// subscription to either is busbar-kernel's `producerless_stream_is_a_loud_config_error`). They keep
 /// their numbers and tokens, CONTENT stays 9 after them, and an image that names them in D_STREAMS
 /// still decodes: they are still in the 1.6.0 interface.
 #[test]
-fn prompts_and_completions_are_reserved_numbers() {
-    assert_eq!((STREAM_PROMPTS, STREAM_COMPLETIONS), (7, 8));
+fn request_and_response_content_are_reserved_numbers() {
+    assert_eq!((STREAM_REQUEST_CONTENT, STREAM_RESPONSE_CONTENT), (7, 8));
     assert_eq!((STREAM_CONTENT, STREAM_COUNT), (9, 10));
     for (id, token) in [
-        (STREAM_PROMPTS, "prompts"),
-        (STREAM_COMPLETIONS, "completions"),
+        (STREAM_REQUEST_CONTENT, "request_content"),
+        (STREAM_RESPONSE_CONTENT, "response_content"),
     ] {
         let stream = ExportStream::ALL[id as usize];
         assert_eq!(stream.as_token(), token);
         assert_eq!(ExportStream::from_token(token), Some(stream));
     }
-    let w = describe(&[&[STREAM_PROMPTS as u8, STREAM_COMPLETIONS as u8]]);
+    let w = describe(&[&[STREAM_REQUEST_CONTENT as u8, STREAM_RESPONSE_CONTENT as u8]]);
     let streams = decode_describe(Records::new(w.as_bytes()), M_DELIVER, 0)
         .unwrap()
         .streams;
-    assert_eq!(streams, (1 << STREAM_PROMPTS) | (1 << STREAM_COMPLETIONS));
+    assert_eq!(
+        streams,
+        (1 << STREAM_REQUEST_CONTENT) | (1 << STREAM_RESPONSE_CONTENT)
+    );
 }
 
 fn describe(bodies: &[&[u8]]) -> Reply {

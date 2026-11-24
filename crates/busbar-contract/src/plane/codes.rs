@@ -18,18 +18,3 @@ pub use crate::abi::plane::{
     PIECE_OUT_TEXT, PIECE_REFUSED, RECORD_AUDIT, RECORD_PUT, TAIL_FALLBACK, TAIL_PROBES,
     TAIL_REFUSED_PIECE, VERDICT_COUNT_REFUSED,
 };
-
-/// A protocol line's flags bit: a provider entry's `protocol` may name this line's protocol word
-/// (`D_PROVIDER_PROTOCOL`). Core treats the word as opaque; the bit only says a provider may serve it.
-pub const PROVIDER_PROTOCOL: u32 = 1;
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn provider_protocol_matches_the_abi_line_bit() {
-        assert_eq!(
-            super::PROVIDER_PROTOCOL,
-            crate::abi::plane::DIALECT_PROVIDER
-        );
-    }
-}

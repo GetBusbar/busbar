@@ -13,10 +13,10 @@ use crate::json::{self, JsonContainerTrait as _};
 pub const BEARER: &str = "bearer";
 /// Style `api-key`: `<settings.header>: <credential>` (the `upstreams.<name>.auth: {api_key: ..}` form).
 pub const API_KEY: &str = "api-key";
-/// Style `oauth-token-exchange`: RFC 8693 (`settings.token_url`, `resource`, `subject_token_type`).
-pub const TOKEN_EXCHANGE: &str = "oauth-token-exchange";
+/// Style `token-exchange`: RFC 8693 (`settings.token_url`, `resource`, `subject_token_type`).
+pub const TOKEN_EXCHANGE: &str = "token-exchange";
 /// The connection-grant style: the verified caller's own grant (the seven `connection` keys).
-pub const CONNECTION: &str = "oauth-connection";
+pub const CONNECTION: &str = "caller-connection";
 
 /// The class of an `upstreams.<name>.auth` core-vocabulary form, the key of [`CORE_UPSTREAM_STYLES`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

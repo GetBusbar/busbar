@@ -77,7 +77,7 @@ impl PlanePort for Stated {
     fn session_ceiling_s(&self) -> Option<u64> {
         self.0
     }
-    fn dialects(&self) -> &[Box<str>] {
+    fn protocols(&self) -> &[Box<str>] {
         &[]
     }
     fn usage_classes(&self) -> &[UsageClass] {
