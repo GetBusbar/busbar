@@ -338,6 +338,10 @@ pub(crate) fn fund_original_page(
         let Some((class, key)) = book.next(position.last, position.upper) else {
             return PageFunding::Empty(position.upper);
         };
+        #[cfg(test)]
+        {
+            book.examined += 1;
+        }
         position.last = Some(key.get());
         let Some(entry) = book.get_mut(class, key) else {
             return PageFunding::Refused(Some(position));
@@ -392,6 +396,10 @@ pub(crate) fn deliver_original_page(
         let Some((class, key)) = book.next(position.last, position.upper) else {
             return PageDelivery::Complete;
         };
+        #[cfg(test)]
+        {
+            book.examined += 1;
+        }
         position.last = Some(key.get());
         let Some(entry) = book.get_mut(class, key) else {
             return PageDelivery::Refused;
@@ -1139,6 +1147,15 @@ pub(crate) mod retained_fixture {
                 RetainedState::Original { receipt, .. } => receipt.clone(),
                 _ => None,
             }
+        }
+
+        /// Retained entries the notary's funding and delivery slices examined so far.
+        pub(crate) fn examined(&self) -> u64 {
+            self.book
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map_or(0, |book| book.examined)
         }
 
         /// Whether the original at `key` still holds its retention credit.
