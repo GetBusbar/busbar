@@ -13,7 +13,7 @@ use busbar_plugin_abi::records::{tag as generic, Full, RecErr, Records, U32Rec, 
 use busbar_plugin_abi::types::Pair;
 use zerocopy::IntoBytes;
 
-use crate::plane::{MemberSetAnswer, ObservedAnswer, TrustAnswer, WorkAnswer};
+use crate::plane::{MemberSetAnswer, TrustAnswer, WorkAnswer};
 
 /// Round 13: the D_PROVIDER_SCHEMA text (at most one; a second is RecErr), or None.
 pub fn decode_provider_schema<'o>(describe: Records<'o>) -> Result<Option<&'o str>, RecErr> {
@@ -277,89 +277,6 @@ pub fn encode_set_answers(w: &mut impl Writer, answers: &[MemberSetAnswer]) -> R
             trip_count: if answered { a.trip_count } else { 0 },
         };
         w.put_pod(tag::MEMBER_SET_HEALTH_ANS, &ans)?;
-    }
-    Ok(())
-}
-
-/// One answer to a SIGN, as [`encode_signed`] writes it.
-pub enum SignedAnswer<'a> {
-    /// SIGN_JWS_COMPACT: the compact JWS is the tail.
-    Compact { check: u32, jws: &'a str },
-    /// SIGN_JWS_DETACHED: the tail is nested SG_PROTECTED + SG_SIGNATURE.
-    Detached {
-        check: u32,
-        protected: &'a str,
-        signature: &'a str,
-    },
-    /// A REFUSED code (generic, < 0x100); no tail.
-    Refused { check: u32, status: u32 },
-}
-
-/// One SIGNED per SIGN, in intent order.
-pub fn encode_signed(w: &mut impl Writer, answers: &[SignedAnswer<'_>]) -> Result<(), Full> {
-    for answer in answers {
-        match answer {
-            SignedAnswer::Compact { check, jws } => {
-                let ans = plane::SignedRec {
-                    check: *check,
-                    status: 0,
-                };
-                w.put_pod_tail(tag::SIGNED, &ans, jws.as_bytes())?;
-            }
-            SignedAnswer::Detached {
-                check,
-                protected,
-                signature,
-            } => {
-                let ans = plane::SignedRec {
-                    check: *check,
-                    status: 0,
-                };
-                w.put_pod_nested_reply(tag::SIGNED, &ans, |nested| {
-                    nested.put_text(tag::SG_PROTECTED, protected)?;
-                    nested.put_text(tag::SG_SIGNATURE, signature)
-                })?;
-            }
-            SignedAnswer::Refused { check, status } => {
-                let ans = plane::SignedRec {
-                    check: *check,
-                    status: *status,
-                };
-                w.put_pod(tag::SIGNED, &ans)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-/// P_OBSERVED: OBS_SCOPE_ANS (check, status, scope id) and OBS_RECEIPT (check, status, receipt), in intent order.
-pub fn encode_observed(w: &mut impl Writer, answers: &[ObservedAnswer<'_>]) -> Result<(), Full> {
-    for answer in answers {
-        match answer {
-            ObservedAnswer::Scope {
-                check,
-                status,
-                scope,
-            } => {
-                let ans = plane::ObsScopeAns {
-                    check: *check,
-                    status: *status,
-                };
-                let id = scope.as_ref().map_or(&[][..], |id| &id[..]);
-                w.put_pod_tail(tag::OBS_SCOPE_ANS, &ans, id)?;
-            }
-            ObservedAnswer::Receipt {
-                check,
-                status,
-                receipt,
-            } => {
-                let ans = plane::ObsReceipt {
-                    check: *check,
-                    status: *status,
-                };
-                w.put_pod_tail(tag::OBS_RECEIPT, &ans, receipt)?;
-            }
-        }
     }
     Ok(())
 }
@@ -758,53 +675,6 @@ mod tests {
     }
 
     #[test]
-    fn observed_answers_keep_intent_order_with_their_tails() {
-        let answers = [
-            ObservedAnswer::Scope {
-                check: 1,
-                status: plane::OBS_READY,
-                scope: Some([9; 32]),
-            },
-            ObservedAnswer::Receipt {
-                check: 2,
-                status: plane::OBS_ACCEPTED,
-                receipt: b"receipt-1",
-            },
-            ObservedAnswer::Scope {
-                check: 3,
-                status: plane::OBS_REFUSED,
-                scope: None,
-            },
-        ];
-        let mut w = Reply::new();
-        encode_observed(&mut w, &answers).expect("fits");
-        let records = recs(w.as_bytes());
-        assert_eq!(records.len(), 3);
-        assert_eq!(records[0].tag, tag::OBS_SCOPE_ANS);
-        let (ans, tail) = records[0]
-            .pod_tail::<plane::ObsScopeAns>()
-            .expect("ObsScopeAns");
-        assert_eq!(
-            (ans.check, ans.status, tail),
-            (1, plane::OBS_READY, &[9u8; 32][..])
-        );
-        assert_eq!(records[1].tag, tag::OBS_RECEIPT);
-        let (ans, tail) = records[1]
-            .pod_tail::<plane::ObsReceipt>()
-            .expect("ObsReceipt");
-        assert_eq!(
-            (ans.check, ans.status, tail),
-            (2, plane::OBS_ACCEPTED, &b"receipt-1"[..])
-        );
-        assert_eq!(records[2].tag, tag::OBS_SCOPE_ANS);
-        let (ans, tail) = records[2]
-            .pod_tail::<plane::ObsScopeAns>()
-            .expect("ObsScopeAns");
-        assert_eq!((ans.check, ans.status), (3, plane::OBS_REFUSED));
-        assert!(tail.is_empty());
-    }
-
-    #[test]
     fn work_answers_nest_the_reference_then_the_target() {
         let answers = [
             WorkAnswer {
@@ -996,56 +866,6 @@ mod tests {
         assert_eq!(
             (no.check, no.status, no.expires_at_s, text.len()),
             (2, 4, 0, 0)
-        );
-    }
-
-    #[test]
-    fn signed_answers_read_back_in_intent_order() {
-        let mut w = Reply::new();
-        encode_signed(
-            &mut w,
-            &[
-                SignedAnswer::Compact {
-                    check: 3,
-                    jws: "h.p.s",
-                },
-                SignedAnswer::Detached {
-                    check: 4,
-                    protected: "P",
-                    signature: "S",
-                },
-                SignedAnswer::Refused {
-                    check: 5,
-                    status: refused::R_UNSUPPORTED,
-                },
-            ],
-        )
-        .expect("fits");
-        let records = recs(w.as_bytes());
-        assert_eq!(records.len(), 3);
-        let (compact, tail) = records[0]
-            .pod_tail::<plane::SignedRec>()
-            .expect("SignedRec");
-        assert_eq!((compact.check, compact.status, tail), (3, 0, &b"h.p.s"[..]));
-        let (detached, tail) = records[1]
-            .pod_tail::<plane::SignedRec>()
-            .expect("SignedRec");
-        assert_eq!((detached.check, detached.status), (4, 0));
-        let nested = recs(tail);
-        assert_eq!(
-            (nested[0].tag, nested[0].text().expect("text")),
-            (tag::SG_PROTECTED, "P")
-        );
-        assert_eq!(
-            (nested[1].tag, nested[1].text().expect("text")),
-            (tag::SG_SIGNATURE, "S")
-        );
-        let (refused_ans, tail) = records[2]
-            .pod_tail::<plane::SignedRec>()
-            .expect("SignedRec");
-        assert_eq!(
-            (refused_ans.check, refused_ans.status, tail.len()),
-            (5, refused::R_UNSUPPORTED, 0)
         );
     }
 }

@@ -336,3 +336,5 @@ BUSBAR-8032	fleet-cap-bucket-refused	1.6.0
 BUSBAR-8033	ledger-total-below-zero	1.6.0
 BUSBAR-8034	money-result-refused	1.6.0
 BUSBAR-6020	plugin-settled-host-refused	1.6.0
+BUSBAR-7115	plane-retired-word	1.6.0
+BUSBAR-7116	plane-run-lifetime-invalid	1.6.0

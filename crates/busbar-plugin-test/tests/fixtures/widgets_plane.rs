@@ -144,7 +144,7 @@ impl Open for WidgetsPlane {
         let declared = classes.iter().try_for_each(|(class, expected_units)| {
             let rec = p::UsageClassRec {
                 unit: p::UNIT_COUNT,
-                _r: 0,
+                flags: 0,
                 expected_units: *expected_units,
             };
             items.put_pod_tail(t::D_USAGE_CLASS, &rec, class.as_bytes())
@@ -203,7 +203,8 @@ impl Plane for WidgetsPlane {
         let widgets = requested_widgets(req)?;
         out.put_pod(t::FORWARD, &p::Forward { flags: 0, _r: 0 })?;
         out.put_fact_text(p::W_MEMBER, GROUP)?;
-        count_of(WIDGETS, widgets, p::SRC_ESTIMATED, t::EXPECT, out)?;
+        // EXPECT's source is reserved: 0 (INTERFACE-MOVE row 20).
+        count_of(WIDGETS, widgets, 0, t::EXPECT, out)?;
         Ok(Order {
             widgets,
             body: body.get().to_vec(),
