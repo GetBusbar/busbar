@@ -588,3 +588,56 @@ fn work_tally_a_call_counts_once_however_often_it_is_resumed() {
         },
     );
 }
+
+/// PERF-ANSWER-ONE-WALK: the host passes over a plane answer's records once. The envelope check, the plane
+/// decode and the hand-over to core are one walk: a whole `request` answer (RESPOND, a header, BODY, END) is one
+/// plane answer and one walk, judged exactly as `PlaneAdapter::finish` judges what the plane call shim returns.
+#[test]
+fn work_tally_a_plane_answer_is_walked_once() {
+    own_process("work_tally_a_plane_answer_is_walked_once", || {
+        use busbar_plugin_abi::plane::{self as p, tag as t};
+        use busbar_plugin_abi::records::{tag as g, Reply, Writer};
+        use busbar_plugin_abi::types::Status;
+        use busbar_ports::codec::fallback_usage::Declaration;
+
+        use crate::adapters::plane::{judge, Call, PlaneDescribe};
+
+        let mut answer = Reply::new();
+        answer
+            .put_pod(
+                t::RESPOND,
+                &p::Respond {
+                    status: 200,
+                    flags: 0,
+                },
+            )
+            .expect("respond");
+        answer
+            .put_pair(g::PAIR, "content-type", b"application/json")
+            .expect("a header");
+        answer.put(t::BODY, b"{}").expect("body");
+        answer.put(t::END, b"").expect("end");
+        let describe = PlaneDescribe::default();
+        let declaration = Declaration::new(0, &describe.usage_classes, &describe.attempt_classes)
+            .expect("no usage declared");
+        let mut items = 0usize;
+        let before = Tally::now();
+        judge(
+            Status::OK,
+            answer.as_bytes(),
+            false,
+            Call::Request,
+            declaration,
+            None,
+            &mut |_| items += 1,
+        )
+        .expect("a whole answer");
+        let done = Tally::now().since(before);
+        assert_eq!(items, 4, "every item reached the sink once");
+        assert_eq!(
+            (done.plane_answers, done.plane_answer_walks),
+            (1, 1),
+            "one plane answer, walked once"
+        );
+    });
+}
