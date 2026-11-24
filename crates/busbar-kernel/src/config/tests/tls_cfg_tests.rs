@@ -106,3 +106,66 @@ fn a_plaintext_destination_entry_is_refused_at_parse() {
     advanced("tls:\n  destinations:\n    - { match: 10.0.0.5, plaintext: false }\n")
         .expect("plaintext: false still parses");
 }
+
+/// SECRETS-AUDIT SA-2/SA-3: a client identity written with its private key inline.
+const INLINE_KEY_MARKER: &str = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7sa2inlinekey";
+
+fn inline_key_cfg() -> crate::config::OutboundCfg {
+    advanced(&format!(
+        "tls:\n  destinations:\n    - match: ccp.corp.example\n      client_identity:\n        cert: {{ file: /etc/busbar/client.pem }}\n        key: \"-----BEGIN PRIVATE KEY-----\\n{INLINE_KEY_MARKER}\\n-----END PRIVATE KEY-----\\n\"\n"
+    ))
+    .expect("an inline client key parses")
+}
+
+#[test]
+fn an_inline_client_key_never_shows_in_debug() {
+    let cfg = inline_key_cfg();
+    let id = cfg.tls.destinations[0]
+        .client_identity
+        .as_ref()
+        .expect("the identity");
+    assert!(matches!(id.key, TlsSource::Inline(_)));
+    for shown in [
+        format!("{cfg:?}"),
+        format!("{cfg:#?}"),
+        format!("{:?}", id.key),
+    ] {
+        assert!(
+            !shown.contains(INLINE_KEY_MARKER) && !shown.contains("PRIVATE KEY"),
+            "Debug prints the inline key: {shown}"
+        );
+        assert!(shown.contains("<redacted>"), "{shown}");
+    }
+    assert!(format!("{:?}", id.cert).contains("/etc/busbar/client.pem"));
+}
+
+#[test]
+fn an_inline_client_key_is_never_serialized_back_out() {
+    let cfg = inline_key_cfg();
+    let json = serde_json::to_string(&cfg).expect("the outbound block serializes");
+    assert!(
+        !json.contains(INLINE_KEY_MARKER) && !json.contains("PRIVATE KEY"),
+        "the inline key is serialized: {json}"
+    );
+    assert!(json.contains("/etc/busbar/client.pem"), "{json}");
+    let yaml = busbar_contract::yaml::to_string(&cfg).expect("the outbound block serializes");
+    assert!(
+        !yaml.contains(INLINE_KEY_MARKER) && !yaml.contains("PRIVATE KEY"),
+        "the inline key is serialized: {yaml}"
+    );
+}
+
+/// An inline source and every clone of it wipe the text when they drop. Linux only (A23); the
+/// kernel test binary runs on jemalloc with freed pages kept mapped (lib.rs, `.cargo/config.toml`).
+#[test]
+fn an_inline_source_leaves_no_copy_once_dropped() {
+    let proof = busbar_contract::canary_scan::WipeProof::text();
+    {
+        let text = proof.text_payload();
+        let source = TlsSource::Inline(text.as_str().to_owned().into());
+        let copy = source.clone();
+        assert_eq!(source, copy);
+        assert_eq!(source.describe(), "inline");
+    }
+    proof.assert_absent("an inline TLS source and its clone");
+}

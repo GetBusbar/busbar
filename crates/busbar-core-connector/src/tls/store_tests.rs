@@ -814,3 +814,45 @@ fn a_need_carrying_its_own_ca_trusts_that_ca_alone() {
         "without a CA of its own the private CA verifies nothing"
     );
 }
+
+/// SECRETS-AUDIT SA-2: the buffer a TLS source is read into (a client key's PEM among them) wipes
+/// itself when it drops, whichever way the source is written. Linux only (A23).
+#[test]
+fn a_tls_source_read_leaves_no_copy_once_dropped() {
+    use busbar_contract::canary_scan::WipeProof;
+    use busbar_kernel::config::tls::TlsSource;
+
+    fn read_and_drop(source: &TlsSource, env: crate::tls::store::EnvFn<'_>) {
+        let read = crate::off_path::tls::read_source(source, env).expect("the source reads");
+        drop(read);
+    }
+
+    let proof = WipeProof::text();
+    let dir = std::env::temp_dir().join(format!("busbar-trust-wipe-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join("key.pem");
+    {
+        let text = proof.text_payload();
+        std::fs::write(&path, text.as_str().as_bytes()).expect("write");
+    }
+    let file = TlsSource::File(path.display().to_string());
+    read_and_drop(&file, &no_env);
+    proof.assert_absent("a file source's read buffer");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let proof = WipeProof::text();
+    {
+        let text = proof.text_payload();
+        let env = |_: &str| Some(text.as_str().to_owned());
+        read_and_drop(&TlsSource::Env("CLIENT_KEY".into()), &env);
+    }
+    proof.assert_absent("an env source's read buffer");
+
+    let proof = WipeProof::text();
+    {
+        let text = proof.text_payload();
+        let inline = TlsSource::Inline(text.as_str().to_owned().into());
+        read_and_drop(&inline, &no_env);
+    }
+    proof.assert_absent("an inline source and its read buffer");
+}
