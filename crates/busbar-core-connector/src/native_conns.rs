@@ -236,6 +236,10 @@ impl DialBound {
 }
 
 /// Where an entry's connection is.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "NativeConnection is held by value: boxing it costs one heap allocation per dial on the request path"
+)]
 pub(crate) enum State {
     /// The judge has not answered yet.
     Judging {
@@ -853,6 +857,10 @@ impl Exchange {
 
     /// The connection for good, as its entry closes: kept for reuse (`Ok`) when its answer was read to its end and
     /// it can carry another exchange; else (`Err`) whatever is left of it, its unfinished stream reset.
+    #[expect(
+        clippy::result_large_err,
+        reason = "NativeConnection is not boxed: one heap allocation per dial on the request path"
+    )]
     pub(crate) fn release(self) -> Result<(ReuseKey, NativeConnection), Option<NativeConnection>> {
         let Self {
             state,

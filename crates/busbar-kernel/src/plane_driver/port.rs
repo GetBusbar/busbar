@@ -1838,6 +1838,10 @@ pub struct ServeIn<'a> {
 }
 
 /// How a request ended, for the route layer.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Ran is owned by value so the finished request reaches the route layer with no allocation"
+)]
 pub enum Served {
     /// Admission refused it, or the plane refused it: the client items are already rendered.
     Refused(Refused),
