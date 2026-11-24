@@ -108,6 +108,24 @@ impl StoreRecords {
         &self.store
     }
 
+    /// A commit of one bare deferred write (no predicate), through the same [`Self::run`] as
+    /// `claim_until`: the one path whose clock is a read of its own, not a predicate read's.
+    #[cfg(test)]
+    pub(super) async fn put_until_bare_for_tests(
+        &self,
+        who: &Caller<'_>,
+        scope: Scope,
+        key: &[u8],
+        value: &[u8],
+        expires_at_s: u64,
+    ) -> Result<CommitOutcome, RecordsDenied> {
+        let ops = [Op {
+            kind: Kind::PutUntil(value, expires_at_s),
+            key: scoped_key(scope, key),
+        }];
+        self.run(who, &ops).await
+    }
+
     /// How many times a write is judged again after a concurrent writer changed what it judged: CoreStore's
     /// configured `conflict_retries`, the bound every host owner of the store keeps.
     pub(super) fn retries(&self) -> usize {
