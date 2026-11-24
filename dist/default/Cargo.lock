@@ -514,6 +514,7 @@ name = "busbar-crypto"
 version = "1.6.0"
 dependencies = [
  "busbar-crypto-backend",
+ "dimpl",
  "rustls",
  "rustls-pki-types",
  "tracing",
@@ -527,6 +528,7 @@ version = "1.6.0"
 dependencies = [
  "aws-lc-rs",
  "curve25519-dalek",
+ "dimpl",
  "md-5",
  "rcgen",
  "rustls",
@@ -550,6 +552,7 @@ dependencies = [
  "busbar-core-admin",
  "busbar-core-connector",
  "busbar-core-oauth2",
+ "busbar-crypto",
  "busbar-hook-complexity",
  "busbar-hook-ranking",
  "busbar-kernel",
@@ -1323,15 +1326,12 @@ dependencies = [
 
 [[package]]
 name = "dimpl"
-version = "0.7.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07d467d37bfdcc290bb8dcbedc8ca356eb730e46459b1687f98c3bae28aa6814"
+version = "0.7.6"
 dependencies = [
  "arrayvec",
  "log",
  "nom 8.0.0",
  "once_cell",
- "rand",
  "subtle",
  "time",
 ]
