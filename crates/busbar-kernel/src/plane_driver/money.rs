@@ -37,7 +37,7 @@ const NANOS_PER_MICRO: u128 = 1_000;
 
 /// The audit action of a live session or stream unit whose priced usage crossed an `on_exhaustion:
 /// finish` budget limit it was let run past (SESSION-BUDGET-CUT): one row per unit and limit.
-pub const ACTION_BUDGET_OVERSHOOT: &str = "budget_overshoot";
+const ACTION_BUDGET_OVERSHOOT: &str = "budget_overshoot";
 
 /// The unit's captured audit facts, written by `post` straight into the buffer that keeps them.
 fn captured_facts(post: &dyn EndPost, key: UnitKey) -> Option<AuditFacts> {
