@@ -14,6 +14,11 @@ const TOKENS: u64 = 1_000;
 const RATE_EARNED: f64 = 2.5;
 const RATE_CURRENT: f64 = 1.0;
 
+/// A micro-unit per-token rate as the exact nano-units the card holds.
+fn nanos(micro_per_token: f64) -> u64 {
+    (micro_per_token * 1000.0).round() as u64
+}
+
 #[tokio::test]
 async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
     const CHILD: &str = "BUSBAR_SERVICE_ADJUST_USAGE_CHILD";
@@ -53,9 +58,9 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
     let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
     let mut document = serde_json::json!({
         "providers": {},
-        "pools": {"rate_card": BTreeMap::from([(LANE, busbar_kernel::config::RateEntryCfg {
-            input_utok: RATE_EARNED, output_utok: 0.0, ..Default::default()
-        })])},
+        "pools": {"rate_card": BTreeMap::from([(LANE, super::admin_usage_history::token_entry(
+            nanos(RATE_EARNED), 0, 0, nanos(RATE_EARNED),
+        ))])},
         "groups": {},
         "auth": { "chain": ["anonymous"], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
@@ -84,10 +89,7 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
     .await;
     document["pools"]["rate_card"] = serde_json::to_value(BTreeMap::from([(
         LANE,
-        busbar_kernel::config::RateEntryCfg {
-            input_utok: RATE_CURRENT,
-            ..Default::default()
-        },
+        super::admin_usage_history::token_entry(nanos(RATE_CURRENT), 0, 0, nanos(RATE_CURRENT)),
     )]))
     .unwrap();
     let current = busbar_kernel::config::deploy_from_deserializer(
@@ -174,7 +176,7 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
         .expect("the actual Store retains the metering delta");
     gov.refresh_async().await.expect("the actual key refreshes");
     let cost = app.cost.clone();
-    let units = BTreeMap::from([(busbar_contract::records::UNIT_INPUT.to_string(), TOKENS)]);
+    let units = BTreeMap::from([(busbar_contract::test_units::UNIT_INPUT.to_string(), TOKENS)]);
     gov.record_usage_served_in_era(
         &cost,
         &key,
@@ -215,7 +217,7 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
         let cost = cost.clone();
         let lane = lane.clone();
         async move {
-            let delta = BTreeMap::from([(busbar_contract::records::UNIT_INPUT.to_string(), by)]);
+            let delta = BTreeMap::from([(busbar_contract::test_units::UNIT_INPUT.to_string(), by)]);
             gov.adjust_usage_async(
                 &cost,
                 &Adjustment {

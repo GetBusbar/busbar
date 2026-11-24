@@ -211,19 +211,19 @@ fn price_legacy<'a>(
 fn a_card_edit_mid_window_prices_an_open_class_in_both_eras_and_refuses_neither() {
     let zero = busbar_contract::billing::ClassRates::from_pairs([
         (
-            busbar_contract::records::UNIT_INPUT,
+            busbar_contract::test_units::UNIT_INPUT,
             busbar_kernel_ledger::cost::representable_nano_rate(0.0),
         ),
         (
-            busbar_contract::records::UNIT_OUTPUT,
+            busbar_contract::test_units::UNIT_OUTPUT,
             busbar_kernel_ledger::cost::representable_nano_rate(0.0),
         ),
         (
-            busbar_contract::records::UNIT_CACHE_READ,
+            busbar_contract::test_units::UNIT_CACHE_READ,
             busbar_kernel_ledger::cost::representable_nano_rate(0.0),
         ),
         (
-            busbar_contract::records::UNIT_CACHE_WRITE,
+            busbar_contract::test_units::UNIT_CACHE_WRITE,
             busbar_kernel_ledger::cost::representable_nano_rate(0.0),
         ),
     ]);
@@ -782,19 +782,19 @@ const REBOOT_CHANGED: u64 = 50_000;
 fn tiers(input: f64) -> busbar_contract::billing::ClassRates {
     busbar_contract::billing::ClassRates::from_pairs([
         (
-            busbar_contract::records::UNIT_INPUT,
+            busbar_contract::test_units::UNIT_INPUT,
             busbar_kernel_ledger::cost::representable_nano_rate(input),
         ),
         (
-            busbar_contract::records::UNIT_OUTPUT,
+            busbar_contract::test_units::UNIT_OUTPUT,
             busbar_kernel_ledger::cost::representable_nano_rate(0.0),
         ),
         (
-            busbar_contract::records::UNIT_CACHE_READ,
+            busbar_contract::test_units::UNIT_CACHE_READ,
             busbar_kernel_ledger::cost::representable_nano_rate(0.0),
         ),
         (
-            busbar_contract::records::UNIT_CACHE_WRITE,
+            busbar_contract::test_units::UNIT_CACHE_WRITE,
             busbar_kernel_ledger::cost::representable_nano_rate(0.0),
         ),
     ])
@@ -926,10 +926,12 @@ fn usage_row_micros(holder: &RootHistory, priced_from_ms: u64, input: u64) -> i6
     let cost = busbar_kernel::cost::CostBasis::resolve_parts(
         Some(&std::collections::BTreeMap::from([(
             FLAT_LANE.to_string(),
-            busbar_kernel::config::RateEntryCfg {
-                input_utok: 1.0,
-                ..Default::default()
-            },
+            busbar_kernel::config::RateEntryCfg::of([
+                (busbar_contract::test_units::UNIT_INPUT, 1000),
+                (busbar_contract::test_units::UNIT_OUTPUT, 0),
+                (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+                (busbar_contract::test_units::UNIT_CACHE_WRITE, 1000),
+            ]),
         )])),
         0,
         &std::collections::BTreeMap::new(),
@@ -942,13 +944,15 @@ fn usage_row_micros(holder: &RootHistory, priced_from_ms: u64, input: u64) -> i6
         &cost,
         FLAT_LANE,
         &invoice::UsageBreakdown {
-            tokens_input: input.into(),
-            tokens_output: 0.into(),
-            tokens_cache_read: 0.into(),
-            tokens_cache_creation: 0.into(),
             requests: 0,
             spend_micros: 0,
-            classes: Default::default(),
+            classes: std::collections::BTreeMap::from([(
+                busbar_contract::test_units::UNIT_INPUT.to_string(),
+                invoice::ClassUsage {
+                    count: input.into(),
+                    cost: 0,
+                },
+            )]),
         },
     )
     .expect("the row prices")
@@ -1435,7 +1439,7 @@ fn applying_rates_registers_the_classes_a_unit_may_report() {
         },
         0,
     );
-    for class in busbar_contract::records::RESERVED_UNITS {
+    for class in busbar_contract::test_units::RESERVED_UNITS {
         assert!(
             busbar_kernel::Registration::resolve(class).is_some(),
             "{class}"
@@ -1872,21 +1876,22 @@ fn every_unit_a_lane_prices_and_every_cell_over_the_lanes_is_registered() {
     }
 }
 
-/// A signed correction kept in the store lands where the lane prices the unit: on a lane priced
-/// under `units`, the corrected cell is its `units` rate, so the stored card every node and every
-/// restart loads prices the corrected figure, as the in-memory draft did.
+/// A signed correction kept in the store lands where the lane prices the unit: every unit of a lane
+/// is priced under `units`, so the corrected cell is its `units` rate and the stored card every node
+/// and every restart loads prices the corrected figure, as the in-memory draft did (27be81592a fixed
+/// this for a lane that priced its token classes under `units` beside the 1.5.5 fields; those fields
+/// are retired, so every cell takes this path).
 #[test]
 fn a_correction_of_a_units_lane_lands_where_the_lane_prices_it() {
-    use busbar_contract::records::{UNIT_INPUT, UNIT_OUTPUT};
+    use busbar_contract::test_units::{UNIT_INPUT, UNIT_OUTPUT};
     use busbar_kernel::config::card::RateCardFields;
-    use busbar_kernel_ledger::cost::UnitRate;
-    let lane = busbar_kernel::config::RateEntryCfg {
-        units: std::collections::BTreeMap::from([
-            (UNIT_INPUT.to_string(), UnitRate::from_nanos(1_000)),
-            (UNIT_OUTPUT.to_string(), UnitRate::from_nanos(4_000)),
-        ]),
-        ..Default::default()
-    };
+    use busbar_kernel_ledger::cost::LaneClass;
+    const WIDGETS: &str = "widgets";
+    let lane = busbar_kernel::config::RateEntryCfg::of([
+        (UNIT_INPUT, 1_000),
+        (UNIT_OUTPUT, 4_000),
+        (WIDGETS, 7_000),
+    ]);
     let mut corrected = RateCardFields {
         rate_card: Some(std::collections::BTreeMap::from([(
             "gpt".to_string(),
@@ -1896,10 +1901,10 @@ fn a_correction_of_a_units_lane_lands_where_the_lane_prices_it() {
     };
     cells_onto(
         &mut corrected,
-        &[(
-            busbar_kernel_ledger::cost::LaneClass::new("gpt", UNIT_INPUT),
-            2_500,
-        )],
+        &[
+            (LaneClass::new("gpt", UNIT_INPUT), 2_500),
+            (LaneClass::new("gpt", WIDGETS), 9_000),
+        ],
     );
     let card = crate::root::rate_card_history::rate_card_of(&corrected);
     let rates = card.lane_rates("gpt").expect("the lane is named");
@@ -1910,8 +1915,20 @@ fn a_correction_of_a_units_lane_lands_where_the_lane_prices_it() {
         "the stored card prices the corrected figure"
     );
     assert_eq!(
+        rates.nanos_per_unit(WIDGETS),
+        9_000,
+        "any unit the lane prices takes its correction the same way"
+    );
+    assert_eq!(
         rates.nanos_per_unit(UNIT_OUTPUT),
         4_000,
         "a unit the correction does not name keeps its rate"
+    );
+    let composed = corrected.composed().expect("the card stays present");
+    let entry = &composed["gpt"];
+    assert_eq!(
+        entry.units.len(),
+        3,
+        "the correction writes no other key: {entry:?}"
     );
 }

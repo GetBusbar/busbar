@@ -3,22 +3,25 @@
 
 use super::*;
 
-fn entry(input: f64) -> RateEntryCfg {
-    RateEntryCfg {
-        input_utok: input,
-        output_utok: input * 2.0,
-        ..RateEntryCfg::default()
-    }
+/// `input` at `input` nano-units per unit, `output` at twice it, `cache_read` at 0, `cache_write` at
+/// the input rate.
+fn entry(input: u64) -> RateEntryCfg {
+    RateEntryCfg::of([
+        (busbar_contract::test_units::UNIT_INPUT, input),
+        (busbar_contract::test_units::UNIT_OUTPUT, input * 2),
+        (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+        (busbar_contract::test_units::UNIT_CACHE_WRITE, input),
+    ])
 }
 
 fn card() -> RateCardFields {
     let mut planes = PlaneRateCards::new();
     planes.insert(
         "tools".to_string(),
-        BTreeMap::from([("tool-a".to_string(), entry(3.0))]),
+        BTreeMap::from([("tool-a".to_string(), entry(3_000))]),
     );
     RateCardFields {
-        rate_card: Some(BTreeMap::from([("m".to_string(), entry(1.0))])),
+        rate_card: Some(BTreeMap::from([("m".to_string(), entry(1_000))])),
         plugin_rate_cards: Default::default(),
         per_request_fee: 2,
         plane_rate_cards: planes,
