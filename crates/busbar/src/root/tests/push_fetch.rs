@@ -179,8 +179,8 @@ fn queued_push(fields: &[(&str, &[u8])]) -> Reply {
 }
 
 /// A queued push carrying its own `host` field, in any spelling, is REFUSED (never retried, never rewritten to the
-/// callback's host and sent): the connector refuses it before the callback is judged, so nothing is dialled. The
-/// same push without it is judged at its callback (this fixture's judge then refuses every target).
+/// callback's host and sent): the connector refuses it before the callback is judged, so nothing is dialled, and
+/// counts it. The same push without it is judged at its callback (this fixture's judge then refuses every target).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_queued_push_carrying_a_host_field_is_refused_before_its_callback_is_judged() {
     let (fetch, asked) = fetch_over_a_recording_judge();
@@ -201,6 +201,11 @@ async fn a_queued_push_carrying_a_host_field_is_refused_before_its_callback_is_j
         *asked.lock().expect("asked"),
         Vec::<String>::new(),
         "a push naming its own host reaches no judgement and dials nothing"
+    );
+    assert_eq!(
+        fetch.connector.retargets_refused(),
+        4,
+        "each refused push is counted"
     );
 
     let plain = queued_push(&[("content-type", b"application/json".as_slice())]);
