@@ -1700,6 +1700,66 @@ async fn a_replayed_login_cookie_writes_bounded_rows_and_stops_reaching_the_stor
     );
 }
 
+/// A SUCCESS IS NEVER HIDDEN BY REJECTIONS: sixty distinct rejection and throttle rows in one
+/// minute spend the node's login audit budget for them, and a successful redirect sign-in in the
+/// same minute still writes its `auth.login_succeeded` row, under its subject.
+#[tokio::test]
+async fn a_sign_in_after_sixty_rejection_rows_in_its_minute_still_writes_its_success_row() {
+    let minute = NOW - NOW % 60;
+    let guard = busbar_kernel::auth::login_limits::LoginGuard::with_sink(drop_gate_rows);
+    guard.configure(busbar_kernel::auth::login_limits::LoginLimitsPolicy::default());
+    for i in 0..30u32 {
+        let sender = ClientSource::Known(std::net::IpAddr::V4((0xcb00_7100 + i).into()));
+        assert!(
+            gate_admits(
+                &guard,
+                Some(sender),
+                &LoginAudit::Failed {
+                    method: "idp".into(),
+                    reason: FailReason::Replayed,
+                },
+                minute + 1,
+            ),
+            "rejection row {i} is written"
+        );
+        assert!(
+            guard.admit_audit(
+                "auth.login_throttled",
+                &format!("source:198.51.100.{i}"),
+                minute + 1
+            ),
+            "throttle row {i} is written"
+        );
+    }
+    let door = FakeDoor {
+        gated: Some(Gated {
+            guard,
+            source: ClientSource::Known("192.0.2.80".parse().unwrap()),
+            now: std::sync::atomic::AtomicU64::new(minute + 2),
+        }),
+        ..FakeDoor::answering(LoginJudged::Plugin(LoginOutcome::Identify(
+            Principal::from_id("alice"),
+        )))
+    };
+    let (_, principal) = run_callback(
+        &door,
+        Some(door_cookie().encode(&seal())),
+        "code=c&state=st",
+    )
+    .await
+    .ok()
+    .expect("alice signs in");
+    assert_eq!(principal.id, "alice");
+    assert_eq!(
+        door.rows(),
+        vec![LoginAudit::Succeeded {
+            method: "idp".into(),
+            subject: "alice".into(),
+        }],
+        "the success row is written, under its subject, whatever the rejections spent"
+    );
+}
+
 // ---- FINISH-g4 round 3 (10): the begin and callback refusals carry their published codes ----
 
 type WarnFields = std::collections::BTreeMap<String, String>;
