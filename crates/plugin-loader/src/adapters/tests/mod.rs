@@ -10,6 +10,7 @@ mod head_read;
 mod head_span;
 mod metric_labels;
 mod mount;
+mod protocol_caller_carrier;
 mod pull_scopes;
 mod requires_section;
 mod retain_max;
