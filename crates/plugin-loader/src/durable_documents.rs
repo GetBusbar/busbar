@@ -101,12 +101,14 @@ fn bounded_read(file: &mut std::fs::File, max: usize) -> io::Result<SecureVec> {
 mod platform {
     use super::*;
     use crate::migration_secrets::unix::{name, open_at, parent_directory};
+    use rustix::fs::{AtFlags, Mode, OFlags};
+    #[cfg(target_os = "macos")]
+    use std::os::fd::AsRawFd;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::{
         ffi::{CStr, CString},
         fs::{File, Metadata},
         io::Write,
-        os::fd::AsRawFd,
     };
 
     fn parent(path: &Path) -> io::Result<(std::path::PathBuf, File)> {
@@ -116,7 +118,7 @@ mod platform {
         name(path.file_name().ok_or_else(invalid)?).map_err(io::Error::other)
     }
     fn source(dir: &File, file: &CStr) -> io::Result<File> {
-        let f = open_at(dir, file, libc::O_RDONLY | libc::O_NONBLOCK, 0)?;
+        let f = open_at(dir, file, OFlags::RDONLY | OFlags::NONBLOCK, Mode::empty())?;
         if !f.metadata()?.is_file() {
             return Err(invalid());
         }
@@ -159,10 +161,16 @@ mod platform {
         let uid = u32::from_le_bytes(take(&mut bytes, 4)?.try_into().map_err(|_| invalid())?);
         let gid = u32::from_le_bytes(take(&mut bytes, 4)?.try_into().map_err(|_| invalid())?);
         let mode = u32::from_le_bytes(take(&mut bytes, 4)?.try_into().map_err(|_| invalid())?);
-        // SAFETY: the fresh temporary file descriptor is live; uid/gid come from its source checkpoint.
-        if unsafe { libc::fchown(file.as_raw_fd(), uid, gid) } < 0 {
-            return Err(io::Error::last_os_error());
+        // -1 is fchown's "leave unchanged", which would publish the document under this process's
+        // own ids: a record naming it is refused before any call.
+        if uid == u32::MAX || gid == u32::MAX {
+            return Err(invalid());
         }
+        rustix::fs::fchown(
+            file,
+            Some(rustix::fs::Uid::from_raw(uid)),
+            Some(rustix::fs::Gid::from_raw(gid)),
+        )?;
         file.set_permissions(std::fs::Permissions::from_mode(mode))?;
         let acl = field(&mut bytes)?;
         #[cfg(target_os = "macos")]
@@ -211,10 +219,10 @@ mod platform {
     }
     impl Drop for Temporary<'_> {
         fn drop(&mut self) {
-            // SAFETY: this name was created exclusively under the pinned directory and remains valid.
-            unsafe {
-                libc::unlinkat(self.dir.as_raw_fd(), self.name.as_ptr(), 0);
-            }
+            // This name was created exclusively under the pinned directory. After a rename it is
+            // already gone (ENOENT); after a link this drops the temporary name only. A drop has
+            // nothing to report a failure to.
+            let _ = rustix::fs::unlinkat(self.dir, self.name.as_c_str(), AtFlags::empty());
         }
     }
     fn identity(m: &Metadata) -> (u64, u64) {
@@ -276,8 +284,8 @@ mod platform {
         let mut file = open_at(
             &dir,
             &temporary.name,
-            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
-            0o600,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
+            Mode::RUSR | Mode::WUSR,
         )?;
         restore(&file, &saved[16..])?;
         if security(&file)?.as_slice() != &saved[16..] {
@@ -311,35 +319,21 @@ mod platform {
             {
                 return Ok(DocumentReplace::Changed);
             }
-            // SAFETY: both names are valid and relative to this same pinned parent; rename never follows the destination.
-            if unsafe {
-                libc::renameat(
-                    dir.as_raw_fd(),
-                    temporary.name.as_ptr(),
-                    dir.as_raw_fd(),
-                    final_name.as_ptr(),
-                )
-            } < 0
-            {
-                return Err(io::Error::last_os_error());
-            }
+            // Both names are relative to this same pinned parent; rename never follows the destination.
+            rustix::fs::renameat(&dir, temporary.name.as_c_str(), &dir, final_name.as_c_str())?;
         } else {
-            // SAFETY: exclusive link publication refuses any new existing destination and follows neither final entry.
-            if unsafe {
-                libc::linkat(
-                    dir.as_raw_fd(),
-                    temporary.name.as_ptr(),
-                    dir.as_raw_fd(),
-                    final_name.as_ptr(),
-                    0,
-                )
-            } < 0
-            {
-                let e = io::Error::last_os_error();
-                if e.kind() == io::ErrorKind::AlreadyExists {
-                    return Ok(DocumentReplace::Changed);
-                }
-                return Err(e);
+            // Exclusive link publication refuses any new existing destination and follows neither
+            // entry (no AT_SYMLINK_FOLLOW).
+            match rustix::fs::linkat(
+                &dir,
+                temporary.name.as_c_str(),
+                &dir,
+                final_name.as_c_str(),
+                AtFlags::empty(),
+            ) {
+                Ok(()) => {}
+                Err(rustix::io::Errno::EXIST) => return Ok(DocumentReplace::Changed),
+                Err(e) => return Err(e.into()),
             }
         }
         drop(file);
@@ -422,20 +416,11 @@ mod platform {
         pub(super) fn append_to(file: &File, out: &mut SecureVec) -> io::Result<()> {
             #[cfg(target_os = "linux")]
             {
-                // SAFETY: null with zero size queries the required list buffer size.
-                let n = unsafe { libc::flistxattr(file.as_raw_fd(), std::ptr::null_mut(), 0) };
-                if n < 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                let mut names = vec![0; n as usize];
-                // SAFETY: names owns exactly its supplied buffer length.
-                let n = unsafe {
-                    libc::flistxattr(file.as_raw_fd(), names.as_mut_ptr().cast(), names.len())
-                };
-                if n < 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                names.truncate(n as usize);
+                // The size, then the list into exactly that size: a list that grew between the two
+                // calls is ERANGE, an error, never a short read.
+                let mut names = vec![0u8; rustix::fs::flistxattr_query(file)?];
+                let n = rustix::fs::flistxattr(file, &mut names[..])?;
+                names.truncate(n);
                 let mut last: Option<&[u8]> = None;
                 while let Some(key) = names
                     .split(|b| *b == 0)
@@ -446,27 +431,9 @@ mod platform {
                     .min()
                 {
                     let name = CString::new(key).map_err(|_| invalid())?;
-                    // SAFETY: native name and file descriptor are valid; zero queries size.
-                    let n = unsafe {
-                        libc::fgetxattr(file.as_raw_fd(), name.as_ptr(), std::ptr::null_mut(), 0)
-                    };
-                    if n < 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    let mut value = vec![0; n as usize];
-                    // SAFETY: value owns its entire writable buffer and name is terminated.
-                    let n = unsafe {
-                        libc::fgetxattr(
-                            file.as_raw_fd(),
-                            name.as_ptr(),
-                            value.as_mut_ptr().cast(),
-                            value.len(),
-                        )
-                    };
-                    if n < 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    value.truncate(n as usize);
+                    let mut value = vec![0u8; rustix::fs::fgetxattr_query(file, name.as_c_str())?];
+                    let n = rustix::fs::fgetxattr(file, name.as_c_str(), &mut value[..])?;
+                    value.truncate(n);
                     append(out, key)?;
                     append(out, &value)?;
                     last = Some(key);
@@ -483,19 +450,12 @@ mod platform {
             #[cfg(target_os = "linux")]
             {
                 let key = CString::new(key).map_err(|_| invalid())?;
-                // SAFETY: key and value buffers live through this call; descriptor is our fresh temporary.
-                if unsafe {
-                    libc::fsetxattr(
-                        file.as_raw_fd(),
-                        key.as_ptr(),
-                        value.as_ptr().cast(),
-                        value.len(),
-                        0,
-                    )
-                } < 0
-                {
-                    return Err(io::Error::last_os_error());
-                }
+                rustix::fs::fsetxattr(
+                    file,
+                    key.as_c_str(),
+                    value,
+                    rustix::fs::XattrFlags::empty(),
+                )?;
                 Ok(())
             }
             #[cfg(not(target_os = "linux"))]
