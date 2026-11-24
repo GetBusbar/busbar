@@ -630,7 +630,7 @@ async fn session_of(
             resolver: &resolver,
             members: Some(walk),
             send: Some(&mut far),
-            dialect: "openai",
+            protocol: "openai",
             refusals: &refusals,
             effects: caller,
             books: &books,
@@ -1077,7 +1077,7 @@ use std::sync::atomic::AtomicBool;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-use crate::config::pools::DEFAULT_FAILOVER_DEADLINE_SECS;
+use crate::config::sets::DEFAULT_FAILOVER_DEADLINE_SECS;
 use crate::plane_driver::port_session::{SessionError, UpExchange};
 use crate::plane_driver::port_upstream::{Chunk, UpChunks};
 
@@ -1189,7 +1189,7 @@ async fn session_over<S: UpSend>(
             resolver: &resolver,
             members: Some(walk),
             send: Some(far),
-            dialect: "openai",
+            protocol: "openai",
             refusals: &refusals,
             effects,
             books: &books,

@@ -708,7 +708,7 @@ fn test_probe_failure_honors_retry_after_floor() {
     store.record_probe_failure_all_cells(
         0,
         "health-probe",
-        &|_pool| cfg.clone(),
+        &|_set| cfg.clone(),
         Some(90),
         HealthState::now_secs(),
     );
@@ -725,7 +725,7 @@ fn test_probe_failure_honors_retry_after_floor() {
     store2.record_probe_failure_all_cells(
         0,
         "health-probe",
-        &|_pool| cfg.clone(),
+        &|_set| cfg.clone(),
         None,
         HealthState::now_secs(),
     );
@@ -2299,7 +2299,7 @@ fn test_export_health_reads_consistent_state_cooldown_pair() {
     let pool_cell = s0
         .cells
         .iter()
-        .find(|c| c.pool == "poolA")
+        .find(|c| c.set == "poolA")
         .expect("the tripped poolA cell must be exported");
     assert_eq!(pool_cell.breaker_state, 1, "poolA cell exported as Open");
     assert!(

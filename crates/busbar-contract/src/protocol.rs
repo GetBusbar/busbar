@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Shared stateless framing helpers and established error/media vocabulary.
-//! Wire-dialect declarations and codecs live in their owning plane.
+//! Wire-protocol declarations and codecs live in their owning plane.
 
 use zeroize::Zeroize;
 
@@ -40,7 +40,7 @@ pub const KIND_INSUFFICIENT_QUOTA: &str = ERR_TYPE_INSUFFICIENT_QUOTA;
 /// Oversized-request forward kind (aliases the `request_too_large` type).
 pub const KIND_REQUEST_TOO_LARGE: &str = ERR_TYPE_REQUEST_TOO_LARGE;
 
-/// The failure-DISPOSITION metric-label value for a context-length result — the label a dialect's
+/// The failure-DISPOSITION metric-label value for a context-length result.
 pub const DISPOSITION_CONTEXT_LENGTH: &str = crate::upstream::Disposition::ContextLength.label();
 
 /// The `application/json` media type — the default `Content-Type`/`Accept` for the JSON REST

@@ -66,8 +66,8 @@ async fn flusher_resumes_not_landed_with_current_cost(drain: bool) {
     let correction_delta = BTreeMap::from([(busbar_contract::records::UNIT_INPUT.into(), -60)]);
     let adjustment = crate::governance::Adjustment {
         key_id: &key.id,
-        pool: "",
-        model: MODEL,
+        set: "",
+        lane: MODEL,
         entry_era: era_now(),
         entry_id: None,
         rate_card_epoch_ms: now * 1_000,
@@ -95,9 +95,9 @@ async fn flusher_resumes_not_landed_with_current_cost(drain: bool) {
     let day_bucket = "group:g@day";
     let day_window = crate::governance::budget_window(crate::governance::WINDOW_DAY, now);
     let foreign = UsageDelta {
-        models: vec![busbar_contract::records::ModelTokensDelta {
+        lanes: vec![busbar_contract::records::LaneTokensDelta {
             scale: 0,
-            model: MODEL.into(),
+            lane: MODEL.into(),
             usage_units: BTreeMap::from([("input".into(), 100)]),
         }],
         ..Default::default()

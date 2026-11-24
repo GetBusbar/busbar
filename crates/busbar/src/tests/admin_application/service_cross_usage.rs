@@ -181,7 +181,7 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
         )
         .await;
     // ROOT-TERM-CUT: the card is the plane's own, so the amendment states the plane's card.
-    let historical = busbar_kernel::config::card::RateCardFields {
+    let historical = busbar_kernel::config::rate_card::RateCardFields {
         plane_rate_cards: BTreeMap::from([(
             super::admin_usage_history::LLM.to_string(),
             BTreeMap::from([(
@@ -226,7 +226,7 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
                 usage_units: BTreeMap::from([("input".to_string(), i128::from(TOKENS))]),
                 key_id: KEY.into(),
                 bucket,
-                model: super::admin_usage_history::llm_lane(LANE),
+                lane: super::admin_usage_history::llm_lane(LANE),
                 provider: PROVIDER.into(),
                 requests: 1,
                 billable_requests: 1,

@@ -73,7 +73,7 @@ pub fn fallback_key() -> &'static str {
 }
 
 /// A door's rate card/lane qualifier (the rate card qualifier): the prefix of every lane the door routes,
-/// `""` for the models plane (its lanes are unqualified). It is NOT a plane key (LINT-RULES R29):
+/// `""` for the fallback plane (its lanes are unqualified). It is NOT a plane key (LINT-RULES R29):
 /// it has no `Deref`, `AsRef`, `PartialEq<str>`, `From` or `Display` bridge to a string, so it can
 /// be neither compared with [`fallback_key`] nor passed where a plane key is expected. The plane
 /// key comes out only through [`LaneQualifier::plane_key`]; the lane prefix through
@@ -97,7 +97,7 @@ impl std::fmt::Display for InvalidLaneQualifier {
 impl std::error::Error for InvalidLaneQualifier {}
 
 impl LaneQualifier {
-    /// The one way to make a qualifier: `""` (the models plane) or plain text with no control
+    /// The one way to make a qualifier: `""` (the fallback plane) or plain text with no control
     /// character (the plane/lane separator `U+001F` is one, so a qualifier can never split a lane
     /// name) and no surrounding whitespace.
     pub fn parse(qualifier: &str) -> Result<Self, InvalidLaneQualifier> {
@@ -107,7 +107,7 @@ impl LaneQualifier {
         Ok(Self(busbar_contract::kept::off_path::text(qualifier)))
     }
 
-    /// The plane key this qualifier names: the models plane's `""` is the fallback plane.
+    /// The plane key this qualifier names: `""` names the fallback plane.
     #[must_use]
     pub fn plane_key(&self) -> &str {
         if self.0.is_empty() {
@@ -148,7 +148,7 @@ pub fn wire_format_names(key: &str) -> &'static [&'static str] {
     (decl.wire_format_names)(decl)
 }
 
-pub use crate::off_path::plane_dispatch::provider_dialects;
+pub use crate::off_path::plane_dispatch::provider_protocols;
 
 pub fn wire_formats(key: &str) -> usize {
     wire_format_names(key).len()
@@ -316,7 +316,7 @@ impl PlaneDispatch {
 pub enum Ingress {
     /// A path a plane CLAIMS BY MOUNT, at a segment boundary, named by its registry key.
     Mounted(&'static str),
-    /// The fallback plane. `Some(dialect)` when the path shape names one of the registered fallback
+    /// The fallback plane. `Some(wire_format)` when the path shape names one of the registered fallback
     /// wire formats; `None` when it names none — a bare `/`, a typo, a probe. `None` is a real answer
     /// and not a failure: what to SAY to a caller whose wire format is unknown is a decision for the
     /// site composing the reply, not for the resolver, which would otherwise have to invent a
@@ -328,7 +328,7 @@ impl Ingress {
     pub fn shaping_wire_format(self) -> Option<&'static str> {
         match self {
             Ingress::Mounted(key) => wire_format_names(key).first().copied(),
-            Ingress::Fallback(dialect) => dialect,
+            Ingress::Fallback(wire_format) => wire_format,
         }
     }
 }
@@ -376,7 +376,7 @@ pub(crate) const fn neutral_sibling_decl(
             want_keys: &[],
         },
         wire_format_names: |_| &[],
-        provider_dialects: |_| &[],
+        provider_protocols: |_| &[],
         claims: |_| Vec::new(),
         admission: |_| None,
         build: |_, _| None,

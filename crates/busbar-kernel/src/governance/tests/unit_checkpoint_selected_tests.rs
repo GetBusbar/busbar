@@ -36,9 +36,9 @@ fn attempt(
     json::json!({
         "preparation": preparation,
         "dispatch": dispatch,
-        "kind": "model",
+        "kind": "lane",
         "instance": "plane",
-        "selected_pool": "plane\u{1f}pool",
+        "selected_set": "plane\u{1f}pool",
         "resource": model,
         "usage": {
             "lane": format!("plane\u{1f}{model}"),
@@ -58,7 +58,7 @@ fn selected_value() -> json::Value {
     value["ended"] = json::json!(true);
     value["partitions"] = json::json!({
         "version": 1,
-        "request_pool": "plane\u{1f}pool",
+        "request_set": "plane\u{1f}pool",
         "routing_generation": 0,
         "attempt_limit": 3,
         "declared_classes": ["work"],
@@ -111,9 +111,9 @@ fn every_name(cancelled: bool) -> UnitCheckpoint {
 }
 
 /// The stored bytes of a selected checkpoint do not change with how its names are held. The
-/// expected bytes are what this same fixture wrote at a3456db589, when every name in the
-/// partition records was an owned `String`; the records now hold shared text and must write
-/// the same bytes, and read them back to the same record.
+/// expected bytes are what this same fixture wrote at a3456db589 (with its 1.6.0 stored names),
+/// when every name in the partition records was an owned `String`; the records now hold shared
+/// text and must write the same bytes, and read them back to the same record.
 #[test]
 fn selected_checkpoint_stored_bytes_are_the_bytes_written_before_shared_names() {
     let snapshots = [every_name(false), every_name(true)].map(|mut snapshot| {
@@ -138,9 +138,9 @@ fn selected_checkpoint_stored_bytes_are_the_bytes_written_before_shared_names() 
     }
 }
 
-/// What a3456db589 wrote for [`every_name`], up to the disposition (the two cases differ only
-/// from there).
-const STORED_BODY: &str = r#"{"id":[162,162,162,162,162,162,162,162,162,162,162,162,162,162,162,162],"revision":1,"unit":17,"principal":"race-principal","group":"","arrived":1700000000,"lane":"","provider":null,"era_at":42,"era_entry":null,"units":{},"targets":[{"bucket":"race-principal","window":0,"group":null}],"metered":true,"ended":true,"terminal":null,"audit":[123,125],"partitions":{"version":1,"request_pool":"plane\u001fpool","routing_generation":0,"attempt_limit":3,"declared_classes":["session.seconds","work"],"attempt_classes":["work"],"physical_classes":["work"],"session_origin":{"instance":"plane","lane":"plane\u001f","provider":null},"fee":{"state":"not_owner","basis":{"lane":null,"era":{"effective_from":42,"entry_id":null}}},"session":{"lane":"plane\u001f","provider":null,"classes":{"session.seconds":{"reported":3,"floor":null,"estimated":null,"rate_high_water":3}}},"attempts":[{"preparation":1,"dispatch":null,"kind":"model","instance":"plane","selected_pool":"plane\u001fpool","resource":"declined","usage":{"lane":"plane\u001fdeclined","provider":"provider-declined","classes":{"work":{"reported":null,"floor":null,"estimated":null,"rate_high_water":0}}},"transport":"no_send","finality":"unknown"},{"preparation":2,"dispatch":1,"kind":"model","instance":"plane","selected_pool":"plane\u001fpool","resource":"A","usage":{"lane":"plane\u001fA","provider":"provider-A","classes":{"work":{"reported":12,"floor":18,"estimated":20,"rate_high_water":20}}},"transport":"committed","finality":"complete"},{"preparation":3,"dispatch":2,"kind":"model","instance":"plane","selected_pool":"plane\u001fpool","resource":"B","usage":{"lane":"plane\u001fB","provider":"provider-B","classes":{"work":{"reported":8,"floor":null,"estimated":null,"rate_high_water":8}}},"transport":"committed","finality":"complete"}],"far_end_answered":true,"caller_bytes_committed":true,"#;
+/// What a3456db589 wrote for [`every_name`], under the 1.6.0 stored names (`request_set`,
+/// `selected_set`, kind `lane`), up to the disposition (the two cases differ only from there).
+const STORED_BODY: &str = r#"{"id":[162,162,162,162,162,162,162,162,162,162,162,162,162,162,162,162],"revision":1,"unit":17,"principal":"race-principal","group":"","arrived":1700000000,"lane":"","provider":null,"era_at":42,"era_entry":null,"units":{},"targets":[{"bucket":"race-principal","window":0,"group":null}],"metered":true,"ended":true,"terminal":null,"audit":[123,125],"partitions":{"version":1,"request_set":"plane\u001fpool","routing_generation":0,"attempt_limit":3,"declared_classes":["session.seconds","work"],"attempt_classes":["work"],"physical_classes":["work"],"session_origin":{"instance":"plane","lane":"plane\u001f","provider":null},"fee":{"state":"not_owner","basis":{"lane":null,"era":{"effective_from":42,"entry_id":null}}},"session":{"lane":"plane\u001f","provider":null,"classes":{"session.seconds":{"reported":3,"floor":null,"estimated":null,"rate_high_water":3}}},"attempts":[{"preparation":1,"dispatch":null,"kind":"lane","instance":"plane","selected_set":"plane\u001fpool","resource":"declined","usage":{"lane":"plane\u001fdeclined","provider":"provider-declined","classes":{"work":{"reported":null,"floor":null,"estimated":null,"rate_high_water":0}}},"transport":"no_send","finality":"unknown"},{"preparation":2,"dispatch":1,"kind":"lane","instance":"plane","selected_set":"plane\u001fpool","resource":"A","usage":{"lane":"plane\u001fA","provider":"provider-A","classes":{"work":{"reported":12,"floor":18,"estimated":20,"rate_high_water":20}}},"transport":"committed","finality":"complete"},{"preparation":3,"dispatch":2,"kind":"lane","instance":"plane","selected_set":"plane\u001fpool","resource":"B","usage":{"lane":"plane\u001fB","provider":"provider-B","classes":{"work":{"reported":8,"floor":null,"estimated":null,"rate_high_water":8}}},"transport":"committed","finality":"complete"}],"far_end_answered":true,"caller_bytes_committed":true,"#;
 const STORED_END: &str = r#""disposition":"end","final_target":3}}"#;
 const STORED_CANCEL: &str =
     r#""disposition":{"cancel":{"reason":"client_gone"}},"final_target":null}}"#;
@@ -354,14 +354,14 @@ async fn selected_events_keep_both_providers_and_only_one_logical_request() {
     assert_eq!(identities.len(), events.len());
     let meters = meter_events(&gov, &snapshot);
     assert_eq!(meters.len(), 3);
-    assert_eq!(meters[0].model, "plane\u{1f}A");
+    assert_eq!(meters[0].lane, "plane\u{1f}A");
     assert_eq!(meters[0].provider, "provider-A");
     assert_eq!(meters[0].usage_units["work"], Count::from(12u64).micros());
     assert_eq!(meters[0].requests, 0);
-    assert_eq!(meters[1].model, "plane\u{1f}B");
+    assert_eq!(meters[1].lane, "plane\u{1f}B");
     assert_eq!(meters[1].usage_units["work"], Count::from(8u64).micros());
     assert_eq!(meters[1].requests, 0);
-    assert_eq!(meters[2].model, "plane\u{1f}B");
+    assert_eq!(meters[2].lane, "plane\u{1f}B");
     assert_eq!(meters[2].provider, "provider-B");
     assert_eq!(meters[2].requests, 1);
     assert!(meters[2].usage_units.is_empty());
@@ -431,9 +431,9 @@ async fn selected_no_winner_recovery_uses_the_captured_host_request_origin() {
     value["partitions"]["attempts"][2]["finality"] = json::json!("unknown");
     let meters = meter_events(&gov, &decode(&value));
     assert_eq!(meters.len(), 2);
-    assert_eq!(meters[0].model, "plane\u{1f}A");
+    assert_eq!(meters[0].lane, "plane\u{1f}A");
     assert_eq!(meters[0].usage_units["work"], Count::from(12u64).micros());
-    assert_eq!(meters[1].model, "plane\u{1f}");
+    assert_eq!(meters[1].lane, "plane\u{1f}");
     assert!(meters[1].provider.is_empty());
     assert_eq!(meters[1].requests, 1);
     assert!(meters[1].usage_units.is_empty());
@@ -530,7 +530,7 @@ async fn selected_replay_refuses_an_incomplete_or_changed_terminal_vector() {
 
 #[tokio::test]
 async fn terminal_budget_rows_use_the_signed_snapshot_recipe_and_preserve_old_operations() {
-    use crate::governance::{cohort_model, era_bucket, era_lane, BudgetEra};
+    use crate::governance::{cohort_lane, era_bucket, era_lane, BudgetEra};
     let gov = governance().await;
     let mut ordinary = unit(1);
     ordinary.ended = true;
@@ -552,15 +552,15 @@ async fn terminal_budget_rows_use_the_signed_snapshot_recipe_and_preserve_old_op
             let (plain, dated_row) = (&usage[0], &usage[1]);
             assert_eq!(dated_row.0, era_bucket(&plain.0));
             assert_eq!(dated_row.1, plain.1);
-            assert!(!plain.2.models.is_empty());
-            assert_eq!(plain.2.models.len(), dated_row.2.models.len());
-            for (source, target) in plain.2.models.iter().zip(&dated_row.2.models) {
+            assert!(!plain.2.lanes.is_empty());
+            assert_eq!(plain.2.lanes.len(), dated_row.2.lanes.len());
+            for (source, target) in plain.2.lanes.iter().zip(&dated_row.2.lanes) {
                 let name = if dated {
-                    cohort_model(BudgetEra::at(snapshot.era(), 86_399), &source.model)
+                    cohort_lane(BudgetEra::at(snapshot.era(), 86_399), &source.lane)
                 } else {
-                    era_lane(snapshot.era(), &source.model)
+                    era_lane(snapshot.era(), &source.lane)
                 };
-                assert_eq!(target.model, name);
+                assert_eq!(target.lane, name);
                 assert_eq!(source.usage_units, target.usage_units);
             }
             snapshot.terminal = Some(events);
@@ -738,7 +738,7 @@ fn work_units(gov: &GovState, principal: &str) -> Count {
     let cells = gov.budget.read(principal);
     Count::total(
         cells[principal]
-            .models
+            .lanes
             .iter()
             .filter_map(|model| model.cur.get("work").copied()),
     )

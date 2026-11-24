@@ -816,6 +816,8 @@ fn run_records(case: &Case, tables: &[Table]) -> Result<(String, String), String
         seal: None,
         self_id: Some(&derive),
         stamped: false,
+        // The scope kind the plane declaring the 1.5.5 names states (test data, as the boot hands it in).
+        grant_kind: Some("pool"),
     };
     let store = import(tables);
     let report = records::run_with(&store, &inputs, Some(&legacy))
@@ -920,7 +922,16 @@ fn facts_of(case: &Case, dir: &Path) -> Facts {
         providers_env: "BUSBAR_PROVIDERS",
         cwd: dir.to_path_buf(),
         ephemeral_stores: case.facts.ephemeral_stores.clone(),
-        moves: Moves::default(),
+        // What the plane that owned 1.5.5's member sets declares (test data, as the boot hands it in):
+        // its grant (root term, scope kind) and its 1.5.5 routed entries. It moves nothing.
+        moves: Moves {
+            reach: Some(busbar_migrate::LegacyReach {
+                term: "pools".to_owned(),
+                kind: "pool".to_owned(),
+                routed: vec![vec!["models".to_owned()]],
+            }),
+            ..Moves::default()
+        },
         operator: Operator {
             names: operator_names,
             digest: operator_digest,

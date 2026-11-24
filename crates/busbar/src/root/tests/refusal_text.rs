@@ -37,7 +37,6 @@ fn line(claimant: &str) -> Line {
             rung: 0,
         },
         claimant: Claimant::Plane(claimant.into()),
-        dialect: 0,
         auth: LineAuth::None,
         upgrade: None,
         offered: busbar_contract::route::AuthPoints::EMPTY,

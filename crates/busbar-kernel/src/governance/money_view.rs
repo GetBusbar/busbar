@@ -16,7 +16,7 @@ pub(crate) struct Facts {
     pub(crate) requests: u64,
     pub(crate) billable_requests: u64,
     pub(crate) fee_eras: RawFeeEras,
-    pub(crate) models: Vec<(Arc<str>, BudgetEra, BTreeMap<String, super::Count>)>,
+    pub(crate) lanes: Vec<(Arc<str>, BudgetEra, BTreeMap<String, super::Count>)>,
 }
 
 /// Everything one bucket's derived figure depends on.

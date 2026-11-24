@@ -1208,7 +1208,7 @@ struct Ran {
     /// The sealed destinations its Route leg was lent: empty for a unit that never routed.
     verified: Vec<LaneId>,
     /// The lane of the verified destination its egress walk last dialled, where one dialled: the
-    /// member's own lane key, shared with the walk's pool (no copy).
+    /// member's own lane key, shared with the walk's member set (no copy).
     dialled: Option<Text>,
     /// Every hook its hook stage reported running, in the order they ran (THE DESIGN §1: "hooks
     /// applied"): empty for a unit no hook ran for.

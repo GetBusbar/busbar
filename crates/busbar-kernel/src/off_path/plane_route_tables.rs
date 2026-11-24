@@ -3,7 +3,7 @@
 
 //! `plane_driver::route_tables`'s off-path code: the kernel's own tables view, built once per
 //! generation, and its [`EngineTablesView`] projection, read by the cold scrape and discovery paths
-//! (`/stats`, `/metrics`, `/v1/models`, the admin member set listing) at most once per read.
+//! (`/stats`, `/metrics`, the plane member discovery route, the admin member set listing) at most once per read.
 
 use crate::plane_driver::route_tables::{ConfigTables, EngineTablesView, LaneView};
 

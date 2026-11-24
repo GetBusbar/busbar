@@ -258,7 +258,7 @@ async fn test_governance_rejects_empty_token_even_if_empty_secret_key_exists() {
             id: "empty".into(),
             generation_hash: busbar_contract::redacted::sha256_hex(b""),
             name: "empty".into(),
-            allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::pool("pa")]),
+            allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::set("pa")]),
             enabled: true,
             created_at: 0,
             revision: 1,

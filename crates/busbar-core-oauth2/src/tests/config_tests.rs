@@ -280,7 +280,7 @@ fn an_unknown_key_in_the_block_is_refused_by_check() {
     let refused = check(json::json!({ "not_a_key": true }))
         .expect_err("deny_unknown_fields must hold in the owner's parse");
     assert!(
-        refused.starts_with("oauth_as: ") && refused.contains("not_a_key"),
+        refused.starts_with("issuer: ") && refused.contains("not_a_key"),
         "{refused}"
     );
 }
@@ -295,7 +295,7 @@ fn the_signing_key_reference_is_listed_for_the_kernel_to_resolve() {
     .expect_err("an undeclared shorthand is refused");
     assert_eq!(
         refused,
-        "oauth_as: unknown reference member: shorthand requires an admitted source declaration (value not echoed)"
+        "issuer: unknown reference member: shorthand requires an admitted source declaration (value not echoed)"
     );
 
     let listed = check(json::json!({
@@ -303,7 +303,7 @@ fn the_signing_key_reference_is_listed_for_the_kernel_to_resolve() {
     }))
     .expect("valid");
     let paths: Vec<&str> = listed.iter().map(|(p, _)| p.as_str()).collect();
-    assert_eq!(paths, ["oauth_as.signing_key"]);
+    assert_eq!(paths, ["issuer.signing_key"]);
 
     assert!(check(json::json!({})).expect("valid").is_empty());
 }

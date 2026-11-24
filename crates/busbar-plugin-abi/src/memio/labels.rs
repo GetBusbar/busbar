@@ -131,7 +131,7 @@ impl Queue {
     }
 }
 
-/// What the image decides as labelled output leaves: the rules of the output model that need the engine's
+/// What the image decides as labelled output leaves: the rules of the output shape that need the engine's
 /// side of the story (which stream the engine ended, how many body bytes it gave). The helper knows neither.
 pub trait Shape {
     /// The label a run stated as (`stream`, `class`) leaves with: a stream that is not open is the

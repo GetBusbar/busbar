@@ -124,7 +124,7 @@ pub trait Calls {
 
     /// The protocol words the plane declares (D_PROVIDER_PROTOCOL), in describe order: the only words a
     /// translation fact may name (F_TRANSLATION_FROM, F_TRANSLATION_TO).
-    fn dialects(&self) -> &[Box<str>] {
+    fn protocols(&self) -> &[Box<str>] {
         &[]
     }
 
@@ -221,7 +221,7 @@ impl<'p> Calls for dyn PlanePort + 'p {
         PlanePort::fact_keys(self)
     }
 
-    fn dialects(&self) -> &[Box<str>] {
+    fn protocols(&self) -> &[Box<str>] {
         PlanePort::dialects(self)
     }
 
@@ -504,7 +504,7 @@ pub struct Answer {
     /// unit's output gates have read it.
     pub output: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,
     /// OUTPUT-GATE: the plane said this answer hands the client content its OUTPUT does not state
-    /// (OUTPUT_UNREAD: an image, audio, a block it does not model). Core refuses the window it is in.
+    /// (OUTPUT_UNREAD: an image, audio, a block it does not represent). Core refuses the window it is in.
     pub unread: bool,
     pub finish: bool,
     /// An item a later slice drives (intents, accounting, upstream exchanges, records).
@@ -1751,7 +1751,7 @@ impl Answer {
             // may not state it (it is no read a DATA unit is allowed, below).
             PlaneOut::PoolHealth { check, pool } => self.intents.push(Intent::PoolHealth {
                 check,
-                pool: self.lent.put(pool.as_bytes()),
+                set: self.lent.put(pool.as_bytes()),
             }),
             PlaneOut::Lookup { flags, limit, key } => self.intents.push(Intent::Lookup {
                 flags,
@@ -2104,7 +2104,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
     }
 
     /// `probe`: opens a health-probe session on one member; its answer is an `upstream` answer (a minimal request
-    /// in the target's dialect, or ATT_DECLINE).
+    /// in the target's protocol, or ATT_DECLINE).
     pub fn probe(
         calls: &'k K,
         target: &TargetIn<'_>,
@@ -2189,7 +2189,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
     pub(crate) fn command(
         &mut self,
         wants: &super::port_upstream::Wants,
-        dialect: &str,
+        protocol: &str,
         effects: &dyn Effects,
     ) -> Result<Answer, SessionError> {
         let (request, routes) = self.admitted.as_ref().ok_or(SessionError::NotDriven)?;
@@ -2212,7 +2212,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         let target = TargetIn {
             attempt: 0,
             flags: 0,
-            dialect,
+            dialect: protocol,
             model: "",
             base_path: "",
             upstream: &definition.name,
@@ -2326,7 +2326,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
 
     /// Core ends this live session itself, for `reason` (END_*): a plane that stated D_ENDING is handed
     /// `piece(FROM_CORE, 0, P_ENDING, EndingRec)` once, and its answer (its last to-client records, in the
-    /// client's dialect) is returned for the driver to write before the end. `None`: the plane states no
+    /// client's protocol) is returned for the driver to write before the end. `None`: the plane states no
     /// D_ENDING, refused or failed the piece, or answered a record a last answer may not carry (an upstream
     /// record, an intent, a FORWARD), or was told already (the piece is sent at most once per session): the
     /// unit ends the same way, with no last message.
@@ -2542,9 +2542,9 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             _ => return Err(SessionError::Violation(Violation::BadRecords)),
         };
         let calls = self.calls;
-        let dialects = calls.dialects();
+        let protocols = calls.protocols();
         let declared = |value: &FactVal| match value {
-            FactVal::Text(word) => dialects.iter().find(|held| **held == *word),
+            FactVal::Text(word) => protocols.iter().find(|held| **held == *word),
             FactVal::U(_) => None,
         };
         let (Some(from), Some(to)) = (declared(from), declared(to)) else {

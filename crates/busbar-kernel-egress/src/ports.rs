@@ -201,9 +201,9 @@ pub trait Breaker: Send + Sync {
         None
     }
 
-    /// Current reported hard-down causes for a pool and its destination. Older breaker
+    /// Current reported hard-down causes for a member set and its destination. Older breaker
     /// implementations can continue supplying their diagnostic through `hard_down_reason`.
-    fn reported_hard_down(&self, _pool: &str, destination: DestinationId) -> ReportedHardDown {
+    fn reported_hard_down(&self, _set: &str, destination: DestinationId) -> ReportedHardDown {
         let reported = self.hard_down_reason(destination).is_some();
         ReportedHardDown {
             pool: reported,
@@ -337,7 +337,7 @@ pub struct Dispatched {
     /// Which attempt of the walk this is, counted from one.
     pub attempt: u32,
     /// Which member set cell the attempt is recorded against: the member set's own shared name.
-    pub pool: busbar_contract::kept::Text,
+    pub member_set: busbar_contract::kept::Text,
     /// Which member of the verified set is being dialled.
     pub destination: DestinationId,
     /// The lane being dialled: the member's own lane key (its member set name, `plane<SEP>member`),
@@ -368,13 +368,13 @@ impl std::fmt::Display for DurabilityUnavailable {
 
 impl std::error::Error for DurabilityUnavailable {}
 
-/// THE LABELS A PLANE STATED for one attempt's counters (`OnPieceOut::metric_pool` /
-/// `metric_lane`): each `None` where it stated none. Words, never trusted: the counters take a
+/// THE LABELS A PLANE STATED for one attempt's counters (its member-set and lane metric labels
+/// on `OnPieceOut`): each `None` where it stated none. Words, never trusted: the counters take a
 /// stated word only from the bound their implementation holds, and keep their own otherwise.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StatedLabels {
-    /// The `pool` label the plane stated.
-    pub pool: Option<String>,
+    /// The member-set label the plane stated (the counter keeps its pinned label name).
+    pub member_set: Option<String>,
     /// The `lane` label the plane stated.
     pub lane: Option<String>,
 }

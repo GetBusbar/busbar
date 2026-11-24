@@ -99,7 +99,7 @@ fn hook_replacement_fields_read_back_authored_values() {
                 on_empty: fallback.clone(),
                 signals: vec![
                     Signal::CandidateErrorRate,
-                    Signal::RequestedModel,
+                    Signal::RequestedMember,
                     Signal::CandidateErrorRate,
                 ],
                 default,

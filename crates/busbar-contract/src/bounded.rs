@@ -305,7 +305,7 @@ pub trait PlaneAlloc: Send + Sync {
 /// Distinct from [`ReasonCode::ScratchExhausted`](crate::caps::ReasonCode::ScratchExhausted) and
 /// its contract-side twin
 /// [`RefusalReason::ScratchExhausted`](crate::unit::RefusalReason::ScratchExhausted), which were
-/// renamed in 1.6.0 from their prior arena-model identifier and its matching wire spelling: unlike
+/// renamed in 1.6.0 from their prior earlier arena identifier and its matching wire spelling: unlike
 /// this struct, those two are a
 /// closed reason VOCABULARY, but the whole `ReasonCode` wire vocabulary is NEW in 1.6.0 — the
 /// 1.5.5 baseline ledger (`testing/shadow-oracle/golden/1.5.5/ledger.tsv`) and

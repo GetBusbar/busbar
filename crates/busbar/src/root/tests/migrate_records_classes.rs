@@ -124,7 +124,7 @@ fn a_migrated_legacy_usage_cell_keeps_every_class_count() {
         classes: vec![classes()],
     };
     let ledger = super::ledger_of(&cell, &[]).expect("no fixed column holds a count");
-    let got: Vec<(String, i128)> = ledger.models[0]
+    let got: Vec<(String, i128)> = ledger.lanes[0]
         .usage_units
         .iter()
         .map(|(class, n)| (class.clone(), *n))
@@ -264,7 +264,7 @@ fn a_1_5_5_fixed_metering_row_converts_once_to_the_planes_declared_classes() {
         classes: Vec::new(),
     };
     let ledger = super::ledger_of(&cell, &map).expect("every column has its class");
-    let got: Vec<(String, i128)> = ledger.models[0]
+    let got: Vec<(String, i128)> = ledger.lanes[0]
         .usage_units
         .iter()
         .map(|(class, n)| (class.clone(), *n))

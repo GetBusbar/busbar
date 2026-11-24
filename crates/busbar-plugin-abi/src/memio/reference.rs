@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The reference implementation of the transport kind's output model, written from the specification text
+//! The reference implementation of the transport kind's output contract, written from the specification text
 //! alone (interface revision E.2; delivery evidence E.3), for the boundary tests:
 //!
 //! * [`Checker`]: the HOST side. It is told what the engine did (announced, emitted) and reads each answer
@@ -22,7 +22,7 @@ use crate::memio::records::{
     SessionRec, WIRE_CONTROL, WIRE_PAYLOAD, WireEnd, WirePart, WireSealed, piece,
 };
 
-/// A rule of the output model a transport's answer broke: FAULT BadRecords in the engine.
+/// A rule of the output contract a transport's answer broke: FAULT BadRecords in the engine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Breach {
     /// A record that is not well formed (or the retired plain WRITE, 0x0100): rule L1.
@@ -84,7 +84,7 @@ pub struct Ending {
     pub payload: u64,
 }
 
-/// The host side: checks every answer of one transport session against the output model.
+/// The host side: checks every answer of one transport session against the output contract.
 #[derive(Default)]
 pub struct Checker {
     open: HashMap<u64, Open>,

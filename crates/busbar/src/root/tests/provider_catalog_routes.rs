@@ -35,7 +35,7 @@ fn configured_resource(resource: Option<&str>) -> (RootCfg, CatalogPlan) {
     let planes = [ProviderPlane {
         instance: "chat".into(),
         image: "actual-image".into(),
-        dialects: ["wire".to_owned()].into(),
+        protocols: ["wire".to_owned()].into(),
         schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
         member_paths: vec!["/models/*".to_owned()],
         group_paths: Vec::new(),
@@ -112,8 +112,8 @@ fn allocated(plan: &CatalogPlan) -> Allocations {
 
 fn empty_registration() -> (ConfiguredUpstreams, SeatMemberSet) {
     let definitions = ConfiguredUpstreams::default();
-    let pool = SeatMemberSet::of("chat", &definitions).unwrap();
-    (definitions, pool)
+    let set = SeatMemberSet::of("chat", &definitions).unwrap();
+    (definitions, set)
 }
 
 fn stage(
@@ -201,7 +201,7 @@ fn actual_definition_is_retained_in_the_model_table_and_exact_target_association
         assert!(row.definition.allow_private);
         assert!(row.definition.auth.is_none());
         assert!(
-            matches!(&row.target.identity, TargetIdentity::Catalog { wire_format: dialect, wire_name: model } if dialect.as_ref()=="wire" && model.as_ref()=="wire-model")
+            matches!(&row.target.identity, TargetIdentity::Catalog { wire_format, wire_name } if wire_format.as_ref()=="wire" && wire_name.as_ref()=="wire-model")
         );
     }
     // Catalog URL facts do not manufacture an entry in the independently supplied CHANNEL table.

@@ -116,7 +116,16 @@ pub(crate) fn facts() -> crate::Facts {
         providers_env: "BUSBAR_PROVIDERS",
         cwd: std::env::temp_dir(),
         ephemeral_stores: None,
-        moves: crate::Moves::default(),
+        // What the plane that owned 1.5.5's member sets declares (test data, as the boot hands it in):
+        // its grant (root term, scope kind) and its 1.5.5 routed entries. It moves nothing.
+        moves: crate::Moves {
+            reach: Some(crate::LegacyReach {
+                term: "pools".to_owned(),
+                kind: "pool".to_owned(),
+                routed: vec![vec!["models".to_owned()]],
+            }),
+            ..crate::Moves::default()
+        },
         operator: crate::Operator {
             names: |_| false,
             digest: |_| Err("no secret source resolves in this test".to_owned()),

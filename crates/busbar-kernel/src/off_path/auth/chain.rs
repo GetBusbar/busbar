@@ -440,7 +440,7 @@ pub(crate) fn admin_door_from_bindings(
     rung_of: impl Fn(&str) -> Option<busbar_contract::authz::Scope>,
 ) -> AdminDoor {
     match verdict {
-        // No anonymous admin posture (ADMIN-API-1.6-ONE-MODEL §8.1): a verdict that identifies no
+        // No anonymous admin posture (the admin-API 1.6 single-surface design §8.1): a verdict that identifies no
         // one opens no admin door.
         ChainVerdict::Open | ChainVerdict::Denied => AdminDoor::Denied,
         ChainVerdict::Identified {

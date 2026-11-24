@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! `MemIo`: the in-plugin executor and byte pipes for hyper and h2, with the labels of the one output model.
+//! `MemIo`: the in-plugin executor and byte pipes for hyper and h2, with the labels of the one output shape.
 //!
 //! One connection's world with no sockets, no threads and no clock of its own: bytes arrive through `feed`,
 //! tasks run inside `run` with the time the caller states, and what the tasks wrote leaves through `flush` as

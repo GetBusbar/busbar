@@ -177,7 +177,7 @@ fn usage_row(
     bucket: &str,
     window: i64,
     head: Option<(i64, i64)>,
-    models: &[(&str, [i64; 6])],
+    lanes: &[(&str, [i64; 6])],
 ) -> (Vec<u8>, Vec<u8>) {
     let (requests, billable) = head.unwrap_or((0, 0));
     let mut value = vec![
@@ -187,8 +187,8 @@ fn usage_row(
         Cell::Int(requests),
         Cell::Int(billable),
     ];
-    for (model, counts) in models {
-        value.push(Cell::Text(model));
+    for (lane, counts) in lanes {
+        value.push(Cell::Text(lane));
         value.extend(counts.iter().map(|c| Cell::Int(*c)));
     }
     (
@@ -197,12 +197,12 @@ fn usage_row(
     )
 }
 
-fn metering_row(model: &str, tokens_input: i64) -> (Vec<u8>, Vec<u8>) {
+fn metering_row(lane: &str, tokens_input: i64) -> (Vec<u8>, Vec<u8>) {
     let key = [
         Cell::Text("2026-01"),
         Cell::Text("vk_1"),
         Cell::Text("openai"),
-        Cell::Text(model),
+        Cell::Text(lane),
     ];
     let mut value = key.to_vec();
     value.extend([
@@ -274,6 +274,8 @@ const NONE: Inputs<'static> = Inputs {
     seal: None,
     self_id: None,
     stamped: false,
+    // The scope kind the plane declaring the 1.5.5 names states (test data, as the boot hands it in).
+    grant_kind: Some("pool"),
 };
 
 /// A fixed "seal": the envelope names the credential and the plaintext's length, never its bytes.

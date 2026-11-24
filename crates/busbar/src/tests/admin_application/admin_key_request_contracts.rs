@@ -196,8 +196,36 @@ async fn test_create_key_rejects_unsafe_labels() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
-    let (addr, handle, _book) =
-        crate::distribution::rig::actual_root(document, &directory, &module).await;
+    // The reserved label names past core's own are the words the admitted planes state for core's
+    // member-set and member labels (`D_METRIC_LABEL`): the LLM plane is admitted by its `pools`
+    // block, and it states `model` for core's member label.
+    let upstream_key = directory.join("provider-key");
+    std::fs::write(&upstream_key, "unused-upstream-credential").expect("write provider input");
+    let protocol = crate::dist_root_install::llm_dialects()
+        .into_iter()
+        .find(|protocol| *protocol == "openai")
+        .expect("the actual distribution declares its linked OpenAI provider dialect");
+    let definitions = std::collections::HashMap::from([(
+        "test-provider".to_string(),
+        json::from_value::<busbar_kernel::config::ProviderDef>(&json::json!({
+            "protocol": protocol,
+            "base_url": "http://127.0.0.1:1",
+        }))
+        .expect("the actual provider definition parses"),
+    )]);
+    document["providers"] = json::json!({
+        "test-provider": { "api_key": { "file": upstream_key } },
+    });
+    document["pools"] = json::json!({"models": { "test-model": { "provider": "test-provider" } }, "pa": { "members": [{ "model": "test-model" }] }});
+    let (addr, handle, _book) = crate::distribution::rig::native_admin::serve(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .providers(definitions),
+    )
+    .await
+    .into_parts();
     let client = reqwest::Client::new();
     let url = format!("http://{addr}/api/v1/admin/keys");
 
@@ -238,6 +266,22 @@ async fn test_create_key_rejects_unsafe_labels() {
             400,
             "reserved label '{reserved}' must be rejected"
         );
+    }
+    // Every word an admitted plane states for core's member-set or member label is reserved.
+    for decl in busbar_kernel::plane_driver::registry::plane_decls() {
+        for &(slot, word) in decl.metric_labels {
+            if slot == busbar_contract::plane::metric_labels::MEMBER_SET_LABEL
+                || slot == busbar_contract::plane::metric_labels::MEMBER_LABEL
+            {
+                let resp = post(json::json!({ word: "x" })).await;
+                assert_eq!(
+                    resp.status().as_u16(),
+                    400,
+                    "the {slot} word '{word}' of plane {} must be rejected",
+                    decl.key
+                );
+            }
+        }
     }
 
     let mut many = json::Map::new();

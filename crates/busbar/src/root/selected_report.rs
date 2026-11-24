@@ -58,7 +58,7 @@ pub(crate) fn selected_billing(
                     return Err("projected dispatch changed identity".into());
                 }
                 let kind = match attempt.kind {
-                    raw::TargetKind::Model => audit::TargetKind::Model,
+                    raw::TargetKind::Lane => audit::TargetKind::Lane,
                     raw::TargetKind::Registration => audit::TargetKind::Registration,
                 };
                 (
@@ -106,7 +106,7 @@ pub(crate) fn selected_billing(
             instance: part.identity.instance.as_str().to_owned(),
             lane: part.identity.lane.as_str().to_owned(),
             provider: part.identity.provider.as_deref().map(str::to_owned),
-            selected_member_group: part.identity.selected_pool.as_deref().map(str::to_owned),
+            selected_member_group: part.identity.selected_set.as_deref().map(str::to_owned),
             resource: part.identity.resource.as_deref().map(str::to_owned),
             transport: part.transport.map(|t| match t {
                 raw::Transport::Prepared => audit::Transport::Prepared,
@@ -125,7 +125,7 @@ pub(crate) fn selected_billing(
     let basis = projection.fee.basis();
     audit::PartitionedBillingV1::new(audit::BillingFacts {
         revision: projection.common.revision,
-        request_member_group: projection.common.request_pool.as_str().to_owned(),
+        request_member_group: projection.common.request_set.as_str().to_owned(),
         routing_generation: projection.common.routing_generation,
         era: era(projection.common.era),
         session_origin: audit::SessionOrigin {

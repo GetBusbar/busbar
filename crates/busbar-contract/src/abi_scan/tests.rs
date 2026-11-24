@@ -137,7 +137,7 @@ fn the_raw_back_doors_are_flagged_in_a_test_file() {
         "back-doors",
         &[(
             "c/tests/b.rs",
-            "fn f() {\n    let mut fr = Frame::new(i, o);\n    let row = LinkedRow::of_raw(d);\n}\n",
+            "fn f() {\n    let mut fr = Frame::new(i, o);\n    let row = rendering_of_raw(d);\n}\n",
         )],
     );
     assert_eq!(

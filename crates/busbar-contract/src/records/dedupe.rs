@@ -7,7 +7,7 @@
 use crate::crypto::Sha256;
 
 use crate::records::{
-    MeteringDelta, ModelTokensDelta, PlaneDisposition, PlaneRecordRef, UsageDelta,
+    LaneTokensDelta, MeteringDelta, PlaneDisposition, PlaneRecordRef, UsageDelta,
 };
 
 /// What a store records per applied `op_id`: SHA-256 of the op's value fields (module doc).
@@ -168,19 +168,19 @@ impl Feed {
         let UsageDelta {
             requests,
             billable_requests,
-            models,
+            lanes,
         } = d;
         self.i64(*requests);
         self.i64(*billable_requests);
-        self.count(models.len());
-        for ModelTokensDelta {
-            model,
+        self.count(lanes.len());
+        for LaneTokensDelta {
+            lane,
             usage_units,
             scale,
-        } in models
+        } in lanes
         {
             self.u64(u64::from(*scale));
-            self.text(model);
+            self.text(lane);
             self.count(usage_units.len());
             for (unit, n) in usage_units {
                 self.text(unit);
@@ -195,7 +195,7 @@ impl Feed {
             scale,
             key_id,
             bucket,
-            model,
+            lane,
             provider,
             requests,
             billable_requests,
@@ -207,7 +207,7 @@ impl Feed {
         self.u64(u64::from(*scale));
         self.text(key_id);
         self.u64(*bucket);
-        self.text(model);
+        self.text(lane);
         self.text(provider);
         self.u64(*requests);
         self.u64(*billable_requests);

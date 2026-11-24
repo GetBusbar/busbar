@@ -182,11 +182,10 @@ impl Bindings {
             )
         });
         let amendments = self.amendments.clone();
-        let reads: HookRead = Arc::new(move |names, principal, dialect, access| {
+        let reads: HookRead = Arc::new(move |names, principal, op, access| {
             let amendments = amendments.clone();
             Box::pin(async move {
-                crate::audit::amend::hook_reads(&amendments, names, principal, dialect, access)
-                    .await
+                crate::audit::amend::hook_reads(&amendments, names, principal, op, access).await
             })
         });
         Ok(Selected {

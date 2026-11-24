@@ -149,7 +149,7 @@ fn on_exhausted_falls_back_to_another_convoy() {
         "witness-fallback",
         &[("a", &a), ("b", &b)],
         "    north:\n      members: [a]\n      breaker: { base_cooldown_secs: 30, max_cooldown_secs: 30, \
-         trip: { mode: consecutive, consecutive_n: 1 } }\n      on_exhausted: { fallback_pool: south }\n    \
+         trip: { mode: consecutive, consecutive_n: 1 } }\n      on_exhausted: { fallback_set: south }\n    \
          south:\n      members: [b]\n",
         "",
     );

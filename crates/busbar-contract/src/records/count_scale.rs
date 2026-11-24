@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use super::{MeteringDelta, MeteringRow, ModelTokens, ModelTokensDelta, UsageDelta, UsageLedger};
+use super::{LaneTokens, LaneTokensDelta, MeteringDelta, MeteringRow, UsageDelta, UsageLedger};
 use crate::count::{Count, CountError, COUNT_SCALE};
 
 fn signed(value: i128, scale: u32) -> Result<i128, CountError> {
@@ -16,7 +16,7 @@ fn nonnegative(value: i128, scale: u32) -> Result<i128, CountError> {
     Ok(value)
 }
 
-impl ModelTokens {
+impl LaneTokens {
     /// Convert a legacy row exactly once. Failure leaves the entire row unchanged.
     pub fn normalize_scale6(&mut self) -> Result<(), CountError> {
         if self.scale == COUNT_SCALE {
@@ -51,7 +51,7 @@ impl ModelTokens {
     }
 }
 
-impl ModelTokensDelta {
+impl LaneTokensDelta {
     /// Convert signed changes to micro-units, checking the complete row before mutation.
     pub fn normalize_scale6(&mut self) -> Result<(), CountError> {
         if self.scale == COUNT_SCALE {
@@ -76,30 +76,27 @@ impl UsageLedger {
         let mut row = self.clone();
         let mut delta = delta.clone();
         // The private copies can be normalized in place. Only publish after the entire delta succeeds.
-        for model in &mut row.models {
-            model.normalize_scale6()?;
+        for lane in &mut row.lanes {
+            lane.normalize_scale6()?;
         }
-        for model in &mut delta.models {
-            model.normalize_scale6()?;
+        for lane in &mut delta.lanes {
+            lane.normalize_scale6()?;
         }
-        for change in delta.models {
-            let position = row
-                .models
-                .iter()
-                .position(|model| model.model == change.model);
-            let model = match position {
-                Some(position) => &mut row.models[position],
+        for change in delta.lanes {
+            let position = row.lanes.iter().position(|lane| lane.lane == change.lane);
+            let lane = match position {
+                Some(position) => &mut row.lanes[position],
                 None => {
-                    row.models.push(ModelTokens {
+                    row.lanes.push(LaneTokens {
                         scale: COUNT_SCALE,
-                        model: change.model,
+                        lane: change.lane,
                         usage_units: Default::default(),
                     });
-                    row.models.last_mut().expect("inserted model")
+                    row.lanes.last_mut().expect("inserted lane")
                 }
             };
             for (class, change) in change.usage_units {
-                let count = model.usage_units.entry(class).or_default();
+                let count = lane.usage_units.entry(class).or_default();
                 *count = count
                     .checked_add(change)
                     .ok_or(CountError::Overflow)?
@@ -114,34 +111,34 @@ impl UsageLedger {
         Ok(())
     }
 
-    /// Normalize all models atomically in memory; admission and fee counters are unscaled.
+    /// Normalize all lane rows atomically in memory; admission and fee counters are unscaled.
     pub fn normalize_scale6(&mut self) -> Result<(), CountError> {
-        if self.models.iter().all(|model| model.scale == COUNT_SCALE) {
+        if self.lanes.iter().all(|lane| lane.scale == COUNT_SCALE) {
             return self
-                .models
+                .lanes
                 .iter_mut()
-                .try_for_each(ModelTokens::normalize_scale6);
+                .try_for_each(LaneTokens::normalize_scale6);
         }
-        let mut models = self.models.clone();
-        for row in &mut models {
+        let mut lanes = self.lanes.clone();
+        for row in &mut lanes {
             row.normalize_scale6()?;
         }
-        self.models = models;
+        self.lanes = lanes;
         Ok(())
     }
 }
 
 impl UsageDelta {
-    /// Normalize all signed models atomically; request deltas remain whole numbers.
+    /// Normalize all signed lane rows atomically; request deltas remain whole numbers.
     pub fn normalize_scale6(&mut self) -> Result<(), CountError> {
-        if self.models.iter().all(|model| model.scale == COUNT_SCALE) {
+        if self.lanes.iter().all(|lane| lane.scale == COUNT_SCALE) {
             return Ok(());
         }
-        let mut models = self.models.clone();
-        for row in &mut models {
+        let mut lanes = self.lanes.clone();
+        for row in &mut lanes {
             row.normalize_scale6()?;
         }
-        self.models = models;
+        self.lanes = lanes;
         Ok(())
     }
 }
@@ -223,23 +220,23 @@ mod tests {
     #[test]
     fn legacy_migration_is_exact_reentrant_and_atomic() {
         let mut ledger: UsageLedger = crate::json::parse_str(
-            r#"{"requests":1,"models":[{"model":"m","usage_units":{"input":27}}]}"#,
+            r#"{"requests":1,"lanes":[{"lane":"m","usage_units":{"input":27}}]}"#,
         )
         .unwrap();
         ledger.normalize_scale6().unwrap();
-        assert_eq!(ledger.models[0].scale, 6);
-        assert_eq!(ledger.models[0].usage_units["input"], 27_000_000);
+        assert_eq!(ledger.lanes[0].scale, 6);
+        assert_eq!(ledger.lanes[0].usage_units["input"], 27_000_000);
         let once = ledger.clone();
         let (allocations, result) =
             crate::alloc_counter::allocations_with(|| ledger.normalize_scale6());
         assert_eq!(result, Ok(()));
         assert_eq!(allocations, 0);
         assert_eq!(ledger, once);
-        ledger.models[0].scale = 0;
-        ledger.models[0].usage_units.insert("input".into(), 27);
-        ledger.models.push(ModelTokens {
+        ledger.lanes[0].scale = 0;
+        ledger.lanes[0].usage_units.insert("input".into(), 27);
+        ledger.lanes.push(LaneTokens {
             scale: 0,
-            model: "overflow".into(),
+            lane: "overflow".into(),
             usage_units: BTreeMap::from([("input".into(), i128::MAX)]),
         });
         let before = ledger.clone();
@@ -250,25 +247,25 @@ mod tests {
     #[test]
     fn fractional_delta_adds_to_legacy_quantity_without_reinterpreting_it() {
         let mut ledger = UsageLedger {
-            models: vec![ModelTokens {
+            lanes: vec![LaneTokens {
                 scale: 0,
-                model: "m".into(),
+                lane: "m".into(),
                 usage_units: BTreeMap::from([("input".into(), 27)]),
             }],
             ..Default::default()
         };
         ledger
             .checked_apply_delta(&UsageDelta {
-                models: vec![ModelTokensDelta {
+                lanes: vec![LaneTokensDelta {
                     scale: 6,
-                    model: "m".into(),
+                    lane: "m".into(),
                     usage_units: BTreeMap::from([("input".into(), 500_000)]),
                 }],
                 ..Default::default()
             })
             .unwrap();
         assert_eq!(
-            ledger.models[0].counts().unwrap()["input"],
+            ledger.lanes[0].counts().unwrap()["input"],
             Count::parse("27.5").unwrap()
         );
         let wire = crate::json::to_vec(&ledger).unwrap();
@@ -277,9 +274,9 @@ mod tests {
         let before = ledger.clone();
         assert!(ledger
             .checked_apply_delta(&UsageDelta {
-                models: vec![ModelTokensDelta {
+                lanes: vec![LaneTokensDelta {
                     scale: 6,
-                    model: "m".into(),
+                    lane: "m".into(),
                     usage_units: BTreeMap::from([("input".into(), i128::MAX)])
                 }],
                 ..Default::default()

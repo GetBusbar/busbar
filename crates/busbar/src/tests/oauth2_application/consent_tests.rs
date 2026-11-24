@@ -54,7 +54,7 @@ pub(super) async fn serve_at(scopes: &[&str]) -> (String, String, ServedAdmin) {
         "admin_listen": admin_listen,
         "providers": {},
         "public_url": origin,
-        "oauth_as": oauth.authoring(&busbar_kernel::seal::acquire()),
+        "issuer": oauth.authoring(&busbar_kernel::seal::acquire()),
         // The protected resource the issuer issues for (its audience); with none it issues nothing.
         "tools": { "canonical_uri": origin },
         "store": { "module": store_module, "settings": store_settings },

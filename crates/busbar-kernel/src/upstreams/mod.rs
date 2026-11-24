@@ -118,7 +118,7 @@ pub struct UpstreamAuth {
 /// Round 6: `cwd` = the child's working directory (absolute, no NUL; None = inherit busbar's, exactly what 1.5.5
 /// does for a member with no `cwd:`; a plane's `migrate` copies a member's `cwd:` into this field verbatim); `pin` = how the operator authenticated this program
 /// (a plane's former `pin`, moved to core with the command). `ProgramPin::LocalProgram` requires `cwd` to be
-/// Some and `key == argv[0]`, both absolute (today's tools_config.rs:1068-1095 rules, enforced by core at config
+/// Some and `key == argv[0]`, both absolute (the 1.5.5 local-program pin rules, enforced by core at config
 /// load); `ProgramPin::Unpinned` = no approval claim.
 #[derive(Clone)]
 pub struct StdioCommand {
@@ -146,7 +146,7 @@ pub struct UpstreamTls {
 pub trait Upstreams: Send + Sync + 'static {
     fn get(&self, name: &str) -> Option<std::sync::Arc<UpstreamDef>>;
 
-    /// The configured destination and its resolved backend dialect, if the registration supplies one.
+    /// The configured destination and its resolved backend protocol word, if the registration supplies one.
     fn registration(&self, name: &str) -> Option<(std::sync::Arc<UpstreamDef>, Option<&str>)> {
         self.get(name).map(|definition| (definition, None))
     }

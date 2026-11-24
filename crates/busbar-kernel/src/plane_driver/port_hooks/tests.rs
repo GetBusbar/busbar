@@ -30,7 +30,7 @@ impl Fixture {
     }
     fn with_bound(bound: usize) -> Self {
         use crate::host_services::{InvocationContext, KernelServices, ServingGeneration};
-        let core = Arc::new(KernelServices::new().with_pool(Arc::new(
+        let core = Arc::new(KernelServices::new().with_workers(Arc::new(
             crate::host_services::OffloadWorkers::new(tokio::runtime::Handle::current(), bound),
         )));
         let caller = busbar_contract::services::Caller::for_test(
@@ -108,12 +108,12 @@ impl crate::audit::amend::AmendSink for Durable {
         Ok(Box::pin(async { Ok(()) }))
     }
 }
-/// What a hook input shares, owned by the test: the fixture's selection as it stands, pool
-/// `pool`, dialect `test`, no principal, request 7.
+/// What a hook input shares, owned by the test: the fixture's selection as it stands, member set
+/// `pool`, protocol `test`, no principal, request 7.
 struct Lent {
     selected: Arc<Selected>,
     scope: Arc<crate::plane_driver::RoutedScope>,
-    dialect: Arc<str>,
+    protocol: Arc<str>,
     candidates: Candidates,
     quantities: Arc<Quantities>,
 }
@@ -129,7 +129,7 @@ impl Lent {
                 member_set: Text::fixed("pool"),
                 container: Text::EMPTY,
             }),
-            dialect: Arc::from("test"),
+            protocol: Arc::from("test"),
             candidates: Candidates::new(candidates),
             quantities: Arc::new(Quantities(quantities)),
         }
@@ -139,7 +139,7 @@ impl Lent {
             projection,
             selected: &self.selected,
             scope: &self.scope,
-            dialect: &self.dialect,
+            protocol: &self.protocol,
             principal: None,
             request_id: 7,
             grant: None,
@@ -363,7 +363,7 @@ async fn a_hook_access_is_recorded_as_exactly_what_the_call_was_handed() {
 async fn a_hook_is_heard_once_the_walk_is_resolved_and_never_before() {
     use crate::host_services::{InvocationContext, KernelServices, ServingGeneration};
     use crate::plane_driver::request_admission::{RequestAllocation, RequestRoutes};
-    let core = Arc::new(KernelServices::new().with_pool(Arc::new(
+    let core = Arc::new(KernelServices::new().with_workers(Arc::new(
         crate::host_services::OffloadWorkers::new(tokio::runtime::Handle::current(), 16),
     )));
     let caller = busbar_contract::services::Caller::for_test(

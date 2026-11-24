@@ -21,7 +21,7 @@ use busbar_kernel_egress::{
         Admit, AttemptOutcome, Breaker, Classified, DestinationId, Dispatched, Disposition,
         DurabilityUnavailable, Journal, MemberPermits, Outcome, Unavailable, UpstreamStatus,
     },
-    Failover, Member, OnExhausted, Pool,
+    Failover, Member, MemberSet, OnExhausted,
 };
 
 use super::*;
@@ -331,6 +331,7 @@ impl Table {
         Ok(HeadDefaults {
             lines: lines.into(),
             states_length: self.states_length.load(std::sync::atomic::Ordering::SeqCst),
+            owned: Default::default(),
         })
     }
 
@@ -719,7 +720,7 @@ fn rig(
                     keep: super::ResponseKeep::default(),
                     rides: std::collections::BTreeMap::new(),
                     spelled: std::collections::BTreeMap::new(),
-                    websocket: None,
+                    framed_ride: None,
                     accept: None,
                     anchors: Default::default(),
                     auth: Some(AuthBinding::Configured(
@@ -742,7 +743,7 @@ fn rig(
             )
         })
         .collect();
-    let mut pool = Pool::new(POOL, members);
+    let mut pool = MemberSet::new(POOL, members);
     pool.set_failover(Failover {
         timeout_secs: 30,
         max_hops: 3,
@@ -2344,7 +2345,7 @@ async fn test_metric_pool_label_resolves_model_for_default_cell() {
 
     r.egress.member_sets.insert(
         busbar_contract::kept::Text::EMPTY,
-        Pool::new(
+        MemberSet::new(
             String::new(),
             vec![Member::new(DestinationId::new(1), "claude-sonnet", 1)],
         ),
@@ -2358,7 +2359,7 @@ async fn test_metric_pool_label_resolves_model_for_default_cell() {
 
     r.egress.member_sets.insert(
         busbar_contract::kept::Text::EMPTY,
-        Pool::new(
+        MemberSet::new(
             String::new(),
             vec![Member::new(DestinationId::new(2), "gpt-4o", 1)],
         ),
@@ -2372,7 +2373,7 @@ async fn test_metric_pool_label_resolves_model_for_default_cell() {
 
     r.egress.member_sets.insert(
         "prod-pool".into(),
-        Pool::new(
+        MemberSet::new(
             "prod-pool",
             vec![Member::new(DestinationId::new(1), "claude-sonnet", 1)],
         ),
@@ -3159,10 +3160,10 @@ async fn a_required_restrict_refuses_at_the_fallback_pool() {
     use crate::plane_driver::{Constraint, Restrict};
     let mut r = rig(
         &[("a.test", Script::Refused)],
-        OnExhausted::FallbackPool("fb".into()),
+        OnExhausted::FallbackMemberSet("fb".into()),
         None,
     );
-    let mut fallback = Pool::new("fb", vec![Member::new(DestinationId::new(1), "m0", 1)]);
+    let mut fallback = MemberSet::new("fb", vec![Member::new(DestinationId::new(1), "m0", 1)]);
     fallback.set_failover(Failover {
         timeout_secs: 30,
         max_hops: 3,
@@ -5614,9 +5615,17 @@ async fn native_credential_hashes_exact_body_bytes() {
         let mut request = request();
         request.body = body.to_vec();
         let now = super::dialing(&far.egress.clock);
-        far.native_credential(&binding, &request, "https://a.test/chat", None, &[], now)
-            .await
-            .unwrap();
+        far.native_credential(
+            &binding,
+            &request,
+            "https://a.test/chat",
+            None,
+            &[],
+            &[],
+            now,
+        )
+        .await
+        .unwrap();
         let recorded = port.body_hashes.lock().unwrap();
         let actual = recorded.last().unwrap().unwrap();
         assert_eq!(actual.as_slice(), hex::decode(digest).unwrap());
@@ -5710,7 +5719,7 @@ async fn native_missing_exact_row_and_passthrough_never_fall_back_to_shared_auth
             OnExhausted::Status503,
             None,
         );
-        let selected_pool = if passthrough { "p" } else { "another-pool" };
+        let selected_set = if passthrough { "p" } else { "another-pool" };
         rig.egress.member_sets.get_mut("p").unwrap().members[0].passthrough = passthrough;
         rig.egress
             .routes
@@ -5718,7 +5727,7 @@ async fn native_missing_exact_row_and_passthrough_never_fall_back_to_shared_auth
             .unwrap()
             .auth = Some(AuthBinding::Native(
             NativeRouteBindings::new([(
-                selected_pool.into(),
+                selected_set.into(),
                 "m0".into(),
                 DestinationId::new(1),
                 SelectedCredential::None,

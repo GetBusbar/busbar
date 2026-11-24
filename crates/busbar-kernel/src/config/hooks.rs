@@ -326,7 +326,7 @@ pub struct HookCfg {
     #[serde(default = "default_policy_timeout_ms")]
     pub timeout_ms: u64,
     /// OUTPUT gate only (`phase: [output]`): the hold-back window of a STREAMED answer, in bytes the
-    /// client is handed. Core holds a stream's pieces until this many bytes are held (or the stream
+    /// client is handed. Core holds the pieces of a stream until this many bytes are held (or the stream
     /// ends), screens their output, then releases them; what a window released stays released if a
     /// later window is refused. A unit screened by several output gates holds the smallest window.
     /// Absent: [`DEFAULT_OUTPUT_WINDOW_BYTES`], the most one output document may carry. 1 to that bound;

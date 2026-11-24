@@ -31,12 +31,17 @@ impl Host {
         let cpu_brand = if cfg!(target_os = "macos") {
             sh("sysctl", &["-n", "machdep.cpu.brand_string"])
         } else {
-            std::fs::read_to_string("/proc/cpuinfo")
-                .unwrap_or_default()
-                .lines()
-                .find(|l| l.starts_with("model name") || l.starts_with("Model"))
-                .and_then(|l| l.split_once(':'))
-                .map(|(_, v)| v.trim().to_string())
+            // x86 names the CPU on the one cpuinfo key ending in " name"; ARM boards carry it on "Hardware".
+            let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+            let value_of = |want: &dyn Fn(&str) -> bool| {
+                cpuinfo
+                    .lines()
+                    .filter_map(|l| l.split_once(':'))
+                    .find(|(k, _)| want(k.trim()))
+                    .map(|(_, v)| v.trim().to_string())
+            };
+            value_of(&|k| k.ends_with(" name"))
+                .or_else(|| value_of(&|k| k == "Hardware"))
                 .unwrap_or_default()
         };
         // The 1-minute load average: `/proc/loadavg` on Linux, `sysctl vm.loadavg` ("{ 1.23 4.56 7.89 }") on macOS.

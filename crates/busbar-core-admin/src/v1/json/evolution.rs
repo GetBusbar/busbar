@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The enum rule of ADMIN-API-1.6-ONE-MODEL r3.1 §5.2, applied to the generated document (#308).
+//! The enum rule of the admin API 1.6 single-document design r3.1 §5.2, applied to the generated document (#308).
 //! A response enum is extensible by default: every enum on the response side that does not already
 //! say what it is gets `x-busbar-extensible-enum: true`. An enum that must stay closed says so at
 //! its source with `x-busbar-closed-enum: "<reason>"`, and this pass leaves it alone. The response

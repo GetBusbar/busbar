@@ -42,7 +42,7 @@ async fn put(addr: std::net::SocketAddr, fee: i64) -> reqwest::Response {
 }
 /// The per-request fee a card charges for the LLM plane; a card that states no plane fees charges
 /// none.
-fn llm_fee(card: &busbar_kernel::config::card::RateCardFields) -> i64 {
+fn llm_fee(card: &busbar_kernel::config::rate_card::RateCardFields) -> i64 {
     card.plane_fees.get(LLM).map_or(0, |fees| fees.per_request)
 }
 async fn reload(addr: std::net::SocketAddr) -> reqwest::Response {
@@ -548,7 +548,7 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
         let _opening = book
             .entries()
             .into_iter()
-            .find(|entry| llm_fee(&entry.card) == BASE_FEE)
+            .find(|entry| llm_fee(&entry.rate_card) == BASE_FEE)
             .expect("actual opening card");
         let candidate_tag = b'E';
         let activation_tag = b'S';
@@ -719,7 +719,7 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
         let entries = book.entries();
         let confirmed_entry = entries
             .iter()
-            .find(|entry| llm_fee(&entry.card) == fee)
+            .find(|entry| llm_fee(&entry.rate_card) == fee)
             .expect("actual candidate published");
         assert_eq!(
             confirmed_entry.key, candidate,
@@ -728,7 +728,7 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
         assert_eq!(
             entries
                 .iter()
-                .filter(|entry| llm_fee(&entry.card) == fee)
+                .filter(|entry| llm_fee(&entry.rate_card) == fee)
                 .count(),
             1
         );
@@ -916,7 +916,7 @@ async fn config_refusal_or_unknown_reply_never_attempts_price_activation() {
         let _opening = book
             .entries()
             .into_iter()
-            .find(|entry| llm_fee(&entry.card) == BASE_FEE)
+            .find(|entry| llm_fee(&entry.rate_card) == BASE_FEE)
             .expect("actual opening card");
         let candidate_tag = b'E';
         let activation_tag = b'S';
@@ -1096,7 +1096,7 @@ async fn pending_activation_and_canceled_handler_keep_the_old_generation_until_c
     let _opening = book
         .entries()
         .into_iter()
-        .find(|entry| llm_fee(&entry.card) == BASE_FEE)
+        .find(|entry| llm_fee(&entry.rate_card) == BASE_FEE)
         .expect("actual opening card");
     let _candidate_tag = b'E';
     let activation_tag = b'S';
@@ -1238,7 +1238,7 @@ async fn pending_activation_and_canceled_handler_keep_the_old_generation_until_c
     assert_eq!(
         book.entries()
             .iter()
-            .filter(|entry| llm_fee(&entry.card) == PENDING_ACTIVATION_FEE)
+            .filter(|entry| llm_fee(&entry.rate_card) == PENDING_ACTIVATION_FEE)
             .count(),
         1,
         "physical replay publishes one logical activation"
@@ -1394,7 +1394,7 @@ async fn callback_panics_preserve_one_coherent_published_price_generation() {
     let _opening = book
         .entries()
         .into_iter()
-        .find(|entry| llm_fee(&entry.card) == BASE_FEE)
+        .find(|entry| llm_fee(&entry.rate_card) == BASE_FEE)
         .expect("actual opening card");
     let candidate_tag = b'E';
     let _activation_tag = b'S';

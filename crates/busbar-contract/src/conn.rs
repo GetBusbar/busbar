@@ -77,7 +77,7 @@ pub struct OpenDesc<'a> {
     pub unit: u64,
     /// HOST-ONLY, never accepted from a plugin ABI descriptor: the opener judged this open under its
     /// owner's core-held `insecure_transport.accept` (`transport_verdict`) and the acceptance
-    /// admits PLAINTEXT to `target` (SEC-2, #297 model A). The connector admits a dial that is not
+    /// admits PLAINTEXT to `target` (SEC-2, #297 design A). The connector admits a dial that is not
     /// secured from its first byte only so, or by an exact `advanced.tls.destinations` plaintext
     /// entry; no loopback address or name is exempt.
     pub plaintext_accepted: bool,
@@ -498,7 +498,7 @@ pub trait DeclaredConns: Conns {
         let _ = owner;
     }
 
-    /// THE OWNER'S CORE-HELD `insecure_transport.accept` HOLDS `plaintext` (SEC-2, #297 model A):
+    /// THE OWNER'S CORE-HELD `insecure_transport.accept` HOLDS `plaintext` (SEC-2, #297 design A):
     /// the host registers it when it binds `owner`, after the acceptance was logged and audited
     /// (BUSBAR-3162), and every open `owner` makes may then dial without TLS from the first byte.
     /// No other open is admitted plaintext but by its own [`OpenDesc::plaintext_accepted`] or an
@@ -596,6 +596,11 @@ pub struct HeadDefaults {
     /// no length of its own, so the host states `content-length` for a non-empty body, last,
     /// before the auth signs the head ([`HeadDefaults::completing`]).
     pub states_length: bool,
+    /// The head lines the carrying transport writes itself on its opening, as it declares them
+    /// (`D_OWNED_HEAD`, lowercase): core drops each from the plane's head and from `lines` before an
+    /// auth binding reads them, so no style signs one and the wire never carries two of one. Empty = the
+    /// transport owns no line (nothing dropped).
+    pub owned: std::sync::Arc<[Box<str>]>,
 }
 
 /// Provenance for the exact protocol defaults the host appended before authentication.

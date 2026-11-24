@@ -160,7 +160,7 @@ fn exchange() -> UpExchange {
 #[test]
 fn wire_echo_cannot_rebind_instance_route_generation_or_invocation() {
     let inventory = build(&caller(), vec![fact("chat", 1)]).unwrap();
-    let selected = select(&inventory, request(1), &[ScopeRef::pool("chat")]).unwrap();
+    let selected = select(&inventory, request(1), &[ScopeRef::set("chat")]).unwrap();
     let bound = selected.forward(1).unwrap();
     let mut out = busbar_plugin_abi::records::Reply::new();
     bound.write_admission(&mut out).unwrap();
@@ -251,7 +251,7 @@ fn selection_is_bound_to_actual_mounted_route_kinds_and_frozen_body() {
 fn valid_chat_reference_cannot_authorize_secret_at_the_same_endpoint() {
     let owner = caller();
     let inventory = build(&owner, vec![fact("chat", 1), fact("secret", 2)]).unwrap();
-    let selected = select(&inventory, request(1), &[ScopeRef::pool("chat")]).unwrap();
+    let selected = select(&inventory, request(1), &[ScopeRef::set("chat")]).unwrap();
     let chat = selected.forward(1).unwrap();
     assert!(matches!(
         selected.forward(2),
@@ -276,7 +276,7 @@ fn valid_chat_reference_cannot_authorize_secret_at_the_same_endpoint() {
 fn permitted_descriptor_moves_exact_exchange_into_validated_custody() {
     let owner = caller();
     let inventory = build(&owner, vec![fact("chat", 1)]).unwrap();
-    let selected = select(&inventory, request(2), &[ScopeRef::pool("chat")]).unwrap();
+    let selected = select(&inventory, request(2), &[ScopeRef::set("chat")]).unwrap();
     let forward = selected.forward(1).unwrap();
     let descriptor = forward.descriptor();
     let candidate = descriptor.candidate();
@@ -291,15 +291,15 @@ fn permitted_descriptor_moves_exact_exchange_into_validated_custody() {
         )
         .unwrap();
     assert_eq!(validated.exchange().path.as_deref(), Some("/generate"));
-    assert_eq!(validated.descriptor().scope(), &ScopeRef::pool("chat"));
+    assert_eq!(validated.descriptor().scope(), &ScopeRef::set("chat"));
 }
 
 #[test]
 fn echo_is_bound_to_invocation_and_inventory_not_just_numeric_descriptor() {
     let owner = caller();
     let inventory = build(&owner, vec![fact("chat", 1)]).unwrap();
-    let first = select(&inventory, request(3), &[ScopeRef::pool("chat")]).unwrap();
-    let other = select(&inventory, request(4), &[ScopeRef::pool("chat")]).unwrap();
+    let first = select(&inventory, request(3), &[ScopeRef::set("chat")]).unwrap();
+    let other = select(&inventory, request(4), &[ScopeRef::set("chat")]).unwrap();
     let forward = first.forward(1).unwrap();
     let descriptor = forward.descriptor();
     assert!(matches!(
@@ -319,7 +319,7 @@ fn echo_is_bound_to_invocation_and_inventory_not_just_numeric_descriptor() {
 fn actual_method_path_upstream_or_secondary_exchange_cannot_override_descriptor() {
     let owner = caller();
     let inventory = build(&owner, vec![fact("chat", 1)]).unwrap();
-    let selected = select(&inventory, request(5), &[ScopeRef::pool("chat")]).unwrap();
+    let selected = select(&inventory, request(5), &[ScopeRef::set("chat")]).unwrap();
     let forward = selected.forward(1).unwrap();
     let descriptor = forward.descriptor();
     for changed in [
@@ -375,11 +375,11 @@ fn exact_all_of_scopes_keep_empty_grants_and_kind_collisions_closed() {
     let selected = select(
         &inventory,
         request(6),
-        &[ScopeRef::pool("chat"), ScopeRef::pool("secret")],
+        &[ScopeRef::set("chat"), ScopeRef::set("secret")],
     )
     .unwrap();
     let mut key = VirtualKey {
-        allowed_scopes: Some(vec![ScopeRef::pool("chat")]),
+        allowed_scopes: Some(vec![ScopeRef::set("chat")]),
         ..VirtualKey::default()
     };
     assert!(!selected.scope_allowed(&key));
@@ -394,9 +394,9 @@ fn exact_all_of_scopes_keep_empty_grants_and_kind_collisions_closed() {
     key.allowed_scopes = None;
     assert!(!selected.scope_allowed(&key));
     // Exactly every selected scope, or the whole kind, is what opens the selection.
-    key.allowed_scopes = Some(vec![ScopeRef::pool("chat"), ScopeRef::pool("secret")]);
+    key.allowed_scopes = Some(vec![ScopeRef::set("chat"), ScopeRef::set("secret")]);
     assert!(selected.scope_allowed(&key));
-    key.allowed_scopes = Some(vec![ScopeRef::pool("*")]);
+    key.allowed_scopes = Some(vec![ScopeRef::set("*")]);
     assert!(selected.scope_allowed(&key));
     assert!(matches!(
         select(&inventory, request(7), &[]),
@@ -474,7 +474,7 @@ fn a_registration_descriptor_must_match_the_configured_backend_protocol() {
     ));
     let targets: Targets = Arc::new(|_, _| {
         Some(MemberTarget {
-            identity: TargetIdentity::RegistrationDialect("ag-ui".into()),
+            identity: TargetIdentity::RegistrationProtocol("ag-ui".into()),
             registered_upstream: Some("shared".into()),
             ..MemberTarget::bare()
         })
@@ -508,7 +508,7 @@ fn a_registration_descriptor_must_match_the_configured_backend_protocol() {
 fn actual_target_resolves_one_selected_descriptor_and_never_guesses_an_ambiguous_path() {
     let owner = caller();
     let inventory = build(&owner, vec![fact("chat", 1)]).unwrap();
-    let selected = select(&inventory, request(9), &[ScopeRef::pool("chat")]).unwrap();
+    let selected = select(&inventory, request(9), &[ScopeRef::set("chat")]).unwrap();
     let candidate = inventory.descriptor(1).unwrap().candidate();
     assert_eq!(
         selected
@@ -524,7 +524,7 @@ fn actual_target_resolves_one_selected_descriptor_and_never_guesses_an_ambiguous
     second.target = "/different".into();
     ambiguous.forwards.push(second);
     let inventory = build(&owner, vec![ambiguous]).unwrap();
-    let selected = select(&inventory, request(10), &[ScopeRef::pool("chat")]).unwrap();
+    let selected = select(&inventory, request(10), &[ScopeRef::set("chat")]).unwrap();
     assert!(matches!(
         selected.forward_for_target(&candidate, "", ""),
         Err(ResourceError::Selection)

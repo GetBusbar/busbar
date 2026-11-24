@@ -27,7 +27,7 @@ pub enum Direction {
 ///
 /// Named by what it is — the WIRE's four-way reading — because the contract family carries one
 /// other status class, `busbar_contract::upstream::StatusClass`, the nine-way reading a plane's
-/// dialect makes of an upstream's answer, and one name per meaning is the rule: the two are
+/// protocol family makes of an upstream's answer, and one name per meaning is the rule: the two are
 /// compared by the ledger, never confused by a reader.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize)]
 pub enum WireStatusClass {
@@ -60,7 +60,7 @@ pub enum WireFault {
     Transient,
     /// The destination throttled this request; transient for breaker health, with rate-limit retry policy.
     RateLimit,
-    /// The destination is down for every caller (a refused credential or account): every pool's
+    /// The destination is down for every caller (a refused credential or account): every member set.s
     /// cell for it trips.
     Hard,
     /// The destination answered and is healthy, whatever the answer's status: a SUCCESS is
@@ -299,11 +299,11 @@ impl std::error::Error for TransportError {}
 /// A plane could not read the bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize)]
 pub enum Decode {
-    /// The bytes are not this dialect's shape.
+    /// The bytes are not this protocol family.s shape.
     Malformed,
     /// The shape is understood but the operation is not one this plane declares.
     UnsupportedOperation,
-    /// A declared fact key was absent where the dialect requires it.
+    /// A declared fact key was absent where the protocol family requires it.
     MissingDeclaredFact,
     /// The frame is larger than the plane's own framing allows.
     Oversize,
@@ -320,7 +320,7 @@ impl std::error::Error for Decode {}
 /// A plane could not write the bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize)]
 pub enum Encode {
-    /// The unit cannot be expressed in this dialect.
+    /// The unit cannot be expressed in this protocol family.
     Unrepresentable,
     /// The per-call scratch pad hit its abuse ceiling.
     ScratchExhausted,
@@ -457,7 +457,7 @@ impl<S> fmt::Debug for ConnectionIo<S> {
     }
 }
 
-/// The core↔transport connection-security seam (DECISIONS #40): an opaque wrap a binding's
+/// The core↔transport connection-security seam (design ruling #40): an opaque wrap a binding's
 ///
 /// `C` is the raw carrier stream it is handed; `S` the secured stream it hands back.
 pub trait ConnectionSecurity<C, S>: Send + Sync {

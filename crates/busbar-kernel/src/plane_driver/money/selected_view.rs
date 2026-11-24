@@ -64,7 +64,7 @@ impl PlaneMoney {
             || parts.final_target.is_some()
             || parts.far_end_answered
             || parts.caller_bytes_committed
-            || parts.request_pool != money.member_set
+            || parts.request_set != money.member_set
             || parts.session_origin.lane.as_str() != money.lane.as_str()
             || parts
                 .declared_classes
@@ -150,7 +150,7 @@ impl PlaneMoney {
             || checkpoint.principal != request.key().id
             || checkpoint.group != request.key().group.as_deref().unwrap_or_default()
             || checkpoint.arrived != request.arrived()
-            || view.usage().request_pool != request.member_set()
+            || view.usage().request_set != request.member_set()
             || checkpoint.era() != request.charge().raw_era()
         {
             return Err(refused(
@@ -166,7 +166,8 @@ impl PlaneMoney {
             return Ok(false);
         }
         let priced = || -> RecordStoreResult<u128> {
-            let mut tally = busbar_kernel_ledger::cost::Tally::at_rate_card(request.cost().card());
+            let mut tally =
+                busbar_kernel_ledger::cost::Tally::at_rate_card(request.cost().rate_card());
             for (lane, counts) in projection.billed_by_lane()? {
                 tally
                     .row(

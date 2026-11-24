@@ -638,7 +638,7 @@ mod dated_rate_card_history {
                             i128::from(TOKENS),
                         )]),
                         key_id: KEY.to_string(),
-                        model: LANE.to_string(),
+                        lane: LANE.to_string(),
                         provider: PROVIDER.to_string(),
                         requests: 1,
                         billable_requests: 1,
@@ -1369,7 +1369,7 @@ fn fractional_metering_row_matches_canonical_tally_and_keeps_numeric_json() {
         pricing: None,
         scale: 6,
         key_id: "fractional-key".into(),
-        model: "fractional-model".into(),
+        lane: "fractional-model".into(),
         provider: "fractional-provider".into(),
         requests: 0,
         billable_requests: 0,
@@ -1379,7 +1379,7 @@ fn fractional_metering_row_matches_canonical_tally_and_keeps_numeric_json() {
         usage_units: BTreeMap::from([("input".to_string(), 27_500_000)]),
     };
     let quantity = Count::parse("27.5").unwrap();
-    let mut tally = Tally::at_rate_card(cost.card());
+    let mut tally = Tally::at_rate_card(cost.rate_card());
     tally
         .row(
             "fractional-model",
@@ -1430,12 +1430,12 @@ fn submicro_metering_rows_project_once_per_final_usage_view() {
         0,
         &BTreeMap::new(),
     ));
-    let history = Arc::new(History::opening(cost.card().clone(), 0));
+    let history = Arc::new(History::opening(cost.rate_card().clone(), 0));
     let row = |key: String, micros: i128| MeteringRow {
         pricing: None,
         scale: 6,
         key_id: key,
-        model: "fractional-model".into(),
+        lane: "fractional-model".into(),
         provider: "fractional-provider".into(),
         requests: 0,
         billable_requests: 0,
@@ -1447,7 +1447,7 @@ fn submicro_metering_rows_project_once_per_final_usage_view() {
     for dated in [None, Some(history)] {
         for quantity in [31_250, 1_000_000] {
             let rows = vec![row("key".into(), quantity), row("key".into(), quantity)];
-            let mut tally = Tally::at_rate_card(cost.card());
+            let mut tally = Tally::at_rate_card(cost.rate_card());
             for r in &rows {
                 tally
                     .row(
@@ -1601,7 +1601,7 @@ fn full_range_free_usage_projects_all_classes_and_exact_inverse() {
             pricing: None,
             scale: 6,
             key_id: "wide-key".into(),
-            model: "wide-model".into(),
+            lane: "wide-model".into(),
             provider: "wide-provider".into(),
             requests: 0,
             billable_requests: 0,
@@ -1612,7 +1612,7 @@ fn full_range_free_usage_projects_all_classes_and_exact_inverse() {
         };
         let adjustment = |delta| UsageAdjustment {
             key_id: row.key_id.clone(),
-            lane: row.model.clone(),
+            lane: row.lane.clone(),
             era: 0,
             entry_id: None,
             delta: BTreeMap::from([("input".into(), delta), ("seconds".into(), delta)]),
@@ -1738,7 +1738,7 @@ static CLASS_PARENT_PLANE: busbar_kernel::plane_driver::registry::PlaneDecl =
             want_keys: &[],
         },
         wire_format_names: |_| &[],
-        provider_dialects: |_| &[],
+        provider_protocols: |_| &[],
         claims: |_| Vec::new(),
         admission: |_| None,
         build: |_, _| None,
@@ -1813,7 +1813,7 @@ fn class_parent_export_projects_counts_after_disjoint_pricing() {
         pricing: None,
         scale: 0,
         key_id: "key".into(),
-        model: "subject".into(),
+        lane: "subject".into(),
         provider: "source".into(),
         requests: 0,
         billable_requests: 0,
@@ -1846,7 +1846,7 @@ fn class_parent_export_projects_counts_after_disjoint_pricing() {
     assert_eq!(view.by_key[0].usage.spend_micros, 26);
     // Original and later raw rows keep their own dated rates while parent counts add once.
     use busbar_kernel::cost::{Author, History, PriceEntryDraft};
-    let mut history = History::opening(cost.card().clone(), 0);
+    let mut history = History::opening(cost.rate_card().clone(), 0);
     let mut first = row.clone();
     first.pricing_version = history.entries()[0].id().metering_version();
     let newer = busbar_kernel::cost::CostBasis::resolve_parts(
@@ -1873,7 +1873,7 @@ fn class_parent_export_projects_counts_after_disjoint_pricing() {
     history.append(PriceEntryDraft {
         effective_from: 1000,
         effective_until: None,
-        rate_card: newer.card().clone(),
+        rate_card: newer.rate_card().clone(),
         appended_at: 1000,
         author: Author::Config { policy_epoch: 1 },
     });
@@ -1918,7 +1918,7 @@ fn observation_export_merges_once_and_preserves_original_accounting() {
         pricing: None,
         scale: 6,
         key_id: "key".into(),
-        model: "ordinary".into(),
+        lane: "ordinary".into(),
         provider: "source".into(),
         requests: 5,
         billable_requests: 0,

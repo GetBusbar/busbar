@@ -877,9 +877,9 @@ async fn observe_native_ledger(
 ) -> Vec<NativeLedgerObservation> {
     let usage = (core.ledger().get_usage(principal, 0).await).expect("canonical usage reads");
     let classes = usage
-        .models
+        .lanes
         .iter()
-        .filter(|row| row.model == lane)
+        .filter(|row| row.lane == lane)
         .flat_map(|row| {
             row.usage_units
                 .iter()
@@ -1245,7 +1245,7 @@ async fn a_planted_open_class_divergence_goes_red() {
 #[tokio::test]
 async fn binding_the_node_keeps_every_confirmed_card_in_the_native_store() {
     use crate::root::kernel::RootHistory;
-    use busbar_kernel::config::card::RateCardFields;
+    use busbar_kernel::config::rate_card::RateCardFields;
     let card = |input| RateCardFields {
         rate_card: Some(std::collections::BTreeMap::from([(
             "gpt".into(),
@@ -1420,7 +1420,7 @@ async fn a_dispatch_record_is_written_on_the_book_under_its_units_facts() {
     let record = |unit: u64| Dispatched {
         leg: 0,
         attempt: 1,
-        pool: busbar_contract::kept::Text::EMPTY,
+        member_set: busbar_contract::kept::Text::EMPTY,
         destination: busbar_contract::DestinationId::new(0),
         lane: None,
         unit: UnitKey::new(unit),

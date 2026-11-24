@@ -157,10 +157,10 @@ fn an_edit_inside_a_flow_collection_reemits_it_from_its_source_slices() {
 #[test]
 fn an_edit_the_writer_cannot_place_is_refused_verify() {
     let refused = patched("pools:\n  - a: 1\n    b: 2\n", |root| {
-        let Some(Value::Array(pools)) = root.get_key_mut("pools") else {
+        let Some(Value::Array(sets)) = root.get_key_mut("pools") else {
             panic!("pools")
         };
-        let Some(Value::Map(first)) = pools.get_mut(0) else {
+        let Some(Value::Map(first)) = sets.get_mut(0) else {
             panic!("first")
         };
         first.retain(|(key, _)| key.as_str() != Some("a"));
@@ -189,13 +189,13 @@ pools:
 ";
     let mut planned = None;
     let out = patched(source, |root| {
-        let Some(Value::Map(pools)) = root.get_key_mut("pools") else {
+        let Some(Value::Map(sets)) = root.get_key_mut("pools") else {
             panic!("pools")
         };
-        let Some(Value::Map(pool)) = pools.get_key_mut("pool-a") else {
+        let Some(Value::Map(set)) = sets.get_key_mut("pool-a") else {
             panic!("pool-a")
         };
-        let Some(Value::Array(members)) = pool.get_key_mut("members") else {
+        let Some(Value::Array(members)) = set.get_key_mut("members") else {
             panic!("members")
         };
         for member in members.iter_mut() {
@@ -250,14 +250,12 @@ pools:
 ";
     let mut planned = None;
     let out = patched(source, |root| {
-        let Some(Value::Map(pools)) = root.get_key_mut("pools") else {
+        let Some(Value::Map(sets)) = root.get_key_mut("pools") else {
             panic!("pools")
         };
-        for (_, pool) in pools.iter_mut() {
-            let Value::Map(pool) = pool else {
-                panic!("pool")
-            };
-            let Some(Value::Array(members)) = pool.get_key_mut("members") else {
+        for (_, set) in sets.iter_mut() {
+            let Value::Map(set) = set else { panic!("pool") };
+            let Some(Value::Array(members)) = set.get_key_mut("members") else {
                 panic!("members")
             };
             for member in members.iter_mut() {
@@ -313,12 +311,12 @@ providers:
             .iter()
             .position(|(key, _)| key.as_str() == Some("models"))
             .expect("models");
-        let (_, models) = root.remove(at);
+        let (_, members) = root.remove(at);
         root.insert(
             at,
             (
                 Value::from("pools"),
-                Value::Map(vec![(Value::from("models"), models)]),
+                Value::Map(vec![(Value::from("models"), members)]),
             ),
         );
         planned = Some(Value::Map(root.clone()));

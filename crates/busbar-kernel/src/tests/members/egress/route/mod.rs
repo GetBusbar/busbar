@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use busbar_contract::caps::{Pass, Route};
 use busbar_contract::conn::{InstanceId, NeedId};
 
-use busbar_kernel_egress::pool::{Member, Pool};
+use busbar_kernel_egress::member_set::{Member, MemberSet};
 use busbar_kernel_egress::ports::{DestinationId, MemberPermits};
 use busbar_kernel_egress::select::{RequestCtx, WeightedFloor};
 use busbar_kernel_egress::walk::{Parked, Shape, Step, Taken, Waited, Walk, WalkPorts};
@@ -42,7 +42,7 @@ pub(crate) struct Node {
     pub clock: Arc<TestClock>,
     pub telemetry: Arc<TestTelemetry>,
     pub conns: Arc<TestConns>,
-    pub pools: HashMap<busbar_contract::kept::Text, Pool>,
+    pub pools: HashMap<busbar_contract::kept::Text, MemberSet>,
 
     pub lanes: Vec<&'static str>,
     pub floor: WeightedFloor,
@@ -147,7 +147,7 @@ impl Node {
         let recording = TestTelemetry::recording(&self.telemetry);
         let _counted = metrics::set_default_local_recorder(&recording);
         let telemetry = self.walk_telemetry();
-        let queued = telemetry.parked(parked.pool());
+        let queued = telemetry.parked(parked.set());
         let waited = self
             .capacity
             .release_once_queued(&self.rt, parked.wait(ports));
@@ -156,16 +156,17 @@ impl Node {
     }
 
     pub fn pool(&mut self, name: &str, members: Vec<Member>) -> &mut Self {
-        self.pools.insert(name.into(), Pool::new(name, members));
+        self.pools
+            .insert(name.into(), MemberSet::new(name, members));
         self
     }
 
-    pub fn tune(&mut self, name: &str, f: impl FnOnce(&mut Pool)) -> &mut Self {
+    pub fn tune(&mut self, name: &str, f: impl FnOnce(&mut MemberSet)) -> &mut Self {
         f(self.pools.get_mut(name).expect("the pool is in the table"));
         self
     }
 
-    fn timed_pools(&self) -> HashMap<busbar_contract::kept::Text, Pool> {
+    fn timed_pools(&self) -> HashMap<busbar_contract::kept::Text, MemberSet> {
         let mut pools = self.pools.clone();
         for pool in pools.values_mut() {
             pool.set_failover(busbar_kernel_egress::Failover {
@@ -225,7 +226,7 @@ impl Node {
                             anchors: Default::default(),
                             rides: std::collections::BTreeMap::new(),
                             spelled: std::collections::BTreeMap::new(),
-                            websocket: None,
+                            framed_ride: None,
                             accept: None,
                             need: NeedId(0),
                             base_url: format!("https://{lane}.test/"),
@@ -408,7 +409,7 @@ impl Node {
                 breaker: self.breaker.as_ref(),
                 capacity: &permits,
                 floor: &self.floor,
-                pool,
+                set: pool,
                 members,
                 affinity: self.affinity,
                 preference: self.preference.as_deref(),
@@ -423,13 +424,13 @@ impl Node {
 fn ports<'p>(
     node: &'p Node,
     permits: &'p MemberPermits,
-    pools: &'p HashMap<busbar_contract::kept::Text, Pool>,
+    pools: &'p HashMap<busbar_contract::kept::Text, MemberSet>,
 ) -> WalkPorts<'p> {
     WalkPorts {
         breaker: node.breaker.as_ref(),
         capacity: permits,
         clock: &node.clock.host,
-        pools,
+        sets: pools,
     }
 }
 
@@ -453,7 +454,7 @@ fn request(member: &str, member_set: &str, attempt_no: u32) -> OutboundRequest {
 pub(crate) struct Walker<'n> {
     node: &'n Node,
     permits: MemberPermits,
-    pools: HashMap<busbar_contract::kept::Text, Pool>,
+    pools: HashMap<busbar_contract::kept::Text, MemberSet>,
     token: Pass<Route>,
     pub walk: Walk,
 
@@ -516,7 +517,7 @@ impl Walker<'_> {
         let telemetry = node.walk_telemetry();
         node.run(async {
             // Counted in as the far end counts a waiter, and out when the abandoned wait drops.
-            let _queued = telemetry.parked(parked.pool());
+            let _queued = telemetry.parked(parked.set());
             let mut waiting = Box::pin(parked.wait(&ports));
             let waker = std::task::Waker::noop();
             let mut cx = std::task::Context::from_waker(waker);

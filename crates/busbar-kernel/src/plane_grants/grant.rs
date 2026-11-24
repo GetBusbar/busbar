@@ -232,7 +232,7 @@ pub fn grant_kind_in<'d>(
 }
 
 /// The member set grant every build reads (`allowed_pools`, kind `pool`): the one grant 1.5.5 had, held
-/// by the contract's own record shapes ([`ScopeRef::pool`]), so it is named whatever plane is
+/// by the contract's own record shapes ([`ScopeRef::set`]), so it is named whatever plane is
 /// loaded.
 const POOL_PLANE: (&str, &[&str]) = ("pools", &["pool"]);
 

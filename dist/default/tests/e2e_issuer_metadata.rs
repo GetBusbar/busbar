@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The real binary booted with an `oauth_as:` block is the issuer of its own credentials: it serves
+//! The real binary booted with an `issuer:` block is the issuer of its own credentials: it serves
 //! its RFC 8414 metadata at `public_url`'s origin, names `public_url` as the issuer, and publishes
 //! the key it signs with (generated once, kept in the core store sealed under core's at-rest key,
 //! since the block names no `signing_key`). A block its owner refuses still refuses the
@@ -30,7 +30,7 @@ fn issuing(block: &str) -> Deployment {
     let audience = "http://127.0.0.1:{data_port}/mcp";
     let tools = format!("tools:\n  canonical_uri: \"{audience}\"\n");
     let route = format!("  routes:\n    \"{MCP_ROUTE}\": {{ audience: \"{audience}\" }}\n");
-    Deployment::new("issuer-metadata").section(&format!("{tools}{route}oauth_as: {block}\n"))
+    Deployment::new("issuer-metadata").section(&format!("{tools}{route}issuer: {block}\n"))
 }
 
 /// `busbar --validate` over `config`, as an operator runs it: `(succeeded, stdout + stderr)`.
@@ -102,11 +102,11 @@ fn an_oauth_as_deployment_boots_and_serves_its_issuer_metadata() {
     let (valid, out) = validate(&node.config_path());
     assert!(valid, "the served deployment validates: {out}");
     let written = std::fs::read_to_string(node.config_path()).expect("the node's config reads");
-    assert!(written.contains("oauth_as: {}"), "{written}");
+    assert!(written.contains("issuer: {}"), "{written}");
     let refused = node.config_path().with_file_name("config-refused.yaml");
     std::fs::write(
         &refused,
-        written.replace("oauth_as: {}", "oauth_as: { access_token_ttl_secs: 0 }"),
+        written.replace("issuer: {}", "issuer: { access_token_ttl_secs: 0 }"),
     )
     .expect("write the refused deployment");
     let (valid, out) = validate(&refused);

@@ -28,7 +28,7 @@ pub enum TlsMode<'a> {
         trust: u32,
         cert: u32,
     },
-    /// OPEN(TLS_INBAND): plaintext connect; the pool lookup uses the post-STARTTLS PoolKey (§6.1).
+    /// OPEN(TLS_INBAND): plaintext connect; the connection-reuse lookup uses the post-STARTTLS reuse key (§6.1).
     Inband {
         sni: &'a str,
         alpn: &'a str,

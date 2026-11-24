@@ -292,14 +292,14 @@ async fn total(store: &CoreStore, unit: &UnitCheckpoint) -> Count {
         "recovery must not duplicate flat fees"
     );
     ledger
-        .models
+        .lanes
         .iter()
-        .filter(|model| model.model == unit.lane)
-        .fold(Count::ZERO, |sum, model| {
+        .filter(|lane| lane.lane == unit.lane)
+        .fold(Count::ZERO, |sum, lane| {
             sum.checked_add(
                 Count::from_stored(
-                    model.usage_units.get("work").copied().unwrap_or(0),
-                    model.scale,
+                    lane.usage_units.get("work").copied().unwrap_or(0),
+                    lane.scale,
                 )
                 .unwrap(),
             )
@@ -1088,7 +1088,7 @@ async fn measurement_total_at(
         .await
         .unwrap()
         .iter()
-        .filter(|row| row.key_id == principal && row.model == lane)
+        .filter(|row| row.key_id == principal && row.lane == lane)
         .fold(Count::ZERO, |total, row| {
             assert_eq!(row.requests, 0);
             assert_eq!(row.billable_requests, 0);
@@ -1215,9 +1215,9 @@ async fn actual_store_measurement_cumulative_cancel_and_restart_keep_original_re
     assert_eq!(total(&store, &first).await, Count::from_micros(2_000_000));
     let rows = store.ledger().get_usage("original-user", 0).await.unwrap();
     let row = rows
-        .models
+        .lanes
         .iter()
-        .find(|row| row.model == first.lane)
+        .find(|row| row.lane == first.lane)
         .unwrap();
     assert_eq!(
         Count::from_stored(row.usage_units["input"], row.scale).unwrap(),
@@ -1317,7 +1317,7 @@ async fn actual_store_measurement_system_origins_recover_without_admission_or_us
         .get_usage("arbitrary-user", 0)
         .await
         .unwrap()
-        .models
+        .lanes
         .is_empty());
 }
 

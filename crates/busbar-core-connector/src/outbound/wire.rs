@@ -485,8 +485,8 @@ impl Wire {
             return 0;
         };
         // A head held back for its uncovered sealed values (`head_open`) is not a queue the body waits
-        // behind: the stream's first payload part or end is what refuses it (rule L9), so it must be
-        // able to arrive. The stream's own held head is the only queue that is looked past.
+        // behind: the first payload part or the end of that stream is what refuses it (rule L9), so it must be
+        // able to arrive. The held head of that same stream is the only queue that is looked past.
         let held = self
             .at(stream)
             .is_some_and(|at| !self.lanes[at].slots.covered());

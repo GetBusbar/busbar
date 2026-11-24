@@ -47,7 +47,7 @@ pub(super) fn linked(n: u64) -> (AuditChain, Vec<AuditRecord>) {
 #[test]
 fn certificate_shares_unit_chain_and_refuses_stale_signing_position() {
     use busbar_contract::crypto::{LocalSigner, Signer};
-    use busbar_kernel_audit::linked_record::{verify_linked_chain, AuditChainRecord};
+    use busbar_kernel_audit::linked_record::{verify_chained_rows, AuditChainRecord};
     use busbar_kernel_audit::{AuditSigningKey, BootstrapSigner, LiveSigner};
     let (mut chain, units) = linked(1);
     let (_, grant) = AuditSigningKey::from_seed(&[7; 32])
@@ -86,8 +86,8 @@ fn certificate_shares_unit_chain_and_refuses_stale_signing_position() {
         AuditChainRecord::NotaryKey(Box::new(linked.into_record())),
         AuditChainRecord::Unit(Box::new(next.into_record())),
     ];
-    verify_linked_chain(&rows).unwrap();
-    let resumed = AuditChain::resume_linked(&rows).unwrap();
+    verify_chained_rows(&rows).unwrap();
+    let resumed = AuditChain::resume_chained(&rows).unwrap();
     assert_eq!(resumed.next_seq(), 4);
     assert_eq!(resumed.head(), chain.head());
 }

@@ -42,8 +42,8 @@ pub(crate) struct LedgerTotals {
 }
 
 /// A balance with no figure: a unit's counts on it that the rate card in force refused to price
-/// (a present card silent about the lane or a class). The row the balance folds into — the same
-/// `bucket` and `day` — is withheld from the view that names this.
+/// (a present rate card silent about the lane or a class). The row the balance folds into — the
+/// same `bucket` and `day` — is withheld from the view that names this.
 #[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct LedgerRefusedBalance {
@@ -70,7 +70,7 @@ pub(crate) struct LedgerTotalsRow {
     bucket: String,
     /// The UTC-day bucket, as the unix second it opens at.
     day: u64,
-    /// The serving lane's configured model name (empty where the node keeps no finer width).
+    /// The serving lane's configured member name (empty where the node keeps no finer width).
     lane: String,
     /// The serving lane's provider (empty where the node keeps no finer width).
     provider: String,
@@ -232,7 +232,7 @@ pub(crate) struct LedgerMigrationMarker {
     balances: u64,
     /// How many of the previous release's cells were read to arrive at them.
     cells_read: u64,
-    /// Which card version the opening entries were priced under.
+    /// Which rate-card version the opening entries were priced under.
     rate_card_version: u64,
 }
 
@@ -526,24 +526,24 @@ pub(crate) struct AuditChainKeyView {
 
 /// `POST /adjust`: a SIGNED correction to a key's COUNTS on the one ledger, never to a money
 /// figure. It names the key, the lane the counts were earned on, the rate-card history entry they
-/// were priced with, and the pool the unit was dispatched through.
+/// were priced with, and the member set the unit was dispatched through.
 #[cfg(feature = "openapi-schema")]
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct AdjustReq {
     /// The key whose counts are corrected.
     #[serde(rename = "key")]
     _key: String,
-    /// The lane (model) the counts were earned on.
+    /// The lane (member) the counts were earned on.
     #[serde(rename = "lane")]
     _lane: String,
     /// The rate-card history entry key the counts were priced with, as 40 hexadecimal digits.
     #[schemars(regex(pattern = r"^[0-9a-fA-F]{40}$"))]
     #[serde(rename = "entry")]
     _entry: String,
-    /// The corrected unit's card epoch: its arrival instant, unix milliseconds. The correction
-    /// lands in the budget windows, the card entry and the metering day holding it, never in those
-    /// current when it is made, and `entry` must be the entry in force at it.
-    #[serde(rename = "card_epoch_ms")]
+    /// The corrected unit's rate-card epoch: its arrival instant, unix milliseconds. The
+    /// correction lands in the budget windows, the rate-card entry and the metering day holding it,
+    /// never in those current when it is made, and `entry` must be the entry in force at it.
+    #[serde(rename = "rate_card_epoch_ms")]
     _rate_card_epoch_ms: u64,
     /// The signed delta per billable class: whole counts, never a money figure. At least one class.
     #[serde(rename = "delta")]
@@ -551,11 +551,14 @@ pub(crate) struct AdjustReq {
     /// Why. Required and non-blank.
     #[serde(rename = "reason")]
     _reason: String,
-    /// The pool the corrected unit was dispatched through. Required, and it must name a pool this
-    /// node has configured: a pool-scoped group budget for that pool takes the correction as well
-    /// as the group-wide budgets do.
-    #[serde(rename = "pool")]
-    _pool: String,
+    /// The member set the corrected unit was dispatched through, under exactly one key: a scope
+    /// kind a loaded plane declares (the key a set-scoped group limit names). Required, and it must
+    /// name a member set this node has configured: a group budget scoped to that member set takes
+    /// the correction as well as the group-wide budgets do. The key is the plane's declared word,
+    /// not a core name, so the document names no fixed property for it: the runtime refuses a body
+    /// naming no declared scope kind, or more than one.
+    #[serde(flatten)]
+    _scope: BTreeMap<String, String>,
 }
 
 /// `POST /adjust`'s answer: the correction as applied.
@@ -571,11 +574,13 @@ pub(crate) struct AdjustView {
     /// The rate-card history entry key, as 40 lowercase hexadecimal digits.
     #[schemars(regex(pattern = r"^[0-9a-f]{40}$"))]
     entry: String,
-    /// The corrected unit's card epoch, unix milliseconds: where the correction landed.
-    #[serde(rename = "card_epoch_ms")]
+    /// The corrected unit's rate-card epoch, unix milliseconds: where the correction landed.
+    #[serde(rename = "rate_card_epoch_ms")]
     rate_card_epoch_ms: u64,
-    /// The pool the correction names.
-    pool: String,
+    /// The member set the correction names, under the declared scope kind the request named it
+    /// under (one key, the plane's declared word).
+    #[serde(flatten)]
+    scope: BTreeMap<String, String>,
     /// The signed delta applied, per class.
     delta: BTreeMap<String, i64>,
 }
@@ -601,8 +606,9 @@ pub(crate) struct AmendRateHistoryReq {
     _per_request_fee: Option<u64>,
     /// The plane registry key (e.g. `<plane>`) whose own request fee (its block's `fees.per_request`)
     /// `per_request_fee` corrects; requires `per_request_fee`. Absent or null: the flat fee, which
-    /// only a card with a flat fee holds (1.5.5 history); a card whose request fees are its planes'
-    /// refuses a correction naming no plane, and a plane the card holds nothing for is refused.
+    /// only a rate card with a flat fee holds (1.5.5 history); a rate card whose request fees are
+    /// its planes' refuses a correction naming no plane, and a plane the rate card holds nothing
+    /// for is refused.
     #[serde(default, rename = "plane")]
     _plane: Option<String>,
     /// The corrected rates. A correction must move at least one figure: a rate here or the fee.
@@ -626,7 +632,7 @@ pub(crate) struct AmendRateRow {
 }
 
 /// `POST /ledger/amend-rate-history`'s answer: the history entry an invoice will cite. It names no
-/// figure — the corrected rates go into the card, never into the answer.
+/// figure — the corrected rates go into the rate card, never into the answer.
 #[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct AmendRateHistoryView {
@@ -1137,11 +1143,11 @@ fn doc_for(
                      kept durably before the answer and outlives a restart; every attempt is \
                      audited as `trust_approve` or `trust_revoke`, naming the key. \
                      `Idempotency-Key` (1..128 of `A-Z a-z 0-9 . _ : -`; it is echoed as the \
-                     kept decision's `operation`) makes the request replayable: the same key and \
+                     `operation` of the kept decision) makes the request replayable: the same key and \
                      bytes answer the original outcome with `idempotent-replayed: true` and \
                      never decide again; other bytes are 409 `idempotency_mismatch`, a request \
                      still running 409 `idempotency_in_flight`. {replay}. \
-                     `x-busbar-trust-effect` classifies the decision's effect: \
+                     `x-busbar-trust-effect` classifies the effect of the decision: \
                      `applied`, `not_applied` or `unknown`.",
                     if approve {
                         "A counterparty is approved at the catalogue hash it last reported, which \
@@ -1268,7 +1274,7 @@ fn doc_for(
                 ),
                 unavailable_503(
                     "`service_unavailable`: native trust custody is not installed or cannot \
-                     keep decisions, the store did not apply the decision, or its outcome is \
+                     keep a decision, the store did not apply the decision, or its outcome is \
                      unknown (replay the same Idempotency-Key to resolve it)",
                 ),
             ],
@@ -1365,7 +1371,7 @@ fn doc_for(
             description: "Money is the one ledger's counts x the rate card, so a correction moves \
                           counts: a signed delta per class on the key's counts for one lane and \
                           one history entry, applied at once, all or nothing, to the key's own \
-                          budget bucket and each group bucket the named pool takes part in, and \
+                          budget bucket and each group bucket the named member set takes part in, and \
                           kept beside the day's metering rows so `GET /admin/usage` serves the \
                           counts as adjusted. A delta that would take any count below zero, or \
                           names counts the day's metering does not hold, is refused and nothing \
@@ -1383,11 +1389,11 @@ fn doc_for(
                     format!(
                         "`invalid_request`: malformed body, a blank `key`, `lane` or `reason`, \
                          an empty `delta` or a delta that is not a whole number, an `entry` the \
-                         history does not hold, a missing `card_epoch_ms` or one no history \
+                         history does not hold, a missing rate-card epoch or one no history \
                          entry covers or at which `entry` is not in force, a delta that would \
                          take a count below zero or that the epoch's metering day or budget \
-                         window does not hold, a missing or blank `pool` or one \
-                         naming no configured pool (the message says which), a scope below \
+                         window does not hold, a missing or blank member set or \
+                         one naming no configured member set (the message says which), a scope below \
                          `full`, or {BODY_UNREADABLE}"
                     ),
                 ),
@@ -1465,8 +1471,8 @@ fn doc_for(
         KernelVerb::GetLedgerReconciliation => ledger_read(
             "Whether the one ledger prices whole",
             "There is one ledger, so there is no second set of figures to be out by: \
-             `discrepancies` is always empty, and `holds` is true unless a key's counts the rate \
-             card refused to price are named under `refused`.",
+             `discrepancies` is always empty, and `holds` is true unless a key's counts the \
+             rate card refused to price are named under `refused`.",
             schema_of(gen.subschema_for::<LedgerReconciliation>()),
             "Whether the identity holds, and every row on which it does not",
         ),
@@ -1479,12 +1485,12 @@ fn doc_for(
         ),
         KernelVerb::GetLedgerRateHistory => {
             let mut doc = ledger_read(
-                "The dated rate-card history: every entry, its window and its card",
+                "The dated rate-card history: every entry, its window and its rate card",
                 "One row per entry of the fleet-shared rate-card history, read from the store \
                  (never this node's copy of it), in key order: the entry's identity, its window \
-                 in milliseconds since the epoch, the spans in which it is the card in force, how \
-                 and by whom it was written, and every rate and fee of its card as exact decimal \
-                 text. A card prices an instant from its start, inclusive, to its end, \
+                 in milliseconds since the epoch, the spans in which it is the rate card in force, \
+                 how and by whom it was written, and every rate and fee of its rate card as exact \
+                 decimal text. A rate card prices an instant from its start, inclusive, to its end, \
                  exclusive. Every node answers the same rows for the same store state; \
                  `generation` names the state a page was read at. Pages with `cursor` and \
                  `limit`.",
@@ -1627,7 +1633,8 @@ fn doc_for(
                 } else {
                     "Detach a hook from one attach point"
                 },
-                description: "`target` is `pools` (every pool), `pools.<pool>`, a plane section, or \
+                description: "`target` is `<root term>` (every walk, under the fallback plane's root \
+                    term), `<root term>.<set>` (one member set), a plane section, or \
                     `<section>.<instance>`, exactly as `HookView.attachments[].target` lists it. \
                     Attaching places the hook at `position` (`last` or a zero-based place) in that \
                     list; an attach that changes nothing, and a repeat, answer the same hook \
@@ -1655,7 +1662,7 @@ fn doc_for(
                     gated_403(),
                     (
                         "404",
-                        "`not_found`: no such hook or pool, or (detach) the hook is not attached there"
+                        "`not_found`: no such hook or member set, or (detach) the hook is not attached there"
                             .to_string(),
                     ),
                     (

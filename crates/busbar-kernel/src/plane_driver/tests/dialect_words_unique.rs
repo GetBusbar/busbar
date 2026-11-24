@@ -11,7 +11,7 @@ use busbar_plugin_abi::plane::{self as p, tag as t};
 use busbar_plugin_abi::records::{Records, Reply, Writer};
 use busbar_plugin_loader::adapters::plane::{decode_describe, DescribeInvalid};
 
-use super::{DescribedPlane, DialectWords};
+use super::{DescribedPlane, ProtocolWords};
 
 /// A stub plane image admitted as `instance`, declaring `dialects` and nothing else.
 fn stub<'a>(instance: &'a str, dialects: &'a [&'a str]) -> DescribedPlane<'a> {
@@ -27,13 +27,13 @@ fn stub<'a>(instance: &'a str, dialects: &'a [&'a str]) -> DescribedPlane<'a> {
         member_paths: &[],
         set_paths: &[],
         want_keys: &[],
-        dialects,
+        protocols: dialects,
     }
 }
 
 #[test]
 fn a_second_plane_declaring_an_admitted_dialect_word_is_refused_naming_both_and_the_word() {
-    let mut words = DialectWords::default();
+    let mut words = ProtocolWords::default();
     words
         .admit(&stub("stub-a", &["x", "a-only"]))
         .expect("the first plane declaring `x` is admitted");
@@ -42,8 +42,8 @@ fn a_second_plane_declaring_an_admitted_dialect_word_is_refused_naming_both_and_
         .expect_err("a second plane declaring `x` is refused");
     assert_eq!(
         refusal,
-        "CONFIG: admitted planes `stub-a` and `stub-b` both declare the dialect `x`; a provider's \
-         `protocol` names exactly one plane, so a dialect word may be declared by one admitted \
+        "CONFIG: admitted planes `stub-a` and `stub-b` both declare the protocol `x`; a provider's \
+         `protocol` names exactly one plane, so a protocol word may be declared by one admitted \
          plane only"
     );
     // The refused image recorded nothing: its own words stay free for a later image.
@@ -54,7 +54,7 @@ fn a_second_plane_declaring_an_admitted_dialect_word_is_refused_naming_both_and_
 
 #[test]
 fn planes_with_disjoint_dialect_words_are_all_admitted() {
-    let mut words = DialectWords::default();
+    let mut words = ProtocolWords::default();
     words
         .admit(&stub("stub-a", &["x", "y"]))
         .expect("the first plane is admitted");
@@ -73,7 +73,7 @@ fn one_image_declaring_a_dialect_word_twice_stays_describe_invalid() {
         for word in words {
             r.put_text(t::D_PROVIDER_PROTOCOL, word).unwrap();
         }
-        decode_describe(Records::new(r.as_bytes()), p::ALL, 0).map(|d| d.dialects.len())
+        decode_describe(Records::new(r.as_bytes()), p::ALL, 0).map(|d| d.protocols.len())
     };
     assert_eq!(describe(&["x"]), Ok(1));
     assert_eq!(

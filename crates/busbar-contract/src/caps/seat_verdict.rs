@@ -41,7 +41,7 @@
 //!         InFlightCap | CursorBudget | CredentialBudget | SessionBudget | SpillBudget
 //!         | ScratchExhausted | RateLimited | BodyTooLarge | OpenSlotBusy | DecodeFailed
 //!         | SchemeNotDeclared | SessionUnbound | Unauthenticated | ChallengeExhausted | Revoked
-//!         | ScopeDenied | PoolNotPermitted | HookVeto | NoDestination | GroupFrozen
+//!         | ScopeDenied | MemberSetNotPermitted | HookVeto | NoDestination | GroupFrozen
 //!         | StaleSlice | DurabilityUnavailable | TierMismatch | Replayed | InFlight
 //!         | DestinationBudgetExhausted | BreakerOpen | DestinationUnreachable | MeterDisputed
 //!         | HandoffMismatch | PlanePanic | TaskLost | Stalled | SecretPlaceholder | Drain
@@ -68,9 +68,9 @@ use crate::caps::token::{KernelSeal, Pass};
 
 macro_rules! reasons {
     ($($(#[$doc:meta])* $name:ident => $wire:literal, $refusal:ident, $class:ident,)*) => {
-        /// Why a unit was stopped. A closed vocabulary: the wire may render whatever a dialect
-        /// renders, but the reason a unit ended is one of these and nothing else, so the journal,
-        /// the refusal and the disputes report all name the same thing.
+        /// Why a unit was stopped. A closed vocabulary: the wire may render whatever a protocol
+        /// family renders, but the reason a unit ended is one of these and nothing else, so the
+        /// journal, the refusal and the disputes report all name the same thing.
         ///
         /// Closed in the language as well as in the prose: no `#[non_exhaustive]`, because a
         /// renderer outside this crate has to be able to answer for every reason without a
@@ -192,7 +192,7 @@ reasons! {
     /// denial: the ladder answers this one before it asks about pricing at all, and the two carry
     /// different statuses on the wire, so collapsing them would make two refusals indistinguishable
     /// to anything reading the record.
-    PoolNotPermitted => "pool_not_permitted", PoolNotPermitted, Forbidden,
+    MemberSetNotPermitted => "member_set_not_permitted", MemberSetNotPermitted, Forbidden,
     /// The name the caller supplied has no configured rate. A bad request rather than an exhausted
     /// one: nothing is wrong with the caller's budget, the name simply cannot be billed. Modelled
     /// as its own reason rather than as the absence of a gate, so the record can say which of the

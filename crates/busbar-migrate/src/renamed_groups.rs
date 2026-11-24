@@ -20,7 +20,7 @@ use busbar_contract::member_set::SET_MEMBERS_KEY;
 use busbar_contract::section::PLANE_RESERVED_WORDS;
 use busbar_contract::yaml::{self, MappingExt, Pairs, Value, ValueExt};
 
-use crate::migrate_1_6::{escape_control, EVERY, GROUP_GRANT};
+use crate::migrate_1_6::{escape_control, EVERY};
 
 /// One renamed group: `(1.5.5 name, written name)`.
 pub(crate) type Renamed = (String, String);
@@ -106,9 +106,15 @@ pub(crate) fn grant_after(names: &[&str], renamed: &[Renamed]) -> Option<Vec<Str
     changed.then_some(out)
 }
 
-/// Every role binding's group grant in `root` after `renamed`, with one report line naming the
-/// bindings rewritten.
-pub(crate) fn rewrite_bindings(root: &mut Pairs, renamed: &[Renamed], report: &mut Vec<String>) {
+/// Every role binding's grant `field` in `root` after `renamed`, with one report line naming the
+/// bindings rewritten. `field` is the grant field of the plane whose block the answer renamed the
+/// groups in (`allowed_<root term>`); core spells none.
+pub(crate) fn rewrite_bindings(
+    root: &mut Pairs,
+    field: &str,
+    renamed: &[Renamed],
+    report: &mut Vec<String>,
+) {
     if renamed.is_empty() {
         return;
     }
@@ -127,7 +133,7 @@ pub(crate) fn rewrite_bindings(root: &mut Pairs, renamed: &[Renamed], report: &m
             let (Some(role), Value::Map(fields)) = (role.as_str(), binding) else {
                 continue;
             };
-            let Some(Value::Array(grant)) = fields.get_key_mut(GROUP_GRANT) else {
+            let Some(Value::Array(grant)) = fields.get_key_mut(field) else {
                 continue;
             };
             let Some(names) = grant
@@ -157,7 +163,7 @@ pub(crate) fn rewrite_bindings(root: &mut Pairs, renamed: &[Renamed], report: &m
             .map(|(old, new)| format!("`{}` → `{}`", escape_control(old), escape_control(new)))
             .collect();
         report.push(format!(
-            "auth.role_bindings: `{GROUP_GRANT}` rewritten on {} for the groups the plane renamed \
+            "auth.role_bindings: `{field}` rewritten on {} for the groups the plane renamed \
              ({}): each binding reaches exactly the groups it reached in 1.5.5",
             rewritten.join(", "),
             pairs.join(", ")

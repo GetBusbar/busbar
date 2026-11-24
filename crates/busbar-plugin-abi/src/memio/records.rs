@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The records of the transport kind's one output model (transport 1.0, interface revision E.2), as plain
+//! The records of the transport kind's one output scheme (transport 1.0, interface revision E.2), as plain
 //! byte encoders and decoders with no dependency on a contract crate: the numbers, the fixed parts and the
 //! rules of each. The contract crate (`busbar-kind-transport`) is the authority for every number here; this
 //! module is what the helper, the reference transport and the reference host share, and every constant is
@@ -353,7 +353,7 @@ pub enum Bad {
     Framing,
 }
 
-/// One record of an answer, as far as the output model reads it.
+/// One record of an answer, as far as the output scheme reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rec<'a> {
     /// WIRE_PART.

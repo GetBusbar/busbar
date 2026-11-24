@@ -573,9 +573,13 @@ pub(crate) fn door_answer() -> AdminAnswer {
 /// from every forwarded request (`plane_driver::port`), since an old client may send its secret in it.
 pub(crate) const RETIRED_ADMIN_HEADER: &str = "x-admin-token";
 
-/// The one sentence a request presenting only [`RETIRED_ADMIN_HEADER`] is answered with.
-pub(crate) const RETIRED_HEADER_MESSAGE: &str =
-    "the x-admin-token header is no longer accepted, send the token as `Authorization: Bearer <token>`";
+/// The one sentence a request presenting only [`RETIRED_ADMIN_HEADER`] is answered with: the retired
+/// header named from that one constant, never spelled twice.
+pub(crate) fn retired_header_message() -> String {
+    format!(
+        "the {RETIRED_ADMIN_HEADER} header is no longer accepted, send the token as `Authorization: Bearer <token>`"
+    )
+}
 
 /// Whether a request head carries [`RETIRED_ADMIN_HEADER`] and no Authorization credential (a
 /// non-empty `Authorization` value, the bearer token once its scheme is taken off). A request
@@ -604,9 +608,9 @@ pub(crate) fn presents_retired_header_only<'h>(
 }
 
 /// The 401 for a request presenting only the retired header: the admin envelope's `unauthorized`,
-/// the `Bearer` challenge, and [`RETIRED_HEADER_MESSAGE`]. The header's value is never echoed.
+/// the `Bearer` challenge, and [`retired_header_message`]. The header's value is never echoed.
 pub(crate) fn retired_header_answer() -> AdminAnswer {
-    let mut answer = error_answer_with_message(DOOR_STATUS, DOOR_CODE, RETIRED_HEADER_MESSAGE);
+    let mut answer = error_answer_with_message(DOOR_STATUS, DOOR_CODE, &retired_header_message());
     answer
         .headers
         .push(("www-authenticate".to_string(), "Bearer".to_string()));
@@ -621,8 +625,8 @@ fn note_retired_header(path: &str, at_ms: u64) {
     tracing::warn!(
         path,
         header = RETIRED_ADMIN_HEADER,
-        "an admin request presented the retired x-admin-token header and no Authorization \
-         credential; refused 401 (send the token as Authorization: Bearer)"
+        "an admin request presented the retired header and no Authorization credential; refused \
+         401 (send the token as Authorization: Bearer)"
     );
     let data = json::json!({ "header": RETIRED_ADMIN_HEADER });
     busbar_kernel::audit_ring::AUDIT.record_row_at(
@@ -632,7 +636,7 @@ fn note_retired_header(path: &str, at_ms: u64) {
             outcome: busbar_kernel::audit_ring::OUTCOME_REJECTED.to_string(),
             principal: RETIRED_HEADER_PRINCIPAL.to_string(),
             severity: "warning".to_string(),
-            message: RETIRED_HEADER_MESSAGE.to_string(),
+            message: retired_header_message(),
             data: json::to_string(&data)
                 .ok()
                 .and_then(|text| busbar_kernel::audit_ring::AuditData::from_json(&text).ok())

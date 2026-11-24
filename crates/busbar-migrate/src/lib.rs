@@ -46,7 +46,8 @@ mod lock;
 mod migrate_1_6;
 mod moves;
 pub use moves::{
-    Adopted, ExporterRoles, GroupPaths, InstalledExporter, KeysCarriers, LegacyPlane, Moves,
+    Adopted, ExporterRoles, GroupPaths, InstalledExporter, KeysCarriers, LegacyPlane, LegacyReach,
+    Moves,
 };
 #[cfg(test)]
 mod ops;

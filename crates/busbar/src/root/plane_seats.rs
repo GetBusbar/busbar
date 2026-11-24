@@ -547,6 +547,7 @@ impl UpstreamHttp {
         upstream: &UpstreamDef,
         request: &HeldRequest<'_>,
         target: &str,
+        owned: &[Box<str>],
     ) -> Result<Option<NativeCredential>, RecordsDenied> {
         use busbar_kernel::auth_bindings::native::SelectedCredential;
         use busbar_kernel::plane_driver::AuthBinding;
@@ -583,10 +584,12 @@ impl UpstreamHttp {
                 "its registration's auth binding selects no credential",
             ));
         };
-        // The head the binding is lent: the plane's lines, read in place (a held channel has no defaults).
+        // The head the binding is lent: the plane's lines, read in place (a held channel has no defaults),
+        // less the lines the carrying transport declares it writes itself.
         let head = busbar_kernel::auth::upstream_binding::UpstreamHead::<_, Pair<'_>> {
             plane: request.headers.as_slice(),
             defaults: &[],
+            owned,
         };
         // A held request carries no body.
         let input = busbar_ports::auth::UpstreamIn {
@@ -617,10 +620,14 @@ impl UpstreamHttp {
 }
 
 /// The head a held request opens with: the credential's lines first, then the plane's own lines,
-/// less any the credential names, any line a framer owns (when a credential rides) and any
-/// sealed-fields line the plane wrote; then the credential's names on the one sealed-fields line,
-/// as a walked route's head carries them. Answers whether the head requires a secured connection.
-fn held_head(request: &HeldRequest<'_>, credential: Option<NativeCredential>) -> (OwnedHead, bool) {
+/// less any the credential names, any line the carrying transport declares it writes itself (`owned`,
+/// its `D_OWNED_HEAD`; when a credential rides) and any sealed-fields line the plane wrote; then the
+/// credential's names on the one sealed-fields line, as a walked route's head carries them. Answers whether the head requires a secured connection.
+fn held_head(
+    request: &HeldRequest<'_>,
+    owned: &[Box<str>],
+    credential: Option<NativeCredential>,
+) -> (OwnedHead, bool) {
     use busbar_contract::conn::{is_sealed_fields_field, SEALED_FIELDS_FIELD};
     let mut head = OwnedHead::with_capacity(request.headers.len() + 2);
     let bound = credential.is_some();
@@ -633,7 +640,7 @@ fn held_head(request: &HeldRequest<'_>, credential: Option<NativeCredential>) ->
     for (name, value) in &request.headers {
         let dropped = is_sealed_fields_field(name.as_bytes())
             || (bound
-                && (busbar_kernel::auth::upstream_binding::framer_owned(name)
+                && (busbar_kernel::auth::upstream_binding::framer_owned(owned, name)
                     || sealed.iter().any(|own| own.eq_ignore_ascii_case(name))));
         if !dropped {
             head.push((*name).to_owned(), value.to_vec());
@@ -652,9 +659,14 @@ impl HeldHttp for UpstreamHttp {
     fn open<'a>(
         &'a self,
         upstream: &'a UpstreamDef,
-        request: HeldRequest<'a>,
+        mut request: HeldRequest<'a>,
     ) -> BoxFut<'a, Result<Box<dyn AsyncRead + Send + Unpin>, RecordsDenied>> {
         Box::pin(async move {
+            // The hop-by-hop lines the walked route strips (far_end `strip_re_derived`) are never signed nor sent
+            // from a held head either: dropped before the credential and the head are built.
+            request.headers.retain(|(n, _)| {
+                !busbar_kernel_egress::upstream::re_derived(n, std::iter::empty())
+            });
             let need = *self
                 .needs
                 .get(&*upstream.name)
@@ -675,8 +687,17 @@ impl HeldHttp for UpstreamHttp {
                 );
                 return Err(RecordsDenied::Unavailable);
             }
-            let credential = self.credential(upstream, &request, &target).await?;
-            let (head, require_secure) = held_head(&request, credential);
+            // The lines the transport carrying this need declares it writes itself (`D_OWNED_HEAD`): never
+            // signed, never sent from the plane's head.
+            let (located, _) = self
+                .table
+                .conns
+                .locate_head(self.owner, need, &target, HELD_OPEN_MS)
+                .map_err(|_| RecordsDenied::Unavailable)?;
+            let credential = self
+                .credential(upstream, &request, &target, &located.owned)
+                .await?;
+            let (head, require_secure) = held_head(&request, &located.owned, credential);
             let conn = self
                 .table
                 .conns
@@ -1023,7 +1044,8 @@ fn reserved_groups_judged(
     instance: &str,
     section: &busbar_contract::yaml::Value,
 ) -> Result<(), String> {
-    use busbar_contract::section::{POOL_MEMBERS_KEY, POOL_MEMBER_GRANTED_KEY, RESERVED_POOLS_KEY};
+    use busbar_contract::member_set::{SET_MEMBERS_KEY, SET_MEMBER_GRANTED_KEY};
+    use busbar_contract::section::RESERVED_POOLS_KEY;
     use busbar_contract::yaml::{MappingExt as _, Value, ValueExt as _};
     let key = section_key(instance);
     let at = format!("{key}: /{RESERVED_POOLS_KEY}");
@@ -1035,7 +1057,7 @@ fn reserved_groups_judged(
         Some(Value::Map(declared)) => declared,
         Some(_) => {
             return Err(plane_group_invalid(format!(
-            "{at}: must be a map of named member groups (`<name>: {{ {POOL_MEMBERS_KEY}: [..] }}`)"
+            "{at}: must be a map of named member groups (`<name>: {{ {SET_MEMBERS_KEY}: [..] }}`)"
         )))
         }
     };
@@ -1049,21 +1071,21 @@ fn reserved_groups_judged(
         let here = format!("{at}/{}", name.replace('~', "~0").replace('/', "~1"));
         if group.as_mapping().is_none() {
             return Err(plane_group_invalid(format!(
-                "{here}: a member group must be a map (`{POOL_MEMBERS_KEY}: [..]`)"
+                "{here}: a member group must be a map (`{SET_MEMBERS_KEY}: [..]`)"
             )));
         }
         // A `members` that is no list is the group reader's to refuse, in its words.
-        if group.get(POOL_MEMBERS_KEY).is_none() {
+        if group.get(SET_MEMBERS_KEY).is_none() {
             return Err(plane_group_invalid(format!(
-                "{here}: `{POOL_MEMBERS_KEY}:` is no list of member names"
+                "{here}: `{SET_MEMBERS_KEY}:` is no list of member names"
             )));
         }
         if group
-            .get(POOL_MEMBER_GRANTED_KEY)
+            .get(SET_MEMBER_GRANTED_KEY)
             .is_some_and(|written| written.as_bool().is_none())
         {
             return Err(plane_group_invalid(format!(
-                "{here}: `{POOL_MEMBER_GRANTED_KEY}` must be true or false"
+                "{here}: `{SET_MEMBER_GRANTED_KEY}` must be true or false"
             )));
         }
         if let Some(block) = group.get(SET_BREAKER_KEY) {
@@ -1122,7 +1144,7 @@ fn extend_sections(
         })
         .collect();
     for (name, routed) in &walked {
-        if seat.pools.contains_key(name.as_str()) {
+        if seat.member_sets.contains_key(name.as_str()) {
             return Err(format!(
                 "section member group `{name}` collides with a group this plane already walks"
             ));
@@ -1160,7 +1182,7 @@ fn extend_sections(
             Ok(walked.contains_key(fallback).then(|| fallback.to_owned()))
         })?;
         // Keyed by the set's own name: one shared text for both.
-        seat.pools.insert(walk.name.clone(), walk);
+        seat.member_sets.insert(walk.name.clone(), walk);
     }
     // A fallback that is not itself walked is dropped from the routing record as from egress.
     Ok(walked
@@ -1258,7 +1280,7 @@ fn extend_catalog(
         return Err("catalog belongs to another plane instance".into());
     }
     for (name, configured) in &catalog.groups {
-        if seat.pools.contains_key(name.as_str()) {
+        if seat.member_sets.contains_key(name.as_str()) {
             return Err("catalog member group collides with the registration group".into());
         }
         let cfg = &configured.config;
@@ -1303,7 +1325,7 @@ fn extend_catalog(
             Ok(Some(actual.clone()))
         })?;
         // Keyed by the set's own name: one shared text for both.
-        seat.pools.insert(walk.name.clone(), walk);
+        seat.member_sets.insert(walk.name.clone(), walk);
     }
     for (destination, route) in &catalog.sealed.routes {
         if seat.routes.insert(*destination, route.clone()).is_some() {
@@ -1318,7 +1340,7 @@ fn extend_catalog(
 /// budget and exclusions, what it does when every member is out) applied over its walked `members`,
 /// each built by its own path's member half (a catalog member from its sealed provider association,
 /// a section member from its registration, [`section_member`]). `fallback` resolves the member set
-/// an `on_exhausted: { fallback_pool }` names to the walk it falls back to: `None` when that set
+/// an `on_exhausted` fallback names to the walk it falls back to: `None` when that set
 /// walks nothing on this seat (the walk sheds instead), an error when the plane holds no such set.
 ///
 /// # Errors
@@ -1329,10 +1351,10 @@ fn member_set_walk(
     members: Vec<busbar_kernel_egress::Member>,
     set: &busbar_kernel::config::member_sets::MemberSetCfg,
     fallback: &dyn Fn(&str) -> Result<Option<String>, String>,
-) -> Result<busbar_kernel_egress::Pool, String> {
+) -> Result<busbar_kernel_egress::MemberSet, String> {
     use busbar_kernel::config::OnExhaustedCfg;
     use busbar_kernel_egress::OnExhausted;
-    let mut walk = busbar_kernel_egress::Pool::new(name, members);
+    let mut walk = busbar_kernel_egress::MemberSet::new(name, members);
     if let Some(failover) = &set.failover {
         walk.set_failover(busbar_kernel_egress::Failover {
             timeout_secs: failover.timeout_secs,
@@ -1349,8 +1371,8 @@ fn member_set_walk(
         None | Some(OnExhaustedCfg::Reject) => OnExhausted::Status503,
         Some(OnExhaustedCfg::LeastBad) => OnExhausted::LeastBad,
         Some(OnExhaustedCfg::Queue { max_ms }) => OnExhausted::Queue { max_ms: *max_ms },
-        Some(OnExhaustedCfg::FallbackPool(target)) => match fallback(target)? {
-            Some(actual) => OnExhausted::FallbackPool(actual),
+        Some(OnExhaustedCfg::FallbackMemberSet(target)) => match fallback(target)? {
+            Some(actual) => OnExhausted::FallbackMemberSet(actual),
             None => OnExhausted::Status503,
         },
     };
@@ -1424,7 +1446,7 @@ fn section_member(
 /// Every probe retains the selected group/member pair, including repeated members across groups.
 fn probe_targets(seat: &SeatMemberSet) -> Vec<ProbeTarget> {
     let mut targets: Vec<_> = seat
-        .pools
+        .member_sets
         .values()
         .flat_map(|walked| {
             walked.members.iter().map(|member| ProbeTarget {
@@ -1458,7 +1480,7 @@ fn breaker_policy(
         }
         cfg
     };
-    seat.pools.keys().fold(
+    seat.member_sets.keys().fold(
         super::adapters::BreakerPolicy::new().with_default_cell(cell(None)),
         |policy, name| {
             let configured = catalog
@@ -1622,7 +1644,7 @@ fn egress_of(
         }
     }
     let names: Vec<(busbar_kernel_egress::ports::DestinationId, String)> = seat
-        .pools
+        .member_sets
         .values()
         .flat_map(|walked| walked.members.iter())
         .map(|member| (member.destination, member.name.as_str().to_owned()))
@@ -1671,7 +1693,7 @@ fn egress_of(
         clock: busbar_contract::clock::HostClock::system(super::egress_ports::tokio_sleep),
         journal: Arc::clone(journal) as Arc<dyn Journal>,
         telemetry: Arc::new(busbar_kernel::plane_driver::walk_telemetry::WalkTelemetry::new(names)),
-        member_sets: seat.pools.clone(),
+        member_sets: seat.member_sets.clone(),
         routes: seat.routes.clone(),
         stream_ceiling_secs: limits.as_ref().map_or(
             busbar_kernel::config::limits::DEFAULT_UPSTREAM_REQUEST_TIMEOUT_SECS,
@@ -1887,8 +1909,8 @@ pub(crate) fn compose(
         .collect();
     let catalog = shared.catalogs.get(instance);
     let mut seat = SeatMemberSet {
-        pool: registration.pool.clone(),
-        pools: registration.pools.clone(),
+        member_set: registration.member_set.clone(),
+        member_sets: registration.member_sets.clone(),
         routes: registration.routes.clone(),
         members: registration.members.clone(),
     };
@@ -1991,7 +2013,7 @@ pub(crate) fn compose(
             let walk = PortEgress::new(
                 Arc::new(egress),
                 Arc::clone(&shared.kernel),
-                seat.pool.clone(),
+                seat.member_set.clone(),
                 accept,
                 targets,
                 busbar_kernel::plane_driver::verify_step::SeatVerify::new(

@@ -111,7 +111,7 @@ pub(crate) fn base_deploy() -> DeployCfg {
         operator_overlay_names: Vec::new(),
         grammar: crate::config::GrammarField::bound(crate::config::Grammar::empty()),
 
-        oauth_as: None,
+        issuer: None,
         public_url: None,
         tls: None,
         admin_listen: DEFAULT_ADMIN_LISTEN_ADDR.into(),
@@ -1296,7 +1296,7 @@ fn test_resolve_provider_from_def() {
         .providers
         .get("example")
         .expect("example should be in resolved providers");
-    assert_eq!(provider_cfg.dialect(), CATALOG_PROTOCOL);
+    assert_eq!(provider_cfg.protocol(), CATALOG_PROTOCOL);
     assert_eq!(provider_cfg.base_url, "https://api.example.com/api/model-1");
     assert_eq!(
         provider_cfg.api_key,
@@ -1409,7 +1409,7 @@ fn test_resolve_override_wins() {
         .get("custom")
         .expect("custom should be in resolved providers");
     assert_eq!(
-        provider_cfg.dialect(),
+        provider_cfg.protocol(),
         "acme",
         "protocol override should win"
     );
@@ -1454,19 +1454,19 @@ fn test_on_exhausted_parses_keywords_and_fallback_pool() {
     assert_eq!(l, OnExhaustedCfg::LeastBad);
     assert_eq!(l.to_runtime(), OnExhausted::LeastBad);
 
-    let f: OnExhaustedCfg = busbar_contract::yaml::from_str("fallback_pool: drain")
-        .expect("structured fallback parses");
-    assert_eq!(f, OnExhaustedCfg::FallbackPool("drain".to_string()));
+    let f: OnExhaustedCfg =
+        busbar_contract::yaml::from_str("fallback_set: drain").expect("structured fallback parses");
+    assert_eq!(f, OnExhaustedCfg::FallbackMemberSet("drain".to_string()));
     assert_eq!(
         f.to_runtime(),
-        OnExhausted::FallbackPool("drain".to_string())
+        OnExhausted::FallbackMemberSet("drain".to_string())
     );
 
-    let pool = crate::tests::read_pool("members: []\non_exhausted: { fallback_pool: cold }\n")
+    let pool = crate::tests::read_pool("members: []\non_exhausted: { fallback_set: cold }\n")
         .expect("pool with structured on_exhausted parses");
     assert_eq!(
         pool.on_exhausted,
-        Some(OnExhaustedCfg::FallbackPool("cold".to_string()))
+        Some(OnExhaustedCfg::FallbackMemberSet("cold".to_string()))
     );
 }
 
@@ -1478,7 +1478,7 @@ fn test_on_exhausted_rejects_unknown_and_legacy_string_form() {
     assert!(msg.contains("unknown on_exhausted keyword"), "{msg}");
     assert!(msg.contains("invalid_mode"), "{msg}");
     assert!(
-        msg.contains("fallback_pool"),
+        msg.contains("fallback_set"),
         "the error must teach the structured form: {msg}"
     );
 
@@ -1489,7 +1489,7 @@ fn test_on_exhausted_rejects_unknown_and_legacy_string_form() {
         "{err}"
     );
 
-    let err = busbar_contract::yaml::from_str::<OnExhaustedCfg>("fallback_pool: \"\"")
+    let err = busbar_contract::yaml::from_str::<OnExhaustedCfg>("fallback_set: \"\"")
         .expect_err("an empty fallback pool name must error");
     assert!(err.to_string().contains("non-empty"), "{err}");
 
@@ -1632,10 +1632,10 @@ pools:
         DEFAULT_UPSTREAM_REQUEST_TIMEOUT_SECS
     );
     assert_eq!(l.request_body_max_bytes, DEFAULT_REQUEST_BODY_MAX_BYTES);
-    assert_eq!(l.pool_max_idle_per_host, DEFAULT_POOL_MAX_IDLE_PER_HOST);
-    assert_eq!(l.pool_idle_timeout_secs, DEFAULT_POOL_IDLE_TIMEOUT_SECS);
+    assert_eq!(l.idle_conns_per_host, DEFAULT_IDLE_CONNS_PER_HOST);
+    assert_eq!(l.idle_conn_timeout_secs, DEFAULT_IDLE_CONN_TIMEOUT_SECS);
     assert_eq!(
-        l.pool_idle_timeout_secs, 300,
+        l.idle_conn_timeout_secs, 300,
         "default must be the explicit 5-minute warm-set retention (not reqwest's implicit 90s)"
     );
     assert_eq!(l.max_inbound_concurrent, DEFAULT_MAX_INBOUND_CONCURRENT);
@@ -2915,14 +2915,14 @@ fn core_sections_parse_directly_and_are_named_in_unknown_field_errors() {
         )
     };
     let error = parse("bogus_key: true\n").expect_err("unknown field");
-    // `oauth_as` is named among the document's fields, in 1.5.5's spelling
+    // `issuer` is named among the document's fields, in 1.5.5's spelling
     // (serde's backticked list). `config_version` is the 1.6.0 stamp (MIGRATE-ON-BOOT r42 §3, 257c).
     // Rule 3's sentence follows the unknown-field refusal (4a7485fe98, prepass.rs).
     assert_eq!(
         error.to_string(),
         "bogus_key: unknown field `bogus_key`, expected one of `config_version`, `listen`, \
          `public_url`, `tls`, `listen_insecure_transport`, \
-         `admin_listen`, `config`, `providers_file`, `log`, `oauth_as`, `admin_tls`, \
+         `admin_listen`, `config`, `providers_file`, `log`, `issuer`, `admin_tls`, \
          `admin_listen_insecure_transport`, \
          `admin_require_mtls`, `auth`, `identity-providers`, `providers`, \
          `hooks`, `groups`, `store`, \
@@ -2932,7 +2932,7 @@ fn core_sections_parse_directly_and_are_named_in_unknown_field_errors() {
          admitted plane answers to it; plane sections are: (none) at line 2 column 1"
     );
     {
-        let field = "oauth_as";
+        let field = "issuer";
         let duplicate =
             parse(&format!("{field}: {{}}\n{field}: {{}}\n")).expect_err("duplicate core section");
         assert!(
@@ -2940,8 +2940,8 @@ fn core_sections_parse_directly_and_are_named_in_unknown_field_errors() {
             "{duplicate}"
         );
     }
-    let empty = parse("oauth_as: null\n").expect("null optional sections");
-    assert!(empty.oauth_as.is_none());
+    let empty = parse("issuer: null\n").expect("null optional sections");
+    assert!(empty.issuer.is_none());
 }
 
 #[test]
@@ -3308,12 +3308,12 @@ fn the_deploy_keys_are_the_typed_grammars() {
 #[test]
 fn an_on_exhausted_naming_both_a_fallback_and_a_queue_is_refused() {
     let err = busbar_contract::yaml::from_str::<OnExhaustedCfg>(
-        "{ fallback_pool: cold, queue: { max_ms: 250 } }",
+        "{ fallback_set: cold, queue: { max_ms: 250 } }",
     )
     .expect_err("both keys present is an error");
     assert!(
         err.to_string().contains("exactly one of"),
-        "must reject both fallback_pool and queue; got: {err}"
+        "must reject both fallback_set and queue; got: {err}"
     );
 }
 

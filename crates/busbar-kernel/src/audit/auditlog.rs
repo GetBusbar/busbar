@@ -87,7 +87,7 @@ pub(crate) fn audit_suffix_safe(
 
 /// Everything an audit row says besides its position in the chain (ADMIN-API-1.6 section 7.2).
 /// The five legacy fields come first; then the scheme 3 fields, then what scheme 4 adds
-/// (ADMIN-API-1.6-ONE-MODEL section 7.1).
+/// (the admin API 1.6 single-shape design, section 7.1).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AuditRowInput {
     pub action: String,
@@ -141,7 +141,7 @@ pub(crate) fn row_suffix(ts: u64, row: &AuditRowInput) -> Vec<u8> {
     out
 }
 
-/// The bytes scheme 4 seals for one row (ADMIN-API-1.6-ONE-MODEL section 7.1; the recipe is on
+/// The bytes scheme 4 seals for one row (the admin API 1.6 single-shape design, section 7.1; the recipe is on
 /// `AuditEntry::hash`): scheme 3's fields after a 0x04 marker, `ts` being `at_ms / 1000`, then `at_ms`
 /// (8 bytes, big-endian), `client_request_id`, `trace_id`, `operation_id` and `on_behalf_of`
 /// (each framed like `request_id`), `unconditional` (one byte, 0x00 or 0x01), then `before_digest`
@@ -1205,7 +1205,7 @@ impl RowScope {
 #[derive(Default)]
 struct RequestAudit {
     idempotency_key: Option<String>,
-    /// The operation the request created (ADMIN-API-1.6-ONE-MODEL section 6.4).
+    /// The operation the request created (the admin API 1.6 single-shape design, section 6.4).
     operation_id: Option<String>,
     /// The request was admitted on `If-Match: *`.
     unconditional: bool,
@@ -1227,13 +1227,13 @@ pub fn note_idempotency_key(key: &str) {
 }
 
 /// The operation the request in flight created; its rows carry its id
-/// (ADMIN-API-1.6-ONE-MODEL section 7.1).
+/// (the admin API 1.6 single-shape design, section 7.1).
 pub fn note_operation_id(id: &str) {
     with_context(|ctx| ctx.operation_id = Some(id.to_string()));
 }
 
 /// The request in flight was admitted on `If-Match: *`: its rows are sealed as unconditional
-/// (ADMIN-API-1.6-ONE-MODEL section 6.2).
+/// (the admin API 1.6 single-shape design, section 6.2).
 pub fn note_unconditional() {
     with_context(|ctx| ctx.unconditional = true);
 }

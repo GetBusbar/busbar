@@ -219,11 +219,11 @@ const PROVIDER: &str = "oidc";
 const PERSON: &str = "alice";
 
 fn role_binding(
-    pools: Option<&[&str]>,
+    sets: Option<&[&str]>,
     plane: &[(&str, &[&str])],
 ) -> busbar_kernel::config::RoleBindingCfg {
     busbar_kernel::config::RoleBindingCfg {
-        allowed_pools: pools.map(|names| names.iter().map(|n| (*n).to_owned()).collect()),
+        allowed_pools: sets.map(|names| names.iter().map(|n| (*n).to_owned()).collect()),
         plane_grants: plane
             .iter()
             .map(|(field, names)| {
@@ -347,10 +347,10 @@ fn a_role_binding_of_another_planes_kind_does_not_leak() {
     assert!(!entitled_as(&grants, PERSON, key.as_ref(), "pool:gpt-x"));
     assert!(!entitled_as(&grants, PERSON, key.as_ref(), "pool:*"));
     // A pool grant reaches only its pools, never an item of another kind.
-    let pools = bindings_of(PROVIDER, "*", role_binding(Some(&["gpt-x"]), &[]));
-    let key = admitted_as(&pools, PROVIDER, PERSON, &[]).expect("a pool binding grants");
+    let set_bindings = bindings_of(PROVIDER, "*", role_binding(Some(&["gpt-x"]), &[]));
+    let key = admitted_as(&set_bindings, PROVIDER, PERSON, &[]).expect("a pool binding grants");
     assert!(!entitled_as(
-        &bound_grants(&pools),
+        &bound_grants(&set_bindings),
         PERSON,
         Some(&key),
         "pool:gpt-y"

@@ -288,7 +288,7 @@ fn routes() -> RequestRoutes {
         &[ProviderPlane {
             instance: "seat".into(),
             image: "image".into(),
-            dialects: ["wire".into()].into(),
+            protocols: ["wire".into()].into(),
             schema: r#"{"type":"object","additionalProperties":false}"#.into(),
             member_paths: vec!["/models/*".into()],
             group_paths: vec!["/*".into()],
@@ -326,7 +326,7 @@ struct Request {
 /// The grant of every pool: key access is deny by default (ARCH-DECISIONS 7), so a key that
 /// states no list reaches no walk.
 fn every_pool() -> Option<Vec<ScopeRef>> {
-    Some(vec![ScopeRef::pool(crate::plane_grants::grant::ALL_ITEMS)])
+    Some(vec![ScopeRef::set(crate::plane_grants::grant::ALL_ITEMS)])
 }
 
 fn key(id: &str, allowed_scopes: Option<Vec<ScopeRef>>) -> VirtualKey {
@@ -425,7 +425,7 @@ async fn serve(
         resolver,
         members: Some(&mut request.walk),
         send: Some(far),
-        dialect: "wire",
+        protocol: "wire",
         refusals: &refusals,
         effects: &effects,
         books: &request.pending,
@@ -509,7 +509,7 @@ async fn authenticated_route_cannot_bypass_revoked_destination_grant() {
     let plane = Interactions::default();
     let host = alices_record();
     let resolver = Resolver::new(&host, None).with_principal("alice", &[]);
-    let mut request = request(54, key("alice", Some(vec![ScopeRef::pool("p")])));
+    let mut request = request(54, key("alice", Some(vec![ScopeRef::set("p")])));
     let mut far = Dials::default();
     let result = serve(&plane, &mut request, &resolver, &mut far).await;
     assert!(
@@ -975,7 +975,7 @@ async fn open(
         resolver,
         members: Some(&mut request.walk),
         send: Some(&mut far),
-        dialect: "wire",
+        protocol: "wire",
         refusals: &refusals,
         effects: &effects,
         books: &request.pending,

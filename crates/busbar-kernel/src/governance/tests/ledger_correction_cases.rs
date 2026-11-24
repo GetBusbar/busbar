@@ -21,8 +21,8 @@ fn correction<'a>(
 ) -> super::super::Adjustment<'a> {
     super::super::Adjustment {
         key_id: &key.id,
-        pool: "",
-        model: MODEL,
+        set: "",
+        lane: MODEL,
         entry_era: era_now(),
         entry_id: None,
         rate_card_epoch_ms: u64::try_from(std::time::Duration::from_secs(now).as_millis()).unwrap(),
@@ -31,9 +31,9 @@ fn correction<'a>(
     }
 }
 fn input(row: &UsageLedger) -> u64 {
-    row.models
+    row.lanes
         .iter()
-        .filter(|row| row.model == MODEL)
+        .filter(|row| row.lane == MODEL)
         .map(|row| {
             Count::from_stored(
                 row.usage_units
@@ -59,7 +59,7 @@ async fn metered_entry(store: &CoreStore, key: &VirtualKey, era: RawRateEra, now
             scale: 0,
             key_id: key.id.clone(),
             bucket: super::super::metering_bucket(now),
-            model: MODEL.into(),
+            lane: MODEL.into(),
             provider: String::new(),
             requests: 1,
             billable_requests: 1,
@@ -77,7 +77,7 @@ async fn metered_entry(store: &CoreStore, key: &VirtualKey, era: RawRateEra, now
 
 #[tokio::test]
 async fn correcting_one_day_drains_its_share_before_using_historical_capacity_by_class() {
-    use busbar_contract::records::{ModelTokensDelta, UNIT_INPUT, UNIT_OUTPUT};
+    use busbar_contract::records::{LaneTokensDelta, UNIT_INPUT, UNIT_OUTPUT};
     let store = crate::real_store::core().await;
     let gov = GovState::new_with_core(store.core(), None, None)
         .await
@@ -89,9 +89,9 @@ async fn correcting_one_day_drains_its_share_before_using_historical_capacity_by
     let yesterday = now - 86_400;
     let raw = RawRateEra::entry(0, EntryId([91; 12]));
     let historical = UsageDelta {
-        models: vec![ModelTokensDelta {
+        lanes: vec![LaneTokensDelta {
             scale: 0,
-            model: MODEL.into(),
+            lane: MODEL.into(),
             usage_units: BTreeMap::from([(UNIT_INPUT.into(), 7)]),
         }],
         ..Default::default()
@@ -133,19 +133,19 @@ async fn correcting_one_day_drains_its_share_before_using_historical_capacity_by
         let dated = store.ledger().get_usage(&era_bucket, 0).await.unwrap();
         assert_eq!(input(&plain), remaining + 11 + balance);
         if delta == -2 {
-            let name = cohort_model(BudgetEra::at(raw, now), MODEL);
-            assert!(!dated.models.iter().any(|m| m.model == name));
+            let name = cohort_lane(BudgetEra::at(raw, now), MODEL);
+            assert!(!dated.lanes.iter().any(|m| m.lane == name));
         }
         for (cohort, expected) in [
             (BudgetEra::from(raw), remaining),
             (BudgetEra::at(raw, yesterday), 11),
             (BudgetEra::at(raw, now), balance),
         ] {
-            let name = cohort_model(cohort, MODEL);
+            let name = cohort_lane(cohort, MODEL);
             let count = dated
-                .models
+                .lanes
                 .iter()
-                .find(|m| m.model == name)
+                .find(|m| m.lane == name)
                 .and_then(|m| {
                     m.usage_units
                         .get(UNIT_INPUT)
@@ -308,8 +308,8 @@ async fn correction_acceptance_durably_captures_unflushed_raw_counts_and_fee_epo
         .await
         .unwrap();
     if era_now() != 0 {
-        assert!(era_row.models.iter().any(|model| {
-            model.model == cohort_tag(BudgetEra::at(RawRateEra::legacy(era_now()), now))
+        assert!(era_row.lanes.iter().any(|model| {
+            model.lane == cohort_tag(BudgetEra::at(RawRateEra::legacy(era_now()), now))
                 && model
                     .usage_units
                     .get(super::super::ERA_FEE_UNIT)
@@ -756,12 +756,12 @@ async fn correction_common_positives_keep_same_timestamp_fee_refunds_in_both_raw
             .accrue_raw(MODEL, old, &whole_counts(&toks(INITIAL_INPUT, 0)))
             .unwrap();
         let mut accepted = before.clone();
-        accepted.models[0].cur.insert(
+        accepted.lanes[0].cur.insert(
             busbar_contract::records::UNIT_INPUT.into(),
             whole_count(CORRECTED_INPUT),
         );
-        accepted.models[0].flushed = accepted.models[0].cur.clone();
-        accepted.models[0].flushed_era = accepted.models[0].cur.clone();
+        accepted.lanes[0].flushed = accepted.lanes[0].cur.clone();
+        accepted.lanes[0].flushed_era = accepted.lanes[0].cur.clone();
         accepted.flushed_requests = 1;
         accepted.flushed_billable_requests = 1;
         accepted.flushed_fee_eras = accepted.fee_eras.clone();
@@ -787,9 +787,9 @@ async fn correction_common_positives_keep_same_timestamp_fee_refunds_in_both_raw
         assert_eq!((positive.requests, positive.billable_requests), (1, 1));
         let units = |debt: &ExactUsageDelta, model: &str, unit: &str| {
             let micros = debt
-                .models
+                .lanes
                 .iter()
-                .find(|row| row.model == model)
+                .find(|row| row.lane == model)
                 .and_then(|row| row.usage_units.get(unit))
                 .copied()
                 .unwrap_or(0);
@@ -945,9 +945,9 @@ async fn restarted_unlanded_correction_revalidates_foreign_usage_before_repostin
             &UsageDelta {
                 requests: 1,
                 billable_requests: 1,
-                models: vec![busbar_contract::records::ModelTokensDelta {
+                lanes: vec![busbar_contract::records::LaneTokensDelta {
                     scale: 0,
-                    model: MODEL.into(),
+                    lane: MODEL.into(),
                     usage_units: BTreeMap::from([(
                         busbar_contract::records::UNIT_INPUT.into(),
                         i128::from(FOREIGN_INPUT),
@@ -1121,9 +1121,9 @@ async fn restarted_landed_correction_keeps_foreign_basis_and_does_not_reapply_th
             &key.id,
             0,
             &UsageDelta {
-                models: vec![busbar_contract::records::ModelTokensDelta {
+                lanes: vec![busbar_contract::records::LaneTokensDelta {
                     scale: 0,
-                    model: MODEL.into(),
+                    lane: MODEL.into(),
                     usage_units: BTreeMap::from([(
                         busbar_contract::records::UNIT_INPUT.into(),
                         i128::from(CONCURRENT_INPUT),
@@ -1308,9 +1308,9 @@ async fn checkpointed_common_positive_survives_lost_handoff_ack_and_posts_once_b
             &key.id,
             0,
             &UsageDelta {
-                models: vec![busbar_contract::records::ModelTokensDelta {
+                lanes: vec![busbar_contract::records::LaneTokensDelta {
                     scale: 0,
-                    model: MODEL.into(),
+                    lane: MODEL.into(),
                     usage_units: BTreeMap::from([(
                         busbar_contract::records::UNIT_INPUT.into(),
                         i128::from(FOREIGN_INPUT),
@@ -1444,7 +1444,7 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
             scale: 0,
             key_id: key.id.clone(),
             bucket: super::super::metering_bucket(now),
-            model: lane.clone(),
+            lane: lane.clone(),
             provider: String::new(),
             requests: 0,
             billable_requests: 0,
@@ -1467,8 +1467,8 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
             &cm,
             &super::super::Adjustment {
                 key_id: &key.id,
-                pool: "",
-                model: &lane,
+                set: "",
+                lane: &lane,
                 entry_era: 0,
                 entry_id: entry_b.entry_id,
                 rate_card_epoch_ms: now * 1_000,
@@ -1497,9 +1497,9 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
     gov.hydrate_budgets_async(&cm, now).await.unwrap();
     gov.resume_correction_verdicts(&cm).await.unwrap();
     let count = |row: &UsageLedger, model: &str| {
-        row.models
+        row.lanes
             .iter()
-            .find(|row| row.model == model)
+            .find(|row| row.lane == model)
             .map(|row| {
                 Count::from_stored(
                     row.usage_units.get(PER_SESSION).copied().unwrap_or(0),
@@ -1512,9 +1512,9 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
     };
     let exact_count = |debt: &ExactUsageDelta, model: &str| {
         let micros = debt
-            .models
+            .lanes
             .iter()
-            .find(|row| row.model == model)
+            .find(|row| row.lane == model)
             .and_then(|row| row.usage_units.get(PER_SESSION))
             .copied()
             .unwrap_or(0);
@@ -1525,11 +1525,11 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
         .quarantined_correction_negative_capacity(&key.id, 0)
         .unwrap();
     assert_eq!(
-        exact_count(&capacity, &cohort_model(BudgetEra::at(entry_b, now), &lane)),
+        exact_count(&capacity, &cohort_lane(BudgetEra::at(entry_b, now), &lane)),
         2
     );
     assert_eq!(
-        exact_count(&capacity, &cohort_model(BudgetEra::at(entry_a, now), &lane)),
+        exact_count(&capacity, &cohort_lane(BudgetEra::at(entry_a, now), &lane)),
         0,
         "distinct entries sharing a start never grant each other dependency capacity"
     );
@@ -1543,7 +1543,7 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
                 .get_usage(&era_bucket(&key.id), 0)
                 .await
                 .unwrap(),
-            &cohort_model(BudgetEra::at(entry_a, now), &lane)
+            &cohort_lane(BudgetEra::at(entry_a, now), &lane)
         ),
         1
     );
@@ -1561,15 +1561,15 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
                 .get_usage(&era_bucket(&key.id), 0)
                 .await
                 .unwrap(),
-            &cohort_model(BudgetEra::at(entry_a, now), &lane)
+            &cohort_lane(BudgetEra::at(entry_a, now), &lane)
         ),
         0,
         "independent era-A negative reaches the actual Store while era-B stays quarantined"
     );
     let negative = UsageDelta {
-        models: vec![busbar_contract::records::ModelTokensDelta {
+        lanes: vec![busbar_contract::records::LaneTokensDelta {
             scale: 0,
-            model: lane.clone(),
+            lane: lane.clone(),
             usage_units: BTreeMap::from([(PER_SESSION.to_string(), -1)]),
         }],
         ..Default::default()
@@ -1612,7 +1612,7 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
         .quarantined_correction_negative_capacity(&key.id, 0)
         .unwrap();
     assert_eq!(
-        exact_count(&capacity, &cohort_model(BudgetEra::at(entry_b, now), &lane)),
+        exact_count(&capacity, &cohort_lane(BudgetEra::at(entry_b, now), &lane)),
         1,
         "confirmed absorbed custody reduces only the matching entry's capacity"
     );
@@ -1635,7 +1635,7 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
         .quarantined_correction_negative_capacity(&key.id, 0)
         .unwrap();
     assert_eq!(
-        exact_count(&capacity, &cohort_model(BudgetEra::at(entry_b, now), &lane)),
+        exact_count(&capacity, &cohort_lane(BudgetEra::at(entry_b, now), &lane)),
         1
     );
 }
@@ -1668,8 +1668,8 @@ async fn exact_scale_six_adjustment_survives_store_readback() {
     )]);
     let adj = super::super::Adjustment {
         key_id: &key.id,
-        pool: "",
-        model: MODEL,
+        set: "",
+        lane: MODEL,
         entry_era: 0,
         entry_id: era.entry_id,
         rate_card_epoch_ms: now * 1000,
@@ -1681,7 +1681,7 @@ async fn exact_scale_six_adjustment_survives_store_readback() {
         .unwrap()
         .unwrap();
     let rows = store.ledger().get_usage(&key.id, 0).await.unwrap();
-    let raw = rows.models.iter().find(|row| row.model == MODEL).unwrap();
+    let raw = rows.lanes.iter().find(|row| row.lane == MODEL).unwrap();
     assert_eq!(raw.scale, 6);
     assert_eq!(
         raw.usage_units[busbar_contract::records::UNIT_INPUT],
