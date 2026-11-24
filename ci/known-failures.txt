@@ -1,6 +1,5 @@
 # Ratchet (FLOW v2, D-RC-WAIVER): failing test ids. Baseline 405 (run 37494, 2026-11-22 23:56); now exactly the ids failing in run 38331 (integration fccfd567): 93; less the three perf caps that moved to the non-gating perf-caps job (ci/perf-cap-tests.txt): 90.
 # Green-for-merge = compiles, nothing outside this list fails, and nothing on this list passes. The list only shrinks. Empty = true green.
-busbar-ci-checks::bin/busbar-ci-checks::no_serde_json::no_serde_json_tests::no_first_party_code_names_serde_json_outside_the_wave_3_list
 busbar-ci-checks::real_tree::core_tree_has_zero_boundary_findings
 busbar-default::bin/busbar::distribution::admin_application_admin_openapi_route_parity::test_admin_v1_openapi_paths_all_resolve
 busbar-default::bin/busbar::distribution::admin_effect_authority::actual_store_queued_effect_rechecks_revoked_provider_and_preserves_committed_receipt
@@ -18,5 +17,4 @@ busbar-default::e2e_xdialect::e2e_xdialect_decisions
 busbar-default::e2e_xdialect::e2e_xdialect_llm
 busbar-default::e2e_xdialect::e2e_xdialect_mcp
 busbar-default::e2e_xdialect::e2e_xdialect_streaming
-busbar-default::one_path::verify_every_plane
 busbar-default::secret_source_scan::every_linked_door_plane_is_driven
