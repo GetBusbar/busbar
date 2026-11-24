@@ -14,7 +14,6 @@
 //! ACCEPTED (the disk lane does not sync). Nothing of the old `deliver(h, stream, batch)` shape, its time-derived
 //! `op_id` or its `_reserved` field is read here.
 
-use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
@@ -56,8 +55,6 @@ pub const RETRY_AFTER_CLAMP_S: u64 = 300;
 pub const RESEND_BASE: Duration = Duration::from_millis(250);
 /// Exponential backoff is capped independently of a backend's Retry-After hint.
 const RESEND_CAP: Duration = Duration::from_secs(60);
-/// A hook scrape of an instance that mounts no hook scope.
-const NO_HOOK_FAMILIES: &str = "this instance renders no hook families";
 /// A request on a mounted export route that is none of the instance's snapshot scopes: a MIN-3
 /// export instance answers only its declared scopes ([`PortDoor::render_scope`]).
 pub(crate) const SERVES_NO_ROUTES: &str = "a MIN-3 export instance serves no routes of its own";
@@ -983,29 +980,6 @@ impl PortDoor {
             families,
             &self.shared.label,
         )
-    }
-
-    /// Render the hook `families` (`/metrics/hooks`) as this instance's exposition text.
-    ///
-    /// # Errors
-    /// The instance mounts no hook scope, or the port refused or failed the render.
-    pub fn scrape_hooks(&self, families: &[Family]) -> Result<Vec<u8>, Cow<'static, str>> {
-        let binding = self.shared.binding.load_full();
-        if !binding
-            .port
-            .scopes()
-            .iter()
-            .any(|s| s.scope == x::SCOPE_HOOKS)
-        {
-            return Err(Cow::Borrowed(NO_HOOK_FAMILIES));
-        }
-        crate::off_path::export_pump::render(
-            &*binding.port,
-            x::SCOPE_HOOKS,
-            families,
-            &self.shared.label,
-        )
-        .map_err(Cow::Owned)
     }
 
     /// Report one host-side capture refusal or integrity failure with its exact classification.
