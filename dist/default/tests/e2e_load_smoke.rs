@@ -25,7 +25,7 @@
 //!
 //! 1. [`WARM`] calls warm the node (perf-bar warms with 200), then the node rests [`REST`] and its
 //!    resident memory (`VmRSS` of `/proc/<pid>/status`) is read: the warm reading.
-//! 2. For [`LOAD`] the clients call `POST /v1/chat/completions` back to back, every
+//! 2. For the load window (60 s; `BUSBAR_LOOP_WINDOW_S` shortens it in the dev loop) the clients call `POST /v1/chat/completions` back to back, every
 //!    [`STREAM_EVERY`]th call streamed (`stream: true`, usage included). Every answer is `200`
 //!    (zero 5xx, zero other refusals), every streamed answer reaches `data: [DONE]`, and no client
 //!    sees a connection error (refused connect, reset, early close, read timeout of [`READ_TIMEOUT`]).
@@ -61,8 +61,6 @@ use e2e_support::{bearer, chat_answer, dechunk, Deployment};
 
 /// Kept-alive clients calling at once (the brief's c=8; the perf-bar CPU-per-request cell's c=8).
 const CLIENTS: usize = 8;
-/// How long the clients call back to back.
-const LOAD: Duration = Duration::from_secs(60);
 /// Every this-many-th call of a client is a streamed call (a quarter of the load streams).
 const STREAM_EVERY: usize = 4;
 /// Calls that warm the node before the warm reading (perf-bar warms with 200).
@@ -412,6 +410,8 @@ impl Summary {
 #[test]
 fn e2e_load_smoke_sixty_seconds_at_c8_is_served_whole_and_memory_is_given_back() {
     let upstream = kept_alive_upstream();
+    // The 60 s windows read BUSBAR_LOOP_WINDOW_S (unset = the full 60 s).
+    let load = common::loop_window();
     let node = Deployment::new("load-smoke")
         .keyless_provider("mock", "openai", &format!("http://127.0.0.1:{upstream}"))
         .section(&pools())
@@ -447,7 +447,7 @@ fn e2e_load_smoke_sixty_seconds_at_c8_is_served_whole_and_memory_is_given_back()
             .collect()
     };
     // 1. Warm, rest, read.
-    let warm_tallies = run(Duration::from_secs(60), Some(WARM.div_ceil(CLIENTS)));
+    let warm_tallies = run(load, Some(WARM.div_ceil(CLIENTS)));
     let Summary {
         calls,
         statuses,
@@ -466,7 +466,7 @@ fn e2e_load_smoke_sixty_seconds_at_c8_is_served_whole_and_memory_is_given_back()
 
     // 2. A minute of sustained load.
     let started = Instant::now();
-    let tallies = run(LOAD, None);
+    let tallies = run(load, None);
     let loaded_for = started.elapsed();
     let end = resident(node.pid());
     let Summary {
@@ -500,7 +500,7 @@ fn e2e_load_smoke_sixty_seconds_at_c8_is_served_whole_and_memory_is_given_back()
 
     assert!(
         statuses.keys().all(|status| *status == 200),
-        "every call of {LOAD:?} of load at c={CLIENTS} is served 200 (zero 5xx, zero refusals): \
+        "every call of {load:?} of load at c={CLIENTS} is served 200 (zero 5xx, zero refusals): \
          statuses {statuses:?} of {calls} calls; first refusals {refused:?}"
     );
     assert_eq!(
@@ -513,7 +513,7 @@ fn e2e_load_smoke_sixty_seconds_at_c8_is_served_whole_and_memory_is_given_back()
     );
     assert!(
         end < warm + LOAD_GROWTH_BOUND,
-        "the node's resident memory grew {:.1} MiB under {LOAD:?} of load ({:.1} MiB warm, {:.1} MiB \
+        "the node's resident memory grew {:.1} MiB under {load:?} of load ({:.1} MiB warm, {:.1} MiB \
          at the end), not under {:.1} MiB (1.5.5's 13.6 MiB growth from idle to sustained load, \
          times {HEADROOM})",
         mib(end.saturating_sub(warm)),
