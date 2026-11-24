@@ -289,17 +289,31 @@ impl RecoveryAdmin<'_> {
 }
 
 impl GovState {
-    /// Every selected recovery event, a snapshot taken under the book's lock. Off the request
-    /// path: read by boot attach, the operator recovery list, raw and correction recovery resume,
-    /// and the background flushers' custody capture.
-    pub(crate) fn selected_recovery_events(&self) -> Vec<RecoveryEvent> {
-        let events: Vec<RecoveryEvent> = self
+    /// Every selected recovery event, shared, a snapshot taken under the book's lock (XRAY2-8).
+    /// The book holds each selected event behind an `Arc` and replaces it, never mutates it, so
+    /// the snapshot is one allocation and a reference count per operation: no event (payload
+    /// included) is copied, whatever the size of the book. A selection that moves after the
+    /// snapshot is a new `Arc` in the book; the snapshot keeps the event it saw, exactly as a
+    /// copy taken at the same instant would. Off the request path: read by boot attach, raw and
+    /// correction recovery resume, and the background flushers' custody capture.
+    pub(crate) fn selected_recovery_snapshot(&self) -> Vec<std::sync::Arc<RecoveryEvent>> {
+        let entries = self
             .recovery_book
             .entries
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .values()
-            .filter_map(|entry| entry.selected.clone())
+            .unwrap_or_else(|p| p.into_inner());
+        let mut events = Vec::with_capacity(entries.len());
+        events.extend(entries.values().filter_map(|entry| entry.selected.clone()));
+        events
+    }
+
+    /// Every selected recovery event, copied out of [`Self::selected_recovery_snapshot`]. Off the
+    /// request path: the operator recovery list and tests; no flusher tick reads it.
+    pub(crate) fn selected_recovery_events(&self) -> Vec<RecoveryEvent> {
+        let events: Vec<RecoveryEvent> = self
+            .selected_recovery_snapshot()
+            .iter()
+            .map(|event| (**event).clone())
             .collect();
         #[cfg(test)]
         crate::governance::recovery::note_book_event_clones(events.len());
@@ -310,7 +324,7 @@ impl GovState {
     /// replayed selections: verify each selected operation's origin and restore its custody,
     /// then forget every confirmed one. Off the request path: called once, at boot attach.
     pub(crate) async fn restore_selected_recoveries(&self) -> RecordStoreResult<()> {
-        for event in self.selected_recovery_events() {
+        for event in self.selected_recovery_snapshot() {
             self.validate_recovery_origin(&event).await?;
             match event.kind {
                 RecoveryKind::Correction => self.restore_correction_recovery(&event)?,
@@ -320,7 +334,7 @@ impl GovState {
             }
         }
 
-        for event in self.selected_recovery_events() {
+        for event in self.selected_recovery_snapshot() {
             self.forget_confirmed_recovery(event.operation_id);
         }
         Ok(())
