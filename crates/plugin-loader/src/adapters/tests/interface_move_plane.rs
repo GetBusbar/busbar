@@ -7,10 +7,12 @@
 //! meant; a new record decodes exactly once per answer, with its stated bounds.
 
 use crate::adapters::plane::{
-    decode_answer, decode_describe, Call, DescribeInvalid, PlaneDescribe,
+    decode_answer, decode_describe, retired_word, Call, DescribeInvalid, PlaneDescribe,
+    RetiredRefusals, RetiredWord,
 };
+use busbar_plugin_abi::fail::FaultReason;
 use busbar_plugin_abi::plane::{self as p, tag as t};
-use busbar_plugin_abi::records::{Records, Reply, Writer};
+use busbar_plugin_abi::records::{RecErr, Records, Reply, Writer};
 use busbar_ports::codec::fallback_usage::Declaration;
 
 // Row 8: the SIGN intent (SignRec { check, flags } + payload), retired by the move.
@@ -28,6 +30,12 @@ const WK_LIFETIME: u16 = 0x0204;
 const ESTIMATED: u32 = 2;
 const FLOOR: u32 = 3;
 const THIRTY_DAYS_S: u32 = 2_592_000;
+// Row 1-I: the selected-session words, by number: SELECTED_RESOURCE, PREPARED_ESTIMATES, PREPARED_ESTIMATE,
+// ATTEMPT_USAGE, ATTEMPT_USAGE_END (answer records) and D_ATTEMPT_CLASS (describe); and the two fact bits.
+const SELECTED_SESSION_RECORDS: [u16; 5] = [0x0160, 0x0161, 0x0162, 0x0163, 0x0164];
+const D_ATTEMPT_CLASS: u16 = 0x0198;
+const FB_ATTEMPT_USAGE: u32 = 1 << 1;
+const FB_PREPARED_ESTIMATES: u32 = 1 << 2;
 
 /// The number of items `r` decodes to as an answer of `call`, or the fault.
 fn decoded(call: Call, r: &Reply) -> Result<usize, busbar_plugin_abi::fail::FaultReason> {
@@ -208,6 +216,11 @@ fn a_work_open_states_its_run_lifetime_within_thirty_days() {
 
 /// A describe of one admitted route and one usage class whose reserved word is `word`.
 fn usage_class(word: u32) -> Result<PlaneDescribe, DescribeInvalid> {
+    decode_describe(Records::new(class_describe(word).as_bytes()), p::ALL, 0)
+}
+
+/// The items of [`usage_class`]'s describe.
+fn class_describe(word: u32) -> Reply {
     let mut r = Reply::new();
     r.put_pod(
         t::D_ROUTE_CALLER,
@@ -237,7 +250,7 @@ fn usage_class(word: u32) -> Result<PlaneDescribe, DescribeInvalid> {
     body.extend_from_slice(&f64::NAN.to_le_bytes());
     body.extend_from_slice(b"tokens.in");
     r.put(t::D_USAGE_CLASS, &body).unwrap();
-    decode_describe(Records::new(r.as_bytes()), p::ALL, 0)
+    r
 }
 
 #[test]
@@ -251,4 +264,69 @@ fn a_usage_class_states_whether_its_price_is_optional() {
         DescribeInvalid("describe.usage_class"),
         "no other flag"
     );
+}
+
+/// Row 1-I: the selected-session words leave the plane interface. Their numbers are on the plane's retired lists
+/// (never reused), an answer stating one is refused as the plane fault it already is, and the refusal is coded as
+/// a retired word (BUSBAR-7115), never read as what it once meant.
+#[test]
+fn the_selected_session_words_are_retired_and_refused_as_retired() {
+    for tag in SELECTED_SESSION_RECORDS
+        .into_iter()
+        .chain([D_ATTEMPT_CLASS])
+    {
+        assert!(
+            p::RETIRED_TAGS.contains(&tag),
+            "{tag:#06x} is on the plane retired list"
+        );
+    }
+    assert!(p::RETIRED_VALUES.contains(&("FB_ATTEMPT_USAGE", FB_ATTEMPT_USAGE)));
+    assert!(p::RETIRED_VALUES.contains(&("FB_PREPARED_ESTIMATES", FB_PREPARED_ESTIMATES)));
+    for tag in SELECTED_SESSION_RECORDS {
+        let mut r = Reply::new();
+        r.put(tag, &[0u8; 24]).unwrap();
+        assert_eq!(
+            retired_word(Records::new(r.as_bytes())),
+            Some(RetiredWord::Tag(tag)),
+            "{tag:#06x} is coded as a retired word"
+        );
+    }
+    for tag in [0x0160u16, 0x0161, 0x0163, 0x0164] {
+        let mut r = Reply::new();
+        r.put(tag, &[0u8; 24]).unwrap();
+        assert_eq!(
+            decoded(Call::Piece(p::FROM_UPSTREAM), &r),
+            Err(FaultReason::BadRecords(RecErr::Unknown(tag))),
+            "{tag:#06x} is a plane fault"
+        );
+    }
+}
+
+/// Row 1-I: a describe stating D_ATTEMPT_CLASS is refused as a retired item, whatever else it states.
+#[test]
+fn a_describe_stating_an_attempt_class_is_refused_as_retired() {
+    let mut r = class_describe(0);
+    r.put(D_ATTEMPT_CLASS, b"tokens.in").unwrap();
+    assert_eq!(
+        decode_describe(Records::new(r.as_bytes()), p::ALL, 0).err(),
+        Some(DescribeInvalid("describe.retired"))
+    );
+}
+
+/// J3: each plane instance counts its own coded refusals (BUSBAR-7115 / 7116), so one noisy plane hides no other
+/// instance's first refusal: an instance's first refusal is always logged, then each power of two of its count.
+#[test]
+fn each_instance_counts_its_own_coded_refusals_and_logs_its_first() {
+    let (noisy, quiet) = (RetiredRefusals::new(), RetiredRefusals::new());
+    let logged: Vec<bool> = (0..5).map(|_| noisy.count()).collect();
+    assert_eq!(
+        logged,
+        [true, true, false, true, false],
+        "the 1st, 2nd and 4th refusal of an instance are logged"
+    );
+    assert!(
+        quiet.count(),
+        "another instance's first refusal is always logged"
+    );
+    assert_eq!((noisy.total(), quiet.total()), (5, 1));
 }
