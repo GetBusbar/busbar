@@ -455,7 +455,7 @@ fn guard(cx: &Cx<'_>, tx: &mut Tx<'_>, moves: u32) -> Option<Decision> {
     let g = cx.inst.cfg.guard;
     let mut row = tx
         .get(DIR, &guard_key())
-        .and_then(|raw| GuardRow::decode(&raw))
+        .and_then(|raw| GuardRow::decode(raw))
         .unwrap_or_default();
     if cx.now < row.released_until_s {
         return None;
@@ -614,7 +614,7 @@ async fn apply_op(cx: &Cx<'_>, tx: &mut Tx<'_>, a: ApplyNeed<'_>) -> Result<Deci
     let Some(raw) = tx.get(DIR, &key) else {
         return Ok(Decision::domain(dir::NOT_FOUND));
     };
-    let old = decoded(&raw)?;
+    let old = decoded(raw)?;
     if a.expected_version != 0 && a.expected_version != old.version {
         return Ok(Decision::domain(dir::PRECONDITION));
     }
@@ -821,7 +821,7 @@ async fn delete(
     let Some(raw) = tx.get(DIR, &key) else {
         return Ok(Decision::domain(dir::NOT_FOUND));
     };
-    let rec = decoded(&raw)?;
+    let rec = decoded(raw)?;
     if expected_version != 0 && expected_version != rec.version {
         return Ok(Decision::domain(dir::PRECONDITION));
     }
@@ -927,7 +927,7 @@ pub(super) async fn release(cx: &Cx<'_>, for_s: u64, admin: &str) -> Result<Guar
         tx.read(vec![(DIR, guard_key())]).await?;
         let mut row = tx
             .get(DIR, &guard_key())
-            .and_then(|raw| GuardRow::decode(&raw))
+            .and_then(|raw| GuardRow::decode(raw))
             .unwrap_or_default();
         row.moved = 0;
         row.released_until_s = cx.now.saturating_add(for_s);

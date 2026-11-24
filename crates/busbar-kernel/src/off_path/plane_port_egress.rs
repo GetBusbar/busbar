@@ -177,7 +177,7 @@ impl SeatMemberSet {
         self.members.iter().map(|member| member.need).chain(
             self.routes
                 .values()
-                .flat_map(|route| route.rides.iter().map(|(need, _)| *need)),
+                .flat_map(|route| route.rides.keys().copied()),
         )
     }
 

@@ -192,7 +192,7 @@ fn plane_remainder_in<'de, D: Deserializer<'de>>(
     // Each core word leaves its place and the plane's keys keep their written order.
     let mut take = |key: &str| {
         let pairs = map.as_mut()?;
-        let at = busbar_contract::yaml::Index::position(key, &**pairs)?;
+        let at = busbar_contract::yaml::Index::position(key, pairs)?;
         Some(pairs.remove(at).1)
     };
     let fail = |key: &str, e: busbar_contract::yaml::Error| {

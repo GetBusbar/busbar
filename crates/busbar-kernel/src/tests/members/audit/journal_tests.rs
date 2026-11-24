@@ -868,7 +868,8 @@ fn the_delegate_tail_is_sealed_journalled_digested_and_bound_to_the_mint_row() {
     assert!(AuditChain::verify_chain(std::slice::from_ref(&back)).is_ok());
     assert_ne!(delegated.hash, plain.hash, "the tail cannot be dropped");
     // Changing any one member of the tail breaks the sealed digest.
-    let tampered: [(&str, fn(&mut DelegateFacts)); 7] = [
+    type Tamper = (&'static str, fn(&mut DelegateFacts));
+    let tampered: [Tamper; 7] = [
         ("id", |d| d.id.push('x')),
         ("chain id", |d| d.chain[0].push('x')),
         ("chain dropped", |d| d.chain.clear()),

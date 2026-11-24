@@ -53,10 +53,6 @@ pub struct TestUnits {
     pub groups: Vec<&'static str>,
 
     pub capped: Option<AdmitLease>,
-
-    pub resolved: Option<Vec<u8>>,
-
-    pub tap_faults: Mutex<Vec<(u32, &'static str)>>,
 }
 
 impl Default for TestUnits {
@@ -78,8 +74,6 @@ impl Default for TestUnits {
             seated_principals: Mutex::new(Vec::new()),
             groups: Vec::new(),
             capped: None,
-            resolved: None,
-            tap_faults: Mutex::new(Vec::new()),
         }
     }
 }
@@ -175,8 +169,6 @@ fn seated<S: busbar_contract::caps::Step>(
         Err(refusal) => SeatVerdict::refuse(token, refusal),
     }
 }
-
-const TAP_FAULT_PROTOCOL: &str = "plane-driver-test";
 
 /// The fixture's own step answers, which its seats and unit ends hand out.
 impl TestUnits {
@@ -305,15 +297,6 @@ impl TestUnits {
 
     fn evidence(&self, _ctx: &UnitCtx) -> Evidence {
         self.evidence.clone()
-    }
-
-    fn resolved(&self, _ctx: &UnitCtx) -> Option<Vec<u8>> {
-        self.resolved.clone()
-    }
-
-    fn usage_tap_fault(&self, _ctx: &UnitCtx, dialect: u32, reason: &'static str) {
-        self.tap_faults.lock().unwrap().push((dialect, reason));
-        busbar_kernel::snapshot::usage_tap_fault(TAP_FAULT_PROTOCOL, reason);
     }
 }
 

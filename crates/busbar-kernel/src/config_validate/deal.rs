@@ -31,7 +31,7 @@ pub fn is_reserved(key: &str) -> bool {
 /// holds at the block's top are refused, and a member set may take the word of a member-set setting (`tier`, `work`,
 /// `breaker`, ...) as its name, as a 1.5.5 member set could.
 #[must_use]
-pub fn is_reserved_in(section: &str, key: &str) -> bool {
+fn is_reserved_in(section: &str, key: &str) -> bool {
     if section == busbar_contract::section::RESERVED_POOLS_KEY {
         crate::config::prepass::section_core_words(section).contains(&key)
             || crate::config::prepass::PLANE_RATE_CARD_KEYS.contains(&key)
