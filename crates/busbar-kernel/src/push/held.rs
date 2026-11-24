@@ -97,6 +97,12 @@ const SEAL_INFO: &[u8] = b"busbar.plane-push-target.v1";
 const IV: usize = 16;
 const MAC: usize = 32;
 
+/// Anonymous PUSH_TARGET SETs a DATA unit refused, process-wide (monotonic).
+#[must_use]
+pub fn anonymous_sets_refused() -> u64 {
+    0
+}
+
 /// Where the held targets' audit rows go (the audit ring; a test captures them).
 pub type AuditSink = Arc<dyn Fn(AuditRowInput) + Send + Sync>;
 

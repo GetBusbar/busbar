@@ -2432,6 +2432,20 @@ async fn native_data_push_names_a_held_target_only() {
     }
 }
 
+/// Designer 2A L3: the anonymous caller's PUSH_TARGET that ends a DATA unit's session is counted (and reported,
+/// log line and `plane_push_held_refused` row, at most once a window with the count of repeats).
+/// The counter is process-wide and monotonic: other tests may only raise it.
+#[tokio::test]
+async fn an_anonymous_push_target_refusal_is_counted() {
+    let before = crate::push::held::anonymous_sets_refused();
+    written_on_a_data_unit(Write::PushTarget, true, DataOutcome::NotDriven).await;
+    let after = crate::push::held::anonymous_sets_refused();
+    assert!(
+        after > before,
+        "the anonymous SET refusal is counted ({before} -> {after})"
+    );
+}
+
 /// A DATA request's RENDEZVOUS on a route that declares D_ROUTE_MEDIA (one accept, its mirrored remote leg):
 /// the caller's one offer (RV_ACCEPT) is taken and held by the pending screen until admission. An RV_REMOTE
 /// with no leg mirroring the accepted offer (none is opened here), one with no accept before it, a second
