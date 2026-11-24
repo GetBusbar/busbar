@@ -44,7 +44,7 @@ use busbar_ports::codec::plane::{
 };
 use busbar_ports::plane::{MemberSetAnswer, ObservedAnswer, TrustAnswer, TrustItem, WorkAnswer};
 
-use super::plane_judge::PlaneJudge;
+use super::plane_judge::{JudgeAllowance, PlaneJudge};
 use super::port_channels::{ChannelAttach, ChannelHost, Channels, Held};
 use super::port_services::{MediaHeld, ObservationIn, Services};
 use super::port_session::{Answer, Calls, Effects, SessionError, Task, Violation};
@@ -2442,6 +2442,8 @@ pub struct KernelIntents<R: PluginRecords> {
     /// The instance's routes that declare D_ROUTE_MEDIA, with their declarations: an offer is accepted and a
     /// leg dialled only on one of them. Empty (the default): no route opens a media session.
     media_routes: Box<[(u32, busbar_ports::plane::RouteMedia)]>,
+    /// This instance's own JUDGE lookup allowance and audit window, made here at instance open (no lock).
+    judge_allowance: JudgeAllowance,
 }
 
 /// Decides WORK intents (§12.24).
@@ -2593,6 +2595,7 @@ impl<R: PluginRecords> KernelIntents<R> {
         signals: Arc<dyn SessionSignals>,
         who: Namespace,
     ) -> Self {
+        let judge_allowance = JudgeAllowance::new(&who.name);
         Self {
             records,
             push,
@@ -2603,6 +2606,7 @@ impl<R: PluginRecords> KernelIntents<R> {
             retain_max: 0,
             admin_routes: Box::default(),
             media_routes: Box::default(),
+            judge_allowance,
         }
     }
 
@@ -2833,7 +2837,15 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
                 .clone()
                 .unwrap_or_else(PlaneJudge::unavailable);
             judge
-                .judge_as(who.instance, dest, class, flags, who.deadline)
+                // The intent's one clock reading (`who.mono_ns`) is the allowance's time: none is read here.
+                .judge_as(
+                    &self.judge_allowance,
+                    who.mono_ns,
+                    dest,
+                    class,
+                    flags,
+                    who.deadline,
+                )
                 .await
         })
     }
