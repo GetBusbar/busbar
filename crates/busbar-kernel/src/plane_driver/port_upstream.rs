@@ -916,8 +916,15 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
     if let (Some(caller), true) = (caller, fed.asked.switched) {
         // The caller has its 101 (handed out by the step above): the rest of this attempt is the session.
         let asked = std::mem::take(&mut fed.asked);
-        let relayed =
-            super::port_duplex::relay(task, &mut reply.rest, caller, asked, effects).await?;
+        let relayed = super::port_duplex::relay(
+            task,
+            &mut reply.rest,
+            caller,
+            asked,
+            effects,
+            resolver.and_then(Resolver::books),
+        )
+        .await?;
         fed.began = true;
         fed.gone = relayed.gone;
         return Ok(fed);
