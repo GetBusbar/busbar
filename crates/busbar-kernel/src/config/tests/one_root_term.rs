@@ -438,14 +438,21 @@ fn section_upstream_credentials_default_is_judged_at_resolve() {
                 "a section default that names no mode is refused: {errors}"
             );
         }
-        for mode in ["passthrough", "connection"] {
-            let errors = refused(section, mode);
-            assert!(
-                errors.contains(&format!("`{section}.{KEY}`"))
-                    && errors.contains("honoured by nothing"),
-                "on a plane no catalog serves, any mode but `own` is refused: {errors}"
-            );
-        }
+        // SEC-01: `passthrough` is refused for what it would send (the caller's busbar credential to a
+        // third-party upstream), naming the place and the remedy.
+        let errors = refused(section, "passthrough");
+        assert!(
+            errors.contains(&format!(
+                "`{section}.{KEY}: passthrough` would send the caller's credential to this plane's upstream"
+            )) && errors.contains("Use `own`"),
+            "on a plane no catalog serves, `passthrough` is refused with the remedy: {errors}"
+        );
+        let errors = refused(section, "connection");
+        assert!(
+            errors.contains(&format!("`{section}.{KEY}`"))
+                && errors.contains("honoured by nothing"),
+            "on a plane no catalog serves, a `connection` default is refused: {errors}"
+        );
         resolve(section, "own")
             .unwrap_or_else(|errors| panic!("`{section}.{KEY}: own` is accepted: {errors}"));
     }
