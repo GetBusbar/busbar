@@ -315,8 +315,7 @@ async fn reload_refuses_a_retired_rate_field_and_keeps_the_running_card() {
         ),
     )
     .unwrap();
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
+    let rules = Arc::clone(&before.root_rules);
     let refused = match busbar_kernel::appbuild::load_config_from_disk_judged(
         &config_path,
         Some(&providers_path),
