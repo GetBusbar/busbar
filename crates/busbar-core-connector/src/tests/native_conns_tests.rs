@@ -135,7 +135,7 @@ fn loopback(target: &str, _: u32, _: Judged) -> Option<Result<SocketAddr, Verdic
             .parse::<SocketAddr>()
             .ok()
             .filter(|address| address.ip().is_loopback())
-            .ok_or(busbar_contract::abi::host::service::DEST_UNRESOLVABLE),
+            .ok_or(busbar_contract::services::codes::service::DEST_UNRESOLVABLE),
     )
 }
 
@@ -1113,7 +1113,7 @@ mod pool_posture_and_joins {
         );
         judge.answer(
             &name,
-            Err(busbar_contract::abi::host::service::DEST_METADATA),
+            Err(busbar_contract::services::codes::service::DEST_METADATA),
         );
         assert_eq!(
             read_now(&c, leader).map(|read| read.map(drop)),
@@ -2240,7 +2240,9 @@ fn judged_by(judge: &Arc<PendingJudge>) -> Connector {
                 judge.asked.lock().unwrap().push(dest.to_owned());
                 match dest.parse::<SocketAddr>() {
                     Ok(addr) if addr.ip().is_loopback() => Some(Ok(addr)),
-                    Ok(_) => Some(Err(busbar_contract::abi::host::service::DEST_METADATA)),
+                    Ok(_) => Some(Err(
+                        busbar_contract::services::codes::service::DEST_METADATA,
+                    )),
                     Err(_) => {
                         judge.pended.lock().unwrap().push((dest.to_owned(), done));
                         None
@@ -2874,7 +2876,7 @@ async fn a_target_the_guard_refuses_never_reaches_the_proxy() {
     assert!(read_now(&connector, conn).is_pending());
     judge.answer(
         "internal.test:80",
-        Err(busbar_contract::abi::host::service::DEST_INTERNAL),
+        Err(busbar_contract::services::codes::service::DEST_INTERNAL),
     );
     assert_eq!(
         read_now(&connector, conn).map(|read| read.map(|_| ())),
@@ -3957,7 +3959,9 @@ mod native_exchange {
             Arc::new(
                 move |_: &str, _: u32, _: Judged| -> Option<Result<SocketAddr, Verdict>> {
                     seen.fetch_add(1, Ordering::SeqCst);
-                    Some(Err(busbar_contract::abi::host::service::DEST_UNRESOLVABLE))
+                    Some(Err(
+                        busbar_contract::services::codes::service::DEST_UNRESOLVABLE,
+                    ))
                 },
             ),
             None,
@@ -4056,7 +4060,9 @@ mod native_exchange {
         );
         assert!(wakes.lock().unwrap().is_empty(), "nothing woke it yet");
         let refuse = pended.lock().unwrap().take().expect("the judgement pended");
-        refuse(Err(busbar_contract::abi::host::service::DEST_METADATA));
+        refuse(Err(
+            busbar_contract::services::codes::service::DEST_METADATA,
+        ));
         assert_eq!(
             *wakes.lock().unwrap(),
             vec![(OWNER, 42)],
@@ -5007,7 +5013,7 @@ fn declared_through(judge: &Arc<PendingJudge>, proxy: Option<(&str, u16)>) -> Co
 /// `Refused` for a guard refusal, each with the reason of its kind (`conns::pended_verdict`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pended_judgement_keeps_resolution_faults_distinct_from_refusals() {
-    use busbar_contract::abi::host::service::{
+    use busbar_contract::services::codes::service::{
         DEST_INTERNAL, DEST_METADATA, DEST_NO_ADDRESSES, DEST_UNRESOLVABLE,
     };
     let judge = Arc::new(PendingJudge::default());
@@ -5044,7 +5050,7 @@ async fn a_pended_judgement_keeps_resolution_faults_distinct_from_refusals() {
 /// refusal of busbar's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_name_that_does_not_resolve_fails_the_exchange_and_is_never_a_refusal() {
-    use busbar_contract::abi::host::service::DEST_UNRESOLVABLE;
+    use busbar_contract::services::codes::service::DEST_UNRESOLVABLE;
     let judge = Arc::new(PendingJudge::default());
     let connector = declared_through(&judge, None);
     let conn = connector
@@ -5076,7 +5082,9 @@ async fn a_name_that_does_not_resolve_fails_the_exchange_and_is_never_a_refusal(
 /// policy: pended (the read is `Fault`) and answered at once alike.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refusal_names_the_hop_that_failed() {
-    use busbar_contract::abi::host::service::{DEST_INTERNAL, DEST_METADATA, DEST_UNRESOLVABLE};
+    use busbar_contract::services::codes::service::{
+        DEST_INTERNAL, DEST_METADATA, DEST_UNRESOLVABLE,
+    };
     let far = TcpListener::bind("127.0.0.1:0").unwrap();
     let target = format!("http://{}/v1", far.local_addr().unwrap());
 
@@ -5149,7 +5157,7 @@ async fn a_refusal_names_the_hop_that_failed() {
 /// target. The cause is the proxy's stage either way, so no provider is charged.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_proxy_judgement_refusal_keeps_its_typed_answer() {
-    use busbar_contract::abi::host::service::{DEST_METADATA, DEST_UNRESOLVABLE};
+    use busbar_contract::services::codes::service::{DEST_METADATA, DEST_UNRESOLVABLE};
     let far = TcpListener::bind("127.0.0.1:0").unwrap();
     let target = format!("http://{}/v1", far.local_addr().unwrap());
     let judge = Arc::new(PendingJudge::default());
