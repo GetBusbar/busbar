@@ -50,7 +50,6 @@ crates/busbar-contract/tests/layout_fingerprint.rs
 crates/busbar-contract/tests/layout_golden.rs
 crates/busbar-contract/tests/open_transport_claims.rs
 crates/busbar-contract/tests/p_item_refusal_reason_collapse.rs
-crates/busbar-contract/tests/plane_streaming_media.rs
 crates/busbar-contract/tests/transport_registry.rs
 crates/busbar-contract/tests/zero_declarations.rs
 crates/busbar-core-admin/src/metrics_text.rs

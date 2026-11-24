@@ -6,7 +6,7 @@
 //! The value is little-endian u32 version, count, then count triples (kind, mode, parent).
 //! Mode 1 is upsert, 2 append; parent `u32::MAX` means none. All indices are local to
 //! this instance's record kinds. Unknown versions, fields and modes fail admission.
-//! Retention remains the neutral `PlaneTail::record_retentions` declaration.
+//! Retention remains the neutral [`RecordRetention`](super::RecordRetention) declaration.
 
 /// Record identity behavior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
