@@ -244,10 +244,19 @@ impl SecureVec {
 
     /// Make room for `add` more bytes after `end`: compact when at least half the used span is
     /// consumed, else grow geometrically into a fresh zeroed block.
+    ///
+    /// The fit check stays inline; the move or growth is [`SecureVec::grow`], out of line (D11).
     fn room(&mut self, add: usize) -> Result<(), Overflow> {
         if self.end.checked_add(add).ok_or(Overflow)? <= self.v.len() {
             return Ok(());
         }
+        self.grow(add)
+    }
+
+    /// The cold half of [`SecureVec::room`]: `end + add` does not fit the zeroed extent, so the
+    /// live bytes are compacted to the front or copied into a fresh zeroed block.
+    #[inline(never)]
+    fn grow(&mut self, add: usize) -> Result<(), Overflow> {
         let live = self.len();
         let need = live.checked_add(add).ok_or(Overflow)?;
         if self.head >= live && need <= self.v.len() {
@@ -326,6 +335,9 @@ impl Zeroize for SecureVec {
 
 /// Only the live bytes need the wipe: outside `[head, end)` is zero by construction.
 impl Drop for SecureVec {
+    /// Out of line (D11): one wipe body instead of a copy in the drop glue of every type that
+    /// holds a buffer; the wipe itself is a `memset` call either way.
+    #[inline(never)]
     fn drop(&mut self) {
         wipe(&mut self.v[self.head..self.end]);
         wiped_drop();
@@ -411,6 +423,10 @@ fn wipe(s: &mut [u8]) {
 /// (`_dl_runtime_resolve`) saves q0..q7 on the stack. `black_box` keeps the compiler from turning this
 /// loop back into a `memcpy` or a vector loop, so at most one byte is ever in a register. Every copy of
 /// bytes into custody (this crate's, the contract's, the plugin ABI's) goes through here.
+///
+/// Never inlined (D11 + RETRO-WRITE-ROW-RESIDUE): ONE copy of the loop in the binary, so every
+/// custody site runs the same audited bytes and none can be re-vectorised at an inlining site.
+#[inline(never)]
 pub fn copy_bytes(into: &mut [u8], from: &[u8]) {
     for (to, byte) in into.iter_mut().zip(from) {
         *to = std::hint::black_box(*byte);
@@ -419,6 +435,7 @@ pub fn copy_bytes(into: &mut [u8], from: &[u8]) {
 
 /// Move `v[head..end]` to `v[..end - head]` one byte at a time (see [`copy_bytes`]). Front to back, so
 /// an overlapping move (`head < end - head`) reads each byte before it is overwritten.
+#[inline(never)]
 fn shift_front(v: &mut [u8], head: usize, end: usize) {
     for at in head..end {
         v[at - head] = std::hint::black_box(v[at]);
