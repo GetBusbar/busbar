@@ -13,7 +13,7 @@ const SOURCES: [(&str, &str); 3] = [
 ];
 
 /// Functions that reach no backend primitive, so need no gate.
-const UNGATED: [(&str, &str); 5] = [
+const UNGATED: [(&str, &str); 8] = [
     ("module_version", "a constant string"),
     ("supports", "a table of algorithm names"),
     (
@@ -25,6 +25,15 @@ const UNGATED: [(&str, &str); 5] = [
         "install",
         "moves a ticketer made behind the gate into a config",
     ),
+    (
+        "digest",
+        "work::digest, a test-support counter bumped by hashes already behind the gate",
+    ),
+    (
+        "bytes",
+        "work::bytes, a test-support counter bumped by hashes already behind the gate",
+    ),
+    ("read", "work::read, loads the test-support digest counters"),
 ];
 
 /// Every `pub fn` with a body of its own (rustfmt layout: the signature's last line ends in `{`)
