@@ -501,6 +501,14 @@ fn bind(app: &crate::state::App, opened: &OpenedAuth) -> Result<(), String> {
     bind_native_logins(app, std::iter::once(("corp-sso", opened)))
 }
 
+/// [`bind`] with hosted credential sign-in offered, as the held LDAP pin bump offers it.
+fn bind_offering_credential(app: &crate::state::App, opened: &OpenedAuth) -> Result<(), String> {
+    crate::auth::login::bind_native_logins_offering_credential(
+        app,
+        std::iter::once(("corp-sso", opened)),
+    )
+}
+
 /// FINISH-g4-plugin-login (A): a native image's provider that asks for hosted login
 /// (`browser_login`) builds a button whose door is EMPTY until the root binds the generation's
 /// opened instance to it. Unbound, it is hidden from the chooser and every step answers NotRun
@@ -566,12 +574,14 @@ fn a_redirect_login_image_binds_as_redirect() {
     assert_eq!(login_methods(&app).count(), 1);
 }
 
-/// (B): a credential image binds as a credential method.
+/// (B): a credential image binds as a credential method where hosted credential sign-in is offered
+/// (the held LDAP pin bump; refused on this branch, see the round 4 (8) test below).
 #[test]
 fn a_credential_login_image_binds_as_credential() {
     let methods = login(&native_hosted_login()).expect("builds");
     let app = app_with(methods, Some("https://busbar.example"));
-    bind(&app, &opened(FB_LOGIN_CREDENTIAL, M_LOGIN)).expect("a credential image binds");
+    bind_offering_credential(&app, &opened(FB_LOGIN_CREDENTIAL, M_LOGIN))
+        .expect("a credential image binds");
     let view = login_method(&app, "corp-sso").expect("bound and shown");
     assert_eq!(view.login_kind, LoginKind::Credential);
 }
@@ -734,7 +744,7 @@ fn a_redirect_login_whose_settings_declare_no_origin_refuses_the_bind() {
     ))
     .expect("builds");
     let app = app_with(built, Some("https://busbar.example"));
-    bind(&app, &opened(FB_LOGIN_CREDENTIAL, M_LOGIN))
+    bind_offering_credential(&app, &opened(FB_LOGIN_CREDENTIAL, M_LOGIN))
         .unwrap_or_else(|refusal| panic!("a credential login refused: {refusal}"));
 }
 

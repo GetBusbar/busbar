@@ -8,7 +8,7 @@ slug: docs/1.6/errors/BUSBAR-3178
 
 ## What it means
 
-A provider has a `browser_login` block, but this generation opened no auth instance for it, its `kind: auth` image declares no login (M_LOGIN with FB_LOGIN_REDIRECT or FB_LOGIN_CREDENTIAL), its login facts are invalid, or the method is already bound to another auth instance. The generation is refused at bind, so no sign-in button is shown that cannot be completed. Boot is refused; a reload or apply keeps the generation already serving. The message names `identity-providers.<name>.browser_login` and the cause.
+A provider has a `browser_login` block, but this generation opened no auth instance for it, its `kind: auth` image declares no login (M_LOGIN with FB_LOGIN_REDIRECT or FB_LOGIN_CREDENTIAL), its login facts are invalid, its image offers a credential (form) login, which this release does not serve as hosted sign-in (LDAP's is held until the plugin version with its TLS-only bind and no-enumeration fixes ships), or the method is already bound to another auth instance. The generation is refused at bind, so no sign-in button is shown that cannot be completed. Boot is refused; a reload or apply keeps the generation already serving. The message names `identity-providers.<name>.browser_login` and the cause.
 
 ## How to fix it
 

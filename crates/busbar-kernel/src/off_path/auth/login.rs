@@ -131,11 +131,13 @@ pub(crate) fn declared_origins(
 /// [`crate::auth::login::bind_native_logins`]: every method of `methods` is checked against
 /// `public_url` and its opened instance first, and only when all pass is each bound, so a refused
 /// generation binds nothing. A method already bound to the same port stays bound; one bound to
-/// another port refuses.
+/// another port refuses. A credential (form) login refuses unless `offer_credential`
+/// ([`crate::auth::login::CREDENTIAL_LOGIN_OFFERED`]).
 pub(crate) fn bind<'a>(
     methods: &LoginMethods,
     public_url: Option<&str>,
     opened: impl Iterator<Item = (&'a str, &'a crate::auth::native_chain::OpenedAuth)>,
+    offer_credential: bool,
 ) -> Result<(), String> {
     use busbar_plugin_abi::auth::M_LOGIN;
 
@@ -182,6 +184,19 @@ pub(crate) fn bind<'a>(
                 ));
             }
         };
+        if kind == busbar_contract::auth::LoginKind::Credential && !offer_credential {
+            return Err(browser_login_refusal(
+                &crate::diagnostics::CONFIG_BROWSER_LOGIN_PLUGIN,
+                name,
+                &format!(
+                    "the `kind: auth` image '{}' offers a credential (form) login, and this \
+                     release does not serve hosted credential sign-in (LDAP) until the plugin \
+                     version with its TLS-only bind and no-enumeration fixes ships; remove \
+                     `browser_login` to use '{name}' as a verifier only",
+                    instance.who.plugin
+                ),
+            ));
+        }
         if kind == busbar_contract::auth::LoginKind::Redirect && method.authorize_origins.is_empty()
         {
             return Err(browser_login_refusal(

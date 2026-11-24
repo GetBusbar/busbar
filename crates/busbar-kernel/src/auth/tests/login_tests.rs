@@ -280,7 +280,8 @@ fn bound_app(port: Arc<RecordingPort>) -> App {
         out_of_process: false,
         limits: Default::default(),
     };
-    bind_native_logins(&app, std::iter::once((METHOD, &opened))).expect("the fake port binds");
+    bind_native_logins_offering_credential(&app, std::iter::once((METHOD, &opened)))
+        .expect("the fake port binds");
     app
 }
 

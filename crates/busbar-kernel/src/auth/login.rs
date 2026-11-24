@@ -281,7 +281,29 @@ pub fn bind_native_logins<'a>(
     app: &App,
     opened: impl Iterator<Item = (&'a str, &'a OpenedAuth)>,
 ) -> Result<(), String> {
-    crate::off_path::auth::login::bind(&app.login_methods, app.public_url.as_deref(), opened)
+    crate::off_path::auth::login::bind(
+        &app.login_methods,
+        app.public_url.as_deref(),
+        opened,
+        CREDENTIAL_LOGIN_OFFERED,
+    )
+}
+
+/// FINISH-g4 point 8 (designer 2, 13:51): whether hosted credential (form) sign-in, LDAP's, is
+/// offered. `false` while the LDAP plugin's TLS-only bind and no-enumeration fixes sit on an
+/// unmerged plugin branch: the auth ABI carries no login contract version core could require, so
+/// the bind refuses `browser_login` for every credential login image (BUSBAR-3178). The held pin
+/// bump (engine `g4/ldap-pin-held`) sets it `true` with the pin that carries the fixes.
+pub const CREDENTIAL_LOGIN_OFFERED: bool = false;
+
+/// [`bind_native_logins`] with hosted credential sign-in offered, as the held LDAP pin bump will
+/// offer it: the kernel's own tests of the credential door run against it.
+#[cfg(test)]
+pub(crate) fn bind_native_logins_offering_credential<'a>(
+    app: &App,
+    opened: impl Iterator<Item = (&'a str, &'a OpenedAuth)>,
+) -> Result<(), String> {
+    crate::off_path::auth::login::bind(&app.login_methods, app.public_url.as_deref(), opened, true)
 }
 
 /// One hosted-login method: its admitted presentation and login classification.

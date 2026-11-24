@@ -112,7 +112,9 @@ fn native_serving(tag: &str, methods: &[(&str, bool)]) -> native_admin::AdminSer
 /// `future`'s output, or the message it panicked with. The serving fixture `expect`s every boot
 /// and reload step, so a generation the product refuses surfaces as that step's panic, whose
 /// message carries the refusal text.
-async fn panic_of<F: std::future::Future + Unpin>(mut future: F) -> Result<F::Output, String> {
+pub(super) async fn panic_of<F: std::future::Future + Unpin>(
+    mut future: F,
+) -> Result<F::Output, String> {
     std::future::poll_fn(move |cx| {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             std::future::Future::poll(std::pin::Pin::new(&mut future), cx)
