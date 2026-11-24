@@ -100,6 +100,12 @@ struct Backend {
     commit_byte_limit: std::sync::atomic::AtomicUsize,
     /// How many commits `commit_byte_limit` refused.
     overloaded: std::sync::atomic::AtomicUsize,
+    /// AF2 F1: the request size this store INSTANCE accepts when below what it declares (an input
+    /// budget under its `max_out`; 0: as declared). A larger commit is SENT and answered a capacity
+    /// refusal before anything applies, which the plugin store adapter maps to `Failure::Refused`.
+    accepted_byte_limit: std::sync::atomic::AtomicUsize,
+    /// How many commits `accepted_byte_limit` refused.
+    capacity_refused: std::sync::atomic::AtomicUsize,
 }
 impl PersistenceBackend for Backend {
     fn info(&self) -> BackendInfo {
@@ -217,6 +223,22 @@ impl PersistenceBackend for Backend {
             {
                 self.overloaded.fetch_add(1, Ordering::SeqCst);
                 return Box::pin(async { Err(Failure::Overloaded) });
+            }
+        }
+        let accepted = self.accepted_byte_limit.load(Ordering::SeqCst);
+        if accepted != 0 {
+            let mut out =
+                busbar_plugin_abi::host_side::out_bufs::BufQueues::global().acquire(accepted);
+            if busbar_ports::codec::store::encode_candidate(
+                &mut out,
+                &prepared,
+                &key,
+                &busbar_contract::plugin::TestKernelSeal,
+            )
+            .is_err()
+            {
+                self.capacity_refused.fetch_add(1, Ordering::SeqCst);
+                return Box::pin(async { Err(Failure::Refused) });
             }
         }
         let sent = {
@@ -1811,6 +1833,83 @@ async fn groups_are_cut_to_the_store_declared_commit_bound_and_none_is_refused_o
             "every append encodes within the declared bound"
         );
     }
+    assert!(runs.iter().all(|run| owner.is_confirmed(run).unwrap()));
+}
+
+/// AF2 F1 (M16 reads only the declared `max_out`; a per-instance bound is interface row 12b, not
+/// built): a store instance that accepts less than it declares answers a capacity refusal
+/// (`Failure::Refused`) before anything applies. That is a DEFINITE no-apply, never in doubt: the
+/// flush fails `Backend(Refused)`, no line is written, the journal is not failed, and once the store
+/// accepts the group every run commits exactly once.
+#[tokio::test]
+async fn a_store_accepting_less_than_it_declares_refuses_with_no_effect_and_a_later_flush_commits_once(
+) {
+    let backend = Arc::new(Backend::default());
+    backend
+        .commit_byte_limit
+        .store(256 * 1024, Ordering::SeqCst);
+    backend
+        .accepted_byte_limit
+        .store(64 * 1024, Ordering::SeqCst);
+    let store = CoreStore::attach(
+        backend.clone(),
+        WriterAuthority {
+            writer_epoch: 2,
+            writer: [4; 16],
+            execution_epoch: 3,
+        },
+        Limits {
+            pending_operations: 8,
+            conflict_retries: 1,
+            scan_items: 4,
+            scan_bytes: 1024 * 1024,
+        },
+    )
+    .await
+    .unwrap();
+    let owner = RuntimeJournal::open(
+        Arc::new(store),
+        7,
+        BufferBudget {
+            records: 64,
+            bytes: 1024 * 1024,
+        },
+    )
+    .await
+    .unwrap();
+    let runs: Vec<_> = (0..3u8)
+        .map(|n| {
+            owner
+                .stage_run(&[busbar_kernel_wal::Entry::new(
+                    RecordClass::Transaction,
+                    vec![n; 100 * 1024],
+                )])
+                .unwrap()
+        })
+        .collect();
+    appended(&backend);
+    assert_eq!(
+        owner.flush().await,
+        Err(RuntimeError::Backend(Failure::Refused)),
+        "a capacity refusal is a definite no-apply, not Pending"
+    );
+    assert!(backend.capacity_refused.load(Ordering::SeqCst) >= 1);
+    assert_eq!(backend.overloaded.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        appended(&backend).iter().map(record_puts).sum::<usize>(),
+        0,
+        "nothing applied"
+    );
+    assert_eq!(owner.failed(), None, "the journal is not failed");
+    assert!(runs.iter().all(|run| !owner.is_confirmed(run).unwrap()));
+
+    backend.accepted_byte_limit.store(0, Ordering::SeqCst);
+    owner.flush().await.unwrap();
+    assert_eq!(
+        appended(&backend).iter().map(record_puts).sum::<usize>(),
+        3,
+        "every run committed exactly once"
+    );
     assert!(runs.iter().all(|run| owner.is_confirmed(run).unwrap()));
 }
 
