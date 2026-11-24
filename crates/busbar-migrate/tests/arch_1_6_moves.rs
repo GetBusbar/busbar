@@ -222,7 +222,7 @@ fn arch_1_6_moves_a_1_5_5_config_to_the_plane_owned_shapes() {
 fn with_oauth_as(public_url: Option<&str>, issuer: &str) -> String {
     let public_url = public_url.map_or_else(String::new, |url| format!("public_url: {url}\n"));
     format!(
-        "listen: 0.0.0.0:8080\n{public_url}auth:\n  chain: [keys]\noauth_as:\n  issuer: {issuer}\n  \
+        "listen: 0.0.0.0:8080\n{public_url}auth:\n  chain: [keys]\nissuer:\n  issuer: {issuer}\n  \
          key_id: as-1\n  default_grant: [read]\n  access_token_ttl_secs: 600\n  fapi2: true\n\
          store:\n  module: memory\n"
     )
