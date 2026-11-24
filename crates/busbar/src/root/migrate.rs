@@ -1110,18 +1110,13 @@ type Held = (
 /// The planned document, as the converting boot judges it: each operator definition's 1.5.5
 /// `token:` stands as the `settings: {sha256}` step 5 writes in its place, so the document is
 /// judged as the stamped boot judges it rather than refused for the `token:` the write replaces.
-/// `judge` sees the digest of no token ([`busbar_migrate::VALIDATE_DIGEST`], never a resolved
-/// value); the reference is put back untouched afterwards, for step 5 to resolve through the opened
-/// secret instances.
+/// Judgement retains the authored settings and defaults a missing digest to
+/// [`busbar_migrate::VALIDATE_DIGEST`]. It restores the reference for step 5 to resolve through
+/// the opened secret instances.
 pub(crate) fn judged_with_operator_digest<R>(
     cfg: &mut busbar_kernel::config::RootCfg,
     judge: impl FnOnce(&busbar_kernel::config::RootCfg) -> R,
 ) -> R {
-    fn digest() -> busbar_contract::plugin_settings::Settings {
-        let mut settings = busbar_contract::plugin_settings::Settings::default();
-        settings.default_text("sha256", busbar_migrate::VALIDATE_DIGEST.to_owned());
-        settings
-    }
     fn swap(
         module: &str,
         token: &mut Option<busbar_contract::secret_ref::SecretRef>,
@@ -1130,7 +1125,15 @@ pub(crate) fn judged_with_operator_digest<R>(
         if token.is_none() || !busbar_kernel::config::names_operator(module.trim()) {
             return None;
         }
-        Some((token.take(), std::mem::replace(settings, digest())))
+        let defaults =
+            busbar_contract::plugin_settings::Settings::from(serde_json::Map::from_iter([(
+                "sha256".to_owned(),
+                busbar_migrate::VALIDATE_DIGEST.into(),
+            )]));
+        let judged = defaults
+            .edit(settings, &[])
+            .expect("an edit with no removals cannot conflict");
+        Some((token.take(), std::mem::replace(settings, judged)))
     }
     let mut defs = Vec::new();
     for (index, def) in cfg.identity_providers.values_mut().enumerate() {

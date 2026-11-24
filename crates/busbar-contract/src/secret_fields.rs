@@ -84,13 +84,11 @@ pub fn undeclared_refusal(field: &str, plugin: &str) -> String {
 #[must_use]
 pub fn declared_literal(tree: &Value, declared: &[String]) -> Option<String> {
     declared.iter().find_map(|path| {
-        let segs: Vec<&str> = path.split('.').collect();
-        let mut found = Vec::new();
-        named(tree, &segs, &mut Vec::new(), &mut found);
-        found
-            .into_iter()
-            .find(|at| at_mut_ref(tree, at).is_some_and(|v| !v.is_null() && !is_reference(v)))
-            .map(|at| at.join("."))
+        positions(tree, path, PathView::Authored, |value, view| {
+            !value.is_null() && (view == PathView::Escaped || !is_reference(value))
+        })
+        .first()
+        .map(|at| at.join("."))
     })
 }
 
@@ -225,9 +223,9 @@ pub fn lend<T: Zeroize, E>(
             out.push(exact(path, taken)?);
         }
         for path in paths.iter().filter(|p| is_wildcard(p)) {
-            let segs: Vec<&str> = path.split('.').collect();
-            let mut found = Vec::new();
-            matches(block, &segs, &mut Vec::new(), &mut found);
+            let found = positions(block, path, PathView::Stored, |value, _| {
+                value.is_string() || is_reference(value)
+            });
             for at in found {
                 let Some(slot) = at_mut(block, &at) else {
                     continue;
@@ -251,24 +249,14 @@ pub fn lend<T: Zeroize, E>(
 /// Every position (its segments) under `v` that the declared `path` names and that holds a secret
 #[must_use]
 pub fn declared_references(v: &Value, path: &str) -> Vec<Vec<String>> {
-    let segs: Vec<&str> = path.split('.').collect();
-    let mut found = Vec::new();
-    matches(v, &segs, &mut Vec::new(), &mut found);
-    found.retain(|at| at_mut_ref(v, at).is_some_and(is_reference));
-    found
+    positions(v, path, PathView::Authored, |value, view| {
+        view == PathView::Authored && is_reference(value)
+    })
 }
 
 /// The value at the position `at` of `v`, to change it.
 pub fn value_at_mut<'v>(v: &'v mut Value, at: &[String]) -> Option<&'v mut Value> {
     at_mut(v, at)
-}
-
-fn at_mut_ref<'v>(v: &'v Value, at: &[String]) -> Option<&'v Value> {
-    at.iter().try_fold(v, |v, k| match v {
-        Value::Object(m) => m.get(k),
-        Value::Array(a) => k.parse::<usize>().ok().and_then(|i| a.get(i)),
-        _ => None,
-    })
 }
 
 /// Remove and answer the value at the exact `.`-separated `path` of `v`, if set. An array
@@ -287,27 +275,65 @@ fn take_path(v: &mut Value, path: &str) -> Option<Value> {
     }
 }
 
-/// Every position under `v` that `segs` names and that holds a string or a reference, in
-fn matches(v: &Value, segs: &[&str], at: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
-    let mut found = Vec::new();
-    named(v, segs, at, &mut found);
-    out.extend(found.into_iter().filter(|p| {
-        at_mut_ref(v, &p[at.len()..]).is_some_and(|x| x.is_string() || is_reference(x))
-    }));
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PathView {
+    Authored,
+    // An escape was crossed. Every descendant is owner data, even a reference-shaped object.
+    Escaped,
+    // Lending takes physical slots, including ordinary members named 'literal' in owner data.
+    Stored,
 }
 
-/// Every position under `v` that `segs` names, whatever it holds, in document order.
-fn named(v: &Value, segs: &[&str], at: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
-    let Some((head, rest)) = segs.split_first() else {
-        out.push(at.clone());
+fn positions(
+    value: &Value,
+    path: &str,
+    view: PathView,
+    accept: impl Fn(&Value, PathView) -> bool,
+) -> Vec<Vec<String>> {
+    let mut found = Vec::new();
+    named(
+        value,
+        &path.split('.').collect::<Vec<_>>(),
+        &mut Vec::new(),
+        view,
+        &mut |value, at, view| {
+            if accept(value, view) {
+                found.push(at.to_vec());
+            }
+        },
+    );
+    found
+}
+
+// Follow the declared path in the shape the owner receives. A singleton literal marker adds
+// no path segment, and only the first escape outside an escaped subtree has host meaning.
+fn named(
+    mut value: &Value,
+    segments: &[&str],
+    at: &mut Vec<String>,
+    mut view: PathView,
+    visit: &mut impl FnMut(&Value, &[String], PathView),
+) {
+    let Some((head, rest)) = segments.split_first() else {
+        visit(value, at, view);
         return;
     };
+    if view == PathView::Authored && !at.is_empty() {
+        if let Some(inner) = value
+            .as_object()
+            .filter(|m| m.len() == 1)
+            .and_then(|m| m.get(LITERAL_KEY))
+        {
+            value = inner;
+            view = PathView::Escaped;
+        }
+    }
     let mut step = |k: String, item: &Value| {
         at.push(k);
-        named(item, rest, at, out);
+        named(item, rest, at, view, visit);
         at.pop();
     };
-    match v {
+    match value {
         Value::Object(m) => {
             for (k, item) in m {
                 if *head == WILDCARD || *head == k.as_str() {
@@ -327,7 +353,7 @@ fn named(v: &Value, segs: &[&str], at: &mut Vec<String>, out: &mut Vec<Vec<Strin
     }
 }
 
-/// The value at the position `at` (as [`matches`] answers it).
+/// The value at the matched position `at`.
 fn at_mut<'v>(v: &'v mut Value, at: &[String]) -> Option<&'v mut Value> {
     at.iter().try_fold(v, |v, k| match v {
         Value::Object(m) => m.get_mut(k),
