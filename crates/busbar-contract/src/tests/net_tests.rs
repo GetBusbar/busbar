@@ -795,3 +795,17 @@ fn reserved_v4_and_siit_translated_v6_are_judged_internal() {
         "SIIT ::ffff:0:8.8.8.8 is public"
     );
 }
+
+#[test]
+fn direct_network_authority_normalizes_ipv6_address_spelling() {
+    use super::canonical_network_authority;
+    for authority in ["[2001:DB8:0:0:0:0:0:1]:443", "[2001:db8::1]:443"] {
+        assert_eq!(
+            canonical_network_authority(authority, None).as_deref(),
+            Some("[2001:db8::1]:443"),
+        );
+    }
+    for authority in ["[gateway.example]:443", "[192.0.2.1]:443"] {
+        assert!(canonical_network_authority(authority, None).is_none());
+    }
+}
