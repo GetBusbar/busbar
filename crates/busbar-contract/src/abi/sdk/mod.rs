@@ -8,7 +8,6 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 
 pub mod digest;
-pub mod door;
 pub mod expiry;
 pub mod inspection_wire;
 pub mod plane;
