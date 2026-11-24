@@ -319,6 +319,20 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
     };
     let paths: BTreeSet<&String> = documented.keys().map(|(_, p)| p).collect();
     let unmatched = format!("{PREFIX}/no-such-admin-route/resolve");
+    // The documented probe and scrape paths (`/healthz`, `/metrics`, ...) sit outside the admin
+    // surface. A method nothing mounts there is no admin route miss (the admin surface's 404
+    // envelope) but the admin listener's unrouted answer (listener_native_unrouted.rs: no data
+    // chain on this listener, so every caller receives the one unverified answer). Each path is
+    // compared against the control of its own side, so the root side is still held to the exact
+    // unrouted answer and a documented root path answering it is still a phantom.
+    let unmatched_root = "/no-such-admin-listener-route/resolve".to_owned();
+    let unmatched_of = |path: &str| -> String {
+        if path.starts_with(PREFIX) {
+            unmatched.clone()
+        } else {
+            unmatched_root.clone()
+        }
+    };
 
     // The admin gate spends a principal's mutation budget BEFORE routing, failed attempts and 405s
     // included (docs/admin-api.md: config 10/min, CRUD 60/min, plugin-inspect 30/min, per
@@ -356,8 +370,10 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
             *spent[at].entry(class).or_insert(0) += 1;
             at
         };
-        for m in METHODS {
-            plan.insert((m.to_string(), unmatched.clone()), assign(m, &unmatched));
+        for control in [&unmatched, &unmatched_root] {
+            for m in METHODS {
+                plan.insert((m.to_string(), control.clone()), assign(m, control));
+            }
         }
         for path in &paths {
             for m in METHODS {
@@ -414,18 +430,28 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
             .unwrap_or_else(|| panic!("the census planned no principal for {op:?}"))
     };
 
-    let mut fallback: BTreeMap<&str, (u16, String)> = BTreeMap::new();
-    for m in METHODS {
-        let token = &tokens[principal_of(&(m.to_string(), unmatched.clone()))];
-        fallback.insert(m, ask(addr, token, m, &unmatched).await);
+    let mut fallback: BTreeMap<(&str, String), (u16, String)> = BTreeMap::new();
+    for control in [&unmatched, &unmatched_root] {
+        for m in METHODS {
+            let token = &tokens[principal_of(&(m.to_string(), control.clone()))];
+            fallback.insert((m, control.clone()), ask(addr, token, m, control).await);
+        }
     }
     assert_eq!(
-        fallback["GET"].0, 404,
+        fallback[&("GET", unmatched.clone())].0,
+        404,
         "the unmatched-path control is the router's 404"
     );
+    for m in METHODS {
+        let (status, body) = &fallback[&(m, unmatched_root.clone())];
+        assert!(
+            (400..500).contains(status),
+            "{m} {unmatched_root}: the admin listener's unrouted control serves nothing: {status} {body}"
+        );
+    }
     // Diagnostic: the fallback each method answers, so a mismatch below can be read against it.
-    for (m, (status, body)) in &fallback {
-        eprintln!("OpenAPI census unmatched-path fallback {m}: {status} {body}");
+    for ((m, control), (status, body)) in &fallback {
+        eprintln!("OpenAPI census unmatched-path fallback {m} {control}: {status} {body}");
     }
 
     let mut failures: Vec<String> = Vec::new();
@@ -465,7 +491,7 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
                 continue;
             }
             let Some(statuses) = documented.get(&op) else {
-                if answer.0 != 405 && !is_fallback(&answer, &fallback[m]) {
+                if answer.0 != 405 && !is_fallback(&answer, &fallback[&(m, unmatched_of(path))]) {
                     failures.push(format!(
                         "{m} {path} is NOT documented but the router serves it ({}): {}",
                         answer.0, answer.1
@@ -478,7 +504,7 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
                 probed.insert(op.clone()),
                 "documented operation probed twice: {op:?}"
             );
-            if is_fallback(&answer, &fallback[m]) {
+            if is_fallback(&answer, &fallback[&(m, unmatched_of(path))]) {
                 failures.push(format!(
                     "{m} {path} is documented but the router answers its unmatched-path \
                      fallback: nothing serves it (phantom endpoint)"
