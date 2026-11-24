@@ -4,8 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use busbar_contract::abi::mechanism::rendering::render;
-use busbar_contract::abi::sdk::door::{abi_str, statement};
+use busbar_artifact_metadata::rendering::{write, ReadBlob};
 use busbar_contract::kinds::codes::KindCode;
 use busbar_contract::plugin_settings::sugar_words::{SECTION_CONSUMED, SECTION_DECLARING};
 
@@ -46,47 +45,99 @@ fn picked(sel: &[Selected], cands: &[Candidate]) -> Vec<(String, String)> {
 /// `extensions` blob (each list omitted when empty).
 fn rendered(
     kind: KindCode,
-    name: &'static str,
-    sections: &'static [busbar_contract::abi::mechanism::door::Section],
-    secret_refs: &'static [busbar_contract::abi::mechanism::call::AbiStr],
+    name: &str,
+    sections: &[(&str, u32)],
+    secret_refs: &[&str],
     extensions: &[u8],
 ) -> Vec<u8> {
-    use busbar_contract::abi::mechanism::call::{Blob, BLOB_OCTETS};
-    let mut st = busbar_contract::abi::mechanism::door::Statement {
-        kind: kind as u32,
-        ..statement(name, "1.0.0", 1)
-    };
-    if !sections.is_empty() {
-        st.sections = sections.as_ptr();
-        st.sections_len = sections.len();
-    }
-    if !secret_refs.is_empty() {
-        st.secret_refs = secret_refs.as_ptr();
-        st.secret_refs_len = secret_refs.len();
-    }
+    let mut st = stated(kind, name);
+    st.sections = sections
+        .iter()
+        .map(|(section, flags)| ((*section).to_owned(), *flags))
+        .collect();
+    st.secret_refs = secret_refs.iter().map(|r| (*r).to_owned()).collect();
     if !extensions.is_empty() {
-        st.extensions = Blob {
-            fmt: BLOB_OCTETS,
-            flags: 0,
-            len: extensions.len(),
-            ptr: extensions.as_ptr(),
-        };
+        st.extensions = octets(extensions);
     }
-    // SAFETY: the lists are `'static` slices of their stated counts and `extensions` outlives the call.
-    unsafe { render(&st) }.unwrap()
+    render(&st)
 }
 
 /// The Statement rendering of a plane plugin `p` 1.0.0 stating `needs`.
-fn rendered_needs(needs: &'static [busbar_contract::abi::host::conn::connector::Need]) -> Vec<u8> {
-    let st = busbar_contract::abi::mechanism::door::Statement {
-        kind: KindCode::Plane as u32,
-        needs: needs.as_ptr(),
-        needs_len: needs.len(),
-        ..statement("p", "1.0.0", 1)
-    };
-    // SAFETY: the list is a `'static` array of its stated count; any blob a need carries points
-    // at `'static` bytes of its stated length.
-    unsafe { render(&st) }.unwrap()
+fn rendered_needs(needs: Vec<ReadNeed>) -> Vec<u8> {
+    let mut st = stated(KindCode::Plane, "p");
+    st.needs = needs;
+    render(&st)
+}
+
+/// The blob `fmt` with no flags and no bytes (`BLOB_ABSENT` is the absent blob).
+fn empty_blob(fmt: u32) -> ReadBlob {
+    ReadBlob {
+        fmt,
+        flags: 0,
+        bytes: Vec::new(),
+    }
+}
+
+/// An octets blob carrying `bytes`.
+fn octets(bytes: &[u8]) -> ReadBlob {
+    ReadBlob {
+        fmt: busbar_contract::abi::mechanism::call::BLOB_OCTETS,
+        flags: 0,
+        bytes: bytes.to_vec(),
+    }
+}
+
+/// The statement of a `kind` plugin `name` 1.0.0 with an in-flight bound of 1 and every list empty
+/// (what the fixtures' plugins state unless a fixture sets a list).
+fn stated(kind: KindCode, name: &str) -> Read {
+    Read {
+        mechanism_version: busbar_artifact_metadata::versions::MECHANISM.raw(),
+        kind: kind as u32,
+        kind_abi: 0,
+        max_inflight: 1,
+        name: name.into(),
+        version: "1.0.0".into(),
+        families: Vec::new(),
+        diag_ids: Vec::new(),
+        kind_tail_size: 0,
+        kind_tail: Vec::new(),
+        extensions: empty_blob(busbar_artifact_metadata::BLOB_ABSENT),
+        secret_refs: Vec::new(),
+        settings_schema: empty_blob(busbar_artifact_metadata::BLOB_ABSENT),
+        marks: 0,
+        mark_words: Vec::new(),
+        rewrites: Vec::new(),
+        sections: Vec::new(),
+        needs: Vec::new(),
+        target_from: String::new(),
+        trust_from: String::new(),
+        answers: Vec::new(),
+        claims: Vec::new(),
+        measurement_classes: Vec::new(),
+    }
+}
+
+/// The canonical Statement rendering of `st`, by the writer the native renderer
+/// (`crate::native_statement::render`) renders with.
+fn render(st: &Read) -> Vec<u8> {
+    write(st).unwrap()
+}
+
+/// A need stating only `transport` and `details` (every other field zero or empty).
+fn need_with_details(transport: &str, details: ReadBlob) -> ReadNeed {
+    ReadNeed {
+        direction: 0,
+        egress_class: 0,
+        transport: transport.into(),
+        auth: String::new(),
+        target_from: String::new(),
+        trust_from: String::new(),
+        details,
+        keep_response_headers: Vec::new(),
+        timeout_ms: 0,
+        keep_mode: 0,
+        deny_response_headers: Vec::new(),
+    }
 }
 
 /// `PluginRows`' slots over admitted dropped-in archives (their renderings are this file's).
@@ -177,42 +228,24 @@ fn a_module_of_another_kind_selects_nothing_and_the_first_candidate_answers() {
 /// The rendering of a secret plugin `the-plugin` 1.0.0 with one alias rewrite, one sugar rewrite, a
 /// declaring section `verb` and a consumed section `read-only`.
 fn the_plugin_rendering() -> Vec<u8> {
-    const REWRITES: &[busbar_contract::abi::mechanism::door::Rewrite] = &[
-        busbar_contract::abi::mechanism::door::Rewrite {
-            class: busbar_contract::plugin_settings::sugar_words::REWRITE_ALIAS,
-            _reserved: 0,
-            from: abi_str("old"),
-            to: abi_str(""),
-        },
-        busbar_contract::abi::mechanism::door::Rewrite {
-            class: busbar_contract::plugin_settings::sugar_words::REWRITE_SUGAR,
-            _reserved: 0,
-            from: abi_str("sug"),
-            to: abi_str(""),
-        },
+    let mut st = stated(KindCode::Secret, "the-plugin");
+    st.rewrites = vec![
+        (
+            busbar_contract::plugin_settings::sugar_words::REWRITE_ALIAS,
+            "old".into(),
+            String::new(),
+        ),
+        (
+            busbar_contract::plugin_settings::sugar_words::REWRITE_SUGAR,
+            "sug".into(),
+            String::new(),
+        ),
     ];
-    const SECTIONS: &[busbar_contract::abi::mechanism::door::Section] = &[
-        busbar_contract::abi::mechanism::door::Section {
-            name: abi_str("verb"),
-            flags: SECTION_DECLARING,
-            _reserved: 0,
-        },
-        busbar_contract::abi::mechanism::door::Section {
-            name: abi_str("read-only"),
-            flags: SECTION_CONSUMED,
-            _reserved: 0,
-        },
+    st.sections = vec![
+        ("verb".into(), SECTION_DECLARING),
+        ("read-only".into(), SECTION_CONSUMED),
     ];
-    let st = busbar_contract::abi::mechanism::door::Statement {
-        kind: KindCode::Secret as u32,
-        rewrites: REWRITES.as_ptr(),
-        rewrites_len: REWRITES.len(),
-        sections: SECTIONS.as_ptr(),
-        sections_len: SECTIONS.len(),
-        ..statement("the-plugin", "1.0.0", 1)
-    };
-    // SAFETY: the lists are `'static` arrays of their stated counts.
-    unsafe { render(&st) }.unwrap()
+    render(&st)
 }
 
 #[test]
@@ -247,19 +280,11 @@ fn a_candidate_reads_its_facts_off_its_rendering() {
 
 #[test]
 fn a_dropped_transport_is_selected_by_the_claims_its_rendering_states() {
-    const CLAIMS: &[busbar_contract::abi::mechanism::call::AbiStr] =
-        &[abi_str("tele"), abi_str("teles")];
-    let st = busbar_contract::abi::mechanism::door::Statement {
-        kind: KindCode::Transport as u32,
-        claims: CLAIMS.as_ptr(),
-        claims_len: CLAIMS.len(),
-        ..statement("sockets", "1.0.0", 1)
-    };
-    let dropped = |st: &busbar_contract::abi::mechanism::door::Statement| {
-        // SAFETY: the claims are a `'static` array of their stated count.
-        let stated = unsafe { render(st) }.unwrap();
+    let mut st = stated(KindCode::Transport, "sockets");
+    st.claims = vec!["tele".into(), "teles".into()];
+    let dropped = |st: &Read| {
         Candidate::from_rendering(
-            stated,
+            render(st),
             None,
             Origin::Dropped {
                 file: "sockets.tar.gz".into(),
@@ -279,8 +304,8 @@ fn a_dropped_transport_is_selected_by_the_claims_its_rendering_states() {
         vec![("sockets".to_string(), "sockets".to_string())]
     );
 
-    let cands = vec![dropped(&busbar_contract::abi::mechanism::door::Statement {
-        claims_len: 0,
+    let cands = vec![dropped(&Read {
+        claims: Vec::new(),
         ..st
     })];
     assert!(select(&u, &cands).is_empty());
@@ -349,24 +374,14 @@ fn red_an_absent_example_cdylib_panics_with_its_build_command() {
 
 #[test]
 fn a_dropped_plane_is_selected_by_a_section_that_selects_it() {
-    use busbar_contract::abi::mechanism::door::Section;
     use busbar_contract::plugin_settings::sugar_words::{SECTION_REQUIRED, SECTION_SELECTS};
-    const SECTIONS: &[Section] = &[
-        Section {
-            name: abi_str("pools"),
-            flags: SECTION_DECLARING,
-            _reserved: 0,
-        },
-        Section {
-            name: abi_str("providers"),
-            flags: SECTION_CONSUMED | SECTION_REQUIRED,
-            _reserved: 0,
-        },
-        Section {
-            name: abi_str("models"),
-            flags: SECTION_CONSUMED | SECTION_REQUIRED | SECTION_SELECTS,
-            _reserved: 0,
-        },
+    const SECTIONS: &[(&str, u32)] = &[
+        ("pools", SECTION_DECLARING),
+        ("providers", SECTION_CONSUMED | SECTION_REQUIRED),
+        (
+            "models",
+            SECTION_CONSUMED | SECTION_REQUIRED | SECTION_SELECTS,
+        ),
     ];
     let stated = rendered(KindCode::Plane, "routing-plane", SECTIONS, &[], &[]);
     let c = Candidate::from_rendering(
@@ -618,32 +633,22 @@ fn red_two_listeners_on_one_address_are_refused() {
 
 #[test]
 fn a_candidate_carries_its_statements_needs() {
-    use busbar_contract::abi::host::conn::connector::Need;
-    use busbar_contract::abi::mechanism::call::Blob;
     use busbar_contract::conn::codes::KEEP_NAMED;
-    const NEEDS: &[Need] = &[Need {
+    let needs = vec![ReadNeed {
         direction: DIRECTION_INBOUND,
         egress_class: 0,
-        transport: abi_str("scheme-a"),
-        auth: abi_str(""),
-        target_from: abi_str("ingress"),
-        trust_from: abi_str(""),
-        details: Blob {
-            fmt: 0,
-            flags: 0,
-            len: 0,
-            ptr: core::ptr::null(),
-        },
-        keep_response_headers: core::ptr::null(),
-        keep_response_headers_len: 0,
+        transport: "scheme-a".into(),
+        auth: String::new(),
+        target_from: "ingress".into(),
+        trust_from: String::new(),
+        details: empty_blob(0),
+        keep_response_headers: Vec::new(),
         timeout_ms: 0,
         keep_mode: KEEP_NAMED,
-        _reserved: 0,
-        deny_response_headers: core::ptr::null(),
-        deny_response_headers_len: 0,
+        deny_response_headers: Vec::new(),
     }];
     let c = Candidate::from_rendering(
-        rendered_needs(NEEDS),
+        rendered_needs(needs),
         None,
         Origin::Dropped {
             file: "f".into(),
@@ -722,27 +727,14 @@ fn a_literal_at_a_wildcard_declared_secret_path_is_refused_as_an_exact_one_is() 
 
 #[test]
 fn a_dropped_listener_binding_selects_its_exact_declared_claim_without_a_url() {
-    use busbar_contract::abi::mechanism::call::Blob;
     use busbar_contract::abi::transport::listener_bindings::EXT_LISTENER_BINDINGS;
-    const CLAIMS: &[busbar_contract::abi::mechanism::call::AbiStr] = &[abi_str("foreign-wire")];
     let read_candidate = |binding: &[u8]| {
         let extensions = busbar_contract::extensions::encode(&[(EXT_LISTENER_BINDINGS, binding)]);
-        let st = busbar_contract::abi::mechanism::door::Statement {
-            kind: KindCode::Transport as u32,
-            claims: CLAIMS.as_ptr(),
-            claims_len: CLAIMS.len(),
-            extensions: Blob {
-                fmt: busbar_contract::abi::mechanism::call::BLOB_OCTETS,
-                flags: 0,
-                len: extensions.len(),
-                ptr: extensions.as_ptr(),
-            },
-            ..statement("foreign-listener", "1.0.0", 1)
-        };
-        // SAFETY: the static claim list and extension buffer are live through rendering.
-        let stated = unsafe { render(&st) }.unwrap();
+        let mut st = stated(KindCode::Transport, "foreign-listener");
+        st.claims = vec!["foreign-wire".into()];
+        st.extensions = octets(&extensions);
         Candidate::from_rendering(
-            stated,
+            render(&st),
             None,
             Origin::Dropped {
                 file: "foreign-listener.tar.gz".into(),
@@ -982,32 +974,14 @@ fn a_claim_conflict_names_both_files() {
 /// blob every `Need` constructor makes is admitted.
 #[test]
 fn a_need_that_states_details_is_refused_and_a_zero_one_is_admitted() {
-    use busbar_contract::abi::host::conn::connector::Need;
-    use busbar_contract::abi::mechanism::call::{Blob, BLOB_OCTETS};
-    const BYTES: &[u8] = b"opaque";
-    const WITH_BYTES: &[Need] = &[Need {
-        transport: abi_str("scheme-a"),
-        details: Blob {
-            fmt: BLOB_OCTETS,
-            flags: 0,
-            len: BYTES.len(),
-            ptr: BYTES.as_ptr(),
-        },
-        ..Need::EMPTY
-    }];
-    const WITH_FORMAT: &[Need] = &[Need {
-        transport: abi_str("scheme-a"),
-        details: Blob {
-            fmt: BLOB_OCTETS,
-            ..Blob::ABSENT
-        },
-        ..Need::EMPTY
-    }];
-    const ZERO: &[Need] = &[Need {
-        transport: abi_str("scheme-a"),
-        ..Need::EMPTY
-    }];
-    let admitted = |needs: &'static [Need]| {
+    use busbar_contract::abi::mechanism::call::BLOB_OCTETS;
+    let with_bytes = vec![need_with_details("scheme-a", octets(b"opaque"))];
+    let with_format = vec![need_with_details("scheme-a", empty_blob(BLOB_OCTETS))];
+    let zero = vec![need_with_details(
+        "scheme-a",
+        empty_blob(busbar_artifact_metadata::BLOB_ABSENT),
+    )];
+    let admitted = |needs: Vec<ReadNeed>| {
         Candidate::from_rendering(
             rendered_needs(needs),
             None,
@@ -1017,7 +991,7 @@ fn a_need_that_states_details_is_refused_and_a_zero_one_is_admitted() {
             },
         )
     };
-    for (case, needs) in [("bytes", WITH_BYTES), ("a format", WITH_FORMAT)] {
+    for (case, needs) in [("bytes", with_bytes), ("a format", with_format)] {
         let refused = admitted(needs).map(|c| c.name);
         assert!(
             refused
@@ -1026,6 +1000,6 @@ fn a_need_that_states_details_is_refused_and_a_zero_one_is_admitted() {
             "a need whose details carry {case} is refused: {refused:?}"
         );
     }
-    let c = admitted(ZERO).expect("a need with zero details is admitted");
+    let c = admitted(zero).expect("a need with zero details is admitted");
     assert_eq!(c.needs.len(), 1);
 }
