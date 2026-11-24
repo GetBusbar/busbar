@@ -461,5 +461,5 @@ fn prepare(args: Args) -> Result<Prepared, String> {
 }
 
 #[cfg(test)]
-#[path = "tests/store_kit_run.rs"]
+#[path = "store_kit_run.rs"]
 mod tests;

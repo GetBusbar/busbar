@@ -204,6 +204,53 @@ const LIVE_AXIS_ALLOWED: &[(&str, &str)] = &[
     ),
 ];
 
+/// GROWTH-PERSISTENCE rank 7 and GROWTH-ROOT-CRATE rank 5: the store kits, the shared store
+/// conformance cases and the harness-only tools are test code. Each compiles only for tests, a
+/// test-only feature (`test-support`, `test-seal`, `store-kit`, `test-harness`) or the build script,
+/// never into a shipped binary, so its source lives under a `tests/` directory, not in product
+/// source. Each pair is (the product path it must not hold, the test path that holds it).
+const TEST_KITS: [(&str, &str); 6] = [
+    (
+        "crates/busbar-contract/src/persistence/conformance.rs",
+        "crates/busbar-contract/src/persistence/tests/conformance.rs",
+    ),
+    (
+        "crates/busbar-kernel/src/persistence/store_kit.rs",
+        "crates/busbar-kernel/src/persistence/tests/store_kit.rs",
+    ),
+    (
+        "crates/busbar-kernel/src/persistence/test_backend.rs",
+        "crates/busbar-kernel/src/persistence/tests/test_backend.rs",
+    ),
+    (
+        "crates/busbar/src/root/store_kit_run.rs",
+        "crates/busbar/src/root/tests/store_kit_runner.rs",
+    ),
+    (
+        "crates/busbar/src/root/min3_store_kit.rs",
+        "crates/busbar/src/root/tests/min3_store_kit.rs",
+    ),
+    (
+        "crates/busbar/src/test_source_gen.rs",
+        "crates/busbar/src/tests/test_source_gen.rs",
+    ),
+];
+
+#[test]
+fn test_kits_and_harness_tools_live_under_tests() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let misplaced: Vec<String> = TEST_KITS
+        .iter()
+        .filter(|(product, test)| root.join(product).exists() || !root.join(test).is_file())
+        .map(|(product, test)| format!("{product} belongs at {test}"))
+        .collect();
+    assert!(
+        misplaced.is_empty(),
+        "test kits and harness tools sit in product source:\n{}",
+        misplaced.join("\n")
+    );
+}
+
 /// SECRET-SHORTHAND-BOOT §3.4 (MR-B3): every reader takes the grammar of the read or generation it
 /// serves, passed explicitly: an admin request body its own phase 1, a generation's settings,
 /// fills, hooks, exports and plane sections that generation's grammar. None reads what the last

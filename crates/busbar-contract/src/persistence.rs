@@ -16,6 +16,7 @@ pub mod axis;
 pub mod cells;
 mod commit_key;
 #[cfg(feature = "test-seal")]
+#[path = "persistence/tests/conformance.rs"]
 pub mod conformance;
 pub mod control;
 pub mod legacy_row;

@@ -75,7 +75,7 @@ const BLOCKING: [&str; 5] = [
 ];
 
 /// (file, fn, why) of every data-path hand-off that is not on a request's path. Nothing else may hand off.
-const DATA_ALLOW: [(&str, &str, &str); 20] = [
+const DATA_ALLOW: [(&str, &str, &str); 19] = [
     (
         "crates/busbar-kernel/src/plane_driver/port_hooks/call.rs",
         "prepare",
@@ -136,11 +136,6 @@ const DATA_ALLOW: [(&str, &str, &str); 20] = [
         "crates/busbar/src/root/migrate.rs",
         "normalize_settled",
         "offline migration",
-    ),
-    (
-        "crates/busbar/src/root/store_kit_run.rs",
-        "run_kit",
-        "the store kit's own process",
     ),
     (
         "crates/busbar/src/root/exit.rs",
