@@ -1,18 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE PLANE-STATED AUDIT LIMITER (FINISH-g5-agui, designer 2 binding point 1).
+//! THE PLANE-STATED AUDIT LIMITER (FINISH-g5-agui, designer 2 binding point 1; designer 2B point 1).
 //!
 //! A plane states its refusals as AUDIT_REJECTED rows, and some of them are stated before any credential is
 //! judged (a browser line's unlisted Origin, a body that does not parse): anyone who can reach the listener
 //! would write one audit row per request. Every plane instance's stated rejected rows therefore pass the
 //! kernel's AUDIT GATE (`auth::login_limits::node::AuditGate`, the login limiter's own, with its
 //! per-minute budget and its hard bound on tracked latches): the first row of an identical (action, resource,
-//! principal) in its window is written, outcome rejected, within the instance's budget of rows per minute;
-//! every other is suppressed and counted, and the count is written as one [`ACTION_STATED_SUPPRESSED`] row
-//! (`<instance> <count>`, under [`LIMITER_PRINCIPAL`]) once its minute has passed, ahead of the instance's
-//! next stated rejected row, or when the instance closes (its driver is dropped), whichever comes
-//! first. Nothing goes silent: the rows written and the counts add up to the rows stated.
+//! principal) in its window is written, outcome rejected, within the gate's budget of rows per minute; every
+//! other is suppressed and counted, and the count is written as one [`ACTION_STATED_SUPPRESSED`] row (the
+//! count's decimal text, under the gate's [`limiter_principal`]) once its minute has passed, ahead of the
+//! gate's next stated rejected row, or when the instance closes (its driver is dropped), whichever comes
+//! first. Nothing goes silent on a graceful close: the rows written and the counts add up to the rows stated.
+//!
+//! TWO GATES PER INSTANCE, chosen by one fact already in hand, whether the session has a verified principal:
+//! [`BUDGET_ANONYMOUS`] for rows stated before any credential is judged, [`BUDGET_VERIFIED`] for rows about a
+//! verified principal. Each has its own budget, latches and count, so an anonymous caller cycling agents and
+//! actions spends only the anonymous budget and can never turn a verified principal's rejected row into a
+//! bare count.
 //!
 //! Kind-level: [`Stated`] wraps the books of every session the driver drives (`drive_session`), whatever the
 //! plane, and only the rows the plane stated in its answers reach it ([`Books::stated`]). Applied and degraded
@@ -33,19 +39,35 @@ use crate::auth::login_limits::node::AuditGate;
 /// The window an identical stated rejected row is written once in: the audit gate's minute.
 pub const STATED_WINDOW_SECS: u64 = 60;
 
-/// The action of the row that counts the stated rejected rows the limiter suppressed.
+/// The action of the row that counts the stated rejected rows a gate suppressed.
 pub const ACTION_STATED_SUPPRESSED: &str = "plane_audit_suppressed";
 
-/// The principal of the count row: the limiter, never a request's.
+/// The limiter's name, the head of the count row's principal ([`limiter_principal`]): never a request's.
 pub const LIMITER_PRINCIPAL: &str = "plane-audit-limiter";
+
+/// The gate of rows stated with no verified principal (before any credential is judged).
+pub const BUDGET_ANONYMOUS: &str = "anonymous";
+
+/// The gate of rows stated about a verified principal.
+pub const BUDGET_VERIFIED: &str = "verified";
+
+/// The principal of the count row of `instance`'s `budget` gate: `plane-audit-limiter/<instance>/<budget>`,
+/// the limiter's name as the login limiter's count row carries `login-limiter`.
+#[must_use]
+pub fn limiter_principal(instance: &str, budget: &str) -> String {
+    format!("{LIMITER_PRINCIPAL}/{instance}/{budget}")
+}
 
 /// One plane instance's stated-audit limiter: held by its driver for every request it serves.
 pub struct StatedAudits {
-    /// The instance's configured name: what the count row names.
+    /// The instance's configured name: what the count rows name.
     instance: Arc<str>,
     /// The instance's audit chain: where the count rows go.
     sink: Arc<dyn AuditSink>,
-    gate: Mutex<AuditGate>,
+    /// Rows stated with no verified principal ([`BUDGET_ANONYMOUS`]).
+    anonymous: Mutex<AuditGate>,
+    /// Rows stated about a verified principal ([`BUDGET_VERIFIED`]).
+    verified: Mutex<AuditGate>,
     /// The node's clock in whole seconds.
     clock: fn() -> u64,
 }
@@ -76,13 +98,14 @@ impl StatedAudits {
         Self {
             instance,
             sink,
-            gate: Mutex::new(AuditGate::default()),
+            anonymous: Mutex::new(AuditGate::default()),
+            verified: Mutex::new(AuditGate::default()),
             clock,
         }
     }
 
     /// One row the plane stated, under `principal` (`None` = anonymous): written to `books` unless it is a
-    /// rejected row the gate suppresses; a count the gate hands back is written to `sink` first.
+    /// rejected row its gate suppresses; a count the gate hands back is written to `sink` first.
     fn stated(
         &self,
         books: &dyn Books,
@@ -94,18 +117,29 @@ impl StatedAudits {
             write(books, sink, row, principal);
             return;
         }
-        let subject = crate::cold::plane_driver::stated_audit_subject(
-            &row.resource,
-            principal.unwrap_or(crate::auth::native_chain::ANONYMOUS),
-        );
+        let (gate, budget, who) = match principal {
+            Some(who) => (&self.verified, BUDGET_VERIFIED, who),
+            None => (
+                &self.anonymous,
+                BUDGET_ANONYMOUS,
+                crate::auth::native_chain::ANONYMOUS,
+            ),
+        };
+        let subject = crate::cold::plane_driver::stated_audit_subject(&row.resource, who);
         let now = (self.clock)();
-        let decision = self
-            .gate
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .admit(&row.action, &subject, STATED_WINDOW_SECS, now);
+        let decision = gate.lock().unwrap_or_else(PoisonError::into_inner).admit(
+            &row.action,
+            &subject,
+            STATED_WINDOW_SECS,
+            now,
+        );
         if let Some(count) = decision.summary {
-            crate::cold::plane_driver::stated_audit_suppressed(&*self.sink, &self.instance, count);
+            crate::cold::plane_driver::stated_audit_suppressed(
+                &*self.sink,
+                &self.instance,
+                budget,
+                count,
+            );
         }
         if decision.record {
             write(books, sink, row, principal);
@@ -113,18 +147,27 @@ impl StatedAudits {
     }
 }
 
-/// THE CLOSE: the instance's limiter goes with its driver (a reload that retires the instance, the node's
-/// stop); the repeats it still holds are written then as one count row, so a burst followed by silence leaves
-/// no count unwritten.
+/// THE CLOSE: the instance's limiter goes with its driver (a reload that retires the instance); the repeats
+/// each gate still holds are written then as one count row per gate, so a burst followed by silence leaves no
+/// count unwritten.
 impl Drop for StatedAudits {
     fn drop(&mut self) {
-        let count = self
-            .gate
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take_suppressed();
-        if count > 0 {
-            crate::cold::plane_driver::stated_audit_suppressed(&*self.sink, &self.instance, count);
+        for (gate, budget) in [
+            (&mut self.anonymous, BUDGET_ANONYMOUS),
+            (&mut self.verified, BUDGET_VERIFIED),
+        ] {
+            let count = gate
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take_suppressed();
+            if count > 0 {
+                crate::cold::plane_driver::stated_audit_suppressed(
+                    &*self.sink,
+                    &self.instance,
+                    budget,
+                    count,
+                );
+            }
         }
     }
 }
