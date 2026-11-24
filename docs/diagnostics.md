@@ -184,6 +184,17 @@ The durability journal refuses to stage spend (the store's in-flight queue is ex
 
 **What to do:** Check the store's latency and availability; readiness returns once the journal stages again.
 
+<a id="journal-group-refused"></a>
+### BUSBAR-1019 — The store refused a journal commit with no effect; the journal waits on it
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `journal-group-refused`
+
+The store refused a group of durability journal records with no effect: nothing was applied, no record is lost or written twice, and the journal sends the same group again on every flush. Until the store accepts it the journal does not advance, and once its flush has stalled past the stall limit money-bearing work is refused (BUSBAR-1016). The line names the node; the kind of refusal (size: the encoded commit request is larger than the request bound the store declares, so it was not sent; refused: the store refused it, for example a store instance that accepts less than the bound it declares; overloaded: the store was busy or not attached; fenced or stale: this writer's authority or its queue slot moved); the bound the store declares (declared); the encoded size of the refused request (encoded); the runs in the group; and how many groups were refused since the journal opened (refused). It is reported once per run of refusals; the next group the store applies re-arms it.
+
+**What to do:** For size or refused, the store must accept every request up to the bound it declares: raise the store's request size limit, or correct the bound its plugin declares. For overloaded, check the store's health and availability. For fenced, another writer took over this dataset; see the store's writer lines. If it repeats and the stall does not clear, keep the log lines and the store as evidence.
+
 ## 2xxx — Audit chain
 
 <a id="audit-chain-verify-failed"></a>
