@@ -240,3 +240,40 @@ fn the_pages_name_the_authorization_keys_the_code_reads_and_never_the_issuer() {
         );
     }
 }
+
+/// FINISH-g4 round 4 (8): while the LDAP plugin's fixes sit on an unmerged plugin branch, the
+/// engine refuses hosted credential (form) sign-in, so no page offers hosted LDAP sign-in: the
+/// catalog's LDAP entry does not advertise a hosted form, the CHANGELOG's hosted sign-in entry names
+/// GitHub and OIDC only, and the login sections say LDAP hosted sign-in is not offered yet.
+#[test]
+fn no_page_offers_hosted_ldap_sign_in_while_its_pin_is_held() {
+    let ldap = PLUGINS_YAML
+        .split("\n  - repo: ")
+        .find(|entry| entry.starts_with("busbar-auth-ldap\n"))
+        .expect("plugins.yaml lists busbar-auth-ldap");
+    for offer in ["browser_login", "/auth/token", "hosted"] {
+        assert!(
+            !ldap.contains(offer),
+            "plugins.yaml's LDAP entry still advertises hosted sign-in ({offer:?}): {ldap}"
+        );
+    }
+    assert!(
+        !CHANGELOG_MD.contains("Hosted GitHub, OIDC and LDAP sign-in"),
+        "CHANGELOG.md still announces hosted LDAP sign-in"
+    );
+    let held = "Hosted LDAP sign-in is not offered in this release";
+    let login = flat(section(PLUGINS_MD, "### Login-capable auth plugins"));
+    assert!(
+        login.contains(held),
+        "docs/plugins.md's login section does not say {held:?}: {login}"
+    );
+    let row = CONFIGURATION_MD
+        .lines()
+        .find(|line| line.starts_with("| `browser_login` |"))
+        .expect("docs/configuration.md has the identity-providers `browser_login` row");
+    assert!(
+        row.contains(held)
+            && !row.contains("or a username and password form for a credential plugin (LDAP)"),
+        "docs/configuration.md's `browser_login` row still offers the LDAP form: {row}"
+    );
+}

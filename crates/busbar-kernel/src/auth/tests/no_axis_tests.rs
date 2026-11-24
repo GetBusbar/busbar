@@ -924,3 +924,29 @@ fn an_oidc_redirect_login_naming_only_its_issuer_refuses_the_bind_naming_authori
     );
     assert!(login_method(&app, "corp-sso").is_none());
 }
+
+/// FINISH-g4 round 4 (8): hosted credential (form) sign-in, LDAP's, is not offered while the LDAP
+/// plugin's TLS-only bind and no-enumeration fixes sit on an unmerged plugin branch. The auth ABI
+/// carries no login contract version to require, so on this branch the bind refuses `browser_login`
+/// for every credential login image under BUSBAR-3178, naming the provider; the held pin bump
+/// (engine `g4/ldap-pin-held`) offers it again. A redirect login is unaffected.
+#[test]
+fn a_credential_login_image_is_refused_as_hosted_login_while_the_ldap_pin_is_held() {
+    let built = login(&native_hosted_login()).expect("builds");
+    let app = app_with(built, Some("https://busbar.example"));
+    let Err(refusal) = bind(&app, &opened(FB_LOGIN_CREDENTIAL, M_LOGIN)) else {
+        panic!("a credential login image bound as a hosted login");
+    };
+    assert!(
+        refusal.starts_with("BUSBAR-3178: identity-providers.corp-sso.browser_login: ")
+            && refusal.contains("credential"),
+        "the refusal is BUSBAR-3178, names the provider and the credential login: {refusal}"
+    );
+    assert!(
+        login_method(&app, "corp-sso").is_none(),
+        "no form is offered"
+    );
+    let built = login(&native_hosted_login()).expect("builds");
+    let app = app_with(built, Some("https://busbar.example"));
+    bind(&app, &opened(FB_LOGIN_REDIRECT, M_LOGIN)).expect("a redirect login still binds");
+}
