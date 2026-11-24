@@ -277,15 +277,18 @@ pub enum AuthBinding {
     Caller(crate::auth_bindings::native::CallerRouteBinding),
 }
 impl AuthBinding {
-    pub(crate) fn passthrough(&self) -> bool {
-        matches!(self, Self::Caller(_))
-            || matches!(self, Self::Configured(binding) if binding.passthrough)
-    }
+    /// The upstream credential belongs to the caller: a caller-mode binding (the verified caller's
+    /// own grant) or a configured passthrough one. Read ONLY for the breaker's reading and the
+    /// plane's TGT_CALLER_OWNED (a caller's own 401/403 is not blamed on the member); no security
+    /// decision reads it.
     pub(crate) fn credential_is_callers(&self) -> bool {
-        self.passthrough()
+        matches!(self, Self::Caller(_)) || self.forwards_caller_credential()
     }
+    /// This member forwards the credential the caller presented to Busbar: configured
+    /// `upstream_credentials: passthrough` ONLY (SEC-01). A caller-mode binding presents a grant
+    /// core holds for the caller, never the credential the caller presented.
     pub(crate) fn forwards_caller_credential(&self) -> bool {
-        self.passthrough()
+        matches!(self, Self::Configured(binding) if binding.passthrough)
     }
 }
 
@@ -678,7 +681,14 @@ struct Live {
 
     degraded: bool,
 
-    passthrough: bool,
+    /// The attempt's upstream credential belongs to the caller
+    /// ([`AuthBinding::credential_is_callers`], or a member marked passthrough): the breaker's
+    /// reading and TGT_CALLER_OWNED only.
+    callers_credential: bool,
+    /// The attempt forwards the credential the caller presented
+    /// ([`AuthBinding::forwards_caller_credential`], or a member marked passthrough): the
+    /// presentation guards and SEC-01.
+    forwards_caller_credential: bool,
 
     anchor_ms: u128,
     attempt_start_ms: u128,
@@ -938,7 +948,7 @@ struct Reading {
     member_set: Text,
     metric_member_set: Text,
     destination: DestinationId,
-    passthrough: bool,
+    callers_credential: bool,
     probe: Option<u64>,
     stated: Option<StatedLabels>,
     reason: Option<Box<str>>,
@@ -954,7 +964,7 @@ impl Reading {
             metric_member_set: EgressFarEnd::metric_member_set(&live.member_set, &live.member)
                 .clone(),
             destination: live.member.destination,
-            passthrough: live.passthrough,
+            callers_credential: live.callers_credential,
             stated: live.stated.clone(),
             reason: None,
             call: live.call,
@@ -1559,7 +1569,7 @@ impl EgressFarEnd<'_> {
         now: u64,
     ) {
         let hard = matches!(classified.disposition, Disposition::HardDown);
-        let callers_key = hard && read.passthrough;
+        let callers_key = hard && read.callers_credential;
         if !callers_key
             && self.breaker().observe_attempt(
                 &read.member_set,
@@ -1617,7 +1627,7 @@ impl EgressFarEnd<'_> {
         // hard verdict is the caller's own failure, ATT_RELAY for the breaker, whatever the breaker's table
         // would read it as, so no plane's reading lets one caller bench a member every tenant shares
         // (DESIGN-REFINE section 13).
-        if read.passthrough && stated == Some(WireFault::Hard) {
+        if read.callers_credential && stated == Some(WireFault::Hard) {
             return;
         }
         // The plane's reason, by value from its verdict: a reading the plane stated no verdict on
@@ -1654,7 +1664,7 @@ impl EgressFarEnd<'_> {
             held.after_success && matches!(held.class, Some(WireStatusClass::Success));
         let hard = matches!(classified.disposition, Disposition::HardDown);
         let client_fault = matches!(classified.disposition, Disposition::ClientFault);
-        if !inside_success && !client_fault && !(hard && read.passthrough) {
+        if !inside_success && !client_fault && !(hard && read.callers_credential) {
             self.egress.telemetry.upstream_failure_stated(
                 &read.metric_member_set,
                 read.destination,
@@ -1727,10 +1737,14 @@ impl EgressFarEnd<'_> {
         let picked_member_set = member_set.clone();
         let route = self.egress.routes.get(&member.destination);
 
-        let passthrough = member.passthrough
-            || route
-                .and_then(|r| r.auth.as_ref())
-                .is_some_and(|a| a.passthrough());
+        // Two readings, never one: whose the upstream credential is (the breaker's reading and the
+        // plane's TGT_CALLER_OWNED), and whether the attempt forwards the credential the caller
+        // presented (the presentation guards and SEC-01). A caller-mode binding is the first only.
+        let binding = route.and_then(|r| r.auth.as_ref());
+        let forwards_caller_credential =
+            member.passthrough || binding.is_some_and(AuthBinding::forwards_caller_credential);
+        let callers_credential =
+            member.passthrough || binding.is_some_and(AuthBinding::credential_is_callers);
         let provider = route.map(|r| r.provider.clone()).unwrap_or_default();
         let live = Live {
             member_set,
@@ -1740,7 +1754,8 @@ impl EgressFarEnd<'_> {
             conn: None,
             record,
             degraded,
-            passthrough,
+            callers_credential,
+            forwards_caller_credential,
             anchor_ms: 0,
             attempt_start_ms: 0,
             journaled: false,
@@ -1776,7 +1791,7 @@ impl EgressFarEnd<'_> {
         Pick::Member {
             name,
             member_set: picked_member_set,
-            passthrough,
+            passthrough: callers_credential,
             provider,
         }
     }
@@ -1979,8 +1994,12 @@ impl EgressFarEnd<'_> {
         head.min(ceiling.saturating_sub(spent))
     }
 
-    fn live_passthrough(&self) -> bool {
-        self.lock().live.as_ref().is_some_and(|l| l.passthrough)
+    /// The live attempt forwards the credential the caller presented (configured passthrough only).
+    fn live_forwards_caller_credential(&self) -> bool {
+        self.lock()
+            .live
+            .as_ref()
+            .is_some_and(|l| l.forwards_caller_credential)
     }
 
     /// SEC-01: whether this unit may relay its caller's credential at all: only on a plane admitted
@@ -2159,7 +2178,7 @@ impl EgressFarEnd<'_> {
             defaults,
 
             // Lent only where a relay may happen at all (SEC-01): the send refused any other first.
-            caller_credential: if (binding.passthrough || self.live_passthrough())
+            caller_credential: if (binding.passthrough || self.live_forwards_caller_credential())
                 && self.may_relay_caller_credential()
             {
                 Some(self.route.caller_credential.as_ref().map_or_else(
@@ -2533,7 +2552,7 @@ impl EgressFarEnd<'_> {
         let mut native = None;
         let mut frame_auth = None;
         if let Some(AuthBinding::Native(bindings)) = route.auth.as_ref().filter(|_| !bound) {
-            if self.live_passthrough() {
+            if self.live_forwards_caller_credential() {
                 self.lock().refused = Some(ReasonCode::CredentialUnavailable);
                 self.settle_attempt(&record);
                 return false;
@@ -2587,7 +2606,7 @@ impl EgressFarEnd<'_> {
         if let Some(AuthBinding::Caller(binding)) = route.auth.as_ref().filter(|_| !bound) {
             // The caller's own grant, or nothing: never a waived (bare) exchange, never a relayed
             // caller credential in its place.
-            if waived || self.live_passthrough() {
+            if waived || self.live_forwards_caller_credential() {
                 self.lock().refused = Some(ReasonCode::CredentialUnavailable);
                 self.settle_attempt(&record);
                 return false;

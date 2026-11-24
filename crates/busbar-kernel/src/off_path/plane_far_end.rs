@@ -21,7 +21,10 @@ impl Egress {
         if matches!(
             &route.auth,
             Some(AuthBinding::Native(_) | AuthBinding::Caller(_))
-        ) || route.auth.as_ref().is_some_and(|a| a.passthrough())
+        ) || route
+            .auth
+            .as_ref()
+            .is_some_and(AuthBinding::forwards_caller_credential)
         {
             return None;
         }
