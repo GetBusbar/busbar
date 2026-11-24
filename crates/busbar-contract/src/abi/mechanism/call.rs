@@ -158,22 +158,9 @@ impl AbiStr {
     }
 }
 
-/// A byte range of a buffer the call names, in bytes; `offset ==`
-/// [`SPAN_ABSENT`](super::check::SPAN_ABSENT) = absent (distinct from present and empty). THE one
-/// span of every kind.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Span {
-    /// Byte offset into the buffer; [`SPAN_ABSENT`](super::check::SPAN_ABSENT) = absent.
-    pub offset: u32,
-    /// Byte length.
-    pub len: u32,
-}
-
-impl Span {
-    /// THE EMPTY DECLARATION: every field zero (NULL lists, empty strings, no flags). A plugin
-    pub const ZERO: Self = Self { offset: 0, len: 0 };
-}
+/// The byte span's old path: its definition lives in [`crate::records::size_limits`]. This
+/// re-export goes when `abi/` does.
+pub use crate::records::size_limits::Span;
 
 /// [`Blob::fmt`]: absent.
 pub const BLOB_ABSENT: u32 = 0;
