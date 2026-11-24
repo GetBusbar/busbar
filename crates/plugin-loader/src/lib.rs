@@ -120,9 +120,6 @@ pub mod refusal;
 #[deny(unsafe_code)]
 pub mod scan;
 mod upstream_paths;
-/// One validator per answer grammar: what the adapters decode with and the conformance suites judge with.
-#[deny(unsafe_code)]
-pub mod validate;
 #[deny(unsafe_code)]
 pub mod watchdog;
 
