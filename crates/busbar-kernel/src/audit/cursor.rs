@@ -37,14 +37,17 @@
 //!
 //! The v4 key is `v4:` and base64url (no padding) of: the position's earlier key text
 //! (length-prefixed), then per chain in ascending chain order its name, flags, head, counts and
-//! digests, then a 32-byte HMAC-SHA256 tag over the reader scope the key was minted for (the
+//! digests, then the ended chains' count, digest and re-read ([`EndedEvidence`]), then a 32-byte
+//! HMAC-SHA256 tag over the reader scope the key was minted for (the
 //! operation and filters of the read: [`crate::audit_ring::AuditPosition::key_in`]) and everything
 //! before it. The tag key is derived (HKDF, label `busbar audit-cursor v1`) from the deployment's
 //! signing key, so every node that resolves the same signing key accepts the cursor of another and
 //! no cursor state is kept on a server; without a signing key it is one random key per process (a
-//! cursor then does not survive a restart: the reader gets `400 malformed_cursor` and restarts). A
-//! key minted under a signing key the node held before a rotation is still accepted while that key
-//! is among the last [`KEPT_KEYS`] installed. A key that does not decode exactly, was minted for
+//! cursor then does not survive a restart: the reader gets `400 malformed_cursor` and restarts),
+//! which serves one node's walk only: where more than one node serves, the read is refused
+//! ([`CursorKeys::serves_fleet`]), and removing the signing key drops its keys. A key minted under
+//! a signing key the node held before a rotation is still accepted while that key is among the
+//! last [`KEPT_KEYS`] installed. A key that does not decode exactly, was minted for
 //! another scope, or whose tag fails (an edited cursor), is refused (`None`), never interpreted.
 
 use base64::Engine as _;
@@ -68,8 +71,73 @@ const NO_DIGEST: Digest16 = [0; 16];
 /// What a cursor was handed of every chain with rows behind it, by chain id.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CursorEvidence {
-    /// Strictly ascending by `chain`.
+    /// Strictly ascending by `chain`: the chains that can still produce rows (and an ended chain not
+    /// yet read to its end, or one with a re-read in progress).
     pub chains: Vec<ChainEvidence>,
+    /// The ended chains read to their end, folded into one fixed-size digest (a fleet cursor only).
+    pub ended: EndedEvidence,
+}
+
+/// What a fleet cursor was handed of the chains that ENDED and were read to their end (Designer
+/// 2A 14:20 ruling b). A chain ends when its node identity is retired from the roster (the node
+/// stopped: it released its lease, or its lease was closed): it writes no row past its last. Read
+/// to its end (every row of it behind the cursor, every one handed over), it leaves the cursor's
+/// per-chain list and its rows join this digest, so the cursor names only the chains that can still
+/// produce rows and its size follows the LIVE fleet, not every boot there ever was.
+///
+/// Such a chain is still covered: a read recomputes the digest over the rows of every ended chain
+/// not named in the cursor all of whose rows are behind it. A mismatch means a row arrived there (a
+/// fork restored on an ended chain, or a whole ended chain whose rows arrived behind the cursor): the
+/// ended chains are RE-READ in one resumable pass, `(chain, seq, hash)` order, flagged `late`, as a
+/// chain's own pass is (rows repeat, none is skipped; a row that arrives below the pass's marker is
+/// served by one further pass).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EndedEvidence {
+    /// How many rows of ended chains the reader was handed, and their [`ended_digest`].
+    pub rows: u64,
+    pub digest: Digest16,
+    /// A re-read of the ended chains in progress.
+    pub pass: Option<EndedPass>,
+}
+
+/// A re-read of the ended chains in progress: what it served so far.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EndedPass {
+    /// The `(chain, seq, hash)` of the last row the pass walked; `None` before its first.
+    pub marker: Option<(String, u64, String)>,
+    /// The rows it walked, and their [`ended_digest`].
+    pub rows: u64,
+    pub digest: Digest16,
+}
+
+/// One row's share of an [`EndedEvidence`] digest: its chain, `seq` and hash.
+#[must_use]
+pub fn ended_row_digest(entry: &AuditEntry) -> Digest16 {
+    let mut hasher = Sha256::new();
+    hasher.update((entry.chain.len() as u64).to_be_bytes());
+    hasher.update(entry.chain.as_bytes());
+    hasher.update(entry.seq.to_be_bytes());
+    hasher.update(entry.hash.as_bytes());
+    prefix(&hasher.finalize())
+}
+
+/// Fold `entry` into the ended-chain digest `digest`.
+pub fn fold_ended(digest: &mut Digest16, entry: &AuditEntry) {
+    for (held, add) in digest.iter_mut().zip(ended_row_digest(entry)) {
+        *held ^= add;
+    }
+}
+
+/// How many `rows` (of ended chains) there are, and their ended-chain digest.
+#[must_use]
+pub fn ended_digest<'a>(rows: impl IntoIterator<Item = &'a AuditEntry>) -> (u64, Digest16) {
+    let mut digest = NO_DIGEST;
+    let mut count = 0u64;
+    for entry in rows {
+        fold_ended(&mut digest, entry);
+        count += 1;
+    }
+    (count, digest)
 }
 
 /// One chain's evidence (see the module documentation).
@@ -168,12 +236,15 @@ const TAG: usize = 32;
 pub const KEPT_KEYS: usize = 16;
 
 /// The longest v4 key (`v4:` and its base64url) a server mints or reads (Designer 2 CHANGE 13:28
-/// point 3: the server never mints a cursor it would refuse). The evidence grows with the chains
-/// behind a cursor (about 60 bytes each, so about a thousand fit); where it would not fit,
+/// point 3: the server never mints a cursor it would refuse). The evidence grows with the LIVE
+/// chains behind a cursor (an ended chain read to its end leaves it, see [`EndedEvidence`]): about
+/// 57 bytes of key text for a chain without gaps or forks, up to about 500 for one with the most
+/// runs and a re-read in progress, so about 190 plain live chains fit. Where it would not fit,
 /// [`encode`] mints nothing and the read is refused with its published answer instead, so a reader
-/// is never handed a cursor that every later read refuses. The admin header that carries the
-/// cursor takes this with room to spare.
-pub const KEY_MAX: usize = 60 * 1024;
+/// is never handed a cursor that every later read refuses. 11 KiB is what the admin listener
+/// carries in a request header with room for the request's other headers: its HTTP/2 server takes
+/// a header list of 16 KiB (Designer 2A 14:22 B3).
+pub const KEY_MAX: usize = 11 * 1024;
 
 const KEY_LABEL: &[u8] = b"busbar audit-cursor v1";
 const KEY_ID: &[u8] = b"busbar audit-cursor key id";
@@ -181,12 +252,50 @@ const KEY_ID: &[u8] = b"busbar audit-cursor key id";
 type CursorKey = std::sync::Arc<busbar_contract::crypto::HmacSha256Key>;
 
 /// This process's cursor keys.
+#[cfg(not(test))]
 static KEYS: std::sync::LazyLock<std::sync::RwLock<CursorKeys>> =
     std::sync::LazyLock::new(|| std::sync::RwLock::new(CursorKeys::new()));
 
-/// A node's cursor keys, newest first: the one minting, then the ones still accepted.
+// In the kernel's own tests each test thread holds its own keys, as each node does: a test that
+// installs or removes a signing key never changes the keys another test's cursors are minted under.
+#[cfg(test)]
+thread_local! {
+    static KEYS: std::cell::RefCell<CursorKeys> = std::cell::RefCell::new(CursorKeys::new());
+}
+
+#[cfg(not(test))]
+fn with_keys<R>(f: impl FnOnce(&CursorKeys) -> R) -> R {
+    f(&KEYS.read().unwrap_or_else(|e| e.into_inner()))
+}
+
+#[cfg(not(test))]
+fn with_keys_mut<R>(f: impl FnOnce(&mut CursorKeys) -> R) -> R {
+    f(&mut KEYS.write().unwrap_or_else(|e| e.into_inner()))
+}
+
+#[cfg(test)]
+fn with_keys<R>(f: impl FnOnce(&CursorKeys) -> R) -> R {
+    KEYS.with(|keys| f(&keys.borrow()))
+}
+
+#[cfg(test)]
+fn with_keys_mut<R>(f: impl FnOnce(&mut CursorKeys) -> R) -> R {
+    KEYS.with(|keys| f(&mut keys.borrow_mut()))
+}
+
+/// A node's cursor keys (Designer 2A 14:22 B2). With a signing key installed a cursor is minted
+/// under the key derived from it, so every node that resolves the same `auth.signing_key` verifies
+/// the cursor of another; cursors minted under the signing keys before a rotation stay accepted
+/// while they are among the last [`KEPT_KEYS`]. Without one (none configured, or removed: its keys
+/// are dropped) the node mints under its own random key, which no other node holds: that serves a
+/// single node's walk, and where more than one node serves, the fleet read is refused
+/// ([`Self::serves_fleet`]) rather than handing out cursors another node rejects for ever.
 pub struct CursorKeys {
-    keys: Vec<([u8; 32], CursorKey)>,
+    /// This process's own key: it mints while no signing key is installed, and this process keeps
+    /// reading the cursors it minted under it (no other process holds it).
+    own: ([u8; 32], CursorKey),
+    /// The keys derived from the deployment's signing keys, newest (minting) first.
+    signing: Vec<([u8; 32], CursorKey)>,
 }
 
 impl Default for CursorKeys {
@@ -203,37 +312,41 @@ impl CursorKeys {
         busbar_contract::crypto::fill(&mut material)
             .expect("OS randomness for the audit cursor key");
         Self {
-            keys: vec![derive_key(&material)],
+            own: derive_key(&material),
+            signing: Vec::new(),
         }
     }
 
     /// See [`install_key`].
     pub fn install(&mut self, material: Option<&[u8]>) {
         let Some(material) = material else {
+            self.signing.clear();
             return;
         };
         let (id, key) = derive_key(material);
-        if self.keys.first().is_some_and(|(held, _)| *held == id) {
+        if self.signing.first().is_some_and(|(held, _)| *held == id) {
             return;
         }
-        self.keys.retain(|(held, _)| *held != id);
-        self.keys.insert(0, (id, key));
-        self.keys.truncate(KEPT_KEYS);
+        self.signing.retain(|(held, _)| *held != id);
+        self.signing.insert(0, (id, key));
+        self.signing.truncate(KEPT_KEYS);
     }
 
-    /// Whether a cursor these keys mint may be handed out where `live_nodes` nodes serve.
+    /// Whether a cursor these keys mint may be handed out where `live_nodes` nodes serve: always
+    /// under a signing key (every node derives the same key from it), and under the node's own key
+    /// only where it serves alone.
     #[must_use]
-    pub fn serves_fleet(&self, _live_nodes: usize) -> bool {
-        true
+    pub fn serves_fleet(&self, live_nodes: usize) -> bool {
+        live_nodes <= 1 || !self.signing.is_empty()
     }
 
     fn sign(&self, msg: &[u8]) -> [u8; TAG] {
-        self.keys[0].1.sign(msg)
+        self.signing.first().unwrap_or(&self.own).1.sign(msg)
     }
 
     fn verifies(&self, msg: &[u8], tag: &[u8]) -> bool {
-        self.keys
-            .iter()
+        std::iter::once(&self.own)
+            .chain(&self.signing)
             .any(|(_, key)| key.verify(msg, tag).is_ok())
     }
 }
@@ -244,20 +357,19 @@ fn derive_key(material: &[u8]) -> ([u8; 32], CursorKey) {
 }
 
 /// Mint cursors under the key derived from the deployment's signing-key `material` (at boot and
-/// on every reload that installs a signing key); cursors minted under the keys before it stay
-/// accepted while they are among the last [`KEPT_KEYS`].
+/// on every reload that resolves `auth.signing_key`); cursors minted under the keys before it stay
+/// accepted while they are among the last [`KEPT_KEYS`]. `None` (the signing key was removed)
+/// drops every signing key's cursor key: their cursors are refused and the node mints under its
+/// own key again.
 pub fn install_key(material: Option<&[u8]>) {
-    KEYS.write()
-        .unwrap_or_else(|e| e.into_inner())
-        .install(material);
+    with_keys_mut(|keys| keys.install(material));
 }
 
-/// Whether this process's cursors may be handed out where `live_nodes` nodes serve.
+/// Whether this process's cursors may be handed out where `live_nodes` nodes serve (see
+/// [`CursorKeys::serves_fleet`]).
 #[must_use]
 pub fn serves_fleet(live_nodes: usize) -> bool {
-    KEYS.read()
-        .unwrap_or_else(|e| e.into_inner())
-        .serves_fleet(live_nodes)
+    with_keys(|keys| keys.serves_fleet(live_nodes))
 }
 
 /// The bytes the tag covers: the scope, length-prefixed, then the body.
@@ -273,17 +385,13 @@ fn tagged(scope: &str, body: &[u8]) -> Vec<u8> {
 /// strictly ascending by chain (a key [`decode`] would refuse).
 #[must_use]
 pub fn encode(base: &str, evidence: &CursorEvidence, scope: &str) -> Option<String> {
-    KEYS.read()
-        .unwrap_or_else(|e| e.into_inner())
-        .encode(base, evidence, scope)
+    with_keys(|keys| keys.encode(base, evidence, scope))
 }
 
 /// The base key text and evidence [`encode`] wrote for `scope`; `None` for anything else.
 #[must_use]
 pub fn decode(text: &str, scope: &str) -> Option<(String, CursorEvidence)> {
-    KEYS.read()
-        .unwrap_or_else(|e| e.into_inner())
-        .decode(text, scope)
+    with_keys(|keys| keys.decode(text, scope))
 }
 
 impl CursorKeys {
@@ -331,6 +439,7 @@ impl CursorKeys {
                 }
             }
         }
+        put_ended(&mut out, &evidence.ended);
         let tag = self.sign(&tagged(scope, &out));
         out.extend_from_slice(&tag);
         if 3 + (out.len() * 4).div_ceil(3) > KEY_MAX {
@@ -408,10 +517,32 @@ impl CursorKeys {
                 pass,
             });
         }
+        let ended = at.ended()?;
         if !at.0.is_empty() {
             return None;
         }
-        Some((base, CursorEvidence { chains }))
+        Some((base, CursorEvidence { chains, ended }))
+    }
+}
+
+/// The ended chains' evidence: its count and digest, flags (a pass, its marker), then the pass's.
+fn put_ended(out: &mut Vec<u8>, ended: &EndedEvidence) {
+    put_counted(out, ended.rows, &ended.digest);
+    let Some(pass) = &ended.pass else {
+        out.push(0);
+        return;
+    };
+    let marked = if pass.marker.is_some() {
+        PASS_MARKER
+    } else {
+        0
+    };
+    out.push(HAS_PASS | marked);
+    put_counted(out, pass.rows, &pass.digest);
+    if let Some((chain, seq, hash)) = &pass.marker {
+        put_bytes(out, chain.as_bytes());
+        put_varint(out, *seq);
+        put_bytes(out, hash.as_bytes());
     }
 }
 
@@ -480,6 +611,29 @@ impl Reader<'_> {
 
     fn digest(&mut self) -> Option<Digest16> {
         self.take(16)?.try_into().ok()
+    }
+
+    /// What [`put_ended`] wrote.
+    fn ended(&mut self) -> Option<EndedEvidence> {
+        let (rows, digest) = self.counted()?;
+        let pass = match self.byte()? {
+            0 => None,
+            flags if flags == HAS_PASS || flags == (HAS_PASS | PASS_MARKER) => {
+                let (walked, walked_digest) = self.counted()?;
+                let marker = if flags & PASS_MARKER != 0 {
+                    Some((self.text()?, self.varint()?, self.text()?))
+                } else {
+                    None
+                };
+                Some(EndedPass {
+                    marker,
+                    rows: walked,
+                    digest: walked_digest,
+                })
+            }
+            _ => return None,
+        };
+        Some(EndedEvidence { rows, digest, pass })
     }
 
     fn counted(&mut self) -> Option<(u64, Digest16)> {

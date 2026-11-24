@@ -221,16 +221,34 @@ the read and filters it was issued under. It is signed, not encrypted: a client 
 names, counts and row hashes in it. Every node with the same signing key accepts it; no cursor
 state is kept on a server. An edited cursor, or one sent with other filters, is `400
 invalid_request` (`malformed_cursor` or `cursor_mismatch`), never interpreted. After a signing-key
-rotation the cursors of the last 16 keys stay accepted. A node without a signing key tags with one
-random key per process: its cursors do not survive a restart (`400 malformed_cursor`: restart the
-walk). The cursor grows with the number of chains behind it (about 60 bytes each). `?cursor=`
-carries at most 2048 bytes; a longer cursor is sent in the `X-Busbar-Cursor` request header instead
-(any cursor may be), never in both (`400 malformed_cursor`); the header carries at most 64 KiB, and
-the server never mints a cursor past 60 KiB. Where the cursor a fleet page would carry does not fit
-(about a thousand chains behind it), no cursor is minted and nothing is served: the read is `409
-conflict` with `error.reason: cursor_capacity`; read each chain with `chain=` (one chain's cursor
-always fits), as `/audit/stream` does. There is one cursor format: a `k1` cursor on `/audit` (every
-cursor from before revision 24) is never read: ascending, it is `410 cursor_expired` with
+rotation the cursors of the last 16 keys stay accepted; removing `auth.signing_key` drops its keys
+(their cursors are `400 malformed_cursor`). A node without a signing key tags with one random key
+per process: its cursors do not survive a restart (`400 malformed_cursor`: restart the walk), and
+no other node can verify them, so where more than one node is `live` (the `core/process` view
+`nodes`; a process that crashed stays `live` until its lease lapses, at most 9 s) and no
+`auth.signing_key` is configured, every `/audit` read and `/audit/stream` is `409 conflict` with
+`error.reason: cursor_key_unshared`: configure the same `auth.signing_key` on every node.
+
+The cursor names the chains that can still produce rows. A chain whose node is retired from the
+roster (`stopped` in `nodes`: it released its lease, or its lease was closed) and that the reader has
+read to its end (every row of it behind the cursor) leaves the cursor: its rows are folded into one
+fixed-size digest, so the cursor grows with the LIVE chains behind it, not with every node a
+deployment ever ran. A row that later arrives on such a chain (a fork restored on it), or a whole
+ended chain whose rows arrive behind the cursor, still moves that digest: the ended chains are then
+re-read once (flagged `late`, rows repeat, none is skipped). A node that crashed is `lost`, not
+`stopped`, and stays in the cursor until its lease row is closed. Each live chain costs about 57
+bytes of cursor (more with gaps or forks behind the cursor, up to about 500). `?cursor=` carries
+at most 2048 bytes; a longer cursor is sent in the `X-Busbar-Cursor` request header instead (any
+cursor may be), never in both (`400 malformed_cursor`); the header carries at most 11.5 KiB and the server never
+mints a cursor past 11 KiB, which the admin listener carries with room for the request's other
+headers (its HTTP/2 header list is 16 KiB). **The bound**: where the cursor a fleet page would
+carry does not fit (about 190 live chains behind it with no gaps or forks, fewer with them), no
+cursor is minted and nothing is served: the read is `409 conflict` with `error.reason:
+cursor_capacity`. That is the bound on LIVE chains in one fleet read, never reached by ended chains;
+read each chain with `chain=` (one chain's cursor always fits), as `/audit/stream` does.
+
+There is one cursor format: a `k1` cursor on `/audit` (every cursor from before revision 24) is
+never read: ascending, it is `410 cursor_expired` with
 `details.oldest_available`, a `k2` cursor that restarts the walk from the oldest retained row;
 descending, it is `400 malformed_cursor` (restart the walk without `cursor`). The
 `oldest_available` of every `410` is a `k2` cursor too. On the `/audit/stream` event stream every

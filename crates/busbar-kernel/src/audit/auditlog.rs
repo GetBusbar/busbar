@@ -901,6 +901,9 @@ pub struct PlaneAuditLog {
 pub enum AuditReadError {
     Expired(AuditPosition),
     Unavailable,
+    /// More than one node serves and no `auth.signing_key` is configured: a cursor minted here would
+    /// be refused by every other node (Designer 2A 14:22 B2). Published as `409 cursor_key_unshared`.
+    Unshared,
 }
 
 /// One keyset read of `GET /audit`: rows strictly after `after`. With `chain` set the read is that
@@ -977,7 +980,7 @@ thread_local! {
 fn page_of_ended(
     mut view: Vec<Placed<'_>>,
     query: &AuditQuery<'_>,
-    _ended: &EndedChains,
+    ended: &EndedChains,
 ) -> crate::audit_ring::AuditPage {
     use std::cmp::Ordering;
     #[cfg(test)]
@@ -1027,9 +1030,21 @@ fn page_of_ended(
         (Some(after), false) => after.evidence.as_deref(),
         _ => None,
     };
+    // A fleet cursor: the ended chains read to their end that it folded into its ended digest (every
+    // row behind it, none named in it), and their re-read when a row arrived there.
+    let ended_old: std::collections::BTreeSet<&str> = match prior {
+        Some(evidence) if !chain_view => chains_all_behind(&view, behind_cursor)
+            .into_iter()
+            .filter(|chain| ended.contains(*chain) && evidence.chain(chain).is_none())
+            .collect(),
+        _ => std::collections::BTreeSet::new(),
+    };
     let mut passes = prior.map_or_else(Vec::new, |evidence| {
-        late_passes(&view, evidence, behind_cursor)
+        late_passes(&view, evidence, behind_cursor, &ended_old)
     });
+    let mut ended_read = prior
+        .filter(|_| !chain_view)
+        .and_then(|evidence| ended_pass(&view, &evidence.ended, &ended_old));
     let mut chosen: Vec<Placed<'_>> = Vec::with_capacity(limit.min(view.len()));
     // The view index of each row served past the cursor, and, in one chain's view, the re-read's
     // state after each late row served (so each event id resumes exactly after its row).
@@ -1050,6 +1065,20 @@ fn page_of_ended(
                 if chain_view {
                     late_marks.push((pass.state.clone(), pass.done()));
                 }
+            }
+        }
+    }
+    if let (false, Some(read)) = (has_more, ended_read.as_mut()) {
+        while let Some(&i) = read.rows.get(read.walked) {
+            let placed = view[i];
+            let admitted = query_admits(query, placed.entry);
+            if admitted && chosen.len() == limit {
+                has_more = true;
+                break;
+            }
+            read.walk(placed.entry);
+            if admitted {
+                chosen.push(placed);
             }
         }
     }
@@ -1082,6 +1111,13 @@ fn page_of_ended(
     }
     // An ascending cursor carries the evidence of what this page handed over, at its position: the
     // last row past the old cursor it served, or the old cursor when it served late rows only.
+    let no_ended = cursor::EndedEvidence::default();
+    let ended_mint = (!chain_view && !query.descending).then(|| EndedMint {
+        ended,
+        old: &ended_old,
+        read: ended_read.as_ref(),
+        held: prior.map_or(&no_ended, |evidence| &evidence.ended),
+    });
     let evidence_of = |at: &AuditPosition| -> cursor::CursorEvidence {
         evidence_at(
             &view,
@@ -1089,6 +1125,7 @@ fn page_of_ended(
             behind_cursor,
             prior,
             &passes,
+            ended_mint,
         )
     };
     let cursor_at = |at: AuditPosition| -> AuditPosition {
@@ -1113,6 +1150,7 @@ fn page_of_ended(
             } else {
                 cursor::CursorEvidence {
                     chains: vec![carried(chain, held, state.clone())],
+                    ..Default::default()
                 }
             };
             *slot = AuditPosition {
@@ -1340,9 +1378,14 @@ fn late_passes<'a>(
     view: &[Placed<'a>],
     evidence: &cursor::CursorEvidence,
     behind: impl Fn(&Placed<'a>) -> bool,
+    ended_old: &std::collections::BTreeSet<&str>,
 ) -> Vec<LatePass<'a>> {
     let mut passes = Vec::new();
     for (chain, rows) in behind_by_chain(view, behind) {
+        if ended_old.contains(chain) {
+            // Covered by the cursor's ended digest, re-read by the ended pass.
+            continue;
+        }
         let held = evidence.chain(chain);
         let line = line_of(view, &rows, held.map_or(&[][..], |held| &held.segments[..]));
         let off = cursor::set_digest(
@@ -1403,15 +1446,33 @@ fn evidence_at<'a>(
     behind_old: impl Fn(&Placed<'a>) -> bool,
     prior: Option<&cursor::CursorEvidence>,
     passes: &[LatePass<'a>],
+    ended: Option<EndedMint<'_, '_>>,
 ) -> cursor::CursorEvidence {
+    // The ended chains leave the per-chain list once read to their end, unless the ended chains'
+    // re-read is still running or missed a row (then only what it handed is folded, see below).
+    let settled = ended
+        .as_ref()
+        .is_some_and(|ended| ended.read.is_none_or(EndedRead::settled));
+    let all_behind = match ended {
+        Some(_) => chains_all_behind(view, &behind),
+        None => std::collections::BTreeSet::new(),
+    };
     let mut chains = Vec::new();
-    for (chain, rows) in behind_by_chain(view, behind) {
+    let mut leaving: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    for (chain, rows) in behind_by_chain(view, &behind) {
+        if ended
+            .as_ref()
+            .is_some_and(|ended| ended.old.contains(chain))
+        {
+            continue;
+        }
         let held = prior.and_then(|evidence| evidence.chain(chain));
         let pass = passes.iter().find(|pass| pass.chain == chain);
         if let Some(pass) = pass.filter(|pass| !pass.done()) {
             chains.push(carried(chain, held, pass.state.clone()));
             continue;
         }
+        let mut complete = true;
         let newly: std::collections::HashSet<usize> = rows
             .iter()
             .copied()
@@ -1423,6 +1484,7 @@ fn evidence_at<'a>(
             // on the runs, the rest it served in the digest, so a row it missed stays off every run
             // and out of the digest, and the next read re-reads the chain.
             Some(pass) if (pass.state.forks, pass.state.digest) != pass.off => {
+                complete = false;
                 let handed = |i: usize| {
                     newly.contains(&i) || pass.line.contains(view[i].entry.hash.as_str())
                 };
@@ -1448,6 +1510,17 @@ fn evidence_at<'a>(
                 (segments, forks, digest)
             }
         };
+        // Every row of an ended chain behind the cursor, every one handed over: it leaves the list.
+        if settled
+            && complete
+            && all_behind.contains(chain)
+            && ended
+                .as_ref()
+                .is_some_and(|ended| ended.ended.contains(chain))
+        {
+            leaving.insert(chain);
+            continue;
+        }
         chains.push(cursor::ChainEvidence {
             chain: chain.to_owned(),
             segments,
@@ -1456,7 +1529,136 @@ fn evidence_at<'a>(
             pass: None,
         });
     }
-    cursor::CursorEvidence { chains }
+    let ended = match ended {
+        None => cursor::EndedEvidence::default(),
+        // Every row of every ended chain folded (those the cursor held and those leaving now) was
+        // handed over.
+        Some(ended) if settled => {
+            let (rows, digest) =
+                cursor::ended_digest(view.iter().map(|placed| placed.entry).filter(|entry| {
+                    let chain = entry.chain.as_str();
+                    ended.old.contains(chain) || leaving.contains(chain)
+                }));
+            cursor::EndedEvidence {
+                rows,
+                digest,
+                pass: None,
+            }
+        }
+        Some(ended) => match ended.read {
+            // Still running: what the cursor held, and the re-read as it stands.
+            Some(read) if !read.done() => cursor::EndedEvidence {
+                pass: Some(read.state.clone()),
+                ..ended.held.clone()
+            },
+            // Ended, but a row arrived below its marker: only what it handed, so the next read
+            // re-reads the ended chains once more (a repeat, never a skip).
+            Some(read) => cursor::EndedEvidence {
+                rows: read.state.rows,
+                digest: read.state.digest,
+                pass: None,
+            },
+            None => cursor::EndedEvidence::default(),
+        },
+    };
+    cursor::CursorEvidence { chains, ended }
+}
+
+/// What [`evidence_at`] needs of a fleet read's ended chains.
+#[derive(Clone, Copy)]
+struct EndedMint<'r, 'a> {
+    /// The chains whose node identity is retired.
+    ended: &'r EndedChains,
+    /// Those the read's cursor folded into its ended digest.
+    old: &'r std::collections::BTreeSet<&'a str>,
+    /// Their re-read on this page, when one runs.
+    read: Option<&'r EndedRead>,
+    /// The cursor's ended evidence.
+    held: &'r cursor::EndedEvidence,
+}
+
+/// The ended chains' re-read on this page (see [`cursor::EndedEvidence`]).
+struct EndedRead {
+    /// The rows it walks on this page, in `(chain, seq, hash)` order, as indices into the view.
+    rows: Vec<usize>,
+    walked: usize,
+    state: cursor::EndedPass,
+    /// The rows of the ended chains the cursor folded, on this read: how many, and their digest.
+    now: (u64, cursor::Digest16),
+}
+
+impl EndedRead {
+    fn walk(&mut self, entry: &AuditEntry) {
+        self.walked += 1;
+        self.state.marker = Some((entry.chain.clone(), entry.seq, entry.hash.clone()));
+        self.state.rows += 1;
+        cursor::fold_ended(&mut self.state.digest, entry);
+    }
+
+    fn done(&self) -> bool {
+        self.walked == self.rows.len()
+    }
+
+    /// It walked to its end and handed exactly the rows there are now.
+    fn settled(&self) -> bool {
+        self.done() && (self.state.rows, self.state.digest) == self.now
+    }
+}
+
+/// The ended chains' re-read on this read, when the rows of the ended chains the cursor folded
+/// (`old`) are not what it was handed (`held`), or a re-read is in progress.
+fn ended_pass(
+    view: &[Placed<'_>],
+    held: &cursor::EndedEvidence,
+    old: &std::collections::BTreeSet<&str>,
+) -> Option<EndedRead> {
+    let mut rows: Vec<usize> = (0..view.len())
+        .filter(|&i| old.contains(view[i].entry.chain.as_str()))
+        .collect();
+    rows.sort_by(|&a, &b| {
+        let (a, b) = (view[a].entry, view[b].entry);
+        (&a.chain, a.seq, &a.hash).cmp(&(&b.chain, b.seq, &b.hash))
+    });
+    let now = cursor::ended_digest(rows.iter().map(|&i| view[i].entry));
+    let state = match &held.pass {
+        Some(pass) => pass.clone(),
+        None if (held.rows, held.digest) != now => {
+            // An integrity event: a row arrived on an ended chain, or an ended chain arrived late.
+            tracing::warn!(
+                ended_rows = now.0,
+                "audit rows arrived on ended chains behind a reader's cursor: they are re-read"
+            );
+            cursor::EndedPass::default()
+        }
+        None => return None,
+    };
+    rows.retain(|&i| {
+        let entry = view[i].entry;
+        state.marker.as_ref().is_none_or(|(chain, seq, hash)| {
+            (entry.chain.as_str(), entry.seq, entry.hash.as_str())
+                > (chain.as_str(), *seq, hash.as_str())
+        })
+    });
+    Some(EndedRead {
+        rows,
+        walked: 0,
+        state,
+        now,
+    })
+}
+
+/// The chains of `view` every row of which `behind` admits.
+fn chains_all_behind<'a>(
+    view: &[Placed<'a>],
+    behind: impl Fn(&Placed<'a>) -> bool,
+) -> std::collections::BTreeSet<&'a str> {
+    let mut all: std::collections::BTreeMap<&'a str, bool> = std::collections::BTreeMap::new();
+    for placed in view {
+        *all.entry(placed.entry.chain.as_str()).or_insert(true) &= behind(placed);
+    }
+    all.into_iter()
+        .filter_map(|(chain, behind)| behind.then_some(chain))
+        .collect()
 }
 
 /// A chain whose re-read is not finished: what the cursor held of it, carried as it stands, with
@@ -1748,23 +1950,52 @@ impl PlaneAuditLog {
         &self,
         query: &AuditQuery<'_>,
     ) -> Result<crate::audit_ring::AuditPage, AuditPosition> {
-        let ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());
-        if let (false, Some(after)) = (query.descending, &query.after) {
-            if let Some(evicted) = ring.expired_after(after, query.chain) {
-                return Err(evicted);
+        // The ring lock is taken by every audit append: it is held only to judge expiry and copy the
+        // rows; the page (and its evidence: hash maps, SHA-256 per row) is computed outside it, as
+        // the Store path does (Designer 2A 14:22 B1).
+        let kept: Vec<(u64, AuditEntry)> = {
+            let ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());
+            if let (false, Some(after)) = (query.descending, &query.after) {
+                if let Some(evicted) = ring.expired_after(after, query.chain) {
+                    return Err(evicted);
+                }
             }
-        }
-        Ok(page_of(
             ring.kept
                 .iter()
-                .map(|kept| Placed {
-                    at_ms: kept.at_ms,
+                .map(|kept| (kept.at_ms, kept.entry.clone()))
+                .collect()
+        };
+        Ok(page_of(
+            kept.iter()
+                .map(|(at_ms, entry)| Placed {
+                    at_ms: *at_ms,
                     tied: false,
-                    entry: &kept.entry,
+                    entry,
                 })
                 .collect(),
             query,
         ))
+    }
+
+    /// The roster as an audit read needs it (Designer 2A 14:20 ruling b): the chains whose node
+    /// identity is retired (a node `stopped`: it released its lease, or its lease was closed), which
+    /// write no row past their last, and how many nodes are `live`. A process with no boot node
+    /// (tests, offline utilities) serves alone and knows of no ended chain.
+    async fn roster() -> Result<(EndedChains, usize), AuditReadError> {
+        let Some(live) = crate::persistence::boot_identity::live() else {
+            return Ok((EndedChains::new(), 1));
+        };
+        let nodes = live
+            .nodes()
+            .await
+            .map_err(|_| AuditReadError::Unavailable)?;
+        let ended = nodes
+            .iter()
+            .filter(|node| node.state == "stopped")
+            .map(|node| node.node_id.clone())
+            .collect();
+        let serving = nodes.iter().filter(|node| node.state == "live").count();
+        Ok((ended, serving))
     }
 
     /// `list_after`, answered from the Store (with the ring) when this node has one: the fleet view
@@ -1818,7 +2049,11 @@ impl PlaneAuditLog {
                 return Err(AuditReadError::Expired(restart));
             }
         }
-        Ok(page_of(placed, query))
+        let (ended, serving) = Self::roster().await?;
+        if !cursor::serves_fleet(serving) {
+            return Err(AuditReadError::Unshared);
+        }
+        Ok(page_of_ended(placed, query, &ended))
     }
 
     /// The ring's newest rows first (fleet order), after `offset`, filtered.

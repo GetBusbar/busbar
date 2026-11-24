@@ -105,8 +105,10 @@ pub const URL_CURSOR_MAX: usize = 2048;
 /// The request header a cursor longer than [`URL_CURSOR_MAX`] is sent in (any cursor may be).
 pub const CURSOR_HEADER: &str = "x-busbar-cursor";
 
-/// The longest cursor [`CURSOR_HEADER`] carries.
-pub const HEADER_CURSOR_MAX: usize = 64 * 1024;
+/// The longest cursor [`CURSOR_HEADER`] carries: the longest `/audit` mints in its `k2` wrapper, and
+/// within what the admin listener takes in a request header (its HTTP/2 server's header list is 16
+/// KiB; this leaves 4 KiB for the request's other headers; Designer 2A 14:22 B3).
+pub const HEADER_CURSOR_MAX: usize = 11 * 1024 + 512;
 
 // The header carries every cursor `/audit` mints: the kernel's longest key in its `k2` wrapper.
 const _: () = assert!(HEADER_CURSOR_MAX >= busbar_kernel::audit::cursor::KEY_MAX + 256);
@@ -201,16 +203,31 @@ pub(crate) fn expired(oldest_available: String) -> Response {
     )
 }
 
-/// `409 conflict`, reason `cursor_capacity`: the rows behind this read's position span more chains
-/// than one cursor carries the evidence of within its cap ([`HEADER_CURSOR_MAX`]), so no cursor is
-/// minted (the server never hands out a cursor it would refuse) and nothing is skipped. The fleet
-/// walk continues one chain at a time (`chain=`), whose cursor always fits.
+/// `409 conflict`, reason `cursor_key_unshared`: more than one node serves this deployment and none
+/// holds a shared cursor key (no `auth.signing_key` is configured), so a cursor minted on one node
+/// would be refused by every other: no cursor is handed out (Designer 2A 14:22 B2). The remedy is the
+/// same `auth.signing_key` on every node.
+pub(crate) fn unshared() -> Response {
+    busbar_kernel::admin::gate::admin_error_envelope_with(
+        409,
+        "conflict",
+        Some("cursor_key_unshared"),
+        "more than one node serves and no `auth.signing_key` is configured, so an audit cursor minted on one node is refused by the others; configure the same `auth.signing_key` on every node",
+        &busbar_contract::json::json!({}),
+    )
+}
+
+/// `409 conflict`, reason `cursor_capacity`: the rows behind this read's position span more LIVE
+/// chains than one cursor carries the evidence of within its cap ([`HEADER_CURSOR_MAX`]: about 190
+/// without gaps or forks; an ended chain read to its end leaves the cursor, Designer 2A 14:20 ruling
+/// c), so no cursor is minted (the server never hands out a cursor it would refuse) and nothing is
+/// skipped. The fleet walk continues one chain at a time (`chain=`), whose cursor always fits.
 pub(crate) fn capacity() -> Response {
     busbar_kernel::admin::gate::admin_error_envelope_with(
         409,
         "conflict",
         Some("cursor_capacity"),
-        "the rows behind this read span more chains than one `cursor` can carry; read each chain with `chain=`",
+        "the rows behind this read span more live chains than one `cursor` can carry; read each chain with `chain=`",
         &busbar_contract::json::json!({}),
     )
 }

@@ -924,9 +924,9 @@ impl GovState {
     /// boot and on every reload: the delegate keyset is rebuilt from both, so a delegate signed under a
     /// verify-only key verifies exactly while that key is listed.
     pub fn set_signing_keys(&self, keys: Option<SigningKeys>) {
-        if let Some(keys) = keys.as_ref() {
-            crate::audit::cursor::install_key(Some(&keys.signer.secret_bytes()[..]));
-        }
+        // The audit cursor key moves with the signing key: `None` drops it (Designer 2A 14:22 B2).
+        let material = keys.as_ref().map(|keys| keys.signer.secret_bytes());
+        crate::audit::cursor::install_key(material.as_ref().map(|material| &material[..]));
         // The at-rest key is derived from the signing secret, so the two move together.
         let at_rest = keys.as_ref().map(|k| {
             Arc::new(super::at_rest::AtRestKeys::from_signing_secret(

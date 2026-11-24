@@ -2077,6 +2077,7 @@ pub(super) async fn get_audit_on_with(
                 ))
             }
             Err(AuditReadError::Expired(restart)) => return restart_at(&restart),
+            Err(AuditReadError::Unshared) => return cursor::unshared(),
             Ok(page) if !page.items.is_empty() || descending || wait == 0 => break page,
             Ok(page) => {
                 let left = deadline.saturating_duration_since(std::time::Instant::now());

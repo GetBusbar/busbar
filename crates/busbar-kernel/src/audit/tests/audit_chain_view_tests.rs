@@ -729,6 +729,15 @@ fn a_v4_cursor_round_trips_and_an_edited_one_is_refused() {
                 ..ChainEvidence::default()
             },
         ],
+        ended: crate::audit::cursor::EndedEvidence {
+            rows: 1500,
+            digest: [3; 16],
+            pass: Some(crate::audit::cursor::EndedPass {
+                marker: Some(("node_c".into(), 2, "c2".into())),
+                rows: 7,
+                digest: [5; 16],
+            }),
+        },
     };
     let position = AuditPosition {
         at_ms: 2000,
@@ -1411,7 +1420,8 @@ fn a_fleet_cursor_over_2000_chains_never_outgrows_its_cap() {
 #[test]
 fn the_worst_case_cursor_encodes_within_its_cap() {
     use crate::audit::cursor::{
-        ChainEvidence, CursorEvidence, ForkPass, Segment, KEY_MAX, MAX_SEGMENTS,
+        ChainEvidence, CursorEvidence, EndedEvidence, EndedPass, ForkPass, Segment, KEY_MAX,
+        MAX_SEGMENTS,
     };
     let scope = "audit.0123456789abcdef";
     let far = || AuditPosition {
@@ -1444,6 +1454,15 @@ fn the_worst_case_cursor_encodes_within_its_cap() {
                     }),
                 })
                 .collect(),
+            ended: EndedEvidence {
+                rows: u64::MAX,
+                digest: [0xff; 16],
+                pass: Some(EndedPass {
+                    marker: Some((format!("node_{:016x}", u64::MAX), u64::MAX, "f".repeat(64))),
+                    rows: u64::MAX,
+                    digest: [0xff; 16],
+                }),
+            },
         })),
         ..far()
     };
@@ -1460,8 +1479,8 @@ fn the_worst_case_cursor_encodes_within_its_cap() {
         }
     }
     assert!(
-        fitted >= 100,
-        "the worst shape still fits a hundred chains ({fitted})"
+        fitted >= 10,
+        "the worst shape still fits ten chains ({fitted}) under the listener's header cap"
     );
     assert_eq!(
         worst(2000).mint(scope),
