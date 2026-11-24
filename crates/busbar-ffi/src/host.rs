@@ -142,6 +142,75 @@ mod fixed_loan_tests {
     }
 }
 
+// HOT-3 B: what `grow` costs a large answer. Inline: busbar-ffi holds only the files its register pins.
+#[cfg(all(test, not(loom)))]
+mod grow_class_tests {
+    use super::*;
+    use crate::raw::{HostFns, Out};
+
+    extern "C" fn grow_entry(_ctx: Ctx<'_>, raw: &mut RawOut, need: usize) -> bool {
+        grow(raw, need)
+    }
+
+    static HOST: Host = Host::new(
+        0,
+        HostFns {
+            now: None,
+            mono: None,
+            random: None,
+            crypto: None,
+            log: None,
+            log_level: None,
+            grow: Some(grow_entry),
+            deployment: None,
+            service: None,
+        },
+    );
+
+    /// A 63 KiB answer written in 1 KiB records from a 4 KiB block grows once, into a 64 KiB block: the
+    /// buffer store's class size, so the block goes back to its pool when the answer is read, never freed. One
+    /// grow is one zeroed allocation, one copy of the written bytes and one wipe of the block it replaced; a
+    /// doubling (4 -> 8 -> 16 -> 32 -> 64 KiB) paid that four times and freed the block it ended on.
+    #[test]
+    fn a_large_answer_grows_once_into_a_class_size_block() {
+        const CHUNK: usize = 1 << 10;
+        let before = grows_on_this_thread();
+        let mut lease = OutLease::new(vec![0u8; 4 << 10], 64 << 20).expect("a lease");
+        {
+            let mut out = Out::new(lease.arm(), &HOST);
+            for _ in 0..63 {
+                assert!(out.append(&[0xA5u8; CHUNK]), "under max_out");
+            }
+        }
+        assert_eq!(
+            grows_on_this_thread() - before,
+            1,
+            "a 63 KiB answer from a 4 KiB block"
+        );
+        assert_eq!(lease.raw.cap(), 64 << 10, "the grown block is a class size");
+        lease.with_answer(|bytes| {
+            assert_eq!(bytes.len(), 63 * CHUNK);
+            assert!(
+                bytes.iter().all(|&byte| byte == 0xA5),
+                "every byte survived the copy"
+            );
+        });
+        let (buf, len) = lease.into_buf();
+        assert_eq!((buf.len(), len), (64 << 10, 63 * CHUNK));
+    }
+
+    /// A grow is clamped to `max_out` even when the class above is larger, and refused past it.
+    #[test]
+    fn a_grow_never_passes_max_out() {
+        let max_out = 10 << 10;
+        let mut lease = OutLease::new(vec![0u8; 4 << 10], max_out).expect("a lease");
+        assert!(grow(lease.arm(), 5 << 10));
+        assert_eq!(lease.raw.cap(), max_out);
+        assert!(!grow(lease.arm(), max_out + 1));
+        assert_eq!(lease.raw.cap(), max_out);
+    }
+}
+
 std::thread_local! {
     static TEARDOWN: Cell<bool> = const { Cell::new(false) };
 }
@@ -296,6 +365,9 @@ impl ActiveStack {
 std::thread_local! {
     static ACTIVE: RefCell<ActiveStack> = const { RefCell::new(ActiveStack::new()) };
     static NEXT_LEASE: Cell<u64> = const { Cell::new(0) };
+    /// Blocks `grow` allocated on this thread: each one a zeroed allocation, a copy of the written bytes and a
+    /// wipe of the block it replaced (HOT-3 B).
+    static GROWN: Cell<u64> = const { Cell::new(0) };
 }
 
 /// One entry's owned output or fixed borrowed backing. `!Send`: its ACTIVE registration is
@@ -535,6 +607,7 @@ pub fn grow(raw: &mut RawOut, need: usize) -> bool {
         }
         let cap = want.max(buf.len().saturating_mul(2)).min(top.max_out);
         let mut next = vec![0u8; cap];
+        GROWN.set(GROWN.get().wrapping_add(1));
         if let (Some(dst), Some(src)) = (next.get_mut(..len), buf.get(..len)) {
             dst.copy_from_slice(src);
         }
@@ -544,6 +617,12 @@ pub fn grow(raw: &mut RawOut, need: usize) -> bool {
         *buf = next;
         true
     })
+}
+
+/// How many blocks [`grow`] allocated on this thread so far (a local counter: the steady-state checks read it
+/// before and after a run on one thread; HOT-3 B).
+pub fn grows_on_this_thread() -> u64 {
+    GROWN.get()
 }
 
 // ---- the crypto arena ----
