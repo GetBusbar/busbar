@@ -1,16 +1,22 @@
 name: auth
 group: auth
-description: "Inbound keys and admin tokens; outbound credential styles: header (api-key), OAuth client credentials and JWT bearer (RS256 service account) minted against the mock IdP."
+description: "Inbound keys and admin tokens; outbound credential styles: header (api-key) and OAuth client credentials minted against the mock IdP. JWT bearer (an RS256 service account) is not trained on 1.6: its token endpoint is the service account's token_uri, which the implicit binding dials with verified TLS only, and the mock IdP is plaintext."
 env:
-  BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
   HAMMER_OAUTH_CLIENT: "hammer-client:hammer-secret"
-  HAMMER_SA: "{SA}"
 config: |
+  config_version: 1
   listen: "{LISTEN}"
   admin_listen: "{ADMIN}"
+  listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_require_mtls: false
   public_url: "http://{LISTEN}"
+  store: { module: memory }
   identity-providers:
-    admin-tokens: { module: admin-tokens, token: { env: BUSBAR_ADMIN_TOKEN } }
+    admin-tokens: { module: admin-tokens, settings: { sha256: "{ADMIN_BEARER_SHA256}" } }
+    # 1.6 reads a key from `authorization` alone unless the keys instance names its carriers:
+    # the anthropic and gemini clients present theirs in `x-api-key` and `x-goog-api-key`.
+    keys: { module: keys, settings: { carriers: [authorization, x-api-key, x-goog-api-key] } }
   auth:
     chain: [keys]
     admin_auth: [admin-tokens]
@@ -19,27 +25,27 @@ config: |
     bench:
       limits:
         - { requests: 1000000000, per: minute }
-  advanced:
-    allow_destinations: ["127.0.0.1"]
-  store: { module: memory }
   providers:
     openai: { api_key: { env: HAMMER_UPSTREAM_KEY } }
     p-apikey: { api_key: { env: HAMMER_UPSTREAM_KEY } }
-    p-oauth: { api_key: { env: HAMMER_OAUTH_CLIENT } }
-    p-jwt: { api_key: { env: HAMMER_SA } }
-  models:
-    m-openai: { provider: openai }
-    m-apikey: { provider: p-apikey }
-    m-oauth: { provider: p-oauth }
-    m-jwt: { provider: p-jwt }
+    # The token endpoint is the plaintext loopback mock: its acceptance is the entry's own.
+    p-oauth:
+      api_key: { env: HAMMER_OAUTH_CLIENT }
+      insecure_transport:
+        accept: plaintext
+        reason: "loopback hammer token endpoint"
+  pools:
+    insecure_transport: { accept: plaintext, reason: "loopback hammer mock" }
+    models:
+      m-openai: { provider: openai }
+      m-apikey: { provider: p-apikey }
+      m-oauth: { provider: p-oauth }
 providers: |
-  openai: { protocol: openai, base_url: "{MOCK}" }
-  p-apikey: { protocol: openai, base_url: "{MOCK}", auth: api-key }
-  p-oauth: { protocol: openai, base_url: "{MOCK}", auth: oauth-client-credentials, token_url: "{MOCK}/token", scope: "hammer.default" }
-  p-jwt: { protocol: gemini, base_url: "{MOCK}", auth: jwt-bearer }
+  openai: { protocol: openai, base_url: "{MOCK}", error_map: {} }
+  p-apikey: { protocol: openai, base_url: "{MOCK}", error_map: {}, auth: api-key }
+  p-oauth: { protocol: openai, base_url: "{MOCK}", error_map: {}, auth: oauth-client-credentials, token_url: "{MOCK}/token", scope: "hammer.default" }
 setup:
-  - rsa_service_account: { as: SA, token_uri: "{MOCK}/token" }
-  - mint_key: { as: KEY, group: bench }
+  - mint_key: { as: KEY, group: bench, allow: [pools] }
   - sleep_ms: 500
 cases:
   - name: keys (bearer bbk key) openai>openai
@@ -67,13 +73,6 @@ cases:
       - path: /v1/chat/completions
         headers: { authorization: "Bearer {KEY}", content-type: application/json }
         body: '{"model":"m-oauth","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
-        contains: hammer-ok
-  - name: jwt-bearer (RS256 SA) openai>gemini
-    shape: { closed: 32 }
-    requests:
-      - path: /v1/chat/completions
-        headers: { authorization: "Bearer {KEY}", content-type: application/json }
-        body: '{"model":"m-jwt","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
         contains: hammer-ok
   - name: admin tokens (GET /api/v1/admin/keys)
     shape: { closed: 8 }

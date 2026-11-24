@@ -2,14 +2,30 @@ name: stub-plugins
 group: core
 description: "Core overhead floor: open auth, memory store, no hooks or exports, an instant upstream. Cases: GET /healthz (transport and core router only) and the smallest openai>openai relay. NOTE: core's neutral stub plane (crates/plugin-loader/tests/fixtures/neutral_plane_plugin.rs) refuses every data op, so it cannot carry traffic yet; when the INLINE-DISPATCH flagged stub ops land, load it here through --plugins-dir."
 config: |
+  config_version: 1
   listen: "{LISTEN}"
+  admin_listen: "{ADMIN}"
+  listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_require_mtls: false
+  public_url: "http://{LISTEN}"
+  store: { module: memory }
+  identity-providers:
+    admin-tokens: { module: admin-tokens, settings: { sha256: "{ADMIN_BEARER_SHA256}" } }
+  # Open auth, as onthebench runs it: 1.6 never boots an open relay by omission, so the chain names
+  # `anonymous` and its binding grants every pool.
+  auth:
+    chain: [anonymous]
+    admin_auth: [admin-tokens]
+    role_bindings:
+      anonymous:
+        "*": { allowed_pools: ["*"] }
   providers:
     p: { api_key: { env: HAMMER_UPSTREAM_KEY } }
-  models:
-    m: { provider: p }
-  advanced:
-    allow_destinations: ["127.0.0.1"]
-  store: { module: memory }
+  pools:
+    insecure_transport: { accept: plaintext, reason: "loopback hammer mock" }
+    models:
+      m: { provider: p }
 config_1_5: |
   listen: "{LISTEN}"
   providers:
@@ -17,7 +33,7 @@ config_1_5: |
   models:
     m: { provider: p }
 providers: |
-  p: { protocol: openai, base_url: "{MOCK}" }
+  p: { protocol: openai, base_url: "{MOCK}", error_map: {} }
 cases:
   - name: core floor GET /healthz c=32
     shape: { closed: 32 }

@@ -6,8 +6,9 @@
 # profile runtimes flush).
 #
 # What it drives: tools/system-hammer boots {bin} once per scenario of the `pgo` suite (config load and
-# boot, then the LLM request path, MCP/A2A/streams/decisions planes, key auth, hooks, secrets, export
-# sinks, admin API reads and writes, a production-shaped mix) against its in-process mock upstreams.
+# boot, then the LLM request path, MCP/A2A/streams/decisions planes, key auth, hooks, secrets,
+# admin API reads and writes, a production-shaped mix) against its in-process mock upstreams. No
+# export sinks: 1.6 ships every exporter as a separately installed plugin.
 # It builds with cargo from its own workspace (no new dependency, outside the product lock).
 #
 # v1, refined at perf Stage 4: weights follow the suite, not production telemetry; no TLS ingress, h2c,

@@ -2988,7 +2988,7 @@ async fn failed_attachment_through_supervisor(
     use busbar_plugin_abi::transport::E_HEAD;
     use std::task::{Context, Poll, Waker};
 
-    busbar_plugin_loader::test_host::needs_dropped_in_plugins("BUSBAR_NATIVE_LISTENER_FIXTURE");
+    crate::root::exit::needs_dropped_in_plugins("BUSBAR_NATIVE_LISTENER_FIXTURE");
     let directory = std::path::PathBuf::from(
         std::env::var_os("BUSBAR_NATIVE_LISTENER_FIXTURE")
             .expect("the root test runner supplies its signed HTTP fixture"),
@@ -3619,7 +3619,7 @@ mod native_images {
     /// The registry over the dropped-in image `variable` names, admitted as production admits it. A
     /// missing library is the job's set-up failure, never a skipped test.
     fn admitted(variable: &str, identity: &str, former_names: &[&str]) -> Registry {
-        busbar_plugin_loader::test_host::needs_dropped_in_plugins(variable);
+        crate::root::exit::needs_dropped_in_plugins(variable);
         let path = std::env::var_os(variable).unwrap_or_else(|| {
             panic!("{variable} names no library: provision it with scripts/test-libs.sh")
         });
