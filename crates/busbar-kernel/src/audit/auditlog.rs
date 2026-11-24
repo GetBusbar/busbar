@@ -958,8 +958,34 @@ fn query_admits(query: &AuditQuery<'_>, entry: &AuditEntry) -> bool {
 /// Such a row is not lost: an ascending page's cursor carries the evidence of what it was handed
 /// (`audit::cursor`), and a read from it serves every row that arrived behind it first, flagged
 /// `late`, before the rows past it.
-fn page_of(mut view: Vec<Placed<'_>>, query: &AuditQuery<'_>) -> crate::audit_ring::AuditPage {
+fn page_of(view: Vec<Placed<'_>>, query: &AuditQuery<'_>) -> crate::audit_ring::AuditPage {
+    page_of_ended(view, query, &EndedChains::new())
+}
+
+/// The chains of the fleet that ended (see `audit::cursor`): their node identity is retired, so
+/// they produce no rows past their last.
+pub(crate) type EndedChains = std::collections::BTreeSet<String>;
+
+#[cfg(test)]
+thread_local! {
+    /// Runs at the start of every page computation (a test probe of what the reader holds).
+    pub(crate) static PAGE_PROBE: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// [`page_of`] over a fleet where the chains `ended` names ended.
+fn page_of_ended(
+    mut view: Vec<Placed<'_>>,
+    query: &AuditQuery<'_>,
+    _ended: &EndedChains,
+) -> crate::audit_ring::AuditPage {
     use std::cmp::Ordering;
+    #[cfg(test)]
+    PAGE_PROBE.with(|probe| {
+        if let Some(probe) = probe.borrow().as_ref() {
+            probe();
+        }
+    });
     let chain_view = query.chain.is_some();
     if let Some(chain) = query.chain {
         view.retain(|placed| placed.entry.chain == chain);

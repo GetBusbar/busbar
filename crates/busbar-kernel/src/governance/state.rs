@@ -200,7 +200,7 @@ impl GovState {
         let signer = keys.as_ref().map(|k| &k.signer);
         if let Some(signer) = signer {
             // Audit cursors are tagged under a key derived from the signing key (M6-audit-late-fork).
-            crate::audit::cursor::install_key(&signer.secret_bytes());
+            crate::audit::cursor::install_key(Some(&signer.secret_bytes()[..]));
         }
         let at_rest = signer.map(|s| {
             Arc::new(super::at_rest::AtRestKeys::from_signing_secret(
@@ -925,7 +925,7 @@ impl GovState {
     /// verify-only key verifies exactly while that key is listed.
     pub fn set_signing_keys(&self, keys: Option<SigningKeys>) {
         if let Some(keys) = keys.as_ref() {
-            crate::audit::cursor::install_key(&keys.signer.secret_bytes());
+            crate::audit::cursor::install_key(Some(&keys.signer.secret_bytes()[..]));
         }
         // The at-rest key is derived from the signing secret, so the two move together.
         let at_rest = keys.as_ref().map(|k| {
