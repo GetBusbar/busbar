@@ -243,7 +243,7 @@ impl Plane for WitnessPlane {
         target: &Target<'_>,
         out: &mut Out<'_>,
     ) -> Result<(), Fail> {
-        haul.truck = target.upstream.get().to_owned();
+        target.upstream.get().clone_into(&mut haul.truck);
         haul.served = None;
         out.put_pod(
             t::UP_CARRIER,
