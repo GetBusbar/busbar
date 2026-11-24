@@ -269,6 +269,7 @@ async fn a_row_queued_from_a_non_runtime_thread_is_written_within_one_flush_inte
         crate::audit::events::engine_event(crate::audit::events::plugin_health(
             "plane",
             "c1-watchdog-row",
+            "quarantined",
             "hung",
         ));
     })

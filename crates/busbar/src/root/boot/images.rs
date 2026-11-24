@@ -757,11 +757,20 @@ pub(crate) fn process() -> Result<Arc<ProcessResources>, String> {
         .clone()
 }
 
-/// ADMIN-API-1.6 section 17: the host quarantined a live plugin instance; one `plugin.health` row
-/// (coalesced per instance like every engine event).
-fn plugin_health_row(kind: &'static str, instance: &str, cause: &'static str) {
+/// ADMIN-API-1.6 section 17: a live plugin instance changed health state (today: the host
+/// quarantined it); one `plugin.health` row with the state and cause words (coalesced per
+/// instance like every engine event).
+fn plugin_health_row(
+    kind: &'static str,
+    instance: &str,
+    state: busbar_plugin_loader::instance::HealthState,
+    cause: busbar_plugin_loader::instance::HealthCause,
+) {
     busbar_kernel::audit::events::engine_event(busbar_kernel::audit::events::plugin_health(
-        kind, instance, cause,
+        kind,
+        instance,
+        state.word(),
+        cause.word(),
     ));
 }
 

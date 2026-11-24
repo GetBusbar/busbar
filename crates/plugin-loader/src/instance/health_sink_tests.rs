@@ -8,25 +8,26 @@
 
 use super::*;
 
-/// Every report the test sink received: (kind word, configured name, cause).
-static REPORTS: Mutex<Vec<(&'static str, String, &'static str)>> = Mutex::new(Vec::new());
+/// Every report the test sink received: (kind word, configured name, state, cause).
+type Report = (&'static str, String, HealthState, HealthCause);
+static REPORTS: Mutex<Vec<Report>> = Mutex::new(Vec::new());
 
-fn test_sink(kind: &'static str, instance: &str, cause: &'static str) {
+fn test_sink(kind: &'static str, instance: &str, state: HealthState, cause: HealthCause) {
     REPORTS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .push((kind, instance.to_owned(), cause));
+        .push((kind, instance.to_owned(), state, cause));
 }
 
 /// The reports for `instance` (names are unique per test: the sink is process-wide and other
 /// tests of this crate quarantine their own instances).
-fn reports_for(instance: &str) -> Vec<(&'static str, &'static str)> {
+fn reports_for(instance: &str) -> Vec<(&'static str, HealthState, HealthCause)> {
     REPORTS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .iter()
-        .filter(|(_, name, _)| name == instance)
-        .map(|(kind, _, cause)| (*kind, *cause))
+        .filter(|(_, name, _, _)| name == instance)
+        .map(|(kind, _, state, cause)| (*kind, *state, *cause))
         .collect()
 }
 
@@ -56,7 +57,7 @@ fn a_fault_of_a_live_instance_reports_once_and_a_second_fault_reports_nothing() 
     assert!(!lease.is_live(), "an instance-owned fault quarantines");
     assert_eq!(
         reports_for("c1-health-fault"),
-        vec![("plane", "fault")],
+        vec![("plane", HealthState::Quarantined, HealthCause::Fault)],
         "one report for the call that moved the instance to quarantined"
     );
     table.fault(
@@ -109,7 +110,7 @@ fn a_hang_reports_once_and_a_second_hang_reports_nothing() {
     assert!(!lease.is_live(), "the watchdog's report quarantines");
     assert_eq!(
         reports_for("c1-health-hung"),
-        vec![("plane", "hung")],
+        vec![("plane", HealthState::Quarantined, HealthCause::Hung)],
         "one report for the hang that moved the instance to quarantined"
     );
     hung(&table);
@@ -123,4 +124,13 @@ fn a_hang_reports_once_and_a_second_hang_reports_nothing() {
         1,
         "a second hang or a fault of an instance already quarantined reports nothing"
     );
+}
+
+/// Designer 2, point 4: the row's `state` and `cause` are closed word sets (N8 adds states without
+/// changing the sink's shape).
+#[test]
+fn health_state_and_cause_are_closed_words() {
+    assert_eq!(HealthState::Quarantined.word(), "quarantined");
+    assert_eq!(HealthCause::Fault.word(), "fault");
+    assert_eq!(HealthCause::Hung.word(), "hung");
 }
