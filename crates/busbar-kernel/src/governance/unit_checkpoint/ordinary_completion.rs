@@ -193,10 +193,15 @@ impl OrdinarySignal {
 }
 
 impl GovState {
+    /// The original's terminal transfer; `after_publish` runs once the terminal counts
+    /// are published to their budget cells, under the shard guards that published them: the
+    /// admission's last unit gives its hold on capped windows back there (design d). Not run
+    /// when the accrual is refused or the transfer is refused before it.
     pub(crate) fn finish_ordinary_checkpoint(
         &self,
         mut snapshot: UnitCheckpoint,
         reservation: &OrdinaryTerminalReservation,
+        after_publish: impl FnOnce(),
     ) -> RecordStoreResult<OrdinaryTerminalCompletion> {
         if !self.unit_checkpoints_enabled() || snapshot.partitions.is_some() {
             return Err(error(
@@ -225,7 +230,7 @@ impl GovState {
         snapshot.validate()?;
         let persisted = previous.and_then(super::Pending::persisted);
         reservation.signal.accept(self, &snapshot)?;
-        let entry = match self.apply_unit_checkpoint_live(&snapshot) {
+        let entry = match self.apply_unit_checkpoint_live_then(&snapshot, after_publish) {
             Ok(()) => super::Pending::terminal(snapshot, persisted),
             Err(_) => super::Pending::recovered(snapshot, persisted),
         }

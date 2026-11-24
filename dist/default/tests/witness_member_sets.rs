@@ -169,7 +169,8 @@ fn on_exhausted_falls_back_to_another_convoy() {
 fn on_exhausted_queue_waits_for_a_free_truck() {
     let a = Truck::start(200);
     a.hold(Duration::from_millis(1500));
-    let trucks = [("a", a.url(), "      max_concurrent: 1\n")];
+    let extra = format!("{}      max_concurrent: 1\n", a.rooted());
+    let trucks = [("a", a.url(), extra.as_str())];
     let node = witness("witness-queue")
         .section(&fleet(
             &trucks,

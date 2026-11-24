@@ -78,6 +78,10 @@ impl Effects for LineEffects<'_> {
 struct ServeEffects<'a> {
     data: Option<Arc<crate::auth::native_data::NativeDataPending>>,
     admitted_key: Option<Arc<busbar_contract::records::VirtualKey>>,
+    /// An unbilled native admission holds its own seat at its instance's ticket desk
+    /// (`DataAuthorization::issues_as_itself`): a credential may be issued for it. A DATA request's is
+    /// its `data`'s; a line's and a recovery poll's never.
+    own_seat: bool,
     admission: Option<Arc<super::port_admission::Pending>>,
     lines: LineEffects<'a>,
     client: Option<Arc<dyn ClientSink>>,
@@ -618,6 +622,7 @@ impl PortDriver {
             None,
             Some(admitted),
             Some(Arc::clone(authorization.key())),
+            authorization.issues_as_itself(),
         ))
         .await
     }
@@ -684,23 +689,26 @@ impl PortDriver {
         input: ServeIn<'_>,
         data: Option<Arc<crate::auth::native_data::NativeDataPending>>,
     ) -> Result<Served, ServeError> {
-        Box::pin(self.serve_as(input, data, None, None)).await
+        Box::pin(self.serve_as(input, data, None, None, false)).await
     }
 
     /// `ticket`: the native admission of an unbilled request, including its full verified identity.
     /// It replaces credential admission, which would lose role-bound authority or redeem a spent ticket.
+    /// `own_seat`: the unbilled request holds its own seat at the instance's ticket desk
+    /// (`DataAuthorization::issues_as_itself`); a DATA request's is its `data`'s.
     async fn serve_as(
         &self,
         input: ServeIn<'_>,
         data: Option<Arc<crate::auth::native_data::NativeDataPending>>,
         ticket: Option<Admitted>,
         admitted_key: Option<Arc<busbar_contract::records::VirtualKey>>,
+        own_seat: bool,
     ) -> Result<Served, ServeError> {
         // The arrival's entry span, chosen by its head fields first (D_HEAD_SPAN), then its route
         // (D_ROUTE_SPAN), around the whole arrival: its admission and its session, whose `forward`
         // opens beneath it.
         let entry = self.spans.entry(input.route, |name| input.http.field(name));
-        Box::pin(self.serve_entered(input, data, ticket, admitted_key))
+        Box::pin(self.serve_entered(input, data, ticket, admitted_key, own_seat))
             .instrument(entry)
             .await
     }
@@ -711,6 +719,7 @@ impl PortDriver {
         data: Option<Arc<crate::auth::native_data::NativeDataPending>>,
         ticket: Option<Admitted>,
         admitted_key: Option<Arc<busbar_contract::records::VirtualKey>>,
+        own_seat: bool,
     ) -> Result<Served, ServeError> {
         if input.admission.is_some() && (input.unit.is_some() || input.invocation.is_none()) {
             return Err(ServeError::Invocation(
@@ -815,6 +824,7 @@ impl PortDriver {
                 route,
                 admission,
                 admitted_key,
+                own_seat,
                 http,
                 principal,
                 unit,
@@ -1155,6 +1165,7 @@ impl Seated<'_> {
         ServeEffects {
             data: None,
             admitted_key: None,
+            own_seat: false,
             admission: None,
             lines: LineEffects {
                 carriers: self.services.line_carriers(),
@@ -1921,6 +1932,8 @@ struct Serving {
     route: Arc<Mounted>,
     admission: ServingAdmission,
     admitted_key: Option<Arc<busbar_contract::records::VirtualKey>>,
+    /// The request holds its own seat at its instance's ticket desk (an unbilled native admission's).
+    own_seat: bool,
     http: HttpIn,
     /// Who the request is served as: the scope of its caller-bound records, its audit rows and its WORK.
     principal: Option<Subject>,
@@ -1952,6 +1965,7 @@ async fn serve_session(
         route,
         admission,
         admitted_key,
+        own_seat,
         http,
         principal,
         unit,
@@ -2037,6 +2051,7 @@ async fn serve_session(
     .map(Box::from);
     let effects = ServeEffects {
         admitted_key,
+        own_seat,
         data: match &admission {
             ServingAdmission::Data(data) => Some(Arc::clone(data)),
             ServingAdmission::Credentials(_) => None,
@@ -2211,7 +2226,14 @@ async fn drive_session(
             .data
             .as_deref()
             .is_some_and(crate::auth::native_data::NativeDataPending::delegated),
-    );
+    )
+    // A credential is issued only for a request holding its own seat at the instance's ticket desk:
+    // a DATA request's, or an unbilled native admission's; never a line's, a recovery poll's, or
+    // one a ticket admitted, whoever else of its subject is served.
+    .with_own_seat(effects.data.as_deref().map_or(
+        effects.own_seat,
+        crate::auth::native_data::NativeDataPending::issues_as_itself,
+    ));
     let session = carrier.map(|carrier| {
         carrier
             .session_with_budget(

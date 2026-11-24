@@ -137,7 +137,7 @@ impl SelectedPolicy {
             selected.target(),
             selected.definition().ok_or(InvalidBinding)?,
         )?;
-        self.bind_rows(&key, prepared.instance(), prepared.resource())
+        self.bind_rows(&key, prepared.instance(), &seat.lane, prepared.resource())
     }
 
     /// One shared authentication/image check for reservation and read-only headroom.
@@ -188,15 +188,19 @@ impl SelectedPolicy {
         Ok(CurrentRequest { key, seat })
     }
 
+    /// `lane`: the instance's own lane (`PortSeat::lane`), shared into the result: a unit-count
+    /// rule counts only the classes of its unit on that lane's plane.
     fn bind_rows(
         &self,
         key: &busbar_contract::records::VirtualKey,
         instance: &str,
+        lane: &busbar_contract::kept::Text,
         resource: Option<&str>,
     ) -> Result<ResolvedSelectedRules, SelectedPolicyRefusal> {
         Ok(ResolvedSelectedRules {
             key_id: key.id.as_str().into(),
             instance: instance.into(),
+            lane: lane.clone(),
             resource: resource.map(Arc::from),
             rows: self.applicable_rows(key, instance, resource)?,
         })
@@ -427,6 +431,8 @@ type ResolvedRows = smallvec::SmallVec<[ResolvedSelectedRule; 8]>;
 pub(crate) struct ResolvedSelectedRules {
     key_id: Arc<str>,
     instance: Arc<str>,
+    /// The instance's own lane, shared with its seat (a handle, never a copy of the text).
+    lane: busbar_contract::kept::Text,
     resource: Option<Arc<str>>,
     rows: ResolvedRows,
 }
@@ -456,6 +462,10 @@ impl ResolvedSelectedRules {
     }
     pub(crate) fn instance_handle(&self) -> &Arc<str> {
         &self.instance
+    }
+    /// The instance's own lane: the plane a unit-count rule's classes are counted on.
+    pub(crate) fn lane(&self) -> &busbar_contract::kept::Text {
+        &self.lane
     }
     pub(crate) fn resource_handle(&self) -> Option<&Arc<str>> {
         self.resource.as_ref()

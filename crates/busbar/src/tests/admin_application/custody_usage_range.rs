@@ -122,10 +122,6 @@ impl Fixture {
                 bucket: day,
                 lane: lane(),
                 provider: PROVIDER.into(),
-                tokens_input: 0,
-                tokens_output: 0,
-                tokens_cache_read: 0,
-                tokens_cache_write: 0,
                 requests: 1,
                 billable_requests: 1,
                 key_group_at_use: String::new(),
@@ -134,7 +130,7 @@ impl Fixture {
                     .map(|id| id.metering_version())
                     .unwrap_or_default(),
                 priced_from_ms: era,
-                usage_units: BTreeMap::new(),
+                usage_units: BTreeMap::from([("input".to_string(), i128::from(initial))]),
             })
             .await
             .expect("metering row");

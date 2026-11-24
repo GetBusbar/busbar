@@ -505,15 +505,16 @@ async fn test_metering_accumulates_split_per_key_model_and_bucket() {
     let d = |model: &str, input: u64, output: u64| MeteringDelta {
         pricing: None,
         scale: 0,
-        usage_units: Default::default(),
+        usage_units: std::collections::BTreeMap::from([
+            ("input".to_string(), i128::from(input)),
+            ("output".to_string(), i128::from(output)),
+            ("cache_read".to_string(), 7),
+            ("cache_write".to_string(), 3),
+        ]),
         key_id: "vk_a".into(),
         bucket: day,
         lane: model.into(),
         provider: "acme".into(),
-        tokens_input: i128::from(input),
-        tokens_output: i128::from(output),
-        tokens_cache_read: 7,
-        tokens_cache_write: 3,
         requests: 1,
         billable_requests: 1,
         key_group_at_use: String::new(),
@@ -542,8 +543,8 @@ async fn test_metering_accumulates_split_per_key_model_and_bucket() {
     assert_eq!((x.lane.as_str(), x.provider.as_str()), ("gpt-x", "acme"));
     assert_eq!(
         (
-            stored_whole_for_test(x.tokens_input, x.scale),
-            stored_whole_for_test(x.tokens_output, x.scale),
+            metered_whole_for_test(x, "input"),
+            metered_whole_for_test(x, "output"),
             x.requests
         ),
         (150, 30, 2),
@@ -551,8 +552,8 @@ async fn test_metering_accumulates_split_per_key_model_and_bucket() {
     );
     assert_eq!(
         (
-            stored_whole_for_test(x.tokens_cache_read, x.scale),
-            stored_whole_for_test(x.tokens_cache_write, x.scale)
+            metered_whole_for_test(x, "cache_read"),
+            metered_whole_for_test(x, "cache_write")
         ),
         (14, 6),
         "cache reads/writes carry separately (they price differently)"
@@ -587,10 +588,10 @@ async fn test_record_metering_from_ir_usage_and_flat() {
     );
     assert_eq!(
         (
-            stored_whole_for_test(r.tokens_input, r.scale),
-            stored_whole_for_test(r.tokens_output, r.scale),
-            stored_whole_for_test(r.tokens_cache_read, r.scale),
-            stored_whole_for_test(r.tokens_cache_write, r.scale),
+            metered_whole_for_test(r, "input"),
+            metered_whole_for_test(r, "output"),
+            metered_whole_for_test(r, "cache_read"),
+            metered_whole_for_test(r, "cache_write"),
             r.requests
         ),
         (11, 22, 5, 0, 2),
@@ -1228,22 +1229,22 @@ async fn test_metering_accumulator_is_bounded_and_lossless_under_sustained_store
         "every accrued request is still counted"
     );
     assert_eq!(
-        sum_rec.tokens_input.whole_for_test(),
+        sum_rec.usage_units["input"].whole_for_test(),
         n64 * 3,
         "no input tokens lost to the cap"
     );
     assert_eq!(
-        sum_rec.tokens_output.whole_for_test(),
+        sum_rec.usage_units["output"].whole_for_test(),
         n64 * 5,
         "no output tokens lost to the cap"
     );
     assert_eq!(
-        sum_rec.tokens_cache_read.whole_for_test(),
+        sum_rec.usage_units["cache_read"].whole_for_test(),
         n64,
         "no cache-read tokens lost to the cap"
     );
     assert_eq!(
-        sum_rec.tokens_cache_write.whole_for_test(),
+        sum_rec.usage_units["cache_write"].whole_for_test(),
         n64 * 2,
         "no cache-write tokens lost to the cap"
     );
@@ -1263,7 +1264,7 @@ async fn test_metering_accumulator_is_bounded_and_lossless_under_sustained_store
         "retry preserves every request across the failed flush (nothing dropped, nothing doubled)"
     );
     assert_eq!(
-        sum_flush.tokens_input.whole_for_test(),
+        sum_flush.usage_units["input"].whole_for_test(),
         n64 * 3,
         "no billable input tokens lost across the failed flush"
     );
@@ -1324,12 +1325,12 @@ async fn test_sharded_metering_accrual_is_exactly_once_under_concurrency() {
         "every one of the {total} concurrent accruals is counted exactly once"
     );
     assert_eq!(
-        sum.tokens_input.whole_for_test(),
+        sum.usage_units["input"].whole_for_test(),
         total * 2,
         "input tokens summed exactly once"
     );
     assert_eq!(
-        sum.tokens_output.whole_for_test(),
+        sum.usage_units["output"].whole_for_test(),
         total * 3,
         "output tokens summed exactly once"
     );
@@ -3577,10 +3578,7 @@ mod metering_fanout {
         let rows = gov.metering_for_async(metering_bucket(now)).await.unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(
-            (
-                stored_whole_for_test(rows[0].tokens_input, rows[0].scale),
-                rows[0].requests
-            ),
+            (metered_whole_for_test(&rows[0], "input"), rows[0].requests),
             (10, 1),
             "the full delta landed exactly once, not zero and not twice"
         );
@@ -5984,9 +5982,6 @@ async fn the_metering_row_carries_every_class_the_budget_book_holds() {
             .map(|r| {
                 (
                     r.requests,
-                    Count::from_stored(r.tokens_input, r.scale)
-                        .unwrap()
-                        .whole_for_test(),
                     r.usage_units
                         .iter()
                         .map(|(k, n)| {
@@ -6001,17 +5996,14 @@ async fn the_metering_row_carries_every_class_the_budget_book_holds() {
     };
     assert_eq!(
         row("", "sp"),
-        Some((0, 0, map(&[(PER_SESSION, 2)]))),
+        Some((0, map(&[(PER_SESSION, 2)]))),
         "2 sessions"
     );
-    assert_eq!(
-        row("srv.read", "tp"),
-        Some((0, 0, map(&[("tool_calls", 3)])))
-    );
+    assert_eq!(row("srv.read", "tp"), Some((0, map(&[("tool_calls", 3)]))));
     assert_eq!(
         row("m", ""),
-        Some((0, 0, map(&[("search_units", 4)]))),
-        "the open class, and not the input tier the token columns carry"
+        Some((0, map(&[("input", 7), ("search_units", 4)]))),
+        "every class the accrual ledgered, the input tier too: no class is filed apart"
     );
     assert_eq!(rows.len(), 3, "nothing else was written");
 }

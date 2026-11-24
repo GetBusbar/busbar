@@ -21,7 +21,6 @@
 
 use std::fmt;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use busbar_contract::secure::SecureString;
@@ -933,16 +932,13 @@ pub fn write_secrets(secrets: &[SecretFile]) -> Result<(), Refusal> {
                 )))
             }
         }
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&secret.path)
-            .map_err(|error| {
-                Refusal::Config(format!(
-                    "cannot create {shown}: {error}; nothing was renamed"
-                ))
-            })?;
+        // 0600 on Unix. On Windows the file takes the inheritable ACEs of config.yaml's directory:
+        // readable by no one who could not already read config.yaml, which held the literal.
+        let mut file = crate::files::new_private(&secret.path).map_err(|error| {
+            Refusal::Config(format!(
+                "cannot create {shown}: {error}; nothing was renamed"
+            ))
+        })?;
         file.write_all(&secret.bytes)
             .and_then(|()| file.sync_all())
             .map_err(|error| Refusal::Config(format!("cannot write {shown}: {error}")))?;

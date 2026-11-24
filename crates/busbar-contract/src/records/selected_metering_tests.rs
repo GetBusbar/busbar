@@ -12,8 +12,7 @@ fn selected(role: &str) -> json::Value {
         json::json!({"version":1,"role":role})
     };
     json::json!({"scale":6,"key_id":"key","bucket":0,"lane":"plane\u{1f}",
-        "provider":"","tokens_input":0,"tokens_output":0,"tokens_cache_read":0,
-        "tokens_cache_write":0,"requests":0,"billable_requests":0,"pricing":pricing})
+        "provider":"","requests":0,"billable_requests":0,"pricing":pricing})
 }
 
 #[test]

@@ -256,16 +256,29 @@ impl PlaneMoney {
             fee,
             charge: Default::default(),
         };
-        let grant = self
-            .gov
-            .try_admit_planned(
-                &money.cost,
-                &money.key,
-                &money.member_set,
-                money.arrived,
-                Some(&plan),
-            )
-            .map_err(NativeAdmissionError::Blocked)?;
+        // HARD BUDGETS OF A UNIT (design d): the unit of work's estimates, stated by its plane
+        // before its money is asked, are reserved on every budget of a unit they reach, inside
+        // the admission's critical section; each attempt then resizes the one hold to its own
+        // stated estimates (`NativeRequestMoney::prepare`). A selected unit's counts may post
+        // after its last fee participant ended (its terminal checkpoint is kept pending while
+        // its fee is), so the hold does not stay with the grant to the end: the terminal transfer
+        // hands it to the checkpoint entry, and the apply that posts the counts gives it back
+        // under the shard guards that publish them (`finish_selected_checkpoint_held`). No
+        // estimate holds nothing.
+        let grant = {
+            let mut estimates = smallvec::SmallVec::<[(&str, Count); 8]>::new();
+            estimates.extend(request.estimates().each());
+            self.gov
+                .try_admit_estimated(
+                    &money.cost,
+                    &money.key,
+                    &money.member_set,
+                    money.arrived,
+                    Some(&plan),
+                    &estimates,
+                )
+                .map_err(NativeAdmissionError::Blocked)?
+        };
         let key = request.unit();
         let pending = PendingAdmission::new(self.gov.clone(), money, grant);
         self.install_native_pending_with(key, pending, |open| {
@@ -418,46 +431,71 @@ impl PlaneMoney {
         // A counted unit's route charges no money unit: its budget is not judged (DESIGN-REFINE
         // MONEY-DECLARED-UNITS); its limits and its one request are, as any unit's.
         let charges = request.charges_money();
-        let grant = match &observer {
-            Some(observer) => self
-                .gov
-                .try_admit_observed_as(
-                    &money.cost,
-                    &money.key,
-                    &money.member_set,
-                    money.arrived,
-                    Some(&plan),
-                    observer,
-                    charges,
-                )
-                .map_err(|refused| match refused {
-                    crate::governance::fee_debt::ObservedAdmission::Blocked(blocked) => {
-                        NativeAdmissionError::Blocked(blocked)
-                    }
-                    crate::governance::fee_debt::ObservedAdmission::Observer(_) => {
-                        NativeAdmissionError::Declaration
-                    }
-                })?,
-            None if charges => self
-                .gov
-                .try_admit_planned(
-                    &money.cost,
-                    &money.key,
-                    &money.member_set,
-                    money.arrived,
-                    Some(&plan),
-                )
-                .map_err(NativeAdmissionError::Blocked)?,
-            None => self
-                .gov
-                .try_admit_counted(
-                    &money.cost,
-                    &money.key,
-                    &money.member_set,
-                    money.arrived,
-                    Some(&plan),
-                )
-                .map_err(NativeAdmissionError::Blocked)?,
+        // HARD BUDGETS OF A UNIT (design d): the unit of work's estimates, stated by its plane
+        // before its money is asked, are reserved on every budget of a unit they reach, inside
+        // the admission's critical section. The hold rides the grant: the admission's last fee
+        // participant gives it back in the step that publishes its counts, under the same shard
+        // guards (`Open::settling_grant`), else it is given back when that participant ends,
+        // every count posted first (`FeeParticipation::drop`). No estimate holds nothing.
+        let grant = {
+            let mut estimates = smallvec::SmallVec::<[(&str, Count); 8]>::new();
+            estimates.extend(request.estimates().each());
+            match &observer {
+                Some(observer) => self
+                    .gov
+                    .try_admit_observed_as(
+                        &money.cost,
+                        &money.key,
+                        &money.member_set,
+                        money.arrived,
+                        Some(&plan),
+                        observer,
+                        charges,
+                        &estimates,
+                    )
+                    .map_err(|refused| match refused {
+                        crate::governance::fee_debt::ObservedAdmission::Blocked(blocked) => {
+                            NativeAdmissionError::Blocked(blocked)
+                        }
+                        crate::governance::fee_debt::ObservedAdmission::Observer(_) => {
+                            NativeAdmissionError::Declaration
+                        }
+                    })?,
+                None if charges => self
+                    .gov
+                    .try_admit_estimated(
+                        &money.cost,
+                        &money.key,
+                        &money.member_set,
+                        money.arrived,
+                        Some(&plan),
+                        &estimates,
+                    )
+                    .map_err(NativeAdmissionError::Blocked)?,
+                // A counted unit stating no estimate is admitted exactly as before.
+                None if estimates.is_empty() => self
+                    .gov
+                    .try_admit_counted(
+                        &money.cost,
+                        &money.key,
+                        &money.member_set,
+                        money.arrived,
+                        Some(&plan),
+                    )
+                    .map_err(NativeAdmissionError::Blocked)?,
+                None => self
+                    .gov
+                    .try_admit_estimated_as(
+                        &money.cost,
+                        &money.key,
+                        &money.member_set,
+                        money.arrived,
+                        Some(&plan),
+                        false,
+                        &estimates,
+                    )
+                    .map_err(NativeAdmissionError::Blocked)?,
+            }
         };
         let mut pending = PendingAdmission::new(self.gov.clone(), money, grant);
         pending.observer = observer;

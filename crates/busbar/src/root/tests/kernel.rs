@@ -164,7 +164,7 @@ fn the_card_an_apply_builds_carries_its_configured_fee_at_the_one_scale() {
     let holder = RootHistory::default();
     holder.apply(
         super::rate_card_from_config(
-            std::iter::empty::<(&str, busbar_contract::billing::RawTierRates)>(),
+            std::iter::empty::<(&str, busbar_contract::billing::ClassRates)>(),
             7,
             true,
         ),
@@ -214,12 +214,24 @@ fn price_legacy<'a>(
 
 #[test]
 fn a_card_edit_mid_window_prices_an_open_class_in_both_eras_and_refuses_neither() {
-    let zero = busbar_contract::billing::RawTierRates {
-        input: busbar_kernel_ledger::cost::representable_nano_rate(0.0),
-        output: busbar_kernel_ledger::cost::representable_nano_rate(0.0),
-        cache_read: busbar_kernel_ledger::cost::representable_nano_rate(0.0),
-        cache_write: busbar_kernel_ledger::cost::representable_nano_rate(0.0),
-    };
+    let zero = busbar_contract::billing::ClassRates::from_pairs([
+        (
+            busbar_contract::records::UNIT_INPUT,
+            busbar_kernel_ledger::cost::representable_nano_rate(0.0),
+        ),
+        (
+            busbar_contract::records::UNIT_OUTPUT,
+            busbar_kernel_ledger::cost::representable_nano_rate(0.0),
+        ),
+        (
+            busbar_contract::records::UNIT_CACHE_READ,
+            busbar_kernel_ledger::cost::representable_nano_rate(0.0),
+        ),
+        (
+            busbar_contract::records::UNIT_CACHE_WRITE,
+            busbar_kernel_ledger::cost::representable_nano_rate(0.0),
+        ),
+    ]);
     let lanes = [("rerank".to_string(), zero)];
     let era = |nanos: u64| [("rerank".to_string(), "search_units".to_string(), nanos)];
     let (before, after) = (era(5_000), era(3_000));
@@ -770,16 +782,28 @@ const APPLIED_B: u64 = 20_000;
 const EARNED_B: u64 = 30_000;
 const REBOOT_CHANGED: u64 = 50_000;
 
-fn tiers(input: f64) -> busbar_contract::billing::RawTierRates {
-    busbar_contract::billing::RawTierRates {
-        input: busbar_kernel_ledger::cost::representable_nano_rate(input),
-        output: busbar_kernel_ledger::cost::representable_nano_rate(0.0),
-        cache_read: busbar_kernel_ledger::cost::representable_nano_rate(0.0),
-        cache_write: busbar_kernel_ledger::cost::representable_nano_rate(0.0),
-    }
+fn tiers(input: f64) -> busbar_contract::billing::ClassRates {
+    busbar_contract::billing::ClassRates::from_pairs([
+        (
+            busbar_contract::records::UNIT_INPUT,
+            busbar_kernel_ledger::cost::representable_nano_rate(input),
+        ),
+        (
+            busbar_contract::records::UNIT_OUTPUT,
+            busbar_kernel_ledger::cost::representable_nano_rate(0.0),
+        ),
+        (
+            busbar_contract::records::UNIT_CACHE_READ,
+            busbar_kernel_ledger::cost::representable_nano_rate(0.0),
+        ),
+        (
+            busbar_contract::records::UNIT_CACHE_WRITE,
+            busbar_kernel_ledger::cost::representable_nano_rate(0.0),
+        ),
+    ])
 }
 
-fn lanes_at(price: f64) -> Vec<(String, busbar_contract::billing::RawTierRates)> {
+fn lanes_at(price: f64) -> Vec<(String, busbar_contract::billing::ClassRates)> {
     vec![
         (FLAT_LANE.to_string(), tiers(price)),
         (format!("{PLANE}\u{1f}"), tiers(0.0)),
@@ -1681,4 +1705,72 @@ async fn native_price_backend() -> (
         crate::root::real_store::core_over(backend.clone()).await,
         backend,
     )
+}
+
+/// `register_classes` interns every unit a lane prices (a rate the card cannot hold included: a
+/// hit on it must still resolve its class to refuse it) and every cell set over the lanes, by the
+/// names the configuration gave them. R-final-rates: the fixed list of the four 1.5.5 rate fields
+/// is retired, so the classes are a lane's own, never a list core holds.
+#[test]
+fn every_unit_a_lane_prices_and_every_cell_over_the_lanes_is_registered() {
+    let lanes = [(
+        "lane_a".to_string(),
+        busbar_contract::billing::ClassRates::from_pairs([
+            ("widget_points", Some(1_000)),
+            ("widget_shards", None),
+        ]),
+    )];
+    let units = [("lane_a".to_string(), "widgets".to_string(), 7_000)];
+    let no_fees = busbar_kernel::config::PlaneFeesMap::new();
+    super::register_classes(&busbar_kernel::rate_apply::RawRates {
+        lanes: &lanes,
+        units: &units,
+        flat_minor: 0,
+        present: true,
+        plane_fees: &no_fees,
+    });
+    for class in ["widget_points", "widget_shards", "widgets"] {
+        assert!(
+            busbar_kernel::Registration::resolve(class).is_some(),
+            "{class} is registered"
+        );
+    }
+}
+
+/// A signed correction kept in the store lands where the lane prices the unit: on a lane priced
+/// under `units`, the corrected cell is its `units` rate, so the stored card every node and every
+/// restart loads prices the corrected figure, as the in-memory draft did.
+#[test]
+fn a_correction_of_a_units_lane_lands_where_the_lane_prices_it() {
+    use busbar_contract::records::{UNIT_INPUT, UNIT_OUTPUT};
+    use busbar_kernel::config::rate_card::RateCardFields;
+    use busbar_kernel_ledger::cost::UnitRate;
+    let lane = busbar_kernel::config::RateEntryCfg {
+        units: std::collections::BTreeMap::from([
+            (UNIT_INPUT.to_string(), UnitRate::from_nanos(1_000)),
+            (UNIT_OUTPUT.to_string(), UnitRate::from_nanos(4_000)),
+        ]),
+        ..Default::default()
+    };
+    let base = RateCardFields {
+        rate_card: Some(std::collections::BTreeMap::from([(
+            "gpt".to_string(),
+            lane,
+        )])),
+        ..RateCardFields::default()
+    };
+    let corrected = cells_onto(&base, &[("gpt".into(), UNIT_INPUT.into(), 2_500)], None);
+    let card = crate::root::rate_card_history::rate_card_of(&corrected);
+    let rates = card.lane_rates("gpt").expect("the lane is named");
+    assert!(rates.class_priced(UNIT_INPUT));
+    assert_eq!(
+        rates.nanos_per_unit(UNIT_INPUT),
+        2_500,
+        "the stored card prices the corrected figure"
+    );
+    assert_eq!(
+        rates.nanos_per_unit(UNIT_OUTPUT),
+        4_000,
+        "a unit the correction does not name keeps its rate"
+    );
 }

@@ -673,6 +673,7 @@ impl RequestAllocation {
             command: None,
             selection: self.selection.clone(),
             charges: self.charges,
+            estimates: super::usage::UnitEstimates::default(),
             _fleet_admission: self.fleet_admission.take(),
             armed: true,
         })
@@ -757,6 +758,9 @@ pub struct RequestMemberSetReceipt {
     selection: Option<Arc<SelectedResources>>,
     /// The unit's route charges a money unit ([`RequestAllocation::counted`]).
     charges: bool,
+    /// The unit of work's estimates, known when its money is asked (design d): its admission
+    /// reserves them on every budget of a unit they reach. Empty until the session states them.
+    estimates: super::usage::UnitEstimates,
     // Released with CommittingRequest after synchronous admission, before provider work.
     _fleet_admission: Option<tokio::sync::OwnedMutexGuard<()>>,
     armed: bool,
@@ -782,6 +786,11 @@ impl RequestMemberSetReceipt {
     /// The member set name a budget downgrade moved the walk to (`on_exhaust: downgrade`), if one did.
     pub fn downgraded(&self) -> Option<&str> {
         self.asked.as_ref().map(|_| self.domain.name())
+    }
+    /// The unit of work's estimates, stated before its money is asked (design d). Only the
+    /// request's own admission step sets them, from what its plane stated.
+    pub(in crate::plane_driver) fn estimate(&mut self, estimates: super::usage::UnitEstimates) {
+        self.estimates = estimates;
     }
     pub fn begin(mut self) -> Result<CommittingRequest, AdmissionError> {
         if !self.context.is_live() {
@@ -828,6 +837,11 @@ impl CommittingRequest {
     /// price and no budget judged ([`RequestAllocation::counted`]).
     pub fn charges_money(&self) -> bool {
         self.route.charges
+    }
+    /// The unit of work's estimates (design d): what its admission reserves on every budget of a
+    /// unit they reach. Empty: none known, so the unit's budgets of a unit are settle-only.
+    pub fn estimates(&self) -> &super::usage::UnitEstimates {
+        &self.route.estimates
     }
     pub fn unit(&self) -> UnitKey {
         UnitKey::new(self.route.context.unit())

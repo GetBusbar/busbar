@@ -20,6 +20,12 @@ use crate::persistence::journal::runtime::Carried;
 /// batches, so a drain stops within one batch and the control thread waits at most one batch.
 const UNIT_FLUSH_BATCH: usize = 128;
 
+/// The last revision a running report may take. Two revisions stay free above it for the unit's
+/// end: the terminal revision [`GovState::finish_unit_checkpoint`] gives it and the sealed
+/// revision the flusher gives its terminal operations. A unit whose reports reach it keeps its
+/// last report until it ends, so its end can still be counted and billed.
+const LAST_RUNNING_REVISION: u64 = u64::MAX - 2;
+
 mod ordinary_completion;
 pub mod partitions;
 mod terminal_completion;
@@ -461,10 +467,34 @@ impl GovState {
 
     pub fn finish_selected_checkpoint_with_fee(
         &self,
-        mut snapshot: UnitCheckpoint,
+        snapshot: UnitCheckpoint,
         expected_revision: Option<u64>,
         completion: Option<Arc<partitions::SelectedFeeCompletion>>,
     ) -> SelectedTransfer {
+        self.finish_selected_checkpoint_held(snapshot, expected_revision, completion, None)
+    }
+
+    /// [`Self::finish_selected_checkpoint_with_fee`] for a unit whose admission `grant` may hold
+    /// part of the capped windows of its budgets of a unit (design d). Once the transfer is owned,
+    /// the hold leaves the grant: the apply that posts the unit's counts here gives it back in the
+    /// step that publishes them, under the same shard guards; an entry kept pending (its fee
+    /// still open, or its apply refused) owns it until its counts post, and gives it back exactly
+    /// once when it leaves the book. A refused transfer leaves the hold on the grant, with the
+    /// Open the caller still owns.
+    pub(crate) fn finish_selected_checkpoint_held(
+        &self,
+        mut snapshot: UnitCheckpoint,
+        expected_revision: Option<u64>,
+        completion: Option<Arc<partitions::SelectedFeeCompletion>>,
+        grant: Option<&super::AdmitGrant>,
+    ) -> SelectedTransfer {
+        // Given back in the step that publishes the counts, under the shard guards that publish
+        // them (the hold table's lock rule).
+        fn give_back(hold: &mut Option<super::unit_window::UnitHold>) {
+            if let Some(hold) = hold.take() {
+                hold.release();
+            }
+        }
         let mut pending = self.unit_checkpoints.pending.lock();
         if let Some(previous) = pending
             .get(&snapshot.id)
@@ -537,36 +567,80 @@ impl GovState {
         };
         snapshot.revision = revision;
         let accepted = Arc::new(snapshot.clone());
+        // The transfer is owned from here: the unit's hold leaves its grant for this entry.
+        let mut hold = grant.and_then(super::AdmitGrant::take_units);
         if snapshot
             .partitions
             .as_ref()
             .is_some_and(|parts| parts.fee.pending())
         {
+            // The counts post once the fee resolves: the entry keeps the hold until then.
             pending.insert(
                 snapshot.id,
-                Pending::selected(snapshot, durable, true).with_fee_completion(completion),
+                Pending::selected(snapshot, durable, true)
+                    .with_fee_completion(completion)
+                    .with_unit_hold(hold),
             );
             return SelectedTransfer::RetainedPending(accepted);
         }
         if durable {
-            let applied = self.apply_unit_checkpoint_live(&snapshot).is_ok();
+            let applied = self
+                .apply_unit_checkpoint_live_then(&snapshot, || give_back(&mut hold))
+                .is_ok();
+            // Refused, nothing was posted: the recovered entry keeps the hold until its durable
+            // custody reloads the counts and it leaves the book.
             let entry = if applied {
                 Pending::terminal(snapshot, persisted)
             } else {
                 Pending::recovered(snapshot, persisted)
             };
-            pending.insert(entry.snapshot().id, entry.require_terminal_reader());
+            pending.insert(
+                entry.snapshot().id,
+                entry.require_terminal_reader().with_unit_hold(hold),
+            );
             SelectedTransfer::RetainedPending(accepted)
-        } else if self.apply_selected_checkpoint_memory(&snapshot).is_ok() {
+        } else if self
+            .apply_selected_checkpoint_memory_then(&snapshot, || give_back(&mut hold))
+            .is_ok()
+        {
             pending.remove(&snapshot.id);
             SelectedTransfer::Applied(accepted)
         } else {
             pending.insert(
                 snapshot.id,
-                Pending::selected(snapshot, false, true).require_terminal_reader(),
+                Pending::selected(snapshot, false, true)
+                    .require_terminal_reader()
+                    .with_unit_hold(hold),
             );
             SelectedTransfer::RetainedPending(accepted)
         }
+    }
+
+    /// A selected entry left the book after its durable custody reloaded its counts into its
+    /// targets (`targets`): the hold it owned is given back now, under the write guards of the
+    /// targets' shards (the cells it holds are its targets' buckets), taken in ascending order as
+    /// admission takes them. The caller holds no book or shard lock. An entry holding nothing
+    /// takes no guard.
+    pub(crate) fn give_back_entry_hold(
+        &self,
+        targets: &[UnitTarget],
+        hold: Option<super::unit_window::UnitHold>,
+    ) {
+        let Some(hold) = hold else {
+            return;
+        };
+        let mut left = targets.iter().fold(0u64, |mask, target| {
+            mask | (1u64 << self.budget.shard_index(&target.bucket))
+        });
+        let mut guards: smallvec::SmallVec<[std::sync::RwLockWriteGuard<'_, _>; 4]> =
+            smallvec::SmallVec::new();
+        while left != 0 {
+            let sh = left.trailing_zeros() as usize;
+            left &= left - 1;
+            guards.push(self.budget.shard_at(sh).write());
+        }
+        hold.release();
+        drop(guards);
     }
 
     /// Admission's question, answered from the book's recovered-target index without its lock.
@@ -657,14 +731,23 @@ impl GovState {
         let mut pending = self.unit_checkpoints.pending.lock();
         match pending.edit(&snapshot.id) {
             Some(mut previous) if !previous.snapshot().ended => {
-                // Exhaustion fails closed by keeping the last checkpoint; never wrap its identity.
-                let Some(next) = previous.snapshot().revision.checked_add(1) else {
+                // Exhaustion fails closed by keeping the last checkpoint; never wrap its identity,
+                // and never take the two revisions the unit's end needs.
+                let Some(next) = previous
+                    .snapshot()
+                    .revision
+                    .checked_add(1)
+                    .filter(|next| *next <= LAST_RUNNING_REVISION)
+                else {
                     return;
                 };
                 snapshot.revision = next;
                 previous.replace_snapshot(snapshot);
             }
             Some(_) => {}
+            // A first report already past the bound would leave its end no revision: it is not
+            // staged, and the end is counted and billed from revision 0.
+            None if snapshot.revision > LAST_RUNNING_REVISION => {}
             None => {
                 pending.insert(snapshot.id, Pending::live(snapshot));
             }
@@ -673,7 +756,20 @@ impl GovState {
 
     /// Returns true when durable unit custody owns this bill. The caller must then bypass the
     /// ordinary write-behind bill, whose independently generated operation IDs would duplicate it.
-    pub fn finish_unit_checkpoint(&self, mut snapshot: UnitCheckpoint) -> bool {
+    pub fn finish_unit_checkpoint(&self, snapshot: UnitCheckpoint) -> bool {
+        self.finish_unit_checkpoint_then(snapshot, || {})
+    }
+
+    /// [`Self::finish_unit_checkpoint`], with `after_publish` run once the terminal counts are
+    /// published to their budget cells, under the shard guards that published them: the
+    /// admission's last unit gives its hold on capped windows back there (design d). Not run when
+    /// nothing is applied here (custody off, an earlier terminal already applied, or a refused
+    /// accrual): the hold then waits for the admission's last participant to end.
+    pub(crate) fn finish_unit_checkpoint_then(
+        &self,
+        mut snapshot: UnitCheckpoint,
+        after_publish: impl FnOnce(),
+    ) -> bool {
         if !self.unit_checkpoints_enabled() {
             return false;
         }
@@ -683,10 +779,28 @@ impl GovState {
         if previous.is_some_and(|p| p.snapshot().ended) {
             return true;
         }
+        // The end takes the next revision and leaves one for the flusher's seal. A running entry
+        // from `stage_unit_checkpoint` always has both (LAST_RUNNING_REVISION). One without them
+        // cannot be ended in custody: it fails closed. Its last report stays in custody, nothing is
+        // posted that could never be billed, the hold is not given back here (`after_publish` is
+        // not run), and its targets refuse admission while it is unresolved.
         snapshot.revision = match previous {
-            Some(entry) => match entry.snapshot().revision.checked_add(1) {
+            Some(entry) => match entry
+                .snapshot()
+                .revision
+                .checked_add(1)
+                .filter(|next| *next < u64::MAX)
+            {
                 Some(next) => next,
-                None => return true,
+                None => {
+                    tracing::error!(
+                        unit = snapshot.unit,
+                        "unit checkpoint revision exhausted at its end; its targets refuse admission while its last report stays in custody"
+                    );
+                    let held = Pending::recovered(entry.snapshot().clone(), entry.persisted());
+                    pending.insert(snapshot.id, held);
+                    return true;
+                }
             },
             None => 0,
         };
@@ -697,7 +811,7 @@ impl GovState {
         // Admission does not take the book's lock, so it may run between a failed apply and the
         // recovered insert. A failed apply changes no count, and the entry is still the
         // pre-finish live one, so such an admission sees exactly the pre-finish state.
-        let entry = match self.apply_unit_checkpoint_live(&snapshot) {
+        let entry = match self.apply_unit_checkpoint_live_then(&snapshot, after_publish) {
             Ok(()) => Pending::terminal(snapshot, persisted),
             Err(failed) => {
                 tracing::error!(unit = snapshot.unit, error = %failed,
@@ -747,7 +861,18 @@ impl GovState {
                     continue;
                 }
                 let snapshot = entry.snapshot().clone();
-                match self.apply_selected_checkpoint_memory(&snapshot) {
+                // The unit's hold is given back in the step that publishes its counts, under the
+                // shard guards that publish them; a refused apply hands it back to the entry.
+                let mut hold = entry.take_unit_hold();
+                let applied = self.apply_selected_checkpoint_memory_then(&snapshot, || {
+                    if let Some(hold) = hold.take() {
+                        hold.release();
+                    }
+                });
+                if applied.is_err() {
+                    entry.put_unit_hold(hold.take());
+                }
+                match applied {
                     Ok(()) => {
                         pending.remove(id);
                     }

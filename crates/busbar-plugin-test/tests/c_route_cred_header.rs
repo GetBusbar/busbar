@@ -22,6 +22,10 @@ use busbar_plugin_loader::adapters::plane::{decode_describe, DescribeInvalid};
 /// The retired item's number (the name left the contract in 1.6.0; the number never does).
 const D_ROUTE_CRED_HEADER: u16 = 0x018E;
 
+/// The auth kind's own retired request-header item (D_CRED_HEADER, 1.6.0 D9): the number an auth image would
+/// have stated a credential header under. The plane's 0x018E is not an auth number.
+const D_CRED_HEADER: u16 = 0x0180;
+
 fn names(list: &[&str]) -> Vec<Box<str>> {
     list.iter().map(|n| (*n).into()).collect()
 }
@@ -115,9 +119,13 @@ fn a_describe_stating_the_retired_route_credential_header_is_refused() {
 
 #[test]
 fn an_auth_describe_stating_the_retired_route_credential_header_is_refused() {
+    assert!(
+        auth::RETIRED_TAGS.contains(&D_CRED_HEADER),
+        "D_CRED_HEADER is on the auth kind's retired list"
+    );
     let mut r = auth_describe(&["x-twilio-signature"]);
     assert!(refuse_retired(Records::new(r.as_bytes())).is_ok());
-    r.put(D_ROUTE_CRED_HEADER, b"x-twilio-signature").unwrap();
+    r.put(D_CRED_HEADER, b"x-twilio-signature").unwrap();
     assert!(
         refuse_retired(Records::new(r.as_bytes())).is_err(),
         "an auth image states D_CARRIER only"

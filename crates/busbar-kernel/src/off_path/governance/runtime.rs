@@ -540,6 +540,32 @@ pub(crate) fn unit_checkpoint_selected_events<T>(
     Ok(events)
 }
 
+/// `GovState::record_metering`: a legacy usage report's four integer fields as class counts
+/// (`TokenUsage::legacy_class_counts`), a zero count left off. The test and embedder entry only.
+pub(crate) fn legacy_usage_counts(
+    usage: &busbar_contract::billing::TokenUsage,
+) -> std::collections::BTreeMap<String, Count> {
+    usage
+        .legacy_class_counts()
+        .into_iter()
+        .filter(|(_, n)| *n != 0)
+        .map(|(class, n)| (class.to_owned(), crate::governance::whole_count(n)))
+        .collect()
+}
+
+/// `door::metering_row`: the same legacy fields as whole stored counts (scale 0), a zero count left
+/// off.
+pub(crate) fn legacy_usage_whole(
+    usage: &busbar_contract::billing::TokenUsage,
+) -> std::collections::BTreeMap<String, i128> {
+    usage
+        .legacy_class_counts()
+        .into_iter()
+        .filter(|(_, n)| *n != 0)
+        .map(|(class, n)| (class.to_owned(), i128::from(n)))
+        .collect()
+}
+
 /// `unit_checkpoint_counts`: the raw units a terminal unit meters, once per terminal unit.
 pub(crate) fn unit_checkpoint_counts_usage_units(
     units: &std::collections::BTreeMap<String, Count>,

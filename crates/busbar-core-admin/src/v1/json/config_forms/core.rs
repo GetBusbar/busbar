@@ -3,6 +3,7 @@
 
 //! The actual compact group grammar and the distinct authored/runtime hook wrappers.
 use super::{nullable, object, reference, strings};
+use busbar_kernel::config::groups::LimitMetric;
 use serde_json::{json, Map, Value};
 
 fn unsigned() -> Value {
@@ -25,6 +26,30 @@ fn signals_description() -> String {
     )
 }
 
+/// Every unit of the one list of units, in the registry's order, read from the declarations
+/// (`units::each_unit_name`): the names a unit limit and a budget's `of` take.
+fn unit_names() -> Vec<&'static str> {
+    let mut units = Vec::new();
+    busbar_kernel::governance::units::each_unit_name(|unit| units.push(unit));
+    units
+}
+
+/// The metric keys a limit map takes, in the form's order: core's `requests`, every unit
+/// ([`unit_names`]), then core's `budget` and `concurrent`.
+fn limit_metrics() -> Vec<&'static str> {
+    let mut metrics = selected_metrics();
+    metrics.push(LimitMetric::Budget.as_str());
+    metrics.push(LimitMetric::Concurrent.as_str());
+    metrics
+}
+
+/// The metric keys a selected-resource rule takes: core's `requests` or a unit.
+fn selected_metrics() -> Vec<&'static str> {
+    let mut metrics = vec![LimitMetric::Requests.as_str()];
+    metrics.extend(unit_names());
+    metrics
+}
+
 pub(super) fn definitions(defs: &mut Map<String, Value>) {
     let route = object(json!({
         "auth_instances":{"type":"array","items":{"type":"string"},"minItems":1,"uniqueItems":true},
@@ -42,25 +67,28 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
     // The compact limit scope key is the kind of core's own member set table, never a literal here.
     let scope = busbar_kernel::endpoints::core_table_kind();
     let mut branches = Vec::new();
+    let budget = LimitMetric::Budget.as_str();
+    let concurrent = LimitMetric::Concurrent.as_str();
 
-    for metric in ["requests", "tokens", "budget", "concurrent"] {
+    for metric in limit_metrics() {
         let mut properties = json!({metric:unsigned()});
-        if metric != "concurrent" {
+        if metric != concurrent {
             properties["per"] = json!({"enum":["minute","hour","day","month","total"]});
             properties[scope] = json!({"type":"string"});
         }
-        if metric == "budget" {
+        if metric == budget {
+            properties["of"] = json!({"enum":unit_names()});
             properties["on_exhaust"] = json!({"enum":["block","downgrade"]});
             properties["downgrade_to"] = json!({"type":"string"});
             properties["on_exhaustion"] = json!({"const":"finish"});
         }
         let mut branch = object(properties);
-        branch["required"] = if metric == "concurrent" {
+        branch["required"] = if metric == concurrent {
             json!([metric])
         } else {
             json!([metric, "per"])
         };
-        if metric == "budget" {
+        if metric == budget {
             branch["allOf"] = json!([
                 {"if":{"required":["on_exhaust"],"properties":{"on_exhaust":{"const":"downgrade"}}},"then":{"required":[scope,"downgrade_to"]}},
                 {"if":{"required":["downgrade_to"]},"then":{"required":["on_exhaust"],"properties":{"on_exhaust":{"const":"downgrade"}}}}
@@ -68,7 +96,7 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
         }
         branches.push(branch);
     }
-    for metric in ["requests", "tokens"] {
+    for metric in selected_metrics() {
         let mut branch = object(json!({
             metric:unsigned(),
             "per":{"const":"minute"},
@@ -93,7 +121,7 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
         ]);
         branches.push(branch);
     }
-    defs.insert("Limit".into(), json!({"oneOf":branches,"description":"Exactly one unsigned u64 metric key. Budget is in cents; other units follow the named metric.","x-busbar-runtime-validation":[format!("{scope} references must exist"),format!("downgrade_to must differ from {scope}"),"enforcement bucket identities must be unambiguous"]}));
+    defs.insert("Limit".into(), json!({"oneOf":branches,"description":"Exactly one unsigned u64 metric key. Budget is in cents, or in whole units of `of` when it names a unit; other units follow the named metric.","x-busbar-runtime-validation":[format!("{scope} references must exist"),format!("downgrade_to must differ from {scope}"),"enforcement bucket identities must be unambiguous"]}));
     let limits = json!({"type":"array","items":reference("Limit"),"default":[]});
     defs.insert("ChildDefault".into(), object(json!({"limits":limits})));
     let mut group = object(json!({
@@ -262,6 +290,47 @@ mod tests {
                 "{case}"
             );
         }
+    }
+
+    /// The form's metric keys and a budget's `of` are the one list of units plus core's own
+    /// words, as the parser reads them: a budget of a unit is accepted, `of` beside any other
+    /// metric or naming no unit is refused, by both.
+    #[test]
+    fn limit_form_metrics_and_budget_of_follow_the_unit_list() {
+        let metrics = limit_metrics();
+        let units = unit_names();
+        assert!(!units.is_empty(), "the one list names at least one unit");
+        assert_eq!(metrics.first(), Some(&LimitMetric::Requests.as_str()));
+        assert_eq!(
+            metrics[1..=units.len()],
+            units[..],
+            "then every unit, in order"
+        );
+        assert_eq!(
+            metrics[units.len() + 1..],
+            [
+                LimitMetric::Budget.as_str(),
+                LimitMetric::Concurrent.as_str()
+            ]
+        );
+        let unit = units[0];
+        let limits = compiled("Limit");
+        for case in [
+            json!({"budget":50,"of":unit,"per":"month"}),
+            json!({"budget":50,"of":unit,"per":"month","pool":"a","on_exhaust":"downgrade","downgrade_to":"b"}),
+            json!({unit:50,"per":"month"}),
+            json!({"budget":50,"of":"fw_no_such_unit","per":"month"}),
+            json!({"requests":5,"of":unit,"per":"month"}),
+            json!({unit:5,"of":unit,"per":"month"}),
+            json!({"concurrent":5,"of":unit}),
+        ] {
+            assert_eq!(
+                limits.is_valid(&case),
+                serde_json::from_value::<busbar_kernel::config::LimitCfg>(case.clone()).is_ok(),
+                "{case}"
+            );
+        }
+        assert!(limits.is_valid(&json!({"budget":50,"of":unit,"per":"month"})));
     }
 
     #[test]

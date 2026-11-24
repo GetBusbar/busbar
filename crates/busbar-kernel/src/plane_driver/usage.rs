@@ -454,6 +454,89 @@ impl DeclaredClasses {
     }
 }
 
+/// An EXPECT's quantity at the ledger's micro-unit scale, rounded UP (an estimate is never read
+/// short): exact at a scale of 6 or less, the next micro-unit above a finer quantity. `None`: the
+/// scale is past [`MAX_SCALE`], so the EXPECT states no count.
+#[must_use]
+pub fn estimate_scaled(amount: u64, scale: u32) -> Option<Count> {
+    if scale > MAX_SCALE {
+        return None;
+    }
+    if scale <= 6 {
+        return Some(Count::from_micros(
+            i128::from(amount) * 10_i128.pow(6 - scale),
+        ));
+    }
+    let micros = u64::div_ceil(amount, 10_u64.pow(scale - 6));
+    Some(Count::from_micros(i128::from(micros)))
+}
+
+/// A class's declared default expectation (`expected_units`) at the ledger's micro-unit scale,
+/// rounded UP. `None`: NaN, infinite or below zero, so the class states no default. A default
+/// past the count range is held at the range's end, which no cap admits.
+#[must_use]
+pub fn estimate_of_default(expected_units: f64) -> Option<Count> {
+    if !expected_units.is_finite() || expected_units < 0.0 {
+        return None;
+    }
+    // A float-to-integer cast saturates: a product past the range is the range's end.
+    Some(Count::from_micros((expected_units * 1e6).ceil() as i128))
+}
+
+/// A unit of work's estimate per class its plane declared, known before the call (design d):
+/// the largest EXPECT the plane stated for the class, else the class's declared finite
+/// `expected_units`, each rounded UP to the count scale. A class with neither has no estimate,
+/// and a budget on it is settle-only. Empty: no estimate at all, which reserves nothing.
+#[derive(Clone, Debug, Default)]
+pub struct UnitEstimates {
+    /// The plane's declared classes, shared with its declaration: an estimate names its class by
+    /// its place there, so no name is copied.
+    classes: Arc<[UsageClass]>,
+    /// (the class's place in `classes`, its estimate), in declared order.
+    counts: smallvec::SmallVec<[(usize, Count); 8]>,
+}
+
+impl UnitEstimates {
+    /// The estimates of `classes` (the plane's declaration) from the EXPECTs it `stated`, each
+    /// as (class, amount, scale). An EXPECT of a class the plane did not declare is no estimate.
+    #[must_use]
+    pub fn of<'a>(
+        classes: &Arc<[UsageClass]>,
+        stated: impl Iterator<Item = (&'a str, u64, u32)> + Clone,
+    ) -> Self {
+        let mut counts = smallvec::SmallVec::new();
+        for (at, class) in classes.iter().enumerate() {
+            let said = stated
+                .clone()
+                .filter(|(name, _, _)| **name == *class.class)
+                .filter_map(|(_, amount, scale)| estimate_scaled(amount, scale))
+                .max();
+            if let Some(estimate) =
+                said.or_else(|| class.expected_units.and_then(estimate_of_default))
+            {
+                counts.push((at, estimate));
+            }
+        }
+        Self {
+            classes: Arc::clone(classes),
+            counts,
+        }
+    }
+
+    /// Whether no class has an estimate.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.counts.is_empty()
+    }
+
+    /// Each estimate as (class, count), the class named by the declaration's own text.
+    pub fn each(&self) -> impl Iterator<Item = (&str, Count)> + '_ {
+        self.counts
+            .iter()
+            .map(|(at, count)| (&*self.classes[*at].class, *count))
+    }
+}
+
 #[cfg(test)]
 #[path = "tests/usage_tests.rs"]
 mod usage_tests;

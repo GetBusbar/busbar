@@ -35,9 +35,13 @@ impl Scratch {
         path
     }
 
-    /// Write `name` (a path relative to the directory, parents created) with `text`; its path.
+    /// Write `name` (a path relative to the directory, `/`-separated, parents created) with
+    /// `text`; its path, joined one component at a time so it is spelled with the platform's
+    /// separator (Windows: `\`, as the paths the migration resolves are).
     pub(crate) fn file(&self, name: &str, text: &str) -> PathBuf {
-        let path = self.dir.join(name);
+        let path = name
+            .split('/')
+            .fold(self.dir.clone(), |path, part| path.join(part));
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).expect("parent dir");
         }
@@ -46,7 +50,9 @@ impl Scratch {
     }
 
     /// Whether this test process runs as root (a file it creates is owned by uid 0): mode bits
-    /// do not stop root, so a mode-0444 leg asserts only when this is false.
+    /// do not stop root, so a mode-0444 leg asserts only when this is false. Unix only: Windows
+    /// has no mode bits or numeric owner, so no test there has a mode leg.
+    #[cfg(unix)]
     pub(crate) fn as_root(&self) -> bool {
         use std::os::unix::fs::MetadataExt;
         let probe = self.dir.join(".uid-probe");

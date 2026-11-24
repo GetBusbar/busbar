@@ -90,11 +90,68 @@ pub(crate) fn exec(command: &mut std::process::Command) -> std::io::Error {
     command.exec()
 }
 
+/// Windows has no exec: run `command` as a child on this console (stdio inherited, handles not:
+/// std creates them non-inheritable), wait for it, and leave with its exit status through
+/// [`exit`] (the first start was already handed over, so it is not driven again). This process
+/// holds no instance while it waits.
+///
+/// The child never outlives this process: it runs in a kill-on-close Job whose only handle this
+/// process holds (`child_job::run_tied`), so a supervisor that stops this PID, the Windows process viewer or any
+/// TerminateProcess ends the child too, listeners and all. And this process does not leave before
+/// the child: while it waits, every console control event (Ctrl+C, Ctrl+Break, close, logoff,
+/// shutdown) is held by a listener here and never acted on, and the signal exit
+/// ([`exit_on_signal`]) stands down, so the child, which receives the same event on the same
+/// console, drains and exits first, and this process then exits with the child's status.
+#[cfg(windows)]
+pub(crate) fn exec(command: &mut std::process::Command) -> std::io::Error {
+    let _held = hold_console_events();
+    WAITING_ON_CHILD.store(true, Ordering::SeqCst);
+    match busbar_core_connector::child_job::run_tied(command) {
+        Ok(status) => exit(status.code().unwrap_or(1)),
+        Err(error) => {
+            WAITING_ON_CHILD.store(false, Ordering::SeqCst);
+            std::io::Error::other(format!(
+                "the restarted busbar could not be run tied to this process in a kill-on-close \
+                 Job Object ({error:?})"
+            ))
+        }
+    }
+}
+
+/// Set while a Windows [`exec`] waits on its child: a console control event then ends the child
+/// first, and this process leaves after it with the child's status, not 143.
+#[cfg(windows)]
+static WAITING_ON_CHILD: AtomicBool = AtomicBool::new(false);
+
+/// A listener for each console control event, held (never polled) while [`exec`] waits. tokio's
+/// console handler answers Ctrl+C and Ctrl+Break as handled while one of their listeners lives,
+/// and holds close, logoff and shutdown without returning (returning would end this process at
+/// once), so the default handler never ends this process before the child. A listener that cannot
+/// be installed is skipped: its event behaves as before.
+#[cfg(windows)]
+fn hold_console_events() -> impl Sized {
+    use tokio::signal::windows;
+    (
+        windows::ctrl_c().ok(),
+        windows::ctrl_break().ok(),
+        windows::ctrl_close().ok(),
+        windows::ctrl_logoff().ok(),
+        windows::ctrl_shutdown().ok(),
+    )
+}
+
 /// The first statement of `run`: until the listener's own handler owns signals, SIGTERM, SIGINT
 /// and a console close exit through [`exit`] (status 143), so an armed owner hands over. Send on
-/// the returned handoff (or drop it) once the listener's handler is installed.
+/// the returned handoff (or drop it) once the listener's handler is installed. On Windows, while
+/// [`exec`] waits on its child, the signal is left to the child and this process does not exit.
 pub(crate) fn exit_on_signal() -> tokio::sync::oneshot::Sender<()> {
-    exit_on(crate::shutdown_signal(), |code| exit(code))
+    exit_on(crate::shutdown_signal(), |code| {
+        #[cfg(windows)]
+        if WAITING_ON_CHILD.load(Ordering::SeqCst) {
+            return;
+        }
+        exit(code)
+    })
 }
 
 fn exit_on<S, L>(signal: S, leave: L) -> tokio::sync::oneshot::Sender<()>

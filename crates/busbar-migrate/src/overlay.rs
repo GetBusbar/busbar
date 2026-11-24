@@ -25,6 +25,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read as _, Write as _};
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -136,6 +137,7 @@ pub struct Selected {
 }
 
 /// The identity of the file 1b read at `<o>`, checked again after 5c moves it.
+#[cfg(unix)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FileId {
     dev: u64,
@@ -145,6 +147,7 @@ struct FileId {
     mtime_nsec: i64,
 }
 
+#[cfg(unix)]
 impl FileId {
     fn of(meta: &fs::Metadata) -> Self {
         Self {
@@ -153,6 +156,27 @@ impl FileId {
             len: meta.len(),
             mtime: meta.mtime(),
             mtime_nsec: meta.mtime_nsec(),
+        }
+    }
+}
+
+/// Windows has no inode through std (`file_index` is unstable): a 1.5.5 that rewrote `<o>` after
+/// 1b read it shows in the last write time (100 ns) or the length. A rename (5c's move) changes
+/// neither.
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileId {
+    len: u64,
+    written: u64,
+}
+
+#[cfg(windows)]
+impl FileId {
+    fn of(meta: &fs::Metadata) -> Self {
+        use std::os::windows::fs::MetadataExt;
+        Self {
+            len: meta.file_size(),
+            written: meta.last_write_time(),
         }
     }
 }
@@ -935,14 +959,16 @@ fn build(o: &Path) -> Result<PathBuf, Refusal> {
     );
     fs::create_dir(&building).map_err(|error| io_refusal(&building, "cannot create", &error))?;
     let made = (|| -> std::io::Result<()> {
-        let mut marker = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o644)
-            .open(building.join(MARKER))?;
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        // 0644 on Unix. Windows has no mode bits: the marker takes the inheritable ACEs of the
+        // overlay's directory.
+        #[cfg(unix)]
+        options.mode(0o644);
+        let mut marker = options.open(building.join(MARKER))?;
         marker.write_all(MARKER_TEXT.as_bytes())?;
         marker.sync_all()?;
-        File::open(&building)?.sync_all()
+        crate::files::sync_directory(&building)
     })();
     if let Err(error) = made {
         let _ = fs::remove_dir_all(&building);
@@ -986,9 +1012,7 @@ fn settle(o: &Path, folding: &Path, backup: &Path) -> Result<(), Refusal> {
 
 fn sync_parent(o: &Path) -> Result<(), Refusal> {
     let dir = o.parent().unwrap_or(Path::new("/"));
-    File::open(dir)
-        .and_then(|handle| handle.sync_all())
-        .map_err(|error| io_refusal(dir, "cannot fsync", &error))
+    crate::files::sync_directory(dir).map_err(|error| io_refusal(dir, "cannot fsync", &error))
 }
 
 #[cfg(test)]

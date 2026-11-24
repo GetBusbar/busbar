@@ -934,8 +934,11 @@ fn normal(dir: &Path, bytes: &[u8]) -> Vec<u8> {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return bytes.to_vec();
     };
-    text.replace(&dir.display().to_string(), "<dir>")
-        .into_bytes()
+    let dir = dir.display().to_string();
+    // Windows joins a name onto the directory with `\`; the goldens read `<dir>/<name>`.
+    #[cfg(windows)]
+    let text = text.replace(&format!("{dir}\\"), "<dir>/");
+    text.replace(&dir, "<dir>").into_bytes()
 }
 
 /// Plan and write the case in `scratch` (its files already there); the output.

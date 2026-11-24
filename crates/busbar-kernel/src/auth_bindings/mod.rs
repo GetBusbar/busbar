@@ -110,12 +110,13 @@ pub struct ProviderView<'a> {
 /// One `D_PROTOCOL_AUTH` item of a plane image, owned: the outbound binding a keyed provider entry speaking
 /// `word` takes when it states no `auth:`. All three texts are opaque to core: `word` is matched byte for byte
 /// against the attempt's protocol word, `style` resolves to the admitted auth image declaring it as a
-/// D_OUTBOUND_STYLE item, `settings` (a JSON object) is handed to that instance verbatim.
+/// D_OUTBOUND_STYLE item, `settings` (a JSON object, held as [`Settings::Stated`] so no `Debug` prints it) is
+/// handed to that instance verbatim.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProtocolAuth {
     pub word: Box<str>,
     pub style: Box<str>,
-    pub settings: Box<str>,
+    pub settings: Settings,
 }
 
 /// One member set member as the serving plane reaches it.
@@ -174,7 +175,7 @@ fn stated_of<'r>(
 
 /// The style word and settings of a stated binding.
 fn stated_binding(stated: &ProtocolAuth) -> (&str, Settings) {
-    (&stated.style, Settings::Stated(stated.settings.clone()))
+    (&stated.style, stated.settings.clone())
 }
 
 fn no_row_text(member: &str, provider: &str, wire_format: &str) -> String {

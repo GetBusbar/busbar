@@ -559,14 +559,19 @@ impl RootHistory {
 
 pub static ROOT_RATE_CARD: LazyLock<RootHistory> = LazyLock::new(RootHistory::default);
 
-pub(crate) fn rate_card_from_config<'r>(
-    rates: impl IntoIterator<Item = (&'r str, busbar_contract::billing::RawTierRates)>,
+/// The rate card of `(lane, every unit the lane prices)`: each unit at its own rate, a rate the card
+/// cannot hold placed UNPRICED (a hit refuses), a unit the lane leaves out unpriced. Absent when
+/// `present` is false.
+pub(crate) fn rate_card_from_config<'r, U, C>(
+    rates: impl IntoIterator<Item = (&'r str, U)>,
     flat_minor: i64,
     present: bool,
-) -> busbar_kernel_ledger::cost::RateCard {
-    let lanes = present.then(|| rates.into_iter().map(|(lane, raw)| (lane, raw.units())));
-
-    busbar_kernel_ledger::cost::RateCard::from_config(lanes, flat_minor)
+) -> busbar_kernel_ledger::cost::RateCard
+where
+    U: IntoIterator<Item = (C, Option<u64>)>,
+    C: Into<String>,
+{
+    busbar_kernel_ledger::cost::RateCard::from_config(present.then_some(rates), flat_minor)
 }
 
 /// The root, answering the engine's rate-apply seam.
@@ -681,7 +686,10 @@ pub(crate) fn rate_card_from_raw(
     rates: &busbar_kernel::rate_apply::RawRates<'_>,
 ) -> busbar_kernel_ledger::cost::RateCard {
     rate_card_from_config(
-        rates.lanes.iter().map(|(lane, r)| (lane.as_str(), *r)),
+        rates
+            .lanes
+            .iter()
+            .map(|(lane, units)| (lane.as_str(), units.iter())),
         rates.flat_minor,
         rates.present,
     )
@@ -696,8 +704,10 @@ pub(crate) fn rate_card_from_raw(
 
 pub(crate) fn register_classes(rates: &busbar_kernel::rate_apply::RawRates<'_>) {
     let mut registration = new_registration();
-    for class in busbar_contract::records::RESERVED_UNITS {
-        let _ = registration.key(class);
+    for (_lane, units) in rates.lanes {
+        for (class, _) in units.iter() {
+            let _ = registration.key(class);
+        }
     }
 
     for decl in busbar_kernel::plane_driver::registry::plane_decls() {
@@ -717,9 +727,6 @@ pub(crate) fn register_classes(rates: &busbar_kernel::rate_apply::RawRates<'_>) 
 pub(crate) const RATE_CARD_APPLIED_TAG: &str = "busbar/rate-card-applied/v1";
 
 #[cfg(test)]
-const RESERVED_CLASSES: [&str; 4] = busbar_contract::records::RESERVED_UNITS;
-
-#[cfg(test)]
 /// **ONE APPLIED CARD, IN INTEGERS** — what the card priced, read off the card the apply built, so a
 /// restart rebuilds the same card without a configured decimal ever crossing the journal (#44: the
 /// float-to-integer conversion happens once, at the intake, and never again).
@@ -735,10 +742,10 @@ pub(crate) struct PriceTableForm {
     flat: u64,
     /// Every configured lane key, in the deployment's order.
     lanes: Vec<String>,
-    /// `(lane, reserved class, nano-units per unit)` for each configured lane's four reserved
-    /// classes, as the card holds them; `None` is a cell the card could not represent (UNPRICED).
+    /// `(lane, unit, nano-units per unit)` for every unit each configured lane prices, as the card
+    /// holds them; `None` is a cell the card could not represent (UNPRICED).
     cells: Vec<(String, String, Option<u64>)>,
-    /// `(lane, open class, nano-units per unit)`, as configured.
+    /// `(lane, unit, nano-units per unit)` cells set over the lanes, as configured.
     units: Vec<(String, String, u64)>,
     /// `(plane, per request, per session)`, clamped as the card holds them.
     planes: Vec<(String, u64, u64)>,
@@ -754,20 +761,21 @@ impl PriceTableForm {
     ) -> Self {
         let lanes: Vec<String> = rates.lanes.iter().map(|(lane, _)| lane.clone()).collect();
         let cells = if rates.present {
-            lanes
+            rates
+                .lanes
                 .iter()
-                .filter(|key| {
+                .filter(|(key, _)| {
                     !busbar_kernel_ledger::cost::split_plane_lane(key)
                         .1
                         .is_empty()
                 })
-                .flat_map(|key| {
-                    RESERVED_CLASSES.iter().map(move |class| {
+                .flat_map(|(key, units)| {
+                    units.iter().map(move |(class, _)| {
                         let nanos = card
                             .lane_rates(key)
                             .filter(|rates| rates.class_priced(class))
                             .map(|rates| rates.nanos_per_unit(class));
-                        (key.clone(), (*class).to_string(), nanos)
+                        (key.clone(), class.to_string(), nanos)
                     })
                 })
                 .collect()
@@ -809,12 +817,12 @@ impl PriceTableForm {
         let figure = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
         let base = if self.present {
             RateCard::from_config(
-                Some(self.lanes.iter().filter(|lane| kept(lane)).map(|lane| {
-                    (
-                        lane.as_str(),
-                        busbar_contract::billing::RawTierRates::default().units(),
-                    )
-                })),
+                Some(
+                    self.lanes
+                        .iter()
+                        .filter(|lane| kept(lane))
+                        .map(|lane| (lane.as_str(), std::iter::empty::<(&str, Option<u64>)>())),
+                ),
                 figure(self.flat),
             )
         } else {
@@ -901,7 +909,12 @@ pub(crate) fn cells_onto(
     let mut composed = base.composed().unwrap_or_default();
     for (lane, class, nanos) in cells {
         let entry = composed.entry(lane.clone()).or_default();
-        if busbar_kernel_ledger::cost::split_measurement_lane(lane).is_some() {
+        // A unit lands where the lane prices it: a measurement lane, and a lane that prices its
+        // classes under `units` (`RateEntryCfg::class_rates` reads nothing else there), take the
+        // exact rate under `units`.
+        if busbar_kernel_ledger::cost::split_measurement_lane(lane).is_some()
+            || entry.prices_tokens_by_units()
+        {
             entry.units.insert(
                 class.clone(),
                 busbar_kernel_ledger::cost::UnitRate::from_nanos(*nanos),

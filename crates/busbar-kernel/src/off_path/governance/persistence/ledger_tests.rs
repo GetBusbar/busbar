@@ -278,16 +278,12 @@ fn meter(key: &str, bucket: u64) -> MeteringDelta {
         bucket,
         lane: "model".into(),
         provider: "provider".into(),
-        tokens_input: 1,
-        tokens_output: 0,
-        tokens_cache_read: 0,
-        tokens_cache_write: 0,
         requests: 1,
         billable_requests: 1,
         key_group_at_use: "group".into(),
         pricing_version: "version".into(),
         priced_from_ms: 123,
-        usage_units: BTreeMap::new(),
+        usage_units: BTreeMap::from([("widgets".into(), 1)]),
     }
 }
 #[tokio::test]
@@ -456,7 +452,7 @@ async fn selected_roles_share_legacy_scan_prefix_without_merging_and_replay_once
     usage.billable_requests = 0;
     let mut request = legacy.clone();
     request.pricing = Some(Pricing::SelectedRequest);
-    request.tokens_input = 0;
+    request.usage_units.clear();
     let mut fee = request.clone();
     fee.requests = 0;
     fee.billable_requests = 0;
@@ -512,6 +508,22 @@ async fn selected_roles_share_legacy_scan_prefix_without_merging_and_replay_once
     }
     assert_eq!(store.ledger().prune_metering_before(2).await.unwrap(), 4);
     assert!(store.ledger().list_metering(1).await.unwrap().is_empty());
+}
+
+/// The stored row carries every count by class: a row holding a count member outside the canonical
+/// shape (an earlier release's fixed column, under any name) is refused whole by the shape check,
+/// never read with that count dropped.
+#[test]
+fn a_metering_row_with_a_fixed_count_member_is_refused_never_read_short() {
+    let d = meter("key", 1);
+    let mut row = empty_meter(&d);
+    row.checked_add_delta(&d).unwrap();
+    let text = String::from_utf8(encode(&row).unwrap()).unwrap();
+    let read: MeteringRow = decode(&Secret::new(text.clone().into_bytes())).unwrap();
+    assert_eq!(read.usage_units["widgets"], 1);
+    let earlier = text.replacen("\"requests\":", "\"old_widget_count\":5,\"requests\":", 1);
+    assert_ne!(earlier, text);
+    assert!(decode::<MeteringRow>(&Secret::new(earlier.into_bytes())).is_err());
 }
 
 #[test]
@@ -624,10 +636,10 @@ async fn sequential_refund_floor_and_metering_overflow_remain_atomic() {
     assert_eq!(row.requests, 1);
     assert_eq!(row.lanes[0].usage_units["input"], 3);
     let mut max = meter("max", 1);
-    max.tokens_input = i128::MAX;
+    max.usage_units.insert("widgets".into(), i128::MAX);
     store.ledger().add_metering(&max).await.unwrap();
     let mut one = max.clone();
-    one.tokens_input = 1;
+    one.usage_units.insert("widgets".into(), 1);
     assert!(store
         .ledger()
         .add_metering_batch_deduped(OpId([6; 16]), &[meter("new", 1), one])
@@ -635,7 +647,7 @@ async fn sequential_refund_floor_and_metering_overflow_remain_atomic() {
         .is_err());
     let rows = store.ledger().list_metering(1).await.unwrap();
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].tokens_input, i128::MAX);
+    assert_eq!(rows[0].usage_units["widgets"], i128::MAX);
 }
 
 #[tokio::test]
@@ -682,7 +694,7 @@ async fn batches_prefetch_distinct_rows_once_and_keep_sequential_floor_order() {
     assert_eq!(rows.len(), 40);
     assert!(rows
         .iter()
-        .all(|row| row.tokens_input == 2 && row.requests == 2));
+        .all(|row| row.usage_units["widgets"] == 2 && row.requests == 2));
     // A warm transaction must not issue additional reads for cached/changed rows.
     let mut tx = Tx::new(&store);
     let at = usage_address(&names[0], 1).unwrap();

@@ -248,7 +248,10 @@ mod exact_count_validation_tests {
             lanes: vec![LaneTokens {
                 scale,
                 lane: "lane".into(),
-                usage_units: BTreeMap::from([("audio_seconds".into(), quantity)]),
+                usage_units: BTreeMap::from([
+                    ("audio_seconds".into(), quantity),
+                    ("widgets".into(), quantity),
+                ]),
             }],
         };
         Request {
@@ -262,10 +265,6 @@ mod exact_count_validation_tests {
                 key_id: "key".into(),
                 lane: "lane".into(),
                 provider: "provider".into(),
-                tokens_input: quantity,
-                tokens_output: 0,
-                tokens_cache_read: 0,
-                tokens_cache_write: 0,
                 requests: u64::MAX,
                 billable_requests: u64::MAX,
                 key_group_at_use: String::new(),
@@ -323,7 +322,9 @@ mod exact_count_validation_tests {
                     }
                     2 => {
                         invalid.metering[0].scale = scale;
-                        invalid.metering[0].tokens_input = quantity;
+                        invalid.metering[0]
+                            .usage_units
+                            .insert("widgets".into(), quantity);
                     }
                     _ => {
                         invalid.metering[0].scale = scale;

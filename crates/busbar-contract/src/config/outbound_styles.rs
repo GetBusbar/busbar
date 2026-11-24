@@ -168,9 +168,15 @@ impl Settings {
         let mut out = Vec::new();
         match self {
             Settings::Stated(text) => {
-                if let Ok(value) = json::parse_value(text.as_bytes()) {
+                // `parse` keeps the document's order (`parse_value` key-orders every object); of duplicate
+                // keys the last is kept, at its own position, as `parse_value` keeps it.
+                if let Ok(value) = json::parse::<json::Value>(text.as_bytes()) {
                     if let Some(map) = value.as_object() {
-                        for (key, value) in map.iter() {
+                        let keys: Vec<&str> = map.iter().map(|(key, _)| key).collect();
+                        for (at, (key, value)) in map.iter().enumerate() {
+                            if keys[at + 1..].contains(&key) {
+                                continue;
+                            }
                             if let Ok(text) = json::to_string(value) {
                                 put(&mut out, key, text);
                             }
@@ -250,6 +256,15 @@ mod tests {
         assert_eq!(settings.to_json(), text);
         let keys: Vec<String> = settings.entries().into_iter().map(|(k, _)| k).collect();
         assert_eq!(keys, ["z", "a", "m"]);
+        let twice = Settings::Stated(r#"{"k":1,"j":2,"k":3}"#.into());
+        assert_eq!(
+            twice.entries(),
+            [
+                ("j".to_owned(), "2".to_owned()),
+                ("k".to_owned(), "3".to_owned())
+            ],
+            "of duplicate keys the last is kept, at its own position"
+        );
         assert!(is_settings_object(text));
         assert!(!is_settings_object("[1]"));
         assert!(!is_settings_object("{"));

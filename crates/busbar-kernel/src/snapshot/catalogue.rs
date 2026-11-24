@@ -614,6 +614,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         None,
         "Plugin-reported metric labels the host refused",
     ),
+    row(
+        CREDENTIAL_ISSUES_TOTAL,
+        Counter,
+        &["outcome", "reason"],
+        None,
+        "Credentials planes asked core to issue (I_ISSUE_FOR_RESOURCE), by outcome (issued, denied, not_trusted) and reason",
+    ),
     // Login.
     row(
         LOGIN_ATTEMPTS_TOTAL,

@@ -3,8 +3,9 @@
 
 //! The widgets plane (`fixtures/widgets_plane.rs`, GENERIC-UNITS f), admitted through the loader exactly as a
 //! dropped-in plane is: it describes its two made-up count classes, its one money route charging both, and no
-//! legacy name; the test-side sum helper installs `widget_points` over both under the fixture's instance name; and
-//! none of the fixture's names holds a word of any plugin's vocabulary (plugins.yaml).
+//! legacy name; it states the sum `widget_points` over both (D_UNIT_SUM), which installs, as the start stage installs
+//! it, under the fixture's instance name; and none of the fixture's names holds a word of any plugin's vocabulary
+//! (plugins.yaml).
 //!
 //! Its own binary: the image's one exported symbol (`busbar_plugin`) is this binary's own, as C-RENDEZVOUS's is.
 #![forbid(unsafe_code)]
@@ -12,8 +13,11 @@
 #[path = "fixtures/widgets_plane.rs"]
 mod widgets_plane;
 
-use busbar_kernel::governance::units::{declared_sums, is_sum, unit_name};
+use busbar_kernel::governance::units::{
+    declared_sums, install_unit_sums, is_sum, unit_name, UnitSum,
+};
 use busbar_plugin_abi::plane as p;
+use busbar_plugin_loader::adapters::plane::UnitSumInfo;
 use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
 use widgets_plane::{
@@ -84,8 +88,35 @@ fn the_widgets_plane_describes_its_two_classes() {
         "the route charges both classes"
     );
 
-    // The sum the image cannot state yet, installed for this process under the instance name.
-    widgets_plane::sums::install_widget_points().expect("widget_points is a legal sum");
+    // The sum the image states (D_UNIT_SUM), as the loader decoded it: one, over both classes.
+    let describe = h
+        .registry()
+        .described(h.identity())
+        .and_then(|described| described.plane_describe())
+        .expect("the widgets plane's describe decodes under the plane rules");
+    assert_eq!(
+        describe.unit_sums,
+        [UnitSumInfo {
+            name: WIDGET_POINTS.into(),
+            classes: [WIDGETS, GADGETS].map(Box::<str>::from).into(),
+        }],
+        "the widgets plane states exactly the sum widget_points = widgets + gadgets"
+    );
+    // Installed as the start stage installs a described sum (`publish_planes`): under the instance name, owning
+    // the unqualified lanes only for a plane that states earlier names (this one states none).
+    install_unit_sums(
+        describe
+            .unit_sums
+            .iter()
+            .map(|sum| UnitSum {
+                name: sum.name.clone(),
+                plane: INSTANCE.into(),
+                fallback: !describe.legacy_classes.is_empty(),
+                classes: sum.classes.iter().cloned().collect(),
+            })
+            .collect(),
+    )
+    .expect("widget_points is a legal sum");
     assert_eq!(unit_name(WIDGET_POINTS), Some(WIDGET_POINTS));
     assert!(is_sum(WIDGET_POINTS));
     assert!(

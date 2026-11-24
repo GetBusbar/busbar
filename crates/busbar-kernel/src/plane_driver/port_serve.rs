@@ -589,6 +589,23 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         };
         // Taken before the money is asked: a money refusal ends the request's admission.
         let completion = stage.as_ref().and_then(|stage| stage.completion());
+        // The unit of work's estimates (design d), known now: the EXPECTs of the answers that
+        // reached the walk, and those a rewrite restated, else each declared class's default.
+        // The money reserves them on every budget of a unit they reach; none known reserves
+        // nothing, and such a budget is settle-only.
+        let estimates = {
+            let (_, classes, _) = calls.usage_metadata();
+            let restated = stage.as_ref().map_or(&[][..], |stage| stage.expects());
+            super::usage::UnitEstimates::of(
+                &classes,
+                answers
+                    .iter()
+                    .flat_map(|answer| answer.expects.iter())
+                    .chain(restated.iter())
+                    .map(|item| (&*item.class, item.amount, item.scale)),
+            )
+        };
+        let resolved = resolved.estimated(estimates);
         if let Err(error) = pending.admit_money(drive.members.as_deref_mut(), resolved) {
             if let (Some(stage), SessionError::AdmissionRefused(refusal)) = (&stage, &error) {
                 stage.money_refused(refusal.status, completion.as_ref());
@@ -847,6 +864,8 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     task.hand_back_answers(answers);
     drive.effects.observed_usage(task.usage());
     release(task, req, body, drive.effects, &mut ran).await?;
+    // The member a walk served: the held session after it sends the exchanges its plane opens there.
+    let mut served: Option<Box<super::port_upstream::Candidate>> = None;
     // OUTPUT-GATE: a local answer its output gates refused is the unit's answer: nothing is forwarded.
     if ran.rejected_by_gate.is_some() {
         forward = None;
@@ -880,8 +899,10 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                     client,
                     member,
                     attempts,
+                    target,
                     ..
                 } => {
+                    served = Some(target);
                     // Screened window by window as the reply was fed (`port_upstream`).
                     ran.client.extend(client);
                     drive.effects.observed_usage(task.usage());
@@ -926,8 +947,20 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         }
     }
     if let Some(carrier) = drive.carrier {
+        // The walk's carrier and the member it served are lent to the held session ([`super::port_carrier::Follow`]).
+        let follow = match (drive.send.as_deref_mut(), served.as_deref()) {
+            (Some(send), Some(member)) => Some(super::port_carrier::Follow { send, member }),
+            _ => None,
+        };
         carrier
-            .pump(task, &mut ran, drive.resolver, drive.effects, drive.books)
+            .pump_with(
+                task,
+                &mut ran,
+                drive.resolver,
+                drive.effects,
+                drive.books,
+                follow,
+            )
             .await?;
     }
     let mut last = task.end(drive.effects)?;
@@ -1222,3 +1255,7 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/unbilled_tests.rs"]
 mod unbilled_tests;
+
+#[cfg(test)]
+#[path = "tests/unit_reserve_driver_tests.rs"]
+mod unit_reserve_driver_tests;
