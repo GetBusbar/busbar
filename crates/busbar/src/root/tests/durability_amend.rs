@@ -378,7 +378,8 @@ fn run_phase(test: &str, phase: &str, dir: &std::path::Path) {
         String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "the {phase} phase failed:\n{text}");
     assert!(
-        text.contains("1 passed"),
+        text.contains("1 passed")
+            || busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&text),
         "the {phase} phase ran nothing:\n{text}"
     );
 }

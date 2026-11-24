@@ -4,6 +4,7 @@
 //! Shared support for the architecture checks (CORE-ARCHITECTURE-DIET §5 and §7).
 
 mod escapes;
+pub mod git_history;
 mod lints;
 pub mod scan;
 

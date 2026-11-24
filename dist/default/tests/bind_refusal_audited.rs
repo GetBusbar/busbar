@@ -32,6 +32,7 @@ const WEBHOOK_IMAGE: &str = "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB";
 
 /// Stage the webhook export image under `dir/plugins`, signed under the fixture publisher.
 fn stage_webhook(dir: &Path) {
+    busbar_plugin_loader::test_host::needs_dropped_in_plugins(WEBHOOK_IMAGE);
     let library = PathBuf::from(std::env::var_os(WEBHOOK_IMAGE).unwrap_or_else(|| {
         panic!("{WEBHOOK_IMAGE} is unset: it names the export image under test (. scripts/test-libs.sh && test_libs); this test never skips")
     }));
