@@ -38,38 +38,90 @@ pub(crate) fn proxy_refused_connect(addr: &str, line: &[u8]) -> String {
 const AUDIT_DIAL_REFUSED: &str = "egress.dial_refused";
 /// The audit action of an outbound TLS verification failure.
 const AUDIT_TLS_FAILED: &str = "egress.tls_verification_failed";
+/// The limiter's reason word for a TLS verification failure (one key per host).
+const TLS: &str = "tls";
 
 /// How often one (host, reason) pair writes a line and a record.
 const EVERY: Duration = Duration::from_secs(60);
 /// The most (host, reason) pairs the limiter remembers; past it the oldest are forgotten.
 const REMEMBERED: usize = 4096;
 
-static LAST: Mutex<Option<HashMap<(String, String), Instant>>> = Mutex::new(None);
+/// One remembered (host, reason): when its last line and record were written, and how many
+/// repeats the limiter has held since.
+struct Held {
+    at: Instant,
+    suppressed: u64,
+}
+
+static LAST: Mutex<Option<HashMap<(String, String), Held>>> = Mutex::new(None);
 
 /// Whether the limiter lets a line for `(host, why)` through now: judged by the op's one clock
 /// reading, `now` (the op's memo: the clock is read here only if the op has not read it yet).
 #[cold]
 pub(crate) fn due(host: &str, why: &str, now: &mut Option<Instant>) -> bool {
+    admit(host, why, now).is_some()
+}
+
+/// THE LIMITER, COUNTING: `Some(n)` when a line and a record for `(host, why)` are due now, `n` the
+/// repeats it held for that key since the previous one; `None` when this one is held (and counted).
+/// Keys forgotten to stay within [`REMEMBERED`] while still holding a TLS count are reported in one
+/// summary record as they go, so no held repeat is lost silently.
+#[cold]
+fn admit(host: &str, why: &str, now: &mut Option<Instant>) -> Option<u64> {
     let now = crate::clock::memo(now);
-    let mut last = LAST
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let map = last.get_or_insert_with(HashMap::new);
-    let key = (host.to_owned(), why.to_owned());
-    if map
-        .get(&key)
-        .is_some_and(|at| now.duration_since(*at) < EVERY)
-    {
-        return false;
-    }
-    if map.len() >= REMEMBERED {
-        map.retain(|_, at| now.duration_since(*at) < EVERY);
-        if map.len() >= REMEMBERED {
-            map.clear();
+    let mut forgotten: u64 = 0;
+    let suppressed = {
+        let mut last = LAST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let map = last.get_or_insert_with(HashMap::new);
+        let key = (host.to_owned(), why.to_owned());
+        if let Some(held) = map.get_mut(&key) {
+            if now.duration_since(held.at) < EVERY {
+                held.suppressed = held.suppressed.saturating_add(1);
+                return None;
+            }
         }
+        // The key's own count is taken first, so forgetting below never loses it.
+        let own = map.remove(&key).map_or(0, |held| held.suppressed);
+        if map.len() >= REMEMBERED {
+            let mut tally = |(_, reason): &(String, String), held: &Held| {
+                if reason == TLS {
+                    forgotten = forgotten.saturating_add(held.suppressed);
+                }
+            };
+            map.retain(|key, held| {
+                let kept = now.duration_since(held.at) < EVERY;
+                if !kept {
+                    tally(key, held);
+                }
+                kept
+            });
+            if map.len() >= REMEMBERED {
+                for (key, held) in map.iter() {
+                    tally(key, held);
+                }
+                map.clear();
+            }
+        }
+        map.insert(
+            key,
+            Held {
+                at: now,
+                suppressed: 0,
+            },
+        );
+        own
+    };
+    if forgotten > 0 {
+        busbar_kernel::audit_ring::AUDIT.record_by(
+            AUDIT_TLS_FAILED,
+            &format!("dest:*:trigger=-:matched=-:anchors=-:suppressed={forgotten}"),
+            busbar_kernel::audit_ring::OUTCOME_REJECTED,
+            "system",
+        );
     }
-    map.insert(key, now);
-    true
+    Some(suppressed)
 }
 
 /// A REFUSED DIAL of `host` (as a record may name it): one BUSBAR-5051 line and one audit record,
@@ -103,16 +155,23 @@ pub(crate) fn dial_refused(
     );
 }
 
-/// A TLS VERIFICATION FAILURE on a dial of `host` (as a record may name it): one BUSBAR-5047 line
-/// and one audit record naming the matched `advanced.tls.destinations` entries and the operator
-/// anchors in force, rate-limited by the op's clock memo `now`.
+/// A REFUSED UPSTREAM HANDSHAKE of `host` (as a record may name it), judged by `store`: one
+/// BUSBAR-5047 line and the ONE durable `egress.tls_verification_failed` record, naming `trigger`,
+/// the matched `advanced.tls.destinations` entries, the operator anchors in force and the repeats
+/// the limiter held since the previous record for `host`, rate-limited by the op's clock memo `now`.
+/// The handshake's words `why` go on the line only, bounded ([`crate::egress_audit::bounded`]).
 #[cold]
-pub(crate) fn tls_failed(host: &str, why: &str, now: &mut Option<Instant>) {
-    if !due(host, "tls", now) {
+pub(crate) fn tls_failed(
+    host: &str,
+    trigger: &'static str,
+    why: &str,
+    store: Option<&crate::tls::store::TrustStore>,
+    now: &mut Option<Instant>,
+) {
+    let Some(suppressed) = admit(host, TLS, now) else {
         return;
-    }
-    let (matched, anchors) = crate::egress_audit::store()
-        .load_full()
+    };
+    let (matched, anchors) = store
         .map(|s| (s.matched(host), s.fingerprints_for(host)))
         .unwrap_or_default();
     let matched = if matched.is_empty() {
@@ -125,17 +184,22 @@ pub(crate) fn tls_failed(host: &str, why: &str, now: &mut Option<Instant>) {
     } else {
         anchors.join(",")
     };
+    let why = crate::egress_audit::bounded(why);
     busbar_kernel::diag_warn!(
         diag::EGRESS_TLS_VERIFICATION_FAILED,
         host = %host,
+        trigger = %trigger,
         matched = %matched,
         anchors = %anchors,
+        suppressed = suppressed,
         reason = %why,
-        "outbound TLS to {host} failed verification: {why}"
+        "outbound TLS to {host} failed verification ({trigger}): {why}"
     );
     busbar_kernel::audit_ring::AUDIT.record_by(
         AUDIT_TLS_FAILED,
-        &format!("dest:{host}:matched={matched}:anchors={anchors}"),
+        &format!(
+            "dest:{host}:trigger={trigger}:matched={matched}:anchors={anchors}:suppressed={suppressed}"
+        ),
         busbar_kernel::audit_ring::OUTCOME_REJECTED,
         "system",
     );

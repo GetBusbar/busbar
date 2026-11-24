@@ -4,13 +4,28 @@
 //! EVERY OUTBOUND REFUSAL AND TLS FAILURE, EXPLAINED AND AUDITED.
 //!
 //! A refused dial (the destination guard, the plaintext rule, the trust store) is one coded
-//! BUSBAR-5051 line and one `egress.dial_refused` audit record; a TLS verification failure is one
-//! BUSBAR-5047 line and one `egress.tls_verification_failed` audit record carrying the dialled host,
-//! the `advanced.tls.destinations` entries that matched and the fingerprints of the operator
-//! anchors in force. Lines are rate-limited per (host, reason) so a retry storm writes one line a
-//! minute; audit records are written for every refusal the limiter lets through, never with
-//! certificate bodies or credentials. The lines, records and limiter are cold
-//! (`crate::cold::egress`): they run only when a dial is refused or fails.
+//! BUSBAR-5051 line and one `egress.dial_refused` audit record. A REFUSED UPSTREAM HANDSHAKE (the far
+//! end's certificate or key did not verify) is one BUSBAR-5047 line and exactly ONE durable
+//! `egress.tls_verification_failed` audit record, the only durable record of it (the kernel's
+//! `upstream_untrusted` is a log line and a metric, never a second record). Its resource is
+//! `dest:<host:port>:trigger=<pin_mismatch|name_mismatch|other>:matched=<entries|->:anchors=<
+//! fingerprints|roots>:suppressed=<n>`: the dialled host, the trigger word taken from the refusal's
+//! rustls variant (never from free text), the `advanced.tls.destinations` entries that matched and
+//! the fingerprints of the operator anchors in force in the trust store that judged the dial. It is
+//! written from one place only: the handshake's classification
+//! ([`crate::cold::tls::handshake_failed`], verification refusals only, [`is_verification`]), the
+//! native dial's post-handshake pin check, and the need path's handshake. A read or I/O error, an
+//! alert the peer sends, a protocol fault and the end-of-stream read never write one.
+//!
+//! Lines and records are rate-limited together per (host, reason) so a retry storm writes one a
+//! minute; the limiter never makes the audit silently lossy: every repeat it holds is counted, and
+//! the next record (and line) written for that key states `suppressed=<n>`, the repeats held since
+//! the previous one. A key the limiter forgets to stay within its bound (4096 keys) still holding a
+//! count is reported in one summary record per action (`dest:*:...:suppressed=<n>`) as it goes.
+//! The line's reason is the handshake's words bounded as [`shown`] bounds a host: at most 256
+//! characters, control characters and newlines escaped. No record or line carries a certificate
+//! body, the peer's key, a credential or any part of the caller's request. The lines, records and
+//! limiter are cold (`crate::cold::egress`): they run only when a dial is refused or fails.
 
 use std::sync::{Arc, OnceLock};
 
@@ -20,7 +35,8 @@ use crate::tls::store::TrustStore;
 
 static STORE: OnceLock<ArcSwapOption<TrustStore>> = OnceLock::new();
 
-/// The process's trust store for the failure records.
+/// The process's trust store for the failure records of a dial that does not state its own
+/// ([`Judge::Process`]).
 pub(crate) fn store() -> &'static ArcSwapOption<TrustStore> {
     STORE.get_or_init(ArcSwapOption::empty)
 }
@@ -30,6 +46,18 @@ pub fn install_store(s: Arc<TrustStore>) {
     store().store(Some(s));
 }
 
+/// WHICH TRUST STORE JUDGED A DIAL, so its failure record names the destination entries and anchors
+/// that were actually in force for it (never another connector's).
+#[derive(Clone, Default)]
+pub(crate) enum Judge {
+    /// The dial's maker stated none: the process's store ([`install_store`]).
+    #[default]
+    Process,
+    /// The dialling connector's own store; `None` = it has none (its own client config judged the
+    /// dial: no entry matched, the bundled roots).
+    Own(Option<Arc<TrustStore>>),
+}
+
 /// The host of a dial target, without userinfo, port or brackets: what a record may name (at most
 /// 256 characters of it).
 pub(crate) fn shown(target: &str) -> &str {
@@ -37,6 +65,34 @@ pub(crate) fn shown(target: &str) -> &str {
     let t = t.rsplit_once('@').map_or(t, |(_, h)| h);
     let t = t.split(['/', '?', '#']).next().unwrap_or(t);
     t.char_indices().nth(256).map_or(t, |(at, _)| &t[..at])
+}
+
+/// Far-end words as a line may carry them: at most 256 characters, as [`shown`] bounds a host, with
+/// every control character (a newline, a carriage return, an escape) written escaped (`\n`,
+/// `\u{1b}`), never raw. An escape that would cross the bound is left out whole.
+#[must_use]
+pub(crate) fn bounded(words: &str) -> String {
+    const MOST: usize = 256;
+    let mut out = String::with_capacity(words.len().min(MOST));
+    let mut count = 0;
+    for c in words.chars() {
+        if c.is_control() {
+            let escaped: String = c.escape_default().collect();
+            let n = escaped.chars().count();
+            if count + n > MOST {
+                break;
+            }
+            out.push_str(&escaped);
+            count += n;
+        } else {
+            if count >= MOST {
+                break;
+            }
+            out.push(c);
+            count += 1;
+        }
+    }
+    out
 }
 
 /// The verdict name a `dest.judge` verdict number reads as.
@@ -72,23 +128,48 @@ pub fn dial_refused(
     crate::cold::egress::dial_refused(shown(target), class, why, owner, now);
 }
 
-/// Whether `e` is a certificate-verification refusal (the BUSBAR-5047 class): a bad certificate, none
-/// presented, or our own verifier's refusal (the pin). Never an I/O error, a peer alert or a protocol fault.
+/// Whether `e` is a certificate-verification refusal (the BUSBAR-5047 class): a certificate that did
+/// not verify, none presented, or OUR OWN pinned-key verifier's refusal (its two words,
+/// [`crate::tls::client::PIN_REFUSED`] and [`crate::tls::client::PIN_UNREADABLE`]). Never an I/O
+/// error, an alert the peer sent, a protocol fault, or any other `General` error.
 #[must_use]
 pub(crate) fn is_verification(e: &rustls::Error) -> bool {
-    matches!(
-        e,
-        rustls::Error::InvalidCertificate(_)
-            | rustls::Error::NoCertificatesPresented
-            | rustls::Error::General(_)
-    )
+    match e {
+        rustls::Error::InvalidCertificate(_) | rustls::Error::NoCertificatesPresented => true,
+        rustls::Error::General(text) => {
+            text == crate::tls::client::PIN_REFUSED || text == crate::tls::client::PIN_UNREADABLE
+        }
+        _ => false,
+    }
 }
 
-/// A TLS VERIFICATION FAILURE on a dial of `target`: one BUSBAR-5047 line and one audit record
-/// naming the matched `advanced.tls.destinations` entries and the operator anchors in force. `now`
-/// is the op's clock memo, as for [`dial_refused`].
+/// A REFUSED UPSTREAM HANDSHAKE of `target`, judged by `judge`'s trust store: one BUSBAR-5047 line
+/// and the one durable `egress.tls_verification_failed` record, stating `trigger` (`pin_mismatch`,
+/// `name_mismatch` or `other`, from the refusal's rustls variant) and the handshake's words `why`
+/// (bounded on the line, never in the record). `now` is the op's clock memo, as for
+/// [`dial_refused`].
+pub(crate) fn tls_refused(
+    target: &str,
+    trigger: &'static str,
+    why: &str,
+    judge: &Judge,
+    now: &mut Option<std::time::Instant>,
+) {
+    let process;
+    let store = match judge {
+        Judge::Process => {
+            process = store().load_full();
+            process.as_deref()
+        }
+        Judge::Own(own) => own.as_deref(),
+    };
+    crate::cold::egress::tls_failed(shown(target), trigger, why, store, now);
+}
+
+/// A TLS VERIFICATION FAILURE on a dial of `target` that states no trigger and no store of its own:
+/// [`tls_refused`] with trigger `other`, judged by the process's store.
 pub fn tls_failed(target: &str, why: &str, now: &mut Option<std::time::Instant>) {
-    crate::cold::egress::tls_failed(shown(target), why, now);
+    tls_refused(target, "other", why, &Judge::Process, now);
 }
 
 /// THE BUSBAR-5047 LINES THIS TEST PROCESS WROTE, captured by a process-wide subscriber that

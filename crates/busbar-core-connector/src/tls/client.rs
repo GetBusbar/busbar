@@ -82,6 +82,10 @@ impl rustls::client::danger::ServerCertVerifier for AcceptsAnyCertificate {
 /// (`crate::cold::tls::untrusted`).
 pub(crate) const PIN_REFUSED: &str = "the peer's key is not one this destination is pinned to";
 
+/// The pinned-key verifier's refusal of a far end whose certificate carries no key it can read: as
+/// [`PIN_REFUSED`], our own verifier's words (a verification refusal, `crate::egress_audit::is_verification`).
+pub(crate) const PIN_UNREADABLE: &str = "peer certificate carries no readable key";
+
 /// A server-certificate verifier that runs `inner` AND then requires the peer's
 /// SubjectPublicKeyInfo to hash (SHA-256) to one of the pinned values. Over the ordinary
 /// chain-and-name verifier the pin is layered on top: a pinned key on an otherwise-invalid chain is
@@ -111,9 +115,8 @@ impl rustls::client::danger::ServerCertVerifier for PinnedKeyVerifier {
             ocsp_response,
             now,
         )?;
-        let key_info = subject_public_key_info(end_entity.as_ref()).ok_or_else(|| {
-            rustls::Error::General("peer certificate carries no readable key".into())
-        })?;
+        let key_info = subject_public_key_info(end_entity.as_ref())
+            .ok_or_else(|| rustls::Error::General(PIN_UNREADABLE.into()))?;
         let digest = busbar_contract::crypto::sha256(key_info);
         if self.pins.contains(&digest) {
             Ok(verified)

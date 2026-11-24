@@ -56,10 +56,50 @@ pub(crate) fn untrusted(e: &rustls::Error) -> Option<busbar_contract::conn::Untr
     }
 }
 
-/// A DIALLED handshake's refusal `e` as the connection's failure: stage SECURITY in
-/// [`handshake_refusal`]'s words, marked not trusted where [`untrusted`] classes it so.
+/// The trigger word a refused handshake `e` is recorded under (BUSBAR-5047): `pin_mismatch` or
+/// `name_mismatch` where [`untrusted`] classes it so, `other` for every other refusal. Taken from the
+/// rustls variant, never from free text.
 #[cold]
-pub(crate) fn handshake_failed(e: &rustls::Error) -> crate::native_dial::NativeFailure {
+#[must_use]
+pub(crate) fn trigger(e: &rustls::Error) -> &'static str {
+    untrusted(e).map_or("other", busbar_contract::conn::Untrusted::word)
+}
+
+/// THE ONE RECORD OF A REFUSED HANDSHAKE (BUSBAR-5047): when `e` is a verification refusal
+/// ([`crate::egress_audit::is_verification`]), one line and the one durable
+/// `egress.tls_verification_failed` record for `authority`, judged by `judge`, under `e`'s
+/// [`trigger`]. Any other error (a protocol fault, an alert the peer sent) writes nothing.
+#[cold]
+pub(crate) fn audit_refusal(
+    authority: &str,
+    judge: &crate::egress_audit::Judge,
+    e: &rustls::Error,
+) {
+    if crate::egress_audit::is_verification(e) {
+        crate::egress_audit::tls_refused(
+            authority,
+            trigger(e),
+            &handshake_refusal(e),
+            judge,
+            &mut None,
+        );
+    }
+}
+
+/// A DIALLED handshake's refusal `e` as the connection's failure: stage SECURITY in
+/// [`handshake_refusal`]'s words, marked not trusted where [`untrusted`] classes it so. THE SINGLE
+/// CLASSIFICATION of a native dial's handshake refusal, and with the post-handshake pin check the
+/// only place its BUSBAR-5047 record is written: `audited` names the dialled authority and the store
+/// that judged it when this refusal is the handshake's own ([`audit_refusal`]); `None` at the
+/// end-of-stream read, which never writes one.
+#[cold]
+pub(crate) fn handshake_failed(
+    e: &rustls::Error,
+    audited: Option<(&str, &crate::egress_audit::Judge)>,
+) -> crate::native_dial::NativeFailure {
+    if let Some((authority, judge)) = audited {
+        audit_refusal(authority, judge, e);
+    }
     let text = handshake_refusal(e);
     match untrusted(e) {
         Some(why) => crate::native_dial::NativeFailure::untrusted(why, text),
