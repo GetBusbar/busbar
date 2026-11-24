@@ -129,6 +129,11 @@ pub const RESERVED_MODELS_KEY: &str = "models";
 // held [logic] until ZW-253 lands
 pub const POOL_MEMBER_MODEL_KEY: &str = "model";
 
+/// A member written as an object inside a member set's list: the entry it names (the value of
+/// [`crate::member_set::MEMBER_NAME_KEY`], which core reads).
+// held [abi][wave2]: pinned busbar-plane-llm imports this; delete when the llm pin moves
+pub const POOL_MEMBER_NAME_KEY: &str = crate::member_set::MEMBER_NAME_KEY;
+
 /// THE MEMBER-TARGET PATH of a need's `target_from` (a door plane's member
 pub const MEMBER_TARGET_PREFIX: &str = "settings.*.";
 
