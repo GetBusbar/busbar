@@ -54,7 +54,7 @@ pub fn call_cx(within: std::time::Duration) -> CallCx {
 /// The caller seal's test path (STH-ROWS D-7), behind `test-seal`; it goes with the seal's test
 /// path at W3-D.
 #[cfg(feature = "test-seal")]
-pub use busbar_contract::{caps::KernelSeal, conn::admissions::AdmissionAuthority};
+pub use busbar_contract::caps::KernelSeal;
 
 #[cfg(all(test, feature = "target-sockets"))]
 #[path = "host_target/socket_tests.rs"]
