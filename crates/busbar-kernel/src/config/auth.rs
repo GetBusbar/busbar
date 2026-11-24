@@ -313,6 +313,9 @@ where
 
 pub const ALL_ADMIN_VERBS: &str = "*";
 
+/// BYOK-MODEL rule 3: the role-binding key that grants the Caller-source member sets it names (`["*"]` = every one).
+pub const ALLOW_CALLER_CREDENTIAL: &str = "allow_caller_credential";
+
 pub const UNGOVERNED_ROLE: &str = "*";
 
 /// One role binding's `verbs:` grant, read off the value the operator wrote.
