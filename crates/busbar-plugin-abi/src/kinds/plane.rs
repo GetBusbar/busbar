@@ -1243,9 +1243,10 @@ crate::kind! {
         /// Core's walk prefers one stable member per key (the kept far_end.rs:260 rule, §8.6 affinity below).
             W_STREAM: u32 = 0x101;
             W_CAPABILITY: u32 = 0x102;
+        /// 0x100 was W_MODEL: retired (the requested member is W_MEMBER 0x106), never reused.
         /// 0x103 was W_MAX_TOKENS: retired (nothing read it). A request cap is a projection field the plane states under
         /// its own name (`PROJECT_FIELD`); the number is never reused and core reads no want of it.
-            RETIRED_VALUES: &[(&str, u32)] = &[("W_MAX_TOKENS", 0x103), ("UNIT_TOKENS", 2)];
+            RETIRED_VALUES: &[(&str, u32)] = &[("W_MODEL", 0x100), ("W_MAX_TOKENS", 0x103), ("UNIT_TOKENS", 2)];
             W_UPSTREAM: u32 = 0x104;
             W_AFFINITY: u32 = 0x105;
         /// protocol facts. 0x201..=0x205 and 0x20A (round 2's token counts and F_REQUESTS) are retired: usage is
