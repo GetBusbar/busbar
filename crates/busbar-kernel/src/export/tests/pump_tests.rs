@@ -1822,3 +1822,20 @@ fn the_pump_releases_the_predecessor_once_its_attempt_ends() {
     }
     assert_eq!(Arc::strong_count(&predecessor), 1);
 }
+
+/// Row 21 W1 (designer 2A 15:27): the audit stream is outside the dense D_STREAMS id space, so the pump (whose
+/// stream is a `u8` STREAM_* id below STREAM_COUNT, `[_; STREAM_COUNT]` counters indexed by it) is never handed
+/// it: no `u8` names it and no D_STREAMS mask yields it.
+#[test]
+fn the_pump_is_never_handed_the_audit_stream() {
+    assert!(
+        u8::try_from(x::STREAM_AUDIT).is_err(),
+        "STREAM_AUDIT {} fits the pump's u8 stream id",
+        x::STREAM_AUDIT
+    );
+    let flows = export_pump::stream_ids(u32::MAX);
+    assert_eq!(flows.len(), x::STREAM_COUNT as usize);
+    assert!(flows
+        .iter()
+        .all(|&s| u32::from(s) < x::STREAM_COUNT && u32::from(s) != x::STREAM_AUDIT));
+}

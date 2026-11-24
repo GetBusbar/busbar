@@ -76,11 +76,12 @@ pub enum Delivered {
     },
 }
 
-/// Row 21. A position on one node's audit chain: `hash` = the hash of the line at `position` (position 0 with an
+/// Row 21. A position on one node's audit chain (`node` = the 128-bit stable node identity, W2): `hash` = the
+/// hash of the line at `position` (position 0 with an
 /// all-zero hash = nothing held).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AuditMark {
-    pub node: u64,
+    pub node: [u8; 16],
     pub position: u64,
     pub hash: [u8; 32],
 }
@@ -96,14 +97,26 @@ pub struct AuditBounds {
 /// each, in order, each the `/audit/range` envelope line; `prev_hash` links it to `first - 1`, `last_hash` is the
 /// hash of the last line (the stamp), the batch's one commitment. The caller keeps it until [`AuditAnswer::Durable`]
 /// or [`AuditAnswer::Append`] is made durable, and a retry hands the same value (the same bytes).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct AuditBatch<'a> {
-    pub node: u64,
+    pub node: [u8; 16],
     pub first: u64,
     pub last: u64,
     pub prev_hash: [u8; 32],
     pub last_hash: [u8; 32],
     pub lines: &'a [&'a [u8]],
+}
+
+/// W6: counts and positions only; never a line body (subjects, key ids) nor the node or a hash.
+impl core::fmt::Debug for AuditBatch<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("AuditBatch")
+            .field("first", &self.first)
+            .field("last", &self.last)
+            .field("lines", &self.lines.len())
+            .field("bytes", &self.bytes())
+            .finish()
+    }
 }
 
 impl AuditBatch<'_> {
@@ -139,7 +152,8 @@ impl AuditBatch<'_> {
 
 /// Row 21. What the exporter answered for one audit batch. Only `Durable` (and `Append` once core's disk lane has
 /// synced it) frees the batch; every other answer, and every `Err` of [`ExportPort::audit`], leaves it with the
-/// caller, which keeps it and resends the same bytes: never dropped, never diverted.
+/// caller: never dropped, never diverted. It resends the same bytes, except after [`AuditError::Unsendable`]
+/// (core built it wrong: rebuilt or split, the same lines and positions, never reissued).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuditAnswer {
     /// AUDIT_ACK repeating (node, last, last_hash): the sink holds the batch durably.
@@ -165,6 +179,34 @@ pub enum NotDurable {
         code: u32,
         retry_after_s: Option<u64>,
     },
+}
+
+/// Row 21 (W8). Why [`ExportPort::audit`] has no answer for a batch.
+#[derive(Debug)]
+pub enum AuditError {
+    /// Core built the batch wrong; nothing was sent. Never resent as it is: the caller rebuilds or splits it.
+    Unsendable(Unsendable),
+    /// The call did not answer (the instance failed, faulted or is gone): not durable, the caller keeps the batch
+    /// and resends the same bytes.
+    Port(PortError),
+}
+
+/// Row 21 (W8). How core built an audit batch wrong.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unsendable {
+    /// The positions are not `first >= 1`, contiguous and one per line.
+    NotContiguous,
+    /// More lines or line bytes than the exporter's D_AUDIT bounds.
+    PastBounds,
+    /// The framed batch does not fit the instance's request buffer.
+    TooBig,
+}
+
+impl AuditError {
+    /// Whether the caller may resend the same bytes.
+    pub fn resend(&self) -> bool {
+        matches!(self, AuditError::Port(_))
+    }
 }
 
 pub trait ExportPort: Send + Sync + 'static {
@@ -212,17 +254,19 @@ pub trait ExportPort: Send + Sync + 'static {
         &[]
     }
     /// Row 21: hand one audit batch (one in flight per node: the caller sends the node's next batch only after
-    /// this one is durable). `Err` is not durable either: the caller keeps the batch and resends the same bytes.
+    /// this one is durable). W8: `Err` is not durable either, and says what the caller does: `Port` = keep the
+    /// batch and resend the same bytes; `Unsendable` = core built it wrong, nothing was sent, rebuild or split it
+    /// (never resend it as it is: it would fail the same way for ever). [`AuditError::resend`] tells them apart.
     fn audit<'a>(
         &'a self,
         cx: CallCx,
         batch: &'a AuditBatch<'a>,
-    ) -> BoxFut<'a, Result<AuditAnswer, PortError>> {
+    ) -> BoxFut<'a, Result<AuditAnswer, AuditError>> {
         let _ = (cx, batch);
         Box::pin(async {
-            Err(PortError::Call(
+            Err(AuditError::Port(PortError::Call(
                 busbar_plugin_abi::fail::CallError::NotDeclared,
-            ))
+            )))
         })
     }
 }
