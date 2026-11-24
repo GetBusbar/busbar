@@ -13,8 +13,13 @@
 //! - Each served call is sealed as one unit record whose request and response byte classes are the
 //!   bytes the agent was sent and sent back: billed once, never twice.
 //! - An origin the agent does not list and a caller not granted the agent are each 403; the same
-//!   browser call to an A2A agent is 400; an ag-ui agent the operator never approved is refused. None
-//!   of these reaches an agent.
+//!   browser call to an A2A agent is 400; an ag-ui agent the operator never approved is refused 403
+//!   by core's Verify step (not trusted, audited `destination_unverified`). None of these reaches an
+//!   agent.
+//! - An A2A route naming an ag-ui agent tells an ungranted caller nothing (403, the grant refusal) and
+//!   a granted one that it speaks ag-ui (400); it is never dialled as A2A.
+//! - A browser that leaves mid-stream is still billed once: the run it sent and what the agent
+//!   streamed before it left.
 //!
 //! Every fact here crossed a socket of the real binary.
 
@@ -24,9 +29,10 @@
 mod common;
 mod e2e_support;
 
-use std::net::TcpListener;
+use std::io::{Read as _, Write as _};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{bearer, send, Deployment, Key, Node, Reply};
@@ -53,6 +59,13 @@ const RUN: &str = r#"{"threadId":"thread-1","runId":"run-1","messages":[{"id":"m
 /// The useChat submission a browser posts (Vercel AI SDK UI message stream v1).
 const USE_CHAT: &str = r#"{"id":"chat-1","trigger":"submit-message","messages":[{"id":"m1","role":"user","parts":[{"type":"text","text":"Hi"}]}]}"#;
 
+/// The thread of a run the fake agent answers slowly: three events, a pause, then the rest, so a
+/// browser can leave mid-stream.
+const SLOW_THREAD: &str = "slow-thread";
+
+/// A run on [`SLOW_THREAD`].
+const SLOW_RUN: &str = r#"{"threadId":"slow-thread","runId":"run-2","messages":[{"id":"m1","role":"user","content":"Hi"}],"tools":[],"context":[],"state":{},"forwardedProps":{}}"#;
+
 /// One POST the fake agent answered: the run it was asked for and the bytes each way.
 #[derive(Debug, Clone)]
 struct Posted {
@@ -62,6 +75,8 @@ struct Posted {
     received: usize,
     /// The SSE body's length, as sent back.
     sent: usize,
+    /// The bytes sent before a slow run's pause (all of them for any other run).
+    first: usize,
 }
 
 /// A fake AG-UI agent on a loopback TLS socket: every POST is answered `text/event-stream` with one run
@@ -188,11 +203,38 @@ fn serve(conn: &mut (impl std::io::Read + std::io::Write), seen: &Mutex<Vec<Post
     ] {
         sse.push_str(&format!("data: {event}\n\n"));
     }
+    if thread_id == SLOW_THREAD {
+        // Three events, a pause long enough for the browser to leave, then the rest: the head has no
+        // length, so the body runs to the connection's close.
+        let first = sse
+            .match_indices("\n\n")
+            .nth(2)
+            .map_or(sse.len(), |(at, _)| at + 2);
+        seen.lock().expect("the agent's posts").push(Posted {
+            thread_id,
+            run_id,
+            received: body.len(),
+            sent: sse.len(),
+            first,
+        });
+        let _ = write!(
+            conn,
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\n\
+             connection: close\r\n\r\n{}",
+            &sse[..first]
+        );
+        let _ = conn.flush();
+        std::thread::sleep(Duration::from_secs(5));
+        let _ = conn.write_all(&sse.as_bytes()[first..]);
+        let _ = conn.flush();
+        return;
+    }
     seen.lock().expect("the agent's posts").push(Posted {
         thread_id,
         run_id,
         received: body.len(),
         sent: sse.len(),
+        first: sse.len(),
     });
     let _ = write!(
         conn,
@@ -252,6 +294,58 @@ fn browser(node: &Node, line: &str, agent: &str, key: &Key, origin: &str, body: 
         ],
         body.as_bytes(),
     )
+}
+
+/// A browser POST of `body` on the AG-UI run line for `agent` that reads until the stream carries
+/// `until`, then leaves: the connection is shut down mid-stream. What it read.
+fn browser_leaving(node: &Node, agent: &str, key: &Key, body: &str, until: &str) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", node.data)).expect("connect to the node");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .expect("a read timeout");
+    let head = format!(
+        "POST /a2a/ag-ui/{agent} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: {}\r\n\
+         Content-Type: application/json\r\nAccept: text/event-stream\r\nOrigin: {ORIGIN}\r\n\
+         Content-Length: {}\r\n\r\n",
+        node.data,
+        bearer(&key.token),
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).expect("send the head");
+    stream.write_all(body.as_bytes()).expect("send the body");
+    let mut read = Vec::new();
+    let mut chunk = [0u8; 4096];
+    while !String::from_utf8_lossy(&read).contains(until) {
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => read.extend_from_slice(&chunk[..n]),
+        }
+    }
+    let _ = stream.shutdown(Shutdown::Both);
+    String::from_utf8_lossy(&read).into_owned()
+}
+
+/// The operator's audit rows for `action` once one names `resource`, as their JSON text.
+fn audited(node: &Node, action: &str, resource: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let reply = node.operator("GET", &format!("/api/v1/admin/audit?action={action}"), None);
+        assert_eq!(
+            reply.status,
+            200,
+            "the operator reads the audit log: {}",
+            reply.text()
+        );
+        let rows = reply.text();
+        if rows.contains(resource) {
+            return rows;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no `{action}` audit row names `{resource}`: {rows}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// The position of `needle` in `text`, failing with the whole body when it is absent.
@@ -418,13 +512,30 @@ fn e2e_ag_ui_run_and_use_chat_are_served_and_billed() {
         reply.text()
     );
 
-    // (f) An AG-UI agent the operator never approved is refused and never dialled.
+    // (f) An AG-UI agent the operator never approved is refused by core's Verify step (R_NOT_TRUSTED,
+    // 403, in the browser's JSON error shape), audited `destination_unverified`, and never dialled.
     let reply = browser(&node, "ag-ui", UNAPPROVED, &probe_key, ORIGIN, RUN);
-    assert!(
-        !(200..300).contains(&reply.status),
-        "an unapproved AG-UI agent is refused: {} {}",
+    assert_eq!(
         reply.status,
+        403,
+        "an unapproved AG-UI agent is refused as not trusted: {}",
         reply.text()
+    );
+    let refusal = reply.json();
+    assert!(
+        refusal["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("not trusted")),
+        "the refusal is core's not-trusted answer: {refusal}"
+    );
+    assert!(
+        refusal.get("jsonrpc").is_none(),
+        "the browser's JSON error shape, never an A2A envelope: {refusal}"
+    );
+    let rows = audited(&node, "destination_unverified", UNAPPROVED);
+    assert!(
+        !rows.contains(RUN_DIGEST),
+        "the audit row carries no approval material: {rows}"
     );
     assert_eq!(
         unapproved.calls(),
@@ -433,6 +544,63 @@ fn e2e_ag_ui_run_and_use_chat_are_served_and_billed() {
         unapproved.posts()
     );
     assert_eq!(agent.calls(), 2, "a refused browser call reached the agent");
+
+    // (g) An A2A route naming an AG-UI agent: an ungranted caller gets the grant refusal and learns
+    // nothing of the protocol; a granted one is refused 400 pointing at the browser line. Neither dials.
+    let send_message = r#"{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"message":{"messageId":"m1","role":"ROLE_USER","parts":[{"text":"hello"}]}}}"#;
+    for (key, status) in [(&ungranted_key, 403), (&probe_key, 400)] {
+        let authorization = bearer(&key.token);
+        let reply = send(
+            node.data,
+            "POST",
+            &format!("/a2a/agents/{AGENT}"),
+            &[
+                ("Authorization", authorization.as_str()),
+                ("Content-Type", "application/json"),
+            ],
+            send_message.as_bytes(),
+        );
+        let text = reply.text();
+        assert_eq!(
+            reply.status, status,
+            "an A2A call to an AG-UI agent: {text}"
+        );
+        assert_eq!(
+            text.contains("speaks ag-ui"),
+            status == 400,
+            "only a granted caller is told the agent's protocol: {text}"
+        );
+    }
+    assert_eq!(agent.calls(), 2, "an A2A call reached the AG-UI agent");
+
+    // (h) A browser that leaves mid-stream: the agent's connection is closed and the unit is still
+    // billed, once, for the run it was sent and what it streamed before the browser left.
+    let cut_key = key(&node, "e2e-ag-ui-cut", &[AGENT]);
+    let read = browser_leaving(&node, AGENT, &cut_key, SLOW_RUN, "TEXT_MESSAGE_CONTENT");
+    assert!(
+        read.contains("TEXT_MESSAGE_CONTENT"),
+        "the browser read the run's first events before leaving: {read}"
+    );
+    let cut = agent
+        .posts()
+        .into_iter()
+        .find(|post| post.thread_id == SLOW_THREAD)
+        .expect("the slow run reached the agent");
+    let record = the_one_record(&node, &cut_key);
+    let (request, response) = (
+        class(&record, "request_bytes"),
+        class(&record, "response_bytes"),
+    );
+    assert_eq!(
+        request, cut.received as u64,
+        "a left run is billed the run the agent was sent: {record}"
+    );
+    assert!(
+        response >= cut.first as u64 && response <= cut.sent as u64,
+        "a left run is billed what the agent streamed before the browser left ({}..={} bytes): {record}",
+        cut.first,
+        cut.sent
+    );
 
     // (c) Each served call is one unit record, billed the bytes the agent was sent and sent back.
     for (line, key, post) in [
