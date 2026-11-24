@@ -307,6 +307,12 @@ impl PlaneMoney {
         if posted.is_err() {
             return Err(NativeAdmissionError::Declaration);
         }
+        // M10 net at end: the admission's last unit reports its charge HERE, inside its end, so it
+        // nets into this ONE tail even though the slot's request and the Node entry keep the grant
+        // past it (`AdmitGrant::end_charge_in_tail`: once; the grant's drop then reports nothing).
+        if let Some(grant) = &settling {
+            grant.end_charge_in_tail();
+        }
         if delivered {
             // The counts are published: a refused request meter cannot undo them (as `bill`).
             if let Err(error) = self.gov.record_lane_counts_in_era(
@@ -342,6 +348,8 @@ impl PlaneMoney {
             );
         }
         drop(removed);
+        // The local grant clone goes inside the end, too.
+        drop(settling);
         drop(tail);
         Ok(true)
     }
