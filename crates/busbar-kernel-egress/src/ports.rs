@@ -201,9 +201,9 @@ pub trait Breaker: Send + Sync {
         None
     }
 
-    /// Current reported hard-down causes for a pool and its destination. Older breaker
+    /// Current reported hard-down causes for a member set and its destination. Older breaker
     /// implementations can continue supplying their diagnostic through `hard_down_reason`.
-    fn reported_hard_down(&self, _pool: &str, destination: DestinationId) -> ReportedHardDown {
+    fn reported_hard_down(&self, _set: &str, destination: DestinationId) -> ReportedHardDown {
         let reported = self.hard_down_reason(destination).is_some();
         ReportedHardDown {
             pool: reported,
