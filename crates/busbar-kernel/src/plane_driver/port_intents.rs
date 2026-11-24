@@ -2228,8 +2228,8 @@ pub trait DurableWork: Send + Sync + 'static {
 
 /// The production [`WorkDecider`] (§12.24): the checks core owns, then [`DurableWork`]. OPEN needs a target on one
 /// of the instance's ROUTE_RECOVERY routes (`recovers`), else `R_INVALID`; FIND and SETTLE need a reference. FIND
-/// answers another principal's reference exactly as an unknown one (`R_NOT_FOUND`). The verified-principal rule
-/// is the resolver's: a WORK with no principal never reaches here.
+/// and SETTLE answer another principal's reference exactly as an unknown one (`R_NOT_FOUND`). The
+/// verified-principal rule is the resolver's: a WORK with no principal never reaches here.
 pub struct DurableDecider {
     work: Arc<dyn DurableWork>,
     recovers: Box<dyn Fn(&str) -> bool + Send + Sync>,
@@ -2306,6 +2306,8 @@ impl DurableDecider {
                         reference: Cow::Borrowed(""),
                         target: Cow::Borrowed(""),
                     },
+                    // As FIND: SETTLE is no oracle for which references exist.
+                    Err(R_DENIED | R_NOT_FOUND) => WorkOutcome::refused(R_NOT_FOUND),
                     Err(code) => WorkOutcome::refused(code),
                 }
             }
