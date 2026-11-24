@@ -51,6 +51,10 @@ pub struct Min3Config {
     pub route_audiences: RouteAudiences,
     /// Explicit unread-output permissions per configured plane instance and route; absent means deny.
     pub route_unread_output: RouteUnreadOutput,
+    /// `<plane instance>.routes.<id>.media.listen` (D-MEDIA-GENERIC-PATH G1): the address a route's datagram
+    /// sessions bind their ports on (port 0 each), by (plane instance, route id). An IP address alone; absent =
+    /// the route has no datagram listener, so it opens no media session.
+    pub route_media: RouteMediaListens,
     /// The top-level `trust:` approvals (IF §12.10 TRUST_APPROVAL, §12.14), each read by the one reader of an
     /// approval ([`crate::trust::plane_book::approval_entry`]): by plane section key, then configured upstream.
     /// What the boot admits each plane instance's counterparties with. Public material, never logged.
@@ -110,6 +114,17 @@ pub type RouteAudiences = BTreeMap<(Box<str>, u32), Box<str>>;
 /// Explicit unread-output grants, keyed by configured plane instance, then route id.
 pub type RouteUnreadOutput = BTreeMap<Box<str>, BTreeSet<u32>>;
 
+/// `routes.<id>.media.listen` by (plane instance name, route id).
+pub type RouteMediaListens = BTreeMap<(Box<str>, u32), std::net::IpAddr>;
+
+/// Every plane section's `routes`, read: explicit chains, audiences, unread-output grants, media listeners.
+type PlaneRoutesRead = (
+    RouteAuthInstances,
+    RouteAudiences,
+    RouteUnreadOutput,
+    RouteMediaListens,
+);
+
 /// One `routes.<id>` entry as written: core's route keys, each optional.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -120,6 +135,21 @@ struct RouteKeys {
     audience: Option<String>,
     #[serde(default)]
     allow_unread_output: bool,
+    #[serde(default)]
+    media: Option<RouteMediaKeys>,
+}
+
+/// One `routes.<id>.media` entry as written: the address the route's datagram sessions bind on.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RouteMediaKeys {
+    listen: String,
+}
+
+/// A `routes.<id>.media.listen` value: an IP address alone (no port, no name, no brackets). Core binds one
+/// port per datagram session (port 0) on it, so a written port could only be ignored, and is refused instead.
+fn media_listen(written: &str) -> Option<std::net::IpAddr> {
+    written.parse().ok()
 }
 
 /// The top-level key plane instance `instance`'s section is written under (its root term, DESIGN-REFINE
@@ -138,12 +168,12 @@ fn section_key<'a>(deploy: &'a DeployCfg, instance: &'a str) -> &'a str {
 /// assembled, against the instances actually opened. A written `audience` is an RFC 8707 resource
 /// indicator ([`super::prepass::is_resource_indicator`]): an audience no token can name is refused, never
 /// served unbound. Unread output is denied unless the route explicitly writes `allow_unread_output: true`.
-fn parse_plane_routes(
-    deploy: &DeployCfg,
-) -> Result<(RouteAuthInstances, RouteAudiences, RouteUnreadOutput), Vec<String>> {
+/// A written `media` is `{ listen: <ip> }` ([`media_listen`]): anything else is refused naming the path.
+fn parse_plane_routes(deploy: &DeployCfg) -> Result<PlaneRoutesRead, Vec<String>> {
     let mut out = RouteAuthInstances::new();
     let mut audiences = RouteAudiences::new();
     let mut unread_output = RouteUnreadOutput::new();
+    let mut media = RouteMediaListens::new();
     let mut refused = Vec::new();
     for (plane, written) in &deploy.plane_routes {
         // A refusal names the path the operator wrote: the plane's section key.
@@ -166,6 +196,17 @@ fn parse_plane_routes(
                     .entry(plane.as_str().into())
                     .or_default()
                     .insert(route);
+            }
+            if let Some(written) = keys.media {
+                match media_listen(&written.listen) {
+                    Some(ip) => {
+                        media.insert((plane.as_str().into(), route), ip);
+                    }
+                    None => refused.push(format!(
+                        "{key}.routes.{id}.media.listen must be an IP address with no port: each datagram \
+                         session binds its own port on it"
+                    )),
+                }
             }
             if let Some(audience) = keys.audience {
                 if super::prepass::is_resource_indicator(&audience) {
@@ -198,7 +239,7 @@ fn parse_plane_routes(
         }
     }
     if refused.is_empty() {
-        Ok((out, audiences, unread_output))
+        Ok((out, audiences, unread_output, media))
     } else {
         Err(refused)
     }
@@ -217,6 +258,7 @@ impl Default for Min3Config {
             route_auth_instances: BTreeMap::new(),
             route_audiences: BTreeMap::new(),
             route_unread_output: BTreeMap::new(),
+            route_media: BTreeMap::new(),
             trust: BTreeMap::new(),
         }
     }
@@ -321,7 +363,7 @@ pub fn parse_min3(deploy: &DeployCfg) -> Result<Min3Config, Vec<String>> {
     let insecure_transport = kept(parse_insecure_transport(deploy), &mut refused);
     let provisioning = kept(parse_provisioning(deploy), &mut refused);
     let issued_kinds = kept(parse_issued_kinds(deploy), &mut refused);
-    let (route_auth_instances, route_audiences, route_unread_output) =
+    let (route_auth_instances, route_audiences, route_unread_output, route_media) =
         kept(parse_plane_routes(deploy), &mut refused);
     let trust = kept(parse_trust(deploy), &mut refused);
     let outbound = kept(
@@ -369,6 +411,7 @@ pub fn parse_min3(deploy: &DeployCfg) -> Result<Min3Config, Vec<String>> {
         route_auth_instances,
         route_audiences,
         route_unread_output,
+        route_media,
         trust,
     })
 }

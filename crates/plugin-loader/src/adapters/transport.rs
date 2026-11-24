@@ -227,6 +227,12 @@ impl TransportPort for TransportAdapter {
     fn idle_notice(&self) -> bool {
         self.declares.idle
     }
+    fn flush_notice(&self) -> bool {
+        self.declares.flush
+    }
+    fn paced_notice(&self) -> bool {
+        self.declares.paced
+    }
 
     fn facts(&self) -> u64 {
         self.facts

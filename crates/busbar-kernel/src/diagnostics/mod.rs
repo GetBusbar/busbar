@@ -360,6 +360,15 @@ diagnostics! {
         "A gate hook names no `on_error`, its prompt grant is not `rw`, and its `timeout_ms` is the 1 ms default (left out, or written as 1). It therefore runs under the defaults: a failure or a missed deadline lets the request through (`on_error: nothing`), and the deadline is 1 ms. A hook that does real work, or a host under load, misses a 1 ms deadline, so a slow security gate silently drops out and requests pass unchecked. The configuration is admitted and the defaults are unchanged; this is a warning, once per hook at boot and under `--validate`.",
         "On every gate that must not be skipped, set `on_error: reject` and a `timeout_ms` the hook can meet under load. Set `on_error: nothing` explicitly where letting the request through is the intent; the warning then stops.";
 
+    /// MEDIA-ANSWER-FIRST: a route that takes media sessions on a plane instance hooks reach. Refused at load and by `--validate`, never at call time.
+    CONFIG_MEDIA_ROUTE_HOOKED = 3174, Config, Fatal, "config-media-route-hooked", "1.6.0", false,
+        "A route that takes media sessions has hooks bound to it",
+        "A plane route has a media listen address (`<plane>.routes.<id>.media.listen`), so it can accept media sessions, and hooks reach that plane instance's walks: a global hook, the plane's section `hooks`, or a member set it walks that names gates or an ordering strategy or inherits the `default: true` hook. A media session answers its caller first and walks to its member after that answer, and there is no stage at which a walk after the answer can be shown to hooks, so such a session could never be walked. The configuration is refused at load and by `--validate` rather than ending every such session when it is placed.",
+        "Serve media sessions on a plane instance no hook reaches: remove the route's `media.listen`, or remove the hooks that reach that plane instance (its section `hooks`, the global hooks, and the gates and ordering strategy of the member sets it walks)."
+        => config_media_route_hooked(plane, route) "plane instance `{plane}` route {route} takes media sessions (`{plane}.routes.{route}.media.listen`) and hooks reach its walks; a walk after a media session's answer cannot be shown to hooks, so remove the route's media listen address or the hooks that reach the plane instance",
+        example "calls:\n  hooks: [screen]\n  routes:\n    \"2\": { media: { listen: 127.0.0.1 } }",
+        detail "plane instance `calls` route 2 takes media sessions (`calls.routes.2.media.listen`) and hooks reach its walks; a walk after a media session's answer cannot be shown to hooks, so remove the route's media listen address or the hooks that reach the plane instance";
+
     /// upstream_credentials: passthrough with a non-empty configured api_key on a provider; key is inert.
     CONFIG_PASSTHROUGH_UNUSED_APIKEY = 3013, Config, Actionable, "config-passthrough-unused-apikey", "1.6.0", false,
         "passthrough provider has a non-empty api_key that is never forwarded (inert config)",

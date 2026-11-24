@@ -33,7 +33,7 @@ use super::{
 use crate::plane_driver::port_channels::Held;
 use crate::plane_driver::port_services::ObservationIn;
 use crate::plane_driver::port_session::{
-    finish, Calls, Effects, SessionError, Task, ToClient, Violation,
+    finish, Calls, Effects, MediaRule, SessionError, Task, ToClient, Violation,
 };
 use crate::plane_grants::{SignedJws, TicketMint};
 use crate::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope};
@@ -124,6 +124,10 @@ enum It {
         exchange: u32,
         flags: u32,
         description: &'static str,
+    },
+    /// A datagram leg on the default exchange (UP_CARRIER CARRIER_DATAGRAM) opened by `mirror` = this value.
+    Leg {
+        mirror: &'static str,
     },
     ObsScope {
         op: u32,
@@ -228,6 +232,13 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 flags: *flags,
                 description,
             }),
+            It::Leg { mirror } => {
+                sink(PlaneOut::UpCarrier {
+                    carrier: busbar_plugin_abi::plane::CARRIER_DATAGRAM,
+                    outbound: 0,
+                });
+                sink(PlaneOut::Header("mirror", mirror.as_bytes()));
+            }
             It::ObsScope { op, scope } => {
                 let mut require = Reply::new();
                 require
@@ -303,6 +314,8 @@ struct Script {
     request: Vec<It>,
     answers: Mutex<VecDeque<Vec<It>>>,
     pieces: Mutex<Vec<(u32, u32, Vec<u8>)>>,
+    /// What the session's route says of media sessions (`Calls::route_media`); default closed.
+    media: MediaRule,
 }
 
 impl Script {
@@ -326,6 +339,10 @@ fn refused() -> PortError {
 
 impl Calls for Script {
     type Session = Live;
+
+    fn route_media(&self, _: u32) -> MediaRule {
+        self.media
+    }
 
     fn request(
         &self,
@@ -418,6 +435,8 @@ struct Host {
     sight_denied: bool,
     rendezvous: Option<RecordsDenied>,
     mirrored: Option<&'static str>,
+    /// The routes the host holds a media declaration for (`IntentHost::route_media`); none by default.
+    media_routes: Vec<u32>,
     obs_status: u32,
     work_identity: Mutex<Vec<u8>>,
     /// The issue outcomes recorded (`IntentHost::issue_recorded`): `outcome reason resource principal`.
@@ -537,6 +556,10 @@ impl IntentHost for Host {
         named: &mut String,
     ) -> u32 {
         self.trust_verify_now(party, payload, signatures, named)
+    }
+
+    fn route_media(&self, route: u32) -> Option<busbar_ports::plane::RouteMedia> {
+        self.media_routes.contains(&route).then_some(CALL)
     }
 
     fn rendezvous_accept<'a>(
@@ -2255,6 +2278,25 @@ fn refusal_of_piece(bytes: &[u8]) -> (u32, u32, String) {
     )
 }
 
+/// The call shape a media route declares (D_ROUTE_MEDIA): one accept, its mirrored remote leg.
+const CALL: busbar_ports::plane::RouteMedia = busbar_ports::plane::RouteMedia {
+    accepts: 1,
+    flags: busbar_plugin_abi::plane::MS_REMOTE | busbar_plugin_abi::plane::MS_MIRROR_ONLY,
+};
+
+/// A session whose route declares [`CALL`].
+fn declared() -> MediaRule {
+    MediaRule::Declared(CALL)
+}
+
+/// A host holding the media declaration of `routes`.
+fn media_host(routes: &[u32]) -> Host {
+    Host {
+        media_routes: routes.to_vec(),
+        ..Host::default()
+    }
+}
+
 #[test]
 fn a_client_offer_is_accepted_on_the_requests_route_and_the_local_answer_comes_back_on_its_exchange(
 ) {
@@ -2264,11 +2306,15 @@ fn a_client_offer_is_accepted_on_the_requests_route_and_the_local_answer_comes_b
             flags: RV_ACCEPT,
             description: "v=0 offer",
         }],
+        media: declared(),
         ..Script::default()
     };
-    let host = Host::default();
+    let host = media_host(&[7]);
     let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
-    let resolver = Resolver::new(&host, None).with_route(7);
+    // A media session is caused only by a verified principal (D-ANON-MINT-NO-DIAL).
+    let resolver = Resolver::new(&host, None)
+        .with_route(7)
+        .with_principal("alice", &[]);
     finish(task.resolve(first, &mut Vec::new(), &resolver, &Quiet)).unwrap();
     assert_eq!(host.seen(), ["accept route=7 offer=v=0 offer"]);
     assert_eq!(
@@ -2289,14 +2335,17 @@ fn an_offer_that_cannot_be_accepted_is_p_rv_failed_with_a_refusal_on_that_exchan
             flags: RV_ACCEPT,
             description: "offer",
         }],
+        media: declared(),
         ..Script::default()
     };
     let host = Host {
         rendezvous: Some(RecordsDenied::Unavailable),
-        ..Host::default()
+        ..media_host(&[0])
     };
     let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
-    finish(task.resolve(first, &mut Vec::new(), &Resolver::new(&host, None), &Quiet)).unwrap();
+    // A verified caller (D-ANON-MINT-NO-DIAL), so the carrier is reached and its own refusal is what is told.
+    let resolver = Resolver::new(&host, None).with_principal("alice", &[]);
+    finish(task.resolve(first, &mut Vec::new(), &resolver, &Quiet)).unwrap();
     let got = script.got();
     assert_eq!((got[0].0, got[0].1), (FROM_CORE, P_RV_FAILED));
     let (status, code, text) = refusal_of_piece(&got[0].2);
@@ -2305,6 +2354,10 @@ fn an_offer_that_cannot_be_accepted_is_p_rv_failed_with_a_refusal_on_that_exchan
     assert!(task.held.is_empty());
 }
 
+/// The caller's offer accepted on client exchange 4, then (answering P_RENDEZVOUS) the datagram leg on
+/// exchange 0 mirroring it and the far end's answer for that leg. The leg's dialled bridge is put under
+/// exchange 0 by hand here, as the dial would hold it: the answer goes to that bridge, and a mirror
+/// failure is P_RV_FAILED with the bridge's own text.
 #[test]
 fn the_far_ends_answer_goes_to_the_held_bridge_and_a_mirror_failure_is_p_rv_failed_with_its_text() {
     let remote = |mirrored: Option<&'static str>| {
@@ -2314,18 +2367,32 @@ fn the_far_ends_answer_goes_to_the_held_bridge_and_a_mirror_failure_is_p_rv_fail
                 flags: RV_ACCEPT,
                 description: "offer",
             }],
+            media: declared(),
             ..Script::default()
         }
-        .answering(vec![vec![It::Rendezvous {
-            exchange: 4,
-            flags: RV_REMOTE,
-            description: "far answer",
-        }]]);
+        .answering(vec![vec![
+            It::Leg { mirror: "4" },
+            It::Rendezvous {
+                exchange: 0,
+                flags: RV_REMOTE,
+                description: "far answer",
+            },
+        ]]);
         let host = Host {
             mirrored,
-            ..Host::default()
+            ..media_host(&[0])
         };
-        run(&script, &host, None).unwrap();
+        // A verified caller (D-ANON-MINT-NO-DIAL): its offer reaches the carrier.
+        let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
+        task.held.insert(
+            0,
+            Box::new(Bridge {
+                log: host.calls.clone(),
+                mirrored,
+            }),
+        );
+        let resolver = Resolver::new(&host, None).with_principal("alice", &[]);
+        finish(task.resolve(first, &mut Vec::new(), &resolver, &Quiet)).unwrap();
         (host.seen(), script.got())
     };
     let (seen, got) = remote(None);
@@ -2345,20 +2412,154 @@ fn the_far_ends_answer_goes_to_the_held_bridge_and_a_mirror_failure_is_p_rv_fail
     );
 }
 
+/// The far end's answer for a leg the gate let through (it mirrors the accepted offer) but which holds no
+/// bridge: P_RV_FAILED, R_INVALID.
 #[test]
 fn a_far_end_answer_for_an_exchange_with_no_bridge_is_p_rv_failed() {
     let script = Script {
         request: vec![It::Rendezvous {
-            exchange: 9,
+            exchange: 4,
+            flags: RV_ACCEPT,
+            description: "offer",
+        }],
+        media: declared(),
+        ..Script::default()
+    }
+    .answering(vec![vec![
+        It::Leg { mirror: "4" },
+        It::Rendezvous {
+            exchange: 0,
             flags: RV_REMOTE,
             description: "far answer",
+        },
+    ]]);
+    // A verified caller (D-ANON-MINT-NO-DIAL): its offer reaches the carrier.
+    run_as(&script, &media_host(&[0]), b"ID").unwrap();
+    let got = script.got();
+    assert_eq!(got.len(), 2);
+    assert_eq!((got[0].0, got[0].1), (FROM_CORE, P_RENDEZVOUS));
+    assert_eq!((got[1].0, got[1].1), (FROM_CORE, P_RV_FAILED));
+    assert_eq!(refusal_of_piece(&got[1].2).1, R_INVALID);
+}
+
+/// Media sessions are declared (D_ROUTE_MEDIA): a route that declares none states no RENDEZVOUS, on a unit
+/// that is not DATA too. The session is dropped and nothing is accepted.
+#[test]
+fn an_undeclared_route_refuses_a_rendezvous_on_a_non_data_unit() {
+    let script = Script {
+        request: vec![It::Rendezvous {
+            exchange: 4,
+            flags: RV_ACCEPT,
+            description: "offer",
         }],
         ..Script::default()
     };
-    run(&script, &Host::default(), None).unwrap();
+    assert!(matches!(
+        Task::begin(&script, &req(), b"", &Quiet),
+        Err(SessionError::NotDriven)
+    ));
+    assert!(script.got().is_empty(), "nothing is answered");
+}
+
+/// Defence in depth: whatever the session gate let through, the resolver asks the host whether the route
+/// holds a media declaration before the media service is called. A route without one is P_RV_FAILED with
+/// core's fixed text, and the media service is never asked.
+#[test]
+fn the_resolver_refuses_an_accept_on_an_undeclared_route_without_a_media_call() {
+    let accept = || Script {
+        request: vec![It::Rendezvous {
+            exchange: 4,
+            flags: RV_ACCEPT,
+            description: "offer",
+        }],
+        media: declared(),
+        ..Script::default()
+    };
+    // A verified caller throughout (D-ANON-MINT-NO-DIAL), so only the route decides.
+    let host = media_host(&[7]);
+    let script = accept();
+    let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
+    let resolver = Resolver::new(&host, None)
+        .with_route(3)
+        .with_principal("alice", b"");
+    finish(task.resolve(first, &mut Vec::new(), &resolver, &Quiet)).unwrap();
+    assert!(host.seen().is_empty(), "the media service is never asked");
     let got = script.got();
+    assert_eq!(got.len(), 1);
     assert_eq!((got[0].0, got[0].1), (FROM_CORE, P_RV_FAILED));
-    assert_eq!(refusal_of_piece(&got[0].2).1, R_INVALID);
+    let (status, code, text) = refusal_of_piece(&got[0].2);
+    assert_eq!((status, code), (502, F_UNAVAILABLE));
+    assert!(!text.is_empty(), "core's own fixed text");
+    assert!(task.held.is_empty(), "no bridge is held");
+
+    // The declared route is accepted by the same host.
+    let script = accept();
+    let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
+    let resolver = Resolver::new(&host, None)
+        .with_route(7)
+        .with_principal("alice", b"");
+    finish(task.resolve(first, &mut Vec::new(), &resolver, &Quiet)).unwrap();
+    assert_eq!(host.seen(), ["accept route=7 offer=offer"]);
+    assert_eq!(script.got()[0].1, P_RENDEZVOUS);
+}
+
+/// The dial seam's re-check (`recheck_media_dial`, asked before `media.dial`): a route with no
+/// declaration, a route whose declaration has no remote leg, and a leg opened by lines on a mirror-only
+/// route are refused; a mirrored leg on the declared call route, and lines on a route that is not
+/// mirror-only, pass.
+#[test]
+fn the_dial_recheck_refuses_what_the_route_does_not_declare() {
+    use crate::media::{DialOpening, Lines};
+    use busbar_plugin_abi::plane::MS_MIRROR_ONLY;
+    let lines = DialOpening::Lines(Lines {
+        media: vec!["audio".into()],
+        channels: Vec::new(),
+    });
+    let mirror = DialOpening::Mirror(1);
+    let accepts_only = busbar_ports::plane::RouteMedia {
+        accepts: 1,
+        flags: MS_MIRROR_ONLY,
+    };
+    let remote_by_lines = busbar_ports::plane::RouteMedia {
+        accepts: 1,
+        flags: busbar_plugin_abi::plane::MS_REMOTE,
+    };
+    let refused = Err(RecordsDenied::Unavailable);
+    assert_eq!(super::media_dial_permitted(None, &mirror), refused);
+    assert_eq!(
+        super::media_dial_permitted(Some(accepts_only), &mirror),
+        refused
+    );
+    assert_eq!(super::media_dial_permitted(Some(CALL), &lines), refused);
+    assert_eq!(super::media_dial_permitted(Some(CALL), &mirror), Ok(()));
+    assert_eq!(
+        super::media_dial_permitted(Some(remote_by_lines), &lines),
+        Ok(())
+    );
+
+    // Through the resolver, on the request's route as the host declares it, for a verified caller.
+    let host = media_host(&[7]);
+    let resolver = Resolver::new(&host, None)
+        .with_route(7)
+        .with_principal("alice", b"");
+    assert_eq!(resolver.recheck_media_dial(&mirror), Ok(()));
+    assert_eq!(resolver.recheck_media_dial(&lines), refused);
+    let resolver = Resolver::new(&host, None)
+        .with_route(3)
+        .with_principal("alice", b"");
+    assert_eq!(resolver.recheck_media_dial(&mirror), refused);
+    assert_eq!(super::recheck_media_dial(&host, 7, &mirror), Ok(()));
+    assert_eq!(super::recheck_media_dial(&host, 3, &mirror), refused);
+    assert_eq!(super::recheck_media_dial(&Bare, 7, &mirror), refused);
+
+    // D-ANON-MINT-NO-DIAL: the anonymous caller never causes a dial, even on the declared route.
+    let resolver = Resolver::new(&host, None)
+        .with_route(7)
+        .with_principal(crate::auth::native_chain::ANONYMOUS, b"");
+    assert_eq!(resolver.recheck_media_dial(&mirror), refused);
+    // Nor does a session with no verified principal at all (`Resolver::media_caller`, the stricter rule).
+    let resolver = Resolver::new(&host, None).with_route(7);
+    assert_eq!(resolver.recheck_media_dial(&mirror), refused);
 }
 
 fn observed(bytes: &[u8]) -> Vec<(u16, u32, u32, Vec<u8>)> {
@@ -2492,9 +2693,10 @@ fn p_observed_comes_after_p_committed_and_before_p_work() {
                 description: "o",
             },
         ],
+        media: declared(),
         ..Script::default()
     };
-    run_as(&script, &Host::default(), b"ID").unwrap();
+    run_as(&script, &media_host(&[0]), b"ID").unwrap();
     let kinds: Vec<u32> = script.got().iter().map(|p| p.1).collect();
     assert_eq!(kinds, [P_COMMITTED, P_OBSERVED, P_WORK, P_RENDEZVOUS]);
 }
@@ -2503,6 +2705,7 @@ fn p_observed_comes_after_p_committed_and_before_p_work() {
 fn a_host_with_no_media_or_observation_service_answers_fail_closed() {
     let host = Bare;
     assert!(finish(host.rendezvous_accept(1, "offer")).is_err());
+    assert_eq!(host.route_media(1), None, "no media declaration: closed");
     assert_eq!(
         finish(host.obs_scope(b"ID", OBS_CREATE, None, &[])).0,
         OBS_REFUSED
