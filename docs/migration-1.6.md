@@ -793,6 +793,9 @@ A client that starts Busbar with `--stdio` supplies `BUSBAR_<INSTANCE>_STDIO_CRE
   match exactly. A 1.5.5 build, including the published 1.5.5 stores, is refused cleanly with an
   explanation, an audit record and a download link; rebuild or install the 1.6.0 release.
   Third-party authors follow the [SDK migration note](plugin-sdk-migration-1.6.md).
+- **A plane plugin built before unit sums is refused at load.** A plane image that ledgers
+  token-unit classes but declares no unit sum over them is refused (`describe.unit_sum_missing`),
+  because a token limit or budget could no longer count its usage; upgrade the plugin.
 - **Plugin diagnostic codes are in plugin form.** Core codes are `BUSBAR-NNNN`. Every plugin,
   first-party or not, uses `BUSBAR-<PLUGIN>-NNNN`; a bad or duplicate declaration is refused for
   that plugin only, is audited, and boot continues. The 1.5.5 plugin codes 7070 to 7073 are now
