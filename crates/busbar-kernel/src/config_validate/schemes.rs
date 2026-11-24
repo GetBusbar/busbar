@@ -362,13 +362,13 @@ fn bridge() -> SchemeTable {
             messages: false,
         },
         DeclaredCarrier {
-            carrier: core_carrier::GRPC,
+            carrier: core_carrier::FRAMED_MESSAGES,
             schemes: &[],
             rides_streams: true,
             messages: false,
         },
         DeclaredCarrier {
-            carrier: core_carrier::WEBSOCKET,
+            carrier: core_carrier::FRAMED_DUPLEX,
             schemes: &messages,
             rides_streams: false,
             messages: true,
@@ -409,7 +409,7 @@ pub fn carrier_of_protocol(word: &str) -> u32 {
 /// a plane's `T_PROTOCOL` replaces in phase 2), by the process table ([`SchemeTable::spelled_for`]).
 #[must_use]
 pub fn websocket_spelling(url: &str) -> Option<String> {
-    table().spelled_for(url, busbar_ports::plane::core_carrier::WEBSOCKET)
+    table().spelled_for(url, busbar_ports::plane::core_carrier::FRAMED_DUPLEX)
 }
 
 #[cfg(test)]

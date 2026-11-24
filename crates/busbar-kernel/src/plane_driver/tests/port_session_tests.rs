@@ -1768,7 +1768,7 @@ fn a_protocol_word_no_transport_declares_is_never_the_default_stream() {
 #[test]
 fn the_open_body_tag_outside_exchange_zero_of_a_message_session_on_a_carrier_without_messages_is_bad_records(
 ) {
-    use busbar_ports::plane::core_carrier::WEBSOCKET as CARRIER_WEBSOCKET;
+    use busbar_ports::plane::core_carrier::FRAMED_DUPLEX as CARRIER_FRAMED_DUPLEX;
     let upstream = |messages: bool, items: Vec<It>| {
         let script = Script {
             upstream_items: Mutex::new(VecDeque::from([items])),
@@ -1795,7 +1795,7 @@ fn the_open_body_tag_outside_exchange_zero_of_a_message_session_on_a_carrier_wit
             "on a WebSocket carrier",
             true,
             vec![
-                It::UpCarrier(CARRIER_WEBSOCKET),
+                It::UpCarrier(CARRIER_FRAMED_DUPLEX),
                 It::UpOpen,
                 It::UpMethod,
                 It::UpEnd,

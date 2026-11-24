@@ -80,10 +80,10 @@ pub const CARRIERS_TABLE: &str = "package.metadata.busbar.carriers";
 /// carrier is core's own and has no key.
 pub const CARRIER_KEYS: &[(&str, &str)] = &[
     ("http", "::busbar_ports::plane::core_carrier::HTTP"),
-    ("grpc", "::busbar_ports::plane::core_carrier::GRPC"),
+    ("grpc", "::busbar_ports::plane::core_carrier::FRAMED_MESSAGES"),
     (
         "websocket",
-        "::busbar_ports::plane::core_carrier::WEBSOCKET",
+        "::busbar_ports::plane::core_carrier::FRAMED_DUPLEX",
     ),
     ("rtc", "::busbar_plugin_abi::plane::CARRIER_DATAGRAM"),
 ];

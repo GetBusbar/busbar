@@ -6,7 +6,7 @@
 //! image (`dist/default/tests/default_distribution_serves_from_min3_images.rs`).
 
 use super::*;
-use busbar_ports::plane::core_carrier::{HTTP as CARRIER_HTTP, WEBSOCKET as CARRIER_WEBSOCKET};
+use busbar_ports::plane::core_carrier::{HTTP as CARRIER_HTTP, FRAMED_DUPLEX as CARRIER_FRAMED_DUPLEX};
 
 #[test]
 fn every_row_of_the_scheme_table_and_its_default_port() {
@@ -37,14 +37,14 @@ fn every_row_of_the_scheme_table_and_its_default_port() {
             "rt.example:80",
             None,
             false,
-            CARRIER_WEBSOCKET,
+            CARRIER_FRAMED_DUPLEX,
         ),
         (
             "wss://rt.example/x",
             "rt.example:443",
             Some("rt.example"),
             true,
-            CARRIER_WEBSOCKET,
+            CARRIER_FRAMED_DUPLEX,
         ),
         (
             "http://127.0.0.1:9000?q",

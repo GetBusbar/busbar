@@ -39,9 +39,9 @@ pub mod core_carrier {
     /// Request/reply over HTTP; the held-request channel.
     pub const HTTP: u32 = 1;
     /// Framed messages over HTTP/2.
-    pub const GRPC: u32 = 2;
+    pub const FRAMED_MESSAGES: u32 = 2;
     /// Duplex messages over an upgraded stream.
-    pub const WEBSOCKET: u32 = 3;
+    pub const FRAMED_DUPLEX: u32 = 3;
 }
 
 /// The core admission bits ([`route_who`]) of one route, from its caller class (CALLER_*), its

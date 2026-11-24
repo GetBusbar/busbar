@@ -4109,8 +4109,8 @@ mod tests {
         // 1.6.0: the retired carrier numbers are refused from a plane, the old held-request one included.
         for retired in [
             core_carrier::HTTP,
-            core_carrier::GRPC,
-            core_carrier::WEBSOCKET,
+            core_carrier::FRAMED_MESSAGES,
+            core_carrier::FRAMED_DUPLEX,
         ] {
             assert!(decoded(retired).is_err(), "carrier {retired}");
         }
