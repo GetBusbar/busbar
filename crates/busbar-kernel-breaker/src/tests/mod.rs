@@ -1060,19 +1060,22 @@ fn a_background_success_sample_preserves_a_probe_won_after_a_newer_cooldown() {
     assert_eq!(cell.ok_count(), 0);
 }
 
+/// K3 standing ruling (2950f235de): a failed recovery probe changes the active diagnostic to
+/// transient. The reopened suppression is the probe's failure, no longer the stated hard-down.
 #[test]
-fn a_failed_half_open_probe_keeps_the_stated_hard_down_until_recovery() {
+fn a_failed_half_open_probe_changes_the_stated_hard_down_to_transient() {
     let unit = BreakerUnit::new().with_limits(1, 3600);
     let dest = DestinationId::new(9);
     let pool = unit.cell("pool", dest);
     assert!(unit.hard_down_stated(dest, Some("operator detail"), NOW));
+    assert!(unit.reported_hard_down("pool", dest).pool);
     assert!(matches!(pool.acquire(NOW + 1), ProbeAdmit::ProbeWon(_)));
     let cfg = consecutive_cfg(10, 300);
     assert_eq!(
         pool.record_failure(NOW + 1, &cfg, None, 3600),
         FailureEffect::Reopened
     );
-    assert!(unit.reported_hard_down("pool", dest).pool);
+    assert!(!unit.reported_hard_down("pool", dest).pool);
 
     let deadline = pool.cooldown_until();
     assert!(matches!(pool.acquire(deadline), ProbeAdmit::ProbeWon(_)));
