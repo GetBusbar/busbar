@@ -37,7 +37,6 @@ use busbar_contract::{
     diagnostic::Coded,
     kinds::StoreError,
     persistence::{Address, Failure, NamespaceId, Page, Read, ReadResult, Scan},
-    Secret,
 };
 use futures::{stream, StreamExt};
 
@@ -166,7 +165,8 @@ async fn pending_heads(store: &CoreStore, bucket: u8) -> Result<(Vec<Vec<u8>>, b
             ));
         }
         generation = Some(page.generation);
-        let pending = undecided(store, &page.rows).await?;
+        let heads: Vec<&[u8]> = page.rows.iter().map(|(at, _)| at.key.as_slice()).collect();
+        let pending = undecided(store, &heads).await?;
         if !pending.is_empty() {
             return Ok((pending, page.next.is_some()));
         }
@@ -182,21 +182,19 @@ async fn pending_heads(store: &CoreStore, bucket: u8) -> Result<(Vec<Vec<u8>>, b
     }
 }
 
-/// The keys of `rows` whose operation has no ledger receipt: one read for the page.
-async fn undecided(
-    store: &CoreStore,
-    rows: &[(Address, Secret<Vec<u8>>)],
-) -> Result<Vec<Vec<u8>>, StoreError> {
+/// The recovery head keys in `heads` whose operation has no ledger receipt: one read for the page.
+/// Only keys come in: the heads' sealed values are never read here.
+async fn undecided(store: &CoreStore, heads: &[&[u8]]) -> Result<Vec<Vec<u8>>, StoreError> {
     let mut pending = Vec::new();
     let mut operations = Vec::new();
     let mut addresses = Vec::new();
-    for (at, _) in rows {
-        match operation(&at.key) {
+    for &key in heads {
+        match operation(key) {
             Some(operation) => {
                 addresses.push(receipt_address(operation)?);
-                operations.push(at.key.clone());
+                operations.push(key.to_vec());
             }
-            None => pending.push(at.key.clone()),
+            None => pending.push(key.to_vec()),
         }
     }
     if addresses.is_empty() {
