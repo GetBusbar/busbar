@@ -449,7 +449,8 @@ async fn a_carried_fetch_refused_at_its_handshake_names_the_need_networks_own_st
         )
     })
     .unwrap();
-    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(Arc::unwrap_or_clone(server)));
+    // `server_config` returns the frozen `Arc<ServerConfig>`; the acceptor takes exactly that.
+    let acceptor = tokio_rustls::TlsAcceptor::from(server);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
