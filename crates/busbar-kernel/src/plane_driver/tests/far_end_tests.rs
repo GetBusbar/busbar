@@ -802,6 +802,7 @@ fn rig(
         stated_ceiling_secs: 0,
         error_body_max: DEFAULT_ERROR_BODY_MAX,
         request_body_max: crate::config::limits::default_request_body_max_bytes(),
+        passthrough_admitted: true,
     };
     Rig {
         table,
@@ -5844,6 +5845,9 @@ mod native_credential_custody_tests;
 
 #[path = "far_end_open_body_tests.rs"]
 mod far_end_open_body_tests;
+
+#[path = "passthrough_lock_tests.rs"]
+mod passthrough_lock_tests;
 
 #[tokio::test]
 async fn native_credential_hashes_exact_body_bytes() {
