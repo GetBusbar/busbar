@@ -123,7 +123,11 @@ impl<'s> ServedLanes<'s> {
                 if cells {
                     served
                         .cells
-                        .entry((lane.set, lane.lane, lane.provider))
+                        .entry((
+                            crate::off_path::plane_provider_catalog::walk_key_name(lane.set),
+                            lane.lane,
+                            lane.provider,
+                        ))
                         .or_default()
                         .fold(lane.ready, reported.pool, &lane);
                 }
