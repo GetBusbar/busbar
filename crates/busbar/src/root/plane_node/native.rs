@@ -11,7 +11,7 @@ use busbar_contract::storage::StorageCredit;
 use busbar_contract::UnitKey;
 use busbar_kernel::auth::native_data::{NativeDataAllocation, NativeDataPending};
 use busbar_kernel::inbound::native::StreamOwner;
-use busbar_kernel::limits::process_admission::AdmissionClass;
+use busbar_kernel::limits::process_admission::{AdmissionClass, RequestLease};
 use busbar_kernel::plane_driver::port::Unit;
 use busbar_kernel::plane_driver::port_billing::{NativeOrdinaryTerminalSlot, PortBilling};
 use busbar_kernel::teller::native_data_audit::{NativeAuditOwner, NativeAuditTerminal};
@@ -47,6 +47,9 @@ pub(super) struct NativeUnit {
     // The original funded ordinary slot; its Open transfers only through this Node owner.
     ordinary: Arc<NativeOrdinaryTerminalSlot>,
     billing: PortBilling,
+    // The request this unit answers: its flight ends (its place goes back) at physical
+    // retirement with a terminal elected, while its bytes stay charged (PERF-1 B).
+    request: RequestLease,
 }
 
 /// A loan to one installed original. It neither owns Node nor creates a second entry.
@@ -84,6 +87,12 @@ impl NativeNodeHandle {
         // (its worker usually seals it first, which takes it out again).
         if native.terminal.is_some() && native.staged.is_none() {
             queue.end(queued, self.item());
+        }
+        // PERF-1 B: the answer was delivered, or its carrier retired, with a terminal elected:
+        // the flight is over and its place goes back now. Its bytes stay charged, and the unit
+        // stays retained for its other joins (shutdown still waits for the book).
+        if native.terminal.is_some() && native.physical_retired() {
+            native.request.end_flight();
         }
         done
     }
@@ -184,6 +193,7 @@ impl Node {
         )
         .map_err(|_| failure(InputError::Capacity))?;
         let class = owner.binding().request().class();
+        let request = owner.binding().request().clone();
         let key = owner.context().key;
         let call = owner.context().call;
         let arrived = self
@@ -221,6 +231,7 @@ impl Node {
                     receipt_credit: Some(receipt_credit),
                     ordinary: ordinary.clone(),
                     billing: billing.clone(),
+                    request,
                 }),
                 queued: Queued::Out,
             },
