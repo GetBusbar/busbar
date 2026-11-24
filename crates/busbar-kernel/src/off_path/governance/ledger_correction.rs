@@ -1847,7 +1847,7 @@ fn unique_metered_era(
 ) -> RecordStoreResult<RawRateEra> {
     let mut captured = None;
     for row in rows.iter().filter(|row| {
-        row.priced_from_ms == adj.entry_era && on_lane(&row.model, &row.provider, adj.model)
+        row.priced_from_ms == adj.entry_era && on_lane(&row.lane, &row.provider, adj.model)
     }) {
         let id = match EntryId::parse_metering_version(&row.pricing_version) {
             Some(Some(id)) => Some(id),
@@ -1891,7 +1891,7 @@ fn check_metered(
     down: &UsageLedger,
     era: RawRateEra,
 ) -> Result<(), AdjustRefused> {
-    let in_lane = |row: &MeteringRow| on_lane(&row.model, &row.provider, adj.model);
+    let in_lane = |row: &MeteringRow| on_lane(&row.lane, &row.provider, adj.model);
     if let Some(in_force) = metering
         .iter()
         .filter(|row| in_lane(row))
@@ -1918,7 +1918,7 @@ fn check_metered(
     let slot = adjustment_slot(adj.key_id, adj.model, era);
     for (class, change) in nonzero(adj.delta) {
         let adjusted = |ledger: &UsageLedger| -> Option<Count> {
-            match ledger.models.iter().find(|row| row.model == slot) {
+            match ledger.lanes.iter().find(|row| row.lane == slot) {
                 Some(row) => {
                     Count::from_stored(row.usage_units.get(class).copied().unwrap_or(0), row.scale)
                         .ok()
@@ -2162,12 +2162,12 @@ fn move_unit(
         return Ok(());
     }
     let position = row
-        .models
+        .lanes
         .iter()
-        .position(|candidate| candidate.model == lane);
+        .position(|candidate| candidate.lane == lane);
     // Normalize the entire touched lane once; every unit in a row shares its scale.
     if let Some(position) = position {
-        let entry = &mut row.models[position];
+        let entry = &mut row.lanes[position];
         let scale = entry.scale;
         let normalized = entry
             .usage_units
@@ -2185,7 +2185,7 @@ fn move_unit(
         entry.scale = COUNT_SCALE;
     }
     let count = position
-        .and_then(|i| row.models[i].usage_units.get(unit))
+        .and_then(|i| row.lanes[i].usage_units.get(unit))
         .copied()
         .unwrap_or(0);
     let next = count
@@ -2196,13 +2196,13 @@ fn move_unit(
     }
     if let Some(position) = position {
         if next == 0 {
-            row.models[position].usage_units.remove(unit);
+            row.lanes[position].usage_units.remove(unit);
         } else {
-            row.models[position].usage_units.insert(unit.into(), next);
+            row.lanes[position].usage_units.insert(unit.into(), next);
         }
     } else if next != 0 {
-        row.models.push(LaneTokens {
-            model: lane.into(),
+        row.lanes.push(LaneTokens {
+            lane: lane.into(),
             scale: COUNT_SCALE,
             usage_units: ledger_off_path::ledger_correction_unit_map(unit, next),
         });

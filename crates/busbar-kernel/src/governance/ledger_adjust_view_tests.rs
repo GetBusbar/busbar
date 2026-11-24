@@ -13,12 +13,12 @@ const ERA: u64 = 0;
 
 fn raw(slot: &str, count: u64) -> UsageLedger {
     UsageLedger {
-        models: if count == 0 {
+        lanes: if count == 0 {
             Vec::new()
         } else {
             vec![LaneTokens {
                 scale: 0,
-                model: slot.into(),
+                lane: slot.into(),
                 usage_units: BTreeMap::from([(UNIT_INPUT.into(), i128::from(count))]),
             }]
         },

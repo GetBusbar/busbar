@@ -46,7 +46,7 @@ fn key(id: &str, generation: &str) -> Arc<VirtualKey> {
         id: id.into(),
         generation_hash: generation.into(),
         name: id.into(),
-        allowed_scopes: Some(vec![ScopeRef::pool("small")]),
+        allowed_scopes: Some(vec![ScopeRef::set("small")]),
         enabled: true,
         group: Some("team".into()),
         ..Default::default()
