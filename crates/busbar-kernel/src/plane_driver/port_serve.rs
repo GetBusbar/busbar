@@ -1111,8 +1111,10 @@ impl Effects for Metered<'_> {
         }
         *taken = Some((usage.revision(), verdict));
     }
+    /// SECURITY-MONEY: cut when the money cut this session's unit, or when the inner effects report it cut: a
+    /// cut is only ever added here, never hidden.
     fn budget_cut(&self) -> bool {
-        self.cut.load(std::sync::atomic::Ordering::Acquire)
+        self.cut.load(std::sync::atomic::Ordering::Acquire) || self.inner.budget_cut()
     }
     fn session_live(&self) {
         self.inner.session_live();
