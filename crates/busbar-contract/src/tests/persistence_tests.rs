@@ -102,6 +102,24 @@ fn persistence_allows_predicate_mutation_overlap_and_large_typed_batches() {
 }
 
 #[test]
+fn candidate_validation_only_allocates_its_three_budgeted_vectors() {
+    let mut request = candidate(Vec::new());
+    for index in 0..4096u32 {
+        // An odd stride permutes all 12-bit keys without producing sorted runs.
+        let key = ((index * 1571) % 4096).to_be_bytes();
+        request.predicates.push(Predicate {
+            address: address(&key),
+            expected: ExpectedValue::Absent,
+        });
+        request.mutations.push(Mutation::Delete(address(&key)));
+        request.mutations.push(range(&key, 5));
+    }
+    let (allocations, result) = crate::alloc_counter::allocations_with(|| request.validate());
+    assert_eq!(result, Ok(()));
+    assert_eq!(allocations, 3);
+}
+
+#[test]
 fn persistence_unknown_codec_and_unregistered_execution_authority_refuse() {
     let mut request = candidate(vec![Mutation::Delete(address(b"key"))]);
     request.codec += 1;
