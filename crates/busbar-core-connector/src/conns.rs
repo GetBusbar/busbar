@@ -339,16 +339,18 @@ pub(crate) const fn verdict_text(v: Verdict) -> &'static str {
     }
 }
 
-/// Caller-owned request fields cannot set framing.
+/// Caller-owned request fields cannot set framing or the authority: the host writes the authority
+/// of every connection from its located target (`H_AUTHORITY`), so a `host` field from any opener
+/// is refused, never sent beside it (an HTTP/1.1 framer would let it stand in for the authority).
 fn head_is_refused(desc: &OpenDesc<'_>) -> bool {
-    const FRAMING: [&str; 2] = ["content-length", "transfer-encoding"];
+    const HOST_OWNED: [&str; 3] = ["content-length", "transfer-encoding", "host"];
     let breaks = |b: &[u8]| b.iter().any(|c| matches!(c, b'\r' | b'\n' | b'\0'));
     breaks(desc.target.as_bytes())
         || breaks(desc.method)
         || breaks(desc.head_target)
         || desc.fields.iter().any(|(name, value)| {
             let name_is = |f: &str| name.trim().eq_ignore_ascii_case(f);
-            breaks(name.as_bytes()) || breaks(value) || FRAMING.iter().any(|f| name_is(f))
+            breaks(name.as_bytes()) || breaks(value) || HOST_OWNED.iter().any(|f| name_is(f))
         })
 }
 

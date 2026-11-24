@@ -1813,6 +1813,57 @@ mod declare_open_refusals {
         connector.close(OWNER, conn).unwrap();
     }
 
+    /// THE HOST WRITES THE AUTHORITY of every connection: a `host` field in any opener's head (a plane's
+    /// push, an auth instance's own request, a host-built fetch), in any spelling, is refused before the
+    /// target is judged or dialled, for every owner alike; the same head without it opens.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_host_field_from_any_opener_is_refused_before_any_dial() {
+        let (listener, addr) = far_end();
+        let judge = Recording::new(None);
+        let connector = judged_by(&judge);
+        let other = InstanceId(8);
+        for owner in [OWNER, other] {
+            DeclaredConns::declare(&connector, owner, NEED, &need(), None, None).expect("the need");
+        }
+        let far = format!("http://{addr}/v1");
+        for owner in [OWNER, other] {
+            for host in ["host", "Host", "HOST", " host"] {
+                let fields: &[(&str, &[u8])] = &[
+                    ("content-type", b"application/json".as_slice()),
+                    (host, b"elsewhere.example.com".as_slice()),
+                ];
+                assert_eq!(
+                    open(
+                        &connector,
+                        owner,
+                        NEED,
+                        &OpenDesc {
+                            fields,
+                            ..desc(&far)
+                        }
+                    ),
+                    Err(ConnError::Refused),
+                    "{owner:?}'s own {host:?} field"
+                );
+            }
+        }
+        assert_eq!(judge.count(), 0, "a refused head reaches no judge");
+        assert!(!dialled(&listener, SETTLE), "a refused head dials nothing");
+
+        let conn = connector
+            .open(
+                other,
+                NEED,
+                &OpenDesc {
+                    fields: &[("content-type", b"application/json".as_slice())],
+                    ..desc(&far)
+                },
+            )
+            .expect("the same head without its host field opens");
+        assert!(dialled(&listener, LANDS));
+        connector.close(other, conn).unwrap();
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_settings_derived_target_is_declared_without_its_userinfo() {
         const USER: &str = "the-user";
