@@ -170,7 +170,7 @@ async fn usage(r: &Rig) -> (Count, i64) {
         .derived_bucket_usage_async(&r.cost, &r.key.id, WINDOW_TOTAL, true, NOW)
         .await
         .expect("usage");
-    (u.tokens, u.spend_cents)
+    (u.unit_count("tokens"), u.spend_cents)
 }
 
 #[tokio::test]
@@ -378,7 +378,7 @@ async fn group_month(r: &Rig, at: u64) -> (Count, i64) {
         )
         .await
         .expect("usage");
-    (u.tokens, u.spend_cents)
+    (u.unit_count("tokens"), u.spend_cents)
 }
 
 fn a_later_window() -> u64 {
@@ -2532,7 +2532,7 @@ async fn exact_decimal_checkpoints_survive_settlement_flush_and_governor_reopen(
         .derived_bucket_usage_async(&cost, &key_id, WINDOW_TOTAL, true, NOW)
         .await
         .unwrap();
-    assert_eq!(derived.tokens, total);
+    assert_eq!(derived.unit_count("tokens"), total);
     assert_eq!(derived.spend_cents, expected.minor_i64().unwrap());
     assert_eq!(
         reopened

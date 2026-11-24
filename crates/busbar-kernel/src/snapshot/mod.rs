@@ -448,9 +448,9 @@ pub const TELEMETRY_OVERFLOW_REPLAYS_TOTAL: &str = "busbar_telemetry_overflow_re
 
 pub const KEY_SPEND_CENTS: &str = "busbar_key_spend_cents";
 
-pub const KEY_TOKENS_TOTAL: &str = "busbar_key_tokens_total";
+pub const KEY_UNITS_TOTAL: &str = "busbar_key_units_total";
 
-pub const BUCKET_TOKENS: &str = "busbar_bucket_tokens";
+pub const BUCKET_UNITS: &str = "busbar_bucket_units";
 
 pub const BUCKET_SPEND_CENTS: &str = "busbar_bucket_spend_cents";
 

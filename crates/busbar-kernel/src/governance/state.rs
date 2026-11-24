@@ -1040,7 +1040,7 @@ impl GovState {
         self.money_view.priced();
 
         let spend = cell.spend(cost, include_request_fee);
-        let (tokens, units) = native_runtime::sum_counts(
+        let units = native_runtime::sum_counts(
             cell,
             &crate::persistence::observations::BudgetTotal::default(),
         )?;
@@ -1048,7 +1048,6 @@ impl GovState {
             .and_then(Money::minor_i64)
             .map(|spend_cents| DerivedUsage {
                 spend_cents,
-                tokens,
                 requests: cell.requests,
                 units,
             }))
@@ -1435,7 +1434,7 @@ impl GovState {
     /// 2. `concurrent` gauges (instantaneous): each capped group's gauge is compare-and-incremented
     ///    innermost-first; on any full gauge the already-taken holds are released and the request
     ///    is rejected naming that group. The holds ride the returned [`AdmitGrant`] (RAII release).
-    /// 3. Windowed limits (`requests` / `tokens` / `budget`): every involved shard lock is
+    /// 3. Windowed limits (`requests` / a named unit / `budget`): every involved shard lock is
     ///    acquired in ASCENDING shard-index order (canonical = deadlock-free), every bucket is
     ///    CHECKED against each of its caps for its OWN current window, and only if all pass is
     ///    every bucket CHARGED one request in the SAME critical section - all-or-nothing. On any
@@ -1444,10 +1443,10 @@ impl GovState {
     ///
     /// Metric semantics per bucket:
     /// - `requests`: precise - the +1 charge is synchronous with the check.
-    /// - `tokens`: every token-family class any plane declares, not only the reserved four.
-    ///   BEST-EFFORT (the old TPM posture) - tokens land post-response, so the cap
-    ///   blocks the NEXT request once the ledgered total has crossed it; in-flight requests'
-    ///   tokens are invisible to admissions racing them.
+    /// - a named unit (`<unit>: N`): the cell's count of that unit of the one list (a class, or a
+    ///   sum over its plane's classes, as the planes declare). BEST-EFFORT - counts land
+    ///   post-response, so the cap blocks the NEXT request once the ledgered count has crossed it;
+    ///   in-flight requests' counts are invisible to admissions racing them.
     /// - `budget`: derived at check time from the cell's token ledger, each era at the rate card in
     ///   force when it was earned, PLUS the flat per-request fee x its request count per
     ///   admission era; the prospective post-charge spend

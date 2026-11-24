@@ -535,10 +535,17 @@ impl AdminService {
                 window: b.window,
                 scope: b.scope.as_ref().map(|s| s.value.clone()),
                 requests: usage.requests,
-                tokens: usage.tokens,
+                units: crate::v1::contract::UnitCountView::list(&usage.units),
                 spend_cents: usage.spend_cents,
                 requests_cap: b.requests_cap,
-                tokens_cap: b.tokens_cap,
+                unit_caps: b
+                    .unit_caps
+                    .iter()
+                    .map(|&(unit, cap)| crate::v1::contract::UnitCapView {
+                        unit: unit.to_owned(),
+                        cap,
+                    })
+                    .collect(),
                 budget_cap: b.budget_cap,
 
                 budget_remaining_cents: b

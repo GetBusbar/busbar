@@ -45,6 +45,9 @@ fn concurrent_unit_ends_land_their_money_while_the_book_is_held() {
     use busbar_contract::measurement::UNITS_REPORTED;
     use busbar_kernel::plane_driver::{FeeRefund, MoneySeam, PlaneMoney, UnitMoney};
     const UNITS: u64 = 8;
+    // The count read back is the fixture plane's sum over the bare lane; a plane image declares it
+    // in production.
+    busbar_kernel::governance::units::install_fixture_plane_units();
     let book = native_node_book();
     let (node, post) = node_and_post(&book);
     let gov = Arc::new(
@@ -142,7 +145,7 @@ fn concurrent_unit_ends_land_their_money_while_the_book_is_held() {
         EPOCH,
     ))
     .expect("usage reads")
-    .tokens;
+    .unit_count("tokens");
     assert_eq!(
         landed,
         UNITS * 100,
