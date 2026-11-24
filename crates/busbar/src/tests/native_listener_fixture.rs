@@ -81,8 +81,6 @@ impl Deployment {
 /// [`NativeFixture::spawn`] serves the same listener on a fresh local socket.
 pub(crate) struct NativeFixture {
     native: Arc<root::listener_native::NativeListener>,
-    alpn: Vec<Box<str>>,
-    resolver: Arc<busbar_kernel::config::secret::SecretResolver>,
     /// The node the listener posts every unit to, bound to [`NativeFixture::book`].
     pub(crate) node: Arc<root::plane_node::Node>,
     /// The money book the application Store bound before activation: its durability (journal,
@@ -112,9 +110,7 @@ impl NativeFixture {
             listener,
             Arc::clone(&self.native),
             Arc::clone(&self.node),
-            self.alpn.clone(),
             None,
-            Arc::clone(&self.resolver),
             "test".into(),
             shutdown,
             None,
@@ -583,7 +579,6 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
             .expect("the build assigns the data listener a transport")
             .port,
     );
-    let resolver = Arc::clone(&app.secret_resolver);
     let handle = Arc::new(busbar_kernel::state::AppHandle::new(Arc::new(app)));
     let native_listener = Arc::new(
         root::listener_native::NativeListener::new(
@@ -645,10 +640,6 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
     served.spawn_ticks();
     exercise(NativeFixture {
         native: native_listener,
-        alpn: port
-            .alpn(busbar_plugin_abi::transport::ROLE_SERVER)
-            .to_vec(),
-        resolver,
         node,
         book,
         app: handle,

@@ -31,8 +31,6 @@ tokio::task_local! {
 pub(crate) struct RealServer {
     native: Arc<root::listener_native::NativeListener>,
     node: Arc<root::plane_node::Node>,
-    alpn: Vec<Box<str>>,
-    resolver: Arc<busbar_kernel::config::secret::SecretResolver>,
 }
 
 impl RealServer {
@@ -47,9 +45,7 @@ impl RealServer {
             listener,
             Arc::clone(&self.native),
             Arc::clone(&self.node),
-            self.alpn.clone(),
             None,
-            Arc::clone(&self.resolver),
             "test".into(),
             shutdown,
             None,
@@ -255,7 +251,6 @@ where
         "the prepared listener must retain the canonical declared public liveness route"
     );
     root::serve::install_native_slots(&mut app, slots).unwrap();
-    let resolver = Arc::clone(&app.secret_resolver);
     let handle = Arc::new(busbar_kernel::state::AppHandle::new(Arc::new(app)));
     // The production byte policy (`ProcessAdmission::new`): a Data listener may use the total less
     // the operator reserve. A reserve equal to the total left Data zero bytes, so the first
@@ -293,15 +288,7 @@ where
         root::boot::workers::PreparedWorkers::new(),
     )
     .start();
-    exercise(RealServer {
-        native,
-        node,
-        alpn: port
-            .alpn(busbar_plugin_abi::transport::ROLE_SERVER)
-            .to_vec(),
-        resolver,
-    })
-    .await;
+    exercise(RealServer { native, node }).await;
     workers
         .stop()
         .await
