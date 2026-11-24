@@ -91,6 +91,14 @@ pub fn count_allocations_through(read: fn() -> u64) {
 pub fn tally(work: Work) {
     #[cfg(feature = "test-support")]
     {
+        if matches!(
+            work,
+            Work::Crossing | Work::CrossingOf(_) | Work::StoreRoundTrip
+        ) {
+            if let Some(section) = QUIET.with(std::cell::Cell::get) {
+                breach(section, work);
+            }
+        }
         let counter = match work {
             Work::Crossing => &CROSSINGS,
             Work::CrossingOf(code) => {
@@ -192,6 +200,83 @@ impl Tally {
 #[cfg(feature = "test-support")]
 pub fn store_commits() -> u64 {
     STORE_COMMITS.load(Ordering::Relaxed)
+}
+
+/// A host section that must neither call into a plugin nor wait for the store, held open by a
+/// [`Quiet`] for its whole length: the admission gate's exclusive section (a publication), during
+/// which every admission on every core waits.
+///
+/// Test support: while a section is open on this thread, a plugin crossing ([`Work::Crossing`],
+/// [`Work::CrossingOf`]) or a store round trip ([`Work::StoreRoundTrip`]) tallied on this thread
+/// is recorded ([`quiet_breaches`]) and panics, naming the section. Without `test-support` the
+/// guard is empty and costs nothing.
+#[must_use = "the section is quiet only while the guard is held"]
+#[derive(Debug)]
+pub struct Quiet {
+    #[cfg(feature = "test-support")]
+    previous: Option<&'static str>,
+}
+
+#[cfg(feature = "test-support")]
+std::thread_local! {
+    static QUIET: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+#[cfg(feature = "test-support")]
+static QUIET_OPENED: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "test-support")]
+static QUIET_BREACHES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Open the quiet section `section` on this thread until the returned guard drops.
+#[inline]
+pub fn quiet(section: &'static str) -> Quiet {
+    #[cfg(feature = "test-support")]
+    {
+        QUIET_OPENED.fetch_add(1, Ordering::Relaxed);
+        Quiet {
+            previous: QUIET.with(|open| open.replace(Some(section))),
+        }
+    }
+    #[cfg(not(feature = "test-support"))]
+    {
+        let _ = section;
+        Quiet {}
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl Drop for Quiet {
+    fn drop(&mut self) {
+        QUIET.with(|open| open.set(self.previous));
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[cold]
+fn breach(section: &'static str, work: Work) -> ! {
+    let what = format!("{work:?} inside the quiet section `{section}`");
+    QUIET_BREACHES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(what.clone());
+    panic!(
+        "{what}: this section holds every admission on every core, so it must not call a plugin \
+         or wait for the store"
+    );
+}
+
+/// How many quiet sections this process has opened, on any thread.
+#[cfg(feature = "test-support")]
+pub fn quiet_sections() -> u64 {
+    QUIET_OPENED.load(Ordering::Relaxed)
+}
+
+/// Every plugin crossing or store round trip this process tallied inside a quiet section.
+#[cfg(feature = "test-support")]
+pub fn quiet_breaches() -> Vec<String> {
+    QUIET_BREACHES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
 }
 
 #[cfg(all(test, feature = "test-support"))]
