@@ -1976,6 +1976,12 @@ diagnostics! {
         "A verified identity's single-use credential had already been claimed by an earlier exchange, so this one is refused. The caller still receives the one uniform unverified 401, so a replay learns nothing about the credential; the node logs this code at WARN at most once per principal per 60 seconds and the admin audit log records `self_serve.mint` as `rejected` on `exchange:<module>#replay_lost`, at most once per principal per 60 seconds (repeats are counted: the next row for that key, written at its next refusal or by itself within two windows, ends its resource in `;suppressed=<n>`, so an exact-match filter on the resource misses those rows; match on the `exchange:<module>#<reason>` prefix).",
         "Nothing for a single replay. Repeated rows for one principal point to a client that exchanges the same credential twice or to a captured credential being replayed; revoke the credential at the identity provider.";
 
+    /// A provider-less self-serve key binding (a 1.5.5 upgrade whose configuration named several self-minting providers) was adopted by the provider that minted through it first.
+    SELF_KEY_BINDING_ADOPTED = 4072, Auth, Actionable, "self-key-binding-adopted", "1.6.0", false,
+        "A provider-less self-serve key was adopted by the first provider to sign its subject in",
+        "A self-serve key carried from 1.5.5 names no identity provider when the 1.5.5 configuration named more than one provider able to mint self keys, because the upgrade cannot tell whose the key was. The first token exchange for the key's subject adopted the key for the identity provider that verified the caller; from then on every other provider is refused for that subject (BUSBAR-4043). The adoption is recorded in the admin audit log as `self_serve.adopt` / `applied` on `subject:<subject>#provider:<provider>`, and this line names the subject and the provider, never the key. It is logged once per adoption.",
+        "Nothing, if the provider is the one that subject signed in through on 1.5.5. Otherwise the subject text was claimed by another provider's identity: DELETE /api/v1/admin/keys/{id} for that key, and the subject's next sign-in issues a new key through the right provider. A configuration that names one self-minting provider before the upgrade has that provider stamped on every carried key, so no key is adopted.";
+
     /// A login limiter is disabled by config.
     LOGIN_LIMITER_DISABLED = 4037, Auth, Actionable, "login-limiter-disabled", "1.6.0", false,
         "A login attempt limiter is disabled",

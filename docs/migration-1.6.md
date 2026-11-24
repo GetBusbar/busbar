@@ -898,6 +898,17 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   to re-enable a revoked key answers `409` with `BUSBAR-4044`. Deleting the key lets the user
   mint a new one on the next exchange.
 - **The hosted sign-in page at `/auth/token` is no longer byte-identical to 1.5.5.** Its copy button's fallback now removes the temporary element that held your key on every path, including when the browser refuses the copy; status, headers and the sign-in form are unchanged, and the page length grows by 96 bytes.
+- **A carried self-serve key is bound to the provider that minted it, when the upgrade can tell.**
+  A 1.6.0 self-serve key names the identity provider it was issued through; a 1.5.5 key named
+  none. When the 1.5.5 configuration names exactly one identity provider able to mint self keys
+  (one in `auth.chain` other than `keys`, or one with a `browser_login` block), the upgrade
+  writes that provider's name on every carried self-serve key. When it names more than one, the
+  carried keys name no provider, and the first token exchange for a key's subject adopts the key
+  for the provider that verified the caller: the admin audit log records `self_serve.adopt` /
+  `applied` on `subject:<subject>#provider:<provider>`, and the node logs `BUSBAR-4072` at WARN
+  naming the subject and the provider, never the key. Every other provider is then refused for
+  that subject (`BUSBAR-4043`). If a provider adopted a key that was not its user's, delete the
+  key; the subject's next sign-in issues a new one.
 - **Admin authentication failures are rate limited.** Repeated failures from a source can
   trigger `429`. [Login attempt limits](configuration.md#login-attempt-limits)
 - **An identity provider that is unavailable answers `503`, not `401`.** A rejected credential is
