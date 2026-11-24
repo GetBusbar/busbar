@@ -5097,3 +5097,42 @@ mod native_images {
         }
     }
 }
+
+/// CRED-ONCE designer 2A (4): a request that cannot pay for its credential lines ends with no
+/// answer (answering would cost the memory it does not have) and says so to its connection
+/// ([`super::InputError::UnpaidCredentials`]), which counts it once in the refusal counts its core
+/// flushes (`credential_budget`, status 0), never as a line per request.
+#[tokio::test]
+async fn an_unpaid_credential_head_ends_unanswered_and_is_told_apart() {
+    let rig = Rig::new().await;
+    let (mut request, _owner) = rig.arrive(1, KEYED, bearer("an-opaque-key"));
+    // The head's snapshot is taken (and charged) now; then everything the request may still take
+    // is held, so its credential lines cannot be paid for.
+    let _snapshot = request.binding().snapshot().expect("a snapshot");
+    let lease = request.binding().request().clone();
+    let mut held = Vec::new();
+    let mut chunk = 1_usize << 30;
+    while chunk > 0 {
+        match lease.try_reserve(chunk) {
+            Ok(credit) => held.push(credit),
+            Err(_) => chunk /= 2,
+        }
+    }
+    let failed = match verify(&mut request).await {
+        Ok(_) => panic!("a request that cannot pay for its lines was admitted"),
+        Err(failed) => failed,
+    };
+    assert_eq!(failed.reason(), DataRefused::Capacity);
+    let route = slot_of(&request)
+        .data_for(request.binding())
+        .expect("the route has its data completion");
+    let seat = rig.seat_of(&request).clone();
+    assert!(
+        matches!(
+            super::data::refuse_prepared(request, failed, &route, &seat),
+            Err(super::InputError::UnpaidCredentials)
+        ),
+        "no answer, and the connection is told why"
+    );
+    drop(held);
+}
