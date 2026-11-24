@@ -61,10 +61,12 @@ fn concurrent_unit_ends_land_their_money_while_the_book_is_held() {
     let money = Arc::new(PlaneMoney::new(Arc::clone(&gov), Arc::new(post)));
     let rates = std::collections::BTreeMap::from([(
         "m".to_string(),
-        busbar_kernel::config::RateEntryCfg {
-            input_utok: 1.0,
-            ..Default::default()
-        },
+        busbar_kernel::config::RateEntryCfg::of([
+            (busbar_contract::records::UNIT_INPUT, 1000),
+            (busbar_contract::records::UNIT_OUTPUT, 0),
+            (busbar_contract::records::UNIT_CACHE_READ, 0),
+            (busbar_contract::records::UNIT_CACHE_WRITE, 1000),
+        ]),
     )]);
     let cost = Arc::new(busbar_kernel::cost::CostModel::resolve_parts(
         Some(&rates),

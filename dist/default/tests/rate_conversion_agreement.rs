@@ -2,15 +2,17 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use busbar_kernel::config::RateEntryCfg;
-use busbar_kernel::cost::RateNanos;
 use busbar_kernel_ledger::cost::{nano_rate, LaneClass, Money, RateCard, NANOS_PER_CENT};
 
+/// The config's reader of the same rate: a rate card entry's `units` rate written as the decimal
+/// text of `micro_per_unit`, read exactly (no float) into the nano-units the card holds; a rate the
+/// reader refuses (finer than a nano-unit, negative, not finite, past a `u64`) prices nothing, 0.
 fn admission_nano_rate(micro_per_unit: f64) -> u64 {
-    RateNanos::from_cfg(&RateEntryCfg {
-        input_utok: micro_per_unit,
-        ..RateEntryCfg::default()
-    })
-    .input
+    let text = format!("units: {{ widgets: \"{micro_per_unit}\" }}\n");
+    busbar_contract::yaml::from_str::<RateEntryCfg>(&text)
+        .ok()
+        .and_then(|entry| entry.class_rates().get("widgets").flatten())
+        .unwrap_or(0)
 }
 
 struct Seq(u64);

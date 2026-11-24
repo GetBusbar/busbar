@@ -8896,7 +8896,7 @@
             "type": "string"
           },
           "rates": {
-            "description": "Every class the lane prices. A lane with no `cache_write` row prices cache writes at its\n`input` rate.",
+            "description": "Every class the lane prices, under its name. A class the lane does not list is unpriced.",
             "items": {
               "$ref": "#/components/schemas/RateHistoryRate"
             },

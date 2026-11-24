@@ -860,13 +860,17 @@ async fn seed_viewed_key(store: &CoreStore, id: &str, input: u64) -> VirtualKey 
     key
 }
 
-fn priced_at(input_utok: f64, fee: i64) -> crate::cost::CostModel {
+/// `input` at `input_nanos` nano-units per unit, `output` and `cache_read` at 0, `cache_write` at the
+/// input rate.
+fn priced_at(input_nanos: u64, fee: i64) -> crate::cost::CostModel {
     let card = std::collections::BTreeMap::from([(
         "m".to_string(),
-        crate::config::RateEntryCfg {
-            input_utok,
-            ..Default::default()
-        },
+        crate::config::RateEntryCfg::of([
+            (busbar_contract::records::UNIT_INPUT, input_nanos),
+            (busbar_contract::records::UNIT_OUTPUT, 0),
+            (busbar_contract::records::UNIT_CACHE_READ, 0),
+            (busbar_contract::records::UNIT_CACHE_WRITE, input_nanos),
+        ]),
     )]);
     crate::cost::CostModel::resolve_parts(Some(&card), fee, &Default::default())
 }
@@ -905,7 +909,7 @@ async fn a_scrape_reprices_only_the_buckets_whose_facts_moved() {
     for id in ids {
         keys.push(seed_viewed_key(store.as_ref(), id, 10_000).await);
     }
-    let cost = priced_at(100.0, 0);
+    let cost = priced_at(100_000, 0);
 
     money::refresh_governance_gauges(&gov, &cost, crate::store::now())
         .await
@@ -954,7 +958,7 @@ async fn a_scrape_reprices_only_the_buckets_whose_facts_moved() {
         &snapshot().expect("the actual recorder is installed"),
         "vk_view_b",
     );
-    let swapped_cost = priced_at(300.0, 0);
+    let swapped_cost = priced_at(300_000, 0);
     money::refresh_governance_gauges(&gov, &swapped_cost, crate::store::now())
         .await
         .unwrap();
@@ -1126,14 +1130,13 @@ async fn bucket_token_and_spend_gauges_are_the_1_5_5_lines() {
     let gov = gov_with_key(key.clone()).await;
     let card = std::collections::BTreeMap::from([(
         "m".to_string(),
-        crate::config::RateEntryCfg {
-            input_utok: 100.0,
-            units: std::collections::BTreeMap::from([(
-                "search_units".to_string(),
-                busbar_kernel_ledger::cost::UnitRate::from_whole_micros(0).expect("0 is a rate"),
-            )]),
-            ..Default::default()
-        },
+        crate::config::RateEntryCfg::of([
+            (busbar_contract::records::UNIT_INPUT, 100_000),
+            (busbar_contract::records::UNIT_OUTPUT, 0),
+            (busbar_contract::records::UNIT_CACHE_READ, 0),
+            (busbar_contract::records::UNIT_CACHE_WRITE, 100_000),
+            ("search_units", 0),
+        ]),
     )]);
     let cost = crate::cost::CostModel::resolve_parts(Some(&card), 0, &Default::default());
     gov.record_usage(

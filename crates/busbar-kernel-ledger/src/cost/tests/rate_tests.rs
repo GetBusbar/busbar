@@ -337,3 +337,133 @@ fn a_correction_that_prices_a_refused_cell_takes_it_off_the_refused_list() {
         "the plane's corrected cell is not refused either"
     );
 }
+
+/// THE 1.5.5 FLOAT INTAKE (moved from the kernel's `cost_tests`, which pinned it on the rate card
+/// entry's retired `*_utok` fields; the upgrade converts a 1.5.5 rate with this function now). A
+/// rate finer than one nano-unit is refused, never rounded; a whole nano-rate converts exactly; an
+/// explicit zero is the free row.
+#[test]
+fn the_1_5_5_float_intake_refuses_a_rate_finer_than_one_nano_unit() {
+    use crate::cost::representable_nano_rate;
+    assert_eq!(
+        representable_nano_rate(0.0015),
+        None,
+        "1.5 nano-units is refused, never rounded to 2"
+    );
+    assert_eq!(
+        representable_nano_rate(0.0014),
+        None,
+        "1.4 nano-units is refused, never rounded to 1"
+    );
+    assert_eq!(
+        representable_nano_rate(0.002),
+        Some(2),
+        "a whole nano-rate converts exactly"
+    );
+    assert_eq!(
+        representable_nano_rate(0.0),
+        Some(0),
+        "an explicit zero is the free row"
+    );
+    assert_eq!(
+        representable_nano_rate(0.1 + 0.2),
+        None,
+        "the double 0.30000000000000004 is not a whole nano-rate: refused, never rounded to 300"
+    );
+}
+
+/// The 1.5.5 float intake carries every rate it cannot hold (finite but overflowing, infinite,
+/// negative, NaN) as a rate the card cannot hold, never a figure: never 0 read as free, never
+/// `u64::MAX` (moved from the kernel's `cost_tests`).
+#[test]
+fn the_1_5_5_float_intake_never_turns_an_unholdable_rate_into_a_figure() {
+    use crate::cost::representable_nano_rate;
+    assert_eq!(
+        representable_nano_rate(1e300),
+        None,
+        "finite but overflowing"
+    );
+    assert_eq!(representable_nano_rate(f64::INFINITY), None, "infinite");
+    assert_eq!(representable_nano_rate(-1.0), None, "negative");
+    assert_eq!(representable_nano_rate(f64::NAN), None, "NaN");
+}
+
+/// The 1.5.5 float intake is byte-identical to the unclamped projection `round(rate * 1000)` for
+/// every in-range rate that is a whole number of nano-units, and refuses every other one (moved
+/// from the kernel's `cost_tests`, same seed, same draws, same bulk thresholds).
+#[test]
+fn the_1_5_5_float_intake_is_the_unclamped_projection_for_every_whole_nano_rate() {
+    use crate::cost::representable_nano_rate;
+    fn unclamped_reference(rate: f64) -> Option<u64> {
+        let v = (rate * 1000.0).round();
+
+        (v.is_finite() && v > 0.0 && v < 2.0_f64.powi(64)).then_some(v as u64)
+    }
+
+    let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+
+    let mut agreed = 0usize;
+    let mut refused = 0usize;
+    for i in 0..10_000 {
+        let rate = match i % 4 {
+            0 => (next() % 1_000_000) as f64 / 1000.0,
+            1 => (next() % 1_000) as f64,
+            2 => (next() % 1_000_000_000) as f64 / 1_000_000.0,
+            _ => (next() % 100) as f64 / 7.0,
+        };
+        let Some(want) = unclamped_reference(rate) else {
+            continue;
+        };
+        let decimal = rate.to_string();
+        let whole_nanos = decimal
+            .split_once('.')
+            .is_none_or(|(_, frac)| frac.len() <= 3);
+        if whole_nanos {
+            assert_eq!(
+                representable_nano_rate(rate),
+                Some(want),
+                "the intake moved a rate 1.5.5 priced exactly: rate={rate}"
+            );
+            agreed += 1;
+        } else {
+            assert_eq!(
+                representable_nano_rate(rate),
+                None,
+                "rate={rate} is not a whole number of nano-units: REFUSED, never rounded to {want}"
+            );
+            refused += 1;
+        }
+    }
+    println!("1.5.5 intake equivalence: {agreed} rates agreed exactly, {refused} refused");
+    assert!(
+        agreed > 4_500,
+        "expected the whole-nano agreement arm to run in bulk, ran {agreed}"
+    );
+    assert!(
+        refused > 2_000,
+        "expected the refusal arm to run in bulk, ran {refused}"
+    );
+}
+
+/// Every money fixture rate the kernel's tests priced through the 1.5.5 float intake converts at
+/// its 1.5.5 figure `round(rate * 1000)` (moved from the kernel's `cost_tests`).
+#[test]
+fn the_1_5_5_float_intake_prices_every_money_fixture_rate_at_its_1_5_5_figure() {
+    for rate in [
+        0.0, 1.0, 100_000.0, 200_000.0, 1e6, 2e6, 1e7, 2e7, 2.5, 10.0, 3.125, 15.0, 0.075, 3.75,
+        0.3, 1.25, 0.001, 0.1, 0.2,
+    ] {
+        let v155 = (rate * 1000.0_f64).round() as u64;
+        assert_eq!(
+            crate::cost::representable_nano_rate(rate),
+            Some(v155),
+            "{rate} converts as 1.5.5 did"
+        );
+    }
+}

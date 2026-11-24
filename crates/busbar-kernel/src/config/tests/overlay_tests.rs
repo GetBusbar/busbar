@@ -230,7 +230,9 @@ fn sample_root() -> RootSettings {
     serde_json::from_value(serde_json::json!({
         "listen": "0.0.0.0:9000",
         "per_request_fee": 7,
-        "rate_card": { "m0": { "input_utok": 1.5, "output_utok": 2.0 } },
+        "rate_card": { "m0": { "units": {
+            "input": "1.5", "output": 2, "cache_read": 0, "cache_write": "1.5"
+        } } },
         "limits": { "max_inbound_concurrent": 512 }
     }))
     .expect("root settings parse")

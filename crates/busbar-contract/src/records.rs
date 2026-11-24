@@ -555,7 +555,7 @@ pub const UNIT_OUTPUT: &str = "output";
 pub const UNIT_CACHE_READ: &str = "cache_read";
 pub const UNIT_CACHE_WRITE: &str = "cache_write";
 
-/// The reserved four, in canonical order — the set the pricer prices via the `RateNanos` tiers and
+/// The reserved four, in canonical order.
 pub const RESERVED_UNITS: [&str; 4] = [UNIT_INPUT, UNIT_OUTPUT, UNIT_CACHE_READ, UNIT_CACHE_WRITE];
 
 /// One model's accumulated billable-unit counts inside a [`UsageLedger`]. RAW counts, never money:

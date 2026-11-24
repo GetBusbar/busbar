@@ -37,17 +37,19 @@ fn raw_cost(rate: f64, fee: i64) -> CostModel {
             ..Default::default()
         },
     );
-    let card = BTreeMap::from([(
-        RAW_MODEL.to_string(),
-        busbar_kernel::config::RateEntryCfg {
-            input_utok: rate,
-            units: BTreeMap::from([(
-                OPEN_UNIT.to_string(),
-                busbar_kernel_ledger::cost::UnitRate::from_whole_micros(OPEN_UNIT_MICROS).unwrap(),
-            )]),
-            ..Default::default()
-        },
-    )]);
+    let card = BTreeMap::from([(RAW_MODEL.to_string(), {
+        // Every token class written, as a 1.5.5 entry pricing only its input became: output
+        // and cache reads at 0, cache writes at the input rate.
+        let input = busbar_kernel_ledger::cost::representable_nano_rate(rate)
+            .expect("a whole number of nano-units");
+        busbar_kernel::config::RateEntryCfg::of([
+            (UNIT_INPUT, input),
+            (busbar_contract::records::UNIT_OUTPUT, 0),
+            (busbar_contract::records::UNIT_CACHE_READ, 0),
+            (busbar_contract::records::UNIT_CACHE_WRITE, input),
+            (OPEN_UNIT, OPEN_UNIT_MICROS * 1_000),
+        ])
+    })]);
     CostModel::resolve_parts(Some(&card), fee, &groups)
 }
 

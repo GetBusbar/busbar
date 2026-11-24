@@ -5,17 +5,21 @@ use busbar_kernel::config::RateEntryCfg;
 
 fn card(input: f64, fee: i64) -> CardFields {
     CardFields {
-        rate_card: Some(BTreeMap::from([(
-            "m".to_string(),
-            RateEntryCfg {
-                input_utok: input,
-                output_utok: input * 2.0,
-                // The journal form carries the cache-write price resolved (an unstated one bills as input),
-                // so the fixture states it as the migration reads it back.
-                cache_write_utok: Some(input),
-                ..RateEntryCfg::default()
-            },
-        )])),
+        rate_card: Some(BTreeMap::from([("m".to_string(), {
+            // Every class written: the journal form carries each price the lane states, the
+            // cache write at the input rate, so the fixture states it as the migration reads
+            // it back.
+            let nanos = |micro: f64| {
+                busbar_kernel_ledger::cost::representable_nano_rate(micro)
+                    .expect("a whole number of nano-units")
+            };
+            RateEntryCfg::of([
+                (busbar_contract::records::UNIT_INPUT, nanos(input)),
+                (busbar_contract::records::UNIT_OUTPUT, nanos(input * 2.0)),
+                (busbar_contract::records::UNIT_CACHE_READ, 0),
+                (busbar_contract::records::UNIT_CACHE_WRITE, nanos(input)),
+            ])
+        })])),
         per_request_fee: fee,
         ..CardFields::default()
     }

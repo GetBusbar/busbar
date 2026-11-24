@@ -28,31 +28,6 @@ pub(crate) fn group_bucket_id(name: &str, window: &str, scope: Option<&ScopeRef>
     }
 }
 
-/// One member's per-token rates in integer NANO-units per token (config micro-units x 1000, rounded
-/// once at resolve). All hot-path math is integer over these.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct RateNanos {
-    pub input: u64,
-    pub output: u64,
-    pub cache_read: u64,
-    pub cache_write: u64,
-}
-
-impl RateNanos {
-    pub fn from_raw(raw: &busbar_contract::billing::RawTierRates) -> Self {
-        Self {
-            input: raw.input.unwrap_or(0),
-            output: raw.output.unwrap_or(0),
-            cache_read: raw.cache_read.unwrap_or(0),
-            cache_write: raw.cache_write.unwrap_or(0),
-        }
-    }
-
-    pub fn from_cfg(r: &crate::config::RateEntryCfg) -> Self {
-        Self::from_raw(&r.raw_tier_rates())
-    }
-}
-
 fn unit_counts(
     units: &BTreeMap<String, u64>,
 ) -> impl Iterator<Item = (&str, busbar_kernel_ledger::cost::Count)> + '_ {
@@ -302,21 +277,14 @@ impl CostModel {
         per_request_fee: i64,
         groups_cfg: &std::collections::BTreeMap<String, crate::config::GroupCfg>,
     ) -> Self {
+        // Every unit each lane prices, under the name its plane declared (`class_rates`).
         let card = busbar_kernel_ledger::cost::RateCard::from_config(
             rate_card.map(|card| {
                 card.iter()
-                    .map(|(lane, r)| (lane.as_str(), r.raw_tier_rates().units()))
+                    .map(|(lane, r)| (lane.as_str(), r.class_rates()))
             }),
             per_request_fee,
-        )
-        .with_unit_rates(rate_card.into_iter().flatten().flat_map(|(model, r)| {
-            r.units.iter().map(move |(class, rate)| {
-                (
-                    busbar_kernel_ledger::cost::LaneClass::new(model, class),
-                    rate.nanos_per_unit(),
-                )
-            })
-        }));
+        );
         let (groups, group_idx) = Self::project_groups(groups_cfg);
         Self {
             capped_bucket_ids: Self::capped_bucket_ids(&groups),

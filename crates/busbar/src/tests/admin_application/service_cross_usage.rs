@@ -20,15 +20,24 @@ const RATE_EARNED: f64 = 27.0;
 
 const RATE_CURRENT: f64 = 12.0;
 
+/// A micro-unit per-token rate as the exact nano-units the card holds.
+fn nanos(micro_per_token: f64) -> u64 {
+    (micro_per_token * 1000.0).round() as u64
+}
+
 fn card(micro_per_token: f64) -> RateCard {
     RateCard::from_config(
         Some([(
             LANE,
-            busbar_contract::billing::RawTierRates {
-                input: Some((micro_per_token * 1000.0).round() as u64),
-                ..Default::default()
-            }
-            .units(),
+            [
+                (
+                    busbar_contract::records::UNIT_INPUT,
+                    Some(nanos(micro_per_token)),
+                ),
+                (busbar_contract::records::UNIT_OUTPUT, Some(0)),
+                (busbar_contract::records::UNIT_CACHE_READ, Some(0)),
+                (busbar_contract::records::UNIT_CACHE_WRITE, Some(0)),
+            ],
         )]),
         0,
     )
@@ -48,13 +57,7 @@ fn current_cost() -> busbar_kernel::cost::CostModel {
     // ROOT-TERM-CUT: the lane is the LLM plane's, keyed as the served path keys it.
     let rates = std::collections::BTreeMap::from([(
         super::admin_usage_history::llm_lane(LANE),
-        busbar_kernel::config::RateEntryCfg {
-            input_utok: RATE_CURRENT,
-            output_utok: 0.0,
-            cache_read_utok: 0.0,
-            cache_write_utok: Some(0.0),
-            ..Default::default()
-        },
+        super::admin_usage_history::token_entry(nanos(RATE_CURRENT), 0, 0, 0),
     )]);
     busbar_kernel::cost::CostModel::resolve_parts(Some(&rates), 0, &enforcement_groups())
 }
@@ -145,9 +148,9 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
     );
     let mut document = serde_json::json!({
         "providers": {},
-        "pools": {"rate_card": BTreeMap::from([(LANE, busbar_kernel::config::RateEntryCfg {
-            input_utok: RATE_EARNED, output_utok: 0.0, ..Default::default()
-        })])},
+        "pools": {"rate_card": BTreeMap::from([(LANE, super::admin_usage_history::token_entry(
+            nanos(RATE_EARNED), 0, 0, nanos(RATE_EARNED),
+        ))])},
         "groups": enforcement_groups(),
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
@@ -189,10 +192,12 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
             super::admin_usage_history::LLM.to_string(),
             BTreeMap::from([(
                 LANE.to_string(),
-                super::admin_usage_history::plane_entry(busbar_kernel::config::RateEntryCfg {
-                    input_utok: RATE_CURRENT,
-                    ..Default::default()
-                }),
+                super::admin_usage_history::token_entry(
+                    nanos(RATE_CURRENT),
+                    0,
+                    0,
+                    nanos(RATE_CURRENT),
+                ),
             )]),
         )]),
         ..Default::default()
