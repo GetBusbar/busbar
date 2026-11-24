@@ -147,8 +147,8 @@ fn the_same_scopes_stated_in_another_order_make_the_same_key() {
     assert_eq!(a, b, "the lifted grant");
     let (ka, kb) = (key(a), key(b));
     assert_eq!(
-        serde_json::to_vec(&ka).expect("encodes"),
-        serde_json::to_vec(&kb).expect("encodes"),
+        busbar_contract::json::to_vec(&ka).expect("encodes"),
+        busbar_contract::json::to_vec(&kb).expect("encodes"),
         "the stored bytes"
     );
     assert_eq!(etag_basis(&ka), etag_basis(&kb), "the ETag basis");
