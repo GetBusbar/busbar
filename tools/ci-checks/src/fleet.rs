@@ -68,6 +68,9 @@ pub(crate) struct Registry {
     /// The plane kind's ABI items that name kinds core owns, which S5 passes by exact identifier
     /// (`core_kind_items:`, designer 1 BOUNDARY-DESIGN-GROUPS G06b).
     pub core_kind_items: Vec<String>,
+    /// 1.5.5 customer-contract metric label keys, each `METRIC:key`, which S2 leaves on that metric's macro
+    /// (`contract_metric_labels:`, designer 1 BOUNDARY-DESIGN-GROUPS G09c).
+    pub contract_metric_labels: Vec<String>,
 }
 
 fn strip_comment(value: &str) -> &str {
@@ -110,6 +113,8 @@ pub(crate) fn parse_registry(text: &str) -> Registry {
                 registry.core_kind_words = inline_list(strip_comment(rest));
             } else if let Some(rest) = trimmed.strip_prefix("core_kind_items:") {
                 registry.core_kind_items = inline_list(strip_comment(rest));
+            } else if let Some(rest) = trimmed.strip_prefix("contract_metric_labels:") {
+                registry.contract_metric_labels = inline_list(strip_comment(rest));
             }
             in_excluded = trimmed.split(':').next() == Some("excluded_repos");
             continue;

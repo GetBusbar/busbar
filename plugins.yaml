@@ -105,6 +105,13 @@ core_kind_words: [stream, streams]
 # any other authn word there (a new item, a literal, a longer name holding one of these) is still a finding.
 core_kind_items: [auth, ticket_record, D_PROTOCOL_AUTH, D_ROUTE_AUTH_PATH, FC_AUTH]
 
+# 1.5.5 customer-contract metric label keys, each `METRIC:key` (designer 1, BOUNDARY-DESIGN-GROUPS G09c, 24 Nov
+# 11:57): `busbar_route_policy_rejections_total` (kernel const ROUTE_POLICY_REJECTIONS_TOTAL) carries the label
+# key `pool`, the serving plane's stated word (Z2-33), so 1.5.5 dashboards and alerts stay byte-identical
+# (1.5.5 docs/operations.md: labels `pool`, `policy`, `status`). core-boundary S2 does not read exactly that key
+# literal in that metric's `counter!`/`gauge!`/`histogram!` call; the word anywhere else is still a finding.
+contract_metric_labels: ["ROUTE_POLICY_REJECTIONS_TOTAL:pool"]
+
 # Repositories matching plugin naming that are deliberately not plugins.
 excluded_repos:
   - hindsight-hook # design docs only — no crate, no workflows, private

@@ -43,7 +43,8 @@
 //! Test code is never scanned: `tests/` trees, test files by name, `#[cfg(test)]` items and modules,
 //! `#[test]` fns. There is no allowlist: a finding is fixed in the code. One file is not read by S2, by
 //! a tested rule: the frozen-text home `FROZEN_TEXT_HOME` (frozen 1.5.5 customer text only, its shape
-//! checked instead).
+//! checked instead). S2 also leaves, each by a tested rule on registry data (`plugins.yaml`): the 1.5.5
+//! customer-contract metric label keys `contract_metric_labels:` (that key literal of that metric only, G09c).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -158,6 +159,10 @@ pub(crate) struct Vocab {
     /// designer 1 BOUNDARY-DESIGN-GROUPS G06b), exactly as written: an identifier equal to one is core's
     /// vocabulary; any other authn word in the plane kind's ABI is still refused.
     pub kind_items: BTreeSet<String>,
+    /// S2: the 1.5.5 customer-contract metric label keys (the registry's `contract_metric_labels:`, designer 1
+    /// BOUNDARY-DESIGN-GROUPS G09c) as `(metric, label key)`: that key literal of that metric's macro is not
+    /// read; the same word anywhere else, another metric's key included, is still refused.
+    pub contract_labels: BTreeSet<(String, String)>,
     /// S3: literal values (lower-case) that name a plugin or one of its words.
     pub branch: BTreeSet<String>,
     /// S8: the planes' names (their aliases), normalized.
@@ -216,6 +221,12 @@ impl Vocab {
                 .map(|c| normalize(c))
                 .collect(),
             kind_items: registry.core_kind_items.iter().cloned().collect(),
+            contract_labels: registry
+                .contract_metric_labels
+                .iter()
+                .filter_map(|entry| entry.split_once(':'))
+                .map(|(metric, label)| (metric.trim().to_string(), label.trim().to_string()))
+                .collect(),
             ..Vocab::default()
         };
         for entry in &registry.entries {
@@ -448,11 +459,14 @@ fn span_lines(node: &impl Spanned) -> (usize, usize) {
 // ---- S2: concept words ----------------------------------------------------------------------------------------
 
 /// S2 over one file: `(line, word)` for every concept word in code, a literal or a comment outside test items.
+/// `masks` are the token spans S2 does not read (each one token on one line, see [`Mask`]); the rest of
+/// that line is read as any other.
 pub(crate) fn concept_hits(
     text: &str,
     file: Option<&syn::File>,
     list: &BTreeMap<String, String>,
     compounds: &[String],
+    masks: &[Mask],
 ) -> Vec<(usize, String)> {
     let mut skip = Vec::new();
     if let Some(file) = file {
@@ -465,11 +479,133 @@ pub(crate) fn concept_hits(
         if skip.iter().any(|(a, b)| (*a..=*b).contains(&number)) {
             continue;
         }
-        for word in listed_in(&words_of(line), list, compounds) {
+        let line = masked_line(line, number, masks);
+        for word in listed_in(&words_of(&line), list, compounds) {
             hits.push((number, word));
         }
     }
     hits
+}
+
+/// One token S2 does not read: `(line, from, to)`, its line and its character columns `[from, to)`.
+pub(crate) type Mask = (usize, usize, usize);
+
+/// The mask of a token on one line (a token spanning lines is never masked: it is read).
+fn mask_of(span: proc_macro2::Span) -> Option<Mask> {
+    let (start, end) = (span.start(), span.end());
+    (start.line == end.line).then_some((start.line, start.column, end.column))
+}
+
+/// `line` (number `number`) with every character a mask covers blanked.
+fn masked_line<'t>(line: &'t str, number: usize, masks: &[Mask]) -> std::borrow::Cow<'t, str> {
+    let here: Vec<(usize, usize)> = masks
+        .iter()
+        .filter(|(at, _, _)| *at == number)
+        .map(|(_, from, to)| (*from, *to))
+        .collect();
+    if here.is_empty() {
+        return std::borrow::Cow::Borrowed(line);
+    }
+    line.chars()
+        .enumerate()
+        .map(|(column, c)| {
+            if here.iter().any(|(from, to)| (*from..*to).contains(&column)) {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect::<String>()
+        .into()
+}
+
+/// The metrics macros whose label keys S2 may leave to a 1.5.5 customer contract.
+const METRIC_MACROS: [&str; 3] = ["counter", "gauge", "histogram"];
+
+/// The quoted text of a plain string literal token (`"pool"` is `pool`).
+fn unquoted(literal: &str) -> Option<&str> {
+    literal.strip_prefix('"')?.strip_suffix('"')
+}
+
+/// The token spans S2 does not read in one parsed file (production items only).
+struct S2Masks<'v> {
+    /// The registry's `contract_metric_labels:` as `(metric, label key)` (G09c).
+    labels: &'v BTreeSet<(String, String)>,
+    masks: Vec<Mask>,
+}
+
+impl S2Masks<'_> {
+    /// G09c: a label key literal (`"key" => value`) of a metrics macro whose metric (the last identifier or
+    /// string literal before the first `,`) and key the registry lists as a 1.5.5 customer contract.
+    fn contract_labels(&mut self, mac: &syn::Macro) {
+        if !mac
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| METRIC_MACROS.iter().any(|m| s.ident == *m))
+        {
+            return;
+        }
+        let toks: Vec<TokenTree> = mac.tokens.clone().into_iter().collect();
+        let mut metric = None;
+        for tok in &toks {
+            match tok {
+                TokenTree::Punct(p) if p.as_char() == ',' => break,
+                TokenTree::Ident(id) => metric = Some(id.to_string()),
+                TokenTree::Literal(lit) => {
+                    metric = unquoted(&lit.to_string()).map(str::to_string);
+                }
+                _ => {}
+            }
+        }
+        let Some(metric) = metric else {
+            return;
+        };
+        let punct = |tok: Option<&TokenTree>, c: char| matches!(tok, Some(TokenTree::Punct(p)) if p.as_char() == c);
+        for (at, tok) in toks.iter().enumerate() {
+            let TokenTree::Literal(lit) = tok else {
+                continue;
+            };
+            if !(punct(toks.get(at + 1), '=') && punct(toks.get(at + 2), '>')) {
+                continue;
+            }
+            let Some(label) = unquoted(&lit.to_string()).map(str::to_string) else {
+                continue;
+            };
+            if self.labels.contains(&(metric.clone(), label)) {
+                self.masks.extend(mask_of(lit.span()));
+            }
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for S2Masks<'_> {
+    fn visit_item(&mut self, item: &'ast Item) {
+        if !is_test(item_attrs(item)) {
+            visit::visit_item(self, item);
+        }
+    }
+
+    fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
+        if !is_test(&node.attrs) {
+            visit::visit_impl_item_fn(self, node);
+        }
+    }
+
+    fn visit_macro(&mut self, node: &'ast syn::Macro) {
+        self.contract_labels(node);
+        visit::visit_macro(self, node);
+    }
+}
+
+/// The token spans S2 does not read in `file`, from the registry data in `vocab`.
+fn s2_masks(file: &syn::File, vocab: &Vocab) -> Vec<Mask> {
+    let mut scan = S2Masks {
+        labels: &vocab.contract_labels,
+        masks: Vec::new(),
+    };
+    scan.visit_file(file);
+    scan.masks
 }
 
 /// The concept words as S2 reads them inside an issuer crate: the protocol words core serves are its own.
@@ -514,7 +650,7 @@ pub(crate) fn issuer_blind(root: &Path, vocab: &Vocab) -> Outcome {
             let text =
                 std::fs::read_to_string(file).map_err(|error| format!("{relative}: {error}"))?;
             // No parse: test items and files are read too, so no test range is skipped.
-            for (line, word) in concept_hits(&text, None, &list, &vocab.compounds) {
+            for (line, word) in concept_hits(&text, None, &list, &vocab.compounds, &[]) {
                 findings.push(format!(
                     "{relative}:{line}: the plane word `{word}` in the issuer crate \
                      (S12 issuer-plane-blind)"
@@ -1178,10 +1314,12 @@ pub(crate) fn core_file_findings(
             "the frozen-text home holds ",
         ),
         _ => {
-            let concept: Vec<(usize, String)> = concept_hits(text, file, list, &vocab.compounds)
-                .into_iter()
-                .map(|(line, word)| (line, format!("`{word}`")))
-                .collect();
+            let masks = file.map(|f| s2_masks(f, vocab)).unwrap_or_default();
+            let concept: Vec<(usize, String)> =
+                concept_hits(text, file, list, &vocab.compounds, &masks)
+                    .into_iter()
+                    .map(|(line, word)| (line, format!("`{word}`")))
+                    .collect();
             emit(
                 &mut findings,
                 rel,

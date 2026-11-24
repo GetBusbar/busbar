@@ -37,7 +37,7 @@ S2:concept-words	crates/busbar-kernel/src/plane_driver/host.rs	3
 S2:concept-words	crates/busbar-kernel/src/plane_driver/native_hook_bindings.rs	1
 S2:concept-words	crates/busbar-kernel/src/plane_driver/port.rs	4
 S2:concept-words	crates/busbar-kernel/src/plane_driver/port_egress.rs	1
-S2:concept-words	crates/busbar-kernel/src/plane_driver/port_hooks.rs	3
+S2:concept-words	crates/busbar-kernel/src/plane_driver/port_hooks.rs	2
 S2:concept-words	crates/busbar-kernel/src/plane_driver/port_hooks/call.rs	2
 S2:concept-words	crates/busbar-kernel/src/plane_driver/port_hooks/stage.rs	1
 S2:concept-words	crates/busbar-kernel/src/plane_driver/port_intents.rs	15
