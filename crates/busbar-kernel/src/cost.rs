@@ -266,9 +266,13 @@ impl ChainBucket<'_> {
         unit_cap_in(self.unit_caps, total)
     }
 
+    /// Whether a request walked on `member_set` checks and charges this bucket: always for a
+    /// group-wide bucket; for a scoped one, when its scope names that set. The scope's kind is the
+    /// one its limit was written under, a kind the plane owning the set declared (the limit
+    /// grammar admits no other key), so no kind is spelled or compared here: the caller hands the
+    /// walked set without its plane, and the set's name is what the limit named.
     pub fn applies_to_set(&self, member_set: &str) -> bool {
-        self.scope
-            .is_none_or(|s| s.kind == crate::endpoints::core_table_kind() && s.value == member_set)
+        self.scope.is_none_or(|s| s.value == member_set)
     }
 }
 

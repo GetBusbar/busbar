@@ -43,9 +43,22 @@ use std::collections::BTreeMap;
 
 pub use busbar_contract::records::ScopeRef;
 
+/// [`validate_groups_in`] where a member set's existence is judged by its name alone, whatever kind
+/// the limit scopes it under.
 pub fn validate_groups(
     groups: &std::collections::BTreeMap<String, GroupCfg>,
     member_set_exists: &dyn Fn(&str) -> bool,
+    errors: &mut Vec<String>,
+) {
+    validate_groups_in(groups, &|_, name| member_set_exists(name), errors);
+}
+
+/// Judge the group tree: selected-rule shapes, bucket identities, every scoped limit's member set
+/// and `downgrade_to` (`scope_exists(kind, name)`: whether a plane declaring scope kind `kind`
+/// holds a member set `name`), parents and cycles.
+pub fn validate_groups_in(
+    groups: &std::collections::BTreeMap<String, GroupCfg>,
+    scope_exists: &dyn Fn(&str, &str) -> bool,
     errors: &mut Vec<String>,
 ) {
     let mut identities: BTreeMap<String, (&str, &str, Option<&ScopeRef>)> = BTreeMap::new();
@@ -110,7 +123,7 @@ pub fn validate_groups(
         for (limit, field) in own.chain(tmpl) {
             if let Some(scope) = &limit.scope {
                 let (kind, value) = (&scope.kind, &scope.value);
-                if !member_set_exists(value) {
+                if !scope_exists(kind, value) {
                     let (set, section) = scope_words(kind);
                     errors.push(
                         coded::config_group_invalid(format!(
@@ -124,8 +137,8 @@ pub fn validate_groups(
             }
             if let Some(to) = &limit.downgrade_to {
                 let (set, _) = scope_words(&to.kind);
-                let to = &to.value;
-                if !member_set_exists(to) {
+                let (kind, to) = (&to.kind, &to.value);
+                if !scope_exists(kind, to) {
                     errors.push(
                         coded::config_group_invalid(format!(
                             "groups.{name}.{field} has `downgrade_to: {to}`, but no such {set} \

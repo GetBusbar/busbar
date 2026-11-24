@@ -329,6 +329,26 @@ fn a_limit_scoped_by_a_declared_kind_parses_validates_and_charges_only_its_set()
         errors[0].contains("`convoy: north`") && errors[0].contains("no such convoy exists"),
         "the refusal is in the plane's words: {errors:?}"
     );
+    // Existence is judged under the limit's own kind: a set `north` of a plane declaring another
+    // kind is not one a `convoy:` limit can name.
+    errors.clear();
+    validate_groups_in(
+        &groups,
+        &|kind, set| kind == "convoy" && set == "north",
+        &mut errors,
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    errors.clear();
+    validate_groups_in(
+        &groups,
+        &|kind, set| kind == "pool" && set == "north",
+        &mut errors,
+    );
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].contains("`convoy: north`") && errors[0].contains("no such convoy exists"),
+        "{errors:?}"
+    );
 
     let cost = crate::cost::CostBasis::resolve_parts(None, 0, &groups);
     let key = group_key("haulers");
@@ -394,6 +414,17 @@ fn a_pool_limit_loads_to_todays_bucket_with_the_pool_plane_bound() {
         &mut errors,
     );
     assert!(errors.is_empty(), "{errors:?}");
+    errors.clear();
+    validate_groups_in(
+        &groups,
+        &|kind, set| kind == "pool" && set == "frontier",
+        &mut errors,
+    );
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].contains("`downgrade_to: value`") && errors[0].contains("no such pool"),
+        "downgrade_to names a set of the limit's own kind: {errors:?}"
+    );
 
     let cost = crate::cost::CostBasis::resolve_parts(None, 0, &groups);
     let key = group_key("team");
