@@ -118,10 +118,10 @@ pub fn audit_facts() -> busbar_contract::caps::AuditFacts {
 
 pub fn encoded_frame() -> Encoded {
     Encoded {
-        direction: busbar_contract::wire::Direction::Outbound,
+        direction: busbar_contract::transport::wire::Direction::Outbound,
         stream: busbar_contract::ids::StreamId(0),
         bytes: busbar_contract::SlabBytes::new(std::sync::Arc::from(&b""[..])),
-        meta: busbar_contract::wire::FrameMeta::default(),
+        meta: busbar_contract::transport::wire::FrameMeta::default(),
     }
 }
 
