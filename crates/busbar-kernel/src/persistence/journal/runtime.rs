@@ -1415,7 +1415,8 @@ impl RuntimeJournal {
 
     /// This owner's original at `carried.seq`, read lane-free by its computed ordinal and checked
     /// against the evidence this process carried from its append (SHUTDOWN-HANG F1 `record`): the
-    /// WAL verifier and canonical encoding (`decode_record`), the sequence, and the chain hash.
+    /// WAL verifier and canonical encoding (`decode_record`, once), the sequence, and the chain
+    /// hash.
     /// A different original at that place is `Corrupt`; a sequence not yet applied is `Pending`.
     pub(crate) async fn record(
         &self,
@@ -1429,16 +1430,13 @@ impl RuntimeJournal {
             return Err(RuntimeError::Pending);
         }
         let ordinal = self.locate(&verified, carried.seq)?;
-        let original = StoreJournal::new(&self.store, self.node)
+        // One decoding: `read_original_at` checks the sequence and the carried chain hash on the
+        // decoding `original_at` made (a different original is `Corrupt`, as before).
+        StoreJournal::new(&self.store, self.node)
             .map_err(RuntimeError::from)?
-            .read_verified_record_at(&verified, carried.seq, ordinal)
+            .read_original_at(&verified, carried.seq, ordinal, Some(&carried.hash))
             .await
-            .map_err(RuntimeError::from)?;
-        let decoded = decode_record(self.node, &original.body).map_err(RuntimeError::from)?;
-        if decoded.node_seq != carried.seq || decoded.hash != carried.hash {
-            return Err(RuntimeError::Corrupt);
-        }
-        Ok(original)
+            .map_err(RuntimeError::from)
     }
 
     /// Groups the store refused with no effect since this journal opened (AF2 F1): a store
