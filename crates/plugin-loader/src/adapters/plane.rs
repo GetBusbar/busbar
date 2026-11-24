@@ -3510,6 +3510,179 @@ mod tests {
         .is_err());
     }
 
+    /// The parts `busbar_hook_project_over_cap_total` counted while `f` ran, one entry per increment.
+    fn over_cap_parts<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
+        use std::sync::Mutex;
+        type Parts = Arc<Mutex<Vec<String>>>;
+        struct Part(Parts, Option<String>);
+        impl metrics::CounterFn for Part {
+            fn increment(&self, value: u64) {
+                if let Some(part) = &self.1 {
+                    let mut parts = self.0.lock().unwrap();
+                    for _ in 0..value {
+                        parts.push(part.clone());
+                    }
+                }
+            }
+            fn absolute(&self, _: u64) {}
+        }
+        struct Tally(Parts);
+        impl metrics::Recorder for Tally {
+            fn describe_counter(
+                &self,
+                _: metrics::KeyName,
+                _: Option<metrics::Unit>,
+                _: metrics::SharedString,
+            ) {
+            }
+            fn describe_gauge(
+                &self,
+                _: metrics::KeyName,
+                _: Option<metrics::Unit>,
+                _: metrics::SharedString,
+            ) {
+            }
+            fn describe_histogram(
+                &self,
+                _: metrics::KeyName,
+                _: Option<metrics::Unit>,
+                _: metrics::SharedString,
+            ) {
+            }
+            fn register_counter(
+                &self,
+                key: &metrics::Key,
+                _: &metrics::Metadata<'_>,
+            ) -> metrics::Counter {
+                let part = (key.name() == busbar_contract::plane::HOOK_PROJECT_OVER_CAP_TOTAL)
+                    .then(|| {
+                        key.labels()
+                            .find(|label| label.key() == "part")
+                            .map_or_else(String::new, |label| label.value().to_owned())
+                    });
+                metrics::Counter::from_arc(Arc::new(Part(Arc::clone(&self.0), part)))
+            }
+            fn register_gauge(
+                &self,
+                _: &metrics::Key,
+                _: &metrics::Metadata<'_>,
+            ) -> metrics::Gauge {
+                metrics::Gauge::noop()
+            }
+            fn register_histogram(
+                &self,
+                _: &metrics::Key,
+                _: &metrics::Metadata<'_>,
+            ) -> metrics::Histogram {
+                metrics::Histogram::noop()
+            }
+        }
+        let parts = Parts::default();
+        let recorder = Tally(Arc::clone(&parts));
+        let out = metrics::with_local_recorder(&recorder, f);
+        let parts = parts.lock().unwrap().clone();
+        (out, parts)
+    }
+
+    /// MET-05: a `request` answer's projection is held to the host's caps. A CONVERSATION or CONTENT over
+    /// 4 MiB or stated twice, a PROJECT_FIELD key stated twice, or a projection fact id (PJ_MEMBER..=
+    /// PJ_TEXT_COMPLETE) stated twice is a plane fault, delivered to nobody and counted once on
+    /// `busbar_hook_project_over_cap_total{part}`; an answer at every cap is accepted and counts nothing.
+    #[test]
+    fn a_request_answer_over_the_projection_caps_is_refused_and_counted_once() {
+        use busbar_plugin_abi::fail::fact::{
+            PJ_MEMBER, PJ_MESSAGE_COUNT, PJ_TEXT_COMPLETE, PJ_TOTAL_CHARS,
+        };
+        let keys: Vec<Box<str>> = vec!["model".into(), "message_count".into()];
+        let declaration = Declaration::new(0, &[], &[])
+            .unwrap()
+            .with_projection(&keys, Some("chat1"));
+        let decode = |out: &Reply| {
+            let mut delivered = 0usize;
+            let (decoded, parts) = over_cap_parts(|| {
+                decode_answer(
+                    Call::Request,
+                    false,
+                    declaration,
+                    None,
+                    None,
+                    Records::new(out.as_bytes()),
+                    &mut |_| delivered += 1,
+                )
+            });
+            (decoded.is_ok(), delivered, parts)
+        };
+        let fact = |out: &mut Reply, key: u32| {
+            out.put_pod(
+                g::FACT,
+                &FactRec {
+                    key,
+                    _r: 0,
+                    value: 1,
+                },
+            )
+            .unwrap();
+        };
+        let text_fact = |out: &mut Reply, key: u32| {
+            out.put_pod_tail(g::FACT_TEXT, &FactTextRec { key, _r: 0 }, b"m-1")
+                .unwrap();
+        };
+
+        // Control: every part at its cap.
+        let at_cap = vec![b'c'; MAX_CONTENT];
+        let mut ok = Reply::new();
+        ok.put(g::CONVERSATION, &at_cap).unwrap();
+        ok.put(t::CONTENT, &at_cap).unwrap();
+        ok.put_pair(t::PROJECT_FIELD, "model", b"m-1").unwrap();
+        ok.put_pair(t::PROJECT_FIELD, "message_count", b"7")
+            .unwrap();
+        text_fact(&mut ok, PJ_MEMBER);
+        fact(&mut ok, PJ_TOTAL_CHARS);
+        fact(&mut ok, PJ_MESSAGE_COUNT);
+        fact(&mut ok, PJ_TEXT_COMPLETE);
+        assert_eq!(decode(&ok), (true, 8, Vec::<String>::new()));
+
+        let over = vec![b'c'; MAX_CONTENT + 1];
+        let mut cases: Vec<(&str, &str, Reply)> = Vec::new();
+        let mut twice = Reply::new();
+        twice.put(g::CONVERSATION, b"[]").unwrap();
+        twice.put(g::CONVERSATION, b"[]").unwrap();
+        cases.push(("a second CONVERSATION", "conversation", twice));
+        let mut long = Reply::new();
+        long.put(g::CONVERSATION, &over).unwrap();
+        cases.push(("a CONVERSATION over 4 MiB", "conversation", long));
+        let mut twice = Reply::new();
+        twice.put(t::CONTENT, b"{}").unwrap();
+        twice.put(t::CONTENT, b"{}").unwrap();
+        cases.push(("a second CONTENT", "content", twice));
+        let mut long = Reply::new();
+        long.put(t::CONTENT, &over).unwrap();
+        cases.push(("a CONTENT over 4 MiB", "content", long));
+        let mut twice = Reply::new();
+        twice.put_pair(t::PROJECT_FIELD, "model", b"m-1").unwrap();
+        twice
+            .put_pair(t::PROJECT_FIELD, "message_count", b"7")
+            .unwrap();
+        twice.put_pair(t::PROJECT_FIELD, "model", b"m-2").unwrap();
+        cases.push(("a PROJECT_FIELD key stated twice", "fields", twice));
+        let mut twice = Reply::new();
+        fact(&mut twice, PJ_TOTAL_CHARS);
+        fact(&mut twice, PJ_TOTAL_CHARS);
+        cases.push(("a projection fact stated twice", "facts", twice));
+        let mut twice = Reply::new();
+        text_fact(&mut twice, PJ_MEMBER);
+        fact(&mut twice, PJ_MEMBER);
+        cases.push((
+            "a projection fact id stated as text, then as a number",
+            "facts",
+            twice,
+        ));
+
+        for (case, part, out) in &cases {
+            assert_eq!(decode(out), (false, 0, vec![part.to_string()]), "{case}");
+        }
+    }
+
     /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 2.4): the output document reaches core typed by the plane's
     /// D_OUTPUT_CONTENT_TYPE, once per answer, in request and piece answers, with the client records or
     /// the END it states the facts of. A plane that declared no output type, a second OUTPUT, one with neither or
