@@ -28,10 +28,6 @@ const LEFT_OUT: &[(&str, &str)] = &[
     // arguments, which needs the HostView and swapped-slot rows (not built).
     // Tests of contract abi/**, which MIN-3 W3-D-CONTRACT deletes (AGREED:52): not ported, not deleted now.
     (
-        "busbar-contract/tests/plane_class_parents.rs",
-        "abi/** (W3-D-CONTRACT deletes it)",
-    ),
-    (
         "busbar-contract/tests/plane_streaming_media.rs",
         "abi/** (W3-D-CONTRACT deletes it)",
     ),

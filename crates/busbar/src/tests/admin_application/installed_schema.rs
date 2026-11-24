@@ -114,7 +114,7 @@ fn declaration_candidate(
         word(out, u32::try_from(value.len()).unwrap());
         out.extend(value);
     }
-    let mut rendering = busbar_contract::abi::mechanism::rendering::RENDERING_MAGIC.to_vec();
+    let mut rendering = busbar_contract::rendering::RENDERING_MAGIC.to_vec();
     word(
         &mut rendering,
         busbar_contract::kinds::codes::MECHANISM_VERSION,

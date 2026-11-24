@@ -51,7 +51,6 @@ crates/busbar-contract/tests/layout_fingerprint.rs
 crates/busbar-contract/tests/layout_golden.rs
 crates/busbar-contract/tests/open_transport_claims.rs
 crates/busbar-contract/tests/p_item_refusal_reason_collapse.rs
-crates/busbar-contract/tests/plane_class_parents.rs
 crates/busbar-contract/tests/plane_streaming_media.rs
 crates/busbar-contract/tests/transport_registry.rs
 crates/busbar-contract/tests/zero_declarations.rs
@@ -134,7 +133,6 @@ crates/plugin-loader/src/tests/boot_tests.rs
 crates/plugin-loader/src/tests/public_settings_tests.rs
 crates/plugin-loader/src/tests/registry_tests.rs
 crates/plugin-loader/src/tests/rows_tests.rs
-crates/plugin-loader/src/tests/sign_tests.rs
 dist/default/Cargo.toml
 dist/default/tests/cli_validate.rs
 dist/default/tests/native_dial_conns.rs
