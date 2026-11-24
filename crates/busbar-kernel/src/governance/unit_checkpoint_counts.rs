@@ -66,30 +66,20 @@ impl GovState {
                 snapshot.provider.as_deref(),
             )
         };
+        // As the live accrual meters it: the metered request's count, and every class the unit
+        // ledgered, each under its class, on every plane (no class is filed apart).
         let mut counts = if snapshot.measurement.is_none()
             && snapshot.metered
             && (!plane.is_empty() || snapshot.provider.is_some())
         {
-            if plane.is_empty() {
-                MeterCounts::request(&snapshot.units)
-            } else {
-                MeterCounts {
-                    requests: 1,
-                    ..Default::default()
-                }
-            }
+            MeterCounts::request()
         } else {
             MeterCounts::default()
         };
         counts.usage_units =
             crate::off_path::governance::runtime::unit_checkpoint_counts_usage_units(
                 &snapshot.units,
-                |name, count| {
-                    !count.is_zero()
-                        && !(snapshot.measurement.is_none()
-                            && plane.is_empty()
-                            && busbar_contract::records::RESERVED_UNITS.contains(&name))
-                },
+                |_, count| !count.is_zero(),
             );
         let key: MeterIdentity = (
             snapshot.principal.clone(),
